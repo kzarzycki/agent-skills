@@ -1,7 +1,7 @@
 export const meta = {
   name: 'tech-options-phase',
   description: 'Run the Tech Options phase by delegation: analyst authors/reworks 02-TECH-OPTIONS.md, a format gate checks it, two independent reviewers judge it, rework loops until pass, needs-user, or the rework cap.',
-  whenToUse: 'Args: { workId: string, pluginRoot: string, instructions?: string, contentFrozen?: boolean }. Returns { status, rounds, verdicts, formatGate, artifact }. status: pass | needs-user | rework-cap-exceeded. Stateless: agents read/write work-item files only.',
+  whenToUse: 'Args: { workId: string, pluginRoot: string, instructions?: string, contentFrozen?: boolean }. Returns { status, rounds, verdicts, formatGate, artifact, gatePage }. status: pass | needs-user | rework-cap-exceeded | error. Stateless: agents read/write work-item files only.',
   phases: [{ title: 'Author' }, { title: 'Format gate' }, { title: 'Review' }],
 };
 
@@ -37,6 +37,13 @@ const REVIEW_SCHEMA = {
   },
 };
 
+const PAGE_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['rendered'],
+  properties: { rendered: { type: 'boolean' }, path: { type: 'string' } },
+};
+
 const REVIEWERS = [
   { name: 'reuse-coverage', agentType: 'workflow:reuse-coverage-reviewer' },
   { name: 'fit-risk', agentType: 'workflow:fit-risk-reviewer' },
@@ -52,6 +59,7 @@ const specPath = `${root}/01-DECISION-SPEC.md`;
 const mdsmithConfig = `${a.pluginRoot}/contracts/mdsmith.yml`;
 const contractJson = `${a.pluginRoot}/contracts/tech-options.json`;
 const reviewsDir = `${root}/_reviews/tech_options`;
+const phaseDir = `${root}/_phases/tech_options`;
 
 const frozenRule = a.contentFrozen
   ? 'CONTENT IS FROZEN: keep every decision, option, score, and fact exactly as it is; change only shape and language (structure, tables, lists, sentence length). Record the rework in the Approval record.'
@@ -78,6 +86,12 @@ Write your full review markdown to ${reviewsDir}/${reviewer.name}.md (create dir
 Return {verdict, findings}: verdict is exactly pass, needs-rework, or needs-user; findings lists each actionable defect (empty when pass).`;
 }
 
+function pagePrompt(verdicts) {
+  return `Optional step — render an HTML gate page for the passed Tech Options artifact. First invoke the Skill tool with skill "experimental:communicating-in-html"; if that skill is unavailable, return rendered=false and do nothing else (no error, no substitute output).
+Following that skill, write one self-contained offline HTML page to ${phaseDir}/gate.html: the full artifact ${artifact} embedded for review, the reviewer verdicts, and approve/rework choices with a copy-back token.
+Verdicts: ${JSON.stringify(verdicts)}. Do not modify the artifact. Return {rendered, path}.`;
+}
+
 let notes = a.instructions || '';
 let formatGate = null;
 let verdicts = {};
@@ -90,7 +104,7 @@ for (let round = 0; ; round++) {
 
   formatGate = await agent(gatePrompt(), { label: `mdsmith r${round}`, phase: 'Format gate', schema: GATE_SCHEMA });
   if (formatGate && formatGate.structureViolations > 0) {
-    if (round >= REWORK_CAP) return { status: 'rework-cap-exceeded', rounds: round, formatGate, verdicts, artifact };
+    if (round >= REWORK_CAP) return { status: 'rework-cap-exceeded', rounds: round, formatGate, verdicts, artifact, gatePage: null };
     notes = `Format gate failed — fix the section structure first:\n${formatGate.diagnostics.join('\n')}`;
     log(`round ${round}: ${formatGate.structureViolations} structure violations, bouncing to author`);
     continue;
@@ -99,10 +113,10 @@ for (let round = 0; ; round++) {
   const reviews = await parallel(REVIEWERS.map(r => () =>
     agent(reviewPrompt(r), { label: `${r.name} r${round}`, phase: 'Review', schema: REVIEW_SCHEMA, agentType: r.agentType })
       .then(v => ({ reviewer: r.name, ...v }))));
-  verdicts = Object.fromEntries(reviews.filter(Boolean).map(r => [r.reviewer, r]));
+  verdicts = Object.fromEntries(reviews.filter(r => r && r.verdict).map(r => [r.reviewer, r]));
 
   const all = Object.values(verdicts);
-  if (all.some(r => r.verdict === VERDICTS.NEEDS_USER)) return { status: 'needs-user', rounds: round, formatGate, verdicts, artifact };
+  if (all.some(r => r.verdict === VERDICTS.NEEDS_USER)) return { status: 'needs-user', rounds: round, formatGate, verdicts, artifact, gatePage: null };
   if (all.length === REVIEWERS.length && all.every(r => r.verdict === VERDICTS.PASS)) {
     const language = formatGate?.languageFindings ?? 0;
     if (language > 0 && round < REWORK_CAP) {
@@ -111,10 +125,17 @@ for (let round = 0; ; round++) {
       continue;
     }
     log(`round ${round}: pass (${language} language findings remain)`);
-    return { status: 'pass', rounds: round, formatGate, verdicts, artifact };
+    let gatePage = null;
+    try {
+      const page = await agent(pagePrompt(verdicts), { label: 'gate page', phase: 'Review', schema: PAGE_SCHEMA });
+      if (page?.rendered) gatePage = page.path || `${phaseDir}/gate.html`;
+    } catch (e) {
+      log(`gate page render failed, continuing without it: ${e?.message || e}`);
+    }
+    return { status: 'pass', rounds: round, formatGate, verdicts, artifact, gatePage };
   }
 
-  if (round >= REWORK_CAP) return { status: 'rework-cap-exceeded', rounds: round, formatGate, verdicts, artifact };
+  if (round >= REWORK_CAP) return { status: 'rework-cap-exceeded', rounds: round, formatGate, verdicts, artifact, gatePage: null };
   const findings = all.flatMap(r => r.findings.map(f => `[${r.reviewer}] ${f}`));
   if (formatGate?.languageFindings > 0) findings.push(`[format-gate] clear the language budget:\n${formatGate.diagnostics.join('\n')}`);
   notes = findings.join('\n');
