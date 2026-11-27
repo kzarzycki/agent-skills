@@ -1,5 +1,7 @@
 # Releasing the packages
 
+An entry may end with an `adopt:` part: what a consumer changes, with the file and the exact edit. The cut folds those into an `### Adopt in projects` list in the version's section, and `cut-release --dry-run` prints the folded section without writing. A release whose list is empty needs no per-consumer lead once the consumer-sync path (#2011) is in service.
+
 A release moves every package in lockstep onto one unified version (`X.Y.Z`) whenever any package has pending
 entries in `changelog.d/` (see [changelog.d/README.md](changelog.d/README.md)). One release cuts every package in
 one PR and one commit, and every package gets its own tag at that same version, `<package>-vX.Y.Z`, since consumers
