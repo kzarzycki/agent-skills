@@ -292,12 +292,10 @@ head, from the `Timed out in the merge queue` records land comments (#2308). Eit
 head, a ready-again (as its reds' count does) or a changed `timeouts.run`, which the `Timed out twice in the merge
 queue` record each leaves at the head names (`Run:`). Mergify records its first timeout too, so a budget raised between
 the two makes the next a fresh first; the GitHub queue records only its stop, so both timeouts count. The count lives in GitHub's timeline, so any land applies it and `land` keeps no
-state. A PR enqueued or already queued exits 0, naming its queue position and head, and `land` ends. `land <pr> --wait`
-waits on instead until the queue merges it (exit 0, after its `Landed` comment) or takes it out, whose removal the
-next round reads as above (#2101): between rounds it reads, each QUEUE_WATCH seconds (60), only the PR's state, head and
-queue entry, one GraphQL call (two ETag reads on REST, a 304 costing no quota), so a lead need not poll the PR itself;
-the same holds under `land.queue: mergify`, where a merge, Mergify's dequeued label or a push ends that read. A later
-`land <pr>` reads a removed entry's state once (above). Exit 3 stays for a PR whose conflict GitHub is still
+state. A PR enqueued or already queued exits 0, naming its queue position and head, and `land` ends: `--wait` on a GitHub-queue base
+is the same as no flag (#1287), so it sleeps and reads nothing after the enqueue, whatever the queue takes (the entry's
+removal is read by the next `land <pr>`, above). Under `land.queue: mergify` `land <pr> --wait` still waits on until
+Mergify merges it or dequeues it (#2101), reading between rounds, each QUEUE_WATCH seconds (60), only the PR's state and labels. Exit 3 stays for a PR whose conflict GitHub is still
 working out, or a base still running its checks: nothing was enqueued yet. Without `--wait`, who tells the lead of a merge or a removal
 is the project's watcher, not `land`.
 `land --json` prints, after the usual output, one JSON line per PR the land judged (every candidate, for a bare `land`):

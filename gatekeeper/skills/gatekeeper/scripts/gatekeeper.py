@@ -9264,8 +9264,8 @@ def github_queue(
     """The GitHub merge queue, which `base`'s rules require (merging with `method`): no landing lock, local batch or
     local gate, since GitHub's queue orders the entries, gates each group with its `merge_group` CI run and isolates a
     red one. Every candidate (candidates_of), oldest PR first, goes in pinned to its head (queue_step). A PR in
-    the queue is done (exit 0), and land exits; `--wait` waits on a named one until the queue merges it (exit 0) or
-    takes it out (the round then reads the removal), reading only its queue state each QUEUE_WATCH (#2101). Exit 3
+    the queue is done (exit 0), and land exits, `--wait` or not (#1287): it never loops on the queue, and a later
+    `land <pr>` reads a removal. Exit 3
     stays for a PR GitHub is still working out a conflict of, or a base still running its checks, which a later `land`
     reads again."""
     if signed(loop):
@@ -9280,7 +9280,7 @@ def github_queue(
     numbers, failed = {pull["number"] for pull in named}, set()
     for pull in candidates:
         try:
-            code, queued = queue_step(pull, base, method, loop, required)
+            code, _ = queue_step(pull, base, method, loop, required)
         except Refused:
             mark_base_red(
                 named, base
@@ -9288,12 +9288,9 @@ def github_queue(
             raise
         if code == 1:
             failed.add(pull["number"])
-        if waiting and code == 0 and queued and pull["number"] in numbers:
-            # land --wait waits on until the queue merges it or takes it out (#2101), reading only its queue state
-            watched["queued"][pull["number"]] = GITHUB
-            exits[pull["number"]] = (WAITING, True)
-        elif pull["number"] in numbers or code != WAITING:
-            # what candidates_of waits on (a check, an owner's go) keeps its own wait
+        if pull["number"] in numbers or code != WAITING:
+            # a PR the queue holds is done (exit 0), `--wait` or not: land never loops on the queue (#1287); what
+            # candidates_of waits on (a check, an owner's go) keeps its own wait
             exits[pull["number"]] = (code, False)
     if not named:
         queue_trail(base)
