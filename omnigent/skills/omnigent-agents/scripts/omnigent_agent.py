@@ -325,6 +325,10 @@ CONFIG = Path.home() / ".omnigent" / "config.yaml"
 AUTH_TOKENS = Path.home() / ".omnigent" / "auth_tokens.json"
 # the label start puts on a --pr worker: the PR whose closing or merge ends it
 PR_LABEL = "omni.pr"
+PHASE_LABEL = (
+    "omni.phase"  # the loop phase a session works in, beside `omni.role` and `omni.pr` (#945)
+)
+PHASES = {"lead": "lead", "worker": "build", "verifier": "verify"}  # by role file
 # who started a session: the pack's own label on a top-level one it creates, and Omnigent's on one
 # its session tool creates (read too, as is a top-level field, should the server add one)
 CREATOR_LABEL, OMNIGENT_CREATOR_LABEL = "omni.created_by", "omnigent.created_by_session_id"
@@ -2490,6 +2494,8 @@ class Omnigent:
             if role and (name := Path(role).stem) in (*ROLES, *LABEL_ROLES)
             else {}
         )
+        if phase := PHASES.get(labels.get("omni.role", "")):
+            labels[PHASE_LABEL] = phase  # the phase the session works in, so spend groups by PR and phase (#945)
         if pr:
             labels[PR_LABEL] = pr
         if me := own_id():
