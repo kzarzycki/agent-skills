@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.1.37 - 2026-11-28
+
+- `approvals.py report` and `verdict` refuse a blocker or major with a `Sibling: … not run` line unless the report's `Budget:` line says why (#3033).
+
 ## 0.1.36 - 2026-11-28
 
 - `approvals.py verdict` (and `report --prior <previous report>`) refuses a delta pass's major whose `Mutant:` isn't on the previous pass's `Mutants:` lines (#3032).
