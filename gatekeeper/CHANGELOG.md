@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.1.35 - 2026-11-28
+
+- The verifier-report `Path:` check reads a `Path:` line at the start of a line, in any case, outside a code fence, and the `present at` refusal reads the parsed `Origin:` value, so any spacing after `Origin:` is refused (#3051).
+
 ## 0.1.34 - 2026-11-28
 
 - `loop.required_checks` in the policy lists check names that must be green on the head even when the forge requires none: `check merge` and `land` hold the merge on a listed check that is missing or not green, and name it. Where the forge does require checks, the list adds to them; a policy without the key behaves as before (#3023)
