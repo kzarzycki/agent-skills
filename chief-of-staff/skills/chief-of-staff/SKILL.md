@@ -518,7 +518,7 @@ business. Read it when setting up or debugging a repo's pin updates.
 
 ## Start gate
 
-Before starting a lead, run `python3 <this skill's folder>/scripts/start_gate.py check --repo <repo> --host <host> [--owner-requested] [--registry <name>]`; exit 0 allows the start and exit 1 refuses it, printing each reason. It reads `hosts.table`, `hosts.owner_requested_only` and `managers` and refuses a host the table does not list for the repo, an owner-requested-only host when the owner did not ask, and a managed repo started outside its manager's registry. With no table it allows any host; the capacity check (`omnigent_agent.py capacity`) still judges memory and CPU.
+Before starting a lead, run `python3 <this skill's folder>/scripts/start_gate.py check --repo <repo> --host <host> [--owner-requested] [--registry <name>] [--role <role>] [--agent <agent>]`; exit 0 allows the start and exit 1 refuses it, printing each reason. It reads `hosts.table`, `hosts.owner_requested_only`, `hosts.orchestration` and `managers` and refuses a host the table does not list for the repo, an owner-requested-only host when the owner did not ask, a managed repo started outside its manager's registry, any verifier on `hosts.orchestration`, and any `agy` (`antigravity`) start on `hosts.orchestration` outside the `manager` role. With no table it allows any host; the capacity check (`omnigent_agent.py capacity`) still judges memory and CPU.
 
 ## Memory
 
