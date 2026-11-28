@@ -208,8 +208,19 @@ def test_relative_home_resolves_to_absolute(tmp_path, monkeypatch):
     assert v.path("registry") == tmp_path / "h/tmp/loop/leads.registry"
 
 
+def test_hosts_orchestration_is_optional_and_checked(tmp_path, monkeypatch):
+    monkeypatch.delenv(cv.ENV_VAR, raising=False)
+    assert cv.load(home=tmp_path).get("hosts.orchestration") is None
+    _write(tmp_path, "hosts:\n  orchestration: orch-host\n")
+    assert cv.load(home=tmp_path).get("hosts.orchestration") == "orch-host"
+    _write(tmp_path, "hosts:\n  orchestration: 123\n")
+    with pytest.raises(cv.ValuesError) as e:
+        cv.load(home=tmp_path)
+    assert set(e.value.keys) == {"hosts.orchestration"}
+
+
 DROPPED = [
-    *("hosts." + k for k in ("cloud_bridge", "no_local_loop", "orchestration", "memory_floor")),
+    *("hosts." + k for k in ("cloud_bridge", "no_local_loop", "memory_floor")),
     "decisions.cos_line",
     "hygiene.retention_days",
     "hygiene.our_authors",

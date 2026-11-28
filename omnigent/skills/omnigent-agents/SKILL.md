@@ -381,11 +381,11 @@ The limits are knobs set for the hardware: `OMNIGENT_MIN_CPU_IDLE` (percent, def
 1536, a host start's), and per host the `HOST_LIMITS` table in the script, keyed by Omnigent host name, whose row
 gives `min_mb` and `max_load` (the 1-minute load average, absolute, not per core; a missing
 field takes the default): `cc-experiments` 2500 MB and load 40, `oz` load 10. Any host named `epic-*` (a burst box, 4 vCPU and 8 GB) has the `HOST_PREFIX_LIMITS` row
-1500 MB, load 6 and `max_sessions` 4: a start is refused once the box has that many live sessions,
+1500 MB, load 6 and `max_sessions` 12: a start is refused once the box has that many live sessions with a turn running or queued (idle and archived ones hold no slot),
 counted from the session list (bridged `claude-cloud` sessions excluded), so it holds where load and memory can't be read. A row's
 `max_load` decides another host's load in place of load per core, and on this host refuses on
 top of the idle-CPU judgement. `OMNIGENT_MIN_AVAILABLE_MB_<HOST>` and `OMNIGENT_MAX_LOAD_<HOST>`
-(the name upper-cased, `-` as `_`) override one row for a host start. A
+(the name upper-cased, `-` as `_`) override one row for a host start. When the setup's values file (`$COS_VALUES` or `cos-values.yml`) sets `hosts.orchestration`, `start` refuses any verifier on that host and refuses an `antigravity-native` (`agy`) session there unless it is a manager (`--leads` or a manager role file); on any other host that offers it, `agy` starts under the host's usual capacity guards. A
 message `start`, `send` or `relay` posts is not failed when its POST times out on a slow
 server: the history decides whether it landed, within `--confirm-seconds`. The supervisor's
 own posts, which read no history, still count a timeout as a failure and try again.
