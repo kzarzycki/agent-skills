@@ -982,9 +982,9 @@ HOST_LIMITS: dict[str, dict[str, float]] = {
 # A row for every host whose name starts with the key, since burst boxes come and go every few days.
 # ``max_sessions`` counts the sessions bound to the host with a turn running or queued (sub-agents
 # included); a finished idle one holds no slot. An epic-* box is 4 vCPU and 8 GB; agent sessions mostly wait
-# on I/O (about 350 MB each) and min_mb and max_load guard the box, so 8 running sessions fit (#3048).
+# on I/O (about 350 MB each) and min_mb and max_load guard the box, so 12 running sessions fit (#3081).
 HOST_PREFIX_LIMITS: dict[str, dict[str, float]] = {
-    "epic-": {"min_mb": 1500, "max_load": 6, "max_sessions": 8},
+    "epic-": {"min_mb": 1500, "max_load": 6, "max_sessions": 12},
 }
 FAR_READS = 3  # live sessions on another host tried for its load and memory, newest first
 
