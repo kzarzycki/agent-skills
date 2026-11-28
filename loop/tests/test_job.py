@@ -374,3 +374,199 @@ def test_verifier_md_uses_job_helper_and_checklist_line() -> None:
     assert "scripts/job.py stop" in text
     assert "perl -MPOSIX=setsid" not in text
     assert "Every long-lived process the change starts goes through `scripts/job.py`" in text
+
+
+def test_stale_record_refuses_to_signal_reused_pgid_or_guardian_pid(tmp_path: Path) -> None:
+    empty_host = tmp_path / "host.md"
+    empty_host.write_text("", encoding="utf-8")
+
+    # 1. Run a real short-lived job to completion so we have a genuine exited record.
+    record_path = tmp_path / "exited.json"
+    started = run_job(
+        "start",
+        "--record",
+        str(record_path),
+        "--host-md",
+        str(empty_host),
+        "--",
+        sys.executable,
+        "-c",
+        "pass",
+    )
+    assert started.returncode == 0, started.stderr
+
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        data = json.loads(record_path.read_text(encoding="utf-8"))
+        if data.get("status") == "exited":
+            break
+        time.sleep(0.05)
+    exited_rec = json.loads(record_path.read_text(encoding="utf-8"))
+    assert exited_rec["status"] == "exited"
+
+    # Spawn an unrelated process in its own session to simulate PGID / PID reuse.
+    unrelated = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"],
+        start_new_session=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        unrelated_pgid = os.getpgid(unrelated.pid)
+
+        # Case A: Exited record whose PGID is now reused by an unrelated group.
+        reused_exited = {
+            **exited_rec,
+            "pid": unrelated.pid,
+            "pgid": unrelated_pgid,
+            "pids": [unrelated.pid],
+        }
+        exited_reused_path = tmp_path / "reused_exited.json"
+        exited_reused_path.write_text(json.dumps(reused_exited), encoding="utf-8")
+        res_exited = run_job(
+            "stop", "--record", str(exited_reused_path), "--host-md", str(empty_host)
+        )
+        assert res_exited.returncode == 2, res_exited.stderr
+        assert "stale" in res_exited.stderr.lower()
+        assert pid_exists(unrelated.pid), "unrelated process must not be signaled by exited record"
+
+        # Case B: Record still marked running (e.g. guardian crashed), but leader_start_id mismatches.
+        reused_running = {
+            **reused_exited,
+            "status": "running",
+            "leader_start_id": "proc:0",
+            "guardian_pid": 99999999,
+            "guardian_pgid": 99999999,
+        }
+        running_reused_path = tmp_path / "reused_running.json"
+        running_reused_path.write_text(json.dumps(reused_running), encoding="utf-8")
+        res_running = run_job(
+            "stop", "--record", str(running_reused_path), "--host-md", str(empty_host)
+        )
+        assert res_running.returncode == 2, res_running.stderr
+        assert "stale" in res_running.stderr.lower()
+        assert pid_exists(unrelated.pid), (
+            "unrelated process must not be signaled on start-id mismatch"
+        )
+
+        # Case C: Queued (waiting_lock) record whose guardian_pid was reused by an unrelated process.
+        reused_queued = {
+            "job_id": "job-queued-stale",
+            "pid": None,
+            "pgid": None,
+            "pids": [],
+            "guardian_pid": unrelated.pid,
+            "guardian_pgid": unrelated_pgid,
+            "guardian_start_id": "proc:0",
+            "leader_start_id": None,
+            "command": ["sleep", "60"],
+            "status": "waiting_lock",
+        }
+        queued_reused_path = tmp_path / "reused_queued.json"
+        queued_reused_path.write_text(json.dumps(reused_queued), encoding="utf-8")
+        res_queued = run_job(
+            "stop", "--record", str(queued_reused_path), "--host-md", str(empty_host)
+        )
+        assert res_queued.returncode == 2, res_queued.stderr
+        assert "stale" in res_queued.stderr.lower()
+        assert pid_exists(unrelated.pid), (
+            "unrelated process must not be signaled by stale queued record"
+        )
+    finally:
+        unrelated.kill()
+        unrelated.wait()
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"),
+    reason="PR_SET_CHILD_SUBREAPER tracking of env-clearing orphans is Linux-only",
+)
+def test_detached_env_clearing_child_is_tracked_by_lock_and_stop(tmp_path: Path) -> None:
+    record_path = tmp_path / "env_clear.json"
+    lock_path = tmp_path / "env_clear.lock"
+    child_pid_file = tmp_path / "env_clear_child.pid"
+    empty_host = tmp_path / "host.md"
+    empty_host.write_text("", encoding="utf-8")
+
+    # Leader spawns a detached child (new session) with a clean environment (no AGENT_JOB_ID),
+    # then the leader exits immediately so the child is reparented to the guardian subreaper.
+    script = (
+        "import subprocess, sys\n"
+        "from pathlib import Path\n"
+        "child = subprocess.Popen(\n"
+        "    [sys.executable, '-c', 'import time; time.sleep(60)'],\n"
+        "    start_new_session=True,\n"
+        "    env={'PATH': '/usr/bin:/bin'},\n"
+        "    stdin=subprocess.DEVNULL,\n"
+        "    stdout=subprocess.DEVNULL,\n"
+        "    stderr=subprocess.DEVNULL,\n"
+        ")\n"
+        f"Path({str(child_pid_file)!r}).write_text(str(child.pid), encoding='utf-8')\n"
+    )
+
+    started = run_job(
+        "start",
+        "--record",
+        str(record_path),
+        "--lock",
+        str(lock_path),
+        "--host-md",
+        str(empty_host),
+        "--",
+        sys.executable,
+        "-c",
+        script,
+    )
+    assert started.returncode == 0, started.stderr
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    leader_pid = record["pid"]
+    child_pid = int(wait_for_file(child_pid_file))
+
+    try:
+        # Wait for the leader to exit while the detached env-cleared child keeps running.
+        deadline = time.monotonic() + 5.0
+        while pid_exists(leader_pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not pid_exists(leader_pid), "leader should have exited"
+        assert pid_exists(child_pid), "detached env-cleared child should still be alive"
+        assert os.getpgid(child_pid) != record["pgid"]
+
+        # Confirm AGENT_JOB_ID is truly absent from the child's environment.
+        environ_bytes = Path(f"/proc/{child_pid}/environ").read_bytes()
+        assert b"AGENT_JOB_ID=" not in environ_bytes
+
+        # Give the guardian a moment to notice leader exit; lock MUST remain held.
+        time.sleep(0.2)
+        assert is_locked(lock_path), "lock must stay held while detached env-cleared child is alive"
+
+        st = run_job("status", "--record", str(record_path))
+        assert st.returncode == 0
+        st_data = json.loads(st.stdout)
+        assert child_pid in st_data["alive_pids"]
+
+        stopped = run_job(
+            "stop", "--record", str(record_path), "--timeout", "1.0", "--host-md", str(empty_host)
+        )
+        assert stopped.returncode == 0, stopped.stderr
+        assert not pid_exists(child_pid), "detached env-cleared child must be gone after stop"
+        assert not is_locked(lock_path), "lock must be released once detached child is gone"
+    finally:
+        for p in (leader_pid, child_pid, record.get("guardian_pid")):
+            if isinstance(p, int):
+                with contextlib.suppress(OSError):
+                    os.kill(p, signal.SIGKILL)
+
+
+def test_bsd_process_start_id_fallback_uses_ps_lstart(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify the macOS (no /proc) start-time identity reads `ps -p <pid> -o lstart=`."""
+    job = load_job_module()
+    monkeypatch.setattr(job.Path, "is_dir", lambda self: False)
+    monkeypatch.setattr(
+        job.subprocess,
+        "run",
+        lambda *a, **kw: subprocess.CompletedProcess(
+            a[0], 0, stdout="  Sat Nov 28 22:52:28 2026\n", stderr=""
+        ),
+    )
+    assert job.process_start_id(12345) == "lstart:Sat Nov 28 22:52:28 2026"

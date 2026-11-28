@@ -5,17 +5,24 @@ Subcommands:
   start --record <file> [--lock <path>] [--log <file>] [--pid-file <file>]
         [--host-md <path>] [--inherit-stdio] [--on-exit <cmd>] -- <cmd...>
       Starts <cmd...> in a new session and process group under a detached guardian process,
-      writes a JSON record (job_id, pid, pgid, pids, guardian_pid, guardian_pgid, command,
-      lock, log, started_at, host, status, exit_code) to <file>, and holds an exclusive flock
-      on <lock> in the guardian until every process in the group and any detached descendants
-      have exited. Survives broken stdout/stderr pipes. Refuses commands matching a
-      `Protected: <target>` line in ~/.agents/host.md (or AGENT_HOST_MD / --host-md).
+      writes a JSON record (job_id, pid, pgid, pids, guardian_pid, guardian_pgid,
+      guardian_start_id, leader_start_id, subreaper, command, lock, log, started_at, host,
+      status, exit_code) to <file>, and holds an exclusive flock on <lock> in the guardian
+      until every process in the group and any detached descendants have exited. On Linux,
+      the guardian enables PR_SET_CHILD_SUBREAPER so even detached descendants that clear
+      their environment and outlive their parent remain tracked; on macOS (no unprivileged
+      subreaper), a descendant that leaves the process group, clears AGENT_JOB_ID, and
+      outlives its parent cannot be tracked without root. Survives broken stdout/stderr pipes.
+      Refuses commands matching a `Protected: <target>` line in ~/.agents/host.md
+      (or AGENT_HOST_MD / --host-md).
 
   stop --record <file> [--pid <pid>] [--pgid <pgid>] [--timeout <seconds>] [--host-md <path>]
-      Signals only the recorded job's process group and tracked descendants (TERM, then KILL
-      after --timeout), waiting until none remain and the guardian has released its lock.
-      Refuses any pid/pgid not in the record, its own caller's process group, and any target
-      matching a `Protected: <target>` line in ~/.agents/host.md.
+      Verifies ownership of the recorded process group / guardian before signaling (refusing
+      stale records whose PGID or guardian PID was reused), signals only the recorded job's
+      process group and tracked descendants (TERM, then KILL after --timeout), and waits until
+      none remain and the guardian has released its lock. Refuses any pid/pgid not in the
+      record, its own caller's process group, and any target matching a `Protected: <target>`
+      line in ~/.agents/host.md.
 
   status --record <file>
       Prints a JSON summary of the recorded job's live state; exits 0 while running or
@@ -55,6 +62,9 @@ GUARDIAN_WAIT_SECONDS = 5.0
 EXIT_OK = 0
 EXIT_STOPPED_OR_ERROR = 1
 EXIT_REFUSED = 2
+
+PR_SET_CHILD_SUBREAPER = 36
+TERMINAL_STATUSES = ("exited", "stopped")
 
 
 @dataclass(frozen=True)
@@ -138,19 +148,85 @@ def matches_protected(command: Sequence[str] | str, targets: Sequence[str]) -> s
     return None
 
 
-def list_processes() -> list[ProcInfo]:
-    """List live non-zombie processes using POSIX/BSD `ps` (works on Linux and macOS)."""
+def enable_subreaper() -> bool:
+    """Ask the Linux kernel to reparent orphaned descendants to this guardian process.
+
+    On Linux, PR_SET_CHILD_SUBREAPER guarantees that even descendants that call setsid(),
+    clear their environment, and outlive their parent are reparented to the guardian rather
+    than PID 1. macOS has no unprivileged equivalent, so this returns False there.
+    """
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        import ctypes
+
+        libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        return libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0
+    except (OSError, AttributeError):
+        return False
+
+
+def _reap_children() -> None:
+    """Non-blocking reap of any exited children (including reparented subreaper descendants)."""
+    while True:
+        try:
+            pid, _ = os.waitpid(-1, os.WNOHANG)
+        except OSError:
+            return
+        if pid <= 0:
+            return
+
+
+def process_start_id(pid: int) -> str | None:
+    """Return a stable process start-time token for `pid` to detect PID/PGID reuse."""
+    if pid <= 0:
+        return None
+    stat_path = Path(f"/proc/{pid}/stat")
+    if stat_path.parent.is_dir():
+        try:
+            text = stat_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+        rparen = text.rfind(")")
+        if rparen != -1:
+            fields = text[rparen + 1 :].split()
+            # Field 3 (state) is fields[0], so field 22 (starttime in clock ticks) is fields[19].
+            if len(fields) > 19:
+                return f"proc:{fields[19]}"
+        return None
+
+    # macOS / BSD fallback: `ps -p <pid> -o lstart=` in C locale.
     try:
         res = subprocess.run(
-            ["ps", "-axo", "pid=,ppid=,pgid=,stat=,command="],
+            ["ps", "-p", str(pid), "-o", "lstart="],
             capture_output=True,
             text=True,
             check=False,
+            env={**os.environ, "LC_ALL": "C"},
         )
     except OSError:
+        return None
+    val = " ".join(res.stdout.split())
+    if res.returncode == 0 and val:
+        return f"lstart:{val}"
+    return None
+
+
+def list_processes() -> list[ProcInfo]:
+    """List live non-zombie processes using POSIX/BSD `ps` (works on Linux and macOS)."""
+    try:
+        ps_proc = subprocess.Popen(
+            ["ps", "-axo", "pid=,ppid=,pgid=,stat=,command="],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        stdout, _ = ps_proc.communicate()
+    except OSError:
         return []
+    ps_pid = ps_proc.pid
     procs: list[ProcInfo] = []
-    for line in res.stdout.splitlines():
+    for line in stdout.splitlines():
         parts = line.strip().split(None, 4)
         if len(parts) < 4:
             continue
@@ -159,6 +235,8 @@ def list_processes() -> list[ProcInfo]:
             ppid = int(parts[1])
             pgid = int(parts[2])
         except ValueError:
+            continue
+        if pid == ps_pid:
             continue
         stat = parts[3]
         if stat.startswith("Z"):
@@ -216,10 +294,77 @@ def pids_with_job_id(job_id: str) -> set[int]:
     return found
 
 
-def find_job_processes(
+def is_guardian_owned(
+    record: dict[str, Any], procs_by_pid: dict[int, ProcInfo] | None = None
+) -> bool:
+    """Return True iff `record["guardian_pid"]` is live and belongs to this job."""
+    guardian_pid = record.get("guardian_pid")
+    if not isinstance(guardian_pid, int) or guardian_pid <= 0:
+        return False
+    if guardian_pid == os.getpid():
+        return True
+    gproc = procs_by_pid.get(guardian_pid) if procs_by_pid is not None else None
+    if procs_by_pid is not None:
+        if gproc is None:
+            return False
+    elif not pid_alive(guardian_pid):
+        return False
+
+    recorded_start = record.get("guardian_start_id")
+    if (
+        isinstance(recorded_start, str)
+        and recorded_start
+        and process_start_id(guardian_pid) != recorded_start
+    ):
+        return False
+
+    job_id = record.get("job_id")
+    return not (
+        isinstance(job_id, str)
+        and job_id
+        and gproc is not None
+        and ("_guard" not in gproc.command or job_id not in gproc.command)
+    )
+
+
+def pgid_ownership_status(
+    record: dict[str, Any],
+    procs: list[ProcInfo],
+    env_pids: set[int],
+    excluded: set[int],
+) -> str:
+    """Classify `record["pgid"]` as `'absent'`, `'owned'`, or `'stale'` (reused PGID)."""
+    rec_pgid = record.get("pgid")
+    if not isinstance(rec_pgid, int) or rec_pgid <= 0:
+        return "absent"
+    in_pgid = [p for p in procs if p.pgid == rec_pgid and p.pid not in excluded]
+    if not in_pgid:
+        return "absent"
+
+    if record.get("status") in TERMINAL_STATUSES:
+        return "stale"
+
+    by_pid = {p.pid: p for p in procs}
+    rec_pid = record.get("pid")
+    leader = next((p for p in in_pgid if p.pid == rec_pid), None)
+    if leader is not None:
+        recorded_start = record.get("leader_start_id")
+        if isinstance(recorded_start, str) and recorded_start:
+            return "owned" if process_start_id(leader.pid) == recorded_start else "stale"
+        if leader.pid in env_pids or is_guardian_owned(record, by_pid):
+            return "owned"
+        return "stale"
+
+    # Leader exited while other processes still exist in `rec_pgid`.
+    if any(p.pid in env_pids for p in in_pgid) or is_guardian_owned(record, by_pid):
+        return "owned"
+    return "stale"
+
+
+def inspect_job_processes(
     record: dict[str, Any], exclude_pids: set[int] | None = None
-) -> list[ProcInfo]:
-    """Return all live non-zombie processes belonging to `record` (group, env marker, and descendants)."""
+) -> tuple[list[ProcInfo], str, bool, dict[int, ProcInfo]]:
+    """Return (matched_procs, pgid_status, guardian_owned, all_procs_by_pid)."""
     excluded = set(exclude_pids or ())
     excluded.add(os.getpid())
     guardian_pid = record.get("guardian_pid")
@@ -235,15 +380,28 @@ def find_job_processes(
     rec_pgid = record.get("pgid")
     job_id = record.get("job_id")
     env_pids = pids_with_job_id(job_id) if isinstance(job_id, str) and job_id else set()
+    pgid_status = pgid_ownership_status(record, procs, env_pids, excluded)
+    guardian_owned = is_guardian_owned(record, by_pid)
 
     matched: set[int] = set()
     for p in procs:
         if p.pid in excluded:
             continue
-        if (isinstance(rec_pgid, int) and rec_pgid > 0 and p.pgid == rec_pgid) or (
-            p.pid in env_pids
-        ):
+        if (
+            pgid_status == "owned" and isinstance(rec_pgid, int) and p.pgid == rec_pgid
+        ) or p.pid in env_pids:
             matched.add(p.pid)
+
+    # On Linux (PR_SET_CHILD_SUBREAPER), orphaned descendants—even setsid + cleared env—
+    # are reparented to the guardian, so walk from the owned guardian's children too.
+    if (
+        guardian_owned
+        and isinstance(guardian_pid, int)
+        and record.get("status") not in TERMINAL_STATUSES
+    ):
+        for child_pid in children_of.get(guardian_pid, ()):
+            if child_pid not in excluded and child_pid in by_pid:
+                matched.add(child_pid)
 
     # Transitively include descendants of any matched process (covers children that cleared env).
     frontier = list(matched)
@@ -254,7 +412,20 @@ def find_job_processes(
                 matched.add(child_pid)
                 frontier.append(child_pid)
 
-    return [by_pid[pid] for pid in sorted(matched) if pid in by_pid]
+    return (
+        [by_pid[pid] for pid in sorted(matched) if pid in by_pid],
+        pgid_status,
+        guardian_owned,
+        by_pid,
+    )
+
+
+def find_job_processes(
+    record: dict[str, Any], exclude_pids: set[int] | None = None
+) -> list[ProcInfo]:
+    """Return all live non-zombie processes belonging to `record` (group, env, subreaper, descendants)."""
+    matched, _, _, _ = inspect_job_processes(record, exclude_pids=exclude_pids)
+    return matched
 
 
 def pid_alive(pid: int) -> bool:
@@ -333,6 +504,8 @@ def run_guardian(args: argparse.Namespace) -> int:
     cmd: list[str] = list(args.cmd)
     guardian_pid = os.getpid()
     guardian_pgid = os.getpgrp()
+    guardian_start_id = process_start_id(guardian_pid)
+    subreaper = enable_subreaper()
     host = socket.gethostname()
     started_at = utc_now()
 
@@ -372,6 +545,9 @@ def run_guardian(args: argparse.Namespace) -> int:
                         "pids": [],
                         "guardian_pid": guardian_pid,
                         "guardian_pgid": guardian_pgid,
+                        "guardian_start_id": guardian_start_id,
+                        "leader_start_id": None,
+                        "subreaper": subreaper,
                         "command": cmd,
                         "lock": str(lock_path),
                         "log": str(log_path) if log_path else None,
@@ -398,6 +574,9 @@ def run_guardian(args: argparse.Namespace) -> int:
                             "pids": [],
                             "guardian_pid": guardian_pid,
                             "guardian_pgid": guardian_pgid,
+                            "guardian_start_id": guardian_start_id,
+                            "leader_start_id": None,
+                            "subreaper": subreaper,
                             "command": cmd,
                             "lock": str(lock_path),
                             "log": str(log_path) if log_path else None,
@@ -460,6 +639,7 @@ def run_guardian(args: argparse.Namespace) -> int:
                     finally:
                         os.close(devnull_fd)
 
+        leader_start_id = process_start_id(proc.pid)
         record: dict[str, Any] = {
             "job_id": job_id,
             "pid": proc.pid,
@@ -467,6 +647,9 @@ def run_guardian(args: argparse.Namespace) -> int:
             "pids": [proc.pid],
             "guardian_pid": guardian_pid,
             "guardian_pgid": guardian_pgid,
+            "guardian_start_id": guardian_start_id,
+            "leader_start_id": leader_start_id,
+            "subreaper": subreaper,
             "command": cmd,
             "lock": str(lock_path) if lock_path else None,
             "log": str(log_path) if log_path else None,
@@ -480,8 +663,12 @@ def run_guardian(args: argparse.Namespace) -> int:
 
         exit_code = proc.wait()
 
-        # Hold the lock until NO process in the job's group or detached descendants remains.
-        while find_job_processes(record, exclude_pids={guardian_pid}):
+        # Reap reparented descendants and hold the lock until NO process in the job's
+        # group or detached descendants remains.
+        while True:
+            _reap_children()
+            if not find_job_processes(record, exclude_pids={guardian_pid}):
+                break
             time.sleep(POLL_INTERVAL)
 
         record["status"] = "exited"
@@ -606,13 +793,16 @@ def _signal_processes(
     sig: int,
     protected_pids: set[int],
     protected_pgids: set[int],
+    *,
+    pgid_owned: bool,
 ) -> None:
     guardian_pid = record.get("guardian_pid")
     guardian_pgid = record.get("guardian_pgid")
     rec_pgid = record.get("pgid")
 
     if (
-        isinstance(rec_pgid, int)
+        pgid_owned
+        and isinstance(rec_pgid, int)
         and rec_pgid > 0
         and rec_pgid not in protected_pgids
         and rec_pgid != guardian_pgid
@@ -662,7 +852,14 @@ def cmd_stop(args: argparse.Namespace) -> int:
         print("refused: recorded target belongs to caller's process group", file=sys.stderr)
         return EXIT_REFUSED
 
-    procs = find_job_processes(record)
+    procs, pgid_status, guardian_owned, by_pid = inspect_job_processes(record)
+
+    if pgid_status == "stale":
+        print(
+            f"refused: stale record {record_path}; pgid {rec_pgid} is no longer owned by this job",
+            file=sys.stderr,
+        )
+        return EXIT_REFUSED
 
     if args.pid is not None:
         recorded_pids = {p for p in record.get("pids", []) if isinstance(p, int)}
@@ -701,37 +898,65 @@ def cmd_stop(args: argparse.Namespace) -> int:
             return EXIT_REFUSED
 
     # Handle a job still queued on its lock (no child spawned yet).
-    if rec_pid is None and isinstance(guardian_pid, int) and pid_alive(guardian_pid):
-        guardian_pgid = record.get("guardian_pgid")
-        if guardian_pgid in protected_pgids or guardian_pid in protected_pids:
-            print("refused: guardian belongs to caller's process group", file=sys.stderr)
-            return EXIT_REFUSED
-        with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-            os.kill(guardian_pid, signal.SIGTERM)
-        deadline = time.monotonic() + max(args.timeout, 1.0)
-        while pid_alive(guardian_pid) and time.monotonic() < deadline:
-            time.sleep(POLL_INTERVAL)
+    if rec_pid is None and isinstance(guardian_pid, int) and guardian_pid > 0:
+        if guardian_pid in by_pid:
+            if not guardian_owned:
+                print(
+                    f"refused: stale record {record_path}; guardian pid {guardian_pid} is no longer owned by this job",
+                    file=sys.stderr,
+                )
+                return EXIT_REFUSED
+            if record.get("status") in TERMINAL_STATUSES:
+                return EXIT_OK
+            guardian_pgid = record.get("guardian_pgid")
+            if guardian_pgid in protected_pgids or guardian_pid in protected_pids:
+                print("refused: guardian belongs to caller's process group", file=sys.stderr)
+                return EXIT_REFUSED
+            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                os.kill(guardian_pid, signal.SIGTERM)
+            deadline = time.monotonic() + max(args.timeout, 1.0)
+            while is_guardian_owned(record) and time.monotonic() < deadline:
+                time.sleep(POLL_INTERVAL)
         return EXIT_OK
 
-    if procs or (isinstance(rec_pgid, int) and rec_pgid > 0):
-        _signal_processes(procs, record, signal.SIGTERM, protected_pids, protected_pgids)
+    if procs:
+        _signal_processes(
+            procs,
+            record,
+            signal.SIGTERM,
+            protected_pids,
+            protected_pgids,
+            pgid_owned=(pgid_status == "owned"),
+        )
         deadline = time.monotonic() + max(args.timeout, 0.0)
         while time.monotonic() < deadline:
-            remaining = find_job_processes(record)
+            remaining, rem_pgid_status, _, _ = inspect_job_processes(record)
             if not remaining:
                 break
             time.sleep(POLL_INTERVAL)
 
-        remaining = find_job_processes(record)
+        remaining, rem_pgid_status, _, _ = inspect_job_processes(record)
         if remaining:
-            _signal_processes(remaining, record, signal.SIGKILL, protected_pids, protected_pgids)
+            _signal_processes(
+                remaining,
+                record,
+                signal.SIGKILL,
+                protected_pids,
+                protected_pgids,
+                pgid_owned=(rem_pgid_status == "owned"),
+            )
             kill_deadline = time.monotonic() + KILL_WAIT_SECONDS
             while time.monotonic() < kill_deadline:
-                remaining = find_job_processes(record)
+                remaining, rem_pgid_status, _, _ = inspect_job_processes(record)
                 if not remaining:
                     break
                 _signal_processes(
-                    remaining, record, signal.SIGKILL, protected_pids, protected_pgids
+                    remaining,
+                    record,
+                    signal.SIGKILL,
+                    protected_pids,
+                    protected_pgids,
+                    pgid_owned=(rem_pgid_status == "owned"),
                 )
                 time.sleep(POLL_INTERVAL)
             if remaining:
@@ -739,10 +964,10 @@ def cmd_stop(args: argparse.Namespace) -> int:
                 print(f"job processes still alive after SIGKILL: {still}", file=sys.stderr)
                 return EXIT_STOPPED_OR_ERROR
 
-    # Wait for the guardian to finish draining, updating the record, and releasing the lock.
-    if isinstance(guardian_pid, int) and guardian_pid > 0:
+    # Wait for the owned guardian to finish draining, updating the record, and releasing the lock.
+    if guardian_owned and isinstance(guardian_pid, int) and guardian_pid > 0:
         g_deadline = time.monotonic() + GUARDIAN_WAIT_SECONDS
-        while pid_alive(guardian_pid) and time.monotonic() < g_deadline:
+        while is_guardian_owned(record) and time.monotonic() < g_deadline:
             time.sleep(POLL_INTERVAL)
 
     return EXIT_OK
@@ -755,9 +980,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(f"missing or invalid record: {record_path}", file=sys.stderr)
         return EXIT_REFUSED
 
-    procs = find_job_processes(record)
+    procs, _, guardian_alive, _ = inspect_job_processes(record)
     guardian_pid = record.get("guardian_pid")
-    guardian_alive = isinstance(guardian_pid, int) and pid_alive(guardian_pid)
     waiting_lock = record.get("status") == "waiting_lock" and guardian_alive
 
     if waiting_lock:
