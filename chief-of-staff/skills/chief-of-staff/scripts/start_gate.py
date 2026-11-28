@@ -34,6 +34,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cos_values
 
 
+MANAGER_ROLES = ("cos", "pm", "manager")
+
+
+def _role_stem(role: str | None) -> str:
+    return Path(str(role)).stem.lower() if role else ""
+
+
+def _is_manager(role: str | None) -> bool:
+    return _role_stem(role) in MANAGER_ROLES
+
+
+def _is_verifier(role: str | None) -> bool:
+    return _role_stem(role) == "verifier"
+
+
 def _hosts(v) -> list[str]:
     return [v] if isinstance(v, str) else list(v or [])
 
@@ -60,21 +75,22 @@ def refusals(
         out.append(f"host {host} takes only starts the owner asked for (pass --owner-requested)")
     orch = values.get("hosts.orchestration")
     on_orch = bool(orch and host == orch)
+    manager = _is_manager(role)
     if on_orch:
-        if role == "verifier":
+        if _is_verifier(role):
             out.append(f"host {host} is the orchestration host: verifiers never start there")
-        elif _is_agy(agent) and role != "manager":
+        elif _is_agy(agent) and not manager:
             out.append(
                 f"host {host} is the orchestration host: only a manager role may start an agy session there"
             )
     table = values.get("hosts.table")
-    if table and not (on_orch and role == "manager"):
+    if table and not (on_orch and manager):
         allowed = _hosts(table.get(repo))
         if repo not in table:
             out.append(f"repo {repo} is not in hosts.table")
         elif host not in allowed:
             out.append(f"host {host} is not allowed for {repo} (hosts.table: {', '.join(allowed)})")
-    if role != "manager":
+    if not manager:
         for m in values.get("managers"):
             if repo in m["scope"] and registry != m["registry"]:
                 out.append(

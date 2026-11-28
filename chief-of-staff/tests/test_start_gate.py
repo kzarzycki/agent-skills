@@ -129,37 +129,65 @@ def test_orchestration_host_allows_only_manager_agy_starts(home):
     assert (
         r_lead.returncode == 1 and "only a manager role may start an agy session" in r_lead.stdout
     )
-    # manager agy on the orchestration host is allowed
-    r_mgr = gate(
+    # manager agy on the orchestration host is allowed (manager, pm, cos, and role file paths)
+    for mgr_role in ("manager", "pm", "cos", "roles/pm.md"):
+        r_mgr = gate(
+            h,
+            "--repo",
+            "a/b",
+            "--host",
+            "orch",
+            "--role",
+            mgr_role,
+            "--agent",
+            "antigravity-native-ui",
+        )
+        assert r_mgr.returncode == 0, f"{mgr_role}: {r_mgr.stdout}{r_mgr.stderr}"
+    # worker agy on the orchestration host is refused
+    r_worker = gate(
         h,
         "--repo",
         "a/b",
         "--host",
         "orch",
+        "--registry",
+        "pm.registry",
         "--role",
-        "manager",
+        "worker",
         "--agent",
-        "antigravity-native-ui",
+        "agy",
     )
-    assert r_mgr.returncode == 0, r_mgr.stdout + r_mgr.stderr
+    assert (
+        r_worker.returncode == 1
+        and "only a manager role may start an agy session" in r_worker.stdout
+    )
+
+
+def test_orchestration_host_pm_agy_without_table(home):
+    h = home("hosts:\n  orchestration: host-1\n")
+    r = gate(h, "--repo", "x", "--host", "host-1", "--role", "pm", "--agent", "agy")
+    assert r.returncode == 0, r.stdout + r.stderr
 
 
 def test_orchestration_host_refuses_verifiers(home):
     h = home("hosts:\n  orchestration: orch\n  table:\n    a/b: [worker-1, orch]\n")
-    r_orch = gate(h, "--repo", "a/b", "--host", "orch", "--role", "verifier")
-    assert r_orch.returncode == 1 and "verifiers never start there" in r_orch.stdout
-    r_orch_agy = gate(
-        h,
-        "--repo",
-        "a/b",
-        "--host",
-        "orch",
-        "--role",
-        "verifier",
-        "--agent",
-        "antigravity-native-ui",
-    )
-    assert r_orch_agy.returncode == 1 and "verifiers never start there" in r_orch_agy.stdout
+    for ver_role in ("verifier", "verifier.md", "roles/verifier.md"):
+        r_orch = gate(h, "--repo", "a/b", "--host", "orch", "--role", ver_role)
+        assert r_orch.returncode == 1 and "verifiers never start there" in r_orch.stdout, ver_role
+        r_orch_agy = gate(
+            h,
+            "--repo",
+            "a/b",
+            "--host",
+            "orch",
+            "--role",
+            ver_role,
+            "--agent",
+            "antigravity-native-ui",
+        )
+        assert (
+            r_orch_agy.returncode == 1 and "verifiers never start there" in r_orch_agy.stdout
+        ), ver_role
     r_worker = gate(
         h,
         "--repo",
