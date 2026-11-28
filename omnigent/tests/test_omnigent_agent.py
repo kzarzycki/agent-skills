@@ -2260,6 +2260,52 @@ def test_create_labels_the_session_with_its_loop_role_from_the_role_file(
         assert "labels" not in bodies[-1]
 
 
+def test_start_role_land_labels_session_without_a_role_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bodies: list[dict] = []
+
+    def call(self, method: str, path: str, body: dict | None = None) -> object:
+        if method == "POST" and path == "/v1/sessions":
+            bodies.append(body or {})
+            return {"id": "s1"}
+        if path == "/v1/agents":
+            return [{"name": n, "id": a} for a, n in omnigent_agent.AGENTS.items()]
+        if path == "/v1/agents?scope=user":
+            return []
+        if path == "/v1/projects":
+            return {"data": []}
+        if path == "/v1/hosts":
+            return {"hosts": [{"host_id": "h", "name": "box"}]}
+        if path.startswith("/v1/sessions/s1"):
+            return {"id": "s1", "status": "idle", "items": [{"role": "user", "text": "x"}]}
+        return {"data": []}
+
+    monkeypatch.setattr(omnigent_agent.Omnigent, "call", call)
+    monkeypatch.setattr(
+        omnigent_agent.Omnigent,
+        "__init__",
+        lambda self, server=None: (
+            (
+                setattr(self, "host_id", "h"),
+                setattr(self, "base", "https://omnigent.test"),
+                setattr(self, "expires", 0.0),
+            )[0]
+            and None
+        ),
+    )
+    monkeypatch.setattr(omnigent_agent, "host_capacity", lambda *_a, **_k: (True, ""))
+    monkeypatch.setattr(omnigent_agent, "send_to_confirm", lambda *_a, **_k: None)
+    monkeypatch.setattr(omnigent_agent, "delivered", lambda *_a, **_k: True)
+    monkeypatch.setattr(omnigent_agent, "report_cold_start", lambda *_a, **_k: None)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "b.md").write_text("land PR #7")
+    assert omnigent_agent.role_line("land", cloud=False) == ""
+    assert omnigent_agent.role_line("land", cloud=True) == ""
+    assert omnigent_agent.main(["start", "codex", "land-7", "b.md", "r.md", "--role", "land"]) == 0
+    assert bodies[-1]["labels"] == {"omni.role": "land"}
+
+
 def test_create_sets_a_claude_session_s_permission_mode_from_the_flag_or_the_environment(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
