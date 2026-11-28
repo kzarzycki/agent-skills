@@ -7343,6 +7343,66 @@ def test_under_spec_auto_a_file_the_spec_did_not_foresee_holds_the_spec(
     ]
 
 
+def test_a_stale_parent_approval_holds_its_sub_issue_under_spec_auto(
+    writers: list[str],
+) -> None:
+    """Under `spec.auto: true`, a low-risk sub-issue is refused when its native parent carries the owner's stale
+    `approved:spec`, with the same line the parent itself gets; a current or absent parent approval passes."""
+    loop = add(AUTO, "loop", "owner: octocat\n")
+    pr = pull(reviews=(judging("low — fine"),))
+
+    def labeled_by(actor: str, at: str) -> dict[str, Any]:
+        return {
+            "nodes": [
+                {
+                    "__typename": "LabeledEvent",
+                    "createdAt": at,
+                    "actor": {"__typename": "User", "login": actor},
+                    "label": {"name": "approved:spec"},
+                }
+            ]
+        }
+
+    expected = (
+        "#9: the owner's `approved:spec` was added before the spec's last edit"
+        " (as edited 2026-10-02 14:35:27 UTC): the owner adds it again"
+    )
+    # stale parent: owner's approved:spec label older than the parent spec's last edit (with or without prior record)
+    stale_label_only = {
+        **issue(9, "kind:enhancement", "approved:spec"),
+        "lastEditedAt": EDITED,
+        "timelineItems": labeled_by("octocat", LABELED),
+    }
+    stale_with_record = epic(
+        "approved:spec", lastEditedAt=EDITED, timelineItems=labeled_by("octocat", LABELED)
+    )
+    stale_no_timeline = epic("approved:spec", lastEditedAt=EDITED)
+    for parent in (stale_label_only, stale_with_record, stale_no_timeline):
+        child = story(parent)
+        assert approvals.proofs("merge", pr, [child], loop) == [expected]
+        pr_for_land = {**pr, "closingIssuesReferences": {"nodes": [child]}}
+        assert approvals.proof_gaps(pr_for_land, TRACKER, loop)[0] == [expected]
+    # stale parent with prior owner record also holds when loop.md sets no `owner:`
+    assert approvals.proofs("merge", pr, [story(stale_no_timeline)], AUTO) == [expected]
+
+    # current parent approval: current owner record, or owner's label added after the last edit -> passes
+    current_record = epic("approved:spec")
+    current_relabeled = {
+        **stale_with_record,
+        "timelineItems": labeled_by("octocat", "2026-10-02T15:00:00Z"),
+    }
+    for parent in (current_record, current_relabeled):
+        assert approvals.proofs("merge", pr, [story(parent)], loop) == []
+
+    # parent with no approval at all -> passes as today
+    unapproved_parent = issue(9, "kind:enhancement")
+    assert approvals.proofs("merge", pr, [story(unapproved_parent)], loop) == []
+
+    # GraphQL parent fragment reads timelineItems so the owner's label event is visible on live issues
+    parent_fragment = approvals.github.ISSUE.split("parent {", 1)[1]
+    assert "timelineItems" in parent_fragment
+
+
 def test_under_spec_auto_a_risk_rule_holds_no_merge_but_risk_high_and_the_cap_do(
     writers: list[str],
 ) -> None:
