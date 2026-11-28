@@ -33,7 +33,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cos_values
 
-
 MANAGER_ROLES = ("cos", "pm", "manager")
 
 

@@ -185,9 +185,9 @@ def test_orchestration_host_refuses_verifiers(home):
             "--agent",
             "antigravity-native-ui",
         )
-        assert (
-            r_orch_agy.returncode == 1 and "verifiers never start there" in r_orch_agy.stdout
-        ), ver_role
+        assert r_orch_agy.returncode == 1 and "verifiers never start there" in r_orch_agy.stdout, (
+            ver_role
+        )
     r_worker = gate(
         h,
         "--repo",
