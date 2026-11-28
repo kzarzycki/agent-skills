@@ -1706,12 +1706,13 @@ def resolve_role(role: str) -> str:
     )
 
 
-def role_line(role: str | None, cloud: bool) -> str:
-    """The preamble's role sentence. A cloud VM has none of this host's files, so its brief carries
-    the role file's text; any other child reads the file at its path."""
+def role_line(role: str | None, inline: bool) -> str:
+    """The preamble's role sentence. A cloud VM or another host has none of this host's files, so
+    when ``inline`` is true the brief carries the role file's text; otherwise a local child reads
+    the file at its path."""
     if not role or role in LABEL_ROLES:
         return ""
-    if not cloud:
+    if not inline:
         return f"Your role file is {role}; read it first.\n"
     return (
         "Your role file follows, since this VM may hold no copy of it: the other files it names may"
@@ -1727,17 +1728,20 @@ def first_message(
     report: Path | str,
     role: str | None,
     brief: str,
+    inline_role: bool | None = None,
 ) -> str:
     """A child's brief as ``start`` sends it: its preamble, then ``brief``. It reads no server, so a
     cloud lead, which reaches Omnigent only through its MCP tools, prints it with ``brief`` and passes
-    it to ``sys_session_create``."""
+    it to ``sys_session_create``. ``inline_role`` defaults to ``cloud``; pass ``True`` when the child
+    runs on another host so its brief carries the role file's text."""
     preamble = pr_preamble() if pr else LEAD_PREAMBLE if top_level else PREAMBLE
     if cloud:
         preamble = cloud_preamble(preamble, pr, brief, lead=top_level)
     elif not top_level:
         preamble = preamble.removesuffix("\n") + HOST_RUN_NOTE + "\n"
+    role_inline = cloud if inline_role is None else inline_role
     return (
-        preamble.format(report=report, pr=pr, unposted=UNPOSTED, role=role_line(role, cloud))
+        preamble.format(report=report, pr=pr, unposted=UNPOSTED, role=role_line(role, role_inline))
         + brief
     )
 
@@ -6172,7 +6176,13 @@ def start(
     # The AGENT_SIGNATURE line goes atop it once the session exists: its model is the one the
     # server took for it, never the id asked for.
     body = (f"LOOP_HEAVY_LOCK={lock}\n" if lock else "") + first_message(
-        cloud, top_level, pr, report, role, brief
+        cloud,
+        top_level,
+        pr,
+        report,
+        role,
+        brief,
+        inline_role=cloud or bool(host_id and host_id != og.host_id),
     )
     brief_file = brief_of(report)
 
