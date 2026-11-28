@@ -10927,9 +10927,32 @@ def report_json(report: Path) -> int:
     return 0
 
 
+def _verdict_posted(
+    pull: dict[str, Any], head: str, summary: str, comments: list[dict[str, Any]]
+) -> bool:
+    """Whether an identical verdict (same head, review body and inline findings) is already on `pull`, so a repeated
+    `record verdict` posts no duplicate review or threads (#3101)."""
+    want = public(summary).replace("\r\n", "\n").strip()
+    if not any(
+        ((review.get("commit") or {}).get("oid") or "").lower() == head
+        and (review.get("body") or "").replace("\r\n", "\n").strip() == want
+        for review in (pull.get("reviews") or {}).get("nodes") or []
+    ):
+        return False
+    if not comments:
+        return True
+    posted = {
+        (note.get("body") or "").replace("\r\n", "\n").strip()
+        for thread in (pull.get("reviewThreads") or {}).get("nodes") or []
+        for note in ((thread.get("comments") or {}).get("nodes") or [])[:1]
+    }
+    return all(public(note["body"]).replace("\r\n", "\n").strip() in posted for note in comments)
+
+
 def verdict(pr: int, report: Path) -> int:
     """Post a verifier report as a PR review on the commit it reviewed: one inline comment per finding, at the nearest
-    line of the diff when its line is outside it, in the review's body when its file is."""
+    line of the diff when its line is outside it, in the review's body when its file is. Skips posting when an
+    identical verdict (same head, review body and inline findings) is already on the PR (#3101)."""
     heading, head, found, closing, qualifier = parse_report(report)
     denied(report.read_text())  # before any read of GitHub, not only at the post
     pull = pull_request(pr)
@@ -10964,7 +10987,12 @@ def verdict(pr: int, report: Path) -> int:
             [f"## Criteria\n\n{criteria(text)}", *outside, *(["\n".join(taken)] if taken else [])]
         ),
     )
-    post_review(pr, {"commit_id": head, "event": "COMMENT", "body": summary, "comments": comments})
+    if _verdict_posted(pull, head, summary, comments):
+        print(f"PR #{pr}: identical verdict already on {head[:7]}; nothing posted")
+    else:
+        post_review(
+            pr, {"commit_id": head, "event": "COMMENT", "body": summary, "comments": comments}
+        )
     hand_over(pr)
     return 0
 
