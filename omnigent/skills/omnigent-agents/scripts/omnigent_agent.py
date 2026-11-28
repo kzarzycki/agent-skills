@@ -5512,6 +5512,7 @@ def start(
     about: int | None = None,
     keep: bool = False,
     registered: Callable[[str, bool], None] | None = None,
+    manager: bool = False,
 ) -> tuple[str, list[str]]:
     """Return the confirmed session id and any abandoned sessions whose finish failed. A top-level
     lead subscribes its starter's root session (``subscriber`` when given) unless ``subscribe`` is false: a
@@ -5659,6 +5660,7 @@ def start(
     # too, but its work runs in the VM, so it is judged on memory alone (#868)
     target = host_id or og.host_id
     name, deadline = host_name(og, target), time.monotonic() + CAPACITY_WAIT_SECONDS
+    refuse_orchestration_host(name, agy, role, manager=manager)
     cloud = harness == CLOUD_HARNESS
     while not (room := host_capacity(og, target, name, cpu=not cloud))[0]:
         if room[0] is None:
@@ -9019,6 +9021,94 @@ def verifier_setting() -> dict[str, Any]:
             key, _, value = text.partition(":")
             put(setting, key.strip(), value)
     return setting
+
+
+def orchestration_host() -> str | None:
+    """The setup's orchestration host, `hosts.orchestration` in its values file (`$COS_VALUES`, else
+    `cos-values.yml` in the current folder): None when absent or unset; a `$COS_VALUES` that names a
+    file that can't be read is refused, as `verifier_setting` does."""
+    named = os.environ.get(VALUES_ENV)
+    path = Path(named).expanduser() if named else Path(VALUES_FILE)
+    try:
+        lines = path.read_text().splitlines()
+    except OSError as e:
+        if named:
+            raise Fail(f"${VALUES_ENV} names {path}, which can't be read: {e.strerror or e}") from e
+        return None
+
+    def scalar(text: str) -> str:
+        return text.strip().strip("'\"")
+
+    inside = False
+    indent: int | None = None
+    for raw in lines:
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        text = raw.split(" #")[0].strip()
+        if not raw.startswith((" ", "\t")):
+            inside = False
+            indent = None
+            key, _, rest = text.partition(":")
+            if key != "hosts":
+                continue
+            rest = rest.strip()
+            if rest.startswith("{"):  # {table: ..., orchestration: host-1}
+                depth, part, parts = 0, "", []
+                for ch in rest.strip("{}"):
+                    depth += ch in "[{"
+                    depth -= ch in "]}"
+                    if ch == "," and depth == 0:
+                        parts.append(part)
+                        part = ""
+                    else:
+                        part += ch
+                for item in [*parts, part]:
+                    k, _, v = item.strip().partition(":")
+                    if k.strip() == "orchestration" and scalar(v):
+                        return scalar(v)
+            else:
+                inside = not rest
+            continue
+        if not inside:
+            continue
+        lead = len(raw) - len(raw.lstrip(" \t"))
+        if indent is None:
+            indent = lead
+        if lead != indent:
+            continue
+        if ":" in text:
+            key, _, value = text.partition(":")
+            if key.strip() == "orchestration" and scalar(value):
+                return scalar(value)
+    return None
+
+
+def is_manager(role: str | None, leads: Path | str | None = None) -> bool:
+    """Whether a start is for a manager role (`--leads`, or a manager role file whose stem is in
+    `MANAGER_ROLES` or `manager`)."""
+    if leads:
+        return True
+    if not role:
+        return False
+    stem = Path(str(role)).stem.lower()
+    return stem in MANAGER_ROLES or stem == "manager"
+
+
+def refuse_orchestration_host(
+    name: str, agy: bool, role: str | None, manager: bool = False
+) -> None:
+    """Refuse a verifier start, or a non-manager agy start, on the orchestration host
+    (`hosts.orchestration` in the setup's values file). Any agy-capable worker host is allowed
+    under its capacity guards."""
+    orch = orchestration_host()
+    if not orch or name != orch:
+        return
+    if reviews(role):
+        raise Fail(f"host {name} is the orchestration host: verifiers never start there")
+    if agy and not (manager or is_manager(role)):
+        raise Fail(
+            f"host {name} is the orchestration host: only a manager role may start an agy session there"
+        )
 
 
 def apply_route(args: argparse.Namespace) -> None:
@@ -14682,6 +14772,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 about=verifies,
                 keep=bool(args.keep),
                 registered=line_for,
+                manager=is_manager(args.role, args.leads),
             )
             survivors.extend(abandoned)
             arm_launched(sid)  # again: a held session attached to (no create) was never armed above
