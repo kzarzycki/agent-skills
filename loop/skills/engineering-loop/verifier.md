@@ -139,8 +139,7 @@ yourself, keeping standards and spec as separate axes.
   name or record you saw on the instance goes in a local file next to the report (under
   `tmp/loop/`), and the report cites that file by path and says what it shows, without the
   values. When the sandbox can't reach the instance or its log, say so.
-- **Run loop.md § Verifier checklist**, when it has one, and try the edge inputs (empty, missing, malformed, duplicate,
-  oversized) of any parser or settings loader the change touches: earlier passes' misses cluster there.
+- **Run loop.md § Verifier checklist**, when it has one, and try the edge inputs (empty, missing, malformed, duplicate, oversized) of any parser or settings loader the change touches: earlier passes' misses cluster there.
 - **Mutation-check the new tests.** Undo each production change the spec adds on its own
   (one condition, branch or value), never the whole diff at once, since a whole-patch revert
   fails the tests for the wrong reason (a flag gone) and hides a change no test covers. Edit

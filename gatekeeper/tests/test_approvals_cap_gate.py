@@ -65,8 +65,10 @@ def report(sibling: str, extra: str = "") -> str:
     [
         ("Sibling: the empty input: not run", "", True),
         ("Siblings: the empty input: not run", "", True),
+        ("Siblings: not run", "", True),
         ("Sibling: the empty input: not run", "Budget: stopped at 60 tool calls\n", False),
         ("Sibling: the empty input: fine", "", False),
+        ("Sibling: Not run: none line: fine", "", False),
         ("Sibling: the empty input: failing (exit 1)", "", False),
     ],
 )
