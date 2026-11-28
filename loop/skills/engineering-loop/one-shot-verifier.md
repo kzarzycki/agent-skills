@@ -7,10 +7,10 @@ when a verifier pass is started through `scripts/one_shot.py` (#2996). The check
 
 - `one_shot.py tier`: a PR whose paths all match the low-risk list in `agents.yml` lands with gates only, and the gate says why.
 - `one_shot.py plan`: the first pass runs once gates are green on the head; a later pass reviews only the delta since the last
-  verdict; a head that already has a verdict is refused.
+  verdict, or the full PR against `--against` when the base branch was merged in since that verdict; a head that already has a verdict is refused.
 - `one_shot.py bundle`: the verifier brief and answer JSON schema (from `## The brief` below), spec and Acceptance, the gatekeeper's own `gate-record` lookup for the head, the raw output of the gate's own steps, run by the script on
   the head's clean checkout (a failing step is refused; no CI log and no gate result a caller supplies is taken), the rules, nearby code and the diff,
-  inline in the first message. One range (`--base` for a delta, else `--against`) gives the paths, the diff and the heading; paths are
+  inline in the first message. One range (`--base` for a delta, or `--against` for a full pass or after a merge of the base branch) gives the paths, the diff and the heading; paths are
   git's (`--name-status -z -M -C`), a rename or copy giving both sides. A cut, or an input not given, is named. A change to gate
   config or to a file in the policy's `select.build_inputs` (read as the gatekeeper parses them) gets a finding, and `tier` never
   skips its review.
