@@ -13296,6 +13296,7 @@ def pending_events(branch: str) -> int:
     pushed = 0
     for kind in PENDING_EVENTS:
         ref = loop_events.ref_of(kind, branch)
+        via = None
         try:
             held = loop_events.remote_refs(None, ref, *loop_events.branch_refs(kind, branch))
             via = next((r for r in loop_events.branch_refs(kind, branch) if r in held), None)
@@ -13307,7 +13308,7 @@ def pending_events(branch: str) -> int:
                 continue
             loop_events.push(None, f"{new['sha']}:{ref}", lease=f"{ref}:{held.get(ref, '')}")
         except loop_events.UNREACHABLE as exc:
-            loop_events.warn(f"{ref} not pushed from {via}", exc)
+            loop_events.warn(f"{ref} not pushed" + (f" from {via}" if via else ""), exc)
             continue
         print(f"{branch}: pushed the {kind} event to {ref}")
         pushed += 1

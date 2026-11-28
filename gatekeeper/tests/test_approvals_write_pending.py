@@ -145,3 +145,14 @@ def test_a_cloud_verifiers_event_branch_reaches_its_ref(
     assert approvals.pending_events("feat/x") == 1
     assert git(bare, "rev-parse", "refs/loop/verifier/feat/x").strip() == commit
     assert approvals.pending_events("feat/x") == 0
+
+
+def test_an_unreachable_origin_is_said_and_leaves_the_rest_of_the_run(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def down(*_a: Any, **_k: Any) -> None:
+        raise subprocess.CalledProcessError(1, "git", stderr="HTTP 403")
+
+    monkeypatch.setattr(approvals.loop_events, "remote_refs", down)
+    assert approvals.pending_events("feat/x") == 0
+    assert "not pushed" in capsys.readouterr().err
