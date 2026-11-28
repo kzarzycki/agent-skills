@@ -66,9 +66,8 @@ yourself, keeping standards and spec as separate axes.
   the diff since its head and the files it touches yourself, both axes in your own session
   with no axis subagents (code-review, step 4), not the whole change again. Rerun the acceptance checks and repros the round's diff reaches, plus every repro still
   `NOT FIXED` (SKILL.md, A check runs only if it can fail because of the change, R4); your own new repros
-  are never skipped. A delta pass mutates the production change for each prior finding it closes (the brief's `Mutants to kill:`
-  list, the `Mutants:` line of each finding) and the lines the round changed, never the tests it added; a survivor of
-  another mutant is a minor, and a finding names its mutant on a `Mutant:` line. Run them from one script that prints each one's command, result and exit code, rather than
+  are never skipped. A delta pass mutates the production change for each prior finding it closes (the brief's `Mutants to kill:` list, the `Mutants:` line of each finding) and the lines the round changed, never the tests it added;
+  a survivor of another mutant is a minor, and a finding names its mutant on a `Mutant:` line. Run them from one script that prints each one's command, result and exit code, rather than
   one call per repro, and mark each FIXED, NOT FIXED or ACCEPTED, with the evidence line. A pass past the cap that the lead runs after a
   core finding stayed open reviews only the fix of those items; a pass on a merge of main
   reviews the merge, whatever its number. Judge an ACCEPTED item by whether its recorded reasoning holds. A pass

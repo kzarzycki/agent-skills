@@ -104,9 +104,10 @@ def repeat_counts(pull: dict[str, Any], last: int) -> dict[str, int]:
     """How many passes have reported each finding of pass `last` (R4): a finding repeats one of the pass before it when
     it says `Origin: prior <id> not fixed` for it or carries its title. Keyed by the finding's id in pass `last`."""
     head = re.compile(r"\**Verifier \([^)]*\), pass \d+ · (\S+?)\*\*\s*\(\w+\):\s*(.+)")
+    outside = re.compile(r", at `[^`]+`, a file outside the diff$")
     found = {
         n: [
-            (m[1], m[2].strip().lower(), t)
+            (m[1], outside.sub("", m[2].strip()).lower(), t)
             for t in gatekeeper.previous_findings(pull, n)
             if (m := head.match(t))
         ]
@@ -116,7 +117,9 @@ def repeat_counts(pull: dict[str, Any], last: int) -> dict[str, int]:
     def count(n: int, title: str, text: str) -> int:
         for other, earlier, before in found.get(n - 1, []):
             if earlier == title or re.search(
-                rf"^Origin:[ \t]*prior {re.escape(other)} not fixed", text, re.MULTILINE
+                rf"^Origin:[ \t]*prior {re.escape(other)} not fixed\b",
+                text,
+                re.MULTILINE | re.IGNORECASE,
             ):
                 return 1 + count(n - 1, earlier, before)
         return 1

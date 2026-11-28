@@ -116,3 +116,30 @@ def test_the_loop_states_the_gatekeepers_default_cap() -> None:
     assert f"The cap is the gatekeeper's: {gk.cap(None)} passes by default" in skill.replace(
         "\n", " "
     )
+
+
+def test_repeat_counts_matches_origin_case_insensitively() -> None:
+    """`repeat_counts()` matches `Origin: prior F<n> not fixed` case-insensitively, as `gatekeeper.ORIGIN` does."""
+    pr = pull(body="Closes #12.\n")
+    pr["reviewThreads"] = {
+        "totalCount": 1,
+        "nodes": [
+            {
+                "isResolved": False,
+                "comments": {
+                    "nodes": [
+                        {"body": "**Verifier (codex), pass 1 · F1** (major): a gap\n\nit fails"},
+                        {
+                            "body": "**Verifier (codex), pass 2 · F1** (major): reworded\n\n"
+                            "still broken\nOrigin: Prior F1 not fixed\n"
+                        },
+                        {
+                            "body": "**Verifier (codex), pass 2 · F2** (major): also reworded\n\n"
+                            "still broken\norigin: prior f1 not fixed\n"
+                        },
+                    ]
+                },
+            }
+        ],
+    }
+    assert loop.repeat_counts(pr, 2) == {"F1": 2, "F2": 2}

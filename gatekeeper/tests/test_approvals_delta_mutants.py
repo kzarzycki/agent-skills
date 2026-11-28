@@ -48,7 +48,7 @@ def test_a_major_whose_mutant_is_not_on_the_prior_reports_list_is_flagged_and_a_
 
 def test_the_mutants_a_finding_lists_are_read_from_its_mutants_lines() -> None:
     assert approvals.mutants_listed([PRIOR, "no list here", "Mutants: x"]) == [
-        "a > b` -> `a >= b",
+        "`a > b` -> `a >= b`",
         "drop the guard",
         "x",
     ]
@@ -145,3 +145,81 @@ def test_verdict_checks_a_delta_pass_s_mutants_against_the_posted_previous_findi
     assert "a new survivor is a minor" in capsys.readouterr().out and not posted
     report.write_text(delta(survivor("drop the guard"), "0 blocker, 1 major, 0 minor"))
     assert approvals.main(["verdict", "7", str(report)]) == 0 and posted
+
+
+def test_outside_the_diff_findings_keep_their_body_for_mutants_and_repeats(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    earlier = "c" * 40
+    pass1 = verdict_on(earlier, heading="Verifier (codex), pass 1")
+    pass1["body"] = approvals.fold(
+        "Verifier (codex), pass 1 on ccccccc.",
+        "VERDICT: 0 blocker, 1 major, 0 minor\nSATISFIED: no\nRisk: low — test",
+        "## Criteria\n\n- R2\n\n"
+        "- **Verifier (codex), pass 1 · F1** (major): a gap, at `other.py:10`, a file outside the diff\n\n"
+        "It fails.\nMutants: drop the guard\n",
+    )
+    pass2 = verdict_on(earlier, heading="Verifier (codex), pass 2")
+    pass2["body"] = approvals.fold(
+        "Verifier (codex), pass 2 on ccccccc.",
+        "VERDICT: 0 blocker, 2 major, 0 minor\nSATISFIED: no\nRisk: low — test",
+        "## Criteria\n\n- R2\n\n"
+        "- **Verifier (codex), pass 2 · F1** (major): still broken, at `other.py:12`, a file outside the diff\n\n"
+        "Still fails.\nOrigin: prior F1 not fixed\nMutants: drop the guard\n\n"
+        "- **Verifier (codex), pass 2 · F2** (major): a gap, at `other.py:20`, a file outside the diff\n\n"
+        "Same title.\n\n"
+        "Accepted on evidence: line — log\n",
+    )
+    pr = pull(body="Closes #12.\n", reviews=(pass1, pass2))
+    prior = approvals.previous_findings(pr, 2)
+    assert len(prior) == 2
+    assert "Mutants: drop the guard" in prior[0] and "Origin: prior F1 not fixed" in prior[0]
+    assert "Accepted on evidence:" not in prior[1] and "</details>" not in prior[1]
+    assert approvals.mutants_listed(prior) == ["drop the guard"]
+
+    monkeypatch.setattr(approvals, "pull_request", lambda _n: pr)
+    monkeypatch.setattr(approvals, "merge_base", lambda base, head: BASE)
+    monkeypatch.setattr(approvals, "project", lambda: (None, LOOP))
+    assert approvals.main(["brief", "7"]) == 0
+    out = capsys.readouterr().out
+    assert "- Mutants to kill, pass 2: drop the guard\n" in out
+    assert "F1 (reported 2 times)" in out and "F2 (reported 2 times)" in out
+
+    posted: list[Any] = []
+    monkeypatch.setattr(approvals, "diff_lines", lambda _base, _head: {"app.py": [3]})
+    monkeypatch.setattr(approvals, "post_review", lambda n, review: posted.append(review))
+    monkeypatch.setattr(approvals, "hand_over", lambda _n: None)
+    report = tmp_path / "report.md"
+    report.write_text(delta(survivor("drop the guard"), "0 blocker, 1 major, 0 minor"))
+    assert approvals.main(["verdict", "7", str(report)]) == 0 and posted
+
+
+def test_mutants_normalisation_preserves_inline_backticks_and_ignores_code_fences(
+    tmp_path: Path,
+) -> None:
+    text = (
+        "Mutants: `a > b` -> `a >= b`; `foo` -> bar; ` drop the guard `\n"
+        "```\nMutants: fenced mutant\n```\n"
+        "~~~\nMutants: tilde mutant\n~~~\n"
+    )
+    listed = approvals.mutants_listed([text])
+    assert listed == ["`a > b` -> `a >= b`", "`foo` -> bar", "drop the guard"]
+
+    prior, report = tmp_path / "prior.md", tmp_path / "report.md"
+    prior.write_text(
+        "Verifier: claude, pass 2\n\n## Correctness\n\n### F1 (major) app.py:3: x\n\n"
+        "Mutants: `a > b` -> `a >= b`; ` drop the guard `\n"
+    )
+    # wrapping backticks with inner whitespace and inline backticks match on both sides
+    for name in ("` drop the guard `", "drop the guard", "`a > b` -> `a >= b`"):
+        report.write_text(delta(survivor(name), "0 blocker, 1 major, 0 minor"))
+        assert approvals.main(["report", str(report), "--prior", str(prior)]) == 0
+    # a Mutant: line inside a fenced code block does not trigger refusal
+    fenced_finding = (
+        "### F1 (major) app.py:3: real finding\n\n"
+        "Example:\n```\nMutant: not listed\n```\n~~~\nMutant: also not listed\n~~~\n"
+        "Mutant: ` drop the guard `\nBreaks: Acceptance line 1\nOrigin: new\n"
+    )
+    report.write_text(delta(fenced_finding, "0 blocker, 1 major, 0 minor"))
+    assert approvals.main(["report", str(report), "--prior", str(prior)]) == 0

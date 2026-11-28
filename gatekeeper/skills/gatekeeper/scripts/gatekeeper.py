@@ -3065,9 +3065,10 @@ def proofs(
 
 def previous_findings(pull: dict[str, Any], number: int) -> list[str]:
     """The findings pass `number` posted on the PR, each as its comment's text (`verdict` heads it `**Verifier (<family>),
-    pass <n> · <id>** (<severity>): <title>`), the ones on a file outside the diff from the review's body, as their
-    first line. Read from GitHub, so a verifier on any host gets them the way a host one does."""
+    pass <n> · <id>** (<severity>): <title>`), including the body of those on a file outside the diff in the review's
+    body. Read from GitHub, so a verifier on any host gets them the way a host one does."""
     mine = re.compile(rf"\**Verifier \([^)]*\), pass {number} · ")
+    any_pass = re.compile(r"\**Verifier \([^)]*\), pass \d+ · ")
     found = [
         note["body"].strip()
         for thread in (pull.get("reviewThreads") or {}).get("nodes") or []
@@ -3075,11 +3076,33 @@ def previous_findings(pull: dict[str, Any], number: int) -> list[str]:
         if mine.match(note.get("body") or "")
     ]
     for review in (pull.get("reviews") or {}).get("nodes") or []:
-        found += [
-            line.strip()[2:]
-            for line in (review.get("body") or "").splitlines()
-            if line.startswith("- ") and mine.match(line[2:].strip())
-        ]
+        current: list[str] | None = None
+        fence: str | None = None
+        for line in (review.get("body") or "").splitlines():
+            if fence is not None:
+                if current is not None:
+                    current.append(line)
+                if re.match(rf"^[ \t>]*{re.escape(fence[0])}{{{len(fence)},}}[ \t]*$", line):
+                    fence = None
+                continue
+            if opened := re.match(r"^[ \t>]*(`{3,}(?![^\n]*`)|~{3,})", line):
+                fence = opened[1]
+                if current is not None:
+                    current.append(line)
+                continue
+            if line.startswith("- ") and any_pass.match(line[2:].strip()):
+                if current is not None:
+                    found.append("\n".join(current).strip())
+                current = [line.strip()[2:]] if mine.match(line[2:].strip()) else None
+                continue
+            if current is not None:
+                if line.strip() == "</details>" or line.strip().startswith(ACCEPTED):
+                    found.append("\n".join(current).strip())
+                    current = None
+                else:
+                    current.append(line)
+        if current is not None:
+            found.append("\n".join(current).strip())
     return found
 
 
@@ -3087,26 +3110,52 @@ def previous_findings(pull: dict[str, Any], number: int) -> list[str]:
 MUTANTS = re.compile(r"^Mutants:[ \t]*(\S.*?)[ \t]*$", re.MULTILINE)
 
 
+def _unfenced_lines(text: str) -> list[str]:
+    """Lines of `text` outside fenced code blocks (``` or ~~~)."""
+    lines: list[str] = []
+    fence: str | None = None
+    for line in text.splitlines():
+        if fence is not None:
+            if re.match(rf"^[ \t>]*{re.escape(fence[0])}{{{len(fence)},}}[ \t]*$", line):
+                fence = None
+            continue
+        if opened := re.match(r"^[ \t>]*(`{3,}(?![^\n]*`)|~{3,})", line):
+            fence = opened[1]
+            continue
+        lines.append(line)
+    return lines
+
+
+def _mutant(text: str) -> str:
+    """Normalise a mutant name from `Mutants:` or `Mutant:`: strip one pair of wrapping backticks, then whitespace."""
+    name = text.strip()
+    if len(name) >= 2 and name[0] == "`" and name[-1] == "`" and "`" not in name[1:-1]:
+        name = name[1:-1].strip()
+    return name
+
+
 def mutants_listed(texts: list[str]) -> list[str]:
-    """The mutants a pass's findings name on `Mutants: <a>; <b>` lines, each as written, backticks stripped."""
+    """The mutants a pass's findings name on `Mutants: <a>; <b>` lines outside code fences, normalised."""
     return [
-        mutant.strip().strip("`").strip()
+        name
         for text in texts
-        for line in MUTANTS.findall(text)
-        for mutant in line.split(";")
-        if mutant.strip().strip("`").strip()
+        for line in _unfenced_lines(text)
+        if (m := MUTANTS.fullmatch(line))
+        for raw in m[1].split(";")
+        if (name := _mutant(raw))
     ]
 
 
 def check_mutants(report: Path, found: list[tuple[str, ...]], prior: list[str]) -> None:
     """On a delta pass a blocker or major's `Mutant: <name>` must be one the previous pass's findings listed for killing:
     a survivor of a mutant it never named, one the fix round's own tests invited, is a minor. Refused, naming the fix."""
+    allowed = {_mutant(m) for m in prior}
     for name, severity, _path, _at, _title, body in found:
         if severity == "minor":
             continue
-        for line in body.splitlines():
+        for line in _unfenced_lines(body):
             if (said := re.fullmatch(r"Mutant:[ \t]*(\S.*?)[ \t]*", line.strip())) and (
-                said[1].strip("`") not in prior
+                _mutant(said[1]) not in allowed
             ):
                 raise Refused(
                     f"{report}: {name} names the mutant `{said[1]}`, which the previous pass's `Mutants:` lines don't "
