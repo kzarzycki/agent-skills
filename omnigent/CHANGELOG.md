@@ -2,8 +2,6 @@
 
 ## Unreleased
 
-- Raise the `epic-` burst host `max_sessions` cap from 8 to 12 (#3081).
-
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
