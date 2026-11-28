@@ -288,7 +288,7 @@ which installs what its inline header declares. `<browsing>/scripts/browse.py` r
 asked, and screenshots it (worker.md, Report; its docstring has the flags). `scripts/mutate.py` applies
 each mutation patch alone, runs the tests and restores the tree, writing a log stamped with the head: the worker
 runs it before its report and the verifier in review (verifier.md, Mutation-check the new tests; its
-docstring has the log format and exit codes). `<gatekeeper>/scripts/events.py` writes and reads a step's state as a git ref (`emit`, `read`, `wait`, `clear`); the kinds, states, beat intervals and `event.json` fields are in the `gatekeeper` skill's events.md, which a producer or a reader of an event reads first.
+docstring has the log format and exit codes). `scripts/job.py` starts (`start`), inspects (`status`), and stops (`stop`) an agent's long-lived jobs in their own session and process group, recording what it owns (`--record <file>`), holding any `--lock <path>` in a detached guardian until the group and any detached descendants are gone, surviving broken stdout/stderr pipes, and refusing any target listed as `Protected: <target>` (one per line, optional `- ` bullet) in `~/.agents/host.md` (verifier.md, A long or locked run is detached). `<gatekeeper>/scripts/events.py` writes and reads a step's state as a git ref (`emit`, `read`, `wait`, `clear`); the kinds, states, beat intervals and `event.json` fields are in the `gatekeeper` skill's events.md, which a producer or a reader of an event reads first.
 
 **Acceptance checks.** Each scriptable Before merge line of a spec becomes a check committed in
 its PR, so a later change that breaks the example fails a run rather than a reader's memory.
