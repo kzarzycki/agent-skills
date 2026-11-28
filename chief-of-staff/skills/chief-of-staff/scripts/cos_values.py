@@ -132,6 +132,13 @@ def _keys() -> dict[str, Key]:
             (F,),
         ),
         Key(
+            "hosts.orchestration",
+            "str",
+            None,
+            "The orchestration host (where registries, reports and the coordinator checkout live); None: unset",
+            (F,),
+        ),
+        Key(
             "managers",
             "managers",
             [],

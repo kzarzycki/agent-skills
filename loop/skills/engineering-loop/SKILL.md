@@ -725,7 +725,7 @@ verifier, review angles run as native subagents, never as full harness sessions.
 One rule, for every project, every machine and every role, and the only place placement is stated: role files and briefs point here instead of restating it. All loop work runs in the cloud: the lead, the worker and the verifier, whatever the step. A physical host is used only when the step needs that machine: a device, an Apple build, production or a deploy, host-held secrets or a login, or a repo not allowed in the cloud. Work goes, in this order:
 
 1. To a Claude cloud session: the agent the project's `docs/agents/loop.md` names on its `Cloud worker:` line, else `claude-cloud` (Cloud worker), since a cloud session adds only a bridge process to the host. The gate and the verifier run on the same machine as the worker, which shares its checkout and build. The loop.md line `Placement:` sets where the verifier runs: `same machine` (the default when the line is absent), `hosts: <name>, <name>` or `CI`. It replaces the older `Cloud verifier:` and `Verifier hosts:` lines, which keep their meaning where a project still has one; the new line wins. For a host worker the same default means that worker's own host. A worker's machine that can't take the verifier (no Codex login, a PR that needs a Claude verifier) goes to a Codex Cloud thread, then a host.
-2. Else to a host that offers the harness the step needs, under the start's capacity check; with `Cloud worker: none` every run starts here. A `start` in a cloud session without `--host` follows `Placement:`: the first online host it names, and a refusal naming `--host` where it names none, never the host the bridge runs on.
+2. Else to a host that offers the harness the step needs, under the start's capacity check; with `Cloud worker: none` every run starts here. An `agy` (`antigravity-native`) session may run on any agy-capable worker host; on the orchestration host (named in the setup's values file as `hosts.orchestration`) only manager roles may start an `agy` session, and verifiers never start there. Apple-tool host limits and load/`min_mb` capacity guards stay as configured. A `start` in a cloud session without `--host` follows `Placement:`: the first online host it names, and a refusal naming `--host` where it names none, never the host the bridge runs on.
 3. A step that needs a particular machine (a production service, a device, an Apple build, a browser login) stays on that machine, and a run the VM is known not to make goes straight to a host.
 
 On a host, the verifier reviews in the worker's own worktree when lead.md step 7's shared-worktree conditions hold, else in a detached worktree of its own; in the cloud and with `Placement: same machine` it already shares the worker's VM.
@@ -1151,9 +1151,9 @@ that nobody sees) or visible (crash, stale result, usability).
 A fail-fast guard is the cheapest thing that turns a silent wrong answer into a loud
 refusal at the boundary (an assert on the assumption, a raise naming the ceiling) plus a
 `ponytail:` comment. A rejection costs one line in the PR body. A fix that needs a new
-mechanism (a lock, a trap, a baseline format) is a design change: one design note or ADR,
-implemented once, not iterated against the verifier. A finding that contradicts the spec
-may be resolved by correcting the spec.
+mechanism (a lock, a trap, a baseline format), or a finding the brief's repeat count shows reported twice, is a
+design change: one design note or ADR naming the class and the one mechanism that replaces the patches, implemented
+once, not iterated against the verifier (or the `Cap:` exit). A finding that contradicts the spec may be resolved by correcting the spec.
 
 The ledger (loop.md § Ledger) has one line per entry: what, where, the guard if
 any, what would make it matter, and its issue. The lead writes it during triage,

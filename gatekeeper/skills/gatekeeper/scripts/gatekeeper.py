@@ -416,6 +416,7 @@ SCHEMA: dict[str, dict[str, Any]] = {
         "delegate_spec": bool,
         "pack_staleness": Choice(("warn", "refuse")),
         "stalled_after_hours": int,
+        "required_checks": list,
         "rerun_pusher": str,
         "session_field_id": int,
     },
@@ -679,6 +680,12 @@ def typed(section: dict[str, Any], schema: Any, name: str, file: str = "loop.md"
             kind is list and not all(isinstance(item, str) for item in value)
         ):
             raise Refused(f"{file}'s {where} must be {KINDS[kind]}, not {value!r}")
+        elif (
+            key == "required_checks" and name == "loop" and not all(item.strip() for item in value)
+        ):
+            raise Refused(
+                f"{file}'s {where} names a blank check: list check names, or drop the entry"
+            )
         elif kind is str and isinstance(schema, dict) and not value:
             raise Refused(
                 f"{file}'s {where} is empty"
@@ -3063,6 +3070,106 @@ def proofs(
     return found
 
 
+def previous_findings(pull: dict[str, Any], number: int) -> list[str]:
+    """The findings pass `number` posted on the PR, each as its comment's text (`verdict` heads it `**Verifier (<family>),
+    pass <n> · <id>** (<severity>): <title>`), including the body of those on a file outside the diff in the review's
+    body. Read from GitHub, so a verifier on any host gets them the way a host one does."""
+    mine = re.compile(rf"\**Verifier \([^)]*\), pass {number} · ")
+    any_pass = re.compile(r"\**Verifier \([^)]*\), pass \d+ · ")
+    found = [
+        note["body"].strip()
+        for thread in (pull.get("reviewThreads") or {}).get("nodes") or []
+        for note in (thread.get("comments") or {}).get("nodes") or []
+        if mine.match(note.get("body") or "")
+    ]
+    for review in (pull.get("reviews") or {}).get("nodes") or []:
+        current: list[str] | None = None
+        fence: str | None = None
+        for line in (review.get("body") or "").splitlines():
+            if fence is not None:
+                if current is not None:
+                    current.append(line)
+                if re.match(rf"^[ \t>]*{re.escape(fence[0])}{{{len(fence)},}}[ \t]*$", line):
+                    fence = None
+                continue
+            if opened := re.match(r"^[ \t>]*(`{3,}(?![^\n]*`)|~{3,})", line):
+                fence = opened[1]
+                if current is not None:
+                    current.append(line)
+                continue
+            if line.startswith("- ") and any_pass.match(line[2:].strip()):
+                if current is not None:
+                    found.append("\n".join(current).strip())
+                current = [line.strip()[2:]] if mine.match(line[2:].strip()) else None
+                continue
+            if current is not None:
+                if line.strip() == "</details>" or line.strip().startswith(ACCEPTED):
+                    found.append("\n".join(current).strip())
+                    current = None
+                else:
+                    current.append(line)
+        if current is not None:
+            found.append("\n".join(current).strip())
+    return found
+
+
+# a finding's `Mutants:` line, the mutants a fix must kill, which the next delta pass mutates and no others (R2)
+MUTANTS = re.compile(r"^Mutants:[ \t]*(\S.*?)[ \t]*$", re.MULTILINE)
+
+
+def _unfenced_lines(text: str) -> list[str]:
+    """Lines of `text` outside fenced code blocks (``` or ~~~)."""
+    lines: list[str] = []
+    fence: str | None = None
+    for line in text.splitlines():
+        if fence is not None:
+            if re.match(rf"^[ \t>]*{re.escape(fence[0])}{{{len(fence)},}}[ \t]*$", line):
+                fence = None
+            continue
+        if opened := re.match(r"^[ \t>]*(`{3,}(?![^\n]*`)|~{3,})", line):
+            fence = opened[1]
+            continue
+        lines.append(line)
+    return lines
+
+
+def _mutant(text: str) -> str:
+    """Normalise a mutant name from `Mutants:` or `Mutant:`: strip one pair of wrapping backticks, then whitespace."""
+    name = text.strip()
+    if len(name) >= 2 and name[0] == "`" and name[-1] == "`" and "`" not in name[1:-1]:
+        name = name[1:-1].strip()
+    return name
+
+
+def mutants_listed(texts: list[str]) -> list[str]:
+    """The mutants a pass's findings name on `Mutants: <a>; <b>` lines outside code fences, normalised."""
+    return [
+        name
+        for text in texts
+        for line in _unfenced_lines(text)
+        if (m := MUTANTS.fullmatch(line))
+        for raw in m[1].split(";")
+        if (name := _mutant(raw))
+    ]
+
+
+def check_mutants(report: Path, found: list[tuple[str, ...]], prior: list[str]) -> None:
+    """On a delta pass a blocker or major's `Mutant: <name>` must be one the previous pass's findings listed for killing:
+    a survivor of a mutant it never named, one the fix round's own tests invited, is a minor. Refused, naming the fix."""
+    allowed = {_mutant(m) for m in prior}
+    for name, severity, _path, _at, _title, body in found:
+        if severity == "minor":
+            continue
+        for line in _unfenced_lines(body):
+            if (said := re.fullmatch(r"Mutant:[ \t]*(\S.*?)[ \t]*", line.strip())) and (
+                _mutant(said[1]) not in allowed
+            ):
+                raise Refused(
+                    f"{report}: {name} names the mutant `{said[1]}`, which the previous pass's `Mutants:` lines don't "
+                    f"list ({'; '.join(prior) or 'none'}): a new survivor is a minor"
+                )
+
+
 def passes(pull: dict[str, Any]) -> list[tuple[str, int, dict[str, str]]] | str:
     """The verifier's PR reviews in order, each as its commit, pass number and `VERDICT:`/`SATISFIED:`/`Risk:`/`Scope:`/`Logic change:` lines (`Scope:` read from the closing block only,
     since a criteria line may say anything): a body
@@ -3607,7 +3714,7 @@ def waits(
 ) -> list[str]:
     """One line per thing the merge waits for: ran()'s checks (`checks`, when the caller read them), and the owner's go
     (owner_waits)."""
-    return (ran(pull) if checks is None else checks) + owner_waits(pull, issues, loop, pushed)
+    return (ran(pull, loop) if checks is None else checks) + owner_waits(pull, issues, loop, pushed)
 
 
 def opted_out(loop: str | None) -> bool:
@@ -3894,13 +4001,21 @@ def outside(pull: dict[str, Any], loop: str | None) -> str | None:
     )
 
 
-def ran(pull: dict[str, Any]) -> list[str]:
+def listed_checks(loop: str | None) -> set[str]:
+    """The check names `loop.required_checks` lists (#3023): checks that must be green on the head whether or not the
+    forge requires them, since a base with no branch protection or rules (a free plan's 403 reads as none) would
+    otherwise hold a merge on no CI check. The forge's own required checks stay the authority and the list adds to
+    them: a name both name is one check, and the loop's own statuses (OWN) are never listed."""
+    return {str(name) for name in settings(loop).get("required_checks") or ()} - OWN
+
+
+def ran(pull: dict[str, Any], loop: str | None = None) -> list[str]:
     """One line per check the merge waits for on the head: ci()'s lines for the checks the base branch requires but the
     loop's own statuses (OWN), since GitHub merges nothing without them. A base that requires none waits for nothing:
     no aggregate `check`, and no local-ci pass, since the verifier's record is the merge's proof and no gate runs
     between it and the merge (#1872)."""
     # the approvals status is check merge's own output: waiting for it never ends
-    required = required_checks(pull["baseRefName"]) - OWN
+    required = (required_checks(pull["baseRefName"]) - OWN) | listed_checks(loop)
     return ci(f"PR #{pull['number']}", pull, required) if required else []
 
 
@@ -6341,7 +6456,7 @@ def checked(point: str, pull: dict[str, Any]) -> int:
     after = flag(pull, issues, loop) if point == "merge" else [] if found else claim(pull, issues)
     if point == "build" and not found:
         found = owner_record(pull)
-    covered = breakglass_cover(pull, loop, ran(pull)) if point == "merge" else Covered([], [])
+    covered = breakglass_cover(pull, loop, ran(pull, loop)) if point == "merge" else Covered([], [])
     waiting = waits(pull, issues, loop, checks=covered.lines) if point == "merge" else []
     rated = rating(pull, issues, loop) if point == "merge" else None
     if rated is not None:
@@ -7309,7 +7424,7 @@ def landing_run(pr: int | Sequence[int] | None, only: bool = False) -> tuple[int
         )  # before any lock, draft or step: a host that can't run it refuses up front (#2577)
         # the base's rules pick the merge queue, and with it whether a cloud land signs (placed)
         rules = required_checks(base)
-        watched["required"] = set(rules) - OWN
+        watched["required"] = (set(rules) - OWN) | listed_checks(loop)
         # Mergify, like GitHub's queue, merges and signs each PR itself, so a cloud land needs no key for it
         with placed(loop, held_by(loop, rules) != "land"):
             code, again = landing_here(
@@ -7378,7 +7493,7 @@ def landing_here(
     # the base's rules and the policy pick the merge queue (held_by), never a mix of two;
     # `loop:approvals`, `gatekeeper` and `land` are the loop's own statuses (OWN), on the proofs land reads itself
     rules = required_checks(base) if rules is None else rules
-    required = rules - OWN
+    required = (rules - OWN) | listed_checks(loop)
     said, red = red_base(base, loop)
     for line in said:
         print(line)
@@ -7420,8 +7535,10 @@ def landing_here(
             named = unreadied(
                 [{k: v for k, v in pull.items() if k != "verdict"} for pull in named], base, *fresh
             )
+        # the fetched policy's listed checks decide the batch, not the ones read before the lock (#3023)
+        under_lock = (rules - OWN) | listed_checks(fresh[1])
         with placed(fresh[1]):
-            return local_queue(named, base, *fresh, required, only, held, worst)
+            return local_queue(named, base, *fresh, under_lock, only, held, worst)
     finally:
         # a stop from here on waits, blocked, until the lock is released and the handlers are back: raised inside the
         # release it would kill its push and leave the lock. The push runs in a session of its own, since some of its
@@ -8031,7 +8148,7 @@ def unreadied(
     """The named PRs once the policy changed while the land waited for the lock: each draft readied() marked ready that
     `landable` under the new policy would not ready goes back to draft, with a line
     saying why, and is returned as a draft with that verdict, so the batch leaves it out; the rest as they were."""
-    required = required_checks(base) - OWN
+    required = (required_checks(base) - OWN) | listed_checks(loop)
     found = []
     for pull in named:
         if not pull.get("readied"):
@@ -8042,7 +8159,18 @@ def unreadied(
         }
         verdict = landable(draft, tracker, loop, required, named=True)
         if verdict.draft:
-            found.append(pull)
+            # CI started on ready, so the wait follows the fetched policy's required checks, not the ones readied() saw
+            if not required and not pull.get("waiting"):
+                found.append(pull)
+                continue
+            lines = ci(f"PR #{pull['number']}", pull, required) if required else []
+            for line in lines:
+                print(line)  # the wait names the check that holds it, as landable does
+            if required and not lines and not pull.get("waiting"):
+                print(
+                    f"PR #{pull['number']}: CI starts on ready, so its required checks are pending"
+                )
+            found.append({**pull, "waiting": (WAITING, True) if required else None})
             continue
         port("forge").ready(pull["number"], undo=True)
         print(
@@ -10477,7 +10605,7 @@ ORIGIN = re.compile(
     r"Origin:[ \t]*(prior F\d+ not fixed|regression of \S+|present at \S+|new)[ \t]*",
     re.IGNORECASE,
 )
-PATHED = re.compile(r"Path:[ \t]*\S", re.MULTILINE)
+PATHED = re.compile(r"Path:[ \t]*\S", re.IGNORECASE)
 
 
 def check_finding(report: Path, number: int, finding: tuple[str, ...]) -> None:
@@ -10486,7 +10614,8 @@ def check_finding(report: Path, number: int, finding: tuple[str, ...]) -> None:
     name, severity, _path, _at, _title, body = finding
     lines = [line.strip() for line in body.splitlines()]
     origins = [line for line in lines if line.lower().startswith("origin:")]
-    if origins and not ORIGIN.fullmatch(origins[-1]):
+    origin = ORIGIN.fullmatch(origins[-1]) if origins else None
+    if origins and not origin:
         raise Refused(
             f"{report}: {name}: can't read `{origins[-1]}`: write `Origin: prior F<n> not fixed|regression of "
             "<commit>|present at <head>|new`"
@@ -10500,7 +10629,13 @@ def check_finding(report: Path, number: int, finding: tuple[str, ...]) -> None:
             "line: a finding that breaks none of them is a minor (the verifier role, Major)"
         )
     kind = broken[-1][1].lower()
-    if kind == "standing bar" and not PATHED.search(body):
+    unfenced, fenced = [], False
+    for line in lines:  # a `Path:` line counts at the start of a line, outside a code fence
+        if line.startswith(("```", "~~~")):
+            fenced = not fenced
+        elif not fenced:
+            unfenced.append(line)
+    if kind == "standing bar" and not any(PATHED.match(line) for line in unfenced):
         raise Refused(
             f"{report}: {name} breaks a standing bar with no `Path: <input, steps, impact>` line: without a concrete "
             "path it is a minor"
@@ -10510,7 +10645,7 @@ def check_finding(report: Path, number: int, finding: tuple[str, ...]) -> None:
             raise Refused(
                 f"{report}: {name} is a {severity} on a delta pass with no `Origin:` line"
             )
-        if origins[-1].lower().startswith("origin: present at") and kind != "acceptance":
+        if origin and origin[1].lower().startswith("present at") and kind != "acceptance":
             raise Refused(
                 f"{report}: {name} `{origins[-1]}` breaks no Acceptance line: a finding present at an earlier head "
                 "is a minor"
@@ -10609,6 +10744,7 @@ def accepted(lines: list[str], report: Path) -> list[tuple[str, str]]:
 
 def parse_report(
     report: Path,
+    prior_mutants: list[str] | None = None,
 ) -> tuple[str, str, list[tuple[str, str, str, str, str, str]], list[str], str]:
     """A verifier report as `verdict` posts it: its review heading, the head it reviewed, its findings, its closing
     `VERDICT:`, `SATISFIED:`, `Risk:` and any `Logic change:`, `Scope:` and `Rerun:` lines (the last two read after
@@ -10656,6 +10792,8 @@ def parse_report(
     for one in found:
         check_finding(report, int(passes[-1][2]), one)
     check_siblings(report, found, lines)
+    if prior_mutants is not None:
+        check_mutants(report, found, prior_mutants)
     # the criteria come from the spec before the worker's evidence, so its framing can't narrow the review
     if not criteria(text):
         raise Refused(
@@ -10732,9 +10870,10 @@ def parse_report(
     return heading, heads[-1].lower(), found, closing, qualifier
 
 
-def report_check(report: Path) -> int:
-    """Check a verifier report the way `verdict` reads it, posting nothing, so the verifier fixes it before replying."""
-    parse_report(report)
+def report_check(report: Path, prior: Path | None = None) -> int:
+    """Check a verifier report the way `verdict` reads it, posting nothing, so the verifier fixes it before replying.
+    With `prior`, the previous pass's report, a delta pass's mutants are checked against its `Mutants:` lines."""
+    parse_report(report, mutants_listed([read(prior)]) if prior else None)
     print(f"{report} reads as a verdict")
     return 0
 
@@ -10793,7 +10932,10 @@ def verdict(pr: int, report: Path) -> int:
     line of the diff when its line is outside it, in the review's body when its file is."""
     heading, head, found, closing, qualifier = parse_report(report)
     denied(report.read_text())  # before any read of GitHub, not only at the post
-    diff = diff_lines(pull_request(pr)["baseRefOid"], head)
+    pull = pull_request(pr)
+    if (number := int(PASS.fullmatch(heading)[2])) > 1:  # type: ignore[index]
+        check_mutants(report, found, mutants_listed(previous_findings(pull, number - 1)))
+    diff = diff_lines(pull["baseRefOid"], head)
     comments, outside = [], []
     for name, severity, path, line, title, body in found:
         said = f"**{heading} · {name}** ({severity}): {title}"
@@ -14603,6 +14745,11 @@ def main(argv: list[str]) -> int:
     )
     reading.add_argument("report", type=Path)
     reading.add_argument("--json", action="store_true")
+    reading.add_argument(
+        "--prior",
+        type=Path,
+        help="the previous pass's report, whose `Mutants:` lines a delta pass may name",
+    )
     recording = records.add_parser(
         "checks",
         help="Record or read the gate's pass on a head (`local-ci`).",
@@ -14761,7 +14908,7 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         if refuses_stale():
             return 1
     if args.command == "report":  # reads a local file only, so no remote needs choosing
-        return report_json(args.report) if args.json else report_check(args.report)
+        return report_json(args.report) if args.json else report_check(args.report, args.prior)
     if args.command == "affected-tests":
         if args.local:
             os.environ[LOCAL_VAR] = "1"
