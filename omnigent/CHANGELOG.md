@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.1.42 - 2026-11-28
+
+- Raise the `epic-` burst host `max_sessions` cap from 8 to 12 (#3081).
+
 ## 0.1.41 - 2026-11-28
 
 - A burst box's `max_sessions` counts only sessions with a turn running or queued, so finished idle sessions no longer hold a slot, and the `epic-` row's `max_sessions` is 8 (#3048)
