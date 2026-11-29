@@ -972,6 +972,14 @@ or the owner's private network.
   scope of its own. Limits given on the scope cap each step alone; `systemctl --user set-property loop-heavy.slice
   CPUQuota=… MemoryMax=…` caps all of them together. A database server's backend runs in the server's own cgroup,
   so wrapping its client caps only the client.
+- **Long-lived processes go through `scripts/job.py`.** Every long-lived process any role
+  starts (a gate, repro, e2e or proof run, a log stream, a fake service, a build under a
+  host lock) starts through `scripts/job.py start` and stops through `scripts/job.py stop
+  --record`, never a hand-written `setsid`, `nohup`, or backgrounded shell: it records
+  what it owns beside the log, holds any lock in a detached guardian until the whole
+  process group and its detached descendants are gone, and refuses protected targets named
+  in `~/.agents/host.md` or unrecorded PIDs. See verifier.md, A long or locked run is
+  detached, for the full command line.
 - **Independent verification.** The verifier is a fresh session, never the author's. It
   is of the other model family when that family is installed, within quota and the
   backend can start it (native starts only its own harness's subagents; Omnigent starts

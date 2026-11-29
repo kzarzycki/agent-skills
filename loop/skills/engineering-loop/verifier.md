@@ -86,13 +86,12 @@ yourself, keeping standards and spec as separate axes.
     `--url <the report path>`.
   - the helper exits 0 whatever happens to the push, so it never changes the pass. A lead with no event reads the
     report as before.
-- **A long or locked run is detached.** This is every role's rule for a long run, worker's
-  and lead's too. A gate, repro or e2e run that may wait on a lock
+- **A long or locked run is detached.** The command recipe for SKILL.md, Long-lived processes go through `scripts/job.py`: a gate, repro or e2e run that may wait on a lock
   or a queue, or outlast one tool call, starts detached (in its own session and process group) through `scripts/job.py` with its record, pid, output and exit code
   in files: `python3 <this skill's folder>/scripts/job.py start --record <record> --log <log> --pid-file <pid> --lock <lock> --on-exit 'python3 <orchestrating-agents>/scripts/omnigent_agent.py wait-for --log <log> --pid $(cat <pid>) --notify' -- <cmd>`
   (a build, test or mutation `<cmd>` on a host is `uv run <gatekeeper>/scripts/approvals.py heavy <cmd>`,
   so it runs under the host's heavy wrapper: SKILL.md, One heavy gate per host slot;
-  `scripts/job.py` runs on Linux and macOS with no `setsid` command, holds the lock in a detached guardian until every process of the job's group and any detached descendants are gone (on Linux, via `PR_SET_CHILD_SUBREAPER` even if a descendant clears its environment; on macOS, without an unprivileged subreaper, a descendant that leaves the process group, clears `AGENT_JOB_ID`, and outlives its parent cannot be tracked), survives a broken stdout/stderr pipe, refuses targets listed as `Protected: <target>` in `~/.agents/host.md` and stale records whose PGID was reused, and stops the job cleanly with `python3 <this skill's folder>/scripts/job.py stop --record <record>`; the `run <pid>` line marks where this
+  `scripts/job.py` runs on Linux and macOS with no `setsid` command, survives a broken stdout/stderr pipe, refuses stale records whose PGID was reused, and stops the job cleanly with `python3 <this skill's folder>/scripts/job.py stop --record <record>`; on Linux the guardian uses `PR_SET_CHILD_SUBREAPER` so even a detached descendant that clears its environment stays tracked, while on macOS without an unprivileged subreaper a descendant that leaves the process group, clears `AGENT_JOB_ID`, and outlives its parent cannot be tracked; the `run <pid>` line marks where this
   run's log starts, so `wait-for --pid` never takes a previous run's `exit` line from a reused
   log path; `lock` and `locked` bracket the wait on the lock, so `wait-for` reads a run still queued behind another's gate as waiting, not as out of budget: its own budget starts at `locked`, and past 2 hours of waiting it ends "gave up waiting on the gate lock", which is no verdict on the change, so report the check as not yet run; `--on-exit` tells the session in `$LOOP_NOTIFY`, when set, how it ended),
   and is waited on with one wake: one `omnigent_agent.py wait-for --log <log> --pid <pid> --budget <the run's
@@ -140,7 +139,7 @@ yourself, keeping standards and spec as separate axes.
   `tmp/loop/`), and the report cites that file by path and says what it shows, without the
   values. When the sandbox can't reach the instance or its log, say so.
 - **Run loop.md § Verifier checklist**, when it has one, and try the edge inputs (empty, missing, malformed, duplicate, oversized) of any parser or settings loader the change touches: earlier passes' misses cluster there.
-- **Long-lived processes go through the helper.** Every long-lived process the change starts goes through `scripts/job.py` (`start`), and is stopped through it (`stop`).
+- **Long-lived processes go through the helper.** Every long-lived process the change starts goes through `scripts/job.py` (`start`) and is stopped through it (`stop --record`), per SKILL.md, Long-lived processes go through `scripts/job.py`.
 - **Mutation-check the new tests.** Undo each production change the spec adds on its own
   (one condition, branch or value), never the whole diff at once, since a whole-patch revert
   fails the tests for the wrong reason (a flag gone) and hides a change no test covers. Edit
