@@ -91,4 +91,8 @@ risk:
     - CODEOWNERS
     - docs/agents/loop.md
     - docs/agents/gatekeeper.md
+
+verifier:
+  # Other-family verifiers are unavailable until 2026-11-30 06:00 UTC; the owner approved same-family verdicts for that window, and this field takes a date only.
+  same_family_until: "2026-11-30"
 ```
