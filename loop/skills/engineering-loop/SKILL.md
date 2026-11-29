@@ -288,7 +288,7 @@ which installs what its inline header declares. `<browsing>/scripts/browse.py` r
 asked, and screenshots it (worker.md, Report; its docstring has the flags). `scripts/mutate.py` applies
 each mutation patch alone, runs the tests and restores the tree, writing a log stamped with the head: the worker
 runs it before its report and the verifier in review (verifier.md, Mutation-check the new tests; its
-docstring has the log format and exit codes). `<gatekeeper>/scripts/events.py` writes and reads a step's state as a git ref (`emit`, `read`, `wait`, `clear`); the kinds, states, beat intervals and `event.json` fields are in the `gatekeeper` skill's events.md, which a producer or a reader of an event reads first.
+docstring has the log format and exit codes). `scripts/job.py` starts (`start`), inspects (`status`), and stops (`stop`) an agent's long-lived jobs in their own session and process group, recording what it owns (`--record <file>`), holding any `--lock <path>` in a detached guardian until the group and any detached descendants are gone, surviving broken stdout/stderr pipes, and refusing any target listed as `Protected: <target>` (one per line, optional `- ` bullet) in `~/.agents/host.md` (verifier.md, A long or locked run is detached). `<gatekeeper>/scripts/events.py` writes and reads a step's state as a git ref (`emit`, `read`, `wait`, `clear`); the kinds, states, beat intervals and `event.json` fields are in the `gatekeeper` skill's events.md, which a producer or a reader of an event reads first.
 
 **Acceptance checks.** Each scriptable Before merge line of a spec becomes a check committed in
 its PR, so a later change that breaks the example fails a run rather than a reader's memory.
@@ -966,12 +966,26 @@ or the owner's private network.
   one line in `${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host`, a `heavy_wrapper = <prefix>` line (`key = value` lines, so later host settings share the file), a command prefix (`systemd-run --user
   --scope --quiet --slice=loop-heavy.slice -p CPUQuota=400% -p MemoryMax=6G --`), and every heavy step then runs under
   it: each gate step of `local-ci` and `land`, the `pre_land` check, `mutate.py`'s test runs, and any command run as
-  `uv run <gatekeeper>/scripts/approvals.py heavy <cmd>`. Without the file every step runs as before; a prefix
+  `uv run <gatekeeper>/scripts/approvals.py heavy <cmd>` (which also takes a host gate slot, exports
+  `LOOP_GATE_SLOT_HELD` so nested `heavy` calls reuse it, and holds the slot until the command's process group exits via
+  `scripts/job.py`). The same host config also supports `orchestration_host = true` (makes `heavy` and `heavy --check`
+  refuse with `machine_exit` unless `--override <reason>` is passed and logged), `max_load_1m` (waits while 1-minute
+  load exceeds the ceiling), `min_available_mb` and `max_swap_used_mb` (gates a second concurrent job when another slot
+  is held, never holding back a single job on an idle host), and `load_wait_seconds` (bounds the wait, freeing the slot
+  and exiting with `machine_exit`). Without the file every step runs as before; a prefix
   that can't run (its command not on `PATH`, or `<prefix> true` failing) prints one line and runs the step unwrapped,
   so the gate never fails for it, and a wrapped step carries `LOOP_HEAVY_WRAPPED=1`, so a heavy call under it adds no
   scope of its own. Limits given on the scope cap each step alone; `systemctl --user set-property loop-heavy.slice
   CPUQuota=… MemoryMax=…` caps all of them together. A database server's backend runs in the server's own cgroup,
   so wrapping its client caps only the client.
+- **Long-lived processes go through `scripts/job.py`.** Every long-lived process any role
+  starts (a gate, repro, e2e or proof run, a log stream, a fake service, a build under a
+  host lock) starts through `scripts/job.py start` and stops through `scripts/job.py stop
+  --record`, never a hand-written `setsid`, `nohup`, or backgrounded shell: it records
+  what it owns beside the log, holds any lock in a detached guardian until the whole
+  process group and its detached descendants are gone, and refuses protected targets named
+  in `~/.agents/host.md` or unrecorded PIDs. See verifier.md, A long or locked run is
+  detached, for the full command line.
 - **Independent verification.** The verifier is a fresh session, never the author's. It
   is of the other model family when that family is installed, within quota and the
   backend can start it (native starts only its own harness's subagents; Omnigent starts
