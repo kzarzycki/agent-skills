@@ -6860,6 +6860,7 @@ def gate_outcome(pr: int, end: float, since: float | None = None) -> tuple[int, 
 BLIPS = (Fail, KeyError, TypeError, ValueError)
 QUESTION = re.compile(r"\s*## Verifier question\b")
 SATISFIED = re.compile(r"^SATISFIED:\s*(\S+)", re.MULTILINE)
+WAITING = re.compile(r"^Waiting:\s*(.+)\s+until\s+(\S+)\s*$", re.MULTILINE)
 
 
 def verdict_outcome(
@@ -6911,7 +6912,9 @@ def pr_stall(facts: dict, threshold: float, now: float) -> tuple[float, str | No
     """``(moved, line)``: when the open PR ``facts`` describes last moved toward landing, and a line when that is
     ``threshold`` seconds or more ago (it is stalled), else None. Moving is a push (a commit, a force-push, a draft marked ready, the PR opened), a verifier report (a
     comment or review with a ``SATISFIED:`` line), a go (a green ``owner`` or ``land`` status) or a merge-queue step
-    (``loop:queued``/``loop:dequeued`` added or removed, a queue status or check run). ``moved`` is the newest of these,
+    (``loop:queued``/``loop:dequeued`` added or removed, a queue status or check run). A comment or review line
+    ``Waiting: <what> until <ISO-8601 UTC time>`` declares a wait: the newest such line counts as moved at its time
+    (holding the PR while future) and names ``a declared wait expired: <what>`` once past. ``moved`` is the newest of these,
     which names the stall; the line names the blockers found: a red required check, a conflict, a verdict without a go
     (or a fix round asked with no push since), a card waiting (a loop event on the PR's branch at ``needs-owner``, a
     verifier question newer than the last push). ``facts`` holds GitHub's own records: ``pr`` (the pull, with
@@ -6930,6 +6933,9 @@ def pr_stall(facts: dict, threshold: float, now: float) -> tuple[float, str | No
         facts.get("seen_at") or 0.0,
     ]
     verdicts: list[tuple[float, str, str]] = []  # (when, word, url) of a report naming the head
+    waits: list[
+        tuple[float, int, float, str]
+    ] = []  # (posted, order, until, what) of a declared wait
     reported, questions, queued = [], [], []
     for e in facts["timeline"]:
         kind = e.get("event")
@@ -6956,6 +6962,12 @@ def pr_stall(facts: dict, threshold: float, now: float) -> tuple[float, str | No
                 }
                 if head in heads:
                     verdicts.append((stamp(when), found[1].lower(), e.get("html_url") or ""))
+            for m in WAITING.finditer(body):
+                try:
+                    until = stamp(m[2])
+                except ValueError:
+                    continue
+                waits.append((stamp(when), len(waits), until, m[1].strip()))
     newest: dict[
         str, dict
     ] = {}  # GitHub lists a head's statuses newest first: a later one supersedes
@@ -6972,7 +6984,8 @@ def pr_stall(facts: dict, threshold: float, now: float) -> tuple[float, str | No
     for c in facts["checks"]:
         if QUEUE_CHECK.search(str(c.get("name"))):
             queued += [stamp(c[k]) for k in ("started_at", "completed_at") if c.get(k)]
-    moved = max([*pushed, *reported, *goes, *queued])
+    wait = max(waits) if waits else None
+    moved = max([*pushed, *reported, *goes, *queued, *([wait[2]] if wait else [])])
     if now - moved < threshold or queue_holds(pr, facts["checks"], facts["statuses"]):
         return (
             moved,
@@ -7016,6 +7029,8 @@ def pr_stall(facts: dict, threshold: float, now: float) -> tuple[float, str | No
     cards += [f"a verifier question: {url}" for when, url in questions if when > last_push]
     if cards:
         blockers.append(f"a card waiting: {'; '.join(cards)}")
+    if wait and wait[2] <= now and wait[2] == moved:
+        blockers.append(f"a declared wait expired: {wait[3]}")
     what = "; ".join(blockers) or "none found on GitHub"
     title = f" {pr.get('title') or ''}".rstrip()
     return moved, (
