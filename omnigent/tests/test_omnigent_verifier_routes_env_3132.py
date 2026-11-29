@@ -469,7 +469,9 @@ def test_host_config_loaders_agree_on_bare_empty_and_unset_home(
 ) -> None:
     """PR #3134 F3: gatekeeper and omnigent_agent share identical host_config_path, bare-line skipping,
     and empty `verifier_routes =` refusal."""
-    write_host_config(tmp_path, monkeypatch, "verifier_routes\n= ignored\nverifier_routes_off = gemini\n")
+    write_host_config(
+        tmp_path, monkeypatch, "verifier_routes\n= ignored\nverifier_routes_off = gemini\n"
+    )
     assert approvals.host_config() == omnigent_agent.host_config()
     assert approvals.verifier_routes_config() == (list(approvals.VERIFIER_ROUTES), {"gemini"})
     assert omnigent_agent.verifier_routes_config() == (None, {"gemini"})

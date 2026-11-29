@@ -414,7 +414,9 @@ def test_bare_or_empty_verifier_routes_in_host_config_cannot_bypass_when_unavail
     # HOME unset falls back to Path.home(), matching omnigent_agent.host_config_path()
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.delenv("HOME", raising=False)
-    assert approvals.host_config_path() == str(Path.home() / ".config" / "engineering-loop" / "host")
+    assert approvals.host_config_path() == str(
+        Path.home() / ".config" / "engineering-loop" / "host"
+    )
 
 
 @pytest.mark.parametrize(
@@ -465,7 +467,9 @@ def test_when_unavailable_refuses_conflicting_or_incomplete_verdicts_in_same_pas
         }
 
     # Conflicting pass: one verdict shows codex=available, the other shows codex=off -> refused naming codex
-    r_avail = review("claude, same-family", "Routes: codex=available; gemini=off; claude=selected\n")
+    r_avail = review(
+        "claude, same-family", "Routes: codex=available; gemini=off; claude=selected\n"
+    )
     r_off = review("unknown", "Routes: codex=off; gemini=off; claude=selected\n")
     pr_conflict = pull(reviews=(r_avail, r_off), labels=("approved:merge",), body=body)
     refusal = approvals.same_family(

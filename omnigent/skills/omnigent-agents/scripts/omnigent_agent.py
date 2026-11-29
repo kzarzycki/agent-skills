@@ -14914,10 +14914,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     raise Fail(again)
         if verifier and args.verifier_route != "codex" and not positional_agent_route:
             apply_route(args, allow_local_gemini=not (explicit_route or env_var_route))
-            if (
-                args.verifier_route == "gemini"
-                and not model_for(GEMINI_AGENT, args.model)[0]
-            ):
+            if args.verifier_route == "gemini" and not model_for(GEMINI_AGENT, args.model)[0]:
                 with contextlib.suppress(Fail):
                     listed = og.models(GEMINI_AGENT, og.host(args.host) if args.host else None)
                     args.model = next((m for m in listed if model_effort(m)), None)
