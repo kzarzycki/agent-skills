@@ -50,10 +50,27 @@ GATE_CONFIG = (
     "tools/affected_tests.py",
 )
 PRIORITY = {"P0": "blocker", "P1": "major", "P2": "minor", "P3": "minor"}
+BRIEF_DOC = Path(__file__).resolve().parents[1] / "one-shot-verifier.md"
 
 
 class Refused(Exception):
     pass
+
+
+def verifier_brief(doc: Path = BRIEF_DOC) -> str:
+    """The verifier brief and answer JSON schema from `one-shot-verifier.md` (`## The brief`), one source of truth."""
+    try:
+        text = doc.read_text()
+    except OSError as exc:
+        raise Refused(f"cannot read verifier brief {doc.name}: {exc}") from None
+    marker = "\n## The brief\n"
+    padded = "\n" + text
+    if marker not in padded:
+        raise Refused(f"{doc.name} has no `## The brief` section")
+    section = padded.split(marker, 1)[1].split("\n## ", 1)[0].strip()
+    if not section or "```json" not in section:
+        raise Refused(f"{doc.name} `## The brief` is missing the brief or JSON schema")
+    return section
 
 
 def build_inputs(policy: str) -> list[str]:
@@ -168,10 +185,12 @@ def bundle(
     max_diff_bytes: int = 200_000,
     base: str | None = None,
     max_part_bytes: int = 20_000,
+    brief: str | None = None,
 ) -> str:
     """`gate` is (trusted_gate's exit, its record text, run_gate's raw output); `paths` is changed_paths' list."""
     if gate[0] != 0:
         raise Refused(f"no gate record on {head} (gate-record exit {gate[0]}): {gate[1]}")
+    brief_text = verifier_brief() if brief is None else brief.strip()
     shown, cuts = cut("diff", diff, max_diff_bytes)
     if not gate[2].strip():
         raise Refused("no raw gate output for the head: the bundle needs the gate's own log")
@@ -199,6 +218,7 @@ def bundle(
         f"# Review bundle for head {head}",
         f"Scope: {'delta since ' + base if base else 'full change'}",
     ]
+    out += ["", "## Brief", brief_text]
     out += [
         "",
         "## Cuts",
