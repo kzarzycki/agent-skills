@@ -3032,7 +3032,7 @@ def proofs(
         found += linked(pull, issues, loop)
     if not unowed(pull, loop, revert, waived):
         verdicts = passes(pull)
-        found += (unreviewed := reviewed(where, pull, loop, verdicts))
+        found += (unreviewed := reviewed(where, pull, loop, verdicts, issues))
         if not unreviewed and (why := same_family(pull, issues, loop, verdicts)):
             found.append(f"{where}: {why}")
         # only on a verdict that would land, since the verifier's pass is one of the two proofs it reads
@@ -3177,6 +3177,10 @@ def passes(pull: dict[str, Any]) -> list[tuple[str, int, dict[str, str]]] | str:
             int(PASS.match(review["body"])[2]),
             {
                 "Family": PASS.match(review["body"])[1],
+                # the findings' ids and when the review was posted, which a later spec approval that closes them reads
+                # (closing)
+                "Findings": " ".join(finding_ids(review)),
+                "At": review.get("submittedAt") or "",
                 **{
                     key.strip(): value.strip()
                     for key, _, value in (
@@ -3211,6 +3215,98 @@ def passes(pull: dict[str, Any]) -> list[tuple[str, int, dict[str, str]]] | str:
     ]
     keys = [(commit, number, kin(lines["Family"])) for commit, number, lines in read]
     return [entry for i, entry in enumerate(read) if keys[i] not in keys[i + 1 :]]
+
+
+# a finding as verdict() posts it, in an inline comment or, outside the diff, in the review's body:
+# `**<heading> · <id>** (<severity>): <title>`
+FOUND = re.compile(r" · (\S+)\*\* \((?:blocker|major|minor)\)")
+
+
+def finding_ids(review: dict[str, Any]) -> list[str]:
+    """The ids of the findings a verifier review posts (verdict): in its inline comments, and in its body for a file
+    outside the diff. Read from the review as GitHub returns it, since the body alone holds none of the inline ones."""
+    texts = [
+        review.get("body") or "",
+        *(c["body"] for c in (review.get("comments") or {}).get("nodes", [])),
+    ]
+    return [found[1] for text in texts for found in FOUND.finditer(text)]
+
+
+# a spec approval's `Closes:` clause: `<id>[, <id>...] of the pass-<n> verdict on <sha>`, several joined by `;`
+CLOSES = re.compile(
+    r"(.+?)\s+of\s+the\s+pass-(\d+)\s+verdict\s+on\s+([0-9a-f]{7,40})\b", re.IGNORECASE
+)
+
+
+def closes(record: dict[str, str]) -> list[tuple[str, int, str]]:
+    """The (finding id, pass number, commit) triples an `Approved: spec` record's `Closes:` line names."""
+    found = []
+    for clause in record.get("closes", "").split(";"):
+        if match := CLOSES.fullmatch(clause.strip().rstrip(".")):
+            ids = [word for word in re.split(r"[\s,]+", match[1]) if word.lower() != "and"]
+            found += [(word, int(match[2]), match[3].lower()) for word in ids]
+    return found
+
+
+def closing(
+    where: str,
+    pull: dict[str, Any],
+    issues: list[dict[str, Any]],
+    loop: str | None,
+    number: int,
+    head: str,
+    lines: dict[str, str],
+    shared: set[str] = frozenset(),  # type: ignore[assignment]
+) -> bool:
+    """Whether a verdict that is not satisfied (pass `number` on `head`) has only findings a spec approval closes: each
+    named by the `Closes:` line of an owner's record (or the delegate's, where delegated() lets it count) of a spec
+    linked to the PR, a record of the spec's current text, posted after the verdict by an account that counts
+    (trusted: the one running this or a writer), since the `By:` line is only what the comment says. A finding id two
+    verdicts of the pass share (`shared`) is never closed. The verdict's findings must add up to
+    its counts, and a verdict naming a run never made stays open. Prints each finding with the approval that closed it."""
+    ids = lines.get("Findings", "").split()
+    pair = counts(lines)
+    minor = re.search(r"(\d+)\s+minors?\b", lines.get("VERDICT", ""))
+    if not ids or pair is None or "Not run" in lines or not lines.get("At"):
+        return False
+    if shared & set(
+        ids
+    ):  # an id two verifiers of one pass both used: the approval cannot say which it closes
+        return False
+    if len(ids) != sum(pair) + int(minor[1] if minor else 0):
+        return False
+    said: dict[str, str] = {}
+    for issue in issues:
+        holder = spec_holder(issue)
+        for note in notes(issue):
+            record = parsed(note["body"], "spec")
+            if (
+                record is None
+                or not trusted(
+                    pull, note, author=False
+                )  # the comment's own author, not the `By:` it claims
+                or record.get("spec") not in versions(holder)
+                or (note.get("createdAt") or "")
+                <= lines["At"]  # ISO 8601 in UTC, so it orders as text
+                or not (
+                    record.get("by") == "owner"
+                    or (record.get("by") == DELEGATE and delegated(pull, loop) is None)
+                )
+            ):
+                continue
+            for found, nth, commit in closes(record):
+                if nth == number and head.startswith(commit):
+                    said.setdefault(
+                        found,
+                        f"{record['by']}'s spec approval on #{issue['number']} ({note['createdAt']})",
+                    )
+    if not all(found in said for found in ids):
+        return False
+    for found in ids:
+        print(
+            f"{where}: {found} of the pass-{number} verdict on {head} is closed by {said[found]}: no new pass"
+        )
+    return True
 
 
 def kin(family: str) -> str:
@@ -3484,6 +3580,36 @@ def held(lines: dict[str, str]) -> bool:
     return lines.get("SATISFIED", "").lower().split()[:1] == ["yes"] and counts(lines) == (0, 0)
 
 
+def over_cap(pull: dict[str, Any], number: int, loop: str | None) -> str | None:
+    """Why pass `number` may not start: past the cap's one pass (the lead's fix-the-open-items option), it needs the lead's
+    `Cap: #<issue>` line in the PR body (the issue the follow-up or the owner's exception lives in), else it runs on."""
+    if number <= cap(loop) + 1 or CAP_DECISION.search(QUOTED.sub("", pull.get("body") or "")):
+        return None
+    return (
+        f"pass {number} is past the cap ({cap(loop)}) plus its one scoped pass: the PR body needs a `Cap: #<issue>` line "
+        "(the follow-up for the open findings, or the owner's exception), else park or close it (SKILL.md, The cap)"
+    )
+
+
+# a blocker or major's sibling the verifier didn't run (the verifier role, Siblings): `Sibling: <case>: not run`
+UNRUN_SIBLING = re.compile(r"^Siblings?:(?:.*:)?\s*[`*_]*not run\b[^:]*$", re.IGNORECASE)
+
+
+def check_siblings(report: Path, found: list[tuple[str, ...]], lines: list[str]) -> None:
+    """A blocker or major with a sibling `not run` is refused unless the report's `Budget:` line says why the pass
+    stopped short, since a class left unchecked costs the next pass a case."""
+    if any(re.match(r"Budget:[ \t]*\S", line) for line in lines):
+        return
+    for name, severity, _path, _at, _title, body in found:
+        if severity != "minor" and any(
+            UNRUN_SIBLING.match(line.strip()) for line in body.splitlines()
+        ):
+            raise Refused(
+                f"{report}: {name} is a {severity} with a sibling `not run`: run it before the verdict, or say on a "
+                "`Budget: <why>` line why the pass stopped (the verifier role, Siblings)"
+            )
+
+
 def cap(loop: str | None) -> int:
     """The project's cap: gatekeeper.md's `cap` setting, else this skill's SKILL.md's default."""
     if (own := settings(loop).get("cap")) is not None:
@@ -3502,6 +3628,7 @@ def reviewed(
     pull: dict[str, Any],
     loop: str | None,
     verdicts: list[tuple[str, int, dict[str, str]]] | str | None = None,
+    issues: list[dict[str, Any]] | None = None,
 ) -> list[str]:
     """One line per reason the verifier's PR reviews (passes) let nothing land: the newest pass is not on the head,
     since every commit after a verdict needs one of its own, unless the head carries that commit's proofs (carried: on
@@ -3511,7 +3638,9 @@ def reviewed(
     verifiers share one, and a later pass on the same commit supersedes an earlier one) is not satisfied, or has a
     blocker or a major open; majors or minors with no blocker at the cap or later pass once the PR body records the
     lead's decision (CAP_DECISION). A triage or comment is no verdict. An allow-listed bot's lock- or manifest-only PR
-    needs none (exempt). `verdicts` is passes()'s, when the caller has read it."""
+    needs none (exempt). A verdict that is not satisfied lands when a spec approval newer than it closes each of its
+    findings by name (closing): the spec was missing a line and the code is right, so no new pass runs.
+    `verdicts` is passes()'s, when the caller has read it; `issues` the PR's linked ones, which hold those approvals."""
     verdicts = passes(pull) if verdicts is None else verdicts
     if isinstance(verdicts, str):
         return [f"{where} {verdicts}"]
@@ -3549,6 +3678,14 @@ def reviewed(
             " every commit after a verdict needs a verdict of its own"
         )
     if decided:
+        return found
+    # a not-satisfied verdict whose every finding a newer spec approval names lands without another pass
+    ids = [word for lines in same for word in lines.get("Findings", "").split()]
+    shared = {word for word in ids if ids.count(word) > 1}
+    if issues and all(
+        held(lines) or closing(where, pull, issues, loop, last, head, lines, shared)
+        for lines in same
+    ):
         return found
     if any(lines["SATISFIED"].lower().split()[:1] != ["yes"] for lines in same):
         found.append(f"{where}: a verifier review on {head} is not satisfied: fix and verify again")
@@ -10345,14 +10482,19 @@ def archive_workers(number: int) -> None:
     print(f"PR #{number}: finishing its worker sessions in the background, log {log.name}")
 
 
-def approve(point: str, number: int, seen: str | None = None, by: str = "owner") -> int:
+def approve(
+    point: str, number: int, seen: str | None = None, by: str = "owner", closing: str | None = None
+) -> int:
     """Record the owner's approval of the issue's current spec or plan, on their word: the record, the label, and
     `needs-owner` removed. Every earlier record of the point is superseded and minimized. With `seen`, the version
     the owner's label was checked against (adopted), an edit since is refused: the label never covered it. With `by`
     `delegate`, the delegated approver's, under the owner's delegation: refused unless the policy on origin's default
     branch sets `loop.delegate: all`, its record opening with VOICED's line so a reader tells it from the owner's; the
     gate counts it as delegated() says. `loop.delegate_spec: false` there refuses it too, keeping the spec and plan
-    the owner's."""
+    the owner's. With `closing` (a spec's `--closes`), the record also names the verdict findings this approval closes
+    (`F1 of the pass-2 verdict on <sha>`), which `check merge` reads (closing) in place of a new verifier pass."""
+    if closing and point != "spec":
+        raise Refused("--closes belongs to `approve spec`: a plan closes no verdict finding")
     if by == DELEGATE:
         loop = project()[1]
         if delegation(loop) != "all":
@@ -10375,7 +10517,7 @@ def approve(point: str, number: int, seen: str | None = None, by: str = "owner")
         raise Refused(
             f"#{number}: the {point} was edited after the owner's `approved:{point}`: the owner adds it again"
         )
-    record = f"{point.capitalize()}: {value}\n"
+    record = f"{point.capitalize()}: {value}\n" + (f"Closes: {closing}\n" if closing else "")
     earlier = [
         (note, found) for note in notes(issue) if (found := parsed(note["body"], point)) is not None
     ]
@@ -10645,6 +10787,7 @@ def parse_report(
         )
     for one in found:
         check_finding(report, int(passes[-1][2]), one)
+    check_siblings(report, found, lines)
     if prior_mutants is not None:
         check_mutants(report, found, prior_mutants)
     # the criteria come from the spec before the worker's evidence, so its framing can't narrow the review
@@ -13325,6 +13468,93 @@ def mergify_rendered(policy: str | None) -> str:
     return text
 
 
+# the host command that writes what a cloud session's proxy refuses it (#3053)
+WRITE_PENDING = "`approvals.py write-pending` on the host that lands"
+# the verifier's event, which cloud_verifier.py writes and a cloud session can only push as a branch
+PENDING_EVENTS = ("verifier",)
+
+
+def gate_refused(why: str) -> bool:
+    """Whether the text of a failed write says a 403, status_refused's reading of a status write's stderr."""
+    return STATUS_REFUSED in why
+
+
+def origin_pass(held: str, step: dict[str, Any]) -> dict[str, Any] | None:
+    """Gate step `step`'s pass on tree `held` as origin's record branch holds it, or None: never this clone's own record
+    (step_pass reads that first), since a status is written only for what origin proves."""
+    if step.get("unkeyed"):
+        return None
+    if (key := inputs_key(held, step)) is not None:
+        found = origin_input_pass(key, step)
+    else:
+        found = record_ref(held, step["command"], step["sets"])
+    return found | step_field(step) if found is not None else None
+
+
+def pending_gate(number: int, head: str) -> bool:
+    """Write the `gate` status on `head` of PR `number` when origin holds a pass of each step of its gate (origin_pass) and
+    the head has no green `gate` status for its tree; whether it wrote one. It never runs the gate, writes nothing
+    without a record, and a refused write is said and left (no retry)."""
+    if (held := tree_of(head)) is None:
+        print(f"PR #{number}: no tree for {head} here, so no `gate` status")
+        return False
+    if stated(head, PUBLISHED, lambda _status, named: named[1] == held):
+        return False
+    found = []
+    for step in gate_plan(passed := gate_tier(number, project()[1])):
+        if (record := origin_pass(held, step)) is None:
+            print(
+                f"PR #{number}: origin holds no pass of {step['command']} on tree {held}: no `gate` status"
+            )
+            return False
+        found.append(record)
+    if why := shown(head, whole(found, passed, held)):
+        print(f"PR #{number}: the `gate` status on {head} was not written: {why}")
+        return False
+    print(f"PR #{number}: wrote the `gate` status on {head} from origin's pass record")
+    return True
+
+
+def pending_events(branch: str) -> int:
+    """Push the events of `branch` (PENDING_EVENTS) that a cloud session could only push as a branch to their
+    `refs/loop/<kind>/<branch>` ref, when the branch's event is newer than the ref's (seq); the number pushed.
+    A push that fails (a lost race, origin unreachable) is said and left."""
+    pushed = 0
+    for kind in PENDING_EVENTS:
+        ref = loop_events.ref_of(kind, branch)
+        via = None
+        try:
+            held = loop_events.remote_refs(None, ref, *loop_events.branch_refs(kind, branch))
+            via = next((r for r in loop_events.branch_refs(kind, branch) if r in held), None)
+            if via is None:
+                continue
+            new = loop_events.fetch_event(None, via)
+            old = loop_events.fetch_event(None, ref) if ref in held else {}
+            if new.get("state") == "unknown" or new.get("seq", 0) <= old.get("seq", 0):
+                continue
+            loop_events.push(None, f"{new['sha']}:{ref}", lease=f"{ref}:{held.get(ref, '')}")
+        except loop_events.UNREACHABLE as exc:
+            loop_events.warn(f"{ref} not pushed" + (f" from {via}" if via else ""), exc)
+            continue
+        print(f"{branch}: pushed the {kind} event to {ref}")
+        pushed += 1
+    return pushed
+
+
+def write_pending() -> int:
+    """`write-pending`: for each open PR, the `gate` status its head lacks where origin holds the pass records
+    (pending_gate), and the events a cloud session left as branches (pending_events). Run twice, it writes nothing the
+    second time. It runs no gate; exit 0."""
+    wrote = 0
+    for pull in open_pulls():
+        status = pull_status(pull["number"])
+        with policy_from(status["baseRefName"]):
+            wrote += pending_gate(pull["number"], status["headRefOid"])
+        wrote += pending_events(pull["headRefName"])
+    print(f"write-pending: wrote {wrote}")
+    return 0
+
+
 def gate_record(head: str, words: list[str]) -> int:
     """`gate-record <head> [-- <command>]`: whether origin holds a pass record (record_ref) of the gate, each step of
     `gate_steps` (gate_plan), or of `<command>`, on `head`'s tree, so the verifier reads it instead of running the
@@ -14098,7 +14328,14 @@ def publish(
     if KEEP.get() or not show:
         return
     if why := shown(head, record):
-        print(f"the `gate` status, which only shows the pass on the PR, was not written: {why}")
+        hint = (
+            f"; the record is on origin, and {WRITE_PENDING} writes the status"
+            if gate_refused(why)
+            else ""
+        )
+        print(
+            f"the `gate` status, which only shows the pass on the PR, was not written: {why}{hint}"
+        )
 
 
 def now() -> str:
@@ -14288,13 +14525,19 @@ def local_ci(
         return pr_local_ci(pr, run, want)
 
 
+def gate_tier(pr: int, loop: str | None) -> list[str]:
+    """The tier names PR `pr`'s gate runs under (tier): the PR is read only for a policy with an `incubating` section, so
+    no other project pays the read."""
+    return tier(pull_request(pr), loop) if INCUBATING in settings(loop) else []
+
+
 def pr_local_ci(pr: int, run: bool, want: str | None = None) -> int:
     """local_ci for PR `pr`, under its base's policy."""
     head = settled_head(pr, want)
     why: list[str] = []
     loop = project()[1]
     # the PR is read only for a policy with an `incubating` section: no other project pays the read
-    passed = tier(pull_request(pr), loop) if INCUBATING in settings(loop) else []
+    passed = gate_tier(pr, loop)
     if record := reusable(head, passed, why=why):
         source = f"{reused(record)}\n"
         gate_event(gate_branch(), "ok", lambda: gate_url(record))
@@ -14551,6 +14794,8 @@ def main(argv: list[str]) -> int:
     # merge only: the head the approver was shown, and their go taken back
     approving.add_argument("--head")
     approving.add_argument("--withdraw", action="store_true")
+    # spec only: the verdict findings this approval closes, `F1 of the pass-2 verdict on <sha>` (closing)
+    approving.add_argument("--closes")
     # breakglass only: why, and when the approval lapses (ISO 8601; default two days on)
     approving.add_argument("--reason")
     approving.add_argument("--expires")
@@ -14705,6 +14950,11 @@ def main(argv: list[str]) -> int:
     )
     recording_read.add_argument("head")
     recording_read.add_argument("words", nargs=argparse.REMAINDER, metavar="command")
+    commands.add_parser(
+        "write-pending",
+        help="On the host: write the `gate` status of each open PR head whose pass record is on origin, and push cloud verifiers' events to their refs; runs no gate, writes nothing a record does not back.",
+        description="For each open PR head with a pass record of its gate on origin and no `gate` status, write the status the record proves, and push each verifier event a cloud session left as a branch to its refs/loop/ ref. It never runs the gate; run twice, it writes nothing the second time.",
+    )
     # every limit the policy's `timeouts` derive; --mergify renders .mergify.yml, --check refuses one out of step
     recording = commands.add_parser(
         "durations",
@@ -14829,17 +15079,21 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
     if args.command == "approve":
         if args.point != "merge" and (args.head or args.withdraw):
             raise Refused("--head and --withdraw belong to `approve merge`")
+        if args.closes and args.point != "spec":
+            raise Refused("--closes belongs to `approve spec`")
         if args.point == "merge" and not args.head:
             raise Refused("approve merge needs --head <sha>: the head the approver was shown")
         return (
             go(args.number, args.head, args.by, args.withdraw)
             if args.point == "merge"
-            else approve(args.point, args.number, None, args.by)
+            else approve(args.point, args.number, None, args.by, args.closes)
         )
     if args.command == "wait-on":
         return wait_on(args.pr, args.on, args.within, args.clear)
     if args.command == "delegate":
         return delegate(args.pr)
+    if args.command == "write-pending":
+        return write_pending()
     if args.command == "gate-record":
         return gate_record(args.head, args.words[1:] if args.words[:1] == ["--"] else args.words)
     if args.command == "local-ci":

@@ -67,7 +67,7 @@ THREADS = "reviewThreads(first: 100) { totalCount nodes { isResolved comments(fi
 
 PULL = f"""id number url title isCrossRepository author {{ __typename login }} {ASSIGNEES} state isDraft mergeable autoMergeRequest {{ enabledAt }} isInMergeQueue body baseRefName baseRefOid headRefName headRefOid baseRepository {{ nameWithOwner defaultBranchRef {{ name }} }} labels(first: 50) {{ nodes {{ name }} }} comments(last: 100) {{ totalCount nodes {{ {NOTE} }} }}
   files(first: 100) {{ totalCount nodes {{ path changeType additions deletions }} }} latestReviews(first: 100) {{ nodes {{ state author {{ login }} }} }}
-  reviews(last: 100) {{ totalCount nodes {{ author {{ login }} state body submittedAt commit {{ oid }} }} }}
+  reviews(last: 100) {{ totalCount nodes {{ author {{ login }} state body submittedAt commit {{ oid }} comments(first: 100) {{ nodes {{ body }} }} }} }}
   {THREADS}
   authored: commits(first: 100) {{ totalCount nodes {{ commit {{ author {{ user {{ login }} }} committer {{ user {{ login }} }} }} }} }}
   timelineItems(last: 100, itemTypes: [LABELED_EVENT, READY_FOR_REVIEW_EVENT]) {{ nodes {{ __typename
@@ -858,6 +858,18 @@ def rest_pull(pr: int) -> dict[str, Any]:
             "body": review.get("body") or "",
             "submittedAt": review.get("submitted_at"),
             "commit": {"oid": review.get("commit_id") or ""},
+            # a verifier's findings are its inline comments (verdict), which the gate reads for the ids a spec approval
+            # closes; another review's are no finding, so its call is spared
+            "comments": {
+                "nodes": [
+                    {"body": comment.get("body") or ""}
+                    for comment in rest_pages(
+                        f"pulls/{pr}/reviews/{review['id']}/comments?per_page=100"
+                    )
+                ]
+                if review.get("id") and (review.get("body") or "").startswith("Verifier (")
+                else []
+            },
         }
         for review in rest_pages(f"pulls/{pr}/reviews?per_page=100")
     ]
@@ -1643,17 +1655,18 @@ PROXY_UNATTACHED = "not enabled for this session"
 
 def merge_refusal(number: int, stderr: str | None) -> str | None:
     """What to do when the proxy refused PR #number's REST merge, None for any other error (a 409 or 422 is a stale
-    head or a conflict). A path rule is per session or environment, so attaching the repo can't lift it: the land
-    runs from a host checkout. A repo the session has no access to is the one `add_repo` fixes. Whether a proxy will
+    head or a conflict). A path rule may lift once the repo is attached with push access, and a host checkout lands
+    it either way: both routes are named. A repo the session has no access to is the one `add_repo` fixes. Whether a proxy will
     refuse can't be told without a write, so this only maps the answer."""
     text = " ".join((stderr or "").split())
     if "HTTP 403" not in text:
         return None
     if PROXY_PATH in text:
         return (
-            f"PR #{number}: this cloud session's proxy refuses the merge call for this repo ({text}); it is a path rule,"
-            " and attaching the repo does not lift it. Run `land` from a host checkout of the repo (a clone of it on"
-            " a machine whose own GitHub login merges), where the same PR lands at the same head"
+            f"PR #{number}: this cloud session's proxy refuses the merge call for this repo ({text}); it is a path rule"
+            ' that may lift once the repo is attached with push access (`add_repo`, `access: "push"`). Attach it and land'
+            " again, or run `land` from a host checkout of the repo (a clone of it on a machine whose own GitHub login"
+            " merges), where the same PR lands at the same head"
         )
     if PROXY_UNATTACHED in text:
         return (

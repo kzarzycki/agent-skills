@@ -5,6 +5,22 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.1.39 - 2026-11-29
+
+- `land` from a cloud session whose proxy refuses the REST merge with a path rule ("not permitted through this proxy") now names both fixes: attach the repo with push access (`add_repo`), or land from a host checkout (#1789).
+
+## 0.1.38 - 2026-11-28
+
+- gatekeeper: `write-pending`, run on the host that lands, writes the `gate` status of each open PR head whose pass record is on origin and pushes a cloud verifier's event branch to its `refs/loop/` ref, since a cloud session's proxy refuses both writes; it runs no gate and writes nothing no record backs. The refusal lines of `local-ci --record` and the events push name it (#3053).
+
+## 0.1.37 - 2026-11-28
+
+- `approvals.py report` and `verdict` refuse a blocker or major with a `Sibling: … not run` line unless the report's `Budget:` line says why (#3033).
+
+## 0.1.36 - 2026-11-28
+
+- `approvals.py verdict` (and `report --prior <previous report>`) refuses a delta pass's major whose `Mutant:` isn't on the previous pass's `Mutants:` lines (#3032).
+
 ## 0.1.35 - 2026-11-28
 
 - The verifier-report `Path:` check reads a `Path:` line at the start of a line, in any case, outside a code fence, and the `present at` refusal reads the parsed `Origin:` value, so any spacing after `Origin:` is refused (#3051).

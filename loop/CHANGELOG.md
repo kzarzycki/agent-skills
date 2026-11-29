@@ -5,6 +5,14 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.1.30 - 2026-11-28
+
+- `loop.py brief` starts no pass past the cap's one scoped pass without the lead's `Cap: #<issue>` line, and `verifier.md` carries the edge-input checklist line and the sibling rule (#3033).
+
+## 0.1.29 - 2026-11-28
+
+- `loop.py brief` lists the previous pass's `Mutants:` to kill and a repeat count per finding, and prints the design-note requirement for a finding reported twice; a delta pass mutates only those mutants (#3032).
+
 ## 0.1.28 - 2026-11-28
 
 - `cloud_verifier.py verify --harness gemini` passes the brief to `agy -p` as its prompt argument, since `agy` ignores stdin and answered that no brief was included (#3052).

@@ -5,6 +5,14 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.1.44 - 2026-11-28
+
+- `omnigent_agent.py`: a remote verifier start with bare `--pr N` resolves the PR head from the remote workspace's origin repository (or refuses before starting, naming `--pr owner/repo#N`) instead of asking the launcher's cwd repository (#3036).
+
+## 0.1.43 - 2026-11-28
+
+- `omnigent_agent.py` enforces per-host-role `agy` start rules via `hosts.orchestration`: worker hosts allow `agy` and verifier starts under the existing load, memory, and `max_sessions` guards, while the orchestration host refuses verifiers and allows `agy` only for the manager role (#3091).
+
 ## 0.1.42 - 2026-11-28
 
 - Raise the `epic-` burst host `max_sessions` cap from 8 to 12 (#3081).

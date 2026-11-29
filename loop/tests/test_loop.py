@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import sys
 from pathlib import Path
@@ -116,6 +117,23 @@ def test_the_loop_states_the_gatekeepers_default_cap() -> None:
     assert f"The cap is the gatekeeper's: {gk.cap(None)} passes by default" in skill.replace(
         "\n", " "
     )
+
+
+def test_brief_reads_the_cap_from_the_gatekeeper_policy_not_loop_md(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """When gatekeeper.md sets `loop.cap`, `brief` passes that Policy to `over_cap` even after replacing `loop` with loop.md."""
+    monkeypatch.chdir(tmp_path)
+    reviews = tuple(verdict_on("c" * 40, heading=f"Verifier (codex), pass {n}") for n in (1, 2))
+    pr = pull(body="Closes #12.\n", reviews=reviews)
+    policy = gk.Policy(gatekeeper_md("loop:\n  cap: 1\n"))
+    monkeypatch.setattr(gk, "pull_request", lambda _n: pr)
+    monkeypatch.setattr(gk, "policy_from", lambda _ref: contextlib.nullcontext())
+    monkeypatch.setattr(gk, "project", lambda: (None, policy))
+    monkeypatch.setattr(gk, "conflicted", lambda _pr, _ref, _head: [])
+    monkeypatch.setattr(gk, "merge_base", lambda _base, _head: BASE)
+    assert loop.main(["brief", "7"]) == 1
+    assert "pass 3 is past the cap (1)" in capsys.readouterr().out
 
 
 def test_repeat_counts_matches_origin_case_insensitively() -> None:
