@@ -305,6 +305,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import tomllib
 
 ROLES = ("lead", "worker", "verifier")  # engineering-loop role files, labelled omni.role
+LABEL_ROLES = ("land",)  # bare --role names with no role file, labelled omni.role
 TWIN_ROLES = (
     "worker",
     "verifier",
@@ -1372,7 +1373,7 @@ def resolve_role(role: str) -> str:
 def role_line(role: str | None, cloud: bool) -> str:
     """The preamble's role sentence. A cloud VM has none of this host's files, so its brief carries
     the role file's text; any other child reads the file at its path."""
-    if not role:
+    if not role or role in LABEL_ROLES:
         return ""
     if not cloud:
         return f"Your role file is {role}; read it first.\n"
@@ -2077,9 +2078,14 @@ class Omnigent:
             # The server's own field: it answers the VM's tool requests itself under bypass, since
             # the VM starts in its default stance whatever it is launched with (#987).
             body["permission_mode"] = cloud_mode
-        # The loop role, which Omnigent's usage metrics split spend by: a role file's name; and the PR a
-        # verifier reviews (``owner/repo#N``), so its spend groups by PR as a worker's does (#945).
-        labels = {"omni.role": name} if role and (name := Path(role).stem) in ROLES else {}
+        # The loop role, which Omnigent's usage metrics split spend by: a role file's name (or a
+        # label-only role such as `land`); and the PR a verifier reviews (`owner/repo#N`), so its
+        # spend groups by PR as a worker's does (#945).
+        labels = (
+            {"omni.role": name}
+            if role and (name := Path(role).stem) in (*ROLES, *LABEL_ROLES)
+            else {}
+        )
         if pr:
             labels[PR_LABEL] = pr
         if top_level and (me := own_id()):
@@ -14158,9 +14164,10 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             return 0 if ok else 1
         if args.cmd in ("run", "start", "brief") and args.role is not None:
             args.role = resolve_role(args.role)
-            role_file = Path(args.role)
-            if not (role_file.is_file() and os.access(role_file, os.R_OK)):
-                raise Fail(f"--role {args.role}: not a readable file; the child reads it first")
+            if args.role not in LABEL_ROLES:
+                role_file = Path(args.role)
+                if not (role_file.is_file() and os.access(role_file, os.R_OK)):
+                    raise Fail(f"--role {args.role}: not a readable file; the child reads it first")
         if args.cmd == "brief":
             # the body only: start adds its signature, lock and title lines once a session exists
             pr = report_pr(args.role, args.cloud, args.pr)
