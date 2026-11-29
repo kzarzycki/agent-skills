@@ -9372,12 +9372,24 @@ def record_verdict(pr: int, report: Path, repo: str = "") -> None:
     raise Fail(line)
 
 
+def copy_session_routes(sid: str, local: Path) -> None:
+    """Copy a remote session's cached route snapshot beside its brought-home report."""
+    cached = session_routes_path(sid)
+    if not cached.is_file():
+        return
+    dest = routes_of(local)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.is_symlink():
+        dest.unlink()
+    dest.write_text(cached.read_text())
+
+
 def record_collected(og: Omnigent, sid: str, report: Path, pr: int, far: bool) -> None:
     """Record a collected verifier ``report`` on PR ``pr``, the one step ``run`` and ``wait`` share: a report on
     another host (``far``, a path there) is copied here first, as ``approvals.py verdict`` reads a local file."""
     local = bring_home(og, sid, report, keep=True) if far else report
-    if far and not routes_of(local).is_file() and (cached := session_routes_path(sid)).is_file():
-        routes_of(local).write_text(cached.read_text())
+    if far:
+        copy_session_routes(sid, local)
     record_verdict(pr, local)
 
 
@@ -14768,6 +14780,8 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             report_cold_start(og, args.session)
             if far:
                 home = bring_home(og, args.session, report, keep=not args.verdict)
+                if args.verdict:
+                    copy_session_routes(args.session, home)
                 print(home)
             else:
                 print(got)

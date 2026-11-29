@@ -560,3 +560,45 @@ def test_positional_non_codex_verifier_records_and_clears_its_own_route_not_code
     after = json.loads(omnigent_agent.route_availability_path().read_text())
     assert expected_route not in after and other in after
     assert f"{expected_route}=selected" in (tmp_path / "r2.md.routes").read_text()
+
+
+def test_remote_wait_verdict_without_record_pr_copies_cached_routes_sidecar(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """PR #3134 F6: `wait <sid> <far-report> --verdict` without `--record-pr` copies the cached
+    `session_routes_path(sid)` beside the brought-home report (overwriting any stale sidecar)."""
+    og = FakeOmnigent()
+    og.host = lambda n: {"worker-1": "far"}[n]  # type: ignore[method-assign]
+    og.host_names = {"far": "worker-1"}
+    sid = og.create("claude", "v", host_id="far", workspace="/there")
+    info_orig = og.info
+    og.info = lambda s: {**info_orig(s), "host_id": "far", "status": "idle"}  # type: ignore[method-assign]
+    far_report = Path("/there/v1.md")
+    report_text = (
+        f"Verifier: claude, same-family, pass 1\n\n## Criteria\n\n- ok\n\n"
+        f"Head: {HEAD}\nVERDICT: 0 blocker, 0 major, 0 minor\nSATISFIED: yes\nRisk: low — ok\n"
+    )
+    og.procs["far"] = {str(far_report): report_text}
+    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
+    monkeypatch.setattr(omnigent_agent, "wait", lambda *a, **k: str(far_report))
+    monkeypatch.setattr(omnigent_agent, "file_text", lambda og_, s, p, far=False: report_text)
+    monkeypatch.chdir(tmp_path)
+
+    # Seed a stale sidecar at the brought-home destination to prove the session's routes replace it
+    stale_dest = tmp_path / "tmp" / "loop" / "v1.md.routes"
+    stale_dest.parent.mkdir(parents=True, exist_ok=True)
+    stale_dest.write_text("Routes: codex=available; gemini=available; claude=selected\n")
+
+    cached = omnigent_agent.session_routes_path(sid)
+    cached.parent.mkdir(parents=True, exist_ok=True)
+    fresh_routes = "Routes: codex=unavailable (usage limit); gemini=off; claude=selected\n"
+    cached.write_text(fresh_routes)
+
+    assert omnigent_agent.main(["wait", sid, str(far_report), "--verdict"]) == 0
+    home_path = Path(capsys.readouterr().out.strip().splitlines()[-1])
+    assert home_path.is_file()
+    assert omnigent_agent.routes_of(home_path).read_text() == fresh_routes
+    _, _, _, closing, _ = approvals.parse_report(home_path)
+    assert fresh_routes.strip() in closing
