@@ -16,12 +16,13 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 JOB_SCRIPT = ROOT / "loop" / "skills" / "engineering-loop" / "scripts" / "job.py"
+GATEKEEPER_JOB_SCRIPT = ROOT / "gatekeeper" / "skills" / "gatekeeper" / "scripts" / "job.py"
 SKILL_MD = ROOT / "loop" / "skills" / "engineering-loop" / "SKILL.md"
 VERIFIER_MD = ROOT / "loop" / "skills" / "engineering-loop" / "verifier.md"
 
 
 def load_job_module() -> Any:
-    spec = importlib.util.spec_from_file_location("job_helper", JOB_SCRIPT)
+    spec = importlib.util.spec_from_file_location("job_helper", GATEKEEPER_JOB_SCRIPT)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod

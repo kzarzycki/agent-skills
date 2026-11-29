@@ -966,7 +966,13 @@ or the owner's private network.
   one line in `${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host`, a `heavy_wrapper = <prefix>` line (`key = value` lines, so later host settings share the file), a command prefix (`systemd-run --user
   --scope --quiet --slice=loop-heavy.slice -p CPUQuota=400% -p MemoryMax=6G --`), and every heavy step then runs under
   it: each gate step of `local-ci` and `land`, the `pre_land` check, `mutate.py`'s test runs, and any command run as
-  `uv run <gatekeeper>/scripts/approvals.py heavy <cmd>`. Without the file every step runs as before; a prefix
+  `uv run <gatekeeper>/scripts/approvals.py heavy <cmd>` (which also takes a host gate slot, exports
+  `LOOP_GATE_SLOT_HELD` so nested `heavy` calls reuse it, and holds the slot until the command's process group exits via
+  `scripts/job.py`). The same host config also supports `orchestration_host = true` (makes `heavy` and `heavy --check`
+  refuse with `machine_exit` unless `--override <reason>` is passed and logged), `max_load_1m` (waits while 1-minute
+  load exceeds the ceiling), `min_available_mb` and `max_swap_used_mb` (gates a second concurrent job when another slot
+  is held, never holding back a single job on an idle host), and `load_wait_seconds` (bounds the wait, freeing the slot
+  and exiting with `machine_exit`). Without the file every step runs as before; a prefix
   that can't run (its command not on `PATH`, or `<prefix> true` failing) prints one line and runs the step unwrapped,
   so the gate never fails for it, and a wrapped step carries `LOOP_HEAVY_WRAPPED=1`, so a heavy call under it adds no
   scope of its own. Limits given on the scope cap each step alone; `systemctl --user set-property loop-heavy.slice
