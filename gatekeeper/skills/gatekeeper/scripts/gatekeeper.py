@@ -1990,6 +1990,10 @@ SESSION_FIELD = "Session"
 unfielded: str | None = None
 
 
+# the session role exported by the runner; land, worker and verifier sessions must not record approvals
+AGENT_ROLE_ENV = "AGENT_ROLE"
+APPROVE_REFUSED_ROLES = ("land", "worker", "verifier")
+
 # the variable a lead is given its own session link in (a cloud lead has no server variables), and the form it must have
 SESSION_LINK_ENV = "OMNIGENT_SESSION_LINK"
 SESSION_LINK_FORM = re.compile(
@@ -15208,19 +15212,27 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         return breakglass_proof(
             args.pr, args.head, args.failed_run, args.rerun, args.smoke, args.earlier
         )
-    if args.command == "approve" and args.point == BREAKGLASS:
-        if args.by != "owner":
-            raise Refused(
-                "approve breakglass is the owner's alone: `--by owner`, and `loop.delegate: all` never covers it"
-            )
-        if not args.head:
-            raise Refused(
-                "approve breakglass needs --head <full-sha>: the head the owner was shown"
-            )
-        if not args.withdraw and not args.reason:
-            raise Refused("approve breakglass needs --reason <one line>")
-        return breakglass(args.number, args.head, args.reason or "", args.expires, args.withdraw)
     if args.command == "approve":
+        role = os.environ.get(AGENT_ROLE_ENV, "").strip()
+        if role.lower() in APPROVE_REFUSED_ROLES:
+            raise Refused(
+                f"approve {args.point} is refused for {AGENT_ROLE_ENV}={role}:"
+                f" a {role.lower()} session must not record approvals"
+            )
+        if args.point == BREAKGLASS:
+            if args.by != "owner":
+                raise Refused(
+                    "approve breakglass is the owner's alone: `--by owner`, and `loop.delegate: all` never covers it"
+                )
+            if not args.head:
+                raise Refused(
+                    "approve breakglass needs --head <full-sha>: the head the owner was shown"
+                )
+            if not args.withdraw and not args.reason:
+                raise Refused("approve breakglass needs --reason <one line>")
+            return breakglass(
+                args.number, args.head, args.reason or "", args.expires, args.withdraw
+            )
         if args.point != "merge" and (args.head or args.withdraw):
             raise Refused("--head and --withdraw belong to `approve merge`")
         if args.closes and args.point != "spec":
