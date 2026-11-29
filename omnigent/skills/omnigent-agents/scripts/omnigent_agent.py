@@ -824,8 +824,8 @@ def host_config_path() -> Path:
 
 
 def host_config() -> dict[str, str]:
-    """The host config's `key = value` lines (blank lines and `#` comments skipped; the first line of a key wins), or
-    nothing where the file is absent."""
+    """The host config's `key = value` lines (blank lines, `#` comments and lines without `=` skipped; the first line
+    of a key wins), or nothing where the file is absent."""
     try:
         lines = host_config_path().read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
@@ -836,7 +836,9 @@ def host_config() -> dict[str, str]:
         if not stripped or stripped.startswith("#") or "=" not in stripped:
             continue
         key, _, value = stripped.partition("=")
-        config.setdefault(key.strip(), value.strip())
+        name = key.strip()
+        if name:
+            config.setdefault(name, value.strip())
     return config
 
 
@@ -861,14 +863,21 @@ def parse_route_list(raw: str, where: str) -> list[str]:
 
 def verifier_routes_config() -> tuple[list[str] | None, set[str]]:
     """The environment file's `(routes, off)`: `routes` is the ordered route list from `verifier_routes` (or None when
-    unset), and `off` is the set of routes switched off via `verifier_routes_off`."""
+    unset), and `off` is the set of routes switched off via `verifier_routes_off`. An empty `verifier_routes =` is
+    refused."""
     cfg = host_config()
     where = str(host_config_path())
-    routes = (
-        parse_route_list(cfg["verifier_routes"], f"{where} (verifier_routes)")
-        if "verifier_routes" in cfg
-        else None
-    )
+    if "verifier_routes" in cfg:
+        routes: list[str] | None = parse_route_list(
+            cfg["verifier_routes"], f"{where} (verifier_routes)"
+        )
+        if not routes:
+            raise Fail(
+                f"{where} (verifier_routes): empty verifier_routes; name at least one of"
+                f" {', '.join(VERIFIER_ROUTES)} or remove the line"
+            )
+    else:
+        routes = None
     off = set(
         parse_route_list(cfg.get("verifier_routes_off", ""), f"{where} (verifier_routes_off)")
     )

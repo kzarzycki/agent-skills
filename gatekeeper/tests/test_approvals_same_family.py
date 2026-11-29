@@ -372,3 +372,46 @@ def test_parse_report_ignores_self_authored_routes_line_without_sidecar(tmp_path
     assert not any(line.startswith("Routes:") for line in closing)
     facts = approvals.report_facts(report)
     assert "routes" not in facts
+
+
+def test_bare_or_empty_verifier_routes_in_host_config_cannot_bypass_when_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR #3134 F3: `host_config()` ignores lines without `=`, uses `Path.home()` when `HOME` is unset,
+    and `verifier_routes_config()` refuses an empty `verifier_routes =` rather than allowing landing."""
+    xdg = tmp_path / "xdg"
+    cfg = xdg / "engineering-loop" / "host"
+    cfg.parent.mkdir(parents=True)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    body = "## Evidence\n\nlog line\n\nImpl: cc/sonnet-5.5/high · Session: https://x/c/1\n"
+
+    # Bare line without `=` is ignored -> default routes (codex, gemini, claude) still apply
+    cfg.write_text("verifier_routes\n")
+    assert approvals.verifier_routes_config() == (list(approvals.VERIFIER_ROUTES), set())
+    found = with_setting(
+        "same_family: when_unavailable\n",
+        SAME,
+        "high — policy",
+        monkeypatch,
+        body,
+        "claude=selected",
+    )
+    assert len(found) == 1 and "codex" in found[0] and "gemini" in found[0]
+
+    # Empty `verifier_routes =` (or comment-only) is refused, never treated as zero other routes
+    for text in ("verifier_routes = \n", "verifier_routes = # none\n"):
+        cfg.write_text(text)
+        with pytest.raises(approvals.Refused, match="empty verifier_routes"):
+            with_setting(
+                "same_family: when_unavailable\n",
+                SAME,
+                "high — policy",
+                monkeypatch,
+                body,
+                "claude=selected",
+            )
+
+    # HOME unset falls back to Path.home(), matching omnigent_agent.host_config_path()
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("HOME", raising=False)
+    assert approvals.host_config_path() == str(Path.home() / ".config" / "engineering-loop" / "host")

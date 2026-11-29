@@ -462,3 +462,25 @@ def test_author_family_is_tried_last_in_automatic_route_selection(
     ]
     assert omnigent_agent.main(argv) == 0
     assert [a for a, _ in created] == ["claude"]
+
+
+def test_host_config_loaders_agree_on_bare_empty_and_unset_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR #3134 F3: gatekeeper and omnigent_agent share identical host_config_path, bare-line skipping,
+    and empty `verifier_routes =` refusal."""
+    write_host_config(tmp_path, monkeypatch, "verifier_routes\n= ignored\nverifier_routes_off = gemini\n")
+    assert approvals.host_config() == omnigent_agent.host_config()
+    assert approvals.verifier_routes_config() == (list(approvals.VERIFIER_ROUTES), {"gemini"})
+    assert omnigent_agent.verifier_routes_config() == (None, {"gemini"})
+
+    for text in ("verifier_routes = \n", "verifier_routes = # comment\n"):
+        write_host_config(tmp_path, monkeypatch, text)
+        with pytest.raises(approvals.Refused, match="empty verifier_routes"):
+            approvals.verifier_routes_config()
+        with pytest.raises(omnigent_agent.Fail, match="empty verifier_routes"):
+            omnigent_agent.verifier_routes_config()
+
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("HOME", raising=False)
+    assert approvals.host_config_path() == str(omnigent_agent.host_config_path())

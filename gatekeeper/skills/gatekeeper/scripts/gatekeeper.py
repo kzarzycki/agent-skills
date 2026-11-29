@@ -3326,14 +3326,18 @@ def parse_verifier_routes(raw: str, where: str) -> list[str]:
 def verifier_routes_config() -> tuple[list[str], set[str]]:
     """The setup's ordered verifier routes and switched-off routes from the host config file
     (`${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host`, keys `verifier_routes` and `verifier_routes_off`).
-    Without `verifier_routes`, defaults to `VERIFIER_ROUTES`."""
+    Without `verifier_routes`, defaults to `VERIFIER_ROUTES`. An empty `verifier_routes =` is refused."""
     cfg = host_config()
     where = host_config_path()
-    routes = (
-        parse_verifier_routes(cfg["verifier_routes"], f"{where} (verifier_routes)")
-        if "verifier_routes" in cfg
-        else list(VERIFIER_ROUTES)
-    )
+    if "verifier_routes" in cfg:
+        routes = parse_verifier_routes(cfg["verifier_routes"], f"{where} (verifier_routes)")
+        if not routes:
+            raise Refused(
+                f"{where} (verifier_routes): empty verifier_routes; name at least one of"
+                f" {', '.join(VERIFIER_ROUTES)} or remove the line"
+            )
+    else:
+        routes = list(VERIFIER_ROUTES)
     off = set(
         parse_verifier_routes(cfg.get("verifier_routes_off", ""), f"{where} (verifier_routes_off)")
     )
@@ -12736,23 +12740,27 @@ heavy_probed: dict[tuple[str, ...], str | None] = {}
 
 def host_config_path() -> str:
     """The host config file (`key = value` lines), beside the gate slot's lock under the config home, not the cache."""
-    config = os.environ.get("XDG_CONFIG_HOME") or os.path.join(
-        os.environ.get("HOME", "~"), ".config"
-    )
+    config = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
     return os.path.join(config, "engineering-loop", "host")
 
 
 def host_config() -> dict[str, str]:
-    """The host config's `key = value` lines (blank lines and `#` comments skipped; the first line of a key wins), or
-    nothing where the file is absent."""
+    """The host config's `key = value` lines (blank lines, `#` comments and lines without `=` skipped; the first line
+    of a key wins), or nothing where the file is absent."""
     try:
         with open(host_config_path(), encoding="utf-8", errors="replace") as text:
-            pairs = [s.partition("=") for s in map(str.strip, text) if s and not s.startswith("#")]
+            lines = text.read().splitlines()
     except OSError:
         return {}
     config: dict[str, str] = {}
-    for key, _, value in pairs:
-        config.setdefault(key.strip(), value.strip())
+    for raw in lines:
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, _, value = stripped.partition("=")
+        name = key.strip()
+        if name:
+            config.setdefault(name, value.strip())
     return config
 
 
