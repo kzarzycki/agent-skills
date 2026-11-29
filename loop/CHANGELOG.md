@@ -5,6 +5,12 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.1.31 - 2026-11-29
+
+- `scripts/job.py` starts, inspects, and stops an agent's long-lived jobs in their own session and process group, holding any `--lock` in a detached guardian until the group and any `setsid`-detached descendants are gone, surviving broken stdio pipes, and refusing `~/.agents/host.md` `Protected:` targets, unrecorded PIDs, and the caller's own group; `verifier.md` moves its detached-run recipe onto it and checks that long-lived processes use it (#3106).
+- `SKILL.md` (`## Rules for every role`) makes starting and stopping every long-lived process through `scripts/job.py` every role's rule, with `verifier.md` deferring to it for both the detached-run recipe and the verifier checklist (#3106).
+- `scripts/job.py` now forwards to `gatekeeper`'s `scripts/job.py` so `gatekeeper` (layer 2) and `mutate.py` share one implementation of process-group exit waiting without violating package layers (#3128).
+
 ## 0.1.30 - 2026-11-28
 
 - `loop.py brief` starts no pass past the cap's one scoped pass without the lead's `Cap: #<issue>` line, and `verifier.md` carries the edge-input checklist line and the sibling rule (#3033).
