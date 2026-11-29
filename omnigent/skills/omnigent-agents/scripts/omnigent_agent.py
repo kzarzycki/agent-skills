@@ -1071,6 +1071,7 @@ def select_verifier_route(
     setting: dict[str, Any],
     author: str | None = None,
     now: float | None = None,
+    can_run_gemini: Callable[[], bool] | None = None,
 ) -> tuple[str, str, str, bool]:
     """Pick the verifier route and build the `Routes:` record for this verifier start.
 
@@ -1078,7 +1079,9 @@ def select_verifier_route(
     - With an explicit flag or `$OMNIGENT_VERIFIER_ROUTE`, checks it is known, not switched off in the host config,
       and not recorded unavailable at `now`.
     - Otherwise walks the ordered routes (preferring other-family routes before `author`'s own family when `author` is
-      set), skipping routes switched off in the environment file or recorded unavailable at `now`.
+      set), skipping routes switched off in the environment file, recorded unavailable at `now`, or `gemini` when
+      `can_run_gemini` returns False (no `--host` and local host lacks `antigravity-native-ui`; `gemini` stays
+      recorded `available` in `Routes:` so `when_unavailable` is never weakened).
     - `routes_record` is the `Routes: ...` line recording each route's state at verifier start (`selected`, `off`,
       `unavailable (<reason>)`, or `available`).
     """
@@ -1127,14 +1130,22 @@ def select_verifier_route(
         )
         chosen = ""
         skipped = False
+        skipped_host: set[str] = set()
         for r in candidates:
-            if status[r][0] == "available":
-                chosen = r
-                break
-            skipped = True
+            if status[r][0] != "available":
+                skipped = True
+                continue
+            if r == "gemini" and can_run_gemini is not None and not can_run_gemini():
+                skipped = True
+                skipped_host.add(r)
+                continue
+            chosen = r
+            break
         if not chosen:
             reasons = [
-                f"{r} ({st}: {det})" if det else f"{r} ({st})"
+                f"{r} (needs --host)"
+                if r in skipped_host
+                else (f"{r} ({st}: {det})" if det else f"{r} ({st})")
                 for r in ordered
                 for st, det in [status[r]]
             ]
@@ -9544,7 +9555,32 @@ def refuse_orchestration_host(
         )
 
 
-def apply_route(args: argparse.Namespace) -> None:
+def local_offers_agy(og: Omnigent) -> bool:
+    """Whether the local host can run `GEMINI_AGENT` (`antigravity-native-ui`) without `--host`:
+    not a cloud VM, not the orchestration host, `GEMINI_AGENT` registered with `AGY_HARNESS`,
+    and not marked unready in `/v1/hosts` `configured_harnesses`."""
+    if os.environ.get("CLAUDE_CODE_REMOTE") == "true":
+        return False
+    try:
+        if og.harness(GEMINI_AGENT) != AGY_HARNESS:
+            return False
+    except Fail:
+        return False
+    with contextlib.suppress(Fail):
+        orch = orchestration_host()
+        if orch and host_name(og, og.host_id) == orch:
+            return False
+    with contextlib.suppress(Fail):
+        rows = og.call("GET", "/v1/hosts").get("hosts") or []
+        for row in rows:
+            if row.get("host_id") == og.host_id and isinstance(
+                harnesses := row.get("configured_harnesses"), dict
+            ):
+                return harnesses.get(AGY_HARNESS) is True
+    return True
+
+
+def apply_route(args: argparse.Namespace, allow_local_gemini: bool = False) -> None:
     """Point a verifier start at its fallback route, the one switch: `gemini` runs agy's Gemini (bypass mode, which
     agy needs to run unattended) and `claude` a fresh Claude session of any model, the author's own included, marked
     same-family: a fresh session given only the code and the spec is what makes a verifier independent. Refused where
@@ -9562,7 +9598,7 @@ def apply_route(args: argparse.Namespace) -> None:
                 f" {datetime.fromtimestamp(until, timezone.utc):%Y-%m-%d %H:%MZ} (a recorded banner); use the Codex"
                 " route (--verifier-route codex) until then"
             )
-        if not args.host:
+        if not args.host and not allow_local_gemini:
             raise Fail(
                 "--verifier-route gemini runs agy on a host that has it logged in: pass --host"
             )
@@ -14803,6 +14839,8 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             )
         routes_record = ""
         positional_agent_route = False
+        explicit_route: str | None = None
+        env_var_route: str | None = None
         if args.cmd in ("run", "start"):
             if args.verifier_route not in (None, "codex") and not verifier:
                 raise Fail(
@@ -14818,6 +14856,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     env_var_route,
                     setting,
                     author=args.author,
+                    can_run_gemini=lambda: bool(args.host) or local_offers_agy(og),
                 )
                 if auto_selected and args.verifier_route == "codex":
                     args.agent = "codex"
@@ -14873,24 +14912,31 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     args.effort = args.effort or CODEX_VERIFIER_EFFORT
                 if again := codex_pass_on_head(args.pr):
                     raise Fail(again)
-            if verifier:
-                print(
-                    f"verifier route: {args.verifier_route} (from {source}), model: {args.model or 'the agent default'}"
-                    + (
-                        f" (setup fallback: {', '.join(setting['fallback'])})"
-                        if setting.get("fallback")
-                        else ""
-                    ),
-                    file=sys.stderr,
-                )
         if verifier and args.verifier_route != "codex" and not positional_agent_route:
-            apply_route(args)
+            apply_route(args, allow_local_gemini=not (explicit_route or env_var_route))
+            if (
+                args.verifier_route == "gemini"
+                and not model_for(GEMINI_AGENT, args.model)[0]
+            ):
+                with contextlib.suppress(Fail):
+                    listed = og.models(GEMINI_AGENT, og.host(args.host) if args.host else None)
+                    args.model = next((m for m in listed if model_effort(m)), None)
             if (
                 args.verifier_route == "gemini"
                 and args.author
                 and route_for_family(args.author) == "gemini"
             ):
                 args.same_family = True
+        if verifier:
+            print(
+                f"verifier route: {args.verifier_route} (from {source}), model: {args.model or 'the agent default'}"
+                + (
+                    f" (setup fallback: {', '.join(setting['fallback'])})"
+                    if setting.get("fallback")
+                    else ""
+                ),
+                file=sys.stderr,
+            )
         verifies = args.pr if verifier else None
         if verifier:
             args.pr = report_pr(args.role, og.harness(args.agent) == CLOUD_HARNESS, args.pr)

@@ -602,3 +602,61 @@ def test_remote_wait_verdict_without_record_pr_copies_cached_routes_sidecar(
     assert omnigent_agent.routes_of(home_path).read_text() == fresh_routes
     _, _, _, closing, _ = approvals.parse_report(home_path)
     assert fresh_routes.strip() in closing
+
+
+def test_auto_selected_gemini_runs_locally_when_host_offers_agy_and_falls_through_when_not(
+    tmp_path: Path,
+    role_file: Callable[[str], str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """PR #3134 F7: auto-selecting `gemini` without `--host` runs `antigravity-native-ui` locally when
+    the host offers it, and falls through to the next route (keeping `gemini=available` in `Routes:`)
+    when the local host does not offer it."""
+    # Case 1: verifier_routes = gemini, codex, claude on a host offering antigravity-native-ui, no --host
+    write_host_config(tmp_path, monkeypatch, "verifier_routes = gemini, codex, claude\n")
+    og, created = setup_fake_og(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "b.md").write_text("review")
+    r1 = tmp_path / "r1.md"
+    argv1 = ["start", "codex", "v1", "b.md", str(r1), "--role", role_file("verifier.md")]
+    assert omnigent_agent.main(argv1) == 0
+    assert created == [("antigravity-native-ui", "gemini-4-hydrogen-medium")]
+    assert (tmp_path / "r1.md.routes").read_text().strip() == (
+        "Routes: gemini=selected; codex=available; claude=available"
+    )
+
+    # Case 2: default codex, gemini, claude after codex hits usage limit, on host offering agy, no --host
+    write_host_config(tmp_path, monkeypatch, "")
+    now = time.time()
+    omnigent_agent.record_route_unavailable("codex", "usage limit", reset=now + 3600.0, now=now)
+    og.sessions.clear()
+    created.clear()
+    r2 = tmp_path / "r2.md"
+    argv2 = ["start", "codex", "v2", "b.md", str(r2), "--role", role_file("verifier.md")]
+    assert omnigent_agent.main(argv2) == 0
+    assert created == [("antigravity-native-ui", "gemini-4-hydrogen-medium")]
+    assert "codex=unavailable (" in (tmp_path / "r2.md.routes").read_text()
+    assert "gemini=selected" in (tmp_path / "r2.md.routes").read_text()
+
+    # Case 3: host does NOT offer antigravity-native-ui -> skips gemini (leaving it available in Routes:) and picks codex
+    omnigent_agent.clear_route_unavailable("codex")
+    write_host_config(tmp_path, monkeypatch, "verifier_routes = gemini, codex, claude\n")
+    og.harnesses = {}
+    og.sessions.clear()
+    created.clear()
+    r3 = tmp_path / "r3.md"
+    argv3 = ["start", "codex", "v3", "b.md", str(r3), "--role", role_file("verifier.md")]
+    assert omnigent_agent.main(argv3) == 0
+    assert [a for a, _ in created] == ["codex"]
+    assert (tmp_path / "r3.md.routes").read_text().strip() == (
+        "Routes: gemini=available; codex=selected; claude=available"
+    )
+
+    # Case 4: only gemini configured on a host without antigravity-native-ui and no --host -> fails naming --host
+    write_host_config(tmp_path, monkeypatch, "verifier_routes = gemini\n")
+    og.sessions.clear()
+    r4 = tmp_path / "r4.md"
+    argv4 = ["start", "codex", "v4", "b.md", str(r4), "--role", role_file("verifier.md")]
+    assert omnigent_agent.main(argv4) == 1
+    assert "gemini (needs --host)" in capsys.readouterr().err
