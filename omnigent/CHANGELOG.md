@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.1.46 - 2026-11-29
+
+- `omnigent_agent.py`: `pr_stall` reads the newest `Waiting: <what> until <ISO-8601 UTC time>` line on a PR comment or review, holding the PR quiet while the time is in the future and reporting `a declared wait expired: <what>` once expired past the threshold (#3126).
+
 ## 0.1.45 - 2026-11-29
 
 - `omnigent_agent.py`: recognize `agy-cloud` (`acp:agy-cloud`) as a cloud agent alongside `claude-cloud`, skipping Claude-specific `.claude/settings.local.json` and `~/.claude.json` trust checks (#3139).
