@@ -500,7 +500,8 @@ and any `Accepted on evidence:` line in a report whose `Risk:` is not `low`, nam
 change is probed by hand: one
 inline comment per finding, moved to the nearest line of the diff when its
 line is outside it and saying so, and in the review's body when its file is outside the diff. The review's body
-carries the `## Criteria` section first and each `Accepted on evidence:` line before the closing lines.
+carries the `## Criteria` section first and each `Accepted on evidence:` line before the closing lines. Recording an
+identical verdict (same head, review body and inline findings) again posts no new review or threads (#3101).
 
 ## Reverts, approvals and the spec's identity
 
