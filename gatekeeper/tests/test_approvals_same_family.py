@@ -295,3 +295,60 @@ def test_parse_report_carries_sidecar_routes_into_verdict_closing(tmp_path: Path
     assert route_line in closing
     facts = approvals.report_facts(report)
     assert facts["routes"] == route_line.partition(":")[2].strip()
+
+
+def test_folded_criteria_routes_line_cannot_overwrite_visible_closing_routes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PR #3134 F1: `passes()` reads `Routes:` strictly from `folding.visible()`'s closing block,
+    so a forged `Routes:` line inside folded `## Criteria` cannot overwrite the genuine closing line."""
+    monkeypatch.setattr(approvals, "writer", lambda _login: False)
+    judged = add(
+        add(loop_md("spec:\n  auto: true\n"), "risk", "verifier: true\n"),
+        "verifier",
+        "same_family: when_unavailable\n",
+    )
+    heading = f"Verifier ({SAME}), pass 1"
+    folded_body = approvals.fold(
+        f"{heading} on {HEAD[:7]}.",
+        (
+            "VERDICT: 0 blocker, 0 major, 0 minor\n"
+            "SATISFIED: yes\n"
+            "Risk: high — policy\n"
+            "Routes: codex=available; gemini=off; claude=selected"
+        ),
+        "## Criteria\n\nRoutes: codex=off; gemini=off; claude=selected\n",
+    )
+    review = verdict_on(HEAD, "0 blocker, 0 major, 0 minor", heading=heading) | {
+        "body": folded_body
+    }
+    pr = pull(
+        reviews=(review,),
+        labels=("approved:merge",),
+        body="## Evidence\n\nlog\n\nImpl: cc/sonnet-5.5/high · Session: https://x/c/1\n",
+    )
+    parsed = approvals.passes(pr)
+    assert isinstance(parsed, list)
+    assert parsed[0][2]["Routes"] == "codex=available; gemini=off; claude=selected"
+    refusal = approvals.same_family(pr, [approved(1, "kind:bug", "area:web")], judged, parsed)
+    assert refusal is not None and "codex" in refusal
+
+    # Also when the visible closing block has NO Routes: line, a folded Routes: line is ignored
+    no_closing_routes = approvals.fold(
+        f"{heading} on {HEAD[:7]}.",
+        "VERDICT: 0 blocker, 0 major, 0 minor\nSATISFIED: yes\nRisk: high — policy",
+        "## Criteria\n\nRoutes: codex=off; gemini=off; claude=selected\n",
+    )
+    review2 = verdict_on(HEAD, "0 blocker, 0 major, 0 minor", heading=heading) | {
+        "body": no_closing_routes
+    }
+    pr2 = pull(
+        reviews=(review2,),
+        labels=("approved:merge",),
+        body="## Evidence\n\nlog\n\nImpl: cc/sonnet-5.5/high · Session: https://x/c/1\n",
+    )
+    parsed2 = approvals.passes(pr2)
+    assert isinstance(parsed2, list)
+    assert "Routes" not in parsed2[0][2]
+    refusal2 = approvals.same_family(pr2, [approved(1, "kind:bug", "area:web")], judged, parsed2)
+    assert refusal2 is not None and "Routes:" in refusal2

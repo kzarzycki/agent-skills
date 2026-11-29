@@ -3171,7 +3171,7 @@ def check_mutants(report: Path, found: list[tuple[str, ...]], prior: list[str]) 
 
 
 def passes(pull: dict[str, Any]) -> list[tuple[str, int, dict[str, str]]] | str:
-    """The verifier's PR reviews in order, each as its commit, pass number and `VERDICT:`/`SATISFIED:`/`Risk:`/`Scope:`/`Logic change:` lines (`Scope:` read from the closing block only,
+    """The verifier's PR reviews in order, each as its commit, pass number and `VERDICT:`/`SATISFIED:`/`Risk:`/`Scope:`/`Logic change:`/`Routes:` lines (`Scope:` and `Routes:` read from the visible closing block only,
     since a criteria line may say anything): a body
     starting `Verifier (<family>), pass <n>`, by the PR's author, the account running this or a writer (writer), since
     anyone can review a public repo, and a colleague (or their agent) verifying someone else's PR posts as themself.
@@ -3197,8 +3197,7 @@ def passes(pull: dict[str, Any]) -> list[tuple[str, int, dict[str, str]]] | str:
                     for key, _, value in (
                         line.partition(":") for line in review["body"].splitlines()
                     )
-                    if key.strip()
-                    in ("VERDICT", "SATISFIED", "Risk", LOGIC, RERUN_LINE, ROUTES_LINE)
+                    if key.strip() in ("VERDICT", "SATISFIED", "Risk", LOGIC, RERUN_LINE)
                 },
                 # a run the verdict relies on that was never made (an acceptance line not run): kept so the cap decision
                 # can't waive it (reviewed); `Not run: none` names nothing
@@ -3218,7 +3217,7 @@ def passes(pull: dict[str, Any]) -> list[tuple[str, int, dict[str, str]]] | str:
                             r"\r?\n\r?\n", folding.visible(review["body"]).rstrip()
                         )[-1].splitlines()
                     )
-                    if key.strip() == "Scope"
+                    if key.strip() in ("Scope", ROUTES_LINE)
                 },
             },
         )
