@@ -11722,11 +11722,10 @@ def test_the_lead_preamble_asks_for_the_ending_line_with_the_report_path() -> No
     assert omnigent_agent.wait_of(wait) == "verifier"
 
 
-@pytest.mark.needs_tool("perl")
 def test_the_role_files_detach_runs_here_and_records_its_exit_code(tmp_path: Path) -> None:
     """The launcher the long-run rule names starts the command in its own session and returns at once."""
     rule = long_run_rule()
-    assert f"`{omnigent_agent.DETACH} sh -c" in rule
+    assert "scripts/job.py start" in rule
     flat = " ".join(rule.split())  # the relocated clauses, each the only copy now
     # one wake per run: one tracked wait as long as the run, never a poll loop (waste audit, finding 1)
     assert (
@@ -11738,24 +11737,49 @@ def test_the_role_files_detach_runs_here_and_records_its_exit_code(tmp_path: Pat
         "up to a total budget you state" not in flat
         and "a sleep loop that checks the log" not in flat
     )
-    assert "starts detached (in its own session)" in flat
+    assert "starts detached (in its own session and process group)" in flat
     assert (
         "A claude-cloud session (Claude Code in a hosted VM) is not woken by a finished background task"
         in flat
     )
     assert "a gate your role file says to run bare" in flat
-    pid, log = tmp_path / "pid", tmp_path / "log"
-    script = f'echo $$ > {pid}; sleep 1; (exit 3); echo "exit $?" > {log}'
+    job_script = VERIFIER_MD.parent / "scripts" / "job.py"
+    record, pid, log, empty_host = (
+        tmp_path / "record.json",
+        tmp_path / "pid",
+        tmp_path / "log",
+        tmp_path / "host.md",
+    )
+    empty_host.write_text("", encoding="utf-8")
     began = time.monotonic()
     subprocess.run(
-        ["sh", "-c", f"{omnigent_agent.DETACH} sh -c '{script}'"], check=True, timeout=10
+        [
+            sys.executable,
+            str(job_script),
+            "start",
+            "--record",
+            str(record),
+            "--log",
+            str(log),
+            "--pid-file",
+            str(pid),
+            "--host-md",
+            str(empty_host),
+            "--",
+            "sh",
+            "-c",
+            "sleep 1; exit 3",
+        ],
+        check=True,
+        timeout=10,
     )
     assert time.monotonic() - began < 1  # the caller's shell is gone before the run ends
+    run_pid = pid.read_text().strip()
+    assert int(run_pid) != os.getpid()
     deadline = time.monotonic() + 10
-    while not (log.is_file() and log.read_text()) and time.monotonic() < deadline:
+    while omnigent_agent.exit_of(log, run_pid) is None and time.monotonic() < deadline:
         time.sleep(0.1)
-    assert log.read_text() == "exit 3\n"
-    assert int(pid.read_text()) != os.getpid()
+    assert omnigent_agent.exit_of(log, run_pid) == 3
 
 
 @pytest.mark.parametrize(

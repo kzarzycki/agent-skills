@@ -5,6 +5,7 @@ import fcntl
 import importlib.util
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -583,3 +584,605 @@ def test_bsd_process_start_id_fallback_uses_ps_lstart(monkeypatch: pytest.Monkey
         ),
     )
     assert job.process_start_id(12345) == "lstart:Sat Nov 28 22:52:28 2026"
+
+
+OMNIGENT_AGENT_SCRIPT = (
+    ROOT / "omnigent" / "skills" / "omnigent-agents" / "scripts" / "omnigent_agent.py"
+)
+
+
+def test_started_job_does_not_inherit_ignored_sigterm(tmp_path: Path) -> None:
+    """F2: a started job must inherit default SIGTERM (not SIG_IGN) and exit gracefully on stop."""
+    record_path = tmp_path / "sig.json"
+    out_file = tmp_path / "sigterm.txt"
+    empty_host = tmp_path / "host.md"
+    empty_host.write_text("", encoding="utf-8")
+
+    # 1. Check initial SIGTERM disposition in the started process.
+    probe = (
+        "import signal\n"
+        "from pathlib import Path\n"
+        f"Path({str(out_file)!r}).write_text(str(int(signal.getsignal(signal.SIGTERM))), encoding='utf-8')\n"
+    )
+    started = run_job(
+        "start",
+        "--record",
+        str(record_path),
+        "--host-md",
+        str(empty_host),
+        "--",
+        sys.executable,
+        "-c",
+        probe,
+    )
+    assert started.returncode == 0, started.stderr
+    assert int(wait_for_file(out_file)) == int(signal.SIG_DFL)
+
+    # 2. A sleeping job stopped with a long --timeout must exit promptly on SIGTERM (not wait for SIGKILL).
+    grace_rec = tmp_path / "grace.json"
+    started2 = run_job(
+        "start",
+        "--record",
+        str(grace_rec),
+        "--host-md",
+        str(empty_host),
+        "--",
+        sys.executable,
+        "-c",
+        "import time; time.sleep(60)",
+    )
+    assert started2.returncode == 0, started2.stderr
+    rec2 = json.loads(grace_rec.read_text(encoding="utf-8"))
+    try:
+        t0 = time.monotonic()
+        stopped = run_job(
+            "stop", "--record", str(grace_rec), "--timeout", "5.0", "--host-md", str(empty_host)
+        )
+        elapsed = time.monotonic() - t0
+        assert stopped.returncode == 0, stopped.stderr
+        assert elapsed < 3.0, f"stop waited {elapsed:.2f}s (likely SIGKILL instead of SIGTERM)"
+        assert not pid_exists(rec2["pid"])
+    finally:
+        with contextlib.suppress(OSError):
+            os.kill(rec2["pid"], signal.SIGKILL)
+
+
+def test_signal_exit_code_normalized_for_wait_for_and_lock_released_before_on_exit(
+    tmp_path: Path,
+) -> None:
+    """F3: signal exit codes normalize to 128+sig for wait-for, and --lock unlocks before --on-exit."""
+    record_path = tmp_path / "job.json"
+    log_path = tmp_path / "job.log"
+    pid_path = tmp_path / "job.pid"
+    lock_path = tmp_path / "job.lock"
+    probe_file = tmp_path / "on_exit_probe.txt"
+    empty_host = tmp_path / "host.md"
+    empty_host.write_text("", encoding="utf-8")
+
+    # --on-exit checks whether lock_path is already unlocked, then runs omnigent_agent.py wait-for.
+    probe_script = tmp_path / "on_exit_probe.py"
+    probe_script.write_text(
+        "import fcntl, os, subprocess, sys\n"
+        "from pathlib import Path\n"
+        f"lock = Path({str(lock_path)!r})\n"
+        "fd = os.open(str(lock), os.O_CREAT | os.O_RDWR, 0o666)\n"
+        "try:\n"
+        "    try:\n"
+        "        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+        "        lock_state = 'unlocked'\n"
+        "        fcntl.flock(fd, fcntl.LOCK_UN)\n"
+        "    except BlockingIOError:\n"
+        "        lock_state = 'locked'\n"
+        "finally:\n"
+        "    os.close(fd)\n"
+        f"pid = Path({str(pid_path)!r}).read_text().strip()\n"
+        f"wf = subprocess.run([sys.executable, {str(OMNIGENT_AGENT_SCRIPT)!r}, 'wait-for', "
+        f"'--log', {str(log_path)!r}, '--pid', pid, '--budget', '3', '--stall', '0'], "
+        "capture_output=True, text=True, check=False)\n"
+        f"Path({str(probe_file)!r}).write_text(f'{{lock_state}} {{wf.returncode}}\\n', encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    on_exit_cmd = f"{shlex.quote(sys.executable)} {shlex.quote(str(probe_script))}"
+
+    started = run_job(
+        "start",
+        "--record",
+        str(record_path),
+        "--log",
+        str(log_path),
+        "--pid-file",
+        str(pid_path),
+        "--lock",
+        str(lock_path),
+        "--on-exit",
+        on_exit_cmd,
+        "--host-md",
+        str(empty_host),
+        "--",
+        sys.executable,
+        "-c",
+        "import time; time.sleep(60)",
+    )
+    assert started.returncode == 0, started.stderr
+    rec = json.loads(record_path.read_text(encoding="utf-8"))
+    try:
+        t0 = time.monotonic()
+        stopped = run_job(
+            "stop", "--record", str(record_path), "--timeout", "1.0", "--host-md", str(empty_host)
+        )
+        elapsed = time.monotonic() - t0
+        assert stopped.returncode == 0, stopped.stderr
+        assert elapsed < 3.0, f"stop took {elapsed:.2f}s (deadlocked on --on-exit)"
+
+        final_rec = json.loads(record_path.read_text(encoding="utf-8"))
+        assert final_rec["exit_code"] == 143
+        log_lines = [line.strip() for line in log_path.read_text(encoding="utf-8").splitlines()]
+        assert "exit 143" in log_lines, f"expected 'exit 143' in log, got {log_lines!r}"
+
+        probe_out = wait_for_file(probe_file, timeout=3.0)
+        assert probe_out == "unlocked 143", f"unexpected --on-exit probe: {probe_out!r}"
+        assert not is_locked(lock_path)
+    finally:
+        for p in (rec.get("pid"), rec.get("guardian_pid")):
+            if isinstance(p, int):
+                with contextlib.suppress(OSError):
+                    os.kill(p, signal.SIGKILL)
+
+
+def test_wait_for_stall_kill_stops_job_group_and_holds_lock_until_gone(tmp_path: Path) -> None:
+    """F4: stall kill (SIGTERM to guardian) stops the job group and frees lock only after group exits."""
+    empty_host = tmp_path / "host.md"
+    empty_host.write_text("", encoding="utf-8")
+
+    # Part A: wait-for stall kill on a job with a child in its group kills the whole job group.
+    rec_a = tmp_path / "stall_a.json"
+    log_a = tmp_path / "stall_a.log"
+    pid_a = tmp_path / "stall_a.pid"
+    lock_a = tmp_path / "stall_a.lock"
+    child_pid_file = tmp_path / "child_a.pid"
+    script_a = (
+        "import subprocess, sys, time\n"
+        "from pathlib import Path\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], "
+        "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+        f"Path({str(child_pid_file)!r}).write_text(str(child.pid), encoding='utf-8')\n"
+        "print('started', flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    started_a = run_job(
+        "start",
+        "--record",
+        str(rec_a),
+        "--log",
+        str(log_a),
+        "--pid-file",
+        str(pid_a),
+        "--lock",
+        str(lock_a),
+        "--host-md",
+        str(empty_host),
+        "--",
+        sys.executable,
+        "-c",
+        script_a,
+    )
+    assert started_a.returncode == 0, started_a.stderr
+    data_a = json.loads(rec_a.read_text(encoding="utf-8"))
+    child_a = int(wait_for_file(child_pid_file))
+    try:
+        wf = subprocess.run(
+            [
+                sys.executable,
+                str(OMNIGENT_AGENT_SCRIPT),
+                "wait-for",
+                "--log",
+                str(log_a),
+                "--pid",
+                str(pid_a),
+                "--budget",
+                "10",
+                "--stall",
+                "1",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert wf.returncode == 1, (
+            f"expected stall exit 1, got {wf.returncode}: {wf.stdout} {wf.stderr}"
+        )
+        assert "stalled:" in wf.stdout
+        assert not pid_exists(data_a["guardian_pid"]), "guardian should have exited"
+        assert not pid_exists(data_a["pid"]), "hung job leader must be gone after stall kill"
+        assert not pid_exists(child_a), "hung job child must be gone after stall kill"
+        assert not is_locked(lock_a), "lock must be released after job group is gone"
+    finally:
+        for p in (data_a.get("pid"), child_a, data_a.get("guardian_pid")):
+            if isinstance(p, int):
+                with contextlib.suppress(OSError):
+                    os.kill(p, signal.SIGKILL)
+
+    # Part B: a job that ignores SIGTERM is escalated to SIGKILL by the guardian before wait-for's
+    # own SIGKILL fires, and a job that handles SIGTERM slowly sees the lock stay held until it exits.
+    rec_b = tmp_path / "stall_b.json"
+    log_b = tmp_path / "stall_b.log"
+    pid_b = tmp_path / "stall_b.pid"
+    lock_b = tmp_path / "stall_b.lock"
+    ready_b = tmp_path / "ready_b"
+    lock_obs = tmp_path / "lock_obs.txt"
+    script_b = (
+        "import fcntl, os, signal, sys, time\n"
+        "from pathlib import Path\n"
+        f"lock = Path({str(lock_b)!r})\n"
+        "def check_locked():\n"
+        "    fd = os.open(str(lock), os.O_CREAT | os.O_RDWR, 0o666)\n"
+        "    try:\n"
+        "        try:\n"
+        "            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+        "            fcntl.flock(fd, fcntl.LOCK_UN)\n"
+        "            return 'unlocked'\n"
+        "        except BlockingIOError:\n"
+        "            return 'locked'\n"
+        "    finally:\n"
+        "        os.close(fd)\n"
+        "def on_term(s, f):\n"
+        "    first = check_locked()\n"
+        "    time.sleep(0.3)\n"
+        "    second = check_locked()\n"
+        f"    Path({str(lock_obs)!r}).write_text(f'{{first}} {{second}}', encoding='utf-8')\n"
+        "    sys.exit(0)\n"
+        "signal.signal(signal.SIGTERM, on_term)\n"
+        f"Path({str(ready_b)!r}).write_text('ready', encoding='utf-8')\n"
+        "while True:\n"
+        "    time.sleep(0.1)\n"
+    )
+    started_b = run_job(
+        "start",
+        "--record",
+        str(rec_b),
+        "--log",
+        str(log_b),
+        "--pid-file",
+        str(pid_b),
+        "--lock",
+        str(lock_b),
+        "--host-md",
+        str(empty_host),
+        "--",
+        sys.executable,
+        "-c",
+        script_b,
+    )
+    assert started_b.returncode == 0, started_b.stderr
+    data_b = json.loads(rec_b.read_text(encoding="utf-8"))
+    wait_for_file(ready_b)
+    try:
+        os.kill(data_b["guardian_pid"], signal.SIGTERM)
+        obs = wait_for_file(lock_obs, timeout=5.0)
+        assert obs == "locked locked", f"lock dropped before job finished exiting: {obs!r}"
+        deadline = time.monotonic() + 5.0
+        while pid_exists(data_b["guardian_pid"]) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not pid_exists(data_b["pid"])
+        assert not pid_exists(data_b["guardian_pid"])
+        assert not is_locked(lock_b)
+    finally:
+        for p in (data_b.get("pid"), data_b.get("guardian_pid")):
+            if isinstance(p, int):
+                with contextlib.suppress(OSError):
+                    os.kill(p, signal.SIGKILL)
+
+    # Part C: a job that ignores SIGTERM completely is escalated to SIGKILL by the guardian
+    # during a wait-for stall kill before wait-for kills the guardian.
+    rec_c = tmp_path / "stall_c.json"
+    log_c = tmp_path / "stall_c.log"
+    pid_c = tmp_path / "stall_c.pid"
+    lock_c = tmp_path / "stall_c.lock"
+    ready_c = tmp_path / "ready_c"
+    script_c = (
+        "import signal, time\n"
+        "from pathlib import Path\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"Path({str(ready_c)!r}).write_text('ready', encoding='utf-8')\n"
+        "time.sleep(60)\n"
+    )
+    started_c = run_job(
+        "start",
+        "--record",
+        str(rec_c),
+        "--log",
+        str(log_c),
+        "--pid-file",
+        str(pid_c),
+        "--lock",
+        str(lock_c),
+        "--host-md",
+        str(empty_host),
+        "--",
+        sys.executable,
+        "-c",
+        script_c,
+    )
+    assert started_c.returncode == 0, started_c.stderr
+    data_c = json.loads(rec_c.read_text(encoding="utf-8"))
+    wait_for_file(ready_c)
+    try:
+        wf_c = subprocess.run(
+            [
+                sys.executable,
+                str(OMNIGENT_AGENT_SCRIPT),
+                "wait-for",
+                "--log",
+                str(log_c),
+                "--pid",
+                str(pid_c),
+                "--budget",
+                "10",
+                "--stall",
+                "1",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert wf_c.returncode == 1, f"expected stall exit 1, got {wf_c.returncode}: {wf_c.stdout}"
+        assert "stalled:" in wf_c.stdout
+        assert not pid_exists(data_c["pid"]), "SIGTERM-ignoring job must be SIGKILLed on stall"
+        assert not pid_exists(data_c["guardian_pid"]), "guardian must exit after job is killed"
+        assert not is_locked(lock_c), "lock must be released after job is gone"
+    finally:
+        for p in (data_c.get("pid"), data_c.get("guardian_pid")):
+            if isinstance(p, int):
+                with contextlib.suppress(OSError):
+                    os.kill(p, signal.SIGKILL)
+
+
+def test_uncontended_lock_writes_lock_and_locked_log_lines(tmp_path: Path) -> None:
+    """F5: uncontended --lock must still write `lock <path>` and `locked` so wait-for applies gate_stall."""
+    record_path = tmp_path / "gate.json"
+    log_path = tmp_path / "gate.log"
+    lock_path = tmp_path / "gate.lock"
+    empty_host = tmp_path / "host.md"
+    empty_host.write_text("", encoding="utf-8")
+
+    started = run_job(
+        "start",
+        "--record",
+        str(record_path),
+        "--log",
+        str(log_path),
+        "--lock",
+        str(lock_path),
+        "--host-md",
+        str(empty_host),
+        "--",
+        sys.executable,
+        "-c",
+        "print('ok')",
+    )
+    assert started.returncode == 0, started.stderr
+    rec = json.loads(record_path.read_text(encoding="utf-8"))
+
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        cur = json.loads(record_path.read_text(encoding="utf-8"))
+        if cur.get("status") == "exited":
+            break
+        time.sleep(0.05)
+
+    lines = [
+        line.strip() for line in log_path.read_text(encoding="utf-8").splitlines() if line.strip()
+    ]
+    run_line = f"run {rec['guardian_pid']}"
+    lock_line = f"lock {lock_path.resolve()}"
+    assert run_line in lines, lines
+    assert lock_line in lines, lines
+    assert "locked" in lines, lines
+    assert lines.index(run_line) < lines.index(lock_line) < lines.index("locked")
+    assert "exit 0" in lines
+
+
+def test_stop_during_waiting_lock_to_running_transition_stops_job(tmp_path: Path) -> None:
+    """F6: stop on a waiting_lock record that transitioned to running must stop the job or fail non-zero."""
+    record_path = tmp_path / "queued.json"
+    snapped_path = tmp_path / "snapped_waiting.json"
+    lock_path = tmp_path / "shared.lock"
+    empty_host = tmp_path / "host.md"
+    empty_host.write_text("", encoding="utf-8")
+
+    # Hold the lock so the job starts in waiting_lock.
+    lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o666)
+    fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    rec_running: dict[str, Any] = {}
+    try:
+        started = run_job(
+            "start",
+            "--record",
+            str(record_path),
+            "--lock",
+            str(lock_path),
+            "--host-md",
+            str(empty_host),
+            "--",
+            sys.executable,
+            "-c",
+            "import time; time.sleep(60)",
+        )
+        assert started.returncode == 0, started.stderr
+        waiting_rec = json.loads(record_path.read_text(encoding="utf-8"))
+        assert waiting_rec["status"] == "waiting_lock"
+        assert waiting_rec["pid"] is None
+        snapped_path.write_text(json.dumps(waiting_rec), encoding="utf-8")
+
+        # Release the lock and wait until the guardian spawns the job and updates record_path.
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        os.close(lock_fd)
+        lock_fd = -1
+
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            cur = json.loads(record_path.read_text(encoding="utf-8"))
+            if cur.get("status") == "running" and isinstance(cur.get("pid"), int):
+                rec_running = cur
+                break
+            time.sleep(0.05)
+        assert rec_running, "job never transitioned from waiting_lock to running"
+        assert pid_exists(rec_running["pid"])
+
+        # Invoke stop with the snapped waiting_lock record: must actually stop the running job!
+        stopped = run_job(
+            "stop",
+            "--record",
+            str(snapped_path),
+            "--timeout",
+            "1.0",
+            "--host-md",
+            str(empty_host),
+        )
+        assert stopped.returncode == 0, stopped.stderr
+        assert not pid_exists(rec_running["pid"]), "job must not survive stop after transition"
+        assert not pid_exists(rec_running["guardian_pid"]), "guardian must be gone after stop"
+        assert not is_locked(lock_path), "lock must be released after stop"
+    finally:
+        if lock_fd >= 0:
+            with contextlib.suppress(OSError):
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            with contextlib.suppress(OSError):
+                os.close(lock_fd)
+        for p in (rec_running.get("pid"), rec_running.get("guardian_pid")):
+            if isinstance(p, int):
+                with contextlib.suppress(OSError):
+                    os.kill(p, signal.SIGKILL)
+
+
+def test_stop_returns_nonzero_if_guardian_remains_alive_past_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F6: stop must return non-zero if the owned guardian is still alive after waiting."""
+    job = load_job_module()
+    monkeypatch.setattr(job, "GUARDIAN_WAIT_SECONDS", 0.2)
+    empty_host = tmp_path / "host.md"
+    empty_host.write_text("", encoding="utf-8")
+
+    # Spawn a dummy process whose cmdline contains `_guard` and the job_id and that ignores SIGTERM.
+    job_id = "job-stuck-guardian"
+    stuck = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)",
+            "_guard",
+            job_id,
+        ],
+        start_new_session=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        # Wait briefly so the dummy process installs SIG_IGN before stop runs.
+        time.sleep(0.2)
+        g_start_id = job.process_start_id(stuck.pid)
+        rec_path = tmp_path / "stuck.json"
+        rec_path.write_text(
+            json.dumps(
+                {
+                    "job_id": job_id,
+                    "pid": None,
+                    "pgid": None,
+                    "pids": [],
+                    "guardian_pid": stuck.pid,
+                    "guardian_pgid": os.getpgid(stuck.pid),
+                    "guardian_start_id": g_start_id,
+                    "leader_start_id": None,
+                    "command": ["sleep", "60"],
+                    "status": "waiting_lock",
+                }
+            ),
+            encoding="utf-8",
+        )
+        rc = job.main(
+            ["stop", "--record", str(rec_path), "--timeout", "0.2", "--host-md", str(empty_host)]
+        )
+        assert rc != 0, "stop must fail non-zero when queued guardian stays alive past timeout"
+
+        # Also verify the post-stop guardian wait returns non-zero when a running job's guardian hangs.
+        rec_running_path = tmp_path / "stuck_running.json"
+        rec_running_path.write_text(
+            json.dumps(
+                {
+                    "job_id": job_id,
+                    "pid": 99999998,
+                    "pgid": 99999998,
+                    "pids": [99999998],
+                    "guardian_pid": stuck.pid,
+                    "guardian_pgid": os.getpgid(stuck.pid),
+                    "guardian_start_id": g_start_id,
+                    "leader_start_id": "proc:0",
+                    "command": ["sleep", "60"],
+                    "status": "running",
+                }
+            ),
+            encoding="utf-8",
+        )
+        rc_running = job.main(
+            [
+                "stop",
+                "--record",
+                str(rec_running_path),
+                "--timeout",
+                "0.2",
+                "--host-md",
+                str(empty_host),
+            ]
+        )
+        assert rc_running != 0, "stop must fail non-zero when running job's guardian stays alive"
+    finally:
+        stuck.kill()
+        stuck.wait()
+
+
+def test_matches_protected_multi_word_target_inside_sh_c(tmp_path: Path) -> None:
+    """F7: multi-word Protected: target in host.md must also be refused inside `sh -c`."""
+    job = load_job_module()
+    targets = ["launchctl stop", "broker-gateway"]
+
+    assert (
+        job.matches_protected(["sh", "-c", "echo launchctl stop foo"], targets) == "launchctl stop"
+    )
+    assert (
+        job.matches_protected(["sh", "-c", "/bin/launchctl stop foo"], targets) == "launchctl stop"
+    )
+    assert (
+        job.matches_protected(["sh", "-c", "echo $(launchctl stop foo)"], targets)
+        == "launchctl stop"
+    )
+    assert job.matches_protected(["sh", "-c", "launchctl 'stop' foo"], targets) == "launchctl stop"
+    assert (
+        job.matches_protected(["sh", "-c", "broker-gateway; echo hi"], targets) == "broker-gateway"
+    )
+
+    # Negative cases: no false positives on partial words or non-contiguous commands.
+    assert job.matches_protected(["sh", "-c", "echo my-launchctl stop"], targets) is None
+    assert job.matches_protected(["sh", "-c", "echo launchctl stopper"], targets) is None
+    assert job.matches_protected(["sh", "-c", "echo launchctl list stop"], targets) is None
+    assert job.matches_protected(["sh", "-c", "echo launchctl; stop"], targets) is None
+
+    # End-to-end CLI check.
+    host_md = tmp_path / "host.md"
+    host_md.write_text("- Protected: launchctl stop\n", encoding="utf-8")
+    rec_path = tmp_path / "blocked_sh.json"
+    res = run_job(
+        "start",
+        "--record",
+        str(rec_path),
+        "--host-md",
+        str(host_md),
+        "--",
+        "sh",
+        "-c",
+        "echo launchctl stop foo",
+    )
+    assert res.returncode == 2
+    assert "protected target" in res.stderr.lower()
+    assert not rec_path.exists()

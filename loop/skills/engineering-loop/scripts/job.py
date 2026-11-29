@@ -58,6 +58,7 @@ POLL_INTERVAL = 0.05
 DEFAULT_STOP_TIMEOUT = 5.0
 KILL_WAIT_SECONDS = 5.0
 GUARDIAN_WAIT_SECONDS = 5.0
+GUARDIAN_TERM_GRACE = 2.0
 
 EXIT_OK = 0
 EXIT_STOPPED_OR_ERROR = 1
@@ -119,6 +120,24 @@ def _tokenize_command(command: Sequence[str] | str) -> list[str]:
         return command.split()
 
 
+def _shell_subtokens(token: str) -> list[str]:
+    """Split a shell command string (e.g. from `sh -c "..."`) into tokens, preserving operators."""
+    try:
+        lex = shlex.shlex(token, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        return [t for t in lex if t]
+    except ValueError:
+        return token.split()
+
+
+def _matches_word_sequence(seq: Sequence[str], words: Sequence[str]) -> bool:
+    width = len(words)
+    if width == 0 or len(seq) < width:
+        return False
+    target_list = list(words)
+    return any(list(seq[idx : idx + width]) == target_list for idx in range(len(seq) - width + 1))
+
+
 def matches_protected(command: Sequence[str] | str, targets: Sequence[str]) -> str | None:
     """Return the first protected target that matches `command`, or None."""
     if not targets:
@@ -127,24 +146,25 @@ def matches_protected(command: Sequence[str] | str, targets: Sequence[str]) -> s
     if not tokens:
         return None
     basenames = [os.path.basename(t) if "/" in t else t for t in tokens]
+    sub_token_seqs: list[list[str]] = [tokens, basenames]
+    for token in tokens:
+        if any(ch in token for ch in (" ", "\t", "\n", ";", "|", "&", "(", ")", "`", "'", '"')):
+            subs = _shell_subtokens(token)
+            if subs:
+                sub_token_seqs.append(subs)
+                sub_token_seqs.append([os.path.basename(s) if "/" in s else s for s in subs])
     full_str = " ".join(tokens)
+    start_sep = r"(?:^|[\s/;|&(`'\"=])"
+    end_sep = r"(?:$|[\s/:;|&)`'\"])"
     for target in targets:
         words = target.split()
         if not words:
             continue
-        if len(words) == 1:
-            word = words[0]
-            if word in tokens or word in basenames:
-                return target
-            pattern = rf"(^|[\s/]){re.escape(word)}($|[\s/:])"
-            if re.search(pattern, full_str):
-                return target
-        else:
-            width = len(words)
-            for seq in (tokens, basenames):
-                for idx in range(len(seq) - width + 1):
-                    if seq[idx : idx + width] == words:
-                        return target
+        if any(_matches_word_sequence(seq, words) for seq in sub_token_seqs):
+            return target
+        body = r"\s+".join(re.escape(w) for w in words)
+        if re.search(f"{start_sep}{body}{end_sep}", full_str):
+            return target
     return None
 
 
@@ -484,15 +504,85 @@ def caller_protected_ids() -> tuple[set[int], set[int]]:
     return pids, pgids
 
 
+def normalize_exit_code(returncode: int) -> int:
+    """Convert Python's negative signal returncode (-sig) to POSIX shell exit code (128 + sig)."""
+    return 128 + abs(returncode) if returncode < 0 else returncode
+
+
+def _stop_job_on_guardian_term(
+    proc: subprocess.Popen[Any],
+    record: dict[str, Any],
+    guardian_pid: int,
+    guardian_pgid: int,
+    current_exit: int | None,
+) -> int | None:
+    """Stop the job's process group and tracked descendants when the guardian receives SIGTERM.
+
+    Sends SIGTERM, waits up to GUARDIAN_TERM_GRACE (shorter than wait-for's KILL_GRACE so the
+    guardian finishes killing and draining before wait-for escalates to SIGKILL), then escalates
+    to SIGKILL and waits until every job process is gone before returning.
+    """
+    protected_pids = {guardian_pid}
+    protected_pgids = {guardian_pgid}
+
+    def _poll_and_inspect() -> tuple[int | None, list[ProcInfo], str]:
+        nonlocal current_exit
+        if current_exit is None:
+            current_exit = proc.poll()
+        if current_exit is not None:
+            _reap_children()
+        procs, pgid_status, _, _ = inspect_job_processes(record, exclude_pids={guardian_pid})
+        return current_exit, procs, pgid_status
+
+    current_exit, procs, pgid_status = _poll_and_inspect()
+    if current_exit is None or procs:
+        _signal_processes(
+            procs,
+            record,
+            signal.SIGTERM,
+            protected_pids,
+            protected_pgids,
+            pgid_owned=(pgid_status == "owned"),
+        )
+        if current_exit is None and not (pgid_status == "owned" and record.get("pgid") == proc.pid):
+            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                os.kill(proc.pid, signal.SIGTERM)
+        term_deadline = time.monotonic() + GUARDIAN_TERM_GRACE
+        while time.monotonic() < term_deadline:
+            current_exit, procs, pgid_status = _poll_and_inspect()
+            if current_exit is not None and not procs:
+                return current_exit
+            time.sleep(POLL_INTERVAL)
+
+    while True:
+        current_exit, procs, pgid_status = _poll_and_inspect()
+        if current_exit is not None and not procs:
+            return current_exit
+        _signal_processes(
+            procs,
+            record,
+            signal.SIGKILL,
+            protected_pids,
+            protected_pgids,
+            pgid_owned=(pgid_status == "owned"),
+        )
+        if current_exit is None:
+            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                os.kill(proc.pid, signal.SIGKILL)
+        time.sleep(POLL_INTERVAL)
+
+
 def run_guardian(args: argparse.Namespace) -> int:
     """Internal detached guardian: holds lock until the job's entire group & descendants exit."""
     signal.signal(signal.SIGPIPE, signal.SIG_IGN)
-    stop_while_waiting = False
+    term_requested = False
 
     def _on_term(_signum: int, _frame: Any) -> None:
-        nonlocal stop_while_waiting
-        stop_while_waiting = True
+        nonlocal term_requested
+        term_requested = True
 
+    # Keep SIGTERM on a Python handler (never SIG_IGN): POSIX exec resets caught handlers to
+    # SIG_DFL in the started job, and a stall kill (SIGTERM to guardian) stops the job group.
     signal.signal(signal.SIGTERM, _on_term)
 
     record_path = Path(args.record)
@@ -518,6 +608,45 @@ def run_guardian(args: argparse.Namespace) -> int:
                 os.close(ready_fd)
             ready_fd = None
 
+    lock_fd: int | None = None
+
+    def release_lock() -> None:
+        nonlocal lock_fd
+        if lock_fd is not None:
+            with contextlib.suppress(OSError):
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            with contextlib.suppress(OSError):
+                os.close(lock_fd)
+            lock_fd = None
+
+    def finish_stopped_before_spawn() -> int:
+        write_record(
+            record_path,
+            {
+                "job_id": job_id,
+                "pid": None,
+                "pgid": None,
+                "pids": [],
+                "guardian_pid": guardian_pid,
+                "guardian_pgid": guardian_pgid,
+                "guardian_start_id": guardian_start_id,
+                "leader_start_id": None,
+                "subreaper": subreaper,
+                "command": cmd,
+                "lock": str(lock_path) if lock_path else None,
+                "log": str(log_path) if log_path else None,
+                "started_at": started_at,
+                "ended_at": utc_now(),
+                "host": host,
+                "status": "stopped",
+                "exit_code": 143,
+            },
+        )
+        signal_ready("ok\n")
+        safe_append_log(log_path, "exit 143\n")
+        release_lock()
+        return 0
+
     if pid_file is not None:
         with contextlib.suppress(OSError):
             pid_file.parent.mkdir(parents=True, exist_ok=True)
@@ -525,17 +654,16 @@ def run_guardian(args: argparse.Namespace) -> int:
 
     safe_append_log(log_path, f"run {guardian_pid}\n")
 
-    lock_fd: int | None = None
     try:
         if lock_path is not None:
             lock_path.parent.mkdir(parents=True, exist_ok=True)
             lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o666)
-            waited_lock = False
+            # Always write `lock <path>` before acquiring `--lock` so `wait-for` recognizes
+            # locked gate runs (gate_stall) even when the lock is uncontended.
+            safe_append_log(log_path, f"lock {lock_path}\n")
             try:
                 fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                waited_lock = True
-                safe_append_log(log_path, f"lock {lock_path}\n")
                 write_record(
                     record_path,
                     {
@@ -558,48 +686,23 @@ def run_guardian(args: argparse.Namespace) -> int:
                     },
                 )
                 signal_ready("waiting_lock\n")
-                while not stop_while_waiting:
+                while not term_requested:
                     try:
                         fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                         break
                     except BlockingIOError:
                         time.sleep(POLL_INTERVAL)
-                if stop_while_waiting:
-                    write_record(
-                        record_path,
-                        {
-                            "job_id": job_id,
-                            "pid": None,
-                            "pgid": None,
-                            "pids": [],
-                            "guardian_pid": guardian_pid,
-                            "guardian_pgid": guardian_pgid,
-                            "guardian_start_id": guardian_start_id,
-                            "leader_start_id": None,
-                            "subreaper": subreaper,
-                            "command": cmd,
-                            "lock": str(lock_path),
-                            "log": str(log_path) if log_path else None,
-                            "started_at": started_at,
-                            "ended_at": utc_now(),
-                            "host": host,
-                            "status": "stopped",
-                            "exit_code": 143,
-                        },
-                    )
-                    safe_append_log(log_path, "exit 143\n")
-                    return 0
+                if term_requested:
+                    return finish_stopped_before_spawn()
 
             with contextlib.suppress(OSError):
                 os.ftruncate(lock_fd, 0)
                 os.lseek(lock_fd, 0, os.SEEK_SET)
                 os.write(lock_fd, f"{guardian_pid}\n".encode())
-            if waited_lock:
-                safe_append_log(log_path, "locked\n")
+            safe_append_log(log_path, "locked\n")
 
-        # Once the job is about to launch, ignore SIGTERM in the guardian so a stray signal
-        # never releases the lock while the job's group is still alive.
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        if term_requested:
+            return finish_stopped_before_spawn()
 
         job_env = {**os.environ, JOB_ID_ENV: job_id}
         try:
@@ -661,23 +764,38 @@ def run_guardian(args: argparse.Namespace) -> int:
         write_record(record_path, record)
         signal_ready("ok\n")
 
-        exit_code = proc.wait()
-
-        # Reap reparented descendants and hold the lock until NO process in the job's
-        # group or detached descendants remains.
+        # Wait for the job leader and every tracked descendant, holding the lock until none remain.
+        # If the guardian receives SIGTERM (e.g. from wait-for's stall kill), stop the job group
+        # and wait until every job process is gone before releasing the lock.
+        raw_exit_code: int | None = None
+        stopped_by_guardian = False
         while True:
-            _reap_children()
-            if not find_job_processes(record, exclude_pids={guardian_pid}):
+            if raw_exit_code is None:
+                raw_exit_code = proc.poll()
+            if term_requested:
+                stopped_by_guardian = True
+                raw_exit_code = _stop_job_on_guardian_term(
+                    proc, record, guardian_pid, guardian_pgid, raw_exit_code
+                )
                 break
+            if raw_exit_code is not None:
+                _reap_children()
+                if not find_job_processes(record, exclude_pids={guardian_pid}):
+                    break
             time.sleep(POLL_INTERVAL)
 
-        record["status"] = "exited"
+        exit_code = normalize_exit_code(raw_exit_code if raw_exit_code is not None else 143)
+        record["status"] = "stopped" if stopped_by_guardian else "exited"
         record["exit_code"] = exit_code
         record["ended_at"] = utc_now()
         write_record(record_path, record)
         safe_append_log(log_path, f"exit {exit_code}\n")
 
-        if args.on_exit:
+        # Release the lock as soon as the job group has completely drained and the terminal
+        # record/log lines are written, before invoking --on-exit.
+        release_lock()
+
+        if args.on_exit and not stopped_by_guardian:
             with contextlib.suppress(OSError):
                 subprocess.run(
                     args.on_exit,
@@ -690,11 +808,7 @@ def run_guardian(args: argparse.Namespace) -> int:
         return 0
     finally:
         signal_ready("error: guardian exited early\n")
-        if lock_fd is not None:
-            with contextlib.suppress(OSError):
-                fcntl.flock(lock_fd, fcntl.LOCK_UN)
-            with contextlib.suppress(OSError):
-                os.close(lock_fd)
+        release_lock()
 
 
 def cmd_start(args: argparse.Namespace) -> int:
@@ -843,61 +957,70 @@ def cmd_stop(args: argparse.Namespace) -> int:
         return EXIT_REFUSED
 
     protected_pids, protected_pgids = caller_protected_ids()
-    rec_pid = record.get("pid")
-    rec_pgid = record.get("pgid")
 
-    if (isinstance(rec_pgid, int) and rec_pgid in protected_pgids) or (
-        isinstance(rec_pid, int) and rec_pid in protected_pids
-    ):
-        print("refused: recorded target belongs to caller's process group", file=sys.stderr)
-        return EXIT_REFUSED
+    def _validate_live_state(
+        rec: dict[str, Any], live_procs: list[ProcInfo], live_pgid_status: str
+    ) -> int | None:
+        r_pid = rec.get("pid")
+        r_pgid = rec.get("pgid")
+        if (isinstance(r_pgid, int) and r_pgid in protected_pgids) or (
+            isinstance(r_pid, int) and r_pid in protected_pids
+        ):
+            print("refused: recorded target belongs to caller's process group", file=sys.stderr)
+            return EXIT_REFUSED
+
+        if live_pgid_status == "stale":
+            print(
+                f"refused: stale record {record_path}; pgid {r_pgid} is no longer owned by this job",
+                file=sys.stderr,
+            )
+            return EXIT_REFUSED
+
+        if args.pid is not None:
+            recorded_pids = {p for p in rec.get("pids", []) if isinstance(p, int)}
+            if isinstance(r_pid, int):
+                recorded_pids.add(r_pid)
+            live_pids = {p.pid for p in live_procs}
+            if args.pid not in recorded_pids and args.pid not in live_pids:
+                print(f"refused: pid {args.pid} is not in record {record_path}", file=sys.stderr)
+                return EXIT_REFUSED
+            if args.pid in protected_pids:
+                print("refused: target pid belongs to caller", file=sys.stderr)
+                return EXIT_REFUSED
+
+        if args.pgid is not None:
+            live_pgids = {p.pgid for p in live_procs}
+            if args.pgid != r_pgid and args.pgid not in live_pgids:
+                print(f"refused: pgid {args.pgid} is not in record {record_path}", file=sys.stderr)
+                return EXIT_REFUSED
+            if args.pgid in protected_pgids:
+                print("refused: target pgid belongs to caller's process group", file=sys.stderr)
+                return EXIT_REFUSED
+
+        # Check every live process belonging to the job against host.md and caller's group before signaling.
+        for proc in live_procs:
+            if hit := matches_protected(proc.command, targets):
+                print(
+                    f"refused: live pid {proc.pid} matches protected target {hit!r} in {host_md}",
+                    file=sys.stderr,
+                )
+                return EXIT_REFUSED
+            if proc.pgid in protected_pgids or proc.pid in protected_pids:
+                print(
+                    f"refused: live pid {proc.pid} belongs to caller's process group",
+                    file=sys.stderr,
+                )
+                return EXIT_REFUSED
+        return None
 
     procs, pgid_status, guardian_owned, by_pid = inspect_job_processes(record)
+    if (err := _validate_live_state(record, procs, pgid_status)) is not None:
+        return err
 
-    if pgid_status == "stale":
-        print(
-            f"refused: stale record {record_path}; pgid {rec_pgid} is no longer owned by this job",
-            file=sys.stderr,
-        )
-        return EXIT_REFUSED
+    rec_pid = record.get("pid")
 
-    if args.pid is not None:
-        recorded_pids = {p for p in record.get("pids", []) if isinstance(p, int)}
-        if isinstance(rec_pid, int):
-            recorded_pids.add(rec_pid)
-        live_pids = {p.pid for p in procs}
-        if args.pid not in recorded_pids and args.pid not in live_pids:
-            print(f"refused: pid {args.pid} is not in record {record_path}", file=sys.stderr)
-            return EXIT_REFUSED
-        if args.pid in protected_pids:
-            print("refused: target pid belongs to caller", file=sys.stderr)
-            return EXIT_REFUSED
-
-    if args.pgid is not None:
-        live_pgids = {p.pgid for p in procs}
-        if args.pgid != rec_pgid and args.pgid not in live_pgids:
-            print(f"refused: pgid {args.pgid} is not in record {record_path}", file=sys.stderr)
-            return EXIT_REFUSED
-        if args.pgid in protected_pgids:
-            print("refused: target pgid belongs to caller's process group", file=sys.stderr)
-            return EXIT_REFUSED
-
-    # Check every live process belonging to the job against host.md and caller's group before signaling.
-    for proc in procs:
-        if hit := matches_protected(proc.command, targets):
-            print(
-                f"refused: live pid {proc.pid} matches protected target {hit!r} in {host_md}",
-                file=sys.stderr,
-            )
-            return EXIT_REFUSED
-        if proc.pgid in protected_pgids or proc.pid in protected_pids:
-            print(
-                f"refused: live pid {proc.pid} belongs to caller's process group",
-                file=sys.stderr,
-            )
-            return EXIT_REFUSED
-
-    # Handle a job still queued on its lock (no child spawned yet).
+    # Handle a job queued on its lock (no child recorded yet), including the race where it
+    # transitions from waiting_lock to running while stop is invoked.
     if rec_pid is None and isinstance(guardian_pid, int) and guardian_pid > 0:
         if guardian_pid in by_pid:
             if not guardian_owned:
@@ -906,7 +1029,7 @@ def cmd_stop(args: argparse.Namespace) -> int:
                     file=sys.stderr,
                 )
                 return EXIT_REFUSED
-            if record.get("status") in TERMINAL_STATUSES:
+            if record.get("status") in TERMINAL_STATUSES and not procs:
                 return EXIT_OK
             guardian_pgid = record.get("guardian_pgid")
             if guardian_pgid in protected_pgids or guardian_pid in protected_pids:
@@ -914,10 +1037,48 @@ def cmd_stop(args: argparse.Namespace) -> int:
                 return EXIT_REFUSED
             with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
                 os.kill(guardian_pid, signal.SIGTERM)
-            deadline = time.monotonic() + max(args.timeout, 1.0)
-            while is_guardian_owned(record) and time.monotonic() < deadline:
-                time.sleep(POLL_INTERVAL)
-        return EXIT_OK
+            if not procs:
+                wait_budget = max(args.timeout, min(1.0, GUARDIAN_WAIT_SECONDS))
+                deadline = time.monotonic() + wait_budget
+                while time.monotonic() < deadline:
+                    latest = read_record(record_path)
+                    if (
+                        latest is not None
+                        and latest.get("job_id") == job_id
+                        and isinstance(latest.get("pid"), int)
+                    ):
+                        record = latest
+                        break
+                    procs, pgid_status, guardian_owned, by_pid = inspect_job_processes(record)
+                    if procs:
+                        break
+                    if not guardian_owned:
+                        return EXIT_OK
+                    time.sleep(POLL_INTERVAL)
+                else:
+                    latest = read_record(record_path)
+                    if (
+                        latest is not None
+                        and latest.get("job_id") == job_id
+                        and isinstance(latest.get("pid"), int)
+                    ):
+                        record = latest
+                    else:
+                        procs, pgid_status, guardian_owned, by_pid = inspect_job_processes(record)
+                        if not procs and not guardian_owned:
+                            return EXIT_OK
+                        if not procs and guardian_owned:
+                            print(
+                                f"guardian pid {guardian_pid} is still alive after timeout",
+                                file=sys.stderr,
+                            )
+                            return EXIT_STOPPED_OR_ERROR
+            # Re-inspect and re-validate before falling through to stop the transitioned job.
+            procs, pgid_status, guardian_owned, by_pid = inspect_job_processes(record)
+            if (err := _validate_live_state(record, procs, pgid_status)) is not None:
+                return err
+        elif not procs:
+            return EXIT_OK
 
     if procs:
         _signal_processes(
@@ -969,6 +1130,19 @@ def cmd_stop(args: argparse.Namespace) -> int:
         g_deadline = time.monotonic() + GUARDIAN_WAIT_SECONDS
         while is_guardian_owned(record) and time.monotonic() < g_deadline:
             time.sleep(POLL_INTERVAL)
+        if is_guardian_owned(record):
+            print(
+                f"guardian pid {guardian_pid} is still alive after {GUARDIAN_WAIT_SECONDS}s",
+                file=sys.stderr,
+            )
+            return EXIT_STOPPED_OR_ERROR
+
+    # Final check: never return 0 while a job process is still alive.
+    leftover, _, _, _ = inspect_job_processes(record)
+    if leftover:
+        still = ", ".join(str(p.pid) for p in leftover)
+        print(f"job processes still alive after stop: {still}", file=sys.stderr)
+        return EXIT_STOPPED_OR_ERROR
 
     return EXIT_OK
 
