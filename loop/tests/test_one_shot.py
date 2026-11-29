@@ -458,3 +458,29 @@ def test_a_p1_finding_with_no_breaks_is_refused_by_the_report_parser(tmp_path) -
     finding = {k: v for k, v in REVIEW["findings"][0].items() if k != "breaks"}
     with pytest.raises(gatekeeper.Refused, match="no .Breaks:"):
         facts(tmp_path, {**REVIEW, "findings": [finding]})
+
+
+def test_bundle_includes_the_brief_and_schema_from_one_shot_verifier_md(tmp_path) -> None:
+    doc = ROOT / "loop/skills/engineering-loop/one-shot-verifier.md"
+    doc_text = doc.read_text()
+    assert "AGENT_SKILLS_CHECKOUT=1" in doc_text
+    expected_brief = doc_text.split("\n## The brief\n", 1)[1].split("\n## ", 1)[0].strip()
+    out = build()
+    brief_section = out.split("## Brief\n", 1)[1].split("\n\n## Cuts\n", 1)[0]
+    assert brief_section == expected_brief
+    assert "You judge; you may read the whole checkout" in brief_section
+    schema = json.loads(brief_section.split("```json\n", 1)[1].split("```", 1)[0])
+    assert {"criteria", "findings", "acceptance_not_run", "overall_correctness", "risk"} <= set(
+        schema
+    )
+    # missing file, missing heading, or missing schema are refused
+    with pytest.raises(os_.Refused):
+        os_.verifier_brief(tmp_path / "missing.md")
+    no_heading = tmp_path / "no_heading.md"
+    no_heading.write_text("# Doc\nbody\n")
+    with pytest.raises(os_.Refused):
+        os_.verifier_brief(no_heading)
+    no_schema = tmp_path / "no_schema.md"
+    no_schema.write_text("# Doc\n\n## The brief\njust text\n")
+    with pytest.raises(os_.Refused):
+        os_.verifier_brief(no_schema)
