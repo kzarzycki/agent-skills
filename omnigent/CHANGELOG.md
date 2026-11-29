@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.1.45 - 2026-11-29
+
+- `omnigent_agent.py`: recognize `agy-cloud` (`acp:agy-cloud`) as a cloud agent alongside `claude-cloud`, skipping Claude-specific `.claude/settings.local.json` and `~/.claude.json` trust checks (#3139).
+
 ## 0.1.44 - 2026-11-28
 
 - `omnigent_agent.py`: a remote verifier start with bare `--pr N` resolves the PR head from the remote workspace's origin repository (or refuses before starting, naming `--pr owner/repo#N`) instead of asking the launcher's cwd repository (#3036).
