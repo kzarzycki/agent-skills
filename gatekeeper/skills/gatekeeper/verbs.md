@@ -527,7 +527,7 @@ a delegate's record counts for nothing, while the delegate's go on a merge is un
 current record in place of the owner's only while the policy it reads sets `delegate: all`, no `delegate_spec:
 false`, and the PR touches no path `risk.critical_paths` names, which stays the owner's, and otherwise names why it
 doesn't count. `approve breakglass` stays the owner's
-alone. The owner's record:
+alone. `approve` of any kind (`spec`, `plan`, `merge`, `breakglass`, `--by owner` or `--by delegate`) refuses when `AGENT_ROLE` is `land`, `worker` or `verifier`, naming the role, so those sessions never record approvals; unset or any other value behaves as above. The owner's record:
 
 ```
 Approved: spec
