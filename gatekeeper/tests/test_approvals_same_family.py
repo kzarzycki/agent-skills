@@ -1,7 +1,10 @@
-"""approvals.py: loop.md's `verifier.same_family` caps the risk at which a same-family verdict lands, and
-`same_family_until` lifts it until a date (#609)."""
+"""approvals.py: gatekeeper.md's `verifier.same_family` caps the risk at which a same-family verdict lands, or
+with `when_unavailable` lands it at any risk only when the verdict's `Routes:` record shows every other-family
+route off or unavailable at verifier start (#609, #3132)."""
 
 from __future__ import annotations
+
+from pathlib import Path
 
 import pytest
 from approvals_harness import (
@@ -25,25 +28,32 @@ def with_setting(
     risk: str,
     monkeypatch: pytest.MonkeyPatch,
     body: str = "## Evidence\n\nlog line\n",
+    routes: str | None = None,
+    files: tuple[str, ...] = ("app.py",),
+    extra_policy: str = "",
 ) -> list[str]:
-    """proofs() of a satisfied verdict from each family named (two make a mixed pass), under loop.md's `verifier`
-    section `setting` (none when empty)."""
+    """proofs() of a satisfied verdict from each family named (two make a mixed pass), under gatekeeper.md's
+    `verifier` section `setting` (none when empty)."""
     monkeypatch.setattr(approvals, "writer", lambda _login: False)
-    judged = add(loop_md("spec:\n  auto: true\n"), "risk", "verifier: true\n")
+    judged = add(loop_md(f"spec:\n  auto: true\n{extra_policy}"), "risk", "verifier: true\n")
     if setting:
         judged = add(judged, "verifier", setting)
+    routes_line = f"Routes: {routes}\n" if routes is not None else ""
     reviews = []
     for one in (family,) if isinstance(family, str) else family:
         heading = f"Verifier ({one}), pass 1"
         reviews.append(
             verdict_on(HEAD, "0 blocker, 0 major, 0 minor", heading=heading)
             | {
-                "body": f"{heading} on {HEAD[:7]}.\n\nVERDICT: 0 blocker, 0 major, 0 minor\nSATISFIED: yes\nRisk: {risk}\n"
+                "body": (
+                    f"{heading} on {HEAD[:7]}.\n\nVERDICT: 0 blocker, 0 major, 0 minor\n"
+                    f"SATISFIED: yes\nRisk: {risk}\n{routes_line}"
+                )
             }
         )
     return approvals.proofs(
         "merge",
-        pull(reviews=tuple(reviews), labels=("approved:merge",), body=body),
+        pull(reviews=tuple(reviews), labels=("approved:merge",), body=body, files=files),
         [approved(1, "kind:bug", "area:web")],
         judged,
     )
@@ -70,17 +80,6 @@ def test_high_lands_a_high_risk_change(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_another_family_is_never_held(monkeypatch: pytest.MonkeyPatch) -> None:
     assert with_setting("same_family: never\n", "codex/terra-6.1/med", "low", monkeypatch) == []
-
-
-def test_an_expired_until_falls_back_to_the_base_setting(monkeypatch: pytest.MonkeyPatch) -> None:
-    setting = "same_family: never\nsame_family_until: '2000-01-01'\n"
-    found = with_setting(setting, SAME, "low", monkeypatch)
-    assert any("verifier.same_family: never" in line for line in found)
-
-
-def test_a_current_until_lets_the_verdict_land(monkeypatch: pytest.MonkeyPatch) -> None:
-    setting = "same_family: never\nsame_family_until: '2099-01-01'\n"
-    assert with_setting(setting, SAME, "high — CI permissions", monkeypatch) == []
 
 
 def test_no_setting_is_never(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -131,12 +130,168 @@ def test_a_pass_with_a_verdict_of_another_family_is_not_held(
     assert with_setting("same_family: never\n", mixed, "low", monkeypatch) == []
 
 
-@pytest.mark.parametrize("until", ["tomorrow", "20990101", "2099-13-45", "2099-1-1"])
-@pytest.mark.parametrize("ceiling", ["", "same_family: never\n"])
-def test_a_malformed_until_is_refused_when_the_policy_loads(
-    monkeypatch: pytest.MonkeyPatch, until: str, ceiling: str
+# --- verifier.same_family: when_unavailable (#3132) ---
+
+
+@pytest.mark.parametrize("risk", ["low", "high — touches policy"])
+def test_when_unavailable_lands_same_family_when_all_other_routes_off_or_unavailable(
+    monkeypatch: pytest.MonkeyPatch, risk: str
 ) -> None:
-    """#609 F3: whatever the verdict's family, so a typo is reported before it affects a PR."""
-    setting = f"{ceiling}same_family_until: '{until}'\n"
-    with pytest.raises(approvals.Refused, match="same_family_until"):
-        with_setting(setting, "codex/terra-6.1/med", "low", monkeypatch)
+    body = "## Evidence\n\nlog line\n\nImpl: cc/sonnet-5.5/high · Session: https://x/c/1\n"
+    routes = (
+        "codex=unavailable (usage limit, resets 2026-12-01 06:00Z); gemini=off; claude=selected"
+    )
+    assert (
+        with_setting("same_family: when_unavailable\n", SAME, risk, monkeypatch, body, routes) == []
+    )
+
+
+def test_when_unavailable_refuses_when_an_other_family_route_was_available(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    body = "## Evidence\n\nlog line\n\nImpl: cc/sonnet-5.5/high · Session: https://x/c/1\n"
+    routes = "codex=unavailable (usage limit); gemini=available; claude=selected"
+    found = with_setting("same_family: when_unavailable\n", SAME, "low", monkeypatch, body, routes)
+    assert len(found) == 1
+    assert "when_unavailable" in found[0] and "gemini" in found[0]
+
+
+def test_when_unavailable_refuses_when_an_other_family_route_is_missing_from_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    body = "## Evidence\n\nlog line\n\nImpl: cc/sonnet-5.5/high · Session: https://x/c/1\n"
+    routes = "codex=unavailable (usage limit); claude=selected"
+    found = with_setting(
+        "same_family: when_unavailable\n", SAME, "high — risk", monkeypatch, body, routes
+    )
+    assert len(found) == 1
+    assert "gemini" in found[0]
+
+
+def test_when_unavailable_refuses_without_a_routes_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    body = "## Evidence\n\nlog line\n\nImpl: cc/sonnet-5.5/high · Session: https://x/c/1\n"
+    found = with_setting("same_family: when_unavailable\n", SAME, "low", monkeypatch, body)
+    assert len(found) == 1
+    assert "Routes:" in found[0] and "codex" in found[0] and "gemini" in found[0]
+
+
+def test_when_unavailable_reads_verifier_routes_from_host_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = tmp_path / "xdg" / "engineering-loop" / "host"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text("verifier_routes = codex, claude\n")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    body = "## Evidence\n\nlog line\n\nImpl: cc/sonnet-5.5/high · Session: https://x/c/1\n"
+    # Setup only configures codex and claude: codex unavailable suffices
+    assert (
+        with_setting(
+            "same_family: when_unavailable\n",
+            SAME,
+            "high — risk",
+            monkeypatch,
+            body,
+            "codex=unavailable (login); claude=selected",
+        )
+        == []
+    )
+    # If codex was available, still refused naming codex
+    found = with_setting(
+        "same_family: when_unavailable\n",
+        SAME,
+        "low",
+        monkeypatch,
+        body,
+        "codex=available; claude=selected",
+    )
+    assert any("codex" in line for line in found)
+
+
+def test_when_unavailable_rejects_unknown_route_in_host_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = tmp_path / "xdg" / "engineering-loop" / "host"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text("verifier_routes = codex, mystery\n")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    with pytest.raises(approvals.Refused, match="unknown verifier route 'mystery'"):
+        with_setting(
+            "same_family: when_unavailable\n",
+            SAME,
+            "low",
+            monkeypatch,
+            routes="codex=off; gemini=off; claude=selected",
+        )
+
+
+def test_when_unavailable_works_for_gemini_author_and_critical_risk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    body = "## Evidence\n\nlog line\n\nImpl: agy/gemini-4-neon-high/high · Session: https://x/c/1\n"
+    good = "codex=unavailable (usage limit); claude=off; gemini=selected"
+    assert (
+        with_setting(
+            "same_family: when_unavailable\n",
+            "agy/gemini-4-hydrogen-medium/med",
+            "high — touches policy",
+            monkeypatch,
+            body,
+            good,
+        )
+        == []
+    )
+    bad = "codex=available; claude=off; gemini=selected"
+    found = with_setting(
+        "same_family: when_unavailable\n",
+        "agy/gemini-4-hydrogen-medium/med",
+        "low",
+        monkeypatch,
+        body,
+        bad,
+    )
+    assert any("codex" in line for line in found)
+
+
+def test_when_unavailable_has_no_same_family_hold_on_critical_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Critical paths keep their own merge approval, but when_unavailable adds no same-family refusal."""
+    body = "## Evidence\n\nlog line\n\nImpl: cc/sonnet-5.5/high · Session: https://x/c/1\n"
+    routes = "codex=unavailable (usage limit); gemini=off; claude=selected"
+    judged = add(
+        add(
+            loop_md("spec:\n  auto: true\n"),
+            "risk",
+            "verifier: true\ncritical_paths:\n  - core/**\n",
+        ),
+        "verifier",
+        "same_family: when_unavailable\n",
+    )
+    heading = f"Verifier ({SAME}), pass 1"
+    review = verdict_on(HEAD, "0 blocker, 0 major, 0 minor", heading=heading) | {
+        "body": (
+            f"{heading} on {HEAD[:7]}.\n\nVERDICT: 0 blocker, 0 major, 0 minor\n"
+            f"SATISFIED: yes\nRisk: high — core\nRoutes: {routes}\n"
+        )
+    }
+    pr = pull(reviews=(review,), labels=("approved:merge",), body=body, files=("core/pay.py",))
+    verdicts = approvals.passes(pr)
+    assert (
+        approvals.same_family(pr, [approved(1, "kind:bug", "area:web")], judged, verdicts) is None
+    )
+
+
+def test_parse_report_carries_sidecar_routes_into_verdict_closing(tmp_path: Path) -> None:
+    report = tmp_path / "verifier.md"
+    report.write_text(
+        f"Verifier: claude, same-family, pass 1\n\n## Criteria\n\n- Works.\n\n"
+        f"Head: {HEAD}\nVERDICT: 0 blocker, 0 major, 0 minor\nSATISFIED: yes\nRisk: low — test\n"
+    )
+    route_line = "Routes: codex=unavailable (usage limit, resets 2026-12-01 06:00Z); gemini=off; claude=selected"
+    (tmp_path / "verifier.md.routes").write_text(route_line + "\n")
+    _, _, _, closing, _ = approvals.parse_report(report)
+    assert route_line in closing
+    facts = approvals.report_facts(report)
+    assert facts["routes"] == route_line.partition(":")[2].strip()

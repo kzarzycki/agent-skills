@@ -1,0 +1,464 @@
+"""omnigent_agent.py: verifier routes and their availability come from the environment (#3132)."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+from approvals_harness import HEAD, add, approvals, approved, loop_md, pull, verdict_on
+from test_omnigent_agent import FakeOmnigent, omnigent_agent
+
+
+def write_host_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str) -> Path:
+    xdg = tmp_path / "xdg-config"
+    path = xdg / "engineering-loop" / "host"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    return path
+
+
+def setup_fake_og(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[FakeOmnigent, list[tuple[str, str | None]]]:
+    og = FakeOmnigent()
+    og.host = lambda n: {"host": og.host_id}[n]  # type: ignore[method-assign]
+    og.host_names = {og.host_id: "host"}
+    og.harnesses = {"antigravity-native-ui": "antigravity-native"}
+    models = og.models
+    og.models = lambda agent, host_id=None: (  # type: ignore[method-assign]
+        ["gemini-4-hydrogen-medium"] if agent == "antigravity-native-ui" else models(agent, host_id)
+    )
+    created: list[tuple[str, str | None]] = []
+    create = og.create
+
+    def track(agent: str, title: str, model: str | None = None, *a: object, **k: object) -> str:
+        created.append((agent, model))
+        return create(agent, title, model, *a, **k)
+
+    og.create = track  # type: ignore[method-assign]
+    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
+    monkeypatch.delenv("OMNIGENT_VERIFIER_ROUTE", raising=False)
+    monkeypatch.delenv("COS_VALUES", raising=False)
+    return og, created
+
+
+def test_switching_a_route_off_in_environment_file_skips_it_without_touching_repo(
+    tmp_path: Path, role_file: Callable[[str], str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Done-when #1: switching a route off in the environment file skips it on the next verifier start,
+    and no repo file changes."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+    (repo / "README.md").write_text("clean\n")
+    subprocess.run([*git, "add", "README.md"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "init"], check=True)
+
+    write_host_config(
+        tmp_path,
+        monkeypatch,
+        "verifier_routes = gemini, codex, claude\nverifier_routes_off = gemini\n",
+    )
+    og, created = setup_fake_og(monkeypatch)
+    monkeypatch.chdir(repo)
+    (repo / "b.md").write_text("review")
+    report = repo / "r.md"
+    argv = ["start", "codex", "v1", "b.md", str(report), "--role", role_file("verifier.md")]
+    assert omnigent_agent.main(argv) == 0
+    assert created == [("codex", "gpt-6.1-terra")]
+    assert (repo / "r.md.routes").read_text().strip() == (
+        "Routes: gemini=off; codex=selected; claude=available"
+    )
+    # No tracked repo file changed
+    diff = subprocess.run([*git, "diff", "--name-only"], capture_output=True, text=True, check=True)
+    assert diff.stdout == ""
+
+    # Now switch codex off too: skips both gemini and codex, starts claude (same-family) without biasing brief
+    write_host_config(
+        tmp_path,
+        monkeypatch,
+        "verifier_routes = gemini, codex, claude\nverifier_routes_off = gemini, codex\n",
+    )
+    og.sessions.clear()
+    created.clear()
+    report2 = repo / "r2.md"
+    argv2 = ["start", "codex", "v2", "b.md", str(report2), "--role", role_file("verifier.md")]
+    assert omnigent_agent.main(argv2) == 0
+    assert [a for a, _ in created] == ["claude"]
+    assert (repo / "r2.md.routes").read_text().strip() == (
+        "Routes: gemini=off; codex=off; claude=selected"
+    )
+    assert "same-family" not in (repo / "r2.md.brief").read_text().lower()
+
+
+def test_usage_limit_with_reset_time_skips_route_until_reset_then_uses_it_again(
+    tmp_path: Path,
+    role_file: Callable[[str], str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Done-when #2: a route failing with a usage-limit error carrying a reset time is skipped until that time,
+    then used again automatically."""
+    write_host_config(
+        tmp_path,
+        monkeypatch,
+        "verifier_routes = codex, gemini, claude\nverifier_routes_off = gemini\n",
+    )
+    og, created = setup_fake_og(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "b.md").write_text("review")
+
+    t0 = 1_800_000_000.0
+    monkeypatch.setattr(omnigent_agent.time, "time", lambda: t0)
+
+    # First start: codex fails with a usage-limit error carrying a reset time (in 2h)
+    real_create = og.create
+
+    def fail_codex(
+        agent: str, title: str, model: str | None = None, *a: object, **k: object
+    ) -> str:
+        if agent == "codex":
+            raise omnigent_agent.Fail("You've hit your usage limit · resets in 2h")
+        return real_create(agent, title, model, *a, **k)
+
+    og.create = fail_codex  # type: ignore[method-assign]
+    argv1 = [
+        "start",
+        "codex",
+        "v1",
+        "b.md",
+        str(tmp_path / "r1.md"),
+        "--role",
+        role_file("verifier.md"),
+    ]
+    assert omnigent_agent.main(argv1) == 1
+    err = capsys.readouterr().err
+    assert "recorded verifier route codex unavailable" in err
+    state = json.loads(omnigent_agent.route_availability_path().read_text())
+    assert state["codex"]["reason"] == "usage limit"
+    assert abs(state["codex"]["until"] - (t0 + 7200.0)) < 2.0
+
+    # Before the reset time (t0 + 1h): codex is skipped, gemini is off -> claude starts automatically
+    og.create = real_create  # type: ignore[method-assign]
+    created.clear()
+    monkeypatch.setattr(omnigent_agent.time, "time", lambda: t0 + 3600.0)
+    argv2 = [
+        "start",
+        "codex",
+        "v2",
+        "b.md",
+        str(tmp_path / "r2.md"),
+        "--role",
+        role_file("verifier.md"),
+    ]
+    assert omnigent_agent.main(argv2) == 0
+    assert [a for a, _ in created] == ["claude"]
+    routes_line = (tmp_path / "r2.md.routes").read_text().strip()
+    assert "codex=unavailable (usage limit, resets " in routes_line
+    assert "gemini=off" in routes_line and "claude=selected" in routes_line
+
+    # After the reset time (t0 + 2h + 10s): codex is used again automatically!
+    og.sessions.clear()
+    created.clear()
+    monkeypatch.setattr(omnigent_agent.time, "time", lambda: t0 + 7210.0)
+    argv3 = [
+        "start",
+        "codex",
+        "v3",
+        "b.md",
+        str(tmp_path / "r3.md"),
+        "--role",
+        role_file("verifier.md"),
+    ]
+    assert omnigent_agent.main(argv3) == 0
+    assert [a for a, _ in created] == ["codex"]
+
+
+def test_login_refusal_records_route_unavailable_and_skips_it(
+    tmp_path: Path,
+    role_file: Callable[[str], str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    write_host_config(
+        tmp_path,
+        monkeypatch,
+        "verifier_routes = codex, claude\n",
+    )
+    og, created = setup_fake_og(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "b.md").write_text("review")
+    t0 = 1_800_000_000.0
+    monkeypatch.setattr(omnigent_agent.time, "time", lambda: t0)
+
+    real_create = og.create
+
+    def fail_login(
+        agent: str, title: str, model: str | None = None, *a: object, **k: object
+    ) -> str:
+        if agent == "codex":
+            raise omnigent_agent.Fail("codex not logged in: please log in")
+        return real_create(agent, title, model, *a, **k)
+
+    og.create = fail_login  # type: ignore[method-assign]
+    argv1 = [
+        "start",
+        "codex",
+        "v1",
+        "b.md",
+        str(tmp_path / "r1.md"),
+        "--role",
+        role_file("verifier.md"),
+    ]
+    assert omnigent_agent.main(argv1) == 1
+    assert omnigent_agent.route_unavailable("codex", t0)["reason"] == "login"  # type: ignore[index]
+
+    og.create = real_create  # type: ignore[method-assign]
+    created.clear()
+    argv2 = [
+        "start",
+        "codex",
+        "v2",
+        "b.md",
+        str(tmp_path / "r2.md"),
+        "--role",
+        role_file("verifier.md"),
+    ]
+    assert omnigent_agent.main(argv2) == 0
+    assert [a for a, _ in created] == ["claude"]
+    routes_line = (tmp_path / "r2.md.routes").read_text().strip()
+    assert "codex=unavailable (login," in routes_line
+    assert "gemini=off" in routes_line  # omitted from verifier_routes -> recorded off for CI gate
+
+
+def test_wait_failure_from_usage_limit_records_route_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    og = FakeOmnigent()
+    sid = og.create("codex", "v")
+    og.info = lambda s: {  # type: ignore[method-assign]
+        "id": s,
+        "status": "failed",
+        "harness": "codex-native",
+        "last_task_error": {"message": "You've hit your weekly limit · resets in 3h"},
+    }
+    monkeypatch.setattr(omnigent_agent.time, "sleep", lambda _: None)
+    before = time.time()
+    with pytest.raises(omnigent_agent.Fail, match="weekly limit"):
+        omnigent_agent.wait(og, sid, tmp_path / "r.md", timeout=5, verdict=True)
+    entry = omnigent_agent.route_unavailable("codex", before)
+    assert entry is not None and entry["reason"] == "usage limit"
+    assert abs(entry["until"] - (before + 10800.0)) < 30.0
+
+
+def test_all_routes_off_or_unavailable_fails_naming_every_route(
+    tmp_path: Path,
+    role_file: Callable[[str], str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    write_host_config(
+        tmp_path,
+        monkeypatch,
+        "verifier_routes = codex, gemini, claude\nverifier_routes_off = codex, gemini, claude\n",
+    )
+    setup_fake_og(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "b.md").write_text("review")
+    argv = [
+        "start",
+        "codex",
+        "v",
+        "b.md",
+        str(tmp_path / "r.md"),
+        "--role",
+        role_file("verifier.md"),
+    ]
+    assert omnigent_agent.main(argv) == 1
+    err = capsys.readouterr().err
+    assert (
+        "no verifier route is available" in err and "codex (off)" in err and "gemini (off)" in err
+    )
+
+
+def test_launcher_route_record_round_trips_through_gatekeeper_when_unavailable(
+    tmp_path: Path, role_file: Callable[[str], str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End-to-end: launcher records routes at verifier start -> gatekeeper parse_report carries Routes: into the
+    posted review -> gatekeeper proofs() lands under when_unavailable only when every other family was off/unavailable."""
+    write_host_config(
+        tmp_path,
+        monkeypatch,
+        "verifier_routes = codex, gemini, claude\nverifier_routes_off = gemini\n",
+    )
+    og, created = setup_fake_og(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "b.md").write_text("review")
+    now = time.time()
+    omnigent_agent.record_route_unavailable("codex", "usage limit", reset=now + 7200.0, now=now)
+
+    report = tmp_path / "v.md"
+    argv = ["start", "codex", "v", "b.md", str(report), "--role", role_file("verifier.md")]
+    assert omnigent_agent.main(argv) == 0
+    assert [a for a, _ in created] == ["claude"]
+
+    report.write_text(
+        f"Verifier: claude, same-family, pass 1\n\n## Criteria\n\n- Works.\n\n"
+        f"Head: {HEAD}\nVERDICT: 0 blocker, 0 major, 0 minor\nSATISFIED: yes\nRisk: high — policy\n"
+    )
+    heading, head, _, closing, _ = approvals.parse_report(report)
+    review = verdict_on(head, "0 blocker, 0 major, 0 minor", heading=heading) | {
+        "body": f"{heading} on {head[:7]}.\n\n" + "\n".join(closing) + "\n"
+    }
+    judged = add(
+        add(loop_md("spec:\n  auto: true\n"), "risk", "verifier: true\n"),
+        "verifier",
+        "same_family: when_unavailable\n",
+    )
+    monkeypatch.setattr(approvals, "writer", lambda _login: False)
+    monkeypatch.setattr(approvals, "viewer", lambda: review["author"]["login"])
+    pr_body = "## Evidence\n\nlog\n\nImpl: cc/sonnet-5.5/high · Session: https://x/c/1\n"
+    pr1 = pull(reviews=(review,), labels=("approved:merge",), body=pr_body)
+    assert (
+        approvals.same_family(
+            pr1, [approved(1, "kind:bug", "area:web")], judged, approvals.passes(pr1)
+        )
+        is None
+    )
+
+    # Now switch gemini back on and force --verifier-route claude: Routes: records gemini=available -> gate refuses naming gemini
+    write_host_config(tmp_path, monkeypatch, "verifier_routes = codex, gemini, claude\n")
+    og.sessions.clear()
+    report2 = tmp_path / "v2.md"
+    argv2 = [
+        "start",
+        "codex",
+        "v2",
+        "b.md",
+        str(report2),
+        "--role",
+        role_file("verifier.md"),
+        "--verifier-route",
+        "claude",
+    ]
+    assert omnigent_agent.main(argv2) == 0
+    report2.write_text(
+        f"Verifier: claude, same-family, pass 1\n\n## Criteria\n\n- Works.\n\n"
+        f"Head: {HEAD}\nVERDICT: 0 blocker, 0 major, 0 minor\nSATISFIED: yes\nRisk: high — policy\n"
+    )
+    heading2, head2, _, closing2, _ = approvals.parse_report(report2)
+    review2 = verdict_on(head2, "0 blocker, 0 major, 0 minor", heading=heading2) | {
+        "body": f"{heading2} on {head2[:7]}.\n\n" + "\n".join(closing2) + "\n"
+    }
+    pr2 = pull(reviews=(review2,), labels=("approved:merge",), body=pr_body)
+    refusal = approvals.same_family(
+        pr2, [approved(1, "kind:bug", "area:web")], judged, approvals.passes(pr2)
+    )
+    assert refusal is not None and "gemini" in refusal
+
+
+def test_reset_time_formats_and_explicit_flag_refusals(
+    tmp_path: Path,
+    role_file: Callable[[str], str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    now = 1_800_000_000.0  # 2027-01-15 08:00:00 UTC
+    # Provider "resets Nov 16, 6am (UTC)" format
+    got = omnigent_agent.classify_route_failure(
+        "You've hit your weekly limit · resets Jan 16, 6am (UTC)", now
+    )
+    assert got is not None and got[0] == "usage limit" and got[1] is not None and got[1] > now
+    # ISO reset format
+    got_iso = omnigent_agent.classify_route_failure(
+        "rate_limit exceeded, resets at 2027-01-16T06:00:00Z", now
+    )
+    assert got_iso is not None and got_iso[0] == "usage limit" and got_iso[1] is not None
+    # Explicit flag refused when switched off in host config
+    write_host_config(tmp_path, monkeypatch, "verifier_routes_off = codex\n")
+    setup_fake_og(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "b.md").write_text("review")
+    argv = [
+        "start",
+        "codex",
+        "v",
+        "b.md",
+        str(tmp_path / "r.md"),
+        "--role",
+        role_file("verifier.md"),
+        "--verifier-route",
+        "codex",
+    ]
+    assert omnigent_agent.main(argv) == 1
+    assert "switched off" in capsys.readouterr().err
+
+
+def test_agy_quota_banner_causes_automatic_route_selection_to_skip_gemini(
+    tmp_path: Path, role_file: Callable[[str], str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_host_config(tmp_path, monkeypatch, "verifier_routes = gemini, codex, claude\n")
+    _, created = setup_fake_og(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "b.md").write_text("review")
+    omnigent_agent.record_agy_quota(time.time() + 3600.0)
+    report = tmp_path / "r.md"
+    argv = ["start", "codex", "v", "b.md", str(report), "--role", role_file("verifier.md")]
+    assert omnigent_agent.main(argv) == 0
+    assert [a for a, _ in created] == ["codex"]
+    assert "gemini=unavailable (usage limit, resets " in (tmp_path / "r.md.routes").read_text()
+
+
+def test_unknown_route_in_host_config_is_refused(
+    tmp_path: Path,
+    role_file: Callable[[str], str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    write_host_config(tmp_path, monkeypatch, "verifier_routes = codex, bogus\n")
+    og, _ = setup_fake_og(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "b.md").write_text("review")
+    argv = [
+        "start",
+        "codex",
+        "v",
+        "b.md",
+        str(tmp_path / "r.md"),
+        "--role",
+        role_file("verifier.md"),
+    ]
+    assert omnigent_agent.main(argv) == 1
+    assert "unknown verifier route 'bogus'" in capsys.readouterr().err
+    assert og.sessions == {}
+
+
+def test_author_family_is_tried_last_in_automatic_route_selection(
+    tmp_path: Path, role_file: Callable[[str], str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_host_config(
+        tmp_path,
+        monkeypatch,
+        "verifier_routes = codex, gemini, claude\nverifier_routes_off = gemini\n",
+    )
+    _, created = setup_fake_og(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "b.md").write_text("review")
+    argv = [
+        "start",
+        "codex",
+        "v",
+        "b.md",
+        str(tmp_path / "r.md"),
+        "--role",
+        role_file("verifier.md"),
+        "--author",
+        "codex",
+    ]
+    assert omnigent_agent.main(argv) == 0
+    assert [a for a, _ in created] == ["claude"]

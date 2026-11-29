@@ -91,4 +91,7 @@ risk:
     - CODEOWNERS
     - docs/agents/loop.md
     - docs/agents/gatekeeper.md
+
+verifier:
+  same_family: when_unavailable
 ```
