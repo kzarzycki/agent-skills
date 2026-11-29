@@ -800,3 +800,42 @@ def test_the_newest_declared_wait_wins_and_unparsable_or_plain_comments_are_igno
     assert list(found) == [12, 13]
     assert "blocker: a declared wait expired: second wait:" in found[12]
     assert "blocker: none found on GitHub:" in found[13]
+
+
+@pytest.mark.parametrize(
+    "later_move",
+    [
+        lambda: {"timeline_extra": [{"event": "committed", "committer": {"date": iso(2 * HOUR)}}]},
+        lambda: {
+            "timeline_extra": [{"event": "head_ref_force_pushed", "created_at": iso(2 * HOUR)}]
+        },
+        lambda: {"timeline_extra": [verdict(12, "yes", 2 * HOUR)]},
+        lambda: {
+            "statuses": [{"context": "owner", "state": "success", "created_at": iso(2 * HOUR)}]
+        },
+        lambda: {
+            "timeline_extra": [
+                {"event": "labeled", "label": {"name": "loop:queued"}, "created_at": iso(2 * HOUR)}
+            ]
+        },
+    ],
+    ids=["commit", "force-push", "verdict", "go", "queue-step"],
+)
+def test_an_expired_declared_wait_is_not_a_blocker_after_later_movement(
+    monkeypatch, later_move
+) -> None:
+    """#3126: a push, verdict, go, or queue step after an expired wait supersedes it as a stall blocker."""
+    extra = later_move()
+    more = extra.pop("timeline_extra", [])
+    p = pr(12, pushed=5 * HOUR, **extra)
+    p["timeline"].append(
+        {
+            "event": "commented",
+            "body": f"Waiting: verifier cooldown until {iso(4 * HOUR)}",
+            "created_at": iso(4.5 * HOUR),
+        }
+    )
+    p["timeline"] += more
+    found = stalls(monkeypatch, [p])
+    assert list(found) == [12]
+    assert "a declared wait expired" not in found[12]

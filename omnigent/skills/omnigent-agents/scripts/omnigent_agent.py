@@ -7023,7 +7023,7 @@ def pr_stall(facts: dict, threshold: float, now: float) -> tuple[float, str | No
     cards += [f"a verifier question: {url}" for when, url in questions if when > last_push]
     if cards:
         blockers.append(f"a card waiting: {'; '.join(cards)}")
-    if wait and wait[2] <= now:
+    if wait and wait[2] <= now and wait[2] == moved:
         blockers.append(f"a declared wait expired: {wait[3]}")
     what = "; ".join(blockers) or "none found on GitHub"
     title = f" {pr.get('title') or ''}".rstrip()
