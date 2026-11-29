@@ -5,6 +5,34 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.1.38 - 2026-11-28
+
+- gatekeeper: `write-pending`, run on the host that lands, writes the `gate` status of each open PR head whose pass record is on origin and pushes a cloud verifier's event branch to its `refs/loop/` ref, since a cloud session's proxy refuses both writes; it runs no gate and writes nothing no record backs. The refusal lines of `local-ci --record` and the events push name it (#3053).
+
+## 0.1.37 - 2026-11-28
+
+- `approvals.py report` and `verdict` refuse a blocker or major with a `Sibling: … not run` line unless the report's `Budget:` line says why (#3033).
+
+## 0.1.36 - 2026-11-28
+
+- `approvals.py verdict` (and `report --prior <previous report>`) refuses a delta pass's major whose `Mutant:` isn't on the previous pass's `Mutants:` lines (#3032).
+
+## 0.1.35 - 2026-11-28
+
+- The verifier-report `Path:` check reads a `Path:` line at the start of a line, in any case, outside a code fence, and the `present at` refusal reads the parsed `Origin:` value, so any spacing after `Origin:` is refused (#3051).
+
+## 0.1.34 - 2026-11-28
+
+- `loop.required_checks` in the policy lists check names that must be green on the head even when the forge requires none: `check merge` and `land` hold the merge on a listed check that is missing or not green, and name it. Where the forge does require checks, the list adds to them; a policy without the key behaves as before (#3023)
+
+## 0.1.33 - 2026-11-28
+
+- `approvals.py report` and `verdict` refuse a blocker or major with no `Breaks:` line (and no `Path:` line for a standing bar), refuse a delta finding with no `Origin:` line or a `present at` major that breaks no Acceptance line, and read `SATISFIED:` from the counts (#3031).
+
+## 0.1.32 - 2026-11-28
+
+- The `reviewed()`, `carries()` and `rerun_tests()` docstrings and `engineering-loop`'s R5 say what the code does: a clean merge of the base or a clean rebase carries a verdict with no setting, and only a failed test the change did not select again is a flake candidate (#2966).
+
 ## 0.1.31 - 2026-11-28
 
 - `check merge` and `land` read loop.md's new `verifier.same_family` (`never`, the default, `low` or `high`): the highest risk level at which a verdict from the author's own family may land (a heading naming `same-family`, the family of the PR body's `Impl:` signature, or none), refusing above it and naming the setting; `verifier.same_family_until` (a quoted `YYYY-MM-DD`, checked when the policy loads) lifts it to `high` through that day for an outage and falls back after (#609).

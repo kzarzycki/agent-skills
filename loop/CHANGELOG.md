@@ -5,6 +5,30 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.1.30 - 2026-11-28
+
+- `loop.py brief` starts no pass past the cap's one scoped pass without the lead's `Cap: #<issue>` line, and `verifier.md` carries the edge-input checklist line and the sibling rule (#3033).
+
+## 0.1.29 - 2026-11-28
+
+- `loop.py brief` lists the previous pass's `Mutants:` to kill and a repeat count per finding, and prints the design-note requirement for a finding reported twice; a delta pass mutates only those mutants (#3032).
+
+## 0.1.28 - 2026-11-28
+
+- `cloud_verifier.py verify --harness gemini` passes the brief to `agy -p` as its prompt argument, since `agy` ignores stdin and answered that no brief was included (#3052).
+
+## 0.1.27 - 2026-11-28
+
+- A verifier report's major now states what it breaks (an Acceptance line, a repro in documented use, or a standing bar with a concrete path) and, from pass 2, where it came from; `SATISFIED:` follows the counts, and the one-shot verifier's P1 uses the same definition (#3031).
+
+## 0.1.26 - 2026-11-28
+
+- The skill says a report that names an automation change carries its diff: the PR's files page, or an inline unified diff logged with the chief of staff's decision log (#3028).
+
+## 0.1.25 - 2026-11-28
+
+- `engineering-loop`'s R5 says only a failed test the change did not select again is a flake candidate, as `rerun-tests` does (#2966).
+
 ## 0.1.24 - 2026-11-28
 
 - One-shot verifier support: `scripts/one_shot.py` builds the review bundle (spec, the gatekeeper's gate record and the raw output of the gate run on the head, rules, nearby code, diff, named cuts) from one git range with rename and copy sources checked, picks gates-only or a review from the policy's build inputs, refuses a second pass on one head, and maps the Codex review's JSON to a report the gatekeeper reads (an unrun check becomes a `.question` with its command and mutation commands), with a 30-call, 2-credit guard (#2996).

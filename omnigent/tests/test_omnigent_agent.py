@@ -4713,17 +4713,50 @@ def test_an_epic_burst_box_is_refused_over_its_memory_load_or_session_line(
     assert omnigent_agent.main(argv) == 0 and og.sessions  # room: starts
     capsys.readouterr()
     og.sessions = {}
-    og.others = [  # four live sessions; an archived one doesn't count
-        {"id": f"x{i}", "host_id": "far", "status": "idle", "updated_at": i} for i in range(4)
-    ] + [{"id": "old", "host_id": "far", "status": "idle", "archived": True}]
-    assert omnigent_agent.main(argv) == 1  # a fifth is refused
-    assert "epic-t1 over capacity for 0s: 4 live sessions (max 4); load 1.0" in (
+    og.others = [  # twelve running sessions; an archived one doesn't count
+        {"id": f"x{i}", "host_id": "far", "status": "running", "updated_at": i} for i in range(12)
+    ] + [{"id": "old", "host_id": "far", "status": "running", "archived": True}]
+    assert omnigent_agent.main(argv) == 1  # a thirteenth is refused
+    assert "epic-t1 over capacity for 0s: 12 live sessions (max 12); load 1.0" in (
         capsys.readouterr().err
     )
     assert og.sessions == {}
     og.procs = {}  # load and memory unreadable: the session count still refuses
     assert omnigent_agent.main(argv) == 1
-    assert "4 live sessions (max 4)" in capsys.readouterr().err
+    assert "12 live sessions (max 12)" in capsys.readouterr().err
+
+
+def test_idle_sessions_leave_room_under_the_session_cap_and_running_ones_fill_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    og = far_host(monkeypatch, tmp_path, "epic-t1", meminfo=mem(6000), loadavg="1.0 1 1")
+    idle = [{"id": f"i{i}", "host_id": "far", "status": "idle"} for i in range(4)]
+    run = [{"id": f"r{i}", "host_id": "far", "status": "running"} for i in range(3)]
+    og.others = idle + run  # 4 finished sessions hold no slot
+    ok, line = omnigent_agent.host_capacity(og, "far", "epic-t1")
+    assert ok and "live sessions" not in line
+    og.others = idle + [{"id": f"r{i}", "host_id": "far", "status": "running"} for i in range(12)]
+    ok, line = omnigent_agent.host_capacity(og, "far", "epic-t1")
+    assert ok is False and "12 live sessions (max 12)" in line
+    for status in ("queued", "launching", "starting"):  # a queued or starting turn counts too
+        og.others = [{"id": f"q{i}", "host_id": "far", "status": status} for i in range(12)]
+        assert omnigent_agent.host_capacity(og, "far", "epic-t1")[0] is False
+
+
+def test_an_archived_session_never_counts_toward_the_cap_even_while_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    og = far_host(monkeypatch, tmp_path, "epic-t1", meminfo=mem(6000), loadavg="1.0 1 1")
+    live = [{"id": f"r{i}", "host_id": "far", "status": "running"} for i in range(11)]
+    gone = [  # archived, yet their runner is still online and running a turn
+        {"id": f"a{i}", "host_id": "far", "status": "running", "archived": True} for i in range(5)
+    ]
+    og.others = live + gone
+    ok, line = omnigent_agent.host_capacity(og, "far", "epic-t1")
+    assert ok and "live sessions" not in line  # 11 count, the 5 archived do not
+    og.others = live + [{"id": "r11", "host_id": "far", "status": "running"}] + gone
+    ok, line = omnigent_agent.host_capacity(og, "far", "epic-t1")
+    assert ok is False and "12 live sessions (max 12)" in line
 
 
 def test_bridged_cloud_sessions_neither_hit_nor_fill_the_session_cap(
@@ -4734,13 +4767,13 @@ def test_bridged_cloud_sessions_neither_hit_nor_fill_the_session_cap(
     # harness is its agent's
     cloud = {"harness": "acp", "agent_name": "claude-cloud"}
     og.others = [
-        {"id": f"x{i}", "host_id": "far", "status": "idle", "updated_at": i} for i in range(4)
+        {"id": f"x{i}", "host_id": "far", "status": "running", "updated_at": i} for i in range(12)
     ]
     ok, line = omnigent_agent.host_capacity(og, "far", "epic-t1", cpu=False)
     assert ok and "live sessions" not in line  # a cloud start isn't capped
-    og.others = [{**r, **cloud} for r in og.others[:3]] + og.others[3:]
+    og.others = [{**r, **cloud} for r in og.others[:11]] + og.others[11:]
     ok, line = omnigent_agent.host_capacity(og, "far", "epic-t1")
-    assert ok and "live sessions" not in line  # 3 bridges and 1 local session leave room
+    assert ok and "live sessions" not in line  # 11 bridges and 1 local session leave room
 
 
 def test_local_sessions_still_fill_the_session_cap(
@@ -4748,19 +4781,25 @@ def test_local_sessions_still_fill_the_session_cap(
 ) -> None:
     og = far_host(monkeypatch, tmp_path, "epic-t1", meminfo=mem(6000), loadavg="1.0 1 1")
     og.others = [
-        {"id": f"x{i}", "host_id": "far", "status": "idle", "harness": "acp", "agent_name": "codex"}
-        for i in range(4)
+        {
+            "id": f"x{i}",
+            "host_id": "far",
+            "status": "running",
+            "harness": "acp",
+            "agent_name": "codex",
+        }
+        for i in range(12)
     ]
     og.harnesses["codex"] = "acp:codex"
     ok, line = omnigent_agent.host_capacity(og, "far", "epic-t1")
-    assert ok is False and "4 live sessions (max 4)" in line
+    assert ok is False and "12 live sessions (max 12)" in line
 
 
 def test_a_host_with_no_row_has_no_session_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     og = far_host(monkeypatch, tmp_path, "burst-1", meminfo=mem(6000), loadavg="1.0 1 1")
-    og.others = [{"id": f"x{i}", "host_id": "far", "status": "idle"} for i in range(9)]
+    og.others = [{"id": f"x{i}", "host_id": "far", "status": "running"} for i in range(9)]
     argv = [*far_start("claude", "burst-1"), "--workspace", "/there/repo"]
     assert omnigent_agent.main(argv) == 0 and og.sessions
 
@@ -11467,6 +11506,26 @@ def test_a_cloud_child_s_question_is_asked_beside_its_report(
     assert not report.exists() and og.posts == 1  # no nudge
 
 
+class CloudPosting(Posting, CloudFake):
+    """A ``Posting`` whose sessions are ``claude-cloud`` ones, so a QUESTION reply is read as one."""
+
+
+def test_a_covered_child_that_writes_a_question_wakes_its_lead_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    og = CloudPosting(reply="QUESTION\nWhich option should I choose: A or B?")
+    calls = notify_stub(tmp_path, monkeypatch)
+    monkeypatch.setenv("OMNIGENT_SESSION_ID", "lead")
+    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
+    monkeypatch.chdir(tmp_path)
+    report = tmp_path / "r.md"
+    sid, _ = omnigent_agent.start(og, "claude-cloud", "t", "do X", report, None, 0)
+    og.parents[sid] = "lead"  # covered: Omnigent tells the lead when this turn ends
+    assert omnigent_agent.main(["wait", sid, str(report), "--notify"]) == omnigent_agent.ASKED
+    assert og.wakes(calls) == 1 and not calls.exists()  # Omnigent's notice only
+    assert "not telling $LOOP_NOTIFY" in capsys.readouterr().err
+
+
 def test_a_far_cloud_child_s_question_is_written_on_its_host(tmp_path: Path) -> None:
     og = CloudFake(reply="QUESTION\nA or B?")
     report = tmp_path / "r.md"
@@ -12799,6 +12858,15 @@ class FarVerifierHost(FarFiles, FakeOmnigent):
     def __init__(self, *args: object, **kwargs: object) -> None:
         super().__init__(*args, **kwargs)
         self.there_at_brief: list[list[str]] = []
+        self.procs.setdefault("mac", {})["/there/repo/.git/config"] = GIT_CONFIG
+
+    def call(self, method: str, path: str, body: object = None) -> dict:
+        if path.startswith("/v1/hosts/") and "/files/" in path:
+            host, rel = path.split("/files/", 1)
+            host = host.removeprefix("/v1/hosts/")
+            if (text := self.procs.get(host, {}).get("/" + unquote(rel).strip("/"))) is not None:
+                return {"content": text}
+        return super().call(method, path, body)
 
     def host(self, name: str) -> str:
         return {"here": "h", "h": "h", "mac": "mac"}[name]
@@ -13904,6 +13972,44 @@ def test_a_named_repository_reaches_the_far_verifiers_head_read(
     )
     assert omnigent_agent.main(named_pr_argv("mac", tmp_path)) == 0
     assert seen == [(7, Path.cwd(), "a/b")]
+
+
+def test_a_remote_verifier_with_a_bare_pr_reads_the_head_from_the_workspace_repo_or_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#3036: a remote verifier with bare ``--pr N`` reads the PR head from the remote workspace's
+    origin repo (never the launcher's cwd repo), refuses before starting when the origin cannot be
+    read (naming ``--pr owner/repo#N``), and keeps ``--pr owner/repo#N`` working."""
+    og = far_verifier(tmp_path, monkeypatch, "")
+    subprocess.run(
+        ["git", "remote", "add", "origin", "git@github.com:launcher/cwd.git"],
+        cwd=tmp_path,
+        check=True,
+    )
+    gh_log = tmp_path.parent / f"{tmp_path.name}-gh.log"
+    gh_bin = tmp_path.parent / f"{tmp_path.name}-ghbin" / "gh"
+    gh_bin.write_text(f'#!/bin/sh\necho "$*" >> "{gh_log}"\necho {PR7_HEAD}\n')
+    gh_bin.chmod(0o755)
+
+    # Readable remote checkout origin (o/r): gh pr view targets o/r, never launcher/cwd
+    assert omnigent_agent.main([*VERIFY_FAR]) == 0
+    calls = gh_log.read_text().splitlines()
+    assert any("--repo o/r" in line for line in calls) and not any(
+        "launcher/cwd" in line for line in calls
+    )
+
+    # Unreadable remote checkout origin + bare --pr 7: refused before any session or gh call
+    og.procs["mac"].clear()
+    og.sessions.clear()
+    gh_log.unlink()
+    capsys.readouterr()
+    assert omnigent_agent.main([*VERIFY_FAR]) == 1
+    assert "--pr owner/repo#7" in capsys.readouterr().err
+    assert og.sessions == {} and not gh_log.exists()
+
+    # Explicit --pr a/b#7 still works even when the remote checkout's origin is unreadable
+    assert omnigent_agent.main(named_pr_argv("mac", tmp_path)) == 0
+    assert any("--repo a/b" in line for line in gh_log.read_text().splitlines())
 
 
 def test_a_named_repository_reaches_the_verifiers_checkout(

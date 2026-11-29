@@ -44,7 +44,8 @@ def posted(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Posted:
             f"Verifier: {family}, pass 1\n\n## Criteria\n\n- c\n\n"
             + "## Correctness\n\n"
             + "".join(
-                f"### {name} (major) a.py:1: the spec lacks a line\n\nbody\n\n" for name in findings
+                f"### {name} (major) a.py:1: the spec lacks a line\n\nbody\nBreaks: Acceptance line 1\n\n"
+                for name in findings
             )
             + f"Head: {HEAD}\nVERDICT: {counts}\nSATISFIED: no\n{extra}Risk: low — whole diff\n"
         )

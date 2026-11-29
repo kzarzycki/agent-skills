@@ -5,6 +5,26 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.1.44 - 2026-11-28
+
+- `omnigent_agent.py`: a remote verifier start with bare `--pr N` resolves the PR head from the remote workspace's origin repository (or refuses before starting, naming `--pr owner/repo#N`) instead of asking the launcher's cwd repository (#3036).
+
+## 0.1.43 - 2026-11-28
+
+- `omnigent_agent.py` enforces per-host-role `agy` start rules via `hosts.orchestration`: worker hosts allow `agy` and verifier starts under the existing load, memory, and `max_sessions` guards, while the orchestration host refuses verifiers and allows `agy` only for the manager role (#3091).
+
+## 0.1.42 - 2026-11-28
+
+- Raise the `epic-` burst host `max_sessions` cap from 8 to 12 (#3081).
+
+## 0.1.41 - 2026-11-28
+
+- A burst box's `max_sessions` counts only sessions with a turn running or queued, so finished idle sessions no longer hold a slot, and the `epic-` row's `max_sessions` is 8 (#3048)
+
+## 0.1.40 - 2026-11-28
+
+- A `run`, `send` or `wait` with `--notify` on a child Omnigent already wakes the lead for no longer sends its own line when the child asks a question (exit 3), so the lead wakes once for that turn end, not twice (#1150).
+
 ## 0.1.39 - 2026-11-28
 
 - `omnigent_agent.py`: an open question card that names a PR (`#<n>`, `<owner>/<repo>#<n>` or its URL), held by a followed session or the notify manager, counts as that PR's stall blocker, so `pr-stall` raises no event until the card closes; the `unasked` check reuses the same lookup, repository-qualified. Cards are found through the session listing's `pending_elicitations_count`, with no timed reads (#2954, #2970).

@@ -980,10 +980,11 @@ HOST_LIMITS: dict[str, dict[str, float]] = {
     "oz": {"max_load": 10},  # its 8 threads
 }
 # A row for every host whose name starts with the key, since burst boxes come and go every few days.
-# ``max_sessions`` counts the live sessions bound to the host (sub-agents included). An epic-* box
-# is 4 vCPU and 8 GB: about 4 sessions plus one gate; past that it thrashed and lost ssh.
+# ``max_sessions`` counts the sessions bound to the host with a turn running or queued (sub-agents
+# included); a finished idle one holds no slot. An epic-* box is 4 vCPU and 8 GB; agent sessions mostly wait
+# on I/O (about 350 MB each) and min_mb and max_load guard the box, so 12 running sessions fit (#3081).
 HOST_PREFIX_LIMITS: dict[str, dict[str, float]] = {
-    "epic-": {"min_mb": 1500, "max_load": 6, "max_sessions": 4},
+    "epic-": {"min_mb": 1500, "max_load": 6, "max_sessions": 12},
 }
 FAR_READS = 3  # live sessions on another host tried for its load and memory, newest first
 
@@ -1144,7 +1145,7 @@ def far_origin_slug(og: Omnigent, host_id: str, root: Path, what: str) -> str:
     try:  # a linked worktree's config is in its common dir; a submodule's gitdir has its own
         common = read_on_host(og, host_id, f"{gitdir}/commondir").strip()
         gitdir = posixpath.normpath(posixpath.join(gitdir, common))
-    except Gone:
+    except (Gone, Fail):
         pass
     config = f"{gitdir}/config"
     try:
@@ -3882,7 +3883,7 @@ def host_capacity(
     """``capacity`` for host ``host_id`` under its limits: measured here on this host, read
     through a session on another (``far_capacity``, None when unreadable); ``cpu=False`` for a
     cloud start, judged on memory (its own floor) alone: a bridged cloud session only relays, so it
-    is neither refused by the host's ``max_sessions`` nor counted toward it (#1950)."""
+    is neither refused by the host's ``max_sessions`` nor counted toward it (#1950). Only a session with a turn running or queued (status in RUNNING) counts toward it (#3048)."""
     min_mb, max_load = host_limits(name, cloud=not cpu)
     if host_id == og.host_id:
         ok, line = capacity(min_mb=min_mb, max_load=max_load, cpu=cpu)
@@ -3891,7 +3892,13 @@ def host_capacity(
     cap = None if not cpu else host_row(name).get("max_sessions")
     if cap is not None:
         # from the session list, so it holds where load and memory can't be read
-        live = len([s for s in live_sessions(og, host_id) if not cloud_session(og, s)])
+        live = len(
+            [
+                s
+                for s in live_sessions(og, host_id)
+                if str(s.get("status")) in RUNNING and not cloud_session(og, s)
+            ]
+        )
         if live >= cap:
             return False, f"{live} live sessions (max {cap:g})" + (
                 f"; {line}" if ok is not None else ""
@@ -5505,6 +5512,7 @@ def start(
     about: int | None = None,
     keep: bool = False,
     registered: Callable[[str, bool], None] | None = None,
+    manager: bool = False,
 ) -> tuple[str, list[str]]:
     """Return the confirmed session id and any abandoned sessions whose finish failed. A top-level
     lead subscribes its starter's root session (``subscriber`` when given) unless ``subscribe`` is false: a
@@ -5652,6 +5660,7 @@ def start(
     # too, but its work runs in the VM, so it is judged on memory alone (#868)
     target = host_id or og.host_id
     name, deadline = host_name(og, target), time.monotonic() + CAPACITY_WAIT_SECONDS
+    refuse_orchestration_host(name, agy, role, manager=manager)
     cloud = harness == CLOUD_HARNESS
     while not (room := host_capacity(og, target, name, cpu=not cloud))[0]:
         if room[0] is None:
@@ -9012,6 +9021,94 @@ def verifier_setting() -> dict[str, Any]:
             key, _, value = text.partition(":")
             put(setting, key.strip(), value)
     return setting
+
+
+def orchestration_host() -> str | None:
+    """The setup's orchestration host, `hosts.orchestration` in its values file (`$COS_VALUES`, else
+    `cos-values.yml` in the current folder): None when absent or unset; a `$COS_VALUES` that names a
+    file that can't be read is refused, as `verifier_setting` does."""
+    named = os.environ.get(VALUES_ENV)
+    path = Path(named).expanduser() if named else Path(VALUES_FILE)
+    try:
+        lines = path.read_text().splitlines()
+    except OSError as e:
+        if named:
+            raise Fail(f"${VALUES_ENV} names {path}, which can't be read: {e.strerror or e}") from e
+        return None
+
+    def scalar(text: str) -> str:
+        return text.strip().strip("'\"")
+
+    inside = False
+    indent: int | None = None
+    for raw in lines:
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        text = raw.split(" #")[0].strip()
+        if not raw.startswith((" ", "\t")):
+            inside = False
+            indent = None
+            key, _, rest = text.partition(":")
+            if key != "hosts":
+                continue
+            rest = rest.strip()
+            if rest.startswith("{"):  # {table: ..., orchestration: host-1}
+                depth, part, parts = 0, "", []
+                for ch in rest.strip("{}"):
+                    depth += ch in "[{"
+                    depth -= ch in "]}"
+                    if ch == "," and depth == 0:
+                        parts.append(part)
+                        part = ""
+                    else:
+                        part += ch
+                for item in [*parts, part]:
+                    k, _, v = item.strip().partition(":")
+                    if k.strip() == "orchestration" and scalar(v):
+                        return scalar(v)
+            else:
+                inside = not rest
+            continue
+        if not inside:
+            continue
+        lead = len(raw) - len(raw.lstrip(" \t"))
+        if indent is None:
+            indent = lead
+        if lead != indent:
+            continue
+        if ":" in text:
+            key, _, value = text.partition(":")
+            if key.strip() == "orchestration" and scalar(value):
+                return scalar(value)
+    return None
+
+
+def is_manager(role: str | None, leads: Path | str | None = None) -> bool:
+    """Whether a start is for a manager role (`--leads`, or a manager role file whose stem is in
+    `MANAGER_ROLES` or `manager`)."""
+    if leads:
+        return True
+    if not role:
+        return False
+    stem = Path(str(role)).stem.lower()
+    return stem in MANAGER_ROLES or stem == "manager"
+
+
+def refuse_orchestration_host(
+    name: str, agy: bool, role: str | None, manager: bool = False
+) -> None:
+    """Refuse a verifier start, or a non-manager agy start, on the orchestration host
+    (`hosts.orchestration` in the setup's values file). Any agy-capable worker host is allowed
+    under its capacity guards."""
+    orch = orchestration_host()
+    if not orch or name != orch:
+        return
+    if reviews(role):
+        raise Fail(f"host {name} is the orchestration host: verifiers never start there")
+    if agy and not (manager or is_manager(role)):
+        raise Fail(
+            f"host {name} is the orchestration host: only a manager role may start an agy session there"
+        )
 
 
 def apply_route(args: argparse.Namespace) -> None:
@@ -13247,7 +13344,8 @@ def main(argv: list[str] | None = None) -> int:
             tell(ended, f"exit {1 if isinstance(e, Exception) else 130}: {ended['failure']}", False)
         raise
     if "report" in ended:
-        turn_end = code == 0 and "failure" not in ended  # the report is in: the child's turn ended
+        # the report is in (exit 0) or a question is (exit 3): the child's turn ended either way
+        turn_end = code == ASKED or (code == 0 and "failure" not in ended)
         tell(ended, f"exit {code}: {ended.get('failure') or ended['report']}", turn_end)
     return code
 
@@ -14589,8 +14687,8 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         elif verifies and not args.pr and args.cmd != "send":
             # nothing here can run git on that host, so the brief must pin the commit its verifier
             # checks out: a brief that names no head leaves the first turn to start at the base
-            named = getattr(verifies, "repo", "")
-            head = pr_head(verifies, Path.cwd(), named) if named else pr_head(verifies, Path.cwd())
+            repo = pr_repo(*pr_where(og, verifies, workspace, host))
+            head = pr_head(verifies, Path.cwd(), repo)
             if head[:12] not in brief:
                 raise Fail(
                     f"--pr {verifies}: the brief names no checkout of the PR's head {head[:12]}: a"
@@ -14674,6 +14772,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 about=verifies,
                 keep=bool(args.keep),
                 registered=line_for,
+                manager=is_manager(args.role, args.leads),
             )
             survivors.extend(abandoned)
             arm_launched(sid)  # again: a held session attached to (no create) was never armed above

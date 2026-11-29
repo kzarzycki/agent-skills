@@ -416,6 +416,7 @@ SCHEMA: dict[str, dict[str, Any]] = {
         "delegate_spec": bool,
         "pack_staleness": Choice(("warn", "refuse")),
         "stalled_after_hours": int,
+        "required_checks": list,
         "rerun_pusher": str,
         "session_field_id": int,
     },
@@ -679,6 +680,12 @@ def typed(section: dict[str, Any], schema: Any, name: str, file: str = "loop.md"
             kind is list and not all(isinstance(item, str) for item in value)
         ):
             raise Refused(f"{file}'s {where} must be {KINDS[kind]}, not {value!r}")
+        elif (
+            key == "required_checks" and name == "loop" and not all(item.strip() for item in value)
+        ):
+            raise Refused(
+                f"{file}'s {where} names a blank check: list check names, or drop the entry"
+            )
         elif kind is str and isinstance(schema, dict) and not value:
             raise Refused(
                 f"{file}'s {where} is empty"
@@ -3063,6 +3070,106 @@ def proofs(
     return found
 
 
+def previous_findings(pull: dict[str, Any], number: int) -> list[str]:
+    """The findings pass `number` posted on the PR, each as its comment's text (`verdict` heads it `**Verifier (<family>),
+    pass <n> · <id>** (<severity>): <title>`), including the body of those on a file outside the diff in the review's
+    body. Read from GitHub, so a verifier on any host gets them the way a host one does."""
+    mine = re.compile(rf"\**Verifier \([^)]*\), pass {number} · ")
+    any_pass = re.compile(r"\**Verifier \([^)]*\), pass \d+ · ")
+    found = [
+        note["body"].strip()
+        for thread in (pull.get("reviewThreads") or {}).get("nodes") or []
+        for note in (thread.get("comments") or {}).get("nodes") or []
+        if mine.match(note.get("body") or "")
+    ]
+    for review in (pull.get("reviews") or {}).get("nodes") or []:
+        current: list[str] | None = None
+        fence: str | None = None
+        for line in (review.get("body") or "").splitlines():
+            if fence is not None:
+                if current is not None:
+                    current.append(line)
+                if re.match(rf"^[ \t>]*{re.escape(fence[0])}{{{len(fence)},}}[ \t]*$", line):
+                    fence = None
+                continue
+            if opened := re.match(r"^[ \t>]*(`{3,}(?![^\n]*`)|~{3,})", line):
+                fence = opened[1]
+                if current is not None:
+                    current.append(line)
+                continue
+            if line.startswith("- ") and any_pass.match(line[2:].strip()):
+                if current is not None:
+                    found.append("\n".join(current).strip())
+                current = [line.strip()[2:]] if mine.match(line[2:].strip()) else None
+                continue
+            if current is not None:
+                if line.strip() == "</details>" or line.strip().startswith(ACCEPTED):
+                    found.append("\n".join(current).strip())
+                    current = None
+                else:
+                    current.append(line)
+        if current is not None:
+            found.append("\n".join(current).strip())
+    return found
+
+
+# a finding's `Mutants:` line, the mutants a fix must kill, which the next delta pass mutates and no others (R2)
+MUTANTS = re.compile(r"^Mutants:[ \t]*(\S.*?)[ \t]*$", re.MULTILINE)
+
+
+def _unfenced_lines(text: str) -> list[str]:
+    """Lines of `text` outside fenced code blocks (``` or ~~~)."""
+    lines: list[str] = []
+    fence: str | None = None
+    for line in text.splitlines():
+        if fence is not None:
+            if re.match(rf"^[ \t>]*{re.escape(fence[0])}{{{len(fence)},}}[ \t]*$", line):
+                fence = None
+            continue
+        if opened := re.match(r"^[ \t>]*(`{3,}(?![^\n]*`)|~{3,})", line):
+            fence = opened[1]
+            continue
+        lines.append(line)
+    return lines
+
+
+def _mutant(text: str) -> str:
+    """Normalise a mutant name from `Mutants:` or `Mutant:`: strip one pair of wrapping backticks, then whitespace."""
+    name = text.strip()
+    if len(name) >= 2 and name[0] == "`" and name[-1] == "`" and "`" not in name[1:-1]:
+        name = name[1:-1].strip()
+    return name
+
+
+def mutants_listed(texts: list[str]) -> list[str]:
+    """The mutants a pass's findings name on `Mutants: <a>; <b>` lines outside code fences, normalised."""
+    return [
+        name
+        for text in texts
+        for line in _unfenced_lines(text)
+        if (m := MUTANTS.fullmatch(line))
+        for raw in m[1].split(";")
+        if (name := _mutant(raw))
+    ]
+
+
+def check_mutants(report: Path, found: list[tuple[str, ...]], prior: list[str]) -> None:
+    """On a delta pass a blocker or major's `Mutant: <name>` must be one the previous pass's findings listed for killing:
+    a survivor of a mutant it never named, one the fix round's own tests invited, is a minor. Refused, naming the fix."""
+    allowed = {_mutant(m) for m in prior}
+    for name, severity, _path, _at, _title, body in found:
+        if severity == "minor":
+            continue
+        for line in _unfenced_lines(body):
+            if (said := re.fullmatch(r"Mutant:[ \t]*(\S.*?)[ \t]*", line.strip())) and (
+                _mutant(said[1]) not in allowed
+            ):
+                raise Refused(
+                    f"{report}: {name} names the mutant `{said[1]}`, which the previous pass's `Mutants:` lines don't "
+                    f"list ({'; '.join(prior) or 'none'}): a new survivor is a minor"
+                )
+
+
 def passes(pull: dict[str, Any]) -> list[tuple[str, int, dict[str, str]]] | str:
     """The verifier's PR reviews in order, each as its commit, pass number and `VERDICT:`/`SATISFIED:`/`Risk:`/`Scope:`/`Logic change:` lines (`Scope:` read from the closing block only,
     since a criteria line may say anything): a body
@@ -3589,6 +3696,36 @@ def held(lines: dict[str, str]) -> bool:
     return lines.get("SATISFIED", "").lower().split()[:1] == ["yes"] and counts(lines) == (0, 0)
 
 
+def over_cap(pull: dict[str, Any], number: int, loop: str | None) -> str | None:
+    """Why pass `number` may not start: past the cap's one pass (the lead's fix-the-open-items option), it needs the lead's
+    `Cap: #<issue>` line in the PR body (the issue the follow-up or the owner's exception lives in), else it runs on."""
+    if number <= cap(loop) + 1 or CAP_DECISION.search(QUOTED.sub("", pull.get("body") or "")):
+        return None
+    return (
+        f"pass {number} is past the cap ({cap(loop)}) plus its one scoped pass: the PR body needs a `Cap: #<issue>` line "
+        "(the follow-up for the open findings, or the owner's exception), else park or close it (SKILL.md, The cap)"
+    )
+
+
+# a blocker or major's sibling the verifier didn't run (the verifier role, Siblings): `Sibling: <case>: not run`
+UNRUN_SIBLING = re.compile(r"^Siblings?:(?:.*:)?\s*[`*_]*not run\b[^:]*$", re.IGNORECASE)
+
+
+def check_siblings(report: Path, found: list[tuple[str, ...]], lines: list[str]) -> None:
+    """A blocker or major with a sibling `not run` is refused unless the report's `Budget:` line says why the pass
+    stopped short, since a class left unchecked costs the next pass a case."""
+    if any(re.match(r"Budget:[ \t]*\S", line) for line in lines):
+        return
+    for name, severity, _path, _at, _title, body in found:
+        if severity != "minor" and any(
+            UNRUN_SIBLING.match(line.strip()) for line in body.splitlines()
+        ):
+            raise Refused(
+                f"{report}: {name} is a {severity} with a sibling `not run`: run it before the verdict, or say on a "
+                "`Budget: <why>` line why the pass stopped (the verifier role, Siblings)"
+            )
+
+
 def cap(loop: str | None) -> int:
     """The project's cap: gatekeeper.md's `cap` setting, else this skill's SKILL.md's default."""
     if (own := settings(loop).get("cap")) is not None:
@@ -3611,7 +3748,9 @@ def reviewed(
 ) -> list[str]:
     """One line per reason the verifier's PR reviews (passes) let nothing land: the newest pass is not on the head,
     since every commit after a verdict needs one of its own, unless the head carries that commit's proofs (carried: on
-    the same tree, or where loop.md opts in, which prints a line either way), or on its commit the highest pass (a mixed PR's two
+    the same tree, or when every commit since only takes the base in with no hand edit, a clean merge of the base or a clean
+    rebase (catch_up), with no setting needed; it prints the proof's line when it carries and nothing when it doesn't,
+    so a head that doesn't needs a verdict of its own), or on its commit the highest pass (a mixed PR's two
     verifiers share one, and a later pass on the same commit supersedes an earlier one) is not satisfied, or has a
     blocker or a major open; majors or minors with no blocker at the cap or later pass once the PR body records the
     lead's decision (CAP_DECISION). A triage or comment is no verdict. An allow-listed bot's lock- or manifest-only PR
@@ -3682,7 +3821,7 @@ def waits(
 ) -> list[str]:
     """One line per thing the merge waits for: ran()'s checks (`checks`, when the caller read them), and the owner's go
     (owner_waits)."""
-    return (ran(pull) if checks is None else checks) + owner_waits(pull, issues, loop, pushed)
+    return (ran(pull, loop) if checks is None else checks) + owner_waits(pull, issues, loop, pushed)
 
 
 def opted_out(loop: str | None) -> bool:
@@ -3969,13 +4108,21 @@ def outside(pull: dict[str, Any], loop: str | None) -> str | None:
     )
 
 
-def ran(pull: dict[str, Any]) -> list[str]:
+def listed_checks(loop: str | None) -> set[str]:
+    """The check names `loop.required_checks` lists (#3023): checks that must be green on the head whether or not the
+    forge requires them, since a base with no branch protection or rules (a free plan's 403 reads as none) would
+    otherwise hold a merge on no CI check. The forge's own required checks stay the authority and the list adds to
+    them: a name both name is one check, and the loop's own statuses (OWN) are never listed."""
+    return {str(name) for name in settings(loop).get("required_checks") or ()} - OWN
+
+
+def ran(pull: dict[str, Any], loop: str | None = None) -> list[str]:
     """One line per check the merge waits for on the head: ci()'s lines for the checks the base branch requires but the
     loop's own statuses (OWN), since GitHub merges nothing without them. A base that requires none waits for nothing:
     no aggregate `check`, and no local-ci pass, since the verifier's record is the merge's proof and no gate runs
     between it and the merge (#1872)."""
     # the approvals status is check merge's own output: waiting for it never ends
-    required = required_checks(pull["baseRefName"]) - OWN
+    required = (required_checks(pull["baseRefName"]) - OWN) | listed_checks(loop)
     return ci(f"PR #{pull['number']}", pull, required) if required else []
 
 
@@ -4208,7 +4355,7 @@ def unforced(pull: dict[str, Any]) -> str | None:
 
 def carries(where: str, pull: dict[str, Any], loop: str | None, verified: str) -> bool:
     """Whether the PR's head carries the proofs of `verified`, the newest verdict's commit (carried), printing the
-    lines that say so, or where gatekeeper.md opts in, why it carries nothing."""
+    lines that say so when it does; a refusal prints nothing, so reviewed() asks for a verdict on the head."""
     carry = carried(pull, loop, verified)
     if carry is None:
         return False
@@ -6416,7 +6563,7 @@ def checked(point: str, pull: dict[str, Any]) -> int:
     after = flag(pull, issues, loop) if point == "merge" else [] if found else claim(pull, issues)
     if point == "build" and not found:
         found = owner_record(pull)
-    covered = breakglass_cover(pull, loop, ran(pull)) if point == "merge" else Covered([], [])
+    covered = breakglass_cover(pull, loop, ran(pull, loop)) if point == "merge" else Covered([], [])
     waiting = waits(pull, issues, loop, checks=covered.lines) if point == "merge" else []
     rated = rating(pull, issues, loop) if point == "merge" else None
     if rated is not None:
@@ -7384,7 +7531,7 @@ def landing_run(pr: int | Sequence[int] | None, only: bool = False) -> tuple[int
         )  # before any lock, draft or step: a host that can't run it refuses up front (#2577)
         # the base's rules pick the merge queue, and with it whether a cloud land signs (placed)
         rules = required_checks(base)
-        watched["required"] = set(rules) - OWN
+        watched["required"] = (set(rules) - OWN) | listed_checks(loop)
         # Mergify, like GitHub's queue, merges and signs each PR itself, so a cloud land needs no key for it
         with placed(loop, held_by(loop, rules) != "land"):
             code, again = landing_here(
@@ -7453,7 +7600,7 @@ def landing_here(
     # the base's rules and the policy pick the merge queue (held_by), never a mix of two;
     # `loop:approvals`, `gatekeeper` and `land` are the loop's own statuses (OWN), on the proofs land reads itself
     rules = required_checks(base) if rules is None else rules
-    required = rules - OWN
+    required = (rules - OWN) | listed_checks(loop)
     said, red = red_base(base, loop)
     for line in said:
         print(line)
@@ -7495,8 +7642,10 @@ def landing_here(
             named = unreadied(
                 [{k: v for k, v in pull.items() if k != "verdict"} for pull in named], base, *fresh
             )
+        # the fetched policy's listed checks decide the batch, not the ones read before the lock (#3023)
+        under_lock = (rules - OWN) | listed_checks(fresh[1])
         with placed(fresh[1]):
-            return local_queue(named, base, *fresh, required, only, held, worst)
+            return local_queue(named, base, *fresh, under_lock, only, held, worst)
     finally:
         # a stop from here on waits, blocked, until the lock is released and the handlers are back: raised inside the
         # release it would kill its push and leave the lock. The push runs in a session of its own, since some of its
@@ -8106,7 +8255,7 @@ def unreadied(
     """The named PRs once the policy changed while the land waited for the lock: each draft readied() marked ready that
     `landable` under the new policy would not ready goes back to draft, with a line
     saying why, and is returned as a draft with that verdict, so the batch leaves it out; the rest as they were."""
-    required = required_checks(base) - OWN
+    required = (required_checks(base) - OWN) | listed_checks(loop)
     found = []
     for pull in named:
         if not pull.get("readied"):
@@ -8117,7 +8266,18 @@ def unreadied(
         }
         verdict = landable(draft, tracker, loop, required, named=True)
         if verdict.draft:
-            found.append(pull)
+            # CI started on ready, so the wait follows the fetched policy's required checks, not the ones readied() saw
+            if not required and not pull.get("waiting"):
+                found.append(pull)
+                continue
+            lines = ci(f"PR #{pull['number']}", pull, required) if required else []
+            for line in lines:
+                print(line)  # the wait names the check that holds it, as landable does
+            if required and not lines and not pull.get("waiting"):
+                print(
+                    f"PR #{pull['number']}: CI starts on ready, so its required checks are pending"
+                )
+            found.append({**pull, "waiting": (WAITING, True) if required else None})
             continue
         port("forge").ready(pull["number"], undo=True)
         print(
@@ -10548,6 +10708,62 @@ FINDING = re.compile(
 # a `### ` heading with a severity in parentheses is meant as a finding; any other is a sub-heading, and a finding written
 # without one is caught by verdict()'s count check
 SEVERITY = re.compile(r"\((blocker|major|minor)\)", re.IGNORECASE)
+# the field lines a blocker or major carries in its body (R1, R5): what it breaks, its concrete path when that is a standing bar,
+# and, from pass 2, where it came from. A `present at` finding is a minor unless it breaks an Acceptance line.
+BREAKS = re.compile(
+    r"Breaks:[ \t]*(acceptance|repro|standing bar)\b[ \t:—–-]*(\S.*)", re.IGNORECASE
+)
+ORIGIN = re.compile(
+    r"Origin:[ \t]*(prior F\d+ not fixed|regression of \S+|present at \S+|new)[ \t]*",
+    re.IGNORECASE,
+)
+PATHED = re.compile(r"Path:[ \t]*\S", re.IGNORECASE)
+
+
+def check_finding(report: Path, number: int, finding: tuple[str, ...]) -> None:
+    """A blocker or major states what it breaks (an Acceptance line, a repro in documented use, or a standing bar with a
+    concrete path), and from pass 2 where it came from; a finding that can't say so is a minor. Refused, naming the fix."""
+    name, severity, _path, _at, _title, body = finding
+    lines = [line.strip() for line in body.splitlines()]
+    origins = [line for line in lines if line.lower().startswith("origin:")]
+    origin = ORIGIN.fullmatch(origins[-1]) if origins else None
+    if origins and not origin:
+        raise Refused(
+            f"{report}: {name}: can't read `{origins[-1]}`: write `Origin: prior F<n> not fixed|regression of "
+            "<commit>|present at <head>|new`"
+        )
+    if severity == "minor":
+        return
+    broken = [m for line in lines if (m := BREAKS.fullmatch(line))]
+    if not broken:
+        raise Refused(
+            f"{report}: {name} is a {severity} with no `Breaks: Acceptance <line>|repro <command>|standing bar <kind>` "
+            "line: a finding that breaks none of them is a minor (the verifier role, Major)"
+        )
+    kind = broken[-1][1].lower()
+    unfenced, fenced = [], False
+    for line in lines:  # a `Path:` line counts at the start of a line, outside a code fence
+        if line.startswith(("```", "~~~")):
+            fenced = not fenced
+        elif not fenced:
+            unfenced.append(line)
+    if kind == "standing bar" and not any(PATHED.match(line) for line in unfenced):
+        raise Refused(
+            f"{report}: {name} breaks a standing bar with no `Path: <input, steps, impact>` line: without a concrete "
+            "path it is a minor"
+        )
+    if number > 1:
+        if not origins:
+            raise Refused(
+                f"{report}: {name} is a {severity} on a delta pass with no `Origin:` line"
+            )
+        if origin and origin[1].lower().startswith("present at") and kind != "acceptance":
+            raise Refused(
+                f"{report}: {name} `{origins[-1]}` breaks no Acceptance line: a finding present at an earlier head "
+                "is a minor"
+            )
+
+
 # the verdict's counts, which every finding heading must add up to
 COUNTED = re.compile(r"VERDICT:[ \t]*(\d+) blockers?,[ \t]*(\d+) majors?,[ \t]*(\d+) minors?\b.*")
 
@@ -10640,6 +10856,7 @@ def accepted(lines: list[str], report: Path) -> list[tuple[str, str]]:
 
 def parse_report(
     report: Path,
+    prior_mutants: list[str] | None = None,
 ) -> tuple[str, str, list[tuple[str, str, str, str, str, str]], list[str], str]:
     """A verifier report as `verdict` posts it: its review heading, the head it reviewed, its findings, its closing
     `VERDICT:`, `SATISFIED:`, `Risk:` and any `Logic change:`, `Scope:` and `Rerun:` lines (the last two read after
@@ -10684,6 +10901,11 @@ def parse_report(
             f"headings read as one ({tally[0]} blocker, {tally[1]} major, {tally[2]} minor): write each "
             "`### <id> (<blocker|major|minor>) <path>:<line>: <title>`"
         )
+    for one in found:
+        check_finding(report, int(passes[-1][2]), one)
+    check_siblings(report, found, lines)
+    if prior_mutants is not None:
+        check_mutants(report, found, prior_mutants)
     # the criteria come from the spec before the worker's evidence, so its framing can't narrow the review
     if not criteria(text):
         raise Refused(
@@ -10710,6 +10932,15 @@ def parse_report(
             f"{report}: `{satisfied[-1]}` lists a `Not run:` line, so a run it relies on was never made: "
             "end the turn in `<report>.question` (the verifier role, A run the sandbox refuses)"
         )
+    # a run not made, as the closing lines keep it (below)
+    not_run = [
+        line for line in lines if re.match(r"Not run:(?!\s*none\.?\s*$)", line, re.IGNORECASE)
+    ]
+    # the counts decide (R6): an open blocker or major is unsatisfied, and 0 of both with nothing not run is satisfied, whatever the line says
+    if tally[0] or tally[1]:
+        satisfied[-1] = "SATISFIED: no"
+    elif not not_run:
+        satisfied[-1] = "SATISFIED: yes"
     # an unsatisfied pass with nothing found spends a pass on a run the verifier couldn't make: that ends in a question
     if (
         not any(tally)
@@ -10738,9 +10969,6 @@ def parse_report(
             " rerun pushed"
         )
     # a `Not run:` line stays in the posted verdict, since the cap decision must not waive a run never made (reviewed)
-    not_run = [
-        line for line in lines if re.match(r"Not run:(?!\s*none\.?\s*$)", line, re.IGNORECASE)
-    ]
     closing = [
         verdicts[-1],
         satisfied[-1],
@@ -10754,9 +10982,10 @@ def parse_report(
     return heading, heads[-1].lower(), found, closing, qualifier
 
 
-def report_check(report: Path) -> int:
-    """Check a verifier report the way `verdict` reads it, posting nothing, so the verifier fixes it before replying."""
-    parse_report(report)
+def report_check(report: Path, prior: Path | None = None) -> int:
+    """Check a verifier report the way `verdict` reads it, posting nothing, so the verifier fixes it before replying.
+    With `prior`, the previous pass's report, a delta pass's mutants are checked against its `Mutants:` lines."""
+    parse_report(report, mutants_listed([read(prior)]) if prior else None)
     print(f"{report} reads as a verdict")
     return 0
 
@@ -10815,7 +11044,10 @@ def verdict(pr: int, report: Path) -> int:
     line of the diff when its line is outside it, in the review's body when its file is."""
     heading, head, found, closing, qualifier = parse_report(report)
     denied(report.read_text())  # before any read of GitHub, not only at the post
-    diff = diff_lines(pull_request(pr)["baseRefOid"], head)
+    pull = pull_request(pr)
+    if (number := int(PASS.fullmatch(heading)[2])) > 1:  # type: ignore[index]
+        check_mutants(report, found, mutants_listed(previous_findings(pull, number - 1)))
+    diff = diff_lines(pull["baseRefOid"], head)
     comments, outside = [], []
     for name, severity, path, line, title, body in found:
         said = f"**{heading} · {name}** ({severity}): {title}"
@@ -12149,8 +12381,9 @@ def rerun_tests(path: str, red: str, given: str | None) -> int:
     - the change since the red reselects every failed test (rerun_plan): the selection against `red`, the failed tests
       plus what the change reaches;
     - otherwise (nothing changed, or a change that misses a failed test): the selection against HEAD's own base now,
-      the red run's whole selection (after a rebase, its PR files on the newer base, not the files the base moved). A failed test that passes there is a flake (a `Flaky:` issue, the run counted green),
-      and one that is red again stays red: the change caused it. Never the failed tests alone, and never the whole
+      the red run's whole selection (after a rebase, its PR files on the newer base, not the files the base moved). A failed test the change did not reselect (rerun_plan's flake candidates) that passes there is a flake only when
+      the whole selection exits green (a `Flaky:` issue, the run counted green); a failed test the change did reselect
+      is never named one, and a red whole selection is red again, whichever candidates passed: the change caused it. Never the failed tests alone, and never the whole
       suite. One line says which and why; the exit is the run's.
     The selection is the red run's own, so its command comes from the red head's loop.md, never the base's: a head
     behind its base lacks a task the base's line names (ponytail: the R1 record would name the command too, but only a
@@ -13351,6 +13584,93 @@ def mergify_rendered(policy: str | None) -> str:
     return text
 
 
+# the host command that writes what a cloud session's proxy refuses it (#3053)
+WRITE_PENDING = "`approvals.py write-pending` on the host that lands"
+# the verifier's event, which cloud_verifier.py writes and a cloud session can only push as a branch
+PENDING_EVENTS = ("verifier",)
+
+
+def gate_refused(why: str) -> bool:
+    """Whether the text of a failed write says a 403, status_refused's reading of a status write's stderr."""
+    return STATUS_REFUSED in why
+
+
+def origin_pass(held: str, step: dict[str, Any]) -> dict[str, Any] | None:
+    """Gate step `step`'s pass on tree `held` as origin's record branch holds it, or None: never this clone's own record
+    (step_pass reads that first), since a status is written only for what origin proves."""
+    if step.get("unkeyed"):
+        return None
+    if (key := inputs_key(held, step)) is not None:
+        found = origin_input_pass(key, step)
+    else:
+        found = record_ref(held, step["command"], step["sets"])
+    return found | step_field(step) if found is not None else None
+
+
+def pending_gate(number: int, head: str) -> bool:
+    """Write the `gate` status on `head` of PR `number` when origin holds a pass of each step of its gate (origin_pass) and
+    the head has no green `gate` status for its tree; whether it wrote one. It never runs the gate, writes nothing
+    without a record, and a refused write is said and left (no retry)."""
+    if (held := tree_of(head)) is None:
+        print(f"PR #{number}: no tree for {head} here, so no `gate` status")
+        return False
+    if stated(head, PUBLISHED, lambda _status, named: named[1] == held):
+        return False
+    found = []
+    for step in gate_plan(passed := gate_tier(number, project()[1])):
+        if (record := origin_pass(held, step)) is None:
+            print(
+                f"PR #{number}: origin holds no pass of {step['command']} on tree {held}: no `gate` status"
+            )
+            return False
+        found.append(record)
+    if why := shown(head, whole(found, passed, held)):
+        print(f"PR #{number}: the `gate` status on {head} was not written: {why}")
+        return False
+    print(f"PR #{number}: wrote the `gate` status on {head} from origin's pass record")
+    return True
+
+
+def pending_events(branch: str) -> int:
+    """Push the events of `branch` (PENDING_EVENTS) that a cloud session could only push as a branch to their
+    `refs/loop/<kind>/<branch>` ref, when the branch's event is newer than the ref's (seq); the number pushed.
+    A push that fails (a lost race, origin unreachable) is said and left."""
+    pushed = 0
+    for kind in PENDING_EVENTS:
+        ref = loop_events.ref_of(kind, branch)
+        via = None
+        try:
+            held = loop_events.remote_refs(None, ref, *loop_events.branch_refs(kind, branch))
+            via = next((r for r in loop_events.branch_refs(kind, branch) if r in held), None)
+            if via is None:
+                continue
+            new = loop_events.fetch_event(None, via)
+            old = loop_events.fetch_event(None, ref) if ref in held else {}
+            if new.get("state") == "unknown" or new.get("seq", 0) <= old.get("seq", 0):
+                continue
+            loop_events.push(None, f"{new['sha']}:{ref}", lease=f"{ref}:{held.get(ref, '')}")
+        except loop_events.UNREACHABLE as exc:
+            loop_events.warn(f"{ref} not pushed" + (f" from {via}" if via else ""), exc)
+            continue
+        print(f"{branch}: pushed the {kind} event to {ref}")
+        pushed += 1
+    return pushed
+
+
+def write_pending() -> int:
+    """`write-pending`: for each open PR, the `gate` status its head lacks where origin holds the pass records
+    (pending_gate), and the events a cloud session left as branches (pending_events). Run twice, it writes nothing the
+    second time. It runs no gate; exit 0."""
+    wrote = 0
+    for pull in open_pulls():
+        status = pull_status(pull["number"])
+        with policy_from(status["baseRefName"]):
+            wrote += pending_gate(pull["number"], status["headRefOid"])
+        wrote += pending_events(pull["headRefName"])
+    print(f"write-pending: wrote {wrote}")
+    return 0
+
+
 def gate_record(head: str, words: list[str]) -> int:
     """`gate-record <head> [-- <command>]`: whether origin holds a pass record (record_ref) of the gate, each step of
     `gate_steps` (gate_plan), or of `<command>`, on `head`'s tree, so the verifier reads it instead of running the
@@ -14124,7 +14444,14 @@ def publish(
     if KEEP.get() or not show:
         return
     if why := shown(head, record):
-        print(f"the `gate` status, which only shows the pass on the PR, was not written: {why}")
+        hint = (
+            f"; the record is on origin, and {WRITE_PENDING} writes the status"
+            if gate_refused(why)
+            else ""
+        )
+        print(
+            f"the `gate` status, which only shows the pass on the PR, was not written: {why}{hint}"
+        )
 
 
 def now() -> str:
@@ -14314,13 +14641,19 @@ def local_ci(
         return pr_local_ci(pr, run, want)
 
 
+def gate_tier(pr: int, loop: str | None) -> list[str]:
+    """The tier names PR `pr`'s gate runs under (tier): the PR is read only for a policy with an `incubating` section, so
+    no other project pays the read."""
+    return tier(pull_request(pr), loop) if INCUBATING in settings(loop) else []
+
+
 def pr_local_ci(pr: int, run: bool, want: str | None = None) -> int:
     """local_ci for PR `pr`, under its base's policy."""
     head = settled_head(pr, want)
     why: list[str] = []
     loop = project()[1]
     # the PR is read only for a policy with an `incubating` section: no other project pays the read
-    passed = tier(pull_request(pr), loop) if INCUBATING in settings(loop) else []
+    passed = gate_tier(pr, loop)
     if record := reusable(head, passed, why=why):
         source = f"{reused(record)}\n"
         gate_event(gate_branch(), "ok", lambda: gate_url(record))
@@ -14626,6 +14959,11 @@ def main(argv: list[str]) -> int:
     )
     reading.add_argument("report", type=Path)
     reading.add_argument("--json", action="store_true")
+    reading.add_argument(
+        "--prior",
+        type=Path,
+        help="the previous pass's report, whose `Mutants:` lines a delta pass may name",
+    )
     recording = records.add_parser(
         "checks",
         help="Record or read the gate's pass on a head (`local-ci`).",
@@ -14728,6 +15066,11 @@ def main(argv: list[str]) -> int:
     )
     recording_read.add_argument("head")
     recording_read.add_argument("words", nargs=argparse.REMAINDER, metavar="command")
+    commands.add_parser(
+        "write-pending",
+        help="On the host: write the `gate` status of each open PR head whose pass record is on origin, and push cloud verifiers' events to their refs; runs no gate, writes nothing a record does not back.",
+        description="For each open PR head with a pass record of its gate on origin and no `gate` status, write the status the record proves, and push each verifier event a cloud session left as a branch to its refs/loop/ ref. It never runs the gate; run twice, it writes nothing the second time.",
+    )
     # every limit the policy's `timeouts` derive; --mergify renders .mergify.yml, --check refuses one out of step
     recording = commands.add_parser(
         "durations",
@@ -14784,7 +15127,7 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         if refuses_stale():
             return 1
     if args.command == "report":  # reads a local file only, so no remote needs choosing
-        return report_json(args.report) if args.json else report_check(args.report)
+        return report_json(args.report) if args.json else report_check(args.report, args.prior)
     if args.command == "affected-tests":
         if args.local:
             os.environ[LOCAL_VAR] = "1"
@@ -14865,6 +15208,8 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         return wait_on(args.pr, args.on, args.within, args.clear)
     if args.command == "delegate":
         return delegate(args.pr)
+    if args.command == "write-pending":
+        return write_pending()
     if args.command == "gate-record":
         return gate_record(args.head, args.words[1:] if args.words[:1] == ["--"] else args.words)
     if args.command == "local-ci":
