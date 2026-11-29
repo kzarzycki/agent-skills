@@ -3287,21 +3287,32 @@ def route_for_family(family: str | None) -> str:
 
 
 ROUTE_ENTRY = re.compile(r"^([a-z0-9_-]+)\s*=\s*([a-z0-9_-]+)(?:\s*\(([^)]*)\))?$", re.IGNORECASE)
+ROUTE_STATES = ("selected", "available", "off", "unavailable")
 
 
-def parse_route_record(text: str | None) -> dict[str, tuple[str, str]]:
+def parse_route_record(text: str | None) -> tuple[dict[str, tuple[str, str]] | None, str | None]:
     """Parse a verdict's `Routes:` value (`codex=unavailable (usage limit); gemini=off; claude=selected`)
-    into `{route: (state, reason)}`. Entries that do not parse are ignored."""
-    if not text:
-        return {}
+    into `({route: (state, reason)}, None)`. Returns `(None, None)` when absent/empty, or `(None, error)`
+    when any segment is malformed, duplicated, or names an unknown route or state."""
+    if text is None or not text.strip():
+        return None, None
     record: dict[str, tuple[str, str]] = {}
     for part in text.split(";"):
         item = part.strip()
         if not item:
-            continue
-        if match := ROUTE_ENTRY.fullmatch(item):
-            record[match[1].lower()] = (match[2].lower(), (match[3] or "").strip())
-    return record
+            return None, "empty entry"
+        match = ROUTE_ENTRY.fullmatch(item)
+        if not match:
+            return None, f"unparseable entry {item!r}"
+        name, state, reason = match[1].lower(), match[2].lower(), (match[3] or "").strip()
+        if name not in VERIFIER_ROUTES:
+            return None, f"unknown route {name!r}"
+        if state not in ROUTE_STATES:
+            return None, f"unknown state {state!r} for route {name}"
+        if name in record:
+            return None, f"duplicate route {name!r}"
+        record[name] = (state, reason)
+    return record, None
 
 
 def parse_verifier_routes(raw: str, where: str) -> list[str]:
@@ -3347,35 +3358,53 @@ def verifier_routes_config() -> tuple[list[str], set[str]]:
 def available_other_routes(
     verdicts_in_pass: list[dict[str, str]],
     author: str | None,
-) -> tuple[list[str], bool]:
-    """For a same-family pass under `verifier.same_family: when_unavailable`, return `(available_routes, has_record)`:
-    every other-family route that the pass's `Routes:` record does not show as `off` or `unavailable` at verifier
-    start, and whether any verdict in the pass carried a `Routes:` record."""
+) -> tuple[list[str], bool, str | None]:
+    """For a same-family pass under `verifier.same_family: when_unavailable`, validate every verdict's
+    `Routes:` record and return `(available_routes, has_record, invalid_reason)`:
+    - every verdict in `verdicts_in_pass` must carry a valid `Routes:` record;
+    - each record must show that verdict's own route as `selected`;
+    - every configured other-family route (and any other route named in the record) must be `off` or
+      `unavailable` across every verdict in the pass."""
     configured, _ = verifier_routes_config()
-    same_route = route_for_family(author)
-    if not same_route and author != "?":
-        families = {route_for_family(lines["Family"]) for lines in verdicts_in_pass} - {""}
-        if len(families) == 1:
-            same_route = next(iter(families))
-    other_configured = [r for r in configured if r != same_route]
-    records = [parse_route_record(lines.get(ROUTES_LINE)) for lines in verdicts_in_pass]
-    non_empty = [rec for rec in records if rec]
-    if not non_empty:
-        return (other_configured or list(VERIFIER_ROUTES)), False
-    best_available: list[str] | None = None
-    for rec in non_empty:
+    author_route = route_for_family(author)
+    available: list[str] = []
+    missing_for: list[str] = []
+    invalid: str | None = None
+    for lines in verdicts_in_pass:
+        own_route = route_for_family(lines["Family"]) or (author_route if author != "?" else "")
+        other_configured = [r for r in configured if r != own_route]
+        rec, err = parse_route_record(lines.get(ROUTES_LINE))
+        if err is not None:
+            invalid = invalid or err
+            continue
+        if rec is None:
+            for r in other_configured or list(VERIFIER_ROUTES):
+                if r not in missing_for:
+                    missing_for.append(r)
+            continue
+        if not own_route:
+            invalid = invalid or "verifier's own route is unknown"
+            continue
+        if rec.get(own_route, ("", ""))[0] != "selected":
+            invalid = invalid or f"verifier's own route {own_route!r} is not marked `selected`"
+            continue
         checked = list(other_configured)
         for route_name in rec:
-            if route_name != same_route and route_name not in checked:
+            if route_name != own_route and route_name not in checked:
                 checked.append(route_name)
-        avail = [
-            r for r in checked if rec.get(r, ("available", ""))[0] not in ("off", "unavailable")
-        ]
-        if not avail:
-            return [], True
-        if best_available is None or len(avail) < len(best_available):
-            best_available = avail
-    return best_available or [], True
+        for r in checked:
+            if (
+                rec.get(r, ("available", ""))[0] not in ("off", "unavailable")
+                and r not in available
+            ):
+                available.append(r)
+    if available:
+        return available, True, invalid
+    if invalid is not None:
+        return [], True, invalid
+    if missing_for:
+        return missing_for, False, None
+    return [], True, None
 
 
 def kindred(family: str, author: str | None) -> bool:
@@ -3424,9 +3453,14 @@ def same_family(
     if not all(kindred(lines["Family"], author) for lines in in_pass):
         return None
     if limit == "when_unavailable":
-        avail, has_record = available_other_routes(in_pass, author)
-        if not avail:
+        avail, has_record, invalid = available_other_routes(in_pass, author)
+        if not avail and invalid is None and has_record:
             return None
+        if invalid is not None and not avail:
+            return (
+                "its newest verdict is from the author's own family under `verifier.same_family: when_unavailable`,"
+                f" but its `{ROUTES_LINE}:` record is invalid ({invalid})"
+            )
         routes_text = ", ".join(avail)
         if not has_record:
             return (

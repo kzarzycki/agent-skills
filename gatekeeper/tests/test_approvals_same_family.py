@@ -415,3 +415,79 @@ def test_bare_or_empty_verifier_routes_in_host_config_cannot_bypass_when_unavail
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.delenv("HOME", raising=False)
     assert approvals.host_config_path() == str(Path.home() / ".config" / "engineering-loop" / "host")
+
+
+@pytest.mark.parametrize(
+    ("routes", "expected"),
+    [
+        ("codex=available; codex=off; gemini=off; claude=selected", "duplicate route"),
+        ("codex=off; gemini=off; claude=selected; bogus entry", "unparseable entry"),
+        ("codex=off; ; gemini=off; claude=selected", "empty entry"),
+        ("codex=maybe; gemini=off; claude=selected", "unknown state"),
+        ("codex=off; gemini=off; mystery=off; claude=selected", "unknown route"),
+        ("codex=off; gemini=off; claude=available", "not marked `selected`"),
+        ("codex=off; gemini=off", "not marked `selected`"),
+        ("codex=selected; gemini=off; claude=selected", "codex"),
+    ],
+)
+def test_when_unavailable_rejects_malformed_duplicate_or_unselected_routes_record(
+    monkeypatch: pytest.MonkeyPatch, routes: str, expected: str
+) -> None:
+    """PR #3134 F4: reject duplicate route keys, unparseable entries, unknown states/routes, and
+    records where the verifier's own route is not `selected`."""
+    body = "## Evidence\n\nlog line\n\nImpl: cc/sonnet-5.5/high · Session: https://x/c/1\n"
+    found = with_setting(
+        "same_family: when_unavailable\n", SAME, "high — policy", monkeypatch, body, routes
+    )
+    assert len(found) == 1 and expected in found[0], found
+
+
+def test_when_unavailable_refuses_conflicting_or_incomplete_verdicts_in_same_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PR #3134 F4: when a pass contains multiple same-family verdicts, refuse if ANY verdict shows
+    an available other-family route, is invalid, or omits `Routes:`."""
+    monkeypatch.setattr(approvals, "writer", lambda _login: False)
+    judged = add(
+        add(loop_md("spec:\n  auto: true\n"), "risk", "verifier: true\n"),
+        "verifier",
+        "same_family: when_unavailable\n",
+    )
+    body = "## Evidence\n\nlog line\n\nImpl: cc/sonnet-5.5/high · Session: https://x/c/1\n"
+
+    def review(family: str, routes_line: str) -> dict[str, object]:
+        heading = f"Verifier ({family}), pass 1"
+        return verdict_on(HEAD, "0 blocker, 0 major, 0 minor", heading=heading) | {
+            "body": (
+                f"{heading} on {HEAD[:7]}.\n\nVERDICT: 0 blocker, 0 major, 0 minor\n"
+                f"SATISFIED: yes\nRisk: high — policy\n{routes_line}"
+            )
+        }
+
+    # Conflicting pass: one verdict shows codex=available, the other shows codex=off -> refused naming codex
+    r_avail = review("claude, same-family", "Routes: codex=available; gemini=off; claude=selected\n")
+    r_off = review("unknown", "Routes: codex=off; gemini=off; claude=selected\n")
+    pr_conflict = pull(reviews=(r_avail, r_off), labels=("approved:merge",), body=body)
+    refusal = approvals.same_family(
+        pr_conflict, [approved(1, "kind:bug", "area:web")], judged, approvals.passes(pr_conflict)
+    )
+    assert refusal is not None and "codex" in refusal
+
+    # Also in the reverse order (good verdict first, available second)
+    r_good_claude = review(
+        "claude, same-family", "Routes: codex=off; gemini=off; claude=selected\n"
+    )
+    r_bad_unknown = review("unknown", "Routes: codex=available; gemini=off; claude=selected\n")
+    pr_rev = pull(reviews=(r_good_claude, r_bad_unknown), labels=("approved:merge",), body=body)
+    refusal_rev = approvals.same_family(
+        pr_rev, [approved(1, "kind:bug", "area:web")], judged, approvals.passes(pr_rev)
+    )
+    assert refusal_rev is not None and "codex" in refusal_rev
+
+    # One good verdict + one verdict missing Routes: -> refused
+    r_missing = review("unknown", "")
+    pr_missing = pull(reviews=(r_good_claude, r_missing), labels=("approved:merge",), body=body)
+    refusal_missing = approvals.same_family(
+        pr_missing, [approved(1, "kind:bug", "area:web")], judged, approvals.passes(pr_missing)
+    )
+    assert refusal_missing is not None and "Routes:" in refusal_missing
