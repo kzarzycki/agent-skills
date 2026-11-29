@@ -5568,8 +5568,28 @@ def public(text: str) -> str:
     return re.sub(r"pytest-of-[^/\s]+", "pytest-of-<user>", text)
 
 
+DEFAULT_MACHINE_EXIT = getattr(os, "EX_CONFIG", 78)
+
+
+def machine_exit_code() -> int:
+    """The project's `loop.machine_exit` from policy (gatekeeper.md or loop.md), else EX_CONFIG (78)."""
+    with contextlib.suppress(Refused, subprocess.CalledProcessError, OSError):
+        configured = settings(project()[1]).get("machine_exit")
+        if isinstance(configured, int) and 1 <= configured <= 255:
+            return configured
+    return DEFAULT_MACHINE_EXIT
+
+
 class Refused(Exception):
     """A reason to stop with exit 1, printed as is."""
+
+
+class MachineFault(Refused):
+    """A host-level refusal (orchestration host, load/memory wait timeout) exiting with `machine_exit`."""
+
+    def __init__(self, message: str, code: int | None = None) -> None:
+        super().__init__(message)
+        self.code = machine_exit_code() if code is None else code
 
 
 class Gone(Refused):
@@ -5651,6 +5671,7 @@ def sibling(name: str) -> ModuleType:
     )
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     module.Refused, module.public, module.denied = Refused, public, denied
     module.OWN_CHECKS = frozenset(OWN)
@@ -5661,6 +5682,7 @@ github = sibling("github_adapter")
 # every comment the loop writes: a heading, a short summary and the rest folded (folding.py)
 folding = sibling("folding")
 denylist = sibling("denylist")
+job_helper = sibling("job")
 fold, machine = folding.fold, folding.machine
 # the adapters a policy's `adapters` section may name, by name; another agent tree's adapter is added here
 ADAPTERS: dict[str, Any] = {"github": github}
@@ -11318,22 +11340,87 @@ def ran_gate(
     return 0
 
 
-def heavy(words: list[str]) -> int:
-    """`heavy <command> [args...]`: run one command as a heavy step (run_heavy), for the role files' shell recipes, and
-    exit with its exit code (128 plus the signal that ended it); 127 for a command that can't start, as a shell says.
-    `heavy --plan` prints the host's slot count and the limit that set it (slot_plan's line) and exits 0."""
-    if words == ["--plan"]:
-        print(slot_plan()[1])
-        return 0
+def heavy(words: list[str], *, check: bool = False, override: str | None = None) -> int:
+    """`heavy [--override <reason>] <command> [args...]`: run one command under a host gate slot (heavy_slot) and
+    heavy wrapper (run_heavy), exporting SLOT_HELD so nested `heavy` reuses the slot and holding the slot until the
+    command's process group exits (job.py). Exits with the command's exit code (128 plus the signal that ended it;
+    127 if it can't start). `heavy --plan` prints the host's slot plan; `heavy --check` preflights whether heavy work
+    may run on this host (refusing orchestration hosts with `machine_exit` unless `--override <reason>` is passed)."""
+    words = list(words)
+    plan = False
+    while words and words[0] in ("--plan", "--check", "--override"):
+        flag = words.pop(0)
+        if flag == "--plan":
+            plan = True
+        elif flag == "--check":
+            check = True
+        elif flag == "--override":
+            if not words:
+                raise Refused("heavy --override requires a reason")
+            override = words.pop(0)
     if words[:1] == ["--"]:
         words = words[1:]
+    if override is not None and not override.strip():
+        raise Refused("heavy --override requires a non-empty reason")
+    if plan:
+        if check or words or override is not None:
+            raise Refused(
+                "heavy --plan takes no command: it prints the host's slot count and runs nothing"
+            )
+        print(slot_plan()[1])
+        return 0
+    if check:
+        if words:
+            raise Refused("heavy --check takes no command: it preflights the host and runs nothing")
+        if is_orchestration_host():
+            if override is not None:
+                print(
+                    f"heavy: orchestration_host override: {override.strip()}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                return 0
+            print(
+                f"heavy: refused on orchestration host ({host_config_path()}: orchestration_host); "
+                "pass --override <reason> for a one-off run",
+                file=sys.stderr,
+                flush=True,
+            )
+            return machine_exit_code()
+        return 0
     if not words:
         raise Refused("heavy takes the command to run: `approvals.py heavy <command> [args...]`")
+    if rule := host_forbids(words):
+        raise Refused(
+            f"no gate record for this tree: `{shlex.join(words)}` is on this host's {HOST_COMMANDS} ({rule!r}): "
+            "gate it on an allowed host or in claude-cloud"
+        )
+    if is_orchestration_host() and held_slot() is None:
+        if override is not None:
+            print(
+                f"heavy: orchestration_host override: {override.strip()}",
+                file=sys.stderr,
+                flush=True,
+            )
+        else:
+            print(
+                f"heavy: refused on orchestration host ({host_config_path()}: orchestration_host); "
+                "pass --override <reason> for a one-off run",
+                file=sys.stderr,
+                flush=True,
+            )
+            return machine_exit_code()
     try:
-        code = run_heavy(words)[0]
-    except OSError as exc:
-        print(f"heavy: {words[0]} can't run: {exc}", file=sys.stderr)
-        return 127
+        with heavy_slot(words[0]) as (slot, _waited):
+            run_env = {**os.environ, SLOT_HELD: slot} if slot else None
+            try:
+                code = run_heavy(words, env=run_env)[0]
+            except OSError as exc:
+                print(f"heavy: {words[0]} can't run: {exc}", file=sys.stderr)
+                return 127
+    except MachineFault as exc:
+        print(exc, file=sys.stderr, flush=True)
+        return exc.code
     return 128 - code if code < 0 else code
 
 
@@ -12526,6 +12613,35 @@ def swap_used_mb() -> int | None:
     return None
 
 
+def available_memory_mb() -> int | None:
+    """Live available RAM in whole MiB: Linux's /proc/meminfo (`MemAvailable`, fallback `MemFree+Buffers+Cached`),
+    else macOS's `vm_stat` (free + inactive + speculative pages); None when unreadable."""
+    with contextlib.suppress(OSError, KeyError, ValueError, IndexError):
+        with open(MEMINFO) as info:
+            kib = {
+                name: int(rest.split()[0])
+                for name, _, rest in (line.partition(":") for line in info)
+                if name in ("MemAvailable", "MemFree", "Buffers", "Cached")
+            }
+        if "MemAvailable" in kib:
+            return kib["MemAvailable"] // 1024
+        if "MemFree" in kib:
+            return (kib["MemFree"] + kib.get("Buffers", 0) + kib.get("Cached", 0)) // 1024
+    with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError):
+        said = subprocess.run(["vm_stat"], capture_output=True, text=True, check=False).stdout
+        if page_match := re.search(r"page size of (\d+) bytes", said):
+            page_size = int(page_match.group(1))
+            pages = 0
+            found = False
+            for label in ("Pages free", "Pages inactive", "Pages speculative"):
+                if hit := re.search(rf"^{re.escape(label)}:\s*(\d+)\.", said, re.MULTILINE):
+                    pages += int(hit.group(1))
+                    found = True
+            if found:
+                return (pages * page_size) // (1024 * 1024)
+    return None
+
+
 def gate_env(step: dict[str, Any]) -> dict[str, str]:
     """The environment a gate step runs in: this process's, without the names `local_ci_env` lists and without the
     `Gate base:` variable (gate_base_variable), unless the step's command sets them, or a head proof's `passed` takes
@@ -12693,16 +12809,143 @@ def land_waiting() -> bool:
     return False
 
 
+SLOT_POLL_SECONDS = 0.2
+DEFAULT_LOAD_WAIT_SECONDS = 300.0
+SLOT_SAY: contextvars.ContextVar[Callable[[str], None] | None] = contextvars.ContextVar(
+    "SLOT_SAY", default=None
+)
+
+
+def _host_float(config: dict[str, str], key: str, *, allow_zero: bool = False) -> float | None:
+    raw = config.get(key, "").strip()
+    if not raw:
+        return None
+    try:
+        val = float(raw)
+    except ValueError:
+        return None
+    if val < 0 or (val == 0 and not allow_zero):
+        return None
+    return val
+
+
+def is_orchestration_host(config: dict[str, str] | None = None) -> bool:
+    """Whether the host config marks this host as an orchestration host (`orchestration_host = true`)."""
+    cfg = host_config() if config is None else config
+    return cfg.get("orchestration_host", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _write_slot_state(fd: int, text: str) -> None:
+    with contextlib.suppress(OSError):
+        os.ftruncate(fd, 0)
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.write(fd, text.encode("utf-8"))
+
+
+def other_slot_active(my_slot: int, count: int) -> bool:
+    """Whether another heavy slot (1..count, != my_slot) is currently held by a running job."""
+    for slot in range(1, count + 1):
+        if slot == my_slot:
+            continue
+        path = slot_path(slot)
+        if not os.path.exists(path):
+            continue
+        try:
+            probe = os.open(path, os.O_RDONLY)
+        except OSError:
+            continue
+        try:
+            try:
+                fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                with contextlib.suppress(OSError):
+                    state = os.read(probe, 64).decode("utf-8", errors="replace").strip()
+                    if state == "waiting" and slot > my_slot:
+                        continue
+                return True
+            else:
+                fcntl.flock(probe, fcntl.LOCK_UN)
+        finally:
+            os.close(probe)
+    return False
+
+
+def _admission_wait_reason(
+    my_slot: int,
+    count: int,
+    max_load: float | None,
+    min_avail_mb: float | None,
+    max_swap_mb: float | None,
+) -> str | None:
+    if max_load is not None:
+        load_1m = host_load().get("load_1m")
+        if load_1m is not None and load_1m > max_load:
+            return f"waiting on host load: 1m load {load_1m:.2f} > {max_load:g}"
+    if (min_avail_mb is not None or max_swap_mb is not None) and other_slot_active(my_slot, count):
+        if min_avail_mb is not None:
+            avail = available_memory_mb()
+            if avail is not None and avail < min_avail_mb:
+                return f"waiting on host memory: available {avail} MiB < {min_avail_mb:g} MiB"
+        if max_swap_mb is not None:
+            swap = swap_used_mb()
+            if swap is not None and swap > max_swap_mb:
+                return f"waiting on host swap: used {swap} MiB > {max_swap_mb:g} MiB"
+    return None
+
+
+def _wait_for_host_admission(fd: int, my_slot: int, count: int) -> None:
+    """Wait while host load exceeds `max_load_1m`, or while another slot is held and live memory/swap
+    is outside `min_available_mb` / `max_swap_used_mb`. On timeout (`load_wait_seconds`), frees `fd`
+    and raises MachineFault."""
+    cfg = host_config()
+    max_load = _host_float(cfg, "max_load_1m")
+    min_avail_mb = _host_float(cfg, "min_available_mb")
+    max_swap_mb = _host_float(cfg, "max_swap_used_mb", allow_zero=True)
+    if max_load is None and min_avail_mb is None and max_swap_mb is None:
+        return
+    wait_limit = _host_float(cfg, "load_wait_seconds", allow_zero=True)
+    if wait_limit is None:
+        wait_limit = DEFAULT_LOAD_WAIT_SECONDS
+    _write_slot_state(fd, "waiting\n")
+    began = time.monotonic()
+    said: float | None = None
+    reporter = SLOT_SAY.get()
+    try:
+        while True:
+            reason = _admission_wait_reason(my_slot, count, max_load, min_avail_mb, max_swap_mb)
+            if reason is None:
+                _write_slot_state(fd, f"{os.getpid()}\n")
+                return
+            if time.monotonic() - began >= wait_limit:
+                _write_slot_state(fd, "")
+                os.close(fd)
+                raise MachineFault(f"heavy slot: gave up after {wait_limit:g} s ({reason})")
+            if said is None or time.monotonic() >= said:
+                said = time.monotonic() + SLOT_SAY_SECONDS
+                if reporter is not None:
+                    reporter(reason)
+                else:
+                    print(f"heavy slot: {reason}", file=sys.stderr, flush=True)
+            time.sleep(SLOT_POLL_SECONDS)
+    except MachineFault:
+        raise
+    except BaseException:
+        _write_slot_state(fd, "")
+        os.close(fd)
+        raise
+
+
 def take_slot(
     waiting: Callable[[], None] = lambda: None, land: bool = False
 ) -> tuple[int | None, str]:
     """Hold the first free heavy slot's exclusive flock and return (its fd, its path); closing the fd frees the lock,
     as does the process dying. A run already under a holder of a slot (held_slot) takes none: (None, that path), since
-    it would wait on its own parent. Under `GATE_SLOTS=off` it takes none either: (None, ""). With every slot held, `waiting` is called, again every SLOT_SAY_SECONDS, and the slots
-    are tried again until one frees. A land's gate step (`land`) holds the landing lock of its base while it waits, which blocks every other
-    land, so it takes a freed slot ahead of any PR gate: flock has no priority, so a waiting land marks itself (a shared
-    flock on `gate.land.lock`, held only while it waits) and a PR gate that finds the mark takes no slot, trying again
-    until no land waits."""
+    it would wait on its own parent. Under `GATE_SLOTS=off` it takes none either: (None, ""). With every slot held,
+    `waiting` is called, again every SLOT_SAY_SECONDS, and the slots are tried again until one frees. Once a slot is
+    acquired, waits while the host's 1-minute load exceeds `max_load_1m` (host_config) or, when another slot is held,
+    while live available memory/swap is outside `min_available_mb`/`max_swap_used_mb`; if `load_wait_seconds` runs
+    out, frees the slot and raises MachineFault (`machine_exit`). A land's gate step (`land`) takes a freed slot ahead
+    of any PR gate via a shared flock on `gate.land.lock`."""
     if (held := held_slot()) is not None:
         return None, held
     count = gate_slots()
@@ -12713,6 +12956,9 @@ def take_slot(
     if mark is not None:
         fcntl.flock(mark, fcntl.LOCK_SH)
     said = None  # when the wait is next said
+    acquired_fd: int | None = None
+    acquired_slot = 0
+    acquired_path = ""
     try:
         if land and count == 1:
             # one slot: block in the kernel, as a gate wrapper's own flock does, so a land competes evenly with a
@@ -12723,28 +12969,34 @@ def take_slot(
             except BaseException:
                 os.close(fd)
                 raise
-            return fd, slot_path()
-        while True:
-            if land or not land_waiting():
-                for slot in range(1, count + 1):
-                    path = slot_path(slot)
-                    fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o644)
-                    try:
-                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    except BlockingIOError:
-                        os.close(fd)
-                        continue
-                    except BaseException:
-                        os.close(fd)
-                        raise
-                    return fd, path
-            if said is None or time.monotonic() >= said:
-                said = time.monotonic() + SLOT_SAY_SECONDS
-                waiting()
-            time.sleep(0.2)
+            acquired_fd, acquired_slot, acquired_path = fd, 1, slot_path()
+        else:
+            while acquired_fd is None:
+                if land or not land_waiting():
+                    for slot in range(1, count + 1):
+                        path = slot_path(slot)
+                        fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o644)
+                        try:
+                            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except BlockingIOError:
+                            os.close(fd)
+                            continue
+                        except BaseException:
+                            os.close(fd)
+                            raise
+                        acquired_fd, acquired_slot, acquired_path = fd, slot, path
+                        break
+                if acquired_fd is not None:
+                    break
+                if said is None or time.monotonic() >= said:
+                    said = time.monotonic() + SLOT_SAY_SECONDS
+                    waiting()
+                time.sleep(SLOT_POLL_SECONDS)
     finally:
         if mark is not None:
             os.close(mark)
+    _wait_for_host_admission(acquired_fd, acquired_slot, count)
+    return acquired_fd, acquired_path
 
 
 # the heavy wrapper (SKILL.md, One heavy gate per host slot): a command prefix a host sets in a file outside every repo,
@@ -12933,34 +13185,54 @@ def run_heavy(
 ) -> tuple[int, Any]:
     """Run one heavy step (a gate step, a `pre_land` check, a mutate.py test run, `heavy`) under the host's heavy
     wrapper (heavy_argv), with `popen` as Popen's other arguments: its exit code and what communicate() read from its
-    stdout (None unless piped). With `budget`, a step still running after that many seconds has its process group
-    killed and exits TIMED_OUT with SPENT for its output, a timeout and no test's failure. It runs in a session of its own, and on any exception or stop while it runs its whole
-    process group is killed before the exception goes on, so neither the step nor what it started outlives a stopped
-    run: a wrapper (systemd-run --scope) puts the step in a group of its own, which a stop of the caller's group would
-    never reach. A wrapped step's environment carries HEAVY_WRAPPED."""
+    stdout (None unless piped). Tracks the process group and any `setsid`-detached descendants through `job.py` so the
+    caller's slot stays held until every process of the job has exited, and on timeout (`budget`), stop or exception
+    stops the whole group and tracked descendants through `job.py` before returning/raising. A wrapped step's
+    environment carries HEAVY_WRAPPED."""
     if rule := host_forbids(words):
         raise Refused(
             f"no gate record for this tree: `{shlex.join(words)}` is on this host's {HOST_COMMANDS} ({rule!r}): "
             "gate it on an allowed host or in claude-cloud"
         )
     prefix = heavy_prefix(env)
+    job_id = job_helper.make_job_id()
+    run_env = {**(os.environ if env is None else env), job_helper.JOB_ID_ENV: job_id}
     if prefix:
-        env = {**(os.environ if env is None else env), HEAVY_WRAPPED: "1"}
+        run_env[HEAVY_WRAPPED] = "1"
+    argv = [*prefix, *words]
+    deadline = None if budget is None else time.monotonic() + budget
     with stops_raise():
         step = None
+        record: dict[str, Any] | None = None
         try:
-            step = subprocess.Popen([*prefix, *words], env=env, start_new_session=True, **popen)
+            step = subprocess.Popen(argv, env=run_env, start_new_session=True, **popen)
+            record = job_helper.make_record(
+                step.pid,
+                argv,
+                job_id=job_id,
+                guardian_pid=os.getpid(),
+                guardian_pgid=os.getpgrp(),
+                guardian_start_id=job_helper.process_start_id(os.getpid()),
+                leader_start_id=job_helper.process_start_id(step.pid),
+                subreaper=False,
+            )
             try:
-                output, _ = step.communicate(timeout=budget)
+                remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
+                output, _ = step.communicate(timeout=remaining)
             except subprocess.TimeoutExpired:
-                with contextlib.suppress(OSError):
-                    os.killpg(step.pid, signal.SIGKILL)
+                job_helper.stop_job_processes(record, kill_only=True)
                 step.wait()
                 return TIMED_OUT, SPENT
+            if not job_helper.wait_for_group_exit(record, deadline=deadline, reap=False):
+                job_helper.stop_job_processes(record, kill_only=True)
+                return TIMED_OUT, SPENT
         except BaseException:
-            if step is not None:
+            if record is not None:
+                job_helper.stop_job_processes(record, kill_only=True)
+            elif step is not None:
                 with contextlib.suppress(OSError):
                     os.killpg(step.pid, signal.SIGKILL)
+            if step is not None:
                 step.wait()
             raise
     return step.returncode, output
@@ -13026,7 +13298,16 @@ def heavy_slot(
         if beat:
             beat()
 
-    fd, path = take_slot(say, land)
+    def say_reason(reason: str) -> None:
+        print(f"local-ci: {name}: {reason}", file=out or sys.stderr, flush=True)
+        if beat:
+            beat()
+
+    token = SLOT_SAY.set(say_reason)
+    try:
+        fd, path = take_slot(say, land)
+    finally:
+        SLOT_SAY.reset(token)
     try:
         yield path, 0 if fd is None else round(time.monotonic() - began)
     finally:
@@ -15124,10 +15405,12 @@ def main(argv: list[str]) -> int:
     timing_how.add_argument("--json", action="store_true")
     wrapping = commands.add_parser(
         "heavy",
-        help="Run one heavy command under the host's heavy wrapper; --plan shows the slots.",
-        description="Run one heavy command under the host's heavy wrapper, passing its exit code through. --plan prints the host's gate slot count and the limit that set it.",
+        help="Run one heavy command under a host gate slot and heavy wrapper; --plan shows the slots; --check preflights the host.",
+        description="Run one heavy command under a host gate slot and the host's heavy wrapper, holding the slot until its process group exits and passing its exit code through. --plan prints the host's gate slot count and the limit that set it. --check preflights whether heavy work may run on this host (refusing orchestration hosts with machine_exit unless --override <reason> is given).",
     )
     wrapping.add_argument("--plan", action="store_true")
+    wrapping.add_argument("--check", action="store_true")
+    wrapping.add_argument("--override", metavar="reason", default=None)
     wrapping.add_argument("words", nargs=argparse.REMAINDER, metavar="command")
     args = parser.parse_args(aliased(argv))
     if args.command == "record":  # each kind runs as the verb it was before #614
@@ -15136,6 +15419,9 @@ def main(argv: list[str]) -> int:
     running, using = True, None
     try:
         return dispatch(args, argv, parser)
+    except MachineFault as exc:
+        print(exc, file=sys.stderr, flush=True)
+        return exc.code
     except Refused as exc:
         print(exc)
         return 1
@@ -15188,11 +15474,13 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
     if args.command == "queue-select":
         return queue_select(args.base)
     if args.command == "heavy":  # a host's command, run in any directory: no repo or project needed
-        if args.plan and args.words:
+        if args.plan and (args.words or args.check or args.override is not None):
             raise Refused(
                 "heavy --plan takes no command: it prints the host's slot count and runs nothing"
             )
-        return heavy(["--plan"] if args.plan else args.words)
+        if args.plan:
+            return heavy(["--plan"])
+        return heavy(args.words, check=args.check, override=args.override)
     if (
         args.command == "check" and args.point == "setup"
     ):  # reads the policy itself, to list it beside the rest

@@ -25,6 +25,7 @@ it exits with one line saying so. It needs Python 3.9 or later and `gh`, logged 
 | `claim <issue> [--takeover\|--release]` | an early claim as a record on the issue naming this session (none for a run with no session), `check build` exits 1 naming the holder when another session holds it, `--takeover` writes a `Handover:` record, `--release` a `Released:` one |
 | `delegate` | the delegated approver's `approved:merge`, feature branch only |
 | `timeouts [--json\|--mergify\|--check]` | every time limit the policy's `timeouts` derive; `--mergify` renders `.mergify.yml`, `--check` exits 1 where it is out of step |
+| `heavy [--override <reason>] <command>` | run a heavy command under a host gate slot and heavy wrapper until its process group exits; `--plan` prints the slot plan; `--check` preflights the host (exits `machine_exit` on an orchestration host) |
 
 Exit codes, for every verb: `0` allowed or done; `1` refused, with one line per missing
 proof; `3` waiting (pending checks, a forge state not computed yet): run it again. The
@@ -60,6 +61,9 @@ Planning > Issue fields > New field, name `Session`, type Text), and exits as it
 - `scripts/loop_metrics.py`: `loop-metrics <owner/repo>... --since <date>` prints one read-only line per repo for the week: merged PRs, median ready->merged time, runner-minutes per merged PR, reverts and red nights, with the week before beside them (`merged with no record N of M` reads each merged PR's `land` status, which `land` writes before it deletes the record, #2310). Run it for the weekly numbers; its docstring holds the quota it spends.
 - `scripts/acceptance.py`: runs one spec's acceptance checks from a folder of executables, and
   the gatekeeper's `check` reads the evidence it leaves.
+- `scripts/job.py`: starts, inspects, and stops long-lived jobs in their own session and process
+  group, and provides the shared process-group wait/stop logic that `gatekeeper.py`'s `run_heavy()`
+  uses to hold a heavy slot until the job's whole process group and tracked descendants have exited.
 - [policy.md](policy.md): every policy key, its type and default, the rules the policy
   states, the batching queue, carry-over of a merge of main, the opt-out, and
   issue-tracker.md's settings block. Read it when writing or changing a project's policy, or
@@ -72,6 +76,20 @@ Planning > Issue fields > New field, name `Session`, type Text), and exits as it
 - `scripts/approvals.py`: the gatekeeper's former name, kept for one release line. It runs
   `gatekeeper.py` with today's verbs (`approve`, `verdict`, `local-ci`), so a project's
   `approvals.py` command keeps working.
+
+## Host config
+
+`${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host` holds per-host `key = value` settings (blank
+lines and `#` comments skipped; the first line of a key wins):
+
+| Key | Meaning |
+|---|---|
+| `heavy_wrapper` | command prefix every heavy step runs under (`LOOP_HEAVY_WRAPPED=1` prevents double-wrapping) |
+| `orchestration_host` | `true` marks a coordinating host where `heavy` and `heavy --check` refuse with the project's `loop.machine_exit` (default `78`) before starting; `--override <reason>` allows a one-off run and prints the reason in the log |
+| `max_load_1m` | 1-minute load ceiling; `take_slot()` waits while above it, reporting every `SLOT_SAY_SECONDS` |
+| `load_wait_seconds` | bounded wait in seconds for load/memory/swap admission (default `300`); on expiry, frees the slot and exits with `machine_exit` |
+| `min_available_mb` | minimum live available RAM in MiB required before admitting a second (or subsequent) concurrent heavy job; a single job on an idle host is never held back |
+| `max_swap_used_mb` | maximum live swap used in MiB allowed before admitting a second (or subsequent) concurrent heavy job; a single job on an idle host is never held back |
 
 ## Policy
 
