@@ -726,3 +726,77 @@ def test_a_card_on_a_session_that_is_not_followed_holds_no_stall(
         setup=lambda og: setattr(og, "holder", "worker"),
     )
     assert "pr-stall:o/r#12" in events and "worker" not in reads
+
+
+def test_a_declared_wait_in_the_future_holds_the_pr_quiet(monkeypatch) -> None:
+    """#3126: a Waiting: <what> until <future> comment older than the threshold produces no stall line."""
+    p = pr(12, pushed=3 * HOUR)
+    p["timeline"].append(
+        {
+            "event": "commented",
+            "body": f"Holding off.\nWaiting: verifier cooldown until {iso(-HOUR)}\n",
+            "created_at": iso(2 * HOUR),
+        }
+    )
+    assert stalls(monkeypatch, [p]) == {}
+
+
+def test_an_expired_declared_wait_counts_from_its_time_and_names_the_wait(monkeypatch) -> None:
+    """#3126: once a declared wait passes, it stays quiet until the threshold from that time, then names the wait."""
+    fresh = pr(12, pushed=3 * HOUR)
+    fresh["timeline"].append(
+        {
+            "event": "commented",
+            "body": f"Waiting: verifier cooldown until {iso(30 * 60)}",
+            "created_at": iso(2 * HOUR),
+        }
+    )
+    assert stalls(monkeypatch, [fresh]) == {}
+
+    expired = pr(13, pushed=3 * HOUR)
+    expired["timeline"].append(
+        {
+            "event": "commented",
+            "body": f"Waiting: verifier cooldown until {iso(90 * 60)}",
+            "created_at": iso(2 * HOUR),
+        }
+    )
+    found = stalls(monkeypatch, [expired])
+    assert list(found) == [13]
+    assert "blocker: a declared wait expired: verifier cooldown:" in found[13]
+
+
+def test_the_newest_declared_wait_wins_and_unparsable_or_plain_comments_are_ignored(
+    monkeypatch,
+) -> None:
+    """#3126: the newest valid Waiting: line wins; an unparsable time or a plain comment leaves stall behavior unchanged."""
+    superseded = pr(12, pushed=4 * HOUR)
+    superseded["timeline"] += [
+        {
+            "event": "commented",
+            "body": f"Waiting: first wait until {iso(-2 * HOUR)}",
+            "created_at": iso(3 * HOUR),
+        },
+        {
+            "event": "commented",
+            "body": f"Waiting: second wait until {iso(90 * 60)}",
+            "created_at": iso(2 * HOUR),
+        },
+        {
+            "event": "commented",
+            "body": "Waiting: broken wait until not-a-time",
+            "created_at": iso(60),
+        },
+    ]
+    plain = pr(13, pushed=2 * HOUR)
+    plain["timeline"].append(
+        {
+            "event": "commented",
+            "body": "Just a status note without a wait line.",
+            "created_at": iso(60),
+        }
+    )
+    found = stalls(monkeypatch, [superseded, plain])
+    assert list(found) == [12, 13]
+    assert "blocker: a declared wait expired: second wait:" in found[12]
+    assert "blocker: none found on GitHub:" in found[13]
