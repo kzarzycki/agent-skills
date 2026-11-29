@@ -14788,6 +14788,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 " fallback included, starts with --role verifier"
             )
         routes_record = ""
+        positional_agent_route = False
         if args.cmd in ("run", "start"):
             if args.verifier_route not in (None, "codex") and not verifier:
                 raise Fail(
@@ -14817,12 +14818,14 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     and actual != "codex"
                 ):
                     # Caller explicitly passed a non-codex positional agent with no route flag or env file
-                    _, _, routes_record, _ = select_verifier_route(
+                    args.verifier_route, _, routes_record, _ = select_verifier_route(
                         actual,
                         None,
                         setting,
                         author=args.author,
                     )
+                    source = "agent"
+                    positional_agent_route = True
             else:
                 source = "default"
                 args.verifier_route = (
@@ -14866,7 +14869,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     ),
                     file=sys.stderr,
                 )
-        if verifier and args.verifier_route != "codex":
+        if verifier and args.verifier_route != "codex" and not positional_agent_route:
             apply_route(args)
             if (
                 args.verifier_route == "gemini"

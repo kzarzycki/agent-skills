@@ -484,3 +484,79 @@ def test_host_config_loaders_agree_on_bare_empty_and_unset_home(
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.delenv("HOME", raising=False)
     assert approvals.host_config_path() == str(omnigent_agent.host_config_path())
+
+
+@pytest.mark.parametrize(
+    ("agent", "expected_route", "extra"),
+    [
+        ("claude", "claude", ["--same-family"]),
+        (
+            "antigravity-native-ui",
+            "gemini",
+            ["--permission-mode", "bypassPermissions", "--model", "gemini-4-hydrogen-medium"],
+        ),
+    ],
+)
+def test_positional_non_codex_verifier_records_and_clears_its_own_route_not_codex(
+    agent: str,
+    expected_route: str,
+    extra: list[str],
+    tmp_path: Path,
+    role_file: Callable[[str], str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """PR #3134 F5: without an env file or `--verifier-route`, a positional non-codex verifier start
+    sets `args.verifier_route` to its own route (never leaving it as `codex`) and does not re-run `apply_route`."""
+    og, created = setup_fake_og(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "b.md").write_text("review")
+    t0 = 1_800_000_000.0
+    monkeypatch.setattr(omnigent_agent.time, "time", lambda: t0)
+
+    real_create = og.create
+
+    def fail_limit(
+        a: str, title: str, model: str | None = None, *args: object, **kwargs: object
+    ) -> str:
+        raise omnigent_agent.Fail("You've hit your usage limit · resets in 2h")
+
+    og.create = fail_limit  # type: ignore[method-assign]
+    argv = [
+        "start",
+        agent,
+        "v1",
+        "b.md",
+        str(tmp_path / "r1.md"),
+        "--role",
+        role_file("verifier.md"),
+        *extra,
+    ]
+    assert omnigent_agent.main(argv) == 1
+    err = capsys.readouterr().err
+    assert f"verifier route: {expected_route} (from agent)" in err
+    assert f"recorded verifier route {expected_route} unavailable" in err
+    state = json.loads(omnigent_agent.route_availability_path().read_text())
+    assert list(state) == [expected_route]
+
+    # On success after reset, clears only `expected_route`, leaving another route's hold untouched
+    other = "gemini" if expected_route == "claude" else "claude"
+    omnigent_agent.record_route_unavailable(other, "usage limit", reset=t0 + 14400.0, now=t0)
+    monkeypatch.setattr(omnigent_agent.time, "time", lambda: t0 + 7300.0)
+    og.create = real_create  # type: ignore[method-assign]
+    created.clear()
+    argv2 = [
+        "start",
+        agent,
+        "v2",
+        "b.md",
+        str(tmp_path / "r2.md"),
+        "--role",
+        role_file("verifier.md"),
+        *extra,
+    ]
+    assert omnigent_agent.main(argv2) == 0
+    assert [a for a, _ in created] == [agent]
+    after = json.loads(omnigent_agent.route_availability_path().read_text())
+    assert expected_route not in after and other in after
+    assert f"{expected_route}=selected" in (tmp_path / "r2.md.routes").read_text()
