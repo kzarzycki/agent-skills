@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.1.42 - 2026-11-29
+
+- `heavy <command>` now runs inside `heavy_slot()`, exports `LOOP_GATE_SLOT_HELD` so nested `heavy` calls reuse the slot, and holds the slot until the command's process group and tracked detached descendants exit via `scripts/job.py` (moved to `gatekeeper` so `gatekeeper` needs no upward dependency on `loop`); `take_slot()` adds host-config load-ceiling (`max_load_1m`, `load_wait_seconds`) and concurrent-job memory/swap admission (`min_available_mb`, `max_swap_used_mb`) that free the slot and exit with `loop.machine_exit` on timeout; and `orchestration_host = true` makes `heavy` and `heavy --check` refuse with `machine_exit` before starting unless `--override <reason>` is supplied and logged (#3128).
+
 ## 0.1.41 - 2026-11-29
 
 - `record verdict` skips posting a duplicate PR review and inline threads when an identical verdict (same head, review body and inline findings) is already on the PR (#3101).
