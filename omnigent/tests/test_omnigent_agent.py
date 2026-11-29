@@ -12957,7 +12957,9 @@ def test_a_verifier_starts_on_a_host_loop_md_lists_with_its_files_there_and_repo
     assert omnigent_agent.main(argv) == 0
     out, err = capsys.readouterr()
     home = tmp_path / "tmp" / "loop" / "pr7-v1.md"
+    home_routes = omnigent_agent.routes_of(home)
     assert out.strip() == str(home) and home.read_text() == report
+    assert home_routes.read_text().startswith("Routes: ")
     assert "tracked changes are not checked here" in err
     made = {p for p in tmp_path.rglob("*") if ".git" not in p.parts}
     assert made - {tmp_path / p for p in ("docs", "docs/agents", "docs/agents/loop.md")} == {
@@ -12966,6 +12968,7 @@ def test_a_verifier_starts_on_a_host_loop_md_lists_with_its_files_there_and_repo
         tmp_path / "tmp",
         tmp_path / "tmp/loop",
         home,
+        home_routes,
     }
 
 
