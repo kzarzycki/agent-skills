@@ -136,7 +136,7 @@ shape (anything else in it is prose the review carries):
 - where it started the independent rerun a high-risk head needs, after the `Head:` line, a line `Rerun: <commit>`, the
   full commit of the record branch that rerun pushed ([policy.md](policy.md), Independent rerun), which the review
   carries;
-- where the verifier start wrote `<report>.routes` beside the report (or the report carries a `Routes: ...` line), `record
+- where the verifier start wrote `<report>.routes` beside the report, `record
   verdict` carries that route record into the review's closing lines for `verifier.same_family: when_unavailable`
   ([policy.md](policy.md)).
 

@@ -10963,8 +10963,8 @@ def parse_report(
             f"{report}: `{reruns_named[-1]}`: write `{RERUN_LINE}: <commit>`, the full commit of the record branch the"
             " rerun pushed"
         )
-    # the route record the verifier start wrote beside the report (`<report>.routes`), else a `Routes:` line in the
-    # report itself, carried into the posted review's closing lines for `verifier.same_family: when_unavailable` (#3132)
+    # the route record the verifier start wrote beside the report (`<report>.routes`), carried into the posted review's
+    # closing lines for `verifier.same_family: when_unavailable` (#3132); never read from verifier-authored report text
     routes_named: list[str] = []
     sidecar = report.with_name(report.name + ".routes")
     if sidecar.is_file():
@@ -10973,10 +10973,6 @@ def parse_report(
             if stripped.startswith(f"{ROUTES_LINE}:"):
                 routes_named.append(stripped)
                 break
-    if not routes_named:
-        routes_named = [
-            line for line in lines[last_head:] if line.startswith(f"{ROUTES_LINE}:")
-        ] or [line for line in lines if line.startswith(f"{ROUTES_LINE}:")]
     # a `Not run:` line stays in the posted verdict, since the cap decision must not waive a run never made (reviewed)
     closing = [
         verdicts[-1],
