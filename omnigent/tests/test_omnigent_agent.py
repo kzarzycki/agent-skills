@@ -11343,7 +11343,7 @@ def test_every_brief_points_to_the_role_file_s_long_run_rule_and_carries_no_copy
         assert "Only the owner's own words approve" in brief
     # the rule the pointer names is there, with both variant conditions
     rule = long_run_rule()
-    assert "since macOS has no `setsid` command" in rule
+    assert "`scripts/job.py` runs on Linux and macOS with no `setsid` command" in rule
     assert "is not woken by a finished background task" in rule
     assert "wait in the same turn with" in " ".join(rule.split())
     assert "10-minute tool limit" in rule
@@ -11768,12 +11768,14 @@ def test_the_lead_preamble_asks_for_the_ending_line_with_the_report_path() -> No
     assert omnigent_agent.wait_of(wait) == "verifier"
 
 
-@pytest.mark.needs_tool("perl")
 def test_the_role_files_detach_runs_here_and_records_its_exit_code(tmp_path: Path) -> None:
     """The launcher the long-run rule names starts the command in its own session and returns at once."""
     rule = long_run_rule()
-    assert f"`{omnigent_agent.DETACH} sh -c" in rule
     flat = " ".join(rule.split())  # the relocated clauses, each the only copy now
+    assert (
+        "`python3 <this skill's folder>/scripts/job.py start --record <record> --log <log> "
+        "--pid-file <pid> --lock <lock>" in flat
+    )
     # one wake per run: one tracked wait as long as the run, never a poll loop (waste audit, finding 1)
     assert (
         "--budget <the run's expected length>` started as a background call whose exit wakes the session"
@@ -11784,23 +11786,41 @@ def test_the_role_files_detach_runs_here_and_records_its_exit_code(tmp_path: Pat
         "up to a total budget you state" not in flat
         and "a sleep loop that checks the log" not in flat
     )
-    assert "starts detached (in its own session)" in flat
+    assert "starts detached (in its own session and process group) through `scripts/job.py`" in flat
     assert (
         "A claude-cloud session (Claude Code in a hosted VM) is not woken by a finished background task"
         in flat
     )
     assert "a gate your role file says to run bare" in flat
-    pid, log = tmp_path / "pid", tmp_path / "log"
-    script = f'echo $$ > {pid}; sleep 1; (exit 3); echo "exit $?" > {log}'
+    job_script = VERIFIER_MD.parent / "scripts" / "job.py"
+    record, pid, log = tmp_path / "job.json", tmp_path / "pid", tmp_path / "log"
     began = time.monotonic()
     subprocess.run(
-        ["sh", "-c", f"{omnigent_agent.DETACH} sh -c '{script}'"], check=True, timeout=10
+        [
+            sys.executable,
+            str(job_script),
+            "start",
+            "--record",
+            str(record),
+            "--log",
+            str(log),
+            "--pid-file",
+            str(pid),
+            "--",
+            "sh",
+            "-c",
+            "sleep 2; exit 3",
+        ],
+        check=True,
+        timeout=10,
+        env={**os.environ, "AGENT_SKILLS_CHECKOUT": "1"},
     )
-    assert time.monotonic() - began < 1  # the caller's shell is gone before the run ends
+    assert time.monotonic() - began < 1.5  # the caller's shell is gone before the run ends
     deadline = time.monotonic() + 10
-    while not (log.is_file() and log.read_text()) and time.monotonic() < deadline:
+    while not (log.is_file() and "exit 3\n" in log.read_text()) and time.monotonic() < deadline:
         time.sleep(0.1)
-    assert log.read_text() == "exit 3\n"
+    assert "exit 3\n" in log.read_text()
+    assert json.loads(record.read_text())["exit_code"] == 3
     assert int(pid.read_text()) != os.getpid()
 
 

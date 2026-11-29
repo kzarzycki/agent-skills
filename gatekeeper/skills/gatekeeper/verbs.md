@@ -43,8 +43,9 @@ uv run scripts/approvals.py check <build|merge> [pr]  # one line per missing pro
     uv run scripts/approvals.py shards --suite <file> [--selection <file>] [--whole] [--durations <file>] [--passed <head> | --record <head> --shard <i>] [--command <cmd>]  # a whole-suite selection split into `select.shards` disjoint shards; --passed: whether each shard has a pass on <head>'s tree; --record: run shard <i> and record its pass
     uv run scripts/approvals.py claim <issue> [--takeover|--release]  # an early claim as an `Assigned: @` record on the issue; --takeover writes `Handover:`; --release `Released:`
     uv run scripts/approvals.py graduate <epic> --pr <n>   # graduate an incubating epic: label off, then close
-    uv run scripts/approvals.py heavy <command> [args...]  # one heavy command under the host's heavy wrapper; its exit code passes through
+    uv run scripts/approvals.py heavy [--override <reason>] <command> [args...]  # one heavy command under a host gate slot and heavy wrapper, exporting LOOP_GATE_SLOT_HELD and holding the slot until its process group exits (scripts/job.py); its exit code passes through
     uv run scripts/approvals.py heavy --plan               # the host's gate slot count and the limit that set it
+    uv run scripts/approvals.py heavy --check [--override <reason>]  # preflight whether heavy work may run on this host; exits machine_exit on an orchestration host unless --override <reason> is given
 ```
 
 gatekeeper.py is the gatekeeper; approvals.py, its name before #614, runs it for one release line, every verb above
@@ -426,7 +427,16 @@ when it is a whole number from 1; else, where loop.md has the line `Gate cost: <
 cost's cores and (total memory − reserve) ÷ the cost's GB, at least 1; without the line, a third of the cores, at least
 1. `GATE_SLOTS=off` takes no slot at all. `heavy --plan` prints the count and the limit that set it, `slots <n>:
 <cores|memory|GATE_SLOTS|off> (<cores> cores, <GB> GB, cost <c> cores <m> GB, reserve <r> GB)`, as the template's
-`gate-slot --plan` does, and a wait for a slot says the same line; `local-ci --record` makes one on HEAD with no PR. On a checkout with changes `--record` runs the check, records
+`gate-slot --plan` does, and a wait for a slot says the same line. `heavy <command>` runs inside the same host gate
+slot (`heavy_slot`), exports `LOOP_GATE_SLOT_HELD` so nested `heavy` calls reuse it, and holds the slot until the
+command's process group and tracked detached descendants exit (through `scripts/job.py`). Host-level admission lives in
+`${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host` (`key = value`): `orchestration_host = true` makes `heavy` and
+`heavy --check` refuse before starting with the project's `loop.machine_exit` (default `78`), overridable for one run
+with `--override <reason>` (printed in the run's log); `max_load_1m` makes `take_slot()` wait while 1-minute load is
+above the ceiling (saying so every `SLOT_SAY_SECONDS`); `min_available_mb` and `max_swap_used_mb` gate a second (or
+subsequent) concurrent heavy job when another slot is held while never holding back a single job on an idle host; and
+`load_wait_seconds` (default `300`) bounds the load/memory/swap wait, freeing the slot and exiting with `machine_exit`
+if it runs out. `local-ci --record` makes one on HEAD with no PR. On a checkout with changes `--record` runs the check, records
 nothing and exits with the check's code, so it is the gate while iterating too and its clean green run, the last one,
 records itself.
 Unless it already leads its own session, `local-ci` starts itself again in a new one, stdin from /dev/null, and follows
