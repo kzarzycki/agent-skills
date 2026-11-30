@@ -316,11 +316,22 @@ def test_a_next_pin_never_moves_down(world):
     assert "ref: engineering-v1.10.5-next" in _refs(world)
 
 
-def test_a_next_pin_moves_to_a_newer_stable_release(world):
-    _tags(world, "engineering-v1.2.0-next")
-    _pin(world, "engineering-v1.2.0-next")
-    run(world)
-    assert "ref: engineering-v1.10.0" in _refs(world)
+def test_a_next_pin_stays_on_next_when_stable_is_promoted(world):
+    """#3157: a -next pin stays on X-next when stable X (or newer stable) is promoted."""
+    _tags(world, "engineering-v1.10.0-next", "engineering-v1.11.0")
+    _pin(world, "engineering-v1.10.0-next")
+    r = run(world)
+    assert r.returncode == 0, r.stderr
+    assert "ref: engineering-v1.10.0-next" in _refs(world)
+
+
+def test_a_next_pin_advances_to_a_later_next_tag(world):
+    """#3157: a later X+1-next tag advances a X-next pin to X+1-next, ignoring stable."""
+    _tags(world, "engineering-v1.10.0-next", "engineering-v1.11.0", "engineering-v1.11.0-next")
+    _pin(world, "engineering-v1.10.0-next")
+    r = run(world)
+    assert r.returncode == 0, r.stderr
+    assert "ref: engineering-v1.11.0-next" in _refs(world)
 
 
 def test_a_stable_pin_ignores_next_tags(world):
@@ -336,6 +347,6 @@ def test_sibling_tag_pins_move_each_to_its_own_newest_tag(world):
     r = run(world)
     assert r.returncode == 0, r.stderr
     text = _refs(world)
-    assert "ref: engineering-v1.10.0" in text
+    assert "ref: engineering-v1.3.0-next" in text
     assert "ref: gatekeeper-v0.2.0-next" in text
     assert "ref: engineering-hooks-v0.5.0" in text
