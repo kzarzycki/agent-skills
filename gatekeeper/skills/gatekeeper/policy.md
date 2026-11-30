@@ -58,7 +58,7 @@ loop:
   gate: GATE_TIER=full mise run check:all   # the merge check, and the variables it sets
   local_ci_env:
     - GATE_TIER
-  opt_out: true
+  required: false
   owner: octocat   # whose own approved:spec label, added after the spec's last edit, is their approval
   forge_remote: fork   # the remote the forge's repo is on where a branch has no upstream (default: the current branch's upstream's remote, else origin)
   machine_exit: 78   # the gate's exit for "this machine isn't ready": local-ci refuses it as a machine fault
@@ -156,7 +156,7 @@ timeouts:   # every time limit of a run; the rest are derived from these (`gatek
 | | `forge_remote` | the remote the forge's repo is on, read from origin's default branch, never a PR's own copy, and only where the current branch has no upstream (the branch's upstream's remote wins, `git rev-parse --abbrev-ref @{u}`): `local-ci`, `land`, the events and `omnigent_agent.py claude-cloud-run` fetch, push and read policy from it | `origin` |
 | | `machine_exit` | the gate's exit that means the machine isn't ready (a locked screen, low disk), such as 78: `local-ci` refuses it as a machine fault (`approvals.py`'s docstring); `land` runs no gate, so it reads none | every non-zero exit is red |
 | | `short_seconds` | a whole number of seconds: a job expected to finish within it takes the host's short lane instead of the heavy slot, and `0` turns the lane off (Rules, One heavy gate per host slot) | `120` |
-| | `opt_out` | `true` where a person may work outside the loop (Approvals and proof) | `false` |
+| | `required` | `true` holds a PR with no loop trail (no verifier review, spec approval, revert line or bot exemption): `land` never takes it and `check merge` exits 1; `false` lets a person work outside the loop and merge such a PR their usual way (Approvals and proof). It replaces `opt_out`, inverted, which is refused (#3183) | `true` |
 | | `pre_land` | a check `land` runs for each PR before batching it, parsed as `gate` is, from the base's tree with `LAND_HEAD` and `LAND_BASE` set, such as one refusing a branch forked before a restructuring; non-zero leaves that PR out of the batch with one comment per head holding its output, and it stays ready; `check merge` runs it too, as a wait, so it never calls clear a PR `land` would leave out (`approvals.py`'s docstring says how) | no check |
 | | `head_proof` | `status`, a commit status `land` requires on each head, and `env`, the variables `local-ci --record --head-proof` takes from the caller for that run, both required (Approvals and proof) | no head proof is asked |
 | | `rerun_pusher` | the account whose push of a rerun record counts as the CI's rerun (Independent rerun, below), such as `my-ci-app[bot]` | `github-actions[bot]` |
