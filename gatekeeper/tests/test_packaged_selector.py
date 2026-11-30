@@ -401,6 +401,9 @@ def test_f3_a_root_anchored_non_product_glob_matches_the_top_level_only(
     )
     assert a.targets(["README.md"]) == []
     assert a.targets(["guide/README.md"]) == ["tests/test_unit.py"]
+    assert a.targets(["notes.md/inner.md"]) == [
+        "tests/test_unit.py"
+    ]  # one part per `/`: no match below the root
 
 
 @pytest.mark.parametrize(
