@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.0 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.1.12 - 2026-11-30
 
 - `pin_update.py` keeps `-next` pins on the `-next` line (`newest_tag(next_line=True)` selects only `-next` tags instead of promoting to stable tags); moving a `-next` pin back to stable remains a manual edit (#3157).
