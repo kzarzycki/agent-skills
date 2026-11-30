@@ -1271,6 +1271,8 @@ def test_create_files_a_sub_agent_under_the_primary_session_and_a_lead_under_non
     og.create("claude", "child")
     og.create("claude", "helper", None, True)
     assert [b.get("parent_session_id") for b in og.bodies] == ["lead", None]
+    # the launcher is named, so Omnigent passes it its MCP services, child and lead alike
+    assert [b.get("created_by_session_id") for b in og.bodies] == ["lead", "lead"]
 
 
 def test_notify_tells_loop_notify_of_an_unexpected_exception_and_reraises_it(
@@ -3697,6 +3699,7 @@ def test_without_top_level_the_create_body_and_brief_are_unchanged(
             "workspace": os.getcwd(),
             "project_id": "p1",
             "parent_session_id": "coord",
+            "created_by_session_id": "coord",
         }
     ]
     assert omnigent_agent.PREAMBLE == DEFAULT_PREAMBLE
