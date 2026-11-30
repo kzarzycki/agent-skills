@@ -287,3 +287,15 @@ def test_a_dropped_key_is_not_in_the_table_and_fails_as_unknown(name, tmp_path):
     # A group with no key left is unknown as a whole, and is the name the loader gives.
     named = name if any(k.startswith(group + ".") for k in cv.KEYS) or not leaf else group
     assert f"{named}: unknown key" in str(e.value)
+
+
+def test_queue_duty_schema(tmp_path, monkeypatch):
+    monkeypatch.delenv(cv.ENV_VAR, raising=False)
+    assert cv.load(home=tmp_path).get("queue_duty") is None
+    _write(tmp_path, "queue_duty: [o/a, o/b]\n")
+    assert cv.load(home=tmp_path).get("queue_duty") == ["o/a", "o/b"]
+    _write(tmp_path, "queue_duty: []\n")
+    assert cv.load(home=tmp_path).get("queue_duty") == []
+    _write(tmp_path, "queue_duty: o/a\n")
+    with pytest.raises(cv.ValuesError):
+        cv.load(home=tmp_path)
