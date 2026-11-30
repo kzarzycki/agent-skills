@@ -289,3 +289,9 @@ def test_a_script_loaded_by_path_finds_its_siblings(tmp_path, name) -> None:
         [sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True, check=False
     )
     assert (done.returncode, done.stdout.strip()) == (0, "['checks']"), done.stderr
+
+
+def test_a_changed_test_file_under_any_test_root_runs(consumer) -> None:
+    """A test file under a root other than `tests`, which names nothing the name match finds, still runs itself."""
+    write(consumer, {"lib/tests/test_quiet.py": "def test_q(): pass\n"})
+    assert a.targets(["lib/tests/test_quiet.py"]) == ["lib/tests/test_quiet.py"]
