@@ -458,3 +458,103 @@ def test_a_p1_finding_with_no_breaks_is_refused_by_the_report_parser(tmp_path) -
     finding = {k: v for k, v in REVIEW["findings"][0].items() if k != "breaks"}
     with pytest.raises(gatekeeper.Refused, match="no .Breaks:"):
         facts(tmp_path, {**REVIEW, "findings": [finding]})
+
+
+def test_bundle_includes_the_brief_and_schema_from_one_shot_verifier_md(tmp_path) -> None:
+    doc = ROOT / "loop/skills/engineering-loop/one-shot-verifier.md"
+    doc_text = doc.read_text()
+    assert "AGENT_SKILLS_CHECKOUT=1" in doc_text
+    expected_brief = doc_text.split("\n## The brief\n", 1)[1].split("\n## ", 1)[0].strip()
+    out = build()
+    brief_section = out.split("## Brief\n", 1)[1].split("\n\n## Cuts\n", 1)[0]
+    assert brief_section == expected_brief
+    assert "You judge; you may read the whole checkout" in brief_section
+    schema = json.loads(brief_section.split("```json\n", 1)[1].split("```", 1)[0])
+    assert {"criteria", "findings", "acceptance_not_run", "overall_correctness", "risk"} <= set(
+        schema
+    )
+    # missing file, missing heading, or missing schema are refused
+    with pytest.raises(os_.Refused):
+        os_.verifier_brief(tmp_path / "missing.md")
+    no_heading = tmp_path / "no_heading.md"
+    no_heading.write_text("# Doc\nbody\n")
+    with pytest.raises(os_.Refused):
+        os_.verifier_brief(no_heading)
+    no_schema = tmp_path / "no_schema.md"
+    no_schema.write_text("# Doc\n\n## The brief\njust text\n")
+    with pytest.raises(os_.Refused):
+        os_.verifier_brief(no_schema)
+
+
+def test_a_delta_pass_after_merging_main_reviews_only_the_prs_files(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    git = _repo(tmp_path)
+    (tmp_path / "base.txt").write_text("base\n")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+
+    # PR branch makes one change and gets a verdict at verdict_head
+    git("checkout", "-qb", "pr")
+    (tmp_path / "pr.txt").write_text("pr change\n")
+    git("add", "-A")
+    git("commit", "-qm", "pr change")
+    verdict_head = git("rev-parse", "HEAD").strip()
+
+    # main moves ahead with unrelated changes (including a gate config file)
+    git("checkout", "-q", "main")
+    (tmp_path / "main_only.py").write_text("MAIN_CODE = 1\n")
+    (tmp_path / "pyproject.toml").write_text("[project]\nname = 'x'\n")
+    git("add", "-A")
+    git("commit", "-qm", "main moves")
+
+    # PR merges main
+    git("checkout", "-q", "pr")
+    git("merge", "-q", "--no-edit", "main")
+    merged_head = git("rev-parse", "HEAD").strip()
+
+    monkeypatch.chdir(tmp_path)
+
+    # plan, changed_paths, range_diff and tier all drop main's changes
+    planned = os_.plan(merged_head, [{"head": verdict_head}], "main")
+    assert planned["pass"] == 2 and planned["base"] is None and "main" in planned["scope"]
+
+    paths = os_.changed_paths(merged_head, verdict_head, "main")
+    assert paths == ["pr.txt"]
+    diff = os_.range_diff(merged_head, verdict_head, "main")
+    assert "pr.txt" in diff and "main_only.py" not in diff and "pyproject.toml" not in diff
+    assert os_.tier(paths, ["*.txt"], INPUTS)["review"] is False
+
+    # bundle CLI with --base verdict_head --against main carries only the PR's files and notes the merge
+    (tmp_path / "spec.md").write_text("spec")
+    (tmp_path / "policy.md").write_text(POLICY)
+    monkeypatch.setattr(os_, "trusted_gate", lambda h: GATE[:2])
+    monkeypatch.setattr(os_, "run_gate", lambda h: GATE[2])
+    argv = [
+        "bundle",
+        "--head",
+        merged_head,
+        "--base",
+        verdict_head,
+        "--against",
+        "main",
+        "--spec",
+        "spec.md",
+        "--policy",
+        "policy.md",
+        "--nearby-from-git",
+    ]
+    assert os_.main(argv) == 0
+    out = capsys.readouterr().out
+    assert f"Scope: full change (main merged since {verdict_head})" in out
+    assert "pr.txt" in out
+    assert "main_only.py" not in out
+    assert "FINDING (gate config): pyproject.toml" not in out
+
+    # a later commit on the PR without another merge of main resumes delta scoping
+    (tmp_path / "followup.txt").write_text("followup\n")
+    git("add", "followup.txt")
+    git("commit", "-qm", "followup")
+    followup_head = git("rev-parse", "HEAD").strip()
+    assert os_.plan(followup_head, [{"head": merged_head}], "main")["base"] == merged_head
+    assert os_.changed_paths(followup_head, merged_head, "main") == ["followup.txt"]

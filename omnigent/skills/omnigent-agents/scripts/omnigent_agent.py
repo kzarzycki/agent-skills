@@ -305,6 +305,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import tomllib
 
 ROLES = ("lead", "worker", "verifier")  # engineering-loop role files, labelled omni.role
+LABEL_ROLES = ("land",)  # bare --role names with no role file, labelled omni.role
 TWIN_ROLES = (
     "worker",
     "verifier",
@@ -1367,7 +1368,7 @@ def resolve_role(role: str) -> str:
 def role_line(role: str | None, cloud: bool) -> str:
     """The preamble's role sentence. A cloud VM has none of this host's files, so its brief carries
     the role file's text; any other child reads the file at its path."""
-    if not role:
+    if not role or role in LABEL_ROLES:
         return ""
     if not cloud:
         return f"Your role file is {role}; read it first.\n"
@@ -1485,14 +1486,15 @@ def cloud_reply(items: list[dict], verdict: bool = False) -> tuple[str, str] | N
 
 
 def cloud_session(og: Omnigent, info: dict) -> bool:
-    """Whether the session ``info`` describes runs on ``acp:claude-cloud``. Its record's own
-    ``harness`` is the transport (``acp``): the cloud harness is its agent's, looked up by the
-    record's ``agent_name`` (else ``agent_id``); an agent that can't be looked up is no cloud one."""
+    """Whether the session ``info`` describes runs on a cloud harness (``CLOUD_HARNESSES``). Its
+    record's own ``harness`` is the transport (``acp``): the cloud harness is its agent's, looked
+    up by the record's ``agent_name`` (else ``agent_id``); an agent that can't be looked up is no
+    cloud one."""
     agent = info.get("agent_name") or info.get("agent_id")
     if not agent:
         return False
     try:
-        return og.harness(str(agent)) == CLOUD_HARNESS
+        return og.harness(str(agent)) in CLOUD_HARNESSES
     except Fail:
         return False
 
@@ -2066,14 +2068,19 @@ class Omnigent:
         elif (
             cloud_mode in CLOUD_MODES
             and agent not in AGENTS
-            and self.harness(agent) == CLOUD_HARNESS
+            and self.harness(agent) in CLOUD_HARNESSES
         ):
             # The server's own field: it answers the VM's tool requests itself under bypass, since
             # the VM starts in its default stance whatever it is launched with (#987).
             body["permission_mode"] = cloud_mode
-        # The loop role, which Omnigent's usage metrics split spend by: a role file's name; and the PR a
-        # verifier reviews (``owner/repo#N``), so its spend groups by PR as a worker's does (#945).
-        labels = {"omni.role": name} if role and (name := Path(role).stem) in ROLES else {}
+        # The loop role, which Omnigent's usage metrics split spend by: a role file's name (or a
+        # label-only role such as `land`); and the PR a verifier reviews (`owner/repo#N`), so its
+        # spend groups by PR as a worker's does (#945).
+        labels = (
+            {"omni.role": name}
+            if role and (name := Path(role).stem) in (*ROLES, *LABEL_ROLES)
+            else {}
+        )
         if pr:
             labels[PR_LABEL] = pr
         if top_level and (me := own_id()):
@@ -4060,6 +4067,8 @@ def taken(e: Fail) -> bool:
 
 
 CLOUD_HARNESS = "acp:claude-cloud"
+AGY_CLOUD_HARNESS = "acp:agy-cloud"
+CLOUD_HARNESSES = (CLOUD_HARNESS, AGY_CLOUD_HARNESS)
 # ponytail: the harnesses known to apply an effort, by agent alias or harness, with the levels each
 # launches (None: the ones its model list gives for the model, see ``effort_levels``). Any other
 # harness drops it, and so does Claude Code a level outside its own. Upgrade: read Omnigent's effort
@@ -5066,11 +5075,12 @@ def timed_out(e: BaseException) -> bool:
     return False
 
 
-def configures_cloud(row: dict) -> bool | None:
-    """Whether a ``GET /v1/hosts`` row configures ``CLOUD_HARNESS`` (its ``configured_harnesses``, a
-    map or a list of names); None when the row names no harnesses, as an older server's."""
+def configures_cloud(row: dict, harness: str = CLOUD_HARNESS) -> bool | None:
+    """Whether a ``GET /v1/hosts`` row configures ``harness`` (default ``CLOUD_HARNESS``; its
+    ``configured_harnesses``, a map or a list of names); None when the row names no harnesses,
+    as an older server's."""
     found = row.get("configured_harnesses")
-    return CLOUD_HARNESS in found if isinstance(found, (dict, list)) else None
+    return harness in found if isinstance(found, (dict, list)) else None
 
 
 class Unverified(Fail):
@@ -5180,30 +5190,35 @@ def cloud_places(og: Omnigent, host: str, workspace: Path | None, far: bool) -> 
         yield from (Path(p) for p in far_launch_dirs(og, host) if Path(p) != workspace)
 
 
-def pick_cloud_host(og: Omnigent, workspace: Path | None) -> tuple[str, Path] | None:
+def pick_cloud_host(
+    og: Omnigent, workspace: Path | None, harness: str = CLOUD_HARNESS
+) -> tuple[str, Path] | None:
     """The host and workspace a cloud child started with no ``--host`` goes to (#838): the online
-    host configuring ``CLOUD_HARNESS`` with the most ``memory_available_mb`` whose workspace passes
-    ``check_far_workspace``, since each bridge holds memory on its host. When this host offers no
-    cloud harness or says nothing of it (#1693), a far host is tried with ``workspace`` and then with each launch dir
-    ``far_launch_dirs`` finds there, since the launcher's own path (``/Users/<me>/<repo>``, a gate's
-    temporary dir) is seldom on the bridge host. A host that fails or can't be verified is skipped
-    with the reason printed. None, so the start stays here, when none qualifies or the hosts call
-    fails, but a ``Fail`` naming each reason when this host is known to offer no cloud harness,
-    since a start here would only be the server's 412. The choice is printed."""
+    host configuring ``harness`` (default ``CLOUD_HARNESS``) with the most ``memory_available_mb``
+    whose workspace passes ``check_far_workspace`` (Claude cloud only), since each bridge holds
+    memory on its host. When this host offers no cloud harness or says nothing of it (#1693), a
+    far host is tried with ``workspace`` and then with each launch dir ``far_launch_dirs`` finds
+    there, since the launcher's own path (``/Users/<me>/<repo>``, a gate's temporary dir) is
+    seldom on the bridge host. A host that fails or can't be verified is skipped with the reason
+    printed. None, so the start stays here, when none qualifies or the hosts call fails, but a
+    ``Fail`` naming each reason when this host is known to offer no cloud harness, since a start
+    here would only be the server's 412. The choice is printed."""
     try:
         rows = og.call("GET", "/v1/hosts")["hosts"]
     except (Fail, KeyError):
         return None
-    offered, why = offers_cloud(og, rows), []
+    offered, why = offers_cloud(og, rows, harness), []
     mapped = offered is not True
     for row in sorted(rows, key=lambda r: float(r.get("memory_available_mb") or 0), reverse=True):
         host, name = str(row.get("host_id")), str(row.get("name") or row.get("host_id"))
-        named = configures_cloud(row)  # None: an older server's row, which lists no harnesses
+        named = configures_cloud(
+            row, harness
+        )  # None: an older server's row, which lists no harnesses
         if row.get("status") != "online" or named is False or (named is None and not mapped):
             continue
         for place in cloud_places(og, host, workspace, mapped and host != og.host_id):
             try:
-                if host != og.host_id:
+                if host != og.host_id and harness == CLOUD_HARNESS:
                     check_far_workspace(og, host, row, place)
             except Fail as e:
                 why.append(f"host {name}: {e}")
@@ -5215,26 +5230,28 @@ def pick_cloud_host(og: Omnigent, workspace: Path | None) -> tuple[str, Path] | 
             return host, place
     if offered is False:
         raise Fail(
-            f"this host configures no {CLOUD_HARNESS} and no other host can take the cloud session"
+            f"this host configures no {harness} and no other host can take the cloud session"
             f" ({'; '.join(why) or 'no online host configures it'}): pass --host <name> --workspace"
             " <its pinned launch dir>"
         )
     return None
 
 
-def refuse_unfit_cloud_host(og: Omnigent, host_id: str, workspace: Path) -> None:
+def refuse_unfit_cloud_host(
+    og: Omnigent, host_id: str, workspace: Path, harness: str = CLOUD_HARNESS
+) -> None:
     """Before a cloud session is created on host ``host_id`` (#838): refuse a host whose configured
-    harnesses lack ``CLOUD_HARNESS``, and on another host than this one a workspace that fails
-    ``check_far_workspace``. What can't be verified is refused too, saying how to go on."""
+    harnesses lack ``harness``, and for ``CLOUD_HARNESS`` on another host than this one a workspace
+    that fails ``check_far_workspace``. What can't be verified is refused too, saying how to go on."""
     row = next((h for h in og.call("GET", "/v1/hosts")["hosts"] if h["host_id"] == host_id), {})
     host = str(row.get("name") or host_id)
-    if configures_cloud(row) is False:
+    if configures_cloud(row, harness) is False:
         have = row["configured_harnesses"]
         raise Fail(
-            f"host {host} configures no {CLOUD_HARNESS} (it has: {', '.join(have) or 'none'}):"
+            f"host {host} configures no {harness} (it has: {', '.join(have) or 'none'}):"
             " pick another with --host"
         )
-    if host_id == og.host_id:
+    if host_id == og.host_id or harness != CLOUD_HARNESS:
         return
     try:
         check_far_workspace(og, host_id, row, workspace)
@@ -5245,10 +5262,11 @@ def refuse_unfit_cloud_host(og: Omnigent, host_id: str, workspace: Path) -> None
         ) from e
 
 
-def offers_cloud(og: Omnigent, hosts: list[dict]) -> bool | None:
-    """Whether this host offers ``acp:claude-cloud``, by its ``configured_harnesses`` (harness to readiness,
-    ``True`` when ready): on its row in ``hosts`` (``GET /v1/hosts``), else on the record of the session
-    this runs in, which describes its host's: False when that map lacks it. None when neither has a map."""
+def offers_cloud(og: Omnigent, hosts: list[dict], harness: str = CLOUD_HARNESS) -> bool | None:
+    """Whether this host offers ``harness`` (default ``acp:claude-cloud``), by its
+    ``configured_harnesses`` (harness to readiness, ``True`` when ready): on its row in ``hosts``
+    (``GET /v1/hosts``), else on the record of the session this runs in, which describes its
+    host's: False when that map lacks it. None when neither has a map."""
     rows = [h for h in hosts if h.get("host_id") == og.host_id]
     found = [r.get("configured_harnesses") for r in rows]
     if not any(isinstance(f, dict) for f in found) and (me := own_id() or parent_id()):
@@ -5257,7 +5275,7 @@ def offers_cloud(og: Omnigent, hosts: list[dict]) -> bool | None:
         except Fail:
             found = []
     maps = [f for f in found if isinstance(f, dict)]
-    named = [f[CLOUD_HARNESS] for f in maps if CLOUD_HARNESS in f]
+    named = [f[harness] for f in maps if harness in f]
     return (named[0] is True) if named else (False if maps else None)
 
 
@@ -5627,8 +5645,9 @@ def start(
     outlast the supervisor's ``ADOPT_GRACE_SECONDS`` (#2319)."""
     harness = agent if agent in AGENTS else og.harness(agent)
     agy = harness == AGY_HARNESS
+    cloud = harness in CLOUD_HARNESSES
     # a session has its parent's runner, so a cloud one placed on another host (run --host) has none
-    parentless = top_level or (harness == CLOUD_HARNESS and bool(host_id) and host_id != og.host_id)
+    parentless = top_level or (cloud and bool(host_id) and host_id != og.host_id)
 
     def applied(mode: str) -> bool:
         """Whether ``agent``'s session can start in ``mode``: ``create`` sends it only then."""
@@ -5636,17 +5655,13 @@ def start(
             agent == "claude"
             or (agent == "codex" and mode in (BYPASS, CODEX_DEFAULT))
             or (agy and mode == BYPASS)
-            or (harness == CLOUD_HARNESS and mode in CLOUD_MODES)
+            or (cloud and mode in CLOUD_MODES)
         )
 
-    if (
-        harness == CLOUD_HARNESS
-        and not permission_mode
-        and (named := os.environ.get("OMNIGENT_PERMISSION_MODE"))
-    ):
+    if cloud and not permission_mode and (named := os.environ.get("OMNIGENT_PERMISSION_MODE")):
         # the variable is often set for a host's native children: a cloud start takes its mode from the flag only
         print(
-            f"OMNIGENT_PERMISSION_MODE={named} is not applied to a {CLOUD_HARNESS} start;"
+            f"OMNIGENT_PERMISSION_MODE={named} is not applied to a {harness} start;"
             f" pass --permission-mode {' or '.join(CLOUD_MODES)} to set its mode",
             file=sys.stderr,
         )
@@ -5675,9 +5690,7 @@ def start(
     # one is a Claude child's, always applied): the session starts in its harness's default stance,
     # which a run counting on the mode is told (#987). Codex is left out: it starts in no-approvals
     # whatever the variable says, so there is nothing to tell.
-    mode = permission_mode or (
-        None if harness == CLOUD_HARNESS else os.environ.get("OMNIGENT_PERMISSION_MODE")
-    )
+    mode = permission_mode or (None if cloud else os.environ.get("OMNIGENT_PERMISSION_MODE"))
     if mode and agent != "codex" and not applied(mode):
         print(
             f"{agent} takes no permission mode: {mode} was not applied; its session starts in"
@@ -5773,7 +5786,6 @@ def start(
     target = host_id or og.host_id
     name, deadline = host_name(og, target), time.monotonic() + CAPACITY_WAIT_SECONDS
     refuse_orchestration_host(name, agy, role, manager=manager)
-    cloud = harness == CLOUD_HARNESS
     while not (room := host_capacity(og, target, name, cpu=not cloud))[0]:
         if room[0] is None:
             print(unchecked(name, room[1]), file=sys.stderr)
@@ -5824,7 +5836,7 @@ def start(
     # A role child changes the tree it runs in, so two on one host and workspace move it under
     # each other (#750); a cloud session's workspace only seeds its own clone in a VM, and a start
     # without a role (a lead) coordinates from a shared checkout.
-    if role and harness != CLOUD_HARNESS:
+    if role and not cloud:
         place, on = workspace or os.getcwd(), host_id or og.host_id
         if reviews(role) and on != og.host_id:
             # it fetches and works in a detached worktree of its own under the clone, never
@@ -5956,7 +5968,7 @@ def start(
                 raise failed(f"start failed: {sid}: not labelled --keep: {e}") from e
         used = took.get("model_override") or took.get("llm_model")
         # this machine's config speaks only for a harness that runs here: a cloud VM or another host has its own
-        local = harness != CLOUD_HARNESS and (not host_id or host_id == og.host_id)
+        local = not cloud and (not host_id or host_id == og.host_id)
         config = (dict(os.environ), Path.home()) if local else None
         sig = signature(harness, used, took.get("reasoning_effort"), config)
         if reviews(role) and sig.endswith("/?"):
@@ -6966,6 +6978,7 @@ def gate_outcome(pr: int, end: float, since: float | None = None) -> tuple[int, 
 BLIPS = (Fail, KeyError, TypeError, ValueError)
 QUESTION = re.compile(r"\s*## Verifier question\b")
 SATISFIED = re.compile(r"^SATISFIED:\s*(\S+)", re.MULTILINE)
+WAITING = re.compile(r"^Waiting:\s*(.+)\s+until\s+(\S+)\s*$", re.MULTILINE)
 
 
 def verdict_outcome(
@@ -7017,7 +7030,9 @@ def pr_stall(facts: dict, threshold: float, now: float) -> tuple[float, str | No
     """``(moved, line)``: when the open PR ``facts`` describes last moved toward landing, and a line when that is
     ``threshold`` seconds or more ago (it is stalled), else None. Moving is a push (a commit, a force-push, a draft marked ready, the PR opened), a verifier report (a
     comment or review with a ``SATISFIED:`` line), a go (a green ``owner`` or ``land`` status) or a merge-queue step
-    (``loop:queued``/``loop:dequeued`` added or removed, a queue status or check run). ``moved`` is the newest of these,
+    (``loop:queued``/``loop:dequeued`` added or removed, a queue status or check run). A comment or review line
+    ``Waiting: <what> until <ISO-8601 UTC time>`` declares a wait: the newest such line counts as moved at its time
+    (holding the PR while future) and names ``a declared wait expired: <what>`` once past. ``moved`` is the newest of these,
     which names the stall; the line names the blockers found: a red required check, a conflict, a verdict without a go
     (or a fix round asked with no push since), a card waiting (a loop event on the PR's branch at ``needs-owner``, a
     verifier question newer than the last push). ``facts`` holds GitHub's own records: ``pr`` (the pull, with
@@ -7036,6 +7051,9 @@ def pr_stall(facts: dict, threshold: float, now: float) -> tuple[float, str | No
         facts.get("seen_at") or 0.0,
     ]
     verdicts: list[tuple[float, str, str]] = []  # (when, word, url) of a report naming the head
+    waits: list[
+        tuple[float, int, float, str]
+    ] = []  # (posted, order, until, what) of a declared wait
     reported, questions, queued = [], [], []
     for e in facts["timeline"]:
         kind = e.get("event")
@@ -7062,6 +7080,12 @@ def pr_stall(facts: dict, threshold: float, now: float) -> tuple[float, str | No
                 }
                 if head in heads:
                     verdicts.append((stamp(when), found[1].lower(), e.get("html_url") or ""))
+            for m in WAITING.finditer(body):
+                try:
+                    until = stamp(m[2])
+                except ValueError:
+                    continue
+                waits.append((stamp(when), len(waits), until, m[1].strip()))
     newest: dict[
         str, dict
     ] = {}  # GitHub lists a head's statuses newest first: a later one supersedes
@@ -7078,7 +7102,8 @@ def pr_stall(facts: dict, threshold: float, now: float) -> tuple[float, str | No
     for c in facts["checks"]:
         if QUEUE_CHECK.search(str(c.get("name"))):
             queued += [stamp(c[k]) for k in ("started_at", "completed_at") if c.get(k)]
-    moved = max([*pushed, *reported, *goes, *queued])
+    wait = max(waits) if waits else None
+    moved = max([*pushed, *reported, *goes, *queued, *([wait[2]] if wait else [])])
     if now - moved < threshold or queue_holds(pr, facts["checks"], facts["statuses"]):
         return (
             moved,
@@ -7122,6 +7147,8 @@ def pr_stall(facts: dict, threshold: float, now: float) -> tuple[float, str | No
     cards += [f"a verifier question: {url}" for when, url in questions if when > last_push]
     if cards:
         blockers.append(f"a card waiting: {'; '.join(cards)}")
+    if wait and wait[2] <= now and wait[2] == moved:
+        blockers.append(f"a declared wait expired: {wait[3]}")
     what = "; ".join(blockers) or "none found on GitHub"
     title = f" {pr.get('title') or ''}".rstrip()
     return moved, (
@@ -14183,9 +14210,10 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             return 0 if ok else 1
         if args.cmd in ("run", "start", "brief") and args.role is not None:
             args.role = resolve_role(args.role)
-            role_file = Path(args.role)
-            if not (role_file.is_file() and os.access(role_file, os.R_OK)):
-                raise Fail(f"--role {args.role}: not a readable file; the child reads it first")
+            if args.role not in LABEL_ROLES:
+                role_file = Path(args.role)
+                if not (role_file.is_file() and os.access(role_file, os.R_OK)):
+                    raise Fail(f"--role {args.role}: not a readable file; the child reads it first")
         if args.cmd == "brief":
             # the body only: start adds its signature, lock and title lines once a session exists
             pr = report_pr(args.role, args.cloud, args.pr)
@@ -14456,14 +14484,14 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             apply_route(args)
         verifies = args.pr if verifier else None
         if verifier:
-            args.pr = report_pr(args.role, og.harness(args.agent) == CLOUD_HARNESS, args.pr)
+            args.pr = report_pr(args.role, og.harness(args.agent) in CLOUD_HARNESSES, args.pr)
         cloud = os.environ.get("CLAUDE_CODE_REMOTE") == "true"
         if (
             args.cmd in ("run", "start")
             and cloud
             and not args.host
             and not args.top_level
-            and og.harness(args.agent) != CLOUD_HARNESS
+            and og.harness(args.agent) not in CLOUD_HARNESSES
         ):
             # Omnigent runs a child on its parent's runner, the bridge's host: where that runs says
             # nothing about where heavy work should go
@@ -14502,18 +14530,22 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             and not args.top_level
             and not args.cloud_env  # ponytail: its launch dir is here; another host's isn't checked
             and args.agent not in AGENTS
-            and og.harness(args.agent) == CLOUD_HARNESS
+            and (agent_harness := og.harness(args.agent)) in CLOUD_HARNESSES
             and (args.workspace is None or args.workspace.is_absolute())
             and (
                 (args.cmd == "start" and args.workspace is not None)
-                or offers_cloud(og, og.call("GET", "/v1/hosts")["hosts"]) is False
+                or offers_cloud(og, og.call("GET", "/v1/hosts")["hosts"], agent_harness) is False
             )
         ):
             # a cloud child's bridge holds memory on its host, so spread them (#838), and one this
             # host can't run goes to a launch dir on a host that can (#1693): `run`, or no
             # --workspace, only then, so a launcher offering the harness keeps #838's behaviour; a
             # lead stays where it is until the server can move it (omnigent#539, #489)
-            picked = pick_cloud_host(og, args.workspace or Path.cwd())
+            picked = (
+                pick_cloud_host(og, args.workspace or Path.cwd())
+                if agent_harness == CLOUD_HARNESS
+                else pick_cloud_host(og, args.workspace or Path.cwd(), agent_harness)
+            )
             if picked and picked[0] != og.host_id:
                 args.host, args.workspace = picked
         # a follow-up's paths are its session's host's, wherever that runs
@@ -14529,7 +14561,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             and bool(args.host)
             and not args.top_level
             and args.agent not in AGENTS
-            and og.harness(args.agent) == CLOUD_HARNESS
+            and og.harness(args.agent) in CLOUD_HARNESSES
         )
         here = here or placed
         report = args.report.resolve() if here else args.report
@@ -14646,7 +14678,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 " for run to return; use start --top-level, then watch <session>"
             )
         # --pr is a cloud worker's report channel; a native worker given it runs its build on this host
-        if args.pr and og.harness(args.agent) != CLOUD_HARNESS:
+        if args.pr and og.harness(args.agent) not in CLOUD_HARNESSES:
             route = ""
             if "codex" in og.harness(args.agent).lower():  # the harness, never the agent's name
                 route = (
@@ -14682,20 +14714,27 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         )
         if launches and here:  # what ends it without a report writes FAILED there
             unreported = report
-        if remote and (args.agent in AGENTS or og.harness(args.agent) != CLOUD_HARNESS):
+        if remote and (args.agent in AGENTS or og.harness(args.agent) not in CLOUD_HARNESSES):
             refuse_far_pinned_checkout(og, args.agent, workspace, host)
         elif (
             args.host
             and args.cmd in ("run", "start")
             and args.agent not in AGENTS
-            and og.harness(args.agent) == CLOUD_HARNESS
+            and (agent_harness := og.harness(args.agent)) in CLOUD_HARNESSES
         ):
-            refuse_unfit_cloud_host(og, host, workspace)
+            if agent_harness == CLOUD_HARNESS:
+                refuse_unfit_cloud_host(og, host, workspace)
+            else:
+                refuse_unfit_cloud_host(og, host, workspace, agent_harness)
         # The aliases are native harnesses.
         if not remote and args.agent not in AGENTS and og.harness(args.agent) == CLOUD_HARNESS:
             pin_environment(workspace, args.cloud_env)
             refuse_alternates(workspace)
             refuse_untrusted_launch_dir(workspace)
+            if args.pr:
+                named = getattr(args.pr, "repo", "")
+                move_head(workspace, args.pr, named) if named else move_head(workspace, args.pr)
+        elif not remote and args.agent not in AGENTS and og.harness(args.agent) in CLOUD_HARNESSES:
             if args.pr:
                 named = getattr(args.pr, "repo", "")
                 move_head(workspace, args.pr, named) if named else move_head(workspace, args.pr)
@@ -14717,7 +14756,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     " verifier on another host starts at that clone's base without it"
                     " (`approvals.py brief --far` writes it)"
                 )
-        elif args.pr and args.agent not in AGENTS and og.harness(args.agent) == CLOUD_HARNESS:
+        elif args.pr and args.agent not in AGENTS and og.harness(args.agent) in CLOUD_HARNESSES:
             print(
                 f"--pr {args.pr}: the launch dir is on another host, so its HEAD is not moved here:"
                 " the session starts on the branch that dir holds; name the PR's branch in the brief",

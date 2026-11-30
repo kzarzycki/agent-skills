@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """One-shot verifier support (#2996): the deterministic steps around one Codex review of one bundle.
 
-    one_shot.py tier --head SHA [--base SHA | --against REF] --policy gatekeeper.md --low-risk GLOB...   # gates only, or a review, and why
-    one_shot.py plan --head SHA --verdicts FILE           # first pass, a delta pass (its base), or refused
-    one_shot.py bundle --head SHA --spec FILE --policy gatekeeper.md [--base SHA | --against REF]
+    one_shot.py tier --head SHA [--base SHA] [--against REF] --policy gatekeeper.md --low-risk GLOB...   # gates only, or a review, and why
+    one_shot.py plan --head SHA --verdicts FILE [--against REF]  # first pass, a delta pass (its base), or refused
+    one_shot.py bundle --head SHA --spec FILE --policy gatekeeper.md [--base SHA] [--against REF]
                        [--rules FILE] [--nearby-from-git] [--max-diff-bytes N]
     one_shot.py verdict --json FILE --head SHA --family F --pass N --report FILE [--calls N --credits X]
                        # FILE is a report `approvals.py report` reads, or FILE.question (exit 3) when a check was not run
@@ -50,10 +50,27 @@ GATE_CONFIG = (
     "tools/affected_tests.py",
 )
 PRIORITY = {"P0": "blocker", "P1": "major", "P2": "minor", "P3": "minor"}
+BRIEF_DOC = Path(__file__).resolve().parents[1] / "one-shot-verifier.md"
 
 
 class Refused(Exception):
     pass
+
+
+def verifier_brief(doc: Path = BRIEF_DOC) -> str:
+    """The verifier brief and answer JSON schema from `one-shot-verifier.md` (`## The brief`), one source of truth."""
+    try:
+        text = doc.read_text()
+    except OSError as exc:
+        raise Refused(f"cannot read verifier brief {doc.name}: {exc}") from None
+    marker = "\n## The brief\n"
+    padded = "\n" + text
+    if marker not in padded:
+        raise Refused(f"{doc.name} has no `## The brief` section")
+    section = padded.split(marker, 1)[1].split("\n## ", 1)[0].strip()
+    if not section or "```json" not in section:
+        raise Refused(f"{doc.name} `## The brief` is missing the brief or JSON schema")
+    return section
 
 
 def build_inputs(policy: str) -> list[str]:
@@ -89,15 +106,22 @@ def tier(paths: list[str], low_risk: list[str], extra: list[str] | None = None) 
     }
 
 
-def plan(head: str, verdicts: list[dict]) -> dict:
+def plan(head: str, verdicts: list[dict], against: str = "origin/main") -> dict:
     """`verdicts` are earlier passes, oldest first, each `{"head": sha}`. A head already reviewed is refused."""
     if any(v["head"] == head for v in verdicts):
         raise Refused(f"head {head} already has a verdict: one pass per head")
     if not verdicts:
         return {"pass": 1, "base": None, "scope": "full"}
+    prev = verdicts[-1]["head"]
+    if base_merged(head, prev, against):
+        return {
+            "pass": len(verdicts) + 1,
+            "base": None,
+            "scope": f"full ({against} merged since {prev})",
+        }
     return {
         "pass": len(verdicts) + 1,
-        "base": verdicts[-1]["head"],
+        "base": prev,
         "scope": "delta since the last verdict",
     }
 
@@ -168,10 +192,13 @@ def bundle(
     max_diff_bytes: int = 200_000,
     base: str | None = None,
     max_part_bytes: int = 20_000,
+    brief: str | None = None,
+    scope: str | None = None,
 ) -> str:
     """`gate` is (trusted_gate's exit, its record text, run_gate's raw output); `paths` is changed_paths' list."""
     if gate[0] != 0:
         raise Refused(f"no gate record on {head} (gate-record exit {gate[0]}): {gate[1]}")
+    brief_text = verifier_brief() if brief is None else brief.strip()
     shown, cuts = cut("diff", diff, max_diff_bytes)
     if not gate[2].strip():
         raise Refused("no raw gate output for the head: the bundle needs the gate's own log")
@@ -195,10 +222,12 @@ def bundle(
         for p in paths
         if is_gate_config(p, inputs)
     ]
+    heading = scope if scope is not None else (f"delta since {base}" if base else "full change")
     out = [
         f"# Review bundle for head {head}",
-        f"Scope: {'delta since ' + base if base else 'full change'}",
+        f"Scope: {heading}",
     ]
+    out += ["", "## Brief", brief_text]
     out += [
         "",
         "## Cuts",
@@ -339,10 +368,36 @@ def read(path: str) -> str:
     return Path(path).read_text()
 
 
+def _merge_base(a: str, b: str) -> list[str] | None:
+    run = subprocess.run(
+        ["git", "merge-base", "--all", a, b], capture_output=True, text=True, check=False
+    )
+    if run.returncode != 0:
+        return None
+    return sorted(line for line in run.stdout.splitlines() if line)
+
+
+def base_merged(head: str, base: str, against: str) -> bool:
+    """True when `against`'s merge-base with `head` differs from its merge-base with `base`."""
+    mb_head = _merge_base(against, head)
+    mb_base = _merge_base(against, base)
+    return mb_head is not None and mb_base is not None and mb_head != mb_base
+
+
+def resolve_range(head: str, base: str | None, against: str) -> tuple[list[str], str]:
+    """The one range a pass reviews and its scope heading: `base head` for a delta since the last
+    verdict, or `against...head` for a first pass or when `against` was merged in since `base`."""
+    if base and not base_merged(head, base, against):
+        return [base, head], f"delta since {base}"
+    if base:
+        return [f"{against}...{head}"], f"full change ({against} merged since {base})"
+    return [f"{against}...{head}"], "full change"
+
+
 def diff_range(head: str, base: str | None, against: str) -> list[str]:
     """The one range a pass reviews: `base head` for a delta since the last verdict, else `against...head`. The paths, the
     diff and the heading all come from it."""
-    return [base, head] if base else [f"{against}...{head}"]
+    return resolve_range(head, base, against)[0]
 
 
 def changed_paths(head: str, base: str | None = None, against: str = "origin/main") -> list[str]:
@@ -383,6 +438,7 @@ def main(argv: list[str] | None = None) -> int:
     pl = sub.add_parser("plan")
     pl.add_argument("--head", required=True)
     pl.add_argument("--verdicts", required=True)
+    pl.add_argument("--against", default="origin/main")
     b = sub.add_parser("bundle")
     for name in ("head", "spec", "policy"):
         b.add_argument(f"--{name}", required=True)
@@ -412,8 +468,9 @@ def main(argv: list[str] | None = None) -> int:
                 )
             )
         elif a.cmd == "plan":
-            print(json.dumps(plan(a.head, json.loads(read(a.verdicts)))))
+            print(json.dumps(plan(a.head, json.loads(read(a.verdicts)), a.against)))
         elif a.cmd == "bundle":
+            _, scope = resolve_range(a.head, a.base, a.against)
             diff = range_diff(a.head, a.base, a.against)
             paths = changed_paths(a.head, a.base, a.against)
             nearby = None
@@ -436,6 +493,7 @@ def main(argv: list[str] | None = None) -> int:
                     read(a.rules) if a.rules else None,
                     a.max_diff_bytes,
                     a.base,
+                    scope=scope,
                 )
             )
         else:
