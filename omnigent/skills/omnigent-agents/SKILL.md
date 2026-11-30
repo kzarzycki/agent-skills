@@ -507,6 +507,19 @@ shows that head as the report's. A session is a cloud one when its agent's harne
 `acp:claude-cloud` (its record's `agent_name`, else `agent_id`; looked up once per agent), since
 the record's own `harness` is the transport, `acp`. A host session keeps the file.
 
+**Placement by needs (#3133).** A repo declares only what a step needs: `land.needs`, capability tags such as
+`env:loop-work` or `net:forge-direct` in `docs/agents/gatekeeper.md`, matched against what each environment offers in
+the host config (`${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host`: `offers`, `offers.<owner>/<repo>`,
+`host.<name>.offers`, `cloud.<kind>.offers`; the gatekeeper's policy.md lists the namespaces). `start` and `run` of a lead
+(`--role .../lead.md`), of any session given `--needs <tag>...`, and of a session with no `--host` in a repo whose policy
+sets `land.needs` run `gatekeeper.py match-hosts --json` (`--needs` replaces the policy's) and place the session, so in
+normal flow `land` is never refused for placement; no `land.needs` leaves the start as it was. A cloud agent must find its
+cloud route (`claude-cloud`, or `LOOP_CLOUD_KIND`) among the matches. A host session stays on this host when it matches,
+else a lead goes to the online matching host with the most `memory_available_mb`, named on stderr (a child, which runs on
+its parent's runner, is refused naming the hosts to pass to `--top-level --host`). An explicit `--host` that is not a match
+is refused. Where nothing matches, or every matching host is offline, it fails before any session exists, naming the
+unmet tags, the repo and the matching hosts that are offline. A host without the gatekeeper installed places nothing.
+
 `--host <name|id>` starts the lead on another Omnigent host (`GET /v1/hosts` lists them).
 It needs `--top-level`, since Omnigent runs a child on its parent's runner. On a host other
 than this one, `--workspace` is required, and it and the report are absolute paths on that host, never resolved or checked here; the brief goes inline
