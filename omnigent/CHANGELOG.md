@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.4 - 2026-11-30
+
+- `supervise`: wake the coordinator once per open `approved:spec` issue in watched repos when it has no linked open PR and no active non-direct lead, and wake once per idle stretch when a `direct` session sits idle for `direct_idle_minutes` (default `10`, configurable via `cos-values.yml` or `--direct-idle-minutes`) (#3195).
+
 ## 0.36.3 - 2026-11-30
 
 - No changes in this package; bumped in lockstep.
