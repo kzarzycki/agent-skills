@@ -237,8 +237,7 @@ def test_approval_help_says_breakglass_takes_a_head_even_when_withdrawn():
     )
     usage = flat_text((GATEKEEPER.parent.parent / "verbs.md").read_text())
     assert (
-        "approve breakglass <pr> --head <sha> (--reason <why>" in usage
-        and "| --withdraw)" in usage
+        "approve breakglass <pr> --head <sha> (--reason <why>" in usage and "| --withdraw)" in usage
     )
 
 
