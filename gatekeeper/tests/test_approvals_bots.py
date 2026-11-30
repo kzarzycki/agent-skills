@@ -4,7 +4,6 @@ are refused, and `check setup` says to delete them. One test per path a bot coul
 
 from __future__ import annotations
 
-import contextlib
 from pathlib import Path
 from typing import Any
 
@@ -207,8 +206,7 @@ def test_check_setup_prints_a_removed_keys_refusal(
     monkeypatch.setattr(approvals, "setup_problems", lambda _root: [])
     monkeypatch.setattr(approvals, "tree_policy", lambda _root: LOOP)
     monkeypatch.setattr(approvals, "session_notice", list)
-    with contextlib.suppress(Exception):
-        assert approvals.setup() == 1
+    assert approvals.setup() == 1
     out = capsys.readouterr().out
     assert "`loop.owner` is gone (#3181)" in out and "delete it" in out
 
@@ -239,3 +237,61 @@ def test_the_owner_value_of_a_level_is_refused_saying_rename_it_to_approval(leve
     assert "`levels.low." + level + "` is `owner`, which is gone (#3181)" in str(refused.value)
     assert "rename `owner` to `approval`" in str(refused.value)
     assert approvals.settings(loop_md(f"levels:\n  low:\n    {level}: approval\n"))["levels"]
+
+
+# --- a record a bot wrote as a comment (`records`, the one lookup every reader shares) ---
+
+BOT_NOTE = {"__typename": "Bot", "login": "dependabot"}
+APP_NOTE = {"__typename": "App", "login": "ci-app"}
+
+
+def bot_approved(point: str, author: dict[str, str]) -> dict[str, Any]:
+    """An issue whose `point` a bot wrote an `Approved:` record for, and whose label is on."""
+    found = issue(1, "kind:enhancement", "area:web", "size:S", f"approved:{point}")
+    holder = approvals.spec_holder(found)
+    value = approvals.texted(holder)
+    body = record(point, "owner", **{point: value})
+    if point == "plan":
+        found["comments"]["nodes"].append(note("## Plan\n\nthe plan", author=author))
+        value = approvals.texted(approvals.headed(found, "## Plan"))
+        body = record(point, "owner", plan=value)
+    found["comments"]["nodes"].append(note(body, author=author))
+    return found
+
+
+def test_a_bot_record_with_a_bot_label_is_no_spec_approval() -> None:
+    spec = bot_approved("spec", BOT_NOTE)
+    gaps = approvals.approvals("#1", spec, "spec", approvals.spec_holder(spec))
+    assert gaps == ["#1 has no `Approved: spec` record by an approver"]
+
+
+def test_an_app_record_is_no_plan_approval() -> None:
+    plan = bot_approved("plan", APP_NOTE)
+    gaps = approvals.approvals("#1", plan, "plan", approvals.headed(plan, "## Plan"))
+    assert gaps == ["#1 has no `Approved: plan` record by an approver"]
+
+
+def test_a_bot_approved_parent_covers_no_child() -> None:
+    parent = bot_approved("spec", BOT_NOTE)
+    child = issue(2, "kind:enhancement", "area:web", "size:S")
+    child["parent"] = {**parent, "number": 9}
+    child["author"] = {"login": "worker"}
+    assert approvals.parent_gaps(child) != []
+    person = bot_approved("spec", {"__typename": "User", "login": "octocat"})
+    child["parent"] = {**person, "number": 9}
+    assert approvals.parent_gaps(child) == []
+
+
+def test_a_human_status_with_a_bot_merge_record_is_no_go(
+    hub: dict[str, list[dict[str, Any]]],
+) -> None:
+    pr = pull(labels=("risk:high",))
+    pr["comments"]["nodes"].append(
+        note(record("merge", "owner", head=HEAD), author={"__typename": "Bot", "login": "ci"})
+    )
+    hub[HEAD] = [status("owner", f"The approver's go on {HEAD[:12]}")]  # by `loop`, a person
+    assert approvals.go_on(pr, HEAD, LOOP) == ""
+    pr["comments"]["nodes"][-1] = note(
+        record("merge", "owner", head=HEAD), author={"__typename": "User", "login": "loop"}
+    )
+    assert approvals.go_on(pr, HEAD, LOOP) == "owner"

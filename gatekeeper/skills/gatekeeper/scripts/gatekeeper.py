@@ -2532,8 +2532,14 @@ def parsed(body: str, point: str) -> dict[str, str] | None:
 
 
 def records(node: dict[str, Any], point: str) -> list[dict[str, str]]:
-    """The approval records for `point` among a node's comments."""
-    return [found for body in bodies(node) if (found := parsed(body, point)) is not None]
+    """The approval records for `point` among a node's comments, those a person wrote: a bot's or an app's comment
+    approves nothing, whatever it says (is_bot), the one rule every reader of a record (approvals, adopting,
+    parent_gaps, go_on) shares."""
+    return [
+        found
+        for note in notes(node)
+        if not is_bot(note.get("author")) and (found := parsed(note["body"], point)) is not None
+    ]
 
 
 def current(node: dict[str, Any], point: str, key: str, value: str | set[str], by: str) -> bool:
