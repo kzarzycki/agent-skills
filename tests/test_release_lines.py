@@ -146,6 +146,23 @@ def test_nothing_is_promoted_when_stable_already_has_that_version_or_later():
     assert plan_promotions({}, lambda _: True) == []
 
 
+def test_lockstep_next_tags_promote_every_package_together_on_one_commit():
+    tags = {
+        "chief-of-staff-v0.36.0-next": "c1",
+        "engineering-v0.36.0-next": "c1",
+        "gatekeeper-v0.36.0-next": "c1",
+        "loop-v0.36.0-next": "c1",
+        "omnigent-v0.36.0-next": "c1",
+    }
+    assert plan_promotions(tags, {"c1"}.__contains__) == [
+        ("chief-of-staff-v0.36.0", "c1"),
+        ("engineering-v0.36.0", "c1"),
+        ("gatekeeper-v0.36.0", "c1"),
+        ("loop-v0.36.0", "c1"),
+        ("omnigent-v0.36.0", "c1"),
+    ]
+
+
 def _git(repo: Path, *args: str) -> str:
     env = os.environ | {
         "GIT_AUTHOR_NAME": "t",
