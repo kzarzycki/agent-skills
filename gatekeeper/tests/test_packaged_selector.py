@@ -159,6 +159,18 @@ def test_a_repo_with_no_select_rules_gets_the_defaults(consumer: Path) -> None:
         doc_tests=[],
         in_queue="floor",
         exclude=[],
+        python_files=["test_*.py", "*_test.py"],
+        norecurse=[
+            "*.egg",
+            ".*",
+            "_darcs",
+            "build",
+            "CVS",
+            "dist",
+            "node_modules",
+            "venv",
+            "{arch}",
+        ],
     )
     assert a.rules() == expected
     write(
@@ -181,14 +193,24 @@ def test_a_repo_with_no_select_rules_gets_the_defaults(consumer: Path) -> None:
         ({"tox.ini": "[pytest]\ntestpaths = checks\n"}, ["checks"]),
         ({"setup.cfg": "[tool:pytest]\ntestpaths = t\n"}, ["t"]),
         ({"pyproject.toml": '[tool.pytest]\ntestpaths = ["native"]\n'}, ["native"]),
-        ({"pyproject.toml": "[project]\nname = 'x'\n"}, ["tests"]),
-        ({}, ["tests"]),
+        # no testpaths, or none that matches a file: pytest collects from the directory it runs in
+        ({"pyproject.toml": "[project]\nname = 'x'\n"}, ["."]),
+        ({"pytest.ini": "[pytest]\ntestpaths = missing\n"}, ["."]),
+        ({}, ["."]),
     ],
 )
-def test_the_default_roots_are_pytests_testpaths_else_tests(
+def test_the_default_roots_are_pytests_testpaths_else_the_repo_root(
     tmp_path, monkeypatch, files, roots
 ) -> None:
     monkeypatch.chdir(tmp_path)
+    for root in (
+        "unit",
+        "functional",
+        "checks",
+        "t",
+        "native",
+    ):  # pytest keeps a testpaths entry that exists
+        (tmp_path / root).mkdir()
     write(tmp_path, files)
     assert a.rules().roots == roots
 
@@ -264,10 +286,10 @@ def test_a_python_without_tomllib_selects_the_whole_suite_for_a_lockfile(
     consumer, monkeypatch
 ) -> None:
     """Before Python 3.11 the floor can't read `uv.lock`, so it can't tell which tests import a moved package; nor
-    pyproject.toml's `testpaths`, so the root is `tests`."""
+    pyproject.toml's `testpaths`, so pytest's root is the directory it runs in, `.`."""
     change(consumer, "uv.lock", "version = 1\n# moved\n")
     monkeypatch.setattr(a, "tomllib", None)
-    assert a.targets(["uv.lock"], "main", build_inputs="floor") == ["tests"]
+    assert a.targets(["uv.lock"], "main", build_inputs="floor") == ["."]
 
 
 def test_a_python_without_packages_distributions_knows_no_import_name(monkeypatch) -> None:
@@ -427,8 +449,14 @@ def test_f4_a_changed_test_selects_itself_under_any_testpaths_spelling(
 
 def test_f4_testpaths_are_normalized(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
-    write(tmp_path, {"pytest.ini": "[pytest]\ntestpaths = ./tests checks/ tests .\n"})
-    assert a.rules().roots == ["tests", "checks", "."]
+    write(tmp_path, {"pytest.ini": "[pytest]\ntestpaths = ./tests checks/ tests . missing\n"})
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "checks").mkdir()
+    assert a.rules().roots == [
+        "tests",
+        "checks",
+        ".",
+    ]  # once each; an entry that matches nothing dropped
 
 
 def test_f4_a_repo_root_suite_skips_what_pytest_does_not_collect(tmp_path, monkeypatch) -> None:
@@ -453,6 +481,7 @@ def test_f4_a_repo_root_suite_skips_what_pytest_does_not_collect(tmp_path, monke
 def test_toml_is_read_through_tomli_where_the_standard_library_has_no_tomllib(tmp_path) -> None:
     """Before Python 3.11 the project's `tomli`, where installed, reads pyproject.toml's `testpaths`."""
     (tmp_path / "pyproject.toml").write_text('[tool.pytest.ini_options]\ntestpaths = ["checks"]\n')
+    (tmp_path / "checks").mkdir()
     code = (
         "import sys, tomllib\n"
         "sys.modules['tomli'], sys.modules['tomllib'] = tomllib, None\n"
@@ -592,6 +621,7 @@ def test_f7_a_whole_suite_selection_is_not_filtered_by_exclude_tests(tmp_path, m
         tmp_path,
         {
             "docs/agents/gatekeeper.md": policy("  exclude_tests: ['*/e2e/*']\n"),
+            "pytest.ini": "[pytest]\ntestpaths = tests\n",
             "tests/e2e/test_live.py": "def test_live(): pass\n",
         },
     )

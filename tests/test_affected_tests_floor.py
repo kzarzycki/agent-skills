@@ -15,7 +15,7 @@ sys.path.insert(
 )
 import affected_tests as a
 
-ALL = ["tests"]  # pytest's default root where no config names `testpaths`
+ALL = ["."]  # where no config names `testpaths`, pytest collects from the directory it runs in
 
 
 def policy(select: str) -> None:

@@ -6,7 +6,7 @@ When it can't tell exactly, it runs the narrowest set it can still name, never n
 The changed files come from `git diff` against the base (origin/main, or the argument); a base git can't resolve
 (the all-zeros SHA of a new branch) falls back to the merge base with origin's default branch, and with no merge base
 either the run fails. The project's rules are its docs/agents/gatekeeper.md `select:` block, the checkout's copy
-(policy.md, `select`): `test_roots` (else pytest's `testpaths`), `build_inputs` (else pyproject.toml, uv.lock and the
+(policy.md, `select`): `test_roots` (else pytest's own `testpaths`, `python_files` and `norecursedirs`, as pytest reads them), `build_inputs` (else pyproject.toml, uv.lock and the
 root conftest.py), `non_product` (beside docs/*, *CHANGELOG.md, .agents/* and .claude/*; one starting with `/` matches from the root,
 its `*` crossing no `/`), `sweeps` and `doc_tests` (else none). A build input, which every test reads, runs the whole suite. A nested conftest.py runs the
 test files under its directory (#1460). A changed test file runs. A changed file a test reads by path runs the tests
@@ -37,9 +37,11 @@ from __future__ import annotations
 import argparse
 import configparser
 import fnmatch
+import glob
 import importlib.metadata
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -78,6 +80,8 @@ class Rules(NamedTuple):
     doc_tests: list[dict[str, Any]]
     in_queue: str
     exclude: list[str]
+    python_files: list[str]
+    norecurse: list[str]
 
 
 def select_block() -> dict[str, Any]:
@@ -95,36 +99,64 @@ def select_block() -> dict[str, Any]:
         raise SystemExit(f"affected-tests: {exc}") from None
 
 
-def ini_list(value: Any) -> list[str]:
-    return value.split() if isinstance(value, str) else [str(item) for item in value or []]
+def ini_args(value: Any) -> list[str]:
+    """An `args` value as pytest reads it (Config._getini): an ini string split by shlex, a TOML list as it is."""
+    return shlex.split(value) if isinstance(value, str) else [str(item) for item in value or []]
 
 
-def testpaths() -> list[str]:
-    """pytest's `testpaths`, from the first file pytest reads its config from; `tests` when none sets them."""
+def ini_section(name: str, section: str) -> dict[str, Any] | None:
+    found = configparser.ConfigParser(interpolation=None)
+    if not (Path(name).is_file() and found.read(name) and found.has_section(section)):
+        return None
+    return dict(found[section])
+
+
+def pytest_config() -> dict[str, Any]:
+    """The values of the config file pytest reads, found as pytest 9.1.1's findpaths does (locate_config,
+    load_config_dict_from_file) in the project's root: pytest.toml or .pytest.toml (`[pytest]`), pytest.ini or
+    .pytest.ini (`[pytest]`, always the source even when empty), pyproject.toml (`[tool.pytest]`, else
+    `[tool.pytest.ini_options]`), tox.ini (`[pytest]`), setup.cfg (`[tool:pytest]`); {} with none, or with a TOML
+    file and no TOML reader."""
     for name in ("pytest.toml", ".pytest.toml"):
-        if tomllib and Path(name).is_file():
-            found = tomllib.loads(Path(name).read_text()).get("pytest", {})
-            return ini_list(found.get("testpaths")) or ["tests"]
-    for name, section in (("pytest.ini", "pytest"), (".pytest.ini", "pytest")):
         if Path(name).is_file():
-            found = configparser.ConfigParser(interpolation=None)
-            found.read(name)
-            return ini_list(found.get(section, "testpaths", fallback="")) or ["tests"]
-    if tomllib and Path("pyproject.toml").is_file():
+            return (tomllib.loads(Path(name).read_text()).get("pytest") or {}) if tomllib else {}
+    for name in ("pytest.ini", ".pytest.ini"):
+        if Path(name).is_file():
+            return ini_section(name, "pytest") or {}
+    if Path("pyproject.toml").is_file() and tomllib:
         tool = tomllib.loads(Path("pyproject.toml").read_text()).get("tool", {}).get("pytest", {})
-        for config in (tool.get("ini_options"), tool):
-            if isinstance(config, dict) and "testpaths" in config:
-                return ini_list(config["testpaths"]) or ["tests"]
+        native = {key: value for key, value in tool.items() if key != "ini_options"}
+        if native or isinstance(tool.get("ini_options"), dict):
+            return native or tool["ini_options"]
     for name, section in (("tox.ini", "pytest"), ("setup.cfg", "tool:pytest")):
-        found = configparser.ConfigParser(interpolation=None)
-        if Path(name).is_file() and found.read(name) and found.has_section(section):
-            return ini_list(found.get(section, "testpaths", fallback="")) or ["tests"]
-    return ["tests"]
+        if (found := ini_section(name, section)) is not None:
+            return found
+    return {}
 
 
-def root_path(root: str) -> str:
-    """A test root as git names the paths under it: `./tests` and `tests/` are `tests`; `.` is the repo's root."""
-    return os.path.normpath(root).replace(os.sep, "/")
+def repo_path(path: str) -> str | None:
+    """`path` as git names it, relative to the project's root (`./tests` and `tests/` are `tests`, `.` the root);
+    an absolute path inside the project made relative, None for one outside it."""
+    given = Path(path)
+    if given.is_absolute():
+        try:
+            given = given.resolve().relative_to(Path.cwd().resolve())
+        except ValueError:
+            return None
+    normal = os.path.normpath(given.as_posix()).replace(os.sep, "/")
+    return None if normal == ".." or normal.startswith("../") else normal
+
+
+def expand(entries: list[str], literal: bool) -> list[str]:
+    """Test roots as pytest expands `testpaths` (Config._decide_args: `sorted(glob.iglob(entry, recursive=True))`
+    each), in git's path space; with `literal`, an entry with no wildcard is kept though it matches nothing."""
+    roots: dict[str, None] = {}
+    for entry in entries:
+        found = sorted(glob.iglob(entry, recursive=True))
+        if not found and literal and not glob.has_magic(entry):
+            found = [entry]
+        roots.update(dict.fromkeys(r for r in map(repo_path, found) if r is not None))
+    return list(roots)
 
 
 def under(path: str, root: str) -> bool:
@@ -133,39 +165,83 @@ def under(path: str, root: str) -> bool:
 
 
 def rules() -> Rules:
-    """The selection's rules: gatekeeper.md's `select` keys where set, else the defaults the module docstring names."""
-    select = select_block()
+    """The selection's rules: gatekeeper.md's `select` keys where set, else the defaults the module docstring names;
+    the roots, file patterns and skipped directories pytest's own config gives where `select` sets no roots."""
+    select, config = select_block(), pytest_config()
+    roots = expand(select["test_roots"], literal=True) if select.get("test_roots") else []
     return Rules(
-        roots=list(dict.fromkeys(root_path(r) for r in (select.get("test_roots") or testpaths()))),
+        # no roots: pytest's testpaths, and where they match nothing the directory it runs in (Config._decide_args)
+        roots=roots or expand(ini_args(config.get("testpaths")), literal=False) or ["."],
         build_inputs=list(select.get("build_inputs", DEFAULT_BUILD_INPUTS)),
         non_product=list(dict.fromkeys([*DEFAULT_NON_PRODUCT, *select.get("non_product", [])])),
         sweeps=list(select.get("sweeps", [])),
         doc_tests=list(select.get("doc_tests", [])),
         in_queue=select.get("build_inputs_in_queue", "floor"),
         exclude=list(select.get("exclude_tests", [])),
+        python_files=ini_args(config["python_files"])
+        if "python_files" in config
+        else list(PYTHON_FILES),
+        norecurse=ini_args(config["norecursedirs"])
+        if "norecursedirs" in config
+        else list(NORECURSE),
     )
 
 
-# the directories pytest's default `norecursedirs` never collects from, matched against each directory below a root
-NORECURSE = (".*", "*.egg", "_darcs", "build", "CVS", "dist", "node_modules", "venv", "{arch}")
+# pytest 9.1.1's defaults of the two ini values (python.py, main.py): the files it collects and, replaced by a
+# configured `norecursedirs`, the directories it never walks into
+PYTHON_FILES = ("test_*.py", "*_test.py")
+NORECURSE = ("*.egg", ".*", "_darcs", "build", "CVS", "dist", "node_modules", "venv", "{arch}")
 
 
-def test_files(roots: list[str]) -> list[Path]:
-    """The `test_*.py` files under the roots, each once, in a directory pytest collects from (NORECURSE)."""
+def fnmatch_ex(pattern: str, path: Path) -> bool:
+    """pytest's _pytest.pathlib.fnmatch_ex on an absolute path: a pattern with no `/` matches the file name, any
+    other the whole path, `*/`-prefixed when it is relative."""
+    if "/" not in pattern:
+        return fnmatch.fnmatch(path.name, pattern)
+    return fnmatch.fnmatch(path.as_posix(), pattern if os.path.isabs(pattern) else f"*/{pattern}")
+
+
+def pruned(folder: Path, norecurse: list[str]) -> bool:
+    """Whether pytest's pytest_ignore_collect skips `folder`, a directory below a root: `__pycache__`, a virtualenv
+    (`pyvenv.cfg` or `conda-meta/history`, _in_venv), or a `norecursedirs` match."""
+    if folder.name == "__pycache__":
+        return True
+    if (folder / "pyvenv.cfg").is_file() or (folder / "conda-meta" / "history").is_file():
+        return True
+    return any(fnmatch_ex(pattern, folder.absolute()) for pattern in norecurse)
+
+
+def collects(path: Path, r: Rules) -> bool:
+    """Whether pytest collects the `.py` file `path` as a test module (pytest_collect_file: `python_files`)."""
+    return path.suffix == ".py" and any(fnmatch_ex(p, path.absolute()) for p in r.python_files)
+
+
+def test_files(r: Rules) -> list[Path]:
+    """The test files under the roots as pytest collects them: a root that is a file as it is (an initial path);
+    below a root directory every `python_files` match outside a directory pytest skips (pruned), each file once."""
     found: dict[Path, None] = {}
-    for root in roots:
-        for path in sorted(Path(root).rglob("test_*.py")):
-            folders = path.relative_to(root).parts[:-1]
-            if not any(fnmatch.fnmatch(part, skip) for part in folders for skip in NORECURSE):
-                found.setdefault(path)
+    for root in r.roots:
+        base = Path(root)
+        if base.is_file():
+            found.setdefault(base)
+            continue
+        here: list[Path] = []
+        for folder, dirs, names in os.walk(base):
+            dirs[:] = [d for d in dirs if not pruned(Path(folder) / d, r.norecurse)]
+            here += [Path(folder) / name for name in names if collects(Path(folder) / name, r)]
+        found.update(dict.fromkeys(sorted(here)))
     return list(found)
 
 
 def sweep_files(globs: list[str]) -> list[str]:
     """The test files the sweep globs name, from the project's root; a path with no wildcard as it is."""
     out: set[str] = set()
-    for glob in globs:
-        out |= {p.as_posix() for p in Path().glob(glob)} if re.search(r"[*?[]", glob) else {glob}
+    for pattern in globs:
+        out |= (
+            {p.as_posix() for p in Path().glob(pattern)}
+            if re.search(r"[*?[]", pattern)
+            else {pattern}
+        )
     return sorted(out)
 
 
@@ -286,7 +362,7 @@ def home_tests(path: str, tests: list[Path], roots: list[str]) -> tuple[str, lis
     """The tests of the package or directory nearest `path` that has any: walking up from its directory, the first of
     `<dir>/tests` (a test root) or `<dir>` itself (under a test root) that holds a test file, the repo root's
     suite last, and with none of those every test file under the test roots (`test_roots`, else pytest's `testpaths`,
-    else `tests`). The fallback for a file no test names, since a change nothing names is not one nothing depends on."""
+    else the repo's root, as pytest collects). The fallback for a file no test names, since a change nothing names is not one nothing depends on."""
     parts = Path(path).parts[:-1]
     for depth in range(len(parts), -1, -1):
         here = "/".join(parts[:depth])
@@ -465,9 +541,7 @@ def targets(
     lock_moved = "uv.lock" in inputs
     files = [f for f in files if f not in inputs]
     tests = [
-        p
-        for p in test_files(r.roots)
-        if not any(fnmatch.fnmatch(p.as_posix(), g) for g in r.exclude)
+        p for p in test_files(r) if not any(fnmatch.fnmatch(p.as_posix(), g) for g in r.exclude)
     ]
     sources = {t: t.read_text(errors="ignore") for t in tests}
     picked: set[str] = set()
@@ -495,10 +569,7 @@ def targets(
             picked |= by_path
             product = True
         if (
-            path.name.startswith("test_")
-            and path.suffix == ".py"
-            and path.exists()
-            and any(under(f, root) for root in r.roots)
+            collects(path, r) and path.exists() and any(under(f, root) for root in r.roots)
         ):  # a test file under a suite root; `tools/test_map_plugin.py` is a plugin, which the name match covers
             picked.add(f)
             product = True
