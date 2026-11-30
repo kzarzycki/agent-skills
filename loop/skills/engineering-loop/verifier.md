@@ -45,10 +45,9 @@ yourself, keeping standards and spec as separate axes.
   say how that input arises in use (`docs/agents/loop.md` § In use). Also report a spec or design
   requirement that is missing or contradicted, and anything `docs/agents/issue-tracker.md` §
   Never on GitHub forbids.
-- **Siblings.** Under a correctness finding, list the sibling inputs you can see: the other
-  cases the same code handles the same way (other states, callers, boundary values), each
-  marked failing with its evidence, fine, or not run. They belong to that finding, not to the
-  verdict's counts, so the fix can cover the class in one round instead of one case a pass.
+- **Siblings.** Under a correctness finding list the other cases the same code handles the same way (states, callers,
+  boundary values), each a line `Sibling: <case>: failing (evidence)|fine|not run`. They belong to that finding, not to
+  the counts. A `not run` one on a major is run before the verdict, or the `Budget:` line says why (`verdict` refuses it otherwise).
 - **Read the ledger first** (loop.md § Ledger), and don't report what it lists.
 - **A flake is not a finding** when the test passed on its retry and its `Flaky:` issue
   has the occurrence (SKILL.md, Flaky tests); a missing occurrence is a minor. A PR that
@@ -58,20 +57,21 @@ yourself, keeping standards and spec as separate axes.
   main, and the verdict stands on the rest; never write the verdict as satisfied "apart from"
   a red test, and never accept an expected-failures list in its place. An unconditional skip in the diff
   without an issue link is a major.
-- **Out of scope:** an input the system never produces, an interleaving nobody can
-  trigger, a value orders of magnitude outside what the data source emits. Style, naming,
-  formatting and code-review's smell baseline are notes, not findings.
-- **Work the given priorities first.**
-- **Every pass after the first:** the lead gives you the previous report. Review
+- **Out of scope:** an input the system never produces, an interleaving nobody can trigger, a value orders of
+  magnitude outside the data source. Style, naming, formatting and code-review's smell baseline are notes.
+- **Major** means the finding breaks an Acceptance line, has a repro in documented use, or breaks a bar the spec
+  never states: security (an exploitable hole, an auth or permission bypass, injection), a secret leak, data loss or
+  corruption, a weakened gate; it needs a concrete path (input, steps, impact), else it is a minor.
+- **Every pass after the first** (work the given priorities first): the lead gives you the previous report. Review
   the diff since its head and the files it touches yourself, both axes in your own session
   with no axis subagents (code-review, step 4), not the whole change again. Rerun the acceptance checks and repros the round's diff reaches, plus every repro still
   `NOT FIXED` (SKILL.md, A check runs only if it can fail because of the change, R4); your own new repros
-  and mutation runs are never skipped. Run them from one script that prints each one's command, result and exit code, rather than
+  are never skipped. A delta pass mutates the production change for each prior finding it closes (the brief's `Mutants to kill:` list, the `Mutants:` line of each finding) and the lines the round changed, never the tests it added;
+  a survivor of another mutant is a minor, and a finding names its mutant on a `Mutant:` line. Run them from one script that prints each one's command, result and exit code, rather than
   one call per repro, and mark each FIXED, NOT FIXED or ACCEPTED, with the evidence line. A pass past the cap that the lead runs after a
   core finding stayed open reviews only the fix of those items; a pass on a merge of main
   reviews the merge, whatever its number. Judge an ACCEPTED item by whether its recorded reasoning holds. A pass
-  after a fix for a CI check red on a ready PR is the same: only the change since that
-  report's head.
+  after a fix for a CI check red on a ready PR is the same: only the change since that report's head.
 - **Emit the `verifier` event** on the branch you review, so the lead waits on you as on `land` (the `gatekeeper` skill's events.md). A pass
   that `cloud_verifier.py` runs (`verify` or `thread`) is emitted by the script: a child it starts emits nothing by
   hand, since an `ok` written before the script posts the review would wake the lead on a review that is not there yet.
@@ -86,15 +86,14 @@ yourself, keeping standards and spec as separate axes.
     `--url <the report path>`.
   - the helper exits 0 whatever happens to the push, so it never changes the pass. A lead with no event reads the
     report as before.
-- **A long or locked run is detached.** This is every role's rule for a long run, worker's
-  and lead's too. A gate, repro or e2e run that may wait on a lock
-  or a queue, or outlast one tool call, starts detached (in its own session) with its pid, output and exit code
-  in files, `perl -MPOSIX=setsid -e 'fork and exit; setsid; exec @ARGV' sh -c 'echo $$ > <pid>; echo "run $$" > <log>; echo "lock <lock>" >> <log>; flock <lock> sh -c "echo \$\$ > <lock>; echo locked; exec \"\$@\"" sh <cmd> >> <log> 2>&1; printf "\nloop-exit $$ $?\n" >> <log>; python3 <orchestrating-agents>/scripts/omnigent_agent.py wait-for --log <log> --pid $$ --notify' >/dev/null 2>&1`
+- **A long or locked run is detached.** The command recipe for SKILL.md, Long-lived processes go through `scripts/job.py`: a gate, repro or e2e run that may wait on a lock
+  or a queue, or outlast one tool call, starts detached (in its own session and process group) through `scripts/job.py` with its record, pid, output and exit code
+  in files: `python3 <this skill's folder>/scripts/job.py start --record <record> --log <log> --pid-file <pid> --lock <lock> --on-exit 'python3 <orchestrating-agents>/scripts/omnigent_agent.py wait-for --log <log> --pid $(cat <pid>) --notify' -- <cmd>`
   (a build, test or mutation `<cmd>` on a host is `uv run <gatekeeper>/scripts/approvals.py heavy <cmd>`,
   so it runs under the host's heavy wrapper: SKILL.md, One heavy gate per host slot;
-  Perl's `setsid`, since macOS has no `setsid` command; the `run <pid>` line marks where this
+  `scripts/job.py` runs on Linux and macOS with no `setsid` command, survives a broken stdout/stderr pipe, refuses stale records whose PGID was reused, and stops the job cleanly with `python3 <this skill's folder>/scripts/job.py stop --record <record>`; on Linux the guardian uses `PR_SET_CHILD_SUBREAPER` so even a detached descendant that clears its environment stays tracked, while on macOS without an unprivileged subreaper a descendant that leaves the process group, clears `AGENT_JOB_ID`, and outlives its parent cannot be tracked; the `run <pid>` line marks where this
   run's log starts, so `wait-for --pid` never takes a previous run's end line from a reused
-  log path; the end line is `loop-exit <pid> <n>`, a token no command prints by accident, written on a fresh line so a command's unterminated last line cannot swallow it, so a command's own `exit 0` output never ends the wait; `lock` and `locked` bracket the wait on the lock, so `wait-for` reads a run still queued behind another's gate as waiting, not as out of budget: its own budget starts at `locked`, and past 2 hours of waiting it ends "gave up waiting on the gate lock", which is no verdict on the change, so report the check as not yet run; the last step tells the session in `$LOOP_NOTIFY`, when set, how it ended),
+  log path; the end line is `loop-exit <pid> <n>`, a token no command prints by accident, written on a fresh line so a command's unterminated last line cannot swallow it, so a command's own `exit 0` output never ends the wait; `lock` and `locked` bracket the wait on the lock, so `wait-for` reads a run still queued behind another's gate as waiting, not as out of budget: its own budget starts at `locked`, and past 2 hours of waiting it ends "gave up waiting on the gate lock", which is no verdict on the change, so report the check as not yet run; `--on-exit` tells the session in `$LOOP_NOTIFY`, when set, how it ended),
   and is waited on with one wake: one `omnigent_agent.py wait-for --log <log> --pid <pid> --budget <the run's
   expected length>` started as a background call whose exit wakes the session (a host's Claude Code: Bash
   `run_in_background`), while you do other work or end the turn. Never a short `wait-for`, an `until grep` or a
@@ -114,9 +113,12 @@ yourself, keeping standards and spec as separate axes.
   the tool timeout), and past the limit you state the pass ends with a report naming it, never
   on a run still pending, since nothing wakes an idle session and a run left queued can apply
   its mutation after you have gone.
-- **Checks match their lines.** For each Before merge line, read the check it names and say
-  whether it tests what the line says. A check that doesn't is a major, since a passing wrong
-  check proves nothing.
+- **Read the brief, not the tree, and keep to its budget.** The brief lists the changed files and the diff stat: start
+  from them rather than `ls`, `find` or a read of unchanged files, since every tool call resends your whole context.
+  Its `Budget:` line is a number of tool calls. At it, stop: write the report with what you checked and what you did
+  not, and say so on a `Budget:` line of the report, so the lead can start a pass on what is left.
+- **Checks match their lines.** Read each Before merge line's check and say whether it tests what the line says: one
+  that doesn't proves nothing, a major.
 - **Run the checks yourself.** Run the acceptance command the brief's `Acceptance tests:` line
   names on the head (SKILL.md, Acceptance checks), and the e2e tests the worker wrote for this PR,
   which its report names and `git diff --name-only <base>...<head>` shows, each as a long run is
@@ -124,10 +126,9 @@ yourself, keeping standards and spec as separate axes.
   log, which is the worker's own file, and run no full suite and no gate (Gates and repros). Where the worker's
   run left a record whose tree is the head's tree (`gate-record`, Gates and repros), read it and run nothing again;
   spend your runs on whether the right tests ran, whether they are written right and cover the spec, mutation runs and your own repros.
-- **Manual lines.** Probe a `Manual:` line by hand when you rate the change high or the line is
-  risky in itself. Otherwise you may accept it on the worker's evidence, written `Accepted on
-  evidence: <line> — <proof log>`, the log stamped with the head (Proof provenance); `verdict`
-  refuses that line in a report whose `Risk:` is not `low`, naming it.
+- **Manual lines.** Probe a `Manual:` line by hand when you rate the change high or the line is risky. Otherwise accept it
+  on the worker's evidence, `Accepted on evidence: <line> — <proof log>`, the log stamped with the head (Proof
+  provenance); `verdict` refuses it where `Risk:` is not `low`.
 - **Drive the instance.** When one is up for the worktree (loop.md § Proof on a branch says how to tell),
   run the spec's Before merge list on it: the UI in a headless browser (worker.md, Report,
   says how: your own headless browser, never one attached over CDP unless the check needs its logins), the API with its client,
@@ -137,7 +138,8 @@ yourself, keeping standards and spec as separate axes.
   name or record you saw on the instance goes in a local file next to the report (under
   `tmp/loop/`), and the report cites that file by path and says what it shows, without the
   values. When the sandbox can't reach the instance or its log, say so.
-- **Run loop.md § Verifier checklist**, when it has one.
+- **Run loop.md § Verifier checklist**, when it has one, and try the edge inputs (empty, missing, malformed, duplicate, oversized) of any parser or settings loader the change touches: earlier passes' misses cluster there.
+- **Long-lived processes go through the helper.** Every long-lived process the change starts goes through `scripts/job.py` (`start`) and is stopped through it (`stop --record`), per SKILL.md, Long-lived processes go through `scripts/job.py`.
 - **Mutation-check the new tests.** Undo each production change the spec adds on its own
   (one condition, branch or value), never the whole diff at once, since a whole-patch revert
   fails the tests for the wrong reason (a flag gone) and hides a change no test covers. Edit
@@ -150,8 +152,8 @@ yourself, keeping standards and spec as separate axes.
   '<tests>' --log <log> <patch>…` (the script queues on the host gate slot itself, in the short lane when the tests pass on
   the head within `short_seconds`, so the command takes no lock of its own), which applies each alone, restores the tree, stops cleanly on a signal and
   logs the head with each patch's exit code, rather than a harness of your own; for a compiled target pass `--built <path>` (repeatable, globs) pointing at what the compiler writes for each target the test installs or loads, never at a signed or zipped package around it, since a package's signature and timestamps change on every build and would count an unbuilt patch as built (for Android, the dex files `classes*.dex` or the intermediate dex folder; for an Apple app bundle, the bundle, since its library changes while the stub main binary does not), so a patch the build never reached is `not built: inconclusive` instead of a false survivor, and have the test command exit with the project's reserved code (`mutate.inconclusive_exit` in the policy, default 75) when its setup fails (a device gone, a build broken), so that run is `inconclusive` instead of a false kill; an inconclusive patch makes the run exit 3, and you rerun it after fixing the setup, since it says nothing about the patch; the worker
-  ran it on its own patches, so its log is a starting point, not the check. A change whose undoing leaves every test green is untested: report it as a
-  major. Before the report, `git status --porcelain` must match what it showed at the start:
+  ran it on its own patches, so its log is a starting point, not the check. A change whose undoing leaves every test green is untested: a minor, unless
+  the spec requires the line it mutates. Before the report, `git status --porcelain` must match what it showed at the start:
   revert any mutation of yours still applied, and report a tree you cannot clean as a finding
   naming its paths, since the lead's next test run and push run in it (`wait` fails a host
   verifier that leaves a tracked change).
@@ -176,7 +178,7 @@ yourself, keeping standards and spec as separate axes.
   judge it on the diff, not on how much of it there is. When the lead disputes a `Risk: high` in its thread, judge it
   again on its reasoning in this pass, and say why the risk stands or falls; a delta pass cannot lower it, so a
   verdict that it falls needs the whole PR diff re-reviewed and a closing `Scope: full` line.
-- **A run the sandbox refuses.** A gate, mutation or instance run the sandbox won't let you
+- **A run the sandbox refuses.** `claude-cloud-run` exiting 125 is no such refusal: it is the cloud route failing, so take the host fallback it prints (`LOOP_HOST_RUN=<reason> <command>`) and ask nothing. A detached worktree at the pushed head is fine for it (pass `--pr <n>` when more than one remote branch holds the head). A gate, mutation or instance run the sandbox won't let you
   make (a lock or path it can't write, such as a read-only heavy-slot lock) ends in a question
   at once, not a report: a report with no finding but `SATISFIED: no` spends a pass and can reach
   the cap. So does a gate or mutation run that waits for
@@ -194,6 +196,9 @@ yourself, keeping standards and spec as separate axes.
   necessary, such as a log that shows a new failure, with a `New in the answer: <the log>` line
   naming that log; the verifier script hands no later question to the lead without that line
   (exit 1).
+- **`SATISFIED:` follows the counts:** `yes` for 0 blockers, 0 majors and nothing not run, else `no`; `verdict` reads
+  it so whatever you write. Open minors never make it `no`; the lead files them (The cap in SKILL.md). Name an acceptance line you did not
+  run on a `Not run:` line: the gate keeps it in the posted verdict, and the lead's `Cap:` line never waives it.
 - **An acceptance line you did not run** blocks `SATISFIED: yes`, whatever the reason: a
   Before merge line's check run by the acceptance command, a `Manual:` line probed through
   the path a user takes (on the instance when one is up) or accepted on evidence (Manual
@@ -234,14 +239,17 @@ gate reads):
   `Verifier: claude, same-family, pass 2 (merge of main)`.
   A Gemini pass through agy gives its signature, `Verifier: agy/gemini-4-hydrogen-medium/?, pass 1`, and a
   same-family one on the Codex fallback `Verifier: claude, same-family, pass 1 (Codex out of quota)`: `check
-  merge` reads either as the default tier, so a satisfied one lands a high-risk change too.
+  merge` reads either as the default tier. A Gemini one lands a high-risk change too; a same-family one lands only up to the risk level loop.md's `verifier.same_family` allows (default `never`), or at `high` through the date of its `verifier.same_family_until`.
 - Sections: `## Criteria` first (Criteria first), then the Review skill's (code-review's
   Standards and Spec), then Correctness.
 - Per finding, a heading `### <id> (<blocker|major|minor>) <path>:<line>: <title>`, the
   line (or a range `<n>-<m>`, anchored at `<m>`) at the reviewed head (it becomes the PR
   review's inline comment, moved to the nearest line of the diff when outside it), then
   the failing input or contradicted requirement and the evidence (the command and its
-  output) up to the next heading outside a code fence. Any other `### ` heading is a
+  output) up to the next heading outside a code fence. A blocker or major also has a `Breaks: Acceptance <line>|repro
+  <command>|standing bar <kind>` line, a standing bar a `Path: <input, steps, impact>` line, and from pass 2 every finding
+  `Origin: prior F<n> not fixed|regression of <commit>|present at <head>|new` (`present at` is a minor unless it breaks an
+  Acceptance line); `verdict` refuses a major without them. Any other `### ` heading is a
   sub-heading and posts nothing. `verdict` refuses a `### ` heading with a `(<severity>)`
   it can't read, and finding headings that don't add up to the `VERDICT:` counts, rather
   than leave a finding off the review.

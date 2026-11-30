@@ -3,7 +3,11 @@
 
 A consumer repo pins the pack in its ``apm.yml`` (``ref: <tag_prefix>X.Y.Z``) and deploys it with
 ``apm install``. This script finds the newest tag with the prefix, and when it is newer than the
-pin, rewrites the pin and installs. It never commits: the consumer reviews and commits the change.
+pin, rewrites the pin (a `-next` pin follows tags of either line, a stable pin stable tags only, and no pin moves
+down; every other dependency pinned to a tag of the same repo moves by its own package prefix, #2772), installs, then runs ``apm update`` so the sibling packages the lock holds (transitive ones
+too, which ``apm install`` keeps at their locked refs) move to their newest release, and ``apm audit --ci
+--no-policy`` so a committed local edit to an installed skill fails the run. A clean run is committed, the
+message listing a compare link for each pin that moved, the direct one and every lock entry the update moved.
 
     pin_update.py [--repo <dir>] [--dry-run] [--file <values>] [--home <dir>]
                   [--remote <url>] [--apm <command>] [--omnigent <omnigent_agent.py>]
@@ -15,7 +19,12 @@ script; with no ``cos_session`` set it only prints. How often it runs is the sch
 
 * It skips, changing nothing, when the repo's ``apm.yml``, its lock or any file the lock lists as
   deployed has uncommitted changes, since those edits are the consumer's.
-* It rolls back a failed install: tracked files are restored and files the install added removed.
+* It refuses a jump the new release says it cannot take (#2709): a release ships `bump-from.yml` in its
+  package folder (`oldest:` the oldest pin it can be bumped from, `via:` the release to stop at), and a
+  pin older than `oldest` is told to move to `via` first, since the base's own gate must be able to judge
+  the bump PR and an old one cannot judge a new one's files.
+* It rolls back a failed install, a failed update, a failed audit, and an install or update that removes a
+  skill file the repo had committed: tracked files are restored and files they added removed.
 * It works only in ``--repo`` (default: the directory it runs in) and refuses the pack's own
   checkout, so it never touches a developer checkout.
 
@@ -30,6 +39,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -59,12 +69,25 @@ def git(repo: Path, *args: str, check: bool = True) -> str:
     return r.stdout
 
 
-def version_key(tag: str, prefix: str) -> tuple[int, ...] | None:
-    m = re.fullmatch(r"(\d+(?:\.\d+)*)", tag[len(prefix) :]) if tag.startswith(prefix) else None
-    return tuple(int(p) for p in m.group(1).split(".")) if m else None
+def version_key(tag: str, prefix: str) -> tuple[tuple[int, ...], int] | None:
+    """Sort key of `<prefix>X.Y.Z[-next]`: the numbers, then 0 for a -next tag, which is a
+    prerelease of the same version (below the stable tag), else 1."""
+    m = (
+        re.fullmatch(r"(\d+(?:\.\d+)*)(-next)?", tag[len(prefix) :])
+        if tag.startswith(prefix)
+        else None
+    )
+    return (tuple(int(p) for p in m.group(1).split(".")), 0 if m.group(2) else 1) if m else None
 
 
-def newest_tag(remote: str, prefix: str) -> str | None:
+def tag_prefix(ref: str) -> str | None:
+    """The package prefix of a release tag (`engineering-v` of `engineering-v0.35.13-next`)."""
+    m = re.fullmatch(r"(.+-v)\d+(?:\.\d+)*(?:-next)?", ref)
+    return m.group(1) if m else None
+
+
+def newest_tag(remote: str, prefix: str, next_line: bool = False) -> str | None:
+    """The newest tag with the prefix: of either line for a -next pin, stable only otherwise."""
     r = subprocess.run(
         ["git", "ls-remote", "--tags", "--refs", remote],
         capture_output=True,
@@ -75,18 +98,47 @@ def newest_tag(remote: str, prefix: str) -> str | None:
     if r.returncode:
         raise PinError(f"cannot list tags of {remote}: {r.stderr.strip()}")
     tags = [ln.split("refs/tags/", 1)[1] for ln in r.stdout.splitlines() if "refs/tags/" in ln]
-    keyed = [(k, t) for t in tags if (k := version_key(t, prefix))]
+    keyed = [(k, t) for t in tags if (k := version_key(t, prefix)) and (next_line or k[1])]
     return max(keyed)[1] if keyed else None
 
 
+def bump_floor(remote: str, git_path: str, tag: str) -> tuple[tuple[int, ...], str] | None:
+    """`(oldest, via)` from the release's `bump-from.yml`, or None when it ships none (no limit)."""
+    sub = "/".join(git_path.split("/")[2:])
+    name = f"{sub}/bump-from.yml" if sub else "bump-from.yml"
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+        for cmd in (["init", "-q"], ["fetch", "-q", "--depth", "1", remote, f"refs/tags/{tag}"]):
+            if subprocess.run(
+                ["git", "-C", tmp, *cmd], capture_output=True, check=False, env=env
+            ).returncode:
+                return None
+        shown = subprocess.run(
+            ["git", "-C", tmp, "show", f"FETCH_HEAD:{name}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    if shown.returncode:
+        return None
+    data = yaml.safe_load(shown.stdout) or {}
+    oldest = version_key("v" + str(data.get("oldest", "")), "v")
+    via = str(data.get("via", ""))
+    return (oldest[0], via) if oldest and via else None
+
+
 def pins(repo: Path, prefix: str) -> list[tuple[str, str]]:
-    """(``owner/repo[/path]``, ref) of each apm dependency pinned to a tag with the prefix."""
+    """(``owner/repo[/path]``, ref) of each apm dependency pinned to a tag of the repo that holds a
+    dependency pinned with the prefix: each package's own prefix is read from its tag."""
     data = yaml.safe_load((repo / "apm.yml").read_text()) or {}
-    out = []
-    for dep in (data.get("dependencies") or {}).get("apm") or []:
-        if isinstance(dep, dict) and str(dep.get("ref", "")).startswith(prefix) and dep.get("git"):
-            out.append((str(dep["git"]), str(dep["ref"])))
-    return out
+    deps = [
+        (str(d["git"]), str(d["ref"]))
+        for d in (data.get("dependencies") or {}).get("apm") or []
+        if isinstance(d, dict) and d.get("git") and d.get("ref") and tag_prefix(str(d["ref"]))
+    ]
+    own = lambda git_path: "/".join(git_path.split("/")[:2])
+    repos = {own(g) for g, r in deps if r.startswith(prefix)}
+    return [(g, r) for g, r in deps if own(g) in repos]
 
 
 def dirty(repo: Path) -> list[str]:
@@ -157,6 +209,26 @@ def installed_omnigent() -> Path:
     raise PinError("needs the `omnigent-agents` skill: install the package that ships it")
 
 
+def lock_refs(repo: Path) -> dict[str, tuple[str, str]]:
+    """``owner/repo[/path]`` -> (resolved ref, deployed files joined) of every package in the lock."""
+    lock = repo / "apm.lock.yaml"
+    out: dict[str, tuple[str, str]] = {}
+    if lock.is_file():
+        for dep in (yaml.safe_load(lock.read_text()) or {}).get("dependencies") or []:
+            key = "/".join(x for x in (dep.get("repo_url"), dep.get("virtual_path")) if x)
+            out[key or str(dep.get("name"))] = (str(dep.get("resolved_ref") or ""), "")
+    return out
+
+
+def deployed(repo: Path) -> set[str]:
+    lock = repo / "apm.lock.yaml"
+    files: set[str] = set()
+    if lock.is_file():
+        for dep in (yaml.safe_load(lock.read_text()) or {}).get("dependencies") or []:
+            files |= {str(f) for f in dep.get("deployed_files") or []}
+    return files
+
+
 def compare_link(git_path: str, old: str, new: str) -> str:
     owner, repo = git_path.split("/")[:2]
     return f"https://github.com/{owner}/{repo}/compare/{old}...{new}"
@@ -175,14 +247,31 @@ def run(args: argparse.Namespace) -> int:
         return 0
     say = lambda line: notify(values, line, args.omnigent)
     for git_path, old in found:
+        prefix = tag_prefix(old) or prefix
         remote = args.remote or "https://github.com/" + "/".join(git_path.split("/")[:2])
-        new = newest_tag(remote, prefix)
-        if new is None or version_key(new, prefix) <= (version_key(old, prefix) or ()):
+        old_key = version_key(old, prefix) or ((), 0)
+        new = newest_tag(remote, prefix, next_line=old.endswith("-next"))
+        moved = not (new is None or version_key(new, prefix) <= old_key)
+        if not moved:
+            # A sibling package can release on its own: `apm update` still runs.
             print(f"{git_path}: {old} is the newest `{prefix}` tag")
-            continue
+            new = old
         link = compare_link(git_path, old, new)
+        floor = bump_floor(remote, git_path, new) if moved else None
+        if floor and old_key[0] < floor[0]:
+            say(
+                f"ACTION NEEDED: pin update {old} -> {new} refused in {repo.name}: {new} can be "
+                f"bumped only from {'.'.join(map(str, floor[0]))} or newer, since the base's own "
+                f"gate cannot judge a jump that large. Bump to {prefix}{floor[1]} first, land "
+                f"it, then run the updater again. Changes: {link}"
+            )
+            continue
         if args.dry_run:
-            print(f"{git_path}: would move {old} to {new} ({link})")
+            print(
+                f"{git_path}: would move {old} to {new} ({link})"
+                if moved
+                else f"{git_path}: would run apm update at {old}"
+            )
             continue
         edited = dirty(repo)
         if edited:
@@ -193,35 +282,68 @@ def run(args: argparse.Namespace) -> int:
             )
             continue
         text = (repo / "apm.yml").read_text()
-        if text.count(f"ref: {old}") != 1:
+        ref_line = re.compile(rf"ref: {re.escape(old)}$", re.MULTILINE)
+        if moved and len(ref_line.findall(text)) != 1:
             say(
                 f"ACTION NEEDED: pin update {old} -> {new} skipped in {repo.name}: "
                 f"`ref: {old}` is not on exactly one line of apm.yml. Changes: {link}"
             )
             continue
         before, was_modified = untracked(repo), modified(repo)
-        (repo / "apm.yml").write_text(text.replace(f"ref: {old}", f"ref: {new}"))
-        install = subprocess.run(
-            [*args.apm.split(), "install"], cwd=repo, capture_output=True, text=True, check=False
-        )
-        if install.returncode:
-            # Restore every tracked file the install or the pin edit changed (the pre-run state of
-            # the watched set was clean), then remove what the install added.
+        refs_before, files_before = lock_refs(repo), deployed(repo)
+        if moved:
+            (repo / "apm.yml").write_text(ref_line.sub(f"ref: {new}", text))
+        failure = ""
+        for step in (["install"], ["update"], ["audit", "--ci", "--no-policy"]):
+            done = subprocess.run(
+                [*args.apm.split(), *step], cwd=repo, capture_output=True, text=True, check=False
+            )
+            if done.returncode:
+                tail = (done.stderr.strip() or done.stdout.strip()).splitlines()[-1:]
+                failure = f"`apm {step[0]}`: {tail[0] if tail else f'exit {done.returncode}'}"
+                break
+            if step[0] != "audit":
+                # An install or update that deletes a skill file the repo committed is a loss.
+                gone = sorted(f for f in files_before if not (repo / f).exists())
+                if gone:
+                    failure = f"`apm {step[0]}` removed {', '.join(gone[:5])}"
+                    break
+        if failure:
+            # Restore every tracked file the run changed (the pre-run state of the watched set was
+            # clean), then remove what it added.
             if changed := sorted(modified(repo) - was_modified):
                 git(repo, "checkout", "HEAD", "--", *changed)
             for extra in untracked(repo) - before:
                 path = repo / extra
                 if path.is_file() or path.is_symlink():
                     path.unlink()
-            tail = (install.stderr.strip() or install.stdout.strip()).splitlines()[-1:]
             say(
                 f"ACTION NEEDED: pin update {old} -> {new} failed in {repo.name} and was rolled "
-                f"back ({tail[0] if tail else f'exit {install.returncode}'}). Changes: {link}"
+                f"back ({failure}). Changes: {link}"
             )
             return 1
+        links = [link] if moved else []
+        for pkg, (ref, _) in lock_refs(repo).items():
+            was = refs_before.get(pkg, ("", ""))[0]
+            if was and ref and was != ref and pkg != git_path:
+                links.append(compare_link(pkg, was, ref))
+        watched = sorted({"apm.yml", "apm.lock.yaml"} | files_before | deployed(repo))
+        git(repo, "add", "-A", "--", *watched)
+        if not git(repo, "diff", "--cached", "--name-only").strip():
+            print(f"{git_path}: nothing moved")
+            continue
+        what = f"pin {old} -> {new}" if moved else "sibling packages"
+        git(
+            repo,
+            "commit",
+            "-q",
+            "-m",
+            f"chore: move the {prefix.rstrip('-v')} {what}\n\n"
+            + "\n".join(f"Changes: {u}" for u in links),
+        )
         say(
-            f"ACTION NEEDED: {repo.name} pin moved {old} -> {new}, installed, not committed: "
-            f"review and commit. Changes: {link}"
+            f"ACTION NEEDED: {repo.name} {what} moved, installed, audited and "
+            f"committed: review. Changes: {' '.join(links)}"
         )
     return 0
 

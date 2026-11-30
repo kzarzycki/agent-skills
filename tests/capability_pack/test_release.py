@@ -12,7 +12,12 @@ import pytest
 
 from tools.capability_pack import cli
 from tools.capability_pack.qualify import ConfigurationError
-from tools.capability_pack.release import cut_release, release_tags, verify_release
+from tools.capability_pack.release import (
+    check_changelog_names,
+    cut_release,
+    release_tags,
+    verify_release,
+)
 
 TODAY = datetime.date(2026, 11, 22)
 
@@ -130,6 +135,26 @@ def test_verify_accepts_the_fold_and_its_tags_pass_release_check(tmp_path: Path)
         validate_release_candidate(repo / tag.split("-v")[0], tag)
 
 
+def test_a_commit_tagged_only_next_passes_the_tag_check_and_counts_as_the_last_release(
+    tmp_path: Path,
+) -> None:
+    """#2678: `-next` tags are releases: the tag check accepts them, and the next version moves past them."""
+    from tools.capability_pack.qualify import validate_release_candidate
+    from tools.capability_pack.release import released_versions
+
+    repo = _repository(tmp_path)
+    _cut_and_commit(repo, "minor")
+    _git(repo, "tag", "alpha-v0.2.0-next")
+    with pytest.raises(ConfigurationError, match="beta-v0.3.0 is not tagged"):
+        validate_release_candidate(repo / "alpha", "alpha-v0.2.0-next")
+    _git(repo, "tag", "beta-v0.3.0-next")
+    validate_release_candidate(repo / "alpha", "alpha-v0.2.0-next")
+    validate_release_candidate(repo / "beta", "beta-v0.3.0-next")
+    assert released_versions(repo)["alpha"] == "0.2.0"
+    with pytest.raises(ConfigurationError, match="must match"):
+        validate_release_candidate(repo / "alpha", "alpha-v0.2.0-rc")
+
+
 @pytest.mark.parametrize(
     "edit",
     [
@@ -182,3 +207,84 @@ def test_cli_cut_and_verify(tmp_path: Path, capsys) -> None:
     _git(repo, "commit", "-am", "hand edit")
     assert cli.main(["release-verify", "--root", str(repo), "--base", base]) == 2
     assert "other.txt" in capsys.readouterr().err
+
+
+def test_an_apm_only_package_on_its_first_release_is_cut_and_tagged(tmp_path: Path) -> None:
+    """`engineering-hooks` has no plugin manifest and was never tagged, so no release moves its version (#2683):
+    the release still folds it, tags it and passes the release check, since `engineering` depends on its tag."""
+    from tools.capability_pack.qualify import validate_release_candidate
+
+    repo = _repository(tmp_path)
+    hooks = repo / "hooks"
+    _package(repo, "hooks", "0.1.0", {"5": "- hooks: first (#5)"})
+    (hooks / ".claude-plugin" / "plugin.json").unlink()
+    (hooks / ".claude-plugin").rmdir()
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "add an apm-only package")
+    base = _git(repo, "rev-parse", "HEAD")
+    _cut_and_commit(repo)
+
+    releases = verify_release(repo, base)
+    assert ("hooks", "0.1.0") in [(r.package, r.version) for r in releases]
+    assert "- hooks: first (#5)" in (hooks / "CHANGELOG.md").read_text()
+    tags = release_tags(repo)
+    assert "hooks-v0.1.0" in tags
+    for tag in tags:
+        _git(repo, "tag", tag)
+    validate_release_candidate(hooks, "hooks-v0.1.0")
+
+
+def test_an_apm_only_package_is_found_versioned_bumped_and_tagged_beside_its_dependent(
+    tmp_path: Path,
+) -> None:
+    """A package with no plugin manifest keeps its version in `apm.yml` alone: a later release bumps it there, and
+    every release tags the dependent and the package on one commit, so `^0.1.0` resolves (#2683)."""
+    from tools.capability_pack.release import packages
+
+    repo = _repository(tmp_path)
+    _package(repo, "hooks", "0.1.0", {"5": "- hooks: first (#5)"})
+    (repo / "hooks" / ".claude-plugin" / "plugin.json").unlink()
+    (repo / "hooks" / ".claude-plugin").rmdir()
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "add")
+    assert "hooks" in [p.name for p in packages(repo)]
+    _cut_and_commit(repo)
+    assert {"alpha-v0.1.1", "hooks-v0.1.0"} <= set(
+        release_tags(repo)
+    )  # first cut: the version no cut moves
+    _git(repo, "tag", "hooks-v0.1.0")
+    (repo / "hooks" / "changelog.d" / "9.md").write_text("- hooks: later (#9)\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "entry")
+    _cut_and_commit(repo)
+    assert "version: 0.1.1  # bumped by the release" in (repo / "hooks" / "apm.yml").read_text()
+    assert "hooks-v0.1.1" in release_tags(repo)
+
+
+def test_release_tags_skips_a_plugin_only_package(tmp_path: Path) -> None:
+    """A directory with a plugin manifest and no `apm.yml` is no APM release: its manifest change names no tag and
+    raises nothing, where reading its version would fail (#2683)."""
+    repo = _repository(tmp_path)
+    plugin_only = repo / "pluginonly" / ".claude-plugin"
+    plugin_only.mkdir(parents=True)
+    (plugin_only / "plugin.json").write_text(json.dumps({"name": "pluginonly", "version": "1.0.0"}))
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "a plugin-only package")
+    assert release_tags(repo) == []
+
+
+def test_changelog_check_refuses_a_misnamed_entry_with_the_cuts_message(
+    tmp_path: Path, capsys
+) -> None:
+    repo = _repository(tmp_path)
+    assert cli.main(["changelog-check", "--root", str(repo)]) == 0
+    (repo / "gamma" / "changelog.d" / "foo.md").write_text("- gamma: stray\n")
+    assert cli.main(["changelog-check", "--root", str(repo)]) == 2
+    message = "gamma/changelog.d entries must be named <issue>.md: foo.md"
+    assert message in capsys.readouterr().err
+    with pytest.raises(ConfigurationError, match="must be named <issue>.md: foo.md"):
+        cut_release(repo)  # the cut refuses with the same rule
+
+
+def test_the_repos_own_changelog_entries_are_named_for_issues() -> None:
+    check_changelog_names(Path(__file__).resolve().parents[2])

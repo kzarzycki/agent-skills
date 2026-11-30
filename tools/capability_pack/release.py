@@ -19,7 +19,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from tools.capability_pack.qualify import ConfigurationError, _next_version, _semver
+from tools.capability_pack.qualify import (
+    ConfigurationError,
+    _next_version,
+    _semver,
+    released_package_of,
+)
 
 MAGNITUDES = ("patch", "minor")
 OWNER_REPO = "kzarzycki/agent-skills"
@@ -37,13 +42,12 @@ class Release:
 
 
 def packages(root: Path) -> list[Path]:
-    """The released packages: top-level directories with `changelog.d/`, `apm.yml` and a plugin manifest."""
+    """The released packages: top-level directories with `changelog.d/` and `apm.yml`. A Claude Code plugin manifest is optional: an APM-only
+    package (`engineering-hooks`) has none, and its `apm.yml` alone carries the version."""
     return sorted(
         path
         for path in root.iterdir()
-        if (path / "changelog.d").is_dir()
-        and (path / "apm.yml").is_file()
-        and (path / ".claude-plugin" / "plugin.json").is_file()
+        if (path / "changelog.d").is_dir() and (path / "apm.yml").is_file()
     )
 
 
@@ -61,27 +65,40 @@ def released_versions(repository: Path) -> dict[str, str]:
         raise ConfigurationError(f"git tag --list failed: {result.stderr.strip()}")
     newest: dict[str, tuple[int, int, int]] = {}
     for tag in result.stdout.split():
-        match = re.fullmatch(r"(.+)-v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", tag)
+        match = re.fullmatch(r"(.+)-v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-next)?", tag)
         if match:
             version = tuple(int(part) for part in match.groups()[1:])
             newest[match.group(1)] = max(newest.get(match.group(1), version), version)  # type: ignore[arg-type]
     return {name: ".".join(map(str, version)) for name, version in newest.items()}
 
 
-def _entries(package: Path) -> list[Path]:
+def check_entry_names(package: Path) -> list[Path]:
+    """The package's `changelog.d/` entries, refusing any not named `<issue>.md`: the one rule the cut and the PR
+    check (`changelog-check`) share, so a misnamed entry fails its PR instead of the next cut (#2713)."""
     files = [path for path in (package / "changelog.d").glob("*.md") if path.name != "README.md"]
     named = sorted(path.name for path in files if not path.stem.isdigit())
     if named:
         raise ConfigurationError(
             f"{package.name}/changelog.d entries must be named <issue>.md: {', '.join(named)}"
         )
-    return sorted(files, key=lambda path: int(path.stem))
+    return files
+
+
+def _entries(package: Path) -> list[Path]:
+    return sorted(check_entry_names(package), key=lambda path: int(path.stem))
+
+
+def check_changelog_names(root: Path) -> None:
+    """Every released package's entries are named `<issue>.md`, or ConfigurationError for the first that is not."""
+    for package in packages(root.resolve()):
+        check_entry_names(package)
 
 
 def _current_version(package: Path) -> str:
     match = _APM_VERSION.search((package / "apm.yml").read_text())
-    plugin = json.loads((package / ".claude-plugin" / "plugin.json").read_text())
-    if not match or match.group(2) != plugin.get("version"):
+    manifest = package / ".claude-plugin" / "plugin.json"
+    plugin = json.loads(manifest.read_text()) if manifest.is_file() else None
+    if not match or (plugin is not None and match.group(2) != plugin.get("version")):
         raise ConfigurationError(f"{package.name}: apm.yml and plugin.json versions disagree")
     _semver(match.group(2))
     return match.group(2)
@@ -133,7 +150,8 @@ def write_version(package: Path, version: str) -> None:
     apm = package / "apm.yml"
     apm.write_text(_APM_VERSION.sub(rf"\g<1>{version}", apm.read_text(), count=1))
     plugin = package / ".claude-plugin" / "plugin.json"
-    plugin.write_text(_PLUGIN_VERSION.sub(rf"\g<1>{version}\g<3>", plugin.read_text(), count=1))
+    if plugin.is_file():
+        plugin.write_text(_PLUGIN_VERSION.sub(rf"\g<1>{version}\g<3>", plugin.read_text(), count=1))
     for path in (package / "README.md", package / "tests" / "consumer" / "apm.yml"):
         if path.is_file():
             text = path.read_text()
@@ -291,7 +309,9 @@ def verify_release(
 
 
 def release_tags(repository: Path, commit: str = "HEAD") -> list[str]:
-    """`<package>-v<version>` for each package whose plugin manifest `commit` changes, at the version it sets."""
+    """`<package>-v<version>` for each package whose plugin manifest, `apm.yml` or `CHANGELOG.md` `commit` changes, at
+    the version it sets. A package with no plugin manifest (`engineering-hooks`) and one on its first release, whose
+    version no release moves, show only in the `CHANGELOG.md` a cut always rewrites."""
     repository = repository.resolve()
     changed = subprocess.run(
         ["git", "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", commit],
@@ -303,7 +323,7 @@ def release_tags(repository: Path, commit: str = "HEAD") -> list[str]:
     ).stdout.split()
     tags = []
     for path in changed:
-        manifest = re.fullmatch(r"([^/]+)/\.claude-plugin/plugin\.json", path)
-        if manifest and (repository / manifest.group(1) / "apm.yml").is_file():
-            tags.append(f"{manifest.group(1)}-v{_current_version(repository / manifest.group(1))}")
-    return sorted(tags)
+        name = released_package_of(repository, path)
+        if name and (repository / name / "apm.yml").is_file():
+            tags.append(f"{name}-v{_current_version(repository / name)}")
+    return sorted(set(tags))

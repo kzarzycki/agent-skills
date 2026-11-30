@@ -5,6 +5,109 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.1.31 - 2026-11-29
+
+- `scripts/job.py` starts, inspects, and stops an agent's long-lived jobs in their own session and process group, holding any `--lock` in a detached guardian until the group and any `setsid`-detached descendants are gone, surviving broken stdio pipes, and refusing `~/.agents/host.md` `Protected:` targets, unrecorded PIDs, and the caller's own group; `verifier.md` moves its detached-run recipe onto it and checks that long-lived processes use it (#3106).
+- `SKILL.md` (`## Rules for every role`) makes starting and stopping every long-lived process through `scripts/job.py` every role's rule, with `verifier.md` deferring to it for both the detached-run recipe and the verifier checklist (#3106).
+- `scripts/job.py` now forwards to `gatekeeper`'s `scripts/job.py` so `gatekeeper` (layer 2) and `mutate.py` share one implementation of process-group exit waiting without violating package layers (#3128).
+
+## 0.1.30 - 2026-11-28
+
+- `loop.py brief` starts no pass past the cap's one scoped pass without the lead's `Cap: #<issue>` line, and `verifier.md` carries the edge-input checklist line and the sibling rule (#3033).
+
+## 0.1.29 - 2026-11-28
+
+- `loop.py brief` lists the previous pass's `Mutants:` to kill and a repeat count per finding, and prints the design-note requirement for a finding reported twice; a delta pass mutates only those mutants (#3032).
+
+## 0.1.28 - 2026-11-28
+
+- `cloud_verifier.py verify --harness gemini` passes the brief to `agy -p` as its prompt argument, since `agy` ignores stdin and answered that no brief was included (#3052).
+
+## 0.1.27 - 2026-11-28
+
+- A verifier report's major now states what it breaks (an Acceptance line, a repro in documented use, or a standing bar with a concrete path) and, from pass 2, where it came from; `SATISFIED:` follows the counts, and the one-shot verifier's P1 uses the same definition (#3031).
+
+## 0.1.26 - 2026-11-28
+
+- The skill says a report that names an automation change carries its diff: the PR's files page, or an inline unified diff logged with the chief of staff's decision log (#3028).
+
+## 0.1.25 - 2026-11-28
+
+- `engineering-loop`'s R5 says only a failed test the change did not select again is a flake candidate, as `rerun-tests` does (#2966).
+
+## 0.1.24 - 2026-11-28
+
+- One-shot verifier support: `scripts/one_shot.py` builds the review bundle (spec, the gatekeeper's gate record and the raw output of the gate run on the head, rules, nearby code, diff, named cuts) from one git range with rename and copy sources checked, picks gates-only or a review from the policy's build inputs, refuses a second pass on one head, and maps the Codex review's JSON to a report the gatekeeper reads (an unrun check becomes a `.question` with its command and mutation commands), with a 30-call, 2-credit guard (#2996).
+
+## 0.1.23 - 2026-11-28
+
+- `lead.md` hands a size M or larger change to "a worker" and names no model; the tier is `loop.md`'s `Worker model:` line (#1222).
+
+## 0.1.22 - 2026-11-28
+
+- The loop's docs no longer describe a project's own merge queue, `carry_over_main` or `ci: false`; the verifier brief's `- Rerun:` line for a repo with no CI is gone with them. (#654)
+
+## 0.1.21 - 2026-11-28
+
+- `coding-standards.md`: a script's module docstring says what the script is and points to its docs; a rule goes in the docs and in a test, never only in `--help`. A test caps package scripts' docstrings at 4 KB (#2834).
+
+## 0.1.20 - 2026-11-28
+
+- verifier.md states when `SATISFIED:` is `yes` (no blocker or major open, every acceptance line run; open minors alone never make it `no`; a run never made goes on a `Not run:` line), and SKILL.md § The cap names the `Cap:` line for the minors-only case; the landing lines in SKILL.md and lead.md point to § The cap for what the line covers (#2925).
+
+## 0.1.19 - 2026-11-27
+
+- engineering-loop: lead.md has its Cloud lead section back, which #1878 cut by accident: how a `claude-cloud` lead starts a worker, hands the verifier to its manager, waits, keeps its notes in a `## Lead state` PR comment and lands from the VM (#2817, #1601).
+
+## 0.1.18 - 2026-11-27
+
+- A verifier brief lists the changed files and the diff stat, carries a tool-call budget and leaves the PR body's spend lines out; `cloud_verifier.py` runs a Codex pass on Terra at medium effort when none is named and refuses a second Codex pass on a head that already has one (#2870).
+
+## 0.1.17 - 2026-11-27
+
+- `lead.md`'s merge-queue rerun line no longer names #1400 and #1794 as pending, and says a project's queue rerun is narrow only where its own CI calls `rerun-tests` (#2832).
+
+## 0.1.16 - 2026-11-27
+
+- `lead.md`'s Verifier route points to the setup's `verifier:` setting instead of naming Codex as the default and a fixed Gemini model; the fallback rules read in the configured order (#2840).
+
+## 0.1.15 - 2026-11-27
+
+- cloud_verifier: child usage posts to `POST /v1/sessions/{id}/child-usage` on the server `OMNIGENT_SERVER_URL` names (replacing `OMNIGENT_CHILD_USAGE_URL`), with `key`, `harness` and the optional model, token and cost fields, and an `X-Omnigent-Orchestration-Source` header naming the parent; the key is stable per child run, so a retry replaces its entry (#2805).
+
+## 0.1.14 - 2026-11-26
+
+- cloud_verifier: the usage a verifier's `codex` or `agy` prints is posted under its parent session when `OMNIGENT_CHILD_USAGE_URL` is set (#2775).
+
+## 0.1.13 - 2026-11-26
+
+- `cloud_verifier.py verify --harness gemini` now runs the Antigravity CLI (`agy -p`, installed in the VM when missing) instead of the Gemini CLI, on `AGY_OAUTH_JSON` (the base64 of a tar of its two login files, unpacked with mode 0600 and any other tar member refused) in place of `GEMINI_OAUTH_JSON`; with no login it still prints one line and exits 5 (#2756).
+
+## 0.1.12 - 2026-11-26
+
+- `cloud_verifier.py verify --harness gemini` runs the Gemini verifier in the worker's cloud VM on the owner's login (`GEMINI_OAUTH_JSON`), and with no login prints one line and exits 5 so the lead starts a host verifier (#2694).
+
+## 0.1.11 - 2026-11-26
+
+- engineering-loop: SKILL.md says every `land` sweeps the `loop-gate/` record branches, merged by Mergify or a queue too, so a consumer needs no cleanup workflow (#1869).
+engineering-loop: a change that can't reach the product runs no product suite (#2175, R2 of #2143). An instructions change's verifier pass runs the `select` checks its layer reaches, and the product's affected tests only for a build input or an unclassified file; PR CI's scope is unchanged here (R1's line stands).
+engineering-loop: Adopting the loop gains "Moving a repo onto the rule set" (#2231, part of #2143): the three steps, the `gatekeeper.md` keys a repo states and the table of local copies to delete by kind, so a repo's migration story is a release tag, a config block and one row per deleted file.
+engineering-loop: `nightly.py moved tag --nightly <file>` names a consumer's nightly workflow (default `engineering-ci.yml`), and a verb-level test pins that `moved tag` asks for the tagged commit's runs (#2323).
+engineering-loop: `affected-tests` always runs `tests/test_one_package_per_skill_name.py`, a sweep of every skill folder that names no script, so a batch can no longer land a file it rejects (#2372).
+- engineering-loop: the pre-queue run is the queue's own selection: the worker's proof and the verifier's run are loop.md's `Affected tests:` command, not the changed test files, so a root rule test the PR did not change fails before the PR is queued (SKILL.md, Narrowed mode; lead.md, verifier.md) (#2455).
+engineering-loop: one placement rule, "Where work runs" (#2469, part of #2459). All loop work runs in the cloud, lead, worker and verifier alike; a host only when the step needs that machine. The heavy/light split and its "heavy run" definition are gone, "Where heavy steps run" is renamed, and every pointer to it (role files, the heavy-run hook's refusals, omnigent-agents, a lead's brief) names the new section. The launch fallback order is unchanged. A cloud lead's role file names the Omnigent session tools (`sys_session_create` with a `model`, `sys_session_get_history`, `sys_session_close`) for starting its children.
+- engineering-loop: its forwarders resolve the installed copy of the pack's skills, never a developer checkout: a checkout (a git tree holding the marketplace file) is searched only where `AGENT_SKILLS_CHECKOUT` is set, as the pack's own tests set it (#2485).
+- loop: the pack's own CI finds its scripts in the checkout it runs in: a checkout counts when it is the `GITHUB_WORKSPACE` of the job running there, so main's push run, the nightly and the tag check run `nightly.py moved` again (#2560).
+gatekeeper: the deny list (`LOOP_DENY_LIST`) lets an Omnigent session link (`<scheme>://<host>[:port]/c/<32 hex id>`) through, so a listed host name inside one no longer refuses a post, and still refuses the same name anywhere else; `gatekeeper.py`, engineering-loop's `nightly.py` and `omnigent_agent.py` now share the one check in `scripts/denylist.py`, and engineering-loop's public-repo rule says session links may be posted (#2571).
+- engineering-loop: lead.md's Verifier route says a lead in a cloud VM cannot start a Gemini verifier and asks its coordinator to (#2572).
+- engineering-loop: a fix round or verifier brief sent to a kept cloud worker names `send --pr --wait`, since `send` alone now returns once delivered (#2578).
+engineering-loop: SKILL.md says a green cloud gate run is recorded by `approvals.py local-ci --record`, the one writer, with a plain git push and no host credential, and that a project's gate script writes no record of its own (#2579).
+- engineering-loop: a claude-cloud session is not woken by a finished background task, so the rule (verifier.md, worker.md, lead.md, orchestrating-agents) and the cloud brief tell it to wait in the foreground, each call under 10 minutes, and never end a turn on a background task (#2593).
+- loop: lead.md names the pack's push hook that refuses a clean merge of the base into a PR and its `LOOP_MERGE_MAIN=<why>` bypass (#2602).
+- engineering-loop: `affected-tests` runs no test for a change that selects the whole suite (a declared `select.whole_suite` file; `select.checks` still run) when the project's CI is the merge proof (`loop.ci` not false): it records `whole suite selected; CI runs it` as the head's tests pass, and `--local` runs the suite here (#2621).
+- engineering-loop: `nightly.py moved` takes `--sha` and `--workflow`, so a `workflow_run` job asks about the CI run's commit and workflow instead of its own (#2678).
+- engineering-loop: a PR head always lints its changed files, with no tests and no build, and a gate record skips that only when it shows lint ran on that tree (R1); the role files stop relying on the commit hook for a cloud session (#2687).
+
 ## 0.1.10 - 2026-11-24
 
 - R5 and loop.md's settings name the `Test report:` line: a rerun whose report shows zero tests, where the red run had some, did not run (#2277).

@@ -94,6 +94,7 @@ class Memory:
             "run_artifact": lambda run, name: None,
             "compare": lambda base, head: {"status": "identical", "ahead_by": 0, "behind_by": 0},
             "job_log": lambda job: "",
+            "flaky_issue_ids": lambda: set(),
             "commit_tree": lambda sha: sha,
             "repo_tags": lambda repo: {},
             "tag_tree": lambda repo, tag: None,
@@ -217,7 +218,7 @@ def test_report_json_gives_the_reports_facts(
                 "path": "app.py",
                 "line": "12",
                 "title": "a draft merges on its skipped checks",
-                "body": "- Failing input: a draft.",
+                "body": "- Failing input: a draft.\nBreaks: Acceptance line 1\nOrigin: new",
             },
             {
                 "id": "C2",

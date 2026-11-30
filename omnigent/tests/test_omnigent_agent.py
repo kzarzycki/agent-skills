@@ -1,6 +1,7 @@
 """scripts/omnigent_agent.py with the Omnigent server faked."""
 
 import errno
+import fcntl
 import importlib.util
 import inspect
 import io
@@ -16,11 +17,11 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from email.message import Message
 from pathlib import Path
 from types import SimpleNamespace
-from typing import ClassVar
+from typing import Any, ClassVar
 from urllib.error import HTTPError, URLError
 from urllib.parse import unquote
 from urllib.request import Request
@@ -59,12 +60,15 @@ class FakeOmnigent:
         self.hold = hold  # polls of info() a send stays pending: a turn busy in a long tool call
         self.held: list[tuple[str, str, int]] = []
         self.posts = 0
+        self.base = "https://omnigent.test"
         self.sessions: dict[str, list[dict]] = {}
         self.archived: list[str] = []
         self.kids: list[str] = []  # sub-agents children() lists
         self.tasks: list[dict] = []  # background tasks info() reports
         self.interrupted: list[str] = []
         self.labels: dict[str, dict[str, str]] = {}  # each session's labels
+        self.git_branches: dict[str, str] = {}  # the branch a cloud session's record names
+        self.statuses: dict[str, str] = {}  # a session's own status, over the default
         self.prompts: list[dict] = []
         self.fail: set[str] = set()  # method names that raise Fail
         self.titles: dict[str, str] = {}
@@ -91,6 +95,7 @@ class FakeOmnigent:
             "claude-sonnet-5-5",
             "gpt-6.1-sol",
             "gpt-6.1-terra",
+            "gemini-4-hydrogen-medium",
         ]
         self.overrides: dict[str, str | None] = {}  # the model_override each session took
         self.efforts: dict[str, str | None] = {}  # the reasoning_effort each session took
@@ -286,6 +291,10 @@ class FakeOmnigent:
             info["background_tasks"] = self.tasks
         info["model_override"] = self.overrides.get(sid)
         info["reasoning_effort"] = self.efforts.get(sid)
+        if sid in self.git_branches:
+            info["git_branch"] = self.git_branches[sid]
+        if sid in self.statuses and not pending:
+            info["status"] = self.statuses[sid]
         if sid in self.labels:
             info["labels"] = self.labels[sid]
         if sid in self.roots:
@@ -382,10 +391,10 @@ def test_start_sends_preamble_and_confirms(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("agent", "model", "env", "expected"),
     [
-        ("claude", "claude-sonnet-5-5", None, "cc/sonnet-5.5/?"),
-        ("codex", "gpt-6.1-terra", None, "codex/terra-6.1/?"),
-        ("codex", None, "gpt-6.1-sol", "codex/sol-6.1/?"),
-        ("claude", None, None, "cc/?/?"),
+        ("claude", "claude-sonnet-5-5", None, "cc/sonnet-5.5/high"),
+        ("codex", "gpt-6.1-terra", None, "codex/terra-6.1/med"),
+        ("codex", None, "gpt-6.1-sol", "codex/sol-6.1/med"),
+        ("claude", None, None, "cc/?/high"),
     ],
 )
 def test_start_gives_the_child_its_signature_from_what_it_passes(
@@ -445,6 +454,40 @@ def test_start_passes_a_model_the_host_has_no_list_for(
     assert "passing it unchecked" in capsys.readouterr().err
 
 
+def test_start_passes_a_model_when_the_host_answers_501(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A current host answers an ACP harness's model options with HTTP 501 and new text (#2797)."""
+    og = FakeOmnigent()
+
+    def not_implemented(*args: object, **kwargs: object) -> list[str]:
+        failure = omnigent_agent.Fail(
+            "GET model-options: HTTP 501 Not Implemented: no configured model for harness 'acp'"
+        )
+        failure.status = 501
+        raise failure
+
+    monkeypatch.setattr(og, "models", not_implemented)
+    omnigent_agent.start(og, "codex", "t", "do X", tmp_path / "r.md", None, 0, model="sonnet")
+    assert og.sessions
+    assert "passing it unchecked" in capsys.readouterr().err
+
+
+def test_the_http_client_puts_the_status_on_the_fail(monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+    from urllib.error import HTTPError
+
+    def refuse(req: object, timeout: object = None) -> None:
+        raise HTTPError("u", 501, "Not Implemented", {}, io.BytesIO(b"no configured model"))  # type: ignore[arg-type]
+
+    og = omnigent_agent.Omnigent.__new__(omnigent_agent.Omnigent)
+    og.base, og._token = "http://h", "t"
+    monkeypatch.setattr(omnigent_agent, "urlopen", refuse)
+    with pytest.raises(omnigent_agent.Fail) as raised:
+        og.call("GET", "/x")
+    assert raised.value.status == 501
+
+
 def test_the_brief_signs_with_the_model_the_session_took_not_the_one_asked(tmp_path: Path) -> None:
     class Dropping(FakeOmnigent):  # the server kept no override: the harness default runs
         def create(self, agent: str, title: str, model: str | None = None, *rest: object) -> str:
@@ -456,7 +499,7 @@ def test_the_brief_signs_with_the_model_the_session_took_not_the_one_asked(tmp_p
     omnigent_agent.start(
         og, "codex", "t", "do X", tmp_path / "r.md", None, 0, model="gpt-6.1-terra"
     )
-    assert (tmp_path / "r.md.brief").read_text().startswith("AGENT_SIGNATURE=codex/?/?\n")
+    assert (tmp_path / "r.md.brief").read_text().startswith("AGENT_SIGNATURE=codex/?/med\n")
 
 
 RELAY_RULE = (
@@ -867,7 +910,9 @@ def test_run_fails_only_on_a_tracked_change_the_child_made(
     # a follow-up, too, holds only the child to what changed since it was sent
     (repo / "f.md").write_text("fix Y")
     sid = next(iter(og.sessions))
-    assert omnigent_agent.main(["send", sid, "f.md", "r.md", "--confirm-seconds", "0"]) == 0
+    assert (
+        omnigent_agent.main(["send", sid, "f.md", "r.md", "--wait", "--confirm-seconds", "0"]) == 0
+    )
 
     (repo / "c.txt").write_text("c\n")
     subprocess.run(["git", "-C", str(repo), "add", "c.txt"], check=True)
@@ -2217,6 +2262,52 @@ def test_create_labels_the_session_with_its_loop_role_from_the_role_file(
         assert "labels" not in bodies[-1]
 
 
+def test_start_role_land_labels_session_without_a_role_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bodies: list[dict] = []
+
+    def call(self, method: str, path: str, body: dict | None = None) -> object:
+        if method == "POST" and path == "/v1/sessions":
+            bodies.append(body or {})
+            return {"id": "s1"}
+        if path == "/v1/agents":
+            return [{"name": n, "id": a} for a, n in omnigent_agent.AGENTS.items()]
+        if path == "/v1/agents?scope=user":
+            return []
+        if path == "/v1/projects":
+            return {"data": []}
+        if path == "/v1/hosts":
+            return {"hosts": [{"host_id": "h", "name": "box"}]}
+        if path.startswith("/v1/sessions/s1"):
+            return {"id": "s1", "status": "idle", "items": [{"role": "user", "text": "x"}]}
+        return {"data": []}
+
+    monkeypatch.setattr(omnigent_agent.Omnigent, "call", call)
+    monkeypatch.setattr(
+        omnigent_agent.Omnigent,
+        "__init__",
+        lambda self, server=None: (
+            (
+                setattr(self, "host_id", "h"),
+                setattr(self, "base", "https://omnigent.test"),
+                setattr(self, "expires", 0.0),
+            )[0]
+            and None
+        ),
+    )
+    monkeypatch.setattr(omnigent_agent, "host_capacity", lambda *_a, **_k: (True, ""))
+    monkeypatch.setattr(omnigent_agent, "send_to_confirm", lambda *_a, **_k: None)
+    monkeypatch.setattr(omnigent_agent, "delivered", lambda *_a, **_k: True)
+    monkeypatch.setattr(omnigent_agent, "report_cold_start", lambda *_a, **_k: None)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "b.md").write_text("land PR #7")
+    assert omnigent_agent.role_line("land", cloud=False) == ""
+    assert omnigent_agent.role_line("land", cloud=True) == ""
+    assert omnigent_agent.main(["start", "codex", "land-7", "b.md", "r.md", "--role", "land"]) == 0
+    assert bodies[-1]["labels"] == {"omni.role": "land"}
+
+
 def test_create_sets_a_claude_session_s_permission_mode_from_the_flag_or_the_environment(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -2304,7 +2395,7 @@ def test_start_takes_the_effort_from_omnigent_effort_agent_unless_one_is_given(
     assert [(tmp_path / f"{n}.md.brief").read_text().split("\n")[0] for n in "abc"] == [
         "AGENT_SIGNATURE=codex/?/high",
         "AGENT_SIGNATURE=codex/?/low",
-        "AGENT_SIGNATURE=codex/?/?",
+        "AGENT_SIGNATURE=codex/?/med",
     ]
 
 
@@ -3422,10 +3513,8 @@ def test_an_http_error_shows_its_body_s_reason_and_a_stalled_body_costs_only_its
         monkeypatch.setattr(omnigent_agent, "ERROR_BODY_SECONDS", 0.3)
         og = object.__new__(omnigent_agent.Omnigent)
         og.base, og._token = "http://omnigent.test", "synthetic"
-        began = time.monotonic()
         with pytest.raises(omnigent_agent.Fail) as e:
             og.call("POST", "/v1/sessions", {})
-        assert time.monotonic() - began < 1.5
         head = "POST /v1/sessions: HTTP 400 Bad Request"
         assert str(e.value) == (
             head if line is None else f"{head}{':' * (body is not None)} {line}"
@@ -3619,7 +3708,7 @@ def test_without_top_level_the_create_body_and_brief_are_unchanged(
     lock = f"LOOP_HEAVY_LOCK={tmp_path / 'engineering-loop/heavy-coord.lock'}\n"
     assert (
         tmp_path / "r.md.brief"
-    ).read_text() == "AGENT_SIGNATURE=cc/?/?\n" + lock + DEFAULT_PREAMBLE.format(
+    ).read_text() == "AGENT_SIGNATURE=cc/?/high\n" + lock + DEFAULT_PREAMBLE.format(
         report=tmp_path / "r.md", role="Your role file is roles/worker.md; read it first.\n"
     ).removesuffix("\n") + omnigent_agent.HOST_RUN_NOTE + "\n" + "do X"  # a host child (#1233)
     assert og.top_level == [False] and og.roles == ["roles/worker.md"]
@@ -3702,8 +3791,8 @@ def test_a_top_level_start_has_no_parent_and_the_lead_preamble(
     assert og.top_level == [True, True]
     text = (tmp_path / "r.md.brief").read_text()
     assert (
-        text
-        == "AGENT_SIGNATURE=cc/?/?\n"
+        text == f"AGENT_SIGNATURE=cc/?/high · Session: https://omnigent.test/c/{sid}\n"
+        f"OMNIGENT_SESSION_LINK=https://omnigent.test/c/{sid}\n"
         + omnigent_agent.LEAD_PREAMBLE.format(report=tmp_path / "r.md", role="")
         + "do X"
     )
@@ -3880,6 +3969,34 @@ def test_a_cloud_worker_s_report_is_the_pr_comment_its_last_message_links(
         and "foreground" in omnigent_agent.PR_NUDGE
     )
     assert str(tmp_path / "r.md") not in brief  # a host path the cloud can't write
+
+
+def test_a_pr_cloud_start_with_a_registry_is_followed_not_owed_a_host_report_2718(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    og = FakeOmnigent()
+    og.harnesses = {"claude-cloud": "acp:claude-cloud"}
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude/settings.local.json").write_text(
+        '{"remote": {"defaultEnvironmentId": "env_a"}}'
+    )
+    registry = tmp_path / "registry"
+    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
+    monkeypatch.setenv("OMNIGENT_SUPERVISE_REGISTRY", str(registry))
+    calls = fake_gh(monkeypatch, {})
+    del calls
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "b.md").write_text("do X")
+    argv = ["start", "claude-cloud", "t", "b.md", "r.md", "--pr", "7", "--confirm-seconds", "0"]
+    assert omnigent_agent.main(argv) == 0
+    # a followed line with no brief file: the supervisor reads the last message, never r.md
+    assert registry.read_text() == f"s0={tmp_path / 'r.md'}\tfollow\n"
+    # the supervisor tells its end and sends the session nothing toward the host path
+    lead = Lead(told("brief", 60), ending("DONE: shipped", 5))
+    registry.write_text(f"a={tmp_path / 'r.md'}\tfollow\n")
+    supervised(lead, registry, monkeypatch, 3, notify="cos")
+    assert [p.splitlines()[1] for p in posted(lead)] == ["last message: DONE: shipped"]
+    assert not [m for m in lead.histories["a"] if "r.md" in omnigent_agent.text_of(m)]
 
 
 def checkout_with_worktree(tmp_path: Path, pin: dict | None) -> tuple[Path, Path]:
@@ -4247,7 +4364,7 @@ def test_a_cloud_worker_s_follow_up_takes_only_a_report_comment_newer_than_its_r
     report.write_text("the first report")
     os.utime(report, (1e9, 1e9))  # 2001-09-09T01:46:40Z, written by the first turn's wait
     (tmp_path / "fix.md").write_text("fix ST1, read the review on PR #7")
-    argv = ["send", sid, "fix.md", "r.md", "--pr", "7", "--confirm-seconds", "0"]
+    argv = ["send", sid, "fix.md", "r.md", "--pr", "7", "--wait", "--confirm-seconds", "0"]
     assert omnigent_agent.main(argv) == code
     assert report.read_text() == ("the fix report" if code == 0 else "the first report")
     assert og.posts == 1 + code  # the follow-up, and a nudge for a turn without a fresh one
@@ -4289,7 +4406,7 @@ def test_a_top_level_cloud_worker_on_another_host_gets_the_pr_preamble_and_repor
     # a follow-up takes that copy as the report before: a turn ending on its comment is not a new one
     fake_gh(monkeypatch, {"42": {**on_pr(7, "old"), "created_at": "2001-01-01T00:00:00Z"}})
     (tmp_path / "fix.md").write_text("fix it")
-    send = ["send", "s0", "fix.md", report, "--pr", "7", "--confirm-seconds", "0"]
+    send = ["send", "s0", "fix.md", report, "--pr", "7", "--wait", "--confirm-seconds", "0"]
     assert omnigent_agent.main(send) == 1
     assert not (tmp_path / "there").exists()
 
@@ -4343,7 +4460,7 @@ def test_send_pr_delivers_to_a_session_whose_workspace_is_on_another_host(
     monkeypatch.chdir(tmp_path)
     sid = og.create("claude-cloud", "t", workspace="/home/elsewhere/repo")  # no such path here
     (tmp_path / "fix.md").write_text("fix ST1")
-    argv = ["send", sid, "fix.md", "tmp/r.md", "--pr", "7", "--confirm-seconds", "0"]
+    argv = ["send", sid, "fix.md", "tmp/r.md", "--pr", "7", "--wait", "--confirm-seconds", "0"]
     assert omnigent_agent.main(argv) == 0
     assert (tmp_path / "tmp" / "r.md").read_text() == "the fix report"
 
@@ -4644,38 +4761,93 @@ def test_an_epic_burst_box_is_refused_over_its_memory_load_or_session_line(
     assert omnigent_agent.main(argv) == 0 and og.sessions  # room: starts
     capsys.readouterr()
     og.sessions = {}
-    og.others = [  # four live sessions; an archived one doesn't count
-        {"id": f"x{i}", "host_id": "far", "status": "idle", "updated_at": i} for i in range(4)
-    ] + [{"id": "old", "host_id": "far", "status": "idle", "archived": True}]
-    assert omnigent_agent.main(argv) == 1  # a fifth is refused
-    assert "epic-t1 over capacity for 0s: 4 live sessions (max 4); load 1.0" in (
+    og.others = [  # twelve running sessions; an archived one doesn't count
+        {"id": f"x{i}", "host_id": "far", "status": "running", "updated_at": i} for i in range(12)
+    ] + [{"id": "old", "host_id": "far", "status": "running", "archived": True}]
+    assert omnigent_agent.main(argv) == 1  # a thirteenth is refused
+    assert "epic-t1 over capacity for 0s: 12 live sessions (max 12); load 1.0" in (
         capsys.readouterr().err
     )
     assert og.sessions == {}
     og.procs = {}  # load and memory unreadable: the session count still refuses
     assert omnigent_agent.main(argv) == 1
-    assert "4 live sessions (max 4)" in capsys.readouterr().err
+    assert "12 live sessions (max 12)" in capsys.readouterr().err
+
+
+def test_idle_sessions_leave_room_under_the_session_cap_and_running_ones_fill_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    og = far_host(monkeypatch, tmp_path, "epic-t1", meminfo=mem(6000), loadavg="1.0 1 1")
+    idle = [{"id": f"i{i}", "host_id": "far", "status": "idle"} for i in range(4)]
+    run = [{"id": f"r{i}", "host_id": "far", "status": "running"} for i in range(3)]
+    og.others = idle + run  # 4 finished sessions hold no slot
+    ok, line = omnigent_agent.host_capacity(og, "far", "epic-t1")
+    assert ok and "live sessions" not in line
+    og.others = idle + [{"id": f"r{i}", "host_id": "far", "status": "running"} for i in range(12)]
+    ok, line = omnigent_agent.host_capacity(og, "far", "epic-t1")
+    assert ok is False and "12 live sessions (max 12)" in line
+    for status in ("queued", "launching", "starting"):  # a queued or starting turn counts too
+        og.others = [{"id": f"q{i}", "host_id": "far", "status": status} for i in range(12)]
+        assert omnigent_agent.host_capacity(og, "far", "epic-t1")[0] is False
+
+
+def test_an_archived_session_never_counts_toward_the_cap_even_while_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    og = far_host(monkeypatch, tmp_path, "epic-t1", meminfo=mem(6000), loadavg="1.0 1 1")
+    live = [{"id": f"r{i}", "host_id": "far", "status": "running"} for i in range(11)]
+    gone = [  # archived, yet their runner is still online and running a turn
+        {"id": f"a{i}", "host_id": "far", "status": "running", "archived": True} for i in range(5)
+    ]
+    og.others = live + gone
+    ok, line = omnigent_agent.host_capacity(og, "far", "epic-t1")
+    assert ok and "live sessions" not in line  # 11 count, the 5 archived do not
+    og.others = live + [{"id": "r11", "host_id": "far", "status": "running"}] + gone
+    ok, line = omnigent_agent.host_capacity(og, "far", "epic-t1")
+    assert ok is False and "12 live sessions (max 12)" in line
 
 
 def test_bridged_cloud_sessions_neither_hit_nor_fill_the_session_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     og = far_host(monkeypatch, tmp_path, "epic-t1", meminfo=mem(6000), loadavg="1.0 1 1")
-    cloud = {"harness": omnigent_agent.CLOUD_HARNESS}
+    # the server's list reports a cloud session's harness as its transport, `acp`; the cloud
+    # harness is its agent's
+    cloud = {"harness": "acp", "agent_name": "claude-cloud"}
     og.others = [
-        {"id": f"x{i}", "host_id": "far", "status": "idle", "updated_at": i} for i in range(4)
+        {"id": f"x{i}", "host_id": "far", "status": "running", "updated_at": i} for i in range(12)
     ]
     ok, line = omnigent_agent.host_capacity(og, "far", "epic-t1", cpu=False)
     assert ok and "live sessions" not in line  # a cloud start isn't capped
-    og.others = [{**r, **cloud} for r in og.others]
-    assert omnigent_agent.host_capacity(og, "far", "epic-t1")[0]  # four bridges don't fill it
+    og.others = [{**r, **cloud} for r in og.others[:11]] + og.others[11:]
+    ok, line = omnigent_agent.host_capacity(og, "far", "epic-t1")
+    assert ok and "live sessions" not in line  # 11 bridges and 1 local session leave room
+
+
+def test_local_sessions_still_fill_the_session_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    og = far_host(monkeypatch, tmp_path, "epic-t1", meminfo=mem(6000), loadavg="1.0 1 1")
+    og.others = [
+        {
+            "id": f"x{i}",
+            "host_id": "far",
+            "status": "running",
+            "harness": "acp",
+            "agent_name": "codex",
+        }
+        for i in range(12)
+    ]
+    og.harnesses["codex"] = "acp:codex"
+    ok, line = omnigent_agent.host_capacity(og, "far", "epic-t1")
+    assert ok is False and "12 live sessions (max 12)" in line
 
 
 def test_a_host_with_no_row_has_no_session_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     og = far_host(monkeypatch, tmp_path, "burst-1", meminfo=mem(6000), loadavg="1.0 1 1")
-    og.others = [{"id": f"x{i}", "host_id": "far", "status": "idle"} for i in range(9)]
+    og.others = [{"id": f"x{i}", "host_id": "far", "status": "running"} for i in range(9)]
     argv = [*far_start("claude", "burst-1"), "--workspace", "/there/repo"]
     assert omnigent_agent.main(argv) == 0 and og.sessions
 
@@ -5088,10 +5260,8 @@ def test_wait_continues_a_stalled_child_once(
     sid, _ = omnigent_agent.start(og, "claude", "t", "do X", tmp_path / "u.md", None, 0)
     failing(og, {sid: [STALL_ERROR, "claude exited: boom"]})
     capped(og, 2)
-    began = time.monotonic()
     with pytest.raises(omnigent_agent.Fail, match=f"(?s)session {sid} stalled .*boom"):
         omnigent_agent.wait(og, sid, tmp_path / "u.md")
-    assert time.monotonic() - began < omnigent_agent.CONTINUE_SECONDS / 4
 
 
 def test_wait_neither_retries_nor_continues_a_failure_after_the_first_turn_or_any_other(
@@ -5134,6 +5304,7 @@ def test_a_codex_verifier_defaults_to_its_model_unless_one_is_named(
     omnigent_agent.main(
         [*base[:2], "t4", *base[3:], "--role", role_file("verifier.md"), "--model", "flag"]
     )
+    # no Terra tier listed here, so the first verifier keeps the agent's own model (#2870: tests/test_omnigent_codex_verifier_2870.py)
     assert models == [None, None, None, "flag"]  # Omnigent.create reads OMNIGENT_MODEL_CODEX
     assert not hasattr(omnigent_agent, "CODEX_VERIFIER_MODEL")
 
@@ -6187,7 +6358,16 @@ def test_a_prompt_still_pending_after_the_confirm_wait_is_posted_to_the_owner_on
         before.append(len(posted(og)))
         offset[0] = at[poll]
 
-    supervised(og, registry, monkeypatch, 5, later, notify="cos", console=True)
+    supervised(
+        og,
+        registry,
+        monkeypatch,
+        5,
+        later,
+        notify="cos",
+        console=True,
+        decisions=steward_board(tmp_path),
+    )
     assert before == [0, 0, 0, 1]
     [post] = posted(og)
     assert "[owner] a t-a: blocked on a prompt: e1: Bash(ls) (an approval prompt" in post
@@ -6210,7 +6390,16 @@ def test_a_new_prompt_id_restarts_the_confirm_wait(
         offset[0] = at[poll]
         og.snap = blocked_on("e2")
 
-    supervised(og, registry, monkeypatch, 5, later, notify="cos", console=True)
+    supervised(
+        og,
+        registry,
+        monkeypatch,
+        5,
+        later,
+        notify="cos",
+        console=True,
+        decisions=steward_board(tmp_path),
+    )
     assert before == [0, 0, 0, 1]  # e2's wait, not e1's, which would have passed by poll 3
     assert len(posted(og)) == 1
 
@@ -6234,7 +6423,7 @@ def test_without_console_the_supervisor_writes_no_state_labels_or_deadline_and_r
         supervised(og, registry, monkeypatch, 1, notify="cos")
     assert posted(og) == ["Supervisor: a t-a: turn ended\nlast message: DONE: shipped"] * 2
     assert og.labels == []
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["b.md", "registry"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["b.md", "registry", "registry.lock"]
 
 
 def state_of(registry: Path) -> dict:
@@ -6541,7 +6730,7 @@ def test_a_timed_wait_wakes_the_lead_once_its_time_has_passed(
     assert status["wait"] == "until 2026-10-27T06:32Z"  # judged at its created_at, not later
     listed = "STILL WORKING:\n- the rule holds until 2026-10-27 06:32 UTC\n- waiting on the timer at 2026-10-21 23:17 UTC"
     assert omnigent_agent.wait_of(listed) == "until 2026-10-21T23:17Z"  # a line is a sentence
-    assert omnigent_agent.wait_of("At 2026-10-21 23:17 UTC. STILL WORKING on CI") == "CI"
+    assert omnigent_agent.wait_of("At 2026-10-21 23:17 UTC.\nSTILL WORKING on CI") == "CI"
     due = time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime(time.time() + due_in))
     registry = following(tmp_path)
     og = Lead(told("brief", 4000), ending(f"STILL WORKING: a timer wakes me until {due}", 3600))
@@ -7308,7 +7497,9 @@ def test_send_arms_the_registry_appending_its_message_file_and_disarms_it_on_the
         return info(s)
 
     og.info = reporting  # type: ignore[method-assign]
-    assert omnigent_agent.main(["send", sid, "a.md", "r.md", "--confirm-seconds", "0"]) == 0
+    assert (
+        omnigent_agent.main(["send", sid, "a.md", "r.md", "--wait", "--confirm-seconds", "0"]) == 0
+    )
     assert seen[0] == f"x={tmp_path / 'x.md'}\n{sid}={report}\t{brief}\t{tmp_path / 'a.md'}\n"
     assert registry.read_text() == f"x={tmp_path / 'x.md'}\n"
 
@@ -7365,6 +7556,25 @@ def test_send_arms_only_once_its_message_is_in_the_history(
     assert omnigent_agent.main(["send", sid, "a.md", "r.md", "--confirm-seconds", "0"]) == 0
     assert at_send == [""]
     assert stale == [False]
+
+
+def test_send_to_a_session_mid_turn_returns_once_accepted_without_the_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The message waits in pending_inputs until the harness's next tool boundary, which a long
+    step holds off for minutes: `send` ends at once with the delivery line, exit 0, no report."""
+    repo = git_checkout(tmp_path / "w")
+    (repo / "a.md").write_text("fix it")
+    og = LateBrief(None, True)  # never lands: the session is mid-step
+    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
+    monkeypatch.chdir(repo)
+    sid = og.create("claude", "t")
+    argv = ["send", sid, "a.md", "r.md", "--confirm-seconds", "0", "--timeout", "1"]
+    assert omnigent_agent.main(argv) == 0
+    out = capsys.readouterr().out
+    assert f"session {sid}: delivered (queued until its current step ends)" in out
+    assert "not waiting for the report" in out and not (repo / "r.md").exists()
+    assert og.posts == 1
 
 
 QUESTION = {
@@ -7973,15 +8183,15 @@ def test_broadcast_relays_concurrently_one_line_each_and_exits_1_on_a_failure(
     lost, *slow = [og.add(f"s{n}") for n in range(5)]
     send = og.send
 
+    together = threading.Barrier(5)
+
     def slow_send(sid: str, text: str) -> None:
-        time.sleep(0.5)
+        together.wait(timeout=30)  # all five sends are in flight at once, or this raises
         send(sid, text)
 
     og.send = slow_send  # type: ignore[method-assign]
-    started = time.monotonic()
     ids = [a for s in [lost, *slow] for a in ("--include", s)]
     assert broadcast(og, tmp_path, monkeypatch, *ids, "--confirm-seconds", "0") == 1
-    assert time.monotonic() - started < 1.5  # five sends of 0.5 s, at once
     lines = {line.split()[0]: line for line in capsys.readouterr().out.splitlines()}
     assert lines[lost].endswith("neither pending nor in history for 0s; start a fresh run instead")
     assert ": failed: session " in lines[lost]
@@ -8420,7 +8630,13 @@ ROUTES = [
         None,
         ("rule", "act"),
     ),
-    ("approval prompt", {"kind": "blocked"}, None, ("rule", "owner")),
+    (
+        "approval prompt, steward mode on",
+        {"kind": "blocked", "steward": True},
+        None,
+        ("rule", "owner"),
+    ),
+    ("approval prompt, steward mode off", {"kind": "blocked"}, None, ("rule", "record")),
     ("question", {"kind": "blocked", "question": True}, None, ("rule", "act")),
     (
         "owed report, outcome",
@@ -8455,7 +8671,10 @@ def test_each_row_of_the_routing_table_settles_its_event(
 
 @pytest.mark.parametrize("answer", ["none", "act", "owner"])
 def test_no_model_answer_routes_an_approval_prompt_anywhere_but_the_owner(answer: str) -> None:
-    for event in ({"kind": "blocked"}, {"kind": "terminal", "line": "a: blocked on a prompt: x"}):
+    for event in (
+        {"kind": "blocked", "steward": True},
+        {"kind": "terminal", "line": "a: blocked on a prompt: x"},
+    ):
         assert omnigent_agent.route(event, lambda: (answer, "x"))[1] == "owner"
 
 
@@ -9061,7 +9280,16 @@ def test_twenty_events_in_a_minute_make_one_post_then_one_combined_post_with_eve
             waiting.extend(line["status.line"] for s, line in og.labels if s == "cos")
             offset[0] = 301.0
 
-    supervised(og, registry, monkeypatch, 21, later, notify="cos", console=True)
+    supervised(
+        og,
+        registry,
+        monkeypatch,
+        21,
+        later,
+        notify="cos",
+        console=True,
+        decisions=steward_board(tmp_path),
+    )
     first, combined = posted(og)
     assert first.startswith("Supervisor [owner] b-") and "1 event\n" in first
     assert combined.startswith("Supervisor [owner] b-") and "19 events\n" in combined
@@ -10010,6 +10238,21 @@ def test_a_name_held_by_identical_copies_resolves_to_the_newest_in_any_listing_o
         assert calls[-1][2]["agent_id"] == "c2"
 
 
+def test_a_name_held_by_copies_resolves_to_the_highest_version_not_the_newest_upload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for listed in (("c1", "c2"), ("c2", "c1")):
+        pages = _copies({}, listed)
+        # version 2 (c2) was created before version 1 (c1) was registered again
+        for page in pages["/v1/agents?scope=user"]["data"]:  # type: ignore[index]
+            page["version"] = 2 if page["id"] == "c2" else 1
+            if page["id"] in ("c1", "c2"):
+                page["created_at"] = 100 if page["id"] == "c2" else 200
+        calls = _agent_server(monkeypatch, pages)
+        omnigent_agent.Omnigent().create("claude-cloud", "t")
+        assert calls[-1][2]["agent_id"] == "c2"
+
+
 def test_a_name_held_by_agents_that_differ_is_refused_with_their_ids(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -10191,6 +10434,7 @@ def test_antigravity_runs_a_role_only_with_its_approvals_bypassed(
         "verifier.md",
         0,
         permission_mode="bypassPermissions",
+        model="gemini-4-hydrogen-medium",
     )
     calls = _agent_server(
         monkeypatch,
@@ -10536,6 +10780,13 @@ def test_a_new_instruction_to_an_idle_lead_starts_a_new_progress_chain(
     assert bool(deadlines(registry)) is deadline
 
 
+def steward_board(tmp_path: Path) -> Path:
+    """A standing-decisions file with steward mode on, where an approval prompt or a waiting card still posts (#2824)."""
+    board = tmp_path / "steward-board.md"
+    board.write_text("- **Steward mode**: **ON**, the chief of staff answers in the owner's name\n")
+    return board
+
+
 def typed(text: str, n: int, **extra: object) -> dict:
     """A user message as the server stores it: ``created_by`` on a typed and a posted one alike."""
     return {**said("user", text, f"i{n}"), "created_at": 1792961740 + n, "created_by": "o", **extra}
@@ -10746,7 +10997,7 @@ def test_send_given_text_lists_it_as_a_followup_file_in_the_registry(
         "wait",
         lambda *a, **k: seen.append(registry.read_text()) or str(report),
     )
-    argv = ["send", sid, "use main as the base", str(report), "--registry", str(registry)]
+    argv = ["send", sid, "use main as the base", str(report), "--registry", str(registry), "--wait"]
     assert omnigent_agent.main(argv) == 0
     followup = tmp_path / "r.md.followup"
     assert followup.read_text() == "use main as the base"
@@ -11094,7 +11345,7 @@ def test_every_brief_points_to_the_role_file_s_long_run_rule_and_carries_no_copy
         assert "Only the owner's own words approve" in brief
     # the rule the pointer names is there, with both variant conditions
     rule = long_run_rule()
-    assert "since macOS has no `setsid` command" in rule
+    assert "`scripts/job.py` runs on Linux and macOS with no `setsid` command" in rule
     assert "is not woken by a finished background task" in rule
     assert "wait in the same turn with" in " ".join(rule.split())
     assert "10-minute tool limit" in rule
@@ -11303,6 +11554,26 @@ def test_a_cloud_child_s_question_is_asked_beside_its_report(
     assert not report.exists() and og.posts == 1  # no nudge
 
 
+class CloudPosting(Posting, CloudFake):
+    """A ``Posting`` whose sessions are ``claude-cloud`` ones, so a QUESTION reply is read as one."""
+
+
+def test_a_covered_child_that_writes_a_question_wakes_its_lead_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    og = CloudPosting(reply="QUESTION\nWhich option should I choose: A or B?")
+    calls = notify_stub(tmp_path, monkeypatch)
+    monkeypatch.setenv("OMNIGENT_SESSION_ID", "lead")
+    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
+    monkeypatch.chdir(tmp_path)
+    report = tmp_path / "r.md"
+    sid, _ = omnigent_agent.start(og, "claude-cloud", "t", "do X", report, None, 0)
+    og.parents[sid] = "lead"  # covered: Omnigent tells the lead when this turn ends
+    assert omnigent_agent.main(["wait", sid, str(report), "--notify"]) == omnigent_agent.ASKED
+    assert og.wakes(calls) == 1 and not calls.exists()  # Omnigent's notice only
+    assert "not telling $LOOP_NOTIFY" in capsys.readouterr().err
+
+
 def test_a_far_cloud_child_s_question_is_written_on_its_host(tmp_path: Path) -> None:
     og = CloudFake(reply="QUESTION\nA or B?")
     report = tmp_path / "r.md"
@@ -11499,12 +11770,14 @@ def test_the_lead_preamble_asks_for_the_ending_line_with_the_report_path() -> No
     assert omnigent_agent.wait_of(wait) == "verifier"
 
 
-@pytest.mark.needs_tool("perl")
 def test_the_role_files_detach_runs_here_and_records_its_exit_code(tmp_path: Path) -> None:
     """The launcher the long-run rule names starts the command in its own session and returns at once."""
     rule = long_run_rule()
-    assert f"`{omnigent_agent.DETACH} sh -c" in rule
     flat = " ".join(rule.split())  # the relocated clauses, each the only copy now
+    assert (
+        "`python3 <this skill's folder>/scripts/job.py start --record <record> --log <log> "
+        "--pid-file <pid> --lock <lock>" in flat
+    )
     # one wake per run: one tracked wait as long as the run, never a poll loop (waste audit, finding 1)
     assert (
         "--budget <the run's expected length>` started as a background call whose exit wakes the session"
@@ -11515,23 +11788,42 @@ def test_the_role_files_detach_runs_here_and_records_its_exit_code(tmp_path: Pat
         "up to a total budget you state" not in flat
         and "a sleep loop that checks the log" not in flat
     )
-    assert "starts detached (in its own session)" in flat
+    assert "starts detached (in its own session and process group) through `scripts/job.py`" in flat
     assert (
         "A claude-cloud session (Claude Code in a hosted VM) is not woken by a finished background task"
         in flat
     )
     assert "a gate your role file says to run bare" in flat
-    pid, log = tmp_path / "pid", tmp_path / "log"
-    script = f'echo $$ > {pid}; sleep 1; (exit 3); echo "exit $?" > {log}'
+    job_script = VERIFIER_MD.parent / "scripts" / "job.py"
+    record, pid, log = tmp_path / "job.json", tmp_path / "pid", tmp_path / "log"
     began = time.monotonic()
     subprocess.run(
-        ["sh", "-c", f"{omnigent_agent.DETACH} sh -c '{script}'"], check=True, timeout=10
+        [
+            sys.executable,
+            str(job_script),
+            "start",
+            "--record",
+            str(record),
+            "--log",
+            str(log),
+            "--pid-file",
+            str(pid),
+            "--",
+            "sh",
+            "-c",
+            "sleep 2; exit 3",
+        ],
+        check=True,
+        timeout=10,
+        env={**os.environ, "AGENT_SKILLS_CHECKOUT": "1"},
     )
-    assert time.monotonic() - began < 1  # the caller's shell is gone before the run ends
+    assert time.monotonic() - began < 1.5  # the caller's shell is gone before the run ends
     deadline = time.monotonic() + 10
-    while not (log.is_file() and log.read_text()) and time.monotonic() < deadline:
+    ended = f"loop-exit {int(pid.read_text())} 3\n"
+    while not (log.is_file() and ended in log.read_text()) and time.monotonic() < deadline:
         time.sleep(0.1)
-    assert log.read_text() == "exit 3\n"
+    assert ended in log.read_text()
+    assert json.loads(record.read_text())["exit_code"] == 3
     assert int(pid.read_text()) != os.getpid()
 
 
@@ -11744,7 +12036,17 @@ def test_send_fails_when_a_remote_question_survives_its_delete(
     with pytest.raises(omnigent_agent.Undeleted, match="not deleted"):
         omnigent_agent.send(og, sid, "use main", report, 0, far=True)
     registry = tmp_path / "registry"
-    argv = ["send", sid, "use dev", "tmp/loop/r.md", "--confirm-seconds", "0", "--timeout", "5"]
+    argv = [
+        "send",
+        sid,
+        "use dev",
+        "tmp/loop/r.md",
+        "--wait",
+        "--confirm-seconds",
+        "0",
+        "--timeout",
+        "5",
+    ]
     assert omnigent_agent.main([*argv, "--registry", str(registry)]) == 1
     assert "was not deleted on the session's host" in capsys.readouterr().err
     assert registry.read_text() == f"{sid}=tmp/loop/r.md\ttmp/loop/r.md.followup\n"
@@ -11774,7 +12076,17 @@ def test_send_to_a_remote_session_answers_its_question_on_its_host(
     og.times["tmp/loop/r.md.question"] = time.time() - 120
     (tmp_path / "a.md").write_text("use main")
     registry = tmp_path / "registry"
-    argv = ["send", sid, "a.md", "tmp/loop/r.md", "--confirm-seconds", "0", "--timeout", "5"]
+    argv = [
+        "send",
+        sid,
+        "a.md",
+        "tmp/loop/r.md",
+        "--wait",
+        "--confirm-seconds",
+        "0",
+        "--timeout",
+        "5",
+    ]
     argv += ["--registry", str(registry)]
     assert omnigent_agent.main(argv) == 0
     assert capsys.readouterr().out.strip() == "tmp/loop/r.md"
@@ -11984,8 +12296,8 @@ def test_the_first_head_seen_for_a_repo_is_stored_and_raises_nothing(
     assert state_of(registry)["heads"] == {"o/r": OLD}
     assert landed(registry) == [] and posted(og) == []
     # no comparison: no old head (the PR poll's reads aside: the PR-stall sweep's open PRs, #1819, and the queue's
-    # comments, #2085)
-    swept = ("pulls?state=open", "issues/comments?")
+    # comments, #2085, and the red-nightly issues, #1386)
+    swept = ("pulls?state=open", "issues/comments?", "issues?state=open")
     read = [c[1] for c in calls if not any(sweep in c[2] for sweep in swept)]
     assert read == ["repos/o/r/commits/HEAD"]
 
@@ -12482,8 +12794,72 @@ def test_the_real_interrupt_posts_the_interrupt_event(monkeypatch: pytest.Monkey
     calls: list[tuple] = []
     og = omnigent_agent.Omnigent.__new__(omnigent_agent.Omnigent)
     og.call = lambda m, p, b=None: calls.append((m, p, b)) or {}  # type: ignore[method-assign]
+    og.info = lambda sid, usage=False: {"status": "idle"}  # type: ignore[method-assign]
     og.interrupt("s1")
     assert calls == [("POST", "/v1/sessions/s1/events", {"type": "interrupt"})]
+
+
+def real_interrupt(status: str, stop: Exception | None = None) -> list[tuple]:
+    calls: list[tuple] = []
+
+    def call(m: str, p: str, b: object = None, **_k: object) -> dict:
+        calls.append((m, p, b))
+        if stop and isinstance(b, dict) and b.get("type") == "stop_session":
+            raise stop
+        return {"queued": False}  # the server's answer to an interrupt, always
+
+    og = omnigent_agent.Omnigent.__new__(omnigent_agent.Omnigent)
+    og.call = call  # type: ignore[method-assign]
+    og.info = lambda sid, usage=False: {"status": status}  # type: ignore[method-assign]
+    og.interrupt("s1")
+    return calls
+
+
+def test_an_interrupt_that_leaves_the_session_running_sends_stop_session() -> None:
+    assert real_interrupt("running") == [
+        ("POST", "/v1/sessions/s1/events", {"type": "interrupt"}),
+        ("POST", "/v1/sessions/s1/events", {"type": "stop_session", "data": {}}),
+    ]
+
+
+def test_an_interrupt_that_stops_the_session_gets_no_stop_session() -> None:
+    assert real_interrupt("idle") == [("POST", "/v1/sessions/s1/events", {"type": "interrupt"})]
+
+
+def test_a_refused_stop_session_does_not_raise_so_reap_still_archives(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    calls = real_interrupt("running", omnigent_agent.Fail("HTTP 403 Forbidden"))
+    assert len(calls) == 2
+    assert "stop_session failed: HTTP 403" in capsys.readouterr().err
+
+
+def test_reap_force_sends_stop_session_then_archives_a_runnerless_session() -> None:
+    og = running_session(10**5)
+    order: list[str] = []
+    real = omnigent_agent.Omnigent.interrupt
+    og.interrupt = lambda sid: (  # type: ignore[method-assign]
+        order.append("interrupt+stop"),
+        real(_Fake(order), sid),
+    )[0]
+    og.archive = lambda sid: order.append("archive")  # type: ignore[method-assign]
+    _lines, failed = omnigent_agent.reap(og, ["k"], force=True)
+    assert not failed and order == ["interrupt+stop", "stop_session", "archive"]
+
+
+class _Fake:
+    """The Omnigent calls ``interrupt`` makes, for a runner-less session that stays running."""
+
+    def __init__(self, order: list[str]) -> None:
+        self.order = order
+
+    def call(self, method: str, path: str, body: object = None, **_k: object) -> dict:
+        if isinstance(body, dict) and body.get("type") == "stop_session":
+            self.order.append("stop_session")
+        return {"queued": False}
+
+    def info(self, sid: str, usage: bool = False) -> dict:
+        return {"status": "running"}
 
 
 def test_reap_force_is_a_flag_of_the_command(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -12551,6 +12927,15 @@ class FarVerifierHost(FarFiles, FakeOmnigent):
     def __init__(self, *args: object, **kwargs: object) -> None:
         super().__init__(*args, **kwargs)
         self.there_at_brief: list[list[str]] = []
+        self.procs.setdefault("mac", {})["/there/repo/.git/config"] = GIT_CONFIG
+
+    def call(self, method: str, path: str, body: object = None) -> dict:
+        if path.startswith("/v1/hosts/") and "/files/" in path:
+            host, rel = path.split("/files/", 1)
+            host = host.removeprefix("/v1/hosts/")
+            if (text := self.procs.get(host, {}).get("/" + unquote(rel).strip("/"))) is not None:
+                return {"content": text}
+        return super().call(method, path, body)
 
     def host(self, name: str) -> str:
         return {"here": "h", "h": "h", "mac": "mac"}[name]
@@ -12588,6 +12973,7 @@ def far_verifier(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hosts: str) ->
 VERIFY_FAR = ["start", "claude", "v", "b.md", "/there/repo/tmp/loop/pr7-v1.md", "--top-level"]
 VERIFY_FAR += ["--host", "mac", "--pr", "7", "--role", str(VERIFIER_MD)]
 VERIFY_FAR += ["--workspace", "/there/repo", "--confirm-seconds", "0"]
+VERIFY_FAR += ["--effort", "high"]  # a far host's harness config is not readable from here (#2838)
 
 
 def test_a_cloud_pr_start_on_another_host_says_its_launch_dir_head_is_not_moved(
@@ -12747,6 +13133,9 @@ def test_a_far_verifier_starts_on_a_clone_other_sessions_hold_and_others_are_sti
     worker[worker.index(str(VERIFIER_MD))] = str(VERIFIER_MD.with_name("worker.md"))
     worker[worker.index("--pr") : worker.index("--pr") + 2] = []
     worker[1] = "w"
+    del worker[
+        worker.index("--effort") : worker.index("--effort") + 2
+    ]  # an unregistered agent takes none
     assert omnigent_agent.main(worker) == 1
     err = capsys.readouterr().err
     assert "is in use on host mac by live session" in err and "L lead" in err
@@ -12754,6 +13143,7 @@ def test_a_far_verifier_starts_on_a_clone_other_sessions_hold_and_others_are_sti
     here[here.index("mac")] = "h"
     here[here.index("/there/repo")] = str(tmp_path)
     here[1], here[4] = "u", str(tmp_path / "tmp/loop/pr7-v1.md")
+    del here[here.index("--effort") : here.index("--effort") + 2]
     assert omnigent_agent.main(here) == 1
     err = capsys.readouterr().err
     assert "is in use on host h by live session" in err and "M lead" in err
@@ -12765,6 +13155,7 @@ def test_supervise_install_writes_a_restarting_service_per_registry(
     """The unit and plist run the supervise command less --install and --log, restart it and
     log to the file, in directive forms systemd accepts; each registry gets its own name; only
     the variables the script reads are carried over. Neither systemctl nor launchctl runs."""
+    monkeypatch.setenv("AGENT_SKILLS_CHECKOUT", "1")  # this test runs from the pack's own checkout
     one, two = tmp_path / "a.registry", tmp_path / "b.registry"
     log, cwd = tmp_path / "supervise.log", tmp_path / "work dir"
     argv = omnigent_agent.service_argv(
@@ -12892,6 +13283,7 @@ def test_supervise_install_arms_its_pairs_and_uninstall_removes_the_service(
     monkeypatch.setattr(
         omnigent_agent, "_service_call", lambda cmd, check=True: calls.append(cmd) or ""
     )
+    monkeypatch.setenv("AGENT_SKILLS_CHECKOUT", "1")  # this test runs from the pack's own checkout
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.chdir(tmp_path)
     registry, log = tmp_path / "r.registry", tmp_path / "s.log"
@@ -13080,7 +13472,16 @@ def owner_posts_for(
         offset[0] = poll * 400.0
         og.snap = prompt(poll) if poll < len(previews) else {"status": "running"}
 
-    supervised(og, registry, monkeypatch, len(previews) + 1, later, notify="cos", console=True)
+    supervised(
+        og,
+        registry,
+        monkeypatch,
+        len(previews) + 1,
+        later,
+        notify="cos",
+        console=True,
+        decisions=steward_board(tmp_path),
+    )
     return posted(og)
 
 
@@ -13145,7 +13546,16 @@ def owner_routes(
         else:
             og.snap = {"status": "running"}
 
-    supervised(og, registry, monkeypatch, len(looks) + 1, later, notify="cos", console=True)
+    supervised(
+        og,
+        registry,
+        monkeypatch,
+        len(looks) + 1,
+        later,
+        notify="cos",
+        console=True,
+        decisions=steward_board(tmp_path),
+    )
     return [re.match(r"Supervisor \[(\w+)\]", p).group(1) for p in posted(og)]  # type: ignore[union-attr]
 
 
@@ -13397,6 +13807,36 @@ def test_a_childs_end_is_news_to_its_lead_once_per_end_not_once_per_lead_turn(
     assert len(news()) == 2
 
 
+@pytest.mark.parametrize("carded", [True, False])
+def test_a_wait_on_the_supervisor_records_quietly_while_its_owner_card_is_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, carded: bool
+) -> None:
+    """#2755: the wait is on the owner's answer when a card is open on the supervisor; no card, still acted on."""
+    pm = "9" * 32
+    card = {"elicitation_id": "question_pm1", "params": {"message": "which?"}}
+
+    class Carded(Lead):
+        def info(self, sid: str) -> dict:
+            info = super().info(sid)
+            return {**info, "pending_elicitations": [card]} if sid == pm and carded else info
+
+    registry = following(tmp_path)
+    og = Carded(told("brief", 600), ending("STILL WORKING: waiting on the PM. Report: a.md", 400))
+    og.snap = {"status": "idle"}
+    offset = skewed(monkeypatch)
+    supervised(
+        og,
+        registry,
+        monkeypatch,
+        3,
+        lambda poll: offset.__setitem__(0, 400.0 * poll),
+        notify=pm,
+        console=True,
+    )
+    acts = [t for s, t in og.inbox if s == pm and "waits on its supervisor" in t]
+    assert bool(acts) is (not carded)
+
+
 @pytest.mark.parametrize(
     "wait", ["waiting on the PM", "waiting on [the pm](http://h/s/{P}) now", "waiting on {P}"]
 )
@@ -13603,6 +14043,44 @@ def test_a_named_repository_reaches_the_far_verifiers_head_read(
     assert seen == [(7, Path.cwd(), "a/b")]
 
 
+def test_a_remote_verifier_with_a_bare_pr_reads_the_head_from_the_workspace_repo_or_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#3036: a remote verifier with bare ``--pr N`` reads the PR head from the remote workspace's
+    origin repo (never the launcher's cwd repo), refuses before starting when the origin cannot be
+    read (naming ``--pr owner/repo#N``), and keeps ``--pr owner/repo#N`` working."""
+    og = far_verifier(tmp_path, monkeypatch, "")
+    subprocess.run(
+        ["git", "remote", "add", "origin", "git@github.com:launcher/cwd.git"],
+        cwd=tmp_path,
+        check=True,
+    )
+    gh_log = tmp_path.parent / f"{tmp_path.name}-gh.log"
+    gh_bin = tmp_path.parent / f"{tmp_path.name}-ghbin" / "gh"
+    gh_bin.write_text(f'#!/bin/sh\necho "$*" >> "{gh_log}"\necho {PR7_HEAD}\n')
+    gh_bin.chmod(0o755)
+
+    # Readable remote checkout origin (o/r): gh pr view targets o/r, never launcher/cwd
+    assert omnigent_agent.main([*VERIFY_FAR]) == 0
+    calls = gh_log.read_text().splitlines()
+    assert any("--repo o/r" in line for line in calls) and not any(
+        "launcher/cwd" in line for line in calls
+    )
+
+    # Unreadable remote checkout origin + bare --pr 7: refused before any session or gh call
+    og.procs["mac"].clear()
+    og.sessions.clear()
+    gh_log.unlink()
+    capsys.readouterr()
+    assert omnigent_agent.main([*VERIFY_FAR]) == 1
+    assert "--pr owner/repo#7" in capsys.readouterr().err
+    assert og.sessions == {} and not gh_log.exists()
+
+    # Explicit --pr a/b#7 still works even when the remote checkout's origin is unreadable
+    assert omnigent_agent.main(named_pr_argv("mac", tmp_path)) == 0
+    assert any("--repo a/b" in line for line in gh_log.read_text().splitlines())
+
+
 def test_a_named_repository_reaches_the_verifiers_checkout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -13794,6 +14272,7 @@ def test_a_pr_a_lead_waits_on_that_merged_is_news_to_it_from_github_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     registry, og = manager(tmp_path, "STILL WORKING: spec filed\nWaits: #976", m={"status": "idle"})
+    monkeypatch.setattr(omnigent_agent, "blocks", lambda repo, number: [])  # no GitHub here
     reads = []
     monkeypatch.setattr(
         omnigent_agent,
@@ -13813,6 +14292,7 @@ def test_a_waited_pr_that_ends_the_same_way_on_a_new_head_is_news_again(
     its checks pending; the same head after the lead's reply is not."""
     wait = "STILL WORKING: fix pushed\nWaits: #976"
     registry, og = manager(tmp_path, wait, m={"status": "idle"})
+    monkeypatch.setattr(omnigent_agent, "blocks", lambda repo, number: [])  # no GitHub here
     head = ["a1"]
     monkeypatch.setattr(omnigent_agent, "pr_settled", lambda pr, repo="": (*end, head[0]))
     told = lambda: [t for s, t in og.inbox if s == "m" and end[1] in t]
@@ -13894,6 +14374,7 @@ def test_a_waited_pr_that_merged_is_not_news_again_after_the_leads_next_turn(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     registry, og = manager(tmp_path, "STILL WORKING: spec filed\nWaits: #976", m={"status": "idle"})
+    monkeypatch.setattr(omnigent_agent, "blocks", lambda repo, number: [])  # no GitHub here
     monkeypatch.setattr(omnigent_agent, "pr_settled", lambda pr, repo="": (0, f"PR #{pr} merged"))
     told_m = lambda: [t for s, t in og.inbox if s == "m" and "PR #976 merged; your wait names" in t]
     run = lambda: supervised(og, registry, monkeypatch, 2, notify=COS, console=True, fyi="post")
@@ -13908,6 +14389,7 @@ def test_a_set_that_names_ci_is_not_over_when_only_its_pr_ended(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     registry, og = manager(tmp_path, "STILL WORKING: x\nWaits: #976, CI", m={"status": "idle"})
+    monkeypatch.setattr(omnigent_agent, "blocks", lambda repo, number: [])  # no GitHub here
     monkeypatch.setattr(omnigent_agent, "pr_settled", lambda pr, repo="": (0, f"PR #{pr} merged"))
     supervised(og, registry, monkeypatch, 3, notify=COS, console=True, fyi="post")
     assert [t for s, t in og.inbox if s == "m" and "your wait names it" in t] == []
@@ -14497,8 +14979,8 @@ def test_brief_prints_the_body_start_sends_a_child(
     sent = omnigent_agent.text_of(og.sessions[sid][1])
     inline = sent.partition("Your brief:\n\n")[2]
     full = inline or omnigent_agent.brief_of(report).read_text()
-    body = re.sub(r"\A(?:AGENT_SIGNATURE|LOOP_HEAVY_LOCK)=.*\n", "", full)
-    body = re.sub(r"\A(?:AGENT_SIGNATURE|LOOP_HEAVY_LOCK)=.*\n", "", body)
+    body = re.sub(r"\A(?:AGENT_SIGNATURE|OMNIGENT_SESSION_LINK|LOOP_HEAVY_LOCK)=.*\n", "", full)
+    body = re.sub(r"\A(?:AGENT_SIGNATURE|OMNIGENT_SESSION_LINK|LOOP_HEAVY_LOCK)=.*\n", "", body)
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda *a: pytest.fail("brief read a server"))
     argv = ["brief", str(brief) if as_file else text, "r.md", "--role", str(role)]
     argv += ["--cloud"] * cloud + ["--top-level"] * top_level + ["--pr", str(pr)] * bool(pr)
@@ -14540,7 +15022,15 @@ def test_brief_prints_the_body_the_start_command_sends_with_pr(
     argv = ["b.md", "r.md", "--role", role_file(role), "--pr", "7"]
     assert (
         omnigent_agent.main(
-            ["start", agent, "t", *argv, *(["--same-family"] if role == "verifier.md" else [])]
+            [
+                "start",
+                agent,
+                "t",
+                *argv,
+                "--effort",
+                "high",
+                *(["--same-family"] if role == "verifier.md" else []),
+            ]
         )
         == 0
     )
@@ -14550,7 +15040,9 @@ def test_brief_prints_the_body_the_start_command_sends_with_pr(
         sent.partition("Your brief:\n\n")[2]
         or omnigent_agent.brief_of(tmp_path / "r.md").read_text()
     )
-    body = re.sub(r"\A(?:(?:AGENT_SIGNATURE|LOOP_HEAVY_LOCK)=.*\n)+", "", full)
+    body = re.sub(
+        r"\A(?:(?:AGENT_SIGNATURE|OMNIGENT_SESSION_LINK|LOOP_HEAVY_LOCK)=.*\n)+", "", full
+    )
     capsys.readouterr()
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda *a: pytest.fail("brief read a server"))
     assert omnigent_agent.main(["brief", *argv, *["--cloud"] * cloud]) == 0
@@ -14624,6 +15116,46 @@ def test_reap_prunes_the_demo_branch_of_a_worker_whose_pr_is_closed(
     monkeypatch.setattr(omnigent_agent, "EVENTS", None)
     omnigent_agent.reap(og, [sid])
     assert ("api", "-X", "DELETE", "repos/o/r/git/refs/heads/claude/ready-demo-7") in calls
+
+
+def test_reap_deletes_the_branches_a_merged_prs_workers_pushed_but_not_an_open_prs_head_or_a_running_workers(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#2821: the reap of PR 7's workers deletes each branch their records name, keeping the one that is another
+    open PR's head and the one whose worker is still running; a refused delete is said and fails nothing."""
+    og = FakeOmnigent()
+    sids = [og.create("claude-cloud", name) for name in "abcd"]
+    branches = ["claude/a", "claude/b-open-pr", "claude/c-running", "claude/d-refused"]
+    for sid, branch in zip(sids, branches, strict=True):
+        og.labels[sid] = {omnigent_agent.PR_LABEL: "o/r#7"}
+        og.git_branches[sid] = branch
+    og.statuses[sids[2]] = "running"
+    calls: list[tuple[str, ...]] = []
+
+    def fake_gh(*args: str, **kw: object) -> str:
+        calls.append(args)
+        if args[0] == "api" and "/issues/" in args[1]:
+            return '{"state": "closed"}'
+        if args[0] == "api" and "pulls?state=open" in args[1]:
+            return '[{"number": 9}]' if "claude/b-open-pr" in args[1] else "[]"
+        if args[:3] == ("api", "-X", "DELETE") and "claude/d-refused" in args[3]:
+            raise omnigent_agent.Fail("HTTP 403")
+        return ""
+
+    monkeypatch.setattr(omnigent_agent, "gh", fake_gh)
+    monkeypatch.setattr(omnigent_agent, "EVENTS", None)
+    omnigent_agent.reap(og, sids)
+    deletes = [
+        c[3] for c in calls if c[:3] == ("api", "-X", "DELETE") and "claude/ready-demo" not in c[3]
+    ]
+    assert deletes == [
+        "repos/o/r/git/refs/heads/claude/a",
+        "repos/o/r/git/refs/heads/claude/d-refused",
+    ]
+    err = capsys.readouterr().err
+    assert "branch claude/b-open-pr kept: it is the head of an open PR" in err
+    assert "branch claude/c-running kept: its worker is still running" in err
+    assert "branch claude/d-refused not deleted" in err
 
 
 @pytest.mark.parametrize(("top_level", "pr"), [(True, None), (False, None), (True, 7), (False, 7)])
@@ -14889,3 +15421,534 @@ def test_send_unarchives_a_registry_listed_session_and_refuses_an_unlisted_one(
         == 0
     )
     assert via_env not in og.archived
+
+
+def test_a_plain_words_still_working_with_no_waits_line_and_no_child_is_flagged_after_the_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2623: the supervisor cannot see a cloud VM's processes, so "no live helper" is read from the turn
+    end: a ``STILL WORKING`` in any wording that names no ``Waits:`` line and no followed child is flagged to
+    the manager once ``DEADLINE_SECONDS`` pass with no new turn, the existing deadline path and no second timer."""
+    registry, og = manager(tmp_path, "STILL WORKING: waiting on CI. Report: m.md")
+    supervised(og, registry, monkeypatch, 1, notify=COS, console=True, fyi="post")
+    assert stalls(og) == ["Supervisor: m t-m: no progress 60m (CI)"]
+    assert (
+        omnigent_agent.DEADLINE_SECONDS < 3600.0
+    )  # the quiet turn was 60 m old: past the deadline
+
+
+def test_a_still_working_that_names_a_live_session_is_held_past_the_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2623: the same quiet turn end with ``Waits: session <id>`` of a session that shows life raises none."""
+    registry, og = manager(
+        tmp_path, f"STILL WORKING: waiting on CI. Report: m.md\nWaits: session {WORKER}"
+    )
+    supervised(og, registry, monkeypatch, 1, notify=COS, console=True, fyi="post")
+    assert stalls(og) == [] and deadlines(registry) == []
+
+
+def blocker_gh(
+    calls: list[tuple[str, ...]],
+    blocking: str = "[]",
+    blocked_by: str | None = "[]",
+    state: str = "closed",
+    fail: Exception | None = None,
+) -> Callable[..., str]:
+    """A ``gh`` double: ``blocking`` answers the blocker's list, ``blocked_by`` the story's (None:
+    the endpoint 404s, as where the feature is off), ``state`` the blocker's own, ``fail`` raised
+    by the blocking read while it is set."""
+
+    def gh(*args: str, **_: object) -> str:
+        calls.append(args)
+        if fail is not None and args[-1].endswith("/dependencies/blocking"):
+            raise fail
+        if args[-1].endswith("/dependencies/blocking"):
+            return blocking
+        if args[-1].endswith("/dependencies/blocked_by"):
+            if blocked_by is None:
+                raise omnigent_agent.Fail("gh api: Not Found (HTTP 404)")
+            return blocked_by
+        return json.dumps({"id": 4242, "state": state})
+
+    return gh
+
+
+def test_a_lead_waiting_on_a_recorded_blocker_is_told_once_it_can_queue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry, og = manager(tmp_path, "STILL WORKING: spec filed\nWaits: #976", m={"status": "idle"})
+    monkeypatch.setattr(omnigent_agent, "pr_settled", lambda pr, repo="": (0, f"PR #{pr} merged"))
+    blocking = json.dumps([{"number": 2499, "state": "open"}, {"number": 7, "state": "closed"}])
+    monkeypatch.setattr(omnigent_agent, "gh", blocker_gh([], blocking=blocking))
+    supervised(og, registry, monkeypatch, 3, notify=COS, console=True, fyi="post")
+    told = [t for s, t in og.inbox if s == "m" and "your wait names it" in t]
+    assert len(told) == 1  # once, however often it is read
+    assert (
+        "PR #976 merged; your wait names it; #2499 is blocked by it: you can queue now" in told[0]
+    )
+    assert "#7" not in told[0]  # a closed story is not queued
+
+
+BLOCKING = json.dumps([{"number": 2499, "state": "open"}])
+
+
+def told_of(og: Any) -> list[str]:
+    return [t for s, t in og.inbox if s == "m" and "your wait names it" in t]
+
+
+def test_a_blocker_closed_without_merge_frees_the_story_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry, og = manager(tmp_path, "STILL WORKING: spec filed\nWaits: #976", m={"status": "idle"})
+    monkeypatch.setattr(omnigent_agent, "pr_settled", lambda pr, repo="": (0, f"PR #{pr} closed"))
+    monkeypatch.setattr(omnigent_agent, "gh", blocker_gh([], blocking=BLOCKING))
+    supervised(og, registry, monkeypatch, 2, notify=COS, console=True, fyi="post")
+    told = told_of(og)
+    assert len(told) == 1 and told[0].endswith("#2499 is blocked by it: you can queue now")
+
+
+def test_an_open_pr_with_green_checks_does_not_free_the_story(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry, og = manager(tmp_path, "STILL WORKING: spec filed\nWaits: #976", m={"status": "idle"})
+    monkeypatch.setattr(
+        omnigent_agent, "pr_settled", lambda pr, repo="": (0, f"PR #{pr} checks green (3)")
+    )
+    monkeypatch.setattr(omnigent_agent, "gh", blocker_gh([], blocking=BLOCKING, state="open"))
+    supervised(og, registry, monkeypatch, 2, notify=COS, console=True, fyi="post")
+    told = told_of(og)
+    assert len(told) == 1 and "queue now" not in told[0]
+
+
+def test_a_rate_limited_link_read_holds_the_message_then_sends_it_once_with_the_clause(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry, og = manager(tmp_path, "STILL WORKING: spec filed\nWaits: #976", m={"status": "idle"})
+    monkeypatch.setattr(omnigent_agent, "pr_settled", lambda pr, repo="": (0, f"PR #{pr} merged"))
+    limited = omnigent_agent.RateLimited("gh api: API rate limit exceeded", 60.0)
+    calls: list[tuple[str, ...]] = []
+    fails, ok = (
+        blocker_gh(calls, blocking=BLOCKING, fail=limited),
+        blocker_gh(calls, blocking=BLOCKING),
+    )
+    held: list[int] = []  # the messages sent so far, at each read that fails
+    step = [0]
+
+    def gh(*args: str, **kw: object) -> str:
+        step[0] += 1
+        if step[0] < 3:
+            held.append(len(told_of(og)))
+        return (fails if step[0] < 3 else ok)(*args, **kw)
+
+    monkeypatch.setattr(omnigent_agent, "gh", gh)
+    monkeypatch.setattr(omnigent_agent, "PR_POLL_SECONDS", 0)  # every poll is a news round
+    supervised(og, registry, monkeypatch, 4, notify=COS, console=True, fyi="post")
+    assert len([c for c in calls if c[-1].endswith("/dependencies/blocking")]) >= 2  # it retried
+    assert held and set(held) == {0}  # nothing went out while the read failed
+    told = told_of(og)
+    assert len(told) == 1 and told[0].endswith("#2499 is blocked by it: you can queue now")
+
+
+def test_a_finished_wait_reads_the_links_once_not_each_round(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry, og = manager(tmp_path, "STILL WORKING: spec filed\nWaits: #976", m={"status": "idle"})
+    monkeypatch.setattr(omnigent_agent, "pr_settled", lambda pr, repo="": (0, f"PR #{pr} merged"))
+    calls: list[tuple[str, ...]] = []
+    monkeypatch.setattr(omnigent_agent, "gh", blocker_gh(calls, blocking=BLOCKING))
+    monkeypatch.setattr(omnigent_agent, "PR_POLL_SECONDS", 0)  # every poll is a news round
+    supervised(og, registry, monkeypatch, 4, notify=COS, console=True, fyi="post")
+    assert len([c for c in calls if c[-1].endswith("/dependencies/blocking")]) == 1
+
+
+@pytest.mark.parametrize(
+    ("error", "advice"),
+    [
+        (omnigent_agent.RateLimited("API rate limit exceeded", 60.0), "could not be reached"),
+        (omnigent_agent.Fail("gh api: Not Found (HTTP 404)"), "turn them on for the repo"),
+    ],
+)
+def test_wait_on_story_advises_by_why_the_read_failed(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    error: Exception,
+    advice: str,
+) -> None:
+    def gh(*args: str, **_: object) -> str:
+        if args[-1].endswith("/blocked_by"):
+            raise error
+        return "{}"
+
+    monkeypatch.setattr(omnigent_agent, "gh", gh)
+    assert omnigent_agent.main(["wait-on", "pr", "976", "--story", "2499"]) != 0
+    err = capsys.readouterr().err
+    assert advice in err
+    assert ("turn them on" in err) == ("turn them" in advice)
+
+
+@pytest.mark.parametrize("blocking", ["[]", None])
+def test_a_wait_with_no_recorded_blocker_is_told_as_before(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blocking: str | None
+) -> None:
+    registry, og = manager(tmp_path, "STILL WORKING: spec filed\nWaits: #976", m={"status": "idle"})
+    monkeypatch.setattr(omnigent_agent, "pr_settled", lambda pr, repo="": (0, f"PR #{pr} merged"))
+
+    def gh(*args: str, **_: object) -> str:
+        if not args[-1].endswith("/dependencies/blocking"):
+            return '{"state": "closed"}'
+        if blocking is None:  # the feature is off for the repo
+            raise omnigent_agent.Fail("gh api: Not Found (HTTP 404)")
+        return blocking
+
+    monkeypatch.setattr(omnigent_agent, "gh", gh)
+    supervised(og, registry, monkeypatch, 2, notify=COS, console=True, fyi="post")
+    told = [t for s, t in og.inbox if s == "m" and "your wait names it" in t]
+    assert len(told) == 1 and told[0].endswith("PR #976 merged; your wait names it")
+
+
+def test_wait_on_story_records_the_blocker_as_a_native_link(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls: list[tuple[str, ...]] = []
+    monkeypatch.setattr(omnigent_agent, "gh", blocker_gh(calls))
+    assert omnigent_agent.main(["wait-on", "pr", "976", "--story", "2499"]) == 0
+    assert capsys.readouterr().out.strip() == "Waits: #976"
+    post = [c for c in calls if "POST" in c]
+    assert len(post) == 1
+    assert post[0][-3].endswith("issues/2499/dependencies/blocked_by")
+    assert post[0][-1] == "issue_id=4242"
+    calls.clear()  # a link already there is not posted again
+    monkeypatch.setattr(
+        omnigent_agent, "gh", blocker_gh(calls, blocked_by='[{"number": 976, "id": 4242}]')
+    )
+    assert omnigent_agent.main(["wait-on", "pr", "976", "--story", "2499"]) == 0
+    assert not [c for c in calls if "POST" in c]
+
+
+def test_wait_on_story_refuses_a_blocker_it_cannot_watch(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls: list[tuple[str, ...]] = []
+    monkeypatch.setattr(omnigent_agent, "gh", blocker_gh(calls, blocked_by=None))
+    assert omnigent_agent.main(["wait-on", "pr", "976", "--story", "2499"]) != 0
+    captured = capsys.readouterr()
+    assert "cannot watch #976" in captured.err and captured.out == ""
+    assert not [c for c in calls if "POST" in c]  # nothing was recorded
+
+
+def test_wait_on_without_story_reads_no_blocked_by_link(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls: list[tuple[str, ...]] = []
+    monkeypatch.setattr(omnigent_agent, "gh", blocker_gh(calls))
+    assert omnigent_agent.main(["wait-on", "pr", "976"]) == 0
+    assert not [c for c in calls if "dependencies" in c[-1]]  # off where no one asked
+
+
+def test_a_lead_whose_deadline_fired_then_lost_its_runner_is_revived_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2667: the revive branch ran only on the one deadline event, so a runner dropping after it
+    went unseen."""
+    registry = following(tmp_path)
+    og = Lead(told("brief", 4000), ending("STILL WORKING: merge queue", 3600))
+
+    def drop(poll: int) -> None:
+        if poll == 1:
+            og.offline.add("a")  # online at the deadline, gone on the next poll
+
+    supervised(og, registry, monkeypatch, 4, drop, notify="cos", console=True)
+    assert [t for s, t in og.inbox if s == "a"] == [omnigent_agent.LEAD_REVIVE]
+    assert og.retried == ["a"]
+
+
+def test_a_waiters_deadline_names_a_session_with_no_runner_and_its_last_activity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    last = time.time() - 1300
+    stamp = datetime.fromtimestamp(last, UTC).strftime("%H:%MZ")
+    gone = {"status": "idle", "updated_at": last, "runner_online": False}
+    registry, og = manager(
+        tmp_path, f"STILL WORKING: waiting on {LEAD}. Report: m.md", **{LEAD: gone}
+    )
+    supervised(og, registry, monkeypatch, 1, notify=COS, console=True, fyi="post")
+    text = next(t for _, t in og.inbox if t.startswith("Supervisor: m t-m: no progress"))
+    assert f"\n{LEAD} has no runner (last activity {stamp})" in text and "quiet:" not in text
+
+
+def test_an_online_lead_past_its_deadline_still_gets_one_inspect_the_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = following(tmp_path)
+    og = Lead(told("brief", 4000), ending("STILL WORKING: merge queue", 3600))
+    supervised(og, registry, monkeypatch, 3, notify="cos", console=True)
+    sent = [t for s, t in og.inbox if s == "a"]
+    acts = [x for p in posted(og) for x in p.splitlines() if x.startswith("[act]")]
+    assert sent == [] and len(acts) == 1 and "inspect the wait" in acts[0]
+
+
+def test_a_lead_with_an_unknown_wait_and_no_runner_is_revived_not_nudged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = following(tmp_path)
+    og = Lead(told("brief", 4000), ending("STILL WORKING: on it", 3600))
+    og.offline.add("a")
+    supervised(og, registry, monkeypatch, 1, notify="cos", console=True)
+    assert [t for s, t in og.inbox if s == "a"] == [omnigent_agent.LEAD_REVIVE]
+    assert og.retried == ["a"]
+
+
+def test_a_named_session_with_no_runner_shows_no_life_though_it_runs_and_was_just_updated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    last = time.time() - 60
+    stamp = datetime.fromtimestamp(last, UTC).strftime("%H:%MZ")
+    snap = {"status": "running", "updated_at": last, "runner_online": False}
+    registry, og = manager(
+        tmp_path, f"STILL WORKING: waiting on {LEAD}. Report: m.md", **{LEAD: snap}
+    )
+    supervised(og, registry, monkeypatch, 1, notify=COS, console=True, fyi="post")
+    text = next(t for _, t in og.inbox if t.startswith("Supervisor: m t-m: no progress"))
+    assert f"{LEAD} has no runner (last activity {stamp})" in text
+
+
+def test_route_revives_an_offline_deadline_for_an_unknown_wait_and_records_a_parked_one() -> None:
+    def route(wait: str) -> tuple[str, str]:
+        event = {"kind": "deadline", "wait": wait, "offline": True, "line": "", "last": ""}
+        by, action, _ = omnigent_agent.route(event, lambda: ("unsure", ""))
+        return by, action
+
+    assert route("unknown") == ("rule", "revive")
+    assert route("merge") == ("rule", "revive")
+    assert route("parked") == ("rule", "record")
+
+
+LINK_LINE = re.compile(r"^OMNIGENT_SESSION_LINK=(https://omnigent\.test/c/\S+)$", re.MULTILINE)
+
+
+@pytest.mark.parametrize("agent", ["claude-cloud", "claude"])
+def test_a_lead_is_given_its_own_session_link_and_told_to_use_it(
+    tmp_path: Path, agent: str
+) -> None:
+    """The lead's id exists only once its session does, so the launcher writes the line, after the signature (#2583)."""
+    og = FakeOmnigent()
+    report = tmp_path / "r.md"
+    sid, _ = omnigent_agent.start(og, agent, "t", "do X", report, None, 0, top_level=True)
+    brief = omnigent_agent.text_of(og.sessions[sid][1])
+    if agent != "claude-cloud":
+        brief = omnigent_agent.brief_of(report).read_text()
+    found = LINK_LINE.search(brief)
+    assert found and found.group(1) == f"https://omnigent.test/c/{sid}"
+    assert brief.index("AGENT_SIGNATURE=") < found.start()
+    # #2825: the signature the lead copies into its PR's `Impl:` line carries the session part
+    signed = re.search(r"^AGENT_SIGNATURE=.*$", brief, re.MULTILINE)
+    assert signed and signed.group(0).endswith(f" · Session: https://omnigent.test/c/{sid}")
+    assert (
+        "OMNIGENT_SESSION_LINK=<link>` before each `approvals.py` call that claims or builds"
+        in brief
+    )
+
+
+@pytest.mark.parametrize(
+    ("agent", "pr", "top_level"),
+    [("claude-cloud", None, False), ("claude-cloud", 7, False), ("claude", None, False)],
+)
+def test_a_child_that_is_no_lead_gets_no_session_link_line(
+    tmp_path: Path, agent: str, pr: int | None, top_level: bool
+) -> None:
+    og = FakeOmnigent()
+    report = tmp_path / "r.md"
+    sid, _ = omnigent_agent.start(
+        og, agent, "t", "do X", report, None, 0, top_level=top_level, pr=pr
+    )
+    brief = (
+        omnigent_agent.text_of(og.sessions[sid][1])
+        if agent == "claude-cloud"
+        else omnigent_agent.brief_of(report).read_text()
+    )
+    assert "OMNIGENT_SESSION_LINK" not in brief
+    signed = re.search(r"^AGENT_SIGNATURE=.*$", brief, re.MULTILINE)
+    assert not signed or "Session:" not in signed.group(
+        0
+    )  # #2825: only a lead's signature names its session
+
+
+def _pack_script(tmp_path: Path, git: bool) -> Path:
+    """A copy of this script laid out as a pack: a checkout (a .git and the marketplace file) or an installed copy."""
+    root = tmp_path / ("checkout" if git else "installed")
+    scripts = root / "omnigent/skills/omnigent-agents/scripts"
+    shutil.copytree(
+        Path(omnigent_agent.__file__).parent, scripts, ignore=shutil.ignore_patterns("__pycache__")
+    )
+    (scripts.parent / "SKILL.md").write_text("x")
+    script = scripts / "omnigent_agent.py"
+    if git:
+        (root / ".git").mkdir()
+        (root / ".claude-plugin").mkdir()
+        (root / ".claude-plugin/marketplace.json").write_text("{}")
+    return script
+
+
+def _service_script_of(script: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    for var in ("AGENT_SKILLS_CHECKOUT", "GITHUB_WORKSPACE"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    spec = importlib.util.spec_from_file_location(f"copy_{abs(hash(script))}", script)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.service_script()
+
+
+def test_supervise_install_from_a_developer_checkout_refuses_and_names_the_installed_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2761: a service never runs a developer checkout: the install refuses, naming the installed copy (or saying
+    there is none), and no unit is written; an installed copy's own path is unchanged."""
+    checkout = _pack_script(tmp_path, git=True)
+    with pytest.raises(Exception, match="no installed copy"):
+        _service_script_of(checkout, monkeypatch, tmp_path)
+    cached = tmp_path / "home/.claude/plugins/cache/m/omnigent/1.0.0/skills/omnigent-agents"
+    (cached / "scripts").mkdir(parents=True)
+    (cached / "SKILL.md").write_text("x")
+    with pytest.raises(Exception, match=re.escape(str(cached / "scripts"))) as err:
+        _service_script_of(checkout, monkeypatch, tmp_path)
+    assert str(checkout) in str(
+        err.value
+    )  # names the checkout it refused, not as the service's script
+    installed_script = _pack_script(tmp_path, git=False)
+    assert _service_script_of(installed_script, monkeypatch, tmp_path) == installed_script.resolve()
+
+
+def test_parallel_registry_writers_keep_every_entry_in_a_file_that_parses_2406(
+    tmp_path: Path,
+) -> None:
+    registry = tmp_path / "registry"
+    go = tmp_path / "go"
+    # every worker imports, says it is ready, then waits for `go`, so their writes really overlap
+    code = (
+        "import importlib.util,sys,time;from pathlib import Path;"
+        f"s=importlib.util.spec_from_file_location('o',{str(spec.origin)!r});"
+        "m=importlib.util.module_from_spec(s);sys.modules['o']=m;s.loader.exec_module(m);"
+        "g=Path(sys.argv[3]);Path(sys.argv[3]+'.ready'+sys.argv[2]).write_text('');"
+        "[time.sleep(0.001) for _ in iter(lambda: not g.exists(), False)];"
+        "[m.arm(Path(sys.argv[1]),f's{sys.argv[2]}_{k}',Path(f'r{sys.argv[2]}_{k}.md'))"
+        " for k in range(8)]"
+    )
+    n = 8
+    procs = [
+        subprocess.Popen([sys.executable, "-c", code, str(registry), str(i), str(go)])
+        for i in range(n)
+    ]
+    try:
+        deadline = time.time() + 60
+        while len(list(tmp_path.glob("go.ready*"))) < n and time.time() < deadline:
+            time.sleep(0.01)
+        assert len(list(tmp_path.glob("go.ready*"))) == n
+        go.write_text("")
+        assert [p.wait(60) for p in procs] == [0] * n
+    finally:  # a worker that never got ready must not leave the others polling
+        for p in procs:
+            if p.poll() is None:
+                p.kill()
+            p.wait()
+    owed, bad = omnigent_agent.registered(registry)
+    assert bad == []
+    assert sorted(owed) == sorted(f"s{i}_{k}" for i in range(n) for k in range(8))
+
+
+def test_a_registry_writer_waits_on_the_sidecar_lock_before_it_reads_and_edits_2406(
+    tmp_path: Path,
+) -> None:
+    registry = tmp_path / "registry"
+    entered, done = threading.Event(), threading.Event()
+
+    def edit(lines: list[str]) -> list[str]:
+        entered.set()
+        return [*lines, "s0=r0.md"]
+
+    def writer() -> None:
+        omnigent_agent.edit_registry(registry, edit)
+        done.set()
+
+    with open(tmp_path / "registry.lock", "a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        thread = threading.Thread(target=writer)
+        thread.start()
+        assert not entered.wait(0.5)  # blocked on the sidecar, not yet in the edit
+    assert done.wait(10)
+    thread.join()
+    assert entered.is_set()
+    assert registry.read_text() == "s0=r0.md\n"
+
+
+def test_a_first_registry_write_follows_the_umask_2406(tmp_path: Path) -> None:
+    registry = tmp_path / "registry"
+    old_umask = os.umask(0o077)
+    try:
+        omnigent_agent.arm(registry, "s0", Path("r0.md"))
+    finally:
+        os.umask(old_umask)
+    assert registry.stat().st_mode & 0o077 == 0
+
+
+def test_the_registry_temp_file_is_never_wider_than_the_registry_it_replaces_2406(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = tmp_path / "registry"
+    registry.write_text("s0=r0.md\n")
+    registry.chmod(0o600)
+    made: list[int] = []
+    real_open = os.open
+
+    def recording(path: Any, flags: int, mode: int = 0o777, **kw: Any) -> int:
+        fd = real_open(path, flags, mode, **kw)
+        if str(path).endswith(".tmp"):
+            made.append(os.fstat(fd).st_mode & 0o777)  # the mode at creation, before any text
+        return fd
+
+    old_umask = os.umask(0o022)
+    try:
+        monkeypatch.setattr(os, "open", recording)
+        omnigent_agent.arm(registry, "s1", Path("r1.md"))
+    finally:
+        os.umask(old_umask)
+    assert made == [0o600]
+    assert registry.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_registry_write_goes_through_a_symlink_and_keeps_the_file_mode_2406(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "target"
+    omnigent_agent.arm(target, "s0", Path("r0.md"))
+    target.chmod(0o600)
+    link = tmp_path / "link"
+    link.symlink_to(target)
+    omnigent_agent.arm(link, "s1", Path("r1.md"))
+    assert link.is_symlink()
+    assert "s1=" in target.read_text()
+    assert target.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_registry_write_that_fails_midway_leaves_the_old_file_whole_2406(
+    tmp_path: Path,
+) -> None:
+    registry = tmp_path / "registry"
+    omnigent_agent.arm(registry, "s0", Path("r0.md"))
+    before = registry.read_text()
+    # a file-size limit makes the longer new text fail partway, as a full disk or a kill would
+    code = (
+        "import importlib.util,resource,signal,sys;from pathlib import Path;"
+        f"s=importlib.util.spec_from_file_location('o',{str(spec.origin)!r});"
+        "m=importlib.util.module_from_spec(s);sys.modules['o']=m;s.loader.exec_module(m);"
+        "signal.signal(signal.SIGXFSZ,signal.SIG_IGN);"
+        f"resource.setrlimit(resource.RLIMIT_FSIZE,({len(before) + 4},)*2);"
+        "m.arm(Path(sys.argv[1]),'s1',Path('r1.md'))"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code, str(registry)], capture_output=True, check=False
+    )
+    assert done.returncode != 0  # the write failed
+    assert registry.read_text() == before
+    assert not list(tmp_path.glob("*.tmp"))

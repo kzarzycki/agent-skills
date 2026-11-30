@@ -1,7 +1,6 @@
 """wait-for ends only on the recipe's own ``loop-exit <pid> <n>`` line, not a command's ``exit 0`` (#1607)."""
 
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -10,7 +9,6 @@ import pytest
 from test_omnigent_agent import omnigent_agent
 
 ROOT = Path(__file__).resolve().parents[2]
-VERIFIER = ROOT / "loop/skills/engineering-loop/verifier.md"
 OLD_LINE = 'echo "exit $?"'
 
 
@@ -81,29 +79,6 @@ def test_no_copy_of_the_recipe_writes_the_old_exit_line():
     assert stale == []
 
 
-def test_recipe_end_line_survives_an_unterminated_last_output_line(tmp_path):
-    """The recipe's own end step, taken from verifier.md, run after output with no final newline."""
-    step = re.search(
-        r"(printf \"\\nloop-exit \$\$ \$\?\\n\" >> <log>)",
-        VERIFIER.read_text(),
-    )
-    assert step, "verifier.md's recipe no longer ends with the fresh-line loop-exit step"
-    for status in (0, 3):
-        log = tmp_path / f"run{status}.log"
-        pid = tmp_path / f"pid{status}"
-        end = step[1].replace("<log>", str(log))
-        subprocess.run(
-            [
-                "sh",
-                "-c",
-                f'echo $$ > {pid}; echo "run $$" > {log}; sh -c "printf done; exit {status}" >> {log} 2>&1; {end}',
-            ],
-            check=True,
-        )
-        out = omnigent_agent.wait_for(log, str(pid), None, "checks", 5)
-        assert out is not None and out[0] == status
-
-
 def test_cli_progress_never_shows_another_runs_end_line(tmp_path, live, capsys):
     log = write(tmp_path, live.pid, "collecting tests", f"loop-exit {live.pid + 1} 0")
     argv = ["wait-for", "--log", str(log), "--pid", str(live.pid), "--budget", "0.2"]
@@ -135,3 +110,33 @@ def test_an_exited_unreaped_wrapper_with_a_legacy_last_line_ends_the_wait(tmp_pa
         assert out is not None and out[0] == 3
     finally:
         child.wait()
+
+
+def test_job_py_ends_its_log_with_the_loop_exit_line_even_after_unterminated_output(tmp_path):
+    job = ROOT / "gatekeeper/skills/gatekeeper/scripts/job.py"
+    log, pid = tmp_path / "log", tmp_path / "pid"
+    subprocess.run(
+        [
+            sys.executable,
+            str(job),
+            "start",
+            "--record",
+            str(tmp_path / "job.json"),
+            "--log",
+            str(log),
+            "--pid-file",
+            str(pid),
+            "--",
+            "sh",
+            "-c",
+            "printf 'exit 0\\ndone'; exit 3",
+        ],
+        check=True,
+        timeout=10,
+        env={**os.environ, "AGENT_SKILLS_CHECKOUT": "1"},
+    )
+    out = None
+    for _ in range(100):
+        if pid.exists() and (out := omnigent_agent.wait_for(log, str(pid), None, "checks", 0.3)):
+            break
+    assert out is not None and out[0] == 3
