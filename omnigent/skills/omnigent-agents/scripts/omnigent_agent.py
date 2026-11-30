@@ -2505,10 +2505,11 @@ class Omnigent:
         )
         if pr:
             labels[PR_LABEL] = pr
-        if top_level and (me := own_id()):
-            # a REST create records no creator (Omnigent stamps one on its own tool's sessions
-            # alone), so a top-level session names the session that started it for ``creations``
-            labels[CREATOR_LABEL] = me
+        if me := own_id():
+            # Omnigent records the launcher as creator (``creations``) and starts the session with
+            # the launcher's MCP services (the registry's, e.g. the apps platform), as it does a
+            # session its own sys_session_create makes (kzarzycki/omnigent#2438).
+            body["created_by_session_id"] = me
         if labels:
             body["labels"] = labels
         return str(self.call("POST", "/v1/sessions", body)["id"])
