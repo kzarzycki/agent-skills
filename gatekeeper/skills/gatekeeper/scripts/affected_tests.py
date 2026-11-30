@@ -7,14 +7,15 @@ The changed files come from `git diff` against the base (origin/main, or the arg
 (the all-zeros SHA of a new branch) falls back to the merge base with origin's default branch, and with no merge base
 either the run fails. The project's rules are its docs/agents/gatekeeper.md `select:` block, the checkout's copy
 (policy.md, `select`): `test_roots` (else pytest's `testpaths`), `build_inputs` (else pyproject.toml, uv.lock and the
-root conftest.py), `non_product` (beside docs/*, *CHANGELOG.md, .agents/*, .claude/* and a top-level `.md`), `sweeps`
-and `doc_tests` (else none). A build input, which every test reads, runs the whole suite. A nested conftest.py runs the
+root conftest.py), `non_product` (beside docs/*, *CHANGELOG.md, .agents/* and .claude/*; one starting with `/` matches from the root,
+its `*` crossing no `/`), `sweeps` and `doc_tests` (else none). A build input, which every test reads, runs the whole suite. A nested conftest.py runs the
 test files under its directory (#1460). A changed test file runs. A changed file a test reads by path runs the tests
 whose source names its path, or its parent directory and file name, quoted (#2216). A changed script runs the tests
 that executed the lines it changed, read from the test map the nightly builds (below), else every test file that names
 its stem (another non-markdown file: its file name); a file no test names runs its package's tests, else those of its
-nearest directory that has some. Other prose (a `.md` outside `non_product`) runs its `doc_tests`. Every product
-change runs the `sweeps`. Zero tests run only when every changed path is non-product and no test reads it, and the
+nearest directory that has some, else every test under the roots. Other prose (a `.md` outside `non_product`) runs
+its `doc_tests`, and with no `doc_tests` row, sweep or reader the same fallback. Every product change runs the
+`sweeps`. Zero tests run only when every changed path is non-product and no test reads it, and the
 run says `0 selected: non-product`. In the merge queue (`GITHUB_HEAD_REF` under `mergify/merge-queue/`, or
 `GATE_IN_QUEUE=1`) a build input selects the whole suite only under `select.build_inputs_in_queue: full`; under
 `floor`, the default, it selects the other changed files' tests, and for a changed `uv.lock` the tests that import a
@@ -55,7 +56,7 @@ POLICY = Path("docs/agents/gatekeeper.md")
 # what a repo with no `select.build_inputs` has: the runner's config, the lock, the root conftest
 DEFAULT_BUILD_INPUTS = ("pyproject.toml", "uv.lock", "conftest.py")
 # paths no product test can fail on, unless a test reads one by path, whatever `select.non_product` adds: design notes,
-# changelogs, an agent's config and vendored skills (fnmatch: `*` crosses `/`); a top-level `.md` is one too
+# changelogs, an agent's config and vendored skills (fnmatch: `*` crosses `/`)
 DEFAULT_NON_PRODUCT = ("docs/*", "*CHANGELOG.md", ".agents/*", ".claude/*")
 MAP = Path(os.environ.get("TEST_MAP", ".test-map"))
 SKIPS = re.compile(r"needs_tool|skipif|pytest\.skip|importorskip")
@@ -427,11 +428,18 @@ def say(line: str) -> None:
     print(f"affected-tests: {line}", file=sys.stderr)
 
 
+def matches(path: str, glob: str) -> bool:
+    """fnmatch, whose `*` crosses `/`; a glob starting with `/` is anchored at the root and matched part by part, so
+    `/*.md` is a `.md` at the top level only."""
+    if not glob.startswith("/"):
+        return fnmatch.fnmatch(path, glob)
+    parts, pattern = path.split("/"), glob[1:].split("/")
+    return len(parts) == len(pattern) and all(map(fnmatch.fnmatch, parts, pattern))
+
+
 def non_product(path: str, globs: list[str]) -> bool:
-    """Whether `path` is one no product test can fail on (`globs`, or a top-level `.md`), unless a test reads it."""
-    return ("/" not in path and path.endswith(".md")) or any(
-        fnmatch.fnmatch(path, glob) for glob in globs
-    )
+    """Whether `path` is one no product test can fail on (`globs`), unless a test reads it."""
+    return any(matches(path, glob) for glob in globs)
 
 
 def targets(
@@ -508,10 +516,14 @@ def targets(
         elif path.suffix == ".md":
             product = True
             say(f"{f}: prose outside select.non_product: the sweeps read it")
-            for row in r.doc_tests:
-                if any(fnmatch.fnmatch(f, glob) for glob in row["paths"]):
-                    picked.update(row["tests"])
-                    say(f"{f}: select.doc_tests: {' '.join(row['tests'])}")
+            rows = [row for row in r.doc_tests if any(fnmatch.fnmatch(f, g) for g in row["paths"])]
+            for row in rows:
+                picked.update(row["tests"])
+                say(f"{f}: select.doc_tests: {' '.join(row['tests'])}")
+            if not (rows or by_path or r.sweeps):  # no rule reads it: as a file no test names
+                home, found = home_tests(f, tests, r.roots)
+                say(f"{f}: no sweep, doc_tests row or test reads it: the {len(found)} test files under {home}")
+                picked.update(found)
         else:
             product = True
             by_run = executed_by(f, *mapped) if mapped and path.suffix == ".py" else None

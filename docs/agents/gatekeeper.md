@@ -81,6 +81,7 @@ select:
     - chief-of-staff/tests
     - omnigent/tests
   non_product:
+    - "/*.md"   # this repo's top-level prose; `/` anchors it at the root (the narrowed gate counts every .md already)
     - docs/*
     - "*/changelog.d/*"
     - "*CHANGELOG.md"

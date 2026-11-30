@@ -223,6 +223,7 @@ def test_this_repos_rules_are_the_selectors_former_constants(monkeypatch) -> Non
         "gatekeeper/skills/gatekeeper/scripts/gatekeeper.py",
     ]
     assert set(found.non_product) == {
+        "/*.md",  # the former top-level `.md` rule of the selector's code
         "docs/*",
         "*/changelog.d/*",
         "*CHANGELOG.md",
@@ -255,7 +256,8 @@ def test_a_doc_tests_row_runs_its_tests_for_prose_it_matches(tmp_path, monkeypat
     )
     monkeypatch.setattr(a, "MAP", tmp_path / ".no-map")
     assert a.targets(["guide/intro.md"]) == ["tests/test_copy.py"]
-    assert a.targets(["other/intro.md"]) == []
+    # prose no row, sweep or test reads: the fallback, the test roots' tests (F3 of pass 1)
+    assert a.targets(["other/intro.md"]) == ["tests/test_copy.py"]
 
 
 def test_a_python_without_tomllib_selects_the_whole_suite_for_a_lockfile(
