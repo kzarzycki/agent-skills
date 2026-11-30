@@ -9851,20 +9851,38 @@ def queue_duty_setting() -> tuple[str, ...] | None:
         if named:
             raise Fail(f"${VALUES_ENV} names {path}, which can't be read: {e.strerror or e}") from e
         return None
-    repos: list[str] | None = None
-    for raw in lines:
-        text = raw.split(" #")[0].strip()
-        if not text or text.startswith("#"):
+
+    def clean(raw: str) -> str:
+        return raw.split(" #")[0].strip()
+
+    def item(x: str) -> str:
+        return x.strip().strip("'\"")
+
+    for at, raw in enumerate(lines):
+        key, sep, rest = clean(raw).partition(":")
+        if raw.startswith((" ", "\t", "#")) or not sep or key.strip() != "queue_duty":
             continue
-        if repos is not None and text.startswith("-"):  # a block-list item, at any indent
-            repos.append(text[1:].strip().strip("'\""))
-        elif not raw.startswith((" ", "\t")):
-            if repos is not None:
+        rest = rest.strip()
+        if rest.startswith("["):  # a flow list, possibly over several lines
+            flow, more = rest, iter(lines[at + 1 :])
+            while "]" not in flow and (nxt := next(more, None)) is not None:
+                flow += clean(nxt)
+            if "]" not in flow:
+                raise Fail(f"queue_duty in {path} has a `[` with no `]`")
+            return tuple(r for r in map(item, flow[1 : flow.index("]")].split(",")) if r)
+        repos = []
+        for nxt in lines[at + 1 :]:
+            text = clean(nxt)
+            if text.startswith("-"):  # a block-list item, at any indent
+                repos.append(item(text[1:]))
+            elif text and not text.startswith("#") and not nxt.startswith((" ", "\t")):
                 break  # the next top-level key ends the list
-            key, sep, rest = text.partition(":")
-            if sep and key.strip() == "queue_duty":
-                repos = [x.strip().strip("'\"") for x in rest.strip().strip("[]").split(",")]
-    return None if repos is None else tuple(r for r in repos if r)
+        if rest or not repos:
+            raise Fail(
+                f"queue_duty in {path} must be a list of OWNER/NAME, as cos_values.py reads it"
+            )
+        return tuple(r for r in repos if r)
+    return None
 
 
 def is_manager(role: str | None, leads: Path | str | None = None) -> bool:

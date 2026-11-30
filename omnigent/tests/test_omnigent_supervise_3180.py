@@ -113,11 +113,17 @@ def test_queue_duty_setting(tmp_path, monkeypatch) -> None:
         "queue_duty:\n  - o/a\n  - o/b\nregistry: x\n": ("o/a", "o/b"),
         "queue_duty:\n- o/a\nhosts:\n  - h\n": ("o/a",),
         "queue_duty: []\n": (),
-        "queue_duty:\n": (),
+        "queue_duty: [\n  o/a,\n  o/b,  # two\n]\nregistry: x\n": ("o/a", "o/b"),
+        "queue_duty: [o/a]#mine\n": ("o/a",),
     }
     for text, want in cases.items():
         values.write_text(text)
         assert omnigent_agent.queue_duty_setting() == want, text
+    # what cos_values.py refuses is refused here too, not read as "no repo has duty"
+    for text in ("queue_duty:\n", "queue_duty: null\n", "queue_duty: o/a\n", "queue_duty: [o/a\n"):
+        values.write_text(text)
+        with pytest.raises(omnigent_agent.Fail, match="queue_duty"):
+            omnigent_agent.queue_duty_setting()
     monkeypatch.setenv("COS_VALUES", str(tmp_path / "missing.yml"))
     with pytest.raises(omnigent_agent.Fail, match="COS_VALUES"):
         omnigent_agent.queue_duty_setting()
@@ -164,3 +170,66 @@ def test_check_stalled_lines_of_a_repo_without_duty_are_its_own_leads(
         if "check stalled" in line_ or "land" in line_
     ]
     assert sorted(int(t.split("PR #")[1].split()[0]) for t in told if "PR #" in t) == said
+
+
+@pytest.mark.parametrize("duty, said", [(None, 1), (("x/y",), 0)])
+def test_a_blind_check_stalled_is_said_only_for_a_repo_with_duty(
+    tmp_path, monkeypatch, duty, said
+) -> None:
+    from test_omnigent_stalled_sweep import A, Sweeps
+
+    registry, og = fleet(tmp_path)
+    og.snaps["a"] = {
+        "status": "idle",
+        "workspace": str(tmp_path),
+        "labels": {"omni.pr": "o/r#5", "omni.role": "lead"},
+    }
+    base.github(monkeypatch, [A])
+    monkeypatch.setattr(omnigent_agent, "pr_settled", lambda pr, repo="": None)
+    monkeypatch.setattr(omnigent_agent, "STALLED_SECONDS", 0)
+    drift = "gatekeeper.py differs from origin/main's: a PR's own copy would judge it"
+    Sweeps(
+        monkeypatch,
+        (0, f"PR #5 into main is not judged here: {drift}\n1 of 1 open PRs not judged here\n"),
+    )
+    watch(og, registry, monkeypatch, duty, polls=3)
+    blind = [e["line"] for e in events_of(registry) if "judged none" in e["line"]]
+    assert len(blind) == said
+
+
+def test_an_unowned_dequeue_of_a_repo_without_duty_is_logged_once(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    registry, og, _ = board(tmp_path, monkeypatch)
+    watch(og, registry, monkeypatch, ("x/y",), polls=4)
+    out = capsys.readouterr().out
+    assert out.count("no lead of this setup owns it") == 2  # #13 and #14, once each
+
+
+@pytest.mark.parametrize(
+    "flags, file, want",
+    [
+        ([], None, None),
+        ([], "queue_duty: [o/f]\n", ("o/f",)),
+        (["--queue-duty", "o/a", "--queue-duty", "o/b"], "queue_duty: [o/f]\n", ("o/a", "o/b")),
+        (["--queue-duty", "o/a"], None, ("o/a",)),
+    ],
+    ids=["unset", "file", "flag-beats-file", "flag"],
+)
+def test_supervise_takes_queue_duty_from_the_flag_else_the_values_file(
+    tmp_path, monkeypatch, flags, file, want
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("COS_VALUES", raising=False)
+    if file:
+        (tmp_path / "cos-values.yml").write_text(file)
+    seen: dict = {}
+
+    def supervise_registry(*_, **kw):
+        seen.update(kw)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(omnigent_agent, "supervise_registry", supervise_registry)
+    with pytest.raises(SystemExit):
+        omnigent_agent.main(["supervise", "--registry", str(tmp_path / "reg"), *flags])
+    assert seen["queue_duty"] == want
