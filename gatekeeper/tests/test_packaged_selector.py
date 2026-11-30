@@ -295,3 +295,166 @@ def test_a_changed_test_file_under_any_test_root_runs(consumer) -> None:
     """A test file under a root other than `tests`, which names nothing the name match finds, still runs itself."""
     write(consumer, {"lib/tests/test_quiet.py": "def test_q(): pass\n"})
     assert a.targets(["lib/tests/test_quiet.py"]) == ["lib/tests/test_quiet.py"]
+
+
+def probe(root: Path, files: dict[str, str], change: str) -> list[str]:
+    """The packaged script's targets in a scratch repo holding `files`, after one commit that changes `change` (the
+    verifier's repro on #3202, pass 1)."""
+    write(root, files)
+    git("init", "-q", cwd=root)
+    git("add", ".", cwd=root)
+    git("commit", "-qm", "base", cwd=root)
+    (root / change).write_text((root / change).read_text() + "\n# changed\n")
+    git("commit", "-qam", "change", cwd=root)
+    clean = {k: v for k, v in os.environ.items() if k not in QUEUE_VARS}
+    done = subprocess.run(
+        [sys.executable, str(SKILL / "scripts/affected_tests.py"), "HEAD~1"],
+        cwd=root,
+        env=clean,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    return done.stdout.split()
+
+
+def test_f1_a_source_change_nothing_names_runs_the_configured_roots(tmp_path) -> None:
+    """F1: a test reaches `app/_internal.py` only through a facade, under a root that is not `tests`: with no narrower
+    scope the change runs the test roots' files, never nothing."""
+    files = {
+        "pytest.ini": "[pytest]\ntestpaths = checks\n",
+        "app/_internal.py": "value = 1\n",
+        "app/facade.py": "from app._internal import value\n",
+        "checks/test_behavior.py": "from app.facade import value\n\n\ndef test_value(): assert value == 1\n",
+    }
+    assert probe(tmp_path, files, "app/_internal.py") == ["checks/test_behavior.py"]
+
+
+def test_f2_a_consumers_e2e_conftest_selects_its_directory(tmp_path) -> None:
+    """F2: `/e2e/` is no exclusion of the pack's: a consumer's tests/e2e/conftest.py selects the tests under it."""
+    files = {
+        "pytest.ini": "[pytest]\ntestpaths = tests\n",
+        "tests/e2e/conftest.py": "",
+        "tests/e2e/test_behavior.py": "def test_value(): assert True\n",
+    }
+    assert probe(tmp_path, files, "tests/e2e/conftest.py") == ["tests/e2e/test_behavior.py"]
+
+
+def test_f2_select_exclude_tests_leaves_out_the_test_files_it_matches(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(a, "MAP", tmp_path / ".no-map")
+    write(
+        tmp_path,
+        {
+            "docs/agents/gatekeeper.md": policy("  exclude_tests: ['*/e2e/*']\n"),
+            "tests/e2e/conftest.py": "",
+            "tests/e2e/test_live.py": "def test_live(): pass\n",
+            "tests/test_unit.py": "def test_unit(): pass\n",
+        },
+    )
+    assert a.targets(["tests/e2e/conftest.py"]) == []
+    assert a.targets(["tests/conftest.py"]) == ["tests/test_unit.py"]
+
+
+@pytest.mark.parametrize("prose", ["README.md", "guide/README.md"])
+def test_f3_product_prose_with_no_rule_for_it_runs_the_test_roots(tmp_path, prose) -> None:
+    """F3: a top-level `.md` is no default non-product path, and prose no sweep or doc_tests row covers still runs the
+    roots' tests rather than nothing."""
+    files = {
+        "pytest.ini": "[pytest]\ntestpaths = tests\n",
+        "tests/test_behavior.py": "def test_value(): assert True\n",
+        prose: "Some prose\n",
+    }
+    assert probe(tmp_path, files, prose) == ["tests/test_behavior.py"]
+
+
+@pytest.mark.parametrize("prose", ["docs/README.md", "lib/CHANGELOG.md"])
+def test_f3_the_default_non_product_paths_still_select_nothing(tmp_path, prose) -> None:
+    files = {
+        "pytest.ini": "[pytest]\ntestpaths = tests\n",
+        "tests/test_behavior.py": "def test_value(): assert True\n",
+        prose: "Some prose\n",
+    }
+    assert probe(tmp_path, files, prose) == []
+
+
+def test_f3_a_root_anchored_non_product_glob_matches_the_top_level_only(
+    tmp_path, monkeypatch
+) -> None:
+    """`/*.md` in `select.non_product` names a `.md` at the repo's root, its `*` crossing no `/`: this repo's rule."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(a, "MAP", tmp_path / ".no-map")
+    write(
+        tmp_path,
+        {
+            "docs/agents/gatekeeper.md": policy("  non_product: ['/*.md']\n"),
+            "tests/test_unit.py": "def test_unit(): pass\n",
+        },
+    )
+    assert a.targets(["README.md"]) == []
+    assert a.targets(["guide/README.md"]) == ["tests/test_unit.py"]
+
+
+@pytest.mark.parametrize(
+    ("spelling", "test"),
+    [
+        (".", "test_root.py"),
+        ("./tests", "tests/test_root.py"),
+        ("tests/", "tests/test_root.py"),
+        ("tests", "tests/test_root.py"),
+    ],
+)
+def test_f4_a_changed_test_selects_itself_under_any_testpaths_spelling(
+    tmp_path, spelling, test
+) -> None:
+    files = {
+        "pytest.ini": f"[pytest]\ntestpaths = {spelling}\n",
+        test: "def test_value(): assert True\n",
+    }
+    assert probe(tmp_path, files, test) == [test]
+
+
+def test_f4_testpaths_are_normalized(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    write(tmp_path, {"pytest.ini": "[pytest]\ntestpaths = ./tests checks/ tests .\n"})
+    assert a.rules().roots == ["tests", "checks", "."]
+
+
+def test_f4_a_repo_root_suite_skips_what_pytest_does_not_collect(tmp_path, monkeypatch) -> None:
+    """A `.` root walks the repo as pytest does: no hidden directory, virtualenv or build output."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(a, "MAP", tmp_path / ".no-map")
+    write(
+        tmp_path,
+        {
+            "pytest.ini": "[pytest]\ntestpaths = .\n",
+            "test_top.py": "def test_top(): pass\n",
+            "pkg/test_pkg.py": "def test_pkg(): pass\n",
+            ".venv/lib/test_vendored.py": "def test_v(): pass\n",
+            "venv/test_v2.py": "def test_v(): pass\n",
+            "build/test_built.py": "def test_b(): pass\n",
+            "node_modules/x/test_n.py": "def test_n(): pass\n",
+        },
+    )
+    assert a.targets(["conftest_helper.txt"]) == ["pkg/test_pkg.py", "test_top.py"]
+
+
+def test_toml_is_read_through_tomli_where_the_standard_library_has_no_tomllib(tmp_path) -> None:
+    """Before Python 3.11 the project's `tomli`, where installed, reads pyproject.toml's `testpaths`."""
+    (tmp_path / "pyproject.toml").write_text('[tool.pytest.ini_options]\ntestpaths = ["checks"]\n')
+    code = (
+        "import sys, tomllib\n"
+        "sys.modules['tomli'], sys.modules['tomllib'] = tomllib, None\n"
+        "import importlib.util\n"
+        f"spec = importlib.util.spec_from_file_location('loaded', {str(SKILL / 'scripts/affected_tests.py')!r})\n"
+        "module = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(module)\n"
+        "print(module.rules().roots)\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True, check=False
+    )
+    assert (done.returncode, done.stdout.strip()) == (0, "['checks']"), done.stderr
