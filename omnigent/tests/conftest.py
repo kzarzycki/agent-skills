@@ -42,3 +42,5 @@ def harness_config_home(
     (home / ".claude").mkdir()
     (home / ".claude/settings.json").write_text('{"effortLevel": "high"}')
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(home / ".cache"))
