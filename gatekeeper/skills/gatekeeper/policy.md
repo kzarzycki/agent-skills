@@ -233,6 +233,7 @@ it does, and what happens when it is off.
 - `loop.required`: `false` lets a person work outside the loop, and `land` then refuses a PR with no loop trail, leaving its author to merge it; `true` (the default), every PR goes through the loop.
 - `loop.gate`: the merge check `local-ci` runs; off, `mise run check:all`.
 - `levels.<level>.merge` and `levels.<level>.spec`: what a change at that risk level needs of the merge and the spec; off, the defaults (`low` gates alone, `high` a go, `critical` the owner's go).
+- `levels.<level>.rerun`: `true` makes the merge wait for an independent rerun of the head's selection (Independent rerun, below), and `check setup` warns when no workflow records one; off, the worker's record is the proof.
 - `verifier.same_family`: the highest risk level at which a verdict from the author's own model family may land; off, `never`.
 - `land.queue`: which queue merges the base's PRs (`github`, or `mergify`); off, `land` follows the base's rules, and merges each PR itself where they carry no queue.
 - `land.merge_queue`: `false` tells a cloud session the base requires no merge queue, which a signed squash there needs; off, `land` signs no squash there, since REST can't say.
@@ -244,7 +245,6 @@ The other keys of the block, by section (each is described in this file, under i
 - `mutate.` `inconclusive_exit`
 - `practice.` `intent`, `spec`, `plan`, `build`, `review`, `land`
 - `risk.` `always`, `labels`, `paths`, `verifier`, `critical_paths`, `merge_paths`
-- `levels.<level>.` `low`, `high`, `critical`
 - `incubating.` `append_paths`, `waive`
 - `plan.` `always`, `labels`
 - `signoff.` `always`, `labels`, `paths`

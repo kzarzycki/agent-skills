@@ -66,11 +66,20 @@ def test_policy_md_section_names_every_schema_key() -> None:
     """The section the spec calls one place for every setting: a key added to SCHEMA without a line there fails here."""
     text = POLICY_MD.read_text()
     section = text.split("## Where each setting lives", 1)[1].split("\n## ", 1)[0]
+    lists = {
+        m[2]: m[3] for m in re.finditer(r"^- (`(\w+)\.(?:<\w+>\.)?`) (.*)$", section, re.MULTILINE)
+    }
+    # `levels` nests one level deeper than the rest: its leaves are `<level>.spec`, and the list line cannot name them
+    leaves = [
+        (name, key)
+        for name, keys in approvals.SCHEMA.items()
+        for key in (next(iter(keys.values())) if name == "levels" else keys)
+    ]
     missing = [
         f"{name}.{key}"
-        for name, keys in approvals.SCHEMA.items()
-        for key in keys
-        if not re.search(rf"{name}\.(<\w+>\.)?{key}\b|`{key}`", section)
+        for name, key in leaves
+        if not re.search(rf"{name}\.(<\w+>\.)?{key}\b", section)
+        and f"`{key}`" not in lists.get(name, "")
     ]
     assert missing == []
 
