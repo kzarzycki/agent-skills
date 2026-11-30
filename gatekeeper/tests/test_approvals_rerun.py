@@ -659,7 +659,7 @@ def test_check_rerun_records_no_approval_and_still_answers(
     """Under the workflow's read-only token an approval record is refused: `check rerun` never tries it, and prints
     its `rerun:` line."""
     state, comments = gating
-    policy(GATES + "loop:\n  owner: octocat\n")
+    policy(GATES + "loop:\n  approvers: [octocat]\n")
     tried: list[tuple[Any, ...]] = []
 
     def refused(*args: Any) -> None:
@@ -682,7 +682,7 @@ def test_check_rerun_records_no_approval_and_still_answers(
 def test_the_read_only_adoption_is_the_same_decision_without_the_write(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    loop = loop_md("loop:\n  owner: octocat\n")
+    loop = loop_md("loop:\n  approvers: [octocat]\n")
     recorded: list[tuple[Any, ...]] = []
     monkeypatch.setattr(approvals, "approve", lambda *args: recorded.append(args))
     spec = owners_label_after_the_edit()

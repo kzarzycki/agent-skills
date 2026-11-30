@@ -38,7 +38,7 @@ def child(body: str = ROW, parent: dict[str, Any] | None = None, *labels: str) -
     return {**found, "parent": parent, "author": {"login": "worker"}}
 
 
-OWNER = ["#1 has no `Approved: spec` record by the owner", "#1 lacks the `approved:spec` label"]
+OWNER = ["#1 has no `Approved: spec` record by an approver", "#1 lacks the `approved:spec` label"]
 
 
 @pytest.mark.parametrize(
@@ -54,7 +54,7 @@ OWNER = ["#1 has no `Approved: spec` record by the owner", "#1 lacks the `approv
         (
             child(parent=story(lastEditedAt=EDITED)),
             ("app.py",),
-            "its parent #9 has no `Approved: spec` record by the owner for its current spec: the owner approves it again",
+            "its parent #9 has no `Approved: spec` record by an approver for its current spec: an approver approves it again",
         ),
         (child(parent=story()), ("billing/a.py",), "it matches a risk rule (path `billing/**`)"),
         (child(ROW, story(), "risk:high"), ("app.py",), "`risk:high` is on #1"),
@@ -142,24 +142,8 @@ def test_check_build_credits_a_row_before_its_pr_exists(
     code, said = build(2)
     assert code == 1 and said[0] == (
         '#2: its spec is the owner\'s to approve, though its body names row "pack pin" of #9, since its parent #9 has'
-        " no `Approved: spec` record by the owner for its current spec: the owner approves it again"
+        " no `Approved: spec` record by an approver for its current spec: an approver approves it again"
     )
-
-
-@pytest.mark.parametrize(("settings", "covered"), [("loop:\n  delegate: all\n", True), ("", False)])
-def test_a_delegates_parent_approval_covers_a_row_only_where_it_counts(
-    writers: list[str], settings: str, covered: bool
-) -> None:
-    """The parent's approval is judged as a direct link's: the delegate's record counts under `loop.delegate: all`."""
-    policy = loop_md(f"spec:\n  auto:\n    - bug\n{settings}")
-    parent = issue(
-        9,
-        "kind:enhancement",
-        "approved:spec",
-        comments=(record("spec", "delegate", spec=AS_WRITTEN),),
-    )
-    found = approvals.proofs("build", pull(files=("app.py",)), [child(parent=parent)], policy)
-    assert (found == []) is covered
 
 
 def test_a_wayfinder_row_gets_no_credit_line(writers: list[str]) -> None:

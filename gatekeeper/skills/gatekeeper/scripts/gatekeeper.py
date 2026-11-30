@@ -12,7 +12,7 @@ Run `uv run scripts/gatekeeper.py <verb> --help` for one verb; the verbs, in one
     check <point>        what a point (build, merge, ready, session, rerun, setup, stalled) still lacks; exit 1, or 3 waiting
     land [<pr>...]       land every landable PR through the base's merge queue
     record <kind>        write evidence: approval, verdict, checks (the gate's pass on a head), waiting
-    claim <issue>        claim an issue early; --takeover, --release; delegate <pr>, graduate <epic>, breakglass-proof <pr>
+    claim <issue>        claim an issue early; --takeover, --release; graduate <epic>, breakglass-proof <pr>
     report <report>      check a verifier report as `record verdict` reads it; posts nothing
     overlap              other open PRs changing the same files
     affected-tests       the tests a head affects; queue-select, rerun-tests, shards, gate-record, durations
@@ -87,15 +87,11 @@ TRACKER, LOOP = Path("docs/agents/issue-tracker.md"), Path("docs/agents/loop.md"
 # the gatekeeper's policy, under `## Policy`; loop.md's `## Settings` block is read without it, deprecated
 POLICY = Path("docs/agents/gatekeeper.md")
 POINTS = ("spec", "plan")
-# the `By:` of the delegated approver's merge record (delegate); on the default branch it counts only with
-# `loop.delegate: all` (owned)
-DELEGATE = "delegate"
 # the plain line atop the merge records `approve merge` writes, by `--by`, so a person reads off the PR whose go it is
-VOICED = {"owner": "Approved by the owner.", DELEGATE: "Approved under the owner's delegation."}
-# the description of the delegate's OWNER_GO status, after `The delegate's go on <sha>`
-DELEGATED = ", under the owner's delegation"
+# (`By: owner` is the wire format of an approver's word, whoever the approver is)
+VOICED = {"owner": "Approved by the owner."}
 MERGE_LABEL = "approved:merge"
-# the go on a high-risk head, the owner's or the delegate's, a commit status on that one commit (approve merge), so no
+# the go on a high-risk head, an approver's, a commit status on that one commit (approve merge), so no
 # push carries it over but merges of the base a verifier pass says change no logic (carried_go)
 OWNER_GO = "owner"
 # the verdict line a verifier pass on a merge-only delta writes, `Logic change: none`, which carries the go (carried_go)
@@ -114,7 +110,7 @@ VERIFIER_ROUTES = ("codex", "gemini", "claude")
 # GitHub Actions' workflow token
 RERUN_PUSHER = "github-actions[bot]"
 # how an OWNER_GO status the gate once turned from the `approved:merge` label ends: no go, since the label can be a
-# delegate's
+# bot's
 LABELLED = f"from their `{MERGE_LABEL}` label"
 # a change's consequences, not its urgency (that is the tracker's priority): set by a person or at triage, or by the gate
 RISK_LABEL = "risk:high"
@@ -358,7 +354,7 @@ class Table(dict):
 
 
 class Choice(tuple):
-    """A setting that is one of these names, such as `loop.delegate`, or one of its `aliases` (an old or a longer
+    """A setting that is one of these names, such as `loop.pack_staleness`, or one of its `aliases` (an old or a longer
     name, mapped to the name it stands for)."""
 
     aliases: dict[str, str]  # set where a setting has some; read through getattr
@@ -385,8 +381,8 @@ SPEC_KINDS = ("bug", "follow-up", "sub-issue")
 LEVELS = ("low", "high", "critical")
 # what a level asks of the spec: `policy`, spec.auto decides; `owner`, the owner's record and `approved:spec`
 SPEC_ACTIONS = ("policy", "owner")
-# what a level asks of the merge, weakest first: the gates alone; a person's go on the head (the owner's, or the
-# delegate's where delegation allows); the owner's own go on the head
+# what a level asks of the merge, weakest first: the gates alone; an approver's go on the head, or the
+# `approved:merge` label into a feature branch; an approver's go on the head alone, into any branch
 MERGE_ACTIONS = ("gates", "go", "owner")
 # `verifier.same_family`: the highest risk level (LEVELS) at which a same-family verdict may land; `never` lands none;
 # `when_unavailable` lands at any risk level only when the verdict's `Routes:` record shows every other-family route off
@@ -407,14 +403,12 @@ SCHEMA: dict[str, dict[str, Any]] = {
             unique=("name", "command"),
             optional=("paths", "on_demand"),
         ),
-        "owner": str,
+        "approvers": list,
         "machine_exit": int,
         "forge_remote": str,
         "short_seconds": int,
         "pre_land": str,
         "head_proof": Table(status=str, env=list),
-        "delegate": Choice(("all", "feature")),
-        "delegate_spec": bool,
         "pack_staleness": Choice(("warn", "refuse")),
         "stalled_after_hours": int,
         "required_checks": list,
@@ -790,6 +784,10 @@ IGNORED = {
 # settings and sections a policy may no longer set (#654): refused, each naming the key and saying it is gone, since a
 # policy that still names one expects a path (a project's own queue, a verdict carried by a glob list, a repo with no
 # CI) the pack no longer has
+APPROVERS_WHY = (
+    "write `approvers`, a list of GitHub logins, `org/team` slugs and `role:<permission>` entries whose approval"
+    " counts (`owner: x` with `delegate: all` is `approvers: [x]`): see policy.md's `approvers`"
+)
 GONE = {
     "land": {
         "where": "name what `land` needs in `land.needs`, a list of capability tags the host or cloud route must offer"
@@ -799,6 +797,9 @@ GONE = {
     "loop": {
         "ci": "land merges every landable PR as one batch and runs no gate of its own: remove it",
         "batch_queue": "land merges every landable PR as one batch: remove it",
+        "owner": APPROVERS_WHY,
+        "delegate": APPROVERS_WHY,
+        "delegate_spec": APPROVERS_WHY,
     },
     "carry_over_main": {
         "": "a merge of the base into a PR head carries its verdict only when it adds nothing (same tree, or a clean merge"
@@ -808,7 +809,12 @@ GONE = {
 
 
 # the issue that removed a key of GONE, where it isn't #654
-GONE_ISSUES = {("land", "where"): 3133}
+GONE_ISSUES = {
+    ("land", "where"): 3133,
+    ("loop", "owner"): 3181,
+    ("loop", "delegate"): 3181,
+    ("loop", "delegate_spec"): 3181,
+}
 
 
 def gone(section: Any, name: str, file: str) -> None:
@@ -852,16 +858,76 @@ def tracker_settings(tracker: str) -> dict[str, dict[str, str]]:
     }
 
 
-def delegation(loop: str | None) -> str:
-    """loop.md's `delegate`: `all` when the delegated approver's go on a head covers a PR into the default branch
-    too, else `feature`, today's rule, where only the owner's does."""
-    return str(settings(loop).get("delegate", "feature"))
+# GitHub's repository permissions, weakest first: `role:<permission>` admits the permission and every stronger one
+ROLES = ("read", "triage", "write", "maintain", "admin")
 
 
-def delegate_spec(loop: str | None) -> bool:
-    """loop.md's `delegate_spec`: whether `delegate: all` covers specs and plans too (default true); false keeps them
-    the owner's while the delegate's go on a merge still counts."""
-    return settings(loop).get("delegate_spec", True) is not False
+def approver_entries(loop: str | None) -> list[str] | None:
+    """gatekeeper.md's `loop.approvers` (policy.md): the logins, `org/team` slugs and `role:<permission>` entries whose
+    approval counts, lower-cased; None when the policy sets none, so whoever GitHub let label or give the go counts."""
+    found = settings(loop).get("approvers")
+    return None if found is None else [str(entry).strip().lower() for entry in found]
+
+
+def team_logins(slug: str) -> list[str] | None:
+    """The human members of the team `org/team`, lower-cased; None when GitHub won't list them (a token without
+    `read:org`, or a GitHub App without Members read), so the team counts for no one and `check setup` says why."""
+    found = team_members(slug)
+    return None if found is None else [login.lower() for login in found]
+
+
+def role_allows(login: str, entry: str) -> bool | None:
+    """Whether the human `login`'s repository permission is the `role:<permission>` entry's or stronger; None when
+    GitHub won't say (a token that can't read collaborator permissions) or the entry names no permission."""
+    wanted = entry.removeprefix("role:")
+    if wanted not in ROLES:
+        return None
+    found = collaborator_permission(login)
+    if found is None:
+        return None
+    permission, human = found
+    return human and permission in ROLES and ROLES.index(permission) >= ROLES.index(wanted)
+
+
+# the entries of `loop.approvers` this run found unreadable, said once on stderr
+UNREADABLE: set[str] = set()
+
+
+def is_approver(
+    login: str | None, loop: str | None, bot: bool = False, label: bool = False
+) -> bool:
+    """Whether `login`'s approval counts: with `loop.approvers` set, the login is listed, a member of a listed team or
+    holds a listed `role:` permission, and a bot or app (`bot`) only when listed by login, never through a team or a
+    role. With none set, whoever GitHub let give the word: the account running this or a writer, and a label's
+    author (`label`) whoever GitHub let label; never a bot. A team or role GitHub won't read counts for no one,
+    said once on stderr; `check setup` fails on it."""
+    if not login:
+        return False
+    named = approver_entries(loop)
+    if named is None:
+        return not bot and (label or login == viewer() or writer(login))
+    if login.lower() in named:
+        return True
+    if bot:
+        return False
+    for entry in named:
+        if entry.startswith("role:"):
+            allowed = role_allows(login, entry)
+        elif "/" in entry:
+            members = team_logins(entry)
+            allowed = None if members is None else login.lower() in members
+        else:
+            continue
+        if allowed is None and entry not in UNREADABLE:
+            UNREADABLE.add(entry)
+            print(
+                f"approvers: GitHub won't say who `{entry}` covers, so it counts for no one: `check setup` names"
+                " the token scope it needs",
+                file=sys.stderr,
+            )
+        if allowed:
+            return True
+    return False
 
 
 def spec_auto(loop: str | None) -> bool:
@@ -1351,7 +1417,7 @@ def critical(pull: dict[str, Any], loop: str | None) -> str | None:
     sole = levels(loop)["critical"]["merge"] == "owner"
     files = touched(pull)
     if files is None:
-        who = "the owner judges" if sole else "a person judges"
+        who = "an approver judges" if sole else "a person judges"
         return (
             f"the gate can't read every file the PR changes, so `risk.{key}` holds until {who} them"
         )
@@ -1359,7 +1425,7 @@ def critical(pull: dict[str, Any], loop: str | None) -> str | None:
         for path in files:
             if fnmatch.fnmatch(path, glob):
                 why = f"it touches `{path}`, which `risk.{key}` names (`{glob}`)"
-                return why + ", so only the owner approves its merge" if sole else why
+                return why + ", so only an approver approves its merge" if sole else why
     return None
 
 
@@ -1522,22 +1588,9 @@ def rating(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None)
     return Rated(level, why, merge, source, because)
 
 
-def owners_only(
-    pull: dict[str, Any], loop: str | None, issues: list[dict[str, Any]] | None = None
-) -> str | None:
-    """Why only the owner's own go on the head lets the PR merge, into any branch, or None: its rating asks
-    `owner` of the merge (rating). Where only `critical` may ask it, as by default, the paths alone decide, so no
-    issue is read; otherwise the PR's issues are read when the caller has none (rated_issues)."""
-    table = levels(loop)
-    if all(table[level]["merge"] != "owner" for level in ("low", "high")):
-        return critical(pull, loop) if table["critical"]["merge"] == "owner" else None
-    found = rating(pull, rated_issues(pull) if issues is None else issues, loop)
-    return found.because if found.merge == "owner" else None
-
-
 def rated_issues(pull: dict[str, Any]) -> list[dict[str, Any]]:
     """The issues the PR's rating reads, as gated() finds them, for a command that judges the merge without gating
-    it (approve merge, delegate); an exact revert's go to `named` and its original's risk to `reverted`."""
+    it (approve merge); an exact revert's go to `named` and its original's risk to `reverted`."""
     revert, _ = reverts(pull)
     if revert:
         pull["named"], pull["reverted"] = closing_issues(pull), reverted(revert)
@@ -2524,18 +2577,6 @@ def current(node: dict[str, Any], point: str, key: str, value: str | set[str], b
     )
 
 
-def delegated(pull: dict[str, Any], loop: str | None) -> str | None:
-    """Why a delegate's spec or plan record (approve `--by delegate`) can't stand in for the owner's on this PR, or
-    None where it does: it counts only while `loop` sets `loop.delegate: all`, no `loop.delegate_spec: false`, and the
-    PR touches no path
-    `risk.critical_paths` names (critical), which stays the owner's, as for a merge's go (go)."""
-    if delegation(loop) != "all":
-        return f"{source(loop)} sets no `loop.delegate: all`"
-    if not delegate_spec(loop):
-        return f"{source(loop)} sets `loop.delegate_spec: false`, which keeps specs and plans the owner's"
-    return critical(pull, loop)
-
-
 def approvals(
     where: str,
     node: dict[str, Any],
@@ -2544,33 +2585,24 @@ def approvals(
     pull: dict[str, Any] | None = None,
     loop: str | None = None,
 ) -> list[str]:
-    """One line per approval `point` lacks on `node`: the owner's record of this spec or plan (versions), or the
-    delegate's where delegated() lets it count for `pull`, and the label. A record of its last edit where the edit
-    time can't be read (REST) says how to renew it; a delegate's current record that doesn't count says why."""
+    """One line per approval `point` lacks on `node`: an approver's record of this spec or plan (versions), and the
+    label. A record of its last edit where the edit time can't be read (REST) says how to renew it. `pull` and `loop`
+    are kept for the callers that pass them."""
     found, held = [], versions(holder)
-    owned = current(node, point, point, held, "owner")
-    if not owned and pull is not None and current(node, point, point, held, DELEGATE):
-        why = delegated(pull, loop)
-        owned = why is None
-        if why:
-            found.append(
-                f"{where}: the delegate's `Approved: {point}` record counts for nothing here, since {why}:"
-                " the owner approves it"
-            )
-    if not owned:
+    if not current(node, point, point, held, "owner"):
         owners = [record for record in records(node, point) if record.get("by") == "owner"]
         edited = "lastEditedAt" not in holder and any(
             str(record.get(point, "")).startswith(("as edited ", "as written "))
             for record in owners
         )
         found.append(
-            f"{where} has no `Approved: {point}` record by the owner"
+            f"{where} has no `Approved: {point}` record by an approver"
             + (
                 f" for its current text: its record names the {point}'s last edit, which GitHub's REST API can't"
-                f" date, so the owner approves it again (`approve {point} {node['number']} --by owner`) or the"
+                f" date, so an approver approves it again (`approve {point} {node['number']} --by owner`) or the"
                 " check runs where GraphQL answers"
                 if edited
-                else f" for its current {point}: the owner approves it again"
+                else f" for its current {point}: an approver approves it again"
                 if owners
                 else ""
             )
@@ -2599,7 +2631,7 @@ def parent_gaps(
 ) -> list[str]:
     """Why the issue's native parent's approved spec can't stand for its own, one line each; empty when it can: the
     issue is a sub-issue (its `parent`), approvals() finds the parent's spec approved as a direct link's would be (the
-    owner's current record, or the delegate's where delegated() lets it count for `pull`, and the label, so a stale
+    approver's current record, and the label, so a stale
     parent approval stands for nothing), and the issue's author can write to the repo, since anyone who can open an
     issue could otherwise hang their own spec under an approved one. The `sub-issue` kind (spec_policy) and a
     migration row (row_gap) both read it."""
@@ -3287,9 +3319,9 @@ def closing(
     shared: set[str] = frozenset(),  # type: ignore[assignment]
 ) -> bool:
     """Whether a verdict that is not satisfied (pass `number` on `head`) has only findings a spec approval closes: each
-    named by the `Closes:` line of an owner's record (or the delegate's, where delegated() lets it count) of a spec
-    linked to the PR, a record of the spec's current text, posted after the verdict by an account that counts
-    (trusted: the one running this or a writer), since the `By:` line is only what the comment says. A finding id two
+    named by the `Closes:` line of an approver's record of a spec
+    linked to the PR, a record of the spec's current text, posted after the verdict by an approver (approver_note),
+    since the `By:` line is only what the comment says. A finding id two
     verdicts of the pass share (`shared`) is never closed. The verdict's findings must add up to
     its counts, and a verdict naming a run never made stays open. Prints each finding with the approval that closed it."""
     ids = lines.get("Findings", "").split()
@@ -3310,16 +3342,13 @@ def closing(
             record = parsed(note["body"], "spec")
             if (
                 record is None
-                or not trusted(
-                    pull, note, author=False
+                or not approver_note(
+                    note, loop
                 )  # the comment's own author, not the `By:` it claims
                 or record.get("spec") not in versions(holder)
                 or (note.get("createdAt") or "")
                 <= lines["At"]  # ISO 8601 in UTC, so it orders as text
-                or not (
-                    record.get("by") == "owner"
-                    or (record.get("by") == DELEGATE and delegated(pull, loop) is None)
-                )
+                or record.get("by") != "owner"
             ):
                 continue
             for found, nth, commit in closes(record):
@@ -4303,6 +4332,12 @@ def trusted(pull: dict[str, Any], note: dict[str, Any], author: bool = True) -> 
     return login == viewer() or writer(login)
 
 
+def approver_note(note: dict[str, Any], loop: str | None) -> bool:
+    """Whether a comment's own author is an approver (is_approver), whatever `By:` it says."""
+    author = note.get("author") or {}
+    return is_approver(author.get("login"), loop, bot=author.get("__typename") in ("Bot", "App"))
+
+
 def merged(first: str, second: str) -> tuple[str, str] | str:
     """The tree `git merge-tree --write-tree` makes of commits `first` and `second`, so a merge with that tree resolved
     no conflict and added nothing; a string names why not. Fail-closed: a git error is a why, never a carry."""
@@ -4540,11 +4575,10 @@ def owner_waits(
     pushed: Callable[[dict[str, Any]], str | None] | None = None,
 ) -> list[str]:
     """A line while the change's rating asks a go of its merge (rating: `go` or `owner`) and no go is on the head
-    (owned): the owner's, or with `loop.delegate: all` the delegate's. Into the default branch only such a head-pinned
-    go counts, since a delegate acting through the owner's account adds a label no differently from the owner; into a
-    feature branch the `approved:merge` label, added after the head's push, counts too, the owner's or the delegate's
-    (delegate). `pushed(pull)` is when the head was pushed (default: GitHub's repository activity). A rating that asks
-    `owner`, by default a path `risk.critical_paths` names, takes the owner's own go on the head, into any branch.
+    (owned): an approver's. Into the default branch only such a head-pinned go counts, since a label there is no go;
+    into a feature branch the `approved:merge` label, added by an approver after the head's push, counts too.
+    `pushed(pull)` is when the head was pushed (default: GitHub's repository activity). A rating that asks `owner`, by
+    default a path `risk.critical_paths` names, takes an approver's go on the head, into any branch, and no label.
     """
     where, found = f"PR #{pull['number']}", []
     rated = rating(pull, issues, loop)
@@ -4557,61 +4591,66 @@ def owner_waits(
         return found
     command = f"`approve merge {pull['number']} --head {pull['headRefOid']} --by owner`"
     if sole:
-        # neither the delegate's go nor the label, into any branch: the path is the owner's alone
+        # no label, into any branch: the path takes an approver's go on the head alone
         return [
-            (
-                f"{where} waits for the owner's go on its head ({command}; the delegate's go and `{MERGE_LABEL}` are"
-                f" no go), since {sole}"
-            )
+            f"{where} waits for an approver's go on its head ({command}; `{MERGE_LABEL}` is no go), since {sole}"
         ]
     # why the go on an earlier head stops short of this one, so the lead knows what a new verdict could fix
     stale = [f"{where}: {carry}"] if isinstance(carry, str) else []
     if default(pull):
-        if delegation(base_policy(pull["baseRefName"], loop)) == "all":
-            ask = f"{command}, or the delegate's: `approve merge {pull['number']} --head {pull['headRefOid']} --by delegate`"
-            more = ""
-        else:
-            ask, more = (
-                command,
-                "; `loop.delegate: all` in the policy file lets a delegate's go count",
-            )
         return [
             (
-                f"{where} waits for the owner's go on its head ({ask}; into {pull['baseRefName']} `{MERGE_LABEL}`"
-                f" is no go{more}), since it is {rated.source} risk: {why}"
+                f"{where} waits for an approver's go on its head ({command}; into {pull['baseRefName']}"
+                f" `{MERGE_LABEL}` is no go), since it is {rated.source} risk: {why}"
             ),
             *stale,
         ]
     if MERGE_LABEL not in names(pull):
         return [
             (
-                f"{where} waits for the owner's go on its head ({command}, or `{MERGE_LABEL}`), since it is"
+                f"{where} waits for an approver's go on its head ({command}, or `{MERGE_LABEL}`), since it is"
                 f" {rated.source} risk: {why}"
             ),
             *stale,
         ]
     added = max(
         (
-            event["createdAt"]
+            event
             for event in pull["timelineItems"]["nodes"]
             if (event.get("label") or {}).get("name") == MERGE_LABEL
         ),
-        default="",
+        key=lambda event: event["createdAt"],
+        default={},
     )
     when = (pushed or head_pushed)(pull)
     if when is None:
         found.append(
             f"{where}: GitHub lists no push of the head {pull['headRefOid']}, so `{MERGE_LABEL}` can't be dated after it"
         )
-    elif added <= when:  # ISO 8601 in UTC, so it orders as text
+    elif added.get("createdAt", "") <= when:  # ISO 8601 in UTC, so it orders as text
         found.append(
-            f"{where}: `{MERGE_LABEL}` was added before the head was pushed: the owner adds it again"
+            f"{where}: `{MERGE_LABEL}` was added before the head was pushed: an approver adds it again"
+        )
+    elif not labelled_by_approver(added, loop):
+        who = (added.get("actor") or {}).get("login") or "someone GitHub doesn't name"
+        found.append(
+            f"{where}: `{MERGE_LABEL}` was added by {who}, who is not an approver (`loop.approvers`): an approver"
+            " adds it"
         )
     return found
 
 
+def labelled_by_approver(event: dict[str, Any], loop: str | None) -> bool:
+    """Whether a LabeledEvent's actor is an approver (is_approver); an event that names none counts only where the
+    policy sets no `loop.approvers`, since GitHub's own permissions then decide who may label."""
+    actor = event.get("actor")
+    if not actor:
+        return approver_entries(loop) is None
+    return is_approver(actor.get("login"), loop, bot=actor.get("__typename") != "User", label=True)
+
+
 def owned(pull: dict[str, Any], loop: str | None = None) -> str | None:
-    """Whose go covers the PR's head, `owner` or `delegate`, else None: one on the head, or one carried to it
+    """`owner` when an approver's go covers the PR's head, else None: one on the head, or one carried to it
     (carried_go)."""
     found = carried_go(pull, loop)
     return found[0] if isinstance(found, tuple) else None
@@ -4666,24 +4705,18 @@ def unchanged(pull: dict[str, Any], old: str) -> str | None:
 
 
 def go_on(pull: dict[str, Any], head: str, loop: str | None) -> str | None:
-    """Whose go (go) is on `head`, `owner` or `delegate`; '' when a status there is no go; None with no status there:
-    the newest `owner` status there by the account running this or a writer (a status is the repo's to write) is green,
-    so a later one withdrawing it wins, and the PR holds the record by the same approver naming that head. A record
-    recorded_go counts, written after that status, decides over it; with no status, those records decide alone. The
-    delegate's (its description says so) counts into the default branch only while the default branch's `delegate` is `all`, so
-    removing the setting withdraws it. A status once turned from the label (LABELLED) is no go. GitHub unreachable: no
-    go."""
+    """`owner` when an approver's go (go) is on `head`; '' when a status there is no go; None with no status there:
+    the newest `owner` status there by an approver (is_approver) is green, so a later one withdrawing it wins, and
+    the PR holds the record naming that head. A record recorded_go counts, written after that status, decides over
+    it; with no status, those records decide alone. A status once turned from the label (LABELLED) is no go. GitHub
+    unreachable: no go."""
     try:
         found = statuses(head)
     except (subprocess.CalledProcessError, OSError, ValueError):
         return ""
     for status in found:  # newest first
         login = (status.get("creator") or {}).get("login")
-        if (
-            status.get("context") != OWNER_GO
-            or login is None
-            or not (login == viewer() or writer(login))
-        ):
+        if status.get("context") != OWNER_GO or not is_approver(login, loop):
             continue
         # a record written after this status, where a later status write was refused (a cloud withdrawal or go,
         # #1816), decides over it, so a withdrawal that could only be recorded still takes the go back
@@ -4692,16 +4725,9 @@ def go_on(pull: dict[str, Any], head: str, loop: str | None) -> str | None:
         ) is not None:
             return later
         description = status.get("description") or ""
-        by = DELEGATE if description.endswith(DELEGATED) else "owner"
-        if (
-            status.get("state") != "success"
-            or description.endswith(LABELLED)
-            or by == DELEGATE
-            and default(pull)
-            and delegation(base_policy(pull["baseRefName"], loop)) != "all"
-        ):
+        if status.get("state") != "success" or description.endswith(LABELLED):
             return ""
-        return by if current(pull, "merge", "head", head, by) else ""
+        return "owner" if current(pull, "merge", "head", head, "owner") else ""
     return recorded_go(pull, head, loop)
 
 
@@ -4717,9 +4743,8 @@ def recorded_go(
 ) -> str | None:
     """go_on for a head with no `owner` status, as a cloud session leaves it when its proxy refuses the status write
     (#1816): the newest `Approved: merge` record that says its status was refused (UNSTATUSED), or `Withdrawn: merge`
-    record, naming `head` and written by the account running this or a writer (a comment is anyone's to write in a
-    public repo, so its author is what counts), decides: whose go it is, '' for a withdrawal or a delegate's go the
-    delegation no longer covers, None with no such record. An `Approved: merge` record without the line, as a host
+    record, naming `head` and written by an approver (a comment is anyone's to write in a public repo, so its author is
+    what counts: approver_note), decides: `owner` for a go, '' for a withdrawal, None with no such record. An `Approved: merge` record without the line, as a host
     writes beside its status, is still no go alone. With `after` (an ISO 8601 UTC time, a status's), only records
     written after it count."""
     for note in reversed(notes(pull)):
@@ -4731,37 +4756,26 @@ def recorded_go(
         if not lines or lines[0].strip() not in {"Approved: merge", WITHDRAWN}:
             continue
         found = fields("\n".join(lines))
-        login = (note.get("author") or {}).get("login")
         if (
             found.get("head", "").lower() != head.lower()
             or found.get("by") not in VOICED
             or lines[0].strip() != WITHDRAWN
             and found.get("status") != UNSTATUSED.split(": ", 1)[1].lower()
-            or login is None
-            or not (login == viewer() or writer(login))
+            or not approver_note(note, loop)
         ):
             continue
-        by = found["by"]
-        if (
-            lines[0].strip() == WITHDRAWN
-            or by == DELEGATE
-            and default(pull)
-            and delegation(base_policy(pull["baseRefName"], loop)) != "all"
-        ):
-            return ""
-        return by
+        return "" if lines[0].strip() == WITHDRAWN else found["by"]
     return None
 
 
 def whose(pull: dict[str, Any], loop: str | None) -> list[str]:
-    """The line check merge and land print for a head that carries a go (owned): whose it is, and the head it was given
-    on when carried there (carried_go)."""
+    """The line check merge and land print for a head that carries a go (owned): the head it was given on, and the
+    head it is carried to (carried_go)."""
     found = carried_go(pull, loop)
     if not isinstance(found, tuple):
         return []
-    by, old = found
-    head = f"PR #{pull['number']}: the go on {old}"
-    line = f"{head} is the delegate's{DELEGATED}" if by == DELEGATE else f"{head} is the owner's"
+    _, old = found
+    line = f"PR #{pull['number']}: the go on {old} is an approver's"
     if old != pull["headRefOid"] and (tree := same_tree(pull["headRefOid"], old)):
         line += f", carried to {pull['headRefOid']}: same tree {tree}"
     elif old != pull["headRefOid"] and (proof := catch_up(pull, old)):
@@ -4800,16 +4814,12 @@ def unwritten(head: str, context: str, description: str, state: str = "success")
     return None
 
 
-def go(number: int, head: str, by: str = "owner", withdraw: bool = False) -> int:
-    """approve merge: the go on `head`, the PR's head the approver was shown, on their word: the owner's, or with `by`
-    `delegate` the delegated approver's under the owner's delegation; the status OWNER_GO on that commit and a record
-    naming it, whose first line says whose go it is; with `withdraw`, a newer failing status and record that take it
-    back. The script writes every word, so no agent's description of the change travels with it. A head that moved is
-    refused, since the approver saw the one they were asked about. The delegate's go into the default branch is
-    refused unless `delegate` is `all` in the policy on `origin/<base>` (base_policy), since without it only the owner's
-    go covers that branch and a branch's own edit is not the owner's, and on a PR
-    whose rating asks the owner's own go of its merge (owners_only; by default a path `risk.critical_paths` names) into
-    any branch, since that merge is the owner's alone."""
+def go(number: int, head: str, withdraw: bool = False) -> int:
+    """approve merge: the go on `head`, the PR's head the approver was shown, on their word; the status OWNER_GO on that
+    commit and a record naming it, whose first line says whose go it is; with `withdraw`, a newer failing status and
+    record that take it back. The script writes every word, so no agent's description of the change travels with it. A
+    head that moved is refused, since the approver saw the one they were asked about. Whether the go counts is
+    decided where it is read (go_on): by who wrote it (is_approver)."""
     pull = pull_request(number)
     if pull["state"] != "OPEN":
         raise Refused(f"PR #{number} is {pull['state'].lower()}: nothing to approve")
@@ -4818,53 +4828,37 @@ def go(number: int, head: str, by: str = "owner", withdraw: bool = False) -> int
             f"PR #{number}'s head is {pull['headRefOid']}, not {head}: ask about the head it has now"
         )
     head = pull["headRefOid"]
-    who = "the delegate" if by == DELEGATE else "the owner"
-    if by == DELEGATE and not withdraw:
-        with policy_from(pull["baseRefName"]):
-            loop = project()[1]
-        if sole := owners_only(pull, loop):
-            raise Refused(
-                f"PR #{number}: the delegate's go is no go here, since {sole}: it waits for the owner's"
-            )
-        if default(pull) and delegation(base := base_policy(pull["baseRefName"], loop)) != "all":
-            raise Refused(
-                f"PR #{number} targets {pull['baseRefName']}, the default branch: the delegate's go covers it only"
-                f" with `loop.delegate: all` in {pull['baseRefName']}'s {source(base)}, so it waits for the owner's"
-            )
     if withdraw:
         # the label off too, since into a feature branch it is a go of its own
         label(number, MERGE_LABEL, add=False)
-        unwritten(head, OWNER_GO, f"{who.capitalize()} withdrew their go on {head[:12]}", "failure")
+        unwritten(head, OWNER_GO, f"The approver withdrew their go on {head[:12]}", "failure")
         comment(
             number,
             fold(
                 WITHDRAWN,
-                f"{who.capitalize()} withdrew their go on {head[:7]}.",
-                f"By: {by}\nHead: {head}",
+                f"The approver withdrew their go on {head[:7]}.",
+                f"By: owner\nHead: {head}",
             ),
         )
-        print(f"PR #{number}: {who}'s go on {head} is withdrawn")
+        print(f"PR #{number}: the approver's go on {head} is withdrawn")
         return 0
-    if by == DELEGATE:
-        refused = unwritten(head, OWNER_GO, f"The delegate's go on {head[:12]}{DELEGATED}")
-    else:
-        refused = unwritten(head, OWNER_GO, f"The owner's go on {head[:12]}")
+    refused = unwritten(head, OWNER_GO, f"The approver's go on {head[:12]}")
     comment(
         number,
         fold(
-            VOICED[by],
+            VOICED["owner"],
             f"Go to merge {head[:7]}.",
-            f"Approved: merge\nBy: {by}\nHead: {head}"
+            f"Approved: merge\nBy: owner\nHead: {head}"
             + (f"\n{UNSTATUSED}" if refused is not None else ""),
         ),
     )
     if refused is not None:
         print(f"PR #{number}: the record alone carries the go on {head}")
-    print(f"PR #{number}: {who}'s go is on {head}{DELEGATED if by == DELEGATE else ''}")
-    if by != DELEGATE and NEEDS_OWNER in names(pull):
-        # the owner's go names this PR, so the hold it waited on is theirs to lift; the delegate's never is
+    print(f"PR #{number}: the approver's go is on {head}")
+    if NEEDS_OWNER in names(pull):
+        # an approver's go names this PR, so the hold it waited on is theirs to lift
         label(number, NEEDS_OWNER, add=False)
-        print(f"PR #{number}: `{NEEDS_OWNER}` removed, since the owner's go names it")
+        print(f"PR #{number}: `{NEEDS_OWNER}` removed, since the approver's go names it")
     hand_over(number)
     return 0
 
@@ -4970,8 +4964,8 @@ def breakglass(
 ) -> int:
     """approve breakglass: the owner's word that this exact head may land with a red or missing required check, once
     land verifies the proof (breakglass_verify): the status BREAKGLASS on the commit and a record naming the head, the
-    hash of the newest proof comment on it and when it lapses. Owner only: the caller refuses `--by delegate`, and a
-    record counts only when the status and the comment are the owner's login's (standing). `withdraw` posts a newer
+    hash of the newest proof comment on it and when it lapses. A record counts only when the status and the
+    comment are an approver's (standing; `loop.approvers` must be set). `withdraw` posts a newer
     failing status and a `Withdrawn: breakglass` record. A head that moved is refused; a push voids the approval."""
     pull = breakglass_post(number, head)
     head = pull["headRefOid"]
@@ -5087,30 +5081,28 @@ def standing(pull: dict[str, Any], loop: str | None) -> Standing:
         return Standing(bool(found), [f"{where}: GitHub's statuses on {head} can't be read"])
     if not found and not marks:
         return Standing(False, [])
-    owner = str(settings(loop).get("owner") or "").lower()
-    if not owner:
+    if approver_entries(loop) is None:
         return Standing(
             True,
-            [f"{where}: the policy sets no `loop.owner`, so no login is the owner's break-glass"],
+            [f"{where}: the policy sets no `loop.approvers`, so no login's break-glass counts"],
         )
     why = []
-    theirs = [s for s in marks if str((s.get("creator") or {}).get("login")).lower() == owner]
+    theirs = [s for s in marks if is_approver((s.get("creator") or {}).get("login"), loop)]
     if not theirs:
         by = (marks[0].get("creator") or {}).get("login") if marks else None
         why.append(
-            f"{where}: no `{BREAKGLASS}` status on {head} by the owner {owner}"
+            f"{where}: no `{BREAKGLASS}` status on {head} by an approver"
             + (f" (the one there is {by}'s)" if by else "")
         )
     elif theirs[0].get("state") != "success":
-        why.append(f"{where}: the owner's break-glass on {head} is withdrawn")
+        why.append(f"{where}: the approver's break-glass on {head} is withdrawn")
     on_head = [
         (note, record) for note, record in found if record.get("head", "").lower() == head.lower()
     ]
     owned = [
         (note, record)
         for note, record in on_head
-        if record.get("by") == "owner"
-        and str((note.get("author") or {}).get("login")).lower() == owner
+        if record.get("by") == "owner" and approver_note(note, loop)
     ]
     if not owned:
         if on_head:
@@ -5123,11 +5115,11 @@ def standing(pull: dict[str, Any], loop: str | None) -> Standing:
                 )
             )
             why.append(
-                f"{where}: the `Approved: {BREAKGLASS}` record on {head} is not the owner's ({by})"
+                f"{where}: the `Approved: {BREAKGLASS}` record on {head} is not an approver's ({by})"
             )
         elif found:
             why.append(
-                f"{where}: the owner's break-glass names {found[-1][1].get('head', 'no head')}, not the head {head}:"
+                f"{where}: the approver's break-glass names {found[-1][1].get('head', 'no head')}, not the head {head}:"
                 " a push voids it"
             )
         else:
@@ -5137,7 +5129,7 @@ def standing(pull: dict[str, Any], loop: str | None) -> Standing:
     until = parse_time(record.get("expires", ""))
     if until is None or until <= utcnow():
         why.append(
-            f"{where}: the owner's break-glass on {head} lapsed at {record.get('expires') or 'no time'}"
+            f"{where}: the approver's break-glass on {head} lapsed at {record.get('expires') or 'no time'}"
         )
     pinned = [note for note in proofs_on(pull, head) if proof_hash(note) == record.get("proof")]
     if not pinned:
@@ -5145,7 +5137,7 @@ def standing(pull: dict[str, Any], loop: str | None) -> Standing:
         why.append(
             f"{where}: the proof comment on {head} "
             + (
-                "was edited after the owner approved it (its hash no longer matches their record)"
+                "was edited after the approver approved it (its hash no longer matches their record)"
                 if edited
                 else "is missing"
             )
@@ -5786,6 +5778,8 @@ PORTS = {
         "default_branch",  # () -> the repository's default branch
         "viewer",  # () -> the account running this, or None when the forge won't say
         "writer",  # (login) -> whether the account can write to the repo
+        "team_members",  # (`org/team`) -> the logins of the team's human members, or None when the token can't list them
+        "collaborator_permission",  # (login) -> (the repo permission, whether a human), or None when the token can't read it
         "github_repo",  # (remote URL) -> the `owner/repo` it names on this forge, lowercased, or None
         "one_repo",  # () -> Refused when the checkout can't tell which repo its calls reach
         "ready",  # (pr, undo=False) -> marks a draft ready, or a ready PR a draft
@@ -5907,6 +5901,8 @@ required_checks, default_branch = (
     through("forge", "default_branch"),
 )
 viewer, writer = through("forge", "viewer"), through("forge", "writer")
+team_members = through("forge", "team_members")
+collaborator_permission = through("forge", "collaborator_permission")
 github_repo, one_repo = through("forge", "github_repo"), through("forge", "one_repo")
 open_heads, open_pull_files = through("forge", "open_heads"), through("forge", "open_pull_files")
 enqueue_pull, dequeue_pull = through("forge", "enqueue_pull"), through("forge", "dequeue_pull")
@@ -6056,7 +6052,7 @@ POLICY_BASE: contextvars.ContextVar[str | None] = contextvars.ContextVar(
 @contextlib.contextmanager
 def policy_from(base: str | None) -> Any:
     """Read the policy from `origin/<base>` for what runs inside, every project() call down to gate() and gate_plan():
-    the entry point that has a PR (check, land, local-ci <pr>, batch, go, delegate, brief) sets its base once, so no
+    the entry point that has a PR (check, land, local-ci <pr>, batch, go, brief) sets its base once, so no
     caller looks it up again. None leaves the default branch."""
     token = POLICY_BASE.set(base)
     try:
@@ -6249,21 +6245,18 @@ def moved() -> None:
 
 
 def adopted(issues: list[dict[str, Any]], loop: str | None) -> list[dict[str, Any]]:
-    """adopting, recording: the issues after each owner's label it finds is recorded as their approval."""
+    """adopting, recording: the issues after each approver's label it finds is recorded as their approval."""
     return adopting(issues, loop, record=True)
 
 
 def adopting(issues: list[dict[str, Any]], loop: str | None, record: bool) -> list[dict[str, Any]]:
-    """The issues, each read again after recording an `approved:<point>` label the owner (gatekeeper.md's `owner`) added
-    after the spec's or plan's last edit as their approval (approve), which also removes `needs-owner`, printing a line
-    for each; a label the owner added before that edit gets a line saying so and changes nothing, nor does anyone
-    else's. Without `owner` nothing is read, since only the owner's own label is their word. Without `record`, the
-    same decision read-only, for a command that writes nothing (rerun_state, under a CI token that can't write): no
-    approval is recorded and nothing printed, and each issue it would record comes back as the record leaves its
-    labels, `needs-owner` gone."""
-    owner = settings(loop).get("owner")
-    if not owner:
-        return issues
+    """The issues, each read again after recording an `approved:<point>` label an approver (is_approver, with
+    gatekeeper.md's `approvers`) added after the spec's or plan's last edit as their approval (approve), which also
+    removes `needs-owner`, printing a line for each; a label an approver added before that edit gets a line saying so
+    and changes nothing, nor does anyone else's. With no `approvers` set, whoever GitHub let label counts, never a
+    bot. Without `record`, the same decision read-only, for a command that writes nothing (rerun_state, under a CI
+    token that can't write): no approval is recorded and nothing printed, and each issue it would record comes back
+    as the record leaves its labels, `needs-owner` gone."""
     found = []
     for issue in issues:
         number, recorded = issue["number"], False
@@ -6273,31 +6266,24 @@ def adopting(issues: list[dict[str, Any]], loop: str | None, record: bool) -> li
             if holder is None or name not in names(issue):
                 continue
             value = texted(holder)
-            if current(issue, point, point, versions(holder), "owner") or current(
-                issue, point, point, versions(holder), DELEGATE
-            ):
-                # the delegate's record already stands, and its own label rides the owner's account: not the owner's word
-                continue
+            if current(issue, point, point, versions(holder), "owner"):
+                continue  # the record already stands
             added = [
                 event
                 for event in events(issue, "LabeledEvent")
                 if (event.get("label") or {}).get("name") == name
             ]
-            # GitHub logins are case-insensitive: `Octocat` in gatekeeper.md names the account `octocat`
-            if (
-                not added
-                or (added[-1].get("actor") or {}).get("login", "").lower() != str(owner).lower()
-            ):
+            if not added or not labelled_by_approver(added[-1], loop):
                 continue
             if added[-1]["createdAt"] <= last_change(holder):
                 if not record:
                     continue
                 print(
-                    f"#{number}: the owner's `{name}` was added before the {point}'s last edit ({version(holder)}): the"
-                    " owner adds it again"
+                    f"#{number}: the approver's `{name}` was added before the {point}'s last edit ({version(holder)}): an"
+                    " approver adds it again"
                     if "lastEditedAt" in holder
-                    else f"#{number}: the owner's `{name}` can't be dated after the {point}'s last edit, since GitHub's"
-                    f" REST API gives no edit time and the {point} changed at {last_change(holder)}, after it: the owner"
+                    else f"#{number}: the approver's `{name}` can't be dated after the {point}'s last edit, since GitHub's"
+                    f" REST API gives no edit time and the {point} changed at {last_change(holder)}, after it: an approver"
                     f" records it with `approve {point} {number} --by owner`, or the check runs where GraphQL answers"
                 )
                 continue
@@ -6310,7 +6296,7 @@ def adopting(issues: list[dict[str, Any]], loop: str | None, record: bool) -> li
             approve(point, number, value)
             recorded = True
             print(
-                f"#{number}: recorded the owner's `{name}`, added after the {point}'s last edit, as their approval"
+                f"#{number}: recorded the approver's `{name}`, added after the {point}'s last edit, as their approval"
             )
         found.append(issue_node(number) if recorded else issue)
     return found
@@ -6610,6 +6596,48 @@ def setup_problems(root: Path) -> list[str]:
     return found
 
 
+def approver_report(loop: str | None) -> tuple[list[str], list[str]]:
+    """`check setup`'s lines on who counts as an approver, and its problems: each team read to its members, each
+    `role:` entry named as such and probed once, and a team or a role GitHub won't read a problem naming the token it
+    needs. Only reads (GET)."""
+    named = approver_entries(loop)
+    if named is None:
+        return [
+            "approvers: none set, so anyone GitHub lets label or give the go counts, never a bot"
+        ], []
+    lines, problems = [], []
+    probe = next((e for e in named if "/" not in e and not e.startswith("role:")), None) or viewer()
+    for entry in named:
+        if entry.startswith("role:"):
+            wanted = entry.removeprefix("role:")
+            if wanted not in ROLES:
+                problems.append(
+                    f"approvers: `{entry}` names no permission: one of {', '.join(ROLES)}"
+                )
+            elif probe is None or collaborator_permission(probe) is not None:
+                lines.append(
+                    f"approvers: {entry}: any account with {wanted} permission or more (a bot only when listed by login)"
+                )
+            else:
+                problems.append(
+                    f"approvers: can't read collaborator permissions for `{entry}`: the token needs push access to"
+                    " the repo (a classic token's `repo` scope, or a GitHub App with that access); the default Actions"
+                    " token can't (policy.md, approvers)"
+                )
+        elif "/" in entry:
+            members = team_logins(entry)
+            if members is None:
+                problems.append(
+                    f"approvers: can't read the members of team `{entry}`: the token needs `read:org`, or a GitHub App"
+                    " with Members read; the default Actions token can't (policy.md, approvers)"
+                )
+            else:
+                lines.append(f"approvers: {entry}: {', '.join(members) or 'no members'}")
+        else:
+            lines.append(f"approvers: {entry}")
+    return lines, problems
+
+
 def setup() -> int:
     """`check setup`, the gate a consumer runs on a pack upgrade: reads the policy as the loop steps do
     (project(): refused when it is the bullet form or off its schema), then the repo's own invocations
@@ -6626,6 +6654,12 @@ def setup() -> int:
             problems.append(drift)
     except Refused:
         pass  # the policy's own refusal is already listed above
+    info: list[str] = []
+    with contextlib.suppress(
+        Refused, OSError, subprocess.CalledProcessError
+    ):  # a policy that doesn't parse names none
+        info, gaps = approver_report(project()[1])
+        problems += gaps
     for line in problems:
         print(line)
     if not problems:
@@ -6638,6 +6672,8 @@ def setup() -> int:
                 print(line)
     except (Refused, OSError, subprocess.CalledProcessError):
         pass  # the policy's own refusal is already listed above
+    for line in info:
+        print(line)
     notice = session_notice()  # advice, never a problem: the field is optional
     for line in notice or record_session_field(root):
         print(line)
@@ -10775,32 +10811,15 @@ def archive_workers(number: int) -> None:
     print(f"PR #{number}: finishing its worker sessions in the background, log {log.name}")
 
 
-def approve(
-    point: str, number: int, seen: str | None = None, by: str = "owner", closing: str | None = None
-) -> int:
-    """Record the owner's approval of the issue's current spec or plan, on their word: the record, the label, and
-    `needs-owner` removed. Every earlier record of the point is superseded and minimized. With `seen`, the version
-    the owner's label was checked against (adopted), an edit since is refused: the label never covered it. With `by`
-    `delegate`, the delegated approver's, under the owner's delegation: refused unless the policy on origin's default
-    branch sets `loop.delegate: all`, its record opening with VOICED's line so a reader tells it from the owner's; the
-    gate counts it as delegated() says. `loop.delegate_spec: false` there refuses it too, keeping the spec and plan
-    the owner's. With `closing` (a spec's `--closes`), the record also names the verdict findings this approval closes
-    (`F1 of the pass-2 verdict on <sha>`), which `check merge` reads (closing) in place of a new verifier pass."""
+def approve(point: str, number: int, seen: str | None = None, closing: str | None = None) -> int:
+    """Record an approver's approval of the issue's current spec or plan, on their word (`By: owner` is its wire
+    format): the record, the label, and `needs-owner` removed. Every earlier record of the point is superseded and
+    minimized. With `seen`, the version the approver's label was checked against (adopted), an edit since is refused:
+    the label never covered it. With `closing` (a spec's `--closes`), the record also names the verdict findings
+    this approval closes (`F1 of the pass-2 verdict on <sha>`), which `check merge` reads (closing) in place of a new
+    verifier pass."""
     if closing and point != "spec":
         raise Refused("--closes belongs to `approve spec`: a plan closes no verdict finding")
-    if by == DELEGATE:
-        loop = project()[1]
-        if delegation(loop) != "all":
-            raise Refused(
-                f"approve {point} --by delegate needs `loop.delegate: all` in the policy on origin's default branch:"
-                f" without it the {point} is the owner's (`--by owner`)"
-            )
-        if not delegate_spec(loop):
-            raise Refused(
-                f"approve {point} --by delegate is refused: the policy on origin's default branch sets"
-                f" `loop.delegate_spec: false`, so the {point} is the owner's (`--by owner`); the delegate's go on a"
-                " merge still counts"
-            )
     issue = issue_node(number)
     holder = spec_holder(issue) if point == "spec" else headed(issue, "## Plan")
     if holder is None:
@@ -10808,7 +10827,7 @@ def approve(
     value = texted(holder)
     if seen is not None and value != seen:
         raise Refused(
-            f"#{number}: the {point} was edited after the owner's `approved:{point}`: the owner adds it again"
+            f"#{number}: the {point} was edited after the approver's `approved:{point}`: an approver adds it again"
         )
     record = f"{point.capitalize()}: {value}\n" + (f"Closes: {closing}\n" if closing else "")
     earlier = [
@@ -10819,61 +10838,16 @@ def approve(
         for _, found in earlier
     ):
         record += CHANGED[point]
-    if by == DELEGATE:
-        comment(
-            number,
-            fold(
-                VOICED[DELEGATE],
-                f"The delegate approved the {point}.",
-                f"Approved: {point}\nBy: {DELEGATE}\n{record}",
-            ),
-        )
-    else:
-        comment(
-            number,
-            fold(f"Approved: {point}", f"The owner approved the {point}.", f"By: owner\n{record}"),
-        )
+    comment(
+        number,
+        fold(f"Approved: {point}", f"An approver approved the {point}.", f"By: owner\n{record}"),
+    )
     for note, _ in earlier:
         if not note.get("isMinimized") and note.get("viewerCanMinimize"):
             minimize(note["id"])
     label(number, f"approved:{point}", add=True)
-    # the issue's `needs-owner` is its spec's or plan's hold, which problems() reads whatever the records say, so the
-    # delegate's approval lifts it too; a critical path still waits for the owner's record (delegated)
+    # the issue's `needs-owner` is its spec's or plan's hold, which problems() reads whatever the records say
     label(number, NEEDS_OWNER, add=False)
-    if by == DELEGATE:
-        print(f"#{number}: the delegate's approval of the {point} is recorded{DELEGATED}")
-    return 0
-
-
-def delegate(number: int) -> int:
-    """The delegated approver's `approved:merge` on a PR into a feature branch, under the owner's standing rule: the
-    label, then the record that names it the delegate's. Into the default branch, where a label is no go, it is
-    refused: there the go is pinned to a head (go). So is a PR whose rating asks the owner's own go on the head
-    (owners_only; by default a path `risk.critical_paths` names)."""
-    pull = pull_request(number)
-    with policy_from(pull["baseRefName"]):
-        loop = project()[1]
-    if sole := owners_only(pull, loop):
-        raise Refused(
-            f"PR #{number}: `{MERGE_LABEL}` is no go here, since {sole}: it waits for the owner's go on its head"
-        )
-    if default(pull):
-        raise Refused(
-            f"PR #{number} targets {pull['baseRefName']}, the default branch, where a label is no go: the head-pinned"
-            f" `approve merge {number} --head <sha> --by delegate` gives the delegate's go there with `loop.delegate:"
-            " all`, and the owner's go always covers it"
-        )
-    # the label first, so the record is never older than the label it names
-    label(number, MERGE_LABEL, add=True)
-    try:
-        comment(
-            number,
-            fold("Approved: merge", "The delegate approved the merge.", f"By: {DELEGATE}"),
-        )
-    except subprocess.CalledProcessError:
-        # a label with no record names no one: take it off again
-        label(number, MERGE_LABEL, add=False)
-        raise
     return 0
 
 
@@ -15623,15 +15597,13 @@ def main(argv: list[str]) -> int:
     ).add_subparsers(dest="kind", required=True)
     approving = records.add_parser(
         "approval",
-        help="Record a person's approval of a spec, plan, merge or breakglass (`--by owner|delegate`; breakglass: owner only).",
-        description="Record an approval of a spec, plan or merge. An agent never approves on its own judgment: --by owner on the owner's word, --by delegate under `loop.delegate`. Merge approvals name the head with --head; --withdraw takes one back. `breakglass` is the owner's alone: --by owner and --head, plus --reason unless --withdraw (see breakglass.md).",
+        help="Record an approver's approval of a spec, plan, merge or breakglass (`--by owner`: an approver's word).",
+        description="Record an approval of a spec, plan or merge. An agent never approves on its own judgment: --by owner records an approver's word (`loop.approvers`). Merge approvals name the head with --head; --withdraw takes one back. `breakglass` needs --head, plus --reason unless --withdraw (see breakglass.md).",
     )
     approving.add_argument("point", choices=(*POINTS, "merge", BREAKGLASS))
     approving.add_argument("number", type=int)
-    # an agent never approves: a record is a person's word, and the owner's policy in loop.md covers the rest; a
-    # merge's go, and with `loop.delegate: all` a spec or plan, may be the delegated approver's, under the owner's
-    # delegation (approve, delegated)
-    approving.add_argument("--by", choices=("owner", DELEGATE), required=True)
+    # an agent never approves: a record is an approver's word (`loop.approvers`), written as `By: owner`
+    approving.add_argument("--by", choices=("owner",), required=True)
     # merge only: the head the approver was shown, and their go taken back
     approving.add_argument("--head")
     approving.add_argument("--withdraw", action="store_true")
@@ -15651,12 +15623,6 @@ def main(argv: list[str]) -> int:
     proving.add_argument("--rerun", type=int)
     proving.add_argument("--smoke", type=int)
     proving.add_argument("--earlier", type=int, nargs="*", default=[])
-    delegating = commands.add_parser(
-        "delegate",
-        help="Give the delegated approver's `approved:merge` on a feature-branch PR.",
-        description="Add the delegated approver's approved:merge to a PR into a feature branch (never into the default branch).",
-    )
-    delegating.add_argument("pr", type=int)
     waiting_on = records.add_parser(
         "waiting",
         help="Record that a PR waits on another agent tree's go (`--clear` ends it).",
@@ -15934,10 +15900,6 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
                 f" a {role.lower()} session must not record approvals"
             )
         if args.point == BREAKGLASS:
-            if args.by != "owner":
-                raise Refused(
-                    "approve breakglass is the owner's alone: `--by owner`, and `loop.delegate: all` never covers it"
-                )
             if not args.head:
                 raise Refused(
                     "approve breakglass needs --head <full-sha>: the head the owner was shown"
@@ -15954,14 +15916,12 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         if args.point == "merge" and not args.head:
             raise Refused("approve merge needs --head <sha>: the head the approver was shown")
         return (
-            go(args.number, args.head, args.by, args.withdraw)
+            go(args.number, args.head, args.withdraw)
             if args.point == "merge"
-            else approve(args.point, args.number, None, args.by, args.closes)
+            else approve(args.point, args.number, None, args.closes)
         )
     if args.command == "wait-on":
         return wait_on(args.pr, args.on, args.within, args.clear)
-    if args.command == "delegate":
-        return delegate(args.pr)
     if args.command == "write-pending":
         return write_pending()
     if args.command == "gate-record":

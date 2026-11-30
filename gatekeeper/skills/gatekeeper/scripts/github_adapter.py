@@ -71,7 +71,7 @@ PULL = f"""id number url title isCrossRepository author {{ __typename login }} {
   {THREADS}
   authored: commits(first: 100) {{ totalCount nodes {{ commit {{ author {{ user {{ login }} }} committer {{ user {{ login }} }} }} }} }}
   timelineItems(last: 100, itemTypes: [LABELED_EVENT, READY_FOR_REVIEW_EVENT]) {{ nodes {{ __typename
-    ... on LabeledEvent {{ createdAt label {{ name }} }} ... on ReadyForReviewEvent {{ createdAt }} }} }}
+    ... on LabeledEvent {{ createdAt actor {{ __typename login }} label {{ name }} }} ... on ReadyForReviewEvent {{ createdAt }} }} }}
   mergeQueueEntry {{ state position headCommit {{ committedDate checkSuites {{ totalCount }} }} }}
   removals: timelineItems(last: 50, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) {{ nodes {{
     ... on RemovedFromMergeQueueEvent {{ reason createdAt beforeCommit {{ oid }} }} }} }}
@@ -1464,6 +1464,61 @@ def read_writer(login: str) -> tuple[bool, bool]:
     return permission.strip() in WRITE, True
 
 
+def team_members(team: str) -> list[str] | None:
+    """The logins of the human members of `org/team`, read page by page; None when GitHub won't list them: the token
+    needs `read:org`, or a GitHub App with Members read (the default Actions token has neither). A team is kept KEPT
+    seconds, an unreadable one too, so a pass of land asks GitHub once."""
+    key = ("team", team)
+    if (found := fresh(key)) is not None:
+        return None if found is False else found  # False: GitHub refused it
+    org, _, slug = team.partition("/")
+    try:
+        out = gh(
+            "api",
+            "--paginate",
+            f"orgs/{org}/teams/{slug}/members?per_page=100",
+            "--jq",
+            '.[] | select(.type == "User") | .login',
+        )
+    except subprocess.CalledProcessError as exc:
+        if not (refused(exc.stderr) or "HTTP 404" in (exc.stderr or "")) or throttled(exc.stderr):
+            raise
+        kept[key] = (time.monotonic(), False)
+        return None
+    logins = out.split()
+    kept[key] = (time.monotonic(), logins)
+    return logins
+
+
+def collaborator_permission(login: str) -> tuple[str, bool] | None:
+    """`login`'s permission on the repo, and whether the account is a human (not a bot or an app), from the
+    collaborator permission endpoint: `none` for an account that is no collaborator (404); None when GitHub won't say,
+    since the token can't read it."""
+    key = ("permission", login)
+    if (found := fresh(key)) is not None:
+        return None if found is False else found  # False: GitHub refused it
+    try:
+        out = gh(
+            "api",
+            f"repos/{{owner}}/{{repo}}/collaborators/{login}/permission",
+            "--jq",
+            '[.permission, .user.type] | join(" ")',
+        )
+    except subprocess.CalledProcessError as exc:
+        if "HTTP 404" in (
+            exc.stderr or ""
+        ):  # GitHub answers: no such collaborator, so no permission
+            kept[key] = (time.monotonic(), ("none", True))
+            return "none", True
+        if not refused(exc.stderr) or throttled(exc.stderr):
+            raise
+        kept[key] = (time.monotonic(), False)
+        return None
+    permission, _, kind = out.strip().partition(" ")
+    kept[key] = (time.monotonic(), (permission, kind == "User"))
+    return permission, kind == "User"
+
+
 def current_pr() -> int | None:
     def graphql() -> int | None:
         try:
@@ -1989,6 +2044,8 @@ forge = Port(
     "default_branch",
     "viewer",
     "writer",
+    "team_members",
+    "collaborator_permission",
     "github_repo",
     "one_repo",
     "ready",

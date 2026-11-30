@@ -28,20 +28,12 @@ from approvals_harness import (
 Gate = tuple[dict[str, Any], list[tuple[int, str]]]
 
 GO_ON_MAIN = (
-    f"PR #7 waits for the owner's go on its head (`approve merge 7 --head {HEAD} --by owner`; into main"
-    " `approved:merge` is no go; `loop.delegate: all` in the policy file lets a delegate's go count), since it is "
-)
-DELEGATED_GO_ON_MAIN = (
-    f"PR #7 waits for the owner's go on its head (`approve merge 7 --head {HEAD} --by owner`, or the delegate's:"
-    f" `approve merge 7 --head {HEAD} --by delegate`; into main `approved:merge` is no go), since it is "
+    f"PR #7 waits for an approver's go on its head (`approve merge 7 --head {HEAD} --by owner`; into main"
+    " `approved:merge` is no go), since it is "
 )
 OWNER_ONLY = (
-    f"PR #7 waits for the owner's go on its head (`approve merge 7 --head {HEAD} --by owner`; the delegate's go and"
-    " `approved:merge` are no go), since "
-)
-DELEGATE_GO = f"The delegate's go on {HEAD[:12]}, under the owner's delegation"
-DELEGATE_RECORD = (
-    f"Approved under the owner's delegation.\nApproved: merge\nBy: delegate\nHead: {HEAD}\n"
+    f"PR #7 waits for an approver's go on its head (`approve merge 7 --head {HEAD} --by owner`; `approved:merge` is"
+    " no go), since "
 )
 
 
@@ -126,39 +118,32 @@ def test_a_low_change_waits_for_a_go_where_the_low_level_asks_one(
     assert "PR #7: risk: low; merge: go" in err
     given_go(state["pull"], hub)
     code, out, _ = check_merge(capsys)
-    assert (code, out) == (0, [f"PR #7: the go on {HEAD} is the owner's"])
+    assert (code, out) == (0, [f"PR #7: the go on {HEAD} is an approver's"])
 
 
-def test_a_low_level_asking_the_owners_own_go_refuses_the_delegates(
+def test_a_low_level_asking_an_approvers_own_go_takes_no_label(
     gating: Gate,
     capsys: pytest.CaptureFixture[str],
-    hub: dict[str, list[dict[str, Any]]],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With `owner` asked of a level other than `critical`, a delegate's go is refused on the rating, which reads the
-    PR's issues itself."""
+    """With `owner` asked of a level other than `critical`, the merge waits for a go on the head and `approved:merge`
+    is no go in any branch; a low PR under the same policy for `high` is the gates' alone."""
     state, _ = gating
-    policy("loop:\n  delegate: all\nlevels:\n  low:\n    merge: owner\n")
+    policy("levels:\n  low:\n    merge: owner\n")
     state["pull"] = judged_pr(judging("low — fine"))
     code, out, _ = check_merge(capsys)
     why = "nothing rates it above low, and `levels.low.merge` is `owner`"
     assert (code, out) == (approvals.WAITING, [OWNER_ONLY + why])
-    code = approvals.main(["approve", "merge", "7", "--head", HEAD, "--by", "delegate"])
-    assert code == 1
-    assert capsys.readouterr().out.splitlines() == [
-        f"PR #7: the delegate's go is no go here, since {why}: it waits for the owner's"
-    ]
-    assert hub == {}
+    state["pull"]["baseRefName"] = "feature"
+    state["pull"]["labels"]["nodes"].append({"name": "approved:merge"})
+    assert check_merge(capsys)[:2] == (approvals.WAITING, [OWNER_ONLY + why])
 
 
-def test_a_high_level_asking_the_owners_own_go_takes_no_delegate_go(
+def test_a_high_level_asking_an_approvers_own_go_waits_for_it(
     gating: Gate, capsys: pytest.CaptureFixture[str], hub: dict[str, list[dict[str, Any]]]
 ) -> None:
     state, _ = gating
-    policy("loop:\n  delegate: all\nlevels:\n  high:\n    merge: owner\n")
+    policy("levels:\n  high:\n    merge: owner\n")
     state["pull"] = judged_pr(judging("low — fine"), labels=("risk:high",))
-    state["pull"]["comments"]["nodes"].append(note(DELEGATE_RECORD))
-    hub[HEAD] = [status("owner", DELEGATE_GO)]
     code, out, err = check_merge(capsys)
     why = "`risk:high` is on PR #7, and `levels.high.merge` is `owner`"
     assert (code, out) == (approvals.WAITING, [OWNER_ONLY + why])
@@ -188,23 +173,20 @@ def test_the_strictest_action_and_the_highest_level_are_what_the_rating_reports(
     )
 
 
-def test_a_critical_level_asking_only_a_go_takes_the_delegates(
+def test_a_critical_level_asking_only_a_go_takes_an_approvers_go(
     gating: Gate, capsys: pytest.CaptureFixture[str], hub: dict[str, list[dict[str, Any]]]
 ) -> None:
     state, _ = gating
-    policy(
-        "loop:\n  delegate: all\nrisk:\n  critical_paths:\n    - app.py\nlevels:\n  critical:\n    merge: go\n"
-    )
+    policy("risk:\n  critical_paths:\n    - app.py\nlevels:\n  critical:\n    merge: go\n")
     state["pull"] = judged_pr(judging("low — fine"))
     code, out, err = check_merge(capsys)
     why = "it touches `app.py`, which `risk.critical_paths` names (`app.py`)"
-    assert (code, out) == (approvals.WAITING, [DELEGATED_GO_ON_MAIN + f"critical risk: {why}"])
+    assert (code, out) == (approvals.WAITING, [GO_ON_MAIN + f"critical risk: {why}"])
     assert f"PR #7: risk: critical ({why}); merge: go" in err
-    state["pull"]["comments"]["nodes"].append(note(DELEGATE_RECORD))
-    hub[HEAD] = [status("owner", DELEGATE_GO)]
+    given_go(state["pull"], hub)
     code, out, _ = check_merge(capsys)
     assert code == 0
-    assert out == [f"PR #7: the go on {HEAD} is the delegate's, under the owner's delegation"]
+    assert out == [f"PR #7: the go on {HEAD} is an approver's"]
     # the files it can't read hold for a person, not only the owner
     unread = judged_pr(judging("low — fine"))
     unread["files"]["totalCount"] = 101
@@ -217,28 +199,23 @@ def test_a_critical_level_asking_only_a_go_takes_the_delegates(
 
 
 @pytest.mark.parametrize("key", ["critical_paths", "merge_paths"])
-def test_a_critical_path_refuses_the_delegates_go_under_either_name(
+def test_a_critical_path_waits_for_an_approvers_go_under_either_name(
     key: str,
     gating: Gate,
     capsys: pytest.CaptureFixture[str],
-    hub: dict[str, list[dict[str, Any]]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(approvals, "DEPRECATED", set())
     state, _ = gating
-    policy(f"loop:\n  delegate: all\nrisk:\n  {key}:\n    - app.py\n")
+    policy(f"risk:\n  {key}:\n    - app.py\n")
     state["pull"] = judged_pr(judging("low — fine"))
-    code = approvals.main(["approve", "merge", "7", "--head", HEAD, "--by", "delegate"])
-    out, err = capsys.readouterr()
-    assert code == 1
-    assert out.splitlines() == [
-        (
-            f"PR #7: the delegate's go is no go here, since it touches `app.py`, which `risk.{key}` names (`app.py`),"
-            " so only the owner approves its merge: it waits for the owner's"
-        )
+    code, out, err = check_merge(capsys)
+    assert code == approvals.WAITING
+    assert out == [
+        OWNER_ONLY
+        + f"it touches `app.py`, which `risk.{key}` names (`app.py`), so only an approver approves its merge"
     ]
-    assert hub == {}
-    deprecated = [line for line in err.splitlines() if line.startswith("deprecated:")]
+    deprecated = [line for line in err if line.startswith("deprecated:")]
     if key == "merge_paths":
         assert deprecated == [
             "deprecated: risk.merge_paths goes in the next release; name its globs `risk.critical_paths`"
@@ -364,7 +341,7 @@ def test_a_critical_level_asking_the_owners_spec_holds_a_spec_the_policy_covers(
     pr = pull(reviews=(judging("low — fine"),), files=("src/orders/place.py",))
     found = approvals.proofs("build", pr, [bug], loop)
     assert "#5 lacks the `approved:spec` label" in found
-    why = "it touches `src/orders/place.py`, which `risk.critical_paths` names (`src/orders/**`), so only the owner"
+    why = "it touches `src/orders/place.py`, which `risk.critical_paths` names (`src/orders/**`), so only an approver"
     lines = approvals.holds(pr, [bug], loop)
     assert len(lines) == 1 and why in lines[0]
     assert (
@@ -462,14 +439,14 @@ def test_land_prints_the_rating_and_the_action_it_applied(
     assert code == 0, out
     assert lands["merged"]() == ["7"]
     assert "PR #7: risk: high (it matches a risk rule (path `.github/**`)); merge: gates" in err
-    assert head and not any("waits for the owner's go" in line for line in out.splitlines())
+    assert head and not any("waits for an approver's go" in line for line in out.splitlines())
 
 
 def test_a_command_without_the_gates_issues_rates_an_exact_revert_by_what_it_reverts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`approve merge` and `delegate` read the PR's issues themselves where a level other than `critical` asks the
-    owner's own go: an exact revert's issues and its original's risk, as `check merge` reads them."""
+    """A command without the gates' issues reads them itself (rated_issues) where a level other than `critical` asks
+    the owner's own go: an exact revert's issues and its original's risk, as `check merge` reads them."""
     named = issue(3, "kind:bug")
     monkeypatch.setattr(approvals, "closing_issues", lambda _pull: [named])
     monkeypatch.setattr(
@@ -483,15 +460,15 @@ def test_a_command_without_the_gates_issues_rates_an_exact_revert_by_what_it_rev
         [named],
         "`risk:high` is on #1, which it reverts",
     )
-    assert approvals.owners_only(revert, loop) == (
+    assert approvals.rating(revert, approvals.rated_issues(revert), loop).because == (
         "`risk:high` is on #1, which it reverts, and `levels.high.merge` is `owner`"
     )
     monkeypatch.setattr(approvals, "reverts", lambda _pull: (None, []))
     plain = pull(reviews=(judging("low — fine"),), files=("app.py",))
     assert approvals.rated_issues(plain) == [named]
     assert "named" not in plain
-    assert approvals.owners_only(plain, loop) is None
-    assert approvals.owners_only(plain, loop, [issue(3, "risk:high")]) == (
+    assert approvals.rating(plain, approvals.rated_issues(plain), loop).merge == "gates"
+    assert approvals.rating(plain, [issue(3, "risk:high")], loop).because == (
         "`risk:high` is on #3, and `levels.high.merge` is `owner`"
     )
 
@@ -505,10 +482,9 @@ def test_under_spec_auto_a_revert_rates_after_the_spec_and_asks_a_go() -> None:
     assert (rated.level, rated.merge) == ("high", "go")
 
 
-def test_a_critical_path_asking_only_a_go_lets_a_delegate_give_it() -> None:
+def test_a_critical_path_asking_only_a_go_takes_the_label_into_a_feature_branch() -> None:
     loop = loop_md("risk:\n  critical_paths:\n    - app.py\nlevels:\n  critical:\n    merge: go\n")
     pr = pull(reviews=(judging("low — fine"),), files=("app.py",))
-    assert approvals.owners_only(pr, loop) is None
     assert approvals.rating(pr, [], loop).merge == "go"
 
 
@@ -517,7 +493,7 @@ def test_into_a_feature_branch_the_wait_names_the_level_that_asks_the_go() -> No
     pr["baseRefName"] = "stream"
     assert approvals.owner_waits(pr, [], loop_md("levels:\n  low:\n    merge: go\n")) == [
         (
-            f"PR #7 waits for the owner's go on its head (`approve merge 7 --head {HEAD} --by owner`, or"
+            f"PR #7 waits for an approver's go on its head (`approve merge 7 --head {HEAD} --by owner`, or"
             " `approved:merge`), since it is low risk: nothing rates it above low"
         )
     ]

@@ -5,9 +5,9 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from approvals_harness import HEAD, add, approvals, loop_md, pull
+from approvals_harness import HEAD, approvals, loop_md, pull
 
-ALL = add(loop_md("risk:\n  paths:\n    - .github/**\n"), "loop", "delegate: all\n")
+ALL = loop_md("risk:\n  paths:\n    - .github/**\n")
 
 
 def _stub_pr(monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -24,10 +24,8 @@ def _stub_pr(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 @pytest.mark.parametrize(
     "argv",
     [
-        ["approve", "merge", "7", "--head", HEAD, "--by", "delegate"],
         ["approve", "merge", "7", "--head", HEAD, "--by", "owner"],
         ["approve", "spec", "1", "--by", "owner"],
-        ["approve", "spec", "1", "--by", "delegate"],
         ["approve", "breakglass", "7", "--head", HEAD, "--by", "owner", "--reason", "flake"],
     ],
 )
@@ -59,9 +57,9 @@ def test_approve_unchanged_when_agent_role_is_unset_or_allowed(
         monkeypatch.delenv("AGENT_ROLE", raising=False)
     else:
         monkeypatch.setenv("AGENT_ROLE", role)
-    code = approvals.main(["approve", "merge", "7", "--head", HEAD, "--by", "delegate"])
+    code = approvals.main(["approve", "merge", "7", "--head", HEAD, "--by", "owner"])
     capsys.readouterr()
     assert code == 0
     assert len(posted) == 1
-    assert f"Approved: merge\nBy: delegate\nHead: {HEAD}" in posted[0]
+    assert f"Approved: merge\nBy: owner\nHead: {HEAD}" in posted[0]
     assert hub[HEAD][0]["state"] == "success"
