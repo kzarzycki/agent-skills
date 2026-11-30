@@ -2877,6 +2877,125 @@ def placement_hosts(workspace: str) -> list[str]:
     return [h for h in (x.strip() for x in value.split(",")) if h]
 
 
+NEEDS_LINE = re.compile(r"^[ \t]+needs[ \t]*:", re.MULTILINE)
+
+
+def policy_sets_needs(workspace: Path) -> bool:
+    """Whether the checkout at `workspace` has a policy (`docs/agents/gatekeeper.md`) that sets `land.needs`: a cheap
+    read before `match_hosts` runs the gatekeeper, which reads the base's own copy."""
+    root = checkout_root(str(workspace))
+    try:
+        return bool(
+            root and NEEDS_LINE.search((Path(root) / "docs/agents/gatekeeper.md").read_text())
+        )
+    except OSError:
+        return False
+
+
+def match_hosts(workspace: Path, needs: list[str]) -> tuple[int, dict | None, str]:
+    """`gatekeeper.py match-hosts --json` run in `workspace` (with `--needs` when `needs` is given, else the policy's
+    `land.needs`): its exit code, its JSON (None where it printed none) and its stderr; None for the exit code where the
+    gatekeeper isn't installed, which leaves a start unplaced."""
+    folder = installed("gatekeeper")
+    if not folder:
+        return -1, None, ""
+    done = subprocess.run(
+        ["uv", "run", "-q", "--script", str(folder / "gatekeeper.py"), "match-hosts", "--json"]
+        + (["--needs", *needs] if needs else []),
+        cwd=workspace,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    try:
+        data = json.loads(done.stdout) if done.stdout.strip() else None
+    except ValueError:
+        data = None
+    return done.returncode, data if isinstance(data, dict) else None, done.stderr.strip()
+
+
+def place_by_needs(og: Omnigent, args: argparse.Namespace) -> None:
+    """A repo declares what a step needs (`land.needs`, or `--needs`), never where: the session goes where the
+    environments' offers hold it (#3133). For a lead, a session with `--needs`, or a start without `--host` in a repo
+    whose policy sets `land.needs`, ask `gatekeeper.py match-hosts --json`; nothing needed leaves the start as it
+    was. A cloud agent needs its cloud route (`LOOP_CLOUD_KIND`, default `claude-cloud`) among the matches. A host
+    session without `--host` stays here if this host matches, else goes to the online matching host with the most
+    `memory_available_mb` (a lead only, since a child runs on its parent's runner); with `--host` that host must
+    match. A `Fail` before any session exists names the unmet needs and the repo where nothing matches, or the
+    matching hosts that are offline, or the missing tags."""
+    if args.cmd not in ("run", "start"):
+        return
+    needs = [
+        t
+        for group in getattr(args, "needs", None) or []
+        for item in group
+        for t in item.split(",")
+        if t
+    ]
+    workspace = args.workspace if args.workspace and args.workspace.is_absolute() else Path.cwd()
+    lead = bool(args.role) and Path(args.role).stem == "lead"
+    if not (needs or lead or (not args.host and policy_sets_needs(workspace))):
+        return
+    if not needs and not checkout_root(str(workspace)):
+        return  # no checkout, so no policy to read
+    code, data, error = match_hosts(workspace, needs)
+    if code == -1:
+        return  # no gatekeeper here to judge by
+    if data is None:
+        raise Fail(f"match-hosts: {error or f'exit {code}'}")
+    needs, found = data.get("needs") or [], data.get("matches") or []
+    if not needs:
+        return
+    repo = f" for {data['repo']}" if data.get("repo") else ""
+    asked = ", ".join(needs)
+    cloud = og.harness(args.agent) in CLOUD_HARNESSES
+    if cloud:
+        route = os.environ.get("LOOP_CLOUD_KIND", "").strip() or "claude-cloud"
+        if not any(m["kind"] == "cloud" and m["name"] == route for m in found):
+            hosts = [m["name"] for m in found]
+            raise Fail(
+                f"{args.agent} runs in the cloud route {route}, which offers none of {asked}{repo}"
+                + (
+                    f"; matching environments: {', '.join(hosts)}"
+                    if hosts
+                    else "; no configured environment matches"
+                )
+                + ": start it on a matching host (a host session, --top-level --host <name>) or add the tags to"
+                " cloud.<kind>.offers in the engineering-loop host config"
+            )
+        return
+    names = {m["name"] for m in found if m["kind"] == "host"}
+    if not names:
+        raise Fail(
+            f"no configured host offers {asked}{repo}: add them to a host's offers in the engineering-loop host config"
+        )
+    rows = og.call("GET", "/v1/hosts")["hosts"]
+    if args.host:
+        chosen = og.host(args.host)
+        name = next((r["name"] for r in rows if r["host_id"] == chosen), args.host)
+        if name not in names:
+            raise Fail(
+                f"--host {args.host} offers lack {asked}{repo}; matching hosts: {', '.join(sorted(names))}"
+            )
+        return
+    online = [r for r in rows if r.get("name") in names and r.get("status") == "online"]
+    if not online:
+        raise Fail(
+            f"no online host offers {asked}{repo}; matching hosts, all offline or unknown to Omnigent:"
+            f" {', '.join(sorted(names))}"
+        )
+    if any(r["host_id"] == og.host_id for r in online):
+        return
+    if not args.top_level:
+        raise Fail(
+            f"this host lacks {asked}{repo}, and a child runs on its parent's runner: start it with"
+            f" --top-level --host <name>; matching online hosts: {', '.join(sorted(r['name'] for r in online))}"
+        )
+    best = max(online, key=lambda r: float(r.get("memory_available_mb") or 0))
+    print(f"placed on host {best['name']}: it offers {asked}{repo}", file=sys.stderr)
+    args.host = best["name"]
+
+
 def cloud_default_host(og: Omnigent, named: list[str]) -> str:
     """The host a cloud caller's ``start`` without ``--host`` uses: the first online one the
     project's placement setting names, never the bridge's own host, which says nothing about where
@@ -13977,6 +14096,15 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             " <path>`)",
         )
         p.add_argument(
+            "--needs",
+            nargs="+",
+            action="append",
+            metavar="TAG",
+            help="capability tags (`<namespace>:<name>`, comma- or space-separated) the session needs of its host or cloud"
+            " route: it is placed where `gatekeeper.py match-hosts` finds them offered, as for a lead in a repo whose policy"
+            " sets `land.needs`, and refused before any session exists where none does",
+        )
+        p.add_argument(
             "--host",
             help="with --top-level, the Omnigent host (name or id) to start the lead, the --pr"
             " cloud worker, or a verifier (one loop.md's Placement: hosts: line lists) on; without"
@@ -14965,6 +15093,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         verifies = args.pr if verifier else None
         if verifier:
             args.pr = report_pr(args.role, og.harness(args.agent) in CLOUD_HARNESSES, args.pr)
+        place_by_needs(og, args)
         cloud = os.environ.get("CLAUDE_CODE_REMOTE") == "true"
         if (
             args.cmd in ("run", "start")
