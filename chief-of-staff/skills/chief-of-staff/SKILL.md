@@ -314,8 +314,8 @@ answer the owner's question cards as the owner would.
   with `accept` and the answer); a harness-parked question takes `relay --answer`. Each answer opens by saying it is
   delegated and names the standing decision it rests on, and goes in the decision log with its
   undo (A tree of coordinators). A card asking for a spec, plan or merge go is answered with
-  the delegate's record (`approve … --by delegate`, which the gate counts only under
-  `loop.delegate: all`), never the owner's (Authority). A card settled some other way (a relay, a decision elsewhere)
+  an approver's record (`approve … --by owner`, which the gate counts only where the repo's `approvers`
+  list the account you act through, by login, team or role), never one the policy doesn't count (Authority). A card settled some other way (a relay, a decision elsewhere)
   is withdrawn at once (`withdraw <session> <question id>`, which resolves it with action cancel),
   so the owner never answers a moot one. An approval prompt (a tool call) stays the owner's
   unless steward mode is on.
@@ -323,20 +323,19 @@ answer the owner's question cards as the owner would.
   root board that names its scope (all operations, or a listed set); it lasts until they record
   it off there. While it is on you approve in the owner's name, and say so in each answer: cards,
   and permission prompts from any session, including one that assumes the owner is at the
-  keyboard. A lead with delegate records still approves its own steps with them; steward mode
-  covers what still reaches the owner. Where a repo's policy lacks `loop.delegate: all`, fix
+  keyboard. A lead whose account the policy lists as an approver still approves its own steps with them; steward mode
+  covers what still reaches the owner. Where a repo's `approvers` doesn't list the account the leads act through, fix
   that root once instead of answering a card per PR. It never covers what stays on the card
   above, nor a critical-risk change, a deploy, a publish, a send, a delete, the policy change
   itself or anything in `owner_only`, whatever the scope: those wait for the owner.
 - **What stays on the card.** Leave the card open for the owner when it touches money,
   secrets, tokens or 2FA, sudo, a send outside the project, an irreversible delete, a production
   order or trading path, merging a long-lived feature branch into the default branch, a path on
-  the policy's `risk.critical_paths` (the gate refuses the delegate's go there), or anything on
+  the policy's `risk.critical_paths` (the policy's `approvers` decide who may give the go there), or anything on
   the owner's own list on their board. Unsure which side a card is on, it stays.
-- **A project's opt-out.** A project keeps specs and plans with the owner through its gatekeeper
-  policy: `loop.delegate_spec: false` beside `loop.delegate: all` makes the gate refuse a
-  delegate's spec or plan approval and count none, while the delegate's merge go still counts.
-  Its cards for a spec or plan stay on the card.
+- **A project's opt-out.** A project keeps specs, plans and merges with people through its gatekeeper
+  policy: `loop.approvers` lists only their logins, so the account you act through is none, the gate counts none of
+  its records and the cards for a spec, plan or merge stay on the card.
 
 ## A tree of coordinators
 

@@ -5066,8 +5066,8 @@ class Standing(NamedTuple):
 
 def standing(pull: dict[str, Any], loop: str | None) -> Standing:
     """The owner's break-glass on the PR's head (section 1 and the refusals of section 5 that need no run): the newest
-    `breakglass` status by the owner's login (loop.owner) is green, the record names the head with `By: owner` in the
-    owner's own comment, it has not lapsed, and the proof comment still hashes to what it pins. Any other login's
+    `breakglass` status by an approver (loop.approvers) is green, the record names the head with `By: owner` in the
+    approver's own comment, it has not lapsed, and the proof comment still hashes to what it pins. Any other login's
     status, record or `--by` counts for nothing and is named."""
     head, where = pull["headRefOid"], f"PR #{pull['number']}"
     found = [

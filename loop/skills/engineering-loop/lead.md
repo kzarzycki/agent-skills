@@ -323,12 +323,11 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
      children included. A
      session Omnigent has no usage for is named as uncounted rather than guessed, since a guess
      would read as a measurement. Information only, like the estimate; on another backend, write
-     `Tokens spent: not counted (<backend>)`. Where the change is high risk, the merge approval is also the owner's
+     `Tokens spent: not counted (<backend>)`. Where the change is high risk, the merge approval is also an approver's
      go on the head that lands (SKILL.md, Approvals and proof): `approvals.py approve merge
      <pr> --head <sha> --by owner` naming the head you showed them, when they say it in your
      session; you never give it, and `approved:merge` into the default branch is none. Into a
-     feature branch the label is a go too, and the delegated approver loop.md names may add it
-     with `approvals.py delegate <pr>`. `land` adds `risk:high` to the PR when it infers the risk, and a failure
+     feature branch the label is a go too, when an approver adds it. `land` adds `risk:high` to the PR when it infers the risk, and a failure
      to add it is reported, not fatal.
    - Once the body is written, run `uv run <gatekeeper>/scripts/approvals.py check ready <pr>` before you start the verifier: it checks the body's `## Evidence` section with the same code `check merge` runs, so a missing proof is yours to fix now, not after a pass spent on a PR `land` would refuse.
    - End the PR body with `Impl: <signature>` of the agent that did most of the work, instead of the harness's
@@ -633,7 +632,7 @@ on (SKILL.md, The cap).
    the scripts and is never a record.
 6. **Gate and landing.** Where the project's CI has a required check, that check green on the
    head is the per-head gate (#1597), so you start no `local-ci --record` session for it.
-   `approvals.py approve merge … --by delegate` and `land` run in the VM, since both read
+   `approvals.py approve merge … --by owner` and `land` run in the VM, since both read
    REST, on a base that requires the merge queue or has no `land` section (no `land.needs`, the
    default). A project whose `land.needs` names a tag a cloud session doesn't offer (`net:forge-direct`, the
    merge write its proxy refuses, unless the host config's `cloud.<kind>.offers` grants it), or a signed squash

@@ -54,7 +54,7 @@ type and what it does, the base's copy the gatekeeper reads, the migration from 
 `## Settings` block (still read, with a deprecation line) and issue-tracker.md's own settings
 block are in the `gatekeeper` skill's policy.md. The gatekeeper is that skill's
 `scripts/gatekeeper.py` (`check build|merge`, `record approval|verdict|checks`,
-`land [--wait]`, `report [--json]`, `delegate`): exit 0 allowed, 1 refused, 3 waiting.
+`land [--wait]`, `report [--json]`): exit 0 allowed, 1 refused, 3 waiting.
 `scripts/approvals.py` in the `gatekeeper` skill is its former name, which runs it with today's verbs
 (`approve`, `verdict`, `local-ci`) for one release line, so every `approvals.py` command below works
 either way. This skill's own `scripts/loop.py` runs the loop's two operations that decide nothing,
@@ -394,16 +394,15 @@ by the bot, is `STALE_DAYS` (30) old. It blocks no PR: only its own run turns re
 
 ### Approvals and proof
 
-Only people approve: the owner, or a teammate where loop.md asks for one. No agent writes
+Only people approve: an approver the policy lists (`approvers` in gatekeeper.md), or, with none listed, whoever GitHub lets label or give the go. No agent writes
 an approval record, since an agent approving its own work is no approval; where nobody
 was asked, the authority is the owner's standing policy in gatekeeper.md, which
 `approvals.py` evaluates from the evidence on GitHub. A spec or plan approval is a comment
 `uv run <gatekeeper>/scripts/approvals.py approve <spec|plan> <issue> --by owner` writes on the
-owner's word, tied to the spec's or plan's text by its sha256, so any change to the text
-needs approving again, plus the `approved:<point>` label. With `loop.delegate: all` on the
-default branch's policy, `--by delegate` records the delegated approver's, under the owner's
-delegation, which the gate counts in its place unless the PR touches `risk.critical_paths`
-(gatekeeper.py's docstring). A re-approval says
+approver's word, tied to the spec's or plan's text by its sha256, so any change to the text
+needs approving again, plus the `approved:<point>` label. An approver's own label, added
+after the text's last edit, is recorded as their approval; a label added by anyone `approvers`
+doesn't list is not. A re-approval says
 what changed and minimizes the records it supersedes as outdated. The verifier only gives
 the verdict, which `uv run <gatekeeper>/scripts/approvals.py verdict <pr> <report>` posts as a PR
 review on the commit it reviewed.
@@ -460,10 +459,10 @@ gatekeeper.md's policy (Settings) holds:
   verifier reads.
 - `risk.critical_paths`, globs matched on the PR's files as `paths` are, names the paths
   that rate `critical`, such as the code that places orders or moves money, whatever the
-  PR's labels, `spec.auto` and the verifier's `Risk:` line say. By default only the owner's
+  PR's labels, `spec.auto` and the verifier's `Risk:` line say. By default only an approver's
   go on its head (`approve merge <pr> --head <sha> --by owner`) lets such a PR merge, into
   any branch: `check merge` and `land` wait for it, a new push needs a new
-  go, `approve merge --by delegate` and `delegate` refuse it, and `approved:merge` is no go,
+  go, and `approved:merge` is no go,
   since a rule that depends on someone remembering a label is no rule. It is a list of its
   own beside `paths`, so a project keeps a wide list holding the spec under `auto: true` and
   a short one holding every merge. Paths it can't judge hold. `merge_paths`, its old name,
@@ -478,10 +477,10 @@ gatekeeper.md's policy (Settings) holds:
 - `levels` says what each level of the rating needs, so a project changes the rule without
   changing the rating: `low` (everything the rating doesn't raise), `high` and `critical`,
   each with `spec`, `policy` (`spec.auto` decides) or `owner` (a spec rated at that level
-  before the build waits for the owner's record and `approved:spec`, whatever `spec.auto`
-  says), and `merge`, `gates` (the gates are the merge approval), `go` (a person's go on
-  the head: the owner's, or the delegate's where `loop.delegate` and the feature-branch rule
-  below allow) or `owner` (the owner's own go on the head, into any branch, as above). A key
+  before the build waits for an approver's record and `approved:spec`, whatever `spec.auto`
+  says), and `merge`, `gates` (the gates are the merge approval), `go` (an approver's go on
+  the head, or `approved:merge` where the feature-branch rule below allows) or `owner` (an
+  approver's go on the head, into any branch, no label, as above). A key
   left out keeps its default, which reproduces the rule before `levels`: `low` `{spec:
   policy, merge: gates}`, `high` `{spec: policy, merge: go}`, or under `spec.auto: true`
   `{spec: owner, merge: gates}`, and `critical` `{spec: policy, merge: owner}`. A change
@@ -538,26 +537,20 @@ approve merge <pr> --head <sha> --by owner`, naming the head you showed them and
 the session where the owner said it, posts a commit status `owner` on that one commit and a
 record naming it, and refuses a head that moved since; the script writes every word, so
 nobody's paraphrase of the change travels with it. `--withdraw` takes the go back, removing
-the `approved:merge` label too. The owner's go relayed from another session is none: ask the
-owner to say it where the landing runs, or record it as the delegate's. The delegated
-approver's go may be relayed to the session where landing runs: `approve merge <pr> --head
-<sha> --by delegate` records it, pinned to that head the same way, with a status and a record
-that name it the delegate's, so the PR shows whose go landed it, and `check merge` and `land`
-print whose go they used. Into the default branch it is refused unless the policy on
-`origin/<base>` sets `delegate: all` under `loop` (a branch's own edit of it is not the owner's;
-a base with no policy file leaves the default branch's), and there a delegate's go counts only while it does; without the
-key (`feature`) the owner's go alone covers the default branch. A status covers one commit, so
+the `approved:merge` label too. A go relayed from another session is none: ask the
+approver to say it where the landing runs. The go counts when the account that wrote the status and the
+record is an approver (`approvers`: a login, a member of a listed team, a holder of a listed `role:`; a bot only
+when listed by login), so the PR shows whose go landed it, and `check merge` and `land` print that one did. A status covers one commit, so
 it never covers code the approver did not see; it carries to a head that only takes the base in
 (the catch-up rule below), else to one whose commits since are only merges of the base, once the verifier's pass there says `Logic change: none`. Into the default branch these are the only go:
 anyone with triage rights can add a label, so `approved:merge` there is no go. On a change whose level asks no go
 `approved:merge` means nothing. On a PR into a feature branch (any base but the default
-branch) the label added after the head's push is a go too, and it may be the delegated
-approver's, where loop.md names one: once the gate is green and a satisfied verdict from the
-verifier's top model covers the head, it runs `approvals.py delegate <pr>`, which adds the
-label and a record naming it the delegate's. So dependent work can go on landing behind a
-high-risk change. `delegate` refuses a PR into the default branch, and the branch's own
+branch) the label added after the head's push is a go too, when an approver added it (the label event's actor):
+once the gate is green and a satisfied verdict from the
+verifier's top model covers the head, an approver adds `approved:merge`. So dependent work can go on landing behind a
+high-risk change. The branch's own
 merge to the default branch is high risk while any PR merged into the branch carries
-`risk:high`: the stream gets one go, as a whole, the owner's or, with `loop.delegate: all`, the delegate's. When the gate rates a change `high` or `critical`, it adds `risk:high` to the PR, except
+`risk:high`: the stream gets one go, as a whole, an approver's. When the gate rates a change `high` or `critical`, it adds `risk:high` to the PR, except
 for a term the label, read back as a `high` rating after the spec, would ask more of: a
 rule that held the spec at a level on `{spec: owner, merge: gates}` (the default under
 `spec.auto: true`), or a level whose `merge` is lighter than that rating's, such as

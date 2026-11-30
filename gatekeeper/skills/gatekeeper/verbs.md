@@ -18,10 +18,9 @@ uv run scripts/approvals.py check <build|merge> [pr]  # one line per missing pro
     uv run scripts/approvals.py check session <pr>              # the PR body's `Impl:` line must carry `Session: <server>/c/<id>` (check merge runs it too); a body with no `Impl:` line passes; exit 0 or 1
     uv run scripts/approvals.py check stalled              # every open PR land would take that its queue does not hold, or verified (a satisfied verdict on the head, or an unsatisfied one at the cap) and idle past loop.stalled_after_hours with no go or record: one line each, exit 1; one not judged here: its line, which changes no exit
     uv run scripts/approvals.py land [<pr>... [--only]] [--wait] [--json]  # land every landable PR through the base's merge queue; exit 0, 1 or 3
-    uv run scripts/approvals.py approve <spec|plan> <issue> --by <owner|delegate>   # on the owner's word, or the delegate's under `loop.delegate: all`
-    uv run scripts/approvals.py approve merge <pr> --head <sha> --by <owner|delegate> [--withdraw]  # a go on that head
-    uv run scripts/approvals.py approve breakglass <pr> --by owner --head <sha> (--reason <why> [--expires <iso>] | --withdraw)  # the owner's alone: --head applies to a withdrawal too (breakglass.md)
-    uv run scripts/approvals.py delegate <pr>              # the delegated approver's approved:merge, feature branch only
+    uv run scripts/approvals.py approve <spec|plan> <issue> --by owner   # on an approver's word (policy.md, `approvers`)
+    uv run scripts/approvals.py approve merge <pr> --head <sha> --by owner [--withdraw]  # an approver's go on that head
+    uv run scripts/approvals.py approve breakglass <pr> --by owner --head <sha> (--reason <why> [--expires <iso>] | --withdraw)  # an approver's word: --head applies to a withdrawal too (breakglass.md)
     uv run scripts/approvals.py verdict <pr> <report>      # post a verifier report as a PR review
     uv run scripts/approvals.py report <report> [--prior <report>]  # check a verifier report as verdict reads it; posts nothing
     uv run scripts/approvals.py overlap <pr>|--files <path>... [--base <b>]  # other open PRs changing the same files: hunks, and whether the heads merge
@@ -120,30 +119,24 @@ review thread; no review whose latest state is `CHANGES_REQUESTED`; and a newest
 author posted one, that embeds its videos and screenshots as user-attachments (`demo.sh`), which `check build` checks too. Then it waits (exit 3, one line per wait; the approvals workflow maps it to a `pending`
 status) for the newest run of each check the base branch requires, as `land` reads them, to be green on the head,
 since GitHub merges nothing without them (a base that requires none waits for no check), and, while the change's level asks a go of its merge
-(below), for the owner's go on that head: the newest commit status `owner` on the head commit by the account running this or a writer is
-green, and the PR holds the owner's record (`Approved by the owner.`, then `Approved: merge`, `By: owner`,
-`Head: <sha>`) naming that head. `approve merge <pr> --head <sha> --by owner` posts both on the owner's word, the
-record's every word the script writes, refusing a head other than the one named, which is the one the owner was
+(below), for an approver's go on that head (`loop.approvers`, policy.md): the newest commit status `owner` on the head commit by an approver is
+green, and the PR holds the record (`Approved by the owner.`, then `Approved: merge`, `By: owner`,
+`Head: <sha>`; `By: owner` is the wire format of an approver's word) naming that head. `approve merge <pr> --head <sha> --by owner` posts both on the approver's word, the
+record's every word the script writes, refusing a head other than the one named, which is the one the approver was
 shown; `--withdraw` posts a newer failing status and a `Withdrawn: merge` record and removes the `approved:merge`
-label. A status belongs to one commit, so no push carries the go to a head the owner didn't see. `--by delegate` is
-the delegated approver's go, pinned to one head the same way: the `owner` status described as the delegate's (`The
-delegate's go on <sha>, under the owner's delegation`) and the record `Approved under the owner's delegation.`, then
-`Approved: merge`, `By: delegate`, `Head: <sha>`, so the PR shows whose go it is. Where GitHub refuses the status
+label. A status belongs to one commit, so no push carries the go to a head the approver didn't see. Where GitHub refuses the status
 write with a 403, as a cloud session's proxy does (#1816), the record is posted with a `Status: refused` line and
 stands as the go alone on a head with no `owner` status: the newest such record, or `Withdrawn: merge` record, naming
-that head and written by the account running this or a writer decides, still pinned to its head; over a status on
+that head and written by an approver decides, still pinned to its head; over a status on
 the head only such a record written after it decides (so a withdrawal recorded from the cloud takes back a host's
-go), and a record without the line still needs its status. Into the default branch it is
-refused unless loop.md's `delegate: all` under `loop` (default `feature`) lets the delegate's go cover that branch
-too, and a delegate's status there counts only while it does, so removing the setting withdraws those goes on open
-PRs; into a feature branch it counts either way. `check merge` and `land` print whose go, the owner's or the
-delegate's, a head whose level asks a go has. Into the default branch these are the only go: a
-label is anyone's with triage rights, the delegated approver's included, so `approved:merge` there is no go, nor is
+go), and a record without the line still needs its status. `check merge` and `land` print that a head whose level asks a go has
+an approver's. Into the default branch these are the only go: a
+label is anyone's with triage rights, so `approved:merge` there is no go, nor is
 an `owner` status an older gate wrote from the label (marked as from it). On a change whose level asks no go the
 label means nothing. Risk is a rating, and the policy's `levels` say what each level asks (rating, levels): `high` is
 `risk:high` on the PR or an issue it names, or a risk rule matching (below); `critical` a path `risk.critical_paths` names
 (below); `low` anything else. Each level asks `policy` or `owner` of the spec and `gates`, `go` (a person's go on the
-head, as above) or `owner` (the owner's own go on the head, into any branch, no delegate's go nor label counting) of
+head, as above) or `owner` (an approver's go on the head, into any branch, no label counting) of
 the merge; the merge takes the strictest any of its terms asks. The defaults are `low` {policy, gates}, `high`
 {policy, go}, or under `spec.auto: true` {owner, gates}, and `critical` {policy, owner}. A term the spec's hold never
 reads (the label, a revert, the `verifier` term) rates the change only after its spec was approved, and asks
@@ -154,8 +147,7 @@ add it and carrying on, except for a term the label, read back as a `high` ratin
 by default a rule that held the spec under `spec.auto: true`, whose level is {owner, gates}. On a PR into a feature branch (any base but the repository's default branch)
 `approved:merge` added after the head was pushed is a go too, the push time being GitHub's repository activity for
 the head branch; a label added before the push is no go, and the approvals workflow removes it on `synchronize`. There
-the label may be the delegated approver's: `delegate <pr>` adds it, then a record (`Approved: merge`,
-`By: delegate`), and refuses a PR into the default branch, where a label is no go. A PR from a branch
+the label counts only when an approver added it (the label event's actor, `loop.approvers`). A PR from a branch
 into the default branch is high risk while any PR merged into that branch carries `risk:high`, so a feature
 branch's merge waits for the owner.
 Every proof held: exit 0. Before the PR exists, `check build` judges the issue `--issue <n>` names (or a positional
@@ -541,16 +533,7 @@ A `Reverts #<n>` PR that is not exact gets a line saying why, then every proof o
 
 A spec or plan approval is a person's: a comment `approve --by owner` writes on the owner's word, which the gate
 reads, plus the `approved:<point>` label for the board. No agent writes one, since an agent approving its own work
-is no approval. Where the policy on origin's default branch sets `loop.delegate: all`, the owner's standing
-delegation covers specs and plans too: `approve <spec|plan> <issue> --by delegate` writes the record with `By:
-delegate` under the line `Approved under the owner's delegation.`, adds the label and removes the issue's
-`needs-owner`, the spec's hold; without the setting it is refused. `loop.delegate_spec: false` (default true) keeps
-specs and plans the owner's under `delegate: all`: `approve <spec|plan> --by delegate` is refused, naming the key, and
-a delegate's record counts for nothing, while the delegate's go on a merge is unchanged. The gate counts a delegate's
-current record in place of the owner's only while the policy it reads sets `delegate: all`, no `delegate_spec:
-false`, and the PR touches no path `risk.critical_paths` names, which stays the owner's, and otherwise names why it
-doesn't count. `approve breakglass` stays the owner's
-alone. `approve` of any kind (`spec`, `plan`, `merge`, `breakglass`, `--by owner` or `--by delegate`) refuses when `AGENT_ROLE` is `land`, `worker` or `verifier`, naming the role, so those sessions never record approvals; unset or any other value behaves as above. The owner's record:
+is no approval. An approver's own `approved:<point>` label, added after the spec's or plan's last edit, is recorded as their approval too (`check build` adopts it); the label of anyone `loop.approvers` doesn't list is not. `approve` of any kind (`spec`, `plan`, `merge`, `breakglass`) refuses when `AGENT_ROLE` is `land`, `worker` or `verifier`, naming the role, so those sessions never record approvals; unset or any other value behaves as above. The owner's record:
 
 ```
 Approved: spec
@@ -617,7 +600,7 @@ with `false` or an empty list, the owner approves every spec, and the gates are 
 asks `gates` of the merge.
 Whatever `spec.auto` says, a migration row's issue that nothing above covers is covered by its parent's approval: a
 native sub-issue whose body opens with `Part of #<parent> (row <name>)`, naming that parent, whose spec carries
-`approved:spec` and a current record as a direct link's would (the owner's, or the delegate's where it counts), opened
+`approved:spec` and a current record as a direct link's would (an approver's), opened
 by an account that can write to the repo, where neither the issue nor the PR carries `risk:high` and neither the risk
 rule nor `risk.critical_paths` holds on the PR's files. `check` names the parent and the row it credits, or the piece
 missing from a row it doesn't; the verifier checks the row against the parent's table.
@@ -626,9 +609,8 @@ A rule (`risk`, `plan`, `signoff`) is a section of terms, any one of which match
 label names matched exactly on the PR and its issues; `paths`, globs matched on the PR's files; and in `risk` alone
 `verifier: true`. `risk.critical_paths` (deprecated name `merge_paths`, read with a `deprecated:` line; both set is
 refused), globs matched on the PR's files as `paths` are, is no term of the rule: a PR touching one rates `critical`
-whatever its labels, `spec.auto` and the verifier's `Risk:` line say, and by default only the owner's go
-on its head lets it merge, into any branch, so `check merge` and `land` wait for it, `approve merge
---by delegate` and `delegate` refuse it, and the label is no go; files it can't read hold. A list holds strings. The gate reads the keys, never the words of a rule, so a path or
+whatever its labels, `spec.auto` and the verifier's `Risk:` line say, and by default only an approver's go
+on its head lets it merge, into any branch, so `check merge` and `land` wait for it, and the label is no go; files it can't read hold. A list holds strings. The gate reads the keys, never the words of a rule, so a path or
 label can never read as a term. A glob matches every path the PR touches on either side of the change: a
 deleted file's, and a renamed or copied file's old name as well as its new one. Paths it can't judge, past the one
 page of files it reads or an old name GitHub won't give, hold. The `plan` rule asks

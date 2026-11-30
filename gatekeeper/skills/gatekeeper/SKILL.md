@@ -23,7 +23,6 @@ it exits with one line saying so. It needs Python 3.9 or later and `gh`, logged 
 | `land [--wait]` | every merge proof, then marks the PR ready and merges it, pinned to the head |
 | `report [--json]` | reads a verifier report as the gatekeeper does; `--json` prints its facts |
 | `claim <issue> [--takeover\|--release]` | an early claim as a record on the issue naming this session (none for a run with no session), `check build` exits 1 naming the holder when another session holds it, `--takeover` writes a `Handover:` record, `--release` a `Released:` one |
-| `delegate` | the delegated approver's `approved:merge`, feature branch only |
 | `timeouts [--json\|--mergify\|--check]` | every time limit the policy's `timeouts` derive; `--mergify` renders `.mergify.yml`, `--check` exits 1 where it is out of step |
 | `heavy [--override <reason>] <command>` | run a heavy command under a host gate slot and heavy wrapper until its process group exits; `--plan` prints the slot plan; `--check` preflights the host (exits `machine_exit` on an orchestration host) |
 
@@ -185,9 +184,9 @@ A verifier pass can end `SATISFIED: no` on findings that are all one thing: the 
 is right. The owner approves the line into the spec, the code and the head stay as they are, and `check merge`
 accepts the verdict on that head without a new pass when both hold for every finding in it:
 
-- a recorded spec approval newer than the verdict closes it: an `Approved: spec` record, the owner's (or the
-  delegate's, where delegated), of the spec's current text on an issue the PR links, in a comment by the account
-  running the gate or a writer (the `By:` line is only what the comment says);
+- a recorded spec approval newer than the verdict closes it: an `Approved: spec` record, an approver's, of the
+  spec's current text on an issue the PR links, in a comment by an approver (`loop.approvers`; with none set, the
+  account running the gate or a writer; the `By:` line is only what the comment says);
 - that record names it in its `Closes:` line, `F1, F2 of the pass-2 verdict on <sha>` (several verdicts joined by `;`),
   which `approve spec <n> --by owner --closes "F1 of the pass-2 verdict on <sha>"` writes.
 

@@ -212,7 +212,7 @@ def test_land_queue_reads_the_policy_of_the_checkout(tmp_path, monkeypatch):
     for text, expected in (
         ("land:\n  queue: github\n", "github"),
         ("land:\n  queue: mergify\n", "mergify"),
-        ("loop:\n  owner: x\n", None),
+        ("loop:\n  gate: x\n", None),
     ):
         (agents / "gatekeeper.md").write_text(f"# Policy\n\n## Policy\n\n```yaml\n{text}```\n")
         queue, note = nightly.land_queue()
