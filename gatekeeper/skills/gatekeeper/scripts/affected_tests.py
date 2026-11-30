@@ -290,7 +290,7 @@ def home_tests(path: str, tests: list[Path], roots: list[str]) -> tuple[str, lis
     parts = Path(path).parts[:-1]
     for depth in range(len(parts), -1, -1):
         here = "/".join(parts[:depth])
-        for root in (f"{here}/tests" if here else "tests", here or "."):
+        for root in (f"{here}/tests" if here else "tests", here):
             inside = root and any(under(root, r) for r in roots)
             if inside and (found := [str(t) for t in tests if under(t.as_posix(), root)]):
                 return root, found

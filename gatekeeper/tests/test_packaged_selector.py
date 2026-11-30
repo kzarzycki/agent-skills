@@ -466,3 +466,12 @@ def test_toml_is_read_through_tomli_where_the_standard_library_has_no_tomllib(tm
         [sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True, check=False
     )
     assert (done.returncode, done.stdout.strip()) == (0, "['checks']"), done.stderr
+
+
+def test_f4_under_a_repo_root_suite_a_changed_test_selects_only_itself(tmp_path) -> None:
+    files = {
+        "pytest.ini": "[pytest]\ntestpaths = .\n",
+        "test_root.py": "def test_value(): assert True\n",
+        "test_other.py": "def test_other(): assert True\n",
+    }
+    assert probe(tmp_path, files, "test_root.py") == ["test_root.py"]
