@@ -52,7 +52,7 @@ gatekeeper.py is the gatekeeper; approvals.py, its name before #614, runs it for
 unchanged. Its own names for three of them, and one verb more:
 
 ```
-uv run scripts/gatekeeper.py record approval <spec|plan|merge> <n> --by ...  # `approve`, the same arguments
+uv run scripts/gatekeeper.py record approval <spec|plan|merge> <n>  # `approve`, the same arguments
     uv run scripts/gatekeeper.py record verdict <pr> <report>   # `verdict`
     uv run scripts/gatekeeper.py record checks [<pr>] [--record|--run|--status <head>|--head-proof]  # `local-ci`
     uv run scripts/gatekeeper.py record waiting <pr> --on <what> [--within 4h|2d]  # a PR waiting on another agent tree's go: `Waiting on:` and its `Deadline:` (default 24h); `--clear` ends it (#2501)
