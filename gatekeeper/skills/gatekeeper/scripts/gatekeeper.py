@@ -5787,6 +5787,7 @@ PORTS = {
         "required_checks",  # (base) -> the checks the base requires, `queue` the merge method of a merge queue its
         # rules require (None, or no such attribute, without one)
         "default_branch",  # () -> the repository's default branch
+        "repo_settings",  # () -> the repository's settings as the forge reads them (`allow_auto_merge`: True, False, or None when unread)
         "viewer",  # () -> the account running this, or None when the forge won't say
         "writer",  # (login) -> whether the account can write to the repo
         "github_repo",  # (remote URL) -> the `owner/repo` it names on this forge, lowercased, or None
@@ -5909,6 +5910,7 @@ required_checks, default_branch = (
     through("forge", "required_checks"),
     through("forge", "default_branch"),
 )
+repo_settings = through("forge", "repo_settings")
 viewer, writer = through("forge", "viewer"), through("forge", "writer")
 github_repo, one_repo = through("forge", "github_repo"), through("forge", "one_repo")
 open_heads, open_pull_files = through("forge", "open_heads"), through("forge", "open_pull_files")
@@ -6613,34 +6615,62 @@ def setup_problems(root: Path) -> list[str]:
     return found
 
 
+# `check setup`'s two groups of findings, and policy.md's section "Where each setting lives" lists the same two: a setting
+# the repo's GitHub holds, and one docs/agents/gatekeeper.md holds. Their names and the allow_auto_merge line are the
+# one text both read (tests/test_approvals_setup_groups.py compares them with policy.md).
+GITHUB_GROUP, POLICY_GROUP = "on GitHub", "in docs/agents/gatekeeper.md"
+AUTO_MERGE_OFF = (
+    "`land` queues a PR through auto-merge where GitHub refuses it GraphQL (a cloud session), and GitHub refuses that"
+    " while Allow auto-merge is off, so `land` exits 1 on the PR: turn on Allow auto-merge in the repo's settings to"
+    " let it queue"
+)
+
+
 def setup() -> int:
     """`check setup`, the gate a consumer runs on a pack upgrade: reads the policy as the loop steps do
     (project(): refused when it is the bullet form or off its schema), then the repo's own invocations
     (setup_problems). Exit 0 when every loop step would start, else 1 with one line per problem."""
     root = toplevel()
     problems: list[str] = []
+    policy_lines: list[str] = []
     try:
         project()
     except Refused as refusal:
         problems.append(str(refusal))
-    problems += setup_problems(root)
+        policy_lines.append(str(refusal))
+    others = setup_problems(root)
+    problems += others
     try:
         if drift := mergify_drift(root, tree_policy(root), whole=False):
             problems.append(drift)
+            others.append(drift)
     except Refused:
         pass  # the policy's own refusal is already listed above
-    for line in problems:
-        print(line)
-    if not problems:
-        print("setup: the policy parses and the repo's loop steps run the pack's scripts with uv")
+    github_lines: list[str] = []
+    try:
+        # a warning, not a problem: the exit stays as it was. Only a setting the forge reads as off warns; one it
+        # can't read (None, or a call refused) says nothing, since nothing then shows it off
+        if repo_settings().get("allow_auto_merge") is False:
+            github_lines.append(AUTO_MERGE_OFF)
+    except (Refused, OSError, subprocess.CalledProcessError, ValueError):
+        pass
     try:
         loop = project()[1]
         # a warning, not a problem: the exit stays as it was, and a repo learns it before its first high-rated PR
         for level in levels(loop):
             if line := rerun_workflow_gap(root, loop, level):
-                print(line)
+                policy_lines.append(line)
     except (Refused, OSError, subprocess.CalledProcessError):
         pass  # the policy's own refusal is already listed above
+    for line in others:
+        print(line)
+    for group, lines in ((GITHUB_GROUP, github_lines), (POLICY_GROUP, policy_lines)):
+        if lines:
+            print(f"{group}:")
+            for line in lines:
+                print(f"  {line}")
+    if not problems:
+        print("setup: the policy parses and the repo's loop steps run the pack's scripts with uv")
     notice = session_notice()  # advice, never a problem: the field is optional
     for line in notice or record_session_field(root):
         print(line)
