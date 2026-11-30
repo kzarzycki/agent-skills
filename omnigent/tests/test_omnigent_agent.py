@@ -102,6 +102,7 @@ class FakeOmnigent:
         self.modes: dict[str, str | None] = {}  # the permission_mode each session was created with
         # the levels a Codex model lists, by model (None: the default one); unlisted: none named
         self.levels: dict[str | None, list[str]] = {}
+        self.mcp_registry_services: dict[str, list[str]] = {}
 
     def session_id(self, sid: str) -> str:  # the real lookup, over these sessions
         return REAL_SESSION_ID(self, sid)
@@ -193,6 +194,7 @@ class FakeOmnigent:
         role: str | None = None,
         effort: str | None = None,
         pr: str = "",
+        mcp_registry_services: object = None,
     ) -> str:
         if title in self.taken:
             error = HTTPError("http://x/v1/sessions", 409, "Conflict", Message(), None)
@@ -204,6 +206,8 @@ class FakeOmnigent:
         self.prs.append(pr)
         self.efforts[sid] = effort
         self.modes[sid] = permission_mode
+        if resolved := omnigent_agent.mcp_registry_services_for(mcp_registry_services):
+            self.mcp_registry_services[sid] = resolved
         self.workspaces.append(workspace)
         self.hosts_of[sid] = host_id or self.host_id
         self.sessions[sid] = [{"type": "resource_event"}]
@@ -1271,6 +1275,8 @@ def test_create_files_a_sub_agent_under_the_primary_session_and_a_lead_under_non
     og.create("claude", "child")
     og.create("claude", "helper", None, True)
     assert [b.get("parent_session_id") for b in og.bodies] == ["lead", None]
+    # the launcher is named, so Omnigent passes it its MCP services, child and lead alike
+    assert [b.get("created_by_session_id") for b in og.bodies] == ["lead", "lead"]
 
 
 def test_notify_tells_loop_notify_of_an_unexpected_exception_and_reraises_it(
@@ -3697,6 +3703,7 @@ def test_without_top_level_the_create_body_and_brief_are_unchanged(
             "workspace": os.getcwd(),
             "project_id": "p1",
             "parent_session_id": "coord",
+            "created_by_session_id": "coord",
         }
     ]
     assert omnigent_agent.PREAMBLE == DEFAULT_PREAMBLE
