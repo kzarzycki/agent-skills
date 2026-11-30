@@ -563,9 +563,9 @@ When a spec or plan needs the owner, add `needs-owner`, comment what to approve,
 a person approves by adding `approved:<point>`, by saying so in the session, or, for a spec
 on a repo with a board, by moving the issue to `Ready` while it has `needs-owner` (`uv run
 <github-tracker>/scripts/board.py column <issue>` prints `Ready`), and then you run `approve`,
-which records their word, adds the label and removes `needs-owner`. With `owner: <login>`
-under gatekeeper.md's `loop`, `check` and `land` do that themselves for a label that login added
-after the spec's last edit, since nothing in it needs an agent's judgment. Changing an
+which records their word, adds the label and removes `needs-owner`. For a label a person (never a
+bot) added after the spec's last edit, `check` and `land` do that themselves, since nothing in it needs
+an agent's judgment; no setting names who may add it. Changing an
 approved spec's scope or acceptance is a decision the owner never saw: rewrite the issue
 body, comment briefly what changed and why, remove `approved:spec`, add `needs-owner`, stop
 until they approve. A spec the owner approved and then edited for wording needs their
