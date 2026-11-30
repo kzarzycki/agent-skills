@@ -98,6 +98,7 @@ repo's `project_type` into a scratch directory with `copier copy` and copy the r
   (`rulesets.py snapshot` writes them from a repo set up by hand): GitHub sends no alert when
   a ruleset is deleted, disabled, narrowed or given a bypass actor, so a project runs the check
   on a schedule, for example from its hygiene job.
+  Which settings live on GitHub and which in `docs/agents/gatekeeper.md`, with what each does when off: the gatekeeper's policy.md, § Where each setting lives.
 
 **Which token the agents use.** What the token can do bounds what a misbehaving agent can undo.
 
@@ -394,15 +395,14 @@ by the bot, is `STALE_DAYS` (30) old. It blocks no PR: only its own run turns re
 
 ### Approvals and proof
 
-Only people approve: an approver the policy lists (`approvers` in gatekeeper.md), or, with none listed, whoever GitHub lets label or give the go. No agent writes
+Only people approve: whoever GitHub lets add the label, or give the go, never a bot, and no setting names who. No agent writes
 an approval record, since an agent approving its own work is no approval; where nobody
 was asked, the authority is the owner's standing policy in gatekeeper.md, which
 `approvals.py` evaluates from the evidence on GitHub. A spec or plan approval is a comment
 `uv run <gatekeeper>/scripts/approvals.py approve <spec|plan> <issue> --by owner` writes on the
 approver's word, tied to the spec's or plan's text by its sha256, so any change to the text
-needs approving again, plus the `approved:<point>` label. An approver's own label, added
-after the text's last edit, is recorded as their approval; a label added by anyone `approvers`
-doesn't list is not. A re-approval says
+needs approving again, plus the `approved:<point>` label. A person's own label, added
+after the text's last edit, is recorded as their approval; a bot's is not. A re-approval says
 what changed and minimizes the records it supersedes as outdated. The verifier only gives
 the verdict, which `uv run <gatekeeper>/scripts/approvals.py verdict <pr> <report>` posts as a PR
 review on the commit it reviewed.
@@ -539,8 +539,7 @@ record naming it, and refuses a head that moved since; the script writes every w
 nobody's paraphrase of the change travels with it. `--withdraw` takes the go back, removing
 the `approved:merge` label too. A go relayed from another session is none: ask the
 approver to say it where the landing runs. The go counts when the account that wrote the status and the
-record is an approver (`approvers`: a login, a member of a listed team, a holder of a listed `role:`; a bot only
-when listed by login), so the PR shows whose go landed it, and `check merge` and `land` print that one did. A status covers one commit, so
+record is a person (the account running the gate or a writer; never a bot), so the PR shows whose go landed it, and `check merge` and `land` print that one did. A status covers one commit, so
 it never covers code the approver did not see; it carries to a head that only takes the base in
 (the catch-up rule below), else to one whose commits since are only merges of the base, once the verifier's pass there says `Logic change: none`. Into the default branch these are the only go:
 anyone with triage rights can add a label, so `approved:merge` there is no go. On a change whose level asks no go

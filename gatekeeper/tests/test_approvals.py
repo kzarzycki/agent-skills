@@ -1963,9 +1963,9 @@ def test_verdict_refuses_a_report_naming_a_listed_term_before_reading_github(
                 " adds it again"
             ),
         ),
-        ("someone", LABELED, None),
+        ("dependabot", LABELED, None),
     ],
-    ids=["the owner after the edit", "the owner before it", "another account"],
+    ids=["a person after the edit", "a person before it", "a bot"],
 )
 def test_the_owners_own_label_after_the_last_edit_is_their_approval(
     monkeypatch: pytest.MonkeyPatch,
@@ -1976,14 +1976,14 @@ def test_the_owners_own_label_after_the_last_edit_is_their_approval(
 ) -> None:
     """With loop.md's `owner`, the owner's `approved:spec` added after the spec's last edit is recorded as their word
     and `needs-owner` comes off, so the gate proceeds; an older label or anyone else's leaves the refusal."""
-    loop = add(LOOP, "loop", "approvers: [octocat]\n")
+    loop = LOOP
     spec = issue(1, "kind:enhancement", "area:web", "size:S", "needs-owner", "approved:spec")
     spec["timelineItems"] = {
         "nodes": [
             {
                 "__typename": "LabeledEvent",
                 "createdAt": at,
-                "actor": {"__typename": "User", "login": actor},
+                "actor": {"__typename": "Bot" if actor == "dependabot" else "User", "login": actor},
                 "label": {"name": "approved:spec"},
             }
         ]
@@ -2016,7 +2016,7 @@ def test_check_build_before_the_pr_records_the_owners_own_label(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """`check build --issue <n>`, before a PR exists, adopts the owner's own label as the PR path does."""
-    loop = add(LOOP, "loop", "approvers: [octocat]\n")
+    loop = LOOP
     spec = issue(1, "kind:enhancement", "area:web", "size:S", "needs-owner", "approved:spec")
     spec["timelineItems"] = {
         "nodes": [
@@ -2055,7 +2055,7 @@ def test_an_edit_after_the_owners_label_is_never_recorded_under_it(
 ) -> None:
     """The spec is read again to record it: an edit between the check and the record is refused, not approved, and
     loop.md's owner matches the label's actor whatever its casing, as GitHub's logins do."""
-    loop = add(LOOP, "loop", "approvers: [Octocat]\n")
+    loop = LOOP
     spec = issue(1, "kind:enhancement", "area:web", "size:S", "needs-owner", "approved:spec")
     spec["timelineItems"] = {
         "nodes": [
@@ -9997,7 +9997,7 @@ def test_over_rest_the_owners_label_is_recorded_only_when_nothing_changed_the_sp
 ) -> None:
     """REST has no edit time, so the spec's `updatedAt`, which every edit moves, dates its last change: a label the
     owner added after it is their word; one at or before it is never taken as covering the text."""
-    loop = add(LOOP, "loop", "approvers: [octocat]\n")
+    loop = LOOP
     spec = rest_shaped(issue(1, "kind:enhancement", "area:web", "size:S", "approved:spec"))
     spec["timelineItems"] = {
         "nodes": [

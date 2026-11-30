@@ -18,9 +18,8 @@ blocks a PR the owner wants landed anyway, or when writing the proof.
   `required check `qualify` red; break-glass approved by the owner on <sha>` and does not hold on that check. Every other
   proof (spec, verifier, a `risk:high` go) is still required. With no record its output is unchanged.
 
-The approval counts only when the login that created the status and wrote the comment is an approver (the policy's
-`loop.approvers`: a login, a member of a listed team, or a holder of a listed `role:`; a bot only when listed by login).
-Without `loop.approvers` no login counts, and every record is refused.
+The approval counts only when the account that created the status and wrote the comment is a person: the account running the
+gate or a writer, never a bot or an app. No policy key names who; an approval is a person's own act.
 
 ## What land verifies
 

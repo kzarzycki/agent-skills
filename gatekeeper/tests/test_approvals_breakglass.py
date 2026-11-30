@@ -11,7 +11,7 @@ from approvals_harness import HEAD, add, approvals, loop_md, note, pull
 
 OWNER = "octocat"
 SHA = "c" * 40
-LOOP = add(loop_md("loop:\n  approvers: [octocat]\n"), "breakglass", "max_commits: 20\n")
+LOOP = add(loop_md(), "breakglass", "max_commits: 20\n")
 RED = "PR #7: `qualify` is FAILURE on the head commit"
 
 
@@ -21,6 +21,12 @@ def unproved(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(approvals, "breakglass_verify", lambda *_a: approvals.Proved([], []))
     monkeypatch.setattr(approvals, "project", lambda **_k: (None, LOOP))
     monkeypatch.setattr(approvals, "policy_from", lambda _base: contextlib.nullcontext())
+
+
+@pytest.fixture(autouse=True)
+def writers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`octocat` can write to the repo and `agent` can't; no list names who approves."""
+    monkeypatch.setattr(approvals, "writer", lambda login: login == OWNER)
 
 
 @pytest.fixture
@@ -153,13 +159,6 @@ def test_a_proof_comment_edited_after_approval_voids_it(
     approved(posted, hub)
     posted["pull"]["comments"]["nodes"][0]["body"] += "\nEarlier-runs: 99\n"
     assert "was edited after the approver approved it" in standing(posted).why[0]
-
-
-def test_without_loop_approvers_no_login_counts_for_break_glass(
-    posted: dict[str, Any], hub: dict[str, list[dict[str, Any]]]
-) -> None:
-    approved(posted, hub)
-    assert "sets no `loop.approvers`" in standing(posted, loop_md()).why[0]
 
 
 def test_the_policy_names_the_windows_and_refuses_a_bad_age() -> None:

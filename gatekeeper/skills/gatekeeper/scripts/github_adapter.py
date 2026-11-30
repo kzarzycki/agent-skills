@@ -42,7 +42,9 @@ def denied(text: str) -> None:
 WRITE = {"admin", "maintain", "write"}
 
 
-NOTE = "id url author { login } body createdAt lastEditedAt isMinimized viewerCanMinimize"
+NOTE = (
+    "id url author { __typename login } body createdAt lastEditedAt isMinimized viewerCanMinimize"
+)
 
 
 SPECCED = f"number state body createdAt lastEditedAt labels(first: 50) {{ nodes {{ name }} }} comments(last: 100) {{ totalCount nodes {{ {NOTE} }} }}"
@@ -1464,61 +1466,6 @@ def read_writer(login: str) -> tuple[bool, bool]:
     return permission.strip() in WRITE, True
 
 
-def team_members(team: str) -> list[str] | None:
-    """The logins of the human members of `org/team`, read page by page; None when GitHub won't list them: the token
-    needs `read:org`, or a GitHub App with Members read (the default Actions token has neither). A team is kept KEPT
-    seconds, an unreadable one too, so a pass of land asks GitHub once."""
-    key = ("team", team)
-    if (found := fresh(key)) is not None:
-        return None if found is False else found  # False: GitHub refused it
-    org, _, slug = team.partition("/")
-    try:
-        out = gh(
-            "api",
-            "--paginate",
-            f"orgs/{org}/teams/{slug}/members?per_page=100",
-            "--jq",
-            '.[] | select(.type == "User") | .login',
-        )
-    except subprocess.CalledProcessError as exc:
-        if not (refused(exc.stderr) or "HTTP 404" in (exc.stderr or "")) or throttled(exc.stderr):
-            raise
-        kept[key] = (time.monotonic(), False)
-        return None
-    logins = out.split()
-    kept[key] = (time.monotonic(), logins)
-    return logins
-
-
-def collaborator_permission(login: str) -> tuple[str, bool] | None:
-    """`login`'s permission on the repo, and whether the account is a human (not a bot or an app), from the
-    collaborator permission endpoint: `none` for an account that is no collaborator (404); None when GitHub won't say,
-    since the token can't read it."""
-    key = ("permission", login)
-    if (found := fresh(key)) is not None:
-        return None if found is False else found  # False: GitHub refused it
-    try:
-        out = gh(
-            "api",
-            f"repos/{{owner}}/{{repo}}/collaborators/{login}/permission",
-            "--jq",
-            '[.permission, .user.type] | join(" ")',
-        )
-    except subprocess.CalledProcessError as exc:
-        if "HTTP 404" in (
-            exc.stderr or ""
-        ):  # GitHub answers: no such collaborator, so no permission
-            kept[key] = (time.monotonic(), ("none", True))
-            return "none", True
-        if not refused(exc.stderr) or throttled(exc.stderr):
-            raise
-        kept[key] = (time.monotonic(), False)
-        return None
-    permission, _, kind = out.strip().partition(" ")
-    kept[key] = (time.monotonic(), (permission, kind == "User"))
-    return permission, kind == "User"
-
-
 def current_pr() -> int | None:
     def graphql() -> int | None:
         try:
@@ -1658,6 +1605,13 @@ def default_branch() -> str:
         lambda: rest("repos/{owner}/{repo}")["default_branch"],
     )
     return found
+
+
+def repo_settings() -> dict[str, Any]:
+    """The repository's settings `check setup` reads: `allow_auto_merge`, True or False, or None where GitHub shows the
+    caller none (it leaves the key out for an account without write access)."""
+    found = rest("repos/{owner}/{repo}")
+    return {"allow_auto_merge": found.get("allow_auto_merge")}
 
 
 def ready(number: int, undo: bool = False) -> None:
@@ -2042,10 +1996,9 @@ forge = Port(
     "open_heads",
     "required_checks",
     "default_branch",
+    "repo_settings",
     "viewer",
     "writer",
-    "team_members",
-    "collaborator_permission",
     "github_repo",
     "one_repo",
     "ready",

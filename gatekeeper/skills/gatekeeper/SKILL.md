@@ -41,7 +41,7 @@ it uses the gatekeeper unchanged: every command works, the record still carries 
 one lookup and one informational line a run, never an error or a non-zero exit. Outside Omnigent neither is written.
 Where GitHub refuses GraphQL, REST checks the field exists and sets it, reading the field's id off an issue that
 already carries a value, or reading the id `check setup` recorded as `loop.session_field_id`, since no REST route lists a personal account's fields: with neither, the run says so in its
-one line, and the omnigent-agents supervisor, which runs where GraphQL works, sets the field from the claim's `Session:` line. `check setup` reports a missing field in one line, with the steps to create it on GitHub (Settings >
+one line, and the omnigent-agents supervisor, which runs where GraphQL works, sets the field from the claim's `Session:` line. `check setup` prints its findings under the two groups of policy.md § Where each setting lives (settings on GitHub, and keys in docs/agents/gatekeeper.md), and reports a missing field in one line, with the steps to create it on GitHub (Settings >
 Planning > Issue fields > New field, name `Session`, type Text), and exits as it would without it.
 
 ## Files
@@ -184,9 +184,9 @@ A verifier pass can end `SATISFIED: no` on findings that are all one thing: the 
 is right. The owner approves the line into the spec, the code and the head stay as they are, and `check merge`
 accepts the verdict on that head without a new pass when both hold for every finding in it:
 
-- a recorded spec approval newer than the verdict closes it: an `Approved: spec` record, an approver's, of the
-  spec's current text on an issue the PR links, in a comment by an approver (`loop.approvers`; with none set, the
-  account running the gate or a writer; the `By:` line is only what the comment says);
+- a recorded spec approval newer than the verdict closes it: an `Approved: spec` record, a person's, of the
+  spec's current text on an issue the PR links, in a comment by the account running the gate or a writer, never a bot
+  (the `By:` line is only what the comment says);
 - that record names it in its `Closes:` line, `F1, F2 of the pass-2 verdict on <sha>` (several verdicts joined by `;`),
   which `approve spec <n> --by owner --closes "F1 of the pass-2 verdict on <sha>"` writes.
 

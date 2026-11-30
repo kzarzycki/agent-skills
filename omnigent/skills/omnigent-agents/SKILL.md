@@ -868,6 +868,8 @@ offline while idle raises nothing.
 |---|---|---|
 | a default branch of a repo the followed, non-direct leads work in moved with a PR a lead's wait names or owns | rule | tell that lead (act, to the supervisor, when the lead waits on it), naming the new sha and the PRs merged since; no other lead and not the chief of staff |
 | `pr-stall`: an open PR of a watched repo with no push, verdict, go or queue step for `--stall-minutes` (#1819) | rule | act, to the manager, naming its blocker; the same stall once |
+| `approved-spec`: an open issue of a watched repo carrying `approved:spec` with no linked open PR and no active non-direct lead in the registry (#3195) | rule | act, to the manager, once per issue so newly approved specs are dispatched without waiting for hygiene |
+| `direct-idle`: a `direct` session that sits idle for `--direct-idle-minutes` (`direct_idle_minutes` in `cos-values.yml`, default 10; 0 disables) (#3195) | rule | act, to the manager, once per idle stretch (resetting only on a new turn), quiet during active back-and-forth |
 | a PR or session a lead's wait names settled, or a session it started reached a final state | rule | tell that lead within a minute, read from GitHub and the session; a set tells on its first failure or its last end |
 | `stalled`: a PR `check stalled` lists, once per head | rule | act: the chief of staff lands it (`land N --only`) or flags it |
 | `archived` | rule | its line and state entry dropped; no post |

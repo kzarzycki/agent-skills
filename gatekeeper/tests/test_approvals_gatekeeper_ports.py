@@ -79,6 +79,7 @@ class Memory:
             # the gate's own status under either name is never waited on
             "required_checks": lambda base: {"check", approvals.APPROVALS, approvals.GATEKEEPER},
             "default_branch": lambda: "main",
+            "repo_settings": lambda: {"allow_auto_merge": None},
             "viewer": lambda: "loop",
             "writer": lambda login: login == "loop",
             "team_members": lambda team: None,

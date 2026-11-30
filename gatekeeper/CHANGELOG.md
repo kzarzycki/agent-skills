@@ -5,6 +5,14 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.4 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.3 - 2026-11-30
+
+- `check setup` warns, under its `on GitHub` group, when the repository's `allow_auto_merge` is off, and prints its findings under the same two group names as the new policy.md section "Where each setting lives", which lists every GitHub setting and every `docs/agents/gatekeeper.md` key the loop depends on and what happens when each is off (#3182).
+
 ## 0.36.2 - 2026-11-30
 
 - gatekeeper: `loop.required` replaces `loop.opt_out`, inverted: `required: true` (the default) holds a PR with no loop trail, `required: false` lets it pass. A policy that still sets `opt_out` is refused at once, with no deprecation period, naming `required` (`check setup` prints the refusal). A consumer repo whose `docs/agents/gatekeeper.md` sets `loop.opt_out: true` must write `loop.required: false` before it bumps its pins; one that never set `opt_out` changes nothing (#3183).

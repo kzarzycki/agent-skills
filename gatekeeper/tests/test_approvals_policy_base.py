@@ -194,9 +194,7 @@ def test_land_decides_under_the_policy_it_fetched_under_the_lock(
     monkeypatch.setattr(
         approvals,
         "locked",
-        lambda *_a: (
-            based["push"](gatekeeper_md("loop:\n  gate: echo newer\n  approvers: [ann]\n")) or True
-        ),
+        lambda *_a: based["push"](gatekeeper_md("loop:\n  gate: echo newer\n  cap: 5\n")) or True,
     )
     monkeypatch.setattr(approvals, "unlock", lambda *_a: subprocess.CompletedProcess([], 0, "", ""))
     judged: list[tuple[list[dict[str, Any]], dict[str, Any]]] = []
@@ -209,7 +207,7 @@ def test_land_decides_under_the_policy_it_fetched_under_the_lock(
     )
     assert approvals.landing(7) == (0, False)
     [(named, policy)] = judged
-    assert (policy["gate"], policy.get("approvers")) == ("echo newer", ["ann"])
+    assert (policy["gate"], policy.get("cap")) == ("echo newer", 5)
     assert "verdict" not in named[0]
 
 
@@ -299,7 +297,7 @@ def test_where_a_land_runs_is_its_bases_policy(
         assert approvals.landing(7) == (0, False)
 
 
-OWNED = gatekeeper_md("loop:\n  gate: echo newer\n  approvers: [ann]\n")
+OWNED = gatekeeper_md("loop:\n  gate: echo newer\n  cap: 5\n")
 
 
 def test_a_land_reads_origins_policy_not_the_clones_last_fetch(
@@ -313,13 +311,13 @@ def test_a_land_reads_origins_policy_not_the_clones_last_fetch(
     seen: list[Any] = []
 
     def readied(named: list[dict[str, Any]], required: set[str], tracker: Any, loop: Any) -> Any:
-        seen.append(approvals.settings(loop).get("approvers"))
+        seen.append(approvals.settings(loop).get("cap"))
         raise approvals.Refused("readied")
 
     monkeypatch.setattr(approvals, "readied", readied)
     with pytest.raises(approvals.Refused, match="readied"):
         approvals.landing(7)
-    assert seen == [["ann"]]
+    assert seen == [5]
 
 
 @pytest.mark.parametrize(
@@ -357,7 +355,7 @@ def test_a_draft_readied_before_the_lock_wait_goes_back_to_draft_when_the_new_po
     def landable(pull: dict[str, Any], _tracker: Any, loop: Any, *_a: Any, **_kw: Any) -> Any:
         judging.append(pull["number"])
         assert pull["isDraft"]
-        if approvals.settings(loop).get("approvers"):
+        if approvals.settings(loop).get("cap"):
             return approvals.Verdict((approvals.WAITING, False), issues=[])
         return approvals.Verdict(None, draft=True, issues=[])
 

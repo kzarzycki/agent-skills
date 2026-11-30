@@ -403,7 +403,6 @@ SCHEMA: dict[str, dict[str, Any]] = {
             unique=("name", "command"),
             optional=("paths", "on_demand"),
         ),
-        "approvers": list,
         "machine_exit": int,
         "forge_remote": str,
         "short_seconds": int,
@@ -785,8 +784,8 @@ IGNORED = {
 # policy that still names one expects a path (a project's own queue, a verdict carried by a glob list, a repo with no
 # CI) the pack no longer has
 APPROVERS_WHY = (
-    "write `approvers`, a list of GitHub logins, `org/team` slugs and `role:<permission>` entries whose approval"
-    " counts (`owner: x` with `delegate: all` is `approvers: [x]`): see policy.md's `approvers`"
+    "delete it: an approval is the label itself (`approved:spec`, `approved:plan`, `approved:merge`), from whoever"
+    " GitHub let add it, never a bot, and the gate reads no setting for who may approve (#3181)"
 )
 GONE = {
     "land": {
@@ -797,6 +796,7 @@ GONE = {
     "loop": {
         "ci": "land merges every landable PR as one batch and runs no gate of its own: remove it",
         "batch_queue": "land merges every landable PR as one batch: remove it",
+        "approvers": APPROVERS_WHY,
         "owner": APPROVERS_WHY,
         "delegate": APPROVERS_WHY,
         "delegate_spec": APPROVERS_WHY,
@@ -814,6 +814,7 @@ GONE = {
 GONE_ISSUES = {
     ("land", "where"): 3133,
     ("loop", "opt_out"): 3183,
+    ("loop", "approvers"): 3181,
     ("loop", "owner"): 3181,
     ("loop", "delegate"): 3181,
     ("loop", "delegate_spec"): 3181,
@@ -861,76 +862,23 @@ def tracker_settings(tracker: str) -> dict[str, dict[str, str]]:
     }
 
 
-# GitHub's repository permissions, weakest first: `role:<permission>` admits the permission and every stronger one
-ROLES = ("read", "triage", "write", "maintain", "admin")
+def is_bot(actor: dict[str, Any] | None) -> bool:
+    """Whether an account is a bot or an app, from the type GitHub gives it: GraphQL's `__typename` (`Bot`, `App`) on a
+    label event's actor or a comment's author, REST's `type` (`Bot`) on a status's creator, or a `[bot]` login. An
+    automation token acts for automation, so it never approves its own work (a code rule, no setting)."""
+    actor = actor or {}
+    kind = actor.get("__typename") or actor.get("type") or ""
+    return kind in ("Bot", "App") or str(actor.get("login") or "").endswith("[bot]")
 
 
-def approver_entries(loop: str | None) -> list[str] | None:
-    """gatekeeper.md's `loop.approvers` (policy.md): the logins, `org/team` slugs and `role:<permission>` entries whose
-    approval counts, lower-cased; None when the policy sets none, so whoever GitHub let label or give the go counts."""
-    found = settings(loop).get("approvers")
-    return None if found is None else [str(entry).strip().lower() for entry in found]
-
-
-def team_logins(slug: str) -> list[str] | None:
-    """The human members of the team `org/team`, lower-cased; None when GitHub won't list them (a token without
-    `read:org`, or a GitHub App without Members read), so the team counts for no one and `check setup` says why."""
-    found = team_members(slug)
-    return None if found is None else [login.lower() for login in found]
-
-
-def role_allows(login: str, entry: str) -> bool | None:
-    """Whether the human `login`'s repository permission is the `role:<permission>` entry's or stronger; None when
-    GitHub won't say (a token that can't read collaborator permissions) or the entry names no permission."""
-    wanted = entry.removeprefix("role:")
-    if wanted not in ROLES:
-        return None
-    found = collaborator_permission(login)
-    if found is None:
-        return None
-    permission, human = found
-    return human and permission in ROLES and ROLES.index(permission) >= ROLES.index(wanted)
-
-
-# the entries of `loop.approvers` this run found unreadable, said once on stderr
-UNREADABLE: set[str] = set()
-
-
-def is_approver(
-    login: str | None, loop: str | None, bot: bool = False, label: bool = False
-) -> bool:
-    """Whether `login`'s approval counts: with `loop.approvers` set, the login is listed, a member of a listed team or
-    holds a listed `role:` permission, and a bot or app (`bot`) only when listed by login, never through a team or a
-    role. With none set, whoever GitHub let give the word: the account running this or a writer, and a label's
-    author (`label`) whoever GitHub let label; never a bot. A team or role GitHub won't read counts for no one,
-    said once on stderr; `check setup` fails on it."""
-    if not login:
+def is_approver(actor: dict[str, Any] | None, label: bool = False) -> bool:
+    """Whether the account's approval counts: a person (never a bot, is_bot), and for a label whoever GitHub let add it
+    (labelling takes triage access), else the account running this or a writer, since a status or a comment is anyone's
+    to write on a public repo. No policy key decides it: an approval is the label, or the go or record a person writes."""
+    login = (actor or {}).get("login")
+    if not login or is_bot(actor):
         return False
-    named = approver_entries(loop)
-    if named is None:
-        return not bot and (label or login == viewer() or writer(login))
-    if login.lower() in named:
-        return True
-    if bot:
-        return False
-    for entry in named:
-        if entry.startswith("role:"):
-            allowed = role_allows(login, entry)
-        elif "/" in entry:
-            members = team_logins(entry)
-            allowed = None if members is None else login.lower() in members
-        else:
-            continue
-        if allowed is None and entry not in UNREADABLE:
-            UNREADABLE.add(entry)
-            print(
-                f"approvers: GitHub won't say who `{entry}` covers, so it counts for no one: `check setup` names"
-                " the token scope it needs",
-                file=sys.stderr,
-            )
-        if allowed:
-            return True
-    return False
+    return label or login == viewer() or writer(login)
 
 
 def spec_auto(loop: str | None) -> bool:
@@ -3345,9 +3293,7 @@ def closing(
             record = parsed(note["body"], "spec")
             if (
                 record is None
-                or not approver_note(
-                    note, loop
-                )  # the comment's own author, not the `By:` it claims
+                or not approver_note(note)  # the comment's own author, not the `By:` it claims
                 or record.get("spec") not in versions(holder)
                 or (note.get("createdAt") or "")
                 <= lines["At"]  # ISO 8601 in UTC, so it orders as text
@@ -4336,10 +4282,9 @@ def trusted(pull: dict[str, Any], note: dict[str, Any], author: bool = True) -> 
     return login == viewer() or writer(login)
 
 
-def approver_note(note: dict[str, Any], loop: str | None) -> bool:
-    """Whether a comment's own author is an approver (is_approver), whatever `By:` it says."""
-    author = note.get("author") or {}
-    return is_approver(author.get("login"), loop, bot=author.get("__typename") in ("Bot", "App"))
+def approver_note(note: dict[str, Any]) -> bool:
+    """Whether a comment's own author counts (is_approver), whatever `By:` it says."""
+    return is_approver(note.get("author"))
 
 
 def merged(first: str, second: str) -> tuple[str, str] | str:
@@ -4635,22 +4580,19 @@ def owner_waits(
         found.append(
             f"{where}: `{MERGE_LABEL}` was added before the head was pushed: an approver adds it again"
         )
-    elif not labelled_by_approver(added, loop):
-        who = (added.get("actor") or {}).get("login") or "someone GitHub doesn't name"
+    elif not labelled_by_person(added):
+        who = (added.get("actor") or {}).get("login") or "an account GitHub doesn't name"
         found.append(
-            f"{where}: `{MERGE_LABEL}` was added by {who}, who is not an approver (`loop.approvers`): an approver"
-            " adds it"
+            f"{where}: `{MERGE_LABEL}` was added by {who}, a bot, which approves nothing: a person adds it"
         )
     return found
 
 
-def labelled_by_approver(event: dict[str, Any], loop: str | None) -> bool:
-    """Whether a LabeledEvent's actor is an approver (is_approver); an event that names none counts only where the
-    policy sets no `loop.approvers`, since GitHub's own permissions then decide who may label."""
+def labelled_by_person(event: dict[str, Any]) -> bool:
+    """Whether a LabeledEvent was a person's (is_approver, as a label): GitHub let the actor add it, and a bot never
+    approves. An event that names no actor (an account GitHub no longer shows) counts, since GitHub accepted it."""
     actor = event.get("actor")
-    if not actor:
-        return approver_entries(loop) is None
-    return is_approver(actor.get("login"), loop, bot=actor.get("__typename") != "User", label=True)
+    return True if not actor else is_approver(actor, label=True)
 
 
 def owned(pull: dict[str, Any], loop: str | None = None) -> str | None:
@@ -4719,8 +4661,7 @@ def go_on(pull: dict[str, Any], head: str, loop: str | None) -> str | None:
     except (subprocess.CalledProcessError, OSError, ValueError):
         return ""
     for status in found:  # newest first
-        login = (status.get("creator") or {}).get("login")
-        if status.get("context") != OWNER_GO or not is_approver(login, loop):
+        if status.get("context") != OWNER_GO or not is_approver(status.get("creator")):
             continue
         # a record written after this status, where a later status write was refused (a cloud withdrawal or go,
         # #1816), decides over it, so a withdrawal that could only be recorded still takes the go back
@@ -4765,7 +4706,7 @@ def recorded_go(
             or found.get("by") not in VOICED
             or lines[0].strip() != WITHDRAWN
             and found.get("status") != UNSTATUSED.split(": ", 1)[1].lower()
-            or not approver_note(note, loop)
+            or not approver_note(note)
         ):
             continue
         return "" if lines[0].strip() == WITHDRAWN else found["by"]
@@ -4969,7 +4910,7 @@ def breakglass(
     """approve breakglass: the owner's word that this exact head may land with a red or missing required check, once
     land verifies the proof (breakglass_verify): the status BREAKGLASS on the commit and a record naming the head, the
     hash of the newest proof comment on it and when it lapses. A record counts only when the status and the
-    comment are an approver's (standing; `loop.approvers` must be set). `withdraw` posts a newer
+    comment are a person's, never a bot's (standing). `withdraw` posts a newer
     failing status and a `Withdrawn: breakglass` record. A head that moved is refused; a push voids the approval."""
     pull = breakglass_post(number, head)
     head = pull["headRefOid"]
@@ -5070,7 +5011,7 @@ class Standing(NamedTuple):
 
 def standing(pull: dict[str, Any], loop: str | None) -> Standing:
     """The owner's break-glass on the PR's head (section 1 and the refusals of section 5 that need no run): the newest
-    `breakglass` status by an approver (loop.approvers) is green, the record names the head with `By: owner` in the
+    `breakglass` status by a person (is_approver) is green, the record names the head with `By: owner` in the
     approver's own comment, it has not lapsed, and the proof comment still hashes to what it pins. Any other login's
     status, record or `--by` counts for nothing and is named."""
     head, where = pull["headRefOid"], f"PR #{pull['number']}"
@@ -5085,13 +5026,8 @@ def standing(pull: dict[str, Any], loop: str | None) -> Standing:
         return Standing(bool(found), [f"{where}: GitHub's statuses on {head} can't be read"])
     if not found and not marks:
         return Standing(False, [])
-    if approver_entries(loop) is None:
-        return Standing(
-            True,
-            [f"{where}: the policy sets no `loop.approvers`, so no login's break-glass counts"],
-        )
     why = []
-    theirs = [s for s in marks if is_approver((s.get("creator") or {}).get("login"), loop)]
+    theirs = [s for s in marks if is_approver(s.get("creator"))]
     if not theirs:
         by = (marks[0].get("creator") or {}).get("login") if marks else None
         why.append(
@@ -5106,7 +5042,7 @@ def standing(pull: dict[str, Any], loop: str | None) -> Standing:
     owned = [
         (note, record)
         for note, record in on_head
-        if record.get("by") == "owner" and approver_note(note, loop)
+        if record.get("by") == "owner" and approver_note(note)
     ]
     if not owned:
         if on_head:
@@ -5780,10 +5716,9 @@ PORTS = {
         "required_checks",  # (base) -> the checks the base requires, `queue` the merge method of a merge queue its
         # rules require (None, or no such attribute, without one)
         "default_branch",  # () -> the repository's default branch
+        "repo_settings",  # () -> the repository's settings as the forge reads them (`allow_auto_merge`: True, False, or None when unread)
         "viewer",  # () -> the account running this, or None when the forge won't say
         "writer",  # (login) -> whether the account can write to the repo
-        "team_members",  # (`org/team`) -> the logins of the team's human members, or None when the token can't list them
-        "collaborator_permission",  # (login) -> (the repo permission, whether a human), or None when the token can't read it
         "github_repo",  # (remote URL) -> the `owner/repo` it names on this forge, lowercased, or None
         "one_repo",  # () -> Refused when the checkout can't tell which repo its calls reach
         "ready",  # (pr, undo=False) -> marks a draft ready, or a ready PR a draft
@@ -5904,9 +5839,8 @@ required_checks, default_branch = (
     through("forge", "required_checks"),
     through("forge", "default_branch"),
 )
+repo_settings = through("forge", "repo_settings")
 viewer, writer = through("forge", "viewer"), through("forge", "writer")
-team_members = through("forge", "team_members")
-collaborator_permission = through("forge", "collaborator_permission")
 github_repo, one_repo = through("forge", "github_repo"), through("forge", "one_repo")
 open_heads, open_pull_files = through("forge", "open_heads"), through("forge", "open_pull_files")
 enqueue_pull, dequeue_pull = through("forge", "enqueue_pull"), through("forge", "dequeue_pull")
@@ -6254,11 +6188,10 @@ def adopted(issues: list[dict[str, Any]], loop: str | None) -> list[dict[str, An
 
 
 def adopting(issues: list[dict[str, Any]], loop: str | None, record: bool) -> list[dict[str, Any]]:
-    """The issues, each read again after recording an `approved:<point>` label an approver (is_approver, with
-    gatekeeper.md's `approvers`) added after the spec's or plan's last edit as their approval (approve), which also
-    removes `needs-owner`, printing a line for each; a label an approver added before that edit gets a line saying so
-    and changes nothing, nor does anyone else's. With no `approvers` set, whoever GitHub let label counts, never a
-    bot. Without `record`, the same decision read-only, for a command that writes nothing (rerun_state, under a CI
+    """The issues, each read again after recording an `approved:<point>` label a person (labelled_by_person: whoever
+    GitHub let add it, never a bot) added after the spec's or plan's last edit as their approval (approve), which also
+    removes `needs-owner`, printing a line for each; a label added before that edit gets a line saying so and changes
+    nothing, nor does a bot's. Without `record`, the same decision read-only, for a command that writes nothing (rerun_state, under a CI
     token that can't write): no approval is recorded and nothing printed, and each issue it would record comes back
     as the record leaves its labels, `needs-owner` gone."""
     found = []
@@ -6277,7 +6210,7 @@ def adopting(issues: list[dict[str, Any]], loop: str | None, record: bool) -> li
                 for event in events(issue, "LabeledEvent")
                 if (event.get("label") or {}).get("name") == name
             ]
-            if not added or not labelled_by_approver(added[-1], loop):
+            if not added or not labelled_by_person(added[-1]):
                 continue
             if added[-1]["createdAt"] <= last_change(holder):
                 if not record:
@@ -6600,46 +6533,15 @@ def setup_problems(root: Path) -> list[str]:
     return found
 
 
-def approver_report(loop: str | None) -> tuple[list[str], list[str]]:
-    """`check setup`'s lines on who counts as an approver, and its problems: each team read to its members, each
-    `role:` entry named as such and probed once, and a team or a role GitHub won't read a problem naming the token it
-    needs. Only reads (GET)."""
-    named = approver_entries(loop)
-    if named is None:
-        return [
-            "approvers: none set, so anyone GitHub lets label or give the go counts, never a bot"
-        ], []
-    lines, problems = [], []
-    probe = next((e for e in named if "/" not in e and not e.startswith("role:")), None) or viewer()
-    for entry in named:
-        if entry.startswith("role:"):
-            wanted = entry.removeprefix("role:")
-            if wanted not in ROLES:
-                problems.append(
-                    f"approvers: `{entry}` names no permission: one of {', '.join(ROLES)}"
-                )
-            elif probe is None or collaborator_permission(probe) is not None:
-                lines.append(
-                    f"approvers: {entry}: any account with {wanted} permission or more (a bot only when listed by login)"
-                )
-            else:
-                problems.append(
-                    f"approvers: can't read collaborator permissions for `{entry}`: the token needs push access to"
-                    " the repo (a classic token's `repo` scope, or a GitHub App with that access); the default Actions"
-                    " token can't (policy.md, approvers)"
-                )
-        elif "/" in entry:
-            members = team_logins(entry)
-            if members is None:
-                problems.append(
-                    f"approvers: can't read the members of team `{entry}`: the token needs `read:org`, or a GitHub App"
-                    " with Members read; the default Actions token can't (policy.md, approvers)"
-                )
-            else:
-                lines.append(f"approvers: {entry}: {', '.join(members) or 'no members'}")
-        else:
-            lines.append(f"approvers: {entry}")
-    return lines, problems
+# `check setup`'s two groups of findings, and policy.md's section "Where each setting lives" lists the same two: a setting
+# the repo's GitHub holds, and one docs/agents/gatekeeper.md holds. Their names and the allow_auto_merge line are the
+# one text both read (tests/test_approvals_setup_groups.py compares them with policy.md).
+GITHUB_GROUP, POLICY_GROUP = "on GitHub", "in docs/agents/gatekeeper.md"
+AUTO_MERGE_OFF = (
+    "`land` queues a PR through auto-merge where GitHub refuses it GraphQL (a cloud session), and GitHub refuses that"
+    " while Allow auto-merge is off, so `land` exits 1 on the PR: turn on Allow auto-merge in the repo's settings to"
+    " let it queue"
+)
 
 
 def setup() -> int:
@@ -6648,36 +6550,45 @@ def setup() -> int:
     (setup_problems). Exit 0 when every loop step would start, else 1 with one line per problem."""
     root = toplevel()
     problems: list[str] = []
+    policy_lines: list[str] = []
     try:
         project()
     except Refused as refusal:
         problems.append(str(refusal))
-    problems += setup_problems(root)
+        policy_lines.append(str(refusal))
+    others = setup_problems(root)
+    problems += others
     try:
         if drift := mergify_drift(root, tree_policy(root), whole=False):
             problems.append(drift)
+            others.append(drift)
     except Refused:
         pass  # the policy's own refusal is already listed above
-    info: list[str] = []
-    with contextlib.suppress(
-        Refused, OSError, subprocess.CalledProcessError
-    ):  # a policy that doesn't parse names none
-        info, gaps = approver_report(project()[1])
-        problems += gaps
-    for line in problems:
-        print(line)
-    if not problems:
-        print("setup: the policy parses and the repo's loop steps run the pack's scripts with uv")
+    github_lines: list[str] = []
+    try:
+        # a warning, not a problem: the exit stays as it was. Only a setting the forge reads as off warns; one it
+        # can't read (None, or a call refused) says nothing, since nothing then shows it off
+        if repo_settings().get("allow_auto_merge") is False:
+            github_lines.append(AUTO_MERGE_OFF)
+    except (Refused, OSError, subprocess.CalledProcessError, ValueError):
+        pass
     try:
         loop = project()[1]
         # a warning, not a problem: the exit stays as it was, and a repo learns it before its first high-rated PR
         for level in levels(loop):
             if line := rerun_workflow_gap(root, loop, level):
-                print(line)
+                policy_lines.append(line)
     except (Refused, OSError, subprocess.CalledProcessError):
         pass  # the policy's own refusal is already listed above
-    for line in info:
+    for line in others:
         print(line)
+    for group, lines in ((GITHUB_GROUP, github_lines), (POLICY_GROUP, policy_lines)):
+        if lines:
+            print(f"{group}:")
+            for line in lines:
+                print(f"  {line}")
+    if not problems:
+        print("setup: the policy parses and the repo's loop steps run the pack's scripts with uv")
     notice = session_notice()  # advice, never a problem: the field is optional
     for line in notice or record_session_field(root):
         print(line)
@@ -15601,12 +15512,12 @@ def main(argv: list[str]) -> int:
     ).add_subparsers(dest="kind", required=True)
     approving = records.add_parser(
         "approval",
-        help="Record an approver's approval of a spec, plan, merge or breakglass (`--by owner`: an approver's word).",
-        description="Record an approval of a spec, plan or merge. An agent never approves on its own judgment: --by owner records an approver's word (`loop.approvers`). Merge approvals name the head with --head; --withdraw takes one back. `breakglass` needs --head, plus --reason unless --withdraw (see breakglass.md).",
+        help="Record a person's approval of a spec, plan, merge or breakglass (`--by owner`: their word).",
+        description="Record an approval of a spec, plan or merge. An agent never approves on its own judgment: --by owner records a person's word (the label is the approval). Merge approvals name the head with --head; --withdraw takes one back. `breakglass` needs --head, plus --reason unless --withdraw (see breakglass.md).",
     )
     approving.add_argument("point", choices=(*POINTS, "merge", BREAKGLASS))
     approving.add_argument("number", type=int)
-    # an agent never approves: a record is an approver's word (`loop.approvers`), written as `By: owner`
+    # an agent never approves: a record is a person's word, written as `By: owner`
     approving.add_argument("--by", choices=("owner",), required=True)
     # merge only: the head the approver was shown, and their go taken back
     approving.add_argument("--head")
