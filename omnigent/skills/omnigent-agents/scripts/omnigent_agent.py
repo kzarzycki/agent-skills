@@ -7770,17 +7770,69 @@ def pr_stalls(
 
 
 NIGHTLY_RED = "Nightly red since "  # the title `nightly.py red` gives the issue it opens (engineering-loop, Nightly)
+APPROVED_SPEC_LABEL = "approved:spec"
+DIRECT_IDLE_MINUTES = 10.0
+DIRECT_IDLE_SECONDS = DIRECT_IDLE_MINUTES * 60.0
+
+CLOSING_ISSUE_REF = re.compile(
+    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s*"
+    r"(?:(?:([\w.-]+/[\w.-]+|[\w.-]+))?#(\d+)|https?://github\.com/([\w.-]+/[\w.-]+)/issues/(\d+))\b",
+    re.IGNORECASE,
+)
+TITLE_ISSUE_REF = re.compile(r"(?<![\w/.-])(?:([\w.-]+/[\w.-]+|[\w.-]+))?#(\d+)(?!\d)")
 
 
-def nightly_reds(repo: str, memo: dict) -> list[tuple[str, str]]:
+def _repo_matches(ref_repo: str | None, repo: str, allow_bare: bool = True) -> bool:
+    if not ref_repo:
+        return allow_bare
+    low = ref_repo.lower()
+    return low == repo.lower() or low == repo.split("/", 1)[-1].lower()
+
+
+def issue_labels(row: dict) -> set[str]:
+    """Label names on a GitHub issue/PR dict (accepting ``{"name": ...}`` dicts or strings)."""
+    out: set[str] = set()
+    for lbl in row.get("labels") or ():
+        if isinstance(lbl, dict) and lbl.get("name"):
+            out.add(str(lbl["name"]))
+        elif isinstance(lbl, str) and lbl:
+            out.add(lbl)
+    return out
+
+
+def pr_linked_issues(pr: dict, repo: str) -> set[int]:
+    """Issue numbers in ``repo`` linked by open PR ``pr``: closing keywords in its body/title,
+    explicit ``#N`` / ``repo#N`` references in its title, or ``closing_issues`` when supplied."""
+    found: set[int] = set()
+    for text in (str(pr.get("body") or ""), str(pr.get("title") or "")):
+        for m in CLOSING_ISSUE_REF.finditer(text):
+            ref_repo = m.group(1) or m.group(3)
+            num = m.group(2) or m.group(4)
+            if num and _repo_matches(ref_repo, repo):
+                found.add(int(num))
+    for m in TITLE_ISSUE_REF.finditer(str(pr.get("title") or "")):
+        if _repo_matches(m.group(1), repo):
+            found.add(int(m.group(2)))
+    for item in pr.get("closing_issues") or ():
+        if isinstance(item, int):
+            found.add(item)
+        elif isinstance(item, dict) and item.get("number"):
+            found.add(int(item["number"]))
+    return found
+
+
+def nightly_reds(
+    repo: str, memo: dict, *, issues: list[dict] | None = None
+) -> list[tuple[str, str]]:
     """``(id, line)`` for each open red-nightly issue of ``repo`` not yet told (#1386): an issue whose title opens with
     ``NIGHTLY_RED`` is a red scheduled run, an ``act`` event for the manager the day it opens, so it hears of the red
     without waiting for a hygiene pass. ``memo['told']`` keeps the issue numbers seen open; one that closes leaves it. The
     line names the number only, never the issue's own text."""
+    rows = rest_pages(f"repos/{repo}/issues?state=open") if issues is None else issues
     told = set(memo.get("told") or [])
     now = sorted(
         row["number"]
-        for row in rest_pages(f"repos/{repo}/issues?state=open")
+        for row in rows
         if not row.get("pull_request") and str(row.get("title", "")).startswith(NIGHTLY_RED)
     )
     memo["told"] = now
@@ -7792,6 +7844,54 @@ def nightly_reds(repo: str, memo: dict) -> list[tuple[str, str]]:
         for n in now
         if n not in told
     ]
+
+
+def approved_specs(
+    repo: str,
+    memo: dict,
+    *,
+    issues: list[dict] | None = None,
+    open_prs: list[dict] | None = None,
+    active_issues: set[int] | frozenset[int] = frozenset(),
+) -> list[tuple[str, str]]:
+    """``(id, line)`` for each open issue of ``repo`` carrying ``APPROVED_SPEC_LABEL`` with no
+    linked open PR and no active lead in the registry, once per issue (#3195). ``memo['told']``
+    keeps the issue numbers already woken while they stay open with the label; an issue that closes
+    or loses the label leaves it. The line names the number only, never the issue's own text."""
+    rows = rest_pages(f"repos/{repo}/issues?state=open") if issues is None else issues
+    open_approved = sorted(
+        row["number"]
+        for row in rows
+        if not row.get("pull_request") and APPROVED_SPEC_LABEL in issue_labels(row)
+    )
+    open_set = set(open_approved)
+    told = {n for n in (memo.get("told") or []) if n in open_set}
+    candidates = [n for n in open_approved if n not in told and n not in active_issues]
+    if not candidates:
+        memo["told"] = sorted(told)
+        return []
+    prs = (
+        rest_pages(f"repos/{repo}/pulls?state=open&per_page=100") if open_prs is None else open_prs
+    )
+    linked: set[int] = set()
+    for pr in prs:
+        linked |= pr_linked_issues(pr, repo)
+    for row in rows:
+        if row.get("pull_request"):
+            linked |= pr_linked_issues(row, repo)
+    events: list[tuple[str, str]] = []
+    for n in candidates:
+        if n in linked:
+            continue
+        told.add(n)
+        events.append(
+            (
+                f"approved-spec:{repo}#{n}",
+                f"{repo}: issue #{n} has `{APPROVED_SPEC_LABEL}` with no open PR or active lead: dispatch its build",
+            )
+        )
+    memo["told"] = sorted(told)
+    return events
 
 
 # ponytail: one window, ceiling and floor for every repo the supervisor watches; the upgrade path is a per-repo setting
@@ -9678,6 +9778,42 @@ def orchestration_host() -> str | None:
     return None
 
 
+def direct_idle_setting() -> float | None:
+    """The setup's direct-session idle threshold in minutes (`direct_idle_minutes` in its values
+    file: `$COS_VALUES`, else `cos-values.yml` in the current folder): None when absent or unset;
+    a `$COS_VALUES` that names a file that can't be read is refused, as `verifier_setting` does
+    (#3195)."""
+    named = os.environ.get(VALUES_ENV)
+    path = Path(named).expanduser() if named else Path(VALUES_FILE)
+    try:
+        lines = path.read_text().splitlines()
+    except OSError as e:
+        if named:
+            raise Fail(f"${VALUES_ENV} names {path}, which can't be read: {e.strerror or e}") from e
+        return None
+    for raw in lines:
+        if not raw.strip() or raw.lstrip().startswith("#") or raw.startswith((" ", "\t")):
+            continue
+        text = raw.split(" #")[0].strip()
+        key, sep, rest = text.partition(":")
+        if sep and key.strip() == "direct_idle_minutes":
+            val = rest.strip().strip("'\"")
+            if not val or val in ("null", "~"):
+                return None
+            try:
+                num = float(val)
+            except ValueError as e:
+                raise Fail(
+                    f"{path}: direct_idle_minutes: expected a non-negative number, got {val!r}"
+                ) from e
+            if num < 0:
+                raise Fail(
+                    f"{path}: direct_idle_minutes: expected a non-negative number, got {val!r}"
+                )
+            return num
+    return None
+
+
 def is_manager(role: str | None, leads: Path | str | None = None) -> bool:
     """Whether a start is for a manager role (`--leads`, or a manager role file whose stem is in
     `MANAGER_ROLES` or `manager`)."""
@@ -10401,6 +10537,7 @@ def fresh_state() -> dict:
         "login": {},  # what ``login_watch`` keeps: when it ran, the last status and the last label alerted
         "queue": {},  # per watched repo, its merge-queue entries and alarms (``queue_read``, ``queue_alarms``)
         "cards": {},  # each open question card's first sight by ``<session>:<card>``, None once reminded
+        "approved_specs": {},  # per watched repo, approved:spec issue numbers already woken (#3195)
     }
 
 
@@ -10927,6 +11064,22 @@ def route(event: dict, ask: Callable[[], tuple[str, str]]) -> tuple[str, str, st
             "act",
             "the scheduled nightly is red: a lead bisects its issue, or the fix goes through the loop",
         )
+    if (
+        kind == "approved-spec"
+    ):  # an open `approved:spec` issue with no open PR or active lead, read from GitHub (#3195)
+        return (
+            "rule",
+            "act",
+            "an approved spec has no open PR or active lead: dispatch its build",
+        )
+    if (
+        kind == "direct-idle"
+    ):  # a direct session idle past direct_idle_minutes: wake once per idle stretch (#3195)
+        return (
+            "rule",
+            "act",
+            "direct session idle past threshold: check for finished handoffs or post an Archive/Snooze/Keep-open Inbox card",
+        )
     if kind == "login":  # read from the host and the CLI, never from a lead's words
         return "rule", "owner", "the Omnigent login ends or is rejected: only the owner logs in"
     if kind == "dequeued":  # a Mergify comment, raised on the lead that owns the PR, else on none
@@ -11292,6 +11445,7 @@ def supervise_registry(
     script: Path | None = None,
     stall_after: float = PR_STALL_SECONDS,
     stall_repos: tuple[str, ...] = (),
+    direct_idle_after: float = DIRECT_IDLE_SECONDS,
 ) -> NoReturn:
     """Run until stopped, checking each session ``registry`` lists as ``supervise`` does, re-read
     each poll. When ``script``, this file, is replaced on disk (``reloadable``: a skills sync
@@ -12391,9 +12545,13 @@ def supervise_registry(
                 etags_save(etags_path)
                 for eid, line in found:
                     say(line, sid, eid, "pr-stall")
+            open_issues: list[dict] | None = None
             try:
+                open_issues = rest_pages(f"repos/{repo}/issues?state=open")
                 for eid, line in nightly_reds(
-                    repo, state.setdefault("nightly", {}).setdefault(repo, {})
+                    repo,
+                    state.setdefault("nightly", {}).setdefault(repo, {}),
+                    issues=open_issues,
                 ):
                     say(line, sid, eid, "nightly-red")
             except RateLimited as e:
@@ -12404,7 +12562,57 @@ def supervise_registry(
                 log(("nightly-red", repo), f"{repo}: red-nightly issues not read: {reason(e)}")
             else:
                 log(("nightly-red", repo), None)
+                etags_save(etags_path)
+            if open_issues is not None:
+                try:
+                    for eid, line in approved_specs(
+                        repo,
+                        state.setdefault("approved_specs", {}).setdefault(repo, {}),
+                        issues=open_issues,
+                        active_issues=active_lead_issues(repo),
+                    ):
+                        say(line, sid, eid, "approved-spec")
+                except RateLimited as e:
+                    limited[0] = time.monotonic() + e.jittered()
+                    swept.pop(repo, None)
+                    log(
+                        ("approved-spec", repo),
+                        f"GitHub rate limit: PRs not read for {e.wait:.0f}s",
+                    )
+                except Exception as e:  # noqa: BLE001 - read again at the next PR_STALL_POLL
+                    log(
+                        ("approved-spec", repo),
+                        f"{repo}: approved:spec issues not read: {reason(e)}",
+                    )
+                else:
+                    log(("approved-spec", repo), None)
+                    etags_save(etags_path)
             queue_round(repo, sid)
+
+    def active_lead_issues(repo: str) -> set[int]:
+        """Issue numbers in ``repo`` that an active (non-direct, non-archived) lead in the
+        registry is already working on (from its title, refs, wait, or ``omni.issue`` label)."""
+        found: set[int] = set()
+        for lead_sid, owes in owed.items():
+            if owes[5]:  # direct design thread is not a build lead
+                continue
+            lead = state["leads"].get(lead_sid) or {}
+            info = looks.get(lead_sid, ({}, []))[0]
+            if lead.get("state") == "archived" or info.get("archived"):
+                continue
+            lead_repo = repos.get(lead_sid) or ""
+            allow_bare = not lead_repo or lead_repo.lower() == repo.lower()
+            texts = [
+                str(lead.get("title") or info.get("title") or ""),
+                str(lead.get("wait") or ""),
+                *(str(r) for r in (lead.get("refs") or ())),
+                str((info.get("labels") or {}).get("omni.issue") or ""),
+            ]
+            for text in texts:
+                for m in TITLE_ISSUE_REF.finditer(text):
+                    if _repo_matches(m.group(1), repo, allow_bare=allow_bare):
+                        found.add(int(m.group(2)))
+        return found
 
     def queue_round(repo: str, sid: str) -> None:
         """At the PR poll: read ``repo``'s new Mergify queue entries (``queue_read``), send each new dequeue to the
@@ -12998,6 +13206,40 @@ def supervise_registry(
                 say(f"{head}: {n['kind']} {n['state']} on {n['branch']}{url}", sid, eid, "news")
             n["pending"] = False
 
+    def direct_idle(sid: str, lead: dict) -> None:
+        """Wake the coordinator once per idle stretch when a ``direct`` session sits idle for
+        ``direct_idle_after`` seconds (#3195). Quiet during active owner back-and-forth (turns less
+        than ``direct_idle_after`` apart); resets only when a new turn happens."""
+        if not direct_idle_after or not lead.get("direct"):
+            return
+        if lead.get("state") == "running":
+            lead.pop("direct_idle_told", None)
+            return
+        if lead.get("state") != "idle":
+            return
+        items = looks.get(sid, ({}, []))[1]
+        msg_at = max(
+            (float(i.get("created_at") or 0) for i in items if i.get("type") == "message"),
+            default=0.0,
+        )
+        last_at = max(msg_at, float(lead.get("turn_at") or 0), float(lead.get("owner_at") or 0))
+        if last_at <= 0:
+            return
+        turn_key = str(lead.get("last") or lead.get("turn") or f"{last_at:.0f}")
+        idle_s = time.time() - last_at
+        if idle_s < direct_idle_after:
+            return
+        if lead.get("direct_idle_told") == turn_key:
+            return
+        lead["direct_idle_told"] = turn_key
+        head = f"{sid} {lead.get('title') or ''}".rstrip()
+        mins = int(idle_s // 60)
+        line = (
+            f"{head}: direct session idle {mins}m: check for finished handoffs"
+            " or post an Archive / Snooze / Keep open Inbox card"
+        )
+        say(line, sid, f"direct-idle:{sid}:{turn_key}", "direct-idle")
+
     def overdue(sid: str, lead: dict) -> None:
         """Raise a followed lead's ``deadline`` events: ``DEADLINE_SECONDS`` with no progress, and
         for a lead whose wait is unknown and that was nudged, ``NUDGED_SECONDS`` more. A timed
@@ -13539,6 +13781,7 @@ def supervise_registry(
                         if console:
                             wait_news(sid, lead)
                             overdue(sid, lead)
+                            direct_idle(sid, lead)
                             due(sid, lead)
                         continue
                 else:
@@ -14424,6 +14667,14 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         metavar="OWNER/NAME",
         help="with --registry, also watch this repo's open PRs for a stall, beside each followed lead's",
     )
+    p.add_argument(
+        "--direct-idle-minutes",
+        type=float,
+        default=None,
+        help="with --registry --console, a direct session idle this long wakes the notified session"
+        f" once per idle stretch (default: direct_idle_minutes in cos-values.yml, else {DIRECT_IDLE_MINUTES:g};"
+        " 0 turns it off)",
+    )
     service = p.add_mutually_exclusive_group()
     service.add_argument(
         "--install",
@@ -14937,6 +15188,15 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     arm(args.registry, s, r)
                 # the registry holds them now: a restart that armed them again would repost a dropped one
                 sys.argv = [a for a in sys.argv if a not in args.owed]
+                direct_idle = (
+                    args.direct_idle_minutes
+                    if args.direct_idle_minutes is not None
+                    else direct_idle_setting()
+                )
+                if direct_idle is None:
+                    direct_idle = DIRECT_IDLE_MINUTES
+                if direct_idle < 0:
+                    raise Fail("--direct-idle-minutes must be non-negative")
                 supervise_registry(
                     og,
                     args.registry,
@@ -14948,6 +15208,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     args.decisions,
                     stall_after=args.stall_minutes * 60,
                     stall_repos=tuple(args.stall_repo),
+                    direct_idle_after=direct_idle * 60,
                 )
             supervise(og, owed, args.silent_seconds, args.timeout)  # it prints each line
             return 0
