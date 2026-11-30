@@ -5,6 +5,22 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.3 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.2 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.1 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.0 - 2026-11-30
+
+- release: sync version numbers across all capability-pack packages in lockstep starting at `0.36.0` (the next clean minor above `engineering`'s `0.35.15`), so every release bumps all package manifests and internal sibling `ref:` pins together, folds untouched packages with a lockstep note, verifies the unified cut in `release-verify` and `release-check`, and tags every package in one push (#3156).
+
 ## 0.35.15 - 2026-11-26
 
 - Tests: the hook commands fail open on a missing script, and one `apm install` across a hook move leaves Bash working (#2773).

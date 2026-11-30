@@ -5,6 +5,26 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.3 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.2 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.1 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.0 - 2026-11-30
+
+- engineering-loop: the lead's guide documents `land.needs` in place of `land.where` and placement by `gatekeeper.py match-hosts`, so a repo declares what a step needs and the launcher picks the host (#3133).
+
+## 0.1.32 - 2026-11-30
+
+- engineering-loop: document environment-driven verifier routes (`verifier_routes`, `verifier_routes_off` in `${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host`), automatic unavailability tracking on usage-limit and login refusals, and `verifier.same_family: when_unavailable`, removing the dated same-family override (#3132).
+
 ## 0.1.31 - 2026-11-29
 
 - `scripts/job.py` starts, inspects, and stops an agent's long-lived jobs in their own session and process group, holding any `--lock` in a detached guardian until the group and any `setsid`-detached descendants are gone, surviving broken stdio pipes, and refusing `~/.agents/host.md` `Protected:` targets, unrecorded PIDs, and the caller's own group; `verifier.md` moves its detached-run recipe onto it and checks that long-lived processes use it (#3106).

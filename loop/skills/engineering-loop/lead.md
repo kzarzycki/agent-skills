@@ -631,9 +631,13 @@ on (SKILL.md, The cap).
 6. **Gate and landing.** Where the project's CI has a required check, that check green on the
    head is the per-head gate (#1597), so you start no `local-ci --record` session for it.
    `approvals.py approve merge … --by delegate` and `land` run in the VM, since both read
-   REST, on a base that requires the merge queue or has no `land` section (`where: both`, the
-   default). A project with `land.where: host`, or a signed squash without `signing_key_env`,
-   can't land from a cloud lead: report the head SHA and the reason, ending `USER NEEDED`.
+   REST, on a base that requires the merge queue or has no `land` section (no `land.needs`, the
+   default). A project whose `land.needs` names a tag a cloud session doesn't offer (`net:forge-direct`, the
+   merge write its proxy refuses, unless the host config's `cloud.<kind>.offers` grants it), or a signed squash
+   without `signing_key_env`, can't land from a cloud lead: report the head SHA and the reason, ending
+   `USER NEEDED`. You are not placed by hand: `omnigent_agent.py start` and `run` place a lead by `land.needs`
+   (`gatekeeper.py match-hosts`, omnigent-agents), so `land` is refused for placement only on a manual or
+   misrouted run; a repo declares what a step needs, never a host.
 7. **The record, and telling the parent.** Your report never reaches a host disk, so a
    supervisor that follows a report path misses it. Whenever a turn ends with a question for
    the parent, a head SHA for the go, `USER NEEDED` or `DONE`, also send that same text to the

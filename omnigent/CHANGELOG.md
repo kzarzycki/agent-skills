@@ -5,6 +5,26 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.3 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.2 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.1 - 2026-11-30
+
+- `omnigent_agent.py`: `direct` is now explicit only (`start --top-level --direct` or `direct <session>`); an owner message in a followed lead records `owner_at` and suppresses duplicate relay for that single turn without silencing subsequent `[owner]` or `DONE` events (#3175).
+
+## 0.36.0 - 2026-11-30
+
+- `omnigent_agent.py`: `start` and `run` place a lead, a session given the new `--needs <tag>...`, and a no-`--host` start in a repo whose policy sets `land.needs` by `gatekeeper.py match-hosts --json`: a host session stays when this host matches, else goes to the online matching host with the most memory, a cloud agent needs its cloud route among the matches, an explicit `--host` must match, and where none matches or all matching hosts are offline it fails before any session exists, naming the unmet tags (#3133).
+
+## 0.1.47 - 2026-11-30
+
+- `omnigent_agent.py`: verifier starts read ordered routes and switched-off routes from `${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host` (`verifier_routes`, `verifier_routes_off`), record routes unavailable in `${XDG_CACHE_HOME:-~/.cache}/engineering-loop/verifier-routes.json` on usage-limit or login refusals until the provider's reset time (reusing them automatically afterward), skip off and unavailable routes on the next start, and write `<report>.routes` for the verdict (#3132).
+
 ## 0.1.46 - 2026-11-29
 
 - `omnigent_agent.py`: `pr_stall` reads the newest `Waiting: <what> until <ISO-8601 UTC time>` line on a PR comment or review, holding the PR quiet while the time is in the future and reporting `a declared wait expired: <what>` once expired past the threshold (#3126).

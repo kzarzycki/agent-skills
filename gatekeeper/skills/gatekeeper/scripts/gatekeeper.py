@@ -16,6 +16,7 @@ Run `uv run scripts/gatekeeper.py <verb> --help` for one verb; the verbs, in one
     report <report>      check a verifier report as `record verdict` reads it; posts nothing
     overlap              other open PRs changing the same files
     affected-tests       the tests a head affects; queue-select, rerun-tests, shards, gate-record, durations
+    match-hosts          the configured environments that offer what `land.needs` (or --needs) asks; read-only
     queue-config, timeouts, prune-records, heavy: the merge queue's config, derived limits, gate records, heavy runs
 
 Exit codes: 0 holds, 1 refused (a line per missing proof), 3 waiting (`check rerun` exits 0 once it has printed a state; a missing PR or an unloadable policy exits 1). `approvals.py` is this script's name before #614.
@@ -368,12 +369,6 @@ class Rows(Table):
         self.unique = unique
 
 
-# where `land` may run (loop.md's `land.where`): a host, a cloud session (CLOUD), or either
-PLACES = ("host", "cloud", "both")
-LAND_WHERE = Choice(PLACES)
-LAND_WHERE.aliases = {
-    "claude-cloud": "cloud"
-}  # the name `cloud` had before it named only Claude's cloud
 # where a gate step may run (loop.md's `gate_steps`): any machine, or only a host, never a cloud session (CLOUD)
 STEP_PLACES = ("any", "host", "linux")
 # loop.md's settings (SKILL.md § Settings), one section each: each key's type, or a tuple of the values it allows.
@@ -396,7 +391,7 @@ SAME_FAMILY_LIMITS = ("never", "low", "high", "when_unavailable")
 SCHEMA: dict[str, dict[str, Any]] = {
     "loop": {
         "cap": int,
-        "opt_out": bool,
+        "required": bool,
         "local_ci_env": list,
         "gate": str,
         "gate_steps": Rows(
@@ -446,7 +441,7 @@ SCHEMA: dict[str, dict[str, Any]] = {
     "land": Table(
         signed_squash_to=str,
         allowed_signers=str,
-        where=LAND_WHERE,
+        needs=list,
         signing_key_env=str,
         merge_queue=bool,
         merge_commit_heads=list,
@@ -458,7 +453,7 @@ SCHEMA: dict[str, dict[str, Any]] = {
         optional=(
             "signed_squash_to",
             "allowed_signers",
-            "where",
+            "needs",
             "signing_key_env",
             "merge_queue",
             "merge_commit_heads",
@@ -735,6 +730,10 @@ def settings(loop: str | None) -> dict[str, Any]:
             data.update(typed(ignored(section, name, file), SCHEMA["loop"], name, file))
         elif name in SCHEMA:
             data[name] = typed(ignored(section, name, file), SCHEMA[name], name, file)
+            if name == "land" and "needs" in data[name]:
+                data[name]["needs"] = parse_tags(
+                    data[name]["needs"], f"{file}'s `land.needs`", noun="capability tag"
+                )
             if data[name].get("batch_wait_seconds", 0) < 0:
                 raise Refused(
                     f"{file}'s `land.batch_wait_seconds` must be a whole number, 0 or more"
@@ -788,9 +787,16 @@ IGNORED = {
 # policy that still names one expects a path (a project's own queue, a verdict carried by a glob list, a repo with no
 # CI) the pack no longer has
 GONE = {
+    "land": {
+        "where": "name what `land` needs in `land.needs`, a list of capability tags the host or cloud route must offer"
+        " (`env:loop-work` where it must avoid a production host, `net:forge-direct` where it needs direct forge merge"
+        " writes; `both` is no `needs`): see policy.md's `land.needs`"
+    },
     "loop": {
         "ci": "land merges every landable PR as one batch and runs no gate of its own: remove it",
         "batch_queue": "land merges every landable PR as one batch: remove it",
+        "opt_out": "it is `loop.required`, inverted: write `required: false` where a person may work outside the loop"
+        " (`required: true`, the default, holds a PR with no loop trail)",
     },
     "carry_over_main": {
         "": "a merge of the base into a PR head carries its verdict only when it adds nothing (same tree, or a clean merge"
@@ -799,11 +805,16 @@ GONE = {
 }
 
 
+# the issue that removed a key of GONE, where it isn't #654
+GONE_ISSUES = {("land", "where"): 3133, ("loop", "opt_out"): 3183}
+
+
 def gone(section: Any, name: str, file: str) -> None:
     """Refuse a section or key of GONE, naming it and saying what replaced it."""
     for key, why in GONE.get(name, {}).items():
         if key == "" or (isinstance(section, dict) and key in section):
-            raise Gone(f"{file}'s `{name}{'.' + key if key else ''}` is gone (#654): {why}")
+            issue = GONE_ISSUES.get((name, key), 654)
+            raise Gone(f"{file}'s `{name}{'.' + key if key else ''}` is gone (#{issue}): {why}")
 
 
 def ignored(section: dict[str, Any], name: str, file: str) -> dict[str, Any]:
@@ -3858,7 +3869,8 @@ def waits(
 
 
 def opted_out(loop: str | None) -> bool:
-    return settings(loop).get("opt_out", False)
+    """Whether the policy sets `loop.required: false`: a PR with no loop trail may pass (the default holds it)."""
+    return settings(loop).get("required", True) is False
 
 
 # the variable Claude Code sets to `true` in a cloud session's VM, where the checkout's signing key is the session's own
@@ -3905,7 +3917,8 @@ def armoured(value: str) -> str:
 
 @contextlib.contextmanager
 def placed(loop: str | None, queue: bool = False) -> Any:
-    """Refuse a land where loop.md's `land.where` (default `both`) excludes the place it runs, before any PR is read.
+    """Refuse a land where the policy's `land.needs` (default none) names a capability tag the place it runs doesn't offer
+    (require_offers), before any PR is read.
     A cloud session (CLOUD) on a base without GitHub's merge queue (`queue`, which merges and signs each PR itself) and
     without `land.signed_squash_to` holds no key: GitHub's merge, over REST there, signs with GitHub's key. With
     `land.signed_squash_to` refuse a land with no `ssh-keygen` installed, and one whose `signing_key_env` variable is
@@ -3913,11 +3926,7 @@ def placed(loop: str | None, queue: bool = False) -> Any:
     a fresh temporary directory, removed whatever happens, and sign each squash with it (SIGNING). The key and the variable's value are never printed."""
     global SIGNING
     land, cloud = settings(loop).get("land"), in_cloud()
-    place = "a cloud session" if cloud else "a host"
-    where = (land or {}).get("where", "both")
-    where = LAND_WHERE.aliases.get(where, where)
-    if where not in ("both", "cloud" if cloud else "host"):
-        raise Refused(f"loop.md's `land.where` is `{where}`, so land does not run in {place}")
+    require_offers("land", (land or {}).get("needs", []))
     # a cloud land without `signed_squash_to` merges over REST, which GitHub signs: no key is held
     if not cloud or queue or not (land or {}).get("signed_squash_to"):
         yield
@@ -4121,7 +4130,7 @@ def signed_squash(pull: dict[str, Any], signers: Path, onto: tuple[str, str] | N
 
 
 def outside(pull: dict[str, Any], loop: str | None) -> str | None:
-    """Why the PR is outside the loop, or None when it left a loop trail or gatekeeper.md lacks `opt_out: true`. A trail
+    """Why the PR is outside the loop, or None when it left a loop trail or gatekeeper.md lacks `required: false`. A trail
     is a verifier review (passes), an `Approved: spec` record or `approved:spec` on an issue it links, a `Reverts #<n>`
     line, or a bot PR gatekeeper.md exempts. A spec a policy covers is no trail: under `spec.auto: true` every issue is covered,
     so a person who opted out could never link one."""
@@ -4136,7 +4145,7 @@ def outside(pull: dict[str, Any], loop: str | None) -> str | None:
         if READY in names(issue) or records(issue, "spec"):
             return None
     return (
-        f"PR #{pull['number']} is outside the loop ({source(loop)} `opt_out: true`, no verifier review, spec approval,"
+        f"PR #{pull['number']} is outside the loop ({source(loop)} `required: false`, no verifier review, spec approval,"
         " revert or bot exemption): land refuses it, and its author merges it"
     )
 
@@ -5662,6 +5671,7 @@ PORTS = {
         "required_checks",  # (base) -> the checks the base requires, `queue` the merge method of a merge queue its
         # rules require (None, or no such attribute, without one)
         "default_branch",  # () -> the repository's default branch
+        "repo_settings",  # () -> the repository's settings as the forge reads them (`allow_auto_merge`: True, False, or None when unread)
         "viewer",  # () -> the account running this, or None when the forge won't say
         "writer",  # (login) -> whether the account can write to the repo
         "github_repo",  # (remote URL) -> the `owner/repo` it names on this forge, lowercased, or None
@@ -5784,6 +5794,7 @@ required_checks, default_branch = (
     through("forge", "required_checks"),
     through("forge", "default_branch"),
 )
+repo_settings = through("forge", "repo_settings")
 viewer, writer = through("forge", "viewer"), through("forge", "writer")
 github_repo, one_repo = through("forge", "github_repo"), through("forge", "one_repo")
 open_heads, open_pull_files = through("forge", "open_heads"), through("forge", "open_pull_files")
@@ -6488,34 +6499,62 @@ def setup_problems(root: Path) -> list[str]:
     return found
 
 
+# `check setup`'s two groups of findings, and policy.md's section "Where each setting lives" lists the same two: a setting
+# the repo's GitHub holds, and one docs/agents/gatekeeper.md holds. Their names and the allow_auto_merge line are the
+# one text both read (tests/test_approvals_setup_groups.py compares them with policy.md).
+GITHUB_GROUP, POLICY_GROUP = "on GitHub", "in docs/agents/gatekeeper.md"
+AUTO_MERGE_OFF = (
+    "`land` queues a PR through auto-merge where GitHub refuses it GraphQL (a cloud session), and GitHub refuses that"
+    " while Allow auto-merge is off, so `land` exits 1 on the PR: turn on Allow auto-merge in the repo's settings to"
+    " let it queue"
+)
+
+
 def setup() -> int:
     """`check setup`, the gate a consumer runs on a pack upgrade: reads the policy as the loop steps do
     (project(): refused when it is the bullet form or off its schema), then the repo's own invocations
     (setup_problems). Exit 0 when every loop step would start, else 1 with one line per problem."""
     root = toplevel()
     problems: list[str] = []
+    policy_lines: list[str] = []
     try:
         project()
     except Refused as refusal:
         problems.append(str(refusal))
-    problems += setup_problems(root)
+        policy_lines.append(str(refusal))
+    others = setup_problems(root)
+    problems += others
     try:
         if drift := mergify_drift(root, tree_policy(root), whole=False):
             problems.append(drift)
+            others.append(drift)
     except Refused:
         pass  # the policy's own refusal is already listed above
-    for line in problems:
-        print(line)
-    if not problems:
-        print("setup: the policy parses and the repo's loop steps run the pack's scripts with uv")
+    github_lines: list[str] = []
+    try:
+        # a warning, not a problem: the exit stays as it was. Only a setting the forge reads as off warns; one it
+        # can't read (None, or a call refused) says nothing, since nothing then shows it off
+        if repo_settings().get("allow_auto_merge") is False:
+            github_lines.append(AUTO_MERGE_OFF)
+    except (Refused, OSError, subprocess.CalledProcessError, ValueError):
+        pass
     try:
         loop = project()[1]
         # a warning, not a problem: the exit stays as it was, and a repo learns it before its first high-rated PR
         for level in levels(loop):
             if line := rerun_workflow_gap(root, loop, level):
-                print(line)
+                policy_lines.append(line)
     except (Refused, OSError, subprocess.CalledProcessError):
         pass  # the policy's own refusal is already listed above
+    for line in others:
+        print(line)
+    for group, lines in ((GITHUB_GROUP, github_lines), (POLICY_GROUP, policy_lines)):
+        if lines:
+            print(f"{group}:")
+            for line in lines:
+                print(f"  {line}")
+    if not problems:
+        print("setup: the policy parses and the repo's loop steps run the pack's scripts with uv")
     notice = session_notice()  # advice, never a problem: the field is optional
     for line in notice or record_session_field(root):
         print(line)
@@ -13060,12 +13099,25 @@ def host_config_path() -> str:
 
 def host_config() -> dict[str, str]:
     """The host config's `key = value` lines (blank lines, `#` comments and lines without `=` skipped; the first line
-    of a key wins), or nothing where the file is absent."""
+    of a key wins), or nothing where the file is absent or unreadable."""
+    try:
+        return host_config_strict()
+    except Refused:
+        return {}
+
+
+def host_config_strict() -> dict[str, str]:
+    """host_config(), but a file that exists and can't be read is refused, naming it, rather than read as absent: what
+    a step needs of its host (`land.needs`) fails closed. Nothing where the file is absent."""
     try:
         with open(host_config_path(), encoding="utf-8", errors="replace") as text:
             lines = text.read().splitlines()
-    except OSError:
+    except FileNotFoundError:
         return {}
+    except OSError as exc:
+        raise Refused(
+            f"{host_config_path()}: the host config can't be read ({exc.strerror or exc})"
+        ) from None
     config: dict[str, str] = {}
     for raw in lines:
         stripped = raw.strip()
@@ -13076,6 +13128,235 @@ def host_config() -> dict[str, str]:
         if name:
             config.setdefault(name, value.strip())
     return config
+
+
+# a capability tag (`land.needs`, the host config's offers): `<namespace>:<name>`, an open vocabulary whose standard
+# namespaces are os, tool, device, login, secret, net and env (policy.md)
+TAG = re.compile(r"^[a-z][a-z0-9-]*:[A-Za-z0-9._-]+$")
+HOST_NAME_VAR, CLOUD_KIND_VAR, DEFAULT_CLOUD_KIND = (
+    "LOOP_HOST_NAME",
+    "LOOP_CLOUD_KIND",
+    "claude-cloud",
+)
+# what a host and a cloud route offer where the host config says nothing, beside the `os:` tag the platform adds: an
+# unconfigured host does not offer `env:loop-work`, so it fails closed for a repo that needs it, and a cloud session's
+# proxy refuses forge writes, so it does not offer `net:forge-direct`
+HOST_DEFAULT_OFFERS = ("net:forge-direct",)
+CLOUD_DEFAULT_OFFERS = ("env:loop-work",)
+
+
+def parse_tags(raw: Any, where: str, noun: str = "capability tag") -> list[str]:
+    """The deduplicated tags of `raw`, a list of strings or a comma- or space-separated string (a `#` ends it), each
+    checked against TAG, else refused naming `where`, the tag and the format."""
+    if isinstance(raw, str):
+        raw = [item for item in re.split(r"[\s,]+", raw.split("#", 1)[0].strip()) if item]
+    tags: list[str] = []
+    for tag in raw:
+        if not isinstance(tag, str) or not TAG.fullmatch(tag):
+            raise Refused(
+                f"{where}: {tag!r} is no {noun}; write it as `<namespace>:<name>`, such as `env:loop-work`"
+                f" (namespace in lowercase letters, digits and `-`; name in letters, digits, `.`, `_` and `-`)"
+            )
+        if tag not in tags:
+            tags.append(tag)
+    return tags
+
+
+def platform_tag() -> str:
+    """The `os:` tag of the platform running here: every environment offers its own."""
+    return "os:macos" if sys.platform == "darwin" else f"os:{sys.platform.rstrip('0123456789')}"
+
+
+class Environment(NamedTuple):
+    """Somewhere a step may run, and what it offers: a host or a cloud route, by name, with where the offers came from."""
+
+    name: str
+    kind: str  # "host" or "cloud"
+    offers: list[str]
+    source: str
+
+
+OFFER_KEY = re.compile(
+    r"(?:offers(?:\..+)?|host\..+?\.offers(?:\..+)?|cloud\..+\.offers)", re.IGNORECASE
+)
+
+
+def offers_config() -> dict[str, str]:
+    """host_config_strict() with every offers key's tags checked, whichever repo, host or route it is for, so a malformed
+    one is refused naming the file, key and value rather than read as another environment's."""
+    cfg = host_config_strict()
+    for key, value in cfg.items():
+        if OFFER_KEY.fullmatch(key):
+            parse_tags(value, f"{host_config_path()} ({key})")
+    return cfg
+
+
+def config_tags(cfg: dict[str, str], key: str) -> list[str] | None:
+    """The tags the host config's `key` (matched in any case) lists, None where the key is absent."""
+    for name, value in cfg.items():
+        if name.lower() == key.lower():
+            return parse_tags(value, f"{host_config_path()} ({name})")
+    return None
+
+
+def local_host_name(cfg: dict[str, str]) -> str:
+    """This host's name: `LOOP_HOST_NAME`, else the config's `host_name`, else the machine's short hostname."""
+    return (
+        os.environ.get(HOST_NAME_VAR, "").strip()
+        or cfg.get("host_name", "").split("#", 1)[0].strip()
+        or socket.gethostname().split(".")[0]
+    )
+
+
+def cloud_kind() -> str:
+    return os.environ.get(CLOUD_KIND_VAR, "").strip() or DEFAULT_CLOUD_KIND
+
+
+def host_environment(cfg: dict[str, str], name: str, repo: str | None, local: bool) -> Environment:
+    """The host `name`'s offers for `repo`: the first present key of the local `offers.<repo>`, `host.<name>.offers.<repo>`,
+    the local `offers` and `host.<name>.offers` (the local ones only for the host running here, which also offers its
+    own `os:` tag), else the defaults (HOST_DEFAULT_OFFERS)."""
+    keys = [
+        *([f"offers.{repo}"] if local and repo else []),
+        *([f"host.{name}.offers.{repo}"] if repo else []),
+        *(["offers"] if local else []),
+        f"host.{name}.offers",
+    ]
+    own = [platform_tag()] if local else []
+    for key in keys:
+        if (tags := config_tags(cfg, key)) is not None:
+            return Environment(
+                name,
+                "host",
+                [*own, *(t for t in tags if t not in own)],
+                f"{key} in {host_config_path()}",
+            )
+    return Environment(name, "host", [*own, *HOST_DEFAULT_OFFERS], "runtime defaults")
+
+
+def cloud_environment(cfg: dict[str, str], kind: str) -> Environment:
+    """The cloud route `kind`'s offers: `cloud.<kind>.offers` if set, else CLOUD_DEFAULT_OFFERS, beside `os:linux`: a
+    cloud session is a Linux VM."""
+    own = ["os:linux"]
+    key = f"cloud.{kind}.offers"
+    if (tags := config_tags(cfg, key)) is not None:
+        return Environment(
+            kind,
+            "cloud",
+            [*own, *(t for t in tags if t not in own)],
+            f"{key} in {host_config_path()}",
+        )
+    return Environment(kind, "cloud", [*own, *CLOUD_DEFAULT_OFFERS], "runtime defaults")
+
+
+def running_environment(cfg: dict[str, str], repo: str | None) -> Environment:
+    """The environment this process runs in, with its offers: a cloud session (in_cloud) as its route, else a host."""
+    if in_cloud():
+        return cloud_environment(cfg, cloud_kind())
+    return host_environment(cfg, local_host_name(cfg), repo, True)
+
+
+def fleet(cfg: dict[str, str], repo: str | None) -> list[Environment]:
+    """Every environment the host config names, for `repo`: its hosts (`host.<name>.offers*`) in file order, this host
+    after them where only its local `offers` name it, then its cloud routes (`cloud.<kind>.offers`) and the built-in
+    `claude-cloud` unless the file sets it."""
+    names: list[str] = []
+    kinds: list[str] = []
+    for key in cfg:
+        if (found := re.fullmatch(r"host\.(.+?)\.offers(?:\..+)?", key)) and found[1] not in names:
+            names.append(found[1])
+        elif (found := re.fullmatch(r"cloud\.(.+)\.offers", key)) and found[1] not in kinds:
+            kinds.append(found[1])
+    here = local_host_name(cfg)
+    found_here = not in_cloud()
+    envs = [host_environment(cfg, name, repo, found_here and name == here) for name in names]
+    if (
+        found_here
+        and here not in names
+        and (
+            config_tags(cfg, "offers") is not None
+            or (repo and config_tags(cfg, f"offers.{repo}") is not None)
+        )
+    ):
+        envs.append(host_environment(cfg, here, repo, True))
+    if DEFAULT_CLOUD_KIND not in kinds:
+        kinds.append(DEFAULT_CLOUD_KIND)
+    return [*envs, *(cloud_environment(cfg, kind) for kind in kinds)]
+
+
+def matching(envs: list[Environment], needs: list[str]) -> list[Environment]:
+    return [env for env in envs if all(tag in env.offers for tag in needs)]
+
+
+def repo_slug() -> str | None:
+    """The `owner/repo` this checkout's forge remote names, lowercased, None outside a checkout or for an odd URL."""
+    try:
+        url = git("config", "--get", f"remote.{forge()}.url").strip()
+    except (subprocess.CalledProcessError, Refused):
+        return None
+    return github_repo(url)
+
+
+def require_offers(step: str, needs: list[str]) -> None:
+    """Refuse `step` where the environment running it lacks a tag of `needs` (an empty list matches every one, and reads
+    no config), naming the step, the missing tags, the environment and where its offers came from, and the configured
+    environments that do match."""
+    if not needs:
+        return
+    cfg, repo = offers_config(), repo_slug()
+    here = running_environment(cfg, repo)
+    if not (missing := [tag for tag in needs if tag not in here.offers]):
+        return
+    others = [
+        e.name
+        for e in matching(fleet(cfg, repo), needs)
+        if (e.name, e.kind) != (here.name, here.kind)
+    ]
+    label = "cloud route" if here.kind == "cloud" else "host"
+    raise Refused(
+        f"{step} needs {', '.join(needs)}: {label} {here.name} lacks {', '.join(missing)}"
+        f" ({here.source if here.source != 'runtime defaults' else f'runtime defaults; no offers key in {host_config_path()}'});"
+        f" matching environments: {', '.join(others) or 'none configured'}"
+    )
+
+
+def match_hosts(repo: str | None, needs: list[str] | None, as_json: bool) -> int:
+    """`match-hosts`: the configured environments whose offers hold every need (the explicit `needs`, else the policy's
+    `land.needs`), one name a line or as JSON; read-only, exit 1 where none matches or the tags, policy or host config
+    are invalid."""
+    try:
+        repo = (repo or repo_slug() or "").lower() or None
+        if needs is None:
+            needs = settings(project()[1]).get("land", {}).get("needs", [])
+        else:
+            needs = parse_tags(
+                [t for item in needs for t in re.split(r"[\s,]+", item) if t], "--needs"
+            )
+        found = matching(fleet(offers_config(), repo), needs)
+    except Refused as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "repo": repo,
+                    "needs": needs,
+                    "matches": [
+                        {"name": e.name, "kind": e.kind, "offers": e.offers} for e in found
+                    ],
+                }
+            )
+        )
+    else:
+        for env in found:
+            print(env.name)
+    if not found:
+        print(
+            f"match-hosts: no environment offers {', '.join(needs)}{f' for {repo}' if repo else ''}",
+            file=sys.stderr,
+        )
+    return 0 if found else 1
 
 
 def heavy_prefix(env: Any = None) -> list[str]:
@@ -15451,6 +15732,14 @@ def main(argv: list[str]) -> int:
     timing_how.add_argument("--mergify", action="store_true")
     timing_how.add_argument("--check", action="store_true")
     timing_how.add_argument("--json", action="store_true")
+    matching_hosts = commands.add_parser(
+        "match-hosts",
+        help="List the configured environments (hosts, cloud routes) whose offers hold every need of `land.needs` or --needs; read-only.",
+        description="Read-only: print the environments of the engineering-loop host config (and this host, and the built-in claude-cloud route) whose offers hold every need, one name a line (--json: {repo, needs, matches}). Needs are --needs tags, else the repo policy's `land.needs`. Exit 0 when at least one matches, 1 when none does or the policy, a tag or the host config is invalid.",
+    )
+    matching_hosts.add_argument("--repo", metavar="OWNER/REPO")
+    matching_hosts.add_argument("--needs", nargs="+", action="append", metavar="TAG")
+    matching_hosts.add_argument("--json", action="store_true")
     wrapping = commands.add_parser(
         "heavy",
         help="Run one heavy command under a host gate slot and heavy wrapper; --plan shows the slots; --check preflights the host.",
@@ -15521,6 +15810,12 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         return timeouts_verb(args.mergify, args.check, args.json)
     if args.command == "queue-select":
         return queue_select(args.base)
+    if (
+        args.command == "match-hosts"
+    ):  # the host config and the policy's needs only: no forge, no lock
+        return match_hosts(
+            args.repo, [t for group in args.needs for t in group] if args.needs else None, args.json
+        )
     if args.command == "heavy":  # a host's command, run in any directory: no repo or project needed
         if args.plan and (args.words or args.check or args.override is not None):
             raise Refused(

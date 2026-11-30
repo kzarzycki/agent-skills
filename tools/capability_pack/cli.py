@@ -75,7 +75,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     cut = subparsers.add_parser(
         "cut-release",
-        help="fold every package's changelog.d into its CHANGELOG.md and set its version; commits nothing",
+        help="cut a lockstep release of all packages when any has pending changelog.d entries; commits nothing",
     )
     cut.add_argument("--root", type=Path, default=Path("."))
     cut.add_argument("--magnitude", choices=MAGNITUDES, default="patch")
@@ -91,7 +91,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     names.add_argument("--root", type=Path, default=Path("."))
     tags = subparsers.add_parser(
-        "release-tags", help="print the tag of each package whose manifest HEAD changes"
+        "release-tags", help="print the lockstep tag of every released package on a release commit"
     )
     tags.add_argument("--root", type=Path, default=Path("."))
     consumer = subparsers.add_parser("prepare-consumer")
@@ -142,8 +142,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 releases = verify_release(args.root, args.base, args.head)
                 print(f"{args.head} is the release cut of {args.base}")
             for release in releases:
-                issues = " ".join(release.entries)
-                print(f"{release.package} {release.version} ({issues})")
+                suffix = f" ({' '.join(release.entries)})" if release.entries else " (lockstep)"
+                print(f"{release.package} {release.version}{suffix}")
             return 0
         if args.command == "release-tags":
             print("\n".join(release_tags(args.root)))

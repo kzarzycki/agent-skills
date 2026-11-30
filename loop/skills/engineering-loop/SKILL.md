@@ -10,9 +10,9 @@ that lands as a PR runs it, from the owner's request to the merge: tooling, agen
 configuration and files under `~/` too, through the repo that owns them. Each step
 prevents a failure, and leaves proof on GitHub that `approvals.py` checks. Size changes who
 builds and how long the spec is, never which steps run: a step is skipped only when the
-owner asks for that change, and the PR body says so. Where gatekeeper.md allows an opt-out, a
+owner asks for that change, and the PR body says so. Where gatekeeper.md sets `loop.required: false`, a
 developer whose personal instructions hold the line `Engineering loop: off` works outside
-it (the `gatekeeper` skill's policy.md, Opting out); no step runs for their changes.
+it (the `gatekeeper` skill's policy.md, `required`); no step runs for their changes.
 
 | Step | Prevents |
 |---|---|
@@ -98,6 +98,7 @@ repo's `project_type` into a scratch directory with `copier copy` and copy the r
   (`rulesets.py snapshot` writes them from a repo set up by hand): GitHub sends no alert when
   a ruleset is deleted, disabled, narrowed or given a bypass actor, so a project runs the check
   on a schedule, for example from its hygiene job.
+  Which settings live on GitHub and which in `docs/agents/gatekeeper.md`, with what each does when off: the gatekeeper's policy.md, § Where each setting lives.
 
 **Which token the agents use.** What the token can do bounds what a misbehaving agent can undo.
 
@@ -693,7 +694,7 @@ rule: no verdict on H' until a verifier reviews it, and the go carries only on `
 changes no line the PR wrote, so only what the old pass would have read for how main's new code meets the PR's is left,
 to a merge queue's batch check where the base has one and else to the nightly (Merge model).
 
-With `opt_out: true` in gatekeeper.md, a developer may keep their own PRs out of the
+With `required: false` in gatekeeper.md, a developer may keep their own PRs out of the
 loop, by the line `Engineering loop: off` in their personal instructions and nothing on the
 PR. `check merge` then reads a PR with no loop trail (no verifier review, no
 `Approved: spec` record or `approved:spec` on an issue it links, no `Reverts #<n>` line,

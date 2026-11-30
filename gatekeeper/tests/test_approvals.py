@@ -640,8 +640,16 @@ def test_loop_md_settings_are_read_from_its_yaml_block() -> None:
         ("bot:\n  dependabot[bot]:\n", "loop.md's `bot.dependabot[bot]` lacks `paths`"),
         ("land:\n  signed_squash_to: main\n", "loop.md's `land` lacks `allowed_signers`"),
         (
-            "land:\n  signed_squash_to: main\n  allowed_signers: s\n  where: everywhere\n",
-            "loop.md's `land.where` must be one of host, cloud, both, not 'everywhere'",
+            "land:\n  needs: [loop-work]\n",
+            (
+                "loop.md's `land.needs`: 'loop-work' is no capability tag; write it as `<namespace>:<name>`,"
+                " such as `env:loop-work` (namespace in lowercase letters, digits and `-`; name in letters, digits,"
+                " `.`, `_` and `-`)"
+            ),
+        ),
+        (
+            "land:\n  needs: Env:loop-work\n",
+            "loop.md's `land.needs` must be a list of strings, not 'Env:loop-work'",
         ),
         (
             'land:\n  signed_squash_to: ""\n  allowed_signers: s\n',
@@ -757,8 +765,8 @@ EXAMPLE = "## Example\n\n```yaml\nloop:\n  cap: 5\n```\n\n"
 
 def test_a_yaml_example_outside_settings_is_never_read_as_the_settings() -> None:
     """Only the block under `## Settings` is read: an example in the prose neither replaces nor stands in for it."""
-    document = EXAMPLE + loop_md("loop:\n  opt_out: true\nrisk:\n  always: true\n")
-    assert approvals.settings(document)["opt_out"] is True
+    document = EXAMPLE + loop_md("loop:\n  required: false\nrisk:\n  always: true\n")
+    assert approvals.settings(document)["required"] is False
     assert approvals.ruled(set(), [], document) == "it matches a risk rule (always)"
     with pytest.raises(approvals.Refused, match="loop.md has no ```yaml settings block"):
         approvals.settings("## Approvals\n\n- risk: always\n\n" + EXAMPLE)
@@ -3785,9 +3793,11 @@ def test_a_low_risk_pr_carrying_approved_merge_is_a_candidate_like_any_other(
     assert lands["merged"]() == ["7"]
 
 
-def test_a_pr_with_no_loop_trail_is_never_a_candidate_under_opt_out(lands: dict[str, Any]) -> None:
+def test_a_pr_with_no_loop_trail_is_never_a_candidate_under_required_false(
+    lands: dict[str, Any],
+) -> None:
     (lands["work"] / "docs" / "agents" / "loop.md").write_text(
-        add(GITHUB_RULE, "loop", "opt_out: true\n")
+        add(GITHUB_RULE, "loop", "required: false\n")
     )
     lands["open"](7, {"7.txt": "7\n"}, reviews=())
     lands["pulls"][7]["closingIssuesReferences"]["nodes"] = [specced(1, "kind:bug")]
@@ -4711,6 +4721,17 @@ def test_a_policy_naming_a_removed_setting_is_refused_naming_it(
         approvals.settings(add(LOOP, section, setting))
 
 
+def test_a_policy_with_opt_out_is_refused_naming_required() -> None:
+    """#3183: `loop.opt_out` is renamed `loop.required`, inverted, with no deprecation period."""
+    with pytest.raises(
+        approvals.Refused, match=r"`loop.opt_out` is gone \(#3183\).*`required: false`"
+    ):
+        approvals.settings(add(LOOP, "loop", "opt_out: true\n"))
+    assert approvals.opted_out(add(LOOP, "loop", "required: false\n")) is True
+    assert approvals.opted_out(add(LOOP, "loop", "required: true\n")) is False
+    assert approvals.opted_out(LOOP) is False  # the default holds a PR with no loop trail
+
+
 def test_a_diff_setting_that_hides_paths_does_not_let_an_edited_merge_carry(
     carrying: Callable[..., dict[str, str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -5052,11 +5073,11 @@ def test_a_batch_squash_lands_the_gated_tree_on_the_commit_before_it(
     )
 
 
-# --- opt-out: a person keeps their PR out of the loop ---
+# --- required: false: a person keeps their PR out of the loop ---
 
-OPTED = add(LOOP, "loop", "opt_out: true\n")
+OPTED = add(LOOP, "loop", "required: false\n")
 OUTSIDE = (
-    "PR #7 is outside the loop (loop.md `opt_out: true`, no verifier review, spec approval,"
+    "PR #7 is outside the loop (loop.md `required: false`, no verifier review, spec approval,"
     " revert or bot exemption): land refuses it, and its author merges it"
 )
 
@@ -5087,7 +5108,7 @@ def test_a_green_signed_batch_gives_each_pr_a_commit_of_its_own_change(
 
 # --- land in a cloud session: the landing key from the environment, never the VM's ---
 
-CLOUD_LAND = SIGNED_LAND + "where: cloud\nsigning_key_env: LAND_KEY\n"
+CLOUD_LAND = SIGNED_LAND + "signing_key_env: LAND_KEY\n"
 # a cloud VM's signing program, which signs with the session's key: here it fails, so a land through it fails
 VM_SIGNER = "#!/bin/sh\necho 'the session signer was used' >&2\nexit 1\n"
 
@@ -5275,37 +5296,43 @@ def test_a_cloud_land_refuses_a_section_naming_no_key_variable(
 
 
 @pytest.mark.parametrize(
-    ("where", "marker", "place"),
-    [("host", True, "a cloud session"), ("cloud", False, "a host")],
+    ("tag", "marker", "place"),
+    [("net:forge-direct", True, "cloud route claude-cloud"), ("env:loop-work", False, "host")],
 )
-def test_land_refuses_where_loop_md_excludes_the_place_it_runs(
+def test_land_refuses_where_the_place_it_runs_lacks_what_loop_md_needs(
     cloud_land: dict[str, Any],
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
-    where: str,
+    tag: str,
     marker: bool,
     place: str,
 ) -> None:
     cloud_land["loop"].write_text(
-        cloud_land["loop"].read_text().replace("where: cloud", f"where: {where}")
+        cloud_land["loop"]
+        .read_text()
+        .replace("signing_key_env: LAND_KEY\n", f"needs: [{tag}]\n  signing_key_env: LAND_KEY\n")
     )
     if not marker:
         monkeypatch.delenv(approvals.CLOUD)
     # never a PR changed (readied, labelled, merged): the refusal comes first, after only the read of its base, whose
     # policy it is (#1047)
-    assert cloud_land["out"](capsys, cloud_land["land"]("7")) == [
-        f"loop.md's `land.where` is `{where}`, so land does not run in {place}"
-    ]
+    [refusal] = cloud_land["out"](capsys, cloud_land["land"]("7"))
+    assert refusal.startswith(f"land needs {tag}: ")
+    assert f"{place.split()[-1]} " in refusal and f"lacks {tag} (runtime defaults" in refusal
     assert cloud_land["calls"] == []
     unmoved(cloud_land)
 
 
-def test_a_cloud_land_with_where_unset_lands_like_both(
+def test_a_cloud_land_that_needs_what_a_cloud_session_offers_lands(
     cloud_land: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """`where` unset is `both` (#1356), so a cloud session lands as it does with `where: both`."""
+    """A cloud session offers `env:loop-work` by default, so a land that needs it goes on as one that needs nothing."""
     text = cloud_land["loop"].read_text()
-    cloud_land["loop"].write_text(text.replace("  where: cloud\n", ""))
+    cloud_land["loop"].write_text(
+        text.replace(
+            "signing_key_env: LAND_KEY\n", "needs: [env:loop-work]\n  signing_key_env: LAND_KEY\n"
+        )
+    )
     code, lines = cloud_land["land"]("7")
     assert (code, cloud_land["main"]()) == (
         0,
@@ -5320,7 +5347,7 @@ def rest_land(cloud_land: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> di
     refused as a cloud session's proxy does; `puts` keeps each REST merge call, `PUT pulls/N/merge`, made as GitHub
     does: a `sha` that is not the PR's head is a 409, else it squashes the head onto main."""
     cloud_land["loop"].write_text(
-        GITHUB_RULE.replace("```yaml\n", "```yaml\nland:\n  where: cloud\n")
+        GITHUB_RULE.replace("```yaml\n", "```yaml\nland:\n  needs: [env:loop-work]\n")
     )
     monkeypatch.delenv("LAND_KEY")
     puts: list[tuple[str, ...]] = []
@@ -5392,7 +5419,8 @@ def test_a_cloud_rest_land_of_a_merge_commit_head_sends_merge_with_no_body(
     `commit_message`, which only a squash carries."""
     rest_land["loop"].write_text(
         GITHUB_RULE.replace(
-            "```yaml\n", "```yaml\nland:\n  where: cloud\n  merge_commit_heads: [sync/*]\n"
+            "```yaml\n",
+            "```yaml\nland:\n  needs: [env:loop-work]\n  merge_commit_heads: [sync/*]\n",
         )
     )
     git_in(rest_land["work"], "config", "commit.gpgsign", "false")  # the VM's signer fails
@@ -5581,7 +5609,7 @@ def gate(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, list[str]
     return code, capsys.readouterr().out.splitlines()
 
 
-def test_a_pr_with_no_loop_trail_is_outside_the_loop_where_opt_out_is_allowed(
+def test_a_pr_with_no_loop_trail_is_outside_the_loop_where_required_is_false(
     landing: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
     Path("docs/agents/loop.md").write_text(OPTED)
@@ -5623,7 +5651,7 @@ def test_any_loop_trail_keeps_the_pr_in_the_loop(landing: dict[str, Any], trail:
 def test_an_exempt_bot_pr_keeps_its_trail() -> None:
     pr = {**pull(files=("uv.lock",)), "author": {"__typename": "Bot", "login": "dependabot"}}
     pr["authored"] = {"nodes": [authored("dependabot[bot]")]}
-    assert approvals.outside(pr, add(BOTS, "loop", "opt_out: true\n")) is None
+    assert approvals.outside(pr, add(BOTS, "loop", "required: false\n")) is None
     assert approvals.outside(pr, OPTED) is not None  # no `bot` entry: a person's PR like any other
 
 

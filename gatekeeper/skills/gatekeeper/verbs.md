@@ -45,6 +45,7 @@ uv run scripts/approvals.py check <build|merge> [pr]  # one line per missing pro
     uv run scripts/approvals.py graduate <epic> --pr <n>   # graduate an incubating epic: label off, then close
     uv run scripts/approvals.py heavy [--override <reason>] <command> [args...]  # one heavy command under a host gate slot and heavy wrapper, exporting LOOP_GATE_SLOT_HELD and holding the slot until its process group exits (scripts/job.py); its exit code passes through
     uv run scripts/approvals.py heavy --plan               # the host's gate slot count and the limit that set it
+    uv run scripts/gatekeeper.py match-hosts [--repo <owner/repo>] [--needs <tag>...] [--json]  # read-only: the configured hosts and cloud routes whose offers hold every need (`land.needs`, else --needs); exit 0 when one does, 1 when none does or a tag, the policy or the host config is invalid
     uv run scripts/approvals.py heavy --check [--override <reason>]  # preflight whether heavy work may run on this host; exits machine_exit on an orchestration host unless --override <reason> is given
 ```
 
@@ -158,7 +159,7 @@ Every proof held: exit 0. Before the PR exists, `check build` judges the issue `
 number no PR has), else the one
 the branch's name starts a segment with (`loop/329-fix`), the same way, and claims nothing; with neither it exits 1,
 since a build needs an approved spec. `check merge` with no PR yet: exit 0.
-With `opt_out: true` in gatekeeper.md, a person may keep their PRs out of the loop: `check merge` on a PR that
+With `required: false` in gatekeeper.md, a person may keep their PRs out of the loop: `check merge` on a PR that
 left no loop trail (no verifier review, no `Approved: spec` record or `approved:spec` on an issue it links, no
 `Reverts #<n>` line, not an exempt bot PR) prints that it is outside the loop, naming the proofs it lacks, and exits 1, as `land` does for the same PR (one rule, `outside`): `land`
 never takes it into a batch, and named, prints the same line and exits 1, so the loop never merges it and its author merges it their usual way. Risk rules and `risk:high` hold no such PR. `check build` is
@@ -198,7 +199,7 @@ grows. While the previous version's lock `refs/loop/landing` is on `origin` (rea
 (exit 3), so a host still on that version and this one never land at once; one older than 2 hours is stale, passed
 over and left in place. The base is fetched once the lock is taken, so the batch starts from the base as it is then.
 2. The candidates, oldest PR first, are every open PR into the base from this repository, not a draft, that holds every
-proof of `check merge` but its CI wait, is not outside the loop (`opt_out`, below), has the owner's go where it is high
+proof of `check merge` but its CI wait, is not outside the loop (`required`, below), has the owner's go where it is high
 risk, and has the checks the base requires on GitHub (`required_checks`, but `loop:approvals`, which is check merge's
 own output) green on its head. With loop.md's `head_proof`, the head also carries its head proof (below), else it is no candidate and `land`
 names the command that records it. `land <pr>` on a draft marks it ready, never on a missing proof, since ready starts CI, and does so before it
@@ -360,8 +361,10 @@ is missing. Without the section nothing changes.
 matches with `gh pr merge --merge --match-head-commit`, a merge commit that keeps the head's ancestry (an upstream-sync
 PR needs it), instead of the squash above; every other PR lands as before. `land` prints each PR's method, and a
 match with `signed_squash_to` set is refused, since a signed squash has no merge-commit form.
-`where: host | cloud | both` (default `both`) says where `land` runs: it refuses elsewhere, exit 1, before reading any
-PR. A cloud session is one where Claude Code sets `CLAUDE_CODE_REMOTE=true`. There, without `signed_squash_to`, `land`
+`needs: [<tag>, ...]` (default none) names what `land` asks of the place it runs, as capability tags (policy.md, Capability
+tags): it refuses, exit 1, before reading any PR, where the host or cloud route's offers (the host config) lack one,
+naming the tags, the place, where its offers came from and the configured environments that match. `where` is gone: a
+policy that sets it is refused, pointing to `needs`. A cloud session is one where Claude Code sets `CLAUDE_CODE_REMOTE=true`. There, without `signed_squash_to`, `land`
 merges each PR over REST (`PUT pulls/N/merge`, squash, `sha` the judged head), since GitHub's GraphQL merge is refused by
 the session's proxy; GitHub signs that commit as it does a host's, and no signing key is needed. With `signed_squash_to`
 its checkout signs with the session's own key, shared across that service's users, so `land` refuses without
@@ -510,6 +513,16 @@ line is outside it and saying so, and in the review's body when its file is outs
 carries the `## Criteria` section first and each `Accepted on evidence:` line before the closing lines. Recording an
 identical verdict (same head, review body and inline findings) again posts no new review or threads (#3101).
 
+`match-hosts [--repo <owner/repo>] [--needs <tag>...] [--json]` is read-only (no forge, no lock): it prints the
+environments whose offers hold every need, one name per line, hosts in the host config's order and then cloud routes
+(`--json`: `{"repo", "needs", "matches": [{"name", "kind": "host"|"cloud", "offers"}]}`). The needs are `--needs` (repeat it,
+or comma-separate), else the repo policy's `land.needs`, read from the base (the working tree under
+`GATEKEEPER_POLICY_FROM_WORKING_TREE`); `--repo` (default: this checkout's forge repo) picks the per-repo offers. The
+candidates are every `host.<name>` of the host config, this host when only its own `offers` name it, every
+`cloud.<kind>`, and `claude-cloud` with its defaults when the file does not set it. Exit 0 when one matches; exit 1 with
+one line on stderr naming the unmet needs when none does, or with the refusal when a tag, the policy or the host config
+is invalid. `omnigent_agent.py start` and `run` ask it to place a session (omnigent-agents).
+
 ## Reverts, approvals and the spec's identity
 
 An exact revert skips the spec and the verdict: a PR whose body has a line `Reverts #<n>` (GitHub's Revert button writes
@@ -570,7 +583,7 @@ running this counts as a writer, by its own permissions on the repo.
 
 The policy block (policy.md beside SKILL.md has every key), YAML, holds the owner's standing policy, checked against SCHEMA: a
 section or key it doesn't know or a value of the wrong type is refused, naming the key, and so is a file without
-the block. `loop` holds `cap`, `opt_out`, `gate`, `local_ci_env`, `owner`, `machine_exit`,
+the block. `loop` holds `cap`, `required`, `gate`, `local_ci_env`, `owner`, `machine_exit`,
 `short_seconds` (mutate.py's), `pre_land` and `head_proof`; `mutate` holds `inconclusive_exit` (mutate.py's); `spec` holds `auto`; `levels` holds `low`,
 `high` and `critical`, each with `spec` and `merge` (above), and `rerun`, whether `check merge` and `land` need an
 independent rerun of the head's selection on its tree (default false at every level: a repo turns it on once a workflow pushes the rerun record): a

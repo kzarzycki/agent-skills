@@ -42,7 +42,7 @@ it uses the gatekeeper unchanged: every command works, the record still carries 
 one lookup and one informational line a run, never an error or a non-zero exit. Outside Omnigent neither is written.
 Where GitHub refuses GraphQL, REST checks the field exists and sets it, reading the field's id off an issue that
 already carries a value, or reading the id `check setup` recorded as `loop.session_field_id`, since no REST route lists a personal account's fields: with neither, the run says so in its
-one line, and the omnigent-agents supervisor, which runs where GraphQL works, sets the field from the claim's `Session:` line. `check setup` reports a missing field in one line, with the steps to create it on GitHub (Settings >
+one line, and the omnigent-agents supervisor, which runs where GraphQL works, sets the field from the claim's `Session:` line. `check setup` prints its findings under the two groups of policy.md § Where each setting lives (settings on GitHub, and keys in docs/agents/gatekeeper.md), and reports a missing field in one line, with the steps to create it on GitHub (Settings >
 Planning > Issue fields > New field, name `Session`, type Text), and exits as it would without it.
 
 ## Files
@@ -65,7 +65,7 @@ Planning > Issue fields > New field, name `Session`, type Text), and exits as it
   group, and provides the shared process-group wait/stop logic that `gatekeeper.py`'s `run_heavy()`
   uses to hold a heavy slot until the job's whole process group and tracked descendants have exited.
 - [policy.md](policy.md): every policy key, its type and default, the rules the policy
-  states, the batching queue, carry-over of a merge of main, the opt-out, and
+  states, the batching queue, carry-over of a merge of main, `loop.required: false`, and
   issue-tracker.md's settings block. Read it when writing or changing a project's policy, or
   when a refusal names a key.
 - [verbs.md](verbs.md): each verb's full usage line and what it checks, writes and refuses (what `gatekeeper.py`'s module

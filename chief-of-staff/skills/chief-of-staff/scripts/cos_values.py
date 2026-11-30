@@ -179,6 +179,13 @@ def _keys() -> dict[str, Key]:
         ),
         Key("hygiene.repos", "strs", [], "Repos the nightly scan covers", (F, S)),
         Key("pin.tag_prefix", "str", None, "Release-tag prefix; None: no pin updater", (S,)),
+        Key(
+            "direct_idle_minutes",
+            "nonneg",
+            10,
+            "Minutes a direct session sits idle before waking the coordinator once per idle stretch (0 turns it off)",
+            (),
+        ),
     ]
     return {x.name: x for x in k}
 
@@ -218,6 +225,12 @@ def _check_kind(kind: str, v: Any) -> str | None:
         return None if _is_num(v) and isinstance(v, int) else "a positive whole number"
     if kind == "num":
         return None if _is_num(v) else "a positive number"
+    if kind == "nonneg":
+        return (
+            None
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
+            else "a non-negative number"
+        )
     if kind == "strs":
         ok = isinstance(v, list) and all(_is_str(x) for x in v)
         return None if ok else "a list of non-empty strings"
