@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.1.43 - 2026-11-30
+
+- gatekeeper: `verifier.same_family` adds `when_unavailable`, landing a same-family verdict at any risk level only when the verdict's `Routes:` record (read from `<report>.routes` and posted by `record verdict`) shows every other-family route from `${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host` (`verifier_routes`) off or unavailable at verifier start, refusing otherwise and naming the route that was available; removes the dated same-family policy override (#3132).
+
 ## 0.1.42 - 2026-11-29
 
 - `heavy <command>` now runs inside `heavy_slot()`, exports `LOOP_GATE_SLOT_HELD` so nested `heavy` calls reuse the slot, and holds the slot until the command's process group and tracked detached descendants exit via `scripts/job.py` (moved to `gatekeeper` so `gatekeeper` needs no upward dependency on `loop`); `take_slot()` adds host-config load-ceiling (`max_load_1m`, `load_wait_seconds`) and concurrent-job memory/swap admission (`min_available_mb`, `max_swap_used_mb`) that free the slot and exit with `loop.machine_exit` on timeout; and `orchestration_host = true` makes `heavy` and `heavy --check` refuse with `machine_exit` before starting unless `--override <reason>` is supplied and logged (#3128).
