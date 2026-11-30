@@ -102,6 +102,7 @@ class FakeOmnigent:
         self.modes: dict[str, str | None] = {}  # the permission_mode each session was created with
         # the levels a Codex model lists, by model (None: the default one); unlisted: none named
         self.levels: dict[str | None, list[str]] = {}
+        self.mcp_registry_services: dict[str, list[str]] = {}
 
     def session_id(self, sid: str) -> str:  # the real lookup, over these sessions
         return REAL_SESSION_ID(self, sid)
@@ -193,6 +194,7 @@ class FakeOmnigent:
         role: str | None = None,
         effort: str | None = None,
         pr: str = "",
+        mcp_registry_services: object = None,
     ) -> str:
         if title in self.taken:
             error = HTTPError("http://x/v1/sessions", 409, "Conflict", Message(), None)
@@ -204,6 +206,8 @@ class FakeOmnigent:
         self.prs.append(pr)
         self.efforts[sid] = effort
         self.modes[sid] = permission_mode
+        if resolved := omnigent_agent.mcp_registry_services_for(mcp_registry_services):
+            self.mcp_registry_services[sid] = resolved
         self.workspaces.append(workspace)
         self.hosts_of[sid] = host_id or self.host_id
         self.sessions[sid] = [{"type": "resource_event"}]
