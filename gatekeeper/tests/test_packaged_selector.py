@@ -138,10 +138,11 @@ def test_an_installed_copy_reads_its_rules_from_the_repos_gatekeeper_md(consumer
     git("commit", "-qm", "policy", cwd=consumer)
     change(consumer, "uv.lock", "version = 1\n# moved\n")
     done = select_in(consumer)
-    # uv.lock is no build input under these rules, and no test under the one root names it: the sweep alone runs
+    # uv.lock is no build input under these rules, and no test under the one root names it: that root's tests run
+    # (F1's fallback), and the sweep
     assert done.returncode == 0, done.stderr
     assert "a build input" not in done.stderr
-    assert done.stdout.split() == ["tests/test_a.py"]
+    assert done.stdout.split() == ["lib/tests/test_l.py", "tests/test_a.py"]
     change(consumer, "lib/app.py", "x = 2\n")
     assert select_in(consumer).stdout.split() == [
         "lib/tests"

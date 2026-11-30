@@ -278,7 +278,8 @@ def reads(path: str, text: str) -> bool:
 def home_tests(path: str, tests: list[Path], roots: list[str]) -> tuple[str, list[str]]:
     """The tests of the package or directory nearest `path` that has any: walking up from its directory, the first of
     `<dir>/tests` (a test root) or `<dir>` itself (under a test root) that holds a test file, the repo root's
-    suite last. The fallback for a file no test names, since a change nothing names is not one nothing depends on."""
+    suite last, and with none of those every test file under the test roots (`test_roots`, else pytest's `testpaths`,
+    else `tests`). The fallback for a file no test names, since a change nothing names is not one nothing depends on."""
     parts = Path(path).parts[:-1]
     for depth in range(len(parts), -1, -1):
         here = "/".join(parts[:depth])
@@ -286,7 +287,7 @@ def home_tests(path: str, tests: list[Path], roots: list[str]) -> tuple[str, lis
             inside = root and any(under(root, r) for r in roots)
             if inside and (found := [str(t) for t in tests if under(t.as_posix(), root)]):
                 return root, found
-    return "", []
+    return "the test roots", [str(t) for t in tests]
 
 
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? [^\n]*\n((?:[-+ \\][^\n]*\n?)*)", re.MULTILINE)
@@ -548,7 +549,7 @@ def targets(
             picked.update(str(t) for t in named)
             if not named and not by_path:
                 home, found = home_tests(f, tests, r.roots)
-                say(f"{f}: no test names it: the {len(found)} test files under {home or 'nothing'}")
+                say(f"{f}: no test names it: the {len(found)} test files under {home}")
                 picked.update(found)
     if not product:
         say("0 selected: non-product")
