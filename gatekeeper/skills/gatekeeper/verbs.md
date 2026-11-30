@@ -45,6 +45,7 @@ uv run scripts/approvals.py check <build|merge> [pr]  # one line per missing pro
     uv run scripts/approvals.py graduate <epic> --pr <n>   # graduate an incubating epic: label off, then close
     uv run scripts/approvals.py heavy [--override <reason>] <command> [args...]  # one heavy command under a host gate slot and heavy wrapper, exporting LOOP_GATE_SLOT_HELD and holding the slot until its process group exits (scripts/job.py); its exit code passes through
     uv run scripts/approvals.py heavy --plan               # the host's gate slot count and the limit that set it
+    uv run scripts/gatekeeper.py match-hosts [--repo <owner/repo>] [--needs <tag>...] [--json]  # read-only: the configured hosts and cloud routes whose offers hold every need (`land.needs`, else --needs); exit 0 when one does, 1 when none does or a tag, the policy or the host config is invalid
     uv run scripts/approvals.py heavy --check [--override <reason>]  # preflight whether heavy work may run on this host; exits machine_exit on an orchestration host unless --override <reason> is given
 ```
 
@@ -363,8 +364,10 @@ is missing. Without the section nothing changes.
 matches with `gh pr merge --merge --match-head-commit`, a merge commit that keeps the head's ancestry (an upstream-sync
 PR needs it), instead of the squash above; every other PR lands as before. `land` prints each PR's method, and a
 match with `signed_squash_to` set is refused, since a signed squash has no merge-commit form.
-`where: host | cloud | both` (default `both`) says where `land` runs: it refuses elsewhere, exit 1, before reading any
-PR. A cloud session is one where Claude Code sets `CLAUDE_CODE_REMOTE=true`. There, without `signed_squash_to`, `land`
+`needs: [<tag>, ...]` (default none) names what `land` asks of the place it runs, as capability tags (policy.md, Capability
+tags): it refuses, exit 1, before reading any PR, where the host or cloud route's offers (the host config) lack one,
+naming the tags, the place, where its offers came from and the configured environments that match. `where` is gone: a
+policy that sets it is refused, pointing to `needs`. A cloud session is one where Claude Code sets `CLAUDE_CODE_REMOTE=true`. There, without `signed_squash_to`, `land`
 merges each PR over REST (`PUT pulls/N/merge`, squash, `sha` the judged head), since GitHub's GraphQL merge is refused by
 the session's proxy; GitHub signs that commit as it does a host's, and no signing key is needed. With `signed_squash_to`
 its checkout signs with the session's own key, shared across that service's users, so `land` refuses without
@@ -512,6 +515,16 @@ inline comment per finding, moved to the nearest line of the diff when its
 line is outside it and saying so, and in the review's body when its file is outside the diff. The review's body
 carries the `## Criteria` section first and each `Accepted on evidence:` line before the closing lines. Recording an
 identical verdict (same head, review body and inline findings) again posts no new review or threads (#3101).
+
+`match-hosts [--repo <owner/repo>] [--needs <tag>...] [--json]` is read-only (no forge, no lock): it prints the
+environments whose offers hold every need, one name per line, hosts in the host config's order and then cloud routes
+(`--json`: `{"repo", "needs", "matches": [{"name", "kind": "host"|"cloud", "offers"}]}`). The needs are `--needs` (repeat it,
+or comma-separate), else the repo policy's `land.needs`, read from the base (the working tree under
+`GATEKEEPER_POLICY_FROM_WORKING_TREE`); `--repo` (default: this checkout's forge repo) picks the per-repo offers. The
+candidates are every `host.<name>` of the host config, this host when only its own `offers` name it, every
+`cloud.<kind>`, and `claude-cloud` with its defaults when the file does not set it. Exit 0 when one matches; exit 1 with
+one line on stderr naming the unmet needs when none does, or with the refusal when a tag, the policy or the host config
+is invalid. `omnigent_agent.py start` and `run` ask it to place a session (omnigent-agents).
 
 ## Reverts, approvals and the spec's identity
 
