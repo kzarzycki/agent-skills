@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import re
+import sys
 import tomllib
 from pathlib import Path
 
-from tools import affected_tests as a
-
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "gatekeeper/skills/gatekeeper/scripts"))
+import affected_tests as a
+
 LOOP = ROOT / "loop" / "skills" / "engineering-loop"
 
 

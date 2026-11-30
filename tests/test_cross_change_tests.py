@@ -1,4 +1,4 @@
-"""tools/cross_change_tests.py: what a Mergify batch runs (R6): the unkeyed checks, the tests a PR's diff and the rest
+"""The gatekeeper's packaged scripts/cross_change_tests.py: what a Mergify batch runs (R6): the unkeyed checks, the tests a PR's diff and the rest
 of the merge both reach, the own tests of a PR with no record (the floor), and a refusal when that is nothing on a
 merge a PR of which has no record."""
 
@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -17,8 +18,11 @@ from test_approvals_select import (  # noqa: F401  (the fixture, by name)
     worker,
 )
 
-from tools import affected_tests as a
-from tools import cross_change_tests as c
+sys.path.insert(
+    0, str(Path(__file__).resolve().parents[1] / "gatekeeper/skills/gatekeeper/scripts")
+)
+import affected_tests as a
+import cross_change_tests as c
 
 # the tests each file reaches: only `x2.py` and `y2.py` reach one test both
 REACH = {

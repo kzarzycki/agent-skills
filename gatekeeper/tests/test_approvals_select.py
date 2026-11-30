@@ -291,7 +291,7 @@ def test_each_non_product_entry_is_no_build_input_without_checks(path: str) -> N
 
 @pytest.mark.parametrize(
     "path",
-    ["mise.toml", "uv.lock", "tools/affected_tests.py", "src/README.md", "apm.yml.bak"],
+    ["mise.toml", "uv.lock", "tools/select_tests.py", "src/README.md", "apm.yml.bak"],
 )
 def test_a_path_in_neither_list_or_a_build_input_tests(path: str) -> None:
     assert approvals.classify([path], {"build_inputs": ["src/*"]}) == ([path], [])

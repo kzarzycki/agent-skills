@@ -47,7 +47,7 @@ GATE_CONFIG = (
     "ruff.toml",
     ".mergify.yml",
     "docs/agents/gatekeeper.md",
-    "tools/affected_tests.py",
+    "*/skills/gatekeeper/scripts/affected_tests.py",
 )
 PRIORITY = {"P0": "blocker", "P1": "major", "P2": "minor", "P3": "minor"}
 BRIEF_DOC = Path(__file__).resolve().parents[1] / "one-shot-verifier.md"

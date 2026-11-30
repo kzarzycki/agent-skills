@@ -10,9 +10,12 @@ import subprocess
 import sys
 from pathlib import Path
 
-from tools import affected_tests, timeouts_plugin
+from tools import timeouts_plugin
 
 REPOSITORY = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPOSITORY / "gatekeeper/skills/gatekeeper/scripts"))
+import affected_tests
+
 SCRIPT = REPOSITORY / "gatekeeper" / "skills" / "gatekeeper" / "scripts" / "gatekeeper.py"
 
 
@@ -33,13 +36,13 @@ def test_the_selector_s_own_code_and_the_runner_config_are_build_inputs() -> Non
     """A change to the selector can't be judged by the selector it changes, so it runs the whole suite."""
     inputs = pack().settings(policy())["select"]["build_inputs"]
     for path in (
-        "tools/affected_tests.py",
+        "gatekeeper/skills/gatekeeper/scripts/affected_tests.py",
         "gatekeeper/skills/gatekeeper/scripts/gatekeeper.py",
         "pyproject.toml",
     ):
         assert path in inputs
-        assert affected_tests.targets([path], build_inputs="full") == list(affected_tests.ALL)
-    assert set(affected_tests.BUILD_INPUTS) == set(inputs)
+        assert affected_tests.targets([path], build_inputs="full") == affected_tests.rules().roots
+    assert set(affected_tests.rules().build_inputs) == set(inputs)
 
 
 def test_the_nightly_s_push_paths_are_the_build_inputs() -> None:

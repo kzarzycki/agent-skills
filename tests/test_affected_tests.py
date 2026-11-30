@@ -1,6 +1,9 @@
-"""The affected-test selection (tools/affected_tests.py): a change runs the tests it touches, and what it can't judge
-exactly runs the narrowest set it can still name: zero only for a change of non-product paths (#2217)."""
+"""The affected-test selection (the gatekeeper's packaged scripts/affected_tests.py): a change runs the tests it
+touches, and what it can't judge exactly runs the narrowest set it can still name: zero only for a change of
+non-product paths (#2217). The rules are this repo's, read from its docs/agents/gatekeeper.md `select` block (#3201)."""
 
+import contextlib
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -8,13 +11,39 @@ from pathlib import Path
 import pytest
 from coverage import CoverageData
 
-from tools import affected_tests as a
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "gatekeeper/skills/gatekeeper/scripts"))
+import affected_tests as a
+
+
+@contextlib.contextmanager
+def at_root():
+    before = Path.cwd()
+    os.chdir(ROOT)
+    try:
+        yield
+    finally:
+        os.chdir(before)
+
+
+with at_root():
+    OWN = a.rules()  # this repo's rules, from its gatekeeper.md
+    # the sweeps as this repo's root expands them, which a test in a scratch repo still runs with
+    OWN = OWN._replace(sweeps=a.sweep_files(OWN.sweeps))
+ALL, CHEAP = OWN.roots, OWN.sweeps
 
 
 @pytest.fixture(autouse=True)
 def no_map(tmp_path_factory, monkeypatch) -> None:
-    """A map of the checkout's own nightly never decides these tests."""
+    """A map of the checkout's own nightly never decides these tests, and this repo's rules hold in a scratch repo."""
     monkeypatch.setattr(a, "MAP", tmp_path_factory.mktemp("no-map"))
+    monkeypatch.setattr(a, "rules", lambda: OWN)
+
+
+def ruled(monkeypatch, **changes) -> None:
+    """This test's rules: the ones in force with `changes` (`roots`, `sweeps`)."""
+    found = a.rules()._replace(**changes)
+    monkeypatch.setattr(a, "rules", lambda: found)
 
 
 def test_a_skill_prose_change_no_test_reads_runs_only_the_repo_wide_checks(
@@ -23,25 +52,25 @@ def test_a_skill_prose_change_no_test_reads_runs_only_the_repo_wide_checks(
     (tmp_path / "tests").mkdir()
     (tmp_path / "tests/test_unit.py").write_text("def test_x(): pass\n")
     monkeypatch.chdir(tmp_path)
-    assert a.targets(["content/skills/x/SKILL.md"]) == a.CHEAP
+    assert a.targets(["content/skills/x/SKILL.md"]) == CHEAP
 
 
 def test_a_change_to_any_skill_file_runs_the_one_package_per_skill_name_sweep() -> None:
     """#2290 landed a file that sweep rejects, because no change picked it (#2372)."""
-    assert "tests/test_one_package_per_skill_name.py" in a.CHEAP
+    assert "tests/test_one_package_per_skill_name.py" in CHEAP
     picked = a.targets(["engineering/skills/engineering-loop/scripts/_installed.py"])
     assert "tests/test_one_package_per_skill_name.py" in picked
 
 
 def test_a_loop_doc_change_runs_the_test_that_holds_its_old_path_copy() -> None:
     picked = a.targets(["loop/skills/engineering-loop/verifier.md"])
-    assert {*a.CHEAP, "tests/test_old_paths.py"} <= set(picked)
+    assert {*CHEAP, "tests/test_old_paths.py"} <= set(picked)
 
 
 def test_a_script_change_runs_the_tests_that_name_it() -> None:
     picked = a.targets(["loop/skills/engineering-loop/scripts/nightly.py"])
     assert "loop/tests/test_nightly.py" in picked
-    assert set(a.CHEAP) <= set(picked)
+    assert set(CHEAP) <= set(picked)
 
 
 def test_a_changed_test_file_runs() -> None:
@@ -102,7 +131,7 @@ def test_no_base_and_no_merge_base_fails_the_run(tmp_path, monkeypatch) -> None:
 @pytest.mark.parametrize("path", ["pyproject.toml", "uv.lock", "mise.toml", "conftest.py"])
 def test_a_build_input_runs_the_whole_suite(path, capsys) -> None:
     """#2217: the runner's config, the lock, the toolchain pins and the root conftest are read by every test."""
-    assert a.targets(["docs/x.md", path]) == a.ALL
+    assert a.targets(["docs/x.md", path]) == ALL
     assert f"affected-tests: {path}: a build input, which every test reads: the whole suite" in (
         capsys.readouterr().err
     )
@@ -122,8 +151,8 @@ def test_a_nested_conftest_runs_the_test_files_under_its_directory(
     ):
         Path(name).parent.mkdir(parents=True, exist_ok=True)
         Path(name).write_text("def test_x(): pass\n")
-    monkeypatch.setattr(a, "ALL", ["tests", "pkg/tests"])
-    monkeypatch.setattr(a, "CHEAP", [])
+    ruled(monkeypatch, roots=["tests", "pkg/tests"])
+    ruled(monkeypatch, sweeps=[])
     assert a.targets(["pkg/tests/unit/conftest.py"]) == [
         "pkg/tests/unit/deep/test_b.py",
         "pkg/tests/unit/test_a.py",
@@ -142,11 +171,11 @@ def test_a_non_python_file_runs_the_tests_that_name_its_file_name(tmp_path, monk
     (tmp_path / "tests").mkdir()
     (tmp_path / "tests/test_unit.py").write_text("calls run-it.sh")
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(a, "CHEAP", [])
+    ruled(monkeypatch, sweeps=[])
     assert a.targets(["scripts/run-it.sh"]) == ["tests/test_unit.py"]
     (tmp_path / "pkg/tests").mkdir(parents=True)
     (tmp_path / "pkg/tests/test_pkg.py").write_text("calls other.sh")
-    monkeypatch.setattr(a, "ALL", ["tests", "pkg/tests"])
+    ruled(monkeypatch, roots=["tests", "pkg/tests"])
     assert a.targets(["scripts/other.sh"]) == ["pkg/tests/test_pkg.py"]
 
 
@@ -321,7 +350,7 @@ def test_a_test_that_can_skip_runs_by_name_beside_the_map(mapped) -> None:
 
 
 def test_a_changed_line_no_test_ran_selects_only_the_cheap_checks(mapped) -> None:
-    assert a.targets(mapped("\n\n\ndef two", "\n# c\n\ndef two")) == a.CHEAP
+    assert a.targets(mapped("\n\n\ndef two", "\n# c\n\ndef two")) == CHEAP
 
 
 def test_stderr_names_the_rule_behind_each_target(mapped, capsys) -> None:
@@ -392,8 +421,8 @@ def test_a_selection_of_over_half_the_test_files_runs_only_them(monkeypatch, tmp
     """#1872, kept by #2217: a near-whole selection runs as picked, never as the whole suite, which only the nightly runs."""
     suite(tmp_path, 20, 11)
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(a, "ALL", ["tests"])
-    monkeypatch.setattr(a, "CHEAP", [])
+    ruled(monkeypatch, roots=["tests"])
+    ruled(monkeypatch, sweeps=[])
     assert a.targets(["tool.py"]) == [f"tests/test_{n:02}.py" for n in range(11)]
 
 
@@ -406,8 +435,8 @@ def test_the_cheap_checks_and_a_changed_e2e_file_are_picked_as_they_are(
     (tmp_path / "tests" / "e2e").mkdir()
     (tmp_path / "tests" / "e2e" / "test_live.py").write_text("# other\n")
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(a, "ALL", ["tests"])
-    monkeypatch.setattr(a, "CHEAP", ["tests/test_skill_x.py"])
+    ruled(monkeypatch, roots=["tests"])
+    ruled(monkeypatch, sweeps=["tests/test_skill_x.py"])
     picked = a.targets(["tool.py", "tests/e2e/test_live.py"])
     named = [f"tests/test_{n:02}.py" for n in range(10)]
     assert picked == sorted([*named, "tests/test_skill_x.py", "tests/e2e/test_live.py"])
@@ -429,9 +458,9 @@ def test_a_package_script_nothing_names_selects_the_packages_whole_test_dir(
     ):
         Path(name).parent.mkdir(parents=True, exist_ok=True)
         Path(name).write_text("")
-    monkeypatch.setattr(a, "ALL", ["omnigent/tests"])
+    ruled(monkeypatch, roots=["omnigent/tests"])
     assert a.targets(["omnigent/skills/s/scripts/lonely.py"]) == sorted(
-        [*a.CHEAP, "omnigent/tests/test_a.py", "omnigent/tests/test_b.py"]
+        [*CHEAP, "omnigent/tests/test_a.py", "omnigent/tests/test_b.py"]
     )
 
 
@@ -451,8 +480,8 @@ def test_a_file_no_test_names_runs_its_package_or_directory_tests(
     ):
         Path(name).parent.mkdir(parents=True, exist_ok=True)
         Path(name).write_text("")
-    monkeypatch.setattr(a, "ALL", ["tests", "omnigent/tests"])
-    monkeypatch.setattr(a, "CHEAP", [])
+    ruled(monkeypatch, roots=["tests", "omnigent/tests"])
+    ruled(monkeypatch, sweeps=[])
     assert a.targets(["omnigent/skills/s/lonely.yml"]) == ["omnigent/tests/test_a.py"]
     assert a.targets(["tests/fixtures/data/lonely.json"]) == ["tests/fixtures/test_fix.py"]
     assert a.targets(["tools/lonely.sh"]) == ["tests/fixtures/test_fix.py", "tests/test_root.py"]
@@ -486,7 +515,7 @@ def test_a_non_product_path_beside_a_product_one_runs_the_product_ones_tests(
     (tmp_path / "tests").mkdir()
     (tmp_path / "tests/test_unit.py").write_text("calls run-it.sh")
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(a, "CHEAP", [])
+    ruled(monkeypatch, sweeps=[])
     assert a.targets(["docs/notes.md", "scripts/run-it.sh"]) == ["tests/test_unit.py"]
 
 
@@ -495,7 +524,7 @@ def test_a_non_product_path_a_test_reads_runs_that_test(tmp_path, monkeypatch) -
     (tmp_path / "tests/test_layers.py").write_text('LAYERS = ROOT / "docs" / "layers.md"\n')
     (tmp_path / "tests/test_other.py").write_text("def test_x(): pass\n")
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(a, "CHEAP", [])
+    ruled(monkeypatch, sweeps=[])
     assert a.targets(["docs/layers.md"]) == ["tests/test_layers.py"]
 
 
@@ -514,8 +543,8 @@ def test_a_file_a_test_reads_by_path_runs_that_test(tmp_path, monkeypatch, capsy
     for name, text in tests.items():
         (tmp_path / name).write_text(text)
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(a, "ALL", ["pkg/tests"])
-    monkeypatch.setattr(a, "CHEAP", [])
+    ruled(monkeypatch, roots=["pkg/tests"])
+    ruled(monkeypatch, sweeps=[])
     assert a.targets(["pkg/skills/engineering-loop/verifier.md"]) == [
         "pkg/tests/test_by_parts.py",
         "pkg/tests/test_by_path.py",
@@ -565,8 +594,8 @@ def package(tmp_path, monkeypatch, named: str = "") -> None:
     }.items():
         Path(name).parent.mkdir(parents=True, exist_ok=True)
         Path(name).write_text(text)
-    monkeypatch.setattr(a, "ALL", ["omnigent/tests"])
-    monkeypatch.setattr(a, "CHEAP", [])
+    ruled(monkeypatch, roots=["omnigent/tests"])
+    ruled(monkeypatch, sweeps=[])
 
 
 def test_a_script_a_test_names_selects_only_that_test_never_the_package(
@@ -614,5 +643,5 @@ def test_a_non_product_file_a_test_names_by_its_file_name_runs_that_test(
     )
     (tmp_path / "tests/test_other.py").write_text("def test_x(): pass\n")
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(a, "CHEAP", [])
+    ruled(monkeypatch, sweeps=[])
     assert a.targets([".claude/settings.json"]) == ["tests/test_settings.py"]

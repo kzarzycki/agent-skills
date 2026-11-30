@@ -1,5 +1,5 @@
 """A pytest plugin (pyproject's `addopts = "-p tools.test_map_plugin"`) that keeps the nightly's test map
-(tools/affected_tests.py) whole and naming its tests (#1609).
+(the gatekeeper's scripts/affected_tests.py) whole and naming its tests (#1609).
 
 - The outer run's PYTEST_ADDOPTS stays with it: while a test runs, it is out of the environment, so a pytest the test
   starts as a subprocess runs with its own options only. It is back between tests, so pytest-xdist's workers, which

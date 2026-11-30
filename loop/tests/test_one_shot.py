@@ -19,7 +19,7 @@ gatekeeper = os_.gatekeeper
 
 H = "a" * 40
 GATE = (0, "recorded: tree t, as refs/loop/records/x", "RAW_GATE_OUTPUT: lint ok, 12 passed")
-INPUTS = ["pyproject.toml", "tools/affected_tests.py"]
+INPUTS = ["pyproject.toml", "gatekeeper/skills/gatekeeper/scripts/affected_tests.py"]
 DIFF = "diff --git a/x.py b/x.py\n+1\n"
 POLICY = (ROOT / "docs/agents/gatekeeper.md").read_text()
 
@@ -36,7 +36,16 @@ def test_low_risk_paths_get_gates_only_with_a_reason() -> None:
 
 def test_gate_policy_edits_always_get_a_review_even_under_a_low_risk_glob() -> None:
     assert os_.tier(["docs/agents/gatekeeper.md"], ["docs/*"])["review"] is True
-    assert os_.tier(["tools/affected_tests.py"], ["tools/*"])["review"] is True
+    assert (
+        os_.tier(["gatekeeper/skills/gatekeeper/scripts/affected_tests.py"], ["gatekeeper/*"])[
+            "review"
+        ]
+        is True
+    )
+    assert (
+        os_.tier([".claude/skills/gatekeeper/scripts/affected_tests.py"], [".claude/*"])["review"]
+        is True
+    )
 
 
 def test_a_head_reviewed_twice_is_refused_and_a_later_pass_is_a_delta() -> None:
@@ -56,7 +65,11 @@ def test_a_build_input_only_in_the_policy_forces_review_and_a_finding_quoted_or_
 
 
 def test_gate_config_edit_gets_a_finding_including_test_selection() -> None:
-    for path in ("pyproject.toml", "tools/affected_tests.py", "docs/agents/gatekeeper.md"):
+    for path in (
+        "pyproject.toml",
+        "gatekeeper/skills/gatekeeper/scripts/affected_tests.py",
+        "docs/agents/gatekeeper.md",
+    ):
         assert f"FINDING (gate config): {path}" in build(paths=[path])
 
 

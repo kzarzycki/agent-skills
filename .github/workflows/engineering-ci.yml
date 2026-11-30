@@ -83,7 +83,7 @@ jobs:
         run: mise install
       - if: steps.tested.outputs.skip != 'true'
         run: uv sync --frozen
-      # The test map (tools/affected_tests.py): the newest the nightly saved. Missing, the selector falls back to the name match.
+      # The test map (the gatekeeper's scripts/affected_tests.py): the newest the nightly saved. Missing, the selector falls back to the name match.
       - if: startsWith(github.head_ref, 'mergify/merge-queue/')
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -285,7 +285,7 @@ jobs:
         run: uv run loop/skills/engineering-loop/scripts/nightly.py red --last-green "$LAST_GREEN" --red "$GITHUB_SHA" --run "$RUN_URL"
 
   # R6's refusal: `.mergify.yml` merges a batch only on this check's success, which needs the batch step above to have
-  # run its selection (tools/cross_change_tests.py). A path that skips it leaves this skipped or red, so nothing merges
+  # run its selection (the gatekeeper's scripts/cross_change_tests.py). A path that skips it leaves this skipped or red, so nothing merges
   # untested (#2169, #2121). Not a required check of the base: a job-level `if` is safe here, unlike on `qualify`.
   queue-run:
     needs: qualify

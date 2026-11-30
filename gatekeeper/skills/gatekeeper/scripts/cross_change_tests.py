@@ -1,6 +1,7 @@
-"""What a Mergify batch runs (`mise run test-batch`): engineering-loop SKILL.md, R6.
+"""What a merge queue's batch runs, narrowed by a per-test map: engineering-loop SKILL.md, R6. A project's batch
+command runs it from its root, in its environment, as affected_tests.py beside it is run:
 
-    uv run python -m tools.cross_change_tests [--unkeyed-out <file>] [<base>]
+    uv run --with PyYAML python <this folder>/cross_change_tests.py [--unkeyed-out <file>] [--pr-head] [<base>]
 
 stdout is one pytest target per line; `--unkeyed-out` gets one command per line, the checks gatekeeper.md's
 `select.unkeyed` lists (gate_plan's unkeyed steps), whose pass is never reused, so every batch runs them. The targets:
@@ -19,8 +20,8 @@ The PR split, the record read, the unkeyed checks and the refusal are the pack's
 any project's queue job runs: gatekeeper.py queue_pulls, queue_recorded, queue_unkeyed, queue_refusal); this module
 adds only the narrowing to the tests two changes both reach, which needs a per-test map. The PRs are the batch
 draft's first-parent commits on `base..HEAD`: Mergify builds the draft from `main` with one `Merge of PR <n>`
-commit per PR, its second parent the PR's head (seen on this repo's batch drafts). The per-test map
-is tools/affected_tests.py's (`.test-map/`, the nightly's). Without one, the batch runs its affected tests (the
+commit per PR, its second parent the PR's head. The per-test map is affected_tests.py's (`.test-map/`, the
+nightly's), and so are the project's selection rules (gatekeeper.md's `select`). Without one, the batch runs its affected tests (the
 fallback, which holds every PR's own tests), and so it does where the commits don't split into PRs; either way one
 line says so and why.
 
@@ -38,9 +39,12 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from tools import affected_tests as a
+# this folder: the gatekeeper and the selector are its siblings, imported from it
+GATEKEEPER = Path(__file__).resolve().parent
+if str(GATEKEEPER) not in sys.path:
+    sys.path.insert(0, str(GATEKEEPER))
 
-GATEKEEPER = Path(__file__).resolve().parents[1] / "gatekeeper/skills/gatekeeper/scripts"
+import affected_tests as a
 
 
 class Refused(Exception):
@@ -63,8 +67,7 @@ def files_between(old: str, new: str) -> list[str]:
 
 def gatekeeper():
     """The pack's gatekeeper, whose `queue-select` is the batch selection any project runs (R6): this module adds only
-    the narrowing to the tests two changes both reach, which needs this repo's per-test map."""
-    sys.path.insert(0, str(GATEKEEPER))
+    the narrowing to the tests two changes both reach, which needs the project's per-test map."""
     import approvals
 
     return approvals

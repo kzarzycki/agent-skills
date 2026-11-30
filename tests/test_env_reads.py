@@ -1,6 +1,6 @@
 """A test sees the same environment wherever it runs, and a new environment read is decided when it is written (#2455).
 
-The merge queue's CI sets `GITHUB_HEAD_REF=mergify/merge-queue/<id>`, which tools/affected_tests.py reads to pick its
+The merge queue's CI sets `GITHUB_HEAD_REF=mergify/merge-queue/<id>`, which the packaged selector (the gatekeeper's scripts/affected_tests.py) reads to pick its
 queue policy; tests inherited it and failed in the queue only (#2449). The root conftest clears the runner's variables
 (tools/test_env.py), and a variable product code reads by literal name must be named there as cleared or host-neutral.
 """
@@ -90,7 +90,9 @@ def test_every_variable_product_code_reads_is_cleared_for_tests_or_listed_host_n
 
 def test_the_queue_variable_the_selector_reads_is_cleared_for_tests() -> None:
     """Drop GITHUB_HEAD_REF from the cleared list and the selector's read is no longer covered: the check fails."""
-    assert "GITHUB_HEAD_REF" in env_reads((ROOT / "tools/affected_tests.py").read_text())
+    assert "GITHUB_HEAD_REF" in env_reads(
+        (ROOT / "gatekeeper/skills/gatekeeper/scripts/affected_tests.py").read_text()
+    )
     without = tuple(v for v in test_env.RUNNER if v != "GITHUB_HEAD_REF")
     assert "GITHUB_HEAD_REF" in uncovered(without)
 

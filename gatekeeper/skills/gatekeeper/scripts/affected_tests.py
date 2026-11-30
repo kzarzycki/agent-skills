@@ -1,89 +1,140 @@
-"""The tests a change touches, for the Mergify batch (`mise run test-batch`): prints one pytest target per line.
+"""The tests a change touches, as one pytest target per line: a project's `Affected tests:` command and its merge
+queue's batch command (cross_change_tests.py beside it) run it from the project's root, in the project's environment,
+where its tests' imports resolve: `uv run --with PyYAML python <this folder>/affected_tests.py [<base>]`.
 
-When it can't tell exactly, it runs the narrowest set it can still name, never nothing for a product change (#2217;
-the engineering loop's rule, "A check runs only if it can fail because of the change"). The changed files come from
-`git diff` against the base (origin/main, or argv[1]); a base git can't resolve (the all-zeros SHA of a new branch)
-falls back to the merge base with origin's default branch, and with no merge base either the run fails. A build input
-(BUILD_INPUTS: pyproject.toml, uv.lock, mise.toml, the root conftest.py), which every test reads, runs the whole suite.
-A nested conftest.py runs the test files under its directory (#1460). A changed test file runs. A changed file a test
-reads by path (any file, `.md` included) runs the tests whose source names it by its path, or by its parent
-directory and its file name, quoted (#2216). A changed script runs the tests that executed the lines it changed, read
-from the test map the nightly builds (below), else every test file that names its stem (any other non-markdown file:
-its file name); a file no test names runs its package's tests, else the tests of its nearest directory that has some
-(home_tests). A skill's prose, which the repo-wide checks `tests/test_skill_*.py` read, runs those. Zero tests run only
-when every changed path is non-product (NON_PRODUCT) and no test reads it, and the run says `0 selected: non-product`.
-In the merge queue (`GITHUB_HEAD_REF` under `mergify/merge-queue/`, or `GATE_IN_QUEUE=1`) a build input selects the whole
-suite only under `select.build_inputs_in_queue: full` in docs/agents/gatekeeper.md; under `floor`, the default there,
-it selects the other changed files' tests, and for a changed `uv.lock` the tests that import a package whose version
-changed (#2445). The nightly and a push to main, which touch a build input, run the whole suite after the merge.
-A selection of over half the test files runs as picked (#1872): only the nightly runs the whole suite.
+When it can't tell exactly, it runs the narrowest set it can still name, never nothing for a product change (#2217).
+The changed files come from `git diff` against the base (origin/main, or the argument); a base git can't resolve
+(the all-zeros SHA of a new branch) falls back to the merge base with origin's default branch, and with no merge base
+either the run fails. The project's rules are its docs/agents/gatekeeper.md `select:` block, the checkout's copy
+(policy.md, `select`): `test_roots` (else pytest's `testpaths`), `build_inputs` (else pyproject.toml, uv.lock and the
+root conftest.py), `non_product` (beside docs/*, *CHANGELOG.md, .agents/*, .claude/* and a top-level `.md`), `sweeps`
+and `doc_tests` (else none). A build input, which every test reads, runs the whole suite. A nested conftest.py runs the
+test files under its directory (#1460). A changed test file runs. A changed file a test reads by path runs the tests
+whose source names its path, or its parent directory and file name, quoted (#2216). A changed script runs the tests
+that executed the lines it changed, read from the test map the nightly builds (below), else every test file that names
+its stem (another non-markdown file: its file name); a file no test names runs its package's tests, else those of its
+nearest directory that has some. Other prose (a `.md` outside `non_product`) runs its `doc_tests`. Every product
+change runs the `sweeps`. Zero tests run only when every changed path is non-product and no test reads it, and the
+run says `0 selected: non-product`. In the merge queue (`GITHUB_HEAD_REF` under `mergify/merge-queue/`, or
+`GATE_IN_QUEUE=1`) a build input selects the whole suite only under `select.build_inputs_in_queue: full`; under
+`floor`, the default, it selects the other changed files' tests, and for a changed `uv.lock` the tests that import a
+package whose version changed (#2445). A selection of over half the test files runs as picked (#1872): only the
+nightly runs the whole suite.
 
-The test map is `.test-map/` (env `TEST_MAP`): `coverage`, the nightly suite's coverage data with one context per test
-(`pytest --cov-context=test`), and `sha`, the commit it ran on. A changed line of a script is looked up at its old
-position (the diff runs from that commit), and the tests that executed it run, one node id each (a file when the id
-holds a space, since the gate splits this output on whitespace, or names a test the file no longer has). The name match
-is the fallback for a script the map does not hold or that changed on main since it, a map whose commit is missing or
-data is unreadable, and a changed line that any import or subprocess ran, since no test is named for that run. A
-line beside an inserted whole new undecorated function or class is not changed, so its import run is no reason;
-beside any other insertion (a decorator, a constant, an import) it counts as changed, since that code runs at import. It also
-adds, beside the map's tests, every test file that names the script and changed on main since the map, and of those
-files the tests the nightly skipped (a skip leaves no context): by node id from the map's `skipped` list, else, for a
-map without one, every such file that can skip. A line no test ran selects nothing: no test depends on it.
+The test map is `.test-map/` (env `TEST_MAP`): `coverage`, the nightly's coverage data with one context per test
+(`pytest --cov-context=test`), and `sha`, its commit. A changed line of a script is looked up at its old position, and
+the tests that executed it run, one node id each (its file when the id holds a space or names a test the file no
+longer has). The name match decides for a script the map does not hold or that changed on main since it, a map whose
+commit is missing or data unreadable, and a changed line an import or subprocess ran. A line beside an inserted whole
+new undecorated function or class is not changed; beside any other insertion it is. Beside the map's tests it adds
+every test file that names the script and changed on main since the map, and of those the tests the nightly skipped
+(the map's `skipped` list, else every such file that can skip). A line no test ran selects nothing.
 """
 
 from __future__ import annotations
 
+import argparse
+import configparser
 import fnmatch
 import importlib.metadata
 import os
 import re
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
+from typing import Any, NamedTuple
 
-ALL = [
-    "tests",
-    "engineering/tests",
-    "gatekeeper/tests",
-    "loop/tests",
-    "github/tests",
-    "chief-of-staff/tests",
-    "omnigent/tests",
-]
-# files every test reads (the runner's config, the lock, the toolchain pins, the root conftest): a change runs the suite
-# (gatekeeper.md's `select.build_inputs` is this list, which tests/test_own_loop_settings.py holds: the selector's own code
-# and the pack's `affected_tests` are in it, since a change to the selector can't be judged by the selector it changes)
-BUILD_INPUTS = (
-    "pyproject.toml",
-    "uv.lock",
-    "mise.toml",
-    "conftest.py",
-    "tools/affected_tests.py",
-    "gatekeeper/skills/gatekeeper/scripts/gatekeeper.py",
-)
-# paths no product test can fail on, unless a test reads one by path: design notes, the repo's own top-level prose,
-# changelog entries, an agent's config and vendored skills, the pack's own pin (fnmatch: `*` crosses `/`)
-NON_PRODUCT = (
-    "docs/*",
-    "*/changelog.d/*",
-    "*CHANGELOG.md",
-    ".agents/*",
-    ".claude/*",
-    "apm.yml",
-    "apm.lock.yaml",
-)
+try:
+    import tomllib
+except ImportError:  # Python before 3.11: no lockfile floor, and test roots from an ini file only
+    tomllib = None  # type: ignore[assignment]
+
+HERE = Path(__file__).resolve().parent
+# the project's rules: the `select:` block of its policy, the checkout's copy (rules)
+POLICY = Path("docs/agents/gatekeeper.md")
+# what a repo with no `select.build_inputs` has: the runner's config, the lock, the root conftest
+DEFAULT_BUILD_INPUTS = ("pyproject.toml", "uv.lock", "conftest.py")
+# paths no product test can fail on, unless a test reads one by path, whatever `select.non_product` adds: design notes,
+# changelogs, an agent's config and vendored skills (fnmatch: `*` crosses `/`); a top-level `.md` is one too
+DEFAULT_NON_PRODUCT = ("docs/*", "*CHANGELOG.md", ".agents/*", ".claude/*")
 MAP = Path(os.environ.get("TEST_MAP", ".test-map"))
 SKIPS = re.compile(r"needs_tool|skipif|pytest\.skip|importorskip")
-# repo-wide sweeps that name no script, so the name match never picks them: every skill folder's files, run on any
-# change (#2372). test_one_package_per_skill_name.py rejects a file a batch adds to a skill folder.
-SWEEPS = ("tests/test_one_package_per_skill_name.py",)
-CHEAP = sorted([*(str(p) for p in Path("tests").glob("test_skill_*.py")), *SWEEPS])
-# docs a test holds byte for byte against a copy, which no name match finds: a change to one runs that test
-DOC_TESTS = {
-    "loop/skills/engineering-loop/": "tests/test_old_paths.py",
-    "engineering/skills/engineering-loop/": "tests/test_old_paths.py",
-}
+
+
+class Rules(NamedTuple):
+    """The project's selection rules (rules): its test roots, build inputs, non-product globs, the sweeps every
+    product change runs, the tests each prose glob runs (`doc_tests` rows of `paths` and `tests`), and what a build
+    input selects in the queue."""
+
+    roots: list[str]
+    build_inputs: list[str]
+    non_product: list[str]
+    sweeps: list[str]
+    doc_tests: list[dict[str, Any]]
+    in_queue: str
+
+
+def select_block() -> dict[str, Any]:
+    """gatekeeper.md's `select` section, read and checked by the gatekeeper beside this script (its settings()), so
+    a mistyped rule is refused rather than read as none; {} without the file."""
+    if not POLICY.is_file():
+        return {}
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    import approvals
+
+    try:
+        return approvals.settings(approvals.Policy(POLICY.read_text())).get("select") or {}
+    except approvals.Refused as exc:
+        raise SystemExit(f"affected-tests: {exc}") from None
+
+
+def ini_list(value: Any) -> list[str]:
+    return value.split() if isinstance(value, str) else [str(item) for item in value or []]
+
+
+def testpaths() -> list[str]:
+    """pytest's `testpaths`, from the first file pytest reads its config from; `tests` when none sets them."""
+    for name in ("pytest.toml", ".pytest.toml"):
+        if tomllib and Path(name).is_file():
+            found = tomllib.loads(Path(name).read_text()).get("pytest", {})
+            return ini_list(found.get("testpaths")) or ["tests"]
+    for name, section in (("pytest.ini", "pytest"), (".pytest.ini", "pytest")):
+        if Path(name).is_file():
+            found = configparser.ConfigParser(interpolation=None)
+            found.read(name)
+            return ini_list(found.get(section, "testpaths", fallback="")) or ["tests"]
+    if tomllib and Path("pyproject.toml").is_file():
+        tool = tomllib.loads(Path("pyproject.toml").read_text()).get("tool", {}).get("pytest", {})
+        for config in (tool.get("ini_options"), tool):
+            if isinstance(config, dict) and "testpaths" in config:
+                return ini_list(config["testpaths"]) or ["tests"]
+    for name, section in (("tox.ini", "pytest"), ("setup.cfg", "tool:pytest")):
+        found = configparser.ConfigParser(interpolation=None)
+        if Path(name).is_file() and found.read(name) and found.has_section(section):
+            return ini_list(found.get(section, "testpaths", fallback="")) or ["tests"]
+    return ["tests"]
+
+
+def rules() -> Rules:
+    """The selection's rules: gatekeeper.md's `select` keys where set, else the defaults the module docstring names."""
+    select = select_block()
+    return Rules(
+        roots=list(select.get("test_roots") or testpaths()),
+        build_inputs=list(select.get("build_inputs", DEFAULT_BUILD_INPUTS)),
+        non_product=list(dict.fromkeys([*DEFAULT_NON_PRODUCT, *select.get("non_product", [])])),
+        sweeps=list(select.get("sweeps", [])),
+        doc_tests=list(select.get("doc_tests", [])),
+        in_queue=select.get("build_inputs_in_queue", "floor"),
+    )
+
+
+def sweep_files(globs: list[str]) -> list[str]:
+    """The test files the sweep globs name, from the project's root; a path with no wildcard as it is."""
+    out: set[str] = set()
+    for glob in globs:
+        out |= {p.as_posix() for p in Path().glob(glob)} if re.search(r"[*?[]", glob) else {glob}
+    return sorted(out)
 
 
 def changed(base: str) -> list[str] | None:
@@ -96,27 +147,25 @@ def changed(base: str) -> list[str] | None:
     return done.stdout.split() if done.returncode == 0 else None
 
 
-def queue_build_inputs() -> str:
+def queue_build_inputs(using: Rules | None = None) -> str:
     """`floor` or `full`: what a build input selects here. Outside the merge queue it is `full`, as ever; inside it is
     gatekeeper.md's `select.build_inputs_in_queue`, `floor` when unset."""
     head = os.environ.get("GITHUB_HEAD_REF", "")
     if not (head.startswith("mergify/merge-queue/") or os.environ.get("GATE_IN_QUEUE") == "1"):
         return "full"
-    try:
-        text = Path("docs/agents/gatekeeper.md").read_text()
-    except OSError:
-        return "floor"
-    found = re.search(r"^[ \t]+build_inputs_in_queue:[ \t]*(floor|full)\b", text, re.MULTILINE)
-    return found[1] if found else "floor"
+    return (using or rules()).in_queue
 
 
-def locked(base: str | None, ref: str) -> dict[str, str]:
-    """The package versions of `uv.lock` at `ref` (`HEAD` or the base), empty when there is none."""
+def locked(base: str | None, ref: str) -> dict[str, str] | None:
+    """The package versions of `uv.lock` at `ref` (`HEAD` or the base), empty when there is none; None when this
+    Python can't read TOML."""
     done = subprocess.run(
         ["git", "show", f"{ref}:uv.lock"], capture_output=True, text=True, check=False
     )
     if done.returncode:
         return {}
+    if tomllib is None:
+        return None
     try:
         data = tomllib.loads(done.stdout)
     except tomllib.TOMLDecodeError:
@@ -129,9 +178,10 @@ def import_names(package: str) -> set[str]:
     imported as `yaml`), read from the distributions' files, not a `top_level.txt` a wheel may lack. Empty when no
     installed distribution provides one: the name is not known."""
     wanted = re.sub(r"[-_.]+", "-", package).lower()
+    provided = getattr(importlib.metadata, "packages_distributions", None)  # Python 3.10+
     return {
         module
-        for module, dists in importlib.metadata.packages_distributions().items()
+        for module, dists in (provided() if provided else {}).items()
         if any(re.sub(r"[-_.]+", "-", dist).lower() == wanted for dist in dists)
     }
 
@@ -140,6 +190,9 @@ def lock_floor(base: str | None, tests: list[Path], sources: dict[Path, str]) ->
     """The test files that import a package `uv.lock` adds, removes or moves to another version since `base`; None
     when a moved package maps to no import name (not installed here), since the floor can't tell what imports it."""
     before, after = locked(base, base or "HEAD"), locked(base, "HEAD")
+    if before is None or after is None:
+        say("uv.lock: this Python reads no TOML (3.11+ does): the whole suite")
+        return None
     said = sorted(
         name for name in before.keys() | after.keys() if before.get(name) != after.get(name)
     )
@@ -188,7 +241,7 @@ QUOTE = "[\"'/]"
 
 def reads(path: str, text: str) -> bool:
     """Whether a test's source names `path` as a file it reads: its whole path, or its parent directory and its file
-    name each as a quoted string or a path segment (`LOOP / "verifier.md"` beside `"engineering-loop"`)."""
+    name each as a quoted string or a path segment (`GUIDE / "intro.md"` beside `"guide"`)."""
     if path in text:
         return True
     parent, name = Path(path).parent.name, Path(path).name
@@ -197,15 +250,15 @@ def reads(path: str, text: str) -> bool:
     return all(re.search(f"{QUOTE}{re.escape(word)}{QUOTE}", text) for word in (name, parent))
 
 
-def home_tests(path: str, tests: list[Path]) -> tuple[str, list[str]]:
+def home_tests(path: str, tests: list[Path], roots: list[str]) -> tuple[str, list[str]]:
     """The tests of the package or directory nearest `path` that has any: walking up from its directory, the first of
-    `<dir>/tests` (a suite root in ALL) or `<dir>` itself (under a suite root) that holds a test file, the repo root's
+    `<dir>/tests` (a test root) or `<dir>` itself (under a test root) that holds a test file, the repo root's
     suite last. The fallback for a file no test names, since a change nothing names is not one nothing depends on."""
     parts = Path(path).parts[:-1]
     for depth in range(len(parts), -1, -1):
         here = "/".join(parts[:depth])
         for root in (f"{here}/tests" if here else "tests", here):
-            under = root and any(root == r or root.startswith(f"{r}/") for r in ALL)
+            under = root and any(root == r or root.startswith(f"{r}/") for r in roots)
             if under and (found := [str(t) for t in tests if t.as_posix().startswith(f"{root}/")]):
                 return root, found
     return "", []
@@ -284,7 +337,7 @@ def load_map():
         data.read()
         data.measured_files()  # opens the data now: a truncated file raises here, not mid-selection
         return (sha, data) if known.returncode == 0 else None
-    except OSError, CoverageException:
+    except (OSError, CoverageException):
         return None
 
 
@@ -332,11 +385,11 @@ def node_files(ids: set[str]) -> set[str]:
 PACKAGE_CODE = re.compile(r"^([^/]+)/(?:[^/]+/)*(?:scripts|src)/[^/]+\.py$")
 
 
-def package_tests(path: str, tests: list[Path]) -> list[str]:
+def package_tests(path: str, tests: list[Path], roots: list[str]) -> list[str]:
     """Every test file of the package whose `scripts/` or `src/` holds `path`, else none: the fallback when no test
     is found for a changed script, since a change nothing names or ran is not one nothing depends on (#2157)."""
     m = PACKAGE_CODE.match(path)
-    if not m or f"{m[1]}/tests" not in ALL:
+    if not m or f"{m[1]}/tests" not in roots:
         return []
     return [str(t) for t in tests if t.as_posix().startswith(f"{m[1]}/tests/")]
 
@@ -346,28 +399,36 @@ def say(line: str) -> None:
     print(f"affected-tests: {line}", file=sys.stderr)
 
 
-def non_product(path: str) -> bool:
-    """Whether `path` is one no product test can fail on (NON_PRODUCT, or a top-level `.md`), unless a test reads it."""
+def non_product(path: str, globs: list[str]) -> bool:
+    """Whether `path` is one no product test can fail on (`globs`, or a top-level `.md`), unless a test reads it."""
     return ("/" not in path and path.endswith(".md")) or any(
-        fnmatch.fnmatch(path, glob) for glob in NON_PRODUCT
+        fnmatch.fnmatch(path, glob) for glob in globs
     )
 
 
 def targets(
-    files: list[str], base: str | None = None, build_inputs: str | None = None
+    files: list[str],
+    base: str | None = None,
+    build_inputs: str | None = None,
+    using: Rules | None = None,
 ) -> list[str]:
-    """The pytest targets for the change `files` since `base`: the narrowest set the rules above can name.
-    `build_inputs` is `floor` or `full` (queue_build_inputs when None): under `full` a build input selects the whole
-    suite; under `floor` it adds nothing, but a changed `uv.lock` adds the tests importing a moved package."""
-    mode = build_inputs or queue_build_inputs()
-    inputs = [f for f in files if f in BUILD_INPUTS]
+    """The pytest targets for the change `files` since `base`: the narrowest set the rules above can name, under the
+    project's rules (`using`, else rules()). `build_inputs` is `floor` or `full` (queue_build_inputs when None): under
+    `full` a build input selects the whole suite; under `floor` it adds nothing, but a changed `uv.lock` adds the tests
+    importing a moved package."""
+    r = using or rules()
+    mode = build_inputs or queue_build_inputs(r)
+    inputs = [f for f in files if any(fnmatch.fnmatch(f, glob) for glob in r.build_inputs)]
     if inputs and mode == "full":
         say(f"{inputs[0]}: a build input, which every test reads: the whole suite")
-        return list(ALL)
+        return list(r.roots)
     lock_moved = "uv.lock" in inputs
     files = [f for f in files if f not in inputs]
     tests = [
-        p for r in ALL for p in sorted(Path(r).rglob("test_*.py")) if "/e2e/" not in p.as_posix()
+        p
+        for root in r.roots
+        for p in sorted(Path(root).rglob("test_*.py"))
+        if "/e2e/" not in p.as_posix()
     ]
     sources = {t: t.read_text(errors="ignore") for t in tests}
     picked: set[str] = set()
@@ -381,9 +442,9 @@ def targets(
     if inputs:
         product = True
         if lock_moved:
-            if (found := lock_floor(base, tests, sources)) is None:
-                return list(ALL)
-            picked |= found
+            if (floor := lock_floor(base, tests, sources)) is None:
+                return list(r.roots)
+            picked |= floor
         say(f"{inputs[0]}: a build input: the floor, the whole suite runs after the merge")
     ran: set[str] = set()
     moved = moved_since(mapped[0], base) if mapped else set()
@@ -398,7 +459,7 @@ def targets(
             path.name.startswith("test_")
             and path.suffix == ".py"
             and path.exists()
-            and f.startswith(tuple(f"{r}/" for r in ALL))
+            and f.startswith(tuple(f"{root}/" for root in r.roots))
         ):  # a test file under a suite root; `tools/test_map_plugin.py` is a plugin, which the name match covers
             picked.add(f)
             product = True
@@ -409,7 +470,7 @@ def targets(
             say(f"{f}: test setup: the {len(under)} test files under {here}")
             picked.update(under)
             product = True
-        elif non_product(f):
+        elif non_product(f, r.non_product):
             named = (
                 set()
                 if path.suffix == ".md"
@@ -421,11 +482,11 @@ def targets(
                 say(f"{f}: non-product, and no test reads it")
         elif path.suffix == ".md":
             product = True
-            say(f"{f}: a skill's prose: the repo-wide checks read it")
-            for prefix, test in DOC_TESTS.items():
-                if f.startswith(prefix):
-                    picked.add(test)
-                    say(f"{f}: {test} holds a copy of it")
+            say(f"{f}: prose outside select.non_product: the sweeps read it")
+            for row in r.doc_tests:
+                if any(fnmatch.fnmatch(f, glob) for glob in row["paths"]):
+                    picked.update(row["tests"])
+                    say(f"{f}: select.doc_tests: {' '.join(row['tests'])}")
         else:
             product = True
             by_run = executed_by(f, *mapped) if mapped and path.suffix == ".py" else None
@@ -450,7 +511,7 @@ def targets(
                     not by_run
                     and not floor
                     and not skipped_here
-                    and (pkg := package_tests(f, tests))
+                    and (pkg := package_tests(f, tests, r.roots))
                 ):
                     say(f"{f}: no test ran it: the package's {len(pkg)} test files")
                     picked.update(pkg)
@@ -466,22 +527,31 @@ def targets(
                 say(f"{f}: {len(named)} test files name it")
             picked.update(str(t) for t in named)
             if not named and not by_path:
-                home, found = home_tests(f, tests)
+                home, found = home_tests(f, tests, r.roots)
                 say(f"{f}: no test names it: the {len(found)} test files under {home or 'nothing'}")
                 picked.update(found)
     if not product:
         say("0 selected: non-product")
         return []
-    picked.update(CHEAP)
+    picked.update(sweep_files(r.sweeps))
     picked.update(n for n in node_files(ran) if n.split("::")[0] not in picked)
     return sorted(picked)
 
 
-if __name__ == "__main__":
-    given = sys.argv[1] if len(sys.argv) > 1 else "origin/main"
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
+    parser.add_argument(
+        "base", nargs="?", default="origin/main", help="the ref the change is diffed against"
+    )
+    given = parser.parse_args(argv).base
     if (found := resolve(given)) is None:
         say(
             f"no diff against {given} nor a merge base with the default branch: fetch origin deeper"
         )
-        sys.exit(1)
+        return 1
     print("\n".join(targets(found[1], found[0])))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

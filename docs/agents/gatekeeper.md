@@ -57,14 +57,46 @@ select:
   # The files every test reads, or that select the tests: a change to one runs the whole suite (outside the merge queue; under
   # `build_inputs_in_queue: floor` the queue adds nothing for one, and the nightly workflow below runs the suite after the
   # merge). The selector's own code is one: a change to the selector can't be judged by the selector it changes (#2232).
-  # tools/affected_tests.py's BUILD_INPUTS is this list, and `timeouts --check` fails when the nightly's push paths differ.
+  # The packaged selector (the gatekeeper's scripts/affected_tests.py) reads this list as its build inputs, and
+  # `timeouts --check` fails when the nightly's push paths differ.
   build_inputs:
     - pyproject.toml
     - uv.lock
     - mise.toml
     - conftest.py
-    - tools/affected_tests.py
+    - gatekeeper/skills/gatekeeper/scripts/affected_tests.py
     - gatekeeper/skills/gatekeeper/scripts/gatekeeper.py
+  # The packaged selector's other rules for this repo (#3201): its test roots; the paths no product test fails on unless
+  # a test reads one (the narrowed gate already counts each as non-product); the sweeps every product change runs, the
+  # skill-wide checks that read every skill folder's prose and files and name no script (#2372); and the loop docs
+  # tests/test_old_paths.py holds byte for byte against a copy, which no name match finds: the loop package's
+  # engineering-loop folder and the engineering package's old one, whose `/` is written `[/]` since docs/agents/ may
+  # not name the old folder's path (tests/test_old_paths.py).
+  test_roots:
+    - tests
+    - engineering/tests
+    - gatekeeper/tests
+    - loop/tests
+    - github/tests
+    - chief-of-staff/tests
+    - omnigent/tests
+  non_product:
+    - docs/*
+    - "*/changelog.d/*"
+    - "*CHANGELOG.md"
+    - .agents/*
+    - .claude/*
+    - apm.yml
+    - apm.lock.yaml
+  sweeps:
+    - tests/test_skill_*.py
+    - tests/test_one_package_per_skill_name.py
+  doc_tests:
+    - paths:
+        - loop/skills/engineering-loop/*
+        - engineering/skills/engineering-loop[/]*
+      tests:
+        - tests/test_old_paths.py
   # What a change with no build input runs: this repo's tests read prose and agent config (the skill-reference and layer
   # tests), so a change to one still runs the `Affected tests:` command, as before `select` was set.
   checks:

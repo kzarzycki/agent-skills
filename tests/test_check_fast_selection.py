@@ -11,8 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def run_step(tmp_path: Path, selector: str) -> subprocess.CompletedProcess[str]:
-    """test-batch's script, run by sh with `uv` stubbed: `uv run python -m tools.cross_change_tests` runs `selector` (a
-    shell snippet, `$6` the `--unkeyed-out` file), any other `uv run` logs its arguments."""
+    """test-batch's script, run by sh with `uv` stubbed: `uv run python <the gatekeeper's scripts>/cross_change_tests.py`
+    runs `selector` (a shell snippet, `$5` the `--unkeyed-out` file), any other `uv run` logs its arguments."""
     lines = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]["test-batch"][
         "run"
     ].splitlines()
@@ -37,7 +37,7 @@ def run_step(tmp_path: Path, selector: str) -> subprocess.CompletedProcess[str]:
 
 def test_a_failed_selection_fails_without_running_pytest(tmp_path: Path) -> None:
     done = run_step(tmp_path, "exit 2")
-    assert done.returncode != 0 and "tools/cross_change_tests.py failed or refused" in done.stderr
+    assert done.returncode != 0 and "cross_change_tests.py failed or refused" in done.stderr
     assert not (tmp_path / "ran.log").exists()
 
 
@@ -61,13 +61,13 @@ def test_a_selection_runs_pytest_on_its_targets(tmp_path: Path) -> None:
 
 
 def test_the_unkeyed_checks_run_before_the_tests(tmp_path: Path) -> None:
-    done = run_step(tmp_path, 'echo "echo unkeyed >> ran.log" > "$6"; echo tests/test_a.py; exit 0')
+    done = run_step(tmp_path, 'echo "echo unkeyed >> ran.log" > "$5"; echo tests/test_a.py; exit 0')
     assert done.returncode == 0, done.stderr
     first, tests = (tmp_path / "ran.log").read_text().splitlines()
     assert first == "unkeyed" and tests.endswith("tests/test_a.py")
 
 
 def test_a_failed_unkeyed_check_fails_without_running_pytest(tmp_path: Path) -> None:
-    done = run_step(tmp_path, 'echo false > "$6"; echo tests/test_a.py; exit 0')
+    done = run_step(tmp_path, 'echo false > "$5"; echo tests/test_a.py; exit 0')
     assert done.returncode != 0 and "the unkeyed check failed: false" in done.stderr
     assert not (tmp_path / "ran.log").exists()

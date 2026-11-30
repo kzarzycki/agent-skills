@@ -484,7 +484,15 @@ SCHEMA: dict[str, dict[str, Any]] = {
         # the build inputs whose change selects the whole test root (#2621): globs, a subset of `build_inputs` in
         # practice; where CI is the merge proof, `affected-tests` runs no test for one (ci_runs_whole_suite)
         whole_suite=list,
+        # the packaged test selector's rules (affected_tests.py, #3201): its test roots (else pytest's `testpaths`),
+        # the test-file globs every product change runs, and the tests a prose glob's change runs
+        test_roots=list,
+        sweeps=list,
+        doc_tests=Rows(paths=list, tests=list),
         optional=(
+            "test_roots",
+            "sweeps",
+            "doc_tests",
             "whole_suite",
             "build_inputs",
             "non_product",
@@ -12517,8 +12525,8 @@ def queue_select(
 
     ponytail: a floor runs in the batch's checkout, so it selects against everything since the PR's branch point, the
     other PRs and the base's newer commits included: a superset of the PR's own tests, run on the merged tree. A
-    project with a per-test map narrows the batch to the tests two changes both reach (this repo's
-    tools/cross_change_tests.py, which reads queue_pulls, queue_recorded and queue_refusal)."""
+    project with a per-test map narrows the batch to the tests two changes both reach (cross_change_tests.py beside
+    this script, which reads queue_pulls, queue_recorded and queue_refusal)."""
     record, unkeyed = record or queue_recorded, unkeyed or queue_unkeyed
     checks = unkeyed()
     queue_say(

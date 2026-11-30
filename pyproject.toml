@@ -30,7 +30,7 @@ markers = [
   "needs_tool(*tools): the external tools a test runs beyond git and Python; a run selecting it stops first when PATH lacks one",
 ]
 
-# The test map (tools/affected_tests.py): the nightly runs the suite with `--cov-context=test`, so the data says which
+# The test map (the gatekeeper's scripts/affected_tests.py): the nightly runs the suite with `--cov-context=test`, so the data says which
 # test executed each line. relative_files keeps the paths the same across checkouts; patch/parallel record the scripts
 # a test runs as a subprocess, under that test's context (tools/test_map_plugin.py).
 [tool.coverage.run]

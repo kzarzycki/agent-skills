@@ -117,7 +117,7 @@ def _no_wait_place(monkeypatch: pytest.MonkeyPatch) -> None:
 def _not_where_it_runs(monkeypatch: pytest.MonkeyPatch) -> None:
     """A test sees the same environment in the merge queue, a PR's CI, a cloud VM and a host: the runner's variables
     are gone, and a test that needs one sets it. The queue's batch sets GITHUB_HEAD_REF to `mergify/merge-queue/...`,
-    which makes the test selector read its queue policy (tools/affected_tests.py, #2445, #2449). tools/test_env.py holds
+    which makes the test selector read its queue policy (the gatekeeper's scripts/affected_tests.py, #2445, #2449). tools/test_env.py holds
     the list; tests/test_env_reads.py fails on a variable product code reads that it does not name (#2455)."""
     for var in test_env.RUNNER:
         monkeypatch.delenv(var, raising=False)
