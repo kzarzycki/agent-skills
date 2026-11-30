@@ -50,7 +50,7 @@ def forge(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The forge's answers about people: the team `acme/core` holds `alice`, and each login's repo permission with
     whether it is a human. Every login asked about each is counted."""
     state: dict[str, Any] = {
-        "teams": {"acme/core": ["alice"]},
+        "teams": {"acme/core": ["Alice"]},  # GitHub keeps a login's case; logins match without it
         "permissions": {
             "wendy": ("write", True),
             "maya": ("maintain", True),
@@ -202,6 +202,10 @@ def test_a_bot_counts_only_when_listed_by_login_never_through_a_team_or_a_role(
 ) -> None:
     both = add(LOOP, "loop", "approvers: [acme/core, 'role:write']\n")
     assert not approvals.is_approver("robo", both, bot=True)
+    assert not approvals.is_approver(
+        "wendy", both, bot=True
+    )  # a human's permission, claimed by a bot's login
+    assert not approvals.is_approver("alice", both, bot=True)  # a team member's, likewise
     assert not approvals.is_approver("robo", both)
     named = add(LOOP, "loop", "approvers: [robo, 'role:write']\n")
     assert approvals.is_approver("robo", named, bot=True)
