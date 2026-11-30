@@ -50,7 +50,7 @@ def test_the_owners_go_removes_needs_owner_from_the_pr_and_land_takes_it_again(
         )
 
     monkeypatch.setattr(approvals, "label", label)
-    assert approvals.main(["approve", "merge", "7", "--head", head, "--by", "owner"]) == 0
+    assert approvals.main(["approve", "merge", "7", "--head", head]) == 0
     assert (7, "needs-owner", False) in added
     assert "needs-owner" not in approvals.names(pr)
     code, lines = lands["land"]("7", "--only")

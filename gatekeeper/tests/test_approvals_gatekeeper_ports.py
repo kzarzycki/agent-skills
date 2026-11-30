@@ -278,8 +278,8 @@ def test_report_json_refuses_an_unfinished_report_as_report_does(
     ("today", "contract", "called"),
     [
         (
-            ["approve", "spec", "3", "--by", "owner"],
-            ["record", "approval", "spec", "3", "--by", "owner"],
+            ["approve", "spec", "3"],
+            ["record", "approval", "spec", "3"],
             "approve",
         ),
         (["verdict", "7", "r.md"], ["record", "verdict", "7", "r.md"], "verdict"),

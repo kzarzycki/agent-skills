@@ -399,7 +399,7 @@ Only people approve: whoever GitHub lets add the label, or give the go, never a 
 an approval record, since an agent approving its own work is no approval; where nobody
 was asked, the authority is the owner's standing policy in gatekeeper.md, which
 `approvals.py` evaluates from the evidence on GitHub. A spec or plan approval is a comment
-`uv run <gatekeeper>/scripts/approvals.py approve <spec|plan> <issue> --by owner` writes on the
+`uv run <gatekeeper>/scripts/approvals.py approve <spec|plan> <issue>` writes on the
 approver's word, tied to the spec's or plan's text by its sha256, so any change to the text
 needs approving again, plus the `approved:<point>` label. A person's own label, added
 after the text's last edit, is recorded as their approval; a bot's is not. A re-approval says
@@ -431,7 +431,7 @@ gatekeeper.md's policy (Settings) holds:
   critical ones: a spec the `risk` rule matches, or one opened by an account without write
   access, since anyone who can open an issue would otherwise approve their own, waits for
   the owner's record and `approved:spec`. The risk rule then holds the spec instead of the
-  merge (the default `high` level there is `{spec: owner, merge: gates}`, below): the owner
+  merge (the default `high` level there is `{spec: approval, merge: gates}`, below): the owner
   decides while the change is still cheap, and its merge is automatic like any other. `approvals.py` judges the rule on the labels of the issue and the PR
   and the PR's files, at `check build` the files pushed so far, so a file the spec didn't
   foresee still reaches the owner before the merge. `auto: true` moves the rule rather than
@@ -460,7 +460,7 @@ gatekeeper.md's policy (Settings) holds:
 - `risk.critical_paths`, globs matched on the PR's files as `paths` are, names the paths
   that rate `critical`, such as the code that places orders or moves money, whatever the
   PR's labels, `spec.auto` and the verifier's `Risk:` line say. By default only an approver's
-  go on its head (`approve merge <pr> --head <sha> --by owner`) lets such a PR merge, into
+  go on its head (`approve merge <pr> --head <sha>`) lets such a PR merge, into
   any branch: `check merge` and `land` wait for it, a new push needs a new
   go, and `approved:merge` is no go,
   since a rule that depends on someone remembering a label is no rule. It is a list of its
@@ -476,18 +476,18 @@ gatekeeper.md's policy (Settings) holds:
   otherwise, naming the setting or the route that was available (#609, #3132).
 - `levels` says what each level of the rating needs, so a project changes the rule without
   changing the rating: `low` (everything the rating doesn't raise), `high` and `critical`,
-  each with `spec`, `policy` (`spec.auto` decides) or `owner` (a spec rated at that level
+  each with `spec`, `policy` (`spec.auto` decides) or `approval` (a spec rated at that level
   before the build waits for an approver's record and `approved:spec`, whatever `spec.auto`
   says), and `merge`, `gates` (the gates are the merge approval), `go` (an approver's go on
-  the head, or `approved:merge` where the feature-branch rule below allows) or `owner` (an
+  the head, or `approved:merge` where the feature-branch rule below allows) or `approval` (an
   approver's go on the head, into any branch, no label, as above). A key
   left out keeps its default, which reproduces the rule before `levels`: `low` `{spec:
   policy, merge: gates}`, `high` `{spec: policy, merge: go}`, or under `spec.auto: true`
-  `{spec: owner, merge: gates}`, and `critical` `{spec: policy, merge: owner}`. A change
+  `{spec: approval, merge: gates}`, and `critical` `{spec: policy, merge: approval}`. A change
   rated by several terms takes the strictest `merge` any of them asks. A term the spec's
   hold never reads (`risk:high`, an exact revert of a high-risk change, the `verifier` term)
   rates the change only after its spec was approved: it takes its level's `merge`,
-  or `go` where that level's `spec` is `owner` and its `merge` is `gates`, since the owner
+  or `go` where that level's `spec` is `approval` and its `merge` is `gates`, since the owner
   never saw that rating. `high: {merge: gates}` lands high risk on the gates in a low-stakes
   repo, and the rating still shows as `risk:high`; `low: {merge: go}` holds every merge for
   a go. The verifier's tier rule stays tied to the rating: a `high` or `critical` change
@@ -533,7 +533,7 @@ when it touches `risk.critical_paths`. A high-risk spec covered by policy is sti
 and PR'd; where its level asks a go (by default `high`, but for a rule that held its spec
 under `spec.auto: true`, and `critical`), its merge waits for the owner's go on its head,
 asked for once `check` is green there: `uv run <gatekeeper>/scripts/approvals.py
-approve merge <pr> --head <sha> --by owner`, naming the head you showed them and run in
+approve merge <pr> --head <sha>`, naming the head you showed them and run in
 the session where the owner said it, posts a commit status `owner` on that one commit and a
 record naming it, and refuses a head that moved since; the script writes every word, so
 nobody's paraphrase of the change travels with it. `--withdraw` takes the go back, removing
@@ -551,7 +551,7 @@ high-risk change. The branch's own
 merge to the default branch is high risk while any PR merged into the branch carries
 `risk:high`: the stream gets one go, as a whole, an approver's. When the gate rates a change `high` or `critical`, it adds `risk:high` to the PR, except
 for a term the label, read back as a `high` rating after the spec, would ask more of: a
-rule that held the spec at a level on `{spec: owner, merge: gates}` (the default under
+rule that held the spec at a level on `{spec: approval, merge: gates}` (the default under
 `spec.auto: true`), or a level whose `merge` is lighter than that rating's, such as
 `critical: {merge: gates}` beside the default `high`. Where the level asks `gates`,
 the merge approval is the gates themselves: every verifier review on the newest pass's
@@ -562,7 +562,7 @@ part of it (Merge model). A pass counts whichever model family wrote it (Indepen
 When a spec or plan needs the owner, add `needs-owner`, comment what to approve, and stop:
 a person approves by adding `approved:<point>`, by saying so in the session, or, for a spec
 on a repo with a board, by moving the issue to `Ready` while it has `needs-owner` (`uv run
-<github-tracker>/scripts/board.py column <issue>` prints `Ready`), and then you run `approve --by owner`,
+<github-tracker>/scripts/board.py column <issue>` prints `Ready`), and then you run `approve`,
 which records their word, adds the label and removes `needs-owner`. With `owner: <login>`
 under gatekeeper.md's `loop`, `check` and `land` do that themselves for a label that login added
 after the spec's last edit, since nothing in it needs an agent's judgment. Changing an

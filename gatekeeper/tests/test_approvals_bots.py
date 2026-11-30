@@ -213,17 +213,29 @@ def test_check_setup_prints_a_removed_keys_refusal(
     assert "`loop.owner` is gone (#3181)" in out and "delete it" in out
 
 
-def test_approve_by_delegate_and_the_delegate_verb_are_gone(
+def test_approve_takes_no_by_and_the_delegate_verb_is_gone(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     for argv in (
+        ["approve", "merge", "7", "--head", HEAD, "--by", "owner"],
         ["approve", "merge", "7", "--head", HEAD, "--by", "delegate"],
-        ["approve", "spec", "1", "--by", "delegate"],
-        ["delegate", "7"],
+        ["approve", "spec", "1", "--by", "owner"],
+        ["approve", "breakglass", "7", "--head", HEAD, "--by", "owner", "--reason", "x"],
     ):
-        with pytest.raises(SystemExit) as exited:
-            approvals.main(argv)
-        assert exited.value.code == 2
+        assert approvals.main(argv) == 1
+        assert "approve no longer takes `--by" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as exited:
+        approvals.main(["delegate", "7"])
+    assert exited.value.code == 2
     assert not hasattr(approvals, "DELEGATE") and not hasattr(approvals, "delegation")
     assert not hasattr(approvals, "team_members") and not hasattr(approvals, "approver_entries")
     assert TRACKER
+
+
+@pytest.mark.parametrize("level", ["spec", "merge"])
+def test_the_owner_value_of_a_level_is_refused_saying_rename_it_to_approval(level: str) -> None:
+    with pytest.raises(approvals.Refused) as refused:
+        approvals.settings(loop_md(f"levels:\n  low:\n    {level}: owner\n"))
+    assert "`levels.low." + level + "` is `owner`, which is gone (#3181)" in str(refused.value)
+    assert "rename `owner` to `approval`" in str(refused.value)
+    assert approvals.settings(loop_md(f"levels:\n  low:\n    {level}: approval\n"))["levels"]

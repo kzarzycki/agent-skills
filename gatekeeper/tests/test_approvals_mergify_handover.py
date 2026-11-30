@@ -26,7 +26,7 @@ def risky(state: dict[str, Any], number: int, **fields: Any) -> str:
 
 
 def go(number: int, head: str) -> int:
-    return approvals.main(["approve", "merge", str(number), "--head", head, "--by", "owner"])
+    return approvals.main(["approve", "merge", str(number), "--head", head])
 
 
 def report(tmp_path: Path, head: str) -> Path:
@@ -100,7 +100,7 @@ def test_a_withdrawn_go_queues_nothing(
     mergify: dict[str, Any], hub: dict[str, list[dict[str, Any]]]
 ) -> None:
     head = risky(mergify, 7)
-    code = approvals.main(["approve", "merge", "7", "--head", head, "--by", "owner", "--withdraw"])
+    code = approvals.main(["approve", "merge", "7", "--head", head, "--withdraw"])
     assert code == 0
     assert land_statuses(hub, head) == []
     assert "loop:queued" not in labels_of(mergify, 7)

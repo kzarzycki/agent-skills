@@ -10,7 +10,7 @@ blocks a PR the owner wants landed anyway, or when writing the proof.
 - `approvals.py breakglass-proof <pr> --head <sha> --failed-run <id> [--rerun <id>] [--smoke <id>] [--earlier <id>...]`:
   any writer or agent posts the proof comment. It names run ids only. The owner's record pins its hash, so an edit voids
   the approval.
-- `approvals.py approve breakglass <pr> --head <full-sha> --by owner --reason <line> [--expires <ISO time>]`: an approver's
+- `approvals.py approve breakglass <pr> --head <full-sha> --reason <line> [--expires <ISO time>]`: an approver's
   word. It writes the `breakglass` commit status and an `Approved: breakglass` record (`By`, `Head`, `Proof`, `Expires`,
   `Reason`). `--withdraw` revokes it. A push moves
   the head and voids it; the carry-over of a go (same tree, merge of base) does not apply.

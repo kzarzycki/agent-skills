@@ -18,9 +18,9 @@ uv run scripts/approvals.py check <build|merge> [pr]  # one line per missing pro
     uv run scripts/approvals.py check session <pr>              # the PR body's `Impl:` line must carry `Session: <server>/c/<id>` (check merge runs it too); a body with no `Impl:` line passes; exit 0 or 1
     uv run scripts/approvals.py check stalled              # every open PR land would take that its queue does not hold, or verified (a satisfied verdict on the head, or an unsatisfied one at the cap) and idle past loop.stalled_after_hours with no go or record: one line each, exit 1; one not judged here: its line, which changes no exit
     uv run scripts/approvals.py land [<pr>... [--only]] [--wait] [--json]  # land every landable PR through the base's merge queue; exit 0, 1 or 3
-    uv run scripts/approvals.py approve <spec|plan> <issue> --by owner   # on a person's word
-    uv run scripts/approvals.py approve merge <pr> --head <sha> --by owner [--withdraw]  # an approver's go on that head
-    uv run scripts/approvals.py approve breakglass <pr> --by owner --head <sha> (--reason <why> [--expires <iso>] | --withdraw)  # an approver's word: --head applies to a withdrawal too (breakglass.md)
+    uv run scripts/approvals.py approve <spec|plan> <issue>   # on a person's word
+    uv run scripts/approvals.py approve merge <pr> --head <sha> [--withdraw]  # an approver's go on that head
+    uv run scripts/approvals.py approve breakglass <pr> --head <sha> (--reason <why> [--expires <iso>] | --withdraw)  # an approver's word: --head applies to a withdrawal too (breakglass.md)
     uv run scripts/approvals.py verdict <pr> <report>      # post a verifier report as a PR review
     uv run scripts/approvals.py report <report> [--prior <report>]  # check a verifier report as verdict reads it; posts nothing
     uv run scripts/approvals.py overlap <pr>|--files <path>... [--base <b>]  # other open PRs changing the same files: hunks, and whether the heads merge
@@ -104,7 +104,7 @@ issue already carrying a value; otherwise the supervisor, which runs where Graph
 A repo without docs/agents/gatekeeper.md or loop.md has no rules: each issue needs only `approved:spec` and no `needs-owner`, with no
 approval record. Without docs/agents/issue-tracker.md no label's shape is checked.
 `check merge` also fails a PR that itself carries `needs-owner` (`#<n> waits for the owner (needs-owner)`), so `land`
-never takes it, alone or in a batch, until the owner's go on its head (`approve merge --by owner`) removes the label.
+never takes it, alone or in a batch, until the owner's go on its head (`approve merge`) removes the label.
 `check merge` adds the PR's, whose absence fails (exit 1): the `## Evidence` section of its body; the keyword linking
 each issue, where gatekeeper.md has a `signoff` rule (below); the verifier's PR
 reviews, a review counting only when its body starts `Verifier (<family>), pass <n>` (same-family included) and the
@@ -121,7 +121,7 @@ status) for the newest run of each check the base branch requires, as `land` rea
 since GitHub merges nothing without them (a base that requires none waits for no check), and, while the change's level asks a go of its merge
 (below), for a person's go on that head: the newest commit status `owner` on the head commit, by the account running this or a writer and never a bot, is
 green, and the PR holds the record (`Approved by the owner.`, then `Approved: merge`, `By: owner`,
-`Head: <sha>`; `By: owner` is the wire format of an approver's word) naming that head. `approve merge <pr> --head <sha> --by owner` posts both on the approver's word, the
+`Head: <sha>`; `By: owner` is the wire format of an approver's word) naming that head. `approve merge <pr> --head <sha>` posts both on the approver's word, the
 record's every word the script writes, refusing a head other than the one named, which is the one the approver was
 shown; `--withdraw` posts a newer failing status and a `Withdrawn: merge` record and removes the `approved:merge`
 label. A status belongs to one commit, so no push carries the go to a head the approver didn't see. Where GitHub refuses the status
@@ -135,16 +135,16 @@ label is anyone's with triage rights, so `approved:merge` there is no go, nor is
 an `owner` status an older gate wrote from the label (marked as from it). On a change whose level asks no go the
 label means nothing. Risk is a rating, and the policy's `levels` say what each level asks (rating, levels): `high` is
 `risk:high` on the PR or an issue it names, or a risk rule matching (below); `critical` a path `risk.critical_paths` names
-(below); `low` anything else. Each level asks `policy` or `owner` of the spec and `gates`, `go` (a person's go on the
-head, as above) or `owner` (an approver's go on the head, into any branch, no label counting) of
+(below); `low` anything else. Each level asks `policy` or `approval` of the spec and `gates`, `go` (a person's go on the
+head, as above) or `approval` (an explicit go on the head, into any branch, no label counting) of
 the merge; the merge takes the strictest any of its terms asks. The defaults are `low` {policy, gates}, `high`
-{policy, go}, or under `spec.auto: true` {owner, gates}, and `critical` {policy, owner}. A term the spec's hold never
+{policy, go}, or under `spec.auto: true` {approval, gates}, and `critical` {policy, approval}. A term the spec's hold never
 reads (the label, a revert, the `verifier` term) rates the change only after its spec was approved, and asks
-`go` where its level asks `owner` of the spec and `gates` of the merge, since the owner never saw that rating.
+`go` where its level asks `approval` of the spec and `gates` of the merge, since the owner never saw that rating.
 `check merge` and `land` print the level and the merge action on stderr (`PR #7: risk: high (<why>); merge: go`). When
 the gate rates a change high or critical, `check merge` and `land` add `risk:high` to the PR, reporting a failure to
 add it and carrying on, except for a term the label, read back as a `high` rating after the spec, would ask more of:
-by default a rule that held the spec under `spec.auto: true`, whose level is {owner, gates}. On a PR into a feature branch (any base but the repository's default branch)
+by default a rule that held the spec under `spec.auto: true`, whose level is {approval, gates}. On a PR into a feature branch (any base but the repository's default branch)
 `approved:merge` added after the head was pushed is a go too, the push time being GitHub's repository activity for
 the head branch; a label added before the push is no go, and the approvals workflow removes it on `synchronize`. There
 the label counts when a person added it (the label event's actor; a bot's never counts). A PR from a branch
@@ -531,7 +531,7 @@ green and the label where the change is high risk, which for a revert also means
 last verdict judging it high, since undoing a high-risk change changes as much as making it.
 A `Reverts #<n>` PR that is not exact gets a line saying why, then every proof of any PR.
 
-A spec or plan approval is a person's: a comment `approve --by owner` writes on the owner's word, which the gate
+A spec or plan approval is a person's: a comment `approve` writes on the owner's word, which the gate
 reads, plus the `approved:<point>` label for the board. No agent writes one, since an agent approving its own work
 is no approval. A person's own `approved:<point>` label, added after the spec's or plan's last edit, is recorded as their approval too (`check build` adopts it); a bot's label is not, since an automation token never approves its own work. `approve` of any kind (`spec`, `plan`, `merge`, `breakglass`) refuses when `AGENT_ROLE` is `land`, `worker` or `verifier`, naming the role, so those sessions never record approvals; unset or any other value behaves as above. The owner's record:
 
@@ -549,10 +549,9 @@ texts were named carries the last edit as GitHub's edit history shows it (`as ed
 before any): GraphQL still dates it, so it holds on a host until the next edit; REST has no edit time, so there it is
 refused with the command that renews it. Every approval is a new comment: a re-approval says the spec or plan
 changed, and `approve` minimizes as outdated each earlier record, which it supersedes, where GraphQL says this
-account may. With `owner: <login>` under loop.md's `loop`, `check build`, `check merge` and `land` record an
-`approved:spec` (or `approved:plan`) label that login added after the spec's (plan's) last edit as `approve --by
-owner` would, removing `needs-owner`, and say so: the label is the owner's word. One they added before the last edit
-is named and changes nothing, nor does anyone else's. Over REST the last edit is the spec's `updated_at`, which every
+account may. `check build`, `check merge` and `land` record an `approved:spec` (or `approved:plan`) label a person added after the spec's (plan's)
+last edit as `approve` would, removing `needs-owner`, and say so: no setting names who, and a bot's label counts for nothing. One added before the
+last edit is named and changes nothing. Over REST the last edit is the spec's `updated_at`, which every
 edit moves (and any other change), so a label is recorded only when nothing changed the spec after it.
 
 GitHub is read through GraphQL, the fast path, and through REST where GraphQL answers 403, as a cloud session's proxy
@@ -569,7 +568,7 @@ running this counts as a writer, by its own permissions on the repo.
 
 The policy block (policy.md beside SKILL.md has every key), YAML, holds the owner's standing policy, checked against SCHEMA: a
 section or key it doesn't know or a value of the wrong type is refused, naming the key, and so is a file without
-the block. `loop` holds `cap`, `required`, `gate`, `local_ci_env`, `owner`, `machine_exit`,
+the block. `loop` holds `cap`, `required`, `gate`, `local_ci_env`, `machine_exit`,
 `short_seconds` (mutate.py's), `pre_land` and `head_proof`; `mutate` holds `inconclusive_exit` (mutate.py's); `spec` holds `auto`; `levels` holds `low`,
 `high` and `critical`, each with `spec` and `merge` (above), and `rerun`, whether `check merge` and `land` need an
 independent rerun of the head's selection on its tree (default false at every level: a repo turns it on once a workflow pushes the rerun record): a
@@ -582,9 +581,9 @@ record (rerun_gap).
 account GitHub's collaborator permission gives admin, maintain or write. A high-risk one is still built; its merge
 waits for what its level asks. `spec.auto: true` approves every spec the same
 way, epics included, except one opened by an account without write access, or one rated before the build at a level
-whose `spec` is `owner` (by default `high` there: the risk rule on the labels of the issue and the PR and the PR's
+whose `spec` is `approval` (by default `high` there: the risk rule on the labels of the issue and the PR and the PR's
 files, at `check build` the files pushed so far): those need the owner's record and label, and `check` says why. A
-level asking `owner` of the spec holds a spec a `spec.auto` kind covers too. Under `spec.auto: true` the risk rule
+level asking `approval` of the spec holds a spec a `spec.auto` kind covers too. Under `spec.auto: true` the risk rule
 holds the spec instead of the merge by default, since the owner approved the change before it was built; `risk:high`
 and the `verifier` term still hold the merge. The list may also
 hold a `paths` term (`- paths: [mise.toml, docs/agents/**]`), globs as a rule's `paths` are: it approves by policy the

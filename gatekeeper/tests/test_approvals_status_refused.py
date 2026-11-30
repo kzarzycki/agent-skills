@@ -46,7 +46,7 @@ def refused(
 
 
 def give(number: int, head: str, *more: str) -> int:
-    return approvals.main(["approve", "merge", str(number), "--head", head, "--by", "owner", *more])
+    return approvals.main(["approve", "merge", str(number), "--head", head, *more])
 
 
 def handed(state: dict[str, Any], number: int) -> list[str]:
@@ -292,7 +292,7 @@ def test_another_status_failure_still_stops(
 
     monkeypatch.setattr(approvals, "post_status", down)
     head = risky(mergify, 7)
-    assert approvals.main(["approve", "merge", "7", "--head", head, "--by", "owner"]) != 0
+    assert approvals.main(["approve", "merge", "7", "--head", head]) != 0
     assert not notes_on(mergify, 7, approvals.VOICED["owner"])
 
 

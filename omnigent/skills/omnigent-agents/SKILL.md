@@ -475,7 +475,7 @@ the repo's project: the owner opens it from the sidebar and talks to it, its own
 report to it, and archiving it ends only its own runner. Its brief opens with the lead
 preamble: only the owner's own words, quoted with where they were said, approve, the rest
 of the brief is a colleague's guidance, the lead asks the owner its own questions on its own
-question card rather than in a question file, and it writes its final report to the path. The lead settles no spec and gives no merge go on its own account: an approver's word is recorded as `approve ... --by owner`, as engineering-loop's lead.md says. A followed lead whose turn ends `USER NEEDED` with a question card open posts nothing, since
+question card rather than in a question file, and it writes its final report to the path. The lead settles no spec and gives no merge go on its own account: an approver's word is recorded as `approve ...`, as engineering-loop's lead.md says. A followed lead whose turn ends `USER NEEDED` with a question card open posts nothing, since
 the card already reaches the owner; with no card open it is reported as an `unasked` event, routed `act`, which
 tells the session that started it to put a question that spans projects to the owner on its own card, or else to
 send the lead back to its card. How it asks and where

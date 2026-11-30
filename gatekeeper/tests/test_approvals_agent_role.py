@@ -24,9 +24,9 @@ def _stub_pr(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 @pytest.mark.parametrize(
     "argv",
     [
-        ["approve", "merge", "7", "--head", HEAD, "--by", "owner"],
-        ["approve", "spec", "1", "--by", "owner"],
-        ["approve", "breakglass", "7", "--head", HEAD, "--by", "owner", "--reason", "flake"],
+        ["approve", "merge", "7", "--head", HEAD],
+        ["approve", "spec", "1"],
+        ["approve", "breakglass", "7", "--head", HEAD, "--reason", "flake"],
     ],
 )
 def test_approve_refuses_disallowed_agent_roles_and_records_nothing(
@@ -57,7 +57,7 @@ def test_approve_unchanged_when_agent_role_is_unset_or_allowed(
         monkeypatch.delenv("AGENT_ROLE", raising=False)
     else:
         monkeypatch.setenv("AGENT_ROLE", role)
-    code = approvals.main(["approve", "merge", "7", "--head", HEAD, "--by", "owner"])
+    code = approvals.main(["approve", "merge", "7", "--head", HEAD])
     capsys.readouterr()
     assert code == 0
     assert len(posted) == 1

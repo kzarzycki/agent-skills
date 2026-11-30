@@ -87,7 +87,7 @@ TRACKER, LOOP = Path("docs/agents/issue-tracker.md"), Path("docs/agents/loop.md"
 # the gatekeeper's policy, under `## Policy`; loop.md's `## Settings` block is read without it, deprecated
 POLICY = Path("docs/agents/gatekeeper.md")
 POINTS = ("spec", "plan")
-# the plain line atop the merge records `approve merge` writes, by `--by`, so a person reads off the PR whose go it is
+# the plain line atop the merge records `approve merge` writes, by the script, so a person reads off the PR whose go it is
 # (`By: owner` is the wire format of an approver's word, whoever the approver is)
 VOICED = {"owner": "Approved by the owner."}
 MERGE_LABEL = "approved:merge"
@@ -358,6 +358,13 @@ class Choice(tuple):
     name, mapped to the name it stands for)."""
 
     aliases: dict[str, str]  # set where a setting has some; read through getattr
+    removed: dict[str, str]  # a name that is gone, with what to write instead; read through getattr
+
+
+def removing(kind: Choice, **gone_names: str) -> Choice:
+    """`kind` refusing each of `gone_names` with the text it maps to, instead of the plain list of what is allowed."""
+    kind.removed = gone_names
+    return kind
 
 
 class Rows(Table):
@@ -379,11 +386,12 @@ SPEC_KINDS = ("bug", "follow-up", "sub-issue")
 # the levels the risk rating gives a change, lowest first (gatekeeper.md's `levels`: what each asks of the spec and
 # the merge); `low` is every change nothing raises
 LEVELS = ("low", "high", "critical")
-# what a level asks of the spec: `policy`, spec.auto decides; `owner`, the owner's record and `approved:spec`
-SPEC_ACTIONS = ("policy", "owner")
+# what a level asks of the spec: `policy`, spec.auto decides; `approval`, an explicit approval: the record and `approved:spec`
+OWNER_RENAMED = "rename `owner` to `approval` (an explicit approval by someone, never a bot)"
+SPEC_ACTIONS = ("policy", "approval")
 # what a level asks of the merge, weakest first: the gates alone; an approver's go on the head, or the
 # `approved:merge` label into a feature branch; an approver's go on the head alone, into any branch
-MERGE_ACTIONS = ("gates", "go", "owner")
+MERGE_ACTIONS = ("gates", "go", "approval")
 # `verifier.same_family`: the highest risk level (LEVELS) at which a same-family verdict may land; `never` lands none;
 # `when_unavailable` lands at any risk level only when the verdict's `Routes:` record shows every other-family route off
 # or unavailable at verifier start (#3132)
@@ -428,7 +436,11 @@ SCHEMA: dict[str, dict[str, Any]] = {
     # which verifier family may land a PR (#609, #3132): see same_family()
     "verifier": {"same_family": Choice(SAME_FAMILY_LIMITS)},
     "levels": {
-        level: {"spec": Choice(SPEC_ACTIONS), "merge": Choice(MERGE_ACTIONS), "rerun": bool}
+        level: {
+            "spec": removing(Choice(SPEC_ACTIONS), owner=OWNER_RENAMED),
+            "merge": removing(Choice(MERGE_ACTIONS), owner=OWNER_RENAMED),
+            "rerun": bool,
+        }
         for level in LEVELS
     },
     "incubating": {"append_paths": list, "waive": list},
@@ -643,6 +655,10 @@ def typed(section: dict[str, Any], schema: Any, name: str, file: str = "loop.md"
                 raise Refused(f"{file}'s {where} must be a section holding `{'`, `'.join(kind)}`")
             typed(value, kind, f"{name}.{key}", file)
         elif isinstance(kind, Choice):
+            if isinstance(value, str) and value in getattr(kind, "removed", {}):
+                raise Refused(
+                    f"{file}'s {where} is `{value}`, which is gone (#3181): {kind.removed[value]}"
+                )
             if not (
                 isinstance(value, str) and (value in kind or value in getattr(kind, "aliases", {}))
             ):
@@ -1365,7 +1381,7 @@ def critical(pull: dict[str, Any], loop: str | None) -> str | None:
     key, globs = critical_globs(loop)
     if not globs:
         return None
-    sole = levels(loop)["critical"]["merge"] == "owner"
+    sole = levels(loop)["critical"]["merge"] == "approval"
     files = touched(pull)
     if files is None:
         who = "an approver judges" if sole else "a person judges"
@@ -1388,14 +1404,14 @@ def levels(loop: str | None) -> dict[str, dict[str, Any]]:
     {policy, owner}; `rerun` false at every level (#2472): a repo opts in once it has a workflow that pushes the rerun record
     (#2240), since for a high-risk change a red the nightly finds is found too late."""
     high: dict[str, Any] = (
-        {"spec": "owner", "merge": "gates"}
+        {"spec": "approval", "merge": "gates"}
         if spec_auto(loop)
         else {"spec": "policy", "merge": "go"}
     )
     table: dict[str, dict[str, Any]] = {
         "low": {"spec": "policy", "merge": "gates", "rerun": False},
         "high": {**high, "rerun": False},
-        "critical": {"spec": "policy", "merge": "owner", "rerun": False},
+        "critical": {"spec": "policy", "merge": "approval", "rerun": False},
     }
     for level, actions in settings(loop).get("levels", {}).items():
         table[level] = {**table[level], **actions}
@@ -1440,10 +1456,10 @@ def terms(
 
 def merge_for(level: str, after: bool, table: dict[str, dict[str, str]]) -> str:
     """What a term at `level` asks of the merge (levels' `table`): the level's `merge`, but `go` for a term read only
-    after the spec was approved (`after`) where the level's `spec` is `owner` and its `merge` is `gates`, since the
+    after the spec was approved (`after`) where the level's `spec` is `approval` and its `merge` is `gates`, since the
     owner's spec approval, which stood in for the go, never saw that rating."""
     merge = table[level]["merge"]
-    if after and merge == "gates" and table[level]["spec"] == "owner":
+    if after and merge == "gates" and table[level]["spec"] == "approval":
         return "go"
     return merge
 
@@ -1526,16 +1542,16 @@ def rating(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None)
     if not found:
         merge = table["low"]["merge"]
         because = "nothing rates it above low"
-        if merge == "owner":
-            because += ", and `levels.low.merge` is `owner`"
+        if merge == "approval":
+            because += ", and `levels.low.merge` is `approval`"
         return Rated("low", None, merge, "low", because)
     level = max((term[0] for term in found), key=LEVELS.index)
     why = next(term[2] for term in found if term[0] == level)
     asked = [(merge_for(lvl, after, table), lvl, because) for lvl, after, because in found]
     merge = max((ask[0] for ask in asked), key=MERGE_ACTIONS.index)
     _, source, because = next(ask for ask in asked if ask[0] == merge)
-    if merge == "owner" and source != "critical":
-        because += f", and `levels.{source}.merge` is `owner`"
+    if merge == "approval" and source != "critical":
+        because += f", and `levels.{source}.merge` is `approval`"
     return Rated(level, why, merge, source, because)
 
 
@@ -1597,7 +1613,7 @@ def judged(pull: dict[str, Any], loop: str | None = None) -> str | None:
 def risk(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) -> str | None:
     """Why the change rates `high` or `critical` (terms), as the gate shows it with `risk:high` (flag) and as the
     verifier's tier rule reads it, or None: the first term but one the spec's own hold answered, a term read before the
-    spec (`after` false) at a level whose `spec` is `owner` and `merge` is `gates`, since there the owner approved the
+    spec (`after` false) at a level whose `spec` is `approval` and `merge` is `gates`, since there the owner approved the
     change before it was built, and the label, read back as a term after the spec, would ask for a go that approval
     already made needless. By default that is a risk rule's `labels`, `paths` and `always` under `spec.auto: true`."""
     table = levels(loop)
@@ -2550,7 +2566,7 @@ def approvals(
             f"{where} has no `Approved: {point}` record by an approver"
             + (
                 f" for its current text: its record names the {point}'s last edit, which GitHub's REST API can't"
-                f" date, so an approver approves it again (`approve {point} {node['number']} --by owner`) or the"
+                f" date, so an approver approves it again (`approve {point} {node['number']}`) or the"
                 " check runs where GraphQL answers"
                 if edited
                 else f" for its current {point}: an approver approves it again"
@@ -2666,22 +2682,22 @@ def credits(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None
 
 
 def spec_owned(pull: dict[str, Any], issue: dict[str, Any], loop: str | None) -> str | None:
-    """Why the spec's rating leaves it to the owner whatever `spec.auto` says, or None: a level whose `spec` is `owner`
+    """Why the spec's rating leaves it to the owner whatever `spec.auto` says, or None: a level whose `spec` is `approval`
     (levels) that the terms read before the build give it, a risk rule (ruled) on the labels of the issue and the PR
     and the files pushed so far for `high`, `risk.critical_paths` (critical) for `critical`, or `low` when neither
     holds, so a file the spec didn't foresee still reaches the owner. Only a level that asks it is judged. By default
     that is `high` under `spec.auto: true`."""
     table = levels(loop)
-    if table["high"]["spec"] == "owner" and (
+    if table["high"]["spec"] == "approval" and (
         why := ruled(names(issue) | names(pull), touched(pull), loop)
     ):
         return why
-    if table["critical"]["spec"] == "owner" and (why := critical(pull, loop)):
+    if table["critical"]["spec"] == "approval" and (why := critical(pull, loop)):
         return why
-    if table["low"]["spec"] != "owner":
+    if table["low"]["spec"] != "approval":
         return None
     raised = ruled(names(issue) | names(pull), touched(pull), loop) or critical(pull, loop)
-    return None if raised else "nothing rates it above low, and `levels.low.spec` is `owner`"
+    return None if raised else "nothing rates it above low, and `levels.low.spec` is `approval`"
 
 
 def spec_hold(pull: dict[str, Any], issue: dict[str, Any], loop: str | None) -> str | None:
@@ -4523,10 +4539,10 @@ def owner_waits(
     loop: str | None,
     pushed: Callable[[dict[str, Any]], str | None] | None = None,
 ) -> list[str]:
-    """A line while the change's rating asks a go of its merge (rating: `go` or `owner`) and no go is on the head
+    """A line while the change's rating asks a go of its merge (rating: `go` or `approval`) and no go is on the head
     (owned): an approver's. Into the default branch only such a head-pinned go counts, since a label there is no go;
     into a feature branch the `approved:merge` label, added by an approver after the head's push, counts too.
-    `pushed(pull)` is when the head was pushed (default: GitHub's repository activity). A rating that asks `owner`, by
+    `pushed(pull)` is when the head was pushed (default: GitHub's repository activity). A rating that asks `approval`, by
     default a path `risk.critical_paths` names, takes an approver's go on the head, into any branch, and no label.
     """
     where, found = f"PR #{pull['number']}", []
@@ -4534,11 +4550,11 @@ def owner_waits(
     if rated.merge == "gates":
         return found
     why = rated.because
-    carry, sole = carried_go(pull, loop), why if rated.merge == "owner" else None
+    carry, sole = carried_go(pull, loop), why if rated.merge == "approval" else None
     by = carry[0] if isinstance(carry, tuple) else None
     if by == "owner" or by and not sole:
         return found
-    command = f"`approve merge {pull['number']} --head {pull['headRefOid']} --by owner`"
+    command = f"`approve merge {pull['number']} --head {pull['headRefOid']}`"
     if sole:
         # no label, into any branch: the path takes an approver's go on the head alone
         return [
@@ -5013,7 +5029,7 @@ def standing(pull: dict[str, Any], loop: str | None) -> Standing:
     """The owner's break-glass on the PR's head (section 1 and the refusals of section 5 that need no run): the newest
     `breakglass` status by a person (is_approver) is green, the record names the head with `By: owner` in the
     approver's own comment, it has not lapsed, and the proof comment still hashes to what it pins. Any other login's
-    status, record or `--by` counts for nothing and is named."""
+    status or record counts for nothing and is named."""
     head, where = pull["headRefOid"], f"PR #{pull['number']}"
     found = [
         (note, record)
@@ -6221,7 +6237,7 @@ def adopting(issues: list[dict[str, Any]], loop: str | None, record: bool) -> li
                     if "lastEditedAt" in holder
                     else f"#{number}: the approver's `{name}` can't be dated after the {point}'s last edit, since GitHub's"
                     f" REST API gives no edit time and the {point} changed at {last_change(holder)}, after it: an approver"
-                    f" records it with `approve {point} {number} --by owner`, or the check runs where GraphQL answers"
+                    f" records it with `approve {point} {number}`, or the check runs where GraphQL answers"
                 )
                 continue
             if not record:
@@ -15512,13 +15528,15 @@ def main(argv: list[str]) -> int:
     ).add_subparsers(dest="kind", required=True)
     approving = records.add_parser(
         "approval",
-        help="Record a person's approval of a spec, plan, merge or breakglass (`--by owner`: their word).",
-        description="Record an approval of a spec, plan or merge. An agent never approves on its own judgment: --by owner records a person's word (the label is the approval). Merge approvals name the head with --head; --withdraw takes one back. `breakglass` needs --head, plus --reason unless --withdraw (see breakglass.md).",
+        help="Record a person's approval of a spec, plan, merge or breakglass (their word, whoever gives it).",
+        description="Record an approval of a spec, plan or merge. An agent never approves on its own judgment: the record is a person's word (the label is the approval). Merge approvals name the head with --head; --withdraw takes one back. `breakglass` needs --head, plus --reason unless --withdraw (see breakglass.md).",
     )
     approving.add_argument("point", choices=(*POINTS, "merge", BREAKGLASS))
     approving.add_argument("number", type=int)
     # an agent never approves: a record is a person's word, written as `By: owner`
-    approving.add_argument("--by", choices=("owner",), required=True)
+    # gone (#3181): the record is always written the same (`By: owner` stays its wire format); a script still passing it
+    # is refused, naming the fix
+    approving.add_argument("--by", help=argparse.SUPPRESS)
     # merge only: the head the approver was shown, and their go taken back
     approving.add_argument("--head")
     approving.add_argument("--withdraw", action="store_true")
@@ -15808,6 +15826,11 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
             args.pr, args.head, args.failed_run, args.rerun, args.smoke, args.earlier
         )
     if args.command == "approve":
+        if args.by is not None:
+            raise Refused(
+                f"approve no longer takes `--by {args.by}` (#3181): drop it, since the record is written the same"
+                " whoever gives it, and an approval by a bot counts for nothing"
+            )
         role = os.environ.get(AGENT_ROLE_ENV, "").strip()
         if role.lower() in APPROVE_REFUSED_ROLES:
             raise Refused(
