@@ -237,6 +237,20 @@ def test_hosts_orchestration_is_optional_and_checked(tmp_path, monkeypatch):
     assert set(e.value.keys) == {"hosts.orchestration"}
 
 
+def test_direct_idle_minutes_schema(tmp_path, monkeypatch):
+    monkeypatch.delenv(cv.ENV_VAR, raising=False)
+    assert cv.load(home=tmp_path).get("direct_idle_minutes") == 10
+    _write(tmp_path, "direct_idle_minutes: 0\n")
+    assert cv.load(home=tmp_path).get("direct_idle_minutes") == 0
+    _write(tmp_path, "direct_idle_minutes: 15.5\n")
+    assert cv.load(home=tmp_path).get("direct_idle_minutes") == 15.5
+    for bad in ("-1", "true", "ten"):
+        _write(tmp_path, f"direct_idle_minutes: {bad}\n")
+        with pytest.raises(cv.ValuesError) as e:
+            cv.load(home=tmp_path)
+        assert set(e.value.keys) == {"direct_idle_minutes"}
+
+
 DROPPED = [
     *("hosts." + k for k in ("cloud_bridge", "no_local_loop", "memory_floor")),
     "decisions.cos_line",
