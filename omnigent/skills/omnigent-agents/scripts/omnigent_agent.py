@@ -2185,6 +2185,18 @@ SLIM = "?include_items=false&include_usage=false"
 EXPIRES_MINUTES = 30
 
 
+def mcp_registry_services_for(services: Iterable[str] | None = None) -> list[str]:
+    """Merge comma-separated ``OMNIGENT_MCP_REGISTRY_SERVICES`` and ``--mcp-registry-service`` values,
+    stripping whitespace and deduplicating in order."""
+    raw: list[str] = []
+    if env := os.environ.get("OMNIGENT_MCP_REGISTRY_SERVICES", ""):
+        raw.extend(env.split(","))
+    if services:
+        for item in services:
+            raw.extend(item.split(","))
+    return list(dict.fromkeys(s for s in (x.strip() for x in raw) if s))
+
+
 class Omnigent:
     def __init__(self, named: str = "") -> None:
         text = CONFIG.read_text()
@@ -2438,6 +2450,7 @@ class Omnigent:
         role: str | None = None,
         effort: str | None = None,
         pr: str = "",
+        mcp_registry_services: Iterable[str] | None = None,
     ) -> str:
         body: dict[str, object] = {
             "agent_id": self.agent_id(agent),
@@ -2495,6 +2508,8 @@ class Omnigent:
             # The server's own field: it answers the VM's tool requests itself under bypass, since
             # the VM starts in its default stance whatever it is launched with (#987).
             body["permission_mode"] = cloud_mode
+        if resolved_services := mcp_registry_services_for(mcp_registry_services):
+            body["mcp_registry_services"] = resolved_services
         # The loop role, which Omnigent's usage metrics split spend by: a role file's name (or a
         # label-only role such as `land`); and the PR a verifier reviews (`owner/repo#N`), so its
         # spend groups by PR as a worker's does (#945).
@@ -6072,6 +6087,7 @@ def start(
     keep: bool = False,
     registered: Callable[[str, bool], None] | None = None,
     manager: bool = False,
+    mcp_registry_services: Iterable[str] | None = None,
 ) -> tuple[str, list[str]]:
     """Return the confirmed session id and any abandoned sessions whose finish failed. A top-level
     lead subscribes its starter's root session (``subscriber`` when given) unless ``subscribe`` is false: a
@@ -6340,6 +6356,7 @@ def start(
                         role,
                         effort,
                         label,
+                        mcp_registry_services,
                     ),
                     None,
                 )
@@ -14384,6 +14401,14 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             help="with --top-level and a registry, mark the lead as driven by the owner in its own"
             " session at launch, as the direct command does afterwards",
         )
+        p.add_argument(
+            "--mcp-registry-service",
+            action="append",
+            default=[],
+            metavar="NAME",
+            help="registered MCP gateway service to attach to the session (repeatable;"
+            " also reads comma-separated $OMNIGENT_MCP_REGISTRY_SERVICES)",
+        )
     p = sub.add_parser("send")
     p.add_argument("session")
     p.add_argument("brief", help="the answer or follow-up: a file, or the text itself")
@@ -15709,6 +15734,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     keep=bool(args.keep),
                     registered=line_for,
                     manager=is_manager(args.role, args.leads),
+                    mcp_registry_services=args.mcp_registry_service,
                 )
             except Fail as e:
                 if verifier and (failure := classify_route_failure(str(e))):

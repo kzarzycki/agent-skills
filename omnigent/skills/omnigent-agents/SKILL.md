@@ -116,6 +116,10 @@ Claude level (claude-native or claude-cloud) outside `low` to `max`, and a Codex
 list doesn't name (Codex launches that one as another level). A Codex model whose row names no
 levels passes unchecked.
 
+**MCP registry services.** `--mcp-registry-service NAME` (repeatable) and comma-separated
+`OMNIGENT_MCP_REGISTRY_SERVICES` attach registered MCP gateway services to a started session
+(`mcp_registry_services` in `POST /v1/sessions`, merged and deduplicated; omitted when empty).
+
 **Lean children.** A Claude child started with `--role` naming `worker.md` or `verifier.md`
 gets only the built-in tools those roles call (`LEAN_TOOLS`: Bash, Read, Edit, Write, Agent,
 Skill, ToolSearch, WebFetch, WebSearch) and none of the user's or project's MCP servers
