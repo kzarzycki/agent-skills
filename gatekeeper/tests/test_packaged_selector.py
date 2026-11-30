@@ -129,7 +129,7 @@ def test_an_installed_copy_reads_its_rules_from_the_repos_gatekeeper_md(consumer
         consumer,
         {
             "docs/agents/gatekeeper.md": policy(
-                "  test_roots: [lib/tests]\n  build_inputs: [lib/app.py]\n"
+                "  test_roots: [lib/tests]\n  build_inputs: [lib/*.py]\n"
                 "  sweeps: [tests/test_*.py]\n"
             )
         },
@@ -145,7 +145,7 @@ def test_an_installed_copy_reads_its_rules_from_the_repos_gatekeeper_md(consumer
     change(consumer, "lib/app.py", "x = 2\n")
     assert select_in(consumer).stdout.split() == [
         "lib/tests"
-    ]  # the declared build input: the declared root
+    ]  # a declared build input glob: the declared root
 
 
 def test_a_repo_with_no_select_rules_gets_the_defaults(consumer: Path) -> None:
@@ -253,3 +253,39 @@ def test_a_doc_tests_row_runs_its_tests_for_prose_it_matches(tmp_path, monkeypat
     monkeypatch.setattr(a, "MAP", tmp_path / ".no-map")
     assert a.targets(["guide/intro.md"]) == ["tests/test_copy.py"]
     assert a.targets(["other/intro.md"]) == []
+
+
+def test_a_python_without_tomllib_selects_the_whole_suite_for_a_lockfile(
+    consumer, monkeypatch
+) -> None:
+    """Before Python 3.11 the floor can't read `uv.lock`, so it can't tell which tests import a moved package; nor
+    pyproject.toml's `testpaths`, so the root is `tests`."""
+    change(consumer, "uv.lock", "version = 1\n# moved\n")
+    monkeypatch.setattr(a, "tomllib", None)
+    assert a.targets(["uv.lock"], "main", build_inputs="floor") == ["tests"]
+
+
+def test_a_python_without_packages_distributions_knows_no_import_name(monkeypatch) -> None:
+    """Before Python 3.10 there is no map of modules to distributions: no name is known, so the floor runs the suite."""
+    monkeypatch.delattr(a.importlib.metadata, "packages_distributions")
+    assert a.import_names("pyyaml") == set()
+
+
+@pytest.mark.parametrize("name", ["affected_tests.py", "cross_change_tests.py"])
+def test_a_script_loaded_by_path_finds_its_siblings(tmp_path, name) -> None:
+    """A caller that loads the script by its path, with its folder on no import path, still reaches the gatekeeper
+    and the selector beside it."""
+    (tmp_path / "docs/agents").mkdir(parents=True)
+    (tmp_path / "docs/agents/gatekeeper.md").write_text(policy("  test_roots: [checks]\n"))
+    code = (
+        "import importlib.util, sys\n"
+        f"spec = importlib.util.spec_from_file_location('loaded', {str(SKILL / 'scripts' / name)!r})\n"
+        "module = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(module)\n"
+        "rules = (module.a if hasattr(module, 'a') else module).rules\n"
+        "print(rules().roots)\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True, check=False
+    )
+    assert (done.returncode, done.stdout.strip()) == (0, "['checks']"), done.stderr
