@@ -154,7 +154,7 @@ Every proof held: exit 0. Before the PR exists, `check build` judges the issue `
 number no PR has), else the one
 the branch's name starts a segment with (`loop/329-fix`), the same way, and claims nothing; with neither it exits 1,
 since a build needs an approved spec. `check merge` with no PR yet: exit 0.
-With `opt_out: true` in gatekeeper.md, a person may keep their PRs out of the loop: `check merge` on a PR that
+With `required: false` in gatekeeper.md, a person may keep their PRs out of the loop: `check merge` on a PR that
 left no loop trail (no verifier review, no `Approved: spec` record or `approved:spec` on an issue it links, no
 `Reverts #<n>` line, not an exempt bot PR) prints that it is outside the loop, naming the proofs it lacks, and exits 1, as `land` does for the same PR (one rule, `outside`): `land`
 never takes it into a batch, and named, prints the same line and exits 1, so the loop never merges it and its author merges it their usual way. Risk rules and `risk:high` hold no such PR. `check build` is
@@ -194,7 +194,7 @@ grows. While the previous version's lock `refs/loop/landing` is on `origin` (rea
 (exit 3), so a host still on that version and this one never land at once; one older than 2 hours is stale, passed
 over and left in place. The base is fetched once the lock is taken, so the batch starts from the base as it is then.
 2. The candidates, oldest PR first, are every open PR into the base from this repository, not a draft, that holds every
-proof of `check merge` but its CI wait, is not outside the loop (`opt_out`, below), has the owner's go where it is high
+proof of `check merge` but its CI wait, is not outside the loop (`required`, below), has the owner's go where it is high
 risk, and has the checks the base requires on GitHub (`required_checks`, but `loop:approvals`, which is check merge's
 own output) green on its head. With loop.md's `head_proof`, the head also carries its head proof (below), else it is no candidate and `land`
 names the command that records it. `land <pr>` on a draft marks it ready, never on a missing proof, since ready starts CI, and does so before it
@@ -569,7 +569,7 @@ running this counts as a writer, by its own permissions on the repo.
 
 The policy block (policy.md beside SKILL.md has every key), YAML, holds the owner's standing policy, checked against SCHEMA: a
 section or key it doesn't know or a value of the wrong type is refused, naming the key, and so is a file without
-the block. `loop` holds `cap`, `opt_out`, `gate`, `local_ci_env`, `owner`, `machine_exit`,
+the block. `loop` holds `cap`, `required`, `gate`, `local_ci_env`, `owner`, `machine_exit`,
 `short_seconds` (mutate.py's), `pre_land` and `head_proof`; `mutate` holds `inconclusive_exit` (mutate.py's); `spec` holds `auto`; `levels` holds `low`,
 `high` and `critical`, each with `spec` and `merge` (above), and `rerun`, whether `check merge` and `land` need an
 independent rerun of the head's selection on its tree (default false at every level: a repo turns it on once a workflow pushes the rerun record): a

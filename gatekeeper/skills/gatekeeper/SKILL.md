@@ -64,7 +64,7 @@ Planning > Issue fields > New field, name `Session`, type Text), and exits as it
   group, and provides the shared process-group wait/stop logic that `gatekeeper.py`'s `run_heavy()`
   uses to hold a heavy slot until the job's whole process group and tracked descendants have exited.
 - [policy.md](policy.md): every policy key, its type and default, the rules the policy
-  states, the batching queue, carry-over of a merge of main, the opt-out, and
+  states, the batching queue, carry-over of a merge of main, `loop.required: false`, and
   issue-tracker.md's settings block. Read it when writing or changing a project's policy, or
   when a refusal names a key.
 - [verbs.md](verbs.md): each verb's full usage line and what it checks, writes and refuses (what `gatekeeper.py`'s module

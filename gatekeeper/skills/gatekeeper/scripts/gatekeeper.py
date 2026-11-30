@@ -391,7 +391,7 @@ SAME_FAMILY_LIMITS = ("never", "low", "high", "when_unavailable")
 SCHEMA: dict[str, dict[str, Any]] = {
     "loop": {
         "cap": int,
-        "opt_out": bool,
+        "required": bool,
         "local_ci_env": list,
         "gate": str,
         "gate_steps": Rows(
@@ -800,6 +800,8 @@ GONE = {
         "owner": APPROVERS_WHY,
         "delegate": APPROVERS_WHY,
         "delegate_spec": APPROVERS_WHY,
+        "opt_out": "it is `loop.required`, inverted: write `required: false` where a person may work outside the loop"
+        " (`required: true`, the default, holds a PR with no loop trail)",
     },
     "carry_over_main": {
         "": "a merge of the base into a PR head carries its verdict only when it adds nothing (same tree, or a clean merge"
@@ -811,6 +813,7 @@ GONE = {
 # the issue that removed a key of GONE, where it isn't #654
 GONE_ISSUES = {
     ("land", "where"): 3133,
+    ("loop", "opt_out"): 3183,
     ("loop", "owner"): 3181,
     ("loop", "delegate"): 3181,
     ("loop", "delegate_spec"): 3181,
@@ -4012,7 +4015,8 @@ def waits(
 
 
 def opted_out(loop: str | None) -> bool:
-    return settings(loop).get("opt_out", False)
+    """Whether the policy sets `loop.required: false`: a PR with no loop trail may pass (the default holds it)."""
+    return settings(loop).get("required", True) is False
 
 
 # the variable Claude Code sets to `true` in a cloud session's VM, where the checkout's signing key is the session's own
@@ -4272,7 +4276,7 @@ def signed_squash(pull: dict[str, Any], signers: Path, onto: tuple[str, str] | N
 
 
 def outside(pull: dict[str, Any], loop: str | None) -> str | None:
-    """Why the PR is outside the loop, or None when it left a loop trail or gatekeeper.md lacks `opt_out: true`. A trail
+    """Why the PR is outside the loop, or None when it left a loop trail or gatekeeper.md lacks `required: false`. A trail
     is a verifier review (passes), an `Approved: spec` record or `approved:spec` on an issue it links, a `Reverts #<n>`
     line, or a bot PR gatekeeper.md exempts. A spec a policy covers is no trail: under `spec.auto: true` every issue is covered,
     so a person who opted out could never link one."""
@@ -4287,7 +4291,7 @@ def outside(pull: dict[str, Any], loop: str | None) -> str | None:
         if READY in names(issue) or records(issue, "spec"):
             return None
     return (
-        f"PR #{pull['number']} is outside the loop ({source(loop)} `opt_out: true`, no verifier review, spec approval,"
+        f"PR #{pull['number']} is outside the loop ({source(loop)} `required: false`, no verifier review, spec approval,"
         " revert or bot exemption): land refuses it, and its author merges it"
     )
 

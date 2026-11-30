@@ -765,8 +765,8 @@ EXAMPLE = "## Example\n\n```yaml\nloop:\n  cap: 5\n```\n\n"
 
 def test_a_yaml_example_outside_settings_is_never_read_as_the_settings() -> None:
     """Only the block under `## Settings` is read: an example in the prose neither replaces nor stands in for it."""
-    document = EXAMPLE + loop_md("loop:\n  opt_out: true\nrisk:\n  always: true\n")
-    assert approvals.settings(document)["opt_out"] is True
+    document = EXAMPLE + loop_md("loop:\n  required: false\nrisk:\n  always: true\n")
+    assert approvals.settings(document)["required"] is False
     assert approvals.ruled(set(), [], document) == "it matches a risk rule (always)"
     with pytest.raises(approvals.Refused, match="loop.md has no ```yaml settings block"):
         approvals.settings("## Approvals\n\n- risk: always\n\n" + EXAMPLE)
@@ -3707,9 +3707,11 @@ def test_a_low_risk_pr_carrying_approved_merge_is_a_candidate_like_any_other(
     assert lands["merged"]() == ["7"]
 
 
-def test_a_pr_with_no_loop_trail_is_never_a_candidate_under_opt_out(lands: dict[str, Any]) -> None:
+def test_a_pr_with_no_loop_trail_is_never_a_candidate_under_required_false(
+    lands: dict[str, Any],
+) -> None:
     (lands["work"] / "docs" / "agents" / "loop.md").write_text(
-        add(GITHUB_RULE, "loop", "opt_out: true\n")
+        add(GITHUB_RULE, "loop", "required: false\n")
     )
     lands["open"](7, {"7.txt": "7\n"}, reviews=())
     lands["pulls"][7]["closingIssuesReferences"]["nodes"] = [specced(1, "kind:bug")]
@@ -4633,6 +4635,17 @@ def test_a_policy_naming_a_removed_setting_is_refused_naming_it(
         approvals.settings(add(LOOP, section, setting))
 
 
+def test_a_policy_with_opt_out_is_refused_naming_required() -> None:
+    """#3183: `loop.opt_out` is renamed `loop.required`, inverted, with no deprecation period."""
+    with pytest.raises(
+        approvals.Refused, match=r"`loop.opt_out` is gone \(#3183\).*`required: false`"
+    ):
+        approvals.settings(add(LOOP, "loop", "opt_out: true\n"))
+    assert approvals.opted_out(add(LOOP, "loop", "required: false\n")) is True
+    assert approvals.opted_out(add(LOOP, "loop", "required: true\n")) is False
+    assert approvals.opted_out(LOOP) is False  # the default holds a PR with no loop trail
+
+
 def test_a_diff_setting_that_hides_paths_does_not_let_an_edited_merge_carry(
     carrying: Callable[..., dict[str, str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4974,11 +4987,11 @@ def test_a_batch_squash_lands_the_gated_tree_on_the_commit_before_it(
     )
 
 
-# --- opt-out: a person keeps their PR out of the loop ---
+# --- required: false: a person keeps their PR out of the loop ---
 
-OPTED = add(LOOP, "loop", "opt_out: true\n")
+OPTED = add(LOOP, "loop", "required: false\n")
 OUTSIDE = (
-    "PR #7 is outside the loop (loop.md `opt_out: true`, no verifier review, spec approval,"
+    "PR #7 is outside the loop (loop.md `required: false`, no verifier review, spec approval,"
     " revert or bot exemption): land refuses it, and its author merges it"
 )
 
@@ -5510,7 +5523,7 @@ def gate(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, list[str]
     return code, capsys.readouterr().out.splitlines()
 
 
-def test_a_pr_with_no_loop_trail_is_outside_the_loop_where_opt_out_is_allowed(
+def test_a_pr_with_no_loop_trail_is_outside_the_loop_where_required_is_false(
     landing: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
     Path("docs/agents/loop.md").write_text(OPTED)
@@ -5552,7 +5565,7 @@ def test_any_loop_trail_keeps_the_pr_in_the_loop(landing: dict[str, Any], trail:
 def test_an_exempt_bot_pr_keeps_its_trail() -> None:
     pr = {**pull(files=("uv.lock",)), "author": {"__typename": "Bot", "login": "dependabot"}}
     pr["authored"] = {"nodes": [authored("dependabot[bot]")]}
-    assert approvals.outside(pr, add(BOTS, "loop", "opt_out: true\n")) is None
+    assert approvals.outside(pr, add(BOTS, "loop", "required: false\n")) is None
     assert approvals.outside(pr, OPTED) is not None  # no `bot` entry: a person's PR like any other
 
 
