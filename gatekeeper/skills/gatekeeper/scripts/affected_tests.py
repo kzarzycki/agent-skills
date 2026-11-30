@@ -116,17 +116,42 @@ def testpaths() -> list[str]:
     return ["tests"]
 
 
+def root_path(root: str) -> str:
+    """A test root as git names the paths under it: `./tests` and `tests/` are `tests`; `.` is the repo's root."""
+    return os.path.normpath(root).replace(os.sep, "/")
+
+
+def under(path: str, root: str) -> bool:
+    """Whether `path` (as git names it) is `root` or below it; everything is below the root `.`."""
+    return root == "." or path == root or path.startswith(f"{root}/")
+
+
 def rules() -> Rules:
     """The selection's rules: gatekeeper.md's `select` keys where set, else the defaults the module docstring names."""
     select = select_block()
     return Rules(
-        roots=list(select.get("test_roots") or testpaths()),
+        roots=list(dict.fromkeys(root_path(r) for r in (select.get("test_roots") or testpaths()))),
         build_inputs=list(select.get("build_inputs", DEFAULT_BUILD_INPUTS)),
         non_product=list(dict.fromkeys([*DEFAULT_NON_PRODUCT, *select.get("non_product", [])])),
         sweeps=list(select.get("sweeps", [])),
         doc_tests=list(select.get("doc_tests", [])),
         in_queue=select.get("build_inputs_in_queue", "floor"),
     )
+
+
+# the directories pytest's default `norecursedirs` never collects from, matched against each directory below a root
+NORECURSE = (".*", "*.egg", "_darcs", "build", "CVS", "dist", "node_modules", "venv", "{arch}")
+
+
+def test_files(roots: list[str]) -> list[Path]:
+    """The `test_*.py` files under the roots, each once, in a directory pytest collects from (NORECURSE)."""
+    found: dict[Path, None] = {}
+    for root in roots:
+        for path in sorted(Path(root).rglob("test_*.py")):
+            folders = path.relative_to(root).parts[:-1]
+            if not any(fnmatch.fnmatch(part, skip) for part in folders for skip in NORECURSE):
+                found.setdefault(path)
+    return list(found)
 
 
 def sweep_files(globs: list[str]) -> list[str]:
@@ -257,9 +282,9 @@ def home_tests(path: str, tests: list[Path], roots: list[str]) -> tuple[str, lis
     parts = Path(path).parts[:-1]
     for depth in range(len(parts), -1, -1):
         here = "/".join(parts[:depth])
-        for root in (f"{here}/tests" if here else "tests", here):
-            under = root and any(root == r or root.startswith(f"{r}/") for r in roots)
-            if under and (found := [str(t) for t in tests if t.as_posix().startswith(f"{root}/")]):
+        for root in (f"{here}/tests" if here else "tests", here or "."):
+            inside = root and any(under(root, r) for r in roots)
+            if inside and (found := [str(t) for t in tests if under(t.as_posix(), root)]):
                 return root, found
     return "", []
 
@@ -424,12 +449,7 @@ def targets(
         return list(r.roots)
     lock_moved = "uv.lock" in inputs
     files = [f for f in files if f not in inputs]
-    tests = [
-        p
-        for root in r.roots
-        for p in sorted(Path(root).rglob("test_*.py"))
-        if "/e2e/" not in p.as_posix()
-    ]
+    tests = [p for p in test_files(r.roots) if "/e2e/" not in p.as_posix()]
     sources = {t: t.read_text(errors="ignore") for t in tests}
     picked: set[str] = set()
     product = False  # a changed path some test can fail on: only a change with none selects zero
@@ -459,16 +479,16 @@ def targets(
             path.name.startswith("test_")
             and path.suffix == ".py"
             and path.exists()
-            and f.startswith(tuple(f"{root}/" for root in r.roots))
+            and any(under(f, root) for root in r.roots)
         ):  # a test file under a suite root; `tools/test_map_plugin.py` is a plugin, which the name match covers
             picked.add(f)
             product = True
             say(f"{f}: a changed test")
         elif path.name == "conftest.py":  # a nested one: the root's is a build input
             here = path.parent.as_posix()
-            under = [str(t) for t in tests if t.as_posix().startswith(f"{here}/")]
-            say(f"{f}: test setup: the {len(under)} test files under {here}")
-            picked.update(under)
+            setup = [str(t) for t in tests if under(t.as_posix(), here)]
+            say(f"{f}: test setup: the {len(setup)} test files under {here}")
+            picked.update(setup)
             product = True
         elif non_product(f, r.non_product):
             named = (
