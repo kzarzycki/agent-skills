@@ -257,14 +257,34 @@ def validate_release_candidate(package_root: Path, tag: str) -> None:
         ["diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "HEAD"],
         cwd=repository,
     ).splitlines()
-    # One release commit may cut several packages (#1861), as long as every manifest it changes is released on it:
-    # each package keeps its own tag, which consumers pin, so a manifest change with no tag here is a version no
-    # release names.
+    # Lockstep release (#3156): every released package (directory with `apm.yml` and `changelog.d/`) must share the
+    # same version and be tagged on this commit, and any other changed package manifest must be tagged on it too.
     tagged = set(_git_output(["tag", "--points-at", "HEAD"], cwd=repository).split())
+    drifted = []
     untagged = []
+    released_packages = sorted(
+        path
+        for path in repository.iterdir()
+        if (path / "changelog.d").is_dir() and (path / "apm.yml").is_file()
+    )
+    for other in released_packages:
+        other_version = package_version(other)
+        if other_version != tag_version:
+            drifted.append(f"{other.name} ({other_version} != {tag_version})")
+            continue
+        if other.name == package.name:
+            continue
+        released = f"{other.name}-v{tag_version}"
+        if released not in tagged and f"{released}-next" not in tagged:
+            untagged.append(f"{other.name}/apm.yml ({released} is not tagged on this commit)")
+    if drifted:
+        raise ConfigurationError(
+            "release commit is not in lockstep across packages: " + ", ".join(drifted)
+        )
+    checked_names = {other.name for other in released_packages} | {package.name}
     for path in sorted(changed):
         name = released_package_of(repository, path)
-        if name is None or name == package.name:
+        if name is None or name in checked_names:
             continue
         version = package_version(repository / name)
         released = f"{name}-v{version}"
