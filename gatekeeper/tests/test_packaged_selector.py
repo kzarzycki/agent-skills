@@ -590,9 +590,10 @@ def collected(root: Path, *args: str) -> set[str]:
 
 
 @pytest.mark.parametrize("case", list(COLLECTION))
-def test_the_selector_collects_the_test_files_pytest_collects(tmp_path, case) -> None:
-    """A differential check against pytest itself: for a root build input the selector's roots collect what pytest
-    collects, and a nested conftest selects exactly the files pytest collects under its directory."""
+def test_the_selector_collects_the_test_files_pytest_collects(tmp_path, monkeypatch, case) -> None:
+    """A differential check against pytest itself: the selector's test files are the files pytest collects, for a
+    root build input its roots collect what pytest collects, and a nested conftest selects exactly the files pytest
+    collects under its directory."""
     config, tests, nested = COLLECTION[case]
     files = {name: "def test_x(): assert True\n" for name in tests}
     files.update({"pytest.ini": f"[pytest]\n{config.replace('{root}', str(tmp_path))}\n"})
@@ -600,6 +601,8 @@ def test_the_selector_collects_the_test_files_pytest_collects(tmp_path, case) ->
     files.update({"conda/conda-meta/history": ""})
     everything = collected(tmp_path_with(tmp_path, files))
     assert everything, "the fixture collects something"
+    monkeypatch.chdir(tmp_path)
+    assert {path.as_posix() for path in a.test_files(a.rules())} == everything
     whole = probe_again(tmp_path, "conftest.py")
     assert collected(tmp_path, *whole) == everything
     under_nested = {f for f in everything if f.startswith(f"{nested}/")}
