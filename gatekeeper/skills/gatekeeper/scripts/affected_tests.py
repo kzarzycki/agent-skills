@@ -73,7 +73,7 @@ class Rules(NamedTuple):
     sweeps: list[str]
     doc_tests: list[dict[str, Any]]
     in_queue: str
-    exclude: list[str] = []
+    exclude: list[str]
 
 
 def select_block() -> dict[str, Any]:
@@ -461,7 +461,9 @@ def targets(
     lock_moved = "uv.lock" in inputs
     files = [f for f in files if f not in inputs]
     tests = [
-        p for p in test_files(r.roots) if not any(fnmatch.fnmatch(p.as_posix(), g) for g in r.exclude)
+        p
+        for p in test_files(r.roots)
+        if not any(fnmatch.fnmatch(p.as_posix(), g) for g in r.exclude)
     ]
     sources = {t: t.read_text(errors="ignore") for t in tests}
     picked: set[str] = set()
@@ -522,7 +524,9 @@ def targets(
                 say(f"{f}: select.doc_tests: {' '.join(row['tests'])}")
             if not (rows or by_path or r.sweeps):  # no rule reads it: as a file no test names
                 home, found = home_tests(f, tests, r.roots)
-                say(f"{f}: no sweep, doc_tests row or test reads it: the {len(found)} test files under {home}")
+                say(
+                    f"{f}: no sweep, doc_tests row or test reads it: the {len(found)} test files under {home}"
+                )
                 picked.update(found)
         else:
             product = True
