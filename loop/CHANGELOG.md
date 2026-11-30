@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.1 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.0 - 2026-11-30
 
 - engineering-loop: the lead's guide documents `land.needs` in place of `land.where` and placement by `gatekeeper.py match-hosts`, so a repo declares what a step needs and the launcher picks the host (#3133).
