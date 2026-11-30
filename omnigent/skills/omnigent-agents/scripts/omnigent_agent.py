@@ -3197,7 +3197,7 @@ def helper_flags(helper: dict[str, tuple[Any, str]]) -> list[str]:
     ]
 
 
-def issue_labels(brief: str, workspace: str, local: bool) -> list[str]:
+def brief_issue_labels(brief: str, workspace: str, local: bool) -> list[str]:
     """The label names of the issues `brief` names (`#N` or an issue URL); one that can't be read says nothing."""
     names: list[str] = []
     refs = re.findall(r"github\.com/([\w.-]+/[\w.-]+)/issues/(\d+)|(?<![\w/])#(\d+)", brief)
@@ -3254,7 +3254,7 @@ def job_attributes(
         return {"risk": found[1] if found else None}
     if role not in ("lead", "worker"):
         return {}
-    names = issue_labels(brief, workspace, local)
+    names = brief_issue_labels(brief, workspace, local)
     if role == "lead":
         sizes = [n[5:] for n in names if n[5:] in SIZES and n.startswith("size:")]
         return {"size": max(sizes, key=SIZES.index) if sizes else None}
