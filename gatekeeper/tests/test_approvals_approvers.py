@@ -154,6 +154,9 @@ def test_the_adapter_reads_a_teams_members_page_by_page_and_keeps_the_answer(
     assert approvals.github.team_members("acme/core") == ["alice", "bob"]
     [call] = calls
     assert call[:3] == ("api", "--paginate", "orgs/acme/teams/core/members?per_page=100")
+    assert (
+        'select(.type == "User")' in call[call.index("--jq") + 1]
+    )  # a bot member never counts through a team
     assert "-X" not in call
     approvals.github.forget()
 
@@ -443,3 +446,15 @@ def test_the_adapter_reads_a_collaborators_permission_and_whether_it_is_a_human(
     assert approvals.github.collaborator_permission("ghost") == ("none", True)
     assert approvals.github.collaborator_permission("locked") is None
     approvals.github.forget()
+
+
+def test_a_label_event_that_names_no_actor_counts_only_where_none_are_listed(
+    forge: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(approvals, "head_pushed", lambda _pull: "2026-10-01T10:00:00Z")
+    pr = pull(labels=("risk:high", "approved:merge"))
+    pr["baseRefName"] = "stream"
+    pr["timelineItems"]["nodes"] = [{"createdAt": LABELED, "label": {"name": "approved:merge"}}]
+    assert approvals.owner_waits(pr, [], LOOP) == []
+    [named] = approvals.owner_waits(pr, [], LIST)
+    assert "was added by someone GitHub doesn't name, who is not an approver" in named
