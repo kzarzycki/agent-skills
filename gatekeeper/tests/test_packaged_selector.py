@@ -197,20 +197,25 @@ def test_a_repo_with_no_select_rules_gets_the_defaults(consumer: Path) -> None:
         ({"pyproject.toml": "[project]\nname = 'x'\n"}, ["."]),
         ({"pytest.ini": "[pytest]\ntestpaths = missing\n"}, ["."]),
         ({}, ["."]),
+        (
+            {"pytest.ini": '[pytest]\ntestpaths = "my tests" checks\n'},
+            ["my tests", "checks"],
+        ),  # shlex, as pytest
+        (
+            {"pytest.ini": "[pytest]\ntestpaths = **/unit\n"},
+            ["functional/unit", "unit"],
+        ),  # recursive glob
+        # pytest.ini is the source even with no [pytest] section: pyproject.toml's testpaths are not read
+        ({"pytest.ini": "", "pyproject.toml": '[tool.pytest]\ntestpaths = ["native"]\n'}, ["."]),
     ],
 )
 def test_the_default_roots_are_pytests_testpaths_else_the_repo_root(
     tmp_path, monkeypatch, files, roots
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    for root in (
-        "unit",
-        "functional",
-        "checks",
-        "t",
-        "native",
-    ):  # pytest keeps a testpaths entry that exists
-        (tmp_path / root).mkdir()
+    # the directories the entries name: pytest keeps a testpaths entry that exists
+    for root in ("unit", "functional/unit", "checks", "t", "native", "my tests"):
+        (tmp_path / root).mkdir(parents=True)
     write(tmp_path, files)
     assert a.rules().roots == roots
 
@@ -514,8 +519,31 @@ COLLECTION = {
     "tests/": ("testpaths = tests/", {"tests/unit/test_a.py", "tests/test_b.py"}, "tests/unit"),
     "repo root": (
         "testpaths = .",
-        {"test_top.py", "pkg/test_p.py", ".hidden/test_h.py", "build/test_x.py", "env/test_v.py"},
+        {
+            "test_top.py",
+            "pkg/test_p.py",
+            ".hidden/test_h.py",
+            "build/test_x.py",
+            "env/test_v.py",
+            "__pycache__/test_c.py",
+            "conda/test_k.py",
+        },
         "pkg",
+    ),
+    "file root": (
+        "testpaths = tests/test_one.py",
+        {"tests/test_one.py", "tests/test_two.py"},
+        "tests",
+    ),
+    "**/tests glob": (
+        "testpaths = **/tests",
+        {"a/tests/test_a.py", "a/b/tests/test_b.py", "c/test_c.py"},
+        "a/b/tests",
+    ),
+    "python_files with a /": (
+        "testpaths = tests\npython_files = unit/check_*.py",
+        {"tests/unit/check_a.py", "tests/check_b.py", "tests/unit/test_c.py"},
+        "tests/unit",
     ),
     "no testpaths": ("", {"test_top.py", "pkg/test_p.py", "node_modules/test_n.py"}, "pkg"),
     "*/tests glob": (
@@ -533,7 +561,11 @@ COLLECTION = {
         {"tests/build/test_a.py", "tests/test_b.py"},
         "tests/build",
     ),
-    "*_test.py": ("testpaths = tests", {"tests/unit/a_test.py", "tests/test_b.py"}, "tests/unit"),
+    "*_test.py": (
+        "testpaths = tests",
+        {"tests/unit/a_test.py", "tests/unit/b_test.py", "tests/test_b.py"},
+        "tests/unit",
+    ),
     "custom python_files": (
         "testpaths = tests\npython_files = check_*.py",
         {"tests/unit/check_a.py", "tests/unit/test_ignored.py", "tests/check_b.py"},
@@ -565,16 +597,16 @@ def test_the_selector_collects_the_test_files_pytest_collects(tmp_path, case) ->
     files = {name: "def test_x(): assert True\n" for name in tests}
     files.update({"pytest.ini": f"[pytest]\n{config.replace('{root}', str(tmp_path))}\n"})
     files.update({"conftest.py": "", f"{nested}/conftest.py": "", "env/pyvenv.cfg": "home = /x\n"})
+    files.update({"conda/conda-meta/history": ""})
     everything = collected(tmp_path_with(tmp_path, files))
     assert everything, "the fixture collects something"
     whole = probe_again(tmp_path, "conftest.py")
     assert collected(tmp_path, *whole) == everything
     under_nested = {f for f in everything if f.startswith(f"{nested}/")}
     assert set(probe_again(tmp_path, f"{nested}/conftest.py")) == under_nested
-    for test in sorted(under_nested)[
-        :1
-    ]:  # a changed test pytest collects selects itself (pass 2's glob-root case)
-        assert test in probe_again(tmp_path, test)
+    # a changed test pytest collects selects itself, and only itself (pass 2's glob-root case)
+    for test in sorted(under_nested)[:1]:
+        assert probe_again(tmp_path, test) == [test]
 
 
 def tmp_path_with(root: Path, files: dict[str, str]) -> Path:
@@ -626,3 +658,16 @@ def test_f7_a_whole_suite_selection_is_not_filtered_by_exclude_tests(tmp_path, m
         },
     )
     assert a.targets(["uv.lock"], build_inputs="full") == ["tests"]
+
+
+def test_a_testpaths_entry_outside_the_repo_is_no_root(tmp_path, monkeypatch) -> None:
+    """An absolute `testpaths` entry outside the project names no path git reports: it is dropped, and with nothing
+    left the root is pytest's, the project's root."""
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "repo" / "tests").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path / "repo")
+    write(
+        tmp_path / "repo",
+        {"pytest.ini": f"[pytest]\ntestpaths = {tmp_path / 'outside'} ../outside\n"},
+    )
+    assert a.rules().roots == ["."]
