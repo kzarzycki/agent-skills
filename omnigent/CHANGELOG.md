@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.1.47 - 2026-11-30
+
+- `omnigent_agent.py`: verifier starts read ordered routes and switched-off routes from `${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host` (`verifier_routes`, `verifier_routes_off`), record routes unavailable in `${XDG_CACHE_HOME:-~/.cache}/engineering-loop/verifier-routes.json` on usage-limit or login refusals until the provider's reset time (reusing them automatically afterward), skip off and unavailable routes on the next start, and write `<report>.routes` for the verdict (#3132).
+
 ## 0.1.46 - 2026-11-29
 
 - `omnigent_agent.py`: `pr_stall` reads the newest `Waiting: <what> until <ISO-8601 UTC time>` line on a PR comment or review, holding the PR quiet while the time is in the future and reporting `a declared wait expired: <what>` once expired past the threshold (#3126).
