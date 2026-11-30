@@ -225,7 +225,6 @@ it does, and what happens when it is off.
 ### in docs/agents/gatekeeper.md
 
 - `spec.auto`: the kinds of spec that pass with no owner approval; off, every spec waits for the owner.
-- `loop.owner`: whose own `approved:spec` label, added after the spec's last edit, is the owner's approval, and whose status counts for a break-glass; off, no label is read as the owner's and no break-glass stands.
 - `loop.required_checks`: checks that must be green on the head though the forge requires none; off, only the checks the forge requires are held.
 - `loop.required`: `false` lets a person work outside the loop, and `land` then refuses a PR with no loop trail, leaving its author to merge it; `true` (the default), every PR goes through the loop.
 - `loop.gate`: the merge check `local-ci` runs; off, `mise run check:all`.
@@ -238,7 +237,7 @@ it does, and what happens when it is off.
 
 The other keys of the block, by section (each is described in this file, under its own heading or in the table that names it; off, the key's default holds):
 
-- `loop.` `cap`, `local_ci_env`, `gate_steps`, `machine_exit`, `forge_remote`, `short_seconds`, `pre_land`, `head_proof`, `delegate`, `delegate_spec`, `pack_staleness`, `stalled_after_hours`, `rerun_pusher`, `session_field_id`
+- `loop.` `cap`, `local_ci_env`, `gate_steps`, `machine_exit`, `forge_remote`, `short_seconds`, `pre_land`, `head_proof`, `pack_staleness`, `stalled_after_hours`, `rerun_pusher`, `session_field_id`
 - `mutate.` `inconclusive_exit`
 - `practice.` `intent`, `spec`, `plan`, `build`, `review`, `land`
 - `risk.` `always`, `labels`, `paths`, `verifier`, `critical_paths`, `merge_paths`
