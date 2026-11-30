@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.1 - 2026-11-30
+
+- `omnigent_agent.py`: `direct` is now explicit only (`start --top-level --direct` or `direct <session>`); an owner message in a followed lead records `owner_at` and suppresses duplicate relay for that single turn without silencing subsequent `[owner]` or `DONE` events (#3175).
+
 ## 0.36.0 - 2026-11-30
 
 - `omnigent_agent.py`: `start` and `run` place a lead, a session given the new `--needs <tag>...`, and a no-`--host` start in a repo whose policy sets `land.needs` by `gatekeeper.py match-hosts --json`: a host session stays when this host matches, else goes to the online matching host with the most memory, a cloud agent needs its cloud route among the matches, an explicit `--host` must match, and where none matches or all matching hosts are offline it fails before any session exists, naming the unmet tags (#3133).
