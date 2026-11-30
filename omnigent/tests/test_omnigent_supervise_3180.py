@@ -1,0 +1,166 @@
+"""#3180: `supervise` watches a repo repo-wide only where the setup has queue duty (`queue_duty`)."""
+
+from pathlib import Path
+
+import pytest
+import test_omnigent_agent as base
+from test_omnigent_agent import no_model, no_sleep  # noqa: F401
+from test_omnigent_queue_rejects import GitHub, acts, comment, events_of, fleet, omnigent_agent
+from test_omnigent_supervise_3195 import RepoGitHub, _issue
+
+
+def watch(og, registry, monkeypatch, queue_duty, polls=3, stall_repos=()):
+    """Supervise lead ``a``, whose checkout is o/r, with the given ``queue_duty``."""
+    monkeypatch.setattr(omnigent_agent, "PR_STALL_POLL", 0.0)
+    monkeypatch.setattr(omnigent_agent, "HEAD_SECONDS", 1e9)
+    base.in_checkout(og)
+    base.supervised(
+        og,
+        registry,
+        monkeypatch,
+        polls,
+        notify="cos",
+        console=True,
+        queue_duty=queue_duty,
+        stall_repos=stall_repos,
+    )
+
+
+def board(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Lead ``a`` owns o/r#12; o/r also has a red nightly, an approved spec and dequeues of #12 (its own),
+    #13 and #14 (no lead's, on the same flaky test, so a queue-flake)."""
+    registry, og = fleet(tmp_path)
+    og.snaps["a"] = {"labels": {"omni.pr": "o/r#12", "omni.role": "lead"}}
+    gh = RepoGitHub(monkeypatch)
+    gh.issues = [
+        _issue(7, "Nightly red since 2026-11-30", labels=()),
+        _issue(8, "Spec", labels=("approved:spec",)),
+    ]
+    gh.comments += [comment(100 + n, n, jobs=(n,)) for n in (12, 13, 14)]
+    gh.logs.update({n: base_log("t::flaky") for n in (12, 13, 14)})
+    return registry, og, gh
+
+
+def base_log(*tests: str) -> str:
+    from test_omnigent_queue_rejects import log_of
+
+    return log_of(*tests)
+
+
+def raised(og, registry) -> dict[str, list[str]]:
+    kinds = {}
+    for e in events_of(registry):
+        kinds.setdefault(e["kind"], []).append(e["line"])
+    return kinds
+
+
+@pytest.mark.parametrize("duty", [None, ("o/r",), ("O/R", "x/y")], ids=["unset", "listed", "cased"])
+def test_a_repo_with_duty_keeps_every_repo_wide_watch(tmp_path, monkeypatch, duty) -> None:
+    registry, og, _ = board(tmp_path, monkeypatch)
+    watch(og, registry, monkeypatch, duty)
+    kinds = raised(og, registry)
+    assert any("#7" in line for line in kinds["nightly-red"])
+    assert any("#8" in line for line in kinds["approved-spec"])
+    assert len(kinds["queue-flake"]) == 1
+    assert sorted(line.split(" left")[0].split("#")[1] for line in kinds["dequeued"]) == [
+        "12",
+        "13",
+        "14",
+    ]
+
+
+@pytest.mark.parametrize("duty", [("x/y",), ()], ids=["other repo", "empty list"])
+def test_a_repo_without_duty_raises_only_its_own_leads_prs(tmp_path, monkeypatch, duty) -> None:
+    registry, og, _ = board(tmp_path, monkeypatch)
+    watch(og, registry, monkeypatch, duty)
+    kinds = raised(og, registry)
+    for repo_wide in ("nightly-red", "approved-spec", "queue-flake", "queue-rejects"):
+        assert repo_wide not in kinds, repo_wide
+    assert [line.split(" left")[0] for line in kinds["dequeued"]] == ["o/r#12"]
+    assert acts(og, "o/r#13") == [] and acts(og, "o/r#14") == []
+
+
+def test_stall_repo_names_a_repo_with_duty(tmp_path, monkeypatch) -> None:
+    registry, og, _ = board(tmp_path, monkeypatch)
+    watch(og, registry, monkeypatch, ("x/y",), stall_repos=("o/r",))
+    assert "nightly-red" in raised(og, registry)
+
+
+def test_pr_stalls_only_reads_the_prs_it_accepts(monkeypatch) -> None:
+    from test_omnigent_pr_stall import HOUR, github, pr
+
+    github(monkeypatch, [pr(12), pr(13)])
+    asked: list[int] = []
+
+    def only(n: int) -> bool:
+        asked.append(n)
+        return n == 12
+
+    memo: dict = {}
+    found = omnigent_agent.pr_stalls("o/r", HOUR, memo, only=only)
+    assert [eid.split("#")[1].split(":")[0] for eid, _ in found] == ["12"]
+    assert asked == [12, 13] and list(memo["prs"]) == ["12"]
+
+
+def test_queue_duty_setting(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("COS_VALUES", raising=False)
+    assert omnigent_agent.queue_duty_setting() is None
+    values = tmp_path / "cos-values.yml"
+    cases = {
+        "direct_idle_minutes: 5\n": None,
+        "queue_duty: [o/a, 'o/b']  # mine\n": ("o/a", "o/b"),
+        "queue_duty:\n  - o/a\n  - o/b\nregistry: x\n": ("o/a", "o/b"),
+        "queue_duty:\n- o/a\nhosts:\n  - h\n": ("o/a",),
+        "queue_duty: []\n": (),
+        "queue_duty:\n": (),
+    }
+    for text, want in cases.items():
+        values.write_text(text)
+        assert omnigent_agent.queue_duty_setting() == want, text
+    monkeypatch.setenv("COS_VALUES", str(tmp_path / "missing.yml"))
+    with pytest.raises(omnigent_agent.Fail, match="COS_VALUES"):
+        omnigent_agent.queue_duty_setting()
+
+
+def test_the_supervisor_limits_pr_stalls_to_its_own_prs_without_duty(tmp_path, monkeypatch) -> None:
+    registry, og = fleet(tmp_path)
+    og.snaps["a"] = {"labels": {"omni.pr": "o/r#12", "omni.role": "lead"}}
+    asked: list = []
+
+    def pr_stalls(repo, threshold, memo, now=None, carded=None, only=None):
+        asked.append(only)
+        return []
+
+    monkeypatch.setattr(omnigent_agent, "pr_stalls", pr_stalls)
+    GitHub(monkeypatch)
+    watch(og, registry, monkeypatch, ("x/y",), polls=2)
+    assert asked[0] is not None and asked[0](12) is True and asked[0](13) is False
+    asked.clear()
+    watch(og, registry, monkeypatch, None, polls=2)
+    assert asked and asked[0] is None  # unset: the whole repo, as before
+
+
+@pytest.mark.parametrize("duty, said", [(None, [5, 7]), (("x/y",), [5])])
+def test_check_stalled_lines_of_a_repo_without_duty_are_its_own_leads(
+    tmp_path, monkeypatch, duty, said
+) -> None:
+    from test_omnigent_stalled_sweep import A, Sweeps, line
+
+    registry, og = fleet(tmp_path)
+    og.snaps["a"] = {
+        "status": "idle",
+        "workspace": str(tmp_path),
+        "labels": {"omni.pr": "o/r#5", "omni.role": "lead"},
+    }
+    base.github(monkeypatch, [A])
+    monkeypatch.setattr(omnigent_agent, "pr_settled", lambda pr, repo="": None)
+    monkeypatch.setattr(omnigent_agent, "STALLED_SECONDS", 0)
+    Sweeps(monkeypatch, (1, f"{line(5, A)}\n{line(7, A)}\n"))
+    watch(og, registry, monkeypatch, duty, polls=3)
+    told = [
+        line_
+        for line_ in (e["line"] for e in events_of(registry))
+        if "check stalled" in line_ or "land" in line_
+    ]
+    assert sorted(int(t.split("PR #")[1].split()[0]) for t in told if "PR #" in t) == said
