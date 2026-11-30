@@ -1,14 +1,17 @@
-# One run releases every package with pending `changelog.d/` entries, with no agent (#1861), on two lines (#2678):
+# One run releases every package in lockstep on one unified version whenever any package has pending `changelog.d/`
+# entries, with no agent (#1861, #3156), on two lines (#2678):
 # - `next`: `gate` accepts a green push run of the CI workflow on main whose tree a merge-queue batch tested (`nightly.py
-#   moved push`) while no release PR is open; `cut` releases what its fold finds, and `tag` pushes `<pkg>-vX.Y.Z-next`.
+#   moved push`) while no release PR is open; `cut` bumps every package to the unified version, and `tag` pushes
+#   `<pkg>-vX.Y.Z-next` for every package in one push.
 # - `stable`: `promote` accepts a green scheduled run of the CI workflow that ran the full suite, and tags
-#   `<pkg>-vX.Y.Z` on the newest covered `-next` commit, the same sha. `workflow_dispatch` stays for a minor bump or a rerun.
+#   `<pkg>-vX.Y.Z` for every package on the newest covered `-next` commit, the same sha. `workflow_dispatch` stays for
+#   a minor bump or a rerun.
 # - `cut` runs `cli cut-release`, the fold a person and the gate run too, commits its tree on a
 #   `release/` branch and opens the PR with `loop:queued` and the `land` status, so Mergify queues it. Its `qualify`
 #   runs `cli release-verify`, which fails the PR unless its tree is exactly the fold of its branch point, so the PR is
 #   risk low with no verifier (docs/agents/gatekeeper.md's `bot.release`).
-# - `tag` (the squash commit on main) pushes each package's tag on that commit, in one push, so `release-check` finds
-#   every manifest the commit changes tagged on it. Before an engineering tag it runs the pre-tag smoke run when
+# - `tag` (the squash commit on main) pushes every package's tag on that commit, in one push, so `release-check` finds
+#   every package at the unified version and tagged on it. Before an engineering tag it runs the pre-tag smoke run when
 #   RELEASE_SMOKE_REPOSITORY is set (engineering/RELEASING.md).
 # Both push with RELEASE_TOKEN, a token that can write contents and pull requests here: a push or PR made with
 # `github.token` starts no workflow, so neither the release PR's `qualify` nor the tag check (and its consumer-sync PR)
@@ -19,7 +22,7 @@ on:
   workflow_dispatch:
     inputs:
       magnitude:
-        description: "How far each package moves past its last tag"
+        description: "How far the unified lockstep version moves past the last tag"
         type: choice
         options: [patch, minor]
         default: patch
@@ -141,11 +144,11 @@ jobs:
             fi
             exit "$code"
           fi
-          names=$(printf '%s\n' "$out" | awk '{printf "%s%s %s", (NR>1 ? ", " : ""), $1, $2}')
-          title="chore(release): $names"
+          version=$(printf '%s\n' "$out" | awk 'NR==1 {print $2}')
+          title="chore(release): v$version"
           branch="release/$RUN"
-          body=$(printf 'Folds each package'"'"'s `changelog.d/` into its `CHANGELOG.md` and sets its version (`cli cut-release --magnitude %s`):\n\n%s\n\n`qualify` refuses this PR unless its tree is exactly that fold of its branch point (`cli release-verify`); after the squash, the Release workflow tags each package on the merge commit.\n' \
-            "$MAGNITUDE" "$(printf '%s\n' "$out" | sed 's/^/- /')")
+          body=$(printf 'Cuts lockstep release `v%s` across every package (`cli cut-release --magnitude %s`), folding each package'"'"'s `changelog.d/` into its `CHANGELOG.md` and bumping every manifest in sync:\n\n%s\n\n`qualify` refuses this PR unless its tree is exactly that fold of its branch point (`cli release-verify`); after the squash, the Release workflow tags every package on the merge commit.\n' \
+            "$version" "$MAGNITUDE" "$(printf '%s\n' "$out" | sed 's/^/- /')")
           # an identity no GitHub account holds: gatekeeper's `bot` section counts such a commit as the PR author's
           git config user.name "Release workflow"
           git config user.email "release-workflow@users.noreply.invalid"

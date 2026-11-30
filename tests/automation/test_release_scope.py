@@ -106,6 +106,41 @@ def test_release_candidate_accepts_other_manifest_tagged_on_the_commit(tmp_path:
     validate_release_candidate(repo / "engineering", "engineering-v0.2.0")
 
 
+def test_release_candidate_rejects_lockstep_drift_or_untagged_sibling(tmp_path: Path) -> None:
+    """#3156: all released packages (with apm.yml and changelog.d/) must share the tag version and be tagged."""
+    repo = tmp_path / "lockstep"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    for name, version in (("engineering", "0.36.0"), ("gatekeeper", "0.35.9")):
+        pkg = repo / name
+        (pkg / ".claude-plugin").mkdir(parents=True)
+        (pkg / "changelog.d").mkdir()
+        (pkg / "apm.yml").write_text(yaml.safe_dump({"name": name, "version": version}))
+        (pkg / ".claude-plugin" / "plugin.json").write_text(
+            json.dumps({"name": name, "version": version})
+        )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "drifted")
+
+    with pytest.raises(ConfigurationError, match="not in lockstep"):
+        validate_release_candidate(repo / "engineering", "engineering-v0.36.0")
+
+    (repo / "gatekeeper" / "apm.yml").write_text(
+        yaml.safe_dump({"name": "gatekeeper", "version": "0.36.0"})
+    )
+    (repo / "gatekeeper" / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": "gatekeeper", "version": "0.36.0"})
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "synced")
+
+    with pytest.raises(ConfigurationError, match="gatekeeper-v0.36.0 is not tagged"):
+        validate_release_candidate(repo / "engineering", "engineering-v0.36.0")
+
+    _git(repo, "tag", "gatekeeper-v0.36.0-next")
+    validate_release_candidate(repo / "engineering", "engineering-v0.36.0-next")
+
+
 @pytest.mark.parametrize(
     "tag",
     [
