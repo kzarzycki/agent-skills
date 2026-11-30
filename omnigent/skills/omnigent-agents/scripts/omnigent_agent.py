@@ -2932,7 +2932,12 @@ def place_by_needs(og: Omnigent, args: argparse.Namespace) -> None:
         for t in item.split(",")
         if t
     ]
-    workspace = args.workspace if args.workspace and args.workspace.is_absolute() else Path.cwd()
+    # a remote-only absolute path (a macOS checkout named from Linux) is no directory here: judge by this cwd
+    workspace = (
+        args.workspace
+        if args.workspace and args.workspace.is_absolute() and args.workspace.is_dir()
+        else Path.cwd()
+    )
     lead = bool(args.role) and Path(args.role).stem == "lead"
     if not (needs or lead or (not args.host and policy_sets_needs(workspace))):
         return
@@ -2954,7 +2959,7 @@ def place_by_needs(og: Omnigent, args: argparse.Namespace) -> None:
         if not any(m["kind"] == "cloud" and m["name"] == route for m in found):
             hosts = [m["name"] for m in found]
             raise Fail(
-                f"{args.agent} runs in the cloud route {route}, which offers none of {asked}{repo}"
+                f"{args.agent} runs in the cloud route {route}, which does not offer all of {asked}{repo}"
                 + (
                     f"; matching environments: {', '.join(hosts)}"
                     if hosts

@@ -202,7 +202,7 @@ def test_a_cloud_agent_needs_its_cloud_route_among_the_matches(
     asked.answer["value"] = (0, matches(("a", "host")), "")
     with pytest.raises(
         omnigent_agent.Fail,
-        match="claude-cloud runs in the cloud route claude-cloud, which offers none of env:loop-work for owner/repo; matching environments: a",
+        match="claude-cloud runs in the cloud route claude-cloud, which does not offer all of env:loop-work for owner/repo; matching environments: a",
     ):
         omnigent_agent.place_by_needs(og, args(agent="claude-cloud", needs=[NEEDS]))
     asked.answer["value"] = (0, matches(), "")
@@ -212,6 +212,30 @@ def test_a_cloud_agent_needs_its_cloud_route_among_the_matches(
     monkeypatch.setenv("LOOP_CLOUD_KIND", "edge")
     asked.answer["value"] = (0, matches(("edge", "cloud")), "")
     omnigent_agent.place_by_needs(og, args(agent="claude-cloud", needs=[NEEDS]))
+
+
+def test_a_remote_only_workspace_path_is_judged_by_the_local_cwd(
+    asked: Asked, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    remote = Path("/Users/nobody/nonexistent-remote-repo")
+    assert not remote.exists()
+    roots: list[str] = []
+    monkeypatch.setattr(
+        omnigent_agent, "checkout_root", lambda ws: roots.append(ws) or str(tmp_path)
+    )
+    asked.answer["value"] = (0, matches(("here", "host")), "")
+    omnigent_agent.place_by_needs(
+        og_with(("h1", "here", 1)), args(needs=[NEEDS], workspace=remote, top_level=True)
+    )
+    omnigent_agent.place_by_needs(
+        og_with(("h1", "here", 1)),
+        args(role="loop/skills/engineering-loop/lead.md", workspace=remote, top_level=True),
+    )
+    assert [ws for ws, _ in asked] == [tmp_path, tmp_path]
+    assert roots == [
+        str(tmp_path)
+    ]  # the lead's checkout is looked up from the cwd, not the remote path
 
 
 def test_a_cloud_agent_with_a_bridge_host_is_still_judged_by_its_cloud_route(asked: Asked) -> None:
