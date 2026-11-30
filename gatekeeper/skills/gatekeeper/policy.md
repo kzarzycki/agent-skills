@@ -230,7 +230,7 @@ it does, and what happens when it is off.
 - `spec.auto`: the kinds of spec that pass with no owner approval; off, every spec waits for the owner.
 - `loop.owner`: whose own `approved:spec` label, added after the spec's last edit, is the owner's approval, and whose status counts for a break-glass; off, no label is read as the owner's and no break-glass stands.
 - `loop.required_checks`: checks that must be green on the head though the forge requires none; off, only the checks the forge requires are held.
-- `loop.opt_out`: `true` lets a person work outside the loop, and `land` then refuses a PR with no loop trail, leaving its author to merge it; off, every PR goes through the loop.
+- `loop.required`: `false` lets a person work outside the loop, and `land` then refuses a PR with no loop trail, leaving its author to merge it; `true` (the default), every PR goes through the loop.
 - `loop.gate`: the merge check `local-ci` runs; off, `mise run check:all`.
 - `levels.<level>.merge` and `levels.<level>.spec`: what a change at that risk level needs of the merge and the spec; off, the defaults (`low` gates alone, `high` a go, `critical` the owner's go).
 - `verifier.same_family`: the highest risk level at which a verdict from the author's own model family may land; off, `never`.
