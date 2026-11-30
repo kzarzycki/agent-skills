@@ -3,7 +3,7 @@
 
 A consumer repo pins the pack in its ``apm.yml`` (``ref: <tag_prefix>X.Y.Z``) and deploys it with
 ``apm install``. This script finds the newest tag with the prefix, and when it is newer than the
-pin, rewrites the pin (a `-next` pin follows tags of either line, a stable pin stable tags only, and no pin moves
+pin, rewrites the pin (a `-next` pin follows `-next` tags only, a stable pin stable tags only, and no pin moves
 down; every other dependency pinned to a tag of the same repo moves by its own package prefix, #2772), installs, then runs ``apm update`` so the sibling packages the lock holds (transitive ones
 too, which ``apm install`` keeps at their locked refs) move to their newest release, and ``apm audit --ci
 --no-policy`` so a committed local edit to an installed skill fails the run. A clean run is committed, the
@@ -87,7 +87,7 @@ def tag_prefix(ref: str) -> str | None:
 
 
 def newest_tag(remote: str, prefix: str, next_line: bool = False) -> str | None:
-    """The newest tag with the prefix: of either line for a -next pin, stable only otherwise."""
+    """The newest tag with the prefix: `-next` tags only for a `-next` pin, stable only otherwise."""
     r = subprocess.run(
         ["git", "ls-remote", "--tags", "--refs", remote],
         capture_output=True,
@@ -98,7 +98,9 @@ def newest_tag(remote: str, prefix: str, next_line: bool = False) -> str | None:
     if r.returncode:
         raise PinError(f"cannot list tags of {remote}: {r.stderr.strip()}")
     tags = [ln.split("refs/tags/", 1)[1] for ln in r.stdout.splitlines() if "refs/tags/" in ln]
-    keyed = [(k, t) for t in tags if (k := version_key(t, prefix)) and (next_line or k[1])]
+    keyed = [
+        (k, t) for t in tags if (k := version_key(t, prefix)) and k[1] == (0 if next_line else 1)
+    ]
     return max(keyed)[1] if keyed else None
 
 
