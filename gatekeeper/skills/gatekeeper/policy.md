@@ -238,6 +238,23 @@ it does, and what happens when it is off.
 - `land.merge_queue`: `false` tells a cloud session the base requires no merge queue, which a signed squash there needs; off, `land` signs no squash there, since REST can't say.
 - `land.signed_squash_to`: `land` squashes and signs the PR in the checkout instead of merging on GitHub; off, GitHub merges.
 
+The other keys of the block, by section (each is described in this file, under its own heading or in the table that names it; off, the key's default holds):
+
+- `loop.` `cap`, `local_ci_env`, `gate_steps`, `machine_exit`, `forge_remote`, `short_seconds`, `pre_land`, `head_proof`, `delegate`, `delegate_spec`, `pack_staleness`, `stalled_after_hours`, `rerun_pusher`, `session_field_id`
+- `mutate.` `inconclusive_exit`
+- `practice.` `intent`, `spec`, `plan`, `build`, `review`, `land`
+- `risk.` `always`, `labels`, `paths`, `verifier`, `critical_paths`, `merge_paths`
+- `levels.<level>.` `low`, `high`, `critical`
+- `incubating.` `append_paths`, `waive`
+- `plan.` `always`, `labels`
+- `signoff.` `always`, `labels`, `paths`
+- `bot.<login>.` `paths`, `branch`
+- `land.` `allowed_signers`, `needs`, `signing_key_env`, `merge_commit_heads`, `batch_wait_seconds`, `batch_size`, `wait`
+- `select.` `build_inputs`, `non_product`, `checks`, `unkeyed`, `shards`, `build_inputs_in_queue`, `whole_suite`
+- `timeouts.` `test`, `run`
+- `breakglass.` `max_age`, `max_commits`, `smoke`, `earlier_runs`, `artifact`
+- `adapters.` `tracker`, `forge`, `evidence`
+
 ## Capability tags: `land.needs` and the environment's offers
 
 A repo declares what a step needs, never where it runs. `land.needs` is a list of positive capability tags the host or

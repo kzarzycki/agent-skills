@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import github_adapter
 import pytest
 from approvals_harness import approvals, gatekeeper_md, git_in
 
@@ -59,3 +60,47 @@ def test_policy_md_lists_both_groups_and_the_warning_text(repo: Path) -> None:
     for group in (approvals.GITHUB_GROUP, approvals.POLICY_GROUP):
         assert re.search(rf"^### {re.escape(group)}$", section, re.MULTILINE)
     assert approvals.AUTO_MERGE_OFF in section
+
+
+def test_policy_md_section_names_every_schema_key() -> None:
+    """The section the spec calls one place for every setting: a key added to SCHEMA without a line there fails here."""
+    text = POLICY_MD.read_text()
+    section = text.split("## Where each setting lives", 1)[1].split("\n## ", 1)[0]
+    missing = [
+        f"{name}.{key}"
+        for name, keys in approvals.SCHEMA.items()
+        for key in keys
+        if not re.search(rf"{name}\.(<\w+>\.)?{key}\b|`{key}`", section)
+    ]
+    assert missing == []
+
+
+def test_a_policy_refusal_prints_under_the_gatekeeper_md_group(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (repo / "docs/agents/gatekeeper.md").write_text(gatekeeper_md("loop:\n  opt_out: true\n"))
+    code, out = setup_with(monkeypatch, capsys, {"allow_auto_merge": True})
+    lines = out.splitlines()
+    group = lines.index(f"{approvals.POLICY_GROUP}:")
+    assert code == 1 and "loop.opt_out" in lines[group + 1]
+
+
+def test_a_refused_settings_read_prints_no_warning_and_keeps_the_exit(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def refused() -> dict[str, object]:
+        raise approvals.Refused("no access")
+
+    monkeypatch.setattr(approvals, "repo_settings", refused)
+    code = approvals.main(["check", "setup"])
+    assert code == 0 and approvals.GITHUB_GROUP not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("answer", [{"allow_auto_merge": False}, {"allow_auto_merge": True}, {}])
+def test_the_adapter_reads_allow_auto_merge_from_the_repo_endpoint(
+    answer: dict[str, bool], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[str] = []
+    monkeypatch.setattr(github_adapter, "rest", lambda path: asked.append(path) or answer)
+    assert github_adapter.repo_settings() == {"allow_auto_merge": answer.get("allow_auto_merge")}
+    assert asked == ["repos/{owner}/{repo}"]
