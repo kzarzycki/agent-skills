@@ -24,7 +24,9 @@ def _stub_og() -> tuple[Any, list[tuple[str, str, dict[str, Any]]]]:
     og.agent_id = lambda agent: f"agent-{agent}"
     og.home = lambda _name: None
 
-    def call(method: str, path: str, body: dict[str, Any] | None = None, **_kw: Any) -> dict[str, Any]:
+    def call(
+        method: str, path: str, body: dict[str, Any] | None = None, **_kw: Any
+    ) -> dict[str, Any]:
         calls.append((method, path, body or {}))
         return {"id": "s-created"}
 
