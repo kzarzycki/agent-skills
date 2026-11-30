@@ -71,7 +71,9 @@ SKIPS = re.compile(r"needs_tool|skipif|pytest\.skip|importorskip")
 class Rules(NamedTuple):
     """The project's selection rules (rules): its test roots, build inputs, non-product globs, the sweeps every
     product change runs, the tests each prose glob runs (`doc_tests` rows of `paths` and `tests`), what a build
-    input selects in the queue, and the test files no rule but a change to one selects (`exclude_tests`)."""
+    input selects in the queue, the globs of test files left out of the ones it enumerates (`exclude_tests`; a whole
+    suite, the sweeps, doc_tests and the map's node ids are not filtered), and pytest's `python_files` and
+    `norecursedirs`."""
 
     roots: list[str]
     build_inputs: list[str]

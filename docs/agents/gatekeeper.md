@@ -98,7 +98,9 @@ select:
         - engineering/skills/engineering-loop[/]*
       tests:
         - tests/test_old_paths.py
-  # The e2e suites (engineering/tests/e2e/), which need a live agent: no rule selects them, only a change to one.
+  # The e2e suites (engineering/tests/e2e/), which need a live agent: left out of the test files the selector enumerates,
+  # so only a change to one runs it there (a whole-suite selection, the sweeps, doc_tests and the map's node ids are not
+  # filtered, as before the move).
   exclude_tests:
     - "*/e2e/*"
   # What a change with no build input runs: this repo's tests read prose and agent config (the skill-reference and layer
