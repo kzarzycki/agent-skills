@@ -210,6 +210,13 @@ def _keys() -> dict[str, Key]:
             "Minutes a direct session sits idle before waking the coordinator once per idle stretch (0 turns it off)",
             (),
         ),
+        Key(
+            "queue_duty",
+            "strs",
+            None,
+            "Repos (owner/name) this coordinator watches repo-wide: queue and PR stalls, red nightly, approved specs with no build, unowned dequeues; any other repo raises only its own leads' PRs. None: every watched repo",
+            (),
+        ),
     ]
     return {x.name: x for x in k}
 
