@@ -475,3 +475,124 @@ def test_f4_under_a_repo_root_suite_a_changed_test_selects_only_itself(tmp_path)
         "test_other.py": "def test_other(): assert True\n",
     }
     assert probe(tmp_path, files, "test_root.py") == ["test_root.py"]
+
+
+# Consumers whose pytest config the selector must read as pytest does (#3201, verifier pass 2): each a pytest.ini
+# (`{root}` the scratch repo's absolute path), its files, and a nested conftest whose directory the selector selects.
+COLLECTION = {
+    "plain tests": ("testpaths = tests", {"tests/unit/test_a.py", "tests/test_b.py"}, "tests/unit"),
+    "./tests": ("testpaths = ./tests", {"tests/unit/test_a.py", "tests/test_b.py"}, "tests/unit"),
+    "tests/": ("testpaths = tests/", {"tests/unit/test_a.py", "tests/test_b.py"}, "tests/unit"),
+    "repo root": (
+        "testpaths = .",
+        {"test_top.py", "pkg/test_p.py", ".hidden/test_h.py", "build/test_x.py", "env/test_v.py"},
+        "pkg",
+    ),
+    "no testpaths": ("", {"test_top.py", "pkg/test_p.py", "node_modules/test_n.py"}, "pkg"),
+    "*/tests glob": (
+        "testpaths = */tests",
+        {"pkg/tests/unit/test_a.py", "other/tests/test_b.py", "loose/test_c.py"},
+        "pkg/tests/unit",
+    ),
+    "absolute root": (
+        "testpaths = {root}/tests",
+        {"tests/unit/test_a.py", "tests/test_b.py"},
+        "tests/unit",
+    ),
+    "norecursedirs override": (
+        "testpaths = tests\nnorecursedirs = .git",
+        {"tests/build/test_a.py", "tests/test_b.py"},
+        "tests/build",
+    ),
+    "*_test.py": ("testpaths = tests", {"tests/unit/a_test.py", "tests/test_b.py"}, "tests/unit"),
+    "custom python_files": (
+        "testpaths = tests\npython_files = check_*.py",
+        {"tests/unit/check_a.py", "tests/unit/test_ignored.py", "tests/check_b.py"},
+        "tests/unit",
+    ),
+}
+
+
+def collected(root: Path, *args: str) -> set[str]:
+    """The test files `pytest --collect-only -q` reports in `root`, relative to it."""
+    clean = {k: v for k, v in os.environ.items() if k not in (*QUEUE_VARS, "PYTEST_ADDOPTS")}
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", *args],
+        cwd=root,
+        env=clean,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode in (0, 5), done.stdout + done.stderr
+    return {line.split("::")[0] for line in done.stdout.splitlines() if "::" in line}
+
+
+@pytest.mark.parametrize("case", list(COLLECTION))
+def test_the_selector_collects_the_test_files_pytest_collects(tmp_path, case) -> None:
+    """A differential check against pytest itself: for a root build input the selector's roots collect what pytest
+    collects, and a nested conftest selects exactly the files pytest collects under its directory."""
+    config, tests, nested = COLLECTION[case]
+    files = {name: "def test_x(): assert True\n" for name in tests}
+    files.update({"pytest.ini": f"[pytest]\n{config.replace('{root}', str(tmp_path))}\n"})
+    files.update({"conftest.py": "", f"{nested}/conftest.py": "", "env/pyvenv.cfg": "home = /x\n"})
+    everything = collected(tmp_path_with(tmp_path, files))
+    assert everything, "the fixture collects something"
+    whole = probe_again(tmp_path, "conftest.py")
+    assert collected(tmp_path, *whole) == everything
+    under_nested = {f for f in everything if f.startswith(f"{nested}/")}
+    assert set(probe_again(tmp_path, f"{nested}/conftest.py")) == under_nested
+    for test in sorted(under_nested)[
+        :1
+    ]:  # a changed test pytest collects selects itself (pass 2's glob-root case)
+        assert test in probe_again(tmp_path, test)
+
+
+def tmp_path_with(root: Path, files: dict[str, str]) -> Path:
+    write(root, files)
+    git("init", "-q", cwd=root)
+    git("add", ".", cwd=root)
+    git("commit", "-qm", "base", cwd=root)
+    return root
+
+
+def probe_again(root: Path, change: str) -> list[str]:
+    """The packaged script's targets after one more commit changing `change` (against the commit before it)."""
+    (root / change).write_text((root / change).read_text() + "# changed\n")
+    git("commit", "-qam", f"change {change}", cwd=root)
+    clean = {k: v for k, v in os.environ.items() if k not in QUEUE_VARS}
+    done = subprocess.run(
+        [sys.executable, str(SKILL / "scripts/affected_tests.py"), "HEAD~1"],
+        cwd=root,
+        env=clean,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    return done.stdout.split()
+
+
+def test_f7_policy_md_says_what_exclude_tests_leaves_unfiltered() -> None:
+    """F7 of pass 2: `exclude_tests` narrows only the files the selector enumerates; a whole-suite selection, the
+    sweeps, `doc_tests` and the map's node ids are not filtered, and the docs say so."""
+    row = next(
+        line
+        for line in (SKILL / "policy.md").read_text().splitlines()
+        if line.startswith("| `select` | `test_roots`")
+    )
+    assert "`exclude_tests`" in row
+    for unfiltered in ("whole-suite selection", "sweeps", "`doc_tests`", "node ids"):
+        assert unfiltered in row.split("`exclude_tests` are")[1].split(". ")[0], unfiltered
+
+
+def test_f7_a_whole_suite_selection_is_not_filtered_by_exclude_tests(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    write(
+        tmp_path,
+        {
+            "docs/agents/gatekeeper.md": policy("  exclude_tests: ['*/e2e/*']\n"),
+            "tests/e2e/test_live.py": "def test_live(): pass\n",
+        },
+    )
+    assert a.targets(["uv.lock"], build_inputs="full") == ["tests"]
