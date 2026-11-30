@@ -1,0 +1,61 @@
+"""check setup's two groups of findings and the allow_auto_merge warning, one wording shared with policy.md."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+from approvals_harness import approvals, gatekeeper_md, git_in
+
+POLICY_MD = Path(__file__).parents[1] / "skills" / "gatekeeper" / "policy.md"
+FENCED = gatekeeper_md("spec:\n  auto: true\n")
+TASK = '[tasks."loop:approvals"]\nrun = "uv run .agents/skills/engineering-loop/scripts/approvals.py check merge"\n'
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    root = tmp_path / "repo"
+    (root / "docs/agents").mkdir(parents=True)
+    (root / "docs/agents/gatekeeper.md").write_text(FENCED)
+    (root / "mise.toml").write_text(TASK)
+    monkeypatch.chdir(root)
+    git_in(root, "init", "-q", "-b", "main")
+    return root
+
+
+def setup_with(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], settings: dict[str, object]
+) -> tuple[int, str]:
+    monkeypatch.setattr(approvals, "repo_settings", lambda: settings)
+    code = approvals.main(["check", "setup"])
+    return code, capsys.readouterr().out
+
+
+def test_auto_merge_off_warns_under_the_github_group_and_keeps_the_exit(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, out = setup_with(monkeypatch, capsys, {"allow_auto_merge": False})
+    assert code == 0
+    lines = out.splitlines()
+    group = lines.index(f"{approvals.GITHUB_GROUP}:")
+    assert lines[group + 1].strip() == approvals.AUTO_MERGE_OFF
+
+
+@pytest.mark.parametrize("on", [True, None])
+def test_auto_merge_on_or_unread_prints_no_warning(
+    on: bool | None,
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    code, out = setup_with(monkeypatch, capsys, {"allow_auto_merge": on})
+    assert code == 0 and approvals.AUTO_MERGE_OFF not in out and approvals.GITHUB_GROUP not in out
+
+
+def test_policy_md_lists_both_groups_and_the_warning_text(repo: Path) -> None:
+    text = POLICY_MD.read_text()
+    section = text.split("## Where each setting lives", 1)[1].split("\n## ", 1)[0]
+    for group in (approvals.GITHUB_GROUP, approvals.POLICY_GROUP):
+        assert re.search(rf"^### {re.escape(group)}$", section, re.MULTILINE)
+    assert approvals.AUTO_MERGE_OFF in section

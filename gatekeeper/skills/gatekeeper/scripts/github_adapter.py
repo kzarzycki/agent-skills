@@ -1605,6 +1605,13 @@ def default_branch() -> str:
     return found
 
 
+def repo_settings() -> dict[str, Any]:
+    """The repository's settings `check setup` reads: `allow_auto_merge`, True or False, or None where GitHub shows the
+    caller none (it leaves the key out for an account without write access)."""
+    found = rest("repos/{owner}/{repo}")
+    return {"allow_auto_merge": found.get("allow_auto_merge")}
+
+
 def ready(number: int, undo: bool = False) -> None:
     """Mark PR #number ready for review, or with `undo` back to draft: over GraphQL, else the draft routes a cloud
     session's proxy serves."""
@@ -1987,6 +1994,7 @@ forge = Port(
     "open_heads",
     "required_checks",
     "default_branch",
+    "repo_settings",
     "viewer",
     "writer",
     "github_repo",
