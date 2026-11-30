@@ -7631,6 +7631,7 @@ def pr_stalls(
     memo: dict,
     now: float | None = None,
     carded: Callable[[str, int], list[str]] | None = None,
+    only: Callable[[int], bool] | None = None,
 ) -> list[tuple[str, str]]:
     """``(id, line)`` for each open, non-draft PR of GitHub repo ``repo`` newly stalled (``pr_stall``): no move toward
     landing for ``threshold`` seconds. ``memo`` is all it keeps between sweeps: per PR, its head and ``updated_at``
@@ -7639,7 +7640,9 @@ def pr_stalls(
     so the same stall (the same newest move) wakes no one twice, and when it first saw its head (the sweep before,
     since a plain push has no time on GitHub); when it last swept; and the event commits ``loop_cards`` read.
     ``carded(repo, number)`` is what the open question cards of the followed sessions that name a PR ask
-    (``cards_naming_pr``): a PR with one open waits on its owner's answer, so it is no stall until the card closes (#2954)."""
+    (``cards_naming_pr``): a PR with one open waits on its owner's answer, so it is no stall until the card closes (#2954).
+    ``only(number)`` limits the sweep to the PRs it accepts (a repo this setup has no queue duty for: its own PRs, #3180);
+    a PR it refuses is neither read nor kept."""
     now = time.time() if now is None else now
     listed = rest_pages(f"repos/{repo}/pulls?state=open&per_page=100")
     prs = memo.setdefault("prs", {})
@@ -7659,6 +7662,9 @@ def pr_stalls(
         if row.get("draft"):
             continue  # its lead is still building it: the lead's own deadline watches that
         key = str(row["number"])
+        if only and not only(row["number"]):
+            prs.pop(key, None)
+            continue
         seen = prs.get(key) or {}
         if row["number"] in memo["held"] or (carded and carded(repo, row["number"])):
             # no read while held or while a card names it, but its head stays first-seen and it is due at once: it stalls as before when released
@@ -9751,6 +9757,53 @@ def direct_idle_setting() -> float | None:
     return None
 
 
+def queue_duty_setting() -> tuple[str, ...] | None:
+    """The repos this setup has queue duty for (`queue_duty` in its values file: `$COS_VALUES`, else
+    `cos-values.yml` in the current folder), as a `[a/b, c/d]` list or a `- a/b` list: None when
+    the key is absent, so every watched repo has duty as before; `[]` is set and names none. A
+    `$COS_VALUES` that names a file that can't be read is refused, as `verifier_setting` does (#3180)."""
+    named = os.environ.get(VALUES_ENV)
+    path = Path(named).expanduser() if named else Path(VALUES_FILE)
+    try:
+        lines = path.read_text().splitlines()
+    except OSError as e:
+        if named:
+            raise Fail(f"${VALUES_ENV} names {path}, which can't be read: {e.strerror or e}") from e
+        return None
+
+    def clean(raw: str) -> str:
+        return raw.split(" #")[0].strip()
+
+    def item(x: str) -> str:
+        return x.strip().strip("'\"")
+
+    for at, raw in enumerate(lines):
+        key, sep, rest = clean(raw).partition(":")
+        if raw.startswith((" ", "\t", "#")) or not sep or key.strip() != "queue_duty":
+            continue
+        rest = rest.strip()
+        if rest.startswith("["):  # a flow list, possibly over several lines
+            flow, more = rest, iter(lines[at + 1 :])
+            while "]" not in flow and (nxt := next(more, None)) is not None:
+                flow += clean(nxt)
+            if "]" not in flow:
+                raise Fail(f"queue_duty in {path} has a `[` with no `]`")
+            return tuple(r for r in map(item, flow[1 : flow.index("]")].split(",")) if r)
+        repos = []
+        for nxt in lines[at + 1 :]:
+            text = clean(nxt)
+            if text.startswith("-"):  # a block-list item, at any indent
+                repos.append(item(text[1:]))
+            elif text and not text.startswith("#") and not nxt.startswith((" ", "\t")):
+                break  # the next top-level key ends the list
+        if rest or not repos:
+            raise Fail(
+                f"queue_duty in {path} must be a list of OWNER/NAME, as cos_values.py reads it"
+            )
+        return tuple(r for r in repos if r)
+    return None
+
+
 def is_manager(role: str | None, leads: Path | str | None = None) -> bool:
     """Whether a start is for a manager role (`--leads`, or a manager role file whose stem is in
     `MANAGER_ROLES` or `manager`)."""
@@ -11383,6 +11436,7 @@ def supervise_registry(
     stall_after: float = PR_STALL_SECONDS,
     stall_repos: tuple[str, ...] = (),
     direct_idle_after: float = DIRECT_IDLE_SECONDS,
+    queue_duty: tuple[str, ...] | None = None,
 ) -> NoReturn:
     """Run until stopped, checking each session ``registry`` lists as ``supervise`` does, re-read
     each poll. When ``script``, this file, is replaced on disk (``reloadable``: a skills sync
@@ -11414,6 +11468,12 @@ def supervise_registry(
     ``direct`` has its workspace in) that has not moved toward landing for ``stall_after`` seconds raises one
     ``pr-stall`` event naming its blocker (``pr_stalls``), which wakes the notified session, the manager; ``stall_after``
     0 turns the watch off.
+
+    ``queue_duty`` names the repos this setup has duty for (#3180); None, unset, gives every watched repo duty. A repo
+    with duty (in ``queue_duty`` or ``stall_repos``, which names it on purpose) keeps every repo-wide watch: queue
+    and PR stalls, red nightly, ``approved:spec`` issues with no build, dequeues no lead owns, ``queue-flake`` and
+    ``queue-rejects``. Any other repo raises only what concerns a PR a lead of this setup owns (``pr_lead``): its
+    stalls and its dequeues.
     """
     if hint := service_hint(dict(os.environ)):
         print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {hint}", flush=True)  # the log's first line
@@ -12334,12 +12394,21 @@ def supervise_registry(
                 if (m := STALLED_LINE.fullmatch(line))
             }
             unjudged = {m[1]: m[2] for line in out if (m := UNJUDGED_LINE.fullmatch(line))}
+            if mine := own_prs(
+                repo
+            ):  # no queue duty: only the PRs a lead of this setup owns (#3180)
+                try:
+                    listed = {n: v for n, v in listed.items() if mine(int(n))}
+                    unjudged = {n: v for n, v in unjudged.items() if mine(int(n))}
+                except Exception as e:  # noqa: BLE001 - the next sweep reads again
+                    log(("stalled", repo), f"{repo}: check stalled not filtered: {reason(e)}")
+                    continue
             for number, why in unjudged.items():
                 log(("unjudged", repo, number), f"{repo}: PR #{number} is not judged here: {why}")
             before = known.get(repo) or {}
             blind = state.setdefault("stalled_blind", {})
             count = next((m for line in out if (m := SKIPPED_LINE.fullmatch(line))), None)
-            if count and count[1] == count[2] and unjudged:
+            if count and count[1] == count[2] and unjudged and has_duty(repo):
                 why = next(iter(unjudged.values()))
                 if blind.get(repo) != why:
                     blind[repo] = why
@@ -12468,7 +12537,11 @@ def supervise_registry(
                     else {}
                 )
                 found = pr_stalls(
-                    repo, stall_after, state["pr_stalls"].setdefault(repo, {}), **look
+                    repo,
+                    stall_after,
+                    state["pr_stalls"].setdefault(repo, {}),
+                    **look,
+                    **({"only": own} if (own := own_prs(repo)) else {}),
                 )
             except RateLimited as e:
                 limited[0] = time.monotonic() + e.jittered()
@@ -12484,13 +12557,14 @@ def supervise_registry(
                     say(line, sid, eid, "pr-stall")
             open_issues: list[dict] | None = None
             try:
-                open_issues = rest_pages(f"repos/{repo}/issues?state=open")
-                for eid, line in nightly_reds(
-                    repo,
-                    state.setdefault("nightly", {}).setdefault(repo, {}),
-                    issues=open_issues,
-                ):
-                    say(line, sid, eid, "nightly-red")
+                if has_duty(repo):  # red nightlies and approved specs are repo-wide watches (#3180)
+                    open_issues = rest_pages(f"repos/{repo}/issues?state=open")
+                    for eid, line in nightly_reds(
+                        repo,
+                        state.setdefault("nightly", {}).setdefault(repo, {}),
+                        issues=open_issues,
+                    ):
+                        say(line, sid, eid, "nightly-red")
             except RateLimited as e:
                 limited[0] = time.monotonic() + e.jittered()
                 swept.pop(repo, None)
@@ -12656,6 +12730,16 @@ def supervise_registry(
             # ponytail (epic Q: a worker's link): the record's session is the one told, not a lead up its parents
             lead = owner or pr_lead(repo, entry["pr"], sessions)
             entry["told"] = True  # on disk with the event it raises: each comment is sent once
+            if not lead and not has_duty(
+                repo
+            ):  # no queue duty here: a PR of no lead of ours is not ours to raise
+                print(
+                    stamp(
+                        f"{repo}#{entry['pr']} left the merge queue: no lead of this setup owns it"
+                    ),
+                    flush=True,
+                )
+                continue
             tries = entry.get(
                 "tries", 0
             )  # each try its own event: a settled id is never settled again
@@ -12669,7 +12753,7 @@ def supervise_registry(
                 for i in state["intents"]
             ):  # its lead's host is offline: next poll again
                 entry.update(told=False, tries=tries + 1)
-        for eid, kind, line in queue_alarms(repo, memo):
+        for eid, kind, line in queue_alarms(repo, memo) if has_duty(repo) else []:
             say(line, sid, eid, kind)
 
     def wait_round(repo: str, memo: dict, sid: str) -> None:
@@ -12790,6 +12874,26 @@ def supervise_registry(
         if named:
             ties[(repo, pr)] = named  # the coordinator sees the dequeue, with both leads named
         return ""
+
+    duty_repos = {r.lower() for r in (*(queue_duty or ()), *stall_repos)}
+
+    def has_duty(repo: str) -> bool:
+        """Whether ``repo`` is watched repo-wide: always when ``queue_duty`` is unset (#3180)."""
+        return queue_duty is None or repo.lower() in duty_repos
+
+    def own_prs(repo: str) -> Callable[[int], bool] | None:
+        """None for a repo with duty, else whether a PR number of ``repo`` is one a lead of this setup owns
+        (``pr_lead``). The session list is read at the first question and kept for this call's."""
+        if has_duty(repo):
+            return None
+        box: list[list[dict]] = []
+
+        def owned(pr: int) -> bool:
+            if not box:
+                box.append(every_session())
+            return bool(pr_lead(repo, pr, box[0]))
+
+        return owned
 
     def alive(other: str, info: dict) -> bool:
         """Whether session ``other`` (its ``info``) shows life: not archived or failed, no
@@ -14613,6 +14717,15 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         help="with --registry, also watch this repo's open PRs for a stall, beside each followed lead's",
     )
     p.add_argument(
+        "--queue-duty",
+        action="append",
+        default=None,
+        metavar="OWNER/NAME",
+        help="with --registry, the repos this coordinator watches repo-wide (queue and PR stalls, red nightly,"
+        " approved:spec issues with no build, dequeues no lead owns); any other repo a lead works in raises only"
+        " that lead's PRs. Default: queue_duty in cos-values.yml, else every watched repo",
+    )
+    p.add_argument(
         "--direct-idle-minutes",
         type=float,
         default=None,
@@ -15138,6 +15251,9 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     direct_idle = DIRECT_IDLE_MINUTES
                 if direct_idle < 0:
                     raise Fail("--direct-idle-minutes must be non-negative")
+                queue_duty = (
+                    tuple(args.queue_duty) if args.queue_duty is not None else queue_duty_setting()
+                )
                 supervise_registry(
                     og,
                     args.registry,
@@ -15150,6 +15266,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     stall_after=args.stall_minutes * 60,
                     stall_repos=tuple(args.stall_repo),
                     direct_idle_after=direct_idle * 60,
+                    queue_duty=queue_duty,
                 )
             supervise(og, owed, args.silent_seconds, args.timeout)  # it prints each line
             return 0

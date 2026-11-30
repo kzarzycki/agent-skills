@@ -5,6 +5,14 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.6 - 2026-11-30
+
+- `supervise`: `queue_duty` (`cos-values.yml`, or repeatable `--queue-duty OWNER/NAME`) names the repos watched repo-wide (queue and PR stalls, red nightly, `approved:spec` with no build, unowned dequeues, `queue-flake`, `queue-rejects`); any other repo a lead works in raises only the stalls and dequeues of PRs that setup's leads own. **Unset keeps today's behaviour** (every watched repo has duty), so an existing setup goes quiet only once it sets the list (#3180).
+
+## 0.36.5 - 2026-11-30
+
+- `omnigent_agent.py`: `start` and `run` accept repeatable `--mcp-registry-service NAME` flags and comma-separated `OMNIGENT_MCP_REGISTRY_SERVICES`, merging and deduplicating them into `POST /v1/sessions` `mcp_registry_services` when non-empty (#3203).
+
 ## 0.36.4 - 2026-11-30
 
 - `supervise`: wake the coordinator once per open `approved:spec` issue in watched repos when it has no linked open PR and no active non-direct lead, and wake once per idle stretch when a `direct` session sits idle for `direct_idle_minutes` (default `10`, configurable via `cos-values.yml` or `--direct-idle-minutes`) (#3195).
