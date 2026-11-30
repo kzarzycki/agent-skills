@@ -254,4 +254,3 @@ def test_a_supervisor_test_reads_no_origin(tmp_path: Path, monkeypatch: pytest.M
 
     monkeypatch.setattr(subprocess, "Popen", spawned)
     assert oa.read_loop_events() is None
-    assert oa.lead_delegation(None, str(tmp_path)) == ""

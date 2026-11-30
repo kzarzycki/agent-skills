@@ -153,7 +153,7 @@ branches of the PRs a lead waits on: a ``waiting`` event changed within twice it
 is named in the deadline, a pending required check on the PR's head is life, and an end is told once, a ``needs-owner``
 question first, while a branch with no events keeps today's timing; a followed lead's turn that ends ``USER NEEDED`` with no
 question card open (elicitation id ``question_``) is its own ``unasked`` event, telling its waiter to post a card or act
-under the delegation (a start's lead preamble carries it where the base policy sets ``loop.delegate: all``); and it routes each event instead of posting it: the supervisor settles the routine ones
+under the owner's standing decision; and it routes each event instead of posting it: the supervisor settles the routine ones
 itself (no post, a nudge, a revive, telling the leads registered ``after=`` it of a lead's
 ``DONE``), asking a small model (``claude -p``, $OMNIGENT_SMALL_MODEL, else claude-haiku-5-5) only
 what its rules can't settle, and posts what needs the notified session or the owner as
@@ -1463,14 +1463,6 @@ A wait on a person (a decision, an approval, a pick, a sign-off) ends `USER NEED
 Your own session link is the `OMNIGENT_SESSION_LINK=<link>` line atop this brief (`<server>/c/<your session id>`, nothing after the id): put `OMNIGENT_SESSION_LINK=<link>` before each `approvals.py` call that claims or builds (`check build`, `claim`), since a shell keeps no variable between calls, so the claim names you and not the session your runner started under. With no such line, set nothing: the claim records no session.
 
 """
-# A top-level lead's extra brief where the project's base policy sets `loop.delegate: all` (#1551): the owner has
-# handed it the specs and merges, so it settles them instead of ending `USER NEEDED` on a go nobody answers. Only
-# the merge go has a command: `approve` takes `--by delegate` for a merge alone.
-DELEGATION = """\
-The owner delegated this project's specs and merges to you (its policy sets `loop.delegate: all`), so a spec or a merge is no reason to end `USER NEEDED`. Settle a spec as the policy's spec rule says, never with an approval of your own judgment; once the owner approves it on your own card and `sys_read_answer` reads `answered`, record their word with `approve spec <n> --by owner`, as engineering-loop's lead.md step 1 says.
-Merge a PR, `risk:high` included, once its gate is green and its verifier satisfied. Give the go on the head the verifier saw with engineering-loop's `scripts/approvals.py approve merge <pr> --head <sha> --by delegate`, since a go is pinned to one head and a push voids it.
-A change on the policy's `risk.critical_paths` stays the owner's: the script refuses the delegate's go there. Ask the owner with a question card (`sys_ask_user_question`), never in prose, since a prose question ends your turn where nobody answers.
-"""
 
 
 def installed(skill: str, own_ok: bool = True) -> Path | None:
@@ -1562,69 +1554,6 @@ def far_origin_slug(og: Omnigent, host_id: str, root: Path, what: str) -> str:
     if not (found and (repo := GITHUB_REPO.search(found.group(1)))):
         raise Fail(f"{config}: no GitHub `origin` url {what}")
     return f"{repo.group(1)}/{repo.group(2)}"
-
-
-def far_policy_texts(
-    og: Omnigent, workspace: str, host_id: str, gk: Any
-) -> tuple[str | None, str | None] | None:
-    """The default branch's ``docs/agents/loop.md`` and gatekeeper.md texts (None for one it lacks, as ``base_policy``
-    reads the base) of the checkout at ``workspace`` on host ``host_id``, which has no git to ask: its git config
-    (through a worktree's gitdir and commondir, as ``workspace_head`` resolves them) is read through the host's file API for the ``origin`` repo, and the files come from GitHub's default branch
-    through ``gh``. None when ``workspace`` is no checkout; a ``Fail`` when the origin or a file can't be read."""
-    root = far_checkout_root(og, host_id, workspace, str(gk.POLICY))
-    if root is None:
-        return None
-    slug = far_origin_slug(og, host_id, root, "to read the base policy from")
-    branch = json.loads(gh("api", f"repos/{slug}"))["default_branch"]
-
-    def read(file: Path) -> str | None:
-        try:
-            return gh(
-                "api",
-                "-H",
-                "Accept: application/vnd.github.raw",
-                f"repos/{slug}/contents/{file.as_posix()}?ref={branch}",
-            )
-        except Fail as e:
-            if "404" in str(e) or "Not Found" in str(e):
-                return None  # absent on the base
-            raise
-
-    return read(gk.LOOP), read(gk.POLICY)
-
-
-def lead_delegation(og: Omnigent | None, workspace: str | None, host_id: str = "") -> str:
-    """``DELEGATION`` when the base policy of the lead's own checkout (``workspace``, else here) sets
-    ``loop.delegate: all``, read by engineering-loop's reader (``base_policy``, ``delegation``); else ``""``,
-    today's wording, also when that skill is absent or fails. A checkout on another host (``host_id``) is read
-    through that host's file API and GitHub (``far_policy_texts``), its base's files chosen by the reader's ``chosen``;
-    a read that fails keeps today's wording with one stderr line."""
-    gk = _load_gatekeeper()
-    if gk is None:
-        return ""
-    if host_id:
-        try:
-            assert og is not None
-            if (texts := far_policy_texts(og, workspace or os.getcwd(), host_id, gk)) is None:
-                return ""  # outside a checkout, as locally
-            loop, policy = texts
-            return DELEGATION if gk.delegation(gk.chosen(loop, policy)) == "all" else ""
-        except (Exception, SystemExit) as e:  # noqa: BLE001 - unreadable there: today's wording
-            print(
-                f"lead delegation: its policy on the other host is not read: {reason(e)}",
-                file=sys.stderr,
-            )
-            return ""
-    here = os.getcwd()
-    try:
-        os.chdir(workspace or here)  # base_policy reads the checkout it runs in
-        try:
-            base = gk.default_base(str(gk.toplevel())) or "main"
-            return DELEGATION if gk.delegation(gk.base_policy(base, None)) == "all" else ""
-        finally:
-            os.chdir(here)
-    except (Exception, SystemExit):  # noqa: BLE001 - no readable policy: today's wording
-        return ""
 
 
 # Every acp:claude-cloud session's preamble, lead or worker, with or without --pr (#706): a fresh
@@ -1797,16 +1726,11 @@ def first_message(
     report: Path | str,
     role: str | None,
     brief: str,
-    delegation: str = "",
 ) -> str:
     """A child's brief as ``start`` sends it: its preamble, then ``brief``. It reads no server, so a
     cloud lead, which reaches Omnigent only through its MCP tools, prints it with ``brief`` and passes
     it to ``sys_session_create``."""
     preamble = pr_preamble() if pr else LEAD_PREAMBLE if top_level else PREAMBLE
-    if (
-        delegation
-    ):  # a lead's line on whose go may land a PR into the default branch (lead_delegation)
-        preamble = preamble.removesuffix("\n") + delegation + "\n"
     if cloud:
         preamble = cloud_preamble(preamble, pr, brief, lead=top_level)
     elif not top_level:
@@ -3472,7 +3396,7 @@ def cards_naming_pr(
 UNASKED = "unasked"  # an event kind: a turn ended USER NEEDED with no question card open
 UNASKED_LINE = (
     "turn ended USER NEEDED with no question card open: a question that spans projects is yours to put to the"
-    " owner on your own card (sys_ask_user_question), or to settle under a delegation; any other is the lead's,"
+    " owner on your own card (sys_ask_user_question), or to settle under a standing decision; any other is the lead's,"
     " so tell it to post its own card"
 )
 
@@ -6237,13 +6161,8 @@ def start(
     lock = heavy_lock() if by_file and not top_level else ""
     # The AGENT_SIGNATURE line goes atop it once the session exists: its model is the one the
     # server took for it, never the id asked for.
-    delegation = (
-        lead_delegation(og, workspace, host_id if host_id and host_id != og.host_id else "")
-        if top_level and not pr
-        else ""
-    )
     body = (f"LOOP_HEAVY_LOCK={lock}\n" if lock else "") + first_message(
-        cloud, top_level, pr, report, role, brief, delegation
+        cloud, top_level, pr, report, role, brief
     )
     brief_file = brief_of(report)
 
@@ -14775,9 +14694,6 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             pr = report_pr(args.role, args.cloud, args.pr)
             # as start's: a path on another host is neither resolved nor checked here
             report = args.report if args.remote else args.report.resolve()
-            # ponytail: a lead's delegation line is read from this checkout, never another host's (start reads that
-            # through the server, which brief does not reach)
-            delegation = lead_delegation(None, None) if args.top_level and not pr else ""
             body = first_message(
                 args.cloud,
                 args.top_level,
@@ -14785,7 +14701,6 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 report,
                 args.role,
                 text_or_file(args.brief)[0],
-                delegation,
             )
             sys.stdout.write(body)
             return 0
