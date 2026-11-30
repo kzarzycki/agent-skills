@@ -71,7 +71,7 @@ def test_switching_a_route_off_in_environment_file_skips_it_without_touching_rep
     report = repo / "r.md"
     argv = ["start", "codex", "v1", "b.md", str(report), "--role", role_file("verifier.md")]
     assert omnigent_agent.main(argv) == 0
-    assert created == [("codex", "gpt-6.1-terra")]
+    assert created == [("codex", None)]  # no model configured: the harness decides
     assert (repo / "r.md.routes").read_text().strip() == (
         "Routes: gemini=off; codex=selected; claude=available"
     )

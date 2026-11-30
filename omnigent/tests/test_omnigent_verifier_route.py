@@ -553,7 +553,8 @@ def test_setting_route_and_model_start_agy_on_that_model_without_flags(
     created = verifier_start(tmp_path, monkeypatch, role_file, SETTING)
     assert created == [("antigravity-native-ui", "setup-model-medium")]
     assert (
-        "verifier route: gemini (from setup) (fallback: codex, claude)" in capsys.readouterr().err
+        "verifier route: gemini (from agents.yml) (agents.yml fallback: codex, claude)"
+        in capsys.readouterr().err
     )
 
 
