@@ -485,14 +485,17 @@ SCHEMA: dict[str, dict[str, Any]] = {
         # practice; where CI is the merge proof, `affected-tests` runs no test for one (ci_runs_whole_suite)
         whole_suite=list,
         # the packaged test selector's rules (affected_tests.py, #3201): its test roots (else pytest's `testpaths`),
-        # the test-file globs every product change runs, and the tests a prose glob's change runs
+        # the test-file globs every product change runs, the tests a prose glob's change runs, and the test-file
+        # globs it never selects but for a change to one
         test_roots=list,
         sweeps=list,
         doc_tests=Rows(paths=list, tests=list),
+        exclude_tests=list,
         optional=(
             "test_roots",
             "sweeps",
             "doc_tests",
+            "exclude_tests",
             "whole_suite",
             "build_inputs",
             "non_product",

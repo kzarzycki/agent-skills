@@ -97,6 +97,9 @@ select:
         - engineering/skills/engineering-loop[/]*
       tests:
         - tests/test_old_paths.py
+  # The e2e suites (engineering/tests/e2e/), which need a live agent: no rule selects them, only a change to one.
+  exclude_tests:
+    - "*/e2e/*"
   # What a change with no build input runs: this repo's tests read prose and agent config (the skill-reference and layer
   # tests), so a change to one still runs the `Affected tests:` command, as before `select` was set.
   checks:

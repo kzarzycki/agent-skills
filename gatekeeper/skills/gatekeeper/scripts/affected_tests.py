@@ -63,8 +63,8 @@ SKIPS = re.compile(r"needs_tool|skipif|pytest\.skip|importorskip")
 
 class Rules(NamedTuple):
     """The project's selection rules (rules): its test roots, build inputs, non-product globs, the sweeps every
-    product change runs, the tests each prose glob runs (`doc_tests` rows of `paths` and `tests`), and what a build
-    input selects in the queue."""
+    product change runs, the tests each prose glob runs (`doc_tests` rows of `paths` and `tests`), what a build
+    input selects in the queue, and the test files no rule but a change to one selects (`exclude_tests`)."""
 
     roots: list[str]
     build_inputs: list[str]
@@ -72,6 +72,7 @@ class Rules(NamedTuple):
     sweeps: list[str]
     doc_tests: list[dict[str, Any]]
     in_queue: str
+    exclude: list[str] = []
 
 
 def select_block() -> dict[str, Any]:
@@ -136,6 +137,7 @@ def rules() -> Rules:
         sweeps=list(select.get("sweeps", [])),
         doc_tests=list(select.get("doc_tests", [])),
         in_queue=select.get("build_inputs_in_queue", "floor"),
+        exclude=list(select.get("exclude_tests", [])),
     )
 
 
@@ -450,7 +452,9 @@ def targets(
         return list(r.roots)
     lock_moved = "uv.lock" in inputs
     files = [f for f in files if f not in inputs]
-    tests = [p for p in test_files(r.roots) if "/e2e/" not in p.as_posix()]
+    tests = [
+        p for p in test_files(r.roots) if not any(fnmatch.fnmatch(p.as_posix(), g) for g in r.exclude)
+    ]
     sources = {t: t.read_text(errors="ignore") for t in tests}
     picked: set[str] = set()
     product = False  # a changed path some test can fail on: only a change with none selects zero

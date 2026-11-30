@@ -158,6 +158,7 @@ def test_a_repo_with_no_select_rules_gets_the_defaults(consumer: Path) -> None:
         sweeps=[],
         doc_tests=[],
         in_queue="floor",
+        exclude=[],
     )
     assert a.rules() == expected
     write(
@@ -238,6 +239,7 @@ def test_this_repos_rules_are_the_selectors_former_constants(monkeypatch) -> Non
         }
     ]
     assert found.in_queue == "floor"
+    assert found.exclude == ["*/e2e/*"]  # the former `"/e2e/" not in` filter of every test file
 
 
 def test_a_doc_tests_row_runs_its_tests_for_prose_it_matches(tmp_path, monkeypatch) -> None:
