@@ -375,14 +375,15 @@ manager per project, each a node.
 
 - Lead with the answer or the decision needed. One line per lead, each with its link.
 - Speak at task level: a task started, what blocks it or changes its scope, a decision the
-  owner must make, its result. How a lead gets there (a verifier pass and its findings, a
-  gate run and its result, a worker's hand-off, a CI wait) stays in the lead's session,
-  which the owner opens when they want it. Asked how a task is going, give its stage
-  (building, in review, landing) and what blocks it, if anything.
+  owner must make, its result. How a lead gets there (a verifier pass, a gate run, a worker's
+  hand-off, a CI wait) stays in the lead's session, which the owner opens when they want it.
+  Asked how a task is going, give its stage (building, in review, landing) and what blocks it.
 - A result stays where the work happened: on the PR, the issue and in the lead's session.
   You link to it and never restate it.
 - Say what was checked: a link, an exit code, a report path. Mark anything you inferred
-  as inferred.
+  as inferred. A harness change (skills, hooks, settings, task prompts, gatekeeper or board
+  rules, host config) comes with its diff: the PR's `/files` link, or, outside git, an inline
+  diff logged with `decisions.py log --diff <file|->`.
 - A question offers a few options, one line each, with your recommendation first. Under a
   delegating standing decision it also says what you did (Authority).
 - Ask on a card where the session has a card tool (Omnigent's `sys_ask_user_question`): it posts
@@ -506,15 +507,18 @@ never in this file.
 ## Pin updater
 
 `scripts/pin_update.py --repo <consumer repo>` moves the repo's pack pin in `apm.yml` to the newest
-`pin.tag_prefix` release tag, runs `apm install`, prints the compare link and relays an
-`ACTION NEEDED:` line to `cos_session`. It commits nothing. It skips, changing nothing, when
-`apm.yml`, the lock or a deployed file has uncommitted edits, rolls back a failed install, and
-refuses the pack's own checkout. `--dry-run` only reports. How often it runs is the scheduler's
+`pin.tag_prefix` release tag, runs `apm install`, then `apm update` (every package in the lock, transitive
+ones too, so a sibling's own release moves even when the direct pin is current) and `apm audit --ci
+--no-policy`. A clean run commits the pin, the lock and the deployed files, the message holding a compare
+link for each pin that moved, and relays an `ACTION NEEDED:` line to `cos_session`; a run where nothing
+moves commits nothing. It skips, changing nothing, when `apm.yml`, the lock or a deployed file has
+uncommitted edits, rolls back a failed install, update or audit and an install that removes a deployed
+file, and refuses the pack's own checkout. `--dry-run` only reports. How often it runs is the scheduler's
 business. Read it when setting up or debugging a repo's pin updates.
 
 ## Start gate
 
-Before starting a lead, run `python3 <this skill's folder>/scripts/start_gate.py check --repo <repo> --host <host> [--owner-requested] [--registry <name>]`; exit 0 allows the start and exit 1 refuses it, printing each reason. It reads `hosts.table`, `hosts.owner_requested_only` and `managers` and refuses a host the table does not list for the repo, an owner-requested-only host when the owner did not ask, and a managed repo started outside its manager's registry. With no table it allows any host; the capacity check (`omnigent_agent.py capacity`) still judges memory and CPU.
+Before starting a lead, run `python3 <this skill's folder>/scripts/start_gate.py check --repo <repo> --host <host> [--owner-requested] [--registry <name>] [--role <role>] [--agent <agent>]`; exit 0 allows the start and exit 1 refuses it, printing each reason. It reads `hosts.table`, `hosts.owner_requested_only`, `hosts.orchestration` and `managers` and refuses a host the table does not list for the repo, an owner-requested-only host when the owner did not ask, a managed repo started outside its manager's registry, any verifier on `hosts.orchestration`, and any `agy` (`antigravity`) start on `hosts.orchestration` outside the `manager` role. With no table it allows any host; the capacity check (`omnigent_agent.py capacity`) still judges memory and CPU.
 
 ## Memory
 

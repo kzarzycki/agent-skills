@@ -5,6 +5,130 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.1.47 - 2026-11-30
+
+- `omnigent_agent.py`: verifier starts read ordered routes and switched-off routes from `${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host` (`verifier_routes`, `verifier_routes_off`), record routes unavailable in `${XDG_CACHE_HOME:-~/.cache}/engineering-loop/verifier-routes.json` on usage-limit or login refusals until the provider's reset time (reusing them automatically afterward), skip off and unavailable routes on the next start, and write `<report>.routes` for the verdict (#3132).
+
+## 0.1.46 - 2026-11-29
+
+- `omnigent_agent.py`: `pr_stall` reads the newest `Waiting: <what> until <ISO-8601 UTC time>` line on a PR comment or review, holding the PR quiet while the time is in the future and reporting `a declared wait expired: <what>` once expired past the threshold (#3126).
+
+## 0.1.45 - 2026-11-29
+
+- `omnigent_agent.py`: recognize `agy-cloud` (`acp:agy-cloud`) as a cloud agent alongside `claude-cloud`, skipping Claude-specific `.claude/settings.local.json` and `~/.claude.json` trust checks (#3139).
+
+## 0.1.44 - 2026-11-28
+
+- `omnigent_agent.py`: a remote verifier start with bare `--pr N` resolves the PR head from the remote workspace's origin repository (or refuses before starting, naming `--pr owner/repo#N`) instead of asking the launcher's cwd repository (#3036).
+
+## 0.1.43 - 2026-11-28
+
+- `omnigent_agent.py` enforces per-host-role `agy` start rules via `hosts.orchestration`: worker hosts allow `agy` and verifier starts under the existing load, memory, and `max_sessions` guards, while the orchestration host refuses verifiers and allows `agy` only for the manager role (#3091).
+
+## 0.1.42 - 2026-11-28
+
+- Raise the `epic-` burst host `max_sessions` cap from 8 to 12 (#3081).
+
+## 0.1.41 - 2026-11-28
+
+- A burst box's `max_sessions` counts only sessions with a turn running or queued, so finished idle sessions no longer hold a slot, and the `epic-` row's `max_sessions` is 8 (#3048)
+
+## 0.1.40 - 2026-11-28
+
+- A `run`, `send` or `wait` with `--notify` on a child Omnigent already wakes the lead for no longer sends its own line when the child asks a question (exit 3), so the lead wakes once for that turn end, not twice (#1150).
+
+## 0.1.39 - 2026-11-28
+
+- `omnigent_agent.py`: an open question card that names a PR (`#<n>`, `<owner>/<repo>#<n>` or its URL), held by a followed session or the notify manager, counts as that PR's stall blocker, so `pr-stall` raises no event until the card closes; the `unasked` check reuses the same lookup, repository-qualified. Cards are found through the session listing's `pending_elicitations_count`, with no timed reads (#2954, #2970).
+
+## 0.1.38 - 2026-11-28
+
+- `start` resolves a name held by identical copies to the highest `version` first, then the newest `created_at`, so `claude-cloud` no longer lands on an older definition that refuses `bypassPermissions` (#2917).
+
+## 0.1.37 - 2026-11-28
+
+- `omnigent_agent.py`: the `--registry` file is written atomically (a temp file beside it, then `os.replace`) under a lock on a sidecar `<registry>.lock` file, so parallel `send`/`run` processes no longer leave it truncated and stop child notifications (#2406).
+
+## 0.1.36 - 2026-11-28
+
+- omnigent-agents: an Antigravity session whose turn ends on the "Individual quota reached ... Resets in 129h55m" banner, reported by the harness as an error item, fails the wait with the reset time in the error, and `--verifier-route gemini` is refused while that recorded quota-out is in force, naming the reset time and the Codex route. The banner shows only in agy's terminal pane, so an agy session with no assistant item five minutes after its brief is read at its own pane through `$OMNIGENT_AGY_PANE_CMD` (unset: nothing is read and the silence is said once on stderr). A pane banner counts only with its Error ID, only if it appeared after the wait attached, keeps its first reset, and is ignored once that has passed (#2919).
+
+## 0.1.35 - 2026-11-27
+
+- omnigent-agents: `claude-cloud-run` runs a detached HEAD on the remote branch that contains it (`--pr N` names it, else the single match) instead of exiting 125, so a host verifier's worktree can use it; verifier.md says exit 125 means take the host fallback, not ask (#2918).
+
+## 0.1.34 - 2026-11-27
+
+- A Codex verifier `start` with no model or effort runs Terra at medium effort, and one on a PR head that already has a Codex pass is refused, naming that pass (#2870).
+
+## 0.1.33 - 2026-11-27
+
+- `start` writes a lead's `AGENT_SIGNATURE` as `<signature> · Session: <link>`, so the line it copies into its PR's `Impl:` names its session (#2825).
+
+## 0.1.32 - 2026-11-27
+
+- `supervise --console` stops posting the owner's own conversations to the chief of staff: a followed session the owner writes in is marked `direct` once (`direct <session> --off` holds until a newer owner message), `[Message from session` counts as a session's post (so `reap` no longer reads it as the owner talking), and an approval prompt or a card open past 4 h is recorded, not posted, unless a `- **Steward mode` bullet in the standing decisions holds `**ON` (#2824).
+
+## 0.1.31 - 2026-11-27
+
+- `reap` releases a session whose PR label names an issue once that issue is closed: `pr_hold()` reads the issues endpoint, which answers for issues and PRs alike, instead of `gh pr view`, which fails on an issue number and so kept the session for good. An open issue or PR and a failed read still hold it (#2823).
+
+## 0.1.30 - 2026-11-27
+
+- A verifier's `Verifier:` line names the effort it ran at on every route: the start's `--effort`, else the effort in the model's name (agy's `gemini-4-hydrogen-medium`), else the harness's own config (Codex's `model_reasoning_effort`, Claude Code's `effortLevel`). A verifier start whose effort can't be resolved is refused, naming the harness and where it looked. The `SKILL.md` Antigravity paragraph names the model the Gemini verifiers run (#2838).
+
+## 0.1.29 - 2026-11-27
+
+- A start on a host that bridges cloud sessions no longer counts them toward the host's `max_sessions`: the session list reports their harness as `acp`, so they are now recognised by their agent's harness (#2845).
+
+## 0.1.28 - 2026-11-27
+
+- A verifier start with no `--verifier-route` or `--model` takes the route and model from the setup's values file (`verifier:`, read from `$COS_VALUES` or `cos-values.yml` in the current folder) and prints what it chose; the flags and `$OMNIGENT_VERIFIER_ROUTE` still override it, and with no setting Codex stays the default (#2840).
+
+## 0.1.27 - 2026-11-27
+
+- Land's reap deletes the `claude/…` branches a PR's worker sessions pushed (each session record's `git_branch`), keeping a branch that is an open PR's head or whose worker is still running; a refused delete is said, never an error. The gate signal of `wait-for --until gate` reads `refs/loop/gate/` records first, then `loop-gate/` branches (#2821).
+
+## 0.1.26 - 2026-11-27
+
+- omnigent-agents: `reap --force` finishes a session whose runner has gone away: when the `interrupt` is not queued and the session stays running, `Omnigent.interrupt` sends the server's `stop_session` event, so `start-lead` no longer refuses a new verifier on that PR (#2808).
+
+## 0.1.25 - 2026-11-27
+
+- omnigent-telemetry: the report reads `GET /v1/usage/telemetry` and `GET /v1/usage` `sessions[].child_usage[]` instead of Postgres: no SQL, no database credentials, `--db-container` is gone and `--max-sessions` is new; sections the server truncated print as gaps, not zeros, and child usage shows beside its parent session without joining any cost (#2805).
+
+## 0.1.24 - 2026-11-27
+
+- omnigent-agents: `reap --merged --pr N` (started by `land`) spares its caller and every session whose `omni.role` is a lead or manager, and still finishes the PR's workers and role-less children (#2794).
+
+## 0.1.23 - 2026-11-26
+
+- omnigent-agents: `start` passes a model unchecked when the host answers its model-options call with HTTP 501 (a current Omnigent host on an ACP harness such as `claude-cloud`), as it did for the older "unsupported for harness" text (#2797).
+
+## 0.1.22 - 2026-11-26
+
+- omnigent-telemetry: `--split-tool` / `--split-label` (or `--values`) compare two sides of sessions by the same metrics, overall and by role; cloud sessions get their own table with their children's usage; Gemini sessions with tokens and no cost show "no price" instead of $0 (#2775).
+
+## 0.1.21 - 2026-11-26
+
+- omnigent-agents: `supervise --install` run from a developer checkout of the pack refuses and names the installed copy to run it from, instead of writing a service that runs that checkout for ever (#2761)
+
+## 0.1.20 - 2026-11-26
+
+- omnigent-agents: an idle session whose `Waits:` names its supervisor is recorded with no event while the owner has an open question card on that supervisor or up its parent chain, since the wait is on the owner's answer; with no open card the wait is still acted on (#2755).
+
+## 0.1.19 - 2026-11-26
+
+- omnigent-agents: `claude-cloud-run` takes the forge's remote from the branch's upstream (else the policy's `forge_remote`, else `origin`) as the gatekeeper does, so a worktree tracking a fork starts its cloud session on the fork's repo; its launch dir sits beside the worktree it serves; the folder-trust check accepts a folder whose parent is trusted; and a `--reference`/`--shared` clone is refused before any session is created (#2710).
+
+## 0.1.18 - 2026-11-26
+
+- omnigent: a lead whose `USER NEEDED` line names a `question_<id>` card that is open on its parent no longer draws the supervisor's "no question card open" event; once the card is answered the usual events resume (#2145).
+
+## 0.1.17 - 2026-11-26
+
+- omnigent: a `--pr` cloud worker started with a supervise registry now gets a followed line, so its supervisor tells its end from its last message and never nudges it toward a host report path (#2718).
+
 ## 0.1.16 - 2026-11-26
 
 - `supervise` watches the Omnigent login of its server (#2119): once an hour it runs `omnigent login-status <server> --live` (exit 1 ends soon, 2 cannot renew) and reads `host_auth_rejected.json` in the host data dir, and raises one USER NEEDED event naming `omnigent login <server>` per change of state, noting the return to ok once; a missing or older `omnigent` is logged once and never alerts. Needs omnigent#698; lands after it.

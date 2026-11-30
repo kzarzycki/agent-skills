@@ -5,6 +5,35 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.1.12 - 2026-11-30
+
+- `pin_update.py` keeps `-next` pins on the `-next` line (`newest_tag(next_line=True)` selects only `-next` tags instead of promoting to stable tags); moving a `-next` pin back to stable remains a manual edit (#3157).
+
+## 0.1.11 - 2026-11-28
+
+- `cos_values.py` restores `hosts.orchestration` and `start_gate.py` enforces per-host-role `agy` start rules: worker hosts allow `agy` starts under the existing table and `owner_requested_only` guards, while the orchestration host refuses verifiers and allows `agy` only for `role=manager` (#3091).
+
+## 0.1.10 - 2026-11-28
+
+- `decisions.py log --diff <file|->` stores a unified diff under the entry as a fenced `diff` block, cut at 80 lines with the rest kept in a file beside the log; `digest` prints it under the entry. The skill says an automation change reaches the owner as a diff (#3028).
+
+## 0.1.9 - 2026-11-27
+
+- The values file takes an optional `verifier:` block (`route`, `model`, `fallback`), the setup's default verifier, checked by `cos_values.py` (#2840).
+
+## 0.1.8 - 2026-11-27
+
+- `pin_update.py` follows a pin's own line: a `-next` pin moves to the newest newer tag of either line and never down to stable, a stable pin ignores `-next` tags, and every dependency pinned to a tag of the pack's repo moves by its own package prefix (#2772).
+
+## 0.1.7 - 2026-11-26
+
+- `pin_update.py` also runs `apm update` (transitive packages too) and `apm audit`, rolls back an install that removes a skill, and commits with a compare link per moved pin; hygiene's pack-lag check reads every package of a lock (#2706).
+- `pin_update.py` also runs when only a sibling package has a newer release (#2706).
+
+## 0.1.6 - 2026-11-26
+
+- chief-of-staff: the pin updater reads the new release's `bump-from.yml` and, for a pin older than its `oldest`, refuses the jump and names the release to bump to and land first (#2709).
+
 ## 0.1.5 - 2026-11-26
 
 - chief-of-staff: one values file, `cos-values.yml` in a setup's home folder, and `scripts/cos_values.py`, the loader every pack script imports: it checks each key, names an unknown or missing one, and gives a setup with no file the pack defaults (#2484).

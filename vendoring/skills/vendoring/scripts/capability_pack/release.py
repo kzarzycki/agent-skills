@@ -1,9 +1,12 @@
-"""Cut a release of every package with pending `changelog.d/` entries, and check a tree is exactly that cut.
+"""Cut a lockstep release of all capability-pack packages when any package has pending `changelog.d/` entries, and
+check a tree is exactly that cut.
 
-`cut_release` folds each package's entries into its `CHANGELOG.md` and sets its version; it writes files only, and
-committing, pushing, tagging and the PR are the caller's (the release workflow, or a person). `verify_release` reruns
-that fold on a base tree and requires the head tree to be identical, which is what lets a release PR skip the
-verifier: nothing in it is a hand edit (#1861).
+`cut_release` computes one unified version across the repository, bumps every package manifest (and internal sibling
+`ref: ^X.Y.Z` pins) to that version, folds each package's `changelog.d/` entries (or a lockstep no-changes note for
+untouched packages) into its `CHANGELOG.md`; it writes files only, and committing, pushing, tagging and the PR are
+the caller's (the release workflow, or a person). `verify_release` reruns that fold on a base tree and requires the
+head tree to be identical, which is what lets a release PR skip the verifier: nothing in it is a hand edit (#1861,
+#3156).
 """
 
 from __future__ import annotations
@@ -15,7 +18,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,6 +31,7 @@ from capability_pack.qualify import (
 
 MAGNITUDES = ("patch", "minor")
 OWNER_REPO = "kzarzycki/agent-skills"
+LOCKSTEP_NO_CHANGES = "- No changes in this package; bumped in lockstep."
 _HEADING = re.compile(r"^## ", re.MULTILINE)
 _APM_VERSION = re.compile(r"^(version:[ \t]*['\"]?)([^'\"\s#]+)", re.MULTILINE)
 _PLUGIN_VERSION = re.compile(r'("version"[ \t]*:[ \t]*")([^"]*)(")')
@@ -51,8 +55,8 @@ def packages(root: Path) -> list[Path]:
     )
 
 
-def released_versions(repository: Path) -> dict[str, str]:
-    """The newest `<package>-vX.Y.Z` tag of each package in `repository`'s local tags."""
+def latest_released_version(repository: Path) -> str | None:
+    """The highest `<package>-vX.Y.Z` (or `-next`) tag across all packages in `repository`'s local tags."""
     result = subprocess.run(
         ["git", "tag", "--list", "*-v*"],
         cwd=repository,
@@ -63,13 +67,14 @@ def released_versions(repository: Path) -> dict[str, str]:
     )
     if result.returncode != 0:
         raise ConfigurationError(f"git tag --list failed: {result.stderr.strip()}")
-    newest: dict[str, tuple[int, int, int]] = {}
+    newest: tuple[int, int, int] | None = None
     for tag in result.stdout.split():
         match = re.fullmatch(r"(.+)-v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-next)?", tag)
         if match:
-            version = tuple(int(part) for part in match.groups()[1:])
-            newest[match.group(1)] = max(newest.get(match.group(1), version), version)  # type: ignore[arg-type]
-    return {name: ".".join(map(str, version)) for name, version in newest.items()}
+            version = (int(match.group(2)), int(match.group(3)), int(match.group(4)))
+            if newest is None or version > newest:
+                newest = version
+    return ".".join(map(str, newest)) if newest is not None else None
 
 
 def check_entry_names(package: Path) -> list[Path]:
@@ -104,9 +109,15 @@ def _current_version(package: Path) -> str:
     return match.group(2)
 
 
+def _unified_current_version(pkgs: Sequence[Path]) -> str:
+    """The highest current manifest version across all released packages."""
+    versions = [_current_version(package) for package in pkgs]
+    return max(versions, key=_semver)
+
+
 def next_version(current: str, released: str | None, magnitude: str) -> str:
-    """The release's version: the last tag bumped by `magnitude`, or apm.yml's own when it is already further (an
-    `update` that bumped it), or apm.yml's own when the package was never tagged."""
+    """The lockstep release version: the highest released tag moved by `magnitude`, or the highest manifest version
+    when an update or baseline bump already moved it further, or the manifest version when nothing was ever tagged."""
     if magnitude not in MAGNITUDES:
         raise ConfigurationError(f"magnitude must be one of {', '.join(MAGNITUDES)}: {magnitude}")
     if released is None:
@@ -134,41 +145,51 @@ def _fold(changelog: str, version: str, bullets: str, date: str) -> tuple[str, s
     return f"{before}\n\n{section}" + (f"\n{after}" if after else ""), section
 
 
-def _set_ref(text: str, package: str, old: str, new: str) -> str:
-    """Point a `ref: ^<old>` that follows this package's `git:` line at `^<new>`."""
+def _set_ref(text: str, package: str, new: str) -> str:
+    """Point a `ref: ^<semver>` that follows this package's `git:` line at `^<new>`."""
     pattern = re.compile(
         rf"(git:[ \t]*{re.escape(OWNER_REPO)}/{re.escape(package)}[ \t]*\n[ \t]*(?:-[ \t]+)?ref:[ \t]*)"
-        rf"\^{re.escape(old)}\b"
+        rf"\^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\b"
     )
     return pattern.sub(rf"\g<1>^{new}", text)
 
 
-def write_version(package: Path, version: str) -> None:
-    """Set `version` where a release sets it, changing only those lines: both manifests, and the `ref:` pins of the
-    package in its README and consumer fixture."""
-    current = _current_version(package)
+def write_version(package: Path, version: str, sibling_names: Collection[str] = ()) -> None:
+    """Set `version` where a release sets it, changing only those lines: both manifests, internal sibling `ref:` pins
+    in `apm.yml`, and the `ref:` pins of the package in its README and consumer fixture."""
+    _current_version(package)
     apm = package / "apm.yml"
-    apm.write_text(_APM_VERSION.sub(rf"\g<1>{version}", apm.read_text(), count=1))
+    apm_text = _APM_VERSION.sub(rf"\g<1>{version}", apm.read_text(), count=1)
+    for sibling in sibling_names:
+        apm_text = _set_ref(apm_text, sibling, version)
+    apm.write_text(apm_text)
     plugin = package / ".claude-plugin" / "plugin.json"
     if plugin.is_file():
         plugin.write_text(_PLUGIN_VERSION.sub(rf"\g<1>{version}\g<3>", plugin.read_text(), count=1))
     for path in (package / "README.md", package / "tests" / "consumer" / "apm.yml"):
         if path.is_file():
             text = path.read_text()
-            changed = _set_ref(text, package.name, current, version)
+            changed = _set_ref(text, package.name, version)
             if changed != text:
                 path.write_text(changed)
 
 
-def cut_package(package: Path, version: str, date: str, *, dry_run: bool = False) -> Release | None:
+def cut_package(
+    package: Path,
+    version: str,
+    date: str,
+    *,
+    sibling_names: Collection[str] = (),
+    dry_run: bool = False,
+) -> Release:
     entries = _entries(package)
-    if not entries:
-        return None
-    bullets = "\n".join(path.read_text().strip() for path in entries)
+    bullets = (
+        "\n".join(path.read_text().strip() for path in entries) if entries else LOCKSTEP_NO_CHANGES
+    )
     changelog = package / "CHANGELOG.md"
     text, section = _fold(changelog.read_text(), version, bullets, date)
     if not dry_run:
-        write_version(package, version)
+        write_version(package, version, sibling_names)
         changelog.write_text(text)
         for path in entries:
             path.unlink()
@@ -179,34 +200,40 @@ def cut_release(
     root: Path,
     *,
     magnitude: str = "patch",
-    released: Mapping[str, str] | None = None,
-    versions: Mapping[str, str] | None = None,
+    released: str | None = None,
+    version: str | None = None,
     dates: Mapping[str, str] | None = None,
     today: datetime.date | None = None,
     dry_run: bool = False,
 ) -> list[Release]:
-    """Cut every package under `root` with pending entries. `released` maps a package to its newest tagged version
-    (default: `root`'s git tags); `versions` and `dates` pin a package's version or heading date (the gate's rerun)."""
+    """Cut a lockstep release of every package under `root` whenever at least one package has pending entries.
+    `released` overrides the highest tagged version (default: `root`'s git tags); `version` and `dates` pin the
+    unified version or per-package heading dates."""
     root = root.resolve()
-    released = released_versions(root) if released is None else released
-    date = (today or datetime.datetime.now(datetime.UTC).date()).isoformat()
-    cut = []
-    for package in packages(root):
-        if not _entries(package):
-            continue
-        version = (versions or {}).get(package.name) or next_version(
-            _current_version(package), released.get(package.name), magnitude
-        )
-        if released.get(package.name) and _semver(version) <= _semver(released[package.name]):
-            raise ConfigurationError(f"{package.name}-v{version} is not after the last release")
-        release = cut_package(
-            package, version, (dates or {}).get(package.name, date), dry_run=dry_run
-        )
-        if release:
-            cut.append(release)
-    if not cut:
+    pkgs = packages(root)
+    if not pkgs:
+        raise ConfigurationError("nothing to release: no packages found")
+    # validate every package's changelog.d entry names before checking whether any are pending
+    pending = [bool(_entries(package)) for package in pkgs]
+    if not any(pending):
         raise ConfigurationError("nothing to release: no package's changelog.d holds an entry")
-    return cut
+    latest = latest_released_version(root) if released is None else released
+    current = _unified_current_version(pkgs)
+    target = version or next_version(current, latest, magnitude)
+    if latest is not None and _semver(target) <= _semver(latest):
+        raise ConfigurationError(f"v{target} is not after the last release v{latest}")
+    sibling_names = tuple(package.name for package in pkgs)
+    date = (today or datetime.datetime.now(datetime.UTC).date()).isoformat()
+    return [
+        cut_package(
+            package,
+            target,
+            (dates or {}).get(package.name, date),
+            sibling_names=sibling_names,
+            dry_run=dry_run,
+        )
+        for package in pkgs
+    ]
 
 
 def _export(repository: Path, commit: str, destination: Path) -> None:
@@ -250,13 +277,13 @@ def _head_dates(head: Path, releases: Mapping[str, str]) -> dict[str, str]:
 
 
 def verify_release(
-    repository: Path, base: str, head: str = "HEAD", released: Mapping[str, str] | None = None
+    repository: Path, base: str, head: str = "HEAD", released: str | None = None
 ) -> list[Release]:
-    """Refuse unless `head`'s tree is exactly the release cut of `base` (their merge base): the same packages, each
-    at the last tag's next patch or minor (or apm.yml's further version), each heading dated as `head` dates it, and
+    """Refuse unless `head`'s tree is exactly the lockstep release cut of `base` (their merge base): every package
+    at the unified next patch or minor (or the further baseline version), each heading dated as `head` dates it, and
     no other change. Returns the releases it reproduced."""
     repository = repository.resolve()
-    released = released_versions(repository) if released is None else released
+    latest = latest_released_version(repository) if released is None else released
     merge_base = subprocess.run(
         ["git", "merge-base", base, head],
         cwd=repository,
@@ -275,22 +302,19 @@ def verify_release(
             for package in packages(base_tree)
             if (head_tree / package.name / "apm.yml").is_file()
         }
+        distinct = sorted(set(versions.values()))
+        if len(distinct) > 1:
+            detail = ", ".join(f"{name}={ver}" for name, ver in sorted(versions.items()))
+            raise ConfigurationError(
+                f"{head} is not a lockstep release cut: package versions disagree ({detail})"
+            )
         dates = _head_dates(head_tree, versions)
         expected = _tree(head_tree)
         failures = []
         for magnitude in MAGNITUDES:
             attempt = work / magnitude
             shutil.copytree(base_tree, attempt, symlinks=True)
-            pinned = {}
-            for package in packages(attempt):
-                wanted = next_version(
-                    _current_version(package), released.get(package.name), magnitude
-                )
-                if versions.get(package.name) == wanted:
-                    pinned[package.name] = wanted
-            releases = cut_release(
-                attempt, magnitude=magnitude, released=released, versions=pinned, dates=dates
-            )
+            releases = cut_release(attempt, magnitude=magnitude, released=latest, dates=dates)
             actual = _tree(attempt)
             if actual == expected:
                 return releases
@@ -309,9 +333,8 @@ def verify_release(
 
 
 def release_tags(repository: Path, commit: str = "HEAD") -> list[str]:
-    """`<package>-v<version>` for each package whose plugin manifest, `apm.yml` or `CHANGELOG.md` `commit` changes, at
-    the version it sets. A package with no plugin manifest (`engineering-hooks`) and one on its first release, whose
-    version no release moves, show only in the `CHANGELOG.md` a cut always rewrites."""
+    """`<package>-v<version>` for every released package when `commit` is a release commit (changes any released
+    package's plugin manifest, `apm.yml`, or `CHANGELOG.md`). Refuses if packages disagree on the lockstep version."""
     repository = repository.resolve()
     changed = subprocess.run(
         ["git", "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", commit],
@@ -321,9 +344,21 @@ def release_tags(repository: Path, commit: str = "HEAD") -> list[str]:
         capture_output=True,
         timeout=60,
     ).stdout.split()
-    tags = []
-    for path in changed:
-        name = released_package_of(repository, path)
-        if name and (repository / name / "apm.yml").is_file():
-            tags.append(f"{name}-v{_current_version(repository / name)}")
-    return sorted(set(tags))
+    touched = {
+        name
+        for path in changed
+        if (name := released_package_of(repository, path))
+        and (repository / name / "apm.yml").is_file()
+    }
+    if not touched:
+        return []
+    pkgs = packages(repository)
+    versions = {package.name: _current_version(package) for package in pkgs}
+    distinct = sorted(set(versions.values()))
+    if len(distinct) != 1:
+        detail = ", ".join(f"{name}={ver}" for name, ver in sorted(versions.items()))
+        raise ConfigurationError(
+            f"release commit is not in lockstep: package versions disagree ({detail})"
+        )
+    version = distinct[0]
+    return [f"{package.name}-v{version}" for package in pkgs]

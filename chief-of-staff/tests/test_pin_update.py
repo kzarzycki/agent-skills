@@ -90,7 +90,14 @@ def run(w, apm="ok", *extra, repo=None):
         capture_output=True,
         text=True,
         check=False,
-        env={**os.environ, "COS_VALUES": ""},
+        env={
+            **os.environ,
+            "COS_VALUES": "",
+            "GIT_AUTHOR_NAME": "t",
+            "GIT_AUTHOR_EMAIL": "t@t",
+            "GIT_COMMITTER_NAME": "t",
+            "GIT_COMMITTER_EMAIL": "t@t",
+        },
     )
 
 
@@ -127,7 +134,8 @@ def test_failed_install_is_rolled_back(world):
 def test_up_to_date_changes_nothing(world):
     (world["repo"] / "apm.yml").write_text(APM_YML.replace("1.2.0", "1.10.0"))
     sh(world["repo"], "git", "commit", "-qam", "pin")
-    r = run(world)
+    stub(world, "apm-noop", "exit 0\n")
+    r = run(world, "apm-noop")
     assert r.returncode == 0 and "newest" in r.stdout and not world["sent"].exists()
 
 
@@ -156,3 +164,189 @@ def test_rollback_survives_a_new_untracked_file_in_the_lock(world):
     assert r.returncode == 1
     assert (world["repo"] / "apm.yml").read_text() == APM_YML
     assert not (world["repo"] / ".agents/skills/added.md").exists()
+
+
+def release_with_floor(w, oldest, via):
+    """The newest release ships `bump-from.yml` in its package folder, as the pack does."""
+    remote = w["remote"]
+    (remote / "engineering").mkdir()
+    (remote / "engineering" / "bump-from.yml").write_text(f"oldest: {oldest}\nvia: {via}\n")
+    sh(remote, "git", "add", "-A")
+    sh(remote, "git", "commit", "-qm", "floor")
+    sh(remote, "git", "tag", "engineering-v2.0.0")
+
+
+def test_a_jump_past_the_releases_floor_is_refused_naming_the_stepping_stone(world):
+    """#2709: a pack-bump PR from too old a base passes neither gate, so the updater stops at the stone."""
+    release_with_floor(world, "1.5.0", "1.9.0")
+    r = run(world)
+    assert r.returncode == 0, r.stderr
+    assert "refused" in r.stdout and "engineering-v1.9.0 first" in r.stdout
+    assert "from 1.5.0 or newer" in r.stdout
+    assert (world["repo"] / "apm.yml").read_text() == APM_YML
+    assert (world["repo"] / ".agents/skills/a.md").read_text() == "orig"
+
+
+def test_a_pin_at_the_floor_moves(world):
+    release_with_floor(world, "1.2.0", "1.9.0")
+    r = run(world)
+    assert "ref: engineering-v2.0.0" in (world["repo"] / "apm.yml").read_text(), r.stdout
+
+
+def stub(w, name, body):
+    f = w["ok"].parent / name
+    f.write_text("#!/bin/sh\n" + body)
+    f.chmod(0o755)
+    w[name] = f
+
+
+def test_runs_apm_update_and_moves_a_transitive_pin(world):
+    """#2706: `apm install` keeps a sibling's locked ref, so the updater runs `apm update` too."""
+    lock = "dependencies:\n- name: loop\n  repo_url: acme/pack\n  virtual_path: loop\n  resolved_ref: loop-v1.0.0\n"
+    (world["repo"] / "apm.lock.yaml").write_text(
+        lock + "  deployed_files:\n  - .agents/skills/a.md\n"
+    )
+    sh(world["repo"], "git", "commit", "-qam", "lock")
+    new = lock.replace("1.0.0", "1.1.0") + "  deployed_files:\n  - .agents/skills/a.md\n"
+    stub(world, "apm-up", f'[ "$1" = update ] && cat > apm.lock.yaml <<"E"\n{new}E\nexit 0\n')
+    r = run(world, "apm-up")
+    assert r.returncode == 0, r.stderr
+    assert "resolved_ref: loop-v1.1.0" in (world["repo"] / "apm.lock.yaml").read_text()
+    assert "compare/loop-v1.0.0...loop-v1.1.0" in r.stdout
+
+
+def test_a_failing_audit_rolls_back(world):
+    """#2706: `apm audit` catches a committed local edit to an installed skill."""
+    stub(
+        world,
+        "apm-audit",
+        'echo new > .agents/skills/a.md\n[ "$1" = audit ] && { echo drift >&2; exit 1; }\nexit 0\n',
+    )
+    r = run(world, "apm-audit")
+    assert r.returncode == 1 and "rolled back" in r.stdout and "audit" in r.stdout
+    assert (world["repo"] / ".agents/skills/a.md").read_text() == "orig"
+    assert (world["repo"] / "apm.yml").read_text() == APM_YML
+
+
+def test_an_install_that_removes_a_skill_is_rolled_back(world):
+    """#2706: a deployed file the install deletes is a lost skill, not an update."""
+    stub(world, "apm-rm", "rm .agents/skills/a.md\n")
+    r = run(world, "apm-rm")
+    assert r.returncode == 1 and "removed" in r.stdout
+    assert (world["repo"] / ".agents/skills/a.md").read_text() == "orig"
+
+
+def test_commits_with_a_compare_link_per_moved_pin(world):
+    """#2706: the run ends in a commit whose message links each moved pin."""
+    r = run(world)
+    assert r.returncode == 0, r.stderr
+    msg = subprocess.run(
+        ["git", "-C", str(world["repo"]), "log", "-1", "--format=%B"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "compare/engineering-v1.2.0...engineering-v1.10.0" in msg
+    status = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(world["repo"]),
+            "status",
+            "--porcelain",
+            "apm.yml",
+            ".agents/skills/a.md",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert status == ""
+
+
+def test_a_sibling_release_alone_is_updated_and_committed(world):
+    """#2706: the direct pin is current, only a transitive package has a newer release."""
+    (world["repo"] / "apm.yml").write_text(APM_YML.replace("1.2.0", "1.10.0"))
+    lock = "dependencies:\n- name: loop\n  repo_url: acme/pack\n  virtual_path: loop\n  resolved_ref: loop-v1.0.0\n"
+    (world["repo"] / "apm.lock.yaml").write_text(
+        lock + "  deployed_files:\n  - .agents/skills/a.md\n"
+    )
+    sh(world["repo"], "git", "commit", "-qam", "pin")
+    new = lock.replace("1.0.0", "1.1.0") + "  deployed_files:\n  - .agents/skills/a.md\n"
+    stub(world, "apm-sib", f'[ "$1" = update ] && cat > apm.lock.yaml <<"E"\n{new}E\nexit 0\n')
+    r = run(world, "apm-sib")
+    assert r.returncode == 0, r.stderr
+    msg = subprocess.run(
+        ["git", "-C", str(world["repo"]), "log", "-1", "--format=%B"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "compare/loop-v1.0.0...loop-v1.1.0" in msg
+
+
+def _tags(w, *tags):
+    for t in tags:
+        sh(w["remote"], "git", "tag", t)
+
+
+def _pin(w, *refs):
+    deps = "".join(f"  - git: acme/pack/{r.split('-v')[0]}\n    ref: {r}\n" for r in refs)
+    (w["repo"] / "apm.yml").write_text("dependencies:\n  apm:\n" + deps)
+    sh(w["repo"], "git", "commit", "-qam", "pins")
+
+
+def _refs(w):
+    return (w["repo"] / "apm.yml").read_text()
+
+
+def test_a_next_pin_moves_up_past_an_older_stable_tag(world):
+    """#2772: the stable engineering-v1.10.0 is older than the pin, the -next tag is newer."""
+    _tags(world, "engineering-v1.10.5-next", "engineering-v1.11.0-next")
+    _pin(world, "engineering-v1.10.5-next")
+    r = run(world)
+    assert r.returncode == 0, r.stderr
+    assert "ref: engineering-v1.11.0-next" in _refs(world)
+
+
+def test_a_next_pin_never_moves_down(world):
+    _tags(world, "engineering-v1.10.5-next")
+    _pin(world, "engineering-v1.10.5-next")
+    run(world)
+    assert "ref: engineering-v1.10.5-next" in _refs(world)
+
+
+def test_a_next_pin_stays_on_next_when_stable_is_promoted(world):
+    """#3157: a -next pin stays on X-next when stable X (or newer stable) is promoted."""
+    _tags(world, "engineering-v1.10.0-next", "engineering-v1.11.0")
+    _pin(world, "engineering-v1.10.0-next")
+    r = run(world)
+    assert r.returncode == 0, r.stderr
+    assert "ref: engineering-v1.10.0-next" in _refs(world)
+
+
+def test_a_next_pin_advances_to_a_later_next_tag(world):
+    """#3157: a later X+1-next tag advances a X-next pin to X+1-next, ignoring stable."""
+    _tags(world, "engineering-v1.10.0-next", "engineering-v1.11.0", "engineering-v1.11.0-next")
+    _pin(world, "engineering-v1.10.0-next")
+    r = run(world)
+    assert r.returncode == 0, r.stderr
+    assert "ref: engineering-v1.11.0-next" in _refs(world)
+
+
+def test_a_stable_pin_ignores_next_tags(world):
+    _tags(world, "engineering-v1.11.0-next")
+    run(world)
+    assert "ref: engineering-v1.10.0" in _refs(world)
+
+
+def test_sibling_tag_pins_move_each_to_its_own_newest_tag(world):
+    _tags(world, "gatekeeper-v0.1.0-next", "gatekeeper-v0.2.0-next", "gatekeeper-v0.1.5")
+    _tags(world, "engineering-v1.3.0-next", "engineering-hooks-v0.4.0", "engineering-hooks-v0.5.0")
+    _pin(world, "engineering-v1.2.0-next", "gatekeeper-v0.1.0-next", "engineering-hooks-v0.4.0")
+    r = run(world)
+    assert r.returncode == 0, r.stderr
+    text = _refs(world)
+    assert "ref: engineering-v1.3.0-next" in text
+    assert "ref: gatekeeper-v0.2.0-next" in text
+    assert "ref: engineering-hooks-v0.5.0" in text

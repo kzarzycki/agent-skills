@@ -12,7 +12,7 @@ proof on the forge (approval records, verifier reviews, check passes) and the te
 and never decides on an agent's word, so its answer on a laptop is CI's answer.
 
 Run `uv run <this skill's folder>/scripts/gatekeeper.py <verb>` anywhere in the checkout: it
-reads `docs/agents/` at the checkout's root. `uv run` installs PyYAML, the one package it
+reads `docs/agents/` from `origin/<base>`, the ref `land` merges on, not the checkout's copy (the copy only with no origin ref or with `GATEKEEPER_POLICY_FROM_WORKING_TREE` set, and for `queue-config`, `timeouts` and `check setup`'s Mergify drift check). `uv run` installs PyYAML, the one package it
 needs beyond the standard library, from the script's inline header; a bare `python3` without
 it exits with one line saying so. It needs Python 3.9 or later and `gh`, logged in, for GitHub.
 
@@ -25,6 +25,7 @@ it exits with one line saying so. It needs Python 3.9 or later and `gh`, logged 
 | `claim <issue> [--takeover\|--release]` | an early claim as a record on the issue naming this session (none for a run with no session), `check build` exits 1 naming the holder when another session holds it, `--takeover` writes a `Handover:` record, `--release` a `Released:` one |
 | `delegate` | the delegated approver's `approved:merge`, feature branch only |
 | `timeouts [--json\|--mergify\|--check]` | every time limit the policy's `timeouts` derive; `--mergify` renders `.mergify.yml`, `--check` exits 1 where it is out of step |
+| `heavy [--override <reason>] <command>` | run a heavy command under a host gate slot and heavy wrapper until its process group exits; `--plan` prints the slot plan; `--check` preflights the host (exits `machine_exit` on an orchestration host) |
 
 Exit codes, for every verb: `0` allowed or done; `1` refused, with one line per missing
 proof; `3` waiting (pending checks, a forge state not computed yet): run it again. The
@@ -40,7 +41,7 @@ creates it once, as a text field, in the account's issue settings, since the loo
 it uses the gatekeeper unchanged: every command works, the record still carries the link, and the missing field costs
 one lookup and one informational line a run, never an error or a non-zero exit. Outside Omnigent neither is written.
 Where GitHub refuses GraphQL, REST checks the field exists and sets it, reading the field's id off an issue that
-already carries a value, since no REST route lists a personal account's fields: until one does, the run says so in its
+already carries a value, or reading the id `check setup` recorded as `loop.session_field_id`, since no REST route lists a personal account's fields: with neither, the run says so in its
 one line, and the omnigent-agents supervisor, which runs where GraphQL works, sets the field from the claim's `Session:` line. `check setup` reports a missing field in one line, with the steps to create it on GitHub (Settings >
 Planning > Issue fields > New field, name `Session`, type Text), and exits as it would without it.
 
@@ -60,16 +61,35 @@ Planning > Issue fields > New field, name `Session`, type Text), and exits as it
 - `scripts/loop_metrics.py`: `loop-metrics <owner/repo>... --since <date>` prints one read-only line per repo for the week: merged PRs, median ready->merged time, runner-minutes per merged PR, reverts and red nights, with the week before beside them (`merged with no record N of M` reads each merged PR's `land` status, which `land` writes before it deletes the record, #2310). Run it for the weekly numbers; its docstring holds the quota it spends.
 - `scripts/acceptance.py`: runs one spec's acceptance checks from a folder of executables, and
   the gatekeeper's `check` reads the evidence it leaves.
+- `scripts/job.py`: starts, inspects, and stops long-lived jobs in their own session and process
+  group, and provides the shared process-group wait/stop logic that `gatekeeper.py`'s `run_heavy()`
+  uses to hold a heavy slot until the job's whole process group and tracked descendants have exited.
 - [policy.md](policy.md): every policy key, its type and default, the rules the policy
   states, the batching queue, carry-over of a merge of main, the opt-out, and
   issue-tracker.md's settings block. Read it when writing or changing a project's policy, or
   when a refusal names a key.
+- [verbs.md](verbs.md): each verb's full usage line and what it checks, writes and refuses (what `gatekeeper.py`'s module
+  docstring held until #2834). Read it when a verb's `--help` is not enough or a refusal needs its rule.
 - [breakglass.md](breakglass.md): the owner's break-glass land of a head with a red required check, its proof and
   the owner-side bypass setup. Read it when a required check blocks a PR the owner wants landed anyway.
 - [queue-only-ci.yml](queue-only-ci.yml): the CI of mergify.yml's "Gate in the queue only" variant, a gate that runs only on the queue's draft PRs and an always-on `lint` job (changed files, no tests, no build) that stays a required check. Read it when setting up or auditing that variant (#2687).
 - `scripts/approvals.py`: the gatekeeper's former name, kept for one release line. It runs
   `gatekeeper.py` with today's verbs (`approve`, `verdict`, `local-ci`), so a project's
   `approvals.py` command keeps working.
+
+## Host config
+
+`${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host` holds per-host `key = value` settings (blank
+lines and `#` comments skipped; the first line of a key wins):
+
+| Key | Meaning |
+|---|---|
+| `heavy_wrapper` | command prefix every heavy step runs under (`LOOP_HEAVY_WRAPPED=1` prevents double-wrapping) |
+| `orchestration_host` | `true` marks a coordinating host where `heavy` and `heavy --check` refuse with the project's `loop.machine_exit` (default `78`) before starting; `--override <reason>` allows a one-off run and prints the reason in the log |
+| `max_load_1m` | 1-minute load ceiling; `take_slot()` waits while above it, reporting every `SLOT_SAY_SECONDS` |
+| `load_wait_seconds` | bounded wait in seconds for load/memory/swap admission (default `300`); on expiry, frees the slot and exits with `machine_exit` |
+| `min_available_mb` | minimum live available RAM in MiB required before admitting a second (or subsequent) concurrent heavy job; a single job on an idle host is never held back |
+| `max_swap_used_mb` | maximum live swap used in MiB allowed before admitting a second (or subsequent) concurrent heavy job; a single job on an idle host is never held back |
 
 ## Policy
 
@@ -133,7 +153,10 @@ shape (anything else in it is prose the review carries):
   <reason>`;
 - where it started the independent rerun a high-risk head needs, after the `Head:` line, a line `Rerun: <commit>`, the
   full commit of the record branch that rerun pushed ([policy.md](policy.md), Independent rerun), which the review
-  carries.
+  carries;
+- where the verifier start wrote `<report>.routes` beside the report, `record
+  verdict` carries that route record into the review's closing lines for `verifier.same_family: when_unavailable`
+  ([policy.md](policy.md)).
 
 It refuses a report without the `Head:`, `Verifier:` or `Risk:` line, a `Rerun:` line naming no full commit, a `### ` heading with a
 `(<severity>)` it can't read, and finding headings that don't add up to the `VERDICT:`
@@ -153,5 +176,22 @@ reason links no issue. A skip for the environment (a missing tool) needs no issu
 
 The cap is 3 passes, unless the project's gatekeeper.md sets its own with `cap` under `loop`
 in its policy. It is the last verifier pass that runs on its own: a head at it with a blocker
-or major open lands only under the lead's recorded `Cap:` decision, which `check merge` reads.
-`gatekeeper.py` reads the default from this line, so this is the one place to change it.
+or major open lands only under the lead's recorded `Cap:` decision, which `check merge` reads, and `loop.py brief`
+starts no pass past the cap's one scoped pass without it. `gatekeeper.py` reads the default from this line, the one place to change it.
+
+## A spec-only finding
+
+A verifier pass can end `SATISFIED: no` on findings that are all one thing: the spec lacks a line and the code
+is right. The owner approves the line into the spec, the code and the head stay as they are, and `check merge`
+accepts the verdict on that head without a new pass when both hold for every finding in it:
+
+- a recorded spec approval newer than the verdict closes it: an `Approved: spec` record, the owner's (or the
+  delegate's, where delegated), of the spec's current text on an issue the PR links, in a comment by the account
+  running the gate or a writer (the `By:` line is only what the comment says);
+- that record names it in its `Closes:` line, `F1, F2 of the pass-2 verdict on <sha>` (several verdicts joined by `;`),
+  which `approve spec <n> --by owner --closes "F1 of the pass-2 verdict on <sha>"` writes.
+
+The verdict's finding headings must add up to its counts, and a verdict naming a run never made (`Not run:`) is never
+closed, nor is a finding id that two verifiers of one pass both used, since the approval can't say which it means.
+One finding left open, an approval recorded before the verdict, or one that names no finding or another pass or
+commit still blocks. `check merge` prints each finding with the approval that closed it.

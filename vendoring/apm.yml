@@ -1,5 +1,5 @@
 name: vendoring
-version: 0.1.0
+version: 0.36.0
 description: "Vendoring for a capability pack: pull skills from an upstream repo by a vendir lock, keep your own overlays, qualify the result and release it, plus a pre-install audit of a software update."
 author: Krzysztof Zarzycki
 targets:

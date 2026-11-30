@@ -5,6 +5,110 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.1.43 - 2026-11-30
+
+- gatekeeper: `verifier.same_family` adds `when_unavailable`, landing a same-family verdict at any risk level only when the verdict's `Routes:` record (read from `<report>.routes` and posted by `record verdict`) shows every other-family route from `${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host` (`verifier_routes`) off or unavailable at verifier start, refusing otherwise and naming the route that was available; removes the dated same-family policy override (#3132).
+
+## 0.1.42 - 2026-11-29
+
+- `heavy <command>` now runs inside `heavy_slot()`, exports `LOOP_GATE_SLOT_HELD` so nested `heavy` calls reuse the slot, and holds the slot until the command's process group and tracked detached descendants exit via `scripts/job.py` (moved to `gatekeeper` so `gatekeeper` needs no upward dependency on `loop`); `take_slot()` adds host-config load-ceiling (`max_load_1m`, `load_wait_seconds`) and concurrent-job memory/swap admission (`min_available_mb`, `max_swap_used_mb`) that free the slot and exit with `loop.machine_exit` on timeout; and `orchestration_host = true` makes `heavy` and `heavy --check` refuse with `machine_exit` before starting unless `--override <reason>` is supplied and logged (#3128).
+
+## 0.1.41 - 2026-11-29
+
+- `record verdict` skips posting a duplicate PR review and inline threads when an identical verdict (same head, review body and inline findings) is already on the PR (#3101).
+
+## 0.1.40 - 2026-11-29
+
+- `check merge` accepts a not-satisfied verdict on an unchanged head when a spec approval newer than it closes every finding in it by name (`Closes: F1 of the pass-<n> verdict on <sha>`, written by the new `approve spec --closes`), printing each finding with its approval and running no new pass; a finding left open, an earlier approval or one naming nothing still blocks (#2992).
+
+## 0.1.39 - 2026-11-29
+
+- `land` from a cloud session whose proxy refuses the REST merge with a path rule ("not permitted through this proxy") now names both fixes: attach the repo with push access (`add_repo`), or land from a host checkout (#1789).
+
+## 0.1.38 - 2026-11-28
+
+- gatekeeper: `write-pending`, run on the host that lands, writes the `gate` status of each open PR head whose pass record is on origin and pushes a cloud verifier's event branch to its `refs/loop/` ref, since a cloud session's proxy refuses both writes; it runs no gate and writes nothing no record backs. The refusal lines of `local-ci --record` and the events push name it (#3053).
+
+## 0.1.37 - 2026-11-28
+
+- `approvals.py report` and `verdict` refuse a blocker or major with a `Sibling: … not run` line unless the report's `Budget:` line says why (#3033).
+
+## 0.1.36 - 2026-11-28
+
+- `approvals.py verdict` (and `report --prior <previous report>`) refuses a delta pass's major whose `Mutant:` isn't on the previous pass's `Mutants:` lines (#3032).
+
+## 0.1.35 - 2026-11-28
+
+- The verifier-report `Path:` check reads a `Path:` line at the start of a line, in any case, outside a code fence, and the `present at` refusal reads the parsed `Origin:` value, so any spacing after `Origin:` is refused (#3051).
+
+## 0.1.34 - 2026-11-28
+
+- `loop.required_checks` in the policy lists check names that must be green on the head even when the forge requires none: `check merge` and `land` hold the merge on a listed check that is missing or not green, and name it. Where the forge does require checks, the list adds to them; a policy without the key behaves as before (#3023)
+
+## 0.1.33 - 2026-11-28
+
+- `approvals.py report` and `verdict` refuse a blocker or major with no `Breaks:` line (and no `Path:` line for a standing bar), refuse a delta finding with no `Origin:` line or a `present at` major that breaks no Acceptance line, and read `SATISFIED:` from the counts (#3031).
+
+## 0.1.32 - 2026-11-28
+
+- The `reviewed()`, `carries()` and `rerun_tests()` docstrings and `engineering-loop`'s R5 say what the code does: a clean merge of the base or a clean rebase carries a verdict with no setting, and only a failed test the change did not select again is a flake candidate (#2966).
+
+## 0.1.31 - 2026-11-28
+
+- `check merge` and `land` read loop.md's new `verifier.same_family` (`never`, the default, `low` or `high`): the highest risk level at which a verdict from the author's own family may land (a heading naming `same-family`, the family of the PR body's `Impl:` signature, or none), refusing above it and naming the setting; `verifier.same_family_until` (a quoted `YYYY-MM-DD`, checked when the policy loads) lifts it to `high` through that day for an outage and falls back after (#609).
+
+## 0.1.30 - 2026-11-28
+
+- `carry_over_main`, `loop.ci` and `loop.batch_queue` are gone: a policy that sets one is refused, naming the key. A merge of the base into a PR head keeps the verdict only when git shows it added nothing (same tree, or a clean merge with an empty `--remerge-diff`). `check queue` and `batch` were already gone; the narrowed `local-ci` of a repo with no CI and its rerun warning go with `ci`. (#654)
+
+## 0.1.29 - 2026-11-28
+
+- `gatekeeper.py --help`, `SKILL.md` and `verbs.md` say what the code does, in six places: check setup's Mergify drift check is named among the reads of the checkout's policy (and the differing-copy warning only where the base's copy is read); the verifier-review paragraph states its two exceptions; the `check`, `rerun-tests`, `gate-record` and `record approval` listings and usages say when the whole selection reruns, how a step is found by its inputs, what a head with no tree prints, and that a breakglass withdrawal still takes `--head`. Tests pin the wording (#2952).
+
+## 0.1.28 - 2026-11-28
+
+- `check merge`, `land` and `record verdict` print the risk a PR's `risk:*` label and the verifier's `Risk:` line state (`risk: medium`) instead of `risk: low` when no gate rule rates it higher, and name both when they disagree; `land` no longer reports "the PR closes no open issue" for a merged PR whose `Closes #n` issue the merge closed (#2876).
+
+## 0.1.27 - 2026-11-28
+
+- `gatekeeper.py`'s module docstring, and so `gatekeeper.py --help`, is a short summary (72 KB before); each verb has its own `--help`, and the full usage lines and prose it held are in the new `verbs.md` (#2834).
+
+## 0.1.26 - 2026-11-28
+
+- A generated bump of any pack of this repository counts as a mechanical pack bump: its `apm.yml` may change the `ref:` lines of several `kzarzycki/agent-skills/<pack>` dependencies at once, each to a stable or `-next` tag of its own pack (`omnigent-v0.1.34-next`), and its spec needs no approval (#2926).
+
+## 0.1.25 - 2026-11-28
+
+- `check merge` accepts a pass at the cap or later with only minors open once the PR body carries the lead's `Cap: #<follow-up>` line, as it does for majors; a blocker, a pass below the cap, a verdict with nothing open, or a verdict whose posted summary carries a `Not run:` line (a run never made) still refuses. `verdict` now keeps that `Not run:` line in the posted summary (#2925).
+
+## 0.1.24 - 2026-11-28
+
+- `approvals.py land --json` prints, after its usual output, one JSON line per PR it judged: `pr`, `head`, `state` (`merged`, `queued`, `waiting`, `needs-owner`, `refused`), `cause` and `url`, so a caller that routes on the exit code can tell a queued PR from a merged one, a red base from a PR's fault, and a running check from a wait on a person. Exit codes and the output without `--json` are unchanged (#2829).
+
+## 0.1.23 - 2026-11-27
+
+- `land` under `land.queue: mergify` tries a hand-over call GitHub answers with a 5xx again (after 2, 10 and 30 seconds); one that still fails ends `land` (and `land --wait`) with exit 1 and one line naming the error, so exit 0 means queued or merged (#2405).
+
+## 0.1.22 - 2026-11-27
+
+- `approvals.py check session <pr>` fails a PR body whose `Impl:` line has no `Session: <server>/c/<id>` part, and `check merge` runs the same check; a body with no `Impl:` line passes. A lead's `Impl:` signature carries its session link, and `lead.md` step 1 runs `claim <issue>` when it takes the issue (#2825).
+
+## 0.1.21 - 2026-11-27
+
+- Gate records and loop events move off `refs/heads/`: a host publishes a record at `refs/loop/gate/<tree>-<key>` and an event at `refs/loop/<kind>/<branch>`, and a cloud session whose push is refused still pushes the `loop-gate/` or `loop-event/` branch, which the new `loop-refs.yml` workflow moves and deletes. Every reader reads `refs/loop/` first, then the branch, and `drop_records` sweeps both names. The first `land` after the upgrade (and `prune-records`) runs one sweep that moves the old branches and deletes `claude/*` branches whose PR is merged or closed (#2821).
+
+## 0.1.20 - 2026-11-26
+
+- The `land` docstring now says the GitHub merge queue path still sweeps `loop-gate/` record branches (#2785).
+
+## 0.1.19 - 2026-11-26
+
+- The first claim from a cloud session now sets the issue `Session` field where no issue holds a value yet: `check setup` reads the field's id over GraphQL (else REST) and records it as `loop.session_field_id` in `docs/agents/gatekeeper.md` (commit it), and a claim where GraphQL is refused reads it first. A repo with no recorded id behaves as before (#2690).
+
+## 0.1.18 - 2026-11-26
+
+- gatekeeper: the forge's remote is the current branch's upstream's remote, else `forge_remote` in the policy's `loop` section, else `origin`, one helper (`events.forge_remote`) every fetch, push and policy read of `approvals.py` and the loop events goes through, so a worktree whose branch tracks a fork judges and lands against the fork's repo and base (#2710).
+
 ## 0.1.17 - 2026-11-26
 
 gatekeeper: a cloud session's loop event is also pushed as the branch `loop-event/<kind>/<branch>`, which its proxy lets a VM write, so a supervisor reading `events.py read` sees a cloud lead's `wait-on`, `end-on done` and `end-on needs-owner`; `read`, `wait` and `clear` take the branch form (either `loop-event/` or `claude/loop-event/`) beside `refs/loop/`, so `land` and `reap` remove it with the PR's other refs (#1603).

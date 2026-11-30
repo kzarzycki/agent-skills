@@ -5,6 +5,22 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.35.15 - 2026-11-26
+
+- Tests: the hook commands fail open on a missing script, and one `apm install` across a hook move leaves Bash working (#2773).
+
+## 0.35.14 - 2026-11-26
+
+- engineering: `renovate/stable.json` and `renovate/next.json` are shareable Renovate presets (`github>kzarzycki/agent-skills//renovate/stable` or `//renovate/next`) holding the regex for the pack pin in `apm.yml`, so a project picks its release line with one `extends` line and a tag-format change reaches it through the preset; `next` also follows the `-next` tags, which have had the merge's test selection, not the full nightly suite (#2766).
+
+## 0.35.13 - 2026-11-26
+
+- engineering: each release ships `bump-from.yml` naming the oldest pin it can be bumped from in one PR and the release to stop at first, and the README says to bump in steps across a larger gap, since the loop's gate cannot judge a bump PR whose gate files are that much newer than the base's (#2709).
+
+## 0.35.12 - 2026-11-26
+
+- engineering: every PR push now checks that `changelog.d/` entries are named `<issue>.md`, with the rule the release cut uses, so a misnamed entry fails its PR instead of the next cut (#2713).
+
 ## 0.35.11 - 2026-11-26
 
 This repo's loop settings join the rule set (#2232, part of #2143): gatekeeper.md states `select` (the selector's own code and the runner's config are build inputs, so such a change runs the whole suite) and `timeouts` (pytest's per-test limit and the qualify job's `timeout-minutes` read it; pyproject.toml holds no limit of its own).

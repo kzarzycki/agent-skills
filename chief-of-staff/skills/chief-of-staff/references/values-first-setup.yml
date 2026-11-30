@@ -10,6 +10,7 @@ hosts:
     repo-a: [host-1, host-2]
     repo-b: [host-2]
   owner_requested_only: [host-2]
+  orchestration: host-1
 managers:
   - scope: [repo-a]
     registry: repo-a-leads.registry
@@ -29,3 +30,7 @@ decisions:
   file: log/decisions.md
 hygiene:
   repos: [owner-a/repo-a, owner-a/repo-b]
+verifier:
+  route: gemini
+  model: model-v
+  fallback: [codex, claude]

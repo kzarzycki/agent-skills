@@ -78,3 +78,125 @@ def test_reasons_add_up(home):
 def test_bad_values_file_exits_2(home):
     r = gate(home("hosts:\n  tabel: {}\n"), "--repo", "a/b", "--host", "h1")
     assert r.returncode == 2 and "hosts.tabel" in r.stderr
+
+
+def test_orchestration_host_allows_only_manager_agy_starts(home):
+    h = home(
+        "hosts:\n"
+        "  orchestration: orch\n"
+        "  table:\n"
+        "    a/b: [worker-1]\n"
+        "    apple/app: [apple-host]\n"
+        "managers:\n"
+        "  - scope: [a/b]\n"
+        "    registry: pm.registry\n"
+        "    board: pm.md\n"
+    )
+    # agy on a worker host in hosts.table is allowed
+    assert (
+        gate(
+            h,
+            "--repo",
+            "a/b",
+            "--host",
+            "worker-1",
+            "--registry",
+            "pm.registry",
+            "--agent",
+            "antigravity-native-ui",
+        ).returncode
+        == 0
+    )
+    # Apple-tool host limits in hosts.table stay enforced for agy
+    r_apple = gate(
+        h, "--repo", "apple/app", "--host", "worker-1", "--agent", "antigravity-native-ui"
+    )
+    assert r_apple.returncode == 1 and "not allowed for apple/app" in r_apple.stdout
+    # non-manager agy on the orchestration host is refused
+    r_lead = gate(
+        h,
+        "--repo",
+        "a/b",
+        "--host",
+        "orch",
+        "--registry",
+        "pm.registry",
+        "--role",
+        "lead",
+        "--agent",
+        "antigravity-native-ui",
+    )
+    assert (
+        r_lead.returncode == 1 and "only a manager role may start an agy session" in r_lead.stdout
+    )
+    # manager agy on the orchestration host is allowed (manager, pm, cos, and role file paths)
+    for mgr_role in ("manager", "pm", "cos", "roles/pm.md"):
+        r_mgr = gate(
+            h,
+            "--repo",
+            "a/b",
+            "--host",
+            "orch",
+            "--role",
+            mgr_role,
+            "--agent",
+            "antigravity-native-ui",
+        )
+        assert r_mgr.returncode == 0, f"{mgr_role}: {r_mgr.stdout}{r_mgr.stderr}"
+    # worker agy on the orchestration host is refused
+    r_worker = gate(
+        h,
+        "--repo",
+        "a/b",
+        "--host",
+        "orch",
+        "--registry",
+        "pm.registry",
+        "--role",
+        "worker",
+        "--agent",
+        "agy",
+    )
+    assert (
+        r_worker.returncode == 1
+        and "only a manager role may start an agy session" in r_worker.stdout
+    )
+
+
+def test_orchestration_host_pm_agy_without_table(home):
+    h = home("hosts:\n  orchestration: host-1\n")
+    r = gate(h, "--repo", "x", "--host", "host-1", "--role", "pm", "--agent", "agy")
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_orchestration_host_refuses_verifiers(home):
+    h = home("hosts:\n  orchestration: orch\n  table:\n    a/b: [worker-1, orch]\n")
+    for ver_role in ("verifier", "verifier.md", "roles/verifier.md"):
+        r_orch = gate(h, "--repo", "a/b", "--host", "orch", "--role", ver_role)
+        assert r_orch.returncode == 1 and "verifiers never start there" in r_orch.stdout, ver_role
+        r_orch_agy = gate(
+            h,
+            "--repo",
+            "a/b",
+            "--host",
+            "orch",
+            "--role",
+            ver_role,
+            "--agent",
+            "antigravity-native-ui",
+        )
+        assert r_orch_agy.returncode == 1 and "verifiers never start there" in r_orch_agy.stdout, (
+            ver_role
+        )
+    r_worker = gate(
+        h,
+        "--repo",
+        "a/b",
+        "--host",
+        "worker-1",
+        "--role",
+        "verifier",
+        "--agent",
+        "antigravity-native-ui",
+    )
+    assert r_worker.returncode == 0, r_worker.stdout + r_worker.stderr
