@@ -3831,7 +3831,9 @@ def test_a_low_risk_pr_carrying_approved_merge_is_a_candidate_like_any_other(
     assert lands["merged"]() == ["7"]
 
 
-def test_a_pr_with_no_loop_trail_is_never_a_candidate_under_required_false(lands: dict[str, Any]) -> None:
+def test_a_pr_with_no_loop_trail_is_never_a_candidate_under_required_false(
+    lands: dict[str, Any],
+) -> None:
     (lands["work"] / "docs" / "agents" / "loop.md").write_text(
         add(GITHUB_RULE, "loop", "required: false\n")
     )
@@ -4759,7 +4761,9 @@ def test_a_policy_naming_a_removed_setting_is_refused_naming_it(
 
 def test_a_policy_with_opt_out_is_refused_naming_required() -> None:
     """#3183: `loop.opt_out` is renamed `loop.required`, inverted, with no deprecation period."""
-    with pytest.raises(approvals.Refused, match=r"`loop.opt_out` is gone \(#3183\).*`required: false`"):
+    with pytest.raises(
+        approvals.Refused, match=r"`loop.opt_out` is gone \(#3183\).*`required: false`"
+    ):
         approvals.settings(add(LOOP, "loop", "opt_out: true\n"))
     assert approvals.opted_out(add(LOOP, "loop", "required: false\n")) is True
     assert approvals.opted_out(add(LOOP, "loop", "required: true\n")) is False
