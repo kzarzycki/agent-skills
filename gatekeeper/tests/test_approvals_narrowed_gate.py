@@ -369,7 +369,7 @@ def test_a_selector_without_state_gets_only_the_base_and_its_own_result_stands(
     script.write_text(NO_STATE)
     repo["loop"](f"# Loop\n\nAffected tests: {sys.executable} {script} {log}\n")
     monkeypatch.setenv("CALLER_ENV", json.dumps(sorted(os.environ) + ["CALLER_ENV"]))
-    pack_only = {"GATE_BASE", approvals.SLOT_HELD}
+    pack_only = {"GATE_BASE", approvals.SLOT_HELD, "AGENT_JOB_ID"}
     merge_base = git_in(repo["work"], "merge-base", "origin/main", "HEAD").strip()
     assert approvals.main(["affected-tests"]) == 4
     seen = json.loads(log.read_text())
