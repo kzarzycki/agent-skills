@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.0 - 2026-11-30
+
+- gatekeeper: `land.needs` (capability tags such as `env:loop-work`, `net:forge-direct`) replaces `land.where`, which is gone and refused with a pointer to it: `land` refuses, naming the missing tags, the host config key and the matching environments, where the host or cloud route's offers (`offers`, `offers.<owner>/<repo>`, `host.<name>.offers*`, `cloud.<kind>.offers` in `${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host`, defaults `os:<platform>` plus `net:forge-direct` on a host and `os:linux` plus `env:loop-work` in a cloud session) lack one; a malformed tag or unreadable host config is refused; new read-only `match-hosts [--repo] [--needs] [--json]` verb lists the matching environments (#3133).
+
 ## 0.1.43 - 2026-11-30
 
 - gatekeeper: `verifier.same_family` adds `when_unavailable`, landing a same-family verdict at any risk level only when the verdict's `Routes:` record (read from `<report>.routes` and posted by `record verdict`) shows every other-family route from `${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host` (`verifier_routes`) off or unavailable at verifier start, refusing otherwise and naming the route that was available; removes the dated same-family policy override (#3132).
