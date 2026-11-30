@@ -47,8 +47,12 @@ from typing import Any, NamedTuple
 
 try:
     import tomllib
-except ImportError:  # Python before 3.11: no lockfile floor, and test roots from an ini file only
-    tomllib = None  # type: ignore[assignment]
+# Python before 3.11: the project's tomli, else no lockfile floor and no TOML test roots
+except ImportError:
+    try:
+        import tomli as tomllib  # type: ignore[no-redef]
+    except ImportError:
+        tomllib = None  # type: ignore[assignment]
 
 HERE = Path(__file__).resolve().parent
 # the project's rules: the `select:` block of its policy, the checkout's copy (rules)
