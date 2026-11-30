@@ -229,6 +229,7 @@ def test_supervise_takes_queue_duty_from_the_flag_else_the_values_file(
         seen.update(kw)
         raise SystemExit(0)
 
+    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: base.Leads())  # no host config
     monkeypatch.setattr(omnigent_agent, "supervise_registry", supervise_registry)
     with pytest.raises(SystemExit):
         omnigent_agent.main(["supervise", "--registry", str(tmp_path / "reg"), *flags])
