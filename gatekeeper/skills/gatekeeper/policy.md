@@ -211,6 +211,50 @@ board:
 | `renames` | an old label name: its new one (issues.md, Labels) | the loop's own renames only |
 | `board` | a loop column: the board's column (github.md, Board) | each column keeps its own name |
 
+## Where each setting lives
+
+Two places hold what the loop depends on, and they are different settings: the repository's own, which
+only GitHub's settings change, and the policy's, which `docs/agents/gatekeeper.md` holds. `approvals.py
+check setup` prints its findings under the same two group names, in the same words. One line each: what
+it does, and what happens when it is off.
+
+### on GitHub
+
+- Required status checks (a ruleset's or a branch protection's): `land` and `check merge` hold a PR until each is green on its head; off, they ask CI for nothing but what `loop.required_checks` lists.
+- A `merge_queue` rule on the base's ruleset: `land` hands each PR to GitHub's merge queue; off, `land` merges each PR itself (or hands it to Mergify under `land.queue: mergify`), and `land.queue: github` is refused.
+- `allow_auto_merge` (Allow auto-merge): when off, `land` queues a PR through auto-merge where GitHub refuses it GraphQL (a cloud session), and GitHub refuses that while Allow auto-merge is off, so `land` exits 1 on the PR: turn on Allow auto-merge in the repo's settings to let it queue.
+- `delete_branch_on_merge` (Automatically delete head branches): the remote branch goes when `land` merges the PR, since `land` deletes none; off, merged branches stay on the remote.
+
+### in docs/agents/gatekeeper.md
+
+- `spec.auto`: the kinds of spec that pass with no owner approval; off, every spec waits for the owner.
+- `loop.owner`: whose own `approved:spec` label, added after the spec's last edit, is the owner's approval, and whose status counts for a break-glass; off, no label is read as the owner's and no break-glass stands.
+- `loop.required_checks`: checks that must be green on the head though the forge requires none; off, only the checks the forge requires are held.
+- `loop.required`: `false` lets a person work outside the loop, and `land` then refuses a PR with no loop trail, leaving its author to merge it; `true` (the default), every PR goes through the loop.
+- `loop.gate`: the merge check `local-ci` runs; off, `mise run check:all`.
+- `levels.<level>.merge` and `levels.<level>.spec`: what a change at that risk level needs of the merge and the spec; off, the defaults (`low` gates alone, `high` a go, `critical` the owner's go).
+- `levels.<level>.rerun`: `true` makes the merge wait for an independent rerun of the head's selection (Independent rerun, below), and `check setup` warns when no workflow records one; off, the worker's record is the proof.
+- `verifier.same_family`: the highest risk level at which a verdict from the author's own model family may land; off, `never`.
+- `land.queue`: which queue merges the base's PRs (`github`, or `mergify`); off, `land` follows the base's rules, and merges each PR itself where they carry no queue.
+- `land.merge_queue`: `false` tells a cloud session the base requires no merge queue, which a signed squash there needs; off, `land` signs no squash there, since REST can't say.
+- `land.signed_squash_to`: `land` squashes and signs the PR in the checkout instead of merging on GitHub; off, GitHub merges.
+
+The other keys of the block, by section (each is described in this file, under its own heading or in the table that names it; off, the key's default holds):
+
+- `loop.` `cap`, `local_ci_env`, `gate_steps`, `machine_exit`, `forge_remote`, `short_seconds`, `pre_land`, `head_proof`, `delegate`, `delegate_spec`, `pack_staleness`, `stalled_after_hours`, `rerun_pusher`, `session_field_id`
+- `mutate.` `inconclusive_exit`
+- `practice.` `intent`, `spec`, `plan`, `build`, `review`, `land`
+- `risk.` `always`, `labels`, `paths`, `verifier`, `critical_paths`, `merge_paths`
+- `incubating.` `append_paths`, `waive`
+- `plan.` `always`, `labels`
+- `signoff.` `always`, `labels`, `paths`
+- `bot.<login>.` `paths`, `branch`
+- `land.` `allowed_signers`, `needs`, `signing_key_env`, `merge_commit_heads`, `batch_wait_seconds`, `batch_size`, `wait`
+- `select.` `build_inputs`, `non_product`, `checks`, `unkeyed`, `shards`, `build_inputs_in_queue`, `whole_suite`
+- `timeouts.` `test`, `run`
+- `breakglass.` `max_age`, `max_commits`, `smoke`, `earlier_runs`, `artifact`
+- `adapters.` `tracker`, `forge`, `evidence`
+
 ## Capability tags: `land.needs` and the environment's offers
 
 A repo declares what a step needs, never where it runs. `land.needs` is a list of positive capability tags the host or
