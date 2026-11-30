@@ -151,7 +151,10 @@ shape (anything else in it is prose the review carries):
   <reason>`;
 - where it started the independent rerun a high-risk head needs, after the `Head:` line, a line `Rerun: <commit>`, the
   full commit of the record branch that rerun pushed ([policy.md](policy.md), Independent rerun), which the review
-  carries.
+  carries;
+- where the verifier start wrote `<report>.routes` beside the report, `record
+  verdict` carries that route record into the review's closing lines for `verifier.same_family: when_unavailable`
+  ([policy.md](policy.md)).
 
 It refuses a report without the `Head:`, `Verifier:` or `Risk:` line, a `Rerun:` line naming no full commit, a `### ` heading with a
 `(<severity>)` it can't read, and finding headings that don't add up to the `VERDICT:`

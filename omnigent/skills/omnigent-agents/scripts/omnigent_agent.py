@@ -754,6 +754,412 @@ def reset_time(text: str, now: float) -> float | None:
     return None
 
 
+# Default cooldown when a route refuses a start for a usage limit or login problem without naming a reset time (#3132).
+ROUTE_UNAVAILABLE_DEFAULT_SECONDS = 3600.0
+ROUTE_USAGE_LIMIT = re.compile(
+    "|".join(
+        (
+            *USAGE_LIMIT_ERRORS,
+            r"\bIndividual quota reached\b",
+            r"\bquota\s+(?:exceeded|reached|exhausted|is out)\b",
+            r"\binsufficient_quota\b",
+            r"\brate[ _]limit",
+        )
+    ),
+    re.IGNORECASE,
+)
+ROUTE_LOGIN_PATTERNS = (
+    r"\bnot logged in\b",
+    r"\bplease log ?in\b",
+    r"\blogin required\b",
+    r"\bneeds? login\b",
+    r"\bno login\b",
+    r"\bauth(?:entication)?[ _](?:failed|required|expired|error)\b",
+    r"\bunauthenticated\b",
+    r"\bunauthorized\b",
+    r"\btoken expired\b",
+    r"\bexpired token\b",
+    r"\binvalid[ _]api[ _]key\b",
+    r"\brefresh token\b.{0,40}?\b(?:invalid|expired|revoked)\b",
+    r"\bsign in\b.{0,40}?\b(?:required|again|expired)\b",
+)
+ROUTE_LOGIN_ERRORS = re.compile("|".join(ROUTE_LOGIN_PATTERNS), re.IGNORECASE)
+RELATIVE_RESET = re.compile(
+    r"\b(?:resets?|try again)\s+in\s+((?:\d+\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\s*,?\s*)+)",
+    re.IGNORECASE,
+)
+ISO_RESET = re.compile(
+    r"\b(?:resets?(?:\s+at)?|until)\s+(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2}))",
+    re.IGNORECASE,
+)
+_UNIT_SECONDS = {
+    "d": 86400,
+    "day": 86400,
+    "days": 86400,
+    "h": 3600,
+    "hr": 3600,
+    "hrs": 3600,
+    "hour": 3600,
+    "hours": 3600,
+    "m": 60,
+    "min": 60,
+    "mins": 60,
+    "minute": 60,
+    "minutes": 60,
+    "s": 1,
+    "sec": 1,
+    "secs": 1,
+    "second": 1,
+    "seconds": 1,
+}
+
+
+def host_config_path() -> Path:
+    """The host config file (`key = value` lines), under the config home, shared with the merge gate."""
+    config = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(config) / "engineering-loop" / "host"
+
+
+def host_config() -> dict[str, str]:
+    """The host config's `key = value` lines (blank lines, `#` comments and lines without `=` skipped; the first line
+    of a key wins), or nothing where the file is absent."""
+    try:
+        lines = host_config_path().read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return {}
+    config: dict[str, str] = {}
+    for raw in lines:
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, _, value = stripped.partition("=")
+        name = key.strip()
+        if name:
+            config.setdefault(name, value.strip())
+    return config
+
+
+def parse_route_list(raw: str, where: str) -> list[str]:
+    """Ordered, deduplicated verifier route names from a comma- or space-separated host config value."""
+    text = raw.split("#", 1)[0].strip()
+    if not text:
+        return []
+    routes: list[str] = []
+    for item in re.split(r"[\s,]+", text):
+        name = item.strip().lower()
+        if not name:
+            continue
+        if name not in VERIFIER_ROUTES:
+            raise Fail(
+                f"{where}: unknown verifier route {name!r}; expected one of {', '.join(VERIFIER_ROUTES)}"
+            )
+        if name not in routes:
+            routes.append(name)
+    return routes
+
+
+def verifier_routes_config() -> tuple[list[str] | None, set[str]]:
+    """The environment file's `(routes, off)`: `routes` is the ordered route list from `verifier_routes` (or None when
+    unset), and `off` is the set of routes switched off via `verifier_routes_off`. An empty `verifier_routes =` is
+    refused."""
+    cfg = host_config()
+    where = str(host_config_path())
+    if "verifier_routes" in cfg:
+        routes: list[str] | None = parse_route_list(
+            cfg["verifier_routes"], f"{where} (verifier_routes)"
+        )
+        if not routes:
+            raise Fail(
+                f"{where} (verifier_routes): empty verifier_routes; name at least one of"
+                f" {', '.join(VERIFIER_ROUTES)} or remove the line"
+            )
+    else:
+        routes = None
+    off = set(
+        parse_route_list(cfg.get("verifier_routes_off", ""), f"{where} (verifier_routes_off)")
+    )
+    return routes, off
+
+
+def route_availability_path() -> Path:
+    """Where unavailable verifier routes are recorded, one file per host account."""
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "engineering-loop"
+    return cache / "verifier-routes.json"
+
+
+def route_availability_state() -> dict[str, Any]:
+    """The recorded unavailable routes by route name, or `{}` when absent or unreadable."""
+    try:
+        state = json.loads(route_availability_path().read_text())
+    except (OSError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def record_route_unavailable(
+    route: str,
+    reason: str,
+    reset: float | None = None,
+    detail: str = "",
+    now: float | None = None,
+) -> float:
+    """Record verifier `route` as unavailable until `reset` (when given and in the future, else a default cooldown),
+    never shortening an existing later hold. Returns the recorded `until` epoch."""
+    now = time.time() if now is None else now
+    has_reset = reset is not None and reset > now
+    until = (
+        float(reset) if has_reset and reset is not None else now + ROUTE_UNAVAILABLE_DEFAULT_SECONDS
+    )
+    state = route_availability_state()
+    prev = state.get(route)
+    if isinstance(prev, dict):
+        try:
+            prev_until = float(prev.get("until", 0.0))
+        except (TypeError, ValueError):
+            prev_until = 0.0
+        if prev_until > until:
+            until = prev_until
+            has_reset = bool(prev.get("has_reset")) or has_reset
+    state[route] = {
+        "reason": reason,
+        "until": until,
+        "has_reset": has_reset,
+        "recorded_at": now,
+        "detail": detail[:240],
+    }
+    path = route_availability_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(state))
+    except OSError:
+        pass
+    return until
+
+
+def clear_route_unavailable(route: str) -> None:
+    """Drop any recorded unavailability for `route` when the file exists and holds it."""
+    state = route_availability_state()
+    if route not in state:
+        return
+    del state[route]
+    try:
+        route_availability_path().write_text(json.dumps(state))
+    except OSError:
+        pass
+
+
+def route_unavailable(route: str, now: float | None = None) -> dict[str, Any] | None:
+    """The active unavailability record for `route` at `now`, else None. For `gemini`, also honours `agy-quota.json`."""
+    now = time.time() if now is None else now
+    found: dict[str, Any] | None = None
+    entry = route_availability_state().get(route)
+    if isinstance(entry, dict):
+        try:
+            until = float(entry.get("until", 0.0))
+        except (TypeError, ValueError):
+            until = 0.0
+        if until > now:
+            found = {
+                "reason": str(entry.get("reason") or "unavailable"),
+                "until": until,
+                "has_reset": bool(entry.get("has_reset")),
+            }
+    if (
+        route == "gemini"
+        and (agy_until := agy_quota_until(now)) is not None
+        and (found is None or agy_until > float(found["until"]))
+    ):
+        found = {"reason": "usage limit", "until": agy_until, "has_reset": True}
+    return found
+
+
+def format_unavailable(entry: dict[str, Any]) -> str:
+    """Short human-readable reason for an unavailability record (written into `Routes:` and stderr)."""
+    reason = str(entry.get("reason") or "unavailable")
+    until = entry.get("until")
+    if isinstance(until, (int, float)) and until > 0:
+        stamp = f"{datetime.fromtimestamp(float(until), timezone.utc):%Y-%m-%d %H:%MZ}"
+        word = "resets" if entry.get("has_reset") else "until"
+        return f"{reason}, {word} {stamp}"
+    return reason
+
+
+def route_reset_time(text: str, now: float) -> float | None:
+    """The provider reset instant (epoch seconds) named in `text`, else None."""
+    if (at := reset_time(text, now)) is not None:
+        return at
+    if (agy := agy_quota_reset(text, now)) is not None:
+        return agy[0]
+    if rel := RELATIVE_RESET.search(text):
+        seconds = sum(
+            int(n) * _UNIT_SECONDS[u.lower()]
+            for n, u in re.findall(
+                r"(\d+)\s*(days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)",
+                rel[1],
+                re.IGNORECASE,
+            )
+        )
+        if seconds > 0:
+            return now + seconds
+    if iso := ISO_RESET.search(text):
+        try:
+            at = datetime.fromisoformat(iso[1].replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return None
+        if at > now:
+            return at
+    return None
+
+
+def classify_route_failure(text: str, now: float | None = None) -> tuple[str, float | None] | None:
+    """If `text` is a usage-limit or login refusal, return `(reason, reset_epoch_or_None)`, else None."""
+    if not text:
+        return None
+    now = time.time() if now is None else now
+    if ROUTE_USAGE_LIMIT.search(text):
+        return "usage limit", route_reset_time(text, now)
+    if ROUTE_LOGIN_ERRORS.search(text):
+        return "login", route_reset_time(text, now)
+    return None
+
+
+def route_for_family(name: str | None) -> str:
+    """Map a harness or family word to its verifier route (`codex`, `gemini`, `claude`), else ''."""
+    if not name:
+        return ""
+    word = re.match(r"[^/,\s]*", name.strip())[0].lower()  # type: ignore[index]
+    if word in ("cc", "claude", "claude-native", "claude-cloud") or word.startswith("claude-"):
+        return "claude"
+    if word == "codex" or "codex" in word:
+        return "codex"
+    if word in ("agy", "gemini") or word.startswith("gemini") or "antigravity" in word:
+        return "gemini"
+    return ""
+
+
+def route_for_session(info: dict[str, Any]) -> str:
+    """The verifier route of a session record from its harness or agent name, else ''."""
+    if agy_session(info):
+        return "gemini"
+    for field in ("harness", "agent_name"):
+        if route := route_for_family(str(info.get(field) or "")):
+            return route
+    return ""
+
+
+def configured_verifier_routes(setting: dict[str, Any]) -> tuple[list[str], set[str], str, bool]:
+    """The setup's `(ordered_routes, off_routes, source, from_env_file)`: host environment file's `verifier_routes`,
+    else agents.yml (`verifier.route` + `verifier.fallback`), else pack default (`VERIFIER_ROUTES`)."""
+    env_routes, env_off = verifier_routes_config()
+    if env_routes is not None:
+        return env_routes, env_off, "environment file", True
+    if setting.get("route"):
+        ordered = [setting["route"]]
+        for r in setting.get("fallback") or ():
+            if r not in ordered:
+                ordered.append(r)
+        return ordered, env_off, "agents.yml", False
+    return list(VERIFIER_ROUTES), env_off, "default", False
+
+
+def select_verifier_route(
+    explicit_route: str | None,
+    env_var_route: str | None,
+    setting: dict[str, Any],
+    author: str | None = None,
+    now: float | None = None,
+    can_run_gemini: Callable[[], bool] | None = None,
+) -> tuple[str, str, str, bool]:
+    """Pick the verifier route and build the `Routes:` record for this verifier start.
+
+    Returns `(chosen_route, source, routes_record, auto_selected)`:
+    - With an explicit flag or `$OMNIGENT_VERIFIER_ROUTE`, checks it is known, not switched off in the host config,
+      and not recorded unavailable at `now`.
+    - Otherwise walks the ordered routes (preferring other-family routes before `author`'s own family when `author` is
+      set), skipping routes switched off in the environment file, recorded unavailable at `now`, or `gemini` when
+      `can_run_gemini` returns False (no `--host` and local host lacks `antigravity-native-ui`; `gemini` stays
+      recorded `available` in `Routes:` so `when_unavailable` is never weakened).
+    - `routes_record` is the `Routes: ...` line recording each route's state at verifier start (`selected`, `off`,
+      `unavailable (<reason>)`, or `available`).
+    """
+    now = time.time() if now is None else now
+    ordered, env_off, cfg_source, from_env_file = configured_verifier_routes(setting)
+    all_routes = list(ordered)
+    omitted_off: set[str] = set()
+    for r in VERIFIER_ROUTES:
+        if r not in all_routes:
+            all_routes.append(r)
+            if from_env_file:
+                omitted_off.add(r)
+    effective_off = env_off | omitted_off
+    status: dict[str, tuple[str, str]] = {}
+    for r in all_routes:
+        if r in effective_off:
+            status[r] = ("off", "")
+        elif (unavail := route_unavailable(r, now)) is not None:
+            status[r] = ("unavailable", format_unavailable(unavail))
+        else:
+            status[r] = ("available", "")
+
+    requested = explicit_route or env_var_route
+    if requested:
+        source = "flag" if explicit_route else "$OMNIGENT_VERIFIER_ROUTE"
+        if requested not in VERIFIER_ROUTES:
+            raise Fail(f"verifier route {requested!r} is none of {', '.join(VERIFIER_ROUTES)}")
+        if requested in env_off:
+            raise Fail(f"verifier route {requested!r} is switched off in {host_config_path()}")
+        if status[requested][0] == "unavailable":
+            if requested == "gemini" and (agy_until := agy_quota_until(now)) is not None:
+                raise Fail(
+                    "--verifier-route gemini: Antigravity's quota is out until"
+                    f" {datetime.fromtimestamp(agy_until, timezone.utc):%Y-%m-%d %H:%MZ} (a recorded banner);"
+                    " use the Codex route (--verifier-route codex) until then"
+                )
+            raise Fail(f"verifier route {requested!r} is unavailable ({status[requested][1]})")
+        chosen = requested
+        auto_selected = False
+    else:
+        author_route = route_for_family(author)
+        candidates = (
+            [r for r in ordered if r != author_route] + [r for r in ordered if r == author_route]
+            if author_route
+            else list(ordered)
+        )
+        chosen = ""
+        skipped = False
+        skipped_host: set[str] = set()
+        for r in candidates:
+            if status[r][0] != "available":
+                skipped = True
+                continue
+            if r == "gemini" and can_run_gemini is not None and not can_run_gemini():
+                skipped = True
+                skipped_host.add(r)
+                continue
+            chosen = r
+            break
+        if not chosen:
+            reasons = [
+                f"{r} (needs --host)"
+                if r in skipped_host
+                else (f"{r} ({st}: {det})" if det else f"{r} ({st})")
+                for r in ordered
+                for st, det in [status[r]]
+            ]
+            raise Fail(f"no verifier route is available: {', '.join(reasons) or 'none configured'}")
+        source = cfg_source
+        auto_selected = skipped or from_env_file
+
+    entries = []
+    for r in all_routes:
+        if r == chosen:
+            entries.append(f"{r}=selected")
+        else:
+            st, det = status[r]
+            entries.append(f"{r}={st} ({det})" if det else f"{r}={st}")
+    return chosen, source, "Routes: " + "; ".join(entries), auto_selected
+
+
 LEAD_REVIVE = (
     "Supervisor: your session failed and was resumed. Carry on from your last step, and end your"
     " turn with DONE, STILL WORKING naming what you wait on, or USER NEEDED."
@@ -1688,6 +2094,17 @@ def brief_of(report: Path) -> Path:
 def held_of(report: Path) -> Path:
     """Which child the last start for ``report`` briefed, and a hash of that brief's text."""
     return report.with_name(report.name + ".held")
+
+
+def routes_of(report: Path) -> Path:
+    """The verifier route record written at verifier start beside ``report`` (`Routes: ...`)."""
+    return report.with_name(report.name + ".routes")
+
+
+def session_routes_path(sid: str) -> Path:
+    """Cached route record for a remote verifier session ``sid``, copied beside the report when brought home."""
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "engineering-loop"
+    return cache / "session-routes" / f"{sid}.routes"
 
 
 def briefs_for(report: Path, listed: list[Path], far: bool = False) -> list[Path]:
@@ -6252,6 +6669,18 @@ def wait(
                 raise agy_quota_failure(sid, banner)
             if status == "failed":
                 error = (info.get("last_task_error") or {}).get("message") or "(no last_task_error)"
+                if route_name := route_for_session(info):
+                    texts = [error] + [
+                        text_of(i)
+                        for i in reversed(items)
+                        if i.get("role") != "assistant" and i.get("role") != "user"
+                    ]
+                    for snippet in texts:
+                        if failure := classify_route_failure(snippet):
+                            record_route_unavailable(
+                                route_name, failure[0], reset=failure[1], detail=snippet
+                            )
+                            break
                 kind = recovery(error, items)
                 if kind == "setup" and kind not in recovered and relaunch:
                     old, sid = sid, relaunch()
@@ -9093,10 +9522,25 @@ def record_verdict(pr: int, report: Path, repo: str = "") -> None:
     raise Fail(line)
 
 
+def copy_session_routes(sid: str, local: Path) -> None:
+    """Copy a remote session's cached route snapshot beside its brought-home report."""
+    cached = session_routes_path(sid)
+    if not cached.is_file():
+        return
+    dest = routes_of(local)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.is_symlink():
+        dest.unlink()
+    dest.write_text(cached.read_text())
+
+
 def record_collected(og: Omnigent, sid: str, report: Path, pr: int, far: bool) -> None:
     """Record a collected verifier ``report`` on PR ``pr``, the one step ``run`` and ``wait`` share: a report on
     another host (``far``, a path there) is copied here first, as ``approvals.py verdict`` reads a local file."""
-    record_verdict(pr, bring_home(og, sid, report, keep=True) if far else report)
+    local = bring_home(og, sid, report, keep=True) if far else report
+    if far:
+        copy_session_routes(sid, local)
+    record_verdict(pr, local)
 
 
 def orchestration_host() -> str | None:
@@ -9187,7 +9631,32 @@ def refuse_orchestration_host(
         )
 
 
-def apply_route(args: argparse.Namespace) -> None:
+def local_offers_agy(og: Omnigent) -> bool:
+    """Whether the local host can run `GEMINI_AGENT` (`antigravity-native-ui`) without `--host`:
+    not a cloud VM, not the orchestration host, `GEMINI_AGENT` registered with `AGY_HARNESS`,
+    and not marked unready in `/v1/hosts` `configured_harnesses`."""
+    if os.environ.get("CLAUDE_CODE_REMOTE") == "true":
+        return False
+    try:
+        if og.harness(GEMINI_AGENT) != AGY_HARNESS:
+            return False
+    except Fail:
+        return False
+    with contextlib.suppress(Fail):
+        orch = orchestration_host()
+        if orch and host_name(og, og.host_id) == orch:
+            return False
+    with contextlib.suppress(Fail):
+        rows = og.call("GET", "/v1/hosts").get("hosts") or []
+        for row in rows:
+            if row.get("host_id") == og.host_id and isinstance(
+                harnesses := row.get("configured_harnesses"), dict
+            ):
+                return harnesses.get(AGY_HARNESS) is True
+    return True
+
+
+def apply_route(args: argparse.Namespace, allow_local_gemini: bool = False) -> None:
     """Point a verifier start at its fallback route, the one switch: `gemini` runs agy's Gemini (bypass mode, which
     agy needs to run unattended) and `claude` a fresh Claude session of any model, the author's own included, marked
     same-family: a fresh session given only the code and the spec is what makes a verifier independent. Refused where
@@ -9205,7 +9674,7 @@ def apply_route(args: argparse.Namespace) -> None:
                 f" {datetime.fromtimestamp(until, timezone.utc):%Y-%m-%d %H:%MZ} (a recorded banner); use the Codex"
                 " route (--verifier-route codex) until then"
             )
-        if not args.host:
+        if not args.host and not allow_local_gemini:
             raise Fail(
                 "--verifier-route gemini runs agy on a host that has it logged in: pass --host"
             )
@@ -13148,6 +13617,7 @@ SERVICE_VARIABLES = (
     "LOOP_DENY_LIST",
     "LOOP_HEAVY_LOCK",
     "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
     "CLAUDE_CONFIG_DIR",
 )
 SERVICE_PREFIXES = (
@@ -14420,6 +14890,8 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             report_cold_start(og, args.session)
             if far:
                 home = bring_home(og, args.session, report, keep=not args.verdict)
+                if args.verdict:
+                    copy_session_routes(args.session, home)
                 print(home)
             else:
                 print(got)
@@ -14439,6 +14911,10 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 " `VERDICT:` or finding format, and `record verdict` would refuse it. Every verifier route, a"
                 " fallback included, starts with --role verifier"
             )
+        routes_record = ""
+        positional_agent_route = False
+        explicit_route: str | None = None
+        env_var_route: str | None = None
         if args.cmd in ("run", "start"):
             if args.verifier_route not in (None, "codex") and not verifier:
                 raise Fail(
@@ -14454,18 +14930,43 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 if verifier
                 else {}
             )
-            # the flag, then $OMNIGENT_VERIFIER_ROUTE, then agents.yml's route, then Codex
-            named = args.verifier_route or os.environ.get("OMNIGENT_VERIFIER_ROUTE")
-            route, source = resolve(config, "verifier", dict, {"route": named})["route"]
-            fallback = resolve(config, "verifier", dict)["fallback"][0]
-            if source == "flag" and not args.verifier_route:
-                source = "$OMNIGENT_VERIFIER_ROUTE"
-            args.verifier_route = route or "codex"
-            # a model the file names belongs to the route the file names: another route runs the harness's own
-            args.own_route = resolve(config, "verifier", dict)["route"][0] in (None, route)
-            if verifier and args.verifier_route not in VERIFIER_ROUTES:
-                raise Fail(
-                    f"verifier route {args.verifier_route!r} is none of {', '.join(VERIFIER_ROUTES)}"
+            own = resolve(config, "verifier", dict)  # the file's route, fallback and model
+            setting = {"route": own["route"][0], "fallback": own["fallback"][0]}
+            if verifier:
+                explicit_route = args.verifier_route
+                env_var_route = os.environ.get("OMNIGENT_VERIFIER_ROUTE")
+                args.verifier_route, source, routes_record, auto_selected = select_verifier_route(
+                    explicit_route,
+                    env_var_route,
+                    setting,
+                    author=args.author,
+                    can_run_gemini=lambda: bool(args.host) or local_offers_agy(og),
+                )
+                if auto_selected and args.verifier_route == "codex":
+                    args.agent = "codex"
+                    if args.author and route_for_family(args.author) == "codex":
+                        args.same_family = True
+                elif (
+                    not explicit_route
+                    and not env_var_route
+                    and not auto_selected
+                    and args.verifier_route == "codex"
+                    and (actual := route_for_family(args.agent))
+                    and actual != "codex"
+                ):
+                    # Caller explicitly passed a non-codex positional agent with no route flag or env file
+                    args.verifier_route, _, routes_record, _ = select_verifier_route(
+                        actual,
+                        None,
+                        setting,
+                        author=args.author,
+                    )
+                    source = "agent"
+                    positional_agent_route = True
+            else:
+                source = "default"
+                args.verifier_route = (
+                    args.verifier_route or os.environ.get("OMNIGENT_VERIFIER_ROUTE") or "codex"
                 )
             if (
                 verifier
@@ -14474,14 +14975,34 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 and (again := codex_pass_on_head(args.pr))
             ):
                 raise Fail(again)
-            if verifier:
-                print(
-                    f"verifier route: {args.verifier_route} (from {source})"
-                    + (f" (fallback: {', '.join(fallback)})" if fallback else ""),
-                    file=sys.stderr,
-                )
-        if verifier and args.verifier_route != "codex":
-            apply_route(args)
+            # a model the file names belongs to the route the file names: another route runs the harness's own
+            args.own_route = own["route"][0] in (None, args.verifier_route)
+        if verifier and args.verifier_route != "codex" and not positional_agent_route:
+            apply_route(args, allow_local_gemini=not (explicit_route or env_var_route))
+            if (
+                args.verifier_route == "gemini"
+                and not args.model
+                and not (own["model"][0] and own["route"][0] in (None, "gemini"))
+            ):
+                with contextlib.suppress(Fail):
+                    listed = og.models(GEMINI_AGENT, og.host(args.host) if args.host else None)
+                    args.model = next((m for m in listed if model_effort(m)), None)
+            if (
+                args.verifier_route == "gemini"
+                and args.author
+                and route_for_family(args.author) == "gemini"
+            ):
+                args.same_family = True
+        if verifier:
+            print(
+                f"verifier route: {args.verifier_route} (from {source})"
+                + (
+                    f" (agents.yml fallback: {', '.join(setting['fallback'])})"
+                    if setting.get("fallback")
+                    else ""
+                ),
+                file=sys.stderr,
+            )
         verifies = args.pr if verifier else None
         if verifier:
             args.pr = report_pr(args.role, og.harness(args.agent) in CLOUD_HARNESSES, args.pr)
@@ -14810,34 +15331,53 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             nonlocal sid
             if sid:  # the failed one's line goes: the fresh one owes the report now
                 arm_quietly(registry, sid)
-            sid, abandoned = start(
-                og,
-                args.agent,
-                args.title,
-                brief,
-                report,
-                args.role,
-                args.confirm_seconds,
-                model=args.model,
-                allow_older_model=args.allow_older_model,
-                configured=getattr(args, "own_route", True),
-                effort=args.effort,
-                permission_mode=args.permission_mode,
-                top_level=args.top_level,
-                workspace=str(workspace),
-                host_id=host,
-                # the supervisor follows it instead
-                subscribe=not (registry and (args.top_level or args.pr)),
-                subscriber=lead,
-                pr=args.pr,
-                files=args.file,
-                about=verifies,
-                keep=bool(args.keep),
-                registered=line_for,
-                manager=is_manager(args.role, args.leads),
-            )
+            try:
+                sid, abandoned = start(
+                    og,
+                    args.agent,
+                    args.title,
+                    brief,
+                    report,
+                    args.role,
+                    args.confirm_seconds,
+                    model=args.model,
+                    allow_older_model=args.allow_older_model,
+                    configured=getattr(args, "own_route", True),
+                    effort=args.effort,
+                    permission_mode=args.permission_mode,
+                    top_level=args.top_level,
+                    workspace=str(workspace),
+                    host_id=host,
+                    # the supervisor follows it instead
+                    subscribe=not (registry and (args.top_level or args.pr)),
+                    subscriber=lead,
+                    pr=args.pr,
+                    files=args.file,
+                    about=verifies,
+                    keep=bool(args.keep),
+                    registered=line_for,
+                    manager=is_manager(args.role, args.leads),
+                )
+            except Fail as e:
+                if verifier and (failure := classify_route_failure(str(e))):
+                    route_name = args.verifier_route
+                    until = record_route_unavailable(
+                        route_name, failure[0], reset=failure[1], detail=str(e)
+                    )
+                    note = format_unavailable(
+                        {"reason": failure[0], "until": until, "has_reset": failure[1] is not None}
+                    )
+                    raise Fail(
+                        f"{e} (recorded verifier route {route_name} unavailable: {note})"
+                    ) from e
+                raise
             survivors.extend(abandoned)
             arm_launched(sid)  # again: a held session attached to (no create) was never armed above
+            if verifier and routes_record:
+                clear_route_unavailable(args.verifier_route)
+                rpath = routes_of(report) if here else session_routes_path(sid)
+                rpath.parent.mkdir(parents=True, exist_ok=True)
+                rpath.write_text(routes_record + "\n")
             print(sid, flush=True)
             return sid
 

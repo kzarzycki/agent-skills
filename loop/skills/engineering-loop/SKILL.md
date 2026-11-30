@@ -469,10 +469,12 @@ gatekeeper.md's policy (Settings) holds:
   a short one holding every merge. Paths it can't judge hold. `merge_paths`, its old name,
   is deprecated for one release: read as `critical_paths` with one `deprecated:` line, and
   refused beside it, since two sources of one list would drift.
-- `verifier.same_family` (`never`, the default, `low` or `high`) is the highest risk level at which a verdict from the
-  author's own family (a heading naming `same-family`, or the family of the PR body's `Impl:` signature) may land;
-  `verifier.same_family_until`, a quoted `YYYY-MM-DD`, lifts it to `high` through that day for an outage the owner
-  approved. `check merge` and `land` refuse above it, naming the setting (#609).
+- `verifier.same_family` (`never`, the default, `low`, `high` or `when_unavailable`) decides when a verdict from the
+  author's own family (a heading naming `same-family`, or the family of the PR body's `Impl:` signature) may land:
+  `low` and `high` cap the risk level; `when_unavailable` lands it at any risk level only when the verdict's `Routes:`
+  record (written by the verifier start from `${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host` and recorded route
+  unavailability) shows every other-family route off or unavailable at verifier start. `check merge` and `land` refuse
+  otherwise, naming the setting or the route that was available (#609, #3132).
 - `levels` says what each level of the rating needs, so a project changes the rule without
   changing the rating: `low` (everything the rating doesn't raise), `high` and `critical`,
   each with `spec`, `policy` (`spec.auto` decides) or `owner` (a spec rated at that level
@@ -989,7 +991,12 @@ or the owner's private network.
   is of the other model family when that family is installed, within quota and the
   backend can start it (native starts only its own harness's subagents; Omnigent starts
   either), since it misses different things; otherwise, as for a user with one family installed, a fresh
-  session of the same family is the normal path. When Codex refuses, lead.md's Verifier route names the two fallbacks, Gemini through agy and then a same-family Claude, each labelled; a satisfied Gemini one lands a change of any risk like a Codex verdict, a same-family one only up to the level loop.md's `verifier.same_family` allows (default `never`; `same_family_until` lifts it for an outage). The PR body names which ran
+  session of the same family is the normal path. Verifier route order and switches live in the setup's host config
+  (`${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host`: `verifier_routes`, `verifier_routes_off`), and start refusals
+  from usage limits or login problems are recorded automatically until the provider's reset time (lead.md's Verifier
+  route); a satisfied Gemini verdict lands a change of any risk like a Codex verdict, and a same-family one lands under
+  `verifier.same_family` (default `never`, `low`, `high`, or `when_unavailable`, where the verdict's `Routes:` record
+  must show every other-family route off or unavailable at verifier start). The PR body names which ran
   (`verifier: same family` for the latter). A PR with code from both families gets a
   verifier for each family's changes where both are available, integration edits
   included; each writes its own report, and the cap counts rounds they share. The family
