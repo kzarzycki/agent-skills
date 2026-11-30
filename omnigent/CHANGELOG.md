@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.2 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.1 - 2026-11-30
 
 - `omnigent_agent.py`: `direct` is now explicit only (`start --top-level --direct` or `direct <session>`); an owner message in a followed lead records `owner_at` and suppresses duplicate relay for that single turn without silencing subsequent `[owner]` or `DONE` events (#3175).
