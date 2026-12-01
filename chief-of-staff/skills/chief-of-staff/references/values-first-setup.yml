@@ -32,7 +32,3 @@ hygiene:
   repos: [owner-a/repo-a, owner-a/repo-b]
 dashboard:
   repos: {owner-a/repo-a: repo-a, owner-a/repo-b: repo-b}
-verifier:
-  route: gemini
-  model: model-v
-  fallback: [codex, claude]
