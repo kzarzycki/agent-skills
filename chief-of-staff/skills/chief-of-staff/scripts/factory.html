@@ -231,7 +231,12 @@ function lineage(d) {
   const roots = d.sessions.filter(s => !(s.parent && by[s.parent])), reach = new Set();
   const walk = s => { if (!reach.has(s.id)) { reach.add(s.id); (kids[s.id] || []).forEach(walk); } };
   roots.forEach(walk);
-  d.sessions.forEach(s => { if (!reach.has(s.id)) { roots.push(s); walk(s); } });  // live sessions that start each other: the first one roots the loop
+  d.sessions.forEach(s => {  // live sessions that start each other: a session on the loop roots it, never one below it
+    if (reach.has(s.id)) return;
+    let cur = s; const up = new Set();
+    while (!up.has(cur.id)) { up.add(cur.id); cur = by[cur.parent]; }
+    roots.push(cur); walk(cur);
+  });
   roots.sort((x, y) => last(y) - last(x));
   const fresh = roots.filter(s => now - last(s) < 86400), seen = new Set();
   return rows(fresh, s => node(s, seen), "No session moved in 24 h.") + sub("lineage-older", "Older ("+(roots.length-fresh.length)+")", roots.filter(s => now - last(s) >= 86400).map(s => node(s, seen)).join(""));

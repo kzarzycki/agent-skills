@@ -209,8 +209,12 @@ def test_spend_reads_cost_burn_breaker_and_prs_from_prometheus(
         'cost_per_minute_USD_per_min{scope="user"}': [({"omnigent_harness": "all"}, 0.5)],
         'token_mode="weighted"': [({"omnigent_harness": "all"}, 900.0)],
         'token_mode="raw"': [({"omnigent_harness": "all"}, 4000.0)],
-        'cost_per_minute_USD_per_min{scope="session"}': [({"omnigent_harness": "all"}, 0.2)],
-        "by (omnigent_pr)": [({"omnigent_pr": "o/r#5,o/old#6,o/r#7,o/tr"}, 3.0)],
+        'max by (omnigent_harness)(omnigent_burn_rate_cost_per_minute_USD_per_min{scope="session"})': [
+            ({"omnigent_harness": "all"}, 0.2)
+        ],
+        "by (omnigent_pr)(increase(omnigent_usage_cost_USD_total[7d])) > 0": [
+            ({"omnigent_pr": "o/r#5,o/old#6,o/r#7,o/tr"}, 3.0)
+        ],
         "circuit_breaker_events_total": [
             ({"action": "warn", "scope": "user", "signal": "raw_tokens"}, 2.0)
         ],
@@ -488,13 +492,13 @@ def test_spend_drops_empty_events_cut_refs_and_an_unreachable_prometheus(
 
 HARNESS = r"""
 const el = () => ({innerHTML: "", className: "", textContent: "", classList: {toggle() {}}});
-const els = {}; globalThis.document = {querySelector: s => (els[s] = els[s] || el()), addEventListener() {}};
+const els = {}, on = {}; globalThis.document = {querySelector: s => (els[s] = els[s] || el()), addEventListener(t, f) { (on[t] = on[t] || []).push(f); }};
 globalThis.localStorage = {getItem: () => null, setItem() {}}; globalThis.scrollY = 0; globalThis.scrollTo = () => {};
 globalThis.setInterval = () => {}; globalThis.fetch = () => new Promise(() => {});
 """
 
 
-def render(data: dict) -> str:
+def render(data: dict, then: str = "") -> str:
     import json
     import re
     import shutil
@@ -506,7 +510,9 @@ def render(data: dict) -> str:
     test = (
         "D = "
         + json.dumps(data)
-        + "; STAGES = D.stages; render(); process.stdout.write(document.querySelector('#app').innerHTML);"
+        + "; STAGES = D.stages; render(); "
+        + then
+        + " process.stdout.write(document.querySelector('#app').innerHTML);"
     )
     done = subprocess.run(
         ["node", "-e", HARNESS + js + test], capture_output=True, text=True, check=False
@@ -608,3 +614,51 @@ def test_a_claim_gap_names_its_cost() -> None:
     html = render(page_data(repos=[repo]))
     gaps = html[html.index('id="gaps"') : html.index('id="backlog"')]
     assert "unclaimed" in gaps and "$2.50" in gaps
+
+
+def test_a_group_chip_regroups_the_spend_table() -> None:
+    row = {
+        "harness": "acp",
+        "model": "m1",
+        "host": "h",
+        "project": "P",
+        "role": "lead",
+        "cost": 1,
+        "tokens": 1,
+        "cost7d": 1,
+    }
+    spend = {
+        "attrs": ["harness", "model"],
+        "rows": [row],
+        "burn": [],
+        "prs": {},
+        "events": [],
+        "limits": [],
+    }
+    click = "on.click.forEach(f => f({target: {classList: {contains: () => false}, closest: () => ({dataset: {group: 'model'}})}}));"
+    html = render(page_data(prometheus=True, spend=spend), click)
+    assert "Spend by model" in html and "m1" in html
+
+
+def test_a_session_below_a_parent_loop_nests_under_it() -> None:
+    import time
+
+    now = time.time()
+    s = lambda i, parent: {
+        "id": i,
+        "parent": parent,
+        "title": "t-" + i,
+        "link": "https://h/c/" + i,
+        "status": "idle",
+        "role": "lead",
+        "host": "h",
+        "updated": now,
+        "items": [],
+        "mine": False,
+    }
+    html = render(page_data(sessions=[s("c", "a"), s("a", "b"), s("b", "a")]))
+    tree = html[html.index('id="lineage"') :]
+    assert tree.index("t-b") < tree.index("t-a") < tree.index("t-c") or tree.index(
+        "t-a"
+    ) < tree.index("t-c")
+    assert "Older (0)" in tree
