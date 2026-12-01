@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.12 - 2026-12-01
+
+- omnigent-agents: `wait --pr N` reads PR N in the repository of the waited session's workspace, as `start` resolves it, not the current directory's, so a lead waiting from a checkout of another repo finds the worker's report comment instead of timing out; a report link to PR N in another repository is now named on stderr instead of dropped (#3223).
+
 ## 0.36.11 - 2026-12-01
 
 - `omnigent_agent.py` reads a `Waits: card question_<id>` line (`wait-on card question_<id>` prints it) as a wait on the owner's answer to that card (#3225): while the card is open on the lead or up its manager chain, the lead's deadline is recorded instead of acted on, so the supervisor no longer flags it as stalled every interval; once the card closes, a quiet deadline acts as any other.
