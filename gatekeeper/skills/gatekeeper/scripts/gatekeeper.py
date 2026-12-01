@@ -9,7 +9,7 @@ its next step (be built, merge), records that proof, and lands PRs. It reads doc
 
 Run `uv run scripts/gatekeeper.py <verb> --help` for one verb; the verbs, in one line each:
 
-    check <point>        what a point (build, merge, ready, session, rerun, setup, stalled) still lacks; exit 1, or 3 waiting
+    check <point>        what a point (build, merge, ready, session, rerun, setup, stalled) still lacks; exit 1, or 3 waiting, or 4 (merge) outside the loop
     land [<pr>...]       land every landable PR through the base's merge queue
     record <kind>        write evidence: approval, verdict, checks (the gate's pass on a head), waiting
     claim <issue>        claim an issue early; --takeover, --release; graduate <epic>, breakglass-proof <pr>
@@ -19,7 +19,7 @@ Run `uv run scripts/gatekeeper.py <verb> --help` for one verb; the verbs, in one
     match-hosts          the configured environments that offer what `land.needs` (or --needs) asks; read-only
     queue-config, timeouts, prune-records, heavy: the merge queue's config, derived limits, gate records, heavy runs
 
-Exit codes: 0 holds, 1 refused (a line per missing proof), 3 waiting (`check rerun` exits 0 once it has printed a state; a missing PR or an unloadable policy exits 1). `approvals.py` is this script's name before #614.
+Exit codes: 0 holds, 1 refused (a line per missing proof), 3 waiting, 4 `check merge` on a PR outside the loop no risk rule holds (OUTSIDE) (`check rerun` exits 0 once it has printed a state; a missing PR or an unloadable policy exits 1). `approvals.py` is this script's name before #614.
 
 Where the rules live:
     policy.md          every key of the policy block (docs/agents/gatekeeper.md) and what it decides
@@ -122,6 +122,9 @@ FOUND_WHILE = re.compile(r"^[ \t>*-]*Found while[ \t]+#\d+", re.MULTILINE | re.I
 ROW = re.compile(r"\A\s*Part of #(\d+) \(row ([^)\n]+)\)", re.IGNORECASE)
 # check merge's exit while it waits for `check` or the owner; argparse's usage error is 2
 WAITING = 3
+# check merge's exit for a PR outside the loop (outside) that no risk rule holds (outside_holds): a team's status maps
+# it to success, since its author merges it their way, while land still refuses it (#3218)
+OUTSIDE = 4
 # a verifier pass's PR review starts with this; same-family included, as `Verifier (claude, same-family), pass 2`
 PASS = re.compile(r"Verifier \((.+?)\), pass (\d+)")
 # a tier below the default a `Verifier model:` line names, a word of its own after the signature in the review's
@@ -4294,9 +4297,11 @@ def signed_squash(pull: dict[str, Any], signers: Path, onto: tuple[str, str] | N
 
 def outside(pull: dict[str, Any], loop: str | None) -> str | None:
     """Why the PR is outside the loop, or None when it left a loop trail or gatekeeper.md lacks `required: false`. A trail
-    is a verifier review (passes), an `Approved: spec` record or `approved:spec` on an issue it links, a `Reverts #<n>`
-    line, or a bot PR gatekeeper.md exempts. A spec a policy covers is no trail: under `spec.auto: true` every issue is covered,
-    so a person who opted out could never link one."""
+    is what the loop itself leaves: a verifier review (passes), or on the PR or an issue it links a claim, an
+    `Approved: spec` or `Approved: plan` record or a `loop:*` label (trailed); and a `Reverts #<n>` line or a bot PR
+    gatekeeper.md exempts keep a PR in the loop too. A bare `approved:spec` label is no trail, since a team may use it
+    as its own approval whether or not the loop builds (#3218); a spec a policy covers is none either, since under
+    `spec.auto: true` every issue is covered, so a person who opted out could never link one."""
     if not opted_out(loop):
         return None
     found = passes(pull)
@@ -4304,13 +4309,43 @@ def outside(pull: dict[str, Any], loop: str | None) -> str | None:
         return None
     if REVERTS.search(QUOTED.sub("", pull["body"] or "")):
         return None
-    for issue in closing_issues(pull):
-        if READY in names(issue) or records(issue, "spec"):
-            return None
+    if any(trailed(node) for node in (pull, *closing_issues(pull))):
+        return None
     return (
-        f"PR #{pull['number']} is outside the loop ({source(loop)} `required: false`, no verifier review, spec approval,"
-        " revert or bot exemption): land refuses it, and its author merges it"
+        f"PR #{pull['number']} is outside the loop ({source(loop)} `required: false`, no verifier review, claim,"
+        " approval record, loop label, revert or bot exemption): land refuses it, and its author merges it"
     )
+
+
+def trailed(node: dict[str, Any]) -> bool:
+    """Whether a PR or issue carries a loop trail of its own (outside): a `loop:*` label, an `Approved: spec|plan`
+    record (records), or a claim (an `Assigned:` or `Handover:` record, claim() and claim_verb's)."""
+    return (
+        any(name.startswith("loop:") for name in names(node))
+        or bool(records(node, "spec") or records(node, "plan"))
+        or any(
+            note["body"].strip().startswith((ASSIGNED, HANDOVER)) and not is_bot(note.get("author"))
+            for note in notes(node)
+        )
+    )
+
+
+def outside_holds(pull: dict[str, Any], loop: str | None) -> list[str]:
+    """What holds a PR outside the loop (outside) at `check merge`: a risk term (terms: `risk:high`, a risk rule's
+    `paths`, `labels` or `always`, a critical path) until a person adds `approved:merge` after the head's last push
+    (merge_label_gap), since the team's risk rules hold a person's PR too and people don't run `approve merge`.
+    None: `check merge` exits OUTSIDE."""
+    term = next(terms(pull, closing_issues(pull), loop), None)
+    if term is None:
+        return []
+    held = (
+        f"PR #{pull['number']} is outside the loop, but {term[2]}, so it waits for"
+        f" `{MERGE_LABEL}`, added by a person after its head's last push"
+    )
+    if MERGE_LABEL not in names(pull):
+        return [held]
+    gap = merge_label_gap(pull)
+    return [held, gap] if gap else []
 
 
 def listed_checks(loop: str | None) -> set[str]:
@@ -4633,6 +4668,17 @@ def owner_waits(
             ),
             *stale,
         ]
+    return [gap] if (gap := merge_label_gap(pull, pushed)) else found
+
+
+def merge_label_gap(
+    pull: dict[str, Any], pushed: Callable[[dict[str, Any]], str | None] | None = None
+) -> str | None:
+    """Why the PR's `approved:merge` label approves no merge of its head, or None: its newest add was a person's
+    (labelled_by_person) after the head's push (`pushed(pull)`, default head_pushed), so a later push voids it by time.
+    The one label rule for a feature branch's merge (owner_waits) and an outside PR a risk rule holds (outside_holds);
+    the caller has checked the label is on the PR."""
+    where = f"PR #{pull['number']}"
     added = max(
         (
             event
@@ -4644,19 +4690,13 @@ def owner_waits(
     )
     when = (pushed or head_pushed)(pull)
     if when is None:
-        found.append(
-            f"{where}: GitHub lists no push of the head {pull['headRefOid']}, so `{MERGE_LABEL}` can't be dated after it"
-        )
-    elif added.get("createdAt", "") <= when:  # ISO 8601 in UTC, so it orders as text
-        found.append(
-            f"{where}: `{MERGE_LABEL}` was added before the head was pushed: an approver adds it again"
-        )
-    elif not labelled_by_person(added):
+        return f"{where}: GitHub lists no push of the head {pull['headRefOid']}, so `{MERGE_LABEL}` can't be dated after it"
+    if added.get("createdAt", "") <= when:  # ISO 8601 in UTC, so it orders as text
+        return f"{where}: `{MERGE_LABEL}` was added before the head was pushed: an approver adds it again"
+    if not labelled_by_person(added):
         who = (added.get("actor") or {}).get("login") or "an account GitHub doesn't name"
-        found.append(
-            f"{where}: `{MERGE_LABEL}` was added by {who}, a bot, which approves nothing: a person adds it"
-        )
-    return found
+        return f"{where}: `{MERGE_LABEL}` was added by {who}, a bot, which approves nothing: a person adds it"
+    return None
 
 
 def labelled_by_person(event: dict[str, Any]) -> bool:
@@ -6745,9 +6785,11 @@ def checked(point: str, pull: dict[str, Any]) -> int:
         )
         return 1 if found else 0
     if point == "merge" and (why := outside(pull, loop)):
-        # land refuses this PR on the same rule (proof_gaps), so the check says so now, never green (#2576)
-        print(why)
-        return 1
+        # land refuses this PR on the same rule (proof_gaps), so the check never exits 0 (#2576); a risk rule holds it
+        # until a person's `approved:merge` (1), else it exits OUTSIDE, which a team's status maps to success (#3218)
+        held = outside_holds(pull, loop)
+        print("\n".join([why, *held]))
+        return 1 if held else OUTSIDE
     if point == "merge":
         base = pull["baseRefName"]
         judge_with_base(base, fetch=True)
