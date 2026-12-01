@@ -10,7 +10,7 @@ the code and its tests decide, and the difference is a bug to fix in the text.
 ## Usage
 
 ```
-uv run scripts/approvals.py check <build|merge> [pr]  # one line per missing proof, exit 1; waiting: exit 3
+uv run scripts/approvals.py check <build|merge> [pr]  # one line per missing proof, exit 1; waiting: exit 3; merge on a PR outside the loop no risk rule holds: exit 4
     uv run scripts/approvals.py check build --issue <n>   # before the PR exists: the issue's build proofs; exit 0 or 1
     uv run scripts/approvals.py check build <n>           # <n> no PR has: the same as --issue <n>
     uv run --python '>=3.11' scripts/approvals.py check setup               # a pack upgrade's gate: the repo's policy parses and its mise tasks and workflows run the scripts with uv; exit 0 or 1
@@ -154,11 +154,18 @@ Every proof held: exit 0. Before the PR exists, `check build` judges the issue `
 number no PR has), else the one
 the branch's name starts a segment with (`loop/329-fix`), the same way, and claims nothing; with neither it exits 1,
 since a build needs an approved spec. `check merge` with no PR yet: exit 0.
-With `required: false` in gatekeeper.md, a person may keep their PRs out of the loop: `check merge` on a PR that
-left no loop trail (no verifier review, no `Approved: spec` record or `approved:spec` on an issue it links, no
-`Reverts #<n>` line, not an exempt bot PR) prints that it is outside the loop, naming the proofs it lacks, and exits 1, as `land` does for the same PR (one rule, `outside`): `land`
-never takes it into a batch, and named, prints the same line and exits 1, so the loop never merges it and its author merges it their usual way. Risk rules and `risk:high` hold no such PR. `check build` is
-unchanged. A spec a policy covers is no trail, since under `spec.auto: true` every issue is covered.
+With `required: false` in gatekeeper.md, a person may keep their PRs out of the loop. A loop trail is only what the
+loop leaves: a verifier review, or on the PR or an issue it links a claim (`Assigned:` or `Handover:` record), an
+`Approved: spec` or `Approved: plan` record, or a `loop:*` label; a `Reverts #<n>` line or an exempt bot PR keeps a PR in
+the loop too. A bare `approved:spec` label is no trail, since a team may label every issue that way as its own approval
+(#3218). `check merge` on a PR with no trail prints that it is outside the loop, naming the proofs it lacks, and exits
+4, which the project's `loop:approvals` status maps to success; `land` refuses it on the same rule (one rule,
+`outside`): it never takes it into a batch, and named, prints the same line and exits 1, so the loop never merges it and
+its author merges it their usual way. A risk rule still holds such a PR: one that matches `risk.paths` (or another
+risk term: `labels`, `always`, `critical_paths`) or carries `risk:high` exits 1, naming the rule, until a person adds
+`approved:merge` after the head's last push, the same label rule as a feature branch's merge: a later push voids it,
+and a bot's label never counts. `check build` is unchanged. A spec a policy covers is no trail, since under
+`spec.auto: true` every issue is covered.
 `land [<pr>... [--only]]` is the one way an agent merges. It lands every landable PR into one base, the first named PR's or else the
 repository's default branch, through one of three merge queues, picked by the base's rules (`required_checks`) and the
 policy: the GitHub merge queue where the rules carry a `merge_queue` rule, else the Mergify queue where the policy's
