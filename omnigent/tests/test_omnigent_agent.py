@@ -2308,8 +2308,8 @@ def test_start_role_land_labels_session_without_a_role_file(
     monkeypatch.setattr(omnigent_agent, "report_cold_start", lambda *_a, **_k: None)
     monkeypatch.chdir(tmp_path)
     (tmp_path / "b.md").write_text("land PR #7")
-    assert omnigent_agent.role_line("land", cloud=False) == ""
-    assert omnigent_agent.role_line("land", cloud=True) == ""
+    assert omnigent_agent.role_line("land", inline=False) == ""
+    assert omnigent_agent.role_line("land", inline=True) == ""
     assert omnigent_agent.main(["start", "codex", "land-7", "b.md", "r.md", "--role", "land"]) == 0
     assert bodies[-1]["labels"] == {"omni.role": "land"}
 
@@ -15228,6 +15228,18 @@ def test_every_cloud_preamble_says_a_helper_is_a_native_subagent(
     assert "sys_session_create`: a created child" not in omnigent_agent.first_message(
         False, top_level, None, "r.md", None, "do X"
     )
+
+
+def test_role_line_inlines_when_inline_true_and_names_path_when_false(tmp_path: Path) -> None:
+    """Inlining a role embeds its text in <role-file>; otherwise the child reads it by path (#3099)."""
+    role = tmp_path / "worker.md"
+    role.write_text("Act as a careful worker.\n")
+    inlined = omnigent_agent.role_line(str(role), True)
+    assert "<role-file>" in inlined
+    assert "Act as a careful worker." in inlined
+    by_path = omnigent_agent.role_line(str(role), False)
+    assert "read it first" in by_path
+    assert "<role-file>" not in by_path
 
 
 def test_a_report_on_another_host_is_its_path_there_with_or_without_pr(
