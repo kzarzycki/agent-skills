@@ -1899,13 +1899,6 @@ def pr_where(
     return pr, workspace, local, None if local else (og, str(host_id))
 
 
-def pr_slug(pr: int) -> str:
-    """The repository PR ``pr`` was named in (``owner/repo#N``), else this checkout's."""
-    return getattr(pr, "repo", "") or gh(
-        "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"
-    )
-
-
 def repo_slug(cwd: Path | None = None) -> str:
     """``owner/name`` of the GitHub repository of ``cwd`` (default: this one) (``gh repo view``); a failure is a ``Fail``."""
     args = ("repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner")
@@ -6494,6 +6487,14 @@ def wait(
         None  # the Error IDs an Antigravity pane showed when this wait attached
     )
     question = question_of(report)
+    repo = ""  # the PR's repository, from the session's workspace as ``start`` names it (#3223)
+    dropped: set[str] = set()  # the links to PR ``pr`` in another repository, told once each
+
+    def repo_of(info: dict) -> str:
+        nonlocal repo
+        repo = repo or pr_repo(*pr_where(og, pr, info.get("workspace"), info.get("host_id")))
+        return repo
+
     missing = (
         f"a verdict in {report}"
         if verdict
@@ -6571,10 +6572,9 @@ def wait(
             # a re-attached wait finds the report it already posted
             if not (report.exists() and report.read_text() == body):
                 denied(body)
-                repo = pr_slug(pr)
                 url = gh(
                     "api",
-                    f"repos/{repo.strip()}/issues/{pr}/comments",
+                    f"repos/{repo_of(info)}/issues/{pr}/comments",
                     "-f",
                     f"body={body}",
                     "--jq",
@@ -6588,7 +6588,11 @@ def wait(
                 report.write_text(body)
                 carry_files(body, report)
             break
-        if turn_ended and pr and (body := pr_report(said, pr, since)) is not None:
+        if (
+            turn_ended
+            and pr
+            and (body := pr_report(said, pr, repo_of(info), since, dropped)) is not None
+        ):
             denied(body)  # posted already, but neither it nor its files land here
             report.parent.mkdir(parents=True, exist_ok=True)
             report.write_text(body)
@@ -8304,17 +8308,24 @@ def notify(text: str) -> None:
         print(f"warning: LOOP_NOTIFY exited {code}", file=sys.stderr)
 
 
-def pr_report(said: str, pr: int, since: int | None = None) -> str | None:
-    """The body of the comment ``said`` links that GitHub files on PR ``pr`` of this checkout's
-    repository, created after ``since`` (a ``st_mtime_ns``) when given, or None when it links none:
-    the comment's own ``issue_url`` decides, since the link's repository and number are only what
-    the worker typed."""
-    links = [m for m in COMMENT_URL.finditer(said) if int(m[2]) == pr]
-    if not links:
-        return None
-    repo = pr_slug(pr).strip()
-    for m in links:
+def pr_report(
+    said: str, pr: int, repo: str, since: int | None = None, told: set[str] | None = None
+) -> str | None:
+    """The body of the comment ``said`` links that GitHub files on PR ``pr`` of ``repo``, created
+    after ``since`` (a ``st_mtime_ns``) when given, or None when it links none: the comment's own
+    ``issue_url`` decides, since the link's repository and number are only what the worker typed.
+    A link to PR ``pr`` of another repository is named on stderr, once per link in ``told``, since
+    dropping it unsaid leaves the wait to time out with the report in plain sight."""
+    told = set() if told is None else told
+    for m in (m for m in COMMENT_URL.finditer(said) if int(m[2]) == pr):
         if m[1].lower() != repo.lower():
+            if m[0] not in told:
+                told.add(m[0])
+                print(
+                    f"{m[0]} is a comment on {m[1]}#{pr}, not on {repo}#{pr}: not the report"
+                    f" (wait with --pr {m[1]}#{pr} if that is the PR)",
+                    file=sys.stderr,
+                )
             continue
         comment = json.loads(gh("api", f"repos/{repo}/issues/comments/{m[3]}"))
         # ponytail: GitHub's clock against this host's file clock; a host clock ahead by more than
