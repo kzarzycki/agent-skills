@@ -56,16 +56,9 @@ def test_labels_are_read_with_a_live_login(monkeypatch: pytest.MonkeyPatch, tmp_
     monkeypatch.setattr(approvals, "OMNIGENT_TOKENS", tokens)
     asked = []
 
-    class Answer(io.BytesIO):
-        def __enter__(self) -> Answer:
-            return self
-
-        def __exit__(self, *_: object) -> None:
-            pass
-
-    def urlopen(request: urllib.request.Request, timeout: float) -> Answer:
+    def urlopen(request: urllib.request.Request, timeout: float) -> io.BytesIO:
         asked.append((request.full_url, request.get_header("Authorization")))
-        return Answer(json.dumps({"labels": {"inherit.work_items": "o/r#1"}}).encode())
+        return io.BytesIO(json.dumps({"labels": {"inherit.work_items": "o/r#1"}}).encode())
 
     monkeypatch.setattr(approvals.urllib.request, "urlopen", urlopen)
     assert READ_LABELS(LINK) == {"inherit.work_items": "o/r#1"}
