@@ -1494,14 +1494,13 @@ class Rated(NamedTuple):
         note = ""
         extra = ""
         if self.level == "low" and len(words) > 1:
-            note = f"; the PR's label and the verdict disagree: {' vs '.join(stated_parts(label, said))}"
+            note = f"; {stated_who(label, said, True)}: {' vs '.join(stated_parts(label, said))}"
         elif self.level != "low" and (words - {self.level} or len(words) > 1):
             # the gate's own rating and merge action stand, on the line as before; what the PR says beside it (the
             # label and the verdict as stated, a low one included) goes on a line of its own, unless it only repeats
             # the rating
-            kind = "disagree" if len(words) > 1 else "state"
             extra = (
-                f"\nPR #{pull['number']}: the PR's label and the verdict {kind}:"
+                f"\nPR #{pull['number']}: {stated_who(label, said, len(words) > 1)}:"
                 f" {' vs '.join(stated_parts(label, said))}"
             )
         return f"PR #{pull['number']}: risk: {shown}; merge: {self.merge}{note}{extra}"
@@ -1528,6 +1527,16 @@ def stated_risk(pull: dict[str, Any], loop: str | None = None) -> tuple[list[str
         word = re.match(r"[A-Za-z]+", found[1][-1][1].get("Risk", ""))
         said = word[0].lower() if word else None
     return label, said
+
+
+def stated_who(label: list[str], said: str | None, disagree: bool) -> str:
+    """The subject of the line that shows what the PR says of its risk: only the sources that gave a rating (the label,
+    the verdict or both), saying they `disagree` or `state` it."""
+    if label and said:
+        return f"the PR's label and the verdict {'disagree' if disagree else 'state'}"
+    if said:
+        return "the verdict states"
+    return "the PR's labels disagree" if disagree else "the PR's label states"
 
 
 def stated_parts(label: list[str], said: str | None) -> list[str]:
@@ -2425,6 +2434,46 @@ def claim_verb(number: int, takeover: bool = False, release: bool = False) -> in
     return 0
 
 
+def hold_verb(number: int, release: bool = False, why: str = "") -> int:
+    """`hold <n>`: put the `loop:hold` label on issue or PR `n` with a comment saying who and why, or take it off
+    with `--release` (#2998). The label is the hold: the pre-push hook and the PR-create check of engineering-hooks'
+    hold_guard refuse a push or a PR for a held number, so a lead told to stop mid-turn is stopped by code, whether or
+    not it has read the message yet. The manager's stop or hold command is this verb, so no separate step sets it."""
+    try:
+        node = issue_node(number)
+    except (
+        Refused,
+        subprocess.CalledProcessError,
+        KeyError,
+        TypeError,
+    ):  # a PR number: GraphQL's issue lookup has none, the PR lookup does (#2998)
+        node = pull_request(number)
+    held = HOLD in names(node)
+    login = viewer() or "unknown"
+    if release:
+        if not held:
+            print(f"#{number}: not held")
+            return 0
+        label(number, HOLD, add=False)
+        comment(
+            number,
+            f"Hold lifted by @{login}: the `{HOLD}` label is off, so a push or a PR is allowed again.",
+        )
+        print(f"#{number}: hold lifted")
+        return 0
+    if held:
+        print(f"#{number}: already held")
+        return 0
+    label(number, HOLD, add=True)
+    reason = f": {why}" if why else ""
+    comment(
+        number,
+        f"Held by @{login}{reason}. The `{HOLD}` label refuses a push to this branch and a PR for this issue until it is removed.",
+    )
+    print(f"#{number}: held")
+    return 0
+
+
 def graduate(epic: int, pr: int) -> int:
     """Graduate an `incubating` epic: PR #pr is merged and says `Graduates #epic` (graduation() keeps such a PR to the
     full loop). A comment names the PR first, which the epic workflow reads as leave the label alone, then the label
@@ -3224,16 +3273,7 @@ def passes(pull: dict[str, Any]) -> list[tuple[str, int, dict[str, str]]] | str:
                     )
                     if key.strip() in ("VERDICT", "SATISFIED", "Risk", LOGIC, RERUN_LINE)
                 },
-                # a run the verdict relies on that was never made (an acceptance line not run): kept so the cap decision
-                # can't waive it (reviewed); `Not run: none` names nothing
-                **(
-                    {"Not run": "yes"}
-                    if any(
-                        re.match(r"Not run:(?!\s*none\.?\s*$)", line.strip(), re.IGNORECASE)
-                        for line in review["body"].splitlines()
-                    )
-                    else {}
-                ),
+                **({NOT_RUN: "\n".join(unrun)} if (unrun := not_run(review["body"])) else {}),
                 **{
                     key.strip(): value.strip()
                     for key, _, value in (
@@ -3338,6 +3378,33 @@ def closing(
             f"{where}: {found} of the pass-{number} verdict on {head} is closed by {said[found]}: no new pass"
         )
     return True
+
+
+NOT_RUN = "Not run"
+OWNER_ACTION = re.compile(r"Not run:(.*?),\s*owner action:\s*(\S.*)", re.IGNORECASE)
+
+
+def not_run(body: str) -> list[str]:
+    """The `Not run:` lines of a review's body outside its folded part, each stripped, in order."""
+    return [
+        line.strip()
+        for line in folding.visible(body).splitlines()
+        if re.match(r"Not run:(?!\s*none\.?\s*$)", line.strip(), re.IGNORECASE)
+    ]
+
+
+def owner_gap(same: list[dict[str, str]]) -> list[str] | None:
+    """The owner's actions a pass waits on, or None: every review of the pass has no blocker or major, says it is not
+    satisfied, and its only `Not run:` lines are `Not run: <step>, owner action: <what>` ones (at least one). A
+    satisfied pass, a finding, or any other `Not run:` line leaves it unsatisfied as before (#994)."""
+    actions: list[str] = []
+    for lines in same:
+        unrun = lines.get(NOT_RUN, "").splitlines()
+        found = [OWNER_ACTION.match(line) for line in unrun]
+        if counts(lines) != (0, 0) or held(lines) or not unrun or None in found:
+            return None
+        actions += [f"{m[1].strip()}: {m[2].strip()}" for m in found if m]
+    return actions or None
 
 
 def kin(family: str) -> str:
@@ -3964,7 +4031,9 @@ def reviewed(
         for lines in same
     ):
         return found
-    if any(lines["SATISFIED"].lower().split()[:1] != ["yes"] for lines in same):
+    if any(lines["SATISFIED"].lower().split()[:1] != ["yes"] for lines in same) and not owner_gap(
+        same
+    ):
         found.append(f"{where}: a verifier review on {head} is not satisfied: fix and verify again")
     if blocker or major:
         found.append(
@@ -4574,7 +4643,38 @@ def fetched(sha: str) -> bool:
     return subprocess.run(have, capture_output=True, check=False).returncode == 0
 
 
+def owner_steps(pull: dict[str, Any], loop: str | None) -> list[str]:
+    """One line while the newest pass on the head has no blocker or major and waits only on steps the owner holds
+    (owner_gap): each action named, so check merge exits WAITING, not 1, and land asks the owner (#994)."""
+    verdicts = passes(pull)
+    if isinstance(verdicts, str) or not verdicts:
+        return []
+    head = pull["headRefOid"].lower()
+    on_head = [(number, lines) for commit, number, lines in verdicts if commit == head]
+    if not on_head:
+        return []
+    last = max(number for number, _ in on_head)
+    actions = owner_gap([lines for number, lines in on_head if number == last])
+    if not actions:
+        return []
+    return [
+        f"PR #{pull['number']} waits for the owner: "
+        + "; ".join(actions)
+        + f" (pass {last} found nothing else; a new verifier pass judges once the evidence is in)"
+    ]
+
+
 def owner_waits(
+    pull: dict[str, Any],
+    issues: list[dict[str, Any]],
+    loop: str | None,
+    pushed: Callable[[dict[str, Any]], str | None] | None = None,
+) -> list[str]:
+    """The owner's go (go_waits) and the steps the owner holds (owner_steps)."""
+    return owner_steps(pull, loop) + go_waits(pull, issues, loop, pushed)
+
+
+def go_waits(
     pull: dict[str, Any],
     issues: list[dict[str, Any]],
     loop: str | None,
@@ -11114,10 +11214,11 @@ def parse_report(
         satisfied[-1],
         judgments[-1],
         *logic[-1:],
-        *not_run[-1:],
         *scope[-1:],
         *reruns_named[-1:],
         *routes_named[-1:],
+        # every step not run, so the gate can tell a pass held only by the owner's own steps (owner_gap)
+        *not_run,
     ]
     heading = f"Verifier ({family}), pass {number}"
     return heading, heads[-1].lower(), found, closing, qualifier
@@ -11446,17 +11547,12 @@ def command_line(
     return shlex.join(words), words[assigned:], sets
 
 
-def ran_gate(
-    cwd: Path | None = None, out: Any = None, passed: list[str] | tuple[str, ...] = ()
-) -> int:
-    """Run each step of the gate that may run here (gate_plan, here), in order, to the first that fails, and return
-    that step's exit, else 0; nothing is recorded (a checkout with changes)."""
-    for step in gate_plan(passed, every=True):
-        if step["on_demand"] and not ASKED.get():
-            print(skipped(step))
-        elif here(step) and (code := ran_step(step, cwd, out)[0]):
-            return code
-    return 0
+def refuse_changes() -> None:
+    """Refuse a recording run (`local-ci --record`, `affected-tests --record`) on a checkout with changes: it can never
+    give the record asked for, so it ends here, naming each changed file, before a detach, a base or plan is read, a
+    fetch or any host slot is taken (#3006)."""
+    if changes := checkout_state()[1]:
+        raise Refused(f"the tree has changes, so the check would not run on the head:\n{changes}")
 
 
 def heavy(words: list[str], *, check: bool = False, override: str | None = None) -> int:
@@ -11874,6 +11970,8 @@ def affected_tests(given: str | None = None, record: bool = False, text: str | N
 
     `text`, when given, is the loop.md the command and its `Gate base:` come from instead of the policy's: a rerun's
     (rerun_tests), the red head's own."""
+    if record:
+        refuse_changes()  # whichever path records: narrowed, a fallback's full check or a stepped gate (#3006)
     root = toplevel()
     text = loop_md() if text is None else text
     written = narrowing(text)
@@ -15240,8 +15338,9 @@ def local_ci(
 ) -> int:
     """With a PR: post a pass on its head, from a recorded pass on its tree; with `run`, from a run now when there is
     none, and without it refuse then (no_pass). Without a PR: on a
-    clean checkout, reuse or run and record a pass on HEAD, for `local-ci <pr>` to reuse; on one with changes, run the
-    check and record nothing. Either publishes a pass this clone holds (publish). With `proof`, loop.md's
+    clean checkout, reuse or run and record a pass on HEAD, for `local-ci <pr>` to reuse; on one with changes, refuse
+    at once (Refused, listing the changed files), before the gate plan is read or a host slot taken, since such a run
+    could record nothing (#3006). Either publishes a pass this clone holds (publish). With `proof`, loop.md's
     `head_proof` (`--head-proof`, no PR), the gate takes its `env` names from this process (gate), and the pass is
     published as the head proof instead. With `gate_steps`, a step with a pass on the tree is reused and only the
     others run; in a cloud session a `host` step is left for a host, said, and the steps that passed are published,
@@ -15269,16 +15368,12 @@ def local_ci(
         print("local-ci: no base to narrow against: running the full check", file=sys.stderr)
     if pr is None:
         passed = proof["env"] if proof else (RERUN_VAR,) if rerun else ()
+        # a checkout with changes can never give the record asked for, so it is refused before the gate plan is read
+        # or any host slot is taken (#3006)
+        head = checkout_state()[0]
+        refuse_changes()
         # the commands this run must leave a pass of, one per line, for `--status` (ran_command_file)
         RAN["command"] = "\n".join(step["command"] for step in gate_plan(passed) if here(step))
-        head, changes = checkout_state()
-        if changes:
-            deepened(None)
-            command, code = gate(passed)[0], ran_gate(passed=passed)
-            print(
-                f"{command} exited {code} on a checkout with changes, so nothing is recorded:\n{changes}"
-            )
-            return code
         # a run of named steps (`--step`) says which, never that the gate passed
         said = f"Step {', '.join(ASKED.get())} passed" if ASKED.get() else CHECKED
         # a run of named steps goes through run_steps, which says by each step whether it reused a pass and from where
@@ -15569,6 +15664,14 @@ def main(argv: list[str]) -> int:
     claiming.add_argument("issue", type=int)
     claiming.add_argument("--takeover", action="store_true")
     claiming.add_argument("--release", action="store_true")
+    holding = commands.add_parser(
+        "hold",
+        help="Hold an issue or PR with the `loop:hold` label, which refuses a lead's push and PR; --release lifts it.",
+        description="Set the `loop:hold` label on an issue or PR with a comment naming who and why. The pre-push hook and the PR-create check refuse a held number's push or PR. --release removes the label and lifts both.",
+    )
+    holding.add_argument("number", type=int)
+    holding.add_argument("--release", action="store_true")
+    holding.add_argument("--why", default="")
     # `record`: the evidence the gate reads, written: an approval, a verdict, a check pass
     records = commands.add_parser(
         "record",
@@ -15869,6 +15972,8 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         if args.takeover and args.release:
             raise Refused("claim --takeover and --release are two verbs: pass one")
         return claim_verb(args.issue, args.takeover, args.release)
+    if args.command == "hold":
+        return hold_verb(args.number, args.release, args.why)
     if args.command == "breakglass-proof":
         return breakglass_proof(
             args.pr, args.head, args.failed_run, args.rerun, args.smoke, args.earlier
@@ -15942,6 +16047,8 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
             raise Refused(
                 "--no-push goes with --rerun: only a rerun's record is kept for another job to push"
             )
+        if args.record:
+            refuse_changes()  # before the detach, a step name's plan or a narrowed base is read (#3006)
         KEEP.set(args.no_push)
         if args.step:
             asked_steps(args)

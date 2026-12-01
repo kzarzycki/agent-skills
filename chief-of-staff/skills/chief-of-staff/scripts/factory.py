@@ -13,9 +13,11 @@ The setup's cos-values.yml names the Omnigent `server`, the `board` and the `das
 their short names, older names and Omnigent project ids that map to them, words kept off the page, Prometheus
 (optional) and the address it binds. A setup whose titles name private repos keeps the default 127.0.0.1.
 
-Sources, each read-only: the Omnigent API (sessions, hosts, question cards) every 60 s; GitHub GraphQL
+Sources, each read-only: the Omnigent API (live sessions, the newest 1,000 with archived ones, hosts, question
+cards, the circuit breaker's status, usage totals) every 60 s; GitHub GraphQL
 (issues, PRs, checks, tags of dashboard.repos; about 12 points a repo) every 5 min while someone has the page open, hourly
-otherwise; Prometheus (token burn, when dashboard.prometheus is set) every 60 s; board.md's "Needs the owner" on each pass.
+otherwise; Prometheus (Omnigent's spend by attribute and per PR, burn rate, breaker events and rate limits, when
+dashboard.prometheus is set) every 60 s; board.md's "Needs the owner" on each pass.
 """
 
 import datetime as dt
@@ -224,7 +226,7 @@ def shape_repo(full, r, sessions_by_pr, now):
     """One repo's PRs, issues (epics with their stories) and shipped items, each with its stage. `sessions_by_pr` maps
     (repo, number) to the sessions linked to an item and ("team", lead id) to a lead's session tree."""
     name, red = REPOS[full], (lambda t: clean(t, 140))
-    prs, pr_stages = [], {}
+    prs, pr_stages, pr_sessions = [], {}, {}
     for p in r["open"]["nodes"]:
         owner = lead_of(
             c["body"]
@@ -237,7 +239,7 @@ def shape_repo(full, r, sessions_by_pr, now):
         stage, ci, hold = pr_stage(
             p, any(s["role"] == "verifier" and s["status"] == "running" for s in sess)
         )
-        pr_stages[p["number"]] = stage
+        pr_stages[p["number"]], pr_sessions[p["number"]] = stage, sess
         prs.append(
             {
                 "number": p["number"],
@@ -251,6 +253,7 @@ def shape_repo(full, r, sessions_by_pr, now):
                 "updated": p["updatedAt"],
                 "issues": [i["number"] for i in p["closingIssuesReferences"]["nodes"]],
                 "sessions": sess,
+                "claim": claim(sess),
             }
         )
     issues = {}
@@ -295,6 +298,9 @@ def shape_repo(full, r, sessions_by_pr, now):
     for i in issues.values():
         if i["parent"] in issues:
             issues[i["parent"]]["children"].append(i["number"])
+        for n in i["prs"]:  # the sessions on an issue's open PRs work on the issue too
+            i["sessions"] = with_team(i["sessions"], pr_sessions[n])
+        i["claim"] = claim(i["sessions"])
     settled = set()
 
     def settle(
@@ -435,21 +441,50 @@ def items_of(s, repo):
     return found or [p for p in [pr_of(s, repo)] if p]
 
 
+def up_of(s):
+    """The session that started this one: Omnigent's parent, else the creator its launcher recorded."""
+    labels = s.get("labels") or {}
+    up = (
+        s.get("parent_session_id")
+        or labels.get("omnigent.created_by_session_id")
+        or labels.get("omni.created_by")
+    )
+    return up if up != s["id"] else None
+
+
+def claim(sessions):
+    """Who holds an item: claimed while a live session works on it, orphaned when only archived ones did, else
+    unclaimed."""
+    if any(s["status"] != "archived" for s in sessions):
+        return "claimed"
+    return "orphaned" if sessions else "unclaimed"
+
+
 def collect_omnigent(og, asks, now):
     sessions = og.call("GET", "/v1/sessions?kind=any&include_archived=false&limit=1000")["data"]
+    live = {s["id"] for s in sessions}
+    try:  # the newest 1000 with archived ones (about 3 days): who last worked on an item whose sessions ended
+        recent = og.call("GET", "/v1/sessions?kind=any&include_archived=true&limit=1000")["data"]
+    except Exception as e:  # noqa: BLE001 — live sessions still fill the page; only orphan detection waits
+        print("archived", str(e)[:80], file=sys.stderr)
+        recent = []
+    ended = [s for s in recent if s["id"] not in live and s.get("archived")]
     hosts = og.call("GET", "/v1/hosts")["hosts"]
     hname = {h["host_id"]: h["name"] for h in hosts}
-    rows, cards, by_pr = [], [], {}
-    for s in sessions:
+    rows, cards, by_pr, gone = [], [], {}, []
+    for s in sessions + ended:
         labels = s.get("labels") or {}
         repo = repo_of(s)
+        items = items_of(s, repo)
         row = {
             "id": s["id"],
             "link": LINK + s["id"],
             "title": clean(s.get("title") or "(untitled)", 100),
             "repo": repo,
             "role": role_of(s),
-            "status": s.get("status"),
+            "status": "archived" if s["id"] not in live else s.get("status"),
+            "parent": up_of(s),
+            "items": [f"{full}#{n}" for full, n in items],
             "harness": s.get("harness"),
             "host": hname.get(s.get("host_id"), "?"),
             "updated": s.get("updated_at"),
@@ -464,7 +499,7 @@ def collect_omnigent(og, asks, now):
             "cards": s.get("pending_elicitations_count") or 0,
             "model": None,
         }
-        if row["status"] == "running" or row["cards"]:
+        if row["status"] == "running" or (row["cards"] and row["status"] != "archived"):
             try:
                 d = og.info(s["id"])
                 row["model"] = d.get("llm_model") or d.get("model_override")
@@ -481,11 +516,11 @@ def collect_omnigent(og, asks, now):
                     )
             except Exception as e:  # noqa: BLE001 — one unreadable session must not stop the page
                 print("info", s["id"][:8], str(e)[:80], file=sys.stderr)
-        for item in items_of(s, repo):
+        for item in items:
             by_pr.setdefault(item, []).append(
                 {k: row[k] for k in ("id", "link", "role", "status", "title")}
             )
-        rows.append(row)
+        (gone if row["status"] == "archived" else rows).append(row)
     hosts_out = [
         {
             "name": h["name"],
@@ -494,7 +529,7 @@ def collect_omnigent(og, asks, now):
         }
         for h in hosts
     ]
-    by_pr.update(teams(sessions, rows))
+    by_pr.update(teams(sessions + ended, rows + gone))
     return rows, cards, by_pr, hosts_out
 
 
@@ -503,13 +538,7 @@ def teams(sessions, rows):
     worker or verifier shows wherever its lead's GitHub record puts the lead."""
     under, row = {}, {r["id"]: r for r in rows}
     for s in sessions:
-        labels = s.get("labels") or {}
-        up = (
-            s.get("parent_session_id")
-            or labels.get("omnigent.created_by_session_id")
-            or labels.get("omni.created_by")
-        )
-        if up and up != s["id"]:
+        if up := up_of(s):
             under.setdefault(up, []).append(s["id"])
     pick = lambda r, role=None: {
         "id": r["id"],
@@ -519,9 +548,9 @@ def teams(sessions, rows):
         "title": r["title"],
     }
     out = {}
-    for lead in set(row) | set(
-        under
-    ):  # an archived lead is not in rows, but its live workers still are
+    for lead in (
+        set(row) | set(under)
+    ):  # a lead older than the archived sessions read is not in rows, but its live workers still are
         team = (
             [pick(row[lead], "lead" if row[lead]["role"] == "other" else None)]
             if lead in row
@@ -558,27 +587,126 @@ def board_needs():
 
 
 # ---- Prometheus --------------------------------------------------------------------------------------------
-def burn():
-    """Tokens and cost by model over 24 h; None with no `dashboard.prometheus` or when it is not reachable."""
+# The attributes Omnigent's usage metrics carry, as the page names them.
+ATTRS = {
+    "harness": "omnigent_harness",
+    "model": "model",
+    "host": "omnigent_host_name",
+    "project": "omnigent_project_name",
+    "role": "omnigent_role",
+}
+REF = re.compile(r"[\w.-]+/[\w.-]+#\d+$")
+
+
+def prom(expr):
+    url = f"{PROM}/query?" + urllib.parse.urlencode({"query": expr})
+    with urllib.request.urlopen(url, timeout=15) as r:
+        return [(s["metric"], float(s["value"][1])) for s in json.load(r)["data"]["result"]]
+
+
+def spend():
+    """Omnigent's spend from Prometheus: cost and tokens per harness, model, host, project and role (24 h and 7 d),
+    cost per PR (7 d), burn rate per harness now, circuit-breaker events (24 h) and rate-limit use. None with no
+    `dashboard.prometheus` or when it is not reachable."""
     if not PROM:
         return None
-    out = {}
+    by, keys = ",".join(ATTRS.values()), tuple(ATTRS.values())
     try:
+        rows = {}
         for key, expr in (
-            ("tokens", "claude_code_token_usage_tokens_total"),
-            ("cost", "claude_code_cost_usage_USD_total"),
+            ("cost", f"sum by ({by})(increase(omnigent_usage_cost_USD_total[24h]))"),
+            ("tokens", f"sum by ({by})(increase(omnigent_usage_tokens_total[24h]))"),
+            ("cost7d", f"sum by ({by})(increase(omnigent_usage_cost_USD_total[7d]))"),
         ):
-            url = f"{PROM}/query?" + urllib.parse.urlencode(
-                {"query": f"sum by (model)(increase({expr}[24h]))"}
+            for m, v in prom(expr):
+                row = rows.setdefault(
+                    tuple(m.get(k, "?") for k in keys), {"cost": 0, "tokens": 0, "cost7d": 0}
+                )
+                row[key] = round(v, 4)
+        burn = {}
+        for (
+            key,
+            expr,
+        ) in (  # per harness: the last 15 minutes of spend; "all": the breaker's own gauges
+            ("usd_min", "sum by (omnigent_harness)(rate(omnigent_usage_cost_USD_total[15m]))*60"),
+            ("tok_min", "sum by (omnigent_harness)(rate(omnigent_usage_tokens_total[15m]))*60"),
+            ("usd_min", 'omnigent_burn_rate_cost_per_minute_USD_per_min{scope="user"}'),
+            (
+                "tok_min",
+                'omnigent_burn_rate_tokens_per_minute_per_min{scope="user",token_mode="weighted"}',
+            ),
+            (
+                "raw_min",
+                'omnigent_burn_rate_tokens_per_minute_per_min{scope="user",token_mode="raw"}',
+            ),
+            (
+                "top_session_usd_min",
+                'max by (omnigent_harness)(omnigent_burn_rate_cost_per_minute_USD_per_min{scope="session"})',
+            ),
+        ):
+            for m, v in prom(expr):
+                burn.setdefault(m.get("omnigent_harness", "?"), {})[key] = round(v, 4)
+        prs = {}
+        for m, v in prom("sum by (omnigent_pr)(increase(omnigent_usage_cost_USD_total[7d])) > 0"):
+            # ponytail: a session on several PRs splits its cost evenly, and Omnigent truncates long lists, whose
+            # cut-off last ref is dropped; exact per-PR cost needs Omnigent to emit one series per PR
+            refs = [x for x in m.get("omnigent_pr", "").split(",") if REF.match(x)]
+            for ref in refs:
+                ref = ALIASES.get(ref.split("#")[0], ref.split("#")[0]) + "#" + ref.split("#")[1]
+                prs[ref] = round(prs.get(ref, 0) + v / len(refs), 4)
+        events = [
+            {
+                "action": m.get("action"),
+                "scope": m.get("scope"),
+                "signal": m.get("signal"),
+                "n": round(v),
+            }
+            for m, v in prom(
+                "sum by (action,scope,signal)(increase(omnigent_circuit_breaker_events_total[24h]))"
             )
-            with urllib.request.urlopen(url, timeout=15) as r:
-                for ser in json.load(r)["data"]["result"]:
-                    out.setdefault(ser["metric"].get("model", "?"), {"tokens": 0, "cost": 0})[
-                        key
-                    ] = round(float(ser["value"][1]), 2)
+            if round(v)
+        ]
+        limits = [
+            {
+                "labels": {
+                    k: x
+                    for k, x in m.items()
+                    if k.startswith(("omnigent_", "model", "window", "limit"))
+                },
+                "used": round(v, 1),
+            }
+            for m, v in prom("omnigent_rate_limit_used_percent")
+        ]
     except (OSError, ValueError, KeyError, IndexError):
         return None
-    return [{"model": m, **v} for m, v in sorted(out.items(), key=lambda kv: -kv[1]["cost"])]
+    return {
+        "attrs": list(ATTRS),
+        "rows": [{**dict(zip(ATTRS, k)), **v} for k, v in rows.items()],
+        "burn": [{"harness": h, **v} for h, v in sorted(burn.items())],
+        "prs": prs,
+        "events": events,
+        "limits": limits,
+    }
+
+
+def limits(og, errors):
+    """The circuit breaker's mode, thresholds, trips and snoozes, and today's, 7 days' and 30 days' cost, from
+    Omnigent itself. Each keeps its last good value, with its error shown, when its call fails."""
+    out = {}
+    for key, path in (("breaker", "/v1/circuit-breaker/status"), ("usage", "/v1/usage")):
+        try:
+            got = og.call("GET", path)
+            out[key] = (
+                {
+                    k: round(got.get(k) or 0, 2)
+                    for k in ("cost_today", "cost_last_7d", "cost_last_30d")
+                }
+                if key == "usage"
+                else got
+            )
+        except Exception as e:  # noqa: BLE001 — the rest of the page does not wait on either
+            errors[key], out[key] = clean(str(e), 200), STATE.get(key)
+    return out
 
 
 # ---- the loop ----------------------------------------------------------------------------------------------
@@ -597,6 +725,7 @@ def collect(og, asks, gh_cache, now):
         sessions, hosts = STATE.get("sessions", []), STATE.get("hosts", [])
         cards, by_pr = [n for n in STATE.get("needs", []) if n["source"] == "inbox"], LAST_BY_PR[0]
     LAST_BY_PR[0] = by_pr
+    guard = limits(og, errors)
     due = now - gh_cache.get("at", 0) >= (GH_FAST if now - LAST_VIEW[0] < VIEWED else GH_SLOW)
     if due:  # stamped even when a repo fails: a failing repo is retried on the normal cadence, not every pass
         gh_cache["at"], gh_cache["errors"] = now, {}
@@ -607,6 +736,10 @@ def collect(og, asks, gh_cache, now):
                 gh_cache["errors"][f"github {full}"] = clean(str(e), 200)
     errors.update(gh_cache.get("errors", {}))
     repos = [shape_repo(f, gh_cache[f], by_pr, now) for f in REPOS if f in gh_cache]
+    money = spend()
+    for r in repos:  # each PR's cost, from the sessions Omnigent links to it
+        for p in r["prs"]:
+            p["cost"] = (money or {}).get("prs", {}).get(f"{r['full']}#{p['number']}")
     return {
         "asof": now,
         "github_asof": gh_cache.get("at"),
@@ -615,8 +748,9 @@ def collect(og, asks, gh_cache, now):
         "needs": cards + board_needs(),
         "sessions": sessions,
         "hosts": hosts,
-        "burn": burn(),
-        "prometheus": bool(PROM),  # unset: the page shows no burn panel at all
+        "spend": money,
+        "prometheus": bool(PROM),  # unset: the page shows no Prometheus panels at all
+        **guard,
         "repos": repos,
         "errors": errors,
     }
@@ -706,7 +840,7 @@ def check():
         )
     )
     assert (
-        clean("ship secretplan_v2 now") == "ship [private] now" and burn() is None
+        clean("ship secretplan_v2 now") == "ship [private] now" and spend() is None
     )  # no Prometheus configured
     pr = lambda **k: {
         "labels": {"nodes": [{"name": n} for n in k.pop("labels", [])]},

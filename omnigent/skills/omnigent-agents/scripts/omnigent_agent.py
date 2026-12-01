@@ -291,7 +291,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -565,38 +565,93 @@ def agy_quota_state() -> dict:
     return state if isinstance(state, dict) else {}
 
 
-def record_agy_quota(reset: float, key: str | None = None) -> None:
-    """Record that Antigravity's quota is out until ``reset``, never lowering an earlier, later reset, and the banner's
-    Error ID ``key`` as seen, so the same banner left in a pane later is no new quota-out."""
-    state = agy_quota_state()
-    seen = state.get("seen") if isinstance(state.get("seen"), dict) else {}
-    if key:
-        seen[key] = reset
+# agy's two quota buckets run out separately: its Gemini models and the partner models it also serves (#3038).
+AGY_GROUPS = ("gemini", "partner")
+AGY_QUOTA_MODEL = re.compile(
+    r"\bIndividual quota reached for\s+([A-Za-z0-9][\w.\-/]*)", re.IGNORECASE
+)
+
+
+def agy_quota_group(text: str) -> str:
+    """The model group an Antigravity quota banner is for: ``partner`` when it names a model that is not a Gemini
+    one, else ``gemini`` (a banner naming no model is the Gemini bucket's, the one a verifier start spends)."""
+    named = AGY_QUOTA_MODEL.search(text)
+    return "partner" if named and not named[1].lower().startswith("gemini") else "gemini"
+
+
+def agy_quota_untils(state: dict) -> dict[str, float]:
+    """The reset of each model group in a recorded ``state``; a record from before the groups, one ``until``
+    number, is the Gemini group's."""
+    until = state.get("until")
+    if isinstance(until, dict):
+        found: dict[str, float] = {}
+        for group, value in until.items():
+            try:
+                found[str(group)] = float(value)
+            except (TypeError, ValueError):
+                continue
+        return found
     try:
-        until = max(float(state.get("until", 0.0)), reset)
+        return {"gemini": float(until)} if until else {}
     except (TypeError, ValueError):
-        until = reset
+        return {}
+
+
+def write_agy_quota(untils: dict[str, float], seen: dict) -> None:
     path = agy_quota_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"until": until, "seen": seen}))
+        path.write_text(json.dumps({"until": untils, "seen": seen}))
     except OSError:
         pass  # the failed turn still names the reset; only the start's refusal is lost
 
 
-def agy_quota_until(now: float) -> float | None:
-    """The reset instant of a recorded quota-out still in force at ``now``, else None."""
-    try:
-        until = float(agy_quota_state().get("until", 0.0))
-    except (TypeError, ValueError):
-        return None
+def record_agy_quota(reset: float, key: str | None = None, group: str = "gemini") -> None:
+    """Record that Antigravity's quota of model ``group`` is out until ``reset``, never lowering an earlier, later
+    reset, and the banner's Error ID ``key`` as seen, so the same banner left in a pane later is no new quota-out."""
+    state = agy_quota_state()
+    seen = state.get("seen") if isinstance(state.get("seen"), dict) else {}
+    if key:
+        seen[key] = reset
+    untils = agy_quota_untils(state)
+    untils[group] = max(untils.get(group, 0.0), reset)
+    write_agy_quota(untils, seen)
+
+
+def clear_agy_quota() -> None:
+    """Set every group's reset to 0 and keep ``seen``, so a banner still on an open pane is not counted again."""
+    state = agy_quota_state()
+    seen = state.get("seen") if isinstance(state.get("seen"), dict) else {}
+    write_agy_quota({group: 0.0 for group in {*AGY_GROUPS, *agy_quota_untils(state)}}, seen)
+
+
+def agy_quota_until(now: float, group: str = "gemini") -> float | None:
+    """The reset instant of a recorded quota-out of model ``group`` still in force at ``now``, else None: a Gemini
+    start reads the Gemini group only."""
+    until = agy_quota_untils(agy_quota_state()).get(group, 0.0)
     return until if until > now else None
+
+
+def agy_quota_show() -> str:
+    """One line per model group with a recorded reset: the group and its ``until`` (UTC), or ``none``."""
+    untils = agy_quota_untils(agy_quota_state())
+    now = time.time()
+    lines = []
+    for group in sorted({*AGY_GROUPS, *untils}):
+        until = untils.get(group, 0.0)
+        shown = (
+            f"{datetime.fromtimestamp(until, timezone.utc):%Y-%m-%d %H:%MZ}"
+            if until > now
+            else "none"
+        )
+        lines.append(f"{group}: until {shown}")
+    return "\n".join(lines)
 
 
 def agy_banner(
     text: str, now: float, need_id: bool = False, baseline: frozenset[str] | set[str] = frozenset()
-) -> tuple[float, str, str | None] | None:
-    """The newest fresh Antigravity quota banner in ``text`` as (reset instant, printed duration, Error ID), else None.
+) -> tuple[float, str, str | None, str] | None:
+    """The newest fresh Antigravity quota banner in ``text`` as (reset instant, printed duration, Error ID, model group), else None.
     Each banner is the text from its ``Individual quota reached`` to the next one. One whose Error ID was recorded
     keeps its first reset and counts only while that is ahead (an old one left in scrollback is none). One whose ID is
     in ``baseline`` (the pane's IDs when the wait attached) is older than this wait, and none: a pane holds no
@@ -619,15 +674,15 @@ def agy_banner(
             except (TypeError, ValueError):
                 continue
             if first > now:
-                return first, found[1], key
+                return first, found[1], key, agy_quota_group(block)
             continue
         if key and key in baseline:
             continue
-        return found[0], found[1], key
+        return found[0], found[1], key, agy_quota_group(block)
     return None
 
 
-def agy_quota_banner(info: dict, items: list[dict]) -> tuple[float, str, str | None] | None:
+def agy_quota_banner(info: dict, items: list[dict]) -> tuple[float, str, str | None, str] | None:
     """The quota banner the harness reported since the last user message, else None: an agy session's non-assistant
     items only (an error), since an assistant that quotes the banner has said nothing of its own quota, and
     another harness's session never has one."""
@@ -676,9 +731,9 @@ def agy_pane(sid: str) -> str:
         return ""
 
 
-def agy_quota_failure(sid: str, banner: tuple[float, str, str | None]) -> Fail:
+def agy_quota_failure(sid: str, banner: tuple[float, str, str | None, str]) -> Fail:
     """Record the quota-out ``banner`` and the failure of session ``sid`` naming its reset time."""
-    record_agy_quota(banner[0], banner[2])
+    record_agy_quota(banner[0], banner[2], banner[3])
     return Fail(
         f"session {sid} ended: Antigravity's quota is out (resets in {banner[1]}, at"
         f" {datetime.fromtimestamp(banner[0], timezone.utc):%Y-%m-%d %H:%MZ}); start the verifier on"
@@ -696,7 +751,7 @@ AGY_NOTED: set[str] = set()
 
 def agy_silent_banner(
     sid: str, info: dict, items: list[dict], baseline: set[str] | None = None
-) -> tuple[float, str, str | None] | None:
+) -> tuple[float, str, str | None, str] | None:
     """The quota banner that appeared in the pane of an agy session that has said nothing since its brief,
     ``AGY_SILENT_SECONDS`` on: the banner never reaches its history, so the history alone reads as a stall or an
     endless turn. Read only through ``$OMNIGENT_AGY_PANE_CMD``; with none set the session's silence is said once on
@@ -2490,10 +2545,11 @@ class Omnigent:
     )
 
     def send(self, sid: str, text: str) -> None:
-        """Post ``text`` as a user message. Untagged unless ``self.expires`` is set (the send and
+        """Post ``text`` as a user message, opening with the ``[Message from …]`` line (``prefixed``). Untagged unless ``self.expires`` is set (the send and
         relay commands do): then it names the calling session as its sender, and expires
         ``self.expires`` minutes on (0: never), so a message queued behind a busy turn is dropped,
         and its sender told, once that sender is gone, instead of landing out of context."""
+        text = prefixed(text, own_id())
         data: dict = {"role": "user", "content": [{"type": "input_text", "text": text}]}
         if self.expires is not None and (sender := own_id()):
             data["sender_session_id"] = sender
@@ -3195,6 +3251,24 @@ def runner_log(info: dict) -> str:
     return str(logs[-1]) if logs else str(RUNNER_LOGS / f"runner-{root}-*.log")
 
 
+FROM_OPEN = "[Message from "
+FROM_LINE = re.compile(r"\[Message from (?:session [0-9a-f-]+|[^\]\n]{1,64})\](?:\n|$)")
+
+
+def prefixed(text: str, sender: str = "") -> str:
+    """``text`` under the first line the web chat draws as a message row (``[Message from session <id>]``,
+    else ``[Message from Supervisor]``); text that already opens with ``[Message from `` is left alone (#3001)."""
+    if text.startswith(FROM_OPEN):
+        return text
+    return f"{FROM_OPEN}{f'session {sender}' if sender else 'Supervisor'}]\n{text}"
+
+
+def unwrapped(text: str) -> str:
+    """``text`` without its ``[Message from …]`` first line, stripped: what exact comparisons read."""
+    text = text.strip()
+    return text[m.end() :].strip() if (m := FROM_LINE.match(text)) else text
+
+
 def text_of(item: dict) -> str:
     return "".join(c.get("text", "") for c in item.get("content") or [] if isinstance(c, dict))
 
@@ -3502,7 +3576,7 @@ def send_to_confirm(og: Omnigent, sid: str, text: str) -> None:
 
 def queued(info: dict, text: str) -> bool:
     """Whether ``text`` waits in the session's pending inputs: sent, not yet an item."""
-    return any(text_of(p).strip() == text for p in info.get("pending_inputs") or [])
+    return any(unwrapped(text_of(p)) == unwrapped(text) for p in info.get("pending_inputs") or [])
 
 
 def started_late(og: Omnigent, sid: str, text: str) -> bool:
@@ -3627,7 +3701,9 @@ def send(
         return [
             i
             for i in items
-            if i.get("type") == "message" and i.get("role") == "user" and text_of(i).strip() == text
+            if i.get("type") == "message"
+            and i.get("role") == "user"
+            and unwrapped(text_of(i)) == unwrapped(text)
         ]
 
     def pending(info: dict) -> bool:
@@ -3896,7 +3972,7 @@ POSTED = (
     RELAY_FROM.split("{")[0],
     RELAYED.split("{")[0],
     "[System:",
-    "[Message from session ",  # the `sys_session_message` tool (#2824)
+    FROM_OPEN,  # `sys_session_message` (#2824) and every message this script sends (#3001)
     REVIVED,
     NO_REPORT,
 )
@@ -3905,6 +3981,9 @@ BRIEF = re.compile(r"Work on .+(\. Your brief:|: read .+ and do what it says\.)"
 
 def agent_posted(text: str) -> bool:
     text = text.strip()
+    if text.startswith(POSTED) or bool(BRIEF.fullmatch(text.split("\n", 1)[0])):
+        return True
+    text = unwrapped(text)
     return text.startswith(POSTED) or bool(BRIEF.fullmatch(text.split("\n", 1)[0]))
 
 
@@ -4073,6 +4152,33 @@ def broadcast(
             failed |= done.result().startswith("failed:")
             print(f"{lines[done]}: {done.result()}", flush=True)
     return failed
+
+
+def hold_prs(og: Omnigent, targets: list[tuple[str, str]]) -> list[str]:
+    """Put ``HOLD_LABEL`` on every PR the stopped sessions in ``targets`` own (their ``PR_LABEL``), one line each, before
+    the stop message goes out (#2998): a message sent mid-turn is read only after the turn in flight ends, so the label,
+    which the push and PR-create checks of engineering-hooks refuse on, is what stops a lead that has not read it yet.
+    A PR that can't be labelled is a line saying so, never a failure of the stop. Lift it with ``gatekeeper.py hold <n> --release``."""
+    lines = []
+    for sid, _label in targets:
+        try:
+            refs = pr_labels((og.info(sid).get("labels") or {}).get(PR_LABEL, ""))
+        except Exception as e:  # noqa: BLE001 - one session's unreadable record is its line, never the stop's failure
+            lines.append(f"session {sid}: no PR held ({reason(e)})")
+            continue
+        for repo, number in refs:
+            try:
+                gh(
+                    "api",
+                    f"repos/{repo}/issues/{number}/labels",
+                    "-f",
+                    f"labels[]={HOLD_LABEL}",
+                    "--silent",
+                )
+                lines.append(f"{repo}#{number}: held ({HOLD_LABEL}) for session {sid}")
+            except Fail as e:
+                lines.append(f"{repo}#{number}: not held ({e})")
+    return lines
 
 
 def approve(og: Omnigent, sid: str, decline: bool = False) -> tuple[list[str], bool]:
@@ -9224,7 +9330,7 @@ def agent_progress_at(items: list[dict]) -> float | None:
         for i in dated
         if i.get("type") == "message"
         and i.get("role") == "user"
-        and not text_of(i).strip().startswith(NO_PROGRESS_LINES)
+        and not unwrapped(text_of(i)).startswith(NO_PROGRESS_LINES)
     ]
     return max(wrote + briefs)
 
@@ -9367,7 +9473,7 @@ def from_user(item: dict) -> bool:
 
 def told_park(item: dict) -> bool:
     """A user message that parks the lead: ``PARK`` opens it, after the manager's relay line."""
-    return from_user(item) and bool(PARK_TOLD.match(text_of(item).lstrip()))
+    return from_user(item) and bool(PARK_TOLD.match(unwrapped(text_of(item))))
 
 
 def parked_before(og: Omnigent, sid: str, items: list[dict], ending: dict | None) -> bool:
@@ -9413,10 +9519,15 @@ def in_history(og: Omnigent, sid: str, found: Callable[[dict], bool], since: flo
         after = str(page.get("last_id") or data[-1].get("id"))
 
 
+def names_batch(item: dict, bid: str) -> bool:
+    """Whether a user message is a supervisor post for batch ``bid``: the id is on its first line, once unwrapped."""
+    return from_user(item) and bid in unwrapped(text_of(item)).split("\n", 1)[0]
+
+
 def instruction(item: dict, resume: str) -> bool:
     """A user message that tells the session its task: not the resume line, nor the revive line."""
-    text = text_of(item).strip()
-    return from_user(item) and text != resume and not text.startswith(REVIVED)
+    text = unwrapped(text_of(item))
+    return from_user(item) and text != unwrapped(resume) and not text.startswith(REVIVED)
 
 
 def last_instruction(og: Omnigent, sid: str, items: list[dict], resume: str) -> float | None:
@@ -9454,7 +9565,7 @@ def instructed(og: Omnigent, sid: str, items: list[dict], resume: str) -> tuple[
         float(i.get("created_at") or 0)
         for i in items
         if from_user(i)
-        and text_of(i).strip() == resume
+        and unwrapped(text_of(i)) == unwrapped(resume)
         and float(i.get("created_at") or 0) >= since
     ]
     return since, max(resent, default=0.0)
@@ -9878,6 +9989,49 @@ def local_offers_agy(og: Omnigent) -> bool:
     return True
 
 
+def cloud_gemini_route(env: Mapping[str, str]) -> str:
+    """Where a Gemini verifier pass runs, as cloud_verifier.py's `gemini_route` decides it (the one check, loaded
+    from the engineering-loop skill installed beside this one): `same machine` or `host`. `host` too when that
+    skill is not installed, since the VM then has no cloud pass to run."""
+    folder = installed("engineering-loop")
+    path = folder / "cloud_verifier.py" if folder else None
+    if not path or not path.is_file():
+        return "host"
+    spec = importlib.util.spec_from_file_location(f"{__name__}_cloud_verifier", path)
+    if not spec or not spec.loader:
+        return "host"
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    try:
+        spec.loader.exec_module(module)
+    except (Exception, SystemExit):  # noqa: BLE001 - a verifier that won't load runs nothing
+        sys.modules.pop(spec.name, None)
+        return "host"
+    return str(module.gemini_route(env)[0])
+
+
+def cloud_gemini_pass(args: argparse.Namespace) -> str:
+    """The one copy-pasteable line that runs the Gemini pass in this VM, in place of an Omnigent start."""
+    brief = getattr(args, "brief", None)
+    brief = brief if brief and Path(str(brief)).is_file() else "FILE"
+    line = [
+        "cloud_verifier.py",
+        "verify",
+        "--pr",
+        str(getattr(args, "pr", None) or "N"),
+        "--brief",
+        str(brief),
+    ]
+    line += ["--harness", "gemini"]
+    for flag, value in (("--model", args.model), ("--effort", getattr(args, "effort", None))):
+        if value:
+            line += [flag, str(value)]
+    return (
+        "--verifier-route gemini in a cloud VM that holds the agy login runs in this VM, not through an Omnigent"
+        f" session: run `{shlex.join(line)}` (engineering-loop's cloud_verifier.py; its report goes to the usual path)"
+    )
+
+
 def apply_route(args: argparse.Namespace, allow_local_gemini: bool = False) -> None:
     """Point a verifier start at its fallback route, the one switch: `gemini` runs agy's Gemini (bypass mode, which
     agy needs to run unattended) and `claude` a fresh Claude session of any model, the author's own included, marked
@@ -9885,11 +10039,16 @@ def apply_route(args: argparse.Namespace, allow_local_gemini: bool = False) -> N
     the route can't run, naming the fix, since a verifier started wrong costs a pass."""
     if args.verifier_route == "gemini":
         if os.environ.get("CLAUDE_CODE_REMOTE") == "true":
-            raise Fail(
-                "--verifier-route gemini cannot start from a cloud VM: it has no Omnigent server route to drive agy."
-                " The verifier must be started by the coordinator on a host with an Omnigent server route: ask"
-                " your coordinator to start it, or use --verifier-route claude only if it says Gemini can't run (#2572)"
-            )
+            if cloud_gemini_route(os.environ) != "same machine":
+                raise Fail(
+                    "--verifier-route gemini cannot start from a cloud VM without an agy login: it has no Omnigent"
+                    " server route to drive agy. Put the login in the environment ($AGY_OAUTH_JSON) to run"
+                    " cloud_verifier.py's Gemini pass in this VM, or have the coordinator start the verifier on a host"
+                    " with an Omnigent server route (--verifier-route gemini --host <name>); use"
+                    " --verifier-route claude only if it says Gemini can't run (#2572)"
+                )
+            # the login is here: the pass runs in this VM, not through an Omnigent session
+            raise Fail(cloud_gemini_pass(args))
         if (until := agy_quota_until(time.time())) is not None:
             raise Fail(
                 "--verifier-route gemini: Antigravity's quota is out until"
@@ -11705,7 +11864,7 @@ def supervise_registry(
                 landed = in_history(
                     og,
                     sid,
-                    lambda i, t=text: from_user(i) and text_of(i).strip() == t,
+                    lambda i, t=text: from_user(i) and unwrapped(text_of(i)) == unwrapped(t),
                     intent["at"],
                 )
             except Exception as e:  # noqa: BLE001 - looked up again next poll
@@ -11994,7 +12153,7 @@ def supervise_registry(
                 found = bool(notify) and in_history(
                     og,
                     notify,
-                    lambda i: from_user(i) and out["id"] in text_of(i).split("\n", 1)[0],
+                    lambda i, b=out["id"]: names_batch(i, b),
                     out["at"],
                 )
             except Exception as e:  # noqa: BLE001 - looked up again next poll
@@ -14615,6 +14774,12 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         "signature", description="print <harness>/<model>/<effort> of the session this runs in"
     )
     p = sub.add_parser(
+        "agy-quota",
+        description="the recorded Antigravity quota-out, kept per model group (gemini, partner): show it, or clear it"
+        " after a plan upgrade so a gemini start is no longer refused",
+    )
+    p.add_argument("action", choices=["show", "clear"])
+    p = sub.add_parser(
         "brief",
         description="print, reading no server, the body of the first message start would send a"
         " child: its preamble and the brief, without the signature, lock and title lines start adds"
@@ -15006,6 +15171,11 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             return 0
         if args.cmd == "ssh":
             return ssh_step(args.host, args.why, args.command, args.server)
+        if args.cmd == "agy-quota":
+            if args.action == "clear":
+                clear_agy_quota()
+            print(agy_quota_show())
+            return 0
         if args.cmd == "signature":
             try:  # outside a session, or no server: the harness's files alone
                 session = Omnigent(args.server or "").info(own) if (own := own_id()) else None
@@ -15233,6 +15403,8 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 print("no session to send to", file=sys.stderr)
             failed = any(": failed: " in line for line in unsent)
             if not args.dry_run:
+                for line in hold_prs(og, targets):
+                    print(line, flush=True)
                 failed |= broadcast(og, targets, text, args.confirm_seconds, own_id() or "an agent")
             return 1 if failed else 0
         if args.cmd == "owner-said":

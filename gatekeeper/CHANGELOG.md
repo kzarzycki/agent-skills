@@ -5,6 +5,34 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.18 - 2026-12-01
+
+- `gatekeeper.py hold <n> [--why <reason>] [--release]`: sets (or lifts) the `loop:hold` label on an issue or PR with a comment naming who and why, the manager's stop or hold command; the pre-push and PR-create check in engineering-hooks refuse a held number's push and PR (#2998)
+
+## 0.36.17 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.16 - 2026-12-01
+
+- `local-ci --record` (and `affected-tests --record`, `--rerun`, `--step`, `--head-proof`) on a checkout with changes is refused at once, naming the changed files, before it detaches, reads a step name's plan or a narrowed base, or takes the host's heavy slot, instead of running the whole gate and then recording nothing (#3006).
+
+## 0.36.15 - 2026-12-01
+
+- `check merge`'s second risk line names only the sources that gave a rating (the label, the verdict or both), and conflicting labels with no verdict no longer "disagree" with a verdict (#2962).
+
+## 0.36.14 - 2026-12-01
+
+- gatekeeper: `check merge` reports a verifier pass with no blocker or major whose only unrun items are `Not run: <step>, owner action: <what>` lines as `waits for the owner: <each action>` (exit 3), not `not satisfied`; `approvals.py verdict` posts a report's `Not run:` lines in the review's visible block so the gate can read them; the lead posts one owner card listing the actions (#994).
+
+## 0.36.13 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.12 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.11 - 2026-12-01
 
 - gatekeeper: tests pin one `inputs` reuse rule for `local-ci --record`, `gate-record <head>` and `land`'s read (`reusable`): a step reused for unchanged `paths` (two keyed steps), an input change ending the reuse in all three, and `approvals/local-ci` shared by every worktree of the clone through `git rev-parse --git-common-dir`, on purpose. The refusal reported by a consuming project came from a pack older than #2042, which made `gate-record` read a keyed step by its tree alone; no code change was needed (#3277).

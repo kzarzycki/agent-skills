@@ -347,6 +347,8 @@ def test_gemini_route_from_a_cloud_vm_is_refused_naming_the_coordinator(
     og = FakeOmnigent()
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    monkeypatch.delenv("AGY_OAUTH_JSON", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.chdir(tmp_path)
     (tmp_path / "b.md").write_text("review")
     argv = [
@@ -360,10 +362,42 @@ def test_gemini_route_from_a_cloud_vm_is_refused_naming_the_coordinator(
     ]
     assert omnigent_agent.main([*argv, "--verifier-route", "gemini", "--host", "host"]) == 1
     err = capsys.readouterr().err
-    assert "started by the coordinator on a host with an Omnigent server route" in err
+    assert "have the coordinator start the verifier on a host" in err
+    assert "AGY_OAUTH_JSON" in err and "--verifier-route gemini --host" in err
     assert og.sessions == {}
-    with pytest.raises(omnigent_agent.Fail, match="coordinator"):
+    with pytest.raises(omnigent_agent.Fail, match="AGY_OAUTH_JSON"):
         omnigent_agent.apply_route(route("gemini", host="kris"))
+
+
+def test_gemini_route_from_a_cloud_vm_with_the_login_names_the_cloud_pass(
+    tmp_path: Path,
+    role_file: Callable[[str], str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#3041: where cloud_verifier.py's gemini_route says same machine, the start names its Gemini pass."""
+    og = FakeOmnigent()
+    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
+    monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    monkeypatch.setenv("AGY_OAUTH_JSON", "seeded")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "b.md").write_text("review")
+    argv = [
+        "start",
+        "codex",
+        "t",
+        "b.md",
+        str(tmp_path / "r.md"),
+        "--role",
+        role_file("verifier.md"),
+    ]
+    argv += ["--pr", "7", "--effort", "high", "--verifier-route", "gemini", "--host", "host"]
+    assert omnigent_agent.main(argv) == 1  # no Omnigent session: the pass runs in this VM
+    err = capsys.readouterr().err
+    assert "cannot start from a cloud VM" not in err
+    assert "cloud_verifier.py verify --pr 7 --brief b.md --harness gemini --effort high" in err
+    assert og.sessions == {}
 
 
 def fake_gatekeeper(
