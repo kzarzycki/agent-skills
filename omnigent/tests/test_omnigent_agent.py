@@ -3954,13 +3954,12 @@ def test_wait_from_a_checkout_of_another_repo_reads_the_pr_of_the_session_s_work
     """A bare ``--pr`` names the PR of the waited session's workspace, as ``start`` resolves it, never
     the current directory's (#3223); a link to that number in another repository is named, not dropped."""
     there, here = git_checkout(tmp_path / "there"), git_checkout(tmp_path / "here")
-    slugs = {there: "o/r", here: "a/b"}
+    slugs = {there: "o/r", here: "a/b"}  # this_repo's fake, by checkout
+    monkeypatch.setattr(omnigent_agent, "repo_slug", lambda cwd=None: slugs[cwd or Path.cwd()])
     calls: list[tuple[str, ...]] = []
 
-    def gh(*args: str, cwd: Path | None = None, **_: object) -> str:
+    def gh(*args: str) -> str:
         calls.append(args)
-        if args[:2] == ("repo", "view"):
-            return slugs[Path(cwd or Path.cwd())] + "\n"
         if args[1] == "repos/o/r/issues/7/comments":  # the unposted report, posted from here
             return "https://github.com/o/r/pull/7#issuecomment-43\n"
         assert args[1] == "repos/o/r/issues/comments/42", args
