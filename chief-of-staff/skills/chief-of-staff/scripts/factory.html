@@ -165,6 +165,7 @@ function pulse(d, running) {
   const failed = d.sessions.filter(s => s.status === "failed");
   if (failed.length) h += sub("failed", "Failed sessions ("+failed.length+")", rows(failed.sort((x,y)=>y.updated-x.updated), s =>
     R(status(s.status), a(s.link, esc(s.title)), '<span class="chip">'+esc(s.repo||"other")+'</span><span>'+ago(s.updated)+'</span>')));
+  if (d.prometheus === false) return h;  // the setup has no Prometheus: no panel, no error
   h += '<div class="sub">Token burn, 24 h</div>' + (d.burn ? '<table><tr><th>Model</th><th>Tokens</th><th>Cost</th></tr>' + d.burn.map(b =>
     '<tr><td>'+esc(b.model)+'</td><td class="n">'+Math.round(b.tokens).toLocaleString()+'</td><td class="n">$'+b.cost.toFixed(2)+'</td></tr>').join("") + '</table>'
     : '<div class="muted small">Prometheus is not reachable from this collector.</div>');

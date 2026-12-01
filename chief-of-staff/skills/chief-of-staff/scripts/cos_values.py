@@ -190,7 +190,7 @@ def _keys() -> dict[str, Key]:
             "dashboard.aliases",
             "map",
             {},
-            "Older or other repo names (a workspace folder, owner/name) and the dashboard name each maps to",
+            "Older repo names: a workspace folder name maps to a short name (old: app), an owner/name to an owner/name (me/old: me/app)",
             (),
         ),
         Key(

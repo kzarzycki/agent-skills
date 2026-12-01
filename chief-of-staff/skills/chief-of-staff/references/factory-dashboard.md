@@ -15,7 +15,7 @@ The setup's `cos-values.yml` configures it, so every setup runs the same page:
 | `server` | the Omnigent server; else the session's own (`RUNNER_SERVER_URL`) |
 | `board` | the board whose "Needs the owner" bullets the page shows |
 | `dashboard.repos` | `owner/name: short-name` of each repo on the page; required |
-| `dashboard.aliases` | older or other names (a workspace folder, `owner/name`) and the name each maps to |
+| `dashboard.aliases` | older repo names: a workspace folder name maps to a short name (`old: app`), an `owner/name` to an `owner/name` (`me/old: me/app`) |
 | `dashboard.projects` | Omnigent project ids and the repo name of each |
 | `dashboard.redact` | words (regular expressions) shown as `[private]` in every title |
 | `dashboard.prometheus` | Prometheus API URL for the token-burn panel; unset: no panel |
@@ -26,7 +26,7 @@ The setup's `cos-values.yml` configures it, so every setup runs the same page:
 | Source | What | How often |
 |---|---|---|
 | Omnigent API (`server`) | sessions, hosts, open question cards | every 60 s |
-| GitHub GraphQL (`gh`) | issues, PRs, checks, tags of `dashboard.repos`: the newest 100 open issues plus every open epic and approved spec, however old. About 12 points a repo (72 a refresh, about 860 an hour while viewed, of GitHub's 5,000) | every 5 min while the page was opened in the last 30 min, hourly otherwise; opening the page with GitHub data older than 5 min refreshes it at once |
+| GitHub GraphQL (`gh`) | issues, PRs, checks, tags of `dashboard.repos`: the newest 100 open issues plus every open epic and approved spec, however old. About 12 points a repo each refresh, of GitHub's 5,000 an hour | every 5 min while the page was opened in the last 30 min, hourly otherwise; opening the page with GitHub data older than 5 min refreshes it at once |
 | Prometheus (`dashboard.prometheus`) | tokens and cost by model, 24 h | every 60 s when set, skipped when unreachable |
 | the board (`board`) | the board's "Needs the owner" bullets | every 60 s |
 

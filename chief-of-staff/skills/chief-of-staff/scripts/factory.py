@@ -64,6 +64,11 @@ def configure(values):
     PRIVATE = re.compile(r"\b(" + "|".join(words) + r")\b", re.IGNORECASE) if words else None
 
 
+def address(values):
+    """Where the page serves: `dashboard.bind` (127.0.0.1 unless the setup opens it) and `dashboard.port`."""
+    return values.get("dashboard.bind"), values.get("dashboard.port")
+
+
 def clean(text, n=160):
     t = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text or "")
     t = SECRET.sub("[redacted]", " ".join(t.split()))
@@ -610,6 +615,7 @@ def collect(og, asks, gh_cache, now):
         "sessions": sessions,
         "hosts": hosts,
         "burn": burn(),
+        "prometheus": bool(PROM),  # unset: the page shows no burn panel at all
         "repos": repos,
         "errors": errors,
     }
@@ -1134,7 +1140,10 @@ def main(argv=None):
     a = p.parse_args(argv)
     if a.check:
         return check()
-    values = cos_values.load(a.file, home=a.home)
+    try:
+        values = cos_values.load(a.file, home=a.home)
+    except cos_values.ValuesError as e:
+        sys.exit(f"error: {e}")
     configure(values)
     if not SERVER or not REPOS:
         sys.exit("factory.py needs `server` and `dashboard.repos` in the setup's cos-values.yml")
@@ -1147,7 +1156,7 @@ def main(argv=None):
         print(json.dumps(collect(og, asks, {}, time.time()), indent=1))
         return
     threading.Thread(target=loop, daemon=True).start()
-    addr = (values.get("dashboard.bind"), values.get("dashboard.port"))
+    addr = address(values)
     print(f"factory dashboard on http://{addr[0]}:{addr[1]}", file=sys.stderr)
     ThreadingHTTPServer(addr, Page).serve_forever()
 
