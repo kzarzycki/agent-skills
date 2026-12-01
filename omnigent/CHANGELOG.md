@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.17 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.16 - 2026-12-01
 
 - `omnigent_agent.py agy-quota clear` lifts a recorded Antigravity quota-out (it sets `until` to 0 and keeps the banners already seen), `agy-quota show` prints each model group's `until` (UTC), and the record is kept per model group (Gemini, partner), since agy's two buckets run out separately: a Gemini start reads only the Gemini key (#3038).
