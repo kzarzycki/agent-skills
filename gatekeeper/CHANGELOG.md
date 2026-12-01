@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.19 - 2026-12-01
+
+- gatekeeper: `verifier_pass.py` is the one predicate of a Codex verifier pass on a head, read from a PR's REST reviews and comments by the rules of `passes()`: the verifier heading is the start of the body and the author is the PR's author, the account running the guard or a collaborator with write permission. A comment of `cloud_verifier.py`'s own (its `## Verifier report`, or a thread's `Head:` first) counts from such an author (#3003)
+- `check merge` (and `land`) refuses an issue whose native parent carries an approver's stale `approved:spec`, with the parent's "an approver adds it again" line, whatever `spec.auto` says for the child (#3097).
+
 ## 0.36.18 - 2026-12-01
 
 - `gatekeeper.py hold <n> [--why <reason>] [--release]`: sets (or lifts) the `loop:hold` label on an issue or PR with a comment naming who and why, the manager's stop or hold command; the pre-push and PR-create check in engineering-hooks refuse a held number's push and PR (#2998)
