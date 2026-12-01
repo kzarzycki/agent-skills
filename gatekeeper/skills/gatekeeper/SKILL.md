@@ -56,6 +56,7 @@ Planning > Issue fields > New field, name `Session`, type Text), and exits as it
   beside itself.
 - `scripts/denylist.py`: the local deny list (`LOOP_DENY_LIST`), the one check `gatekeeper.py`, engineering-loop's `nightly.py` and `omnigent_agent.py` run on a text before posting it; an Omnigent session link is let through. Read it to change the rule.
 - `scripts/folding.py`: builds and reads the folded comments the gatekeeper and the loop post.
+- `scripts/verifier_pass.py`: the one predicate of a Codex verifier pass on a head, which the gatekeeper, `cloud_verifier.py` and `omnigent_agent.py` share (#3003).
 - `scripts/events.py` and [events.md](events.md): a step's state written as a small git ref
   (`emit`, `read`, `wait`, `clear`), which the gatekeeper reads and the loop and a runner write.
   events.md has the kinds, states, beat intervals and `event.json` fields; read it to write or
@@ -144,9 +145,7 @@ PR merge and holds none.
 shape (anything else in it is prose the review carries):
 
 - near the top, `Verifier: <family>, pass <n>`, such as `Verifier: codex/terra-6.1/med, pass
-  5`. A lower tier (`mid` or `small`) is a word of its own after the family, `Verifier:
-  codex/terra-6.1/med mid, pass 1`: `check merge` refuses a high-risk change whose newest
-  verdict names one, and reads a line without one as the default tier. Text after the pass
+  5`.  Text after the pass
   number (`(merge of main)`) goes into the review's first line;
 - per finding, a heading `### <id> (<blocker|major|minor>) <path>:<line>: <title>`, its body
   up to the next heading outside a code fence. Any other `### ` heading is a sub-heading;
