@@ -26,3 +26,7 @@ apm_modules/
 # Upstream deltas the capability-pack CLI saves when a port is required (never committed)
 artifacts/engineering-deltas/
 .test-map/
+*.orig
+
+# the JUnit report test-batch writes (loop.md, Test report:), which an untracked file would make a checkout with changes
+.qualify/

@@ -13,17 +13,21 @@ import sys
 from pathlib import Path
 
 sys.path.insert(
-    0, str(Path(__file__).resolve().parents[1] / "engineering/skills/engineering-loop/scripts")
+    0, str(Path(__file__).resolve().parents[1] / "gatekeeper/skills/gatekeeper/scripts")
 )
 import approvals
 
 
 def main(argv: list[str]) -> None:
-    fd, path = approvals.take_slot(
-        lambda: print(
-            f"{Path(argv[0]).name}: waiting for the host gate slot", file=sys.stderr, flush=True
+    try:
+        fd, path = approvals.take_slot(
+            lambda: print(
+                f"{Path(argv[0]).name}: waiting for the host gate slot", file=sys.stderr, flush=True
+            )
         )
-    )
+    except approvals.MachineFault as exc:
+        print(exc, file=sys.stderr, flush=True)
+        sys.exit(exc.code)
     if fd is not None:
         os.set_inheritable(fd, True)
         os.ftruncate(fd, 0)

@@ -1,0 +1,372 @@
+"""Every package split out of engineering (#615) publishes one consistent package in both formats, is in the
+marketplace, declares the same dependencies to APM and to Claude Code, and packs and installs for Claude Code and
+Codex with the skills of the packages it depends on beside its own."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+import yaml
+
+from engineering.tests.test_consumer_e2e import (
+    SLUG,
+    _copy_package,
+    _dependencies,
+    _file_manifest,
+    _isolated_env,
+    _publish,
+    _run,
+    _write_manifest,
+)
+
+REPOSITORY = Path(__file__).resolve().parents[1]
+PACKAGES = ("gatekeeper", "loop", "github", "chief-of-staff", "omnigent")
+# The inline copies of the resolver for a skill another package ships: each script that holds one must run alone, so
+# none imports it. engineering-loop's scripts share `_installed.py` instead, one copy per package (SHARED).
+RESOLVER = {
+    "gatekeeper": [],
+    "loop": [],
+    "github": [],
+    "chief-of-staff": ["skills/chief-of-staff/scripts/cos_page.py"],
+    "omnigent": [],
+    "engineering": [
+        "skills/orchestrating-agents/scripts/omnigent_agent.py",
+        "skills/orchestrating-agents/scripts/claude_cloud.py",
+        "skills/orchestrating-agents/scripts/claude_environments.py",
+    ],
+}
+# Each script path engineering 0.25.0 shipped that moved, an unchanged consumer command on it, and the script it now
+# runs, as a skills directory holds them. The old path stays for one release line (user story 6).
+FORWARDED = [
+    (
+        "engineering-loop/scripts/approvals.py",
+        ["check", "build", "--help"],
+        "gatekeeper/scripts/gatekeeper.py",
+    ),
+    (
+        "engineering-loop/scripts/approvals.py",
+        ["brief", "--help"],
+        "engineering-loop/scripts/loop.py",
+    ),
+    (
+        "engineering-loop/scripts/approvals.py",
+        ["release", "--help"],
+        "engineering-loop/scripts/loop.py",
+    ),
+    # stdin and a refusal's exit code pass through: an unfinished report is refused with 1
+    (
+        "engineering-loop/scripts/approvals.py",
+        ["report", "/dev/stdin"],
+        "gatekeeper/scripts/gatekeeper.py",
+    ),
+    (
+        "engineering-loop/scripts/gatekeeper.py",
+        ["check", "build", "--help"],
+        "gatekeeper/scripts/gatekeeper.py",
+    ),
+    ("engineering-loop/scripts/board.py", ["--help"], "github-tracker/scripts/board.py"),
+    ("engineering-loop/scripts/labels.py", ["--help"], "github-tracker/scripts/labels.py"),
+    ("engineering-loop/scripts/browse.py", ["--help"], "browsing/scripts/browse.py"),
+    ("engineering-loop/scripts/acceptance.py", ["--help"], "gatekeeper/scripts/acceptance.py"),
+    ("engineering-loop/scripts/rulesets.py", ["--help"], "github-tracker/scripts/rulesets.py"),
+    (
+        "orchestrating-agents/scripts/claude_cloud.py",
+        ["--help"],
+        "omnigent-agents/scripts/claude_cloud.py",
+    ),
+    (
+        "orchestrating-agents/scripts/omnigent_agent.py",
+        ["--help"],
+        "omnigent-agents/scripts/omnigent_agent.py",
+    ),
+]
+
+
+def manifests(name: str) -> tuple[dict, dict]:
+    package = REPOSITORY / name
+    return (
+        yaml.safe_load((package / "apm.yml").read_text()),
+        json.loads((package / ".claude-plugin" / "plugin.json").read_text()),
+    )
+
+
+def skills(package: Path) -> set[str]:
+    return {path.parent.name for path in package.glob("skills/*/SKILL.md")}
+
+
+@pytest.mark.parametrize("name", PACKAGES)
+def test_both_formats_publish_the_same_package(name: str) -> None:
+    apm, plugin = manifests(name)
+    assert apm["name"] == plugin["name"] == name
+    assert apm["version"] == plugin["version"]
+    assert re.fullmatch(r"\d+\.\d+\.\d+", apm["version"])
+    assert apm["description"] == plugin["description"]
+    assert apm["targets"] == ["claude", "codex"]
+    assert skills(REPOSITORY / name)
+    assert list((REPOSITORY / name / "changelog.d").glob("*.md")), (
+        "each package keeps its own changelog.d"
+    )
+
+
+@pytest.mark.parametrize("name", (*PACKAGES, "engineering"))
+def test_apm_and_claude_code_declare_the_same_dependencies(name: str) -> None:
+    """APM names a sibling by its subdirectory of this repo and a range of its own `<name>-v` tags; Claude Code by its
+    plugin name, resolved in the same marketplace."""
+    apm, plugin = manifests(name)
+    assert all(
+        item["git"].startswith(f"{SLUG}/") and item["ref"].startswith("^")
+        for item in apm["dependencies"]["apm"]
+    )
+    assert [
+        item["git"].removeprefix(f"{SLUG}/")
+        for item in apm["dependencies"]["apm"]
+        if item["git"]
+        != f"{SLUG}/engineering-hooks"  # APM only: Claude Code never loaded these hooks
+    ] == plugin.get("dependencies", [])
+    assert set(plugin.get("dependencies", [])) <= set(PACKAGES)
+
+
+@pytest.mark.parametrize("name", PACKAGES)
+def test_the_marketplace_lists_the_package(name: str) -> None:
+    marketplace = json.loads((REPOSITORY / ".claude-plugin" / "marketplace.json").read_text())
+    assert [p["source"] for p in marketplace["plugins"] if p["name"] == name] == [f"./{name}"]
+
+
+@pytest.mark.parametrize("name", PACKAGES)
+def test_every_scripts_folder_with_python_has_a_pycache_file(name: str) -> None:
+    """Without the file an importer writes bytecode there, which an installed skill's lock counts (#428)."""
+    package = REPOSITORY / name
+    folders = {path.parent for path in package.glob("skills/**/*.py")}
+    assert (
+        sorted(str(f.relative_to(package)) for f in folders if not (f / "__pycache__").is_file())
+        == []
+    )
+
+
+def resolver(path: Path) -> str:
+    found = re.search(r"^def installed\(.*?(?=^\S|\Z)", path.read_text(), re.MULTILINE | re.DOTALL)
+    assert found, f"{path}: no installed()"
+    return found.group().rstrip()
+
+
+COPIES = [f"{name}/{script}" for name, scripts in RESOLVER.items() for script in scripts]
+SHARED = [
+    f"{name}/skills/engineering-loop/scripts/_installed.py" for name in ("loop", "engineering")
+]
+SHARED.append("github/skills/github-tracker/scripts/_installed.py")
+
+
+def test_every_copy_of_the_resolver_is_the_same() -> None:
+    copies = {copy: resolver(REPOSITORY / copy) for copy in [*COPIES, *SHARED]}
+    assert len(set(copies.values())) == 1, sorted(copies)
+
+
+def test_the_shared_resolver_is_one_file_in_both_packages() -> None:
+    assert len({(REPOSITORY / copy).read_text() for copy in SHARED}) == 1
+
+
+@pytest.mark.parametrize("copy", [*COPIES, *SHARED])
+def test_the_resolver_finds_a_skill_in_claude_codes_cache(copy: str, tmp_path: Path) -> None:
+    """Claude Code installs each plugin at `<marketplace>/<plugin>/<version>/` in its cache and marks a version an
+    update replaced with `.orphaned_at`: the newest version that isn't orphaned wins, and with none the script exits
+    naming the skill."""
+    package, script = copy.split("/", 1)
+    marketplace = tmp_path / "cache" / "kzarzycki-agent-skills"
+    copied = marketplace / package / "0.1.0" / script
+    copied.parent.mkdir(parents=True)
+    for version, age in (("0.1.0", 300), ("0.2.0", 200), ("0.3.0", 100)):
+        skill = marketplace / "gatekeeper" / version / "skills" / "gatekeeper"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("gatekeeper")
+        os.utime(skill, (time.time() - age,) * 2)
+    (marketplace / "gatekeeper" / "0.3.0" / ".orphaned_at").write_text("0")
+    # the resolver alone, at the copy's path: the script itself would resolve its dependencies on import
+    copied.write_text("import sys\nfrom pathlib import Path\n\n\n" + resolver(REPOSITORY / copy))
+    spec = importlib.util.spec_from_file_location("resolver", copied)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    assert (
+        module.installed("gatekeeper")
+        == (marketplace / "gatekeeper" / "0.2.0" / "skills" / "gatekeeper" / "scripts").resolve()
+    )
+    for version in ("0.1.0", "0.2.0"):
+        (marketplace / "gatekeeper" / version / ".orphaned_at").write_text("0")
+    with pytest.raises(SystemExit, match="needs the `gatekeeper` skill"):
+        module.installed("gatekeeper")
+
+
+def test_a_project_pinned_to_engineering_keeps_the_old_script_paths(tmp_path: Path) -> None:
+    """Each old path runs its new script with the same arguments, stdin, output and exit code, after one deprecation
+    line, in both APM targets; the new path prints none, so no forwarder was imported in its place."""
+    env = _isolated_env(tmp_path)
+    source = tmp_path / "source"
+    _copy_package(source)
+    _publish(tmp_path, env, source)
+    consumer = tmp_path / "consumer"
+    consumer.mkdir()
+    version = yaml.safe_load((source / "engineering" / "apm.yml").read_text())["version"]
+    _write_manifest(consumer / "apm.yml", {"git": f"{SLUG}/engineering", "ref": f"^{version}"})
+    _run(["apm", "install"], cwd=consumer, env=env)
+
+    def run(path: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(path), *args],
+            cwd=consumer,
+            env=env,
+            input="an unfinished report\n",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    for target in (".claude", ".agents"):
+        skills = consumer / target / "skills"
+        for old, args, new in FORWARDED:
+            was, now = run(skills / old, args), run(skills / new, args)
+            deprecation = f"{old} is deprecated: run the `{new.split('/')[0]}` skill's {new.split('/', 1)[1]}\n"
+            assert (was.returncode, was.stdout, was.stderr) == (
+                now.returncode,
+                now.stdout,
+                deprecation + now.stderr,
+            ), f"{target}/skills/{old} {' '.join(args)}"
+            assert "deprecated" not in now.stderr
+
+
+@pytest.mark.parametrize("name", PACKAGES)
+def test_the_package_packs_and_installs_for_claude_and_codex(name: str, tmp_path: Path) -> None:
+    env = _isolated_env(tmp_path)
+    source = tmp_path / "source"
+    _copy_package(source)
+    _publish(tmp_path, env, source)
+    package = source / name
+
+    packed = tmp_path / "packed"
+    _run(["apm", "pack", "--output", str(packed)], cwd=package, env=env)
+    [bundle] = [path.parent for path in packed.rglob("plugin.json")]
+    assert _file_manifest(bundle / "skills") == _file_manifest(package / "skills")
+
+    consumer = tmp_path / "consumer"
+    consumer.mkdir()
+    version = manifests(name)[0]["version"]
+    _write_manifest(consumer / "apm.yml", {"git": f"{SLUG}/{name}", "ref": f"^{version}"})
+    _run(["apm", "install"], cwd=consumer, env=env)
+    expected = skills(package).union(*(skills(dep) for dep in _dependencies(package)))
+    for target in (".claude", ".agents"):
+        assert skills(consumer / target) == expected
+    lock = (consumer / "apm.lock.yaml").read_text()
+    _run(["apm", "install", "--frozen"], cwd=consumer, env=env)
+    assert (consumer / "apm.lock.yaml").read_text() == lock
+
+
+# The first apm that deploys a Claude-format plugin whole to `.agents/plugins/<name>/` (project scope) instead of
+# into the one skills directory, which puts a skill's dependency out of its sibling folder's reach (#2284).
+NATIVE_PLUGIN_APM = "0.38.1"
+
+
+@pytest.fixture(scope="session")
+def native_plugin_apm(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A bin folder holding an apm that installs plugins natively, whatever apm the host pins for its own use."""
+    tools = tmp_path_factory.mktemp("apm-tool")
+    env = {**os.environ, "UV_TOOL_DIR": str(tools / "tools"), "UV_TOOL_BIN_DIR": str(tools / "bin")}
+    _run(["uv", "tool", "install", f"apm-cli=={NATIVE_PLUGIN_APM}"], cwd=tools, env=env)
+    return tools / "bin"
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(300)
+@pytest.mark.needs_tool("uv")
+def test_the_deployed_loop_scripts_find_gatekeeper_when_apm_installs_it_as_a_plugin(
+    tmp_path: Path, native_plugin_apm: Path
+) -> None:
+    """In a repo `apm install`ed with `targets: [claude]`, gatekeeper lands in `.agents/plugins/gatekeeper/`, not beside
+    engineering-loop: every script deployed for engineering-loop still runs."""
+    env = _isolated_env(tmp_path)
+    env["PATH"] = f"{native_plugin_apm}{os.pathsep}{env['PATH']}"
+    source = tmp_path / "source"
+    _copy_package(source)
+    _publish(tmp_path, env, source)
+    # in its own folder: the cache layout's glob reads the consumer's parent, which must not hold `source`
+    consumer = tmp_path / "work" / "consumer"
+    consumer.mkdir(parents=True)
+    version = manifests("engineering")[0]["version"]
+    _write_manifest(consumer / "apm.yml", {"git": f"{SLUG}/engineering", "ref": f"^{version}"})
+    manifest = yaml.safe_load((consumer / "apm.yml").read_text())
+    manifest["targets"] = ["claude"]
+    (consumer / "apm.yml").write_text(yaml.safe_dump(manifest, sort_keys=False))
+    _run(["apm", "install"], cwd=consumer, env=env)
+
+    assert (consumer / ".agents" / "plugins" / "gatekeeper" / "skills" / "gatekeeper").is_dir()
+    # every deployed script, not engineering-loop's alone: github-tracker's and the agents' find their skills the same way
+    scripts = sorted(
+        path
+        for path in (consumer / ".claude" / "skills").glob("*/scripts/*.py")
+        if "installed"
+        in path.read_text()  # the scripts that look for another skill; others take no `--help`
+    )
+    assert scripts
+    failed = {}
+    for script in scripts:
+        run = subprocess.run(
+            [sys.executable, str(script), "--help"],
+            cwd=consumer,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        # a script may refuse `--help` (board.py exits 2 with its usage); a missing skill or a crash is this test's failure
+        if "needs the `" in run.stderr or "Traceback" in run.stderr:
+            failed[f"{script.parent.parent.name}/{script.name}"] = run.stderr.strip().splitlines()[
+                -1:
+            ]
+    assert failed == {}
+
+
+@pytest.mark.parametrize("forwarder", ["loop", "engineering"])
+def test_a_forwarded_script_loads_its_own_packages_resolver(forwarder: str, tmp_path: Path) -> None:
+    """A consumer can hold loop and github from different releases, so the target's `_installed.py` may differ
+    from the forwarder's: the target must run with its own."""
+    skills = tmp_path / "skills"
+    here = skills / "engineering-loop" / "scripts"
+    there = skills / "github-tracker" / "scripts"
+    here.mkdir(parents=True)
+    there.mkdir(parents=True)
+    source = REPOSITORY / forwarder / "skills" / "engineering-loop" / "scripts"
+    (here / "board.py").write_text((source / "board.py").read_text())
+    (here / "_installed.py").write_text((source / "_installed.py").read_text())
+    (skills / "github-tracker" / "SKILL.md").write_text("---\nname: github-tracker\n---\n")
+    (there / "_installed.py").write_text("OWN = 'target'\n")
+    (there / "board.py").write_text("import _installed\nprint(_installed.OWN)\n")
+    done = subprocess.run(
+        [sys.executable, str(here / "board.py")],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert done.stdout.strip() == "target", done.stderr
+
+
+@pytest.mark.parametrize("package", ["loop", "engineering"])
+def test_every_forwarder_drops_its_resolver_before_running_its_target(package: str) -> None:
+    """The behaviour is pinned in the test above for one forwarder; the lines are the same in all of them."""
+    scripts = REPOSITORY / package / "skills" / "engineering-loop" / "scripts"
+    forwarders = [
+        path for path in sorted(scripts.glob("*.py")) if "runpy.run_path" in path.read_text()
+    ]
+    assert forwarders
+    for path in forwarders:
+        text = path.read_text()
+        assert (
+            0 <= text.find('sys.modules.pop("_installed", None)') < text.find("runpy.run_path(")
+        ), path.name

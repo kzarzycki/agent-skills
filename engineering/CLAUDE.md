@@ -7,9 +7,15 @@ future coding-agent adapters.
 
 ## Source ownership
 
-- Owned skills, edited in place: `skills/agent-hygiene/`, `skills/audit-third-party-software/`,
-  `skills/chief-of-staff/`, `skills/context-extractor/`, `skills/demo/`, `skills/engineering-loop/`,
-  `skills/omnigent-telemetry/`, `skills/operating-omnigent/`, `skills/orchestrating-agents/`.
+- Owned skills, edited in place: `skills/audit-third-party-software/`, `skills/browsing/`,
+  `skills/context-extractor/`, `skills/demo/`, `skills/orchestrating-agents/`. The loop, the
+  gatekeeper, the GitHub tracker, the chief of staff and the Omnigent skills are their own
+  packages (`../loop`, `../gatekeeper`, `../github`, `../chief-of-staff`, `../omnigent`), which
+  this package depends on for one release line.
+- The pack's Claude Code hooks are `../engineering-hooks`, an APM-only package with `target: claude` that this
+  package depends on: apm 0.36+ sends every hook file in a package to every target it serves and refuses to
+  install hooks that would newly reach Codex, so a hook file here would break two-target consumers (#2683).
+  `engineering/tests/test_two_target_install.py` installs the pack on apm 0.30.0, 0.33.0 and the newest.
 - Owned overlays, canonical under `overlays/skills/<name>/` and reproduced into
   `skills/<name>/`: every tuned imported skill (listed under `owned_overlays` in
   `upstream.yml`).
@@ -34,14 +40,11 @@ A tuned skill carries only what a strong current model would not do unprompted.
   capitals), step-by-step choreography for things the model sequences well,
   verification scaffolding, repetition.
 - Delegation (subagents, parallel work) is the model's judgment, not a
-  requirement, except in `engineering-loop`, whose role split is its method.
+  requirement.
   A skill that does prescribe a subagent's brief hands it the skill's path and
   the sections to follow, since a paraphrase drops the formats and gates.
 - Stay harness-neutral (no tool names of one agent) and tracker-neutral
   (`docs/agents/issue-tracker.md` names the tracker's realization file).
-- `engineering-loop` names no project: a project's facts live in its
-  `docs/agents/` files, and `tests/test_engineering_loop.py` fails on a
-  project term.
 - Give every "never" or "must" its reason in the same sentence.
 
 ## Upstream intake
