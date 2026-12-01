@@ -5,6 +5,34 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.18 - 2026-12-01
+
+- lead.md: a hold is the `loop:hold` label, never a message, set by `gatekeeper.py hold` and enforced by engineering-hooks' `hold_guard` on push and PR creation (#2998)
+
+## 0.36.17 - 2026-12-01
+
+- Record the design rule that choices which change often (models, effort, routes, hosts, budgets) live in YAML config, not in skills, in AGENTS.md and engineering-loop's Rules (#2993)
+
+## 0.36.16 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.15 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.14 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.13 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.12 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.11 - 2026-12-01
 
 - engineering-loop's lead.md documents the `Waits: card question_<id>` form (#3225): a lead whose next step is the owner's answer on an open question card names that card, and the supervisor records its deadline until the card closes.

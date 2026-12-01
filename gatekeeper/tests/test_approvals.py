@@ -1042,6 +1042,73 @@ def test_a_merge_waits_for_check_and_the_owners_go_and_fails_a_missing_proof(
     )
 
 
+def owner_pass(*unrun: str, counts: str = "0 blocker, 0 major, 0 minor") -> dict[str, Any]:
+    """A pass with no finding and `SATISFIED: no`, its `Not run:` lines in the review's visible closing block."""
+    review = verdict_on(HEAD, counts, satisfied="no")
+    review["body"] += "".join(f"{line}\n" for line in unrun) + "Risk: low — a test fixture\n"
+    return review
+
+
+OWNER_RUNS = (
+    "Not run: unit tests, owner action: run them on the Mac",
+    "Not run: hardware run, owner action: plug in the board",
+)
+
+
+def gate_merge(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], review: dict[str, Any]
+) -> tuple[int, list[str]]:
+    in_project(monkeypatch)
+    monkeypatch.setattr(approvals, "required_checks", lambda _base: set())
+    pr = pull(reviews=(review,), checks=(), files=("app.py",))
+    pr["closingIssuesReferences"]["nodes"] = [approved(1, "area:web", "kind:bug")]
+    monkeypatch.setattr(approvals, "pull_request", lambda _n: pr)
+    code = approvals.main(["check", "merge", "7"])
+    return code, capsys.readouterr().out.splitlines()
+
+
+def test_a_pass_with_only_owner_actions_open_waits_for_the_owner_not_unsatisfied(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#994: 0/0/0, `SATISFIED: no`, every gap an owner-action line: exit WAITING naming each action, no `risk:high`."""
+    code, out = gate_merge(monkeypatch, capsys, owner_pass(*OWNER_RUNS))
+    assert code == approvals.WAITING
+    assert len(out) == 1 and out[0].startswith("PR #7 waits for the owner: ")
+    assert (
+        "unit tests: run them on the Mac" in out[0] and "hardware run: plug in the board" in out[0]
+    )
+    assert "not satisfied" not in "\n".join(out) and "risk:high" not in "\n".join(out)
+
+
+@pytest.mark.parametrize(
+    "review",
+    [
+        owner_pass(*OWNER_RUNS, "Not run: gate"),
+        owner_pass(*OWNER_RUNS, counts="0 blocker, 1 major, 0 minor"),
+        owner_pass(),
+    ],
+    ids=["another-not-run", "a-major", "no-not-run"],
+)
+def test_a_pass_with_any_other_gap_stays_not_satisfied(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], review: dict[str, Any]
+) -> None:
+    code, out = gate_merge(monkeypatch, capsys, review)
+    assert code == 1
+    assert any("is not satisfied: fix and verify again" in line for line in out)
+    assert not any("waits for the owner" in line for line in out)
+
+
+def test_verdict_posts_the_not_run_lines_in_the_reviews_visible_block(tmp_path: Path) -> None:
+    report = tmp_path / "report.md"
+    report.write_text(
+        REPORT.split("### C1")[0]
+        + "\n".join(OWNER_RUNS)
+        + f"\n\nHead: {HEAD}\nVERDICT: 0 blocker, 0 major, 0 minor\nSATISFIED: no\nRisk: low — a test fixture\n"
+    )
+    closing = approvals.parse_report(report)[3]
+    assert closing[-2:] == list(OWNER_RUNS)
+
+
 def test_check_merge_passes_on_a_base_requiring_no_check_with_no_ci_and_a_satisfied_verdict(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -5891,21 +5958,67 @@ def test_record_writes_only_a_passing_check_on_a_clean_unchanged_tree(
     assert github == []  # no PR yet: nothing is posted
 
 
-@pytest.mark.parametrize("code", [0, 2])
-def test_record_on_a_checkout_with_changes_runs_the_check_and_records_nothing(
+@pytest.mark.parametrize("flags", [[], ["--rerun"]])
+def test_record_on_a_checkout_with_changes_never_takes_the_host_slot(
+    checkout: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    flags: list[str],
+) -> None:
+    """The refusal comes before the heavy slot is taken, so a queued host never makes it wait hours (#3006)."""
+
+    def slot(*_: Any, **__: Any) -> Any:
+        raise AssertionError("a dirty --record took the host gate slot")
+
+    monkeypatch.setattr(approvals, "heavy_slot", slot)
+    monkeypatch.setattr(approvals, "take_slot", slot)
+    checkout.update({"status": "?? gate.log\n?? gate.pid\n", "exit": 0})
+    try:
+        code = approvals.main(["local-ci", "--record", *flags])
+    except SystemExit as exit_:
+        code = exit_.code
+    out = capsys.readouterr()
+    assert code != 0 and checkout["runs"] == 0
+    assert "gate.log" in out.out + out.err and "gate.pid" in out.out + out.err
+
+
+@pytest.mark.parametrize("flags", [[], ["--step", "check"], ["--rerun"]])
+def test_record_on_a_checkout_with_changes_is_refused_before_the_dispatch_detaches_or_reads_a_plan(
+    checkout: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    flags: list[str],
+) -> None:
+    """A caller that does not lead its session would detach and follow a run already going on the head; a `--step` name
+    reads the plan and a narrowed `--rerun` resolves its base: the refusal comes first, naming the files (#3006)."""
+
+    def boom(*_: Any, **__: Any) -> Any:
+        raise AssertionError("the dispatch went on past a checkout with changes")
+
+    for name in ("detach", "asked_steps", "selection_base", "gate_plan"):
+        monkeypatch.setattr(approvals, name, boom)
+    monkeypatch.setattr(approvals, "leads_its_session", lambda: False)
+    checkout.update({"status": "?? gate.pid\n", "exit": 0})
+    assert approvals.main(["local-ci", "--record", *flags]) == 1
+    assert "gate.pid" in capsys.readouterr().out
+    assert checkout["runs"] == 0
+
+
+def test_record_on_a_checkout_with_changes_is_refused_before_the_check_runs(
     github: list[tuple[Any, ...]],
     checkout: dict[str, Any],
     hub: dict[str, list[dict[str, Any]]],
     capsys: pytest.CaptureFixture[str],
-    code: int,
 ) -> None:
-    """The recording command is the gate while iterating too: a run on changes is no pass on HEAD, so it records
-    nothing, and the check's exit is the command's. A clean green run, the last one, records itself."""
+    """A run on changes is no pass on HEAD, so it can never give the record asked for: it is refused at once, naming
+    the changed files, and the check never runs (#3006). A clean green run records itself."""
     assert approvals.main(["local-ci", "--record"]) == 0
-    checkout.update({"status": " M app.py\n", "exit": code})
-    assert approvals.main(["local-ci", "--record"]) == code
-    assert checkout["runs"] == 2  # a pass on HEAD's tree says nothing about the changes
-    assert "on a checkout with changes, so nothing is recorded" in capsys.readouterr().out
+    checkout.update({"status": " M app.py\n?? gate.log\n", "exit": 0})
+    assert approvals.main(["local-ci", "--record"]) == 1
+    assert checkout["runs"] == 1  # the clean run only: the dirty one never ran the check
+    out = capsys.readouterr()
+    assert "the tree has changes, so the check would not run on the head" in out.out + out.err
+    assert "M app.py" in out.out + out.err and "gate.log" in out.out + out.err
     assert len(hub[HEAD]) == 1 and github == []
 
 
@@ -6105,14 +6218,14 @@ def test_record_head_proof_runs_the_gate_with_the_callers_tier_over_the_gate_lin
     assert github == []
 
 
-def test_record_head_proof_on_a_checkout_with_changes_runs_the_callers_tier_and_publishes_nothing(
+def test_record_head_proof_on_a_checkout_with_changes_is_refused_and_publishes_nothing(
     checkout: dict[str, Any], hub: dict[str, list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     gated = add(ENV_LOOP, "loop", "gate: GATE_UI_TESTS=0 mise run check:all\n")
     checkout.update(loop=add(gated, "loop", HEAD_PROOF), status=" M app.py\n")
     monkeypatch.setenv("GATE_UI_TESTS", "smoke")
-    assert approvals.main(["local-ci", "--record", "--head-proof"]) == 0
-    assert checkout["env"]["GATE_UI_TESTS"] == "smoke"
+    assert approvals.main(["local-ci", "--record", "--head-proof"]) == 1
+    assert checkout["runs"] == 0
     assert hub == {}
 
 
@@ -6551,10 +6664,10 @@ def test_a_shallow_clone_that_already_reaches_the_base_is_not_deepened(
     assert "--deepen" not in err and "--unshallow" not in err
 
 
-def test_local_ci_record_on_a_changed_shallow_checkout_gives_the_gate_a_merge_base_and_records_nothing(
+def test_local_ci_record_on_a_changed_shallow_checkout_is_refused_and_records_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    clone, fork, _ = shallow_clone(tmp_path)
+    clone, _, _ = shallow_clone(tmp_path)
     (clone / "app.py").write_text("value = 99\n")
     seen = tmp_path / "seen"
     script = tmp_path / "gate.sh"
@@ -6563,9 +6676,9 @@ def test_local_ci_record_on_a_changed_shallow_checkout_gives_the_gate_a_merge_ba
     monkeypatch.setattr(approvals, "one_repo", lambda: None)
     monkeypatch.chdir(clone)
     monkeypatch.setattr(approvals, "LOCAL_CI", [str(script)])
-    assert approvals.main(["local-ci", "--record"]) == 0
-    assert seen.read_text().strip() == fork
-    assert "nothing is recorded" in capsys.readouterr().out
+    assert approvals.main(["local-ci", "--record"]) == 1
+    assert not seen.exists()  # refused before the gate ran (#3006)
+    assert "the tree has changes" in capsys.readouterr().out
     assert not list((clone / ".git" / "approvals" / "local-ci").glob("*.json"))
 
 
@@ -6815,10 +6928,10 @@ def test_status_of_a_detached_head_proof_run_reads_the_command_it_ran(tmp_path: 
 
 
 def test_status_never_says_passed_for_a_run_that_recorded_nothing(tmp_path: Path) -> None:
-    """A --record on a checkout with changes exits 0 without a pass on HEAD: --status must not call HEAD passed."""
+    """A --record on a checkout with changes is refused with no pass on HEAD: --status must not call HEAD passed."""
     repo, head, env = gate_faked(tmp_path)
     (repo / "app.py").write_text("value = 3\n")
-    assert caller(repo, env, "--record").wait(timeout=60) == 0
+    assert caller(repo, env, "--record").wait(timeout=60) == 1
     status = subprocess.run(
         [sys.executable, str(SCRIPTS / "approvals.py"), "local-ci", "--status", head],
         cwd=repo,
@@ -6829,7 +6942,7 @@ def test_status_never_says_passed_for_a_run_that_recorded_nothing(tmp_path: Path
     )
     assert (status.returncode, status.stdout.split(":")[0]) == (
         1,
-        f"exited 0 without recording a pass on {head} under the gate's command",
+        f"no detached local-ci run on {head}\n",
     )
 
 
@@ -7303,6 +7416,64 @@ def test_under_spec_auto_a_file_the_spec_did_not_foresee_holds_the_spec(
             " the PR changes, so the risk rule's `paths` hold until a person judges them; it still awaits their approval"
         )
     ]
+
+
+def test_a_stale_parent_approval_holds_its_sub_issue_under_spec_auto(
+    writers: list[str],
+) -> None:
+    """Under `spec.auto: true`, a low-risk sub-issue is refused when its native parent carries the owner's stale
+    `approved:spec`, with the same line the parent itself gets; a current or absent parent approval passes."""
+    loop = AUTO
+    pr = pull(reviews=(judging("low — fine"),))
+
+    def labeled_by(actor: str, at: str) -> dict[str, Any]:
+        return {
+            "nodes": [
+                {
+                    "__typename": "LabeledEvent",
+                    "createdAt": at,
+                    "actor": {"__typename": "User", "login": actor},
+                    "label": {"name": "approved:spec"},
+                }
+            ]
+        }
+
+    expected = (
+        "#9: the approver's `approved:spec` was added before the spec's last edit"
+        " (as edited 2026-10-02 14:35:27 UTC): an approver adds it again"
+    )
+    # stale parent: owner's approved:spec label older than the parent spec's last edit (with or without prior record)
+    stale_label_only = {
+        **issue(9, "kind:enhancement", "approved:spec"),
+        "lastEditedAt": EDITED,
+        "timelineItems": labeled_by("octocat", LABELED),
+    }
+    stale_with_record = epic(
+        "approved:spec", lastEditedAt=EDITED, timelineItems=labeled_by("octocat", LABELED)
+    )
+    stale_no_timeline = epic("approved:spec", lastEditedAt=EDITED)
+    for parent in (stale_label_only, stale_with_record, stale_no_timeline):
+        child = story(parent)
+        assert approvals.proofs("merge", pr, [child], loop) == [expected]
+        pr_for_land = {**pr, "closingIssuesReferences": {"nodes": [child]}}
+        assert approvals.proof_gaps(pr_for_land, TRACKER, loop)[0] == [expected]
+
+    # current parent approval: current owner record, or owner's label added after the last edit -> passes
+    current_record = epic("approved:spec")
+    current_relabeled = {
+        **stale_with_record,
+        "timelineItems": labeled_by("octocat", "2026-10-02T15:00:00Z"),
+    }
+    for parent in (current_record, current_relabeled):
+        assert approvals.proofs("merge", pr, [story(parent)], loop) == []
+
+    # parent with no approval at all -> passes as today
+    unapproved_parent = issue(9, "kind:enhancement")
+    assert approvals.proofs("merge", pr, [story(unapproved_parent)], loop) == []
+
+    # GraphQL parent fragment reads timelineItems so the owner's label event is visible on live issues
+    parent_fragment = approvals.github.ISSUE.split("parent {", 1)[1]
+    assert "timelineItems" in parent_fragment
 
 
 def test_under_spec_auto_a_risk_rule_holds_no_merge_but_risk_high_and_the_cap_do(

@@ -435,9 +435,7 @@ with `--override <reason>` (printed in the run's log); `max_load_1m` makes `take
 above the ceiling (saying so every `SLOT_SAY_SECONDS`); `min_available_mb` and `max_swap_used_mb` gate a second (or
 subsequent) concurrent heavy job when another slot is held while never holding back a single job on an idle host; and
 `load_wait_seconds` (default `300`) bounds the load/memory/swap wait, freeing the slot and exiting with `machine_exit`
-if it runs out. `local-ci --record` makes one on HEAD with no PR. On a checkout with changes `--record` runs the check, records
-nothing and exits with the check's code, so it is the gate while iterating too and its clean green run, the last one,
-records itself.
+if it runs out. `local-ci --record` makes one on HEAD with no PR. On a checkout with changes `--record` is refused at once, listing the changed files, before any slot is taken or step runs, since such a run could record nothing: commit or remove them (a log or pid file written into the worktree root counts) and run it again.
 Unless it already leads its own session, `local-ci` starts itself again in a new one, stdin from /dev/null, and follows
 it, exiting with its exit code: a caller killed with its process group (a harness capping a background command) leaves
 the check running, and it still records its pass or failure. Beside the records it writes `<head>.log` (its output),
