@@ -203,9 +203,9 @@ prints where it landed, and lists as missing a named file the comment does not c
 this host has one by that name, which may be another) or that can't be written here, with no
 change to the exit code. A question goes in
 that report, since `<report>.question` is a path here too. Only a comment GitHub files on
-PR n of this checkout's repository (`gh repo view`, checked against the comment's
-`issue_url`) counts, since the link is only what the worker typed: another PR's or another
-repository's counts for nothing. The nudge asks for the comment, and a second turn ending
+PR n of the session's repository (a bare `<n>` reads the waited session's workspace, as `start` does, never the
+current directory's; checked against the comment's `issue_url`) counts, since the link is only what the worker typed:
+another PR's counts for nothing, and a link to PR n of another repository is named on stderr, not taken. The nudge asks for the comment, and a second turn ending
 without one fails. `run` and `wait` with `--pr` keep the worker once its report is in (`--no-keep` finishes it;
 `--keep` is still accepted), and `reap` finishes it once its PR is merged or closed (Finished sessions): a fresh cloud session is a fresh VM, clone and build, while a kept one, even idle
 past its VM's reclaim, revives on the next message with its clone and conversation, so a fix
