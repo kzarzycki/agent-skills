@@ -218,6 +218,7 @@ def test_each_test_that_runs_a_tool_itself_carries_its_mark() -> None:
         for name, tools in marked_tools(path).items()
     }
     apm = ("apm",)
+    uv = ("uv",)
     assert marked == {
         "e2e/test_static_discovery.py::test_apm_targets_receive_complete_canonical_inventory": apm,
         "e2e/test_static_discovery.py::test_complete_inventory_rejects_symmetric_target_mutation": apm,
@@ -230,10 +231,9 @@ def test_each_test_that_runs_a_tool_itself_carries_its_mark() -> None:
         ),
         "test_consumer_e2e.py::test_local_package_packs_and_installs_for_claude_and_codex": apm,
         "test_consumer_e2e.py::test_virtual_subdirectory_release_installs_and_replays_frozen": apm,
-        "test_omnigent_agent.py::test_the_role_files_detach_runs_here_and_records_its_exit_code": (
-            "perl",
-        ),
+        "test_hook_move_upgrade.py::test_one_install_across_the_hook_move_leaves_bash_working": uv,
         "test_omnigent_agent.py::test_worker_md_s_heavy_lock_command_waits_for_the_lock_and_passes_the_exit_through": (
             "perl",
         ),
+        "test_two_target_install.py::test_engineering_installs_into_a_two_target_project": uv,
     }
