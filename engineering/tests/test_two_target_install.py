@@ -107,6 +107,7 @@ def test_engineering_installs_into_a_two_target_project(tmp_path: Path, release:
     commands = [h["command"] for e in settings["hooks"]["PreToolUse"] for h in e["hooks"]]
     assert sorted(re.search(r"[\w-]+\.py", c).group() for c in commands) == [
         "heavy_run_guard.py",
+        "hold_guard.py",
         "push_merge_guard.py",
         "secret_env_guard.py",
     ]
