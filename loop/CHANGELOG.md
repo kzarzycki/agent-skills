@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.8 - 2026-12-01
+
+- engineering-loop's SKILL.md, lead.md and issues.md describe approvals as the label or the go a person writes (#3181): no `loop.owner`, `loop.delegate` or approver setting, `approved:merge` into a feature branch counts when a person added it, a bot never approves, and there is no `--by delegate` or `delegate <pr>`. A consumer deletes `owner:`/`delegate:` from its policy file in the same PR that bumps its pins.
+- loop: a lead no longer sets `inherit.work_items` or `omni.role` on its session; the Factory Dashboard finds it from the issue's `Session` field and the PR's `Owner:` comment, which every lead writes, cloud VMs included (#3235).
+
 ## 0.36.7 - 2026-12-01
 
 - lead: under Omnigent, a lead records the issue it takes, and later its PR, in its own session's `inherit.work_items` label with `omni.role=lead`. Omnigent copies `inherit.*` labels to the sessions it starts, so its workers and verifiers show on the issue in the Factory Dashboard. A cloud lead starts its worker with `labels={"omni.role": "worker"}` (#3226).
