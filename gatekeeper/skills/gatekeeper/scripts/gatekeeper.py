@@ -2069,7 +2069,7 @@ def work_items_gap(pull: dict[str, Any], issues: list[dict[str, Any]]) -> list[s
     return [
         (
             f"session {link}: its `{WORK_ITEMS_LABEL}` label doesn't name {', '.join(missing)}: set it with"
-            " `sys_session_update` (lead.md, step 1), so the Factory Dashboard shows the session on the issue"
+            " `sys_session_update`, so the Factory Dashboard shows the session on the issue"
         )
     ]
 

@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import io
 import json
+import urllib.request
 from pathlib import Path
 
 import pytest
-from approvals_harness import approvals, approved, pull
+from approvals_harness import approvals, approved, loop_md, pull
 
 LINK = "https://example.test/c/lead-session"
 REPO = pull()["baseRepository"]["nameWithOwner"]
+# the harness stubs session_labels for every test (approvals_harness, pushed); these test the real one
+READ_LABELS = approvals.session_labels
 
 
 @pytest.fixture(autouse=True)
@@ -41,6 +45,42 @@ def test_labels_are_read_with_the_host_login_and_nothing_without_one(
 ) -> None:
     tokens = tmp_path / "auth_tokens.json"
     monkeypatch.setattr(approvals, "OMNIGENT_TOKENS", tokens)
-    assert approvals.session_labels(LINK) is None
+    assert READ_LABELS(LINK) is None
     tokens.write_text(json.dumps({"https://example.test": {"token": "t", "expires_at": 0}}))
-    assert approvals.session_labels(LINK) is None  # expired: refreshing would write ~/.omnigent
+    assert READ_LABELS(LINK) is None  # expired: refreshing would write ~/.omnigent
+
+
+def test_labels_are_read_with_a_live_login(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    tokens = tmp_path / "auth_tokens.json"
+    tokens.write_text(json.dumps({"https://example.test": {"token": "t", "expires_at": 4e9}}))
+    monkeypatch.setattr(approvals, "OMNIGENT_TOKENS", tokens)
+    asked = []
+
+    class Answer(io.BytesIO):
+        def __enter__(self) -> Answer:
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            pass
+
+    def urlopen(request: urllib.request.Request, timeout: float) -> Answer:
+        asked.append((request.full_url, request.get_header("Authorization")))
+        return Answer(json.dumps({"labels": {"inherit.work_items": "o/r#1"}}).encode())
+
+    monkeypatch.setattr(approvals.urllib.request, "urlopen", urlopen)
+    assert READ_LABELS(LINK) == {"inherit.work_items": "o/r#1"}
+    assert asked == [("https://example.test/v1/sessions/lead-session", "Bearer t")]
+
+
+def test_check_build_prints_the_line_and_still_passes(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(approvals, "project", lambda: (None, loop_md("")))
+    monkeypatch.setattr(approvals, "adopted", lambda issues, loop: issues)
+    monkeypatch.setattr(approvals, "closing_issues", lambda pr: [approved(1)])
+    monkeypatch.setattr(approvals, "claim", lambda pull, issues: [])
+    monkeypatch.setattr(approvals, "owner_record", lambda pull: [])
+    monkeypatch.setattr(approvals, "held_claims", lambda issues, loop: [])
+    monkeypatch.setattr(approvals, "session_labels", lambda link: {})
+    assert approvals.checked("build", pull(body="Closes #1\n")) == 0
+    assert f"{REPO}#1" in capsys.readouterr().out
