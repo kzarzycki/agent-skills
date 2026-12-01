@@ -291,7 +291,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -9868,6 +9868,49 @@ def local_offers_agy(og: Omnigent) -> bool:
     return True
 
 
+def cloud_gemini_route(env: Mapping[str, str]) -> str:
+    """Where a Gemini verifier pass runs, as cloud_verifier.py's `gemini_route` decides it (the one check, loaded
+    from the engineering-loop skill installed beside this one): `same machine` or `host`. `host` too when that
+    skill is not installed, since the VM then has no cloud pass to run."""
+    folder = installed("engineering-loop")
+    path = folder / "cloud_verifier.py" if folder else None
+    if not path or not path.is_file():
+        return "host"
+    spec = importlib.util.spec_from_file_location(f"{__name__}_cloud_verifier", path)
+    if not spec or not spec.loader:
+        return "host"
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    try:
+        spec.loader.exec_module(module)
+    except (Exception, SystemExit):  # noqa: BLE001 - a verifier that won't load runs nothing
+        sys.modules.pop(spec.name, None)
+        return "host"
+    return str(module.gemini_route(env)[0])
+
+
+def cloud_gemini_pass(args: argparse.Namespace) -> str:
+    """The one copy-pasteable line that runs the Gemini pass in this VM, in place of an Omnigent start."""
+    brief = getattr(args, "brief", None)
+    brief = brief if brief and Path(str(brief)).is_file() else "FILE"
+    line = [
+        "cloud_verifier.py",
+        "verify",
+        "--pr",
+        str(getattr(args, "pr", None) or "N"),
+        "--brief",
+        str(brief),
+    ]
+    line += ["--harness", "gemini"]
+    for flag, value in (("--model", args.model), ("--effort", getattr(args, "effort", None))):
+        if value:
+            line += [flag, str(value)]
+    return (
+        "--verifier-route gemini in a cloud VM that holds the agy login runs in this VM, not through an Omnigent"
+        f" session: run `{shlex.join(line)}` (engineering-loop's cloud_verifier.py; its report goes to the usual path)"
+    )
+
+
 def apply_route(args: argparse.Namespace, allow_local_gemini: bool = False) -> None:
     """Point a verifier start at its fallback route, the one switch: `gemini` runs agy's Gemini (bypass mode, which
     agy needs to run unattended) and `claude` a fresh Claude session of any model, the author's own included, marked
@@ -9875,11 +9918,16 @@ def apply_route(args: argparse.Namespace, allow_local_gemini: bool = False) -> N
     the route can't run, naming the fix, since a verifier started wrong costs a pass."""
     if args.verifier_route == "gemini":
         if os.environ.get("CLAUDE_CODE_REMOTE") == "true":
-            raise Fail(
-                "--verifier-route gemini cannot start from a cloud VM: it has no Omnigent server route to drive agy."
-                " The verifier must be started by the coordinator on a host with an Omnigent server route: ask"
-                " your coordinator to start it, or use --verifier-route claude only if it says Gemini can't run (#2572)"
-            )
+            if cloud_gemini_route(os.environ) != "same machine":
+                raise Fail(
+                    "--verifier-route gemini cannot start from a cloud VM without an agy login: it has no Omnigent"
+                    " server route to drive agy. Put the login in the environment ($AGY_OAUTH_JSON) to run"
+                    " cloud_verifier.py's Gemini pass in this VM, or have the coordinator start the verifier on a host"
+                    " with an Omnigent server route (--verifier-route gemini --host <name>); use"
+                    " --verifier-route claude only if it says Gemini can't run (#2572)"
+                )
+            # the login is here: the pass runs in this VM, not through an Omnigent session
+            raise Fail(cloud_gemini_pass(args))
         if (until := agy_quota_until(time.time())) is not None:
             raise Fail(
                 "--verifier-route gemini: Antigravity's quota is out until"
