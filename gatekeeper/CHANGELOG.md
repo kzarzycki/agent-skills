@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.11 - 2026-12-01
+
+- gatekeeper: tests pin one `inputs` reuse rule for `local-ci --record`, `gate-record <head>` and `land`'s read (`reusable`): a step reused for unchanged `paths` (two keyed steps), an input change ending the reuse in all three, and `approvals/local-ci` shared by every worktree of the clone through `git rev-parse --git-common-dir`, on purpose. The refusal reported by a consuming project came from a pack older than #2042, which made `gate-record` read a keyed step by its tree alone; no code change was needed (#3277).
+
 ## 0.36.10 - 2026-12-01
 
 - gatekeeper: a required check whose name holds spaces, such as a called workflow's `loop / check`, is read as one check, so `loop:approvals merge` no longer waits on `loop` and `/` (#3246).
