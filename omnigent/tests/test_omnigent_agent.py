@@ -3961,6 +3961,8 @@ def test_wait_from_a_checkout_of_another_repo_reads_the_pr_of_the_session_s_work
         calls.append(args)
         if args[:2] == ("repo", "view"):
             return slugs[Path(cwd or Path.cwd())] + "\n"
+        if args[1] == "repos/o/r/issues/7/comments":  # the unposted report, posted from here
+            return "https://github.com/o/r/pull/7#issuecomment-43\n"
         assert args[1] == "repos/o/r/issues/comments/42", args
         return json.dumps(on_pr(7, "Head: abc\n"))
 
@@ -3974,7 +3976,17 @@ def test_wait_from_a_checkout_of_another_repo_reads_the_pr_of_the_session_s_work
     assert omnigent_agent.wait(og, sid, report, pr=omnigent_agent.pr_ref("7")) == str(report)
     assert report.read_text() == "Head: abc\n"
     assert ("api", "repos/a/b/issues/comments/41") not in calls
-    assert f"{wrong} is a comment on a/b#7, not on o/r#7" in capsys.readouterr().err
+    told = f"{wrong} is a comment on a/b#7, not on o/r#7"
+    assert capsys.readouterr().err.count(told) == 1
+    seen = {wrong}  # a wait polling the same turn again names it once
+    assert omnigent_agent.pr_report(f"see {wrong}", 7, "o/r", None, seen) is None
+    assert told not in capsys.readouterr().err
+    # a report the worker could not post goes on the workspace's PR too
+    og.reply = "UNPOSTED REPORT\nHead: def\n"
+    sid = og.create("claude-cloud", "t2", workspace=str(there))
+    og.land(sid, "go")
+    assert omnigent_agent.wait(og, sid, tmp_path / "u.md", pr=omnigent_agent.pr_ref("7"))
+    assert calls[-1][:2] == ("api", "repos/o/r/issues/7/comments")
 
 
 def test_a_cloud_worker_s_report_is_the_pr_comment_its_last_message_links(
