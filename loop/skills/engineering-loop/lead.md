@@ -545,11 +545,14 @@ A step only the owner can unblock is parked (SKILL.md, Owner steps park): a repo
 process still hung on one is yours to stop and release, since its owner has ended its turn.
 A tool call held for approval waits for the owner, not a hang: never make its change by another route, since the approval is theirs to give (SKILL.md, Owner steps park).
 End every `STILL WORKING` with one last line from `python3 <orchestrating-agents' folder>/scripts/omnigent_agent.py wait-on
-supervisor|session <id>|pr <n>|ci|run <Actions run URL>|until <UTC time>`, pasted as printed (`Waits: supervisor`, `Waits: session <id>`,
-`Waits: #<pr>`, `Waits: CI`, `Waits: https://github.com/<owner>/<repo>/actions/runs/<n>`, `Waits: until 2026-10-21T23:17Z`): it refuses a malformed wait, and the supervisor reads
+supervisor|session <id>|pr <n>|ci|run <Actions run URL>|card question_<id>|until <UTC time>`, pasted as printed (`Waits: supervisor`, `Waits: session <id>`,
+`Waits: #<pr>`, `Waits: CI`, `Waits: https://github.com/<owner>/<repo>/actions/runs/<n>`, `Waits: card question_<id>`, `Waits: until 2026-10-21T23:17Z`): it refuses a malformed wait, and the supervisor reads
 that line exactly, where prose such as "waiting on the CoS spec approval" or "cloud session <id>" is only a fallback it
 can misread. `supervisor` is any wait on the chief of staff or project manager (a spec to approve, a decision), which
-they act on at once; for a wait on a session, name its full id. The line may name a set (`Waits: #12, #13 and session <id>`): the supervisor wakes you on the first failure, or when
+they act on at once; for a wait on a session, name its full id. `card question_<id>` is a wait on the owner's answer to
+an open question card, yours or one your manager posted (its id, as `sys_ask_user_question` returned it): while that card
+is open on you or up your manager chain, your deadline is recorded instead of flagged as a stall, since the answer is what
+wakes you; once it closes, a quiet deadline is acted on as any other. The line may name a set (`Waits: #12, #13 and session <id>`): the supervisor wakes you on the first failure, or when
 every member has ended, and records the successes between. A child you started that reaches a final state (`DONE`,
 `USER NEEDED`, `PARKED`, failed, archived; or idle with a last message that is no `STILL WORKING`, as a verifier
 of another harness or a cloud run that answers in its report does, which counts for a session your wait names, and for

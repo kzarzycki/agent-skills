@@ -1238,12 +1238,13 @@ WAIT = re.compile(
 # reference there ("#916", "owner/repo#916", either as a markdown link's text "[#916](url)") is that
 # reference, since agents told to link what they name write the link form on every turn (#919).
 REF = r"(?:[\w.-]+/[\w.-]+)?#\d+"
+CARD_ID, PARKED_ID = "question_", "elicit_question_"  # a card's elicitation id, a harness's own
 RUN_URL = (
     r"https://github\.com/[\w.-]+/[\w.-]+/actions/runs/\d+"  # a GitHub Actions run: its end is news
 )
 ACCEPTED_WAITS = (
-    "supervisor, own supervisor, session <32-hex id>, #<pr> or owner/repo#<pr>, CI, until <YYYY-MM-DDTHH:MMZ>, "
-    "or a GitHub Actions run URL"
+    "supervisor, own supervisor, session <32-hex id>, #<pr> or owner/repo#<pr>, CI, card question_<id>, "
+    "until <YYYY-MM-DDTHH:MMZ>, or a GitHub Actions run URL"
 )
 NAMED = re.compile(
     r"STILL WORKING\b.*?\b(?i:wait(?:s|ing)?\s+(?:on|for)\s+(?:(?:the|an?|your|my|our|their|its)\s+)?`?)"
@@ -1269,13 +1270,13 @@ REPORT_WAIT_CHARS = 600
 TIMED = re.compile(r"\b(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d)(:\d\d)?\s*(?:Z|UTC)\b")
 WAIT_WORD = re.compile(r"\bwait(?:s|ing|ed)?\b", re.IGNORECASE)
 # The structured wait a lead writes as the last line of a ``STILL WORKING`` message (engineering-loop's lead.md): exactly
-# one of ``supervisor``, ``session <32 hex>``, ``#<pr>`` (or ``owner/repo#<pr>``), ``CI`` or ``until
-# <UTC time>``. Read first and exactly; the prose rules above are the fallback for a message without
+# one of ``supervisor``, ``session <32 hex>``, ``#<pr>`` (or ``owner/repo#<pr>``), ``CI``, ``card question_<id>`` (an open
+# owner card: the answer wakes it, so its deadline records) or ``until <UTC time>``. Read first and exactly; the prose rules above are the fallback for a message without
 # one, or with a form this does not know.
 TRAILER = re.compile(r"^[\s*_>-]*Waits:[ \t]*(.+?)[\s*_]*$", re.MULTILINE | re.IGNORECASE)
 TRAILER_FORMS = re.compile(
     rf"(?P<supervisor>supervisor)|(?P<own>own\s+supervisor)|session\s+`?(?P<session>[0-9a-f]{{32}})`?|"
-    rf"(?P<ref>\[?{REF}\]?)|(?P<ci>CI)|(?P<run>{RUN_URL})|until\s+(?P<until>\d{{4}}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?)\s*(?:Z|UTC)?",
+    rf"(?P<ref>\[?{REF}\]?)|(?P<ci>CI)|card\s+`?(?P<card>{CARD_ID}[\w-]+)`?|(?P<run>{RUN_URL})|until\s+(?P<until>\d{{4}}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?)\s*(?:Z|UTC)?",
     re.IGNORECASE,
 )
 # Supervisor words in prose ("waiting on the CoS spec approval"), and a ``CoS:`` request line.
@@ -1891,13 +1892,6 @@ def pr_where(
     """``pr_repo``'s arguments for a start on ``host_id``: whether its workspace is on this host, and else where."""
     local = not host_id or host_id == og.host_id
     return pr, workspace, local, None if local else (og, str(host_id))
-
-
-def pr_slug(pr: int) -> str:
-    """The repository PR ``pr`` was named in (``owner/repo#N``), else this checkout's."""
-    return getattr(pr, "repo", "") or gh(
-        "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"
-    )
 
 
 def repo_slug(cwd: Path | None = None) -> str:
@@ -3453,7 +3447,6 @@ def last_said(items: list[dict]) -> str:
 
 
 CARD_POLICY = "sys_ask_user_question"  # a question card's ``params.policy_name``
-CARD_ID, PARKED_ID = "question_", "elicit_question_"  # a card's elicitation id, a harness's own
 
 
 def holds_input(e: dict) -> bool:
@@ -6606,6 +6599,14 @@ def wait(
         None  # the Error IDs an Antigravity pane showed when this wait attached
     )
     question = question_of(report)
+    repo = ""  # the PR's repository, from the session's workspace as ``start`` names it (#3223)
+    dropped: set[str] = set()  # the links to PR ``pr`` in another repository, told once each
+
+    def repo_of(info: dict) -> str:
+        nonlocal repo
+        repo = repo or pr_repo(*pr_where(og, pr, info.get("workspace"), info.get("host_id")))
+        return repo
+
     missing = (
         f"a verdict in {report}"
         if verdict
@@ -6683,10 +6684,9 @@ def wait(
             # a re-attached wait finds the report it already posted
             if not (report.exists() and report.read_text() == body):
                 denied(body)
-                repo = pr_slug(pr)
                 url = gh(
                     "api",
-                    f"repos/{repo.strip()}/issues/{pr}/comments",
+                    f"repos/{repo_of(info)}/issues/{pr}/comments",
                     "-f",
                     f"body={body}",
                     "--jq",
@@ -6700,7 +6700,11 @@ def wait(
                 report.write_text(body)
                 carry_files(body, report)
             break
-        if turn_ended and pr and (body := pr_report(said, pr, since)) is not None:
+        if (
+            turn_ended
+            and pr
+            and (body := pr_report(said, pr, repo_of(info), since, dropped)) is not None
+        ):
             denied(body)  # posted already, but neither it nor its files land here
             report.parent.mkdir(parents=True, exist_ok=True)
             report.write_text(body)
@@ -8416,17 +8420,24 @@ def notify(text: str) -> None:
         print(f"warning: LOOP_NOTIFY exited {code}", file=sys.stderr)
 
 
-def pr_report(said: str, pr: int, since: int | None = None) -> str | None:
-    """The body of the comment ``said`` links that GitHub files on PR ``pr`` of this checkout's
-    repository, created after ``since`` (a ``st_mtime_ns``) when given, or None when it links none:
-    the comment's own ``issue_url`` decides, since the link's repository and number are only what
-    the worker typed."""
-    links = [m for m in COMMENT_URL.finditer(said) if int(m[2]) == pr]
-    if not links:
-        return None
-    repo = pr_slug(pr).strip()
-    for m in links:
+def pr_report(
+    said: str, pr: int, repo: str, since: int | None = None, told: set[str] | None = None
+) -> str | None:
+    """The body of the comment ``said`` links that GitHub files on PR ``pr`` of ``repo``, created
+    after ``since`` (a ``st_mtime_ns``) when given, or None when it links none: the comment's own
+    ``issue_url`` decides, since the link's repository and number are only what the worker typed.
+    A link to PR ``pr`` of another repository is named on stderr, once per link in ``told``, since
+    dropping it unsaid leaves the wait to time out with the report in plain sight."""
+    told = set() if told is None else told
+    for m in (m for m in COMMENT_URL.finditer(said) if int(m[2]) == pr):
         if m[1].lower() != repo.lower():
+            if m[0] not in told:
+                told.add(m[0])
+                print(
+                    f"{m[0]} is a comment on {m[1]}#{pr}, not on {repo}#{pr}: not the report"
+                    f" (wait with --pr {m[1]}#{pr} if that is the PR)",
+                    file=sys.stderr,
+                )
             continue
         comment = json.loads(gh("api", f"repos/{repo}/issues/comments/{m[3]}"))
         # ponytail: GitHub's clock against this host's file clock; a host clock ahead by more than
@@ -10727,7 +10738,7 @@ def own_run_only(text: str) -> bool:
 
 def trailer_items(text: str) -> list[tuple[str, str]]:
     """The forms the last ``Waits:`` line of a ``STILL WORKING`` message names, in order, each
-    ``(form, value)`` with the form ``supervisor``, ``own`` (a manager's own supervisor wakes it: no wait on its parent), ``session``, ``ref``, ``ci`` or ``until``. The
+    ``(form, value)`` with the form ``supervisor``, ``own`` (a manager's own supervisor wakes it: no wait on its parent), ``session``, ``ref``, ``ci``, ``card`` or ``until``. The
     line is a set: items split by a comma or "and", all of which must be a form, else none count,
     since a line half read would wake a lead on a wrong thing. Empty when there is no such line."""
     if (start := still_start(text)) < 0:
@@ -10764,8 +10775,8 @@ def trailer_of(text: str) -> dict[str, str]:
 
 
 def wait_line(words: list[str]) -> str:
-    """The ``Waits:`` line for ``words`` (``supervisor``, ``session <id>``, ``pr <n>``, ``ci`` or
-    ``until <UTC time>``), refusing any other with a ``Fail``: a lead pastes what this prints as the
+    """The ``Waits:`` line for ``words`` (``supervisor``, ``session <id>``, ``pr <n>``, ``ci``,
+    ``card question_<id>`` or ``until <UTC time>``), refusing any other with a ``Fail``: a lead pastes what this prints as the
     last line of its ``STILL WORKING``, so the line is well-formed by construction."""
     form, rest = (words[0].lower() if words else ""), " ".join(words[1:])
     text = {
@@ -10783,7 +10794,7 @@ def wait_line(words: list[str]) -> str:
     ):
         raise Fail(
             "wait-on takes supervisor, own, session <32-hex id>, pr <n>, ci, run <actions run URL>, "
-            "or until <YYYY-MM-DDTHH:MMZ>"
+            "card question_<id>, or until <YYYY-MM-DDTHH:MMZ>"
         )
     if m.group("until"):
         try:
@@ -10884,7 +10895,9 @@ def wait_of(text: str, at: float | None = None) -> str:
         return "parked"
     if len(items := trailer_items(text)) > 1 and not trailer_of(text).get("supervisor"):
         return ", ".join(  # a set: each thing it waits on, as its own wait would name it
-            {"ci": "CI"}.get(f, v.strip("[]")) for f, v in items if f != "until"
+            {"ci": "CI", "card": f"card {v}"}.get(f, v.strip("[]"))
+            for f, v in items
+            if f != "until"
         )
     if tr := trailer_of(text):
         form, value = next(iter(tr.items()))
@@ -10900,9 +10913,12 @@ def wait_of(text: str, at: float | None = None) -> str:
             except ValueError:
                 pass  # a mistyped time: the prose rules decide
         else:
-            return {"supervisor": "supervisor", "ci": "CI", "ref": value.strip("[]")}.get(
-                form, value
-            )
+            return {
+                "supervisor": "supervisor",
+                "ci": "CI",
+                "ref": value.strip("[]"),
+                "card": f"card {value}",
+            }.get(form, value)
     if (start := still_start(text)) >= 0:
         times = []  # (said with a wait, the time, as written)
         for sentence in re.split(r"(?<=[.!?])\s+|\n", text[start:]):
@@ -11073,7 +11089,7 @@ def route(event: dict, ask: Callable[[], tuple[str, str]]) -> tuple[str, str, st
     lead's last event, blocked only on a ``question``, ``nudged`` on this progress chain,
     ``revived`` once, a failure that is a ``transient`` provider error, whether that is a usage
     ``limit`` (account-wide), and whether its next backoff revive is past the cap (``capped``), ``parked`` (a park message came before its end), ``offline`` (no live runner), ``due`` (a timed wait's time passed with no
-    progress since), and whether any standing ``decisions`` exist;
+    progress since), ``card_open`` (a deadline while the question card its wait names is open), and whether any standing ``decisions`` exist;
     ``head`` is the ``report_head`` of the report a last message names, once read. ``ask`` is the small model, asked only for a quiet
     end: it answers ``none``, ``act`` or ``owner`` and why, or ``unsure`` when it gave no answer (a failure, or no
     allowance left), and only picks the route, since its input holds a lead's own words; its ``act`` and ``unsure``
@@ -11202,6 +11218,8 @@ def route(event: dict, ask: Callable[[], tuple[str, str]]) -> tuple[str, str, st
             return "rule", "record", "parked: no deadline"
         if event.get("offline"):  # nothing wakes it: its wait can never end
             return "rule", "revive", f"no live runner while it {waits(wait)}: revive it"
+        if event.get("card_open"):  # the owner's answer wakes it (#3225)
+            return "rule", "record", f"it {waits(wait)}, still open: the owner's answer wakes it"
         if wait != "unknown":
             if event.get("due"):  # quiet since its time: nothing else wakes it then
                 return "rule", "wake", f"its time passed while it {waits(wait)}: wake it"
@@ -11836,6 +11854,7 @@ def supervise_registry(
             "parked": parked_before(og, sid, items, said[-1] if said else None),
             "offline": not info.get("runner_online", True),
             "due": eid.endswith(":due"),
+            "card_open": eid.endswith(":card"),
             "supervisor": notify if waits_on(parsed, lead, notify, bool(lead_ev)) else "",
             # the owner's open card on the supervisor or above it: the wait is on that answer (#2755)
             "supervisor_carded": bool(
@@ -13340,7 +13359,8 @@ def supervise_registry(
         and once more after 4x ``DEADLINE_SECONDS``, when it names some), so new progress starts a
         new chain except for those. None while every session it names ended ``PARKED`` (news told
         it), and None while every session its wait names shows life
-        (``moving``), since it is waiting, not stalled."""
+        (``moving``), since it is waiting, not stalled. A wait on a question card that is still open
+        marks its event ``:card``, which ``route`` records."""
         if lead.get("direct"):
             return  # the owner drives it in its own session: they are its follower
         if lead["wait"] == "parked":
@@ -13432,6 +13452,15 @@ def supervise_registry(
             return  # all parked: the news line told its waiter, and only the waiter can act
         quiet = time.time() - lead["progress_at"]
         spent = lead.get("nudged_at") == lead["progress_at"]
+        # a wait on a question card still open on it or up its manager chain records (``route``); its own event, so
+        # the deadline once the card closes is a new one that acts (#3225)
+        card = ""
+        if asked := re.findall(rf"\bcard ({CARD_ID}[\w-]+)", lead["wait"]):
+            try:
+                card = ":card" * named_card_open(og, sid, og.info(sid), " ".join(asked), notify)
+                log(("card", sid), None)
+            except Exception as e:  # noqa: BLE001 - unread: the deadline acts as without it
+                log(("card", sid), f"{sid}: its wait's card not read: {reason(e)}")
         if due is not None and lead["progress_at"] < due:
             # quiet since its time: at once (the wake), then once woken DEADLINE_SECONDS after it
             steps = [(0.0, ":due")] + [
@@ -13472,7 +13501,7 @@ def supervise_registry(
                     state, time.time(), limited[0] - time.monotonic()
                 ):
                     continue  # one quota line per reset (#2090)
-                say(line, sid, f"deadline:{sid}:{chain}{nudged}{late}", "deadline")
+                say(line, sid, f"deadline:{sid}:{chain}{nudged}{late}{card}", "deadline")
 
     def has_event(sid: str) -> bool:  # an event settles what a prose wait would
         try:
@@ -14801,7 +14830,9 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         "wait-on",
         description="print the `Waits:` line a STILL WORKING ends with, refusing a malformed wait",
     )
-    p.add_argument("wait", nargs="+", metavar="supervisor|session ID|pr N|ci|until UTC")
+    p.add_argument(
+        "wait", nargs="+", metavar="supervisor|session ID|pr N|ci|card question_ID|until UTC"
+    )
     p.add_argument(
         "--branch", help="the lead's branch for its event (default: the checked-out one)"
     )

@@ -18,6 +18,7 @@ levels:
 loop:
   # the merge check `local-ci` runs, and `land`'s batch gate where it lands without a queue (with `land.queue: mergify` below no landing runs it): vendor check, lint and the Mergify template drift check, about a minute, no tests: the command `qualify` runs on a PR head, so a worker's `local-ci --record` pass of it is the record CI reads and skips on (tools/pr_head_record.py). Since the Mergify batch's `qualify` runs the tests its combined diff touches (test-batch) once per tree. The nightly run covers the full suite; a red nightly becomes an issue, a bisect over the day's merges, and a revert or fix PR through the loop.
   gate: mise run check-fast
+  # no `required: false`: every PR here is a loop PR, so `check merge` never exits 4 (outside the loop, #3218)
   machine_exit: 78   # qualify exits 78 when a step stops on QUALIFY_TIMEOUT (vendor-engineering-check's own default, mise.toml): the host's load, not the change
 
 incubating:

@@ -3279,6 +3279,16 @@ def test_the_required_checks_are_the_rulesets_and_the_branch_protections(
     assert approvals.ci("PR #7", pull(checks=(("lint", "SUCCESS"),)), set()) == []
 
 
+def test_a_required_check_whose_name_holds_spaces_is_one_check(landing: dict[str, Any]) -> None:
+    """A called workflow's check is `<caller job> / <called job>`: each line of the rules is one name (#3246)."""
+    landing.update(rulesets=["loop / check", "loop / lint"], protection=["qualify gate"])
+    assert approvals.required_checks("main") == {"loop / check", "loop / lint", "qualify gate"}
+    required = {"loop / check", "loop / lint"}
+    assert approvals.ci("PR #7", pull(checks=(("loop / check", "SUCCESS"),)), required) == [
+        "PR #7: no `loop / lint` on the head commit yet"
+    ]
+
+
 # --- land: every landable PR in one gated batch, against a bare origin and a GitHub that squashes like GitHub ---
 
 GATE_SCRIPT = """import pathlib, sys
@@ -4945,7 +4955,7 @@ def test_a_batch_squash_lands_the_gated_tree_on_the_commit_before_it(
 
 OPTED = add(LOOP, "loop", "required: false\n")
 OUTSIDE = (
-    "PR #7 is outside the loop (loop.md `required: false`, no verifier review, spec approval,"
+    "PR #7 is outside the loop (loop.md `required: false`, no verifier review, claim, approval record, loop label,"
     " revert or bot exemption): land refuses it, and its author merges it"
 )
 
@@ -5484,13 +5494,9 @@ def test_a_pr_with_no_loop_trail_is_outside_the_loop_where_required_is_false(
     mine = landing["pull"]
     mine["reviews"]["nodes"] = []
     mine["closingIssuesReferences"]["nodes"] = [specced(1, "kind:bug")]
-    # land refuses this PR, so check merge exits 1 on the same line (#2576)
-    assert gate(capsys, "check", "merge", "7") == (1, [OUTSIDE])
-    # risk rules hold no PR outside the loop: the project accepted that with the setting
-    mine["labels"]["nodes"].append({"name": "risk:high"})
-    assert gate(capsys, "check", "merge", "7") == (1, [OUTSIDE])
+    # land refuses this PR (proof_gaps), so check merge never exits 0 on it: it exits 4, a status's success (#3218)
+    assert gate(capsys, "check", "merge", "7") == (approvals.OUTSIDE, [OUTSIDE])
     # a verifier review on the head puts it back in the loop: check merge no longer says it is outside
-    mine["labels"]["nodes"].pop()
     mine["reviews"]["nodes"] = [VERDICT]
     assert OUTSIDE not in gate(capsys, "check", "merge", "7")[1]
     mine["reviews"]["nodes"] = []
@@ -5500,20 +5506,131 @@ def test_a_pr_with_no_loop_trail_is_outside_the_loop_where_required_is_false(
     assert code == 1 and "PR #7: no verifier review posted (approvals.py verdict)" in lines
 
 
-@pytest.mark.parametrize("trail", ["review", "spec-record", "approved-spec", "revert"])
+@pytest.mark.parametrize(
+    "trail",
+    [
+        "review",
+        "spec-record",
+        "plan-record",
+        "claim",
+        "handover",
+        "pr-loop-label",
+        "issue-loop-label",
+        "revert",
+    ],
+)
 def test_any_loop_trail_keeps_the_pr_in_the_loop(landing: dict[str, Any], trail: str) -> None:
     mine = landing["pull"]
     mine["reviews"]["nodes"] = [VERDICT] if trail == "review" else []
-    linked = specced(1, "kind:bug")
-    if trail == "spec-record":
-        linked = issue(1, "kind:bug", comments=(record("spec", "loop", spec="as written x"),))
-    if trail == "approved-spec":
-        linked = specced(1, "kind:bug", "approved:spec")
+    said = {
+        "spec-record": record("spec", "loop", spec="as written x"),
+        "plan-record": record("plan", "loop", plan="as written x"),
+        "claim": "Assigned: @worker\n\nBy: loop\nPR: #7",
+        "handover": "Handover: @worker\n\nBy: claim",
+    }
+    linked = issue(1, "kind:bug", *(["loop:hold"] if trail == "issue-loop-label" else []))
+    if trail in said:
+        linked = issue(1, "kind:bug", comments=(said[trail],))
+    if trail == "pr-loop-label":
+        mine["labels"]["nodes"].append({"name": "loop:queued"})
     if trail == "revert":
         mine["body"] = "Reverts #3\n\n## Evidence\n\nwrong\n"
     mine["closingIssuesReferences"]["nodes"] = [linked]
     assert approvals.outside(mine, OPTED) is None
     assert approvals.outside({**mine, "reviews": {"nodes": []}, "body": ""}, LOOP) is None
+
+
+def test_a_claim_a_bot_wrote_is_no_trail(landing: dict[str, Any]) -> None:
+    mine = landing["pull"]
+    mine["reviews"]["nodes"] = []
+    claimed = note(
+        "Assigned: @worker\n\nBy: loop", author={"__typename": "Bot", "login": "dependabot"}
+    )
+    mine["closingIssuesReferences"]["nodes"] = [issue(1, "kind:bug", comments=(claimed,))]
+    assert approvals.outside(mine, OPTED) == OUTSIDE
+
+
+def test_a_persons_pr_with_approved_spec_on_its_issue_is_outside_the_loop(
+    landing: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#3218 point 2: a team may label every issue `approved:spec` as its own approval, so the bare label puts no PR
+    into the loop, and a person's PR passes `loop:approvals` on exit 4."""
+    Path("docs/agents/loop.md").write_text(OPTED)
+    mine = landing["pull"]
+    mine["reviews"]["nodes"] = []
+    mine["closingIssuesReferences"]["nodes"] = [specced(1, "kind:bug", "approved:spec")]
+    assert approvals.outside(mine, OPTED) == OUTSIDE
+    assert gate(capsys, "check", "merge", "7") == (approvals.OUTSIDE, [OUTSIDE])
+
+
+def test_a_loop_pr_with_a_review_and_no_spec_record_fails_where_required_is_false(
+    landing: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#3218 point 1: the verifier's review makes it a loop PR, so it fails the gate (1) until approved, never 4."""
+    Path("docs/agents/loop.md").write_text(OPTED)
+    mine = landing["pull"]
+    mine["closingIssuesReferences"]["nodes"] = [issue(1, "area:web", "size:S", "kind:feature")]
+    code, lines = gate(capsys, "check", "merge", "7")
+    assert code == 1 and OUTSIDE not in lines
+    assert any("approved:spec" in line or "Approved: spec" in line for line in lines), lines
+
+
+OUTSIDE_HELD = (
+    "PR #7 is outside the loop, but {}, so it waits for `approved:merge`, added by a person after"
+    " its head's last push"
+)
+
+
+def test_an_outside_pr_on_a_risk_rule_waits_for_a_persons_merge_label_after_its_push(
+    landing: dict[str, Any], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#3218 point 3: `risk.paths` and `risk:high` hold a person's PR until a person labels `approved:merge` after the
+    head's last push (owner_waits' label rule); a later push voids it, and a bot's label never counts."""
+    Path("docs/agents/loop.md").write_text(add(GITHUB_RULE, "loop", "required: false\n"))
+    mine = landing["pull"]
+    mine["reviews"]["nodes"] = []
+    mine["closingIssuesReferences"]["nodes"] = [specced(1, "kind:bug", "approved:spec")]
+    mine["files"]["nodes"] = [{"path": ".github/ci.yml"}]
+    paths = OUTSIDE_HELD.format("it matches a risk rule (path `.github/**`)")
+    assert gate(capsys, "check", "merge", "7") == (1, [OUTSIDE, paths])
+    # added after the push (PUSHED, LABELED) by an account GitHub doesn't name, as in owner_waits
+    mine["labels"]["nodes"].append({"name": "approved:merge"})
+    event = {"createdAt": LABELED, "label": {"name": "approved:merge"}}
+    mine["timelineItems"]["nodes"] = [
+        {**event, "actor": {"__typename": "User", "login": "octocat"}}
+    ]
+    assert gate(capsys, "check", "merge", "7") == (approvals.OUTSIDE, [OUTSIDE])
+    # a later push voids it by time
+    with monkeypatch.context() as later:
+        later.setattr(approvals, "head_pushed", lambda _pull: "2026-10-01T12:00:00Z")
+        assert gate(capsys, "check", "merge", "7") == (
+            1,
+            [
+                OUTSIDE,
+                paths,
+                "PR #7: `approved:merge` was added before the head was pushed: an approver adds it again",
+            ],
+        )
+    # a bot's label approves nothing
+    mine["timelineItems"]["nodes"] = [
+        {**event, "actor": {"__typename": "Bot", "login": "dependabot"}}
+    ]
+    assert gate(capsys, "check", "merge", "7") == (
+        1,
+        [
+            OUTSIDE,
+            paths,
+            "PR #7: `approved:merge` was added by dependabot, a bot, which approves nothing: a person adds it",
+        ],
+    )
+    # `risk:high` holds a PR off every risk path the same way
+    mine["files"]["nodes"] = [{"path": "app.py"}]
+    mine["labels"]["nodes"] = [{"name": "risk:high"}]
+    mine["timelineItems"]["nodes"] = []
+    assert gate(capsys, "check", "merge", "7") == (
+        1,
+        [OUTSIDE, OUTSIDE_HELD.format("`risk:high` is on PR #7")],
+    )
 
 
 def test_an_exempt_bot_pr_keeps_its_trail() -> None:

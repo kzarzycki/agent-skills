@@ -27,7 +27,10 @@ it exits with one line saying so. It needs Python 3.9 or later and `gh`, logged 
 | `heavy [--override <reason>] <command>` | run a heavy command under a host gate slot and heavy wrapper until its process group exits; `--plan` prints the slot plan; `--check` preflights the host (exits `machine_exit` on an orchestration host) |
 
 Exit codes, for every verb: `0` allowed or done; `1` refused, with one line per missing
-proof; `3` waiting (pending checks, a forge state not computed yet): run it again. The
+proof; `3` waiting (pending checks, a forge state not computed yet): run it again; `4`, from
+`check merge` only, a PR outside the loop under `loop.required: false` that no risk rule holds:
+the project's `loop:approvals` status maps it to success, since its author merges it their way,
+and `land` still refuses it (verbs.md, `required: false`). The
 script's docstring is the manual: every proof each verb checks and every record it writes.
 
 A PR carrying `needs-owner` or `loop:hold` is refused at merge, by `land` and `check merge` alike, with a line naming the

@@ -902,7 +902,9 @@ def test_a_host_child_that_reports_with_a_tracked_change_fails_the_wait_naming_i
         with pytest.raises(omnigent_agent.Fail, match=f"changed while it ran: .*{re.escape(name)}"):
             omnigent_agent.wait(og, sid, report, baseline=start)
     # a cloud child's tree is not this one
-    monkeypatch.setattr(omnigent_agent, "pr_report", lambda said, pr, since=None: "from the PR")
+    monkeypatch.setattr(
+        omnigent_agent, "pr_report", lambda said, pr, repo, since=None, told=None: "from the PR"
+    )
     og.reply = "https://github.com/o/r/pull/7#issuecomment-1"
     og.land(sid, "go")
     assert omnigent_agent.wait(og, sid, tmp_path / "pr.md", pr=7) == str(tmp_path / "pr.md")
@@ -3876,6 +3878,48 @@ def on_pr(n: int, body: str = "", repo: str = "o/r") -> dict:
     return {"issue_url": f"https://api.github.com/repos/{repo}/issues/{n}", "body": body}
 
 
+def test_wait_from_a_checkout_of_another_repo_reads_the_pr_of_the_session_s_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A bare ``--pr`` names the PR of the waited session's workspace, as ``start`` resolves it, never
+    the current directory's (#3223); a link to that number in another repository is named, not dropped."""
+    there, here = git_checkout(tmp_path / "there"), git_checkout(tmp_path / "here")
+    slugs = {there: "o/r", here: "a/b"}  # this_repo's fake, by checkout
+    monkeypatch.setattr(omnigent_agent, "repo_slug", lambda cwd=None: slugs[cwd or Path.cwd()])
+    calls: list[tuple[str, ...]] = []
+
+    def gh(*args: str) -> str:
+        calls.append(args)
+        if args[:2] == ("repo", "view"):  # gh in the current directory, as pr_slug read it
+            return slugs[Path.cwd()] + "\n"
+        if args[1] == "repos/o/r/issues/7/comments":  # the unposted report, posted from here
+            return "https://github.com/o/r/pull/7#issuecomment-43\n"
+        assert args[1] == "repos/o/r/issues/comments/42", args
+        return json.dumps(on_pr(7, "Head: abc\n"))
+
+    monkeypatch.setattr(omnigent_agent, "gh", gh)
+    monkeypatch.chdir(here)
+    wrong = "https://github.com/a/b/pull/7#issuecomment-41"
+    og = FakeOmnigent(reply=f"see {wrong} and https://github.com/o/r/pull/7#issuecomment-42")
+    sid = og.create("claude-cloud", "t", workspace=str(there))
+    og.land(sid, "go")
+    report = tmp_path / "r.md"
+    assert omnigent_agent.wait(og, sid, report, pr=omnigent_agent.pr_ref("7")) == str(report)
+    assert report.read_text() == "Head: abc\n"
+    assert ("api", "repos/a/b/issues/comments/41") not in calls
+    told = f"{wrong} is a comment on a/b#7, not on o/r#7"
+    assert capsys.readouterr().err.count(told) == 1
+    seen = {wrong}  # a wait polling the same turn again names it once
+    assert omnigent_agent.pr_report(f"see {wrong}", 7, "o/r", None, seen) is None
+    assert told not in capsys.readouterr().err
+    # a report the worker could not post goes on the workspace's PR too
+    og.reply = "UNPOSTED REPORT\nHead: def\n"
+    sid = og.create("claude-cloud", "t2", workspace=str(there))
+    og.land(sid, "go")
+    assert omnigent_agent.wait(og, sid, tmp_path / "u.md", pr=omnigent_agent.pr_ref("7"))
+    assert calls[-1][:2] == ("api", "repos/o/r/issues/7/comments")
+
+
 def test_a_cloud_worker_s_report_is_the_pr_comment_its_last_message_links(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4333,7 +4377,11 @@ def test_a_top_level_cloud_worker_on_another_host_gets_the_pr_preamble_and_repor
     assert "checked out in the workspace this session started from" in brief
     assert "git fetch origin pull/7/head" in brief and "10 minutes" not in brief
     assert "A run may not outlive the turn" in brief and LONG_RUN_POINTER not in brief
-    # its report is the PR comment, written here under tmp/loop/, as a far report comes home
+    # its report is the PR comment, written here under tmp/loop/, as a far report comes home; a bare
+    # --pr names the repository the far workspace's origin holds, as the start's does (#3223)
+    monkeypatch.setattr(omnigent_agent, "far_checkout_root", lambda *a: Path("/there/repo"))
+    monkeypatch.setattr(omnigent_agent, "far_origin_slug", lambda og, host, root, what: "o/r")
+    monkeypatch.setattr(omnigent_agent, "repo_slug", lambda cwd=None: "here/x")  # never read
     info = og.info
     og.info = lambda sid: {**info(sid), "host_id": og.hosts_of[sid]}  # type: ignore[method-assign]
     assert omnigent_agent.main(["wait", "s0", report, "--pr", "7"]) == 0

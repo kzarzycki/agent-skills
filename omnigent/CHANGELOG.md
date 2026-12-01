@@ -5,6 +5,22 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.11 - 2026-12-01
+
+- `omnigent_agent.py` reads a `Waits: card question_<id>` line (`wait-on card question_<id>` prints it) as a wait on the owner's answer to that card (#3225): while the card is open on the lead or up its manager chain, the lead's deadline is recorded instead of acted on, so the supervisor no longer flags it as stalled every interval; once the card closes, a quiet deadline acts as any other.
+
+## 0.36.10 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.9 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.8 - 2026-12-01
+
+- **Breaking: the lead delegation text is gone (#3181).** A top-level lead's brief no longer gains the "the owner delegated specs and merges to you" lines where the base policy set `loop.delegate: all`: `loop.delegate` and `loop.delegate_spec` no longer exist (no key names who approves any more: an approval is the label, or the record a person writes), `approve --by delegate` is gone, and nothing in a policy says a lead may settle a spec or give a merge go on its own account. A lead asks its owner on its own card and records an approver's word with `approve ...`, as `lead.md` says. Removed with it: `lead_delegation`, `far_policy_texts` and the `delegation` argument of `first_message`; `brief` prints the same body `start` sends.
+
 ## 0.36.7 - 2026-12-01
 
 - No changes in this package; bumped in lockstep.
