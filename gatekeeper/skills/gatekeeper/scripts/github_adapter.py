@@ -59,8 +59,8 @@ EVENTS = """timelineItems(last: 100, itemTypes: [LABELED_EVENT, ASSIGNED_EVENT])
   ... on AssignedEvent { createdAt assignee { ... on User { login } ... on Bot { login } } } } }"""
 
 
-# an issue with its author and its native parent (an epic), which spec_policy() reads, its assignees and events
-ISSUE = f"{SPECCED} author {{ login }} parent {{ {SPECCED} }} {ASSIGNEES} {EVENTS}"
+# an issue with its author and its native parent (an epic), which spec_policy() and stale_label() read, its assignees and events
+ISSUE = f"{SPECCED} author {{ login }} parent {{ {SPECCED} {EVENTS} }} {ASSIGNEES} {EVENTS}"
 
 
 # a PR's review threads, which PULL reads and rest_threads() asks for alone where GitHub's REST has none
@@ -697,7 +697,8 @@ def rest_issue(number: int) -> dict[str, Any] | None:
     if "pull_request" in found:
         return None
     try:
-        parent = rest_specced(rest(f"repos/{{owner}}/{{repo}}/issues/{number}/parent"))
+        parent_raw = rest(f"repos/{{owner}}/{{repo}}/issues/{number}/parent")
+        parent = rest_specced(parent_raw) | {"timelineItems": rest_timeline(parent_raw["number"])}
     except subprocess.CalledProcessError as exc:
         if "HTTP 404" not in (exc.stderr or ""):
             raise
