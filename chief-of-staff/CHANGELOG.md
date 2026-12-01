@@ -5,6 +5,83 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.15 - 2026-12-01
+
+- Factory Dashboard: claimed, orphaned or unclaimed on every in-flight PR and story with a *Claim gaps* list, a *Session tree*, and *Spend and limits* (Omnigent spend, circuit breaker status and events, burn rate per harness, spend by harness, model, host, project or role, cost per PR) (#3295)
+
+## 0.36.14 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.13 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.12 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.11 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.10 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.9 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.8 - 2026-12-01
+
+- **The chief of staff's spec, plan and merge records are a person's (#3181).** `approve ... --by` (removed) and `loop.delegate`/`loop.delegate_spec` are gone from the gatekeeper, and no setting names who approves: a card asking for a go is answered with `approve ...` from the account the chief of staff runs as (a person's account, never a bot's), and the "project's opt-out" paragraph is removed, since a policy can no longer narrow who approves. A consumer repo that set `owner:` or `delegate:` deletes the keys in the same PR that bumps its pins.
+- chief-of-staff: `scripts/factory.py` serves the Factory Dashboard for any setup. It reads `server`, `board` and the new `dashboard.*` keys (repos, aliases, project ids, redaction words, optional Prometheus, bind address and port) from `cos-values.yml`, and binds 127.0.0.1 by default (#3238).
+
+## 0.36.7 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.6 - 2026-11-30
+
+- `cos_values.py`: add `queue_duty` (list of `owner/name`, default unset: every watched repo) for `supervise`'s repo-wide watches (#3180).
+
+## 0.36.5 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.4 - 2026-11-30
+
+- `cos_values.py`: add `direct_idle_minutes` (default `10`, non-negative number; `0` disables) for direct-session idle wakeups (#3195).
+
+## 0.36.3 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.2 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.1 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.0 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.1.12 - 2026-11-30
+
+- `pin_update.py` keeps `-next` pins on the `-next` line (`newest_tag(next_line=True)` selects only `-next` tags instead of promoting to stable tags); moving a `-next` pin back to stable remains a manual edit (#3157).
+
+## 0.1.11 - 2026-11-28
+
+- `cos_values.py` restores `hosts.orchestration` and `start_gate.py` enforces per-host-role `agy` start rules: worker hosts allow `agy` starts under the existing table and `owner_requested_only` guards, while the orchestration host refuses verifiers and allows `agy` only for `role=manager` (#3091).
+
+## 0.1.10 - 2026-11-28
+
+- `decisions.py log --diff <file|->` stores a unified diff under the entry as a fenced `diff` block, cut at 80 lines with the rest kept in a file beside the log; `digest` prints it under the entry. The skill says an automation change reaches the owner as a diff (#3028).
+
 ## 0.1.9 - 2026-11-27
 
 - The values file takes an optional `verifier:` block (`route`, `model`, `fallback`), the setup's default verifier, checked by `cos_values.py` (#2840).

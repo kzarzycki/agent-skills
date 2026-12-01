@@ -5,6 +5,129 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.15 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.14 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.13 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.12 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.11 - 2026-12-01
+
+- engineering-loop's lead.md documents the `Waits: card question_<id>` form (#3225): a lead whose next step is the owner's answer on an open question card names that card, and the supervisor records its deadline until the card closes.
+
+## 0.36.10 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.9 - 2026-12-01
+
+- engineering-loop's SKILL.md states the gatekeeper's new rule for `loop.required: false` (#3218): `check merge` exits 4 on a PR outside the loop, which the project's `loop:approvals` status maps to success, a bare `approved:spec` label is no loop trail, and a risk rule holds an outside PR until a person's `approved:merge` after the head's last push.
+
+## 0.36.8 - 2026-12-01
+
+- engineering-loop's SKILL.md, lead.md and issues.md describe approvals as the label or the go a person writes (#3181): no `loop.owner`, `loop.delegate` or approver setting, `approved:merge` into a feature branch counts when a person added it, a bot never approves, and there is no `--by delegate` or `delegate <pr>`. A consumer deletes `owner:`/`delegate:` from its policy file in the same PR that bumps its pins.
+- loop: a lead no longer sets `inherit.work_items` or `omni.role` on its session; the Factory Dashboard finds it from the issue's `Session` field and the PR's `Owner:` comment, which every lead writes, cloud VMs included (#3235).
+
+## 0.36.7 - 2026-12-01
+
+- lead: under Omnigent, a lead records the issue it takes, and later its PR, in its own session's `inherit.work_items` label with `omni.role=lead`. Omnigent copies `inherit.*` labels to the sessions it starts, so its workers and verifiers show on the issue in the Factory Dashboard. A cloud lead starts its worker with `labels={"omni.role": "worker"}` (#3226).
+
+## 0.36.6 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.5 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.4 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.3 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.2 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.1 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.0 - 2026-11-30
+
+- engineering-loop: the lead's guide documents `land.needs` in place of `land.where` and placement by `gatekeeper.py match-hosts`, so a repo declares what a step needs and the launcher picks the host (#3133).
+
+## 0.1.32 - 2026-11-30
+
+- engineering-loop: document environment-driven verifier routes (`verifier_routes`, `verifier_routes_off` in `${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host`), automatic unavailability tracking on usage-limit and login refusals, and `verifier.same_family: when_unavailable`, removing the dated same-family override (#3132).
+
+## 0.1.31 - 2026-11-29
+
+- `scripts/job.py` starts, inspects, and stops an agent's long-lived jobs in their own session and process group, holding any `--lock` in a detached guardian until the group and any `setsid`-detached descendants are gone, surviving broken stdio pipes, and refusing `~/.agents/host.md` `Protected:` targets, unrecorded PIDs, and the caller's own group; `verifier.md` moves its detached-run recipe onto it and checks that long-lived processes use it (#3106).
+- `SKILL.md` (`## Rules for every role`) makes starting and stopping every long-lived process through `scripts/job.py` every role's rule, with `verifier.md` deferring to it for both the detached-run recipe and the verifier checklist (#3106).
+- `scripts/job.py` now forwards to `gatekeeper`'s `scripts/job.py` so `gatekeeper` (layer 2) and `mutate.py` share one implementation of process-group exit waiting without violating package layers (#3128).
+
+## 0.1.30 - 2026-11-28
+
+- `loop.py brief` starts no pass past the cap's one scoped pass without the lead's `Cap: #<issue>` line, and `verifier.md` carries the edge-input checklist line and the sibling rule (#3033).
+
+## 0.1.29 - 2026-11-28
+
+- `loop.py brief` lists the previous pass's `Mutants:` to kill and a repeat count per finding, and prints the design-note requirement for a finding reported twice; a delta pass mutates only those mutants (#3032).
+
+## 0.1.28 - 2026-11-28
+
+- `cloud_verifier.py verify --harness gemini` passes the brief to `agy -p` as its prompt argument, since `agy` ignores stdin and answered that no brief was included (#3052).
+
+## 0.1.27 - 2026-11-28
+
+- A verifier report's major now states what it breaks (an Acceptance line, a repro in documented use, or a standing bar with a concrete path) and, from pass 2, where it came from; `SATISFIED:` follows the counts, and the one-shot verifier's P1 uses the same definition (#3031).
+
+## 0.1.26 - 2026-11-28
+
+- The skill says a report that names an automation change carries its diff: the PR's files page, or an inline unified diff logged with the chief of staff's decision log (#3028).
+
+## 0.1.25 - 2026-11-28
+
+- `engineering-loop`'s R5 says only a failed test the change did not select again is a flake candidate, as `rerun-tests` does (#2966).
+
+## 0.1.24 - 2026-11-28
+
+- One-shot verifier support: `scripts/one_shot.py` builds the review bundle (spec, the gatekeeper's gate record and the raw output of the gate run on the head, rules, nearby code, diff, named cuts) from one git range with rename and copy sources checked, picks gates-only or a review from the policy's build inputs, refuses a second pass on one head, and maps the Codex review's JSON to a report the gatekeeper reads (an unrun check becomes a `.question` with its command and mutation commands), with a 30-call, 2-credit guard (#2996).
+
+## 0.1.23 - 2026-11-28
+
+- `lead.md` hands a size M or larger change to "a worker" and names no model; the tier is `loop.md`'s `Worker model:` line (#1222).
+
+## 0.1.22 - 2026-11-28
+
+- The loop's docs no longer describe a project's own merge queue, `carry_over_main` or `ci: false`; the verifier brief's `- Rerun:` line for a repo with no CI is gone with them. (#654)
+
+## 0.1.21 - 2026-11-28
+
+- `coding-standards.md`: a script's module docstring says what the script is and points to its docs; a rule goes in the docs and in a test, never only in `--help`. A test caps package scripts' docstrings at 4 KB (#2834).
+
+## 0.1.20 - 2026-11-28
+
+- verifier.md states when `SATISFIED:` is `yes` (no blocker or major open, every acceptance line run; open minors alone never make it `no`; a run never made goes on a `Not run:` line), and SKILL.md § The cap names the `Cap:` line for the minors-only case; the landing lines in SKILL.md and lead.md point to § The cap for what the line covers (#2925).
+
+## 0.1.19 - 2026-11-27
+
+- engineering-loop: lead.md has its Cloud lead section back, which #1878 cut by accident: how a `claude-cloud` lead starts a worker, hands the verifier to its manager, waits, keeps its notes in a `## Lead state` PR comment and lands from the VM (#2817, #1601).
+
 ## 0.1.18 - 2026-11-27
 
 - A verifier brief lists the changed files and the diff stat, carries a tool-call budget and leaves the PR body's spend lines out; `cloud_verifier.py` runs a Codex pass on Terra at medium effort when none is named and refuses a second Codex pass on a head that already has one (#2870).

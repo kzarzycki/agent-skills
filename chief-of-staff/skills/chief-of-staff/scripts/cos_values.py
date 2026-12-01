@@ -132,6 +132,13 @@ def _keys() -> dict[str, Key]:
             (F,),
         ),
         Key(
+            "hosts.orchestration",
+            "str",
+            None,
+            "The orchestration host (where registries, reports and the coordinator checkout live); None: unset",
+            (F,),
+        ),
+        Key(
             "managers",
             "managers",
             [],
@@ -172,6 +179,49 @@ def _keys() -> dict[str, Key]:
             base="board",
         ),
         Key("hygiene.repos", "strs", [], "Repos the nightly scan covers", (F, S)),
+        Key(
+            "dashboard.repos",
+            "map",
+            {},
+            "Factory Dashboard repos (owner/name) and the short name each shows as; empty: no dashboard",
+            (F, S),
+        ),
+        Key(
+            "dashboard.aliases",
+            "map",
+            {},
+            "Older repo names: a workspace folder name maps to a short name (old: app), an owner/name to an owner/name (me/old: me/app)",
+            (),
+        ),
+        Key(
+            "dashboard.projects",
+            "map",
+            {},
+            "Omnigent project ids and the dashboard repo name of each",
+            (),
+        ),
+        Key(
+            "dashboard.redact",
+            "strs",
+            [],
+            "Words (regular expressions) the dashboard shows as [private]",
+            (),
+        ),
+        Key(
+            "dashboard.prometheus",
+            "str",
+            None,
+            "Prometheus API URL for token burn; None: no burn panel",
+            (),
+        ),
+        Key(
+            "dashboard.bind",
+            "str",
+            "127.0.0.1",
+            "Address the dashboard binds; a tailnet address only where tailnet peers may read it",
+            (),
+        ),
+        Key("dashboard.port", "int", 8765, "Port the dashboard serves on", ()),
         Key("pin.tag_prefix", "str", None, "Release-tag prefix; None: no pin updater", (S,)),
         Key(
             "verifier.route",
@@ -195,6 +245,20 @@ def _keys() -> dict[str, Key]:
             "Routes to try, in order, when the default refuses; empty: the pack's own order",
             (),
             choices=VERIFIER_ROUTES,
+        ),
+        Key(
+            "direct_idle_minutes",
+            "nonneg",
+            10,
+            "Minutes a direct session sits idle before waking the coordinator once per idle stretch (0 turns it off)",
+            (),
+        ),
+        Key(
+            "queue_duty",
+            "strs",
+            None,
+            "Repos (owner/name) this coordinator watches repo-wide: queue and PR stalls, red nightly, approved specs with no build, unowned dequeues; any other repo raises only its own leads' PRs. None: every watched repo",
+            (),
         ),
     ]
     return {x.name: x for x in k}
@@ -235,6 +299,12 @@ def _check_kind(kind: str, v: Any) -> str | None:
         return None if _is_num(v) and isinstance(v, int) else "a positive whole number"
     if kind == "num":
         return None if _is_num(v) else "a positive number"
+    if kind == "nonneg":
+        return (
+            None
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
+            else "a non-negative number"
+        )
     if kind == "strs":
         ok = isinstance(v, list) and all(_is_str(x) for x in v)
         return None if ok else "a list of non-empty strings"

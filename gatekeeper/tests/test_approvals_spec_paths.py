@@ -35,7 +35,7 @@ SCOPED = loop_md(
 )
 LOW = {**VERDICT, "body": VERDICT["body"] + "Risk: low\n"}
 OWNER_SPEC = [
-    "#1 has no `Approved: spec` record by the owner",
+    "#1 has no `Approved: spec` record by an approver",
     "#1 lacks the `approved:spec` label",
 ]
 
@@ -107,7 +107,7 @@ def test_check_build_passes_a_spec_paths_issue_with_no_owner_record(
     # no label, no policy: the owner approves it
     assert build(2) == (
         1,
-        ["#2 has no `Approved: spec` record by the owner", "#2 lacks the `approved:spec` label"],
+        ["#2 has no `Approved: spec` record by an approver", "#2 lacks the `approved:spec` label"],
     )
     changed[0] = "docs/agents/loop.md app.py\n"
     assert build(1) == (1, owners("the PR changes `app.py`, outside `spec.auto`'s `paths`"))

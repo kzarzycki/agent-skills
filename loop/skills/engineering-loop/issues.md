@@ -49,7 +49,7 @@ read as approved.
 - **Approval**, `approved:spec` and `approved:plan` on the issue: added with the owner's
   approval (SKILL.md, Approvals and proof), so adding it is how they approve, or as the
   ready state of a spec gatekeeper.md's policy covers. `approved:merge` on a PR into a
-  feature branch whose risk level asks a go is a go on its head, the owner's or the delegated approver's; into the default
+  feature branch whose risk level asks a go is a go on its head when an approver adds it; into the default
   branch only `approvals.py approve merge` gives the go, and the label is none (elsewhere the gates
   are the approval and the label means nothing).
 - **Risk**, `risk:high` on an issue or PR: the rating, saying its consequences are high (money,

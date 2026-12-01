@@ -97,7 +97,7 @@ def test_creations_are_the_live_top_level_sessions_it_made_from_one_listing_per_
     assert len(calls) == 4
 
 
-def test_a_top_level_create_labels_the_session_that_started_it(
+def test_a_create_names_the_session_that_started_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(omnigent_agent, "own_id", lambda: "lead1")
@@ -114,6 +114,6 @@ def test_a_top_level_create_labels_the_session_that_started_it(
         omnigent_agent.Omnigent, "agent", lambda self, name: {"id": name, "harness": "x"}
     )
     omnigent_agent.Omnigent().create("claude-cloud", "t", top_level=True)
-    assert calls[-1][2]["labels"]["omni.created_by"] == "lead1"
-    omnigent_agent.Omnigent().create("claude-cloud", "t2")  # a child: its parent names it
-    assert "omni.created_by" not in (calls[-1][2].get("labels") or {})
+    assert calls[-1][2]["created_by_session_id"] == "lead1"
+    omnigent_agent.Omnigent().create("claude-cloud", "t2")  # a child too: it inherits MCP services
+    assert calls[-1][2]["created_by_session_id"] == "lead1"
