@@ -98,6 +98,39 @@ def test_no_prometheus_means_no_call_and_no_panel(
         factory.collect(Og(), str, {}, 0)["prometheus"] is False
     )  # the page reads this to leave the panel out
     assert "d.prometheus === false) return h" in (SCRIPT.parent / "factory.html").read_text()
+    factory.configure(values(tmp_path, "dashboard:\n  prometheus: http://prom.invalid/api/v1/\n"))
+    monkeypatch.setattr(factory, "burn", lambda: None)
+    assert factory.collect(Og(), str, {}, 0)["prometheus"] is True
+
+
+@pytest.mark.parametrize(
+    ("text", "addr"),
+    [("", ("127.0.0.1", 8765)), ("  bind: 100.64.0.1\n  port: 9000\n", ("100.64.0.1", 9000))],
+)
+def test_the_server_listens_where_the_setup_says(
+    tmp_path: Path, factory, monkeypatch: pytest.MonkeyPatch, text: str, addr: tuple
+) -> None:
+    import types
+
+    (tmp_path / "cos-values.yml").write_text(
+        "server: https://a.invalid\ndashboard:\n  repos: {o/r: r}\n" + text
+    )
+    monkeypatch.setitem(sys.modules, "cos_page", types.ModuleType("cos_page"))
+    monkeypatch.setattr(
+        factory.threading, "Thread", lambda **_: types.SimpleNamespace(start=lambda: None)
+    )
+    seen = []
+
+    class Server:
+        def __init__(self, where: tuple, _handler: object) -> None:
+            seen.append(where)
+
+        def serve_forever(self) -> None:
+            pass
+
+    monkeypatch.setattr(factory, "ThreadingHTTPServer", Server)
+    factory.main(["--home", str(tmp_path)])
+    assert seen == [addr]
 
 
 def test_no_redact_words_leave_titles_as_they_are(tmp_path: Path, factory) -> None:
@@ -129,7 +162,7 @@ def test_configure_reads_every_dashboard_key(tmp_path: Path, factory) -> None:
     (tmp_path / "cos-values.yml").write_text(
         "server: https://agents.example.invalid/\nboard: b/board.md\n"
         "dashboard:\n  repos: {o/r: r}\n  aliases: {old: r}\n  projects: {p1: r}\n"
-        "  redact: [plan\\w*]\n  prometheus: http://prom.invalid/api/v1\n"
+        "  redact: [plan\\w*]\n  prometheus: http://prom.invalid/api/v1/\n"
     )
     factory.configure(cos_values.load(home=tmp_path))
     assert factory.LINK == "https://agents.example.invalid/c/"
@@ -139,7 +172,7 @@ def test_configure_reads_every_dashboard_key(tmp_path: Path, factory) -> None:
         {"old": "r"},
         {"p1": "r"},
     )
-    assert factory.PROM == "http://prom.invalid/api/v1"
+    assert factory.PROM == "http://prom.invalid/api/v1"  # the trailing slash is dropped
     assert factory.clean("planB ok") == "[private] ok"
     assert (
         factory.repo_of({"project_id": "p1"}) == "r"

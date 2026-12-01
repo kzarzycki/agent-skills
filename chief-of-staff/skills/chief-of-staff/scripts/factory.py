@@ -54,7 +54,8 @@ def configure(values):
     """Read the setup's `server`, `board` and `dashboard.*` values (cos-values.yml) into the module."""
     global SERVER, LINK, PROM, BOARD, REPOS, PROJECTS, ALIASES, PRIVATE
     SERVER = (values.get("server") or os.environ.get("RUNNER_SERVER_URL") or "").rstrip("/")
-    LINK, PROM, BOARD = SERVER + "/c/", values.get("dashboard.prometheus"), values.path("board")
+    PROM = (values.get("dashboard.prometheus") or "").rstrip("/") or None
+    LINK, BOARD = SERVER + "/c/", values.path("board")
     REPOS, PROJECTS, ALIASES = (
         values.get("dashboard.repos"),
         values.get("dashboard.projects"),
