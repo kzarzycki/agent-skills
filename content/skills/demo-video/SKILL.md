@@ -204,3 +204,8 @@ ffmpeg -i demo.mp4 -vf fps=1/10,scale=480:-1,tile=6x4 sheet.png
 | Retaking a beat on used state | Comments already sent, cards already answered: the take shows nothing | set up fresh state through the API per take |
 | Captions added afterwards as subtitles | They drift from the action | `caption()` at the moment it happens |
 | Popups on first visit | A "what's new" dialog in frame one | dismiss them in `prewarm` |
+| Joining with the concat demuxer (`-f concat`) | A clip at another frame rate (a 25 fps VHS tape) is dropped, with exit 0 | the `concat` filter, each input at 30 fps first (step 4) |
+| A tape that waits on output text | The text scrolls off the last line and the wait times out | wait on the prompt coming back, `/^\$\s*$/` |
+| A command that waits on a shared lock (a host gate slot, another run's lock) | The take hangs on other people's work | time each command in rehearsal; record one that finishes on its own |
+| A caption naming what isn't on screen | An item sits under "Other…", or the list shows "no sessions" | check the contact sheet against every caption, and open the submenu or pick a row with content |
+| A local page or file in the address bar | The video shows a path with a user or workspace name | serve or copy it from a neutral folder (`/tmp/<name>`) before a public post |
