@@ -58,6 +58,7 @@ HOST_NEUTRAL = (
     "CODEX_CLOUD_USAGE",
     "CODEX_CLOUD_WS",
     "CODEX_HOME",
+    "DEMO_HIDE",  # demo-video's recorder reads it: rows to hide in a take, set per take by whoever records
     "GATEKEEPER_REST_ONLY",
     "GATE_DURATIONS",
     "GATE_INCUBATING",
