@@ -29,7 +29,7 @@ def free_cores() -> int:
 
 def host_slots() -> int:
     """The host's heavy gate slot count (approvals.gate_slots), at least 1."""
-    scripts = Path(__file__).resolve().parents[1] / "engineering/skills/engineering-loop/scripts"
+    scripts = Path(__file__).resolve().parents[1] / "gatekeeper/skills/gatekeeper/scripts"
     if str(scripts) not in sys.path:
         sys.path.insert(0, str(scripts))
     import approvals

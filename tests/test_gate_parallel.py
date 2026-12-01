@@ -192,7 +192,7 @@ def test_gate_jobs_wins_over_the_slot_share(monkeypatch: pytest.MonkeyPatch) -> 
 
 
 def test_the_slot_count_is_the_one_the_gate_takes_its_slot_by() -> None:
-    sys.path.insert(0, str(ROOT / "engineering/skills/engineering-loop/scripts"))
+    sys.path.insert(0, str(ROOT / "gatekeeper/skills/gatekeeper/scripts"))
     import approvals
 
     assert gate_workers.SLOT_HELD == approvals.SLOT_HELD
