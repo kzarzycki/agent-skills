@@ -11793,7 +11793,7 @@ def supervise_registry(
             "parked": parked_before(og, sid, items, said[-1] if said else None),
             "offline": not info.get("runner_online", True),
             "due": eid.endswith(":due"),
-            "card_open": kind == "deadline" and eid.endswith(":card"),
+            "card_open": eid.endswith(":card"),
             "supervisor": notify if waits_on(parsed, lead, notify, bool(lead_ev)) else "",
             # the owner's open card on the supervisor or above it: the wait is on that answer (#2755)
             "supervisor_carded": bool(
