@@ -142,7 +142,6 @@ forge and the team's policy.
 | `land [--wait]` | every merge proof, then marks the PR ready and merges it, pinned to the head |
 | `report [--json]` | reads a verifier report as the gatekeeper does; `--json` prints its facts |
 | `batch` | the batching queue's proof for one PR in a batch (today's verb) |
-| `delegate` | the delegated approver's `approved:merge`, feature branch only (today's verb) |
 
 Exit codes, for every verb:
 
