@@ -2669,6 +2669,39 @@ def parent_gaps(
     return []
 
 
+def stale_label(node: dict[str, Any], point: str) -> str | None:
+    """When `node` carries `approved:<point>` that an approver added before the spec's or plan's last edit (and no
+    current approver record), the refusal line telling an approver to add it again; None otherwise. Used both by
+    adopting() on an issue and by proofs() on an issue's native parent."""
+    holder = spec_holder(node) if point == "spec" else headed(node, "## Plan")
+    name = f"approved:{point}"
+    if (
+        holder is None
+        or name not in names(node)
+        or current(node, point, point, versions(holder), "owner")
+    ):
+        return None
+    added = [
+        event
+        for event in events(node, "LabeledEvent")
+        if (event.get("label") or {}).get("name") == name
+    ]
+    if added:
+        if not labelled_by_person(added[-1]) or added[-1]["createdAt"] > last_change(holder):
+            return None
+    elif not any(record.get("by") == "owner" for record in records(node, point)):
+        return None
+    number = node["number"]
+    return (
+        f"#{number}: the approver's `{name}` was added before the {point}'s last edit ({version(holder)}): an"
+        " approver adds it again"
+        if "lastEditedAt" in holder
+        else f"#{number}: the approver's `{name}` can't be dated after the {point}'s last edit, since GitHub's"
+        f" REST API gives no edit time and the {point} changed at {last_change(holder)}, after it: an approver"
+        f" records it with `approve {point} {number}`, or the check runs where GraphQL answers"
+    )
+
+
 def row(issue: dict[str, Any]) -> tuple[int, str] | None:
     """The parent and the row name of the `Part of #<parent> (row <name>)` line the issue's body opens with (ROW), or
     None when it opens with none."""
@@ -3074,6 +3107,12 @@ def proofs(
             lacking := approvals(where, issue, "spec", spec_holder(issue), pull, loop)
         ):
             found += uncovered + lacking
+        elif (
+            (parent := issue.get("parent"))
+            and (line := stale_label(parent, "spec"))
+            and line not in found
+        ):
+            found.append(line)
         plan = headed(issue, "## Plan")
         if plan is not None:
             if matches(rule.get("plan", {}), labels, None):
@@ -6258,17 +6297,9 @@ def adopting(issues: list[dict[str, Any]], loop: str | None, record: bool) -> li
             ]
             if not added or not labelled_by_person(added[-1]):
                 continue
-            if added[-1]["createdAt"] <= last_change(holder):
-                if not record:
-                    continue
-                print(
-                    f"#{number}: the approver's `{name}` was added before the {point}'s last edit ({version(holder)}): an"
-                    " approver adds it again"
-                    if "lastEditedAt" in holder
-                    else f"#{number}: the approver's `{name}` can't be dated after the {point}'s last edit, since GitHub's"
-                    f" REST API gives no edit time and the {point} changed at {last_change(holder)}, after it: an approver"
-                    f" records it with `approve {point} {number}`, or the check runs where GraphQL answers"
-                )
+            if line := stale_label(issue, point):
+                if record:
+                    print(line)
                 continue
             if not record:
                 labels = [
