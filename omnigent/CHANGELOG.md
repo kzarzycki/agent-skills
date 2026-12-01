@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.13 - 2026-12-01
+
+- omnigent-agents: relays, supervisor nudges, revive lines, briefs and notifications open with `[Message from session <id>]` (`[Message from Supervisor]` when no sender session is known), so the web chat shows them as message rows instead of owner turns. The prefix is added once, the line matchers (`POSTED`, `OWN_LINES`, `agent_posted`) know it, and exact-text comparisons ignore it (#3001)
+- `omnigent_agent.py --verifier-route gemini` in a cloud VM that holds the agy login no longer refuses: it names the `cloud_verifier.py verify --harness gemini` pass to run in that VM, deciding it with `cloud_verifier.py`'s own `gemini_route()`. Without the login the refusal stays and names both fixes, `$AGY_OAUTH_JSON` and a host start (#3041).
+
 ## 0.36.12 - 2026-12-01
 
 - omnigent-agents: `wait --pr N` reads PR N in the repository of the waited session's workspace, as `start` resolves it, not the current directory's, so a lead waiting from a checkout of another repo finds the worker's report comment instead of timing out; a report link to PR N in another repository is now named on stderr instead of dropped (#3223).
