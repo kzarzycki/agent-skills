@@ -3960,6 +3960,8 @@ def test_wait_from_a_checkout_of_another_repo_reads_the_pr_of_the_session_s_work
 
     def gh(*args: str) -> str:
         calls.append(args)
+        if args[:2] == ("repo", "view"):  # gh in the current directory, as pr_slug read it
+            return slugs[Path.cwd()] + "\n"
         if args[1] == "repos/o/r/issues/7/comments":  # the unposted report, posted from here
             return "https://github.com/o/r/pull/7#issuecomment-43\n"
         assert args[1] == "repos/o/r/issues/comments/42", args
