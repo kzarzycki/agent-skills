@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.9 - 2026-12-01
+
+- engineering-loop's SKILL.md states the gatekeeper's new rule for `loop.required: false` (#3218): `check merge` exits 4 on a PR outside the loop, which the project's `loop:approvals` status maps to success, a bare `approved:spec` label is no loop trail, and a risk rule holds an outside PR until a person's `approved:merge` after the head's last push.
+
 ## 0.36.8 - 2026-12-01
 
 - engineering-loop's SKILL.md, lead.md and issues.md describe approvals as the label or the go a person writes (#3181): no `loop.owner`, `loop.delegate` or approver setting, `approved:merge` into a feature branch counts when a person added it, a bot never approves, and there is no `--by delegate` or `delegate <pr>`. A consumer deletes `owner:`/`delegate:` from its policy file in the same PR that bumps its pins.
