@@ -346,3 +346,265 @@ def test_an_issue_is_held_by_the_sessions_on_its_open_prs(tmp_path: Path, factor
     assert shaped["prs"][0]["claim"] == "claimed"
     got = {i["number"]: (i["claim"], [s["id"] for s in i["sessions"]]) for i in shaped["issues"]}
     assert got == {1: ("claimed", ["w"]), 2: ("unclaimed", [])}
+
+
+def test_limits_reads_breaker_and_usage_and_keeps_the_last_good_one(
+    factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(factory.STATE, "usage", {"cost_today": 1.0})
+    breaker = {"mode": "audit", "trips": []}
+
+    class Og:
+        def call(self, method: str, path: str) -> dict:
+            if path == "/v1/usage":
+                raise OSError("usage down")
+            return breaker
+
+    errors: dict = {}
+    assert factory.limits(Og(), errors) == {"breaker": breaker, "usage": {"cost_today": 1.0}}
+    assert errors == {"usage": "usage down"}
+
+    class Ok:
+        def call(self, method: str, path: str) -> dict:
+            return (
+                {"cost_today": 3.14159, "cost_last_7d": None, "x": 1}
+                if path == "/v1/usage"
+                else breaker
+            )
+
+    assert factory.limits(Ok(), {})["usage"] == {
+        "cost_today": 3.14,
+        "cost_last_7d": 0,
+        "cost_last_30d": 0,
+    }
+
+
+def test_each_pr_carries_its_cost(tmp_path: Path, factory, monkeypatch: pytest.MonkeyPatch) -> None:
+    factory.configure(
+        values(tmp_path, "server: https://a.invalid\ndashboard:\n  repos: {o/r: r}\n")
+    )
+    monkeypatch.setattr(factory, "collect_omnigent", lambda og, asks, now: ([], [], {}, []))
+    monkeypatch.setattr(factory, "limits", lambda og, errors: {"breaker": None, "usage": None})
+    monkeypatch.setattr(factory, "spend", lambda: {"prs": {"o/r#5": 2.5}})
+    monkeypatch.setattr(factory, "gh_repo", lambda full: "raw")
+    monkeypatch.setattr(
+        factory,
+        "shape_repo",
+        lambda full, r, by_pr, now: {"full": full, "prs": [{"number": 5}, {"number": 6}]},
+    )
+    prs = factory.collect(None, str, {}, 10**9)["repos"][0]["prs"]
+    assert [p["cost"] for p in prs] == [2.5, None]
+
+
+def test_archived_sessions_are_optional_and_only_archived_ones_count_as_ended(
+    tmp_path: Path, factory
+) -> None:
+    factory.configure(
+        values(tmp_path, "server: https://a.invalid\ndashboard:\n  repos: {o/r: r}\n")
+    )
+    live = [{"id": "a" * 32, "labels": {"omni.pr": "o/r#5"}, "title": "x", "status": "idle"}]
+    racing = {
+        "id": "b" * 32,
+        "labels": {"omni.pr": "o/r#6"},
+        "title": "y",
+        "status": "idle",
+    }  # not archived yet
+
+    class Og:
+        def __init__(self, fail: bool) -> None:
+            self.fail = fail
+
+        def call(self, method: str, path: str) -> dict:
+            if "include_archived=true" in path:
+                if self.fail:
+                    raise OSError("down")
+                return {"data": [*live, racing]}
+            return {"data": live} if path.startswith("/v1/sessions") else {"hosts": []}
+
+    rows, _, by_pr, _ = factory.collect_omnigent(Og(True), str, 0)
+    assert [r["id"] for r in rows] == ["a" * 32] and ("o/r", 6) not in by_pr
+    rows, _, by_pr, _ = factory.collect_omnigent(Og(False), str, 0)
+    assert ("o/r", 6) not in by_pr  # in neither list as archived: it shows once Omnigent lists it
+
+
+def test_an_ended_session_with_an_open_card_raises_no_card(tmp_path: Path, factory) -> None:
+    factory.configure(
+        values(tmp_path, "server: https://a.invalid\ndashboard:\n  repos: {o/r: r}\n")
+    )
+    ended = {
+        "id": "c" * 32,
+        "archived": True,
+        "labels": {},
+        "title": "z",
+        "pending_elicitations_count": 1,
+    }
+
+    class Og:
+        def call(self, method: str, path: str) -> dict:
+            if path.startswith("/v1/sessions"):
+                return {"data": [ended] if "include_archived=true" in path else []}
+            return {"hosts": []}
+
+        def info(self, sid: str) -> dict:
+            raise AssertionError("info read for an archived session")
+
+    assert factory.collect_omnigent(Og(), str, 0)[1] == []
+
+
+def test_a_session_is_never_its_own_parent(factory) -> None:
+    assert factory.up_of({"id": "a", "parent_session_id": "a"}) is None
+    assert factory.up_of({"id": "a", "labels": {"omni.created_by": "b"}}) == "b"
+
+
+def test_spend_drops_empty_events_cut_refs_and_an_unreachable_prometheus(
+    tmp_path: Path, factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+    import json
+
+    factory.configure(
+        values(tmp_path, "dashboard:\n  repos: {o/r: r}\n  prometheus: http://p.invalid/api/v1\n")
+    )
+
+    def urlopen(url: str, timeout: int) -> io.BytesIO:
+        if "omnigent_pr" in url:
+            result = [{"metric": {"omnigent_pr": "o/r#5,o/r#"}, "value": [0, "4"]}]
+        elif "circuit_breaker" in url:
+            result = [{"metric": {"action": "warn"}, "value": [0, "0.2"]}]
+        else:
+            result = []
+        return io.BytesIO(json.dumps({"data": {"result": result}}).encode())
+
+    monkeypatch.setattr(factory.urllib.request, "urlopen", urlopen)
+    s = factory.spend()
+    assert s["prs"] == {"o/r#5": 4.0} and s["events"] == []
+
+    def down(url: str, timeout: int) -> None:
+        raise OSError("refused")
+
+    monkeypatch.setattr(factory.urllib.request, "urlopen", down)
+    assert factory.spend() is None
+
+
+HARNESS = r"""
+const el = () => ({innerHTML: "", className: "", textContent: "", classList: {toggle() {}}});
+const els = {}; globalThis.document = {querySelector: s => (els[s] = els[s] || el()), addEventListener() {}};
+globalThis.localStorage = {getItem: () => null, setItem() {}}; globalThis.scrollY = 0; globalThis.scrollTo = () => {};
+globalThis.setInterval = () => {}; globalThis.fetch = () => new Promise(() => {});
+"""
+
+
+def render(data: dict) -> str:
+    import json
+    import re
+    import shutil
+
+    if not shutil.which("node"):
+        pytest.skip("node is not installed")
+    page = (SCRIPT.parent / "factory.html").read_text()
+    js = re.search(r"<script>(.*)</script>", page, re.DOTALL).group(1)
+    test = (
+        "D = "
+        + json.dumps(data)
+        + "; STAGES = D.stages; render(); process.stdout.write(document.querySelector('#app').innerHTML);"
+    )
+    done = subprocess.run(
+        ["node", "-e", HARNESS + js + test], capture_output=True, text=True, check=False
+    )
+    assert done.returncode == 0, done.stderr
+    return done.stdout
+
+
+def page_data(**k: object) -> dict:
+    return {
+        "asof": 1,
+        "github_asof": 1,
+        "stages": ["Idea", "Spec approved", "Building", "Verifying", "Queued", "Shipped"],
+        "needs": [],
+        "sessions": [],
+        "hosts": [],
+        "repos": [],
+        "errors": {},
+        "spend": None,
+        "prometheus": False,
+        "breaker": None,
+        "usage": None,
+        **k,
+    }
+
+
+def test_the_page_escapes_breaker_and_spend_strings() -> None:
+    bad = "<img src=x onerror=alert(1)>"
+    spend = {"attrs": [bad], "rows": [], "burn": [], "prs": {}, "events": [], "limits": []}
+    html = render(
+        page_data(
+            prometheus=True,
+            spend=spend,
+            usage={"cost_today": 1, "cost_last_7d": 2, "cost_last_30d": 3},
+            breaker={"mode": bad, "thresholds": {"user": {"quota_velocity_percent": bad}}},
+        )
+    )
+    assert "<img" not in html and "&lt;img" in html
+
+
+def test_the_session_tree_keeps_sessions_that_start_each_other() -> None:
+    import time
+
+    now = time.time()
+    s = lambda i, parent: {
+        "id": i,
+        "parent": parent,
+        "title": "t-" + i,
+        "link": "https://h/c/" + i,
+        "status": "idle",
+        "role": "lead",
+        "host": "h",
+        "updated": now,
+        "items": [],
+        "mine": False,
+    }
+    html = render(page_data(sessions=[s("a", "b"), s("b", "a"), s("c", "a")]))
+    assert all("t-" + i in html for i in "abc")
+
+
+@pytest.mark.parametrize(
+    ("k", "shown"),
+    [
+        ({}, False),
+        ({"usage": {"cost_today": 1, "cost_last_7d": 2, "cost_last_30d": 3}}, True),
+        ({"breaker": {"mode": "audit"}}, True),
+        ({"prometheus": True}, True),
+    ],
+)
+def test_the_spend_section_shows_when_anything_fills_it(k: dict, shown: bool) -> None:
+    assert ('id="spend"' in render(page_data(**k))) is shown
+
+
+def test_a_claim_gap_names_its_cost() -> None:
+    pr = {
+        "number": 5,
+        "title": "p",
+        "url": "https://github.com/o/r/pull/5",
+        "stage": "Building",
+        "ci": None,
+        "hold": False,
+        "draft": True,
+        "updated": None,
+        "issues": [],
+        "sessions": [],
+        "claim": "unclaimed",
+        "cost": 2.5,
+    }
+    repo = {
+        "repo": "r",
+        "full": "o/r",
+        "prs": [pr],
+        "issues": [],
+        "merged": [],
+        "completed": [],
+        "tags": [],
+        "issues_capped": False,
+    }
+    html = render(page_data(repos=[repo]))
+    gaps = html[html.index('id="gaps"') : html.index('id="backlog"')]
+    assert "unclaimed" in gaps and "$2.50" in gaps

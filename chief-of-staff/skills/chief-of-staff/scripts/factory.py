@@ -13,9 +13,11 @@ The setup's cos-values.yml names the Omnigent `server`, the `board` and the `das
 their short names, older names and Omnigent project ids that map to them, words kept off the page, Prometheus
 (optional) and the address it binds. A setup whose titles name private repos keeps the default 127.0.0.1.
 
-Sources, each read-only: the Omnigent API (sessions, hosts, question cards) every 60 s; GitHub GraphQL
+Sources, each read-only: the Omnigent API (live sessions, the newest 1,000 with archived ones, hosts, question
+cards, the circuit breaker's status, usage totals) every 60 s; GitHub GraphQL
 (issues, PRs, checks, tags of dashboard.repos; about 12 points a repo) every 5 min while someone has the page open, hourly
-otherwise; Prometheus (token burn, when dashboard.prometheus is set) every 60 s; board.md's "Needs the owner" on each pass.
+otherwise; Prometheus (Omnigent's spend by attribute and per PR, burn rate, breaker events and rate limits, when
+dashboard.prometheus is set) every 60 s; board.md's "Needs the owner" on each pass.
 """
 
 import datetime as dt
@@ -497,7 +499,7 @@ def collect_omnigent(og, asks, now):
             "cards": s.get("pending_elicitations_count") or 0,
             "model": None,
         }
-        if row["status"] == "running" or row["cards"]:
+        if row["status"] == "running" or (row["cards"] and row["status"] != "archived"):
             try:
                 d = og.info(s["id"])
                 row["model"] = d.get("llm_model") or d.get("model_override")
@@ -546,9 +548,9 @@ def teams(sessions, rows):
         "title": r["title"],
     }
     out = {}
-    for lead in set(row) | set(
-        under
-    ):  # an archived lead is not in rows, but its live workers still are
+    for lead in (
+        set(row) | set(under)
+    ):  # a lead older than the archived sessions read is not in rows, but its live workers still are
         team = (
             [pick(row[lead], "lead" if row[lead]["role"] == "other" else None)]
             if lead in row
@@ -639,15 +641,15 @@ def spend():
             ),
             (
                 "top_session_usd_min",
-                'omnigent_burn_rate_cost_per_minute_USD_per_min{scope="session"}',
+                'max by (omnigent_harness)(omnigent_burn_rate_cost_per_minute_USD_per_min{scope="session"})',
             ),
         ):
             for m, v in prom(expr):
                 burn.setdefault(m.get("omnigent_harness", "?"), {})[key] = round(v, 4)
         prs = {}
-        for m, v in prom("sum by (omnigent_pr)(increase(omnigent_usage_cost_USD_total[7d]))"):
-            # ponytail: a session on several PRs splits its cost evenly; Omnigent truncates long lists, whose
-            # cut-off last ref is dropped
+        for m, v in prom("sum by (omnigent_pr)(increase(omnigent_usage_cost_USD_total[7d])) > 0"):
+            # ponytail: a session on several PRs splits its cost evenly, and Omnigent truncates long lists, whose
+            # cut-off last ref is dropped; exact per-PR cost needs Omnigent to emit one series per PR
             refs = [x for x in m.get("omnigent_pr", "").split(",") if REF.match(x)]
             for ref in refs:
                 ref = ALIASES.get(ref.split("#")[0], ref.split("#")[0]) + "#" + ref.split("#")[1]
@@ -687,16 +689,24 @@ def spend():
     }
 
 
-def limits(og):
+def limits(og, errors):
     """The circuit breaker's mode, thresholds, trips and snoozes, and today's, 7 days' and 30 days' cost, from
-    Omnigent itself."""
-    usage = og.call("GET", "/v1/usage")
-    return {
-        "breaker": og.call("GET", "/v1/circuit-breaker/status"),
-        "usage": {
-            k: round(usage.get(k) or 0, 2) for k in ("cost_today", "cost_last_7d", "cost_last_30d")
-        },
-    }
+    Omnigent itself. Each keeps its last good value, with its error shown, when its call fails."""
+    out = {}
+    for key, path in (("breaker", "/v1/circuit-breaker/status"), ("usage", "/v1/usage")):
+        try:
+            got = og.call("GET", path)
+            out[key] = (
+                {
+                    k: round(got.get(k) or 0, 2)
+                    for k in ("cost_today", "cost_last_7d", "cost_last_30d")
+                }
+                if key == "usage"
+                else got
+            )
+        except Exception as e:  # noqa: BLE001 — the rest of the page does not wait on either
+            errors[key], out[key] = clean(str(e), 200), STATE.get(key)
+    return out
 
 
 # ---- the loop ----------------------------------------------------------------------------------------------
@@ -715,10 +725,7 @@ def collect(og, asks, gh_cache, now):
         sessions, hosts = STATE.get("sessions", []), STATE.get("hosts", [])
         cards, by_pr = [n for n in STATE.get("needs", []) if n["source"] == "inbox"], LAST_BY_PR[0]
     LAST_BY_PR[0] = by_pr
-    try:
-        guard = limits(og)
-    except Exception as e:  # noqa: BLE001 — the rest of the page does not wait on the breaker
-        errors["breaker"], guard = clean(str(e), 200), {"breaker": None, "usage": None}
+    guard = limits(og, errors)
     due = now - gh_cache.get("at", 0) >= (GH_FAST if now - LAST_VIEW[0] < VIEWED else GH_SLOW)
     if due:  # stamped even when a repo fails: a failing repo is retried on the normal cadence, not every pass
         gh_cache["at"], gh_cache["errors"] = now, {}
