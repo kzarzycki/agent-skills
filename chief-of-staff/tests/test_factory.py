@@ -445,8 +445,8 @@ def test_an_ended_session_with_an_open_card_raises_no_card(tmp_path: Path, facto
                 return {"data": [ended] if "include_archived=true" in path else []}
             return {"hosts": []}
 
-        def info(self, sid: str) -> dict:
-            raise AssertionError("info read for an archived session")
+        def info(self, sid: str) -> dict:  # an ended session's card would show if it were read
+            return {"pending_elicitations": [{"q": "deploy?"}]}
 
     assert factory.collect_omnigent(Og(), str, 0)[1] == []
 
