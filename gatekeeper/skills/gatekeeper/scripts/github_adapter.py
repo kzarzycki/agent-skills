@@ -1162,7 +1162,7 @@ def read_required(base: str) -> Required:
         ".protection.required_status_checks.contexts // [] | .[]",
     )
     # one context per line: a called workflow's check is `<caller job> / <called job>`, spaces and all (#3246)
-    lines = [line for line in rulesets.splitlines() + protection.splitlines() if line]
+    lines = rulesets.splitlines() + protection.splitlines()
     queue = [line for line in lines if line.startswith(":merge_queue")]
     found = Required(set(lines) - set(queue))
     if queue:
