@@ -42,7 +42,9 @@ def denied(text: str) -> None:
 WRITE = {"admin", "maintain", "write"}
 
 
-NOTE = "id url author { login } body createdAt lastEditedAt isMinimized viewerCanMinimize"
+NOTE = (
+    "id url author { __typename login } body createdAt lastEditedAt isMinimized viewerCanMinimize"
+)
 
 
 SPECCED = f"number state body createdAt lastEditedAt labels(first: 50) {{ nodes {{ name }} }} comments(last: 100) {{ totalCount nodes {{ {NOTE} }} }}"
@@ -71,7 +73,7 @@ PULL = f"""id number url title isCrossRepository author {{ __typename login }} {
   {THREADS}
   authored: commits(first: 100) {{ totalCount nodes {{ commit {{ author {{ user {{ login }} }} committer {{ user {{ login }} }} }} }} }}
   timelineItems(last: 100, itemTypes: [LABELED_EVENT, READY_FOR_REVIEW_EVENT]) {{ nodes {{ __typename
-    ... on LabeledEvent {{ createdAt label {{ name }} }} ... on ReadyForReviewEvent {{ createdAt }} }} }}
+    ... on LabeledEvent {{ createdAt actor {{ __typename login }} label {{ name }} }} ... on ReadyForReviewEvent {{ createdAt }} }} }}
   mergeQueueEntry {{ state position headCommit {{ committedDate checkSuites {{ totalCount }} }} }}
   removals: timelineItems(last: 50, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) {{ nodes {{
     ... on RemovedFromMergeQueueEvent {{ reason createdAt beforeCommit {{ oid }} }} }} }}
