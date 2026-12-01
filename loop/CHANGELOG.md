@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.7 - 2026-12-01
+
+- lead: under Omnigent, a lead records the issue it takes, and later its PR, in its own session's `inherit.work_items` label with `omni.role=lead`. Omnigent copies `inherit.*` labels to the sessions it starts, so its workers and verifiers show on the issue in the Factory Dashboard. A cloud lead starts its worker with `labels={"omni.role": "worker"}` (#3226).
+
 ## 0.36.6 - 2026-11-30
 
 - No changes in this package; bumped in lockstep.
