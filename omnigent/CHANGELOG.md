@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.14 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.13 - 2026-12-01
 
 - omnigent-agents: relays, supervisor nudges, revive lines, briefs and notifications open with `[Message from session <id>]` (`[Message from Supervisor]` when no sender session is known), so the web chat shows them as message rows instead of owner turns. The prefix is added once, the line matchers (`POSTED`, `OWN_LINES`, `agent_posted`) know it, and exact-text comparisons ignore it (#3001)
