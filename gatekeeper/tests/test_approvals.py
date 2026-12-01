@@ -5603,7 +5603,7 @@ def test_a_loop_pr_with_a_review_and_no_spec_record_fails_where_required_is_fals
     assert any("approved:spec" in line or "Approved: spec" in line for line in lines), lines
 
 
-HELD = (
+OUTSIDE_HELD = (
     "PR #7 is outside the loop, but {}, so it waits for `approved:merge`, added by a person after"
     " its head's last push"
 )
@@ -5619,7 +5619,7 @@ def test_an_outside_pr_on_a_risk_rule_waits_for_a_persons_merge_label_after_its_
     mine["reviews"]["nodes"] = []
     mine["closingIssuesReferences"]["nodes"] = [specced(1, "kind:bug", "approved:spec")]
     mine["files"]["nodes"] = [{"path": ".github/ci.yml"}]
-    paths = HELD.format("it matches a risk rule (path `.github/**`)")
+    paths = OUTSIDE_HELD.format("it matches a risk rule (path `.github/**`)")
     assert gate(capsys, "check", "merge", "7") == (1, [OUTSIDE, paths])
     # added after the push (PUSHED, LABELED) by an account GitHub doesn't name, as in owner_waits
     mine["labels"]["nodes"].append({"name": "approved:merge"})
@@ -5657,7 +5657,7 @@ def test_an_outside_pr_on_a_risk_rule_waits_for_a_persons_merge_label_after_its_
     mine["timelineItems"]["nodes"] = []
     assert gate(capsys, "check", "merge", "7") == (
         1,
-        [OUTSIDE, HELD.format("`risk:high` is on PR #7")],
+        [OUTSIDE, OUTSIDE_HELD.format("`risk:high` is on PR #7")],
     )
 
 
