@@ -212,9 +212,7 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
    and loop.md's `## Verifier brief` (the project's own lines, such as host load rules)
    appended; it refuses a proof log whose first line isn't the head. It first checks that the head merges cleanly into the PR's own base (`git merge-tree --write-tree origin/<base> <head>`, after fetching both): a head that conflicts exits 1 naming the conflicted files and writes no brief, since CI doesn't run and `land` skips it, so merge the base in first, and one pass covers the fix and the merge; `--allow-conflict` writes the brief anyway, for a pass meant to review the conflicting head. The report path matters:
    outside its workspace a Codex child's sandbox refuses the write and a Claude Code child is
-   prompted for a read (denied in auto mode), which nobody answers. Its model: SKILL.md, Models, in the verifier's family, and the brief names that tier so the verdict's `Verifier:` line carries it. A lower-tier
-   verdict that says `Risk: high`, even a satisfied one, calls for a default-tier pass on the head before landing,
-   and `check merge` refuses the change until one is posted. Name the family that wrote the diff when the backend takes it
+   prompted for a read (denied in auto mode), which nobody answers. Its model: SKILL.md, Models. Name the family that wrote the diff when the backend takes it
    (Omnigent: `--author`, plus `--same-family` when the verifier shares it), and keep the
    brief silent about it (SKILL.md, Independent verification). When the change has something to see, first
    bring your instance up on that head from the verifier's worktree (loop.md § Proof on a branch),
@@ -242,22 +240,21 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
    **Verifier route.** Verifier routes and their availability come from the environment, never from repo policy:
    `${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host` lists `verifier_routes` in order (default `codex, gemini, claude`)
    and any routes switched off in `verifier_routes_off`, so switching a family off or on is a host config edit, not a PR.
-   Without `verifier_routes` there, the launcher still reads the setup's values file `verifier:` block (`route`, `model`,
-   `fallback`: the setup's `cos_values.py` checks it; `$COS_VALUES` names the file), and `--verifier-route` and
+   Without `verifier_routes` there, the launcher reads agents.yml's `verifier.route` and `verifier.fallback`
+   (omnigent-agents' SKILL.md, Model and effort), and `--verifier-route` and
    `$OMNIGENT_VERIFIER_ROUTE` override the choice for one start. When a route refuses a start (or fails a turn) for a usage
    limit or login problem, the launcher records it unavailable in `${XDG_CACHE_HOME:-~/.cache}/engineering-loop/verifier-routes.json`
    until the provider's reset time where given, skips off and unavailable routes on the next verifier start, and uses the
    route again automatically after that time. Each verifier start writes its `Routes:` record beside the report
    (`<report>.routes`), which `record verdict` carries into the posted review:
-   `gemini` runs agy's Gemini (experimental) on a `--host` that has agy logged in, in bypass mode (a lead in a cloud VM can't start it, since the VM has no Omnigent server route: it asks its coordinator to start the Gemini verifier, and `start` refuses at once from the cloud), with the setting's model, else one
+   `gemini` runs agy's Gemini (experimental) on a `--host` that has agy logged in, in bypass mode (a lead in a cloud VM can't start it, since the VM has no Omnigent server route: it asks its coordinator to start the Gemini verifier, and `start` refuses at once from the cloud), with agents.yml's verifier model, else one
    from that host's `agy models` (verifier.md's `Verifier:` line names it as
    `agy/<model>/<effort>`), and the PR body's review line says "verifier ran on Gemini (experimental
    fallback)"; where the worker is a claude-cloud VM, try `cloud_verifier.py verify --harness gemini` in it first
    (SKILL.md, Gemini verifier in the worker's VM): exit 5 means no agy login there (or a host worker), so start
    the host route above; the VM runs the same `agy`, so use an id the host's `agy models` lists; `claude`, only when other-family routes are off or unavailable, starts a fresh Claude session with no
    author context, the report labelled `Verifier: claude,
-   same-family, pass <n>` and the PR body's review line "same-family verifier". A satisfied Gemini fallback verdict lands a change of any risk the way a Codex one does: `check merge` reads
-   its family as no tier, and refuses only a `mid` or `small` Codex tier on a high-risk change. A same-family verdict lands under gatekeeper.md's `verifier.same_family` (default `never`, `low`, `high`, or `when_unavailable`, which lands at any risk level only when the verdict's `Routes:` record shows every other-family route off or unavailable at verifier start), and `check merge` names the setting or the available route when it refuses. agy on another host takes the brief
+   same-family, pass <n>` and the PR body's review line "same-family verifier". A satisfied Gemini fallback verdict lands a change of any risk the way a Codex one does: A same-family verdict lands under gatekeeper.md's `verifier.same_family` (default `never`, `low`, `high`, or `when_unavailable`, which lands at any risk level only when the verdict's `Routes:` record shows every other-family route off or unavailable at verifier start), and `check merge` names the setting or the available route when it refuses. agy on another host takes the brief
    as a file there (backends/omnigent.md, Antigravity). Triage every finding (SKILL.md) and hand the fixes to a worker,
    or make them yourself (`worker.md`, Trail), and
    the fix round runs the PR's affected tests only (worker.md, Gates and push). A correctness finding's fix
@@ -608,7 +605,7 @@ on (SKILL.md, The cap).
    doesn't show it under `builtins`. Set `placement: same_host`, which makes a sibling in your
    family. Set `permission_mode: auto`: the server refuses an approval-skipping mode for a
    session another session creates, and `auto` runs edits and Bash with no prompt. Set
-   `model` to the worker tier (the call fails without one). Set `labels` to `{"omni.role": "worker"}`, so
+   `model` to the worker's from agents.yml (the call fails without one). Set `labels` to `{"omni.role": "worker"}`, so
    the dashboard and `AGENT_ROLE` know its role. The child gets the agent's default
    cloud environment, since no MCP call pins one. Give each child a title unique to its PR and
    role, and record it in `## Lead state` (5). Finish a child with

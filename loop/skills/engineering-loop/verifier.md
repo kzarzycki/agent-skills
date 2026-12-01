@@ -232,13 +232,10 @@ gate reads):
   pass 2` when you are the model family that wrote the diff. Give your signature as the family: what omnigent-agents'
   `scripts/omnigent_agent.py signature` prints in your session, else the `AGENT_SIGNATURE=` line atop your brief
   (`<harness>/<model>/<effort>`, `?` for any part you can't know): `Verifier: codex/terra-6.1/med, pass 5`.
-  When your brief names your tier (`mid` or `small`, loop.md's `Verifier model:` line), write it after the
-  signature, `Verifier: codex/terra-6.1/med mid, pass 1`: `check merge` refuses a high-risk change whose newest
-  verdict names a lower tier, and reads a line without one as the default tier.
   Text after the pass number is a qualifier the posted review's first line carries, such as
   `Verifier: claude, same-family, pass 2 (merge of main)`.
   A Gemini pass through agy gives its signature, `Verifier: agy/gemini-4-hydrogen-medium/?, pass 1`, and a
-  same-family one `Verifier: claude, same-family, pass 1`: `check merge` reads either as the default tier. A Gemini one
+  same-family one `Verifier: claude, same-family, pass 1`. A Gemini one
   lands a high-risk change too; a same-family one lands under gatekeeper.md's `verifier.same_family` (default `never`,
   `low`, `high`, or `when_unavailable`, where the verdict's `Routes:` record from `<report>.routes` must show every
   other-family route off or unavailable at verifier start).
