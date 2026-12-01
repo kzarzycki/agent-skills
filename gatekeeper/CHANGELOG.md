@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.10 - 2026-12-01
+
+- gatekeeper: a required check whose name holds spaces, such as a called workflow's `loop / check`, is read as one check, so `loop:approvals merge` no longer waits on `loop` and `/` (#3246).
+
 ## 0.36.9 - 2026-12-01
 
 - **Breaking for `loop.required: false`: a PR outside the loop exits 4 at `check merge` (#3218).** A person's PR with no loop trail now exits 4, not 1, so it can pass a required `loop:approvals` status; `land` still refuses it. A consumer repo's `ci:approvals` task (or whatever posts `loop:approvals` from `check merge`) must map exit 4 to `success` and keep 1 as `failure`, in the same PR that bumps its pins: left as it is, every person's PR reads 4 as a failure, as it read 1 before. Repos with the default `required: true` see no change.
