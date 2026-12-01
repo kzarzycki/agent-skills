@@ -1161,8 +1161,10 @@ def read_required(base: str) -> Required:
         "--jq",
         ".protection.required_status_checks.contexts // [] | .[]",
     )
-    queue = [word for word in rulesets.split() if word.startswith(":merge_queue")]
-    found = Required(set((rulesets + protection).split()) - set(queue))
+    # one context per line: a called workflow's check is `<caller job> / <called job>`, spaces and all (#3246)
+    lines = [line for line in rulesets.splitlines() + protection.splitlines() if line]
+    queue = [line for line in lines if line.startswith(":merge_queue")]
+    found = Required(set(lines) - set(queue))
     if queue:
         found.queue = queue[0].rpartition(":")[2]
     return found
