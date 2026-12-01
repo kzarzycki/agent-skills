@@ -5,6 +5,18 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.15 - 2026-12-01
+
+- `check merge`'s second risk line names only the sources that gave a rating (the label, the verdict or both), and conflicting labels with no verdict no longer "disagree" with a verdict (#2962).
+
+## 0.36.14 - 2026-12-01
+
+- gatekeeper: `check merge` reports a verifier pass with no blocker or major whose only unrun items are `Not run: <step>, owner action: <what>` lines as `waits for the owner: <each action>` (exit 3), not `not satisfied`; `approvals.py verdict` posts a report's `Not run:` lines in the review's visible block so the gate can read them; the lead posts one owner card listing the actions (#994).
+
+## 0.36.13 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.12 - 2026-12-01
 
 - No changes in this package; bumped in lockstep.

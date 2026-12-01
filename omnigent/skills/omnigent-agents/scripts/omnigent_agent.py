@@ -565,38 +565,93 @@ def agy_quota_state() -> dict:
     return state if isinstance(state, dict) else {}
 
 
-def record_agy_quota(reset: float, key: str | None = None) -> None:
-    """Record that Antigravity's quota is out until ``reset``, never lowering an earlier, later reset, and the banner's
-    Error ID ``key`` as seen, so the same banner left in a pane later is no new quota-out."""
-    state = agy_quota_state()
-    seen = state.get("seen") if isinstance(state.get("seen"), dict) else {}
-    if key:
-        seen[key] = reset
+# agy's two quota buckets run out separately: its Gemini models and the partner models it also serves (#3038).
+AGY_GROUPS = ("gemini", "partner")
+AGY_QUOTA_MODEL = re.compile(
+    r"\bIndividual quota reached for\s+([A-Za-z0-9][\w.\-/]*)", re.IGNORECASE
+)
+
+
+def agy_quota_group(text: str) -> str:
+    """The model group an Antigravity quota banner is for: ``partner`` when it names a model that is not a Gemini
+    one, else ``gemini`` (a banner naming no model is the Gemini bucket's, the one a verifier start spends)."""
+    named = AGY_QUOTA_MODEL.search(text)
+    return "partner" if named and not named[1].lower().startswith("gemini") else "gemini"
+
+
+def agy_quota_untils(state: dict) -> dict[str, float]:
+    """The reset of each model group in a recorded ``state``; a record from before the groups, one ``until``
+    number, is the Gemini group's."""
+    until = state.get("until")
+    if isinstance(until, dict):
+        found: dict[str, float] = {}
+        for group, value in until.items():
+            try:
+                found[str(group)] = float(value)
+            except (TypeError, ValueError):
+                continue
+        return found
     try:
-        until = max(float(state.get("until", 0.0)), reset)
+        return {"gemini": float(until)} if until else {}
     except (TypeError, ValueError):
-        until = reset
+        return {}
+
+
+def write_agy_quota(untils: dict[str, float], seen: dict) -> None:
     path = agy_quota_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"until": until, "seen": seen}))
+        path.write_text(json.dumps({"until": untils, "seen": seen}))
     except OSError:
         pass  # the failed turn still names the reset; only the start's refusal is lost
 
 
-def agy_quota_until(now: float) -> float | None:
-    """The reset instant of a recorded quota-out still in force at ``now``, else None."""
-    try:
-        until = float(agy_quota_state().get("until", 0.0))
-    except (TypeError, ValueError):
-        return None
+def record_agy_quota(reset: float, key: str | None = None, group: str = "gemini") -> None:
+    """Record that Antigravity's quota of model ``group`` is out until ``reset``, never lowering an earlier, later
+    reset, and the banner's Error ID ``key`` as seen, so the same banner left in a pane later is no new quota-out."""
+    state = agy_quota_state()
+    seen = state.get("seen") if isinstance(state.get("seen"), dict) else {}
+    if key:
+        seen[key] = reset
+    untils = agy_quota_untils(state)
+    untils[group] = max(untils.get(group, 0.0), reset)
+    write_agy_quota(untils, seen)
+
+
+def clear_agy_quota() -> None:
+    """Set every group's reset to 0 and keep ``seen``, so a banner still on an open pane is not counted again."""
+    state = agy_quota_state()
+    seen = state.get("seen") if isinstance(state.get("seen"), dict) else {}
+    write_agy_quota({group: 0.0 for group in {*AGY_GROUPS, *agy_quota_untils(state)}}, seen)
+
+
+def agy_quota_until(now: float, group: str = "gemini") -> float | None:
+    """The reset instant of a recorded quota-out of model ``group`` still in force at ``now``, else None: a Gemini
+    start reads the Gemini group only."""
+    until = agy_quota_untils(agy_quota_state()).get(group, 0.0)
     return until if until > now else None
+
+
+def agy_quota_show() -> str:
+    """One line per model group with a recorded reset: the group and its ``until`` (UTC), or ``none``."""
+    untils = agy_quota_untils(agy_quota_state())
+    now = time.time()
+    lines = []
+    for group in sorted({*AGY_GROUPS, *untils}):
+        until = untils.get(group, 0.0)
+        shown = (
+            f"{datetime.fromtimestamp(until, timezone.utc):%Y-%m-%d %H:%MZ}"
+            if until > now
+            else "none"
+        )
+        lines.append(f"{group}: until {shown}")
+    return "\n".join(lines)
 
 
 def agy_banner(
     text: str, now: float, need_id: bool = False, baseline: frozenset[str] | set[str] = frozenset()
-) -> tuple[float, str, str | None] | None:
-    """The newest fresh Antigravity quota banner in ``text`` as (reset instant, printed duration, Error ID), else None.
+) -> tuple[float, str, str | None, str] | None:
+    """The newest fresh Antigravity quota banner in ``text`` as (reset instant, printed duration, Error ID, model group), else None.
     Each banner is the text from its ``Individual quota reached`` to the next one. One whose Error ID was recorded
     keeps its first reset and counts only while that is ahead (an old one left in scrollback is none). One whose ID is
     in ``baseline`` (the pane's IDs when the wait attached) is older than this wait, and none: a pane holds no
@@ -619,15 +674,15 @@ def agy_banner(
             except (TypeError, ValueError):
                 continue
             if first > now:
-                return first, found[1], key
+                return first, found[1], key, agy_quota_group(block)
             continue
         if key and key in baseline:
             continue
-        return found[0], found[1], key
+        return found[0], found[1], key, agy_quota_group(block)
     return None
 
 
-def agy_quota_banner(info: dict, items: list[dict]) -> tuple[float, str, str | None] | None:
+def agy_quota_banner(info: dict, items: list[dict]) -> tuple[float, str, str | None, str] | None:
     """The quota banner the harness reported since the last user message, else None: an agy session's non-assistant
     items only (an error), since an assistant that quotes the banner has said nothing of its own quota, and
     another harness's session never has one."""
@@ -676,9 +731,9 @@ def agy_pane(sid: str) -> str:
         return ""
 
 
-def agy_quota_failure(sid: str, banner: tuple[float, str, str | None]) -> Fail:
+def agy_quota_failure(sid: str, banner: tuple[float, str, str | None, str]) -> Fail:
     """Record the quota-out ``banner`` and the failure of session ``sid`` naming its reset time."""
-    record_agy_quota(banner[0], banner[2])
+    record_agy_quota(banner[0], banner[2], banner[3])
     return Fail(
         f"session {sid} ended: Antigravity's quota is out (resets in {banner[1]}, at"
         f" {datetime.fromtimestamp(banner[0], timezone.utc):%Y-%m-%d %H:%MZ}); start the verifier on"
@@ -696,7 +751,7 @@ AGY_NOTED: set[str] = set()
 
 def agy_silent_banner(
     sid: str, info: dict, items: list[dict], baseline: set[str] | None = None
-) -> tuple[float, str, str | None] | None:
+) -> tuple[float, str, str | None, str] | None:
     """The quota banner that appeared in the pane of an agy session that has said nothing since its brief,
     ``AGY_SILENT_SECONDS`` on: the banner never reaches its history, so the history alone reads as a stall or an
     endless turn. Read only through ``$OMNIGENT_AGY_PANE_CMD``; with none set the session's silence is said once on
@@ -14719,6 +14774,12 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         "signature", description="print <harness>/<model>/<effort> of the session this runs in"
     )
     p = sub.add_parser(
+        "agy-quota",
+        description="the recorded Antigravity quota-out, kept per model group (gemini, partner): show it, or clear it"
+        " after a plan upgrade so a gemini start is no longer refused",
+    )
+    p.add_argument("action", choices=["show", "clear"])
+    p = sub.add_parser(
         "brief",
         description="print, reading no server, the body of the first message start would send a"
         " child: its preamble and the brief, without the signature, lock and title lines start adds"
@@ -15110,6 +15171,11 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             return 0
         if args.cmd == "ssh":
             return ssh_step(args.host, args.why, args.command, args.server)
+        if args.cmd == "agy-quota":
+            if args.action == "clear":
+                clear_agy_quota()
+            print(agy_quota_show())
+            return 0
         if args.cmd == "signature":
             try:  # outside a session, or no server: the harness's files alone
                 session = Omnigent(args.server or "").info(own) if (own := own_id()) else None

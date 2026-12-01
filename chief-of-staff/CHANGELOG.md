@@ -5,6 +5,18 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.15 - 2026-12-01
+
+- Factory Dashboard: claimed, orphaned or unclaimed on every in-flight PR and story with a *Claim gaps* list, a *Session tree*, and *Spend and limits* (Omnigent spend, circuit breaker status and events, burn rate per harness, spend by harness, model, host, project or role, cost per PR) (#3295)
+
+## 0.36.14 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.13 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.12 - 2026-12-01
 
 - No changes in this package; bumped in lockstep.
