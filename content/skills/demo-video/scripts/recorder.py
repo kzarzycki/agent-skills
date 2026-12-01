@@ -556,7 +556,10 @@ def keep_only(state, domains):
 def copy_auth(out, domains, cdp):
     """Copy the cookies and local storage of `domains` from the browser whose CDP endpoint is `cdp`."""
     with sync_playwright() as p:
-        st = keep_only(p.chromium.connect_over_cdp(cdp).contexts[0].storage_state(), domains)
+        b = p.chromium.connect_over_cdp(cdp)
+        st = keep_only(b.contexts[0].storage_state(), domains)
+        # Cloudflare binds its clearance cookie to the browser's user agent; the take reuses it.
+        st["userAgent"] = b.new_browser_cdp_session().send("Browser.getVersion")["userAgent"]
     with os.fdopen(os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
         os.fchmod(f.fileno(), 0o600)
         json.dump(st, f)
@@ -576,9 +579,18 @@ def main():
     spec.loader.exec_module(mod)
     fn = getattr(mod, "run_" + scenario, None) or globals()["run_" + scenario]
     with sync_playwright() as p:
-        b = p.chromium.launch()
+        # Sites behind Cloudflare (claude.ai) answer a headless browser with "Just a moment...".
+        # The cookie source's user agent keeps its clearance cookie valid; no automation flag either.
+        state = json.load(open(auth))
+        ua = state.pop("userAgent", None)
+        b = p.chromium.launch(args=["--disable-blink-features=AutomationControlled"])
+        if not ua:
+            probe = b.new_page()
+            ua = probe.evaluate("navigator.userAgent").replace("HeadlessChrome", "Chrome")
+            probe.close()
         ctx = b.new_context(
-            storage_state=auth,
+            storage_state=state,
+            user_agent=ua,
             viewport={"width": VW, "height": VH},
             device_scale_factor=S,
             color_scheme="light",
@@ -586,7 +598,7 @@ def main():
         hide_rows(ctx)
         if hasattr(mod, "prewarm"):
             mod.prewarm(ctx)
-        r = Recorder(ctx, out, auth, kw.pop("base", getattr(mod, "BASE", "")))
+        r = Recorder(ctx, out, state, kw.pop("base", getattr(mod, "BASE", "")))
         r.scenarios = mod
         try:
             fn(r, **kw)
