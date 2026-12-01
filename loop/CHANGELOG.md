@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.17 - 2026-12-01
+
+- Record the design rule that choices which change often (models, effort, routes, hosts, budgets) live in YAML config, not in skills, in AGENTS.md and engineering-loop's Rules (#2993)
+
 ## 0.36.16 - 2026-12-01
 
 - No changes in this package; bumped in lockstep.
