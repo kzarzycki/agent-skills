@@ -5536,7 +5536,16 @@ def test_a_pr_with_no_loop_trail_is_outside_the_loop_where_required_is_false(
 
 @pytest.mark.parametrize(
     "trail",
-    ["review", "spec-record", "plan-record", "claim", "handover", "pr-loop-label", "issue-loop-label", "revert"],
+    [
+        "review",
+        "spec-record",
+        "plan-record",
+        "claim",
+        "handover",
+        "pr-loop-label",
+        "issue-loop-label",
+        "revert",
+    ],
 )
 def test_any_loop_trail_keeps_the_pr_in_the_loop(landing: dict[str, Any], trail: str) -> None:
     mine = landing["pull"]
@@ -5562,7 +5571,9 @@ def test_any_loop_trail_keeps_the_pr_in_the_loop(landing: dict[str, Any], trail:
 def test_a_claim_a_bot_wrote_is_no_trail(landing: dict[str, Any]) -> None:
     mine = landing["pull"]
     mine["reviews"]["nodes"] = []
-    claimed = note("Assigned: @worker\n\nBy: loop", author={"__typename": "Bot", "login": "dependabot"})
+    claimed = note(
+        "Assigned: @worker\n\nBy: loop", author={"__typename": "Bot", "login": "dependabot"}
+    )
     mine["closingIssuesReferences"]["nodes"] = [issue(1, "kind:bug", comments=(claimed,))]
     assert approvals.outside(mine, OPTED) == OUTSIDE
 
@@ -5613,26 +5624,41 @@ def test_an_outside_pr_on_a_risk_rule_waits_for_a_persons_merge_label_after_its_
     # added after the push (PUSHED, LABELED) by an account GitHub doesn't name, as in owner_waits
     mine["labels"]["nodes"].append({"name": "approved:merge"})
     event = {"createdAt": LABELED, "label": {"name": "approved:merge"}}
-    mine["timelineItems"]["nodes"] = [{**event, "actor": {"__typename": "User", "login": "octocat"}}]
+    mine["timelineItems"]["nodes"] = [
+        {**event, "actor": {"__typename": "User", "login": "octocat"}}
+    ]
     assert gate(capsys, "check", "merge", "7") == (approvals.OUTSIDE, [OUTSIDE])
     # a later push voids it by time
     with monkeypatch.context() as later:
         later.setattr(approvals, "head_pushed", lambda _pull: "2026-10-01T12:00:00Z")
         assert gate(capsys, "check", "merge", "7") == (
             1,
-            [OUTSIDE, paths, "PR #7: `approved:merge` was added before the head was pushed: an approver adds it again"],
+            [
+                OUTSIDE,
+                paths,
+                "PR #7: `approved:merge` was added before the head was pushed: an approver adds it again",
+            ],
         )
     # a bot's label approves nothing
-    mine["timelineItems"]["nodes"] = [{**event, "actor": {"__typename": "Bot", "login": "dependabot"}}]
+    mine["timelineItems"]["nodes"] = [
+        {**event, "actor": {"__typename": "Bot", "login": "dependabot"}}
+    ]
     assert gate(capsys, "check", "merge", "7") == (
         1,
-        [OUTSIDE, paths, "PR #7: `approved:merge` was added by dependabot, a bot, which approves nothing: a person adds it"],
+        [
+            OUTSIDE,
+            paths,
+            "PR #7: `approved:merge` was added by dependabot, a bot, which approves nothing: a person adds it",
+        ],
     )
     # `risk:high` holds a PR off every risk path the same way
     mine["files"]["nodes"] = [{"path": "app.py"}]
     mine["labels"]["nodes"] = [{"name": "risk:high"}]
     mine["timelineItems"]["nodes"] = []
-    assert gate(capsys, "check", "merge", "7") == (1, [OUTSIDE, HELD.format("`risk:high` is on PR #7")])
+    assert gate(capsys, "check", "merge", "7") == (
+        1,
+        [OUTSIDE, HELD.format("`risk:high` is on PR #7")],
+    )
 
 
 def test_an_exempt_bot_pr_keeps_its_trail() -> None:
