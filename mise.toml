@@ -65,7 +65,6 @@ if [ "$mode" = frozen ]; then
   # files outside them, and ignored ones inside, stay as they were (#3230).
   trap 'status=$?
     if [ "$status" != 0 ]; then
-      watched git reset -q
       watched git diff --name-only -z HEAD | xargs -0 -r git checkout HEAD --
       watched git clean -fdq
       echo "agent-sync --frozen failed: the agent configuration is back at HEAD" >&2
