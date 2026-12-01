@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.19 - 2026-12-01
+
+- engineering-loop: `cloud_verifier.py`'s repeat-Codex-pass guard (`verify` and `thread`) counts only a real verifier pass, by gatekeeper's `verifier_pass.py`: a review that only quotes or discusses an earlier verdict, or one from an account without write access, no longer refuses a first pass, and the report this script posts is still found (#3003)
+
 ## 0.36.18 - 2026-12-01
 
 - lead.md: a hold is the `loop:hold` label, never a message, set by `gatekeeper.py hold` and enforced by engineering-hooks' `hold_guard` on push and PR creation (#2998)
