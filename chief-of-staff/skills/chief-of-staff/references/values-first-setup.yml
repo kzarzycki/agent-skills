@@ -30,3 +30,5 @@ decisions:
   file: log/decisions.md
 hygiene:
   repos: [owner-a/repo-a, owner-a/repo-b]
+dashboard:
+  repos: {owner-a/repo-a: repo-a, owner-a/repo-b: repo-b}
