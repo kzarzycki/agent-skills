@@ -87,7 +87,7 @@ def test_no_prometheus_means_no_call_and_no_panel(
 
     monkeypatch.setattr(factory.urllib.request, "urlopen", urlopen)
     factory.configure(values(tmp_path, "server: https://a.invalid\n"))
-    assert factory.burn() is None and factory.PROM is None
+    assert factory.spend() is None and factory.PROM is None
 
     class Og:
         def call(self, method: str, path: str) -> dict:
@@ -99,7 +99,7 @@ def test_no_prometheus_means_no_call_and_no_panel(
     )  # the page reads this to leave the panel out
     assert "d.prometheus === false) return h" in (SCRIPT.parent / "factory.html").read_text()
     factory.configure(values(tmp_path, "dashboard:\n  prometheus: http://prom.invalid/api/v1/\n"))
-    monkeypatch.setattr(factory, "burn", lambda: None)
+    monkeypatch.setattr(factory, "spend", lambda: None)
     assert factory.collect(Og(), str, {}, 0)["prometheus"] is True
 
 
@@ -178,3 +178,171 @@ def test_configure_reads_every_dashboard_key(tmp_path: Path, factory) -> None:
         factory.repo_of({"project_id": "p1"}) == "r"
         and factory.repo_of({"workspace": "/w/old-wt"}) == "r"
     )
+
+
+def test_spend_reads_cost_burn_breaker_and_prs_from_prometheus(
+    tmp_path: Path, factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+    import json
+    import urllib.parse
+
+    factory.configure(
+        values(
+            tmp_path,
+            "dashboard:\n  repos: {o/r: r}\n  aliases: {o/old: o/r}\n  prometheus: http://p.invalid/api/v1\n",
+        )
+    )
+    attrs = {
+        "omnigent_harness": "acp",
+        "model": "m1",
+        "omnigent_host_name": "h1",
+        "omnigent_project_name": "P",
+        "omnigent_role": "lead",
+    }
+    answers = {
+        "omnigent_usage_cost_USD_total[24h]": [(attrs, 2.0)],
+        "omnigent_usage_tokens_total[24h]": [(attrs, 1000.0)],
+        "omnigent_role)(increase(omnigent_usage_cost_USD_total[7d]))": [(attrs, 9.0)],
+        "rate(omnigent_usage_cost_USD_total[15m])": [({"omnigent_harness": "acp"}, 0.1)],
+        "rate(omnigent_usage_tokens_total[15m])": [({"omnigent_harness": "acp"}, 50.0)],
+        'cost_per_minute_USD_per_min{scope="user"}': [({"omnigent_harness": "all"}, 0.5)],
+        'token_mode="weighted"': [({"omnigent_harness": "all"}, 900.0)],
+        'token_mode="raw"': [({"omnigent_harness": "all"}, 4000.0)],
+        'cost_per_minute_USD_per_min{scope="session"}': [({"omnigent_harness": "all"}, 0.2)],
+        "by (omnigent_pr)": [({"omnigent_pr": "o/r#5,o/old#6,o/r#7,o/tr"}, 3.0)],
+        "circuit_breaker_events_total": [
+            ({"action": "warn", "scope": "user", "signal": "raw_tokens"}, 2.0)
+        ],
+        "rate_limit_used_percent": [
+            ({"omnigent_harness": "codex", "window": "weekly", "job": "x"}, 41.26)
+        ],
+    }
+
+    def urlopen(url: str, timeout: int) -> io.BytesIO:
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)["query"][0]
+        hit = [v for k, v in answers.items() if k in q]
+        assert len(hit) == 1, q
+        result = [{"metric": m, "value": [0, str(v)]} for m, v in hit[0]]
+        return io.BytesIO(json.dumps({"data": {"result": result}}).encode())
+
+    monkeypatch.setattr(factory.urllib.request, "urlopen", urlopen)
+    s = factory.spend()
+    assert s["rows"] == [
+        {
+            "harness": "acp",
+            "model": "m1",
+            "host": "h1",
+            "project": "P",
+            "role": "lead",
+            "cost": 2.0,
+            "tokens": 1000.0,
+            "cost7d": 9.0,
+        }
+    ]
+    assert s["burn"] == [
+        {"harness": "acp", "usd_min": 0.1, "tok_min": 50.0},
+        {
+            "harness": "all",
+            "usd_min": 0.5,
+            "tok_min": 900.0,
+            "raw_min": 4000.0,
+            "top_session_usd_min": 0.2,
+        },
+    ]
+    assert s["prs"] == {
+        "o/r#5": 1.0,
+        "o/r#6": 1.0,
+        "o/r#7": 1.0,
+    }  # split evenly; alias folded; cut-off ref dropped
+    assert s["events"] == [{"action": "warn", "scope": "user", "signal": "raw_tokens", "n": 2}]
+    assert s["limits"] == [
+        {"labels": {"omnigent_harness": "codex", "window": "weekly"}, "used": 41.3}
+    ]
+
+
+def test_sessions_carry_their_parent_and_items_and_ended_ones_mark_orphans(
+    tmp_path: Path, factory
+) -> None:
+    factory.configure(
+        values(tmp_path, "server: https://a.invalid\ndashboard:\n  repos: {o/r: r}\n")
+    )
+    lead, worker, gone = "a" * 32, "b" * 32, "c" * 32
+    live = [
+        {"id": lead, "labels": {}, "title": "lead", "status": "idle"},
+        {
+            "id": worker,
+            "labels": {"omni.created_by": lead, "omni.pr": "o/r#5"},
+            "title": "w",
+            "status": "idle",
+        },
+    ]
+    ended = [
+        {
+            "id": gone,
+            "archived": True,
+            "labels": {"omni.role": "verifier", "omni.pr": "o/r#6", "omni.created_by": lead},
+            "title": "v",
+        }
+    ]
+
+    class Og:
+        def call(self, method: str, path: str) -> dict:
+            if path.startswith("/v1/sessions"):
+                return {"data": live + ended if "include_archived=true" in path else live}
+            return {"hosts": []}
+
+    rows, _, by_pr, _ = factory.collect_omnigent(Og(), str, 0)
+    assert [(r["id"], r["parent"], r["items"]) for r in rows] == [
+        (lead, None, []),
+        (worker, lead, ["o/r#5"]),
+    ]
+    assert [(s["id"], s["status"]) for s in by_pr[("o/r", 6)]] == [(gone, "archived")]
+    assert [s["id"] for s in by_pr[("team", lead)]] == [
+        lead,
+        worker,
+        gone,
+    ]  # an ended verifier stays in its lead's tree
+    assert factory.claim(by_pr[("o/r", 5)]) == "claimed"
+    assert factory.claim(by_pr[("o/r", 6)]) == "orphaned"
+    assert factory.claim([]) == "unclaimed"
+
+
+def test_an_issue_is_held_by_the_sessions_on_its_open_prs(tmp_path: Path, factory) -> None:
+    factory.configure(
+        values(tmp_path, "server: https://a.invalid\ndashboard:\n  repos: {o/r: r}\n")
+    )
+    issue = lambda n, prs=(): {
+        "number": n,
+        "title": "t",
+        "url": "u",
+        "updatedAt": None,
+        "labels": {"nodes": [{"name": "approved:spec"}]},
+        "parent": None,
+        "subIssuesSummary": {"total": 0, "completed": 0},
+        "closedByPullRequestsReferences": {"nodes": [{"number": p} for p in prs]},
+    }
+    pr = {
+        "number": 5,
+        "title": "t",
+        "url": "u",
+        "isDraft": True,
+        "createdAt": "2026-01-01T00:00:00Z",
+        "updatedAt": None,
+        "reviewDecision": None,
+        "labels": {"nodes": []},
+        "closingIssuesReferences": {"nodes": [{"number": 1}]},
+        "commits": {"nodes": []},
+        "comments": {"nodes": []},
+    }
+    r = {
+        "open": {"nodes": [pr]},
+        "issues": {"nodes": [issue(1, [5]), issue(2)]},
+        "merged": {"nodes": []},
+        "refs": {"nodes": []},
+    }
+    held = [{"id": "w", "link": "l", "role": "worker", "status": "idle", "title": "w"}]
+    shaped = factory.shape_repo("o/r", r, {("o/r", 5): held}, 0)
+    assert shaped["prs"][0]["claim"] == "claimed"
+    got = {i["number"]: (i["claim"], [s["id"] for s in i["sessions"]]) for i in shaped["issues"]}
+    assert got == {1: ("claimed", ["w"]), 2: ("unclaimed", [])}
