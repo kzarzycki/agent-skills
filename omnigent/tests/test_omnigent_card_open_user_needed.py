@@ -50,7 +50,7 @@ def test_no_card_still_posts(tmp_path, monkeypatch):
     assert posts
 
 
-def remind(tmp_path, monkeypatch, pending):
+def remind(tmp_path, monkeypatch, pending, decisions=None):
     """The events and posts of a lead whose card stays ``pending`` past ``CARD_REMIND_SECONDS`` over four polls."""
     registry = following(tmp_path)
     monkeypatch.setattr(omnigent_agent, "PROMPT_CONFIRM_SECONDS", 0.0)
@@ -62,13 +62,16 @@ def remind(tmp_path, monkeypatch, pending):
     def later(poll):
         offset[0] = {1: 30.0, 2: past + 60.0, 3: past + 400.0}.get(poll, 2 * past + 900.0)
 
-    supervised(og, registry, monkeypatch, 4, later, notify="cos", console=True)
+    extra = {"decisions": decisions} if decisions else {}
+    supervised(og, registry, monkeypatch, 4, later, notify="cos", console=True, **extra)
     return [(e["kind"], e["action"]) for e in events_of(registry)], posted(og)
 
 
 def test_a_card_unanswered_past_the_reminder_reaches_the_manager_once(tmp_path, monkeypatch):
     """#2170: the manager hears once, as act, so one the owner told to act in their name can answer the card."""
-    routed, posts = remind(tmp_path, monkeypatch, [CARD])
+    board = tmp_path / "board.md"
+    board.write_text("- **Steward mode**: **ON**, answer cards in the owner's name\n")
+    routed, posts = remind(tmp_path, monkeypatch, [CARD], board)
     assert routed.count(("card-waiting", "act")) == 1
     [post] = [p for p in posts if "waits unanswered" in p]
     assert "[act]" in post and "q1" in post
@@ -81,3 +84,42 @@ def test_an_answered_card_or_a_direct_lead_raises_no_reminder(tmp_path, monkeypa
     )
     event = {"kind": "card-waiting", "line": "a: its card waits unanswered", "direct": True}
     assert omnigent_agent.route(event, lambda: ("none", ""))[1] == "record"
+
+
+def test_a_wait_on_an_open_card_records_its_deadline_and_acts_once_the_card_is_answered(
+    tmp_path, monkeypatch
+):
+    """#3225: a lead whose ``Waits: card question_<id>`` names a card open on its notify session is not flagged as
+    stalled; once the card is answered, its deadline acts as any other's."""
+    pm = "9" * 32
+    card = {"elicitation_id": "question_x", "params": {"message": "which base?"}}
+    held = [card]
+
+    class Carded(Lead):
+        def info(self, sid):
+            info = super().info(sid)
+            return {**info, "pending_elicitations": list(held)} if sid == pm else info
+
+    registry = following(tmp_path)
+    wait = "STILL WORKING: the owner picks the base\nWaits: card question_x"
+    og = Carded(told("brief", 600), ending(wait, 400))
+    og.snap = {"status": "idle"}
+    offset = skewed(monkeypatch)
+    deadlines = lambda: [e["action"] for e in events_of(registry) if e["kind"] == "deadline"]
+    run = lambda start: supervised(
+        og,
+        registry,
+        monkeypatch,
+        3,
+        lambda poll: offset.__setitem__(0, start + 400.0 * poll),
+        notify=pm,
+        console=True,
+    )
+    run(0.0)
+    assert deadlines() == ["record"]
+    assert not [t for s, t in og.inbox if s == pm and "[act]" in t]
+    held.clear()  # the owner answered
+    run(1200.0)
+    assert deadlines() == ["record", "act"]
+    [act] = [t for s, t in og.inbox if s == pm and "[act]" in t]
+    assert "card question_x" in act

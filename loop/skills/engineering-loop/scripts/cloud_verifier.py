@@ -8,7 +8,7 @@ On the host that starts cloud sessions:
 
 In the VM, from the checkout:
 
-    python3 <skill>/scripts/cloud_verifier.py verify --pr N --brief FILE [--harness codex|claude] [--model M] [--effort E] [--requested UNIX_SECONDS]
+    python3 <skill>/scripts/cloud_verifier.py verify --pr N --brief FILE [--harness codex|claude|gemini] [--model M] [--effort E] [--requested UNIX_SECONDS]
 
 On a host with no worker VM (route 1b), a Codex Cloud thread driven with the host's own login:
 
@@ -105,6 +105,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -113,6 +114,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from collections.abc import Mapping
 from pathlib import Path
 
 # importing the gatekeeper skill's folding.py would cache its bytecode in the installed skill folder, an untracked change there
@@ -125,6 +127,19 @@ sys.path.insert(0, str(installed("gatekeeper")))
 from folding import fold
 
 VAR = "CODEX_AUTH_JSON"
+# Gemini's login is the Antigravity CLI's (`agy`): the base64 of a tar holding its two login files, put in the cloud
+# environment by the owner. Not seeded by this script: the owner's Google login is theirs to place.
+GEMINI_VAR = "AGY_OAUTH_JSON"
+# The two files, relative to the home directory; a tar member under any other path is refused.
+AGY_FILES = (
+    ".gemini/antigravity-cli/antigravity-oauth-token",
+    ".config/antigravity/credential-user-scope",
+)
+AGY_INSTALL = "curl -fsSL https://antigravity.google/cli/install.sh | bash"
+# `agy -p` with no login runs until killed, so every run is bounded, under an hour's pass.
+AGY_PRINT_TIMEOUT = "3300s"
+# A login file is a few hundred bytes; a bigger tar or member is not one.
+AGY_MAX_BYTES = 64 * 1024
 HOSTS = ["chatgpt.com", "*.chatgpt.com", "auth.openai.com", "api.openai.com"]
 # ponytail: the refresh call mirrors the Codex CLI's own (codex-rs/login/src/auth/manager.rs: the endpoint, the
 # CLI's public client id, a JSON body), because the CLI only refreshes a token within 5 minutes of expiry and a
@@ -157,12 +172,41 @@ class Redactor:
         tokens = auth.get("tokens") if isinstance(auth, dict) else None
         self.add(*(tokens.values() if isinstance(tokens, dict) else ()))
 
+    def agy(self, content: str) -> None:
+        """A file of an `agy` login: every string in it that could be a secret when it is JSON (long, no whitespace,
+        no `://`: a `scope` URL is no secret and masking it would break every link in a report), else the whole text,
+        which is the secret."""
+        try:
+            auth = json.loads(content)
+        except ValueError:
+            self.add(content.strip(), *content.split())
+            return
+
+        def walk(node: object) -> None:
+            if isinstance(node, str):
+                if len(node) >= 16 and "://" not in node and not any(c.isspace() for c in node):
+                    self.add(node)
+            elif isinstance(node, dict):
+                for v in node.values():
+                    walk(v)
+            elif isinstance(node, list):
+                for v in node:
+                    walk(v)
+
+        walk(auth)
+
     def seed(self, value: str) -> None:
         """The seeded variable and the tokens it decodes to, whatever state it is in."""
         self.add(value)
         try:
-            self.login(json.loads(base64.b64decode(value)))
+            decoded = json.loads(base64.b64decode(value))
+            self.login(decoded)
         except ValueError:
+            pass
+        try:
+            for content in agy_login(value).values():
+                self.agy(content.decode("utf-8", "replace"))
+        except Refused:
             pass
 
     def __call__(self, text: str) -> str:
@@ -483,9 +527,157 @@ def ensure_codex() -> None:
         )
 
 
+def agy_login(seeded: str) -> dict[str, bytes]:
+    """The two login files in `$AGY_OAUTH_JSON` (a base64 tar), by path under the home directory. A member that is
+    not a plain file at one of those paths (absolute, `..`, a link, anything else) refuses the whole login."""
+    bad = (
+        f"${GEMINI_VAR} is not a base64 tar of the two agy login files ({describe(GEMINI_VAR, seeded)}): "
+        "put it in again"
+    )
+    files: dict[str, bytes] = {}
+    try:
+        if len(seeded) > AGY_MAX_BYTES * 4:
+            raise Refused(f"${GEMINI_VAR} is larger than two login files can be: put it in again")
+        blob = base64.b64decode(seeded, validate=True)
+        with tarfile.open(fileobj=io.BytesIO(blob)) as tar:
+            for member in tar.getmembers():
+                name = member.name.removeprefix("./")
+                if not member.isreg() or name not in AGY_FILES or name in files:
+                    raise Refused(
+                        f"${GEMINI_VAR} holds a tar member `{name[:80]}` that is not one of the two agy login files"
+                    )
+                if member.size > AGY_MAX_BYTES:
+                    raise Refused(
+                        f"${GEMINI_VAR} holds `{name}` of {member.size} bytes, over {AGY_MAX_BYTES}"
+                    )
+                files[name] = tar.extractfile(member).read()  # type: ignore[union-attr]
+    except (ValueError, tarfile.TarError):
+        raise Refused(bad) from None
+    if not files:
+        raise Refused(bad)
+    return files
+
+
+def agy_home(env: Mapping[str, str]) -> Path:
+    return Path(env.get("HOME") or Path.home())
+
+
+def gemini_route(env: Mapping[str, str]) -> tuple[str, str]:
+    """Where a Gemini verifier pass runs, the one choice every caller reads: `("same machine", "")` in a cloud VM that
+    holds an `agy` login (`$AGY_OAUTH_JSON`, or the token file), `("host", <one line>)` in a cloud VM without
+    one, and `("host", "")` outside the cloud, where a worker's own host runs the pass (the host route,
+    `omnigent_agent.py --verifier-route gemini --host`)."""
+    if env.get("CLAUDE_CODE_REMOTE") != "true":
+        return "host", ""
+    if env.get(GEMINI_VAR) or (agy_home(env) / AGY_FILES[0]).is_file():
+        return "same machine", ""
+    return "host", (
+        f"cloud_verifier: no agy login in this environment (${GEMINI_VAR} is not set): "
+        "falling back to a host verifier (`--verifier-route gemini --host <name>`)"
+    )
+
+
+def ensure_gemini() -> None:
+    """Install `agy` when the VM lacks it and write the seeded login files where it reads them (never printed)."""
+    home = agy_home(os.environ)
+    os.environ["PATH"] = f"{home / '.local/bin'}{os.pathsep}{os.environ.get('PATH', '')}"
+    if not shutil.which("agy"):
+        run("bash", "-c", f"set -o pipefail; {AGY_INSTALL}")
+    if seeded := os.environ.get(GEMINI_VAR):
+        files = agy_login(seeded)
+        REDACT.add(seeded)
+        for name, content in files.items():
+            path = home / name
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            path.unlink(missing_ok=True)
+            with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
+                out.write(content)
+            REDACT.agy(content.decode("utf-8", "replace"))
+    for name in AGY_FILES:  # a login already in the VM is as secret as a seeded one
+        if (home / name).is_file():
+            REDACT.agy((home / name).read_text(errors="replace"))
+    if not (home / AGY_FILES[0]).is_file():
+        raise Refused(f"no {AGY_FILES[0]} in this VM: put the login in ${GEMINI_VAR} again")
+
+
 def report_path(brief: str) -> Path | None:
     found = re.search(r"^- Report: (\S+)$", brief, re.MULTILINE)
     return Path(found[1]) if found else None
+
+
+# A Codex verifier pass with no model or effort named runs on these, never on Codex's own defaults (a Sol model, an
+# unset effort), which resend ~100k tokens of context on every tool call at the larger model's rate (#2870). A start
+# asks for Sol (risk:high, design-heavy work) with `--model`, and for another effort with `--effort`.
+CODEX_MODEL, CODEX_EFFORT = "gpt-6.1-terra", "medium"
+
+
+def codex_defaults(model: str | None, effort: str | None) -> tuple[str, str]:
+    """The model and effort a Codex verifier pass runs on: the start's own, else Terra at medium effort."""
+    return model or CODEX_MODEL, effort or CODEX_EFFORT
+
+
+CODEX_PASS = re.compile(r"Verifier(?: \(|: )(codex[^,)\n]*)\)?, pass (\d+)")
+
+
+def earlier_codex_pass(
+    reviews: list[dict], comments: list[dict], head: str
+) -> tuple[str, str] | None:
+    """The (family, pass) of a Codex verifier pass already posted on `head`, else None: a review on that commit headed
+    `Verifier (codex/...), pass <n>`, or a comment of this script's own (`Head: <sha>` in view, `Verifier: codex/...,
+    pass <n>` folded below). A second Codex pass on an unchanged head repeats the first one's reading at the same
+    cost, so the lead pushes a fix, or starts another route, instead (#2870)."""
+    found = []
+    for review in reviews:
+        if review.get("commit_id") == head and (m := CODEX_PASS.search(review.get("body") or "")):
+            found.append((int(m[2]), m[1]))
+    for comment in comments:
+        body = comment.get("body") or ""
+        if re.search(rf"^Head: {re.escape(head)}\s*$", body, re.MULTILINE) and (
+            m := CODEX_PASS.search(body)
+        ):
+            found.append((int(m[2]), m[1]))
+    if not found:
+        return None
+    number, family = max(found)
+    return family, str(number)
+
+
+def pass_history(pr: int) -> tuple[list[dict], list[dict]]:
+    """The PR's reviews and issue comments through REST, as lists (anything else answers as none)."""
+    both = []
+    for path in ("pulls", "issues"):
+        got = run(
+            "gh",
+            "api",
+            "--paginate",
+            f"repos/{{owner}}/{{repo}}/{path}/{pr}/{'reviews' if path == 'pulls' else 'comments'}",
+        ).stdout
+        both.append(json_arrays(got))
+    return both[0], both[1]
+
+
+def refuse_repeat_codex_pass(pr: int, head: str) -> None:
+    """The one place every Codex route (`verify`, `thread`) refuses a second pass on `head`, naming the first."""
+    if again := earlier_codex_pass(*pass_history(pr), head):
+        raise Refused(
+            f"PR #{pr} head {head[:12]} already has a Codex verifier pass ({again[0]}, pass {again[1]}): a second pass on"
+            " an unchanged head repeats it. Push a fix and verify the new head, or use another route"
+        )
+
+
+def json_arrays(text: str) -> list[dict]:
+    """The objects in `gh api --paginate`'s output, one JSON array per page back to back; anything else is skipped."""
+    items, at, decoder = [], 0, json.JSONDecoder()
+    while at < len(text):
+        if text[at].isspace():
+            at += 1
+            continue
+        try:
+            part, at = decoder.raw_decode(text, at)
+        except ValueError:
+            break
+        items += [item for item in part if isinstance(item, dict)] if isinstance(part, list) else []
+    return items
 
 
 def signature(model: str | None, effort: str | None, harness: str = "codex") -> str:
@@ -593,12 +785,85 @@ def linked_report(final: str, root: Path) -> tuple[str, str] | None:
     return None
 
 
+RELAYED: list[str] = [""]  # the tail of what the last relayed CLI printed, for `child_usage`
+SERVER_URL = "OMNIGENT_SERVER_URL"  # the Omnigent server's base URL; off unless the deployment sets it: usage leaves the VM only then
+TOKENS = re.compile(r"(?:tokens used|total tokens)\D{0,12}([\d,]+)", re.IGNORECASE)
+COST = re.compile(r"(?:total )?cost\D{0,6}\$\s*([\d.]+)", re.IGNORECASE)
+
+
+def child_usage(harness: str, model: str | None, output: str) -> dict | None:
+    """The usage `codex` or `agy` printed, as {harness, model, total_tokens, cost_usd?}; None when it printed none."""
+    tokens = TOKENS.findall(output)
+    if not tokens:
+        return None
+    got = {
+        "harness": harness,
+        "model": model or "?",
+        "total_tokens": int(tokens[-1].replace(",", "")),
+    }
+    if cost := COST.findall(output):
+        got["cost_usd"] = float(cost[-1])
+    return got
+
+
+def agy_result(raw: str) -> tuple[str, dict | None]:
+    """`agy -p --output-format json`'s stdout as (final message, usage). Not JSON, or JSON without a message, the
+    raw text is the message, so a plain-text run still reads as before. The key names are an `agy` reviewer's
+    reading of its structured output (`usage.total_tokens`), not checked against a run."""
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        return raw, None
+    if not isinstance(doc, dict):
+        return raw, None
+    message = next(
+        (doc[k] for k in ("result", "response", "text", "output") if isinstance(doc.get(k), str)),
+        raw,
+    )
+    use = doc.get("usage") if isinstance(doc.get("usage"), dict) else doc
+    total = use.get("total_tokens") or use.get("totalTokens")
+    if not isinstance(total, int):
+        return message, None
+    got = {"total_tokens": total}
+    if isinstance(use.get("cost_usd"), (int, float)):
+        got["cost_usd"] = float(use["cost_usd"])
+    return message, got
+
+
+def post_child_usage(usage: dict | None, parent: str | None = None, run: str | None = None) -> bool:
+    """Post a child's usage to `POST /v1/sessions/{parent}/child-usage` on the server `$OMNIGENT_SERVER_URL` names,
+    under its parent session (`$OMNIGENT_SESSION_ID`), and never fail the pass. The body is `key`, `harness` and
+    optionally `model`, `input_tokens`, `output_tokens`, `total_tokens` and `cost_usd`; the header
+    `X-Omnigent-Orchestration-Source` names the parent. `key` is stable per child run (`run` names it; else the
+    usage itself), so a retry replaces its entry instead of adding a second."""
+    base, parent = os.environ.get(SERVER_URL), parent or os.environ.get("OMNIGENT_SESSION_ID")
+    counts = ("input_tokens", "output_tokens", "total_tokens", "cost_usd")
+    if not (usage and base and parent and any(usage.get(n) is not None for n in counts)):
+        return False  # the server refuses an entry with neither a count nor a cost (422)
+    try:
+        key = uuid.uuid5(uuid.NAMESPACE_URL, f"{parent}/{run or json.dumps(usage, sort_keys=True)}")
+        body = {"key": str(key), "harness": usage["harness"]}
+        for name in ("model", "input_tokens", "output_tokens", "total_tokens", "cost_usd"):
+            if usage.get(name) not in (None, "?"):
+                body[name] = usage[name]
+        headers = {"X-Omnigent-Orchestration-Source": parent}
+        if token := os.environ.get("OMNIGENT_RUNNER_TOKEN"):
+            headers["Authorization"] = f"Bearer {token}"
+        post_json(f"{base.rstrip('/')}/v1/sessions/{parent}/child-usage", body, headers)
+    except (KeyError, OSError, ValueError) as e:
+        print(f"cloud_verifier: child usage not posted: {e}", file=sys.stderr)
+        return False
+    return True
+
+
 def relay_exec(cmd: list[str], brief: str, keep: Path | None = None) -> int:
     """Run a verifier CLI on the brief (stdin) without the seeded variable (Codex reads the auth.json `verify` wrote,
     Claude its own login), its output relayed line by line through this process's redacted stdout and stderr, so a
     verifier can neither read the variable nor print a token. With `keep`, what it prints on stdout (`claude -p`'s
     final message) is also written there, and its stderr is relayed apart, so a warning never joins the report."""
-    env = {k: v for k, v in os.environ.items() if k != VAR}
+    env = {k: v for k, v in os.environ.items() if k not in (VAR, GEMINI_VAR)}
+    if cmd[0] == "agy":
+        env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"  # read the login files, no keyring
     child = subprocess.Popen(
         cmd,
         stdin=subprocess.PIPE,
@@ -624,6 +889,7 @@ def relay_exec(cmd: list[str], brief: str, keep: Path | None = None) -> int:
         for line in stream:
             to.write(line)
             to.flush()
+            RELAYED[0] = (RELAYED[0] + line)[-4000:]
             if into is not None:
                 into.append(line)
 
@@ -641,6 +907,7 @@ def relay_exec(cmd: list[str], brief: str, keep: Path | None = None) -> int:
         )
     for thread in threads:
         thread.start()
+    RELAYED[0] = ""
     code = child.wait()
     # a background descendant of the CLI can hold the pipe open long after it exits: wait only briefly for the tail
     for thread in threads:
@@ -692,7 +959,9 @@ def publish(pr: int, body: str, phases: dict[str, int | None]) -> str:
             f"Seconds: {n} {'unknown' if times[n] is None else times[n]}" for n in PHASES
         )
 
-    plain = body.rstrip("\n") + "\n\n"
+    plain = (
+        REDACT(body.rstrip("\n")) + "\n\n"
+    )  # every send below carries it: the edit must not undo post()'s masking
 
     def timed(times: dict[str, int | None]) -> str:
         # folded, so the visible part stays the report's summary; each `Seconds:` line still starts its own line
@@ -796,6 +1065,8 @@ def verify(
     requested: float | None = None,
 ) -> int:
     """One pass (`review`) that writes its `verifier` event: an exception leaves the event `failed`, the default."""
+    if harness == "codex":
+        model, effort = codex_defaults(model, effort)
     event = PassEvent()
     try:
         return review(pr, brief_file, model, effort, harness, requested, event)
@@ -814,13 +1085,21 @@ def review(
 ) -> int:
     began = time.time()
     if harness == "claude" and effort:
-        raise Refused("`--effort` is Codex's only: the Claude CLI has no effort flag, so pass none")
+        raise Refused("`--effort` is not Claude's: the claude CLI has no effort flag, so pass none")
+    if harness == "gemini":
+        where, why = gemini_route(os.environ)
+        if where == "host":
+            if why:
+                print(why, file=sys.stderr)
+            return 5
     brief = brief_file.read_text()
     if not brief.startswith("AGENT_SIGNATURE="):
         brief = f"AGENT_SIGNATURE={signature(model, effort, harness)}\n{brief}"
     os.chdir(run("git", "rev-parse", "--show-toplevel").stdout.strip())
     if harness == "codex":
         ensure_codex()
+    if harness == "gemini":
+        ensure_gemini()
     report = report_path(brief)
     question = report.with_name(report.name + ".question") if report else None
     final = Path(tempfile.mkdtemp(prefix="cloud-verifier-")) / "final.md"
@@ -831,6 +1110,8 @@ def review(
     pull = json.loads(run("gh", "api", f"repos/{{owner}}/{{repo}}/pulls/{pr}").stdout)
     head, ref = pull["head"]["sha"], pull["head"]["ref"]
     HEAD[0] = head
+    if harness == "codex":
+        refuse_repeat_codex_pass(pr, head)
     event.start(ref)
     was = (
         run("git", "symbolic-ref", "-q", "--short", "HEAD", check=False).stdout.strip()
@@ -862,6 +1143,21 @@ def review(
         # the VM is the sandbox, as for Codex below; the final message is what `-p` prints on stdout
         cmd = ["claude", "-p", "--permission-mode", "bypassPermissions", "--output-format", "text"]
         cmd += ["--model", model] if model else []
+    elif harness == "gemini":
+        # the VM is the sandbox; `agy -p` ignores stdin, so the brief is its prompt argument (#3052), and the final
+        # message is what `-p` prints
+        cmd = [
+            "agy",
+            "-p",
+            brief,
+            "--dangerously-skip-permissions",
+            "--print-timeout",
+            AGY_PRINT_TIMEOUT,
+            "--output-format",
+            "json",
+        ]
+        cmd += ["--model", model] if model else []
+        cmd += ["--effort", effort] if effort else []
     else:
         cmd = ["codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "-o", str(final)]
         cmd += ["-m", model] if model else []
@@ -872,9 +1168,22 @@ def review(
     try:
         started = time.time()
         code = (
-            relay_exec(cmd, brief, final) if harness == "claude" else codex_exec([*cmd, "-"], brief)
+            relay_exec(cmd, brief, final)
+            if harness in ("claude", "gemini")
+            else codex_exec([*cmd, "-"], brief)
         )
         ended = time.time()
+        if (
+            harness == "gemini"
+        ):  # JSON on stdout: the final message back into `final`, its usage posted
+            message, found = agy_result(text(final))
+            final.write_text(message)
+            post_child_usage(
+                found and {"harness": harness, "model": model or "?", **found},
+                run=f"{harness}/{started}",
+            )
+        else:
+            post_child_usage(child_usage(harness, model, RELAYED[0]), run=f"{harness}/{started}")
         print(f"{harness} exited {code} after {ended - started:.0f} s", flush=True)
         # read before the checkout back, which rewrites a report path that both commits track
         wrote = {
@@ -952,7 +1261,7 @@ def post(pr: int, body: str) -> tuple[str, str | None]:
         "body=@-",  # from stdin: a long report does not fit an argument
         "--jq",
         ".html_url, .id",
-        input=body,
+        input=REDACT(body),  # a verifier that printed a login must not publish it
     )
     url, _, ident = posted.stdout.strip().partition("\n")
     return url, ident.strip() or None
@@ -1197,6 +1506,7 @@ def thread_verify(
     pending_head: str | None = None,
 ) -> int:
     """One thread pass (`thread_review`) that writes its `verifier` event: an exit without a report ends it `failed`."""
+    model, effort = codex_defaults(model, effort)
     event = PassEvent()
     try:
         return thread_review(pr, brief_file, model, effort, thread, env, pending_head, event)
@@ -1221,9 +1531,6 @@ def thread_review(
     token = host_token()
     print(f"quota before: {quota(token)}")
     rpc = Rpc(token)
-    if not thread:
-        thread, env = thread_start(rpc, model, effort)
-        print(f"thread {thread} env {env}")
     head = run(
         "gh",
         "pr",
@@ -1235,6 +1542,10 @@ def thread_review(
         '.headRefOid+" "+.headRepositoryOwner.login+"/"+.headRepository.name+" "+.headRefName',
     ).stdout.split()
     head[0] = pending_head or head[0]
+    refuse_repeat_codex_pass(pr, head[0])  # before a thread is made for it
+    if not thread:
+        thread, env = thread_start(rpc, model, effort)
+        print(f"thread {thread} env {env}")
     event.start(head[2])
     code, said = thread_exec(
         rpc,
@@ -1325,6 +1636,7 @@ def main(argv: list[str] | None = None) -> int:
     """Run one command with stdout and stderr redacted: a secret's value never reaches the output, even in a
     traceback, which is printed here (exit 1, as Python gives an uncaught one) rather than raised past the writer."""
     REDACT.seed(os.environ.get(VAR, ""))
+    REDACT.seed(os.environ.get(GEMINI_VAR, ""))
     out, err = sys.stdout, sys.stderr
     sys.stdout, sys.stderr = wrapped = Redacting(out), Redacting(err)
     try:
@@ -1375,12 +1687,16 @@ def command(argv: list[str] | None) -> int:
     v.add_argument("--brief", type=Path, required=True)
     v.add_argument(
         "--harness",
-        choices=["codex", "claude"],
+        choices=["codex", "claude", "gemini"],
         default="codex",
-        help="the verifier's CLI: codex for a Claude-written PR, claude for a Codex-written one",
+        help="the verifier's CLI: codex for a Claude-written PR, claude for a Codex-written one, gemini when Codex has"
+        " no quota (exit 5: no agy login here, use a host)",
     )
-    v.add_argument("--model")
-    v.add_argument("--effort", help="Codex's reasoning effort; refused with --harness claude")
+    v.add_argument("--model", help=f"the model; Codex runs {CODEX_MODEL} when unset")
+    v.add_argument(
+        "--effort",
+        help="Codex's reasoning effort, medium when unset; refused with --harness claude",
+    )
     v.add_argument(
         "--requested",
         type=float,

@@ -22,7 +22,13 @@ from tools.capability_pack.qualify import (
     upstream_deltas,
     validate_release_candidate,
 )
-from tools.capability_pack.release import MAGNITUDES, cut_release, release_tags, verify_release
+from tools.capability_pack.release import (
+    MAGNITUDES,
+    check_changelog_names,
+    cut_release,
+    release_tags,
+    verify_release,
+)
 
 # EX_CONFIG: this machine isn't ready. A step that stops on QUALIFY_TIMEOUT failed for the
 # host's load, not the change, so a loop.md naming it as machine_exit has local-ci refuse it as a
@@ -69,7 +75,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     cut = subparsers.add_parser(
         "cut-release",
-        help="fold every package's changelog.d into its CHANGELOG.md and set its version; commits nothing",
+        help="cut a lockstep release of all packages when any has pending changelog.d entries; commits nothing",
     )
     cut.add_argument("--root", type=Path, default=Path("."))
     cut.add_argument("--magnitude", choices=MAGNITUDES, default="patch")
@@ -80,8 +86,12 @@ def _parser() -> argparse.ArgumentParser:
     verify.add_argument("--root", type=Path, default=Path("."))
     verify.add_argument("--base", required=True)
     verify.add_argument("--head", default="HEAD")
+    names = subparsers.add_parser(
+        "changelog-check", help="refuse a changelog.d entry not named <issue>.md, as the cut does"
+    )
+    names.add_argument("--root", type=Path, default=Path("."))
     tags = subparsers.add_parser(
-        "release-tags", help="print the tag of each package whose manifest HEAD changes"
+        "release-tags", help="print the lockstep tag of every released package on a release commit"
     )
     tags.add_argument("--root", type=Path, default=Path("."))
     consumer = subparsers.add_parser("prepare-consumer")
@@ -122,6 +132,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "assert-codex-inventory":
             assert_codex_inventory(args.repository, args.source_tag, args.source_commit)
             return 0
+        if args.command == "changelog-check":
+            check_changelog_names(args.root)
+            return 0
         if args.command in ("cut-release", "release-verify"):
             if args.command == "cut-release":
                 releases = cut_release(args.root, magnitude=args.magnitude, dry_run=args.dry_run)
@@ -129,8 +142,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 releases = verify_release(args.root, args.base, args.head)
                 print(f"{args.head} is the release cut of {args.base}")
             for release in releases:
-                issues = " ".join(release.entries)
-                print(f"{release.package} {release.version} ({issues})")
+                suffix = f" ({' '.join(release.entries)})" if release.entries else " (lockstep)"
+                print(f"{release.package} {release.version}{suffix}")
             return 0
         if args.command == "release-tags":
             print("\n".join(release_tags(args.root)))
