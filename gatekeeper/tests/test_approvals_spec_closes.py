@@ -66,12 +66,15 @@ def posted(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Posted:
 
 
 def spec(
-    closes: str | None, at: str = LATER, text: str = AS_WRITTEN, author: str | None = None
+    closes: str | None,
+    at: str = LATER,
+    text: str = AS_WRITTEN,
+    author: str | dict[str, str] | None = None,
 ) -> Any:
     """The linked issue, its spec approved by the owner with a record at `at` that closes `closes`."""
     extra = {"closes": closes} if closes else {}
     body = record("spec", "owner", spec=text, **extra)
-    fields = {"author": {"login": author}} if author else {}
+    fields = {"author": {"login": author} if isinstance(author, str) else author} if author else {}
     return issue(
         1, "area:web", "size:S", "approved:spec", comments=(note(body, createdAt=at, **fields),)
     )
@@ -146,3 +149,12 @@ def test_a_finding_id_two_verifiers_of_the_pass_both_used_is_not_closed_by_one_a
 ) -> None:
     claude, codex = posted("F1", family="claude"), posted("F1", family="codex")
     assert UNSATISFIED in lines(claude, codex, linked=spec(NAMES_F1))
+
+
+def test_a_record_a_bot_wrote_closes_nothing_even_under_the_gates_own_login(posted: Posted) -> None:
+    """The comment's author is `loop`, the account running the gate (trusted before), but it is typed a bot: a bot's
+    `Approved: spec` with a `Closes:` line approves nothing."""
+    bot = {"__typename": "Bot", "login": "loop"}
+    assert UNSATISFIED in lines(posted("F1"), linked=spec(NAMES_F1, author=bot))
+    person = {"__typename": "User", "login": "loop"}
+    assert lines(posted("F1"), linked=spec(NAMES_F1, author=person)) == []
