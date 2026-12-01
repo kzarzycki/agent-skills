@@ -71,10 +71,10 @@
     },
     {
       "name": "content",
-      "description": "Content-preparation toolkit for Claude Code: understanding and reproducing a person's writing voice for outreach, content, and proposals.",
+      "description": "Content-preparation toolkit for Claude Code: reproducing a person's writing voice, and recorded demo videos for talks.",
       "source": "./content",
       "category": "content",
-      "tags": ["voice", "linkedin", "writing", "style"]
+      "tags": ["voice", "linkedin", "writing", "style", "demo", "video"]
     },
     {
       "name": "experimental",

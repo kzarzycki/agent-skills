@@ -8,7 +8,7 @@ Tracker: GitHub (engineering-loop's github.md)
 
 ```yaml
 components:
-  content: the content plugin, writing-voice skills (content/)
+  content: the content plugin, writing-voice and demo-video skills (content/)
   engineering: the engineering capability pack, its owned and imported skills (engineering/)
   research: the research plugin, multi-source research orchestration (research/)
   experimental: the experimental plugin, skills under iteration (experimental/)
