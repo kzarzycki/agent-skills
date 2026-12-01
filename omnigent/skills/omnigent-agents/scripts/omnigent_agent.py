@@ -12982,8 +12982,6 @@ def supervise_registry(
             return any(moving(sid, lead, part) for part in wait.split(", "))
         if wait == notify or wait == "unknown":
             return False
-        if wait.startswith("card "):  # no session: an open card is ``overdue``'s to read
-            return None
         if ref := re.fullmatch(r"(?:([\w.-]+/[\w.-]+))?#(\d+)", wait):  # a PR: GitHub says
             try:  # an open PR is live, its checks settled or not; merged or closed, it is news
                 repo = wait_repo(sid, ref[1] or "")
@@ -13587,8 +13585,8 @@ def supervise_registry(
                 else:
                     done.append(found[1])
                     ends.append(f"{found[1]}@{found[2]}")
-            elif item == "CI" or item.startswith(
-                "card "
+            elif (
+                item == "CI"
             ):  # not read here: a set naming it is not over; the deadline is the net
                 pending = True
             elif re.fullmatch(r"[0-9a-f]{32}", item):
