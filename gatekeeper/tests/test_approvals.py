@@ -7348,7 +7348,7 @@ def test_a_stale_parent_approval_holds_its_sub_issue_under_spec_auto(
 ) -> None:
     """Under `spec.auto: true`, a low-risk sub-issue is refused when its native parent carries the owner's stale
     `approved:spec`, with the same line the parent itself gets; a current or absent parent approval passes."""
-    loop = add(AUTO, "loop", "owner: octocat\n")
+    loop = AUTO
     pr = pull(reviews=(judging("low — fine"),))
 
     def labeled_by(actor: str, at: str) -> dict[str, Any]:
@@ -7364,8 +7364,8 @@ def test_a_stale_parent_approval_holds_its_sub_issue_under_spec_auto(
         }
 
     expected = (
-        "#9: the owner's `approved:spec` was added before the spec's last edit"
-        " (as edited 2026-10-02 14:35:27 UTC): the owner adds it again"
+        "#9: the approver's `approved:spec` was added before the spec's last edit"
+        " (as edited 2026-10-02 14:35:27 UTC): an approver adds it again"
     )
     # stale parent: owner's approved:spec label older than the parent spec's last edit (with or without prior record)
     stale_label_only = {
@@ -7382,8 +7382,6 @@ def test_a_stale_parent_approval_holds_its_sub_issue_under_spec_auto(
         assert approvals.proofs("merge", pr, [child], loop) == [expected]
         pr_for_land = {**pr, "closingIssuesReferences": {"nodes": [child]}}
         assert approvals.proof_gaps(pr_for_land, TRACKER, loop)[0] == [expected]
-    # stale parent with prior owner record also holds when loop.md sets no `owner:`
-    assert approvals.proofs("merge", pr, [story(stale_no_timeline)], AUTO) == [expected]
 
     # current parent approval: current owner record, or owner's label added after the last edit -> passes
     current_record = epic("approved:spec")

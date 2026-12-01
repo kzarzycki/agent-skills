@@ -2631,7 +2631,11 @@ def stale_label(node: dict[str, Any], point: str) -> str | None:
     adopting() on an issue and by proofs() on an issue's native parent."""
     holder = spec_holder(node) if point == "spec" else headed(node, "## Plan")
     name = f"approved:{point}"
-    if holder is None or name not in names(node) or current(node, point, point, versions(holder), "owner"):
+    if (
+        holder is None
+        or name not in names(node)
+        or current(node, point, point, versions(holder), "owner")
+    ):
         return None
     added = [
         event
