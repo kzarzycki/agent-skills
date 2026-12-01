@@ -49,6 +49,13 @@ frame with tabs and the address bar, the cursor moving to each element, a ring o
 the caption as a lower third, a "▶▶ 10×" badge while a wait is fast-forwarded, and a phone
 bezel for steps done on a phone. Frames go to ffmpeg at 30 fps, 1920×1080, H.264.
 
+A terminal beat (a command and its output) is a VHS tape instead, as in the `demo` skill's
+CLI recorder: `Set Width 1920`, `Set Height 1080`, a plain prompt set under `Hide`, and a
+typed `# ...` line as the caption (zsh needs `setopt interactivecomments`). Wait on the
+prompt coming back, `Wait@3m /^\$\s*$/`, not on output text that may have scrolled away,
+and answer every interactive question in the tape, so the take can't stop on a prompt that
+would publish something (a "create a GitHub repo?" question).
+
 A page video (Playwright's `recordVideo`) doesn't do this: headless it has no cursor, no tabs,
 no address bar, and a link opened in a new tab is a different file, so a viewer can't follow
 where a click went.
@@ -159,13 +166,15 @@ a camera.
 
 ```sh
 uv run python scripts/cut.py take1.mp4 take1_cut.mp4 8   # still stretches over 8 s keep their first 1.5 s
-printf "file '%s'\n" "$PWD/run_cut.mp4" "$PWD/review_cut.mp4" "$PWD/extras.mp4" > list.txt
-ffmpeg -f concat -safe 0 -i list.txt -c:v libx264 -preset veryfast -crf 20 -pix_fmt yuv420p -movflags +faststart demo.mp4
+ffmpeg -i run_cut.mp4 -i terminal.mp4 -filter_complex \
+  "[0:v]fps=30,scale=1920:1080,setsar=1[a];[1:v]fps=30,scale=1920:1080,setsar=1[b];[a][b]concat=n=2:v=1:a=0[v]" \
+  -map "[v]" -c:v libx264 -preset veryfast -crf 20 -pix_fmt yuv420p -movflags +faststart demo.mp4
 ffmpeg -i demo.mp4 -vf fps=1/10,scale=480:-1,tile=6x4 sheet.png
 ```
 
-- The join re-encodes: `-c copy` breaks on takes whose encoder settings differ even slightly,
-  and a few minutes of 1080p re-encode in under a minute.
+- Join with the `concat` filter, each input brought to 30 fps and 1080p first. The concat
+  demuxer (`-f concat`) silently drops a clip whose frame rate differs (a VHS tape is 25 fps),
+  with exit 0; `-c copy` breaks on takes whose encoder settings differ even slightly.
 - A `min_still` under about 8 s also cuts the holds a viewer needs to read a screen.
 - Look at every frame of the contact sheet: each beat is there in order, text is readable, and
   no token, other client's name or unrelated tab is on screen.

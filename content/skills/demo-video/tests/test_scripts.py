@@ -82,21 +82,39 @@ def test_cut_keeps_the_head_of_a_long_still_and_leaves_short_ones(tmp_path: Path
     assert load_cut().cut(str(src), str(tmp_path / "short.mp4"), 1, 5) == pytest.approx(
         7.0, abs=0.2
     )
-    # two cut takes join as SKILL.md step 4 says
-    listing = tmp_path / "list.txt"
-    listing.write_text(f"file '{out}'\nfile '{out}'\n")
+    # two takes at different frame rates join as SKILL.md step 4 says: none is dropped
+    other = tmp_path / "other.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=d=11.5:s=320x240:r=25",
+            "-pix_fmt",
+            "yuv420p",
+            str(other),
+        ],
+        check=True,
+    )
     joined = tmp_path / "joined.mp4"
+    graph = "[0:v]fps=30,scale=1920:1080,setsar=1[a];[1:v]fps=30,scale=1920:1080,setsar=1[b];[a][b]concat=n=2:v=1:a=0[v]"
     run = subprocess.run(
         [
             "ffmpeg",
             "-v",
             "error",
-            "-f",
-            "concat",
-            "-safe",
-            "0",
             "-i",
-            str(listing),
+            str(out),
+            "-i",
+            str(other),
+            "-filter_complex",
+            graph,
+            "-map",
+            "[v]",
             "-c:v",
             "libx264",
             "-preset",
@@ -111,7 +129,7 @@ def test_cut_keeps_the_head_of_a_long_still_and_leaves_short_ones(tmp_path: Path
         text=True,
         check=False,
     )
-    assert run.returncode == 0 and "monoton" not in run.stderr, run.stderr
+    assert run.returncode == 0, run.stderr
     assert float(probe(joined, "format=duration")) == pytest.approx(23.0, abs=0.3)
 
 
