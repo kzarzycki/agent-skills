@@ -581,7 +581,8 @@ def main():
     with sync_playwright() as p:
         # Sites behind Cloudflare (claude.ai) answer a headless browser with "Just a moment...".
         # The cookie source's user agent keeps its clearance cookie valid; no automation flag either.
-        state = json.load(open(auth))
+        with open(auth) as fh:
+            state = json.load(fh)
         ua = state.pop("userAgent", None)
         b = p.chromium.launch(args=["--disable-blink-features=AutomationControlled"])
         if not ua:
