@@ -50,7 +50,7 @@ def stills(src, min_still):
 
 
 def cut(src, out, min_still=8.0, keep=1.5):
-    spans = [(s + keep, e) for s, e in stills(src, min_still)]
+    spans = [(s + keep, e) for s, e in stills(src, min_still) if e > s + keep]
     vf = "null"
     if spans:
         drop = "+".join(f"between(t,{a:.3f},{b:.3f})" for a, b in spans)
@@ -66,8 +66,14 @@ def cut(src, out, min_still=8.0, keep=1.5):
             "-vf",
             vf,
             "-an",
+            "-fps_mode",
+            "cfr",
+            "-r",
+            "30",  # the recorder's rate: constant, so the cut joins its other takes cleanly
             "-c:v",
             "libx264",
+            "-preset",
+            "veryfast",
             "-crf",
             "20",
             "-pix_fmt",

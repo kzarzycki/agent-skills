@@ -97,7 +97,7 @@ def run_ticket(r, ticket):
     r.live(
         1200,
         speed=10,
-        until=lambda: r.api(f"/api/tickets/{ticket}")["lineage"] == "ready",
+        until=lambda: r.api(f"/api/tickets/{ticket}").get("lineage") == "ready",
         every=1.5,
     )
     r.live(3)  # real speed again, so the viewer sees the result land
@@ -108,7 +108,7 @@ def run_ticket(r, ticket):
     r.hold(1)
 ```
 
-The recorder's verbs: `open`, `click` (`new_tab=True` Cmd-clicks into a new tab), `type`,
+The recorder's verbs: `open`, `click` (`new_tab=True` Ctrl- or Cmd-clicks into a new tab), `type`,
 `scroll`, `hold`, `live`, `move`, `to_page`, `switch_tab`, `new_tab` (types the address),
 `phone_open`, `tap`, `phone_close`, `caption`, `api`. `r.api(path)` reads the app's API with
 the same cookies, so a wait ends on the real event. An app whose API wants a bearer token from
@@ -126,7 +126,7 @@ cuts it to 1.5 s with its badge; when how long it took matters, say it in the ca
 ### Director mode: a real run
 
 ```sh
-uv run --with playwright --with pillow python scripts/recorder.py scenarios.py director auth.json run.mp4 ctl=/tmp/x/ctl start=/ speed=10
+uv run --with playwright --with pillow python scripts/recorder.py scenarios.py director /tmp/x/auth.json run.mp4 ctl=/tmp/x/ctl start=/ speed=10
 ```
 
 It records the active tab, fast-forwarded, and runs each line appended to the control file, one
@@ -139,7 +139,7 @@ echo 'open /inbox' >> /tmp/x/ctl
 ```
 
 Built in: `caption <text|->`, `speed <n>`, `hold <s>`, `scroll <dy>`, `tab <i>`,
-`newtab <url>`, `goto <url>`, `hover <href part>`, `open <href part>` (hover, then Cmd-click
+`newtab <url>`, `goto <url>`, `hover <href part>`, `open <href part>` (hover, then Ctrl- or Cmd-click
 into a new tab), `click <selector>`, `type <text>`, `enter`, `quit`. The app's own steps
 (answer a card, open a panel) go in the scenarios file's `COMMANDS = {"answer": fn(r, arg)}`.
 A step whose element never shows is skipped after Playwright's 30 s timeout and the recording
@@ -158,12 +158,14 @@ a camera.
 ## 4. Cut and assemble
 
 ```sh
-python scripts/cut.py take1.mp4 take1_cut.mp4 8        # still stretches over 8 s keep their first 1.5 s
-printf "file '%s'\n" run_cut.mp4 review_cut.mp4 extras.mp4 > list.txt
-ffmpeg -f concat -safe 0 -i list.txt -c copy demo.mp4  # same recorder, same encoding: no re-encode
+uv run python scripts/cut.py take1.mp4 take1_cut.mp4 8   # still stretches over 8 s keep their first 1.5 s
+printf "file '%s'\n" "$PWD/run_cut.mp4" "$PWD/review_cut.mp4" "$PWD/extras.mp4" > list.txt
+ffmpeg -f concat -safe 0 -i list.txt -c:v libx264 -preset veryfast -crf 20 -pix_fmt yuv420p -movflags +faststart demo.mp4
 ffmpeg -i demo.mp4 -vf fps=1/10,scale=480:-1,tile=6x4 sheet.png
 ```
 
+- The join re-encodes: `-c copy` breaks on takes whose encoder settings differ even slightly,
+  and a few minutes of 1080p re-encode in under a minute.
 - A `min_still` under about 8 s also cuts the holds a viewer needs to read a screen.
 - Look at every frame of the contact sheet: each beat is there in order, text is readable, and
   no token, other client's name or unrelated tab is on screen.

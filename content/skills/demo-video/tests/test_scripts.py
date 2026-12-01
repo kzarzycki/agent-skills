@@ -34,11 +34,20 @@ def probe(path: Path, entry: str) -> str:
     ).stdout.strip()
 
 
-def load_cut():
-    spec = importlib.util.spec_from_file_location("cut", SCRIPTS / "cut.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+def load(name):
+    """Load a skill script as a module without writing bytecode into the skill folder."""
+    sys.dont_write_bytecode, was = True, sys.dont_write_bytecode
+    try:
+        spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = was
     return mod
+
+
+def load_cut():
+    return load("cut")
 
 
 def test_cut_keeps_the_head_of_a_long_still_and_leaves_short_ones(tmp_path: Path) -> None:
@@ -67,6 +76,42 @@ def test_cut_keeps_the_head_of_a_long_still_and_leaves_short_ones(tmp_path: Path
     removed = load_cut().cut(str(src), str(out), 8, 1.5)
     assert removed == pytest.approx(10.5, abs=0.2)
     assert float(probe(out, "format=duration")) == pytest.approx(11.5, abs=0.2)
+    assert probe(out, "stream=avg_frame_rate") == "30/1"
+    # a still shorter than `keep` (the 4 s one, keep 5) is left alone, never cut backwards
+    assert load_cut().cut(str(src), str(tmp_path / "short.mp4"), 1, 5) == pytest.approx(
+        7.0, abs=0.2
+    )
+    # two cut takes join as SKILL.md step 4 says
+    listing = tmp_path / "list.txt"
+    listing.write_text(f"file '{out}'\nfile '{out}'\n")
+    joined = tmp_path / "joined.mp4"
+    run = subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            str(listing),
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "20",
+            "-pix_fmt",
+            "yuv420p",
+            str(joined),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert run.returncode == 0 and "monoton" not in run.stderr, run.stderr
+    assert float(probe(joined, "format=duration")) == pytest.approx(23.0, abs=0.3)
 
 
 def test_recorder_renders_a_scenario_at_1080p(tmp_path: Path) -> None:
@@ -74,7 +119,8 @@ def test_recorder_renders_a_scenario_at_1080p(tmp_path: Path) -> None:
     pytest.importorskip("PIL")
     page = tmp_path / "page.html"
     page.write_text(
-        "<title>Demo</title><h1>Hello</h1><button id=b onclick=\"this.textContent='Clicked'\">Click me</button>"
+        "<title>Demo</title><body style='background:rgb(200,30,30)'>"
+        "<button id=b onclick=\"this.textContent='Clicked'\">Click me</button></body>"
     )
     scenarios = tmp_path / "scenarios.py"
     scenarios.write_text(
@@ -107,3 +153,40 @@ def test_recorder_renders_a_scenario_at_1080p(tmp_path: Path) -> None:
     assert run.returncode == 0, run.stderr
     assert probe(out, "stream=width,height") == "1920,1080"
     assert 2.0 < float(probe(out, "format=duration")) < 6.0
+    # the page itself is in the picture, not a blank placeholder: a pixel mid-page is the page's red
+    png = tmp_path / "frame.png"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-sseof", "-1", "-i", str(out), "-frames:v", "1", str(png)],
+        check=True,
+    )
+    from PIL import Image
+
+    r, g, b = Image.open(png).convert("RGB").getpixel((1200, 700))
+    assert r > 150 and g < 90 and b < 90, (r, g, b)
+
+
+def load_recorder():
+    pytest.importorskip("playwright")
+    pytest.importorskip("PIL")
+    return load("recorder")
+
+
+def test_auth_keeps_only_the_named_domains_and_their_subdomains() -> None:
+    state = {
+        "cookies": [
+            {"domain": d}
+            for d in (".example.com", "app.example.com", "notexample.com", "x.com", "box.com")
+        ],
+        "origins": [
+            {"origin": o}
+            for o in ("https://app.example.com", "https://dropbox.com", "https://x.com:8443")
+        ],
+    }
+    kept = load_recorder().keep_only(state, "example.com, x.com,")
+    assert [c["domain"] for c in kept["cookies"]] == [".example.com", "app.example.com", "x.com"]
+    assert [o["origin"] for o in kept["origins"]] == [
+        "https://app.example.com",
+        "https://x.com:8443",
+    ]
+    with pytest.raises(SystemExit):
+        load_recorder().keep_only(state, " , ")

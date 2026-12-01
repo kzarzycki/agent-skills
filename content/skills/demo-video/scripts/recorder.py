@@ -22,6 +22,7 @@ import re
 import subprocess
 import sys
 import time
+from urllib.parse import urlsplit
 
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
 from playwright.sync_api import sync_playwright
@@ -68,6 +69,13 @@ HIDE_JS = """(texts) => { const hide = () => { for (const el of document.querySe
   if (el.children.length === 0 && texts.includes(el.textContent.trim())) {
     const row = el.closest('li,[role=treeitem],[role=row]') || el.parentElement; row.style.display = 'none'; } } };
   new MutationObserver(hide).observe(document, {subtree: true, childList: true}); hide(); }"""
+
+
+def hide_rows(ctx):
+    if HIDE:
+        ctx.add_init_script(
+            f"document.addEventListener('DOMContentLoaded', () => ({HIDE_JS})({json.dumps(HIDE)}))"
+        )
 
 
 def soft(fn):
@@ -230,7 +238,7 @@ class Recorder:
             return Image.open(io.BytesIO(self.phone.screenshot())).convert("RGB")
         t = self.tabs[self.active]
         self._refresh_tab(t)
-        if not t.url.startswith("http"):
+        if t.url in ("", "about:blank"):
             return Image.new("RGB", (W, H - CH), (255, 255, 255))
         return Image.open(io.BytesIO(self.page.screenshot())).convert("RGB").resize((W, H - CH))
 
@@ -302,16 +310,16 @@ class Recorder:
         """Record real time for up to `sec` s, played `speed` times faster under a badge; stop when until() is true."""
         self.badge = f"▶▶  {speed:g}×" if speed > 1 else None
         t0 = last = time.monotonic()
-        while time.monotonic() - t0 < sec:
-            shot = self.shot()
-            if every:
-                time.sleep(max(0.0, every - (time.monotonic() - last)))
-            now = time.monotonic()
-            self.emit(self.compose(shot), (now - last) / speed)
-            last = now
-            if until and until():
-                break
-        self.badge = None
+        try:
+            while time.monotonic() - t0 < sec and not (until and until()):
+                shot = self.shot()
+                if every:
+                    time.sleep(max(0.0, every - (time.monotonic() - last)))
+                now = time.monotonic()
+                self.emit(self.compose(shot), (now - last) / speed)
+                last = now
+        finally:
+            self.badge = None
 
     def move(self, x, y, ms=650):
         shot = self.shot()
@@ -335,15 +343,17 @@ class Recorder:
             self.emit(self.compose(shot, ring=(self.cursor, i / 8)), 1 / FPS)
 
     def click(self, locator, settle=1.2, new_tab=False):
-        """Move to the element, ring, click. new_tab=True Cmd-clicks a link into a new tab."""
+        """Move to the element, ring, click. new_tab=True Ctrl/Cmd-clicks a link into a new tab."""
         self.to_page(locator)
         self.ring()
         x, y = self.cursor[0] / S, (self.cursor[1] - CH) / S
         if new_tab:
             with self.ctx.expect_page() as pi:
-                self.page.keyboard.down("Meta")
-                self.page.mouse.click(x, y)
-                self.page.keyboard.up("Meta")
+                self.page.keyboard.down("ControlOrMeta")
+                try:
+                    self.page.mouse.click(x, y)
+                finally:
+                    self.page.keyboard.up("ControlOrMeta")
             self._add(pi.value)
             pi.value.wait_for_load_state()
         else:
@@ -410,6 +420,8 @@ class Recorder:
     # ---- phone ------------------------------------------------------------
     def phone_open(self, url):
         """Switch the picture to a phone-sized page in a bezel, in front of the dimmed desktop."""
+        if self.last_img is None:
+            self.last_img = self.compose(self.shot())
         self.backdrop = ImageEnhance.Brightness(
             self.last_img.filter(ImageFilter.GaussianBlur(12))
         ).enhance(0.45)
@@ -421,6 +433,7 @@ class Recorder:
                 is_mobile=True,
                 has_touch=True,
             )
+            hide_rows(self.phone_ctx)
         self.phone = self.phone_ctx.new_page()
         self.phone.goto(self.url(url))
         self.phone.wait_for_timeout(3000)
@@ -453,7 +466,8 @@ class Recorder:
 
     def close(self):
         self.ff.stdin.close()
-        self.ff.wait()
+        if self.ff.wait():
+            raise RuntimeError(f"ffmpeg exited {self.ff.returncode}")
 
 
 # ---- director: a real run whose next step is not known in advance ---------------
@@ -506,7 +520,7 @@ def direct(r, ctl, commands=None, speed=10.0):
                 r.hold(1)
                 return
             if cmd == "speed":
-                speed = float(arg)
+                speed = soft(lambda a=arg: max(1.0, float(a))) or speed
             elif cmd in cmds:
                 soft(lambda fn=cmds[cmd], a=arg: fn(r, a))
             else:
@@ -521,15 +535,28 @@ def run_director(r, ctl, start="/", speed="10", **_):
 # ---- entry ------------------------------------------------------------------------
 
 
+def keep_only(state, domains):
+    """The storage state's cookies and origins of `domains` and their subdomains only."""
+    keep = [d.strip().lstrip(".") for d in domains.split(",") if d.strip()]
+    if not keep:
+        raise SystemExit("name at least one domain")
+
+    def ours(host):
+        host = host.lstrip(".")
+        return any(host == k or host.endswith("." + k) for k in keep)
+
+    return {
+        "cookies": [c for c in state["cookies"] if ours(c["domain"])],
+        "origins": [o for o in state["origins"] if ours(urlsplit(o["origin"]).hostname or "")],
+    }
+
+
 def copy_auth(out, domains, cdp):
     """Copy the cookies and local storage of `domains` from the browser whose CDP endpoint is `cdp`."""
-    keep = domains.split(",")
     with sync_playwright() as p:
-        st = p.chromium.connect_over_cdp(cdp).contexts[0].storage_state()
-    st["cookies"] = [c for c in st["cookies"] if any(k in c["domain"] for k in keep)]
-    st["origins"] = [o for o in st["origins"] if any(k in o["origin"] for k in keep)]
-    os.umask(0o077)
-    with open(out, "w") as f:
+        st = keep_only(p.chromium.connect_over_cdp(cdp).contexts[0].storage_state(), domains)
+    with os.fdopen(os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        os.fchmod(f.fileno(), 0o600)
         json.dump(st, f)
 
 
@@ -554,10 +581,7 @@ def main():
             device_scale_factor=S,
             color_scheme="light",
         )
-        if HIDE:
-            ctx.add_init_script(
-                f"document.addEventListener('DOMContentLoaded', () => ({HIDE_JS})({json.dumps(HIDE)}))"
-            )
+        hide_rows(ctx)
         if hasattr(mod, "prewarm"):
             mod.prewarm(ctx)
         r = Recorder(ctx, out, auth, kw.pop("base", getattr(mod, "BASE", "")))
