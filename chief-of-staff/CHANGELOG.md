@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.8 - 2026-12-01
+
+- **The chief of staff's spec, plan and merge records are a person's (#3181).** `approve ... --by` (removed) and `loop.delegate`/`loop.delegate_spec` are gone from the gatekeeper, and no setting names who approves: a card asking for a go is answered with `approve ...` from the account the chief of staff runs as (a person's account, never a bot's), and the "project's opt-out" paragraph is removed, since a policy can no longer narrow who approves. A consumer repo that set `owner:` or `delegate:` deletes the keys in the same PR that bumps its pins.
+- chief-of-staff: `scripts/factory.py` serves the Factory Dashboard for any setup. It reads `server`, `board` and the new `dashboard.*` keys (repos, aliases, project ids, redaction words, optional Prometheus, bind address and port) from `cos-values.yml`, and binds 127.0.0.1 by default (#3238).
+
 ## 0.36.7 - 2026-12-01
 
 - No changes in this package; bumped in lockstep.
