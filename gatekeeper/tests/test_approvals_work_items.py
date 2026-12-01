@@ -47,7 +47,13 @@ def test_labels_are_read_with_the_host_login_and_nothing_without_one(
     monkeypatch.setattr(approvals, "OMNIGENT_TOKENS", tokens)
     assert READ_LABELS(LINK) is None
     tokens.write_text(json.dumps({"https://example.test": {"token": "t", "expires_at": 0}}))
-    assert READ_LABELS(LINK) is None  # expired: refreshing would write ~/.omnigent
+    answer = json.dumps({"labels": {"inherit.work_items": "o/r#1"}}).encode()
+    monkeypatch.setattr(
+        approvals.urllib.request, "urlopen", lambda request, timeout: io.BytesIO(answer)
+    )
+    assert (
+        READ_LABELS(LINK) is None
+    )  # expired, though the server would answer: refreshing would write ~/.omnigent
 
 
 def test_labels_are_read_with_a_live_login(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
