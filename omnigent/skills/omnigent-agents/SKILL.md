@@ -139,6 +139,10 @@ Claude level (claude-native or claude-cloud) outside `low` to `max`, and a Codex
 list doesn't name (Codex launches that one as another level). A Codex model whose row names no
 levels passes unchecked.
 
+**MCP registry services.** `--mcp-registry-service NAME` (repeatable) and comma-separated
+`OMNIGENT_MCP_REGISTRY_SERVICES` attach registered MCP gateway services to a started session
+(`mcp_registry_services` in `POST /v1/sessions`, merged and deduplicated; omitted when empty).
+
 **Lean children.** A Claude child started with `--role` naming `worker.md` or `verifier.md`
 gets only the built-in tools those roles call (`LEAN_TOOLS`: Bash, Read, Edit, Write, Agent,
 Skill, ToolSearch, WebFetch, WebSearch) and none of the user's or project's MCP servers
@@ -783,6 +787,8 @@ The first head seen for a repo is only stored, so a start reports no old merge; 
 is kept in the state (`heads`), so a restart reports a landing made while it was down, and only
 that one. A workspace outside a checkout is not watched; a failed read is logged once and tried
 again. The event is for whoever owes the step after a landing (the chief of staff under `--console`), not for other leads: they read the new base on their next fetch, since a notice wakes each with its whole context. The lead's words play no part, so `route` and `lead.md` stay as they are.
+**Queue duty (#3180).** `--queue-duty <owner/name>` (repeatable) or `queue_duty` in `cos-values.yml` names the repos this coordinator watches repo-wide: queue and PR stalls, a red nightly, an `approved:spec` issue with no build, a dequeue no lead owns, and `queue-flake` and `queue-rejects`. The flag wins over the file; a `--stall-repo` repo counts as named. For any other repo a followed lead works in, only the PRs a lead of this setup owns (`pr_lead`) raise a stall or a dequeue; the rest is not watched, so two coordinators sharing one repo don't each hear every flag. Unset, every watched repo has duty, as before; `queue_duty: []` is set and names none.
+
 It also watches every open, non-draft PR of those repos and of each `--stall-repo <owner/name>` (#1819): a PR
 that has not moved toward landing for `--stall-minutes` (default 60; 0 turns the watch off) raises one `pr-stall`
 event, which routes `act` to the notified session, the manager, who clears the blocker or cards the owner the fix it
