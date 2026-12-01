@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.20 - 2026-12-01
+
+- Inline the role file in `<role-file>` when starting a child session on another host, not only in a cloud VM (#3099).
+
 ## 0.36.19 - 2026-12-01
 
 - omnigent-agents: `omnigent_agent.py start`'s repeat-Codex-pass guard uses the same predicate as `cloud_verifier.py` (gatekeeper's `verifier_pass.py`, so the package now depends on gatekeeper): a quoted verdict, a read-only member's review or an untrusted account's review no longer refuses a first Codex pass (#3003)
