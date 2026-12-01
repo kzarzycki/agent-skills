@@ -52,6 +52,7 @@ skills:
   codebase-design: {layer: 1}
   context-extractor: {layer: 1}
   demo: {layer: 1}
+  demo-video: {layer: 1}
   diagnosing-bugs: {layer: 1}
   domain-modeling: {layer: 1}
   grill-with-docs: {layer: 1}
