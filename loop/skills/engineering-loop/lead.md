@@ -12,7 +12,7 @@ refusal from the heavy-run hook names that call, and `LOOP_HOST_RUN=<reason>` is
 `claude-cloud-run` could not make or one that needs this host.
 Inside a claude-cloud session, a helper for its own work (a check, a gate, a test run) is a native subagent in the VM, never a session made with `sys_session_create`: a created child lands on the bridge host, which runs no loop work. A worker or verifier the brief asks for is a separate agent, not a helper, and starts as `brief` describes.
 A lead that runs as a `claude-cloud` session reads *Cloud lead* below first: it replaces the host rules here.
-A cloud lead starts its worker through the Omnigent session tools the bridge serves in the VM: `sys_session_create` with an explicit `model` (it fails without one), `sys_session_get_history` for a child's reply and `sys_session_update(archived: true)` to end it (`sys_session_close` refuses a sibling: *Cloud lead*, point 2). It starts no verifier: it ends its turn with `READY FOR VERIFIER: PR #<n> head <sha>`, and the manager that started it runs the verifier and sends back the verdict, which the lead posts (step 7). `omnigent_agent.py start` needs a server URL and a login the VM lacks, so a cloud lead never calls it.
+A cloud lead starts its worker through the Omnigent session tools the bridge serves in the VM: `sys_session_create` with an explicit `model` (it fails without one) and `labels={"omni.role": "worker"}`, `sys_session_get_history` for a child's reply and `sys_session_update(archived: true)` to end it (`sys_session_close` refuses a sibling: *Cloud lead*, point 2). It starts no verifier: it ends its turn with `READY FOR VERIFIER: PR #<n> head <sha>`, and the manager that started it runs the verifier and sends back the verdict, which the lead posts (step 7). `omnigent_agent.py start` needs a server URL and a login the VM lacks, so a cloud lead never calls it.
 
 Each piece of work is done by you or by a worker, never both. Builds, gates, log forensics,
 edits and commits of a size M or larger change go to a worker (an XS or S change stays with you, step 4): your context is re-read on every call (about 150k
@@ -63,7 +63,11 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
    an issue, before any PR exists, run `OMNIGENT_SESSION_LINK=<link> uv run <gatekeeper>/scripts/approvals.py claim <issue>`: it
    writes the `Assigned:` claim with its `Session:` line and the issue's `Session` field, so a reader sees which session
    has the issue from the start, not only once `check build` runs after the draft PR (a run with no session link writes
-   none). Whenever
+   none). Under Omnigent, also record the issue on your own session right then, with `sys_session_update` on your
+   session id: `labels={"inherit.work_items": "<owner/repo#N>", "omni.role": "lead"}`. Add your PR's ref, space-separated,
+   once you open it. Omnigent copies `inherit.*` labels to every session you start after that, so your workers and
+   verifiers show on the issue in the Factory Dashboard. No script can check the label, since a script in a session
+   has no login to read it: the dashboard shows a lead without one. Whenever
    you park an issue (`needs-owner`) or drop it, run `uv run <this skill's folder>/scripts/loop.py release
    <issue>`, which removes only an assignee the loop added. Each state change here and below also moves the ticket on
    the board (github.md, Board); a failed move is reported, never blocking, because the
