@@ -3317,6 +3317,16 @@ def test_the_required_checks_are_the_rulesets_and_the_branch_protections(
     assert approvals.ci("PR #7", pull(checks=(("lint", "SUCCESS"),)), set()) == []
 
 
+def test_a_required_check_whose_name_holds_spaces_is_one_check(landing: dict[str, Any]) -> None:
+    """A called workflow's check is `<caller job> / <called job>`: each line of the rules is one name (#3246)."""
+    landing.update(rulesets=["loop / check", "loop / lint"], protection=["qualify gate"])
+    assert approvals.required_checks("main") == {"loop / check", "loop / lint", "qualify gate"}
+    required = {"loop / check", "loop / lint"}
+    assert approvals.ci("PR #7", pull(checks=(("loop / check", "SUCCESS"),)), required) == [
+        "PR #7: no `loop / lint` on the head commit yet"
+    ]
+
+
 # --- land: every landable PR in one gated batch, against a bare origin and a GitHub that squashes like GitHub ---
 
 GATE_SCRIPT = """import pathlib, sys
