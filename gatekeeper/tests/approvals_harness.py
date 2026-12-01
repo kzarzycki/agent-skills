@@ -108,7 +108,6 @@ def pushed(monkeypatch: pytest.MonkeyPatch) -> None:
     is the checkout's root; a test says otherwise."""
     monkeypatch.setattr(approvals, "head_pushed", lambda _pull: PUSHED)
     monkeypatch.setattr(approvals, "toplevel", Path.cwd)
-    monkeypatch.setattr(approvals, "session_labels", lambda _link: None)
     monkeypatch.setattr(approvals, "viewer", lambda: "loop")
     monkeypatch.setattr(approvals, "merged_high", lambda _branch: [])
     # the checkout under test is not the one judged against origin/<base>: test_approvals_base_judges.py covers it
