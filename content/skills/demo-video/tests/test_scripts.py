@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import shutil
 import subprocess
 import sys
@@ -189,4 +190,37 @@ def test_auth_keeps_only_the_named_domains_and_their_subdomains() -> None:
         "https://x.com:8443",
     ]
     with pytest.raises(SystemExit):
-        load_recorder().keep_only(state, " , ")
+        load_recorder().keep_only(state, " , .")
+
+
+def test_a_phone_only_take_records(tmp_path: Path) -> None:
+    pytest.importorskip("playwright")
+    pytest.importorskip("PIL")
+    page = tmp_path / "page.html"
+    page.write_text("<title>Phone</title><h1>Inbox</h1>")
+    scenarios = tmp_path / "scenarios.py"
+    scenarios.write_text(
+        "def run_phone(r, url):\n    r.phone_open(url)\n    r.hold(0.5)\n    r.phone_close()\n"
+    )
+    auth = tmp_path / "auth.json"
+    auth.write_text('{"cookies": [], "origins": []}')
+    out = tmp_path / "phone.mp4"
+    run = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS / "recorder.py"),
+            str(scenarios),
+            "phone",
+            str(auth),
+            str(out),
+            f"url={page.as_uri()}",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+    )
+    if "Executable doesn't exist" in run.stderr:
+        pytest.skip("Playwright's Chromium is not installed")
+    assert run.returncode == 0, run.stderr
+    assert float(probe(out, "format=duration")) > 2.0

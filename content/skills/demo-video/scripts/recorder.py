@@ -236,6 +236,8 @@ class Recorder:
     def shot(self):
         if self.phone:
             return Image.open(io.BytesIO(self.phone.screenshot())).convert("RGB")
+        if not self.tabs:  # a phone-only take: nothing behind the phone yet
+            return Image.new("RGB", (W, H - CH), (255, 255, 255))
         t = self.tabs[self.active]
         self._refresh_tab(t)
         if t.url in ("", "about:blank"):
@@ -537,7 +539,7 @@ def run_director(r, ctl, start="/", speed="10", **_):
 
 def keep_only(state, domains):
     """The storage state's cookies and origins of `domains` and their subdomains only."""
-    keep = [d.strip().lstrip(".") for d in domains.split(",") if d.strip()]
+    keep = [d for d in (d.strip().lstrip(".") for d in domains.split(",")) if d]
     if not keep:
         raise SystemExit("name at least one domain")
 
