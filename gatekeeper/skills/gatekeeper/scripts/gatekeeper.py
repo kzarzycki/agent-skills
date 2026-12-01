@@ -55,7 +55,6 @@ import sys
 import tempfile
 import threading
 import time
-import urllib.request
 import xml.etree.ElementTree as ET
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
@@ -2024,54 +2023,6 @@ def session_link() -> str | None:
     lead = os.environ.get("OMNIGENT_RUNNER_PRIMARY_SESSION_ID", "").strip()
     server = os.environ.get("RUNNER_SERVER_URL", "").strip().rstrip("/")
     return f"{server}/c/{lead}" if lead and server else None
-
-
-# the label a lead's session names its work in, space-separated `owner/repo#N`; Omnigent copies `inherit.*` labels to the
-# sessions it starts, so the Factory Dashboard shows the lead's workers and verifiers on the issue too (#3226)
-WORK_ITEMS_LABEL = "inherit.work_items"
-OMNIGENT_TOKENS = Path.home() / ".omnigent/auth_tokens.json"
-
-
-def session_labels(link: str) -> dict[str, str] | None:
-    """The labels of the session *link* names, read with the host's Omnigent login; None when there is no login, it has
-    expired (refreshing it writes `~/.omnigent`, which a sandbox may refuse) or the server doesn't answer, as in a
-    cloud VM."""
-    server, _, session_id = link.rpartition("/c/")
-    try:
-        entry = json.loads(OMNIGENT_TOKENS.read_text()).get(server)
-        if not entry or entry.get("expires_at", 0) < time.time():
-            return None
-        request = urllib.request.Request(
-            f"{server}/v1/sessions/{session_id}",
-            headers={"Authorization": f"Bearer {entry['token']}"},
-        )
-        with urllib.request.urlopen(request, timeout=10) as response:
-            labels: dict[str, str] = json.load(response).get("labels") or {}
-            return labels
-    except (OSError, ValueError, KeyError, AttributeError):
-        return None
-
-
-def work_items_gap(pull: dict[str, Any], issues: list[dict[str, Any]]) -> list[str]:
-    """A line when the lead's session doesn't name the issues it builds in its `inherit.work_items` label; advice, never a
-    failure, and nothing when the session or its labels can't be read."""
-    link = session_link()
-    labels = session_labels(link) if link else None
-    if labels is None:
-        return []
-    repo = pull["baseRepository"]["nameWithOwner"]
-    named = set(labels.get(WORK_ITEMS_LABEL, "").split())
-    missing = [
-        f"{repo}#{issue['number']}" for issue in issues if f"{repo}#{issue['number']}" not in named
-    ]
-    if not missing:
-        return []
-    return [
-        (
-            f"session {link}: its `{WORK_ITEMS_LABEL}` label doesn't name {', '.join(missing)}: set it with"
-            " `sys_session_update`, so the Factory Dashboard shows the session on the issue"
-        )
-    ]
 
 
 def issue_field(number: int, name: str) -> tuple[str | None, str]:
@@ -6820,8 +6771,6 @@ def checked(point: str, pull: dict[str, Any]) -> int:
         )  # before claim(): another session's claim is not overwritten
     # flag() first, since a `risk:high` it takes off no longer holds the merge
     after = flag(pull, issues, loop) if point == "merge" else [] if found else claim(pull, issues)
-    if point == "build" and not found:
-        after += work_items_gap(pull, issues)
     if point == "build" and not found:
         found = owner_record(pull)
     covered = breakglass_cover(pull, loop, ran(pull, loop)) if point == "merge" else Covered([], [])
