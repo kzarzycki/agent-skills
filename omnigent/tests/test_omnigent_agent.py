@@ -4450,6 +4450,7 @@ def test_a_top_level_cloud_worker_on_another_host_gets_the_pr_preamble_and_repor
     # --pr names the repository the far workspace's origin holds, as the start's does (#3223)
     monkeypatch.setattr(omnigent_agent, "far_checkout_root", lambda *a: Path("/there/repo"))
     monkeypatch.setattr(omnigent_agent, "far_origin_slug", lambda og, host, root, what: "o/r")
+    monkeypatch.setattr(omnigent_agent, "repo_slug", lambda cwd=None: "here/x")  # never read
     info = og.info
     og.info = lambda sid: {**info(sid), "host_id": og.hosts_of[sid]}  # type: ignore[method-assign]
     assert omnigent_agent.main(["wait", "s0", report, "--pr", "7"]) == 0
