@@ -4469,7 +4469,7 @@ def tier_model(listed: list[str], tier: str) -> str | None:
 
 def _load_verifier_pass() -> Any:
     """gatekeeper's verifier_pass.py, the one predicate of a Codex verifier pass (#3003), loaded by path, or `None`
-    when the gatekeeper skill is not installed."""
+    when the gatekeeper package is not installed."""
     try:
         folder = installed("gatekeeper")
         assert folder
