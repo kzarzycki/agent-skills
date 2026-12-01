@@ -251,7 +251,8 @@ gate reads):
   output) up to the next heading outside a code fence. A blocker or major also has a `Breaks: Acceptance <line>|repro
   <command>|standing bar <kind>` line, a standing bar a `Path: <input, steps, impact>` line, and from pass 2 every finding
   `Origin: prior F<n> not fixed|regression of <commit>|present at <head>|new` (`present at` is a minor unless it breaks an
-  Acceptance line); `verdict` refuses a major without them. Any other `### ` heading is a
+  Acceptance line); `verdict` refuses a major without them. `new` covers any finding first seen at the head under review;
+  `present at <head>` names an earlier head where the finding already existed, never the current one. Any other `### ` heading is a
   sub-heading and posts nothing. `verdict` refuses a `### ` heading with a `(<severity>)`
   it can't read, and finding headings that don't add up to the `VERDICT:` counts, rather
   than leave a finding off the review.
