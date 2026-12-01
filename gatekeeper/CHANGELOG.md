@@ -5,6 +5,12 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.9 - 2026-12-01
+
+- **Breaking for `loop.required: false`: a PR outside the loop exits 4 at `check merge` (#3218).** A person's PR with no loop trail now exits 4, not 1, so it can pass a required `loop:approvals` status; `land` still refuses it. A consumer repo's `ci:approvals` task (or whatever posts `loop:approvals` from `check merge`) must map exit 4 to `success` and keep 1 as `failure`, in the same PR that bumps its pins: left as it is, every person's PR reads 4 as a failure, as it read 1 before. Repos with the default `required: true` see no change.
+- A loop trail is only what the loop leaves: a verifier review, or on the PR or an issue it links a claim (`Assigned:` or `Handover:` record), an `Approved: spec` or `Approved: plan` record, or a `loop:*` label. A bare `approved:spec` label no longer puts a PR into the loop, since a team may label every issue that way as its own approval; it is still the approval a loop PR needs.
+- An outside PR that matches a risk rule (`risk.paths`, `risk:high`, or another risk term) exits 1 at `check merge`, naming the rule, until a person adds `approved:merge` after the head's last push: the same label rule as a feature branch's merge, so a later push voids it and a bot's label never counts.
+
 ## 0.36.8 - 2026-12-01
 
 - **Breaking: no setting names who approves (#3181).** `loop.owner`, `loop.delegate`, `loop.delegate_spec` and `loop.approvers` are gone: an approval is the label itself (`approved:spec`, `approved:plan`, `approved:merge`), or the go and the record someone writes. Any labeler's approval counts once the keys are gone (labelling takes triage access), with the freshness rule unchanged (an `approved:spec` label counts when added after the spec's last edit) and the head-pinned go still the only go into the default branch. A bot or an app never approves: a label, status, go or record written by an account GitHub types as a bot, or whose login ends in `[bot]`, counts for nothing; the type is now fetched for label events, comment authors and commit statuses.
