@@ -11,9 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from tools.capability_pack import cli
-from tools.capability_pack.qualify import ConfigurationError, validate_release_candidate
-from tools.capability_pack.release import (
+from capability_pack import cli
+from capability_pack.qualify import ConfigurationError, validate_release_candidate
+from capability_pack.release import (
     LOCKSTEP_NO_CHANGES,
     check_changelog_names,
     cut_release,
@@ -345,7 +345,7 @@ def test_the_repos_own_changelog_entries_are_named_for_issues() -> None:
 
 def test_the_repos_own_packages_share_one_lockstep_version() -> None:
     """All released capability-pack packages in this repository must stay on one unified version (#3156)."""
-    from tools.capability_pack.release import _current_version
+    from capability_pack.release import _current_version
 
     root = Path(__file__).resolve().parents[2]
     versions = {pkg.name: _current_version(pkg) for pkg in packages(root)}
