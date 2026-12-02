@@ -33,7 +33,9 @@ def test_generated_instruction_files_hold_every_line_of_their_apm_source() -> No
     assert lines == [ln for ln in source.splitlines() if ln.strip()], (
         "AGENTS.md differs from its .apm source (edit the source, run mise run agent-sync)"
     )
-    assert "@AGENTS.md" in (REPOSITORY / "CLAUDE.md").read_text().splitlines(), "CLAUDE.md no longer imports AGENTS.md"
+    assert "@AGENTS.md" in (REPOSITORY / "CLAUDE.md").read_text().splitlines(), (
+        "CLAUDE.md no longer imports AGENTS.md"
+    )
 
 
 def test_settings_wires_each_hook_command_once() -> None:

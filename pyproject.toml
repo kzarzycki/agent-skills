@@ -44,6 +44,9 @@ patch = ["subprocess"]
 [tool.ruff]
 target-version = "py314"
 line-length = 100
+# apm's installed copies of the packages: generated from the sources ruff lints, and a native plugin under
+# .agents/plugins/ carries its package's tests, which the per-file ignores below never reach.
+extend-exclude = [".agents", ".claude"]
 # Shipped scripts run on a consumer's own `python3`; macOS ships 3.9.
 per-file-target-version = { "*/skills/*/scripts/*.py" = "py39", "engineering-hooks/hooks/*.py" = "py39" }
 
