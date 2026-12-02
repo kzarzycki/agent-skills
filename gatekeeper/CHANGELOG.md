@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.26 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.25 - 2026-12-02
 
 - `approvals.py check build` refuses an issue assigned to anyone but the account running the loop, not anyone but its spec's approver: since anyone can add `approved:spec`, an issue a teammate approved and its assignee builds now passes (#3282).
