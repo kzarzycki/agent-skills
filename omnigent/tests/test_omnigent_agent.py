@@ -100,6 +100,7 @@ class FakeOmnigent:
         self.overrides: dict[str, str | None] = {}  # the model_override each session took
         self.efforts: dict[str, str | None] = {}  # the reasoning_effort each session took
         self.modes: dict[str, str | None] = {}  # the permission_mode each session was created with
+        self.directs: dict[str, bool] = {}  # whether each was created as a --direct lead
         # the levels a Codex model lists, by model (None: the default one); unlisted: none named
         self.levels: dict[str | None, list[str]] = {}
         self.mcp_registry_services: dict[str, list[str]] = {}
@@ -212,6 +213,7 @@ class FakeOmnigent:
         self.prs.append(pr)
         self.efforts[sid] = effort
         self.modes[sid] = permission_mode
+        self.directs[sid] = direct
         if resolved := omnigent_agent.mcp_registry_services_for(mcp_registry_services):
             self.mcp_registry_services[sid] = resolved
         self.workspaces.append(workspace)
@@ -1783,6 +1785,23 @@ def test_wait_declines_a_prompt_and_keeps_waiting(
         in capsys.readouterr().err
     )
     report.unlink()
+    card = {"elicitation_id": "question_1", "params": {"policy_name": "sys_ask_user_question"}}
+    og.prompts, og.resolved = [card, {**prompt, "elicitation_id": "elicit_claude_2"}], []
+    assert omnigent_agent.wait(og, sid, report) == str(report)  # the card is its user's, left open
+    assert [r[1] for r in og.resolved] == ["elicit_claude_2"] and og.prompts == [card]
+    report.unlink()
+    og.prompts, og.resolve = [prompt], lambda *a: None  # accepted, yet the server keeps it
+    with pytest.raises(
+        omnigent_agent.Fail, match="blocked on a prompt it was declined: elicit_claude_1"
+    ):
+        omnigent_agent.wait(og, sid, report)
+    og.resolve = answered
+    og.prompts, og.final = [{**prompt, "elicitation_id": "elicit_claude_3"}], "running"
+    with pytest.raises(
+        omnigent_agent.Fail, match="gave no report after 0s"
+    ):  # the timeout still ends it
+        omnigent_agent.wait(og, sid, report, timeout=0)
+    report.unlink(missing_ok=True)
     og.prompts, og.fail = [prompt], {"elicit_claude_1"}
     with pytest.raises(
         omnigent_agent.Fail, match=r"blocked on a prompt: elicit_claude_1: .*\(declining it failed"

@@ -4339,10 +4339,12 @@ def hold_prs(og: Omnigent, targets: list[tuple[str, str]]) -> list[str]:
     return lines
 
 
-def decline_prompts(og: Omnigent, sid: str, info: dict, declined: set[str]) -> None:
+def decline_prompts(og: Omnigent, sid: str, info: dict, declined: set[str]) -> bool:
     """Decline each prompt holding ``sid``'s input, with ``NO_ONE_ANSWERS`` as the reason the child reads, and say so on
-    stderr: nobody answers an unattended session's prompt, and a decline lets its turn go on (#3358). Fail on a prompt
-    already in ``declined`` (the server kept it) or one whose decline is refused, naming it."""
+    stderr: nobody answers an unattended session's prompt, and a decline lets its turn go on (#3358). Return whether
+    any was declined; an open question card holds nothing and is left to its user. Fail on a prompt already in
+    ``declined`` (the server kept it) or one whose decline is refused, naming it."""
+    found = False
     for e in info.get("pending_elicitations") or []:
         if not holds_input(e):
             continue
@@ -4356,10 +4358,12 @@ def decline_prompts(og: Omnigent, sid: str, info: dict, declined: set[str]) -> N
                 f"session {sid} is blocked on a prompt: {what} (declining it failed: {x})"
             ) from x
         declined.add(eid)
+        found = True
         print(
             f"session {sid}: declined {what}: nobody answers an unattended session's prompts",
             file=sys.stderr,
         )
+    return found
 
 
 def approve(og: Omnigent, sid: str, decline: bool = False) -> tuple[list[str], bool]:
@@ -6859,8 +6863,12 @@ def wait(
             pane_ids = agy_pane_ids(sid)
         if not counts() and (banner := agy_silent_banner(sid, info, items, pane_ids)):
             raise agy_quota_failure(sid, banner)
-        if prompts_of(info) and not counts():  # a report that counts is taken once settled
-            decline_prompts(og, sid, info, declined)
+        # a report that counts is taken once settled; past the deadline the timeout below ends the wait
+        if (
+            not counts()
+            and time.monotonic() < deadline
+            and decline_prompts(og, sid, info, declined)
+        ):
             time.sleep(POLL_SECONDS)  # its turn goes on with the denial
             continue
         # Idle with the brief last is a turn that ended with no output (codex forwarder maps an
