@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.31 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.30 - 2026-12-02
 
 - `gate-host` names where a gate goes among loop.md's `Placement: hosts:`: the host with a free gate slot and the lowest load, judged by the same `host_capacity` a `start` uses, with the policy's excluded hosts never chosen; `gate-run --host` runs a command there (#1139).

@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.31 - 2026-12-02
+
+- `scripts/acceptance.py <issue>` skips a `# acceptance: live` check as `--all` does, unless `--live` asks for it, so a spec's run before its change merges is not red for a check that needs the merged change (#3397).
+
 ## 0.36.30 - 2026-12-02
 
 - `land` runs the loop's `env-sync` after a landing whose diff touches the cloud setup script (`.claude/claude-cloud-setup.sh`, or loop.md's `Cloud setup script:` line) and prints the stale line with its apply command; a diff that leaves the script alone makes no environment call, and a failed check never fails the landing (#989).

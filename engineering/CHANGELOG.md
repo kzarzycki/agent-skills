@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.31 - 2026-12-02
+
+- orchestrating-agents: a rule, A dead child is resumed, not replaced: a child that died before its report is resumed in place where the backend keeps its session (Omnigent: `relay --unarchive <session> <message>`), and a fresh child starts only once that resume fails or where nothing is left to resume; a follow-up pass with a new brief is a fresh child (#3360).
+
 ## 0.36.30 - 2026-12-02
 
 - release-check no longer runs or requires the private-repository smoke run, and `--skip-smoke` is gone (the tag check and the release workflow no longer pass it or run the smoke). The smoke run stays available on demand as `cli smoke-run <commit>`, which dispatches the workflow named by `RELEASE_SMOKE_REPOSITORY` and `RELEASE_SMOKE_WORKFLOW`, prints the run URL and result, and gates nothing (#1454).
