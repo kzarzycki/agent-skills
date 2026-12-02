@@ -446,6 +446,20 @@ def test_a_pass_runs_on_the_pr_head_posts_the_report_file_and_returns_the_checko
     assert git(work, "symbolic-ref", "--short", "HEAD") == "claude/worker"
 
 
+def test_a_pass_leaves_no_cloud_verifier_scratch_folder_behind(
+    checkout, tmp_path, monkeypatch
+) -> None:
+    _, _, brief, posted, seen = checkout
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(cv.tempfile, "tempdir", str(scratch))  # #3418: the pass's own temp folder
+    seen["final"] = "SATISFIED: yes\n"
+    assert cv.verify(7, brief, None, None) == 0 and posted
+    seen["final"] = "no verdict\n"
+    assert cv.verify(7, brief, None, None) == 1
+    assert list(scratch.iterdir()) == []
+
+
 def test_the_final_message_is_the_report_when_the_brief_names_no_file(checkout) -> None:
     _, _, brief, posted, seen = checkout
     brief.write_text("Review PR #7.\n")

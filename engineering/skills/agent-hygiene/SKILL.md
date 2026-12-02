@@ -53,7 +53,11 @@ A round outside a schedule (a low disk, a pty pool near its limit) is the same s
   changes no ownership or permissions itself.
 - **Stragglers in the temp folders:** directories this user owns directly under `/var/tmp` and
   `$TMPDIR` (default `/tmp`) that no process has open (or as cwd, or names) and nothing in
-  changed for more than 3 days, each removed with its size reported. A directory a live
+  changed for more than 3 days (24 hours for scratch a test run made, by prefix: `agent-task-bin-`,
+  `project-template-test-`, `gate-slot-test-`, `agent-sync-home-`, `engineering-fixture-`,
+  `code-mode-check-`, `playwright-artifacts-`, `cloud-verifier-`, `terraform-task-bin-`, `tmp.`,
+  `TemporaryDirectory.`), each removed with its size reported. macOS's own `com.apple.*` folders are
+  skipped without a line. A directory a live
   process holds, or one another user owns, is kept and named in the report; files and symlinks
   there are left alone. Scratch homes and proof directories belong under `$TMPDIR`, made with
   `T=$(mktemp -d)` and removed on exit (`trap 'rm -rf "$T"' EXIT`), never left under `/var/tmp`

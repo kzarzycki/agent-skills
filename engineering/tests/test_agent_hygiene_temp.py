@@ -50,6 +50,41 @@ def test_old_idle_temp_dir_goes_fresh_and_held_open_ones_stay(tmp_path, monkeypa
     assert not run.failed
 
 
+def test_test_prefixed_dirs_go_after_a_day_others_wait_three_and_apple_folders_are_silent(
+    tmp_path, monkeypatch
+):
+    hygiene = load(tmp_path / "home", monkeypatch, "agent_hygiene_temp_prefix")
+    root = tmp_path / "tmp"
+    old = [make(root, f"{p}old", 2) for p in hygiene.TEST_PREFIXES]
+    fresh = [make(root, f"{p}fresh", 0.5) for p in hygiene.TEST_PREFIXES]
+    plain = make(root, "other-2-days", 2)
+    held = make(root, "agent-task-bin-held", 2)
+    apple = make(root, "com.apple.metadata", 30)
+    holder = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import sys,time; f=open(sys.argv[1]); print('up',flush=True); time.sleep(60)",
+            str(held / "data"),
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout.readline().strip() == "up"
+        run = hygiene.Run(False, tmp_path / "log")
+        hygiene.temp_dirs(run, hygiene.processes(), roots=[root])
+    finally:
+        holder.kill()
+        holder.wait()
+    log = (tmp_path / "log").read_text()
+    assert not any(p.exists() for p in old)
+    assert all(p.exists() for p in fresh) and plain.exists() and held.exists()
+    assert apple.exists() and "com.apple" not in log and "FAIL" not in log
+    assert f"skip tmp {held}: a process has it open" in log
+    assert not run.failed
+
+
 def test_dry_run_reports_and_removes_nothing(tmp_path, monkeypatch):
     hygiene = load(tmp_path / "home", monkeypatch, "agent_hygiene_temp_dry")
     root = tmp_path / "tmp"
