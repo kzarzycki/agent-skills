@@ -100,6 +100,7 @@ class FakeOmnigent:
         self.overrides: dict[str, str | None] = {}  # the model_override each session took
         self.efforts: dict[str, str | None] = {}  # the reasoning_effort each session took
         self.modes: dict[str, str | None] = {}  # the permission_mode each session was created with
+        self.directs: dict[str, bool] = {}  # whether each was created as a --direct lead
         # the levels a Codex model lists, by model (None: the default one); unlisted: none named
         self.levels: dict[str | None, list[str]] = {}
         self.mcp_registry_services: dict[str, list[str]] = {}
@@ -200,6 +201,7 @@ class FakeOmnigent:
         effort: str | None = None,
         pr: str = "",
         mcp_registry_services: object = None,
+        direct: bool = False,
     ) -> str:
         if title in self.taken:
             error = HTTPError("http://x/v1/sessions", 409, "Conflict", Message(), None)
@@ -211,6 +213,7 @@ class FakeOmnigent:
         self.prs.append(pr)
         self.efforts[sid] = effort
         self.modes[sid] = permission_mode
+        self.directs[sid] = direct
         if resolved := omnigent_agent.mcp_registry_services_for(mcp_registry_services):
             self.mcp_registry_services[sid] = resolved
         self.workspaces.append(workspace)
@@ -1752,17 +1755,59 @@ def test_wait_fails_on_failed_session_before_reply(tmp_path: Path) -> None:
         omnigent_agent.wait(og, sid, tmp_path / "r.md")
 
 
-def test_wait_fails_at_once_on_pending_prompt(tmp_path: Path) -> None:
-    og = FakeOmnigent(status="running")
-    sid, _ = omnigent_agent.start(og, "claude", "t", "do X", tmp_path / "r.md", None, 0)
-    og.prompts = [
-        {
-            "type": "response.elicitation_request",
-            "params": {"message": "Allow Bash: rm -rf x?"},
-        }
+def test_wait_declines_a_prompt_and_keeps_waiting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Nobody answers an unattended child's prompt: the wait declines it with a reason the child reads and takes the
+    report the child goes on to write; a decline the server refuses still fails, naming the prompt (#3358)."""
+    monkeypatch.setattr(omnigent_agent, "POLL_SECONDS", 0)
+    report = tmp_path / "r.md"
+    og = FakeOmnigent(reply="done")
+    sid, _ = omnigent_agent.start(og, "claude", "t", "do X", report, None, 0)
+    prompt = {
+        "elicitation_id": "elicit_claude_1",
+        "params": {"message": "Allow Bash: rm -rf $M/x?"},
+    }
+    og.prompts = [prompt]
+    resolve = og.resolve
+
+    def answered(*a: object) -> None:  # the denied child changes its approach and reports
+        resolve(*a)
+        report.write_text("DONE: done another way")
+
+    og.resolve = answered
+    assert omnigent_agent.wait(og, sid, report) == str(report)
+    assert og.resolved == [
+        (sid, "elicit_claude_1", "decline", {"feedback": omnigent_agent.NO_ONE_ANSWERS})
     ]
-    with pytest.raises(omnigent_agent.Fail, match="blocked on a prompt: Allow Bash: rm -rf x"):
-        omnigent_agent.wait(og, sid, tmp_path / "r.md")
+    assert (
+        f"session {sid}: declined elicit_claude_1: Allow Bash: rm -rf $M/x?"
+        in capsys.readouterr().err
+    )
+    report.unlink()
+    card = {"elicitation_id": "question_1", "params": {"policy_name": "sys_ask_user_question"}}
+    og.prompts, og.resolved = [card, {**prompt, "elicitation_id": "elicit_claude_2"}], []
+    assert omnigent_agent.wait(og, sid, report) == str(report)  # the card is its user's, left open
+    assert [r[1] for r in og.resolved] == ["elicit_claude_2"] and og.prompts == [card]
+    report.unlink()
+    og.prompts, og.resolve = [prompt], lambda *a: None  # accepted, yet the server keeps it
+    with pytest.raises(
+        omnigent_agent.Fail, match="blocked on a prompt it was declined: elicit_claude_1"
+    ):
+        omnigent_agent.wait(og, sid, report)
+    # past the deadline no prompt is declined, so a child raising one after another can't hold the wait open
+    og.resolve, og.resolved = resolve, []
+    og.prompts, og.final = [{**prompt, "elicitation_id": "elicit_claude_3"}], "running"
+    with pytest.raises(omnigent_agent.Fail, match="gave no report after 0s"):
+        omnigent_agent.wait(og, sid, report, timeout=0)
+    assert og.resolved == []
+    og.resolve = answered
+    report.unlink(missing_ok=True)
+    og.prompts, og.fail = [prompt], {"elicit_claude_1"}
+    with pytest.raises(
+        omnigent_agent.Fail, match=r"blocked on a prompt: elicit_claude_1: .*\(declining it failed"
+    ):
+        omnigent_agent.wait(og, sid, report)
 
 
 def test_wait_times_out_with_last_message(tmp_path: Path) -> None:
@@ -2349,12 +2394,22 @@ def test_create_sets_a_claude_session_s_permission_mode_from_the_flag_or_the_env
     monkeypatch.delenv("OMNIGENT_PERMISSION_MODE", raising=False)
     og = omnigent_agent.Omnigent()
     og.create("claude", "t")
-    assert "terminal_launch_args" not in bodies[-1]  # the harness default
+    assert (
+        bodies[-1]["terminal_launch_args"] == omnigent_agent.NO_PROMPTS
+    )  # the harness default's mode
     og.create("claude", "t", permission_mode="plan")
-    assert bodies[-1]["terminal_launch_args"] == ["--permission-mode", "plan"]
+    assert bodies[-1]["terminal_launch_args"] == [
+        "--permission-mode",
+        "plan",
+        *omnigent_agent.NO_PROMPTS,
+    ]
     monkeypatch.setenv("OMNIGENT_PERMISSION_MODE", "acceptEdits")
     og.create("claude", "t")
-    assert bodies[-1]["terminal_launch_args"] == ["--permission-mode", "acceptEdits"]
+    assert bodies[-1]["terminal_launch_args"] == [
+        "--permission-mode",
+        "acceptEdits",
+        *omnigent_agent.NO_PROMPTS,
+    ]
     # codex-native hands launch args to the codex CLI: Claude's word would fail it, so the default is
     # codex's own no-approvals, full-access flag whatever the variable says
     og.create("codex", "t")
@@ -2552,6 +2607,43 @@ def test_the_cli_passes_effort_over_the_file_and_refuses_one_with_no_session(
     assert og.sessions == sessions and "applies no effort" in capsys.readouterr().err
 
 
+def test_a_started_claude_session_denies_instead_of_prompting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every Claude session ``start`` creates launches with Claude Code's ``denyInsteadOfPrompting``, its mode kept, so a
+    check that would open a dialog nobody watches denies instead; a ``--direct`` lead, which the owner drives in person,
+    keeps its dialogs; a codex session takes none of Claude's flags (#3358)."""
+    bodies: list[dict] = []
+
+    def call(self, method: str, path: str, body: dict | None = None) -> object:
+        bodies.append(body or {})
+        agents = [{"name": n, "id": a} for a, n in omnigent_agent.AGENTS.items()]
+        return {
+            "/v1/agents": agents,
+            "/v1/agents?scope=user": [],
+            "/v1/projects": {"data": []},
+            "/v1/sessions": {"id": "s1"},
+        }[path]
+
+    monkeypatch.setattr(omnigent_agent.Omnigent, "call", call)
+    monkeypatch.setattr(
+        omnigent_agent.Omnigent, "__init__", lambda self: setattr(self, "host_id", "h")
+    )
+    monkeypatch.delenv("OMNIGENT_PERMISSION_MODE", raising=False)
+    monkeypatch.setattr(omnigent_agent, "autocompact_args", lambda *a: [])
+    no_prompts = ["--settings", '{"permissions": {"denyInsteadOfPrompting": true}}']
+    assert omnigent_agent.NO_PROMPTS == no_prompts
+    og = omnigent_agent.Omnigent()
+    og.create("claude", "t", permission_mode="auto")
+    assert bodies[-1]["terminal_launch_args"] == ["--permission-mode", "auto", *no_prompts]
+    og.create("claude", "t", top_level=True)
+    assert bodies[-1]["terminal_launch_args"] == no_prompts
+    og.create("claude", "t", top_level=True, permission_mode="auto", direct=True)
+    assert bodies[-1]["terminal_launch_args"] == ["--permission-mode", "auto"]
+    og.create("codex", "t")
+    assert bodies[-1]["terminal_launch_args"] == ["--dangerously-bypass-approvals-and-sandbox"]
+
+
 def test_create_starts_a_claude_worker_or_verifier_lean_with_what_the_project_names_beyond(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -2582,18 +2674,23 @@ def test_create_starts_a_claude_worker_or_verifier_lean_with_what_the_project_na
     og = omnigent_agent.Omnigent()
     for role in ("worker", "verifier"):
         og.create("claude", "t", workspace=ws, role=f"/x/engineering-loop/{role}.md")
-        assert bodies[-1]["terminal_launch_args"] == lean
+        assert bodies[-1]["terminal_launch_args"] == [*lean, *omnigent_agent.NO_PROMPTS]
     og.create("claude", "t", workspace=ws, role="/x/worker.md", permission_mode="plan")
-    assert bodies[-1]["terminal_launch_args"] == ["--permission-mode", "plan", *lean]
+    assert bodies[-1]["terminal_launch_args"] == [
+        "--permission-mode",
+        "plan",
+        *lean,
+        *omnigent_agent.NO_PROMPTS,
+    ]
     for role in ("/x/lead.md", None):  # a lead and a plain child start as before
         og.create("claude", "t", workspace=ws, role=role)
-        assert "terminal_launch_args" not in bodies[-1]
+        assert bodies[-1]["terminal_launch_args"] == omnigent_agent.NO_PROMPTS
     og.create(
         "codex", "t", workspace=ws, role="/x/worker.md"
     )  # codex's own flag, not claude's lean ones
     assert bodies[-1]["terminal_launch_args"] == ["--dangerously-bypass-approvals-and-sandbox"]
     og.create("claude", "t", workspace=str(tmp_path), role="/x/worker.md")  # outside a checkout
-    assert bodies[-1]["terminal_launch_args"] == lean
+    assert bodies[-1]["terminal_launch_args"] == [*lean, *omnigent_agent.NO_PROMPTS]
     (repo / "docs" / "agents").mkdir(parents=True)
     (repo / "docs" / "agents" / "loop.md").write_text(
         "# Loop\n\nVerifier tools: full\nWorker tools: NotebookEdit, docs, mail, tracker\n"
@@ -2610,7 +2707,9 @@ def test_create_starts_a_claude_worker_or_verifier_lean_with_what_the_project_na
         )
     )
     og.create("claude", "t", workspace=ws, role="/x/verifier.md")
-    assert "terminal_launch_args" not in bodies[-1]  # the role keeps every tool and server
+    assert (
+        bodies[-1]["terminal_launch_args"] == omnigent_agent.NO_PROMPTS
+    )  # the role keeps every tool and server
     og.create("claude", "t", workspace=ws, role="/x/worker.md")
     assert bodies[-1]["terminal_launch_args"] == [
         "--strict-mcp-config",
@@ -2618,6 +2717,7 @@ def test_create_starts_a_claude_worker_or_verifier_lean_with_what_the_project_na
         tools + ",NotebookEdit",
         "--mcp-config",
         json.dumps({"mcpServers": {"docs": docs, "mail": {"url": "u"}, "tracker": {"url": "t"}}}),
+        *omnigent_agent.NO_PROMPTS,
     ]
 
 
@@ -2649,12 +2749,18 @@ def test_create_starts_a_claude_lead_with_the_project_s_autocompact_window(
     ws = str(repo)
     og = omnigent_agent.Omnigent()
     og.create("claude", "t", workspace=ws, top_level=True)
-    assert "terminal_launch_args" not in bodies[-1]  # no line: the lead starts as before
+    assert (
+        bodies[-1]["terminal_launch_args"] == omnigent_agent.NO_PROMPTS
+    )  # no line: the lead starts as before
     (repo / "docs" / "agents").mkdir(parents=True)
     loop = repo / "docs" / "agents" / "loop.md"
     loop.write_text("# Loop\n\nLead autocompact: 150k\n")
     og.create("claude", "t", workspace=ws, top_level=True)
-    assert bodies[-1]["terminal_launch_args"] == ["--autocompact", "150k"]
+    assert bodies[-1]["terminal_launch_args"] == [
+        "--autocompact",
+        "150k",
+        *omnigent_agent.NO_PROMPTS,
+    ]
     assert "outranks" not in capsys.readouterr().err
     og.create("claude", "t", workspace=ws, top_level=True, permission_mode="plan")
     assert bodies[-1]["terminal_launch_args"] == [
@@ -2662,9 +2768,10 @@ def test_create_starts_a_claude_lead_with_the_project_s_autocompact_window(
         "plan",
         "--autocompact",
         "150k",
+        *omnigent_agent.NO_PROMPTS,
     ]
     og.create("claude", "t", workspace=ws)  # a child keeps the user's window
-    assert "terminal_launch_args" not in bodies[-1]
+    assert bodies[-1]["terminal_launch_args"] == omnigent_agent.NO_PROMPTS
     og.create("codex", "t", workspace=ws, top_level=True)  # codex's own flag, not claude's
     assert bodies[-1]["terminal_launch_args"] == ["--dangerously-bypass-approvals-and-sandbox"]
     (tmp_path / "home" / ".claude").mkdir(parents=True)
@@ -2672,13 +2779,21 @@ def test_create_starts_a_claude_lead_with_the_project_s_autocompact_window(
         json.dumps({"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "330000"}})
     )
     og.create("claude", "t", workspace=ws, top_level=True)
-    assert bodies[-1]["terminal_launch_args"] == ["--autocompact", "150k"]
+    assert bodies[-1]["terminal_launch_args"] == [
+        "--autocompact",
+        "150k",
+        *omnigent_agent.NO_PROMPTS,
+    ]
     assert "CLAUDE_CODE_AUTO_COMPACT_WINDOW=330000 outranks" in capsys.readouterr().err
     (tmp_path / "home" / ".claude" / "settings.json").write_text("{}")
     # the caller's env never reaches the lead, which gets the runner's
     monkeypatch.setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "250000")
     og.create("claude", "t", workspace=ws, top_level=True)
-    assert bodies[-1]["terminal_launch_args"] == ["--autocompact", "150k"]
+    assert bodies[-1]["terminal_launch_args"] == [
+        "--autocompact",
+        "150k",
+        *omnigent_agent.NO_PROMPTS,
+    ]
     assert "outranks" not in capsys.readouterr().err
     for size, ok in (
         ("150000", True),
@@ -2694,7 +2809,11 @@ def test_create_starts_a_claude_lead_with_the_project_s_autocompact_window(
         loop.write_text(f"Lead autocompact: {size}\n")
         if ok:
             og.create("claude", "t", workspace=ws, top_level=True)
-            assert bodies[-1]["terminal_launch_args"] == ["--autocompact", size]
+            assert bodies[-1]["terminal_launch_args"] == [
+                "--autocompact",
+                size,
+                *omnigent_agent.NO_PROMPTS,
+            ]
         else:
             with pytest.raises(omnigent_agent.Fail, match="not a size from 100k to 1M"):
                 og.create("claude", "t", workspace=ws, top_level=True)
@@ -3641,6 +3760,7 @@ def test_without_top_level_the_create_body_and_brief_are_unchanged(
             "workspace": os.getcwd(),
             "project_id": "p1",
             "parent_session_id": "coord",
+            "terminal_launch_args": omnigent_agent.NO_PROMPTS,
             "created_by_session_id": "coord",
         }
     ]

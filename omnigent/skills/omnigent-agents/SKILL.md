@@ -143,6 +143,16 @@ the session got, read back from its record (`session <id>: permission mode <mode
 the record can't be read). Start every child through `start` or `run`, never a raw
 `sys_session_create` with a mode of its own, since only these pick the mode and report it.
 
+**No prompts.** Every Claude session `start` or `run` creates on a host, top-level lead included, also launches with
+`--settings {"permissions":{"denyInsteadOfPrompting":true}}` (`NO_PROMPTS`). The exception is a `--direct` lead,
+which the owner drives in person. Nobody sits at a started session's terminal, so a dialog there reaches the owner's
+UI through Omnigent's `PermissionRequest` hook. With the setting, a check that would open one denies the call instead,
+and the agent reads the reason and changes its approach. Its mode stays the one chosen above, and auto mode's
+classifier still decides everything it decides. One case that needs this in `auto`: Claude Code's built-in removal check
+(`dangerousRemoval`), which no classifier verdict clears, fires on a Bash call that defines a shell function and runs
+`rm` on a variable path. Claude Code reads the setting from the flag, user and policy settings, never from a repo's
+own settings, and Omnigent's bridge merges a caller's `--settings` into its own settings file with its hooks kept.
+
 **Effort.** `--effort <level>` sets the child's reasoning effort, as its harness names the levels
 (Claude, native or cloud: `low` to `max`). Without it the level comes from agents.yml (Model and effort), else the harness default runs. Omnigent records
 it as the session's `reasoning_effort` and turns it into the harness's own setting at launch, and the
@@ -479,8 +489,10 @@ What the script guards against, so do not hand-roll it with `sys_session_*`:
   "waiting" and never reports; the preamble covers that, and the first turn that ends
   without a report or a question gets one nudge to poll its detached runs and write the
   report (a cloud child's says its background run may not have outlived the turn: check whether
-  it posted its result, restart it only if not, and keep the turn open until it ends, #1002). `wait` fails when a second turn ends without a report, when the child is blocked on an approval prompt (it prints the
-  prompt), or after `--timeout` (default 3h), so the lead still wakes.
+  it posted its result, restart it only if not, and keep the turn open until it ends, #1002). `wait` fails when a second turn ends without a report, or after `--timeout` (default 3h), so the lead still wakes. A
+  prompt holding the child's input (one a setting didn't turn into a denial, such as from an Omnigent that drops the flag) is
+  declined, with a reason the child reads as its denial (nobody answers an unattended session's prompts), and `wait`
+  says so on stderr and goes on. It fails only on a prompt whose decline is refused, or one still pending after its decline.
 
 **Children are your sub-agents.** Run from an Omnigent session, the script creates each
 child under that runner's primary session (the lead), so the owner's sidebar shows
