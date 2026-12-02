@@ -264,6 +264,15 @@ def test_check_setup_passes_a_tree_that_deletes_a_key_the_base_still_sets(
     assert "ignored: loop.md's `loop.delegate` is gone (#3181)" in captured.err
 
 
+def test_check_setup_lists_no_refusal_of_the_trees_but_a_removal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The loop steps read the base's policy, so a working tree off its schema is no problem for `check setup`; only
+    a removed key or value there is."""
+    assert setup_on(tmp_path, monkeypatch, LOOP, add(LOOP, "loop", "cap: many\n")) == 0
+    assert "loop.cap" not in capsys.readouterr().out
+
+
 def test_check_setup_still_lists_the_bases_refusals_that_are_no_removal(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -308,6 +317,7 @@ def test_a_removed_level_value_reads_as_its_replacement(
         == approvals.settings(loop_md(f"levels:\n  low:\n    {level}: approval\n"))["levels"]
     )
     assert owned["levels"]["low"][level] == "approval"
+    approvals.settings(loop_md(f"levels:\n  low:\n    {level}: owner\n"))  # said once per run
     err = capsys.readouterr().err.splitlines()
     assert err == [
         (
