@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from tools.capability_pack.consumer import assert_codex_inventory, prepare_consumer
-from tools.capability_pack.github import GitHubError, reconcile_draft_pr
+from tools.capability_pack.github import GitHubError, reconcile_draft_pr, reconcile_pr
 from tools.capability_pack.qualify import (
     SMOKE_REPOSITORY,
     BreakingDriftError,
@@ -98,11 +98,34 @@ def _parser() -> argparse.ArgumentParser:
     consumer.add_argument("repository", type=Path)
     consumer.add_argument("source_tag")
     consumer.add_argument("source_commit")
+    consumer.add_argument(
+        "--pack",
+        type=Path,
+        help="a clone of the pack repository, when the consumer is another repository",
+    )
     inventory = subparsers.add_parser("assert-codex-inventory")
     inventory.add_argument("repository", type=Path)
     inventory.add_argument("source_tag")
     inventory.add_argument("source_commit")
-    proposal = subparsers.add_parser("reconcile-draft-pr")
+    inventory.add_argument("--pack", type=Path, help="as for prepare-consumer")
+    pull_request = subparsers.add_parser(
+        "reconcile-pr", help="write an automation branch and open or update its one PR"
+    )
+    pull_request.add_argument("repository", type=Path)
+    pull_request.add_argument("--branch", required=True)
+    pull_request.add_argument("--title", required=True)
+    pull_request.add_argument("--body-file", type=Path, required=True)
+    pull_request.add_argument("--commit-message", required=True)
+    pull_request.add_argument("--base", default="main")
+    pull_request.add_argument(
+        "--supersede-prefix", help="close every other open PR whose branch starts with this"
+    )
+    state = pull_request.add_mutually_exclusive_group()
+    state.add_argument("--ready", dest="ready", action="store_true", default=True)
+    state.add_argument("--draft", dest="ready", action="store_false")
+    proposal = subparsers.add_parser(
+        "reconcile-draft-pr", help="deprecated: reconcile-pr --draft, kept for one release"
+    )
     proposal.add_argument("repository", type=Path)
     proposal.add_argument("--branch", required=True)
     proposal.add_argument("--title", required=True)
@@ -117,7 +140,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     except SystemExit as error:
         return int(error.code)
     try:
+        if args.command == "reconcile-pr":
+            reconcile_pr(
+                args.repository,
+                branch=args.branch,
+                title=args.title,
+                body=args.body_file.read_text(),
+                commit_message=args.commit_message,
+                base=args.base,
+                ready=args.ready,
+                supersede_prefix=args.supersede_prefix,
+            )
+            return 0
         if args.command == "reconcile-draft-pr":
+            print("reconcile-draft-pr is deprecated: use reconcile-pr", file=sys.stderr)
             reconcile_draft_pr(
                 args.repository,
                 branch=args.branch,
@@ -127,10 +163,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return 0
         if args.command == "prepare-consumer":
-            prepare_consumer(args.repository, args.source_tag, args.source_commit)
+            prepare_consumer(args.repository, args.source_tag, args.source_commit, args.pack)
             return 0
         if args.command == "assert-codex-inventory":
-            assert_codex_inventory(args.repository, args.source_tag, args.source_commit)
+            assert_codex_inventory(args.repository, args.source_tag, args.source_commit, args.pack)
             return 0
         if args.command == "changelog-check":
             check_changelog_names(args.root)
