@@ -13064,14 +13064,6 @@ def _wait_for_host_admission(fd: int, my_slot: int, count: int) -> None:
         raise
 
 
-def write_holder(fd: int) -> None:
-    """Write this process's pid into the slot file it just locked, which is how another host reads the slot as held
-    (omnigent_agent.py's far_gate_slots: a pid still a process there). A failed write leaves the slot taken."""
-    with contextlib.suppress(OSError):
-        os.ftruncate(fd, 0)
-        os.write(fd, f"{os.getpid()}\n".encode())
-
-
 def take_slot(
     waiting: Callable[[], None] = lambda: None, land: bool = False
 ) -> tuple[int | None, str]:
@@ -13132,7 +13124,8 @@ def take_slot(
     finally:
         if mark is not None:
             os.close(mark)
-    write_holder(acquired_fd)
+    # the holder's pid in the file is how another host reads the slot as held (omnigent_agent.py's far_gate_slots)
+    _write_slot_state(acquired_fd, f"{os.getpid()}\n")
     _wait_for_host_admission(acquired_fd, acquired_slot, count)
     return acquired_fd, acquired_path
 

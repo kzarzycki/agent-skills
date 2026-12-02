@@ -4564,6 +4564,16 @@ def live_sessions(og: Omnigent, host_id: str) -> list[dict]:
         after = str(page["last_id"])
 
 
+def far_sessions(og: Omnigent, host_id: str) -> list[dict]:
+    """The newest `FAR_READS` live sessions on host `host_id`, the ones a far read of its load, memory or gate slots
+    goes through (newest first, since an older one is likelier gone)."""
+    return sorted(
+        live_sessions(og, host_id),
+        key=lambda s: float(s.get("updated_at") or s.get("created_at") or 0),
+        reverse=True,
+    )[:FAR_READS]
+
+
 def far_capacity(
     og: Omnigent, host_id: str, min_mb: float, max_load: float | None, cpu: bool = True
 ) -> tuple[bool | None, str]:
@@ -4575,13 +4585,8 @@ def far_capacity(
     # ponytail: a host's load and memory read through one of its sessions, since GET /v1/hosts
     # carries neither and the host file route (``host_file``) is for regular UTF-8 files, not
     # /proc, which is unchecked. Upgrade: either one, which would also give a Mac's load.
-    sessions = sorted(
-        live_sessions(og, host_id),
-        key=lambda s: float(s.get("updated_at") or s.get("created_at") or 0),
-        reverse=True,
-    )
     why = "no live session there"
-    for s in sessions[:FAR_READS]:
+    for s in far_sessions(og, host_id):
         sid = str(s["id"])
         try:
             meminfo = og.read_file(sid, "/proc/meminfo")
@@ -4696,11 +4701,7 @@ def far_gate_slots(og: Omnigent, host_id: str) -> tuple[int, int] | None:
     process there (`/proc/<pid>`). None when any read fails: no live session, no folder path, a failing read."""
     # ponytail: a held flock is not readable from another host, and no session execs there; the pid in the file
     # stands in for it, and a reused pid reads as held, the safe side. Upgrade: a host route that lists locks.
-    for s in sorted(
-        live_sessions(og, host_id),
-        key=lambda s: float(s.get("updated_at") or s.get("created_at") or 0),
-        reverse=True,
-    )[:FAR_READS]:
+    for s in far_sessions(og, host_id):
         sid = str(s["id"])
         try:
             folder = gate_slot_folder(og.read_file(sid, "/proc/self/environ"))
@@ -4738,7 +4739,7 @@ def host_load(og: Omnigent, host_id: str) -> float | None:
     """The 1-minute load per core of host `host_id` (what ranks the hosts that have room), None when unreadable."""
     if host_id == og.host_id:
         return os.getloadavg()[0] / (os.cpu_count() or 1)
-    for s in live_sessions(og, host_id)[:FAR_READS]:
+    for s in far_sessions(og, host_id):
         try:
             load = float(og.read_file(str(s["id"]), "/proc/loadavg").split()[0])
             stat = og.read_file(str(s["id"]), "/proc/stat")
