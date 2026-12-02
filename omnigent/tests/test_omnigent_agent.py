@@ -1810,6 +1810,40 @@ def test_wait_declines_a_prompt_and_keeps_waiting(
         omnigent_agent.wait(og, sid, report)
 
 
+def test_wait_keeps_waiting_a_poll_after_a_decline_before_the_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The denied child's turn takes another poll before its report lands: the wait goes on past the decline and
+    does not nudge a child that is still working (#3392)."""
+    monkeypatch.setattr(omnigent_agent, "POLL_SECONDS", 0)
+    report = tmp_path / "r.md"
+    og = FakeOmnigent(reply="done")  # idle with an assistant message last: a turn that looks ended
+    sid, _ = omnigent_agent.start(og, "claude", "t", "do X", report, None, 0)
+    og.prompts = [{"elicitation_id": "elicit_claude_1", "params": {"message": "Allow Bash: rm?"}}]
+    info, polls, resolve = og.info, [], og.resolve
+
+    def declined(*a: object) -> None:
+        # the denied child's turn resumes, but only after this poll's idle
+        resolve(*a)
+        og.statuses[sid] = "running"
+
+    def later(s: str) -> dict:
+        got = info(s)
+        if og.resolved:  # polls after the decline: the report lands on the second
+            polls.append(s)
+            if len(polls) == 2:
+                report.write_text("DONE: done another way")
+                og.statuses[sid] = "idle"  # the turn ends with it
+        return got
+
+    og.resolve = declined
+
+    og.info = later
+    posts = og.posts
+    assert omnigent_agent.wait(og, sid, report) == str(report)
+    assert len(polls) >= 2 and og.posts == posts  # it waited, and sent no nudge
+
+
 def test_wait_times_out_with_last_message(tmp_path: Path) -> None:
     og = FakeOmnigent(reply="still working", status="running")
     sid, _ = omnigent_agent.start(og, "claude", "t", "do X", tmp_path / "r.md", None, 0)
