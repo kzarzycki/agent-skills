@@ -13,7 +13,6 @@ OLD = """# Loop
 
 Cloud worker: claude-cloud, gate test, env dev
 Placement: hosts: box, mac
-Lead model: mid for size:S or smaller
 Lead autocompact: 200k
 Worker tools: WebFetch, github
 Verifier tools: full
@@ -29,8 +28,6 @@ cloud_worker:
   env: dev
 placement:
   hosts: [box, mac]
-models:
-  lead: mid for size:S or smaller
 lead_autocompact: 200k
 tools:
   worker: [WebFetch, github]
@@ -68,17 +65,6 @@ def test_placement_in_the_block_names_the_hosts_a_verifier_may_run_on(repo: Path
     assert omnigent_agent.placement_hosts(write(repo, BLOCK)) == ["box", "mac"]
     ci = "# Loop\n\n## Loop settings\n\n```yaml\nplacement: CI\n```\n"
     assert omnigent_agent.placement_hosts(write(repo, ci)) == []
-
-
-def test_models_lead_in_the_block_is_the_leads_tier_line(repo: Path) -> None:
-    workspace = write(repo, BLOCK)
-    assert omnigent_agent.project_line(workspace, "Lead model") == "mid for size:S or smaller"
-    assert (
-        omnigent_agent.lead_model("no issues named", workspace) is None
-    )  # a line that parses, matching no issue
-    bad = BLOCK.replace("mid for size", "huge for size")
-    with pytest.raises(omnigent_agent.Fail, match="tier"):
-        omnigent_agent.lead_model("x", write(repo, bad))
 
 
 def test_lead_autocompact_in_the_block_is_the_window_the_lead_compacts_at(repo: Path) -> None:
@@ -162,7 +148,6 @@ def test_the_old_lines_and_the_block_that_replaces_them_read_the_same(repo: Path
     old, new = write(repo, OLD), None
     held = {
         "hosts": omnigent_agent.placement_hosts(old),
-        "lead": omnigent_agent.project_line(old, "Lead model"),
         "compact": omnigent_agent.autocompact_args(old),
         "worker": omnigent_agent.lean_args(old, "worker"),
         "verifier": omnigent_agent.lean_args(old, "verifier"),
@@ -171,7 +156,6 @@ def test_the_old_lines_and_the_block_that_replaces_them_read_the_same(repo: Path
     new = write(repo, migrated)
     assert held == {
         "hosts": omnigent_agent.placement_hosts(new),
-        "lead": omnigent_agent.project_line(new, "Lead model"),
         "compact": omnigent_agent.autocompact_args(new),
         "worker": omnigent_agent.lean_args(new, "worker"),
         "verifier": omnigent_agent.lean_args(new, "verifier"),

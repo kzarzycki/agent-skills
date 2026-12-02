@@ -2855,7 +2855,6 @@ LOOP_BLOCK = re.compile(r"^## Loop settings[ \t]*$", re.MULTILINE)
 # the line each key of loop.md's `## Loop settings` block replaces, by the label project_line is asked for
 LOOP_KEYS = {
     "Placement": "placement",
-    "Lead model": "models.lead",
     "Lead autocompact": "lead_autocompact",
     "Worker tools": "tools.worker",
     "Verifier tools": "tools.verifier",

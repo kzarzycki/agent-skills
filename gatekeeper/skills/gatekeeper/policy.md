@@ -327,10 +327,6 @@ cloud_worker:
   env: agent-skills-dev
 placement:
   hosts: [box, mac]
-models:
-  lead: mid for size:S or smaller
-  worker: mid for size:S or smaller
-  verifier: mid for not risk:high
 lead_autocompact: 200k
 tools:
   worker: [WebFetch, github]
@@ -354,7 +350,6 @@ key it probably meant): a misspelt key is never read as no setting. So is a valu
 | `acceptance.budget` | `spec` and `nightly`, minutes (`Acceptance budget: 10, 90`) | 10 and 90; `acceptance.py` |
 | `cloud_worker` | `none` (workers stay on hosts), or `agent`, `gate` and `env`, each optional (`Cloud worker: <agent>, gate <task>, env <name>`) | `claude-cloud` with the policy's gate; `omnigent_agent.py`, the heavy-run hook |
 | `placement` | one value: `same machine`, `CI`, or `hosts:` with a list of host names (`Placement:`, and the older `Verifier hosts:`) | `same machine`; `omnigent_agent.py`. One value for every role; a value per role is a later change (#2831) |
-| `models` | `lead`, `worker`, `verifier`, each `<tier> for <condition>` (`Lead model:`, `Worker model:`, `Verifier model:`) | the harness's choice; `omnigent_agent.py` reads `lead`, an agent reads the other two |
 | `lead_autocompact` | a size from 100k to 1M (`200k`) (`Lead autocompact:`) | none; `omnigent_agent.py` |
 | `tools` | `worker` and `verifier`: `full`, or the tools and MCP servers a role needs beyond the lean set (`Worker tools:`, `Verifier tools:`) | the lean set; `omnigent_agent.py` |
 | `verifier_session` | `reuse` or `fresh` (`Verifier session:`) | `fresh`; an agent reads it (lead.md) |

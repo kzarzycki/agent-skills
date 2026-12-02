@@ -195,17 +195,6 @@ def test_placement_in_the_block_is_one_value_hosts_or_a_place() -> None:
     assert "placement" in refused(loop("placement: elsewhere\n"), "placement")
 
 
-def test_models_in_the_block_hold_a_tier_and_condition_for_each_role() -> None:
-    text = loop(
-        "models:\n  lead: mid for size:S or smaller\n  worker: mid for size:S or smaller\n"
-        "  verifier: mid for not risk:high\n"
-    )
-    assert approvals.loop_setting(text, "models.lead") == "mid for size:S or smaller"
-    assert approvals.loop_setting(text, "models.worker") == "mid for size:S or smaller"
-    assert approvals.loop_setting(text, "models.verifier") == "mid for not risk:high"
-    assert "models.lead" in refused(loop("models:\n  lead: 3\n"), "models.lead")
-
-
 def test_lead_autocompact_in_the_block_is_a_size() -> None:
     assert approvals.loop_setting(loop("lead_autocompact: 200k\n"), "lead_autocompact") == "200k"
     assert (
@@ -241,7 +230,6 @@ def test_orchestration_backend_in_the_block_is_a_backend_name() -> None:
     [
         ("afected_tests: mise run x\n", "afected_tests"),
         ("gate_cost:\n  cores: 4\n  gb: 8\n  cors: 2\n", "gate_cost.cors"),
-        ("models:\n  leed: mid for x\n", "models.leed"),
         ("something_else: 1\n", "something_else"),
     ],
 )
@@ -296,9 +284,6 @@ def test_a_heading_with_no_block_is_refused() -> None:
         ("cloud_worker: none\n", "Cloud worker: none", "cloud_worker"),
         ("placement: CI\n", "Placement: CI", "placement"),
         ("placement: CI\n", "Verifier hosts: a", "placement"),
-        ("models: {lead: mid for x}\n", "Lead model: mid for x", "models.lead"),
-        ("models: {worker: mid for x}\n", "Worker model: mid for x", "models.worker"),
-        ("models: {verifier: mid for x}\n", "Verifier model: mid for x", "models.verifier"),
         ("lead_autocompact: 200k\n", "Lead autocompact: 200k", "lead_autocompact"),
         ("tools: {worker: full}\n", "Worker tools: full", "tools.worker"),
         ("tools: {verifier: full}\n", "Verifier tools: full", "tools.verifier"),
@@ -337,9 +322,6 @@ Acceptance tests: mise run acceptance --
 Acceptance budget: 10, 90
 Cloud worker: claude-cloud, gate test, env dev
 Placement: hosts: box, mac
-Worker model: mid for size:S or smaller
-Verifier model: mid for not risk:high
-Lead model: mid for size:S or smaller
 Lead autocompact: 200k
 Worker tools: WebFetch, github
 Verifier tools: full

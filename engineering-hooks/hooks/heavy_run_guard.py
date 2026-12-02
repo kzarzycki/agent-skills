@@ -57,7 +57,6 @@ SCHEMA_KEYS = frozenset(
         "acceptance",
         "cloud_worker",
         "placement",
-        "models",
         "lead_autocompact",
         "tools",
         "verifier_session",

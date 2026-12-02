@@ -926,7 +926,6 @@ LOOP_KEYS: dict[str, Any] = {
         Choice(("same machine", "CI")),
         Table(hosts=list),
     ),
-    "models": Table(lead=str, worker=str, verifier=str, optional=("lead", "worker", "verifier")),
     "lead_autocompact": either("a size such as `200k`", str, int),
     "tools": Table(worker=LOOP_TOOLS, verifier=LOOP_TOOLS, optional=("worker", "verifier")),
     "verifier_session": Choice(("reuse", "fresh")),
@@ -945,9 +944,6 @@ LOOP_LABELS = {
     "acceptance.budget": ("Acceptance budget",),
     "cloud_worker": ("Cloud worker",),
     "placement": ("Placement", "Verifier hosts"),
-    "models.lead": ("Lead model",),
-    "models.worker": ("Worker model",),
-    "models.verifier": ("Verifier model",),
     "lead_autocompact": ("Lead autocompact",),
     "tools.worker": ("Worker tools",),
     "tools.verifier": ("Verifier tools",),
@@ -1090,9 +1086,6 @@ LOOP_LINES: dict[str, Callable[[str], Any]] = {
     "acceptance.budget": legacy_budget,
     "cloud_worker": legacy_cloud,
     "placement": legacy_placement,
-    "models.lead": legacy_text("Lead model"),
-    "models.worker": legacy_text("Worker model"),
-    "models.verifier": legacy_text("Verifier model"),
     "lead_autocompact": legacy_text("Lead autocompact"),
     "tools.worker": legacy_tools("Worker tools"),
     "tools.verifier": legacy_tools("Verifier tools"),
@@ -1129,8 +1122,8 @@ def loop_flat(data: dict[str, Any], file: str = "loop.md") -> dict[str, Any]:
                 if spec < 0 or nightly < 0:
                     raise Refused(f"{file}'s `acceptance.budget` minutes must be 0 or more")
                 flat["acceptance.budget"] = (spec, nightly)
-        elif key in ("models", "tools"):
-            flat.update({f"{key}.{role}": item for role, item in value.items()})
+        elif key == "tools":
+            flat.update({f"tools.{role}": item for role, item in value.items()})
         elif key == "cloud_worker":
             flat[key] = (
                 value
