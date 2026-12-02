@@ -208,16 +208,44 @@ def within_a_poll(state: dict[str, Any], since: float) -> bool:
     )
 
 
-def test_under_a_rest_rate_limit_a_wait_on_a_queue_base_spends_no_read_after_the_enqueue(
-    wait: dict[str, Any],
+def test_under_a_rest_rate_limit_no_failed_read_is_asked_again_before_the_reset(
+    mergify_wait: dict[str, Any],
 ) -> None:
-    """The REST bucket empties after the enqueue: land has nothing left to read, so it exits 0 at once, whole."""
-    head = wait["opened"](7)
-    wait["limit_after"] = 1000
+    """The REST bucket empties mid-round, after the rules read, with the guard's reading still fresh: the next REST
+    read is refused once, and gh() waits to the reset before it asks again; past it the wait goes on to the merge.
+    On Mergify's queue, the one `--wait` still waits on (a GitHub-queue wait enqueues and exits, #1287)."""
+    wait = mergify_wait
+    wait["opened"](7)
+    wait["limit_after"] = 1
+    wait["at"](600, lambda: wait["queue_merge"](7))
     code, lines = wait["land"]("7", "--wait")
     assert code == 0, lines
-    assert wait["now"] == 0 and wait["enqueued"] == [(7, head)]
-    assert not [1 for _, args, answered in wait["gh_calls"] if not answered]
+    refused = [(now, args) for now, args, answered in wait["gh_calls"] if not answered]
+    assert refused, "the bucket never emptied"
+    reset = wait["reset"] - EPOCH
+    for now, args in refused:
+        assert now < reset
+        again = [later for later, same, _ in wait["gh_calls"] if same == args and later > now]
+        assert all(later >= reset for later in again), (args, again)
+    assert collections.Counter(args for _, args in refused).most_common(1)[0][1] == 1
+
+
+def test_after_the_enqueue_a_wait_on_a_github_queue_base_reads_the_pr_once_over_rest_and_no_graphql(
+    wait: dict[str, Any],
+) -> None:
+    """After the enqueue's GraphQL mutation a `--wait` on a GitHub-queue base makes one REST read of the PR (the
+    enqueue's own check of the head) and nothing else: no GraphQL, no queue poll."""
+    head = wait["opened"](7)
+    wait["gh_calls"].clear()
+    code, _ = wait["land"]("7", "--wait")
+    assert code == 0 and wait["enqueued"] == [(7, head)]
+    calls = [route(args) for _, args, _ in wait["gh_calls"]]
+    assert polls(wait) == [] and wait["now"] == 0
+    last_enqueue = max((i for i, c in enumerate(calls) if c == "graphql other"), default=-1)
+    assert last_enqueue >= 0, calls
+    assert calls[last_enqueue + 1 :] == ["api repos/{owner}/{repo}/pulls/N"], calls[
+        last_enqueue + 1 :
+    ]
 
 
 def test_outside_a_wait_a_rate_limited_or_refused_read_is_asked_once_a_round(
