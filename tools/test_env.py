@@ -20,9 +20,12 @@ RUNNER = (
     "GITHUB_REF_NAME",
     "GITHUB_REPOSITORY",
     "GITHUB_SHA",
+    "GITHUB_STEP_SUMMARY",
     "GITHUB_TOKEN",
     "GITHUB_WORKFLOW_REF",
     "GITHUB_WORKSPACE",
+    "REPO",
+    "RUN_JSON",
 )
 
 # Which agent session the run is in: an Omnigent session, a cloud VM's marker, the host's model and effort defaults.
@@ -32,7 +35,12 @@ SESSION = (
     "OMNIGENT_TERMINAL_LAUNCH_SESSION_ID",
     "LOOP_HEAVY_LOCK",
     "OMNIGENT_PERMISSION_MODE",
+    "OMNIGENT_RUNNER_TOKEN",  # cloud_verifier.py reads it; main's own test_env_reads was red on it (#2804)
     "CLAUDE_CODE_REMOTE",
+    "LOOP_HOST_NAME",  # the gatekeeper's name for this host and its cloud route, which a repo's `land.needs` is matched for (#3133)
+    "LOOP_CLOUD_KIND",
+    "OMNIGENT_AGY_PANE_CMD",  # a shell command omnigent_agent.py runs to read an agy pane; a test that needs it sets it (#3020)
+    "OMNIGENT_MCP_REGISTRY_SERVICES",  # services omnigent_agent.py start attaches to every session; a test that needs it sets it (#3203)
 )
 SESSION_PREFIXES = ("OMNIGENT_MODEL_", "OMNIGENT_EFFORT_")
 
@@ -40,15 +48,18 @@ SESSION_PREFIXES = ("OMNIGENT_MODEL_", "OMNIGENT_EFFORT_")
 # depends on one sets it itself.
 HOST_NEUTRAL = (
     "AGENT_HOST_COMMANDS",
+    "OMNIGENT_DATA_DIR",  # the host data dir a script reads for its own state; main already reads it (#2679)
     # the root conftest.py sets it to 1 for the whole run, as the pack's own tests need; clearing it would undo that
     "AGENT_SKILLS_CHECKOUT",
     "CDP_URL",
     "CLAUDE_CDP_PORT",
     "CLAUDE_CLOUD_API_BASE",
+    "COVERAGE_FILE",  # the nightly's coverage data file, which tools/shard_plugin.py splits across its shards (#2804)
     "CODEX_CLOUD_HOME",
     "CODEX_CLOUD_USAGE",
     "CODEX_CLOUD_WS",
     "CODEX_HOME",
+    "DEMO_HIDE",  # demo-video's recorder reads it: rows to hide in a take, set per take by whoever records
     "GATEKEEPER_REST_ONLY",
     "GATE_DURATIONS",
     "GATE_INCUBATING",

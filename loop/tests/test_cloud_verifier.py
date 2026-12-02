@@ -375,10 +375,14 @@ def checkout(tmp_path, monkeypatch):
     seen: dict = {}
 
     def run(*cmd: str, check: bool = True, **kw):
+        if cmd[:3] == ("gh", "api", "--paginate"):  # the PR's earlier passes: none
+            return subprocess.CompletedProcess(cmd, 0, "[]", "")
         if cmd[:2] == ("gh", "api") and "/pulls/" in cmd[2]:
             return subprocess.CompletedProcess(
                 cmd, 0, json.dumps({"head": {"sha": head, "ref": "feat/pr"}}), ""
             )
+        if cmd == ("gh", "api", "user"):  # the account running the guard (#3003)
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"login": "runner"}), "")
         if cmd[:2] == ("gh", "api") and seen.get("post fails"):
             raise cv.Refused("`gh api` exited 1: HTTP 502")
         if cmd[:2] == ("git", "checkout") and "--detach" in cmd and "half" in seen:
@@ -447,9 +451,7 @@ def test_the_final_message_is_the_report_when_the_brief_names_no_file(checkout) 
     brief.write_text("Review PR #7.\n")
     assert cv.verify(7, brief, None, None) == 0
     assert posted == [cv.folded_report("final\nSATISFIED: yes\n")]
-    assert (
-        "-m" not in seen["cmd"] and "-c" not in seen["cmd"]
-    )  # no model named: Codex's configured default
+    assert "-m" not in seen["cmd"]  # no model or effort named: the host's Codex config decides
 
 
 def test_a_final_message_linking_the_report_file_yields_it_but_a_link_outside_the_checkout_does_not(
@@ -898,6 +900,8 @@ def route_1b(tmp_path, monkeypatch):
         lambda *a, **k: (
             subprocess.CompletedProcess(a, 0, "abc123 o/r feat/pr\n", "")
             if a[:3] == ("gh", "pr", "view")
+            else subprocess.CompletedProcess(a, 0, "[]", "")
+            if a[:3] == ("gh", "api", "--paginate")
             else real(*a, **k)
         ),
     )

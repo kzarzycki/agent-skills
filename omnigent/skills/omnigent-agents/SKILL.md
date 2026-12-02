@@ -72,19 +72,43 @@ transcript. A `run` may reuse the report path: a report already there counts onl
 rewritten after the launch. `start` refuses one, since the `wait` after it has no launch
 time to compare.
 
-**Model.** A child runs on `--model`, else `OMNIGENT_MODEL_<AGENT>` (`OMNIGENT_MODEL_CODEX`,
-`OMNIGENT_MODEL_CLAUDE`, `OMNIGENT_MODEL_CLAUDE_CLOUD`), else `sonnet` for `claude-cloud`, whose
-server refuses an ACP session that names no model, else its harness's default (Codex:
-`~/.codex/config.toml`), a verifier included. `start` refuses a model the agent's harness doesn't list on the host the child runs on
-(`GET /v1/hosts/<host>/harnesses/<harness>/model-options`: each row's `id` and `model`, so `sonnet` and
-`claude-sonnet-5-5` both pass), naming the ids it does, refuses a Codex model (`gpt-<generation>-<tier>`) when the list has a newer generation, naming it (`--allow-older-model` for a deliberate pin), and one it can't check because the list doesn't load (an ACP harness has no host list: `start` passes the id on, saying so):
-Omnigent launches an unlisted id on the harness default with no error. Pass `--model` on every start: the owner's model, the project's, else one fit for the job (engineering-loop SKILL.md, Models). A
-tier the project names resolves against the family's lineup (engineering-loop SKILL.md, Models): Codex lists
-its models in `~/.codex/models_cache.json`, each `slug` naming its generation and its `description` its role; a Claude Code
-lead's own instructions name its family's newest models, and `sys_list_models` lists none for Claude. A
-launch that fails on capacity (`server_overloaded`, a rate limit) is retried later with
-backoff on the same model, never on another, which would leave the work on a model nobody
-chose.
+**Model and effort.** Every start takes its model and effort from configuration, never from code: the flags, then two
+YAML files of one format, the project's `.agents/agents.yml` laid over the setup's `~/.agents/agents.yml` (the person's
+setup repo links it into every host), then the harness's own config (Codex's `~/.codex/config.toml`, Claude Code's
+settings), which decides when nothing sets a key: `start` then passes no model or effort. Both files are plain YAML, read
+with the standard library; no environment variable is read. A key at any level may be `model` (an id), `effort`, or both,
+and the deepest level that sets one wins:
+
+```yaml
+effort: <level>                    # every agent
+lead:
+  model: <id>
+  by_size: {XS: {model: <id>, effort: <level>}, S: {model: <id>}}
+worker:
+  model: <id>
+  by_risk: {low: {model: <id>, effort: <level>}}
+verifier:
+  route: codex                     # --verifier-route's default; fallback: [claude] lists the other routes
+  model: <id>
+  by_risk: {low: {model: <id>}}
+helper:                            # the supervisor's router and claude-cloud-run
+  model: <id>
+  effort: <level>
+```
+
+The role is the `--role` file's name (`lead`, `worker`, `verifier`), else `lead` for `--top-level`; a start with no role reads the
+top level only. `by_size` matches the largest `size:<S>` label on the issues the brief names (`#N` or an issue URL, read with
+`gh`); `by_risk` matches a worker's highest `risk:<level>` label on them, and a verifier's `check merge` rating of its
+`--pr`, so a PR the gate rates high never gets the low entry. A job that matches no entry takes its role's own keys, then the
+top level's. The project file is merged over the setup file key by key before the walk. Each start prints
+`model: <id> (from flag|project|setup|harness), effort: ...` on stderr, beside a verifier's route line; the brief's
+`AGENT_SIGNATURE` still names the model and effort the server recorded. `start` refuses a model the agent's harness doesn't
+list on the host the child runs on (`GET /v1/hosts/<host>/harnesses/<harness>/model-options`: each row's `id` and `model`, so
+`sonnet` and `claude-sonnet-5-5` both pass), naming the ids it does, refuses a Codex model (`gpt-<generation>-<tier>`) when
+the list has a newer generation, naming it (`--allow-older-model` for a deliberate pin), and one it can't check because the
+list doesn't load (an ACP harness has no host list: `start` passes the id on, saying so): Omnigent launches an unlisted id on
+the harness default with no error. A launch that fails on capacity (`server_overloaded`, a rate limit) is retried later
+with backoff on the same model, never on another, which would leave the work on a model nobody chose.
 
 **Permission mode.** A Claude child starts in `--permission-mode <mode>`, else
 `OMNIGENT_PERMISSION_MODE`, else the `--permission-mode` its Claude starter was launched with
@@ -106,8 +130,7 @@ the record can't be read). Start every child through `start` or `run`, never a r
 `sys_session_create` with a mode of its own, since only these pick the mode and report it.
 
 **Effort.** `--effort <level>` sets the child's reasoning effort, as its harness names the levels
-(Claude, native or cloud: `low` to `max`). Without it the level comes from `OMNIGENT_EFFORT_<AGENT>`
-(`OMNIGENT_EFFORT_CLAUDE`, `OMNIGENT_EFFORT_CODEX`), else the harness default runs. Omnigent records
+(Claude, native or cloud: `low` to `max`). Without it the level comes from agents.yml (Model and effort), else the harness default runs. Omnigent records
 it as the session's `reasoning_effort` and turns it into the harness's own setting at launch, and the
 brief's `AGENT_SIGNATURE` names the level the server recorded. A harness drops an effort it can't
 apply, with no error, so `start` refuses one rather than sign an effort the child doesn't run: any
@@ -115,6 +138,10 @@ effort for a harness other than claude-native, claude-cloud and codex-native (an
 Claude level (claude-native or claude-cloud) outside `low` to `max`, and a Codex level the chosen model's row in the host's model
 list doesn't name (Codex launches that one as another level). A Codex model whose row names no
 levels passes unchecked.
+
+**MCP registry services.** `--mcp-registry-service NAME` (repeatable) and comma-separated
+`OMNIGENT_MCP_REGISTRY_SERVICES` attach registered MCP gateway services to a started session
+(`mcp_registry_services` in `POST /v1/sessions`, merged and deduplicated; omitted when empty).
 
 **Lean children.** A Claude child started with `--role` naming `worker.md` or `verifier.md`
 gets only the built-in tools those roles call (`LEAN_TOOLS`: Bash, Read, Edit, Write, Agent,
@@ -140,14 +167,6 @@ not checked. A chief of staff the owner starts in the UI gets no flag. To give i
 `autoCompactWindow` in its project's `.claude/settings.json`: it outranks the user's
 `autoCompactWindow`, though not the environment variable.
 
-**Lead model.** `start --top-level` of a Claude lead reads the project's `Lead model: <tier> for
-<condition>` line (under the engineering loop, in loop.md) once, on the lead's host, with the
-`Lead autocompact:` line. When the issues the brief names (`#N` or an issue URL; their labels come
-from `gh`) match the condition (`size:<S> or smaller`, or a bare label), the lead starts on the
-tier's alias: `frontier` Fable, `top` Opus, `mid` Sonnet, `small` Haiku. `--model` and
-`OMNIGENT_MODEL_CLAUDE` outrank it; a brief naming no issue, a size-less issue, a Codex lead or no
-line starts as configured. A tier or condition it can't parse fails the start before a session exists.
-
 **Other agents.** `claude` and `codex` are aliases for the native agents; any other registered
 agent's name or id starts that agent, found among the server's agents, then the caller's own
 (`scope=user`). `claude` and `codex` take the server's native agent, though the UI may register a
@@ -160,13 +179,13 @@ lacks: the record policies, skills and terminals, the config instructions and mo
 differ, or a server agent shares the name (only a user agent has a config to compare), the name
 fails, listing their ids: pass the id. A native harness (`*-native`) runs in a pane on this host, so it reads its brief
 from a file as the aliases do; any other may run its tools on another machine, so its brief goes
-inline in the first message. `OMNIGENT_MODEL_<AGENT>` applies to the aliases only (`--model`
-works for any), and so does permission mode, except Antigravity: it asks for approval of every
+inline in the first message. Permission mode applies to the aliases only, except Antigravity: it asks for approval of every
 command, and its only other mode skips them all, so `start` refuses it a `--role` unless
 `--permission-mode bypassPermissions` (or the variable) opts into that, which it launches with
 `--dangerously-skip-permissions`. Antigravity's effort is the user's configuration: agy names it
-in the model of its own settings (`Gemini 3.8 Flash (Low)`), which Omnigent copies into each
-session, so the launcher passes none. On another host agy takes the brief as a file there too, written through the host's file API: the render check it makes of a pasted first line fails on a long inline paste, which scrolls the line away. Every route's verdict is recorded the same way: `run` with `--pr N` on a verifier, and `wait --verdict --record-pr N`, post the collected report through the gatekeeper's `record verdict` (a review on the head it names), and when that fails they append a `record verdict BLOCKED: <reason>` line to the report and exit 1 with the same line on stderr. From a cloud VM `--verifier-route gemini` is refused at once (exit 1): the VM has no Omnigent server route to drive agy, so a cloud lead asks its coordinator to start the Gemini verifier, never falling back to a Claude one silently. `--verifier-route gemini` (or `$OMNIGENT_VERIFIER_ROUTE`) on a verifier start picks this agent in bypass mode, and `--verifier-route claude` a same-family Claude of any `--model`: engineering-loop's lead.md, Verifier route, says when. An unknown name fails before a session is created. A start with `--pr` that reads as a verifier's (`--same-family`, or a title or report name with `verifier` in it) and no verifier `--role` is refused the same way, so a fallback never skips the report format. The flag without `--role <skills>/engineering-loop/verifier.md` is refused the same way, since the route would otherwise be dropped silently; `$OMNIGENT_VERIFIER_ROUTE` alone is not refused, as a host may export it for every start.
+in the model id it runs (the Gemini verifiers run `gemini-4-hydrogen-medium`, effort `medium`), which Omnigent copies into each
+session, so the launcher passes none and signs the verifier with the effort in that model.
+Every harness's `Verifier:` signature takes its effort from the start's `--effort`, else from the model's name, else from the harness's own config (Codex's `model_reasoning_effort` in `config.toml`, Claude Code's `effortLevel` in `settings.json`); a verifier start whose effort none of these gives is refused, naming the harness and each place looked. On another host agy takes the brief as a file there too, written through the host's file API: the render check it makes of a pasted first line fails on a long inline paste, which scrolls the line away. Every route's verdict is recorded the same way: `run` with `--pr N` on a verifier, and `wait --verdict --record-pr N`, post the collected report through the gatekeeper's `record verdict` (a review on the head it names), and when that fails they append a `record verdict BLOCKED: <reason>` line to the report and exit 1 with the same line on stderr. From a cloud VM that holds the agy login (`$AGY_OAUTH_JSON`, the check `cloud_verifier.py`'s `gemini_route()` makes) `--verifier-route gemini` starts no session and exits 1 naming the one line that runs the Gemini pass in the VM, `cloud_verifier.py verify --pr N --brief FILE --harness gemini`; from one without the login it is refused at once (exit 1) naming `$AGY_OAUTH_JSON` and a host start by the coordinator, never falling back to a Claude verifier silently. `--verifier-route gemini` (or `$OMNIGENT_VERIFIER_ROUTE`) on a verifier start picks this agent in bypass mode, and `--verifier-route claude` a same-family Claude of any `--model`: engineering-loop's lead.md, Verifier route, says when. Without the flag or variable, a verifier start reads `${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host` (`verifier_routes` for route order, `verifier_routes_off` for routes switched off), else the setup values file's `verifier:` block, else `codex, gemini, claude`, skipping any route switched off or recorded unavailable in `${XDG_CACHE_HOME:-~/.cache}/engineering-loop/verifier-routes.json` (or `agy-quota.json` for `gemini`, which keeps its record per model group, Gemini and partner models, and which a Gemini start reads only the Gemini key of: `omnigent_agent.py agy-quota show` prints each group's `until`, and `agy-quota clear` lifts the record after a plan upgrade). When a verifier start or turn fails for a usage limit or login problem, the launcher records that route unavailable until the provider's reset time where given (or a cooldown), and uses it again automatically once that time passes. Each verifier start writes its `Routes:` snapshot beside the report (`<report>.routes`), never in the brief, so `record verdict` carries which other-family routes were off or unavailable into the posted review. An unknown name fails before a session is created. A start with `--pr` that reads as a verifier's (`--same-family`, or a title or report name with `verifier` in it) and no verifier `--role` is refused the same way, so a fallback never skips the report format. The flag without `--role <skills>/engineering-loop/verifier.md` is refused the same way, since the route would otherwise be dropped silently; `$OMNIGENT_VERIFIER_ROUTE` alone is not refused, as a host may export it for every start.
 
 **Cloud workers.** A worker whose tools run in a cloud VM can't write a file on this host,
 so `run` and `start` take `--pr <n>` (or `--pr owner/repo#<n>` from a directory that isn't a checkout; a bare `<n>` reads a checkout `--workspace`, else the current directory, and an unresolvable repository is refused before any session exists; `wait`, `send` and `reap --pr` take the same form): the preamble then has it post its report as one comment
@@ -182,7 +201,7 @@ environment resolves. `start --cloud-env <name>` runs one cloud start in the env
 `claude-cloud` and a worktree as the routes: that checkout is where cloud sessions launch from,
 and a local agent working there switches its branch under every later start. A worktree is not that
 checkout, so a local agent there is accepted. For a workspace on another host `start` finds the checkout root through the host's listing and reads the same two files (`.claude/settings.local.json`, `.git`) through a live session there, and refuses a pinned main checkout the same way; a file the listing shows but the read can't give (a 404 from an older host, no live session, not JSON, a failed listing) prints one stderr line and the start goes on. In a worktree, though, `claude --cloud` takes the main checkout's pin when that checkout has one, so a worktree pinned to another environment would silently run that one's setup script and variables: `start`, `run` and `launch-dir` refuse such a worktree before any session exists, naming both pins and the two ways out (repin the main checkout, or launch from a clone, `launch-dir --clone`). A launch dir needs no checked-out files: nothing on the cloud path reads them (the bridge checks for a git repo, the CLI bundles it and reads the pin and the folder trust). `launch-dir <remote> <branch> [<env-id>] <path>` makes one with the pin (an id given, else the one Cloud environments resolves) and a `tmp/loop/`, a few dozen MB instead of a full checkout: run inside a checkout of the same repository (a remote with the same host, in any case, and the same path, in the same case) it is a `git worktree add --no-checkout` of that checkout (on a branch of its own, `launch/<folder>`), which inherits the checkout's folder trust (Claude Code keys a worktree's trust on the main worktree git lists first, which for a `--separate-git-dir` checkout is the git dir, not the checkout), since Claude Code trusts by path and a separate clone, even inside a trusted folder, is untrusted; anywhere else, or with `--clone`, it is a blobless `--no-checkout` clone with HEAD on the branch. It prints whether the new folder is trusted. `--trust` also writes the folder-trust entry in the user's Claude config, which is the user's call and never done otherwise. `start` for a `claude-cloud` agent refuses an untrusted launch dir before any session exists, naming the folder and the two ways out (re-run `launch-dir` from a trusted checkout, or `launch-dir --trust` as the user's decision), since the bridge fails with "has not trusted" only after the session is created. `pin_environment` accepts such a clone with its own pin, and one without when an environment resolves; else it refuses, naming the helper. `start --pr <n>` on a `claude-cloud` agent points the launch dir's HEAD at the PR's branch (fetching it) without checking files out, and leaves a directory with a working tree alone. It fetches the PR's own ref (`refs/pull/<n>/head`, so a fork's branch works), reads the PR from the launch dir's repository, and runs git where the launch dir is: a `start` for a workspace on another host leaves its HEAD to that host's own `start`.
-`claude-cloud-run [--checkout DIR] [--timeout S] -- <command...>` is a lead's own heavy run in one call (engineering-loop's SKILL.md, Where work runs): it runs one shell command in a Claude cloud session on the checkout's HEAD (default: this directory) and exits with the command's own code, printing the report path. One word after `--` is a shell command as written; several are joined as argv. Before any session exists it refuses (exit 125) a checkout with tracked changes, a detached HEAD, or a HEAD its branch's remote doesn't hold, naming `git push`, since the session clones from the remote. It keeps one launch dir per checkout and branch, `<main checkout>/.worktrees/claude-cloud-run-<branch>`: `launch-dir` makes it the first time (the environment resolved as `launch-dir` resolves it), and later runs fetch the branch and point its HEAD there, as `start --pr` does. It writes the brief itself (check out the exact commit, run the command detached, report an `EXIT: <n>` line, the summary line and every failure) and runs `run <the Cloud worker line's agent, else claude-cloud> ... --workspace <launch dir> --no-keep --model haiku --permission-mode bypassPermissions` (`$OMNIGENT_MODEL_CLAUDE_CLOUD_RUN` names another model), taking the exit code from the report's `EXIT:` line. On a host that does not offer `acp:claude-cloud` (its `configured_harnesses` on `GET /v1/hosts`, else on the caller's own session record) it starts the session where the project's cloud sessions run instead: the host and workspace of the newest `claude-cloud` session in its Omnigent project (`GET /v1/sessions?project=<name>`) on another online host whose workspace there holds `.git` and `.claude/settings.local.json`, read from the server, so no host or path is configured. That is `run ... --host <that host> --workspace <its workspace>`: `run --host` without `--top-level` is for a cloud agent only, which starts with no parent (a child takes its parent's runner) under the child preamble, and its report is written here, under the checkout's `tmp/loop/`. With no such session it starts here, as before. When the cloud route fails (the launch refused, setup failing, out of quota, no report, no `EXIT:` line) it exits 125, its own code and never the command's, and prints the reason and the host fallback, `LOOP_HOST_RUN=<reason> <command>`. The engineering pack's hook (`hooks/heavy_run_guard.py`) refuses a heavy run on a host with this call for that exact command, where `RUNNER_SERVER_URL` names an Omnigent server (without one it allows the run with a one-line notice); a child started on a host (any harness but the cloud one, never a top-level lead) gets one preamble line telling it to prefix its heavy runs with `LOOP_HOST_RUN=placed`, since its placement already chose the host.
+`claude-cloud-run [--checkout DIR] [--pr N] [--timeout S] -- <command...>` is a lead's own heavy run in one call (engineering-loop's SKILL.md, Where work runs): it runs one shell command in a Claude cloud session on the checkout's HEAD (default: this directory) and exits with the command's own code, printing the report path. One word after `--` is a shell command as written; several are joined as argv. Before any session exists it refuses (exit 125) a checkout with tracked changes, or a HEAD its branch's remote doesn't hold, naming `git push`, since the session clones from the remote. A detached HEAD (a verifier's worktree) runs on the remote branch that contains it: PR N's head branch with `--pr N`, else the single remote branch holding HEAD, read as full ref names under `refs/remotes/<forge remote>/` (`git for-each-ref --contains HEAD`) after refreshing them with a pruning fetch; it is refused only when no branch or more than one holds it. It takes the forge's remote from the branch's upstream (`git rev-parse --abbrev-ref @{u}`), else `forge_remote` in `docs/agents/gatekeeper.md`'s `loop` section, else `origin`, the rule the gatekeeper reads too, and refuses a `--reference` or `--shared` clone (`objects/info/alternates`) before any session exists. It keeps one launch dir per checkout and branch, `claude-cloud-run-<branch>` beside the worktree it serves: `launch-dir` makes it the first time (the environment resolved as `launch-dir` resolves it), and later runs fetch the branch and point its HEAD there, as `start --pr` does. It writes the brief itself (check out the exact commit, run the command detached, report an `EXIT: <n>` line, the summary line and every failure) and runs `run <the Cloud worker line's agent, else claude-cloud> ... --workspace <launch dir> --no-keep --permission-mode bypassPermissions`, with the `--model` and `--effort` agents.yml's `helper` names, taking the exit code from the report's `EXIT:` line. On a host that does not offer `acp:claude-cloud` (its `configured_harnesses` on `GET /v1/hosts`, else on the caller's own session record) it starts the session where the project's cloud sessions run instead: the host and workspace of the newest `claude-cloud` session in its Omnigent project (`GET /v1/sessions?project=<name>`) on another online host whose workspace there holds `.git` and `.claude/settings.local.json`, read from the server, so no host or path is configured. That is `run ... --host <that host> --workspace <its workspace>`: `run --host` without `--top-level` is for a cloud agent only, which starts with no parent (a child takes its parent's runner) under the child preamble, and its report is written here, under the checkout's `tmp/loop/`. With no such session it starts here, as before. When the cloud route fails (the launch refused, setup failing, out of quota, no report, no `EXIT:` line) it exits 125, its own code and never the command's, and prints the reason and the host fallback, `LOOP_HOST_RUN=<reason> <command>`. The engineering pack's hook (`hooks/heavy_run_guard.py`) refuses a heavy run on a host with this call for that exact command, where `RUNNER_SERVER_URL` names an Omnigent server (without one it allows the run with a one-line notice); a child started on a host (any harness but the cloud one, never a top-level lead) gets one preamble line telling it to prefix its heavy runs with `LOOP_HOST_RUN=placed`, since its placement already chose the host.
 `wait` (and so `run`) with `--pr <n>` fetches
 the comment on PR n that the turn's last message links (`gh api`) and writes its body to the
 report path, so whatever reads the report reads a file as for any child. The worker pushes
@@ -198,9 +217,9 @@ prints where it landed, and lists as missing a named file the comment does not c
 this host has one by that name, which may be another) or that can't be written here, with no
 change to the exit code. A question goes in
 that report, since `<report>.question` is a path here too. Only a comment GitHub files on
-PR n of this checkout's repository (`gh repo view`, checked against the comment's
-`issue_url`) counts, since the link is only what the worker typed: another PR's or another
-repository's counts for nothing. The nudge asks for the comment, and a second turn ending
+PR n of the session's repository (a bare `<n>` reads the waited session's workspace, as `start` does, never the
+current directory's; checked against the comment's `issue_url`) counts, since the link is only what the worker typed:
+another PR's counts for nothing, and a link to PR n of another repository is named on stderr, not taken. The nudge asks for the comment, and a second turn ending
 without one fails. `run` and `wait` with `--pr` keep the worker once its report is in (`--no-keep` finishes it;
 `--keep` is still accepted), and `reap` finishes it once its PR is merged or closed (Finished sessions): a fresh cloud session is a fresh VM, clone and build, while a kept one, even idle
 past its VM's reclaim, revives on the next message with its clone and conversation, so a fix
@@ -222,7 +241,7 @@ question tool and a published page, since each waits on a prompt nobody in the c
 A host without the cloud
 harness starts the worker on one that has it, with `start --top-level --host <host> --pr <n>`
 (Top-level leads, `--host`): `--pr` gives the PR preamble to a top-level session too.
-`--role` also takes a bare `lead`, `worker` or `verifier`, which names engineering-loop's role file beside this skill, so a launch dir needs no copy of it. A cloud child given `--role` gets the role file's text in its brief, inside a `<role-file>` block, not its path: the VM has none of this host's paths, and a target repo without the pack installed holds no copy, so a path would read nothing. The skill's other files that the role names may not be in the checkout either; the brief says so.
+`--role` also takes a bare `lead`, `worker` or `verifier`, which names engineering-loop's role file beside this skill, so a launch dir needs no copy of it, or a bare `land`, which labels the session `omni.role=land` with no role file. A cloud child given `--role` gets the role file's text in its brief, inside a `<role-file>` block, not its path: the VM has none of this host's paths, and a target repo without the pack installed holds no copy, so a path would read nothing. The skill's other files that the role names may not be in the checkout either; the brief says so.
 Every `acp:claude-cloud` session's preamble, lead or worker, with or without `--pr`, says how to open a
 PR when its brief or role asks for one: `curl` to `https://api.github.com/repos/<owner>/<repo>/pulls` with a
 `Content-Type: application/json` header. The VM's HTTPS proxy authenticates that host as the GitHub App, so no
@@ -279,7 +298,8 @@ runs in, read at runtime (Codex's rollout, Claude Code's `$CLAUDE_EFFORT` and tr
 however the session started. It reads the session's Omnigent record first (`llm_model` once the harness has
 reported it, and `reasoning_effort`), since a Codex child's rollout sits under a private `CODEX_HOME`. The
 `AGENT_SIGNATURE=` line `start` puts atop a brief names the model the server took for the session (its
-`model_override`, `?` for the harness default), never the id asked for.
+`model_override`, `?` for the harness default), never the id asked for. A lead's line ends `· Session: <its link>`, so the
+`Impl:` line it copies into its PR body names its session (`gatekeeper check session`, #2825).
 
 **Host steps over SSH.** Run a short read-only check or setup step on another host (a log, a status, a load
 check; never what orchestrating-agents' rule *Host work* lists) as `python3 scripts/omnigent_agent.py ssh <host>
@@ -365,11 +385,11 @@ The limits are knobs set for the hardware: `OMNIGENT_MIN_CPU_IDLE` (percent, def
 1536, a host start's), and per host the `HOST_LIMITS` table in the script, keyed by Omnigent host name, whose row
 gives `min_mb` and `max_load` (the 1-minute load average, absolute, not per core; a missing
 field takes the default): `cc-experiments` 2500 MB and load 40, `oz` load 10. Any host named `epic-*` (a burst box, 4 vCPU and 8 GB) has the `HOST_PREFIX_LIMITS` row
-1500 MB, load 6 and `max_sessions` 4: a start is refused once the box has that many live sessions,
+1500 MB, load 6 and `max_sessions` 12: a start is refused once the box has that many live sessions with a turn running or queued (idle and archived ones hold no slot),
 counted from the session list (bridged `claude-cloud` sessions excluded), so it holds where load and memory can't be read. A row's
 `max_load` decides another host's load in place of load per core, and on this host refuses on
 top of the idle-CPU judgement. `OMNIGENT_MIN_AVAILABLE_MB_<HOST>` and `OMNIGENT_MAX_LOAD_<HOST>`
-(the name upper-cased, `-` as `_`) override one row for a host start. A
+(the name upper-cased, `-` as `_`) override one row for a host start. When the setup's values file (`$COS_VALUES` or `cos-values.yml`) sets `hosts.orchestration`, `start` refuses any verifier on that host and refuses an `antigravity-native` (`agy`) session there unless it is a manager (`--leads` or a manager role file); on any other host that offers it, `agy` starts under the host's usual capacity guards. A
 message `start`, `send` or `relay` posts is not failed when its POST times out on a slow
 server: the history decides whether it landed, within `--confirm-seconds`. The supervisor's
 own posts, which read no history, still count a timeout as a failure and try again.
@@ -469,16 +489,7 @@ the repo's project: the owner opens it from the sidebar and talks to it, its own
 report to it, and archiving it ends only its own runner. Its brief opens with the lead
 preamble: only the owner's own words, quoted with where they were said, approve, the rest
 of the brief is a colleague's guidance, the lead asks the owner its own questions on its own
-question card rather than in a question file, and it writes its final report to the path. Where the base policy
-of its workspace's checkout (`origin/<default branch>`'s policy file, read by engineering-loop's
-`base_policy` and `delegation`) sets `loop.delegate: all`, the preamble adds the delegation: the
-lead settles specs and gives the merge go itself (`approve merge <pr> --head <sha> --by delegate`,
-`risk:high` included) once its gate is green and its verifier satisfied, and asks the owner by
-question card only for a change on `risk.critical_paths`. Without that setting, or without the
-engineering-loop skill, the wording is unchanged. A workspace on another host has no git to ask: its `.git/config` is read through the host's file API for the
-`origin` repo, and `gatekeeper.md` and `loop.md` come from that repo's default branch on GitHub (`gh`; a 404 means the file
-is absent), chosen by gatekeeper's `chosen`, so it follows the base's policy as a local lead does. A read that fails keeps
-today's wording and prints one stderr line; a workspace outside a checkout keeps it silently. A followed lead whose turn ends `USER NEEDED` with a question card open posts nothing, since
+question card rather than in a question file, and it writes its final report to the path. The lead settles no spec and gives no merge go on its own account: an approver's word is recorded as `approve ...`, as engineering-loop's lead.md says. A followed lead whose turn ends `USER NEEDED` with a question card open posts nothing, since
 the card already reaches the owner; with no card open it is reported as an `unasked` event, routed `act`, which
 tells the session that started it to put a question that spans projects to the owner on its own card, or else to
 send the lead back to its card. How it asks and where
@@ -504,6 +515,19 @@ lead's ending and wait from the `report_head` of its last message and reads no f
 shows that head as the report's. A session is a cloud one when its agent's harness is
 `acp:claude-cloud` (its record's `agent_name`, else `agent_id`; looked up once per agent), since
 the record's own `harness` is the transport, `acp`. A host session keeps the file.
+
+**Placement by needs (#3133).** A repo declares only what a step needs: `land.needs`, capability tags such as
+`env:loop-work` or `net:forge-direct` in `docs/agents/gatekeeper.md`, matched against what each environment offers in
+the host config (`${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host`: `offers`, `offers.<owner>/<repo>`,
+`host.<name>.offers`, `cloud.<kind>.offers`; the gatekeeper's policy.md lists the namespaces). `start` and `run` of a lead
+(`--role .../lead.md`), of any session given `--needs <tag>...`, and of a session with no `--host` in a repo whose policy
+sets `land.needs` run `gatekeeper.py match-hosts --json` (`--needs` replaces the policy's) and place the session, so in
+normal flow `land` is never refused for placement; no `land.needs` leaves the start as it was. A cloud agent must find its
+cloud route (`claude-cloud`, or `LOOP_CLOUD_KIND`) among the matches. A host session stays on this host when it matches,
+else a lead goes to the online matching host with the most `memory_available_mb`, named on stderr (a child, which runs on
+its parent's runner, is refused naming the hosts to pass to `--top-level --host`). An explicit `--host` that is not a match
+is refused. Where nothing matches, or every matching host is offline, it fails before any session exists, naming the
+unmet tags, the repo and the matching hosts that are offline. A host without the gatekeeper installed places nothing.
 
 `--host <name|id>` starts the lead on another Omnigent host (`GET /v1/hosts` lists them).
 It needs `--top-level`, since Omnigent runs a child on its parent's runner. On a host other
@@ -754,6 +778,8 @@ The first head seen for a repo is only stored, so a start reports no old merge; 
 is kept in the state (`heads`), so a restart reports a landing made while it was down, and only
 that one. A workspace outside a checkout is not watched; a failed read is logged once and tried
 again. The event is for whoever owes the step after a landing (the chief of staff under `--console`), not for other leads: they read the new base on their next fetch, since a notice wakes each with its whole context. The lead's words play no part, so `route` and `lead.md` stay as they are.
+**Queue duty (#3180).** `--queue-duty <owner/name>` (repeatable) or `queue_duty` in `cos-values.yml` names the repos this coordinator watches repo-wide: queue and PR stalls, a red nightly, an `approved:spec` issue with no build, a dequeue no lead owns, and `queue-flake` and `queue-rejects`. The flag wins over the file; a `--stall-repo` repo counts as named. For any other repo a followed lead works in, only the PRs a lead of this setup owns (`pr_lead`) raise a stall or a dequeue; the rest is not watched, so two coordinators sharing one repo don't each hear every flag. Unset, every watched repo has duty, as before; `queue_duty: []` is set and names none.
+
 It also watches every open, non-draft PR of those repos and of each `--stall-repo <owner/name>` (#1819): a PR
 that has not moved toward landing for `--stall-minutes` (default 60; 0 turns the watch off) raises one `pr-stall`
 event, which routes `act` to the notified session, the manager, who clears the blocker or cards the owner the fix it
@@ -761,7 +787,7 @@ proposes. Moving is a push (a commit, a force-push, the PR marked ready; a plain
 earlier than the head's first status or check run, or the sweep that first saw the head), a verifier report (`SATISFIED:`), a go (a
 green `owner` or `land` status) or a merge-queue step (`loop:queued` or `loop:dequeued` added or removed, a queue
 status or check run). A PR the merge queue holds (`loop:queued` on, and a queue check on its head still running or a
-queue status there pending) is waiting, not stalled, however long the queue takes (#2100). A PR carrying `loop:hold` is parked on purpose: it raises no stall, and the queue's drop of it is told to no lead and no manager, until the label comes off, when both resume as for any PR (#2316). The line names each blocker it finds: a red required check (the base's ruleset; any red check
+queue status there pending) is waiting, not stalled, however long the queue takes (#2100). A PR carrying `loop:hold` is parked on purpose: it raises no stall, and the queue's drop of it is told to no lead and no manager, until the label comes off, when both resume as for any PR (#2316). A PR comment or review with a line `Waiting: <what> until <ISO-8601 UTC time>` declares a wait: the newest such line holds the PR quiet while its time is in the future and, once expired past the threshold, names `a declared wait expired: <what>` as a blocker (#3126). The line names each blocker it finds: a red required check (the base's ruleset; any red check
 when unread), a conflict, a verdict on the head without a go (or a fix round asked with no push since), a card waiting
 (a loop event on the PR's branch at `needs-owner`, a verifier question newer than the push), else `none found on
 GitHub`: `o/r: PR #12 <title>: no push, verdict, go or queue step for 75m; blocker: a conflict with main: <url>`. It
@@ -821,7 +847,7 @@ wait comes from the lead's last message: `parked` for a `PARKED` ending, the thi
 WORKING` names (`verifier`, `CI`, `worker`, `lead`, `merge`, a child's session id, or a
 background task id such as `bz3jp5aod`, `b` and 8 lowercase letters and digits with one digit at
 least, opening it or after `on`/`for`), else
-`unknown`. A last line `Waits: supervisor|own supervisor|session <id>|#<pr>|CI|until <UTC>|<Actions run URL>` (printed by `omnigent_agent.py wait-on`, which refuses any other form, and a bare `#<pr>` that this repo has no PR or issue for; a run's end is news once, and a line that does not parse is told to its lead once, with these forms) is read first and exactly (`own supervisor` is for a manager whose own supervisor wakes it: the turn is recorded and no wait on its parent, which `supervisor` is; a turn's ending is its first line that opens with `DONE`, `USER NEEDED`, `PARKED` or `STILL WORKING`, `USER NEEDED` anywhere winning, so a status block that opens `STILL WORKING` and lists a `DONE:` section is still working, not done), and a line that does not parse still decides alone: a wait on the supervisor only when it names it (supervisor, CoS or chief of staff), else none, so prose and a `CoS:` footer decide nothing; without one, prose decides: any single 32-hex id in the wait paragraph is a named wait, and `CoS`, `chief of staff` or a `CoS:` line count as waiting on the supervisor like `pm`. A `STILL WORKING` naming a UTC time (`until 2026-10-21T23:17Z`, `2026-10-21 23:17
+`unknown`. A last line `Waits: supervisor|own supervisor|session <id>|#<pr>|CI|card question_<id>|until <UTC>|<Actions run URL>` (printed by `omnigent_agent.py wait-on`, which refuses any other form, and a bare `#<pr>` that this repo has no PR or issue for; a run's end is news once, and a line that does not parse is told to its lead once, with these forms) is read first and exactly (`own supervisor` is for a manager whose own supervisor wakes it: the turn is recorded and no wait on its parent, which `supervisor` is; a turn's ending is its first line that opens with `DONE`, `USER NEEDED`, `PARKED` or `STILL WORKING`, `USER NEEDED` anywhere winning, so a status block that opens `STILL WORKING` and lists a `DONE:` section is still working, not done), and a line that does not parse still decides alone: a wait on the supervisor only when it names it (supervisor, CoS or chief of staff), else none, so prose and a `CoS:` footer decide nothing; without one, prose decides: any single 32-hex id in the wait paragraph is a named wait, and `CoS`, `chief of staff` or a `CoS:` line count as waiting on the supervisor like `pm`. A `STILL WORKING` naming a UTC time (`until 2026-10-21T23:17Z`, `2026-10-21 23:17
 UTC`) is a timed wait, `until <time>`: no deadline before that time plus 20 minutes, then the
 named-wait rule. A last message that
 is only a report's path takes its ending and wait from the report's first line, read once per
@@ -844,7 +870,8 @@ read, a registry or children not read, and a wait no session answers (the owner,
 session titled so) leave the deadline as above. Each deadline is one event per
 lead and `progress_at`, so new progress starts a new chain. A lead whose registry line has the
 `direct` field (`start --top-level --direct` writes it at launch, `omnigent_agent.py direct <session>`
-later, `--off` clears it), one the owner drives in
+later, `--off` clears it; an owner message in a followed lead only suppresses that single turn's
+relay without marking it `direct`), one the owner drives in
 its own session, has no deadline at all, and nothing about it is posted: its turn ends, `DONE`
 included, its questions, prompts and failures are recorded, since the owner sees them there, and
 the `no event in <n>s` log line leaves it out. Its `DONE` still tells the leads registered `after=`
@@ -861,6 +888,8 @@ offline while idle raises nothing.
 |---|---|---|
 | a default branch of a repo the followed, non-direct leads work in moved with a PR a lead's wait names or owns | rule | tell that lead (act, to the supervisor, when the lead waits on it), naming the new sha and the PRs merged since; no other lead and not the chief of staff |
 | `pr-stall`: an open PR of a watched repo with no push, verdict, go or queue step for `--stall-minutes` (#1819) | rule | act, to the manager, naming its blocker; the same stall once |
+| `approved-spec`: an open issue of a watched repo carrying `approved:spec` with no linked open PR and no active non-direct lead in the registry (#3195) | rule | act, to the manager, once per issue so newly approved specs are dispatched without waiting for hygiene |
+| `direct-idle`: a `direct` session that sits idle for `--direct-idle-minutes` (`direct_idle_minutes` in `cos-values.yml`, default 10; 0 disables) (#3195) | rule | act, to the manager, once per idle stretch (resetting only on a new turn), quiet during active back-and-forth |
 | a PR or session a lead's wait names settled, or a session it started reached a final state | rule | tell that lead within a minute, read from GitHub and the session; a set tells on its first failure or its last end |
 | `stalled`: a PR `check stalled` lists, once per head | rule | act: the chief of staff lands it (`land N --only`) or flags it |
 | `archived` | rule | its line and state entry dropped; no post |
@@ -870,7 +899,7 @@ offline while idle raises nothing.
 | a `STILL WORKING` whose wait does not wake it (#1753): a wait word and a pid, a pid file or a log, output or pid path anywhere in it, naming no `--notify` or `LOOP_NOTIFY`, no child or CI; or, in a cloud session, a background subagent; no `Waits:` line either way | rule | the untracked-wait nudge (`LEAD_UNTRACKED`: wait on it in the foreground in the turn, each call under 10 minutes, since a claude-cloud session is not woken by a finished background task, or restart it detached with `LOOP_NOTIFY`); the same wait again after it: act |
 | a quiet end (no ending, no named wait) | small model | mid-work: recorded; stalled: the nudge; for the owner: queued for them; no answer (a failure, no allowance left): act |
 | a quiet end again with no progress since the nudge | rule | act |
-| `deadline` | rule | a named wait: act, or with no live runner (nothing can end its wait) the revive, which acts only when it fails; unknown: the nudge, then act at the deadline after it; parked: none |
+| `deadline` | rule | a named wait: act, or with no live runner (nothing can end its wait) the revive, which acts only when it fails; a `card question_<id>` wait while that card is open on the lead or up its manager chain: record, and act at the deadline after it closes (#3225); unknown: the nudge, then act at the deadline after it; parked: none |
 | failed | rule | the first time a revive, after it act; a transient provider error (`authentication_failed`, a Cloudflare `Attention Required` page, any 5xx such as a cloud create's 503, `overloaded`: one table, `TRANSIENT_ERRORS`) instead a revive after a backoff of 2, 5, 10, 20 minutes, then every 20, and act once the next revive would fall more than 2 hours after the chain's first failure (`rate_limit` with no reset time too); a usage limit (`hit your … limit`, `usage limit`: `USAGE_LIMIT_ERRORS`, or a `rate_limit` printing its reset) is account-wide, so it parks instead: one post `usage limit: N sessions parked, resets <time>` (or `resets unknown`) for every lead parked on it, later ones joining unreported; one parked lead revived as a probe after the same backoff, or at once at the printed reset (`resets Nov 16, 6am (UTC)`, any IANA zone); one probe runs at a time; a probe failing on the limit again parks once more, and once a parked lead ends any other way (its turn ends, a prompt, another failure, which then routes as any other) every parked lead is revived and one post says how many resumed; act once an hour past the printed reset has passed (the reset is read once, when first parked), or with none once the next probe would fall 2 hours after the chain's first failure, and no parked lead is probed after. The parked state is each lead's `retrying` (`limit`, `resets`, `told`, `probe`), so a restart keeps it |
 | `DONE` with no result on its line (a bare `DONE`, even below prose), from a followed session that has its own leads registry, a manager (#2309) | rule | `done`, but the notified session is not woken: only the leads waiting on it are told, and the session stays followed. A manager with a result ends `DONE: <result>`; a turn that reports nothing may end on a bare `DONE` |
 | `DONE` | rule | act, and each lead registered `after=` it is told `Supervisor: <lead>, the lead you wait on, ended: <its first line>` |
@@ -884,8 +913,7 @@ offline while idle raises nothing.
 
 The small model only routes, since its input holds a lead's own words: one `claude -p --model
 <model> --tools "" --setting-sources "" --strict-mcp-config --no-session-persistence
---system-prompt <routing prompt>` call, the model `$OMNIGENT_SMALL_MODEL`, else
-`claude-haiku-5-5`, the event (cut to 4,000 characters) on stdin, 200 output tokens
+--system-prompt <routing prompt>` call, the model and effort agents.yml's `helper` names (none: `claude`'s own), the event (cut to 4,000 characters) on stdin, 200 output tokens
 (`CLAUDE_CODE_MAX_OUTPUT_TOKENS`), 20 s. Its answer is one JSON line, `{"route":
 "none"|"act"|"owner", "why": …}`; anything else, a missing `claude`, a non-zero exit or the
 timeout routes act, never the nudge, which only the model's own `act` on a quiet end sends. The standing decisions it weighs are `--decisions <file>`'s section under a
@@ -974,7 +1002,8 @@ python3 <abs-path>/scripts/omnigent_agent.py --server "$RUNNER_SERVER_URL" super
 ```
 
 It writes a service running that same command line less `--install` and `--log`, from this
-directory, then enables and starts it. On Linux that is a systemd user unit
+directory (an installed copy: from a developer checkout of the pack, which never sees a release, `--install`
+refuses and names the installed script to run it from, #2761), then enables and starts it. On Linux that is a systemd user unit
 `~/.config/systemd/user/omnigent-supervise-<hash>.service` with `Restart=always` (`systemctl
 --user status omnigent-supervise-<hash>` shows it); on macOS a LaunchAgent
 `~/Library/LaunchAgents/omnigent.supervise.<hash>.plist` with `KeepAlive` and `RunAtLoad`
@@ -987,7 +1016,7 @@ into the service, so a restart reposts none.
 A job starts with a bare environment (launchd's `PATH` is `/usr/bin:/bin:/usr/sbin:/sbin`)
 and without the session's `RUNNER_SERVER_URL`, so the service carries over, from the install's
 environment, only what the script reads: `RUNNER_SERVER_URL`, `OMNIGENT_USER_ID`, its
-`OMNIGENT_*` settings (`OMNIGENT_SUPERVISE_*`, `OMNIGENT_MODEL_*`, `OMNIGENT_STUCK_SECONDS`
+`OMNIGENT_*` settings (`OMNIGENT_SUPERVISE_*`, `OMNIGENT_STUCK_SECONDS`
 and the like, listed as `SERVICE_VARIABLES` and `SERVICE_PREFIXES` in the script) and `PATH`,
 which finds `omnigent`, whose interpreter refreshes the token, less its entries under a temp
 directory. The rest of a session's environment is its runner's state (ids, tokens, pids, log

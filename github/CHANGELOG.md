@@ -5,6 +5,115 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.25 - 2026-12-02
+
+- github.md, Assignee, says `check build` refuses an issue assigned to anyone but the account it runs as; the approver is still who it assigns where no one is (#3282).
+
+## 0.36.24 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.23 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.22 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.21 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.20 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.19 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.18 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.17 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.16 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.15 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.14 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.13 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.12 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.11 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.10 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.9 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.8 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.7 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.6 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.5 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.4 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.3 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.2 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.1 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.0 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.1.5 - 2026-11-26
+
+- github-tracker: its forwarders resolve the installed copy of the pack's skills, never a developer checkout: a checkout (a git tree holding the marketplace file) is searched only where `AGENT_SKILLS_CHECKOUT` is set, as the pack's own tests set it (#2485).
+- github: the pack's own CI finds its scripts in the checkout it runs in: a checkout counts when it is the `GITHUB_WORKSPACE` of the job running there, so main's push run, the nightly and the tag check run `nightly.py moved` again (#2560).
+
 ## 0.1.4 - 2026-11-25
 
 - github-tracker: github.md, Assignee says the claim's record also names the lead's Omnigent session and sets the issue's optional `Session` field (#2324).

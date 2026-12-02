@@ -52,6 +52,7 @@ skills:
   codebase-design: {layer: 1}
   context-extractor: {layer: 1}
   demo: {layer: 1}
+  demo-video: {layer: 1}
   diagnosing-bugs: {layer: 1}
   domain-modeling: {layer: 1}
   grill-with-docs: {layer: 1}
@@ -142,7 +143,6 @@ forge and the team's policy.
 | `land [--wait]` | every merge proof, then marks the PR ready and merges it, pinned to the head |
 | `report [--json]` | reads a verifier report as the gatekeeper does; `--json` prints its facts |
 | `batch` | the batching queue's proof for one PR in a batch (today's verb) |
-| `delegate` | the delegated approver's `approved:merge`, feature branch only (today's verb) |
 
 Exit codes, for every verb:
 
@@ -189,8 +189,7 @@ GitHub implements tracker, forge and evidence (`github`); Omnigent implements ru
 The gatekeeper's policy is the settings block of today's loop.md, which #613 moves to
 `docs/agents/gatekeeper.md`:
 
-- today's sections: `spec`, `loop`, `practice`, `risk`, `plan`, `signoff`, `bot`, `land`,
-  `carry_over_main`;
+- today's sections: `spec`, `loop`, `practice`, `risk`, `plan`, `signoff`, `bot`, `land`;
 - `checks: {changed, check, all}`: the command for each check;
 - `adapters: {tracker, forge, evidence}`: the adapter for each port.
 

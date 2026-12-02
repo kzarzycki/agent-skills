@@ -26,9 +26,11 @@ import calendar
 import contextlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +50,8 @@ CLOUD = "CLAUDE_CODE_REMOTE"
 # it refuses `refs/loop/` (events.md, Cloud sessions). `emit` writes the first prefix, the bare one a probe from a
 # cloud VM found the proxy accepts; `read`, `wait` and `clear` take both, so a `claude/loop-event/` branch counts too
 BRANCH_PREFIXES = ("loop-event", "claude/loop-event")
+# a gate record's name under refs/loop/gate/, `<tree>-<gate key>`, which no event's branch is
+RECORD_NAME = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?-[0-9a-f]{12}")
 # the seen-sha file `read` keeps, in the git dir: {ref: {"sha": ..., "changed": <epoch seconds>}}
 SEEN = "loop-events-seen.json"
 # seconds one git call that reaches origin may take before it counts as a failed push or read
@@ -129,6 +133,48 @@ def local_sha(cwd: Path | str | None, ref: str) -> str | None:
         return None
 
 
+FORGE_SETTING = re.compile(r"^\s*forge_remote:\s*[\"']?([\w.-]+)", re.MULTILINE)
+
+
+def forge_remote(cwd: Path | str | None = None, git: Callable[..., str] | None = None) -> str:
+    """The remote the forge's repo is on, for the checkout at `cwd`: the current branch's upstream's remote
+    (`git rev-parse --abbrev-ref @{u}`), else `forge_remote` in docs/agents/gatekeeper.md's policy as origin's default branch holds it (never the working tree's), else `origin`.
+    A worktree whose branch tracks a fork then fetches, pushes and reads policy from the fork's repo, whatever
+    `origin` is. Both the gatekeeper and omnigent-agents' `claude-cloud-run` call it, so they agree. A name that is
+    no remote of the checkout is passed over. `git` runs one git call and returns its output (default: `run` in
+    `cwd`), so a caller with its own git runner keeps it."""
+    ask = git or (lambda *args: run(cwd, *args))
+    try:
+        remotes = ask("remote").split()
+    except (OSError, subprocess.SubprocessError):
+        return "origin"
+    try:
+        upstream = ask("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}").strip()
+    except (OSError, subprocess.SubprocessError):
+        upstream = ""
+    if not upstream:  # the tracking ref may be gone (pruned, or not fetched yet) while the branch still names its remote
+        try:
+            branch = ask("symbolic-ref", "--short", "HEAD").strip()
+            upstream = ask("config", f"branch.{branch}.remote").strip() + "/"
+        except (OSError, subprocess.SubprocessError):
+            upstream = ""
+    for name in sorted(remotes, key=len, reverse=True):  # a remote's name may hold a slash
+        if upstream.startswith(f"{name}/"):
+            return name
+    # the setting is read from origin's default branch, which a PR cannot edit: a PR's own working-tree copy would let it
+    # choose the remote its base and policy are judged against
+    found = None
+    for ref in ("refs/remotes/origin/HEAD", "refs/remotes/origin/main"):
+        try:
+            found = FORGE_SETTING.search(ask("show", f"{ref}:docs/agents/gatekeeper.md"))
+        except (OSError, subprocess.SubprocessError):
+            continue
+        break
+    if found and found.group(1) in remotes:
+        return found.group(1)
+    return "origin"
+
+
 def sha_by_ref(listing: str) -> dict[str, str]:
     """The `<sha> <ref>` lines of `ls-remote` or `for-each-ref --format='%(objectname) %(refname)'` as {ref: sha}."""
     words = listing.split()
@@ -137,7 +183,7 @@ def sha_by_ref(listing: str) -> dict[str, str]:
 
 def remote_refs(cwd: Path | str | None, *patterns: str) -> dict[str, str]:
     """`git ls-remote origin <patterns>` as {ref: sha}; UNREACHABLE's errors when origin can't be read."""
-    return sha_by_ref(run(cwd, "ls-remote", "origin", *patterns, timeout=NETWORK))
+    return sha_by_ref(run(cwd, "ls-remote", forge_remote(cwd), *patterns, timeout=NETWORK))
 
 
 def in_cloud() -> bool:
@@ -170,7 +216,8 @@ def mirror_of(ref: str) -> str:
 def warn(what: str, exc: Exception) -> None:
     """One stderr line: `what` and the error's text, whitespace folded and cut at 300 characters."""
     reason = " ".join((getattr(exc, "stderr", None) or str(exc)).split())[:300]
-    print(f"events: {what}: {reason}", file=sys.stderr)
+    hint = "; the host's `approvals.py write-pending` pushes it" if "403" in reason else ""
+    print(f"events: {what}: {reason}{hint}", file=sys.stderr)
 
 
 def push(cwd: Path | str | None, *refspecs: str, lease: str | None = None) -> None:
@@ -181,7 +228,7 @@ def push(cwd: Path | str | None, *refspecs: str, lease: str | None = None) -> No
         "-q",
         "--no-verify",
         *([f"--force-with-lease={lease}"] if lease else []),
-        "origin",
+        forge_remote(cwd),
         *refspecs,
         timeout=NETWORK,
     )
@@ -232,8 +279,10 @@ def emit(
         env=IDENTITY,
     ).strip()
     run(cwd, "update-ref", ref, commit)
-    # a cloud session's proxy refuses the ref but takes a branch, so the commit goes to both there; each push fails alone
-    for target in [ref, *(branch_refs(kind, branch)[:1] if in_cloud() else [])]:
+    # the ref first; a cloud session's proxy refuses it but takes a branch, which the record workflow moves to the
+    # ref and deletes (#2821), so a refused push falls back to the branch
+    first: Exception | None = None
+    for target in [ref, *branch_refs(kind, branch)[:1]]:
         try:
             # the lease is the sha origin holds now: this writer rewrites its own ref, and only a push that races
             # another writer between the two calls is refused
@@ -242,7 +291,17 @@ def emit(
             held = remote_refs(cwd, target).get(target, "")
             push(cwd, f"{commit}:{target}", lease=f"{target}:{held}")
         except UNREACHABLE as exc:
-            warn(f"{target} written here, not pushed", exc)
+            text = str(getattr(exc, "stderr", ""))
+            if (
+                "stale info" in text
+            ):  # a lost race is no refusal: a branch would only be a stale copy
+                warn(f"{ref} written here, not pushed", exc)
+                break
+            first = first or exc
+            continue
+        break
+    else:
+        warn(f"{ref} written here, not pushed", first or RuntimeError("no push made"))
     return commit
 
 
@@ -269,7 +328,7 @@ def fetch_event(cwd: Path | str | None, ref: str) -> dict[str, Any]:
             "-q",
             "--no-tags",
             "--no-write-fetch-head",
-            "origin",
+            forge_remote(cwd),
             f"+{ref}:{mirror}",
             timeout=NETWORK,
         )
@@ -306,7 +365,9 @@ def read(kind: str | None = None, *, cwd: Path | str | None = None) -> list[dict
         str, list[tuple[str, str]]
     ] = {}  # the event's refs/loop/ name -> (ref on origin, sha) of each form
     for ref, sha in sorted(shas.items()):
-        if split(ref)[0] in BEATS:
+        kind_of, branch_of = split(ref)
+        # refs/loop/gate/ also holds the gate's records, named `<tree>-<key>` (gatekeeper.py's RECORD_REF)
+        if kind_of in BEATS and not (kind_of == "gate" and RECORD_NAME.fullmatch(branch_of)):
             sources.setdefault(canonical(ref), []).append((ref, sha))
     seen = load_seen(cwd)
     found = []

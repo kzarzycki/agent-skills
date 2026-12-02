@@ -128,10 +128,11 @@ def test_pr_worker_idle_on_own_run_reports_by_comment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     link = "https://github.com/o/r/pull/7#issuecomment-1"
+    monkeypatch.setattr(omnigent_agent, "repo_slug", lambda cwd=None: "o/r")
     monkeypatch.setattr(
         omnigent_agent,
         "pr_report",
-        lambda said, pr, since=None: "from the PR" if link in said else None,
+        lambda said, pr, repo, since=None, told=None: "from the PR" if link in said else None,
     )
     og = Scripted(
         [launch("b0azqqqi9") + says("STILL WORKING: waiting on b0azqqqi9"), says(f"Posted: {link}")]

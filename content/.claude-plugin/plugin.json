@@ -1,7 +1,7 @@
 {
   "name": "content",
-  "version": "0.1.1",
-  "description": "Content-preparation toolkit for Claude Code: understanding and reproducing a person's writing voice for outreach, content, and proposals.",
+  "version": "0.2.0",
+  "description": "Content-preparation toolkit for Claude Code: reproducing a person's writing voice, and recorded demo videos for talks.",
   "author": {
     "name": "Krzysztof Zarzycki"
   }

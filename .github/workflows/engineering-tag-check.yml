@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - engineering-v*
+      - "!engineering-v*-next" # the tag check runs on a stable promotion (#2678), not on every next cut
 
 permissions:
   contents: read
@@ -30,15 +31,29 @@ jobs:
           install: false
       - run: mise install
       - run: uv sync --frozen
-      - run: uv run python -m tools.capability_pack.cli release-check engineering "$GITHUB_REF_NAME" --skip-smoke
       - run: mise run vendor-engineering-check
       - if: steps.tested.outputs.skip != 'true'
         run: mise run test
       - if: steps.tested.outputs.skip != 'true'
         run: mise run test-slow
       - run: mise run test-engineering-package
+  # #2011: `release-check` is the one check that says the tag is a sound release, so the self-bump waits on it alone: a
+  # suite red for a reason unrelated to the release no longer skips the bump, and `qualify` still reports its own status.
+  release-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: jdx/mise-action@9e7f7633ff6f6d6048a9418a68d48f288f50eb14 # v4.2.3
+        with:
+          version: 2026.9.2
+          install: false
+      - run: mise install
+      - run: uv sync --frozen
+      - run: uv run python -m tools.capability_pack.cli release-check engineering "$GITHUB_REF_NAME" --skip-smoke
   consumer-sync:
-    needs: qualify
+    needs: release-check
     uses: ./.github/workflows/engineering-consumer-sync.yml
     with:
       source_tag: ${{ github.ref_name }}

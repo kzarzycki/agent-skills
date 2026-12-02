@@ -83,6 +83,23 @@ def test_the_nightly_test_map_run_stays_serial() -> None:
     assert all(" -n 0 " in f" {s['env']['PYTEST_ADDOPTS']} " for s in mapped)
 
 
+def test_the_nightly_test_map_run_is_sharded_to_fit_its_limit() -> None:
+    """One serial pytest took 52 minutes in November and grew past the 60-minute `timeouts.run` (#2804): the run starts
+    TEST_SHARDS serial pytest processes at once (tools/shard_plugin.py), each with its own per-test contexts."""
+    steps = yaml.safe_load((ROOT / ".github/workflows/engineering-ci.yml").read_text())
+    mapped = [
+        s
+        for job in steps["jobs"].values()
+        for s in job["steps"]
+        if "--cov-context=test" in s.get("env", {}).get("PYTEST_ADDOPTS", "")
+    ]
+    assert mapped and all(int(s["env"]["TEST_SHARDS"]) > 1 for s in mapped)
+    addopts = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["pytest"]["ini_options"][
+        "addopts"
+    ]
+    assert "tools.shard_plugin" in addopts
+
+
 def test_a_bare_pytest_is_parallel_by_default() -> None:
     """A run with no mise task, as an agent types it, costs what `mise run test` does (#1610): `-n auto` is in addopts."""
     addopts = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["pytest"]["ini_options"][
@@ -119,6 +136,7 @@ def test_xdist_auto_takes_gate_jobs_when_it_is_a_positive_count_else_the_free_co
     monkeypatch: pytest.MonkeyPatch, jobs: str, workers: int
 ) -> None:
     monkeypatch.setenv("GATE_JOBS", jobs)
+    monkeypatch.delenv(gate_workers.SLOT_HELD, raising=False)
     monkeypatch.setattr(gate_workers, "free_cores", lambda: 5)
     assert gate_workers.pytest_xdist_auto_num_workers(None) == workers  # type: ignore[arg-type]
 
@@ -140,3 +158,42 @@ def test_the_plugin_sets_the_worker_count_xdist_auto_starts(tmp_path: Path) -> N
     )
     assert said.returncode == 0, said.stdout + said.stderr
     assert f"{jobs} workers [1 item]" in said.stdout
+
+
+@pytest.mark.parametrize("slots, workers", [(1, 8), (2, 4), (3, 2), (16, 1)])
+def test_a_run_under_a_held_slot_takes_at_least_its_share_of_the_cores_whatever_the_load(
+    monkeypatch: pytest.MonkeyPatch, slots: int, workers: int
+) -> None:
+    """The 1-minute load still counts the run that held the slot a moment ago (a gate right after another one got
+    one worker on a 4-core host); the slot is what reserves this run its cores."""
+    monkeypatch.delenv("GATE_JOBS", raising=False)
+    monkeypatch.setenv(gate_workers.SLOT_HELD, "/cache/engineering-loop/gate.1.lock")
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 8)
+    monkeypatch.setattr(os, "getloadavg", lambda: (7.5, 0.0, 0.0))
+    monkeypatch.setattr(gate_workers, "host_slots", lambda: slots)
+    assert gate_workers.pytest_xdist_auto_num_workers(None) == workers  # type: ignore[arg-type]
+
+
+def test_a_run_under_no_slot_takes_the_free_cores_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GATE_JOBS", raising=False)
+    monkeypatch.delenv(gate_workers.SLOT_HELD, raising=False)
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 8)
+    monkeypatch.setattr(os, "getloadavg", lambda: (7.5, 0.0, 0.0))
+    monkeypatch.setattr(gate_workers, "host_slots", lambda: pytest.fail("read the slots"))
+    assert gate_workers.pytest_xdist_auto_num_workers(None) == 1  # type: ignore[arg-type]
+
+
+def test_gate_jobs_wins_over_the_slot_share(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GATE_JOBS", "3")
+    monkeypatch.setenv(gate_workers.SLOT_HELD, "/cache/engineering-loop/gate.1.lock")
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 8)
+    monkeypatch.setattr(gate_workers, "host_slots", lambda: 1)
+    assert gate_workers.pytest_xdist_auto_num_workers(None) == 3  # type: ignore[arg-type]
+
+
+def test_the_slot_count_is_the_one_the_gate_takes_its_slot_by() -> None:
+    sys.path.insert(0, str(ROOT / "gatekeeper/skills/gatekeeper/scripts"))
+    import approvals
+
+    assert gate_workers.SLOT_HELD == approvals.SLOT_HELD
+    assert gate_workers.host_slots() == max(1, approvals.gate_slots())
