@@ -12,6 +12,7 @@ them here.
 - `coding-standards.md` § Tests names the speed rules: a fixture repo built once and copied, `git` stubbed where a test does not check it, no sleeps, and the per-test and per-file budgets in `timeouts` (#1400).
 - engineering-loop's SKILL.md loop.md row points to the `## Loop settings` block's schema (the gatekeeper's policy.md) instead of listing the lines scripts read, and `loop.py brief` reads `Acceptance tests:` through the gatekeeper's loader, so it reads `acceptance.tests` of the block too (#2830).
 - A pack bump may pin a pack's `-dev` tag, the dev line's new name for `-next` (#3334).
+- `cloud_verifier.py` removes its `cloud-verifier-` scratch folder when a pass ends, and the setup library's `fetch` removes its download folder, so neither leaves a directory under `$TMPDIR` (#3418).
 
 ## 0.36.29 - 2026-12-02
 

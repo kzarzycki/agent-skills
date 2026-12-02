@@ -8,6 +8,7 @@ them here.
 ## 0.36.30 - 2026-12-02
 
 - No changes in this package; bumped in lockstep.
+- No changes in this package; bumped in lockstep.
 
 ## 0.36.29 - 2026-12-02
 
