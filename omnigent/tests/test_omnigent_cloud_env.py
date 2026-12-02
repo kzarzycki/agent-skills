@@ -78,7 +78,7 @@ def test_the_cloud_worker_line_absent_none_and_with_or_without_env() -> None:
     )
 
 
-def test_a_cloud_start_and_a_launch_dir_pin_the_environment_the_login_resolves(
+def test_a_cloud_start_names_the_environment_the_login_resolves(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     listed: list[int] = []
@@ -89,47 +89,30 @@ def test_a_cloud_start_and_a_launch_dir_pin_the_environment_the_login_resolves(
         return envs
 
     monkeypatch.setattr(omnigent_agent, "cloud_environments", environments)
-    pin_environment = omnigent_agent.pin_environment
+    target = omnigent_agent.cloud_target
 
-    # env <name> on the line: its id, which replaces another pin
+    # env <name> on the line: its id, which replaces the pin; nothing is written to the checkout
     named = repo(tmp_path, "Cloud worker: claude-cloud, gate test, env widget-dev", name="named")
-    pin_environment(named)
-    assert pin(named) == "env_dev"
     (named / ".claude/settings.local.json").write_text('{"remote": {"defaultEnvironmentId": "x"}}')
-    pin_environment(named)
-    assert pin(named) == "env_dev"
+    assert target(named)["cloud_environment_id"] == "env_dev"
+    assert pin(named) == "x"
 
-    # no env: the environment named after the repository
+    # no env on the line: the checkout's pin, and the login is not asked
     plain = repo(tmp_path, "Cloud worker: claude-cloud, gate test", name="plain")
-    pin_environment(plain)
-    assert pin(plain) == "env_repo"
-
-    # no env and a pin already there: kept, and the login is not asked
-    listed.clear()
     (plain / ".claude/settings.local.json").write_text(
         '{"remote": {"defaultEnvironmentId": "own"}}'
     )
-    pin_environment(plain)
-    assert pin(plain) == "own" and listed == []
+    listed.clear()
+    assert target(plain)["cloud_environment_id"] == "own" and listed == []
 
-    # no line, no environment named after the repository: the account's Default
-    envs[:] = [e for e in ENVS if e["name"] != "widget"]
+    # no line and no pin: none sent, for the account's default
     bare = repo(tmp_path, None, name="noline")
-    pin_environment(bare)
-    assert pin(bare) == "env_default"
+    assert "cloud_environment_id" not in target(bare)
 
-    # a name the login has no environment for is refused, naming cloud-env, and nothing is pinned
+    # a name the login has no environment for is refused, naming cloud-env
     unknown = repo(tmp_path, "Cloud worker: claude-cloud, gate test, env nope", name="unknown")
     with pytest.raises(omnigent_agent.Fail, match=r"no cloud environment named 'nope'.*cloud-env"):
-        pin_environment(unknown)
-    assert pin(unknown) == ""
-
-    # neither the repository's nor Default: refused, naming cloud-env
-    envs[:] = ENVS[:1]
-    lonely = repo(tmp_path, None, name="lonely")
-    with pytest.raises(omnigent_agent.Fail, match=r"'widget' or 'Default'.*cloud-env"):
-        pin_environment(lonely)
-    assert pin(lonely) == ""
+        target(unknown)
 
     # launch-dir: the branch's committed line names the environment; an explicit id still wins
     envs[:] = list(ENVS)
@@ -154,12 +137,6 @@ def test_a_cloud_start_and_a_launch_dir_pin_the_environment_the_login_resolves(
         omnigent_agent.launch_dir(url, "main", None, tmp_path / "ld6", here=plain)
     assert not (tmp_path / "ld6").exists()
     assert git("branch", "--list", "launch/ld6", cwd=plain) == ""
-    # a start in a worktree whose line names an environment its main checkout's pin shadows: refused
-    git("worktree", "add", "-q", "-b", "wt", str(tmp_path / "wt"), cwd=named)
-    (named / ".claude/settings.local.json").write_text('{"remote": {"defaultEnvironmentId": "x"}}')
-    with pytest.raises(omnigent_agent.Fail, match=r"would pin environment env_dev.*'s x"):
-        pin_environment(tmp_path / "wt")
-
     # an unknown name: the launch dir it made is taken back, a worktree's branch too
     with pytest.raises(omnigent_agent.Fail, match="cloud-env"):
         omnigent_agent.launch_dir(url, "side", None, tmp_path / "ld4", here=tmp_path)
