@@ -17,7 +17,7 @@ step() {  # step <name> <command...>: run it, log its seconds and exit code
 
 # fetch <url> <sha256-list url> <dest> [strip]: a release asset by direct download from github.com, checked against
 # its release's checksum list, then installed as the binary <dest>, or a .tar.gz unpacked into <dest> less <strip>
-# leading path parts. mise resolves a github:, aqua: or ubi: release, and core:python's build list, through
+# leading path parts. mise resolves a github: or aqua: release, and core:python's build list, through
 # mise-versions.jdx.dev and then api.github.com, which the proxy refuses: so a tool mise can't look up is fetched.
 fetch() {
   local a="${1##*/}" d; d=$(mktemp -d)
