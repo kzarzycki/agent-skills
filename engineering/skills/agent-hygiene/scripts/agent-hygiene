@@ -992,6 +992,15 @@ def guarded_install(run, root, args, lock=None):
     return problem or None
 
 
+def default_branch(root):
+    """`origin/<default branch>`: the branch origin says its HEAD is now, else, when origin can't be reached or names
+    none, origin/HEAD as the clone recorded it; '' when neither answers. Origin first, since `git fetch` never moves
+    the recorded one, so a clone made while the default was another branch would pull that branch (#3197)."""
+    asked = re.search(r'^ref: refs/heads/(\S+)\tHEAD$', git(root, 'ls-remote', '--symref', 'origin', 'HEAD', timeout=60) or '',
+                      re.MULTILINE)
+    return f'origin/{asked[1]}' if asked else (git(root, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD') or '').strip()
+
+
 def refresh(run, root, procs, problems):
     """Bring a drifting checkout up to its origin and install its skills from the committed lock, when that is safe; true
     when it changed something. Safe means a clean tree; a pull also needs the default branch, no local commits and no
@@ -999,7 +1008,7 @@ def refresh(run, root, procs, problems):
     its state. A failed install is added to problems."""
     if git(root, 'status', '--porcelain') != '':
         return False
-    default = (git(root, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD') or '').strip()
+    default = default_branch(root)
     branch = default.split('/', 1)[-1]
     moved, serving = False, serves(root, procs)
     if serving:
