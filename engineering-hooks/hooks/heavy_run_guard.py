@@ -9,7 +9,7 @@ command one of whose segments is heavy (``heavy``), when all of these hold:
 
 - the session is not a cloud one (``CLAUDE_CODE_REMOTE`` is not ``true``);
 - the call's ``cwd`` is inside a repository with ``docs/agents/loop.md``, whose ``Cloud worker:``
-  line is not ``none`` (a project that keeps its workers on hosts runs there);
+  line, or ``cloud_worker`` in its ``## Loop settings`` block, is not ``none`` (a project that keeps its workers on hosts runs there);
 - the segment is not prefixed ``LOOP_HOST_RUN=<reason>`` (nor the whole command), the host
   fallback: the cloud route failed, or the run needs this host;
 - the cloud route can run here: an Omnigent server is configured for this session
@@ -22,11 +22,14 @@ is the wait, and a loop of one's own can hang a session for hours on a line that
 
 The refusal names the ``claude-cloud-run`` call for that exact command and the fallback. Anything it
 can't read or parse is allowed (exit 0), so a bug here never blocks work. Stdlib only, no
-subprocess: it runs on every Bash call.
+subprocess: it runs on every Bash call. With a ``## Loop settings`` block it asks gatekeeper.py's loader for
+``cloud_worker`` (loaded by path where the pack installs it) and fails closed (cloud-routed) when it can't.
 """
 
 from __future__ import annotations
 
+import functools
+import importlib.util
 import json
 import os
 import re
@@ -36,6 +39,9 @@ from pathlib import Path
 
 LOOP_FILE = Path("docs") / "agents" / "loop.md"
 NO_CLOUD = re.compile(r"^Cloud worker:[ \t]*none\b", re.MULTILINE | re.IGNORECASE)
+# a `## Loop settings` heading line: the file sets its keys in a yaml block that gatekeeper.py's loader reads
+LOOP_HEADING = re.compile(r"^## Loop settings[ \t]*$", re.MULTILINE)
+GATEKEEPER = Path("skills") / "gatekeeper" / "scripts" / "gatekeeper.py"
 HOST_RUN = "LOOP_HOST_RUN"
 # the Omnigent server claude-cloud-run launches through; unset, the cloud route can't run here
 RUNNER = "RUNNER_SERVER_URL"
@@ -133,7 +139,70 @@ def loop_repo(cwd: Path) -> Path | None:
         text = (root / LOOP_FILE).read_text(errors="replace")
     except OSError:
         return None
-    return None if NO_CLOUD.search(text) else root
+    return None if on_hosts(text, root) else root
+
+
+def gatekeeper_candidates(root: Path | None) -> list[Path]:
+    """Where the gatekeeper script can be, best first: the pack's own copy (a sibling plugin of this hook's, in a
+    checkout, a marketplace or Claude Code's plugin cache), the copies a repository deploys under `.claude`,
+    `.agents` or `gatekeeper/`, then any version of the plugin in Claude Code's cache."""
+    here = Path(__file__).resolve().parent
+    up = [*here.parents, *([here] * 3)]
+    found = [
+        up[1] / "gatekeeper" / GATEKEEPER,
+        *sorted(up[2].glob(f"*/*/{GATEKEEPER}")),
+        up[2] / GATEKEEPER,
+    ]
+    if root is not None:
+        found += [
+            root / ".claude" / GATEKEEPER,
+            root / ".agents" / GATEKEEPER,
+            root / "gatekeeper" / GATEKEEPER,
+        ]
+    cache = Path.home() / ".claude" / "plugins" / "cache"
+    found += sorted(
+        cache.glob(f"[!.]*/[!.]*/[!.]*/{GATEKEEPER}"), key=lambda p: p.stat().st_mtime, reverse=True
+    )
+    return found
+
+
+@functools.cache
+def load_gatekeeper(path: str) -> object:
+    """The gatekeeper module at `path`, loaded by path; raises when it can't be (PyYAML missing exits there)."""
+    spec = importlib.util.spec_from_file_location("heavy_run_guard_gatekeeper", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # its dataclasses look themselves up there
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(spec.name, None)
+        raise
+    return module
+
+
+def loader_says_none(text: str, root: Path | None) -> bool:
+    """Whether the real loader, gatekeeper.py's loop_setting, reads `cloud_worker` of `text` as `none`. Anything else
+    (another value, a block it refuses, no gatekeeper script to be found, PyYAML missing, any error) is False: the
+    run is cloud-routed, so a heavy run off the host is refused, never allowed on a guess."""
+    try:
+        path = next((p for p in gatekeeper_candidates(root) if p.is_file()), None)
+        if path is None:
+            return False
+        return load_gatekeeper(str(path)).loop_setting(text, "cloud_worker") == "none"  # type: ignore[attr-defined]
+    except (Exception, SystemExit):  # noqa: BLE001  (gatekeeper.py exits on import without PyYAML)
+        return False
+
+
+def on_hosts(text: str, root: Path | None = None) -> bool:
+    """Whether loop.md keeps its workers on hosts. With a `## Loop settings` heading the file's settings are the
+    loader's to read (it parses the yaml block and refuses what is wrong with it): the hook asks it, and only its
+    answer `none` lets a heavy run stay on the host. Without one, the `Cloud worker:` line is read as it always was.
+    The hook itself stays stdlib only: the loader is imported when needed, and a failure to is closed."""
+    if LOOP_HEADING.search(text) is None:
+        return bool(NO_CLOUD.search(text))
+    return loader_says_none(text, root)
 
 
 def drop_heredocs(command: str) -> str:
