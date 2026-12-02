@@ -151,3 +151,51 @@ def test_a_start_from_an_untrusted_checkout_with_no_claude_config_posts_the_targ
         "main",
         "env_flag",
     )
+
+
+def test_a_launch_dirs_synthetic_branch_is_no_cloud_ref(tmp_path: Path) -> None:
+    root = checkout(tmp_path)
+    git("checkout", "-q", "-b", "launch/ld1", cwd=root)
+    assert "cloud_ref" not in omnigent_agent.cloud_target(root)
+    assert omnigent_agent.cloud_target(root, cloud_ref="main")["cloud_ref"] == "main"
+
+
+def test_a_pr_start_sends_the_prs_branch_not_the_head_before_the_move(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    og = posting()
+    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda *a: og)
+    monkeypatch.setattr(omnigent_agent, "host_capacity", lambda *_a, **_k: (True, "ok"))
+    monkeypatch.setattr(omnigent_agent, "pr_repo", lambda *_a, **_k: "acme/widget")
+    root = checkout(tmp_path)
+    (root / "tmp" / "loop").mkdir(parents=True)
+    (root / "brief.md").write_text("do the task\n")
+    monkeypatch.chdir(root)
+
+    def move(workspace: Path, pr: int, repo: str = "") -> None:
+        git("checkout", "-q", "-b", "pr-branch", cwd=workspace)
+
+    monkeypatch.setattr(omnigent_agent, "move_head", move)
+    argv = ["start", "claude-cloud", "t", "brief.md", "tmp/loop/report.md", "--pr", "7"]
+    assert omnigent_agent.main(argv) == 0
+    assert og.bodies[0]["cloud_ref"] == "pr-branch"
+
+
+def test_the_flags_reach_the_body_of_a_start_placed_on_another_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    og = base.far_verifier(tmp_path, monkeypatch, "")
+    og.procs.setdefault("mac", {})["/there/repo/.claude/settings.local.json"] = base.PINNED
+    og.others = [{"id": "x1", "host_id": "mac", "status": "idle", "updated_at": 1}]
+    og.files["/there/repo/.claude/settings.local.json"] = base.PINNED
+    og.harnesses = {"claude-cloud": "acp:claude-cloud"}
+    no_login(monkeypatch)
+    argv = ["start", "claude-cloud", "t", "do X", str(tmp_path / "tmp" / "r.md"), "--top-level"]
+    argv += ["--host", "mac", "--workspace", "/there/repo", "--confirm-seconds", "0"]
+    argv += ["--remote-url", URL, "--cloud-ref", "main", "--cloud-env", "env_1"]
+    assert omnigent_agent.main(argv) == 0
+    assert og.clouds[-1] == {
+        "remote_url": URL,
+        "cloud_ref": "main",
+        "cloud_environment_id": "env_1",
+    }

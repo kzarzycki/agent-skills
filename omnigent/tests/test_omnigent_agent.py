@@ -13244,6 +13244,7 @@ def test_a_cloud_pr_start_on_another_host_says_its_launch_dir_head_is_not_moved(
     assert omnigent_agent.main(argv) == 0
     err = capsys.readouterr().err
     assert "launch dir is on another host" in err and "HEAD is not moved" in err
+    assert og.clouds[-1] is None or og.clouds[-1] == {}  # nothing is known of that host's checkout
 
 
 def test_a_verifier_starts_on_a_host_loop_md_lists_with_its_files_there_and_reports_home(

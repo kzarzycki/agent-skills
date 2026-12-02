@@ -5350,25 +5350,36 @@ def cloud_env_id(name: str) -> str:
 
 
 def cloud_target(
-    workspace: Path, remote_url: str = "", cloud_ref: str = "", cloud_env: str = ""
+    workspace: Path,
+    remote_url: str = "",
+    cloud_ref: str = "",
+    cloud_env: str = "",
+    infer: bool = True,
 ) -> dict[str, str]:
     """What a claude-cloud start sends the server to make its cloud session: remote_url, cloud_ref and
     cloud_environment_id, each from its flag, else from the workspace when it is a checkout (its forge
     remote's URL and its branch; the environment loop.md's Cloud worker: line names, else the pin of
     SETTINGS there or in its main worktree). A part with no source is left out for the server's default.
-    Nothing is read from the user's Claude config, and no launch dir or folder trust is needed."""
+    A launch dir's synthetic launch/ branch is no ref the remote holds, so it is not sent. With infer false (a
+    workspace on another host) only the flags count. Nothing is read from the user's Claude config, and no
+    launch dir or folder trust is needed."""
     out: dict[str, str] = {}
-    root = Path(r) if (r := checkout_root(str(workspace))) else None
+    root = Path(r) if infer and (r := checkout_root(str(workspace))) else None
     if remote_url := remote_url or (
         git_out(root, "remote", "get-url", forge_remote(root)) if root else ""
     ):
         out["remote_url"] = remote_url
-    if cloud_ref := cloud_ref or (git_out(root, "symbolic-ref", "--short", "HEAD") if root else ""):
+    if not cloud_ref and root:
+        branch = git_out(root, "symbolic-ref", "--short", "HEAD")
+        cloud_ref = "" if branch.startswith("launch/") else branch
+    if cloud_ref:
         out["cloud_ref"] = cloud_ref
     if cloud_env:
         env = cloud_env if cloud_env.startswith("env_") else cloud_env_id(cloud_env)
     elif root and (line := cloud_worker(project_loop(workspace))) and line.env:
         env = resolve_environment(line.env, "")[0]
+    elif not infer:
+        env = ""
     else:
         main = main_worktree(workspace)
         env = environment_pin(own_settings(workspace)) or (
@@ -6028,8 +6039,7 @@ def check_far_workspace(og: Omnigent, host_id: str, row: dict, workspace: Path) 
     """What a cloud session on another host needs of ``workspace`` (#838), read through the host's
     file API and a live session there: it is on the host, ``SETTINGS`` sets
     ``remote.defaultEnvironmentId`` (else the session lands in the account's default environment
-    without the repository's tools), and Claude Code trusts it (not checked when the host's home
-    folder isn't found, since neither the host row nor the workspace's path names it). ``Fail``
+    without the repository's tools). ``Fail``
     when it is wrong or not JSON, ``Unverified`` when a file can't be read."""
     host, what = host_name(og, host_id), "cloud workspace check"
     try:
@@ -6242,6 +6252,9 @@ def cloud_run_route(
             if placed
             else ["--workspace", str(place)]
         ),
+        *(["--remote-url", url] if (url := git_out(root, "remote", "get-url", remote)) else []),
+        "--cloud-ref",
+        merge,
         "--no-keep",
         *helper_flags(helper),
         "--permission-mode",
@@ -16103,20 +16116,18 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 raise Fail(
                     f"--host {args.host} is no verifier host loop.md lists: {', '.join(allowed)}"
                 )
-        if args.cmd in ("run", "start") and args.cloud_env:
-            if args.agent in AGENTS or og.harness(args.agent) != CLOUD_HARNESS:
-                raise Fail(
-                    f"--cloud-env: {args.agent} is not a cloud agent; it names a claude-cloud start's environment"
-                )
-            if args.host and og.host(args.host) != og.host_id:
-                raise Fail(
-                    f"--cloud-env: the launch dir's pin is read on this host, not on {args.host}: drop --host"
-                )
+        if (
+            args.cmd in ("run", "start")
+            and args.cloud_env
+            and (args.agent in AGENTS or og.harness(args.agent) != CLOUD_HARNESS)
+        ):
+            raise Fail(
+                f"--cloud-env: {args.agent} is not a cloud agent; it names a claude-cloud start's environment"
+            )
         if (
             args.cmd in ("run", "start")
             and not args.host
             and not args.top_level
-            and not args.cloud_env  # ponytail: its launch dir is here; another host's isn't checked
             and args.agent not in AGENTS
             and (agent_harness := og.harness(args.agent)) in CLOUD_HARNESSES
             and (args.workspace is None or args.workspace.is_absolute())
@@ -16315,12 +16326,18 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 refuse_unfit_cloud_host(og, host, workspace)
             else:
                 refuse_unfit_cloud_host(og, host, workspace, agent_harness)
+        if remote and args.agent not in AGENTS and og.harness(args.agent) == CLOUD_HARNESS:
+            # the workspace is on another host: only the flags are known here, and the server forwards them
+            cloud_args = cloud_target(
+                workspace, args.remote_url, args.cloud_ref, args.cloud_env, infer=False
+            )
         # The aliases are native harnesses.
         if not remote and args.agent not in AGENTS and og.harness(args.agent) == CLOUD_HARNESS:
-            cloud_args = cloud_target(workspace, args.remote_url, args.cloud_ref, args.cloud_env)
             if args.pr:
                 named = getattr(args.pr, "repo", "")
                 move_head(workspace, args.pr, named) if named else move_head(workspace, args.pr)
+            # after the move: a --pr start's ref is the PR's branch
+            cloud_args = cloud_target(workspace, args.remote_url, args.cloud_ref, args.cloud_env)
         elif not remote and args.agent not in AGENTS and og.harness(args.agent) in CLOUD_HARNESSES:
             if args.pr:
                 named = getattr(args.pr, "repo", "")

@@ -98,29 +98,3 @@ def test_cloud_env_on_a_host_start_is_refused_before_any_session(
     assert start(tmp_path / "wt", "host", "--cloud-env", "widget", agent=agent) != 0
     assert "--cloud-env" in capsys.readouterr().err
     assert og.sessions == {} and listed == []  # refused before the login is asked
-
-
-def test_cloud_env_on_another_host_is_refused_before_any_session(
-    og: FakeOmnigent, project: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The launch dir's pin is read on this host; one on another host is that host's to check."""
-    _, launch = project
-    og.host_names = {"h2": "other"}
-    assert start(launch, "far", "--cloud-env", "widget-code-mode", "--host", "other") != 0
-    assert "--cloud-env" in capsys.readouterr().err
-    assert og.sessions == {}
-
-
-def test_a_cloud_env_start_stays_on_this_host_with_its_launch_dir(
-    og: FakeOmnigent, project: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A cloud start with --workspace goes to the host with the most memory (#838), in a workspace of that host's;
-    the launch dir --cloud-env checked is here, so the start stays here."""
-    _, launch = project
-    og.host_names = {"h2": "other"}
-    monkeypatch.setattr(
-        omnigent_agent, "pick_cloud_host", lambda og, workspace: ("h2", Path("/far/ws"))
-    )
-    assert start(launch, "code-mode", "--cloud-env", "widget-code-mode") == 0
-    assert og.workspaces[-1] == str(launch.resolve())
-    assert og.hosts_of[next(iter(og.sessions))] == og.host_id
