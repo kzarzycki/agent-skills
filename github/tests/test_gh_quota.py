@@ -566,10 +566,28 @@ def test_install_warns_when_a_version_manager_shim_is_ahead(
     mise = tmp_path / "mise" / "shims"
     for folder in (real, mise):
         folder.mkdir(parents=True)
-    (real / "gh").write_text(FAKE_GH)
-    (real / "gh").chmod(0o755)
+    for folder in (real, mise):
+        (folder / "gh").write_text(FAKE_GH)
+        (folder / "gh").chmod(0o755)
     path = f"{mise}:{tmp_path / 'bin'}:{real}"
     assert gq.install(tmp_path / "bin", path) == 0
     assert "mise/shims" in capsys.readouterr().err
     assert gq.install(tmp_path / "bin", f"{tmp_path / 'bin'}:{mise}:{real}") == 0
     assert capsys.readouterr().err == ""
+
+
+def test_real_ghs_skips_a_version_manager_shim_and_a_link_to_mise(tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    mise = tmp_path / "mise" / "shims"
+    linked = tmp_path / "linked"
+    for folder in (real, mise, linked):
+        folder.mkdir(parents=True)
+    for folder in (real, mise):
+        (folder / "gh").write_text(FAKE_GH)
+        (folder / "gh").chmod(0o755)
+    binary = tmp_path / "bin" / "mise"
+    binary.parent.mkdir()
+    binary.write_text("#!/bin/sh\n")
+    binary.chmod(0o755)
+    (linked / "gh").symlink_to(binary)
+    assert gq.real_ghs(f"{mise}:{linked}:{real}") == [real / "gh"]

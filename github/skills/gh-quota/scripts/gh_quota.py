@@ -47,12 +47,24 @@ def is_shim(path: Path) -> bool:
         return False
 
 
+def is_manager_shim(candidate: Path) -> bool:
+    """A gh in a version manager's shim folder, or a link to the manager's own binary (as scripts/gh skips)."""
+    if candidate.parent in manager_folders(str(candidate.parent)):
+        return True
+    return candidate.is_symlink() and Path(os.readlink(candidate)).name in ("mise", "asdf", "rtx")
+
+
 def real_ghs(path: str) -> list[Path]:
-    """Every gh on `path` that is not a copy of the shim, in PATH order."""
+    """Every gh on `path` that is not a copy of the shim or a version manager's shim, in PATH order."""
     found = []
     for folder in path.split(os.pathsep):
         candidate = Path(folder or ".") / "gh"
-        if candidate.is_file() and os.access(candidate, os.X_OK) and not is_shim(candidate):
+        if (
+            candidate.is_file()
+            and os.access(candidate, os.X_OK)
+            and not is_shim(candidate)
+            and not is_manager_shim(candidate)
+        ):
             found.append(candidate)
     return found
 
