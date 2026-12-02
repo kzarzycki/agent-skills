@@ -5292,8 +5292,9 @@ def test_wait_resumes_a_crashed_child_in_place_once(
     monkeypatch.setattr(omnigent_agent, "POLL_SECONDS", 0)
     og = FakeOmnigent(reply="done")
     sid, _ = omnigent_agent.start(og, "claude", "t", "do X", tmp_path / "r.md", None, 0)
-    # the crash, and after the resume one look still at its end, then the new turn's report
-    looks = ["crash", "crash", ""]
+    # the crash, the revive's look, and after the continue one look still at the crash's end (no
+    # second crash: its new turn is to come), then the new turn's report
+    looks = ["crash", "crash", "crash", ""]
     retried = crashing(og, looks)
     look = og.info
     og.info = lambda s: (  # type: ignore[method-assign]
