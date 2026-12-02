@@ -69,7 +69,7 @@ def briefed(
     monkeypatch.chdir(tmp_path)
     earlier = "c" * 40
     reviews = tuple(verdict_on(earlier, heading=f"Verifier (codex), pass {n}") for n in (1, 2))
-    pr = pull(body="Closes #12.\n", reviews=reviews)
+    pr = pull(body="Closes #12.\nSpec deviations: none\n", reviews=reviews)
     pr["reviewThreads"] = {
         "totalCount": 1,
         "nodes": [{"isResolved": False, "comments": {"nodes": notes}}],
@@ -123,7 +123,8 @@ def test_verdict_checks_a_delta_pass_s_mutants_against_the_posted_previous_findi
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     pr = pull(
-        body="Closes #12.\n", reviews=(verdict_on("c" * 40, heading="Verifier (codex), pass 2"),)
+        body="Closes #12.\nSpec deviations: none\n",
+        reviews=(verdict_on("c" * 40, heading="Verifier (codex), pass 2"),),
     )
     pr["reviewThreads"] = {
         "totalCount": 1,
@@ -171,7 +172,7 @@ def test_outside_the_diff_findings_keep_their_body_for_mutants_and_repeats(
         "Same title.\n\n"
         "Accepted on evidence: line — log\n",
     )
-    pr = pull(body="Closes #12.\n", reviews=(pass1, pass2))
+    pr = pull(body="Closes #12.\nSpec deviations: none\n", reviews=(pass1, pass2))
     prior = approvals.previous_findings(pr, 2)
     assert len(prior) == 2
     assert "Mutants: drop the guard" in prior[0] and "Origin: prior F1 not fixed" in prior[0]
