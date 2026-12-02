@@ -7,18 +7,22 @@ from pathlib import Path
 
 import yaml
 
-TAG = re.compile(r"^engineering-v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
+TAG = re.compile(r"^engineering-v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-next)?$")
 
 
 class ConsumerSyncError(RuntimeError):
     pass
 
 
-def _version(value: str) -> tuple[int, int, int]:
-    match = re.fullmatch(r"(?:engineering-v)?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", value)
+def _version(value: str) -> tuple[int, int, int, int]:
+    """Sort key of a pack version: a `-next` of X.Y.Z sorts before the stable X.Y.Z."""
+    match = re.fullmatch(
+        r"(?:engineering-v)?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-next)?", value
+    )
     if not match:
         raise ConsumerSyncError(f"version is not canonical SemVer: {value}")
-    return tuple(int(item) for item in match.groups())
+    major, minor, patch, pre = match.groups()
+    return int(major), int(minor), int(patch), 0 if pre else 1
 
 
 def _is_ancestor(repository: Path, older: str, newer: str) -> bool:
@@ -60,32 +64,39 @@ def _active_target_names(payload: object) -> set[str]:
 
 
 def _validate_lock_identity(dependency: dict, source_tag: str, source_commit: str) -> None:
-    required = {
-        "resolved_ref": source_tag,
-        "resolved_commit": source_commit,
-        "version": source_tag.removeprefix("engineering-v"),
-    }
+    full = source_tag.removeprefix("engineering-v")
+    required = {"resolved_ref": source_tag, "resolved_commit": source_commit}
     for field, value in required.items():
         if dependency.get(field) != value:
             raise ConsumerSyncError(f"engineering lock {field} does not equal {value}")
+    # a `-next` tag releases the manifest's X.Y.Z; the lock records either spelling of it
+    if dependency.get("version") not in {full, full.removesuffix("-next")}:
+        raise ConsumerSyncError(f"engineering lock version does not equal {full}")
     resolved_tag = dependency.get("resolved_tag")
     if resolved_tag is not None and resolved_tag != source_tag:
         raise ConsumerSyncError(f"engineering lock resolved_tag does not equal {source_tag}")
 
 
-def prepare_consumer(repository: Path, source_tag: str, source_commit: str) -> str:
+def prepare_consumer(
+    repository: Path, source_tag: str, source_commit: str, pack: Path | None = None
+) -> str:
+    """Point `repository`'s engineering dependency at `source_tag`.
+
+    `pack` is a clone of the pack repository holding the tag, for a consumer that is a different repository;
+    it defaults to `repository` itself, the pack's own self-bump."""
+    pack = pack or repository
     match = TAG.fullmatch(source_tag)
     if not match:
         raise ConsumerSyncError(f"noncanonical engineering release tag: {source_tag}")
-    peeled = _output("git", "rev-parse", f"{source_tag}^{{commit}}", cwd=repository)
+    peeled = _output("git", "rev-parse", f"{source_tag}^{{commit}}", cwd=pack)
     if peeled != source_commit:
         raise ConsumerSyncError("triggering tag does not peel to the supplied commit")
-    if not _is_ancestor(repository, source_commit, "origin/main"):
+    if not _is_ancestor(pack, source_commit, "origin/main"):
         raise ConsumerSyncError("release candidate is not contained in origin/main")
     package_manifest = yaml.safe_load(
-        _output("git", "show", f"{source_commit}:engineering/apm.yml", cwd=repository)
+        _output("git", "show", f"{source_commit}:engineering/apm.yml", cwd=pack)
     )
-    version = ".".join(match.groups())
+    version = ".".join(match.groups()[:3])
     if package_manifest.get("version") != version:
         raise ConsumerSyncError("release tag and engineering package version disagree")
     lock = yaml.safe_load((repository / "apm.lock.yaml").read_text())
@@ -93,10 +104,10 @@ def prepare_consumer(repository: Path, source_tag: str, source_commit: str) -> s
     if len(locked) != 1:
         raise ConsumerSyncError("root lock must contain exactly one engineering dependency")
     old = locked[0]
-    if _version(version) <= _version(str(old.get("version", ""))):
+    if _version(source_tag) <= _version(str(old.get("version", ""))):
         raise ConsumerSyncError("consumer sync must move to a newer engineering SemVer")
     old_commit = old.get("resolved_commit")
-    if not isinstance(old_commit, str) or not _is_ancestor(repository, old_commit, source_commit):
+    if not isinstance(old_commit, str) or not _is_ancestor(pack, old_commit, source_commit):
         raise ConsumerSyncError("consumer release is not a descendant of the locked commit")
     root_path = repository / "apm.yml"
     root = yaml.safe_load(root_path.read_text())
@@ -111,16 +122,19 @@ def prepare_consumer(repository: Path, source_tag: str, source_commit: str) -> s
     return version
 
 
-def assert_codex_inventory(repository: Path, source_tag: str, source_commit: str) -> None:
+def assert_codex_inventory(
+    repository: Path, source_tag: str, source_commit: str, pack: Path | None = None
+) -> None:
+    pack = pack or repository
     targets = json.loads(_output("apm", "targets", "--json", cwd=repository))
     names = _active_target_names(targets)
     if "codex" not in names:
         raise ConsumerSyncError("Codex is not an active APM target")
     provenance = yaml.safe_load(
-        _output("git", "show", f"{source_commit}:engineering/provenance.yml", cwd=repository)
+        _output("git", "show", f"{source_commit}:engineering/provenance.yml", cwd=pack)
     )
     policy = yaml.safe_load(
-        _output("git", "show", f"{source_commit}:engineering/upstream.yml", cwd=repository)
+        _output("git", "show", f"{source_commit}:engineering/upstream.yml", cwd=pack)
     )
     overlay_names = {Path(item["destination"]).name for item in policy.get("owned_overlays", [])}
     expected = set(provenance["included_skills"]) | set(policy["owned_skills"]) | overlay_names

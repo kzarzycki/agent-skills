@@ -130,3 +130,73 @@ def test_consumer_rejects_nonforward_release_without_editing_manifest(
     with pytest.raises(ConsumerSyncError):
         prepare_consumer(repository, "engineering-v0.3.0", "2" * 40)
     assert (repository / "apm.yml").read_bytes() == before
+
+
+def test_consumer_update_accepts_a_next_tag_of_a_newer_version(tmp_path, monkeypatch) -> None:
+    repository = _repository(tmp_path)
+    _git_outputs(monkeypatch)
+    monkeypatch.setattr(consumer, "_is_ancestor", lambda *_: True)
+    assert prepare_consumer(repository, "engineering-v0.3.0-next", "2" * 40) == "0.3.0"
+    dependency = yaml.safe_load((repository / "apm.yml").read_text())["dependencies"]["apm"][0]
+    assert dependency["ref"] == "engineering-v0.3.0-next"
+
+
+def test_a_next_tag_is_not_newer_than_the_stable_of_its_number(tmp_path, monkeypatch) -> None:
+    repository = _repository(tmp_path)
+    (repository / "apm.lock.yaml").write_text(
+        (repository / "apm.lock.yaml").read_text().replace("0.2.0", "0.3.0")
+    )
+    _git_outputs(monkeypatch)
+    monkeypatch.setattr(consumer, "_is_ancestor", lambda *_: True)
+    with pytest.raises(ConsumerSyncError, match="newer"):
+        prepare_consumer(repository, "engineering-v0.3.0-next", "2" * 40)
+    # the stable of a number is newer than the pinned -next of it
+    (repository / "apm.lock.yaml").write_text(
+        (repository / "apm.lock.yaml").read_text().replace("version: 0.3.0", "version: 0.3.0-next")
+    )
+    assert prepare_consumer(repository, "engineering-v0.3.0", "2" * 40) == "0.3.0"
+
+
+@pytest.mark.parametrize(
+    "tag", ["engineering-v0.3.0-dev", "engineering-v0.3-next", "v0.3.0", "engineering-v01.3.0"]
+)
+def test_consumer_update_refuses_noncanonical_tags(tmp_path, monkeypatch, tag) -> None:
+    repository = _repository(tmp_path)
+    _git_outputs(monkeypatch)
+    with pytest.raises(ConsumerSyncError, match="noncanonical"):
+        prepare_consumer(repository, tag, "2" * 40)
+
+
+def test_a_pack_clone_supplies_the_tag_and_ancestry_not_the_consumer(tmp_path, monkeypatch) -> None:
+    repository = _repository(tmp_path)
+    pack = tmp_path / "pack"
+    pack.mkdir()
+    seen = []
+
+    def output(*arguments, cwd=None):
+        seen.append(cwd)
+        return "2" * 40 if arguments[1] == "rev-parse" else "name: engineering\nversion: 0.3.0\n"
+
+    def ancestor(directory, _older, _newer):
+        seen.append(directory)
+        return True
+
+    monkeypatch.setattr(consumer, "_output", output)
+    monkeypatch.setattr(consumer, "_is_ancestor", ancestor)
+    prepare_consumer(repository, "engineering-v0.3.0", "2" * 40, pack=pack)
+    assert seen and set(seen) == {pack}
+    assert yaml.safe_load((repository / "apm.yml").read_text())["dependencies"]["apm"][0][
+        "ref"
+    ] == ("engineering-v0.3.0")
+
+
+def test_lock_identity_accepts_both_spellings_of_a_next_version() -> None:
+    dependency = {"resolved_ref": "engineering-v0.3.0-next", "resolved_commit": "2" * 40}
+    for version in ("0.3.0-next", "0.3.0"):
+        consumer._validate_lock_identity(
+            {**dependency, "version": version}, "engineering-v0.3.0-next", "2" * 40
+        )
+    with pytest.raises(ConsumerSyncError, match="version"):
+        consumer._validate_lock_identity(
+            {**dependency, "version": "0.3.1"}, "engineering-v0.3.0-next", "2" * 40
+        )
