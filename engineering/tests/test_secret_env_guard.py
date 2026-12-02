@@ -275,7 +275,7 @@ def test_both_guards_are_registered_for_every_session() -> None:
     settings = json.loads((HOOKS.parents[1] / ".claude" / "settings.json").read_text())
     own = [h["command"] for e in settings["hooks"]["PreToolUse"] for h in e["hooks"]]
     assert any("secret_env_guard.py" in c for c in own)
-    deployed = HOOKS.parents[1] / ".claude/hooks/engineering/hooks/secret_env_guard.py"
+    deployed = HOOKS.parents[1] / ".claude/hooks/engineering-hooks/hooks/secret_env_guard.py"
     assert deployed.read_text() == SCRIPT.read_text()
 
 

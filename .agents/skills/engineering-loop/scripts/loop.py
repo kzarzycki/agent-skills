@@ -24,24 +24,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-
-def installed(skill: str) -> Path:
-    """The scripts folder of `skill`, which another package ships, found by the host's install layout: a sibling
-    skill folder (APM's one skills directory), a sibling plugin's (this repo, or a marketplace Claude Code loads in
-    place), else the newest version of a plugin in Claude Code's cache (`<marketplace>/<plugin>/<version>/`) that
-    no update has orphaned. Exits naming the skill to install when none holds it."""
-    # ponytail: three layouts, the ones APM and Claude Code use; a host with another adds its glob here.
-    own = Path(__file__).resolve().parents[1]
-    plugin = own.parent.parent
-    cached = plugin.parent.parent.glob(f"[!.]*/[!.]*/skills/{skill}")
-    for folder in [
-        own.parent / skill,
-        *sorted(plugin.parent.glob(f"[!.]*/skills/{skill}")),
-        *sorted(cached, key=lambda path: path.stat().st_mtime, reverse=True),
-    ]:
-        if (folder / "SKILL.md").is_file() and not (folder.parents[1] / ".orphaned_at").exists():
-            return folder / "scripts"
-    sys.exit(f"{Path(__file__).name} needs the `{skill}` skill: install the package that ships it")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _installed import installed
 
 
 def load(skill: str, name: str) -> ModuleType:
@@ -76,24 +60,133 @@ def fenced(text: str) -> list[str]:
     return [ticks, text.rstrip("\n"), ticks]
 
 
-def previous_findings(pull: dict[str, Any], number: int) -> list[str]:
-    """The findings pass `number` posted on the PR, each as its comment's text (`verdict` heads it `**Verifier (<family>),
-    pass <n> · <id>** (<severity>): <title>`), the ones on a file outside the diff from the review's body, as their
-    first line. Read from GitHub, so a verifier on any host gets them the way a host one does."""
-    mine = re.compile(rf"\**Verifier \([^)]*\), pass {number} · ")
-    found = [
-        note["body"].strip()
-        for thread in (pull.get("reviewThreads") or {}).get("nodes") or []
-        for note in (thread.get("comments") or {}).get("nodes") or []
-        if mine.match(note.get("body") or "")
+# a verifier pass's tool-call budget: past it the pass stops and reports what it checked (#2870). Passes seen ran 11-62
+# calls, most under 30; 40 leaves a full pass room and stops a pass that explores the tree on a resent ~100k context.
+TOOL_CALL_BUDGET = 40
+FILE_LIST_CAP = 120
+# lines of a PR body a verifier gains nothing from, since no criterion is about them
+NOISE = re.compile(r"^(?:Token estimate|Tokens spent):.*\n?", re.MULTILINE)
+
+
+def host_only_lines(body: str) -> list[str]:
+    """The spec's Before merge lines that start `Host:` (as `Manual:` marks a line for a person), each as written
+    without its list marker: a check only a host can run, which a cloud verifier can't, so the brief names it up front
+    instead of the verifier stopping on it (#962). A flat `## Acceptance` list reads as all Before merge."""
+    acceptance = re.search(
+        r"^## Acceptance[ \t]*\n(.*?)(?=^## |\Z)", body, re.DOTALL | re.MULTILINE
+    )
+    if not acceptance:
+        return []
+    text = acceptance[1]
+    after = re.search(r"^### After merge\b.*?(?=^### |\Z)", text, re.DOTALL | re.MULTILINE)
+    if after:
+        text = text[: after.start()] + text[after.end() :]
+    return [
+        line[1].strip()
+        for line in re.finditer(
+            r"^[ \t]*(?:[-*+]|\d+[.)])?[ \t]*(Host:.*?)[ \t]*$", text, re.MULTILINE
+        )
     ]
-    for review in (pull.get("reviews") or {}).get("nodes") or []:
-        found += [
-            line.strip()[2:]
-            for line in (review.get("body") or "").splitlines()
-            if line.startswith("- ") and mine.match(line[2:].strip())
+
+
+def diff_summary(base: str, head: str) -> list[str]:
+    """The brief's diff lines: `git diff --stat` between the merge-base and the head and the changed files with their
+    status, so the verifier reads them from the brief instead of exploring the tree for them. The head is fetched
+    first when this clone lacks it; where git can't answer, one line says so."""
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", *args], capture_output=True, text=True, check=True
+        ).stdout.rstrip("\n")
+
+    try:
+        try:
+            git("cat-file", "-e", f"{head}^{{commit}}")
+        except subprocess.CalledProcessError:
+            git("fetch", "-q", "origin", head)
+        stat = git("diff", "--stat=100", base, head)
+        names = git("diff", "--name-status", base, head).splitlines()
+    except (subprocess.CalledProcessError, OSError):
+        return ["- Diff: not available here; run `git diff --stat <base> <head>`"]
+    shown = names[:FILE_LIST_CAP]
+    more = [f"  ...and {len(names) - FILE_LIST_CAP} more: run `git diff --name-status`"] * (
+        len(names) > FILE_LIST_CAP
+    )
+    return [
+        f"- Changed files ({len(names)}, status then path):",
+        *(f"  {line}" for line in shown),
+        *more,
+        "- Diff stat (base to head):",
+        *(f"  {line}" for line in stat.splitlines()[-FILE_LIST_CAP - 1 :]),
+    ]
+
+
+def repeat_counts(pull: dict[str, Any], last: int) -> dict[str, int]:
+    """How many passes have reported each finding of pass `last` (R4): a finding repeats one of the pass before it when
+    it says `Origin: prior <id> not fixed` for it or carries its title. Keyed by the finding's id in pass `last`."""
+    head = re.compile(r"\**Verifier \([^)]*\), pass \d+ · (\S+?)\*\*\s*\(\w+\):\s*(.+)")
+    outside = re.compile(r", at `[^`]+`, a file outside the diff$")
+    found = {
+        n: [
+            (m[1], outside.sub("", m[2].strip()).lower(), t)
+            for t in gatekeeper.previous_findings(pull, n)
+            if (m := head.match(t))
         ]
-    return found
+        for n in range(1, last + 1)
+    }
+
+    def count(n: int, title: str, text: str) -> int:
+        for other, earlier, before in found.get(n - 1, []):
+            if earlier == title or re.search(
+                rf"^Origin:[ \t]*prior {re.escape(other)} not fixed\b",
+                text,
+                re.MULTILINE | re.IGNORECASE,
+            ):
+                return 1 + count(n - 1, earlier, before)
+        return 1
+
+    return {name: count(last, title, text) for name, title, text in found.get(last, [])}
+
+
+def fid(text: str) -> str:
+    """The id (`F1`) a posted finding's comment heads itself with."""
+    return (re.match(r"\**Verifier \([^)]*\), pass \d+ · (\S+?)\*\*", text) or [None, ""])[1]
+
+
+def deviations_gap(body: str) -> str | None:
+    """Why the PR body's `Spec deviations:` line (lead.md step 7) can't start a verifier, else None: the line is absent,
+    or a deviation it lists (inline, or as the `- ` bullets under it) carries no link to the owner's decision (a URL or
+    `#n`). `none` alone is fine."""
+    lines = NOISE.sub("", body).splitlines()
+    for at, line in enumerate(lines):
+        if found := re.match(r"\s*Spec deviations:[ \t]*(.*?)[ \t]*$", line):
+            break
+    else:
+        return "the body has no `Spec deviations:` line: write `none`, or each deviation with a link to the owner's decision"
+    items = [found[1]] if found[1] else []
+    for line in lines[at + 1 :]:
+        if not line.lstrip().startswith(("- ", "* ")):
+            break
+        items.append(line.strip()[2:])
+    if items and [item.strip("`*_ .").lower() for item in items] == ["none"]:
+        return None
+    if not items:
+        return "the `Spec deviations:` line lists nothing: write `none`, or each deviation with a link to the owner's decision"
+    if bare := [item for item in items if not re.search(r"https?://|(?<![\w&])#\d+", item)]:
+        return f"the `Spec deviations:` line lists a deviation with no link to the owner's decision: {bare[0]}"
+    return None
+
+
+def gates_line(head: str) -> str:
+    """The brief's `- Gates:` line: whether the gate has a recorded pass on the head's tree (the gatekeeper's `reusable`),
+    so the verifier reruns the full gate only when it has none (verifier.md, Gates and repros)."""
+    try:
+        record = gatekeeper.reusable(head)
+    except (gatekeeper.Refused, subprocess.CalledProcessError, OSError, ValueError):
+        record = None
+    if record is not None:
+        return f"- Gates: passed on the head's tree at {record.get('time', 'a recorded time')}, recorded: don't rerun the gate"
+    return "- Gates: no recorded pass on the head: run `approvals.py gate-record <head>` and run the gate only if it names a missing record"
 
 
 def brief(
@@ -104,11 +197,11 @@ def brief(
     allow_conflict: bool = False,
 ) -> int:
     """Print a verifier pass's brief (lead.md step 7) with its facts read from the PR, so none is a previous pass's: the
-    verifier role, the base (the merge-base with the default branch), the head, the spec, the pass (one after the
+    verifier role, the base (the merge-base with the PR's own base branch), the head, the spec, the pass (one after the
     newest verdict review's) and its report path, from pass 2 the previous report and its head, then the PR's labels, its title and body verbatim (fenced, so a verifier with no GitHub access reads them),
     then the priorities
     file as is and loop.md's `## Verifier brief`, read from loop.md where the policy is gatekeeper.md's. For each spec it
-    prints `- Acceptance tests: <command> <issue>`, the command loop.md's `Acceptance tests:` line names, else the
+    prints `- Acceptance tests: <command> <issue>`, the command loop.md's `acceptance.tests` (its old `Acceptance tests:` line) names, else the
     fallback `uv run <this folder>/acceptance.py`, so the verifier runs the one the worker ran. A proof log whose first line isn't the head is refused, since the
     verifier counts a stale proof as missing and spends the pass on it. With `far` (a verifier on another host, `far` an
     absolute path there holding a clone of the repo) its paths are that host's: it fetches the head and makes its own
@@ -118,6 +211,9 @@ def brief(
     pull = gatekeeper.pull_request(pr)
     with gatekeeper.policy_from(pull["baseRefName"]):
         _, loop = gatekeeper.project()
+        # read under the PR's own base's policy, so a stacked PR's gate is its base's, not the default branch's
+        gate_line = gates_line(pull["headRefOid"])
+    policy = loop  # the cap's setting is the policy's, not loop.md's
     if isinstance(loop, gatekeeper.Policy):
         where = gatekeeper.toplevel() / gatekeeper.LOOP
         loop = gatekeeper.read(where) if where.exists() else None
@@ -137,11 +233,16 @@ def brief(
         raise gatekeeper.Refused(
             f"PR #{pr}: stale proof, its first line isn't the head {head}: {', '.join(stale)}; rerun it"
         )
+    if problem := deviations_gap(pull["body"] or ""):
+        raise gatekeeper.Refused(f"PR #{pr}: {problem}")
     reviewed = gatekeeper.passes(pull)
     if isinstance(reviewed, str):
         raise gatekeeper.Refused(f"PR #{pr} {reviewed}")
     number = max((n for _, n, _ in reviewed), default=0) + 1
-    base = gatekeeper.merge_base(pull["baseRepository"]["defaultBranchRef"]["name"], head)
+    if over := gatekeeper.over_cap(pull, number, policy):
+        raise gatekeeper.Refused(f"PR #{pr}: {over}")
+    # the PR's own base, so a stacked PR gets its real base and not the default branch's
+    base = gatekeeper.merge_base(pull["baseRefName"], head)
     issues = sorted(
         {issue["number"] for issue in pull["closingIssuesReferences"]["nodes"]}
         | set(gatekeeper.named(pull["body"] or ""))
@@ -160,20 +261,34 @@ def brief(
         f"- Base: {base}",
         f"- Reviewed head: {head}",
         f"- Spec: {', '.join(f'#{n}' for n in issues) or 'none linked'}",
+        gate_line,
     ]
     # the command the worker ran for each spec's checks, so the verifier runs the same one (SKILL.md, Acceptance checks)
-    own = re.search(r"^Acceptance tests:[ \t]*(\S.*?)[ \t]*$", loop or "", re.MULTILINE)
-    command = (
-        own[1].strip("`").strip()
-        if own and own[1].strip("`").strip()
-        else f"uv run {runner if far else os.path.relpath(runner)}"
+    command = gatekeeper.loop_setting(loop or "", "acceptance.tests") or (
+        f"uv run {runner if far else os.path.relpath(runner)}"
     )
     lines += [f"- Acceptance tests: {command} {n}" for n in issues]
+    # a check only a host can run: named up front, so a verifier in a cloud VM leaves it to the lead (#962)
+    host = [
+        line
+        for node in pull["closingIssuesReferences"]["nodes"]
+        for line in host_only_lines(node.get("body") or "")
+    ]
+    if host:
+        lines += [
+            "- Host-only lines (a host runs these, not your VM: leave them, and say so in your report):",
+            *(f"  - {line}" for line in host),
+        ]
     if far:
         lines.append(
             f"- Worktree: first, in {far}, run `git fetch origin pull/{pr}/head` and"
             f" `git worktree add --detach {tree} {head}`, then run every command of this brief in {tree}"
         )
+    lines += diff_summary(base, head)
+    lines.append(
+        f"- Budget: {TOOL_CALL_BUDGET} tool calls. Read the changed files above, not the tree; at the budget stop,"
+        " write the report with what you checked and what you did not, and say so on a `Budget:` line"
+    )
     lines.append(f"- Report: {loop_dir / f'pr{pr}-v{number}.md'}")
     if reviewed:
         newest = next(commit for commit, n, _ in reversed(reviewed) if n == number - 1)
@@ -182,11 +297,28 @@ def brief(
             " and rerun its repros"
         )
         # the findings themselves, since the previous report stays on the lead's host and a cloud verifier can't read it
-        if prior := previous_findings(pull, number - 1):
+        if prior := gatekeeper.previous_findings(pull, number - 1):
+            repeats = repeat_counts(pull, number - 1)
             lines += [
                 f"- Previous findings, pass {number - 1}:",
-                *(f"  {n}. " + f.replace("\n", "\n     ") for n, f in enumerate(prior, 1)),
+                *(
+                    f"  {n}. "
+                    + f.replace("\n", "\n     ")
+                    + f"\n     Repeat count: {repeats.get(fid(f), 1)}"
+                    for n, f in enumerate(prior, 1)
+                ),
             ]
+            # R4: the same finding twice means the patches are not closing the class
+            if again := {name: n for name, n in repeats.items() if n >= 2}:
+                lines.append(
+                    "- Repeated findings: "
+                    + ", ".join(f"{name} (reported {n} times)" for name, n in again.items())
+                    + ". The fix needs one design note naming the class and the single mechanism that replaces the"
+                    " patches, or the lead's `Cap:` exit: review that note, not another patch"
+                )
+            # R2: a delta pass mutates the production change for each prior finding being closed, and these mutants
+            if mutants := gatekeeper.mutants_listed(prior):
+                lines.append(f"- Mutants to kill, pass {number - 1}: " + "; ".join(mutants))
         # a far verifier works in its worktree, but the last one saved its repros beside its report, in the clone's
         # tmp/loop/: each by its path there, from the copy wait brought home
         if far and (home := Path("tmp/loop") / f"pr{pr}-v{number - 1}.md").is_file():
@@ -211,7 +343,7 @@ def brief(
         *fenced(pull["title"] or ""),
         "",
         "PR body:",
-        *fenced(pull["body"] or ""),
+        *fenced(NOISE.sub("", pull["body"] or "")),
     ]
     if priorities is not None:
         lines += ["", "Priorities:", priorities.read_text().rstrip()]
