@@ -240,9 +240,9 @@ watched: dict[str, Any] = {
     "deferred": False,
     "queued": {},
 }
-# a wait on named PRs a merge queue holds (GitHub's or Mergify's: `watched["queued"]`, PR -> which) reads only what ends
-# it (#2101): each QUEUE_WATCH seconds one queue_watch call, the PRs' state, head, queue entry and labels, and runs the
-# round once one merged, closed, left the queue or was pushed to. A queue merges in minutes, and a round re-reads the
+# a wait on named PRs Mergify's queue holds (`watched["queued"]`, PR -> which; GitHub's queue is never waited on, #1287)
+# reads only what ends it (#2101): each QUEUE_WATCH seconds one queue_watch call, the PRs' state, head and labels, and
+# runs the round once one merged, closed, left the queue or was pushed to. A queue merges in minutes, and a round re-reads the
 # rules, the permissions and the merged high-risk PRs, none of which moves while a PR waits in it
 QUEUE_WATCH = 60
 # the poll while the account's remaining quota is under LOW_QUOTA of its limit: waiting lands then ask GitHub less often
@@ -7466,9 +7466,10 @@ class Probe:
 
     def queue_moved(self) -> bool:
         """At most once per QUEUE_WATCH seconds, one queue_watch read of the PRs a merge queue holds (#2101): True once
-        one is no longer open (merged, closed), is no longer in GitHub's queue, carries Mergify's DEQUEUED or lost
-        QUEUED, or has a head other than the round's (a push, which takes it out of either queue). A red check takes a
-        PR out of the queue, so it is seen as a removal; the round then reads what happened."""
+        one is no longer open (merged, closed), carries Mergify's DEQUEUED or lost QUEUED, or has a head other than the
+        round's (a push, which takes it out of the queue). Only Mergify's queue is waited on: land never loops on
+        GitHub's (#1287). A red check takes a PR out of the queue, so it is seen as a removal; the round then reads
+        what happened."""
         if time.monotonic() - self.watched_at < QUEUE_WATCH:
             return False
         self.watched_at = time.monotonic()
@@ -7476,8 +7477,6 @@ class Probe:
         for number, which in self.queued.items():
             now, head = found[number], self.heads.get(f"refs/pull/{number}/head")
             if now["state"] != "OPEN" or (head and now["headRefOid"] != head):
-                return True
-            if which == GITHUB and not now["isInMergeQueue"]:
                 return True
             if which == MERGIFY and (DEQUEUED in now["labels"] or QUEUED not in now["labels"]):
                 return True
@@ -9264,8 +9263,8 @@ def github_queue(
     """The GitHub merge queue, which `base`'s rules require (merging with `method`): no landing lock, local batch or
     local gate, since GitHub's queue orders the entries, gates each group with its `merge_group` CI run and isolates a
     red one. Every candidate (candidates_of), oldest PR first, goes in pinned to its head (queue_step). A PR in
-    the queue is done (exit 0), and land exits; `--wait` waits on a named one until the queue merges it (exit 0) or
-    takes it out (the round then reads the removal), reading only its queue state each QUEUE_WATCH (#2101). Exit 3
+    the queue is done (exit 0), and land exits, `--wait` or not (#1287): it never loops on the queue, and a later
+    `land <pr>` reads a removal. Exit 3
     stays for a PR GitHub is still working out a conflict of, or a base still running its checks, which a later `land`
     reads again."""
     if signed(loop):
@@ -9280,7 +9279,7 @@ def github_queue(
     numbers, failed = {pull["number"] for pull in named}, set()
     for pull in candidates:
         try:
-            code, queued = queue_step(pull, base, method, loop, required)
+            code, _ = queue_step(pull, base, method, loop, required)
         except Refused:
             mark_base_red(
                 named, base
@@ -9288,12 +9287,9 @@ def github_queue(
             raise
         if code == 1:
             failed.add(pull["number"])
-        if waiting and code == 0 and queued and pull["number"] in numbers:
-            # land --wait waits on until the queue merges it or takes it out (#2101), reading only its queue state
-            watched["queued"][pull["number"]] = GITHUB
-            exits[pull["number"]] = (WAITING, True)
-        elif pull["number"] in numbers or code != WAITING:
-            # what candidates_of waits on (a check, an owner's go) keeps its own wait
+        if pull["number"] in numbers or code != WAITING:
+            # a PR the queue holds is done (exit 0), `--wait` or not: land never loops on the queue (#1287); what
+            # candidates_of waits on (a check, an owner's go) keeps its own wait
             exits[pull["number"]] = (code, False)
     if not named:
         queue_trail(base)
@@ -10123,7 +10119,7 @@ def queue_step(
     pull: dict[str, Any], base: str, method: str, loop: str | None, required: set[str]
 ) -> tuple[int, bool]:
     """One candidate in the GitHub merge queue: the exit it means for a named PR, and with exit 0 whether the queue
-    holds it after the step (a wait goes on from that), with exit 3 whether a wait would clear it. In the queue: left
+    holds it after the step (nothing waits on it: #1287), with exit 3 whether a wait would clear it. In the queue: left
     alone, or,
     stuck (stuck), dequeued and enqueued again. Out of it, by the queue's last removal of its head (queue_removals):
     merged, done (exit 0); a conflict GitHub still reports (or one it reports with no removal), commented once per head and
