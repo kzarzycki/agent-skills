@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.25 - 2026-12-02
+
+- github.md, Assignee, says `check build` refuses an issue assigned to anyone but the account it runs as; the approver is still who it assigns where no one is (#3282).
+
 ## 0.36.24 - 2026-12-02
 
 - No changes in this package; bumped in lockstep.
