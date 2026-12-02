@@ -273,6 +273,64 @@ def test_check_setup_lists_no_refusal_of_the_trees_but_a_removal(
     assert "loop.cap" not in capsys.readouterr().out
 
 
+OFF_SCHEMA = "loop:\n  cap: many\n"  # refused by typed(), which once stopped the strict read before a removal
+
+
+@pytest.mark.parametrize(
+    ("tree", "named"),
+    [
+        (
+            OFF_SCHEMA + "levels:\n  low:\n    spec: owner\n",
+            "`levels.low.spec` is `owner`, which is gone (#3181)",
+        ),
+        (OFF_SCHEMA + "land:\n  where: host\n", "`land.where` is gone (#3133)"),
+        (
+            OFF_SCHEMA + "carry_over_main:\n  except: [mise.toml]\n",
+            "`carry_over_main` is gone (#654)",
+        ),
+        (
+            "levels:\n  low:\n    merge: owner\n" + OFF_SCHEMA,
+            "`levels.low.merge` is `owner`, which is gone (#3181)",
+        ),
+    ],
+    ids=["value-after", "key-after", "section-after", "removal-first"],
+)
+def test_check_setup_names_a_removal_whatever_else_the_tree_gets_wrong_and_in_any_order(
+    tree: str,
+    named: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert setup_on(tmp_path, monkeypatch, LOOP, loop_md(tree)) == 1
+    out = capsys.readouterr().out
+    assert out.count(named) == 1, out
+    assert "loop.cap" not in out  # a tree only off its schema still adds nothing
+
+
+def test_check_setup_names_every_removal_in_the_tree(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tree = loop_md("loop:\n  delegate: all\n  owner: octocat\nlevels:\n  high:\n    spec: owner\n")
+    assert setup_on(tmp_path, monkeypatch, LOOP, tree) == 1
+    out = capsys.readouterr().out
+    for named in (
+        "`loop.delegate` is gone",
+        "`loop.owner` is gone",
+        "`levels.high.spec` is `owner`",
+    ):
+        assert out.count(named) == 1, out
+
+
+def test_a_strict_read_refuses_a_removal_before_a_setting_off_its_schema() -> None:
+    with pytest.raises(approvals.Gone, match="`land.where` is gone"):
+        approvals.settings(loop_md(OFF_SCHEMA + "land:\n  where: host\n"), strict=True)
+    with pytest.raises(
+        approvals.Refused, match="`loop.cap` must be"
+    ):  # the default read: the schema's refusal
+        approvals.settings(loop_md(OFF_SCHEMA + "land:\n  where: host\n"))
+
+
 def test_check_setup_still_lists_the_bases_refusals_that_are_no_removal(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
