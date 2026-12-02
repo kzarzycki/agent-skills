@@ -28,6 +28,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from heavy_run_guard import LOOP_FILE, SHELL_DEPTH, repo_root, segments, shell_string, strip_leading
+from push_merge_guard import base_ref
 
 HOLD = "loop:hold"
 # the words that tie a PR or a commit to the issue it builds: the closing keywords and the loop's `Implements #n` (lead.md)
@@ -102,15 +103,7 @@ def branch_held(cwd: Path, repo: str, branch: str) -> str:
         numbers += [int(n) for n in [pull.get("number")] if n] + closed_issues(
             pull.get("body") or ""
         )
-    base = next(
-        (
-            b
-            for b in ("origin/HEAD", "origin/main")
-            if run(cwd, "git", "rev-parse", "-q", "--verify", b).returncode == 0
-        ),
-        None,
-    )
-    if base:
+    if base := base_ref(cwd):
         log = run(cwd, "git", "log", "--format=%B", f"{base}..HEAD")
         numbers += closed_issues(log.stdout) if log.returncode == 0 else []
     for number in dict.fromkeys(numbers):

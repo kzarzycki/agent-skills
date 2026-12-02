@@ -134,6 +134,41 @@ def local_sha(cwd: Path | str | None, ref: str) -> str | None:
 
 
 FORGE_SETTING = re.compile(r"^\s*forge_remote:\s*[\"']?([\w.-]+)", re.MULTILINE)
+# each (checkout, remote)'s default branch as default_branch found it, so a run asks the remote once: the policy, the
+# forge's remote and the gate's base are read many times, and each ask is a network call
+DEFAULT_BRANCHES: dict[tuple[str, str], str | None] = {}
+
+
+def default_branch(
+    cwd: Path | str | None, remote: str = "origin", git: Callable[..., str] | None = None
+) -> str | None:
+    """`remote`'s default branch for the checkout at `cwd`: what `remote` says its HEAD is now (`git ls-remote
+    --symref`), else, when it can't be reached or names none, `refs/remotes/<remote>/HEAD` as the clone recorded it;
+    None when neither answers. The remote comes first, since `git fetch` never moves the recorded one: a clone made
+    while the default was another branch keeps naming that branch (#3197). Once per run and checkout. `git` runs one
+    git call in `cwd` and returns its output, raising when git fails (default: `run`, under NETWORK)."""
+    key = (str(Path(cwd or ".").resolve()), remote)
+    if key in DEFAULT_BRANCHES:
+        return DEFAULT_BRANCHES[key]
+    ask = git or (lambda *args: run(cwd, *args, timeout=NETWORK))
+    name = None
+    with contextlib.suppress(*UNREACHABLE):
+        said = re.search(
+            r"^ref: refs/heads/(\S+)\tHEAD$",
+            ask("ls-remote", "--symref", remote, "HEAD"),
+            re.MULTILINE,
+        )
+        name = said and said[1]
+    if not name:
+        with contextlib.suppress(*UNREACHABLE):
+            name = (
+                ask("symbolic-ref", "-q", "--short", f"refs/remotes/{remote}/HEAD")
+                .strip()
+                .removeprefix(f"{remote}/")
+                or None
+            )
+    DEFAULT_BRANCHES[key] = name
+    return name
 
 
 def forge_remote(cwd: Path | str | None = None, git: Callable[..., str] | None = None) -> str:
@@ -167,7 +202,8 @@ def forge_remote(cwd: Path | str | None = None, git: Callable[..., str] | None =
     # the setting is read from origin's default branch, which a PR cannot edit: a PR's own working-tree copy would let it
     # choose the remote its base and policy are judged against
     found = None
-    for ref in ("refs/remotes/origin/HEAD", "refs/remotes/origin/main"):
+    default = default_branch(cwd, "origin", ask)
+    for ref in dict.fromkeys(f"refs/remotes/origin/{name}" for name in (default, "main") if name):
         try:
             found = FORGE_SETTING.search(ask("show", f"{ref}:docs/agents/gatekeeper.md"))
         except (OSError, subprocess.SubprocessError):

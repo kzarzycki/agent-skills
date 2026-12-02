@@ -156,14 +156,14 @@ def lock_floor(base: str | None, tests: list[Path], sources: dict[Path, str]) ->
 
 
 def default_base() -> str | None:
-    """The merge base of HEAD with origin's default branch (origin/HEAD, else origin/main), None when git has none."""
-    head = subprocess.run(
-        ["git", "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
-        capture_output=True,
-        text=True,
-        check=False,
+    """The merge base of HEAD with origin's default branch (the gatekeeper's events.default_branch: what origin says
+    now, else the clone's recorded origin/HEAD), else with origin/main; None when git has none."""
+    sys.path.insert(
+        0, str(Path(__file__).resolve().parents[1] / "gatekeeper/skills/gatekeeper/scripts")
     )
-    branch = head.stdout.strip() if head.returncode == 0 and head.stdout.strip() else "origin/main"
+    import events
+
+    branch = f"origin/{events.default_branch(None) or 'main'}"
     done = subprocess.run(
         ["git", "merge-base", branch, "HEAD"], capture_output=True, text=True, check=False
     )

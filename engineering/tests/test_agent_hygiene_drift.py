@@ -200,3 +200,11 @@ def test_a_finding_whose_manager_cannot_be_told_goes_to_the_chief_of_staff(tmp_p
     run.hygiene.tell = tell
     out = run()
     assert sent == ["acme/managed", None], (sent, out)
+
+
+def test_the_branch_a_refresh_pulls_is_the_one_origin_names(stale_head):
+    """origin/HEAD as recorded at clone time names main; origin's default is trunk now, so trunk is the one (#3197)."""
+    hygiene = load("agent_hygiene_default_branch")
+    assert hygiene.default_branch(stale_head.repo) == "origin/trunk"
+    stale_head.cut()  # origin unreachable: the recorded one answers
+    assert hygiene.default_branch(stale_head.repo) == "origin/main"

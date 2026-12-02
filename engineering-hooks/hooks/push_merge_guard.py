@@ -10,7 +10,7 @@ Code's PreToolUse contract takes it) a ``git push`` run inside a loop repo (one 
 ``docs/agents/loop.md``) when all of these hold:
 
 - the checked-out HEAD is a merge of two parents, the second reachable from the base
-  (``origin/HEAD``, else ``origin/main``) and the first not: a merge of the base into the branch;
+  (``base_ref``: origin's default branch) and the first not: a merge of the base into the branch;
 - the first parent merges cleanly with the second (``git merge-tree --write-tree``, exit 0): the merge
   resolved no conflict, so ``land`` would have done it itself.
 
@@ -47,7 +47,29 @@ def git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
     )
 
 
+# seconds origin may take to say its default branch, inside the hook's 10 s budget
+ASK_ORIGIN = 4
+
+
 def base_ref(cwd: Path) -> str | None:
+    """``origin/<default branch>``: the branch origin says its HEAD is now (``git ls-remote --symref``), else, when
+    origin can't be reached or names none, ``origin/HEAD`` as the clone recorded it, else ``origin/main``; None when
+    no such ref answers. Origin first, since ``git fetch`` never moves the recorded one, so a clone made while the
+    default was another branch would judge against that branch (#3197). hold_guard reads its base here too."""
+    try:
+        said = subprocess.run(
+            ["git", "-C", str(cwd), "ls-remote", "--symref", "origin", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=ASK_ORIGIN,
+            check=False,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        )
+        asked = re.search(r"^ref: refs/heads/(\S+)\tHEAD$", said.stdout, re.MULTILINE)
+    except (OSError, subprocess.TimeoutExpired):
+        asked = None
+    if asked and said.returncode == 0:
+        return f"origin/{asked[1]}"
     head = git(cwd, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
     if head.returncode == 0 and head.stdout.strip():
         return head.stdout.strip()

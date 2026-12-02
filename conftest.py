@@ -74,6 +74,82 @@ def _real_gh_for_live_agents(
         monkeypatch.setenv("PATH", without_trap(os.environ["PATH"], trap))
 
 
+class StaleHead:
+    """A clone whose recorded origin/HEAD names `main` while origin's HEAD has moved to `trunk` (#3197)."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.origin, seed, self.repo = (
+            tmp_path / "origin.git",
+            tmp_path / "seed",
+            tmp_path / "clone",
+        )
+        self.git(tmp_path, "init", "-q", "--bare", "-b", "main", str(self.origin))
+        self.git(tmp_path, "init", "-q", "-b", "main", str(seed))
+        for branch in (
+            "main",
+            "trunk",
+        ):  # trunk starts from main, so main's tip is in trunk's history
+            if branch == "trunk":
+                self.git(seed, "switch", "-qc", "trunk")
+            policy = seed / "docs" / "agents" / "gatekeeper.md"
+            policy.parent.mkdir(parents=True, exist_ok=True)
+            policy.write_text(
+                f"# Gatekeeper\n\n## Policy\n\n```yaml\nloop:\n  gate: echo {branch}\n```\n"
+            )
+            self.git(seed, "add", "-A")
+            self.git(seed, "commit", "-qm", f"{branch}'s gate")
+            self.git(seed, "push", "-q", str(self.origin), branch)
+        self.git(
+            tmp_path, "clone", "-q", str(self.origin), str(self.repo)
+        )  # records origin/HEAD -> origin/main
+        self.git(self.repo, "fetch", "-q", "origin")
+        self.git(
+            self.origin, "symbolic-ref", "HEAD", "refs/heads/trunk"
+        )  # the default moves; the clone never hears
+        self.git(
+            self.repo, "fetch", "-q", "origin"
+        )  # a fetch leaves the recorded origin/HEAD where it was
+        for key, value in (
+            ("user.name", "loop"),
+            ("user.email", "loop@example.com"),
+            ("commit.gpgsign", "false"),
+        ):
+            self.git(self.repo, "config", key, value)
+        assert (
+            self.git(self.repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").strip()
+            == "origin/main"
+        )
+
+    @staticmethod
+    def git(where: Path, *args: str) -> str:
+        return subprocess.run(
+            [
+                "git",
+                "-C",
+                str(where),
+                "-c",
+                "user.name=loop",
+                "-c",
+                "user.email=loop@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                *args,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+
+    def cut(self) -> None:
+        """Origin can't be reached any more: its URL names no repository."""
+        self.git(self.repo, "remote", "set-url", "origin", str(self.origin.parent / "gone.git"))
+
+
+@pytest.fixture
+def stale_head(tmp_path: Path) -> StaleHead:
+    return StaleHead(tmp_path)
+
+
 @pytest.fixture
 def no_origin(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     """The checkout under test has no origin, as a fresh `git init` has: a `git fetch` or `git ls-remote` of origin, run
@@ -239,6 +315,10 @@ def _fresh_viewer() -> None:
     from approvals_harness import approvals
 
     approvals.github.forget()
+    # events.py's default branches, in each copy a script loaded: each test's checkout and stubs name their own
+    for module in list(sys.modules.values()):
+        if isinstance(found := getattr(module, "DEFAULT_BRANCHES", None), dict):
+            found.clear()
 
 
 @pytest.fixture(autouse=True)
