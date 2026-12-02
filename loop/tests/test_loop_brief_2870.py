@@ -68,6 +68,7 @@ def stand_in(
         over_cap=lambda pull, number, policy: None,
         merge_base=lambda ref, sha: base if ref == pull["baseRefName"] else "wrong-base",
         named=lambda text: [],
+        loop_setting=loop.gatekeeper.loop_setting,
         section=lambda text, name: "",
         levels=lambda policy: {},
         no_ci=lambda policy: False,
