@@ -118,7 +118,7 @@ UV_VALUED = {
     "--index",
     "--from",
 }
-LAUNCHER = Path("skills") / "orchestrating-agents" / "scripts" / "omnigent_agent.py"
+LAUNCHER = Path("skills") / "omnigent-agents" / "scripts" / "omnigent_agent.py"
 
 
 def repo_root(cwd: Path) -> Path | None:
@@ -471,18 +471,20 @@ def cloud_command(command: str, cwd: Path, root: Path) -> str | None:
 
 
 def launcher(root: Path) -> str:
-    """Where orchestrating-agents' launcher is for this repository: the consumer's deployed skill,
-    this pack's own copy beside the hook, else a placeholder naming it."""
+    """Where the `omnigent-agents` skill's launcher is for this repository: the consumer's deployed skill,
+    this pack's own copy, else a placeholder naming it. Never the deprecated orchestrating-agents
+    forwarder, which prints a deprecation notice before it runs (#3280)."""
     here = Path(__file__).resolve().parent
     for path in (
         root / ".claude" / LAUNCHER,
         root / ".agents" / LAUNCHER,
-        root / "engineering" / LAUNCHER,
+        root / "omnigent" / LAUNCHER,
+        here.parent.parent / "omnigent" / LAUNCHER,
         here.parent / LAUNCHER,
     ):
         if path.is_file():
             return str(path)
-    return "<orchestrating-agents>/scripts/omnigent_agent.py"
+    return "<omnigent-agents>/scripts/omnigent_agent.py"
 
 
 def refusal(command: str, cwd: Path, root: Path) -> str:

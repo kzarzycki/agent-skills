@@ -443,3 +443,32 @@ def test_a_suggested_call_never_names_a_host_directory(
         return
     checkout, cloud = suggested(reason)
     assert checkout == str(repo) and cloud == run and str(repo) not in cloud
+
+
+def test_the_refusal_names_the_omnigent_agents_launcher_not_the_deprecated_forwarder(
+    repo: Path,
+) -> None:
+    """#3280: the named path exists and runs without the forwarder's deprecation notice."""
+    pack = HOOKS.parents[1]
+    reason = refused("pytest", pack)  # the pack checkout holds the skill, so the path resolves
+    assert reason is not None
+    call_line = next(x for x in reason.splitlines() if "claude-cloud-run --checkout" in x)
+    script = Path(shlex.split(call_line)[1])
+    assert script.parts[-4:] == ("skills", "omnigent-agents", "scripts", "omnigent_agent.py")
+    assert script.is_file()
+    assert "orchestrating-agents" not in reason
+    done = subprocess.run(
+        [sys.executable, str(script), "--help"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert "deprecated" not in done.stdout + done.stderr
+
+
+def test_the_refusal_placeholder_names_the_omnigent_agents_skill(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(guard, "__file__", str(repo / "x" / "hooks" / "heavy_run_guard.py"))
+    assert guard.launcher(repo) == "<omnigent-agents>/scripts/omnigent_agent.py"
