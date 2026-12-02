@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.30 - 2026-12-02
+
+- The pin updater moves a pin on a `-dev` tag, or on an old `-next` tag, to the newest tag of either suffix, so a `-next` pin follows the `-dev` tags that replace it (#3334).
+
 ## 0.36.29 - 2026-12-02
 
 - Role as an agent file: `chief-of-staff/agents/chief-of-staff.md` in the Claude Code subagent format, pointing at the `chief-of-staff` skill (#1067).

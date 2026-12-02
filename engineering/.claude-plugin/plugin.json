@@ -1,6 +1,6 @@
 {
   "name": "engineering",
-  "version": "0.36.29",
+  "version": "0.36.30",
   "description": "Project-scoped engineering workflows for design, implementation, testing, review, and maintenance.",
   "author": {
     "name": "Krzysztof Zarzycki"

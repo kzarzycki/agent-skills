@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.30 - 2026-12-02
+
+- `heavy_run_guard.py` reads `cloud_worker: none` of loop.md's `## Loop settings` block as it reads `Cloud worker: none`, so a project that migrated its lines keeps its workers on hosts (#2830); with a block the hook asks gatekeeper.py's loader for `cloud_worker` instead of parsing the block itself, and a loader that cannot be loaded keeps the run cloud-routed.
+
 ## 0.36.29 - 2026-12-02
 
 - No changes in this package; bumped in lockstep.
