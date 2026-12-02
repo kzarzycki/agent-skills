@@ -92,7 +92,10 @@ SCHEDULED = {  # the labels the server sets on a scheduled task's run
 }
 VERIFY = "Review PR https://github.com/example/repo/pull/12 (issue #11) as an independent verifier."
 NOTICE = "The self-compact plugin sent a message:\nContext is 75% full and this looks like the end of a task."
-KID_TALKED = [said(VERIFY, 0), typed()]  # a sub-agent opens on its parent's brief; the owner typed after it
+KID_TALKED = [
+    said(VERIFY, 0),
+    typed(),
+]  # a sub-agent opens on its parent's brief; the owner typed after it
 
 
 def run(og: Swept, **kw: object) -> tuple[list[str], list[dict], bool]:
@@ -202,13 +205,19 @@ def test_an_agent_started_session_is_no_owner_talk(og: Swept) -> None:
 def test_the_owner_typing_counts_however_the_session_started(og: Swept) -> None:
     """#3338: only the opening brief or a repeat of the run's prompt is left out, never what the owner typed after."""
     og.add("plain", history=[START, said("what plans does the vendor offer?", 1), REPLY])
-    og.labels[og.add("run", history=[START, said(TASK, 1), REPLY, said("why that one?", 2)])] = SCHEDULED
+    og.labels[og.add("run", history=[START, said(TASK, 1), REPLY, said("why that one?", 2)])] = (
+        SCHEDULED
+    )
     og.add("lead", idle_hours=2)
-    og.add("kid", parent_session_id="lead", history=[START, said(VERIFY, 1), REPLY, said("stop", 2)])
+    og.add(
+        "kid", parent_session_id="lead", history=[START, said(VERIFY, 1), REPLY, said("stop", 2)]
+    )
     og.add("worker", history=[START, said("Fix the scope.", 1), REPLY, said("also #13", 2)])
     og.labels["worker"] = {"omnigent.created_by_session_id": "lead"}
     _, talked, _ = run(og)
-    assert sorted(t["id"] for t in talked) == ["kid", "plain", "run", "worker"] and og.archived == []
+    assert (
+        sorted(t["id"] for t in talked) == ["kid", "plain", "run", "worker"] and og.archived == []
+    )
 
 
 def test_a_talked_to_child_is_not_finished_with_its_parent(og: Swept) -> None:
