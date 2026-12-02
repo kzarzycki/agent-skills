@@ -30,9 +30,14 @@ def test_a_pass_5_start_is_refused_with_no_cap_line_and_allowed_with_one(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert CAP == 3
-    assert briefing(monkeypatch, tmp_path, CAP + 1, "Closes #12.\n")[0] == 1
+    assert briefing(monkeypatch, tmp_path, CAP + 1, "Closes #12.\nSpec deviations: none\n")[0] == 1
     assert "pass 5 is past the cap (3)" in capsys.readouterr().out
-    assert briefing(monkeypatch, tmp_path, CAP + 1, "Closes #12.\n\nCap: #99\n")[0] == 0
+    assert (
+        briefing(
+            monkeypatch, tmp_path, CAP + 1, "Closes #12.\nSpec deviations: none\n\nCap: #99\n"
+        )[0]
+        == 0
+    )
     assert "Review PR #7 as the verifier, pass 5" in capsys.readouterr().out
 
 
@@ -40,13 +45,18 @@ def test_a_pass_5_start_is_refused_with_no_cap_line_and_allowed_with_one(
 def test_the_passes_up_to_the_one_past_the_cap_start_with_no_cap_line(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, last: int
 ) -> None:
-    assert briefing(monkeypatch, tmp_path, last, "Closes #12.\n")[0] == 0
+    assert briefing(monkeypatch, tmp_path, last, "Closes #12.\nSpec deviations: none\n")[0] == 0
 
 
 def test_a_quoted_cap_line_is_an_example_and_decides_nothing(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    assert briefing(monkeypatch, tmp_path, CAP + 1, "Closes #12.\n\n> Cap: #99\n")[0] == 1
+    assert (
+        briefing(
+            monkeypatch, tmp_path, CAP + 1, "Closes #12.\nSpec deviations: none\n\n> Cap: #99\n"
+        )[0]
+        == 1
+    )
 
 
 CRITERIA = "- A retry never double-charges: Before merge line 1, its check."
