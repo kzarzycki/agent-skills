@@ -20,7 +20,7 @@ base can't hold an old one: a working-tree copy that differs gets one line namin
 both commits, and only a checkout without that ref (no `origin`) reads its own, with a line
 saying so. A PR that changes the gate is therefore gated, recorded and landed under the base's
 gate, and its own applies from the next PR on. A key, section or value the pack has removed (such
-as `loop.delegate`, `carry_over_main` or `levels.<level>.merge: owner`) is a problem in the policy a change
+as `loop.delegate`, `land.where` or `levels.<level>.merge: owner`) is a problem in the policy a change
 writes, not in the one it is judged by: every read of the base's copy drops the key or section, or reads the
 value as its replacement (`owner` as `approval`), with one `ignored:` line on stderr per run naming it, its issue
 and the fix, and only `check setup` refuses it, in the working tree's copy, naming it, whatever the base sets. So a
