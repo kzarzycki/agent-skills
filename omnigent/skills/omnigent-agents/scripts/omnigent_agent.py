@@ -2495,7 +2495,9 @@ class Omnigent:
             else {}
         )
         if phase := PHASES.get(labels.get("omni.role", "")):
-            labels[PHASE_LABEL] = phase  # the phase the session works in, so spend groups by PR and phase (#945)
+            labels[PHASE_LABEL] = (
+                phase  # the phase the session works in, so spend groups by PR and phase (#945)
+            )
         if pr:
             labels[PR_LABEL] = pr
         if me := own_id():
