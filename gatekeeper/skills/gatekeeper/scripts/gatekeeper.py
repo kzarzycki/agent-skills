@@ -800,7 +800,7 @@ def removals(loop: str | None) -> list[str]:
                 found.append(
                     f"{file}'s `{said}` is gone (#{GONE_ISSUES.get((name, key), 654)}): {why}"
                 )
-        if name in SCHEMA and name != "bot":
+        if name in SCHEMA:
             values(section, SCHEMA[name], name)
     return found
 
