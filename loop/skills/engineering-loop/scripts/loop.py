@@ -132,6 +132,42 @@ def fid(text: str) -> str:
     return (re.match(r"\**Verifier \([^)]*\), pass \d+ · (\S+?)\*\*", text) or [None, ""])[1]
 
 
+def deviations_gap(body: str) -> str | None:
+    """Why the PR body's `Spec deviations:` line (lead.md step 7) can't start a verifier, else None: the line is absent,
+    or a deviation it lists (inline, or as the `- ` bullets under it) carries no link to the owner's decision (a URL or
+    `#n`). `none` alone is fine."""
+    lines = NOISE.sub("", body).splitlines()
+    for at, line in enumerate(lines):
+        if found := re.match(r"\s*Spec deviations:[ \t]*(.*?)[ \t]*$", line):
+            break
+    else:
+        return "the body has no `Spec deviations:` line: write `none`, or each deviation with a link to the owner's decision"
+    items = [found[1]] if found[1] else []
+    for line in lines[at + 1 :]:
+        if not line.lstrip().startswith(("- ", "* ")):
+            break
+        items.append(line.strip()[2:])
+    if items and [item.strip("`*_ .").lower() for item in items] == ["none"]:
+        return None
+    if not items:
+        return "the `Spec deviations:` line lists nothing: write `none`, or each deviation with a link to the owner's decision"
+    if bare := [item for item in items if not re.search(r"https?://|(?<![\w&])#\d+", item)]:
+        return f"the `Spec deviations:` line lists a deviation with no link to the owner's decision: {bare[0]}"
+    return None
+
+
+def gates_line(head: str) -> str:
+    """The brief's `- Gates:` line: whether the gate has a recorded pass on the head's tree (the gatekeeper's `reusable`),
+    so the verifier reruns the full gate only when it has none (verifier.md, Gates and repros)."""
+    try:
+        record = gatekeeper.reusable(head)
+    except (gatekeeper.Refused, subprocess.CalledProcessError, OSError, ValueError):
+        record = None
+    if record is not None:
+        return f"- Gates: passed on the head's tree at {record.get('time', 'a recorded time')}, recorded: don't rerun the gate"
+    return "- Gates: no recorded pass on the head: run `approvals.py gate-record <head>` and run the gate only if it names a missing record"
+
+
 def brief(
     pr: int,
     priorities: Path | None,
@@ -140,7 +176,7 @@ def brief(
     allow_conflict: bool = False,
 ) -> int:
     """Print a verifier pass's brief (lead.md step 7) with its facts read from the PR, so none is a previous pass's: the
-    verifier role, the base (the merge-base with the default branch), the head, the spec, the pass (one after the
+    verifier role, the base (the merge-base with the PR's own base branch), the head, the spec, the pass (one after the
     newest verdict review's) and its report path, from pass 2 the previous report and its head, then the PR's labels, its title and body verbatim (fenced, so a verifier with no GitHub access reads them),
     then the priorities
     file as is and loop.md's `## Verifier brief`, read from loop.md where the policy is gatekeeper.md's. For each spec it
@@ -154,6 +190,8 @@ def brief(
     pull = gatekeeper.pull_request(pr)
     with gatekeeper.policy_from(pull["baseRefName"]):
         _, loop = gatekeeper.project()
+        # read under the PR's own base's policy, so a stacked PR's gate is its base's, not the default branch's
+        gate_line = gates_line(pull["headRefOid"])
     policy = loop  # the cap's setting is the policy's, not loop.md's
     if isinstance(loop, gatekeeper.Policy):
         where = gatekeeper.toplevel() / gatekeeper.LOOP
@@ -174,13 +212,16 @@ def brief(
         raise gatekeeper.Refused(
             f"PR #{pr}: stale proof, its first line isn't the head {head}: {', '.join(stale)}; rerun it"
         )
+    if problem := deviations_gap(pull["body"] or ""):
+        raise gatekeeper.Refused(f"PR #{pr}: {problem}")
     reviewed = gatekeeper.passes(pull)
     if isinstance(reviewed, str):
         raise gatekeeper.Refused(f"PR #{pr} {reviewed}")
     number = max((n for _, n, _ in reviewed), default=0) + 1
     if over := gatekeeper.over_cap(pull, number, policy):
         raise gatekeeper.Refused(f"PR #{pr}: {over}")
-    base = gatekeeper.merge_base(pull["baseRepository"]["defaultBranchRef"]["name"], head)
+    # the PR's own base, so a stacked PR gets its real base and not the default branch's
+    base = gatekeeper.merge_base(pull["baseRefName"], head)
     issues = sorted(
         {issue["number"] for issue in pull["closingIssuesReferences"]["nodes"]}
         | set(gatekeeper.named(pull["body"] or ""))
@@ -199,6 +240,7 @@ def brief(
         f"- Base: {base}",
         f"- Reviewed head: {head}",
         f"- Spec: {', '.join(f'#{n}' for n in issues) or 'none linked'}",
+        gate_line,
     ]
     # the command the worker ran for each spec's checks, so the verifier runs the same one (SKILL.md, Acceptance checks)
     own = re.search(r"^Acceptance tests:[ \t]*(\S.*?)[ \t]*$", loop or "", re.MULTILINE)
