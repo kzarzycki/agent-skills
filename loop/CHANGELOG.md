@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.24 - 2026-12-02
+
+- SKILL.md, Acceptance checks: says how the fallback runner runs a `*.py` check and which files it skips with a `SKIP` line (#3216).
+
 ## 0.36.23 - 2026-12-02
 
 - `engineering-loop`'s lead checks existing mechanisms before a spec or an owner trade-off question claims an option needs new infrastructure, and cites what it reuses or the search that found nothing (#3341).
