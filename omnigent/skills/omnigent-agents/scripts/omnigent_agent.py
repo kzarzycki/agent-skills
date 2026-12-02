@@ -1449,10 +1449,7 @@ MIN_AVAILABLE_MB = float(os.environ.get("OMNIGENT_MIN_AVAILABLE_MB") or 1536)
 # on the host, its work runs in the VM (#1671)
 # A host row's ``cloud_min_mb`` replaces it for that host (a 909 MB bridge host, #3413), unless the
 # variable is set, which is the operator's word on every host.
-# A host row's ``cloud_min_mb`` replaces it for that host (a 909 MB bridge host, #3413), unless the
-# variable is set, which is the operator's word on every host.
 CLOUD_MIN_AVAILABLE_MB = float(os.environ.get("OMNIGENT_CLOUD_MIN_AVAILABLE_MB") or 1200)
-CLOUD_MIN_SET = bool(os.environ.get("OMNIGENT_CLOUD_MIN_AVAILABLE_MB"))
 CLOUD_MIN_SET = bool(os.environ.get("OMNIGENT_CLOUD_MIN_AVAILABLE_MB"))
 # start waits this long for room, then fails; a queue runner sets it longer
 CAPACITY_WAIT_SECONDS = float(os.environ.get("OMNIGENT_CAPACITY_WAIT_SECONDS") or 600)
