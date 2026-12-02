@@ -1795,12 +1795,13 @@ def test_wait_declines_a_prompt_and_keeps_waiting(
         omnigent_agent.Fail, match="blocked on a prompt it was declined: elicit_claude_1"
     ):
         omnigent_agent.wait(og, sid, report)
-    og.resolve = answered
+    # past the deadline no prompt is declined, so a child raising one after another can't hold the wait open
+    og.resolve, og.resolved = resolve, []
     og.prompts, og.final = [{**prompt, "elicitation_id": "elicit_claude_3"}], "running"
-    with pytest.raises(
-        omnigent_agent.Fail, match="gave no report after 0s"
-    ):  # the timeout still ends it
+    with pytest.raises(omnigent_agent.Fail, match="gave no report after 0s"):
         omnigent_agent.wait(og, sid, report, timeout=0)
+    assert og.resolved == []
+    og.resolve = answered
     report.unlink(missing_ok=True)
     og.prompts, og.fail = [prompt], {"elicit_claude_1"}
     with pytest.raises(
