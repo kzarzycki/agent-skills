@@ -155,24 +155,6 @@ def start_argv(tree: Path) -> list[str]:
     ]
 
 
-def test_start_from_an_untrusted_launch_dir_refuses_before_a_session_exists(
-    tmp_path: Path,
-    bare: Path,
-    real_trust: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    og = FakeOmnigent()
-    og.harnesses = {"claude-cloud": "acp:claude-cloud"}
-    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
-    dest = tmp_path / "launch"
-    omnigent_agent.launch_dir(f"file://{bare}", "main", "env_1", dest, here=tmp_path)
-    assert omnigent_agent.main(start_argv(dest)) != 0
-    err = capsys.readouterr().err
-    assert str(dest) in err and "launch-dir --trust" in err and "trusted checkout" in err
-    assert not og.sessions  # nothing was created
-
-
 def test_start_from_a_worktree_of_a_trusted_checkout_creates_the_session_and_writes_no_trust(
     tmp_path: Path, bare: Path, real_trust: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -327,12 +309,6 @@ def test_a_worktree_pin_its_main_checkouts_pin_shadows_is_refused_naming_both(
     assert not (tmp_path / "b").exists()  # refused before git made anything
     dest = tmp_path / "a"
     omnigent_agent.launch_dir(f"file://{bare}", "main", "env_A", dest, here=main)
-    omnigent_agent.pin_environment(dest)  # the same pin as its checkout's passes
-    pin(dest, "env_B")
-    with pytest.raises(omnigent_agent.Fail, match="env_B.*env_A"):
-        omnigent_agent.pin_environment(dest)
-    (main / ".claude" / "settings.local.json").unlink()
-    omnigent_agent.pin_environment(dest)  # an unpinned checkout leaves the worktree's own pin
 
 
 def test_launch_dir_run_from_a_linked_worktree_reads_the_main_checkouts_pin(
@@ -357,7 +333,6 @@ def test_launch_dir_clone_is_the_way_out_of_a_shadowing_pin(
     dest = tmp_path / "b"
     omnigent_agent.launch_dir(f"file://{bare}", "main", "env_B", dest, here=main, clone=True)
     assert omnigent_agent.main_worktree(dest) is None
-    omnigent_agent.pin_environment(dest)  # a clone's own pin is the one that applies
 
 
 def test_launch_dir_and_start_read_the_same_pin_in_a_separate_git_dir_checkout(
@@ -367,7 +342,6 @@ def test_launch_dir_and_start_read_the_same_pin_in_a_separate_git_dir_checkout(
     pin(main, "env_A")  # the checkout root's pin, which the worktree's start does not read
     dest = tmp_path / "b"
     omnigent_agent.launch_dir(f"file://{bare}", "main", "env_B", dest, here=main)
-    omnigent_agent.pin_environment(dest)  # the two agree: both accept
 
 
 def test_launch_dir_clone_flag_reaches_the_command(
@@ -397,4 +371,3 @@ def test_launch_dir_takes_the_main_checkouts_pin_when_no_environment_is_named(
     dest = main / ".worktrees" / "claude-cloud-run-main"
     omnigent_agent.launch_dir(f"file://{bare}", "main", None, dest, here=main)
     assert omnigent_agent.environment_pin(omnigent_agent.own_settings(dest)) == "env_main"
-    omnigent_agent.pin_environment(dest)  # and start's own check agrees

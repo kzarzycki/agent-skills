@@ -179,23 +179,12 @@ def test_a_launch_dir_holds_no_files_but_the_pin_and_a_loop_folder(
     assert pin == {"remote": {"defaultEnvironmentId": "env_1"}}
     assert (dest / "tmp" / "loop").is_dir()
     assert not config.exists()  # trust is written only on request
-    omnigent_agent.pin_environment(dest)  # a clone with its own pin passes
 
     other = tmp_path / "trusted"
     omnigent_agent.launch_dir(f"file://{bare}", "main", "env_1", other, trust=True, config=config)
     assert json.loads(config.read_text())["projects"][str(other.resolve())] == {
         "hasTrustDialogAccepted": True
     }
-
-
-def test_a_clone_without_a_pin_is_refused_naming_the_helper(
-    tmp_path: Path, bare: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(omnigent_agent, "cloud_environments", list)  # nothing to resolve
-    dest = tmp_path / "clone"
-    git("clone", "-q", f"file://{bare}", str(dest), cwd=tmp_path)
-    with pytest.raises(omnigent_agent.Fail, match="launch-dir"):
-        omnigent_agent.pin_environment(dest)
 
 
 def test_start_for_a_pr_moves_a_launch_dirs_head_but_never_a_checkouts(

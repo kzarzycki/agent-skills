@@ -207,10 +207,9 @@ def test_a_route_answer_with_no_text_falls_back_to_a_session() -> None:
     assert og.file_reads == [SETTINGS]
 
 
-def test_only_the_claude_config_falls_back_on_a_403() -> None:
-    og = Hosts([row("there", 900, CLOUD)], {"/h/.claude.json": "{}", "/h/.ssh/id": "k"})
+def test_a_403_on_a_credential_file_is_refused() -> None:
+    og = Hosts([row("there", 900, CLOUD)], {"/h/.ssh/id": "k"})
     og.file_status = 403  # a credential file
-    assert omnigent_agent.read_on_host(og, "there", "/h/.claude.json") == "{}"
     with pytest.raises(omnigent_agent.Fail, match="HTTP 403"):
         omnigent_agent.read_on_host(og, "there", "/h/.ssh/id")
 
@@ -238,68 +237,12 @@ def test_the_pick_skips_a_host_whose_pin_file_is_not_json() -> None:
     assert omnigent_agent.pick_cloud_host(og, Path(WORK)) is None
 
 
-HOME = "/home/u"
-CONFIG = f"{HOME}/.claude.json"
-
-
-def trust(*places: str) -> str:
-    return json.dumps({"projects": {p: {"hasTrustDialogAccepted": True} for p in places}})
-
-
-def trusting(config: str | None, git: str = "") -> Hosts:
-    work = "/home/u/repo"
-    files = {f"{work}/.claude/settings.local.json": pinned(), f"{work}/.git": git}
-    if config is not None:
-        files[CONFIG] = config
-    return Hosts([row("there", 900, CLOUD)], files)
-
-
-def test_an_untrusted_workspace_is_refused_and_a_trusted_one_or_its_main_worktree_passes() -> None:
-    work = Path("/home/u/repo")
-    with pytest.raises(omnigent_agent.Fail, match="not trusted by Claude Code"):
-        omnigent_agent.refuse_unfit_cloud_host(trusting(trust("/other")), "there", work)
-    omnigent_agent.refuse_unfit_cloud_host(trusting(trust(str(work))), "there", work)
-    link = "gitdir: /home/u/main/.git/worktrees/repo"  # a linked worktree takes its main's trust
-    omnigent_agent.refuse_unfit_cloud_host(trusting(trust("/home/u/main"), link), "there", work)
-
-
-def test_trust_that_cannot_be_read_is_refused_and_a_home_not_found_is_not_checked() -> None:
-    work = Path("/home/u/repo")
-    with pytest.raises(omnigent_agent.Fail, match="can't be read|not JSON"):
-        omnigent_agent.refuse_unfit_cloud_host(trusting("{"), "there", work)
-    omnigent_agent.refuse_unfit_cloud_host(trusting(None), "there", work)  # no config listed
-    og = trusting(None)  # no home under the workspace's path either
-    og.files = {k.replace("/home/u", "/srv/u"): v for k, v in og.files.items()}
-    omnigent_agent.refuse_unfit_cloud_host(og, "there", Path("/srv/u/repo"))
-
-
-def test_a_claude_config_over_the_file_route_limit_warns_and_is_not_checked(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    work = Path("/home/u/repo")
-    og = trusting(trust("/other"))  # untrusted, but the config can't be read to say so
-    og.serves_files = True
-    real = og.call
-
-    def call(method: str, path: str, body: object = None, **kw: object) -> dict:
-        if path.endswith("/files/home/u/.claude.json"):
-            raise omnigent_agent.Fail(f"GET {path}: HTTP 413 too large") from (
-                HTTPError(path, 413, "Request Entity Too Large", Message(), None)
-            )
-        return real(method, path, body, **kw)
-
-    og.call = call  # type: ignore[method-assign]
-    omnigent_agent.refuse_unfit_cloud_host(og, "there", work)
-    assert "folder trust not checked" in capsys.readouterr().err
-
-
 def cloud_far(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, rows: list[dict], work: str = "/there/repo"
 ) -> FakeOmnigent:
     """A launcher on host ``h`` and cloud host ``far`` with a live session and a pinned ``work``
     (a folder here too); ``rows`` is what GET /v1/hosts lists."""
     monkeypatch.setattr(omnigent_agent, "live_sessions", REAL_LIVE)
-    monkeypatch.setattr(omnigent_agent, "pin_environment", lambda *_: None)
     og = base.far_host(monkeypatch, tmp_path, "far", meminfo=base.mem(9000), loadavg="1 1 1")
     monkeypatch.setattr(omnigent_agent, "capacity", lambda **_: (True, "room here"))
     og.host_rows = rows
@@ -387,7 +330,6 @@ class Timeout(FakeOmnigent):
 def test_a_create_that_timed_out_is_looked_up_by_title_and_reused_not_duplicated(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(omnigent_agent, "pin_environment", lambda *_: None)
     og = Timeout()
     sid, _ = omnigent_agent.start(og, "claude-cloud", "t", "do X", tmp_path / "r.md", None, 0)
     assert sid == "s0" and list(og.sessions) == ["s0"] and og.lookups == 3
