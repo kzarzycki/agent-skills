@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.28 - 2026-12-02
+
+- engineering-loop: `loop.py brief` refuses a PR whose body has no `Spec deviations:` line (`none`, or each deviation with a link to the owner's decision), takes the base from the PR's own base branch so a stacked PR gets its real base, and prints a `- Gates:` line saying whether the head's tree has a recorded gate pass, so the verifier reruns the gate only when it has none (#629, #630).
+
 ## 0.36.27 - 2026-12-02
 
 - lead.md: on GitHub's merge queue `land <pr> --wait` returns once the PR is enqueued, like `land <pr>`; only the Mergify wait still waits on the queue (#1287).
