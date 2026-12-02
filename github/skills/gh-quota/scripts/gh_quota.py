@@ -57,6 +57,19 @@ def real_ghs(path: str) -> list[Path]:
     return found
 
 
+MANAGER_SHIMS = ("mise/shims", ".asdf/shims", "asdf/shims", ".rtx/shims", "rtx/shims")
+
+
+def manager_folders(path: str) -> list[Path]:
+    """Every folder on `path` that is a version manager's shim directory (mise, asdf, rtx)."""
+    found = []
+    for entry in path.split(os.pathsep):
+        text = (entry or ".").rstrip("/") + "/"
+        if any(f"/{name}/" in text or text.startswith(f"{name}/") for name in MANAGER_SHIMS):
+            found.append(Path(entry or "."))
+    return found
+
+
 def install(folder: Path, path: str) -> int:
     """Copy the shim to folder/gh (a copy, so a pack upgrade that moves its folder never breaks gh). Refuses to
     replace a real gh, and says when folder is not ahead of the real gh on PATH, since the shim then never runs."""
@@ -87,6 +100,15 @@ def install(folder: Path, path: str) -> int:
         )
         return 1
     print(f"installed {target} ahead of {reals[0]}; log: {default_log()}")
+    entries = [Path(entry or ".").resolve() for entry in path.split(os.pathsep)]
+    mine = entries.index(folder.resolve())
+    for manager in manager_folders(path):
+        if manager.resolve() in entries and entries.index(manager.resolve()) < mine:
+            print(
+                f"warning: {manager} (a version manager's shims) is ahead of {folder} on PATH; its gh shim can run "
+                f"before this one and skip the log, or loop back into it: put {folder} ahead of it",
+                file=sys.stderr,
+            )
     return 0
 
 
