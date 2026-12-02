@@ -95,7 +95,7 @@ tool call it answered; exit 1 when none was pending (naming any pending question
 approve is the project's policy, not this script's. ``wait-until`` runs ``<cmd>`` every ``--every`` seconds (at most 60) until it exits 0 (exit 0) or ``--limit``
 seconds pass (exit 6), so a pending condition is one foreground call. ``wait-for`` is how a role
 waits on a run or a PR: it blocks up to ``--budget`` seconds (default 570, under a 10-minute tool
-call; the run's expected length for one background call whose exit wakes the session, so the wait wakes once; never in a claude-cloud session, which no finished background task wakes), prints nothing meanwhile (a log with ``lock <path>`` and no ``locked`` line is waiting on the gate lock: at the budget it prints ``waiting on the gate lock (held by <pid>)`` in place of ``still running``, and a run's own budget starts at ``locked``; past 2 hours there it ends ``gave up waiting on the gate lock``, exit 6, no verdict on the change; a live ``--pid`` run not on the lock whose ``--log`` has not grown for ``--stall`` seconds (default 300; for a gate run, one whose log shows the gate lock, the project's ``timeouts.run`` instead; 0 off) is hung: its process group gets SIGTERM, then SIGKILL after 5 s, unless the pid is not the run's, and the outcome is ``stalled: no output in <log> for <n>s; killed pid <pid>'s group (rerun with a longer --stall, or --stall 0)`` and the log's last 30 lines, exit 1), and ends at the first of: the log's ``exit <n>`` line (the detached
+call; the run's expected length for one background call whose exit wakes the session, so the wait wakes once; never in a claude-cloud session, which no finished background task wakes; nor does one wake a code-mode session, so there `wait-for` tells `$LOOP_NOTIFY` at its end even without `--notify`, and warns with it unset (#3453)), prints nothing meanwhile (a log with ``lock <path>`` and no ``locked`` line is waiting on the gate lock: at the budget it prints ``waiting on the gate lock (held by <pid>)`` in place of ``still running``, and a run's own budget starts at ``locked``; past 2 hours there it ends ``gave up waiting on the gate lock``, exit 6, no verdict on the change; a live ``--pid`` run not on the lock whose ``--log`` has not grown for ``--stall`` seconds (default 300; for a gate run, one whose log shows the gate lock, the project's ``timeouts.run`` instead; 0 off) is hung: its process group gets SIGTERM, then SIGKILL after 5 s, unless the pid is not the run's, and the outcome is ``stalled: no output in <log> for <n>s; killed pid <pid>'s group (rerun with a longer --stall, or --stall 0)`` and the log's last 30 lines, exit 1), and ends at the first of: the log's ``exit <n>`` line (the detached
 recipe's), printing it and the line before it (the gate's summary), or on red the last 30 lines, and
 exiting with that code (with ``--pid``, only a line after the ``run <pid>`` marker naming that run,
 which the detached recipe writes first, counts, since a reused log holds the previous run's line); the pid gone (exit 0, or 1 with ``--log`` and no exit line there); PR N's
@@ -475,7 +475,7 @@ LEAD_UNTRACKED = (
     "Supervisor: your turn ended waiting on something that does not wake you when it ends (a pid,"
     " a log, or a background subagent in a cloud session). Check whether it has ended; if not, wait"
     " on it in the foreground with `omnigent_agent.py wait-for --log <log> --pid <pid file> --budget 570`, called"
-    " again on `still running` (or the subagent's own result), since a claude-cloud session is not woken by a"
+    " again on `still running` (or the subagent's own result), since a claude-cloud or code-mode session is not woken by a"
     " finished background task, or restart it detached with LOOP_NOTIFY set. Then end your turn with DONE, STILL WORKING naming"
     " what wakes you, or USER NEEDED."
 )
@@ -1903,6 +1903,33 @@ def cloud_reply(items: list[dict], verdict: bool = False) -> tuple[str, str] | N
     if mark == CLOUD_QUESTION_LINE and rest:
         return "question", rest + "\n"
     return None
+
+
+# Agents whose session is not re-invoked when a background shell ends after its turn (#3453), as a
+# claude-cloud session is not: their wake is `wait-for --notify` (`$LOOP_NOTIFY`).
+NOTIFY_ONLY_AGENTS = ("code-mode",)
+
+
+def notify_only_session(og: Omnigent, info: dict) -> bool:
+    """Whether the session ``info`` describes is woken by a finished background run only through
+    ``$LOOP_NOTIFY``: a cloud session (``cloud_session``) or one of a ``NOTIFY_ONLY_AGENTS`` agent
+    (a ``code-mode`` lead, or a ``<base>-code-mode`` variant), whose shell runs through the code-mode REPL."""
+    name = str(info.get("agent_name") or "").lower()
+    if name and any(name == a or name.endswith(f"-{a}") for a in NOTIFY_ONLY_AGENTS):
+        return True
+    return cloud_session(og, info)
+
+
+def own_notify_only(server: str = "") -> bool:
+    """Whether the session this runs in is a ``notify_only_session``; False outside a session or
+    with no server to ask, so a plain shell keeps its behaviour."""
+    if not (own := own_id()):
+        return False
+    try:
+        og = Omnigent(server) if server else Omnigent()
+        return notify_only_session(og, og.info(own))
+    except (Fail, OSError):
+        return False
 
 
 def cloud_session(og: Omnigent, info: dict) -> bool:
@@ -15775,6 +15802,16 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             print(outcome)
             if args.notify:
                 notify(outcome)
+            elif own_notify_only(args.server):
+                # #3453: nothing re-invokes this session for a background run that ends after its turn
+                if os.environ.get("LOOP_NOTIFY"):
+                    notify(outcome)
+                else:
+                    print(
+                        "warning: this session is woken by a finished background run only through"
+                        " --notify with LOOP_NOTIFY set; restart the wait with both, or wait in the foreground",
+                        file=sys.stderr,
+                    )
             return code
         if args.cmd == "claude-cloud-run":
             words = args.run[1:] if args.run[:1] == ["--"] else args.run
