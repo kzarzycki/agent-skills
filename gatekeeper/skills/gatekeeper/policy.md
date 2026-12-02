@@ -249,7 +249,7 @@ The other keys of the block, by section (each is described in this file, under i
 - `bot.<login>.` `paths`, `branch`
 - `land.` `allowed_signers`, `needs`, `signing_key_env`, `merge_commit_heads`, `batch_wait_seconds`, `batch_size`, `wait`
 - `select.` `build_inputs`, `non_product`, `checks`, `unkeyed`, `shards`, `build_inputs_in_queue`, `whole_suite`
-- `timeouts.` `test`, `run`
+- `timeouts.` `test`, `run`, `file_budget`, `test_budget`
 - `breakglass.` `max_age`, `max_commits`, `smoke`, `earlier_runs`, `artifact`
 - `adapters.` `tracker`, `forge`, `evidence`
 
