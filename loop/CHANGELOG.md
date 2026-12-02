@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.23 - 2026-12-02
+
+- `engineering-loop`'s lead checks existing mechanisms before a spec or an owner trade-off question claims an option needs new infrastructure, and cites what it reuses or the search that found nothing (#3341).
+
 ## 0.36.22 - 2026-12-02
 
 - No changes in this package; bumped in lockstep.
