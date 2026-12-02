@@ -86,6 +86,17 @@ def run_suite(project: Path, tests: dict[str, str], cover: tuple[str, ...] = ("p
     return root
 
 
+def contexts_of(root: Path) -> set[str]:
+    """The test node ids that still own a covered line in the map at `root`."""
+    with sqlite3.connect(root / "coverage") as db:
+        return {
+            c.split("|")[0]
+            for (c,) in db.execute(
+                "select context from context where id in (select context_id from line_bits)"
+            )
+        }
+
+
 def test_a_map_with_no_entries_fails_the_map_step(tmp_path, monkeypatch, capsys) -> None:
     monkeypatch.chdir(tmp_path)
     root = tmp_path / ".test-map"
@@ -140,9 +151,14 @@ def test_a_map_from_a_run_with_one_failing_test_still_selects_by_lines(
     git("commit", "-qm", "base")
     (root / "sha").write_text(git("rev-parse", "HEAD"))
     assert (root / "failed").read_text().split() == ["tests/test_red.py::test_red"]
+    assert "tests/test_red.py::test_red" in contexts_of(
+        root
+    )  # the run recorded it before the prune
     assert (
         check.main(["test_map_check.py", str(root)]) == 0
     )  # the failure no longer leaves the map unfit
+    assert "tests/test_red.py::test_red" not in contexts_of(root)  # and the prune dropped its rows
+    assert "tests/test_good.py::test_good" in contexts_of(root)
     monkeypatch.setattr(a, "MAP", root)
     (tmp_path / "pkg/mod.py").write_text(MOD.replace("return 1", "return 11"))
     git("commit", "-qam", "edit good")
@@ -172,7 +188,9 @@ def test_two_tests_sharing_a_line_both_keep_their_context_under_the_nightly_sett
     assert {"tests/test_first.py::test_first", "tests/test_second.py::test_second"} <= who
 
 
-def test_a_failed_test_is_selected_by_name_for_the_script_it_names(tmp_path, monkeypatch) -> None:
+def test_a_failed_test_is_selected_by_name_for_the_script_it_names(
+    tmp_path, monkeypatch, capsys
+) -> None:
     """The map holds no line of a failed test, so its fix would select nothing by lines (#1400)."""
     root = run_suite(
         tmp_path,
@@ -189,7 +207,12 @@ def test_a_failed_test_is_selected_by_name_for_the_script_it_names(tmp_path, mon
     monkeypatch.setattr(a, "MAP", root)
     (tmp_path / "pkg/mod.py").write_text(MOD.replace("return 2", "return 3"))
     git("commit", "-qam", "fix bad")
+    capsys.readouterr()
     assert "tests/test_red.py::test_red" in a.targets(["pkg/mod.py"])
+    assert (
+        "1 tests failed in the map's run, so it holds no lines of theirs: by name"
+        in capsys.readouterr().err
+    )
 
 
 def test_a_map_whose_source_files_ran_no_line_fails_the_map_step(
