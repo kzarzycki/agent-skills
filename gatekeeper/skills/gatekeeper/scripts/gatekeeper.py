@@ -2913,10 +2913,7 @@ def others(issue: dict[str, Any]) -> str | None:
     """A line when the issue is assigned to anyone but the account running the loop: an assignee is who the issue
     belongs to, so the loop never builds someone else's, whoever approved its spec. None when it is assigned to no one
     or to that account alone."""
-    held = assignees(issue)
-    if not held:
-        return None
-    login = viewer()
+    held, login = assignees(issue), viewer()
     if held <= {login}:
         return None
     who = ", ".join(f"@{name}" for name in sorted(held))
