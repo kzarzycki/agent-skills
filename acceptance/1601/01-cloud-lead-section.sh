@@ -34,7 +34,7 @@ check() { # <point number> <term>...
 }
 
 check 1 'claude-cloud' '/root/.ccr/README.md'
-check 2 'placement: same_host' 'permission_mode: auto' 'sys_session_update(archived: true)' '8,000'
+check 2 'placement: child' 'permission_mode: auto' 'sys_session_update(archived: true)' '8,000'
 check 3 'sys_session_message' 'cloud_verifier.py verify' '--harness claude'
 check 4 'Waits:' 'wait-for --pr' 'supervisor' 'finished' 'sub-agent'
 check 5 '## Lead state' 'created_by_session_id' 'Never write a session id' 'git fetch' "turn's start"
@@ -54,7 +54,7 @@ printf '%s\n' "$p3" | grep -q -F 'loop.py brief' || miss "point 3: 'loop.py brie
 if printf '%s\n' "$p3" | grep -q -F 'approvals.py brief'; then miss "point 3: names approvals.py brief, which no longer exists"; fi
 
 # The opening paragraph must not tell a cloud lead to end a sibling worker with sys_session_close
-# (point 2: it refuses a sibling); it may name it only with that refusal.
+# (point 2: it works on a child); the opening paragraph need not name it.
 if head -n 20 "$f" | grep -F 'sys_session_close' | grep -q -v -F 'refuses'; then
   miss "opening paragraph: sys_session_close named without saying it refuses a sibling"
 fi
