@@ -149,3 +149,45 @@ def test_cli_a_qualification_failure_that_is_no_timeout_still_exits_4(
     monkeypatch.setattr(cli, "qualify", fail)
 
     assert cli.main(["check", str(package)]) == 4
+
+
+def test_reconcile_pr_defaults_to_ready_and_passes_the_supersede_prefix(
+    tmp_path, monkeypatch
+) -> None:
+    seen = {}
+    monkeypatch.setattr(cli, "reconcile_pr", lambda repository, **options: seen.update(options))
+    body = tmp_path / "body.md"
+    body.write_text("body")
+    argv = [
+        "reconcile-pr",
+        str(tmp_path),
+        "--branch",
+        "b",
+        "--title",
+        "t",
+        "--body-file",
+        str(body),
+    ]
+    assert (
+        cli.main([*argv, "--commit-message", "m", "--supersede-prefix", "p-", "--base", "trunk"])
+        == 0
+    )
+    assert seen["ready"] is True
+    assert (seen["base"], seen["supersede_prefix"], seen["body"]) == ("trunk", "p-", "body")
+    assert cli.main([*argv, "--commit-message", "m", "--draft"]) == 0
+    assert seen["ready"] is False
+
+
+def test_the_deprecated_draft_command_still_drafts_and_says_so(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    seen = {}
+    monkeypatch.setattr(
+        cli, "reconcile_draft_pr", lambda repository, **options: seen.update(options)
+    )
+    body = tmp_path / "body.md"
+    body.write_text("body")
+    argv = ["reconcile-draft-pr", str(tmp_path), "--branch", "b", "--title", "t"]
+    assert cli.main([*argv, "--body-file", str(body), "--commit-message", "m"]) == 0
+    assert seen["branch"] == "b"
+    assert "deprecated" in capsys.readouterr().err
