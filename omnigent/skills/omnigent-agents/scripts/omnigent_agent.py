@@ -7193,7 +7193,8 @@ def wait(
                         raise Fail(
                             "".join(f"{r}\n" for r in recovered.values())
                             + f"session {sid} crashed ({error}) and its resume in place failed: {e}"
-                            f"\n{resume_advice(sid, 'once its host is back')}"
+                            "\nthe resume in place failed, so start a fresh run (or relay to the session"
+                            " that started it)"
                             f"\nrunner log: {runner_log(info)}\nlast message: {said}"
                         ) from e
                     send_to_confirm(og, sid, CRASHED)
@@ -7297,12 +7298,11 @@ def recovery(error: str, items: list[dict], code: str = "") -> str | None:
     return "crash" if code in CRASH_CODES or CRASHED_ERROR.search(error) else None
 
 
-def resume_advice(sid: str, when: str = "") -> str:
+def resume_advice(sid: str) -> str:
     """What a lead does with dead child ``sid``: resume it in place, with its context and
     half-done work, and only once that resume fails start a fresh run (#3360)."""
-    when = f" {when}" if when else ""
     return (
-        f"resume it in place{when}: `omnigent_agent.py relay --unarchive {sid} <message>`"
+        f"resume it in place: `omnigent_agent.py relay --unarchive {sid} <message>`"
         " (it keeps its history and worktree); start a fresh run only if that resume fails"
     )
 
