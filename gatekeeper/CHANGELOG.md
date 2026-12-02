@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.27 - 2026-12-02
+
+- `land --wait` on a base whose ruleset requires GitHub's merge queue is now `land` with no flag: it enqueues each PR, prints its queue position once and exits 0, and never sleeps or reads the queue again, so a waiting land no longer spends GraphQL quota; a later `land <pr>` still reads a removed entry (one comment, one enqueue, draft on the second red). The Mergify and local-queue waits are unchanged (#1287).
+
 ## 0.36.26 - 2026-12-02
 
 - No changes in this package; bumped in lockstep.

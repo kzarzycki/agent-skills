@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.27 - 2026-12-02
+
+- lead.md: on GitHub's merge queue `land <pr> --wait` returns once the PR is enqueued, like `land <pr>`; only the Mergify wait still waits on the queue (#1287).
+
 ## 0.36.26 - 2026-12-02
 
 - No changes in this package; bumped in lockstep.
