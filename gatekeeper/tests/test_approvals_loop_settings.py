@@ -369,6 +369,17 @@ def test_migrate_keeps_a_cloud_worker_none_reason_as_a_comment() -> None:
     assert approvals.loop_setting(migrated, "cloud_worker") == "none"
 
 
+def test_migrate_strips_a_bulleted_old_line_as_the_duplicate_check_reads_it() -> None:
+    text = "# Loop\n\n- Acceptance budget: 10, 90\nGate base: main\n- Gate base: main\n\nProse stays.\n"
+    migrated = approvals.loop_migrate(
+        text
+    )  # it read its own result back and was refused on the bullets left behind
+    assert "Acceptance budget:" not in migrated and "Gate base:" not in migrated
+    assert "Prose stays." in migrated
+    assert approvals.loop_setting(migrated, "acceptance.budget") == (10, 90)
+    assert approvals.loop_setting(migrated, "gate_base") == "main"
+
+
 def test_migrate_refuses_a_line_the_block_cannot_hold_naming_the_key() -> None:
     with pytest.raises(approvals.Refused, match="placement"):
         approvals.loop_migrate("# Loop\n\nPlacement: somewhere else\n")

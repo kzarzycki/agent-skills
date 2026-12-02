@@ -1263,7 +1263,9 @@ def loop_migrate(text: str) -> str:
     kept: list[str] = []
     for at, line in enumerate(lines):
         if any(
-            re.match(rf"^{re.escape(label)}:", line) for key in values for label in LOOP_LABELS[key]
+            re.match(rf"^[^\w\n]*{re.escape(label)}:", line)
+            for key in values
+            for label in LOOP_LABELS[key]
         ):
             if kept and not kept[-1].strip() and at + 1 < len(lines) and not lines[at + 1].strip():
                 lines[at + 1] = ""  # the blank line after it goes too: no gap is left behind
