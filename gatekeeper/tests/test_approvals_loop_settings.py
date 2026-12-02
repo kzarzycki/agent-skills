@@ -120,7 +120,7 @@ def test_acceptance_tests_in_the_block_is_the_command_brief_prints_for_each_spec
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     briefing["loop"] = POLICY_LOOP + "\n" + loop("acceptance:\n  tests: mise run acceptance\n")
-    briefing["body"] = "Closes #12.\n"
+    briefing["body"] = "Closes #12.\n\nSpec deviations: none\n"
     assert approvals.main(["brief", "7"]) == 0
     assert acceptance_lines(capsys) == ["- Acceptance tests: mise run acceptance 12"]
 
