@@ -1447,7 +1447,13 @@ MAX_LOAD_PER_CORE = float(os.environ.get("OMNIGENT_MAX_LOAD_PER_CORE") or 4)  # 
 MIN_AVAILABLE_MB = float(os.environ.get("OMNIGENT_MIN_AVAILABLE_MB") or 1536)
 # A cloud start's floor, whatever the host's row says: it adds only its bridge runner (~150 MB)
 # on the host, its work runs in the VM (#1671)
+# A host row's ``cloud_min_mb`` replaces it for that host (a 909 MB bridge host, #3413), unless the
+# variable is set, which is the operator's word on every host.
+# A host row's ``cloud_min_mb`` replaces it for that host (a 909 MB bridge host, #3413), unless the
+# variable is set, which is the operator's word on every host.
 CLOUD_MIN_AVAILABLE_MB = float(os.environ.get("OMNIGENT_CLOUD_MIN_AVAILABLE_MB") or 1200)
+CLOUD_MIN_SET = bool(os.environ.get("OMNIGENT_CLOUD_MIN_AVAILABLE_MB"))
+CLOUD_MIN_SET = bool(os.environ.get("OMNIGENT_CLOUD_MIN_AVAILABLE_MB"))
 # start waits this long for room, then fails; a queue runner sets it longer
 CAPACITY_WAIT_SECONDS = float(os.environ.get("OMNIGENT_CAPACITY_WAIT_SECONDS") or 600)
 # A running session whose newest history item is older than this is stuck. A long foreground
@@ -1457,7 +1463,7 @@ MEMINFO = Path("/proc/meminfo")
 PROC_STAT = Path("/proc/stat")
 # Each host's limits where its hardware or its job sets its own line, keyed by Omnigent host name:
 # ``min_mb`` available memory and ``max_load`` the 1-minute load average, absolute, not per core.
-# A missing field takes the default above; OMNIGENT_MIN_AVAILABLE_MB_<HOST> and
+# ``cloud_min_mb`` is the floor of a claude-cloud start there. A missing field takes the default above; OMNIGENT_MIN_AVAILABLE_MB_<HOST> and
 # OMNIGENT_MAX_LOAD_<HOST> (the name upper-cased, ``-`` as ``_``) override one row.
 HOST_LIMITS: dict[str, dict[str, float]] = {
     "cc-experiments": {"min_mb": 2500, "max_load": 40},  # it serves Omnigent and the managers
@@ -1469,6 +1475,8 @@ HOST_LIMITS: dict[str, dict[str, float]] = {
 # on I/O (about 350 MB each) and min_mb and max_load guard the box, so 12 running sessions fit (#3081).
 HOST_PREFIX_LIMITS: dict[str, dict[str, float]] = {
     "epic-": {"min_mb": 1500, "max_load": 6, "max_sessions": 12},
+    # Lightsail micro_3_0, 909 MB: one bridged session costs about 175 MB (#3413)
+    "bridge-": {"cloud_min_mb": 250},
 }
 FAR_READS = 3  # live sessions on another host tried for its load and memory, newest first
 
@@ -4568,10 +4576,12 @@ def host_row(name: str) -> dict[str, float]:
 
 def min_available_mb(name: str, cloud: bool = False) -> float:
     """The available memory a start on host ``name`` needs, the one place that decides it: a cloud
-    start's is ``CLOUD_MIN_AVAILABLE_MB`` on every host (#1671); a host start's is its row's
+    start's is ``OMNIGENT_CLOUD_MIN_AVAILABLE_MB`` when set, else its row's ``cloud_min_mb``, else
+    ``CLOUD_MIN_AVAILABLE_MB`` (#1671, #3413); a host start's is its row's
     ``min_mb`` under its OMNIGENT_MIN_AVAILABLE_MB_<HOST> override, else ``MIN_AVAILABLE_MB``."""
     if cloud:
-        return CLOUD_MIN_AVAILABLE_MB
+        row_mb = host_row(name).get("cloud_min_mb")
+        return CLOUD_MIN_AVAILABLE_MB if CLOUD_MIN_SET or row_mb is None else float(row_mb)
     key = re.sub(r"\W", "_", name.upper())
     min_mb = os.environ.get(f"OMNIGENT_MIN_AVAILABLE_MB_{key}") or host_row(name).get("min_mb")
     return MIN_AVAILABLE_MB if min_mb is None else float(min_mb)

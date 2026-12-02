@@ -400,7 +400,7 @@ none: the host `--host` names, else this one. A `claude-cloud` start is judged t
 alone (no `max_sessions` cap, and it isn't counted toward one), since its bridge is all that runs on the host and its work runs
 in the VM: its line reads `cloud start, cpu not judged, …`, and on another host only
 `/proc/meminfo` is read. Its memory floor is its own, `OMNIGENT_CLOUD_MIN_AVAILABLE_MB` (default
-1200), on every host, since the bridge adds about 150 MB: no row's `min_mb` and no
+1200), since the bridge adds about 150 MB, unless a host's row sets `cloud_min_mb` (a `bridge-` host, 909 MB, has 250) and the variable is unset: no row's `min_mb` and no
 `OMNIGENT_MIN_AVAILABLE_MB[_<HOST>]` applies to it. `capacity --cloud` judges a cloud start. They print `<host> over capacity, waiting: …` and fail after
 `OMNIGENT_CAPACITY_WAIT_SECONDS` (default 600), since sessions on an overloaded host time out and
 fail; a queue that would rather wait sets it longer. Another host's `/proc/meminfo`
