@@ -4662,21 +4662,53 @@ def test_the_gate_keys_are_ignored_with_one_line_each(capsys: pytest.CaptureFixt
     ],
     ids=["carry_over_main", "ci", "batch_queue"],
 )
-def test_a_policy_naming_a_removed_setting_is_refused_naming_it(
+def test_a_policy_naming_a_removed_setting_is_refused_naming_it_in_a_strict_read(
     section: str, setting: str, gone: str
 ) -> None:
-    """#654: the settings of the retired landing paths are refused, not read or ignored, so a project that still sets
-    one learns it is gone."""
-    with pytest.raises(approvals.Refused, match=f"loop.md's `{gone}` is gone \\(#654\\)"):
-        approvals.settings(add(LOOP, section, setting))
+    """#654: the settings of the retired landing paths are refused by `check setup`'s strict read of the working
+    tree, so a project that still sets one learns it is gone (#3428)."""
+    with pytest.raises(approvals.Gone, match=f"loop.md's `{gone}` is gone \\(#654\\)"):
+        approvals.settings(add(LOOP, section, setting), strict=True)
 
 
-def test_a_policy_with_opt_out_is_refused_naming_required() -> None:
-    """#3183: `loop.opt_out` is renamed `loop.required`, inverted, with no deprecation period."""
+@pytest.mark.parametrize(
+    ("section", "setting", "gone"),
+    [
+        ("carry_over_main", "except:\n  - mise.toml\n", "carry_over_main"),
+        ("loop", "ci: false\n", "loop.ci"),
+        ("loop", "batch_queue: true\n", "loop.batch_queue"),
+    ],
+    ids=["carry_over_main", "ci", "batch_queue"],
+)
+def test_a_policy_naming_a_removed_setting_reads_without_it_saying_so_once(
+    section: str,
+    setting: str,
+    gone: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#3428: the default read, every loop step's of the base, drops a removed key or skips a removed section with one
+    `ignored:` line per run, so a PR that deletes it runs under the meaning it lands with."""
+    monkeypatch.setattr(approvals, "DEPRECATED", set())
+    loop = add(LOOP, section, setting)
+    assert approvals.settings(loop) == approvals.settings(LOOP)
+    approvals.settings(loop)
+    err = capsys.readouterr().err.splitlines()
+    assert len(err) == 1 and err[0].startswith(f"ignored: loop.md's `{gone}` is gone (#654): "), err
+
+
+def test_a_policy_with_opt_out_is_refused_naming_required_in_a_strict_read(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#3183: `loop.opt_out` is renamed `loop.required`, inverted, with no deprecation period: `check setup` refuses
+    it in the working tree, and the base's copy reads as without it, the default `required: true` (#3428)."""
     with pytest.raises(
-        approvals.Refused, match=r"`loop.opt_out` is gone \(#3183\).*`required: false`"
+        approvals.Gone, match=r"`loop.opt_out` is gone \(#3183\).*`required: false`"
     ):
-        approvals.settings(add(LOOP, "loop", "opt_out: true\n"))
+        approvals.settings(add(LOOP, "loop", "opt_out: true\n"), strict=True)
+    monkeypatch.setattr(approvals, "DEPRECATED", set())
+    assert approvals.opted_out(add(LOOP, "loop", "opt_out: true\n")) is False
+    assert "ignored: loop.md's `loop.opt_out` is gone (#3183)" in capsys.readouterr().err
     assert approvals.opted_out(add(LOOP, "loop", "required: false\n")) is True
     assert approvals.opted_out(add(LOOP, "loop", "required: true\n")) is False
     assert approvals.opted_out(LOOP) is False  # the default holds a PR with no loop trail
@@ -4753,13 +4785,18 @@ def test_a_pr_commit_between_two_clean_merges_carries_nothing(
     )
 
 
-def test_a_policy_with_a_removed_setting_stops_affected_tests(
-    monkeypatch: pytest.MonkeyPatch,
+def test_a_policy_with_a_removed_setting_keeps_its_run_budget(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The unreadable-policy fallback of the run's budget never reads past a removed setting."""
-    monkeypatch.setattr(approvals, "project", lambda: (None, add(LOOP, "loop", "ci: false\n")))
-    with pytest.raises(approvals.Refused, match="is gone"):
-        approvals.run_budget()
+    """#3428: the run's budget reads past a removed setting, as every policy read does, so the policy's own
+    `timeouts.run` holds rather than the unreadable-policy default."""
+    monkeypatch.setattr(approvals, "DEPRECATED", set())
+    loop = add(add(LOOP, "loop", "ci: false\n"), "timeouts", "test: 60s\nrun: 90m\n")
+    monkeypatch.setattr(approvals, "project", lambda: (None, loop))
+    assert approvals.run_budget() == 5400
+    err = capsys.readouterr().err
+    assert "ignored: loop.md's `loop.ci` is gone (#654)" in err
+    assert "can't be read" not in err
 
 
 def test_the_engineering_loop_skill_names_no_retired_landing_path() -> None:

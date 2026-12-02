@@ -189,7 +189,7 @@ def test_check_setup_names_a_missing_field_with_github_s_steps_and_exits_0(
     monkeypatch.setattr(approvals, "setup_problems", lambda _root: [])
     monkeypatch.setattr(approvals, "project", lambda: (None, ""))
     monkeypatch.setattr(approvals, "mergify_drift", lambda *_a, **_k: None)
-    monkeypatch.setattr(approvals, "tree_policy", lambda _root: "")
+    monkeypatch.setattr(approvals, "tree_policy", lambda _root, **_k: "")
     monkeypatch.setattr(approvals, "rest_has_issue_field", lambda name: False)
     monkeypatch.setattr(
         approvals, "record_session_field", lambda _root: []
@@ -343,7 +343,7 @@ def test_check_setup_finds_the_field_and_writes_its_id_to_the_policy(
     monkeypatch.setattr(approvals, "setup_problems", lambda _root: [])
     monkeypatch.setattr(approvals, "project", lambda: (None, approvals.Policy(policy.read_text())))
     monkeypatch.setattr(approvals, "mergify_drift", lambda *_a, **_k: None)
-    monkeypatch.setattr(approvals, "tree_policy", lambda _root: "")
+    monkeypatch.setattr(approvals, "tree_policy", lambda _root, **_k: "")
     monkeypatch.setattr(approvals, "rest_has_issue_field", lambda name: True)
     monkeypatch.setattr(approvals, "issue_field_database_id", lambda name: 42)  # GraphQL answers
     monkeypatch.setattr(

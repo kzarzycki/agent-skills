@@ -181,14 +181,18 @@ def test_no_needs_matches_every_place_and_reads_no_config(config: Any) -> None:
     lands(policy(""))
 
 
-def test_land_where_is_gone_and_points_to_land_needs() -> None:
+def test_land_where_is_gone_and_points_to_land_needs(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     for place in ("host", "cloud", "claude-cloud", "both"):
         with pytest.raises(approvals.Gone, match="`land.where` is gone \\(#3133\\).*`land.needs`"):
-            approvals.settings(
-                policy(None, f"land:\n  where: {place}\n").replace(
-                    "land:\n  where", "land:\n  where", 1
-                )
-            )
+            approvals.settings(policy(None, f"land:\n  where: {place}\n"), strict=True)
+        # the base's copy, every loop step's read, drops it saying so once per run (#3428)
+        monkeypatch.setattr(approvals, "DEPRECATED", set())
+        assert "where" not in approvals.settings(policy(None, f"land:\n  where: {place}\n")).get(
+            "land", {}
+        )
+        assert "`land.where` is gone (#3133)" in capsys.readouterr().err
     assert not hasattr(approvals, "LAND_WHERE") and not hasattr(approvals, "PLACES")
     assert "where" not in approvals.SCHEMA["land"]
 

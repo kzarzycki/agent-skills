@@ -359,11 +359,13 @@ class Choice(tuple):
     name, mapped to the name it stands for)."""
 
     aliases: dict[str, str]  # set where a setting has some; read through getattr
-    removed: dict[str, str]  # a name that is gone, with what to write instead; read through getattr
+    # a name that is gone, with the name it reads as and what to write instead; read through getattr
+    removed: dict[str, tuple[str, str]]
 
 
-def removing(kind: Choice, **gone_names: str) -> Choice:
-    """`kind` refusing each of `gone_names` with the text it maps to, instead of the plain list of what is allowed."""
+def removing(kind: Choice, **gone_names: tuple[str, str]) -> Choice:
+    """`kind` reading each of `gone_names` as the name it maps to, with one `ignored:` line saying the text beside it,
+    and refusing it with that text in a strict read (typed), instead of the plain list of what is allowed."""
     kind.removed = gone_names
     return kind
 
@@ -456,8 +458,8 @@ SCHEMA: dict[str, dict[str, Any]] = {
     "verifier": {"same_family": Choice(SAME_FAMILY_LIMITS)},
     "levels": {
         level: {
-            "spec": removing(Choice(SPEC_ACTIONS), owner=OWNER_RENAMED),
-            "merge": removing(Choice(MERGE_ACTIONS), owner=OWNER_RENAMED),
+            "spec": removing(Choice(SPEC_ACTIONS), owner=("approval", OWNER_RENAMED)),
+            "merge": removing(Choice(MERGE_ACTIONS), owner=("approval", OWNER_RENAMED)),
             "rerun": bool,
         }
         for level in LEVELS
@@ -649,11 +651,20 @@ def unknown(file: str, where: str, key: str, known: Any, kind: str = "setting") 
         )
 
 
-def typed(section: dict[str, Any], schema: Any, name: str, file: str = "loop.md") -> dict[str, Any]:
+def typed(
+    section: dict[str, Any],
+    schema: Any,
+    name: str,
+    file: str = "loop.md",
+    *,
+    strict: bool = False,
+) -> dict[str, Any]:
     """A section's values checked against its schema (a map of keys, or one type for any key), refusing one that
     doesn't match it and naming the key, so a mistyped setting is never read as a rule nobody wrote. Types match
     exactly, which also refuses what YAML 1.1 reads as another type where a name was meant (`no` as false, `1.10` as
-    a float), naming the key, since such a value is never the name written."""
+    a float), naming the key, since such a value is never the name written. A removed value (`removing`) reads as its
+    replacement with one `ignored:` line per run, and is refused (Gone) only in a `strict` read, `check setup`'s of
+    the working tree (#3428)."""
     for key, value in list(section.items()):
         path = f"{name}.{key}" if name else key
         where = f"`{path}`"
@@ -674,7 +685,7 @@ def typed(section: dict[str, Any], schema: Any, name: str, file: str = "loop.md"
                     f"{file}'s {where} must be a list of sections each holding `{'`, `'.join(kind)}`"
                 )
             for row in value:
-                typed(row, kind, path, file)
+                typed(row, kind, path, file, strict=strict)
             for unique in kind.unique:
                 seen = [row[unique] for row in value]
                 if twice := sorted({v for v in seen if seen.count(v) > 1}):
@@ -682,11 +693,11 @@ def typed(section: dict[str, Any], schema: Any, name: str, file: str = "loop.md"
         elif isinstance(kind, dict):  # a section within the section, such as `loop.head_proof`
             if not isinstance(value, dict):
                 raise Refused(f"{file}'s {where} must be a section holding `{'`, `'.join(kind)}`")
-            typed(value, kind, path, file)
+            typed(value, kind, path, file, strict=strict)
         elif isinstance(kind, Either):  # one of several kinds, such as `loop settings`' `placement`
             for alternative in kind:
                 try:
-                    typed({key: value}, {key: alternative}, name, file)
+                    typed({key: value}, {key: alternative}, name, file, strict=strict)
                     break
                 except Refused:
                     continue
@@ -694,9 +705,14 @@ def typed(section: dict[str, Any], schema: Any, name: str, file: str = "loop.md"
                 raise Refused(f"{file}'s {where} must be {kind.says}, not {value!r}")
         elif isinstance(kind, Choice):
             if isinstance(value, str) and value in getattr(kind, "removed", {}):
-                raise Refused(
-                    f"{file}'s {where} is `{value}`, which is gone (#3181): {kind.removed[value]}"
-                )
+                instead, why = kind.removed[value]
+                said = f"{file}'s {where} is `{value}`, which is gone (#3181): {why}"
+                if strict:
+                    raise Gone(said)
+                if (marker := f"gone {file} {path}={value}") not in DEPRECATED:
+                    DEPRECATED.add(marker)
+                    print(f"ignored: {said}; read as `{instead}`", file=sys.stderr)
+                section[key] = value = instead
             if not (
                 isinstance(value, str) and (value in kind or value in getattr(kind, "aliases", {}))
             ):
@@ -756,18 +772,22 @@ def typed(section: dict[str, Any], schema: Any, name: str, file: str = "loop.md"
     return section
 
 
-def settings(loop: str | None) -> dict[str, Any]:
+def settings(loop: str | None, *, strict: bool = False) -> dict[str, Any]:
     """The policy's block (gatekeeper.md's `## Policy`, a Policy, else loop.md's `## Settings`), checked against
     SCHEMA: `loop`'s keys at the top level, every other section under its name and `bot` a list of `{login, paths}`;
     {} without either file, which has no rules. A file without the block is refused rather than read as one without
-    rules, since a project still on the line form would otherwise lose its risk rules unnoticed."""
+    rules, since a project still on the line form would otherwise lose its risk rules unnoticed. A removed key or
+    section (GONE) or value (`removing`) is dropped or read as its replacement, with one `ignored:` line per run,
+    since every loop step reads the base's copy, which a PR that bumps the pack and deletes the key can't yet change;
+    a `strict` read, `check setup`'s of the working tree, refuses it (Gone), naming it (#3428)."""
     if loop is None:
         return {}
     file = source(loop)
     data: dict[str, Any] = {}
     parsed = block(loop, file, "Policy" if isinstance(loop, Policy) else "Settings")
     for name, section in sections(parsed, file).items():
-        gone(section, name, file)
+        if (section := gone(section, name, file, strict=strict)) is None:
+            continue  # a whole section that is gone, such as `carry_over_main`
         if name == "bot":
             for login, bot in section.items():
                 where = f"bot.{login}"
@@ -780,12 +800,16 @@ def settings(loop: str | None) -> dict[str, Any]:
                 if "paths" not in bot:
                     raise Refused(f"{file}'s `{where}` lacks `paths`")
                 data.setdefault("bot", []).append(
-                    {"login": login, **typed(bot, SCHEMA["bot"], where, file)}
+                    {"login": login, **typed(bot, SCHEMA["bot"], where, file, strict=strict)}
                 )
         elif name == "loop":
-            data.update(typed(ignored(section, name, file), SCHEMA["loop"], name, file))
+            data.update(
+                typed(ignored(section, name, file), SCHEMA["loop"], name, file, strict=strict)
+            )
         elif name in SCHEMA:
-            data[name] = typed(ignored(section, name, file), SCHEMA[name], name, file)
+            data[name] = typed(
+                ignored(section, name, file), SCHEMA[name], name, file, strict=strict
+            )
             if name == "land" and "needs" in data[name]:
                 data[name]["needs"] = parse_tags(
                     data[name]["needs"], f"{file}'s `land.needs`", noun="capability tag"
@@ -839,7 +863,9 @@ IGNORED = {
 }
 
 
-# settings and sections a policy may no longer set (#654): refused, each naming the key and saying it is gone, since a
+# settings and sections a policy may no longer set (#654): each named once per run on stderr as gone, with what replaced
+# it, and dropped, since every loop step reads the base's policy, which a PR that bumps the pack and deletes the key
+# can't yet change (#3428); `check setup` refuses one in the working tree's policy, the copy a change writes, since a
 # policy that still names one expects a path (a project's own queue, a verdict carried by a glob list, a repo with no
 # CI) the pack no longer has
 APPROVERS_WHY = (
@@ -880,12 +906,24 @@ GONE_ISSUES = {
 }
 
 
-def gone(section: Any, name: str, file: str) -> None:
-    """Refuse a section or key of GONE, naming it and saying what replaced it."""
+def gone(section: Any, name: str, file: str, *, strict: bool = False) -> Any:
+    """`section` without the keys of GONE, each said in one `ignored:` line on stderr once per run, naming it and
+    what replaced it; None for a section that is gone whole, which the caller skips. A `strict` read refuses the
+    first one instead (Gone), naming it the same way."""
     for key, why in GONE.get(name, {}).items():
         if key == "" or (isinstance(section, dict) and key in section):
             issue = GONE_ISSUES.get((name, key), 654)
-            raise Gone(f"{file}'s `{name}{'.' + key if key else ''}` is gone (#{issue}): {why}")
+            said = f"{name}{'.' + key if key else ''}"
+            text = f"{file}'s `{said}` is gone (#{issue}): {why}"
+            if strict:
+                raise Gone(text)
+            if (marker := f"gone {file} {said}") not in DEPRECATED:
+                DEPRECATED.add(marker)
+                print(f"ignored: {text}", file=sys.stderr)
+            if key == "":
+                return None
+            section = {k: v for k, v in section.items() if k != key}
+    return section
 
 
 def ignored(section: dict[str, Any], name: str, file: str) -> dict[str, Any]:
@@ -6197,7 +6235,8 @@ class MachineFault(Refused):
 
 
 class Gone(Refused):
-    """A policy names a setting the pack no longer has: no fallback reads past it."""
+    """A strict read of a policy (`check setup`'s of the working tree) names a setting the pack no longer has; every
+    other read drops it with an `ignored:` line (settings)."""
 
 
 class Drifted(Refused):
@@ -6651,10 +6690,11 @@ def differs(path: str, head: str, ref: str, tip: str) -> None:
     )
 
 
-def chosen(loop: str | None, policy: str | None) -> str | None:
+def chosen(loop: str | None, policy: str | None, *, strict: bool = False) -> str | None:
     """The policy of a loop.md and a gatekeeper.md's texts, None for one missing (project): gatekeeper.md's (a Policy),
     else loop.md's `## Settings` block, read with a deprecation line; both holding one is refused, since two sources of
-    the bar would drift. Settings off their schema are refused here."""
+    the bar would drift. Settings off their schema are refused here, and a removed one too in a `strict` read
+    (settings)."""
     if policy is not None:
         if loop is not None and SETTINGS.search(section(loop, "Settings")):
             raise Refused(
@@ -6663,7 +6703,7 @@ def chosen(loop: str | None, policy: str | None) -> str | None:
         loop = Policy(policy)
     elif loop is not None:
         moved()
-    settings(loop)
+    settings(loop, strict=strict)
     return loop
 
 
@@ -7059,8 +7099,11 @@ AUTO_MERGE_OFF = (
 
 def setup() -> int:
     """`check setup`, the gate a consumer runs on a pack upgrade: reads the policy as the loop steps do
-    (project(): refused when it is the bullet form or off its schema), then the repo's own invocations
-    (setup_problems). Exit 0 when every loop step would start, else 1 with one line per problem."""
+    (project(): refused when it is the bullet form or off its schema; a removed key there is only an `ignored:` line),
+    then the working tree's own policy strictly, refusing a removed key or value there, since that is the copy a pack
+    bump edits and CI lints, whatever the base still sets (#3428), then the repo's own invocations (setup_problems).
+    Exit 0 when every loop step would start and the tree's policy sets nothing removed, else 1 with one line per
+    problem."""
     root = toplevel()
     problems: list[str] = []
     policy_lines: list[str] = []
@@ -7069,6 +7112,13 @@ def setup() -> int:
     except Refused as refusal:
         problems.append(str(refusal))
         policy_lines.append(str(refusal))
+    try:
+        tree_policy(root, strict=True)
+    except Gone as refusal:
+        problems.append(str(refusal))
+        policy_lines.append(str(refusal))
+    except Refused:
+        pass  # off its schema in the tree: the loop steps read the base's, listed above
     others = setup_problems(root)
     problems += others
     try:
@@ -7660,12 +7710,12 @@ def mergify_drift(root: Path, loop: str | None, whole: bool = True) -> str | Non
     return None
 
 
-def tree_policy(root: Path) -> str | None:
+def tree_policy(root: Path, *, strict: bool = False) -> str | None:
     """The working tree's own policy, chosen as project() chooses the base's: what this checkout's own config files
     (`.mergify.yml`, a rendered workflow) must agree with, so a PR that changes `timeouts` and the file together is in
-    step."""
+    step. `strict` refuses a removed key or value (Gone), as `check setup` reads it."""
     found = [read(root / path) if (root / path).exists() else None for path in (LOOP, POLICY)]
-    return chosen(*found)
+    return chosen(*found, strict=strict)
 
 
 WORKFLOWS = Path(".github/workflows")
@@ -12731,8 +12781,6 @@ def run_budget() -> int:
     so, since `affected-tests` ran before it read any policy and a project without the block must keep running it."""
     try:
         return timeouts(project()[1])["run"]
-    except Gone:
-        raise
     except Refused as refusal:
         fallback = timeouts(None)["run"]
         print(
