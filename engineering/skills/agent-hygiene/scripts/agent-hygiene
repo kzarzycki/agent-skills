@@ -24,7 +24,8 @@ Steps, each skipped when in use:
   supervisors   `omnigent-supervise-*` systemd user units that are not active, or restarted over 3 times in the last hour (a
                 `Restart=always` loop): named with their last journal line to the chief of staff, once per unit and state
   temp          directories this user owns directly under /var/tmp and $TMPDIR (default /tmp) that no process has open and
-                nothing in changed for over 3 days, with their size; a held-open or other user's one is kept and named
+                nothing in changed for over 3 days (24 h for a test run's prefixed scratch, as agent-task-bin-), with
+                their size; a held-open or other user's one is kept and named; macOS's com.apple.* are skipped silently
   caches        each tool's own command (uv, pnpm, npm, go, pre-commit, brew, and docker's
                 build cache unused for 24 h)
   sessions      once a day, Omnigent sessions idle over a day, archived through omnigent-agents' finish_delivered
@@ -714,6 +715,13 @@ def environments(run, found, idle_days, procs):
 
 
 TEMP_IDLE_DAYS = 3  # a scratch directory nothing changed in for longer than this is a straggler
+TEST_IDLE_HOURS = 24  # ... and one a test run made (a known prefix below), after this many hours
+# what the account's own test runs and helpers leave under $TMPDIR (#3418); `tmp.` is a bare `mktemp -d` on macOS
+TEST_PREFIXES = (
+    'agent-task-bin-', 'project-template-test-', 'gate-slot-test-', 'agent-sync-home-', 'engineering-fixture-',
+    'code-mode-check-', 'playwright-artifacts-', 'cloud-verifier-', 'terraform-task-bin-', 'tmp.', 'TemporaryDirectory.',
+)
+OS_OWNED_PREFIX = 'com.apple.'  # macOS's own folders: protected, never ours to sweep, so not even named
 
 
 def temp_roots():
@@ -739,10 +747,12 @@ def tree_state(path):
     return newest, size
 
 
-def temp_dirs(run, procs, roots=None, idle_days=TEMP_IDLE_DAYS):
+def temp_dirs(run, procs, roots=None, idle_days=TEMP_IDLE_DAYS, test_idle_hours=TEST_IDLE_HOURS):
     """Directories this user owns directly under the temp folders that no process holds and nothing changed in for more
-    than idle_days: removed, each with its size. Kept and named: one a process holds, another user's."""
-    cutoff = time.time() - idle_days * 86400
+    than idle_days (test_idle_hours for one named by a TEST_PREFIXES prefix): removed, each with its size. Kept and
+    named: one a process holds, another user's. com.apple.* folders are skipped without a word."""
+    now = time.time()
+    cutoff, test_cutoff = now - idle_days * 86400, now - test_idle_hours * 3600
     for root in temp_roots() if roots is None else roots:
         try:
             entries = sorted(root.iterdir())
@@ -753,15 +763,15 @@ def temp_dirs(run, procs, roots=None, idle_days=TEMP_IDLE_DAYS):
                 info = path.lstat()
             except OSError:
                 continue
-            if path.is_symlink() or not path.is_dir():
-                continue  # files, and links to elsewhere, are not swept
+            if path.is_symlink() or not path.is_dir() or path.name.startswith(OS_OWNED_PREFIX):
+                continue  # files, links to elsewhere and the OS's own folders are not swept
             if info.st_uid != os.getuid():
                 run.say(f'skip tmp {path}: owned by another user')
                 continue
             newest, size = tree_state(path)
             if why := in_use(path, procs):
                 run.say(f'skip tmp {path}: {why}')
-            elif newest > cutoff:
+            elif newest > (test_cutoff if path.name.startswith(TEST_PREFIXES) else cutoff):
                 continue  # fresh: neither reported nor removed
             elif run.dry:
                 run.say(f'would remove tmp {path}: {size / GB:.2f} GB')

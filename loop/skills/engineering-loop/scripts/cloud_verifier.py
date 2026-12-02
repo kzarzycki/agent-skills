@@ -1159,6 +1159,10 @@ class PassEvent:
         self.write(self.state, self.url, self.question)
 
 
+# scratch folders a pass made under the temp folder, removed when `verify` ends
+SCRATCH: list[Path] = []
+
+
 def verify(
     pr: int,
     brief_file: Path,
@@ -1173,6 +1177,8 @@ def verify(
         return review(pr, brief_file, model, effort, harness, requested, event)
     finally:
         event.finish()
+        while SCRATCH:  # the final-message folder `review` made: nothing reads it after the pass
+            shutil.rmtree(SCRATCH.pop(), ignore_errors=True)
 
 
 def review(
@@ -1203,7 +1209,8 @@ def review(
         ensure_gemini()
     report = report_path(brief)
     question = report.with_name(report.name + ".question") if report else None
-    final = Path(tempfile.mkdtemp(prefix="cloud-verifier-")) / "final.md"
+    SCRATCH.append(Path(tempfile.mkdtemp(prefix="cloud-verifier-")))
+    final = SCRATCH[-1] / "final.md"
     if dirty := uncommitted(report):
         raise Refused(
             f"the tree has uncommitted changes, and a verifier reviews a pushed head only:\n{dirty[:600]}"

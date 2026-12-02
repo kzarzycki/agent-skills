@@ -20,13 +20,14 @@ step() {  # step <name> <command...>: run it, log its seconds and exit code
 # leading path parts. mise resolves a github: or aqua: release, and core:python's build list, through
 # mise-versions.jdx.dev and then api.github.com, which the proxy refuses: so a tool mise can't look up is fetched.
 fetch() {
-  local a="${1##*/}" d; d=$(mktemp -d)
-  curl -fsSL -o "$d/$a" "$1" && curl -fsSL -o "$d/sums" "$2" \
-    && (cd "$d" && grep " \*\?$a\$" sums | sha256sum -c -) || return 1
+  local a="${1##*/}" d rc; d=$(mktemp -d)
+  { curl -fsSL -o "$d/$a" "$1" && curl -fsSL -o "$d/sums" "$2" \
+    && (cd "$d" && grep " \*\?$a\$" sums | sha256sum -c -); } || { rm -rf "$d"; return 1; }
   case "$a" in
     *.tar.gz) mkdir -p "$3" && tar -xzf "$d/$a" -C "$3" --strip-components="${4:-0}" ;;
     *) mkdir -p "${3%/*}" && cp "$d/$a" "$3" && chmod 755 "$3" ;;
   esac
+  rc=$?; rm -rf "$d"; return $rc
 }
 
 pin() { mise current "$1"; }  # the version mise.toml pins
