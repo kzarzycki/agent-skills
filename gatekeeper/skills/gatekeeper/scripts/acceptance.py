@@ -7,6 +7,7 @@
 
     uv run scripts/acceptance.py <issue>
     uv run scripts/acceptance.py --all
+    uv run scripts/acceptance.py <issue> --live
 
 The fallback for a project whose `docs/agents/loop.md` has no `Acceptance tests: <command>` line
 (SKILL.md, Acceptance checks). It runs the checks in `acceptance/<issue>/` at the repo root (the top
@@ -23,9 +24,10 @@ it is seen. A subfolder (fixtures) is not read. Each check's own output passes t
     FAIL acceptance/7/02-broken.sh (2.3s)
     SKIP acceptance/7/README.md (docs)
 
-A check whose first lines say `# acceptance: live` needs a live environment (a cloud session, a server), and one that
-says `# acceptance: skip <issue link>` is known red with its issue linked; `--all` skips either with a
-`SKIP` line naming the reason; run by its issue number it runs as any other.
+A check whose first lines say `# acceptance: live` needs a live environment (a cloud session, a server): both `--all`
+and a run by issue number skip it with a `SKIP` line unless `--live` asks for it. One that says
+`# acceptance: skip <issue link>` is known red with its issue linked: `--all` skips it with a `SKIP` line naming
+the reason; run by its issue number it runs as any other.
 
 A file that cannot be started (no shebang, say) is a FAIL with the reason. `--all` runs every
 `acceptance/*/` folder in issue order, for the nightly. The last line is the total:
@@ -127,11 +129,12 @@ def files(folder: Path) -> list[Path]:
 MARKER = re.compile(r"^#\s*acceptance:\s*(live|skip)\b[ \t]*(\S*)", re.IGNORECASE | re.MULTILINE)
 
 
-def skipped(check: Path) -> str | None:
-    """Why `--all` skips `check`, from the marker in its first lines, else None. `# acceptance: live`: it needs a live
-    environment (a cloud session, a server) that a scheduled run has not. `# acceptance: skip <issue link>`: it is
-    known red and its issue is linked (a known-red check is skipped with its issue, never removed). Run by its issue
-    number, a marked check runs as any other."""
+def skipped(check: Path, everything: bool, live: bool = False) -> str | None:
+    """Why this run skips `check`, from the marker in its first lines, else None. `# acceptance: live`: it needs a live
+    environment (a cloud session, a server) that a scheduled run, or a run before its change merges, has not: skipped
+    in every run unless `live` (`--live`) asks for it. `# acceptance: skip <issue link>`: it is known red and its
+    issue is linked (a known-red check is skipped with its issue, never removed); only `--all` (`everything`) skips
+    it, and run by its issue number it runs as any other."""
     try:
         found = MARKER.search(check.read_text(errors="replace")[:1000])
     except OSError:
@@ -139,9 +142,9 @@ def skipped(check: Path) -> str | None:
     if not found:
         return None
     if found[1].lower() == "live":
-        return "needs a live environment"
+        return None if live else "needs a live environment, run it with --live"
     # a `skip` with no issue linked is not honoured: the check runs, so a known-red check is never hidden
-    return f"known red, tracked in {found[2]}" if found[2] else None
+    return f"known red, tracked in {found[2]}" if everything and found[2] else None
 
 
 def unlinked(check: Path) -> bool:
@@ -184,6 +187,11 @@ def main(argv: list[str] | None = None) -> int:
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("issue", nargs="?", help="the spec's issue number")
     target.add_argument("--all", action="store_true", help="every acceptance/*/ folder")
+    parser.add_argument(
+        "--live",
+        action="store_true",
+        help="also run the `# acceptance: live` checks, which need a live environment",
+    )
     args = parser.parse_args(argv)
 
     root = repo_root()
@@ -230,17 +238,18 @@ def main(argv: list[str] | None = None) -> int:
         if not found:
             empty.append(folder)
             print(f"NONE {folder.relative_to(root).as_posix()}/ (no check to run)", flush=True)
-        if args.all:
-            for check in (c for c in found if skipped(c)):
-                print(f"SKIP {check.relative_to(root).as_posix()} ({skipped(check)})", flush=True)
+        for check in found:
+            if reason := skipped(check, args.all, args.live):
+                print(f"SKIP {check.relative_to(root).as_posix()} ({reason})", flush=True)
                 skips += 1
+        if args.all:
             for check in (c for c in found if unlinked(c)):
                 print(
                     f"NOTE {check.relative_to(root).as_posix()}: `# acceptance: skip` names no issue link,"
                     " so the marker is ignored and the check runs",
                     flush=True,
                 )
-            found = [c for c in found if not skipped(c)]
+        found = [c for c in found if not skipped(c, args.all, args.live)]
         for check in found:
             if run(check, root):
                 passed += 1
