@@ -238,7 +238,7 @@ it does, and what happens when it is off.
 
 The other keys of the block, by section (each is described in this file, under its own heading or in the table that names it; off, the key's default holds):
 
-- `loop.` `cap`, `local_ci_env`, `gate_steps`, `machine_exit`, `forge_remote`, `short_seconds`, `pre_land`, `head_proof`, `pack_staleness`, `stalled_after_hours`, `rerun_pusher`, `session_field_id`
+- `loop.` `cap`, `local_ci_env`, `gate_exclude_hosts`, `gate_steps`, `machine_exit`, `forge_remote`, `short_seconds`, `pre_land`, `head_proof`, `pack_staleness`, `stalled_after_hours`, `rerun_pusher`, `session_field_id`
 - `mutate.` `inconclusive_exit`
 - `practice.` `intent`, `spec`, `plan`, `build`, `review`, `land`
 - `risk.` `always`, `labels`, `paths`, `verifier`, `critical_paths`, `merge_paths`
