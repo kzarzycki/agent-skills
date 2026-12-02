@@ -9,7 +9,7 @@ owner's private infrastructure repo and linked from #945; this table holds the p
 | CI runs, re-runs, results | GitHub Actions runs per head; `loop_metrics.py` sums runner minutes per PR | none on the pack side; per-PR time buckets are the stack's poller |
 | PR opened, ready, merge go, merged | PR timeline; `approvals.py` records and `Landed` comment | the poller joins them (stack) |
 | Gate runs | gate records under `.git/approvals/`, `local-ci` status on the head | the poller reads the status (stack) |
-| Verifier passes and fix rounds | verdict reviews on the PR (`Verifier ... pass <n>`) | none on the pack side |
+| Verifier passes and fix rounds | verdict reviews on the PR (`Verifier ... pass <n>`); `verifier_metrics.py` counts passes per landed PR, finding resolutions and reverts after a satisfied verdict per verifier family and tier (#1252) | the replay set of past bad changes (#1252) |
 | Merge queue, evictions | `land` comments, queue batch PRs (`mergify/merge-queue/`) | the poller (stack) |
 | After merge: post-merge checks, nightly run, deploy or restart, sign-off | main's push run and the nightly run on GitHub; the `Landed` comment and the issue's `Sign-off` state | the poller joins them to the PR (stack); a project with none shows `unknown`, never 0 |
 | Merges of main into the branch | PR timeline commits | the poller (stack) |
