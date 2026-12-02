@@ -66,6 +66,38 @@ def typed(text: str = "can you look at this") -> dict:
     }
 
 
+def said(text: str, n: int, **mark: object) -> dict:
+    """A user message as the server stores it (#3338): a scheduled prompt, a brief, a plugin's notice and the owner's
+    typed words all look like this, with the owner's ``created_by`` and no mark of where they came from."""
+    return {
+        "id": f"u{n}",
+        "response_id": f"resp_{n}",
+        "type": "message",
+        "status": "completed",
+        "created_at": NOW - 2 * DAY + n,
+        "role": "user",
+        "created_by": "owner@example.com",
+        "content": [{"type": "input_text", "text": text}],
+        **mark,
+    }
+
+
+START = {"id": "r0", "type": "resource_event", "event_type": "session.resource.created"}
+REPLY = {"id": "a1", "type": "message", "role": "assistant", "content": [{"text": "done"}]}
+TASK = "Daily hygiene of the example repo. Change nothing outside what each step names.\n\n1. Branches."
+SCHEDULED = {  # the labels the server sets on a scheduled task's run
+    "omnigent.scheduled_task_origin": "task1",
+    "omnigent.scheduled_task_run": "run2",
+    "omnigent.scheduled_task_initial_run": "run1",
+}
+VERIFY = "Review PR https://github.com/example/repo/pull/12 (issue #11) as an independent verifier."
+NOTICE = "The self-compact plugin sent a message:\nContext is 75% full and this looks like the end of a task."
+KID_TALKED = [
+    said(VERIFY, 0),
+    typed(),
+]  # a sub-agent opens on its parent's brief; the owner typed after it
+
+
 def run(og: Swept, **kw: object) -> tuple[list[str], list[dict], bool]:
     return omnigent_agent.sweep(og, now=NOW, **kw)
 
@@ -152,9 +184,45 @@ def test_a_session_the_owner_talked_to_is_never_archived_and_goes_on_the_card(og
     assert "talked t-talked: kept (the owner talked to it: on the owner card)" in lines
 
 
+def test_a_scheduled_run_is_no_owner_talk(og: Swept) -> None:
+    """#3338: the run's prompt, once per run in a session a schedule continues, is the schedule's, not the owner's."""
+    og.labels[og.add("run", history=[START, said(TASK, 1), REPLY])] = SCHEDULED
+    og.labels[og.add("continued", history=[START, said(TASK, 1), REPLY, said(TASK, 2)])] = SCHEDULED
+    _, talked, _ = run(og)
+    assert talked == [] and sorted(og.archived) == ["continued", "run"]
+
+
+def test_an_agent_started_session_is_no_owner_talk(og: Swept) -> None:
+    """#3338: a sub-agent's or another session's brief opens it, and a plugin's notice is no one's typing."""
+    og.add("lead", idle_hours=2)
+    og.add("verifier", parent_session_id="lead", history=[START, said(VERIFY, 1), REPLY])
+    og.add("worker", history=[START, said("Fix the queue duty scope.", 1), REPLY, said(NOTICE, 2)])
+    og.labels["worker"] = {"omnigent.created_by_session_id": "lead"}
+    _, talked, _ = run(og)
+    assert talked == [] and sorted(og.archived) == ["verifier", "worker"]
+
+
+def test_the_owner_typing_counts_however_the_session_started(og: Swept) -> None:
+    """#3338: only the opening brief or a repeat of the run's prompt is left out, never what the owner typed after."""
+    og.add("plain", history=[START, said("what plans does the vendor offer?", 1), REPLY])
+    og.labels[og.add("run", history=[START, said(TASK, 1), REPLY, said("why that one?", 2)])] = (
+        SCHEDULED
+    )
+    og.add("lead", idle_hours=2)
+    og.add(
+        "kid", parent_session_id="lead", history=[START, said(VERIFY, 1), REPLY, said("stop", 2)]
+    )
+    og.add("worker", history=[START, said("Fix the scope.", 1), REPLY, said("also #13", 2)])
+    og.labels["worker"] = {"omnigent.created_by_session_id": "lead"}
+    _, talked, _ = run(og)
+    assert (
+        sorted(t["id"] for t in talked) == ["kid", "plain", "run", "worker"] and og.archived == []
+    )
+
+
 def test_a_talked_to_child_is_not_finished_with_its_parent(og: Swept) -> None:
     og.add("parent")
-    og.add("kid", parent_session_id="parent", history=[typed()])
+    og.add("kid", parent_session_id="parent", history=KID_TALKED)
     og.add("other-kid", parent_session_id="parent", idle_hours=1)  # not idle itself: stays open
     _, talked, _ = run(og)
     assert [t["id"] for t in talked] == ["kid"]
@@ -207,7 +275,7 @@ def test_the_command_prints_lines_then_the_card(
 def test_a_parents_finish_spares_its_kept_talked_and_busy_children(og: Swept) -> None:
     """The cascade never takes a child a keep rule holds, idle or not (verifier F1)."""
     og.add("parent")
-    og.add("talked_kid", parent_session_id="parent", idle_hours=2, history=[typed()])
+    og.add("talked_kid", parent_session_id="parent", idle_hours=2, history=KID_TALKED)
     og.add("listed_kid", parent_session_id="parent", idle_hours=2)
     og.add("plain_kid", parent_session_id="parent", idle_hours=2)
     og.add("idle_kid", parent_session_id="parent")
@@ -225,7 +293,7 @@ def test_a_session_idle_exactly_a_day_is_not_yet_swept(og: Swept) -> None:
 
 def test_an_idle_owner_talked_child_goes_on_the_card_when_its_parent_is_archived(og: Swept) -> None:
     og.add("parent")
-    og.add("talked_kid", parent_session_id="parent", history=[typed()])
+    og.add("talked_kid", parent_session_id="parent", history=KID_TALKED)
     _, talked, _ = run(og)
     assert talked == [{"id": "talked_kid", "title": "t-talked_kid"}] and og.archived == ["parent"]
 
@@ -275,7 +343,7 @@ def test_an_idle_parent_is_archived_while_its_fresh_kept_and_talked_children_sta
     og.add("parent")
     og.add("a", parent_session_id="parent", idle_hours=2)
     og.add("b", parent_session_id="parent")
-    og.add("c", parent_session_id="parent", history=[typed()])
+    og.add("c", parent_session_id="parent", history=KID_TALKED)
     _, talked, failed = run(og, keep={"b"})
     assert og.archived == ["parent"] and not failed
     assert talked == [{"id": "c", "title": "t-c"}]
