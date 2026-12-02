@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.21 - 2026-12-01
+
+- Every start takes its model and effort from `agents.yml`, never from code: the flags, then the project's `.agents/agents.yml` over the setup's `~/.agents/agents.yml`, then the harness's own config. One resolver walks the top level, the role (`lead`, `worker`, `verifier`, `helper`) and its `by_size` (a lead's issues) or `by_risk` (a worker's issues, a verifier's `check merge` rating) entry, and each start prints where its model and effort came from (`flag`, `project`, `setup`, `harness`). `verifier.route` and `verifier.fallback` move there from the values file. Removed: loop.md's `Lead model:` line, the tier tables and `tier_model()`, `DEFAULT_MODELS`, the Codex verifier's Terra-at-medium default, `$OMNIGENT_MODEL_<AGENT>`, `$OMNIGENT_EFFORT_<AGENT>`, `$OMNIGENT_SMALL_MODEL` and `$OMNIGENT_MODEL_CLAUDE_CLOUD_RUN`. (#2979).
+
 ## 0.36.20 - 2026-12-01
 
 - Inline the role file in `<role-file>` when starting a child session on another host, not only in a cloud VM (#3099).
