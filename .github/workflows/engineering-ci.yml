@@ -244,12 +244,48 @@ jobs:
       - if: steps.tested.outputs.skip != 'true'
         run: uv run gatekeeper/skills/gatekeeper/scripts/acceptance.py --all
 
+  # The committed agent configuration reinstalls from its lock with the pinned apm and changes nothing (#3230): on a PR
+  # that changes apm.yml, apm.lock.yaml or mise.toml, and nightly, since apm and the tags it resolves move without a
+  # commit here. A step-level skip, so a PR that changes none of them still reports. Not a required check.
+  agent-sync-frozen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: github.event_name == 'pull_request' || github.event_name == 'schedule'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: changed
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git diff --quiet "$BASE_SHA"...HEAD -- apm.yml apm.lock.yaml mise.toml; then
+            echo "agent-sync-frozen: the PR changes none of apm.yml, apm.lock.yaml, mise.toml"
+            echo skip=true >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.changed.outputs.skip != 'true'
+        uses: jdx/mise-action@9e7f7633ff6f6d6048a9418a68d48f288f50eb14 # v4.2.3
+        with:
+          version: 2026.9.2
+          install: false
+      - if: steps.changed.outputs.skip != 'true'
+        run: mise install
+      # apm calls the GitHub API (its org policy lookup, at least): a token keeps it off the anonymous limit runners share
+      - if: steps.changed.outputs.skip != 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: mise run agent-sync --frozen
+
   # A red scheduled run opens, or adds to, the one `Nightly red since <sha>` issue listing the merges since the last green
   # (#1386, SKILL.md Nightly): a lead bisects from it and lands a fix or a revert as a PR, never an auto-revert. The
   # supervisor reads that issue as an `act` event the day it opens. `issues: write` is this job's alone.
   nightly-red:
-    needs: [qualify, acceptance]
-    if: always() && github.event_name == 'schedule' && (needs.qualify.result == 'failure' || needs.acceptance.result == 'failure')
+    needs: [qualify, acceptance, agent-sync-frozen]
+    if: >-
+      always() && github.event_name == 'schedule' && (needs.qualify.result == 'failure'
+      || needs.acceptance.result == 'failure' || needs.agent-sync-frozen.result == 'failure')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
