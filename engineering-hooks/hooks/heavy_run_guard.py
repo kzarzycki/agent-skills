@@ -22,11 +22,14 @@ is the wait, and a loop of one's own can hang a session for hours on a line that
 
 The refusal names the ``claude-cloud-run`` call for that exact command and the fallback. Anything it
 can't read or parse is allowed (exit 0), so a bug here never blocks work. Stdlib only, no
-subprocess: it runs on every Bash call.
+subprocess: it runs on every Bash call. With a ``## Loop settings`` block it asks gatekeeper.py's loader for
+``cloud_worker`` (loaded by path where the pack installs it) and fails closed (cloud-routed) when it can't.
 """
 
 from __future__ import annotations
 
+import functools
+import importlib.util
 import json
 import os
 import re
@@ -36,46 +39,9 @@ from pathlib import Path
 
 LOOP_FILE = Path("docs") / "agents" / "loop.md"
 NO_CLOUD = re.compile(r"^Cloud worker:[ \t]*none\b", re.MULTILINE | re.IGNORECASE)
-# the same setting in the `## Loop settings` yaml block (gatekeeper.py's loop_setting reads it; this hook runs on every
-# Bash call with the stdlib only, so it reads this one key itself: a test holds the two to the same answer)
-LOOP_BLOCK = re.compile(r"^## Loop settings[ \t]*\n(.*?)(?=^## |\Z)", re.MULTILINE | re.DOTALL)
-FENCE = re.compile(r"^```yaml[ \t]*\n(.*?)^```[ \t]*$", re.MULTILINE | re.DOTALL)
-LEGACY_CLOUD = re.compile(r"^[^\w\n]*Cloud worker:", re.MULTILINE)
-# every heading that could be read as `## Loop settings`: a file holding it twice is the loader's to refuse
-ANY_LOOP_HEADING = re.compile(r"^#{1,6}[ \t]*Loop settings\b", re.MULTILINE | re.IGNORECASE)
-FENCE_LINE = re.compile(r"^[ \t]*(?:`{3,}|~{3,})", re.MULTILINE)
-# the schema's top-level keys (gatekeeper.py's LOOP_KEYS; a test fails when the two drift apart): a block naming any
-# other key is one the loader refuses, so the hook does not read it
-SCHEMA_KEYS = frozenset(
-    {
-        "affected_tests",
-        "test_report",
-        "gate",
-        "gate_base",
-        "gate_cost",
-        "wall_clock_variable",
-        "acceptance",
-        "cloud_worker",
-        "placement",
-        "lead_autocompact",
-        "tools",
-        "verifier_session",
-        "orchestration_backend",
-    }
-)
-# one value as a block line carries it: a closed quoted string, a one-line flow collection without quotes, anchors or
-# comments, or a plain scalar (no `: ` or ` #` inside, no indicator first). Anything else is not read.
-VALUE = (
-    r"(?:\"(?:[^\"\\\n]|\\.)*\"|'(?:[^'\n]|'')*'|\{[^{}\"'#&*!\n]*\}|\[[^\[\]\"'#&*!\n]*\]"
-    r"|[A-Za-z0-9_./~$(+=](?:[^\n#:]|:(?=\S)|(?<=\S)#)*)"
-)
-COMMENT = r"(?:[ \t]+#.*)?[ \t]*$"
-KEY_NAME = r"(?:[A-Za-z_]\w*|\"[A-Za-z_]\w*\"|'[A-Za-z_]\w*')"
-TOP_LINE = re.compile(rf"^(?P<key>{KEY_NAME})[ \t]*:(?:[ \t]+(?P<value>{VALUE}))?{COMMENT}")
-NESTED_LINE = re.compile(
-    rf"^(?P<indent> +)(?:-[ \t]+)?(?:[\w./-]+[ \t]*:(?:[ \t]+{VALUE})?|{VALUE}){COMMENT}"
-)
-NONE_VALUE = re.compile(r"^(?:none|\"none\"|'none')$")
+# a `## Loop settings` heading line: the file sets its keys in a yaml block that gatekeeper.py's loader reads
+LOOP_HEADING = re.compile(r"^## Loop settings[ \t]*$", re.MULTILINE)
+GATEKEEPER = Path("skills") / "gatekeeper" / "scripts" / "gatekeeper.py"
 HOST_RUN = "LOOP_HOST_RUN"
 # the Omnigent server claude-cloud-run launches through; unset, the cloud route can't run here
 RUNNER = "RUNNER_SERVER_URL"
@@ -173,70 +139,70 @@ def loop_repo(cwd: Path) -> Path | None:
         text = (root / LOOP_FILE).read_text(errors="replace")
     except OSError:
         return None
-    return None if on_hosts(text) else root
+    return None if on_hosts(text, root) else root
 
 
-def block_keys(body: str) -> dict[str, str | None] | None:
-    """The top-level keys of a `## Loop settings` yaml block, each with its same-line value (None where the key has
-    none), when the block is made only of what this hook can read for certain: simple `key: value` lines, comments,
-    blank lines, and the indented lines of a key that has no value of its own, one indent deep; every top-level key in
-    the schema's set, none twice. None for anything else (flow at the top level, a block scalar, an anchor, a tag,
-    an unknown or repeated key, a quoted string it can't see the end of ...)."""
-    keys: dict[str, str | None] = {}
-    nested_at: int | None = None  # the indent of the lines under the last key, once it has some
-    open_key = False  # the last top-level key has no value: indented lines may follow
-    for line in body.split("\n"):
-        if not line.strip(" ") or line.lstrip(" ").startswith("#"):
-            continue
-        if line[0] != " ":
-            found = TOP_LINE.match(line)
-            if found is None:
-                return None
-            key = found["key"].strip("\"'")
-            if key not in SCHEMA_KEYS or key in keys:
-                return None
-            value = found["value"]
-            keys[key] = None if value is None else value.strip()
-            open_key, nested_at = value is None, None
-            continue
-        found = NESTED_LINE.match(line)
-        if found is None or not open_key:
-            return None
-        width = len(found["indent"])
-        if nested_at not in (None, width):
-            return None
-        nested_at = width
-    return keys
+def gatekeeper_candidates(root: Path | None) -> list[Path]:
+    """Where the gatekeeper script can be, best first: the pack's own copy (a sibling plugin of this hook's, in a
+    checkout, a marketplace or Claude Code's plugin cache), the copies a repository deploys under `.claude`,
+    `.agents` or `gatekeeper/`, then any version of the plugin in Claude Code's cache."""
+    here = Path(__file__).resolve().parent
+    up = [*here.parents, *([here] * 3)]
+    found = [
+        up[1] / "gatekeeper" / GATEKEEPER,
+        *sorted(up[2].glob(f"*/*/{GATEKEEPER}")),
+        up[2] / GATEKEEPER,
+    ]
+    if root is not None:
+        found += [
+            root / ".claude" / GATEKEEPER,
+            root / ".agents" / GATEKEEPER,
+            root / "gatekeeper" / GATEKEEPER,
+        ]
+    cache = Path.home() / ".claude" / "plugins" / "cache"
+    found += sorted(
+        cache.glob(f"[!.]*/[!.]*/[!.]*/{GATEKEEPER}"), key=lambda p: p.stat().st_mtime, reverse=True
+    )
+    return found
 
 
-def on_hosts(text: str) -> bool:
-    """Whether loop.md keeps its workers on hosts, as gatekeeper.py's loop_setting reads `cloud_worker`: from the
-    first `yaml` fence under `## Loop settings` (never the prose around it), else from the `Cloud worker:` line.
-    This hook has no YAML parser, so it answers True only where it is certain the loader reads `none`: the heading
-    once in the file, one fence in its section, a block of simple lines whose keys are all the schema's
-    (block_keys), `cloud_worker` once with the value `none` on its own line, no legacy `Cloud worker:` line beside
-    it. Anything else (a flow mapping, an unknown key, a second heading or fence, an anchor ...) fails closed: the
+@functools.cache
+def load_gatekeeper(path: str) -> object:
+    """The gatekeeper module at `path`, loaded by path; raises when it can't be (PyYAML missing exits there)."""
+    spec = importlib.util.spec_from_file_location("heavy_run_guard_gatekeeper", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # its dataclasses look themselves up there
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(spec.name, None)
+        raise
+    return module
+
+
+def loader_says_none(text: str, root: Path | None) -> bool:
+    """Whether the real loader, gatekeeper.py's loop_setting, reads `cloud_worker` of `text` as `none`. Anything else
+    (another value, a block it refuses, no gatekeeper script to be found, PyYAML missing, any error) is False: the
     run is cloud-routed, so a heavy run off the host is refused, never allowed on a guess."""
-    section = LOOP_BLOCK.search(text)
-    if (
-        section is None
-    ):  # no `## Loop settings` section: the legacy line, whatever other headings the file has
-        return bool(NO_CLOUD.search(text))
-    if len(ANY_LOOP_HEADING.findall(text)) > 1:
-        return False  # a second block the loader refuses, or one this hook would not read
-    fences = FENCE.findall(section[1])
-    if len(fences) != 1 or len(FENCE_LINE.findall(section[1])) != 2:
-        # no block, or more than one fence: the loader refuses it or the hook can't tell
+    try:
+        path = next((p for p in gatekeeper_candidates(root) if p.is_file()), None)
+        if path is None:
+            return False
+        return load_gatekeeper(str(path)).loop_setting(text, "cloud_worker") == "none"  # type: ignore[attr-defined]
+    except (Exception, SystemExit):  # noqa: BLE001  (gatekeeper.py exits on import without PyYAML)
         return False
-    keys = block_keys(fences[0])
-    if keys is None:
-        return False
-    if "cloud_worker" not in keys:  # the block leaves the key to its legacy line
+
+
+def on_hosts(text: str, root: Path | None = None) -> bool:
+    """Whether loop.md keeps its workers on hosts. With a `## Loop settings` heading the file's settings are the
+    loader's to read (it parses the yaml block and refuses what is wrong with it): the hook asks it, and only its
+    answer `none` lets a heavy run stay on the host. Without one, the `Cloud worker:` line is read as it always was.
+    The hook itself stays stdlib only: the loader is imported when needed, and a failure to is closed."""
+    if LOOP_HEADING.search(text) is None:
         return bool(NO_CLOUD.search(text))
-    if LEGACY_CLOUD.search(text):
-        return False  # set twice: the loader refuses
-    value = keys["cloud_worker"]
-    return value is not None and bool(NONE_VALUE.match(value))
+    return loader_says_none(text, root)
 
 
 def drop_heredocs(command: str) -> str:
