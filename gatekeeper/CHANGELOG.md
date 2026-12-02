@@ -14,6 +14,7 @@ them here.
 - `forge_remote` asks git for the remotes alone when the checkout has only `origin` (or none), since every rule ends in `origin` there: one git call instead of six, which halves the git calls of a `land` (#1400).
 - loop.md's lines that scripts read move into one fenced `yaml` block under `## Loop settings` (`affected_tests`, `test_report`, `gate`, `gate_base`, `gate_cost`, `wall_clock_variable`, `acceptance`, `cloud_worker`, `placement`, `lead_autocompact`, `tools`, `verifier_session`, `orchestration_backend`), read by one loader, `loop_setting`, on the policy block's parser: an unknown key or a wrong type is refused naming the key, and a key set in the block and as its old line is refused. A loop.md with no block reads its lines as before. `approvals.py loop-migrate [<loop.md>] [--write]` writes the block from the old lines; policy.md, Loop settings, documents every key. `acceptance.py` reads its budget through the loader and now declares PyYAML (#2830). A second `yaml` block under `## Loop settings` is refused, naming it (#2830).
 - A pack bump to a `-dev` tag skips the spec gate as a `-next` one does: `-dev` is the dev line's new suffix, and the old `-next` tags stay accepted (#3334).
+- No changes in this package; bumped in lockstep.
 
 ## 0.36.29 - 2026-12-02
 
