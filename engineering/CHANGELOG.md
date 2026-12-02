@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.30 - 2026-12-02
+
+- release-check no longer runs or requires the private-repository smoke run, and `--skip-smoke` is gone (the tag check and the release workflow no longer pass it or run the smoke). The smoke run stays available on demand as `cli smoke-run <commit>`, which dispatches the workflow named by `RELEASE_SMOKE_REPOSITORY` and `RELEASE_SMOKE_WORKFLOW`, prints the run URL and result, and gates nothing (#1454).
+- The pack's dev release line is tagged `<package>-vX.Y.Z-dev` from this release on, replacing `-next`; the Renovate preset is `renovate/dev`, and `renovate/next` extends it. Every reader (the tag check, release-check, consumer sync, the pull bump, the promotion) accepts both suffixes, so existing `-next` pins keep moving (#3334).
+
 ## 0.36.29 - 2026-12-02
 
 - No changes in this package; bumped in lockstep.
