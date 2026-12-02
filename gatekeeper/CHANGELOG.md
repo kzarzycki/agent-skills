@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.32 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.31 - 2026-12-02
 
 - `scripts/acceptance.py <issue>` skips a `# acceptance: live` check as `--all` does, unless `--live` asks for it, so a spec's run before its change merges is not red for a check that needs the merged change (#3397).
