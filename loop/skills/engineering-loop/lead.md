@@ -32,7 +32,7 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
    `approved:spec` goes to its open PR's step, else to its plan when one is due and
    missing, else to step 3; no state label is triaged here. Read the request, the evidence the owner gave
    and the code it touches, far enough to see what has to change, and research what the
-   code can't answer. A decision only the owner can make (a preference, a fork in what gets
+   code can't answer. Before you propose a new table, migration, route, config setting, storage mechanism or abstraction, or put a question to the owner whose cost premise is that an option needs one, search the existing models and schemas, config stores, routes and sibling features, and name in the question what the option reuses or the search that found nothing: an assumed absence makes a false trade-off. A decision only the owner can make (a preference, a fork in what gets
    built) is asked with the Intent skill from SKILL.md's Practice (in rounds, each question
    with your recommendation) on your own question card where the backend has one (Omnigent's
    `sys_ask_user_question`): the card reaches the owner in their Inbox beside your session, so
@@ -72,7 +72,7 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
 2. **Spec.** Write the spec into the intent's issue with the Spec skill (SKILL.md,
    Practice). The default, `to-spec`, you follow by reading its `SKILL.md`: the model
    cannot invoke it, and its template keeps every section, one line each for a small
-   change. Before the spec or a trade-off question to the owner claims an option needs new infrastructure (a table, migration, route, config setting or abstraction), search the existing models, config stores, routes and sibling features, and cite what the spec reuses or the search that found nothing. Choose the test seams yourself and state them, with the acceptance examples in
+   change. Apply step 1's search before the spec proposes new infrastructure (a table, migration, route, config setting, storage mechanism or abstraction), and cite in the spec what it reuses or the search that found nothing. Choose the test seams yourself and state them, with the acceptance examples in
    the spec's `## Acceptance` as two lists, each line naming the reference it checks against,
    in the order of loop.md § Acceptance references: `### Before merge`, what the proof (step 6)
    and the verifier run on the PR branch, and `### After merge`, only the checks that need the
