@@ -205,11 +205,11 @@ session elsewhere (``cloud_placement``, read from the server), and exits ``CLOUD
 Cloud environments (``claude_environments.py`` beside this file, on the host's Claude Code login, whose token goes
 into a request header only, never an argument list, a log or the output). The project's loop.md line ``Cloud worker:
 <agent>, gate <task>[, env <name>]`` names its cloud agent and environment; no line means ``claude-cloud`` with the
-policy's gate, and ``Cloud worker: none`` means host workers (``cloud_worker``). A cloud ``start`` and a
-``launch-dir`` given no id pin the environment the line's ``env`` names, resolved to its id on this login
-(``GET /v1/environment_providers``), so loop.md holds no account-specific id; with no ``env``, a ``start`` keeps a
-pin already there (the workspace's, else its main checkout's), and otherwise both take the environment named after
-the repository, else the account's ``Default``. A name the login has no environment for is refused, naming
+policy's gate, and ``Cloud worker: none`` means host workers (``cloud_worker``). A cloud ``start`` sends the
+environment the line's ``env`` names, resolved to its id on this login (``GET /v1/environment_providers``), as
+``cloud_environment_id``, so loop.md holds no account-specific id; with no ``env`` it sends the pin of the workspace's
+``.claude/settings.local.json`` (else its main checkout's), else none; a ``launch-dir`` given no id pins the
+environment the line names, else the one named after the repository, else the account's ``Default``. A name the login has no environment for is refused, naming
 ``claude-cloud-env`` (``cloud-env`` still works). ``claude-cloud-env <checkout>`` makes that environment (the line's
 ``env``, else the repository's name) from the checkout's committed ``.claude/claude-cloud-setup.sh`` (the older
 ``.claude/cloud-setup.sh`` is still read) and ``.claude/claude-cloud-environment.json``, or brings the one already
@@ -235,13 +235,12 @@ starts a ``--top-level`` lead on another Omnigent host, by name or id (``GET /v1
 child always runs on its parent's runner, except a claude-cloud child (worker or verifier), which
 takes ``--host`` too (#838): the host must configure ``acp:claude-cloud`` and, since the VM lands in
 the account's default environment without it, hold ``remote.defaultEnvironmentId`` in the workspace's
-``.claude/settings.local.json`` and Claude Code must trust the workspace there (found through the host's
-``~/.claude.json`` when its home folder is known, else not checked); all refused before the create, as is what
+``.claude/settings.local.json``; all refused before the create, as is what
 can't be read (start any session on the host so a file can be read through it). With no ``--host`` (``start`` or ``run``,
 ``--workspace`` absolute or absent) it goes to the online host configuring that harness with the most
 ``memory_available_mb`` that holds the workspace (printed), else stays here; a lead never moves. From a host configuring no
 ``acp:claude-cloud`` (#1693) the workspace is mapped to a launch dir on that host when its own path is not there: one
-where the project's cloud sessions ran, pinned and trusted; with none, ``start`` refuses before the create, never a 412. A
+where the project's cloud sessions ran, pinned; with none, ``start`` refuses before the create, never a 412. A
 create that times out is looked up by title for a while and reused, never repeated. On a host other than this one ``--workspace`` and the
 report are absolute paths there, unchecked here, the brief goes inline in the first message since
 its file would be here, and the report is written there, so follow the lead with ``watch``. With ``--pr`` it starts a cloud worker there, whose report ``wait --pr``
@@ -2455,6 +2454,7 @@ class Omnigent:
         pr: str = "",
         mcp_registry_services: Iterable[str] | None = None,
         direct: bool = False,
+        cloud: dict[str, str] | None = None,
     ) -> str:
         """Create the session; return its id. A Claude session denies instead of prompting (``NO_PROMPTS``)
         unless it is ``direct``, a lead the owner drives in person."""
@@ -2516,6 +2516,10 @@ class Omnigent:
             # The server's own field: it answers the VM's tool requests itself under bypass, since
             # the VM starts in its default stance whatever it is launched with (#987).
             body["permission_mode"] = cloud_mode
+        if cloud and agent not in AGENTS and self.harness(agent) == CLOUD_HARNESS:
+            body.update(
+                cloud
+            )  # remote_url, cloud_ref, cloud_environment_id: the cloud session's repo, ref, environment
         if resolved_services := mcp_registry_services_for(mcp_registry_services):
             body["mcp_registry_services"] = resolved_services
         # The loop role, which Omnigent's usage metrics split spend by: a role file's name (or a
@@ -4628,7 +4632,7 @@ def host_file(og: Omnigent, host_id: str, path: str) -> str | None:
     needs no session on the host): a UTF-8 file up to 64 KiB. None, so the caller reads through a
     live session, on a 404 or 405 (a server or host without the route, or a missing file), a 400
     (a folder, such as a main checkout's ``.git``, or not UTF-8: a session lists the one and
-    reads the other), a 403 for ``~/.claude.json`` (the folder-trust check must read it), and a
+    reads the other), and a
     200 with no text. Any other refusal (403 a credential file, 413 too large, 503 host offline) is
     a ``Fail`` carrying the server's message, with no fallback."""
     url = "/v1/hosts/" + host_id + "/files/" + quote(path.strip("/"), safe="/")
@@ -4636,7 +4640,7 @@ def host_file(og: Omnigent, host_id: str, path: str) -> str | None:
         content = og.call("GET", url).get("content")
     except Fail as e:
         code = e.__cause__.code if isinstance(e.__cause__, HTTPError) else 0
-        if code in (400, 404, 405) or (code == 403 and path.endswith("/.claude.json")):
+        if code in (400, 404, 405):
             return None
         raise
     return content if isinstance(content, str) else None
@@ -5345,62 +5349,34 @@ def cloud_env_id(name: str) -> str:
     )
 
 
-def pin_environment(workspace: Path, cloud_env: str = "") -> None:
-    """Make sure a cloud session started in ``workspace`` gets the repo's claude.ai environment: it
-    takes ``remote.defaultEnvironmentId`` from the workspace's untracked settings file, which a new
-    worktree lacks, and without it lands in the account's default environment. The environment the
-    project's ``Cloud worker:`` line names (``env <name>``) is resolved on this host's claude login
-    and pinned, replacing another pin. With no name, a pin already there stays; a worktree missing
-    one takes its main checkout's; with neither, the environment named after the repository, else
-    the account's ``Default``, is pinned. With none of them, fail before any session exists, as with
-    a pin that the worktree's main checkout's shadows.
-
-    ``cloud_env`` (``start --cloud-env``) names the environment instead, and the workspace must already
-    pin it: the bridge reads the pin each time it creates the session's cloud session (on the first
-    prompt, and again on a later message after a failed setup or an unstarted stall), so a pin written
-    for one start and put back could be read back by that session in the project's environment. A launch
-    dir of its own holds it for good; any other workspace is refused, naming ``launch-dir``."""
-    own = own_settings(workspace)
-    main = main_worktree(workspace)  # no checkout: no main to copy from
+def cloud_target(
+    workspace: Path, remote_url: str = "", cloud_ref: str = "", cloud_env: str = ""
+) -> dict[str, str]:
+    """What a claude-cloud start sends the server to make its cloud session: remote_url, cloud_ref and
+    cloud_environment_id, each from its flag, else from the workspace when it is a checkout (its forge
+    remote's URL and its branch; the environment loop.md's Cloud worker: line names, else the pin of
+    SETTINGS there or in its main worktree). A part with no source is left out for the server's default.
+    Nothing is read from the user's Claude config, and no launch dir or folder trust is needed."""
+    out: dict[str, str] = {}
+    root = Path(r) if (r := checkout_root(str(workspace))) else None
+    if remote_url := remote_url or (
+        git_out(root, "remote", "get-url", forge_remote(root)) if root else ""
+    ):
+        out["remote_url"] = remote_url
+    if cloud_ref := cloud_ref or (git_out(root, "symbolic-ref", "--short", "HEAD") if root else ""):
+        out["cloud_ref"] = cloud_ref
     if cloud_env:
-        env = cloud_env_id(cloud_env)
-        if (pinned := environment_pin(own)) != env:
-            raise Fail(
-                f"--cloud-env {cloud_env}: {workspace / SETTINGS} pins {pinned or 'no environment'}, not"
-                f" {cloud_env} ({env}), and a cloud session rereads its workspace's pin whenever its cloud"
-                f" session is made again: make a launch dir of its own, `launch-dir <remote> <branch> {env} <path>`,"
-                " and start with --workspace <path>"
-            )
-        refuse_shadowed_pin(workspace, env, main)
-        return
-    line = cloud_worker(project_loop(workspace))
-    named = line.env if line else ""
-    if named:
-        env, name = resolve_environment(named, "")
-        refuse_shadowed_pin(workspace, env, main)
-        if environment_pin(own) != env:
-            write_pin(workspace, own, env)
-            print(f"pinned {workspace / SETTINGS} to environment {name} ({env})", file=sys.stderr)
-        return
-    if env := environment_pin(own):
-        refuse_shadowed_pin(workspace, env, main)
-        return
-    if main and (env := environment_pin(own_settings(main))):
-        write_pin(workspace, own, env)
-        print(f"pinned {workspace / SETTINGS} to {main}'s environment {env}", file=sys.stderr)
-        return
-    try:
-        env, name = resolve_environment("", origin_name(workspace))
-    except Fail as e:
-        raise Fail(
-            f"{workspace / SETTINGS} names no remote.defaultEnvironmentId"
-            + (f", nor does {main / SETTINGS}" if main else "")
-            + f", and {e}; or pin one there"
-            ' ({"remote": {"defaultEnvironmentId": "<id>"}})'
-            + ("" if main else "; make a launch dir with `launch-dir` (no files checked out)")
-        ) from None
-    write_pin(workspace, own, env)
-    print(f"pinned {workspace / SETTINGS} to environment {name} ({env})", file=sys.stderr)
+        env = cloud_env if cloud_env.startswith("env_") else cloud_env_id(cloud_env)
+    elif root and (line := cloud_worker(project_loop(workspace))) and line.env:
+        env = resolve_environment(line.env, "")[0]
+    else:
+        main = main_worktree(workspace)
+        env = environment_pin(own_settings(workspace)) or (
+            environment_pin(own_settings(main)) if main else ""
+        )
+    if env:
+        out["cloud_environment_id"] = env
+    return out
 
 
 def main_worktree(path: Path) -> Path | None:
@@ -5467,18 +5443,6 @@ def refuse_alternates(workspace: Path) -> None:
             f"{workspace} borrows its objects from another repository ({found}), so a cloud session started"
             " from it fails after it is created: run from a full clone (`git repack -a -d`, then remove"
             " that file) or another checkout of the repository"
-        )
-
-
-def refuse_untrusted_launch_dir(workspace: Path) -> None:
-    """A cloud session started from a folder Claude Code does not trust is created, then fails with
-    "has not trusted <dir>", so refuse before any session exists, naming both ways out."""
-    if not folder_trusted(workspace):
-        raise Fail(
-            f"{workspace} is not trusted by Claude Code, so a cloud session started from it fails"
-            " after it is created: re-run `launch-dir` from inside a trusted checkout of the"
-            " repository (it makes a worktree that inherits the checkout's trust), or pass"
-            " `launch-dir --trust` as the user's decision"
         )
 
 
@@ -6060,55 +6024,6 @@ def far_json(og: Omnigent, host_id: str, path: str, what: str, bad: type[Fail] =
     return data if isinstance(data, dict) else {}
 
 
-def far_home(og: Omnigent, host_id: str, row: dict, workspace: Path) -> str:
-    """The user folder on host ``host_id`` holding ``.claude.json``: the host row's ``home`` or
-    ``home_dir``, else the ``/home/<user>`` or ``/Users/<user>`` the workspace sits under when that
-    folder lists the file; ``""`` when neither does."""
-    named = str(row.get("home") or row.get("home_dir") or "")
-    parts = workspace.parts
-    guess = str(Path(*parts[:3])) if len(parts) > 3 and parts[1] in ("home", "Users") else ""
-    for home in (named, guess):
-        try:
-            if home and ".claude.json" in host_listing(og, host_id, home, "folder trust check"):
-                return home
-        except (Gone, Fail):
-            continue
-    return ""
-
-
-def far_trusted(og: Omnigent, host_id: str, row: dict, workspace: Path) -> bool | None:
-    """Whether Claude Code on host ``host_id`` trusts ``workspace``, by ``folder_trusted``'s rule
-    (its own entry in the host's ``~/.claude.json``, or the main worktree's, named by the ``gitdir:``
-    line of a linked worktree's ``.git`` file). None, not checked, when the home folder can't be
-    found through the host row or a listing, or when the config is over the file route's 64 KiB (a
-    warning); ``Unverified`` when the config can't be read."""
-    if not (home := far_home(og, host_id, row, workspace)):
-        return None
-    try:
-        config = far_json(og, host_id, f"{home}/.claude.json", "folder trust check", Unverified)
-    except Unverified as e:
-        # the host file route refuses a read over 64 KiB with a 413 and takes no range, and a
-        # long-lived bridge's config grows past that (#1870): warn, not checked, instead of refusing
-        if not any(isinstance(c, HTTPError) and c.code == 413 for c in _causes(e)):
-            raise
-        print(f"warning: {e}; folder trust not checked", file=sys.stderr)
-        return None
-    projects = config.get("projects")
-    places = {str(workspace)}
-    if (root := far_checkout_root(og, host_id, str(workspace), "folder trust check")) is not None:
-        places.add(str(root))
-        try:
-            link = read_on_host(og, host_id, str(root / ".git")).strip()
-        except (Fail, Gone) as e:
-            raise Unverified(f"folder trust check: {root / '.git'} can't be read ({e})") from e
-        if link.startswith("gitdir:") and "/.git/worktrees/" in link:
-            places.add(link.removeprefix("gitdir:").strip().split("/.git/worktrees/")[0])
-    return isinstance(projects, dict) and any(
-        isinstance(projects.get(p), dict) and projects[p].get("hasTrustDialogAccepted") is True
-        for p in places
-    )
-
-
 def check_far_workspace(og: Omnigent, host_id: str, row: dict, workspace: Path) -> None:
     """What a cloud session on another host needs of ``workspace`` (#838), read through the host's
     file API and a live session there: it is on the host, ``SETTINGS`` sets
@@ -6128,8 +6043,6 @@ def check_far_workspace(og: Omnigent, host_id: str, row: dict, workspace: Path) 
             f"{workspace / SETTINGS} on host {host} names no remote.defaultEnvironmentId: the"
             " session would land in the account's default environment without the repository's tools"
         )
-    if far_trusted(og, host_id, row, workspace) is False:
-        raise Fail(f"{workspace} on host {host} is not trusted by Claude Code: trust it there")
 
 
 def cloud_places(og: Omnigent, host: str, workspace: Path | None, far: bool) -> Iterator[Path]:
@@ -6583,6 +6496,7 @@ def start(
     manager: bool = False,
     mcp_registry_services: Iterable[str] | None = None,
     direct: bool = False,
+    cloud_body: dict[str, str] | None = None,
 ) -> tuple[str, list[str]]:
     """Return the confirmed session id and any abandoned sessions whose finish failed. A top-level
     lead subscribes its starter's root session (``subscriber`` when given) unless ``subscribe`` is false: a
@@ -6868,6 +6782,7 @@ def start(
                         label,
                         mcp_registry_services,
                         direct,
+                        **({"cloud": cloud_body} if cloud_body else {}),
                     ),
                     None,
                 )
@@ -15056,10 +14971,22 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         p.add_argument(
             "--cloud-env",
             default="",
-            metavar="NAME",
-            help="a claude-cloud start's environment, by its name on this host's claude login, in place of the"
-            " project's; the workspace must be a launch dir pinned to it (`launch-dir <remote> <branch> <env-id>"
-            " <path>`)",
+            metavar="ID|NAME",
+            help="a claude-cloud start's environment: an id (env_...), or a name on this host's claude login;"
+            " default the project's (loop.md's Cloud worker: env), else the workspace's pin, else the account's default",
+        )
+        p.add_argument(
+            "--remote-url",
+            default="",
+            metavar="URL",
+            help="a claude-cloud start's repository to clone; default the workspace's forge remote",
+        )
+        p.add_argument(
+            "--cloud-ref",
+            "--ref",
+            default="",
+            metavar="REF",
+            help="a claude-cloud start's branch or ref; default the workspace's current branch",
         )
         p.add_argument(
             "--needs",
@@ -16373,6 +16300,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             if here and report.exists() and not launcher_failed(report)
             else None
         )
+        cloud_args: dict[str, str] = {}
         if launches and here:  # what ends it without a report writes FAILED there
             unreported = report
         if remote and (args.agent in AGENTS or og.harness(args.agent) not in CLOUD_HARNESSES):
@@ -16389,9 +16317,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 refuse_unfit_cloud_host(og, host, workspace, agent_harness)
         # The aliases are native harnesses.
         if not remote and args.agent not in AGENTS and og.harness(args.agent) == CLOUD_HARNESS:
-            pin_environment(workspace, args.cloud_env)
-            refuse_alternates(workspace)
-            refuse_untrusted_launch_dir(workspace)
+            cloud_args = cloud_target(workspace, args.remote_url, args.cloud_ref, args.cloud_env)
             if args.pr:
                 named = getattr(args.pr, "repo", "")
                 move_head(workspace, args.pr, named) if named else move_head(workspace, args.pr)
@@ -16499,6 +16425,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     manager=is_manager(args.role, args.leads),
                     mcp_registry_services=args.mcp_registry_service,
                     direct=bool(getattr(args, "direct", False)),
+                    cloud_body=cloud_args,
                 )
             except Fail as e:
                 if verifier and (failure := classify_route_failure(str(e))):

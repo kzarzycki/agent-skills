@@ -63,6 +63,7 @@ class FakeOmnigent:
         self.base = "https://omnigent.test"
         self.sessions: dict[str, list[dict]] = {}
         self.archived: list[str] = []
+        self.clouds: list[dict[str, str] | None] = []
         self.kids: list[str] = []  # sub-agents children() lists
         self.tasks: list[dict] = []  # background tasks info() reports
         self.interrupted: list[str] = []
@@ -202,7 +203,9 @@ class FakeOmnigent:
         pr: str = "",
         mcp_registry_services: object = None,
         direct: bool = False,
+        cloud: dict[str, str] | None = None,
     ) -> str:
+        self.clouds.append(cloud)
         if title in self.taken:
             error = HTTPError("http://x/v1/sessions", 409, "Conflict", Message(), None)
             raise omnigent_agent.Fail("POST /v1/sessions: HTTP 409 Conflict") from error
@@ -4183,59 +4186,38 @@ def test_the_pr_refusal_names_the_verifier_route_for_a_codex_harness_only(
             assert err.endswith("or drop --pr for one on this host\n")
 
 
-def test_a_cloud_start_from_a_worktree_takes_its_main_checkout_s_environment_pin(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    og = FakeOmnigent()
-    og.harnesses = {"claude-cloud": "acp:claude-cloud"}
-    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
-    _, tree = checkout_with_worktree(tmp_path, {"remote": {"defaultEnvironmentId": "env_a"}})
-    monkeypatch.chdir(tree)
-    assert start_cloud(og, tree) == 0
-    settings = tree / ".claude" / "settings.local.json"
-    assert json.loads(settings.read_text()) == {"remote": {"defaultEnvironmentId": "env_a"}}
-    assert "env_a" in capsys.readouterr().err and len(og.sessions) == 1
-    # a worktree pinned to another environment is refused: its main checkout's pin would apply
-    settings.write_text(json.dumps({"remote": {"defaultEnvironmentId": "env_b"}}))
-    assert start_cloud(og, tree, title="t2") == 1
-    err = capsys.readouterr().err
-    assert "env_b" in err and "env_a" in err and len(og.sessions) == 1
-
-
-def test_a_worktree_s_other_settings_stay_when_it_gains_the_pin(
+def test_a_cloud_start_from_a_worktree_sends_its_own_pin_else_its_main_checkouts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     og = FakeOmnigent()
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     _, tree = checkout_with_worktree(tmp_path, {"remote": {"defaultEnvironmentId": "env_a"}})
-    (tree / ".claude").mkdir()
-    settings = tree / ".claude" / "settings.local.json"
-    settings.write_text(json.dumps({"permissions": {"allow": ["Bash(ls)"]}, "remote": {"x": 1}}))
     monkeypatch.chdir(tree)
     assert start_cloud(og, tree) == 0
-    assert json.loads(settings.read_text()) == {
-        "permissions": {"allow": ["Bash(ls)"]},
-        "remote": {"x": 1, "defaultEnvironmentId": "env_a"},
-    }
+    assert (og.clouds[-1] or {})["cloud_environment_id"] == "env_a"
+    assert not (tree / ".claude" / "settings.local.json").exists()  # nothing is written
+    (tree / ".claude").mkdir()
+    (tree / ".claude" / "settings.local.json").write_text(
+        json.dumps({"remote": {"defaultEnvironmentId": "env_b"}})
+    )
+    assert start_cloud(og, tree, title="t2") == 0
+    assert (og.clouds[-1] or {})["cloud_environment_id"] == "env_b"
 
 
-def test_a_cloud_start_with_no_environment_pin_is_refused_before_a_session_exists(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+def test_a_cloud_start_with_no_environment_pin_leaves_the_environment_to_the_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     og = FakeOmnigent()
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
-    # the login holds no environment named after the repository, nor Default
     monkeypatch.setattr(omnigent_agent, "cloud_environments", list)
     main, tree = checkout_with_worktree(tmp_path, None)
-    for workspace in (tree, main):  # a worktree, then a checkout that is no worktree
+    for workspace in (tree, main):
         monkeypatch.chdir(workspace)
-        assert start_cloud(og, workspace) == 1
-        err = capsys.readouterr().err
-        assert "defaultEnvironmentId" in err and "'Default'" in err and "cloud-env" in err
+        assert start_cloud(og, workspace, title=f"t-{workspace.name}") == 0
+        assert "cloud_environment_id" not in (og.clouds[-1] or {})
         assert not (workspace / ".claude" / "settings.local.json").exists()
-    assert og.sessions == {}
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
@@ -14359,8 +14341,6 @@ def test_a_named_repository_reaches_the_launch_dir_head_move(
 ) -> None:
     og = far_verifier(tmp_path, monkeypatch, "")
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
-    for name in ("pin_environment", "refuse_untrusted_launch_dir"):
-        monkeypatch.setattr(omnigent_agent, name, lambda *a: None)
     seen: list[tuple[object, ...]] = []
     monkeypatch.setattr(omnigent_agent, "move_head", lambda *a: seen.append(a))
     argv = ["start", "claude-cloud", "w", "do X", str(tmp_path / "tmp" / "r.md"), "--pr", "a/b#7"]
@@ -15273,8 +15253,6 @@ def test_brief_prints_the_body_the_start_command_sends_with_pr(
     cloud = agent == "claude-cloud"
     og = CloudFake() if cloud else FakeOmnigent()
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda *a: og)
-    for name in ("pin_environment", "refuse_untrusted_launch_dir"):  # this host's Claude setup
-        monkeypatch.setattr(omnigent_agent, name, lambda *a: None)
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(tmp_path)]
     subprocess.run([*git, "init", "-q"], check=True)
     subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "pr 7"], check=True)
