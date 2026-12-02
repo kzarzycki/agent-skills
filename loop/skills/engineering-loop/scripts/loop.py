@@ -68,6 +68,27 @@ FILE_LIST_CAP = 120
 NOISE = re.compile(r"^(?:Token estimate|Tokens spent):.*\n?", re.MULTILINE)
 
 
+def host_only_lines(body: str) -> list[str]:
+    """The spec's Before merge lines that start `Host:` (as `Manual:` marks a line for a person), each as written
+    without its list marker: a check only a host can run, which a cloud verifier can't, so the brief names it up front
+    instead of the verifier stopping on it (#962). A flat `## Acceptance` list reads as all Before merge."""
+    acceptance = re.search(
+        r"^## Acceptance[ \t]*\n(.*?)(?=^## |\Z)", body, re.DOTALL | re.MULTILINE
+    )
+    if not acceptance:
+        return []
+    text = acceptance[1]
+    after = re.search(r"^### After merge\b.*?(?=^### |\Z)", text, re.DOTALL | re.MULTILINE)
+    if after:
+        text = text[: after.start()] + text[after.end() :]
+    return [
+        line[1].strip()
+        for line in re.finditer(
+            r"^[ \t]*(?:[-*+]|\d+[.)])?[ \t]*(Host:.*?)[ \t]*$", text, re.MULTILINE
+        )
+    ]
+
+
 def diff_summary(base: str, head: str) -> list[str]:
     """The brief's diff lines: `git diff --stat` between the merge-base and the head and the changed files with their
     status, so the verifier reads them from the brief instead of exploring the tree for them. The head is fetched
@@ -132,6 +153,42 @@ def fid(text: str) -> str:
     return (re.match(r"\**Verifier \([^)]*\), pass \d+ · (\S+?)\*\*", text) or [None, ""])[1]
 
 
+def deviations_gap(body: str) -> str | None:
+    """Why the PR body's `Spec deviations:` line (lead.md step 7) can't start a verifier, else None: the line is absent,
+    or a deviation it lists (inline, or as the `- ` bullets under it) carries no link to the owner's decision (a URL or
+    `#n`). `none` alone is fine."""
+    lines = NOISE.sub("", body).splitlines()
+    for at, line in enumerate(lines):
+        if found := re.match(r"\s*Spec deviations:[ \t]*(.*?)[ \t]*$", line):
+            break
+    else:
+        return "the body has no `Spec deviations:` line: write `none`, or each deviation with a link to the owner's decision"
+    items = [found[1]] if found[1] else []
+    for line in lines[at + 1 :]:
+        if not line.lstrip().startswith(("- ", "* ")):
+            break
+        items.append(line.strip()[2:])
+    if items and [item.strip("`*_ .").lower() for item in items] == ["none"]:
+        return None
+    if not items:
+        return "the `Spec deviations:` line lists nothing: write `none`, or each deviation with a link to the owner's decision"
+    if bare := [item for item in items if not re.search(r"https?://|(?<![\w&])#\d+", item)]:
+        return f"the `Spec deviations:` line lists a deviation with no link to the owner's decision: {bare[0]}"
+    return None
+
+
+def gates_line(head: str) -> str:
+    """The brief's `- Gates:` line: whether the gate has a recorded pass on the head's tree (the gatekeeper's `reusable`),
+    so the verifier reruns the full gate only when it has none (verifier.md, Gates and repros)."""
+    try:
+        record = gatekeeper.reusable(head)
+    except (gatekeeper.Refused, subprocess.CalledProcessError, OSError, ValueError):
+        record = None
+    if record is not None:
+        return f"- Gates: passed on the head's tree at {record.get('time', 'a recorded time')}, recorded: don't rerun the gate"
+    return "- Gates: no recorded pass on the head: run `approvals.py gate-record <head>` and run the gate only if it names a missing record"
+
+
 def brief(
     pr: int,
     priorities: Path | None,
@@ -140,7 +197,7 @@ def brief(
     allow_conflict: bool = False,
 ) -> int:
     """Print a verifier pass's brief (lead.md step 7) with its facts read from the PR, so none is a previous pass's: the
-    verifier role, the base (the merge-base with the default branch), the head, the spec, the pass (one after the
+    verifier role, the base (the merge-base with the PR's own base branch), the head, the spec, the pass (one after the
     newest verdict review's) and its report path, from pass 2 the previous report and its head, then the PR's labels, its title and body verbatim (fenced, so a verifier with no GitHub access reads them),
     then the priorities
     file as is and loop.md's `## Verifier brief`, read from loop.md where the policy is gatekeeper.md's. For each spec it
@@ -154,6 +211,8 @@ def brief(
     pull = gatekeeper.pull_request(pr)
     with gatekeeper.policy_from(pull["baseRefName"]):
         _, loop = gatekeeper.project()
+        # read under the PR's own base's policy, so a stacked PR's gate is its base's, not the default branch's
+        gate_line = gates_line(pull["headRefOid"])
     policy = loop  # the cap's setting is the policy's, not loop.md's
     if isinstance(loop, gatekeeper.Policy):
         where = gatekeeper.toplevel() / gatekeeper.LOOP
@@ -174,13 +233,16 @@ def brief(
         raise gatekeeper.Refused(
             f"PR #{pr}: stale proof, its first line isn't the head {head}: {', '.join(stale)}; rerun it"
         )
+    if problem := deviations_gap(pull["body"] or ""):
+        raise gatekeeper.Refused(f"PR #{pr}: {problem}")
     reviewed = gatekeeper.passes(pull)
     if isinstance(reviewed, str):
         raise gatekeeper.Refused(f"PR #{pr} {reviewed}")
     number = max((n for _, n, _ in reviewed), default=0) + 1
     if over := gatekeeper.over_cap(pull, number, policy):
         raise gatekeeper.Refused(f"PR #{pr}: {over}")
-    base = gatekeeper.merge_base(pull["baseRepository"]["defaultBranchRef"]["name"], head)
+    # the PR's own base, so a stacked PR gets its real base and not the default branch's
+    base = gatekeeper.merge_base(pull["baseRefName"], head)
     issues = sorted(
         {issue["number"] for issue in pull["closingIssuesReferences"]["nodes"]}
         | set(gatekeeper.named(pull["body"] or ""))
@@ -199,12 +261,24 @@ def brief(
         f"- Base: {base}",
         f"- Reviewed head: {head}",
         f"- Spec: {', '.join(f'#{n}' for n in issues) or 'none linked'}",
+        gate_line,
     ]
     # the command the worker ran for each spec's checks, so the verifier runs the same one (SKILL.md, Acceptance checks)
     command = gatekeeper.loop_setting(loop or "", "acceptance.tests") or (
         f"uv run {runner if far else os.path.relpath(runner)}"
     )
     lines += [f"- Acceptance tests: {command} {n}" for n in issues]
+    # a check only a host can run: named up front, so a verifier in a cloud VM leaves it to the lead (#962)
+    host = [
+        line
+        for node in pull["closingIssuesReferences"]["nodes"]
+        for line in host_only_lines(node.get("body") or "")
+    ]
+    if host:
+        lines += [
+            "- Host-only lines (a host runs these, not your VM: leave them, and say so in your report):",
+            *(f"  - {line}" for line in host),
+        ]
     if far:
         lines.append(
             f"- Worktree: first, in {far}, run `git fetch origin pull/{pr}/head` and"

@@ -2360,7 +2360,7 @@ def test_brief_embeds_the_prs_text_labels_and_a_body_fence_stays_inside_its_own(
     """A verifier with no GitHub access reads the title, body and labels from the brief; a body holding a fence is
     wrapped in a longer one, so it cannot close the brief's fence early."""
     monkeypatch.chdir(tmp_path)
-    body = "Closes #12.\n\n```sh\nrm -rf x\n```\n\n````\nnested\n````\n"
+    body = "Closes #12.\nSpec deviations: none\n\n```sh\nrm -rf x\n```\n\n````\nnested\n````\n"
     pr = pull(body=body)
     pr["title"] = "fix: a `quoted` title"
     pr["labels"] = {"nodes": [{"name": "kind:bug"}, {"name": "risk:low"}]}
@@ -2387,7 +2387,7 @@ def test_brief_fills_the_facts_from_the_pr_and_refuses_a_stale_proof(
         verdict_on(earlier, heading="Verifier (codex), pass 1"),
         verdict_on(earlier, heading="Verifier (codex), pass 2"),
     )
-    pr = pull(body="Closes #12.\n\n## Evidence\n\nlog\n", reviews=reviews)
+    pr = pull(body="Closes #12.\nSpec deviations: none\n\n## Evidence\n\nlog\n", reviews=reviews)
     asked: list[tuple[str, str]] = []
     monkeypatch.setattr(approvals, "pull_request", lambda _n: pr)
     monkeypatch.setattr(
@@ -2415,6 +2415,7 @@ def test_brief_fills_the_facts_from_the_pr_and_refuses_a_stale_proof(
         f"- Base: {BASE}",
         f"- Reviewed head: {HEAD}",
         "- Spec: #12",
+        "- Gates: no recorded pass on the head: run `approvals.py gate-record <head>` and run the gate only if it names a missing record",
         f"- Acceptance tests: uv run {os.path.relpath(SCRIPTS / 'acceptance.py')} 12",
         "- Diff: not available here; run `git diff --stat <base> <head>`",
         (
@@ -2433,6 +2434,7 @@ def test_brief_fills_the_facts_from_the_pr_and_refuses_a_stale_proof(
         "PR body:",
         "```",
         "Closes #12.",
+        "Spec deviations: none",
         "",
         "## Evidence",
         "",
@@ -2508,7 +2510,8 @@ def test_a_far_brief_names_the_verifier_host_s_paths_and_the_worktree_it_makes(
     monkeypatch.chdir(tmp_path)
     earlier = "c" * 40
     pr = pull(
-        body="Closes #12.\n", reviews=(verdict_on(earlier, heading="Verifier (codex), pass 1"),)
+        body="Closes #12.\nSpec deviations: none\n",
+        reviews=(verdict_on(earlier, heading="Verifier (codex), pass 1"),),
     )
     monkeypatch.setattr(approvals, "pull_request", lambda _n: pr)
     monkeypatch.setattr(approvals, "merge_base", lambda base, head: BASE)
@@ -2524,6 +2527,7 @@ def test_a_far_brief_names_the_verifier_host_s_paths_and_the_worktree_it_makes(
         f"- Base: {BASE}",
         f"- Reviewed head: {HEAD}",
         "- Spec: #12",
+        "- Gates: no recorded pass on the head: run `approvals.py gate-record <head>` and run the gate only if it names a missing record",
         f"- Acceptance tests: uv run {tree}/gatekeeper/skills/gatekeeper/scripts/acceptance.py 12",
         (
             f"- Worktree: first, in /there/repo, run `git fetch origin pull/7/head` and"
@@ -2549,6 +2553,7 @@ def test_a_far_brief_names_the_verifier_host_s_paths_and_the_worktree_it_makes(
         "PR body:",
         "```",
         "Closes #12.",
+        "Spec deviations: none",
         "```",
     ]
     # the previous pass saved its repros beside its report in the clone's tmp/loop/: named there by path

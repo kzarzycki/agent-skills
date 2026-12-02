@@ -180,7 +180,7 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
    owner as a scope change (SKILL.md, Approvals and proof: rewrite the issue, then
    `needs-owner`), since a verifier pass on a narrowed spec only finds what the report
    already said. Then write the PR body's `Spec deviations:` line: `none`, or each deviation
-   with a link to the owner's decision (an issue comment URL or `#n`). Before each pass, rerun on the head every
+   with a link to the owner's decision (an issue comment URL or `#n`); `loop.py brief` refuses a PR body without that line, or with a deviation that has no link. Before each pass, rerun on the head every
    proof the spec's acceptance needs whose inputs the round changed, since the verifier
    counts it as missing and the pass is spent on it; a proof is stale by its inputs, not
    because its log names another commit (SKILL.md, A check runs only if it can fail because of the change, R4).
@@ -347,7 +347,8 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
      exit 0 means your PR merged in the local queue, with a `Landed` comment naming the base commit and the tree,
      and its kept `--pr` worker sessions finishing in the background (its log is named; `reap --merged
      --pr <n>` finishes them again). On a base with GitHub's merge queue, or under `land.queue: mergify`, `land <pr>` exits 0 once the
-     PR is enqueued (or already queued); `land <pr> --wait` waits on until the queue merges it (exit 0) or takes
+     PR is enqueued (or already queued); on GitHub's queue `--wait` is the same as no flag, so it exits at once and the merge or
+     a removal reaches you as an event (#1287); under `land.queue: mergify` `land <pr> --wait` waits on until the queue merges it (exit 0) or takes
      it out, reading only the PR's queue state about once a minute, so don't poll the PR yourself. A removal's
      next round runs in the same wait: a red is enqueued once more, a second red or a dequeue evicts (exit 1).
      That once-more run repeats the whole check, which R5 rules out (SKILL.md, A check runs only if it can fail

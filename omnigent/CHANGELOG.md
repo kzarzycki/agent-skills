@@ -5,6 +5,22 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.29 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.28 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.27 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.26 - 2026-12-02
+
+- A loop session is labelled `omni.phase` (`lead`, `build` or `verify`, by its role file) beside `omni.role` and `omni.pr`, so per-PR spend groups by phase (#945).
+
 ## 0.36.25 - 2026-12-02
 
 - No changes in this package; bumped in lockstep.

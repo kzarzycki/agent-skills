@@ -242,9 +242,9 @@ watched: dict[str, Any] = {
     "deferred": False,
     "queued": {},
 }
-# a wait on named PRs a merge queue holds (GitHub's or Mergify's: `watched["queued"]`, PR -> which) reads only what ends
-# it (#2101): each QUEUE_WATCH seconds one queue_watch call, the PRs' state, head, queue entry and labels, and runs the
-# round once one merged, closed, left the queue or was pushed to. A queue merges in minutes, and a round re-reads the
+# a wait on named PRs Mergify's queue holds (`watched["queued"]`, PR -> which; GitHub's queue is never waited on, #1287)
+# reads only what ends it (#2101): each QUEUE_WATCH seconds one queue_watch call, the PRs' state, head and labels, and
+# runs the round once one merged, closed, left the queue or was pushed to. A queue merges in minutes, and a round re-reads the
 # rules, the permissions and the merged high-risk PRs, none of which moves while a PR waits in it
 QUEUE_WATCH = 60
 # the poll while the account's remaining quota is under LOW_QUOTA of its limit: waiting lands then ask GitHub less often
@@ -419,6 +419,7 @@ SCHEMA: dict[str, dict[str, Any]] = {
         "cap": int,
         "required": bool,
         "local_ci_env": list,
+        "gate_exclude_hosts": list,
         "gate": str,
         "gate_steps": Rows(
             name=str,
@@ -518,7 +519,14 @@ SCHEMA: dict[str, dict[str, Any]] = {
         ),
     ),
     # every time limit of a run (timeouts): one test, and one selection run, the queue's check included (#2228)
-    "timeouts": Table(test=str, run=str, optional=("test", "run")),
+    # `file_budget` and `test_budget` (#1400): what the nightly's durations may take per test file and per test (`durations --check`)
+    "timeouts": Table(
+        test=str,
+        run=str,
+        file_budget=str,
+        test_budget=str,
+        optional=("test", "run", "file_budget", "test_budget"),
+    ),
     # the break-glass land's proof windows (breakglass_settings); every key is optional
     "breakglass": Table(
         max_age=str,
@@ -7411,6 +7419,7 @@ def land_ended(pull: dict[str, Any]) -> None:
         return
     landed_ok.add(branch)
     land_event(pull, "ok")
+    setup_env_check(pull)
     try:
         script = Path(loop_events.__file__).resolve()
         common = git("rev-parse", "--path-format=absolute", "--git-common-dir").strip()
@@ -7437,6 +7446,86 @@ def land_ended(pull: dict[str, Any]) -> None:
     except Exception as exc:  # noqa: BLE001 -- the PR has landed: the refs stay until a `clear` of the branch is run
         print(
             f"PR #{pull.get('number')}: land event refs not cleared: {stderr_of(exc)}",
+            file=sys.stderr,
+        )
+
+
+# loop.md's one line naming the cloud environment's setup script, when it is not one of SETUP_SCRIPTS
+CLOUD_SETUP = re.compile(r"^Cloud setup script:[ \t]*(.+?)[ \t]*$", re.MULTILINE)
+SETUP_SCRIPTS = (".claude/claude-cloud-setup.sh", ".claude/cloud-setup.sh")
+
+
+def active_setup_script(base_ref: str) -> str:
+    """The setup script the environment runs: loop.md's `Cloud setup script:` line, else the first of SETUP_SCRIPTS
+    that `base_ref` has (the first when it has none), the choice cloud_verifier.py env-sync makes too."""
+    found = CLOUD_SETUP.search(loop_md())
+    if found:
+        return found[1].strip("`")
+    for path in SETUP_SCRIPTS:
+        if (
+            subprocess.run(
+                ["git", "cat-file", "-e", f"{base_ref}:{path}"], capture_output=True, check=False
+            ).returncode
+            == 0
+        ):
+            return path
+    return SETUP_SCRIPTS[0]
+
+
+def setup_env_check(pull: dict[str, Any]) -> None:
+    """After a landing whose diff touches the cloud environment's setup script, run the engineering-loop's
+    `cloud_verifier.py env-sync` against the base the PR merged into, freshly fetched, and print what it says, the
+    stale line and its apply command included. The script is the active one only (active_setup_script), a diff the
+    forge could not list in full counts as touching it, and a diff that leaves it alone makes no environment call.
+    Never fatal: the merge has happened, and the environment keeps its own copy of the script until someone applies
+    the new one (#989)."""
+    try:
+        base = pull.get("baseRefName") or default_branch()
+        fetch = subprocess.run(
+            ["git", "fetch", "-q", forge(), f"+refs/heads/{base}:refs/remotes/{forge()}/{base}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        ref = f"{forge()}/{base}"
+        script = active_setup_script(ref)
+        files = pull.get("files") or {}
+        listed = {each["path"] for each in files.get("nodes") or []}
+        if script not in listed and (files.get("totalCount") or 0) <= len(listed):
+            return
+        if fetch.returncode:
+            print(
+                f"PR #{pull['number']} changed {script}: {base} could not be fetched, so the environment's copy was not checked"
+            )
+            return
+        folder = installed_scripts("engineering-loop")
+        if folder is None or not (folder / "cloud_verifier.py").is_file():
+            print(
+                f"PR #{pull['number']} changed {script}: the engineering-loop skill is not installed, so the environment's copy was not checked"
+            )
+            return
+        done = subprocess.run(
+            [
+                sys.executable,
+                str(folder / "cloud_verifier.py"),
+                "env-sync",
+                "--script",
+                script,
+                "--base",
+                ref,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+        said = " ".join((done.stdout or done.stderr).split())
+        print(
+            f"PR #{pull['number']} changed {script}: {said or f'env-sync exited {done.returncode}'}"
+        )
+    except Exception as exc:  # noqa: BLE001 -- the PR has landed: a failed check only says so
+        print(
+            f"PR #{pull.get('number')}: setup-script check failed: {stderr_of(exc)}",
             file=sys.stderr,
         )
 
@@ -7507,7 +7596,8 @@ def land_wait() -> int:
 def timeouts(loop: str | None) -> dict[str, int]:
     """The policy's `timeouts` in seconds, each key's default (TIMEOUTS, today's values) where it sets none: `test`,
     one test's limit, which a project maps onto its runner's own per-test option in its `Affected tests:` command, and
-    `run`, one selection run's, the queue's check included."""
+    `run`, one selection run's, the queue's check included. `file_budget` and `test_budget`, the time one test file and
+    one test may take in the nightly's durations (`durations --check`), are there only when the policy sets them."""
     given = {**TIMEOUTS, **settings(loop).get("timeouts", {})}
     return {key: int(span(text).total_seconds()) for key, text in given.items()}  # type: ignore[union-attr]
 
@@ -7682,6 +7772,9 @@ def timeouts_verb(render: bool, check_only: bool, as_json: bool) -> int:
     print(
         f"timeouts.run: {said_span(limits['run'])} (one selection run, the queue's check included)"
     )
+    for key in ("file_budget", "test_budget"):
+        if key in limits:
+            print(f"timeouts.{key}: {said_span(limits[key])} (`durations --check`)")
     print(f"queue checks_timeout: {derived['checks_timeout']}")
     print(f"job timeout-minutes: {derived['job_timeout_minutes']}")
     overridden = "wait" in settings(loop).get("land", {})
@@ -7892,9 +7985,10 @@ class Probe:
 
     def queue_moved(self) -> bool:
         """At most once per QUEUE_WATCH seconds, one queue_watch read of the PRs a merge queue holds (#2101): True once
-        one is no longer open (merged, closed), is no longer in GitHub's queue, carries Mergify's DEQUEUED or lost
-        QUEUED, or has a head other than the round's (a push, which takes it out of either queue). A red check takes a
-        PR out of the queue, so it is seen as a removal; the round then reads what happened."""
+        one is no longer open (merged, closed), carries Mergify's DEQUEUED or lost QUEUED, or has a head other than the
+        round's (a push, which takes it out of the queue). Only Mergify's queue is waited on: land never loops on
+        GitHub's (#1287). A red check takes a PR out of the queue, so it is seen as a removal; the round then reads
+        what happened."""
         if time.monotonic() - self.watched_at < QUEUE_WATCH:
             return False
         self.watched_at = time.monotonic()
@@ -7902,8 +7996,6 @@ class Probe:
         for number, which in self.queued.items():
             now, head = found[number], self.heads.get(f"refs/pull/{number}/head")
             if now["state"] != "OPEN" or (head and now["headRefOid"] != head):
-                return True
-            if which == GITHUB and not now["isInMergeQueue"]:
                 return True
             if which == MERGIFY and (DEQUEUED in now["labels"] or QUEUED not in now["labels"]):
                 return True
@@ -9690,8 +9782,8 @@ def github_queue(
     """The GitHub merge queue, which `base`'s rules require (merging with `method`): no landing lock, local batch or
     local gate, since GitHub's queue orders the entries, gates each group with its `merge_group` CI run and isolates a
     red one. Every candidate (candidates_of), oldest PR first, goes in pinned to its head (queue_step). A PR in
-    the queue is done (exit 0), and land exits; `--wait` waits on a named one until the queue merges it (exit 0) or
-    takes it out (the round then reads the removal), reading only its queue state each QUEUE_WATCH (#2101). Exit 3
+    the queue is done (exit 0), and land exits, `--wait` or not (#1287): it never loops on the queue, and a later
+    `land <pr>` reads a removal. Exit 3
     stays for a PR GitHub is still working out a conflict of, or a base still running its checks, which a later `land`
     reads again."""
     if signed(loop):
@@ -9706,7 +9798,7 @@ def github_queue(
     numbers, failed = {pull["number"] for pull in named}, set()
     for pull in candidates:
         try:
-            code, queued = queue_step(pull, base, method, loop, required)
+            code, _ = queue_step(pull, base, method, loop, required)
         except Refused:
             mark_base_red(
                 named, base
@@ -9714,12 +9806,9 @@ def github_queue(
             raise
         if code == 1:
             failed.add(pull["number"])
-        if waiting and code == 0 and queued and pull["number"] in numbers:
-            # land --wait waits on until the queue merges it or takes it out (#2101), reading only its queue state
-            watched["queued"][pull["number"]] = GITHUB
-            exits[pull["number"]] = (WAITING, True)
-        elif pull["number"] in numbers or code != WAITING:
-            # what candidates_of waits on (a check, an owner's go) keeps its own wait
+        if pull["number"] in numbers or code != WAITING:
+            # a PR the queue holds is done (exit 0), `--wait` or not: land never loops on the queue (#1287); what
+            # candidates_of waits on (a check, an owner's go) keeps its own wait
             exits[pull["number"]] = (code, False)
     if not named:
         queue_trail(base)
@@ -10549,7 +10638,7 @@ def queue_step(
     pull: dict[str, Any], base: str, method: str, loop: str | None, required: set[str]
 ) -> tuple[int, bool]:
     """One candidate in the GitHub merge queue: the exit it means for a named PR, and with exit 0 whether the queue
-    holds it after the step (a wait goes on from that), with exit 3 whether a wait would clear it. In the queue: left
+    holds it after the step (nothing waits on it: #1287), with exit 3 whether a wait would clear it. In the queue: left
     alone, or,
     stuck (stuck), dequeued and enqueued again. Out of it, by the queue's last removal of its head (queue_removals):
     merged, done (exit 0); a conflict GitHub still reports (or one it reports with no removal), commented once per head and
@@ -12409,6 +12498,9 @@ FAIL_FAST_SHARE = (
 )
 DRIFT_SHARE = 0.25  # how far the actual time may be from its estimate before the nightly report flags it (a start)
 DURATION_LINE = re.compile(r"^\s*([\d.]+)s\s+(?:setup|call|teardown)\s+(\S+)", re.MULTILINE)
+# a line of the nightly's own durations log (tools/test_map_plugin.py): the node id is the rest of the line, spaces included
+TEST_LINE = re.compile(r"^\s*([\d.]+)s\s+(?:setup|call|teardown)\s+(.+?)\s*$", re.MULTILINE)
+SLOWEST = 10  # the files and tests `durations --check` lists as the slowest
 
 
 def durations_path(root: Path) -> Path:
@@ -12438,6 +12530,83 @@ def parse_durations(text: str) -> dict[str, float]:
                 continue
             found[file] = found.get(file, 0.0) + float(seconds)
     return {file: round(seconds, 3) for file, seconds in found.items()}
+
+
+def parse_test_durations(text: str) -> dict[str, float]:
+    """Seconds per test node id (its setup, call and teardown together) from `pytest --durations=0` lines or a JUnit XML:
+    `durations --record --tests-out` writes it beside the per-file file, which `durations --check` reads (#1400)."""
+    found: dict[str, float] = {}
+    if text.lstrip().startswith("<"):
+        for case in ET.fromstring(text).iter("testcase"):
+            file = case.get("file") or "/".join((case.get("classname") or "").split(".")) + ".py"
+            node = f"{file}::{case.get('name')}"
+            found[node] = found.get(node, 0.0) + float(case.get("time") or 0)
+    else:
+        for seconds, node in TEST_LINE.findall(text):
+            if node.split("::")[0] and "::" in node:
+                found[node] = found.get(node, 0.0) + float(seconds)
+    return {node: round(seconds, 3) for node, seconds in found.items()}
+
+
+def budget_problems(
+    files: dict[str, float],
+    tests: dict[str, float],
+    file_budget: int | None,
+    test_budget: int | None,
+) -> list[str]:
+    """One line for each test file whose total time is over `file_budget` and each test over `test_budget` (seconds; None:
+    no budget set), naming the file, the test, its time and the budget; the slowest first."""
+    out = []
+    if file_budget is not None:
+        for file, seconds in sorted(files.items(), key=lambda kv: -kv[1]):
+            if seconds > file_budget:
+                out.append(
+                    f"durations: file {file} took {seconds:.1f}s, over its budget of {file_budget}s"
+                    f" (`timeouts.file_budget`)"
+                )
+    if test_budget is not None:
+        for node, seconds in sorted(tests.items(), key=lambda kv: -kv[1]):
+            if seconds > test_budget:
+                out.append(
+                    f"durations: test {node} (file {node.split('::')[0]}) took {seconds:.1f}s, over its budget of"
+                    f" {test_budget}s (`timeouts.test_budget`)"
+                )
+    return out
+
+
+def durations_check(root: Path, files_path: str, tests_path: str | None) -> int:
+    """`durations --check <durations.json> [--tests <durations-tests.json>]`: print the slowest files and tests, then fail
+    (exit 1) with one line for each file or test over the policy's `timeouts.file_budget` or `timeouts.test_budget`."""
+    try:
+        files = {k: float(v) for k, v in json.loads(Path(files_path).read_text()).items()}
+        tests = (
+            {k: float(v) for k, v in json.loads(Path(tests_path).read_text()).items()}
+            if tests_path
+            else {}
+        )
+    except (OSError, ValueError, AttributeError, TypeError) as error:
+        print(f"durations: can't read the durations: {error}", file=sys.stderr)
+        return 1
+    limits = timeouts(tree_policy(root))
+    print(f"durations: the {SLOWEST} slowest of {len(files)} test files:")
+    for file, seconds in sorted(files.items(), key=lambda kv: -kv[1])[:SLOWEST]:
+        print(f"  {seconds:8.1f}s  {file}")
+    if tests:
+        print(f"durations: the {SLOWEST} slowest of {len(tests)} tests:")
+        for node, seconds in sorted(tests.items(), key=lambda kv: -kv[1])[:SLOWEST]:
+            print(f"  {seconds:8.1f}s  {node}")
+    budgets = (limits.get("file_budget"), limits.get("test_budget"))
+    if budgets == (None, None):
+        print(
+            "durations: no `timeouts.file_budget` or `timeouts.test_budget` is set: nothing to check"
+        )
+        return 0
+    found = budget_problems(files, tests, *budgets)
+    if found:
+        print("\n".join(found))
+        return 1
+    print("durations: every file and test is within its budget")
+    return 0
 
 
 def estimate_seconds(
@@ -12515,11 +12684,22 @@ def drift_lines(root: Path, share: float = DRIFT_SHARE) -> list[str]:
     ]
 
 
-def durations_verb(record: str | None, out: str | None, setup: float | None, report: bool) -> int:
+def durations_verb(
+    record: str | None,
+    out: str | None,
+    setup: float | None,
+    report: bool,
+    check: str | None = None,
+    tests: str | None = None,
+    tests_out: str | None = None,
+) -> int:
     """`durations --record <junit.xml | durations.txt> [--out <file>] [--setup <seconds>]` turns one run's JUnit XML or
     `--durations=0` output into the durations file `shards --durations` and `affected-tests` read; `--report` prints a
-    line for each recorded gate run whose time is far from its estimate (the nightly report)."""
+    line for each recorded gate run whose time is far from its estimate (the nightly report). `--tests-out <file>` also
+    writes each test's time (parse_test_durations); `--check <durations.json> [--tests <file>]` is durations_check (#1400)."""
     root = toplevel()
+    if check:
+        return durations_check(root, check, tests)
     if record:
         found = parse_durations(Path(record).read_text())
         if not found:
@@ -12528,6 +12708,10 @@ def durations_verb(record: str | None, out: str | None, setup: float | None, rep
         target = Path(out) if out else durations_path(root)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(json.dumps(found, indent=1, sort_keys=True) + "\n")
+        if tests_out:
+            per_test = parse_test_durations(Path(record).read_text())
+            Path(tests_out).parent.mkdir(parents=True, exist_ok=True)
+            Path(tests_out).write_text(json.dumps(per_test, indent=1, sort_keys=True) + "\n")
         if setup is not None:
             (root / SETUP_FILE).parent.mkdir(parents=True, exist_ok=True)
             (root / SETUP_FILE).write_text(f"{setup}\n")
@@ -13537,6 +13721,8 @@ def take_slot(
     finally:
         if mark is not None:
             os.close(mark)
+    # the holder's pid in the file is how another host reads the slot as held (omnigent_agent.py's far_gate_slots)
+    _write_slot_state(acquired_fd, f"{os.getpid()}\n")
     _wait_for_host_admission(acquired_fd, acquired_slot, count)
     return acquired_fd, acquired_path
 
@@ -15653,6 +15839,61 @@ def settled_head(pr: int, want: str | None) -> str:
     )
 
 
+CLOUD_RUN_FAILED = (
+    125  # omnigent_agent.py's own exit when a placed run gave no result (its CLOUD_RUN_FAILED)
+)
+
+
+def placed_gate(argv: list[str]) -> int | None:
+    """`local-ci --place`: where the gate goes among loop.md's `Placement: hosts:`, asked of the omnigent-agents
+    skill's `omnigent_agent.py gate-host` (the chooser `start` uses: `host_capacity`, with the slot state of each
+    host), run as a command since skills install separately and neither may import the other. The policy's
+    `loop.gate_exclude_hosts` are never chosen. Another host's pick runs this command there (`gate-run`, with no
+    `--place`), which reads and writes its record as a local run does, and its exit code is returned; None runs the gate
+    here, saying why (no host readable, the chooser missing, the dispatch failing) in one line."""
+    script = agent_script()
+    stay = "local-ci: gate stays here"
+    if not script.is_file():
+        print(f"{stay}: no omnigent-agents skill to choose a host", file=sys.stderr)
+        return None
+    excluded = settings(project()[1]).get("gate_exclude_hosts") or []
+    chooser = [sys.executable, str(script), "gate-host", *(f"--exclude={h}" for h in excluded)]
+    try:
+        out = subprocess.run(chooser, capture_output=True, text=True, check=True, timeout=120)
+        line = (out.stdout.strip().splitlines() or [""])[0]
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"{stay}: the host chooser failed: {e}", file=sys.stderr)
+        return None
+    found = re.fullmatch(r"PICK (\S+) (here|far)", line)
+    if not found:
+        print(f"{stay}: {line.removeprefix('STAY ') or 'no host chosen'}", file=sys.stderr)
+        return None
+    if found[2] == "here":
+        print(f"local-ci: gate placed on {found[1]}, this host", file=sys.stderr)
+        return None
+    print(f"local-ci: gate placed on {found[1]}", file=sys.stderr)
+    root = toplevel()
+    entry = Path(sys.argv[0]).resolve()
+    where = str(entry.relative_to(root)) if entry.is_relative_to(root) else str(entry)
+    words = ["uv", "run", where, *(w for w in argv if w != "--place")]
+    run = [
+        sys.executable,
+        str(script),
+        "gate-run",
+        "--host",
+        found[1],
+        "--checkout",
+        str(root),
+        "--",
+        *words,
+    ]
+    code = subprocess.run(run, cwd=root, check=False).returncode
+    if code == CLOUD_RUN_FAILED:
+        print(f"{stay}: the run on {found[1]} gave no result", file=sys.stderr)
+        return None
+    return code
+
+
 def local_ci(
     pr: int | None,
     proof: dict[str, Any] | None = None,
@@ -16078,6 +16319,8 @@ def main(argv: list[str]) -> int:
     recording.add_argument("--rerun", action="store_true")
     # --no-push: with --rerun, keep the record as a local branch and name it (KEPT), for a CI job without a write token
     recording.add_argument("--no-push", action="store_true")
+    # --place: run the gate on the Placement host with a free slot and the lowest load (placed_gate)
+    recording.add_argument("--place", action="store_true")
     recording.add_argument("--head", metavar="SHA")
     # --base: in narrowed mode, the commit `--record` selects against (land's cloud gate passes its batch's base tip)
     recording.add_argument("--base", metavar="REV")
@@ -16189,6 +16432,9 @@ def main(argv: list[str]) -> int:
     recording.add_argument("--out", metavar="FILE")
     recording.add_argument("--setup", type=float, metavar="SECONDS")
     recording.add_argument("--report", action="store_true")
+    recording.add_argument("--check", metavar="DURATIONS_JSON")
+    recording.add_argument("--tests", metavar="FILE")
+    recording.add_argument("--tests-out", metavar="FILE")
     timing = commands.add_parser(
         "timeouts",
         help="Print or check every limit the policy's `timeouts` derive.",
@@ -16279,7 +16525,9 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
     if args.command == "rerun-tests":
         return rerun_tests(args.failed, args.red, args.base)
     if args.command == "durations":
-        return durations_verb(args.record, args.out, args.setup, args.report)
+        return durations_verb(
+            args.record, args.out, args.setup, args.report, args.check, args.tests, args.tests_out
+        )
     if args.command == "timeouts":  # the working tree's files only: no forge, no remote
         return timeouts_verb(args.mergify, args.check, args.json)
     if args.command == "queue-select":
@@ -16390,6 +16638,13 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
             )
         if args.record:
             refuse_changes()  # before the detach, a step name's plan or a narrowed base is read (#3006)
+        if (
+            args.place
+            and (args.record or args.run)
+            and not os.environ.get(DETACHED)
+            and (code := placed_gate(argv)) is not None
+        ):
+            return code
         KEEP.set(args.no_push)
         if args.step:
             asked_steps(args)

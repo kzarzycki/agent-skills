@@ -33,8 +33,8 @@ the session record's ``created_at`` to the ``created_at`` of its first assistant
 ``run`` is ``start`` then ``wait`` in one process: exit 0 prints the report path (a verifier's
 only once it has its ``SATISFIED:`` line; ``send`` and ``wait`` take ``--verdict`` for that); exit 3 prints the
 path of a question the child wrote (``<report>.question``) instead of a report; exit 1 prints the
-reason and the child's last message (for a failed session, its ``last_task_error`` and runner log)
-and writes ``FAILED: <code>: <message>`` to the report path, as a SIGTERM, SIGINT or SIGHUP does
+reason and the child's last message (for a failed session, its ``last_task_error``, the resume
+command and runner log) and writes ``FAILED: <code>: <message>`` to the report path, as a SIGTERM, SIGINT or SIGHUP does
 (exit 128 plus its number), when no report is there (the child's, or an earlier pass's); no reader takes that line as a report.
 A ``start`` whose launch fails or is stopped writes it the same way.
 A report already at the path is a pass before: only one written after the launch counts. It counts
@@ -325,6 +325,10 @@ CONFIG = Path.home() / ".omnigent" / "config.yaml"
 AUTH_TOKENS = Path.home() / ".omnigent" / "auth_tokens.json"
 # the label start puts on a --pr worker: the PR whose closing or merge ends it
 PR_LABEL = "omni.pr"
+PHASE_LABEL = (
+    "omni.phase"  # the loop phase a session works in, beside `omni.role` and `omni.pr` (#945)
+)
+PHASES = {"lead": "lead", "worker": "build", "verifier": "verify"}  # by role file
 # who started a session: the pack's own label on a top-level one it creates, and Omnigent's on one
 # its session tool creates (read too, as is a top-level field, should the server add one)
 CREATOR_LABEL, OMNIGENT_CREATOR_LABEL = "omni.created_by", "omnigent.created_by_session_id"
@@ -419,7 +423,20 @@ STALLED = ("made no progress", "next message continues it")
 CONTINUE = (
     "Your session made no progress for a while and was stopped. Continue from where you left off."
 )
-# A continued session can still read failed, the stall's own end, until its new turn starts.
+# A crash: the child's terminal exited (a closed terminal, a crash on its host) or its runner went
+# away. The session holds its whole context and half-done work, so it is resumed in place, once:
+# revived (``revive``, the web UI's "Resume session") and sent CRASHED (#3360).
+CRASH_CODES = ("required_terminal_exited", "runner_disconnected")
+CRASHED_ERROR = re.compile(
+    r"\bterminal\b.{0,40}?\b(exited|closed|was closed|gone|died|killed)\b"
+    r"|\brunner (lost|is offline|disconnected|went away|gone|exited|crashed)",
+    re.IGNORECASE,
+)
+CRASHED = (
+    "Your session crashed (its terminal exited or its runner went away) and was resumed in place."
+    " Continue from where you left off."
+)
+# A continued session can still read failed, the stall's or crash's own end, until its new turn starts.
 CONTINUE_SECONDS = 120.0
 # The line after a revive, which can relaunch a session with its context dropped: it names the
 # brief files and the report. Like the resume line, no instruction; found by this fixed start.
@@ -2490,6 +2507,10 @@ class Omnigent:
             if role and (name := Path(role).stem) in (*ROLES, *LABEL_ROLES)
             else {}
         )
+        if phase := PHASES.get(labels.get("omni.role", "")):
+            labels[PHASE_LABEL] = (
+                phase  # the phase the session works in, so spend groups by PR and phase (#945)
+            )
         if pr:
             labels[PR_LABEL] = pr
         if me := own_id():
@@ -3504,17 +3525,18 @@ def live_tasks(info: dict) -> list[dict]:
 
 
 def archived_note(og: Omnigent, sid: str, info: dict) -> str:
-    """Why a relay to archived session ``sid`` goes nowhere: its state and where its work
-    continues, the live sub-agents it left (Omnigent records no successor session)."""
+    """Why a relay to archived session ``sid`` goes nowhere: its state, the resume in place first
+    (``relay --unarchive`` with its id, #3360), then where else its work continues, the live
+    sub-agents it left (Omnigent records no successor session); a fresh run only after a failed resume."""
     try:
         kids = og.children(sid)
     except Fail:
         kids = []
     where = (
-        f"its work continues in sub-agents {', '.join(kids)}: relay there"
+        f"its work also continues in sub-agents {', '.join(kids)}: relay there"
         if kids
-        else "no sub-agent or successor session is recorded for it: start a fresh run, or"
-        " relay to the session that started it"
+        else "no sub-agent or successor session is recorded for it: only if that resume fails,"
+        " start a fresh run, or relay to the session that started it"
     )
     tasks = live_tasks(info)
     work = (
@@ -3524,7 +3546,8 @@ def archived_note(og: Omnigent, sid: str, info: dict) -> str:
     )
     return (
         f"session {sid} is archived (title {info.get('title') or '?'!r}, status"
-        f" {info.get('status') or '?'}{work}); {where}; `relay --unarchive` resumes it with its history"
+        f" {info.get('status') or '?'}{work}); resume it in place with its history:"
+        f" `omnigent_agent.py relay --unarchive {sid} <message>`; {where}"
     )
 
 
@@ -3892,7 +3915,13 @@ def send(
             " for it; send again once the host is back"
         )
     if not info.get("runner_online", True):
-        revive(og, sid)
+        try:
+            revive(og, sid)
+        except Gone as e:  # the resume in place itself failed: now a fresh run is the way (#3360)
+            raise Gone(
+                f"{e}; the resume in place failed, so start a fresh run (or relay to the session"
+                " that started it), or resume again once its host is back"
+            ) from e
 
     # A copy is the same text exactly (both harnesses store it verbatim): a different message that
     # merely contains it is a new one.
@@ -3966,10 +3995,12 @@ def send(
         elif time.monotonic() >= deadline:
             raise Gone(
                 f"session {sid}: message neither pending nor in history for {confirm_seconds:.0f}s;"
-                " start a fresh run instead"
+                f" send it again (`omnigent_agent.py relay --unarchive {sid} <message>` finds a"
+                " copy before it posts, and resumes the session in place with its history);"
+                " start a fresh run only if that resume fails too"
             )
         time.sleep(POLL_SECONDS)
-    if question:  # kept until the answer lands, for the fresh run
+    if question:  # kept until the answer lands, for a resend
         file_unlink(og, sid, question, far)
     return "delivered", posted
 
@@ -4611,6 +4642,16 @@ def live_sessions(og: Omnigent, host_id: str) -> list[dict]:
         after = str(page["last_id"])
 
 
+def far_sessions(og: Omnigent, host_id: str) -> list[dict]:
+    """The newest `FAR_READS` live sessions on host `host_id`, the ones a far read of its load, memory or gate slots
+    goes through (newest first, since an older one is likelier gone)."""
+    return sorted(
+        live_sessions(og, host_id),
+        key=lambda s: float(s.get("updated_at") or s.get("created_at") or 0),
+        reverse=True,
+    )[:FAR_READS]
+
+
 def far_capacity(
     og: Omnigent, host_id: str, min_mb: float, max_load: float | None, cpu: bool = True
 ) -> tuple[bool | None, str]:
@@ -4622,13 +4663,8 @@ def far_capacity(
     # ponytail: a host's load and memory read through one of its sessions, since GET /v1/hosts
     # carries neither and the host file route (``host_file``) is for regular UTF-8 files, not
     # /proc, which is unchecked. Upgrade: either one, which would also give a Mac's load.
-    sessions = sorted(
-        live_sessions(og, host_id),
-        key=lambda s: float(s.get("updated_at") or s.get("created_at") or 0),
-        reverse=True,
-    )
     why = "no live session there"
-    for s in sessions[:FAR_READS]:
+    for s in far_sessions(og, host_id):
         sid = str(s["id"])
         try:
             meminfo = og.read_file(sid, "/proc/meminfo")
@@ -4698,6 +4734,189 @@ def host_capacity(
 
 def unchecked(name: str, why: str) -> str:
     return f"{name}: load and memory not readable ({why}); starting unchecked"
+
+
+# the gate's slot lock files, `gate.<k>.lock`, in this folder under a host's cache (the gatekeeper's slot_file)
+GATE_SLOT_FOLDER = "engineering-loop"
+GATE_SLOT_FILE = re.compile(r"gate\.(\d+)\.lock")
+
+
+def gate_slot_folder(environ: str) -> str:
+    """The gate's slot folder in the cache of a process whose NUL-separated `environ` this is: the gatekeeper's
+    own rule (`XDG_CACHE_HOME`, else `HOME`/.cache); `` when it names neither."""
+    env = dict(w.split("=", 1) for w in environ.split("\0") if "=" in w)
+    cache = env.get("XDG_CACHE_HOME") or (env["HOME"] + "/.cache" if env.get("HOME") else "")
+    return f"{cache}/{GATE_SLOT_FOLDER}" if cache else ""
+
+
+def local_gate_slots() -> tuple[int, int]:
+    """(held, total) of this host's gate slots: each `gate.<k>.lock` of its slot folder is held when an exclusive
+    non-blocking flock on it fails, the gatekeeper's own take_slot probe. No folder is no slot yet: (0, 0)."""
+    import fcntl
+
+    cache = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    folder, held, total = Path(cache) / GATE_SLOT_FOLDER, 0, 0
+    for path in sorted(folder.glob("gate.*.lock")) if folder.is_dir() else []:
+        if not GATE_SLOT_FILE.fullmatch(path.name):
+            continue
+        total += 1
+        try:
+            fd = os.open(path, os.O_RDONLY)
+        except OSError:
+            continue
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            held += 1
+        finally:
+            os.close(fd)
+    return held, total
+
+
+def far_gate_slots(og: Omnigent, host_id: str) -> tuple[int, int] | None:
+    """(held, total) of another host's gate slots, read through its newest live session: the slot folder is listed,
+    and a slot is held when its file names (the gatekeeper writes the holder's pid there) a pid that is still a
+    process there (`/proc/<pid>`). None when any read fails: no live session, no folder path, a failing read."""
+    # ponytail: a held flock is not readable from another host, and no session execs there; the pid in the file
+    # stands in for it, and a reused pid reads as held, the safe side. Upgrade: a host route that lists locks.
+    for s in far_sessions(og, host_id):
+        sid = str(s["id"])
+        try:
+            folder = gate_slot_folder(og.read_file(sid, "/proc/self/environ"))
+            if not folder:
+                return None
+            try:
+                names = [
+                    n for n in og.read_file(sid, folder).split("\n") if GATE_SLOT_FILE.fullmatch(n)
+                ]
+            except Gone:
+                return 0, 0
+            held = 0
+            for name in names:
+                pid = og.read_file(sid, f"{folder}/{name}").strip()
+                if pid == "waiting":  # the holder is in the host's admission wait: held
+                    held += 1
+                elif pid.isdigit():
+                    try:
+                        og.read_file(sid, f"/proc/{pid}/stat")
+                        held += 1
+                    except Gone:
+                        pass
+            return held, len(names)
+        except Fail:
+            continue
+    return None
+
+
+def gate_slots(og: Omnigent, host_id: str) -> tuple[int, int] | None:
+    """(held, total) of host `host_id`'s gate slots, None when unreadable."""
+    return local_gate_slots() if host_id == og.host_id else far_gate_slots(og, host_id)
+
+
+def host_load(og: Omnigent, host_id: str) -> float | None:
+    """The 1-minute load per core of host `host_id` (what ranks the hosts that have room), None when unreadable."""
+    if host_id == og.host_id:
+        return os.getloadavg()[0] / (os.cpu_count() or 1)
+    for s in far_sessions(og, host_id):
+        try:
+            load = float(og.read_file(str(s["id"]), "/proc/loadavg").split()[0])
+            stat = og.read_file(str(s["id"]), "/proc/stat")
+        except (Fail, ValueError, IndexError):
+            continue
+        return load / (len(re.findall(r"^cpu\d+\s", stat, re.MULTILINE)) or 1)
+    return None
+
+
+def pick_gate_host(
+    og: Omnigent, named: list[str], excluded: list[str] | None = None
+) -> tuple[str | None, list[str]]:
+    """The host a gate goes to among `named` (loop.md's `Placement: hosts:`, `placement_hosts`): the one with a free
+    gate slot and the lowest load per core, judged by the same `host_capacity` (`host_limits`, the host's row) a
+    `start` is. A host in `excluded` (the policy's hosts that keep priority for other work), an offline one, one whose
+    slots or capacity can't be read, and one with no room is skipped, each with its reason. (the chosen host's name,
+    the skip reasons); None when no host qualifies."""
+    why: list[str] = []
+    ranked: list[tuple[tuple[float, float], str]] = []
+    rows = {str(h.get("host_id")): h for h in og.call("GET", "/v1/hosts")["hosts"]}
+    for name in dict.fromkeys(named):
+        try:
+            host = og.host(name)
+        except Fail as e:
+            why.append(f"{name}: {e}")
+            continue
+        label = host_name(og, host)
+        if {name, label, host} & set(excluded or []):
+            why.append(f"{name}: kept for other work by the policy")
+            continue
+        if rows.get(host, {}).get("status") != "online":
+            why.append(f"{name}: offline")
+            continue
+        slots = gate_slots(og, host)
+        if slots is None:
+            why.append(f"{name}: gate slots not readable")
+            continue
+        held, total = slots
+        if total and held >= total:
+            why.append(f"{name}: all {total} gate slots held")
+            continue
+        ok, line = host_capacity(og, host, label)
+        if ok is None:
+            why.append(f"{name}: {line}")
+            continue
+        if not ok:
+            why.append(f"{name}: no room: {line}")
+            continue
+        load = host_load(og, host)
+        if load is None:
+            why.append(f"{name}: load not readable")
+            continue
+        ranked.append(((load, held / total if total else 0.0), label))
+    return (min(ranked)[1] if ranked else None), why
+
+
+GATE_RUN_BRIEF = """\
+Run one command in this workspace and report its result. Change, commit and push nothing: the run is the whole task.
+
+Run it exactly as written, detached as your preamble says, and wait on it in this turn:
+
+{fence}sh
+{command}
+{fence}
+
+Your report, after its `REPORT` line, opens with the line `EXIT: <n>`, the command's own exit code (`EXIT: none` when it never ran, with the reason), then the last 30 lines of its output.
+"""
+
+
+def gate_run(
+    og: Omnigent,
+    host: str,
+    checkout: Path,
+    command: str,
+    timeout: float,
+    launch: Callable[[list[str]], int],
+) -> int:
+    """Run `command` (a gate) on host `host`, in `checkout`'s path there, as a top-level session of its own, and
+    return the command's exit code from its report's `EXIT:` line; a run that gave none is `CLOUD_RUN_FAILED`."""
+    longest = max((len(m) for m in re.findall(r"`+", command)), default=0)
+    brief_text = GATE_RUN_BRIEF.format(command=command, fence="`" * max(3, longest + 1))
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    report = checkout / "tmp" / "loop" / f"gate-run-{stamp}.md"
+    brief = report.with_suffix(".brief.md")
+    brief.parent.mkdir(parents=True, exist_ok=True)
+    brief.write_text(brief_text)
+    code = launch(
+        [
+            "run", "claude", f"gate-run {host}", str(brief), str(report),
+            "--top-level", "--host", host, "--workspace", str(checkout), "--no-keep",
+            *helper_flags(resolve(agent_config(str(checkout)), "helper", dict)),
+            "--permission-mode", BYPASS, "--timeout", str(timeout),
+        ]
+    )  # fmt: skip
+    exit_code = cloud_run_exit(report) if code == 0 else None
+    if exit_code is None:
+        print(f"gate-run: {host} gave no result (run exited {code})", file=sys.stderr)
+        return CLOUD_RUN_FAILED
+    return exit_code
 
 
 def taken(e: Fail) -> bool:
@@ -6788,10 +7007,13 @@ def wait(
     since only this wait writes it. A host child's report fails the wait while its workspace holds
     a tracked change missing from ``baseline`` (its ``tracked_changes`` at the start; without one,
     any), naming each path: the child left a mutation or an edit behind. A cloud child (``pr``) or
-    one on another host is not checked here, since its tree is not this one. A cloud child
-    recovers once from each failure that is no fault of its own (``recovery``): one that failed in setup goes to ``relaunch``, which briefs a fresh
-    session the same way (``run``'s; without it, it fails), and one that stalled gets one continue
-    message; a second of either fails, naming the first. An ``acp:claude-cloud`` child without
+    one on another host is not checked here, since its tree is not this one. A child
+    recovers once from each failure that is no fault of its own (``recovery``): a cloud one that failed in setup goes to ``relaunch``, which briefs a fresh
+    session the same way (``run``'s; without it, it fails), a cloud one that stalled gets one continue
+    message, and one that crashed (its terminal exited, its runner gone) is resumed in place, a
+    ``revive`` and one ``CRASHED`` message (#3360); a second of any fails, naming the first, and a
+    failed revive fails at once. Every failure line but a setup failure's names the resume,
+    ``relay --unarchive <sid> <message>``, before a fresh run (``resume_advice``). An ``acp:claude-cloud`` child without
     ``pr`` reports in its last message (``CLOUD_REPLIES``), since its files stay in its VM: a turn
     ending on a marked report (``cloud_reply``) has it written to ``report`` (on the session's
     host), one ending on a marked question has it written to ``<report>.question`` and raises
@@ -6808,7 +7030,8 @@ def wait(
     told: list[str] = []  # the background runs last named as what an idle cloud child waits on
     checked = 0.0  # when the idle cloud child was last checked in on (or first seen pending)
     recovered: dict[str, str] = {}  # what each recovery so far did, by its kind
-    continued: float | None = None  # when the stalled session was told to continue
+    continued: float | None = None  # when the stalled or crashed session was told to continue
+    resumed = ""  # the kind of that continue: ``stall`` or ``crash``
     ended: dict[str, float] = {}
     pane_ids: set[str] | None = (
         None  # the Error IDs an Antigravity pane showed when this wait attached
@@ -6853,14 +7076,15 @@ def wait(
             raise Asked(str(question))
         status = str(info.get("status"))
         error = (info.get("last_task_error") or {}).get("message") or ""
+        code = str((info.get("last_task_error") or {}).get("code") or "")
         if status in RUNNING or continued and time.monotonic() - continued >= CONTINUE_SECONDS:
             continued = None
         elif (
             continued
             and status == "failed"
-            and recovery(error, []) == "stall"  # another error is a new failure
+            and recovery(error, [], code) == resumed  # another error is a new failure
             and time.monotonic() < deadline
-        ):  # the stall's own end: its new turn is to come
+        ):  # the stall's or crash's own end: its new turn is to come
             time.sleep(POLL_SECONDS)
             continue
         items = og.items(sid)
@@ -6961,7 +7185,7 @@ def wait(
                                 route_name, failure[0], reset=failure[1], detail=snippet
                             )
                             break
-                kind = recovery(error, items)
+                kind = recovery(error, items, code)
                 if kind == "setup" and kind not in recovered and relaunch:
                     old, sid = sid, relaunch()
                     recovered[kind] = (
@@ -6976,12 +7200,37 @@ def wait(
                     recovered[kind] = (
                         f"session {sid} stalled ({error}); sent it one continue message"
                     )
-                    continued = time.monotonic()
+                    continued, resumed = time.monotonic(), kind
+                    print(recovered[kind], file=sys.stderr)
+                elif kind == "crash" and kind not in recovered:
+                    try:
+                        revive(og, sid)
+                    except Gone as e:
+                        raise Fail(
+                            "".join(f"{r}\n" for r in recovered.values())
+                            + f"session {sid} crashed ({error}) and its resume in place failed: {e}"
+                            f"\n{resume_advice(sid, 'once its host is back')}"
+                            f"\nrunner log: {runner_log(info)}\nlast message: {said}"
+                        ) from e
+                    send_to_confirm(og, sid, CRASHED)
+                    delivered(og, sid, CRASHED, 60.0)
+                    recovered[kind] = (
+                        f"session {sid} crashed ({error}); resumed it in place and sent it one"
+                        " continue message"
+                    )
+                    continued, resumed = time.monotonic(), kind
                     print(recovered[kind], file=sys.stderr)
                 else:
+                    # a session that failed before its first turn holds nothing to resume
+                    advice = (
+                        "it failed before its first turn, so it holds nothing to resume: a fresh run"
+                        if kind == "setup"
+                        else resume_advice(sid)
+                    )
                     raise Fail(
                         "".join(f"{r}\n" for r in recovered.values())
-                        + f"session {sid} ended (failed): {error}\nrunner log: {runner_log(info)}\nlast message: {said}"
+                        + f"session {sid} ended (failed): {error}\n{advice}"
+                        f"\nrunner log: {runner_log(info)}\nlast message: {said}"
                     )
                 idle_since = None
                 continue
@@ -7049,15 +7298,29 @@ def wait(
     return str(report)
 
 
-def recovery(error: str, items: list[dict]) -> str | None:
-    """Which failure of a cloud child's ``last_task_error`` is no fault of its own: ``setup``, its
-    bridge's bootstrap failing before the brief reached the cloud (no assistant message yet; one
-    after it may have written, so it is no setup failure), or ``stall``, the cloud session left
-    as it is past the bridge's stall limit, which the next message continues; else None."""
+def recovery(error: str, items: list[dict], code: str = "") -> str | None:
+    """Which failure of a child's ``last_task_error`` (its ``message``, and its ``code``) is no
+    fault of its own: ``setup``, a cloud bridge's bootstrap failing before the brief reached the
+    cloud (no assistant message yet; one after it may have written, so it is no setup failure),
+    ``stall``, the cloud session left as it is past the bridge's stall limit, which the next
+    message continues, or ``crash``, its terminal exited or its runner went away (``CRASH_CODES``,
+    ``CRASHED_ERROR``), which a revive resumes in place with its context; else None."""
     said = any(i.get("type") == "message" and i.get("role") == "assistant" for i in items)
     if SETUP_FAILED in error and not said:
         return "setup"
-    return "stall" if all(s in error for s in STALLED) else None
+    if all(s in error for s in STALLED):
+        return "stall"
+    return "crash" if code in CRASH_CODES or CRASHED_ERROR.search(error) else None
+
+
+def resume_advice(sid: str, when: str = "") -> str:
+    """What a lead does with dead child ``sid``: resume it in place, with its context and
+    half-done work, and only once that resume fails start a fresh run (#3360)."""
+    when = f" {when}" if when else ""
+    return (
+        f"resume it in place{when}: `omnigent_agent.py relay --unarchive {sid} <message>`"
+        " (it keeps its history and worktree); start a fresh run only if that resume fails"
+    )
 
 
 # A file a cloud worker's report names under tmp/loop/ rides in its comment as this marker line and a
@@ -14915,6 +15178,25 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         action="store_true",
         help="judge a claude-cloud start: memory alone, against OMNIGENT_CLOUD_MIN_AVAILABLE_MB",
     )
+    p = sub.add_parser(
+        "gate-host",
+        description="print where a gate goes among loop.md's `Placement: hosts:`: `PICK <host> here|far` for the host"
+        " with a free gate slot and the lowest load, else `STAY <why>` (none readable: the gate stays where it started)",
+    )
+    p.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        metavar="HOST",
+        help="a host the policy keeps for other work",
+    )
+    p = sub.add_parser(
+        "gate-run",
+        description="run one gate command on --host, in --checkout's path there; exit with its code",
+    )
+    p.add_argument("--host", required=True)
+    p.add_argument("--checkout", type=Path, default=Path("."))
+    p.add_argument("run", nargs=argparse.REMAINDER, metavar="-- COMMAND")
     sub.add_parser(
         "signature", description="print <harness>/<model>/<effort> of the session this runs in"
     )
@@ -15453,6 +15735,28 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         og = Omnigent(args.server) if args.server else Omnigent()
         if args.cmd in ("send", "relay"):
             og.expires = args.expires
+        if args.cmd == "gate-host":
+            picked, why = pick_gate_host(og, placement_hosts(os.getcwd()), args.exclude)
+            if picked is None:
+                print("STAY " + ("; ".join(why) or "loop.md's Placement line names no host"))
+            else:
+                print(f"PICK {picked} {'here' if picked == host_name(og, og.host_id) else 'far'}")
+            return 0
+        if args.cmd == "gate-run":
+            words = args.run[1:] if args.run[:1] == ["--"] else args.run
+            if not words:
+                usage = Fail("gate-run needs -- COMMAND")
+                usage.code = 2
+                raise usage
+            line = words[0] if len(words) == 1 else shlex.join(words)
+            return gate_run(
+                og,
+                args.host,
+                args.checkout.resolve(),
+                line,
+                args.timeout,
+                lambda argv: command(argv, {}),
+            )
         if args.cmd == "capacity":
             target = og.host(args.host)
             name = host_name(og, target)
