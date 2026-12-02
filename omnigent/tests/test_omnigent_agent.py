@@ -5464,6 +5464,13 @@ def test_a_crash_is_known_by_its_message_too(error: str) -> None:
     assert omnigent_agent.recovery("claude exited: boom", []) is None
 
 
+def test_every_crash_code_is_a_crash_and_an_unknown_code_is_not() -> None:
+    assert set(omnigent_agent.CRASH_CODES) == {"required_terminal_exited", "runner_disconnected"}
+    for code in omnigent_agent.CRASH_CODES:
+        assert omnigent_agent.recovery("the session ended", [], code) == "crash"
+    assert omnigent_agent.recovery("the session ended", [], "runner_unknown") is None
+
+
 def test_a_second_crash_fails_naming_the_resume_before_a_fresh_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -5495,8 +5502,8 @@ def test_a_failed_revive_of_a_crashed_child_fails_naming_the_resume_and_the_fres
     said = str(failed.value)
     assert f"session {sid} crashed (the session ended) and its resume in place failed" in said
     assert '"no_runner"' in said
-    resume = f"relay --unarchive {sid} <message>"
-    assert resume in said and said.index(resume) < said.index("fresh run")
+    assert "the resume in place failed, so start a fresh run" in said
+    assert "only if that resume fails" not in said and "host is back" not in said
     assert retried == [sid] and og.posts == 1
 
 
