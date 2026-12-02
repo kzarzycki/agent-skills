@@ -330,6 +330,7 @@ def test_requires_resolve_and_log(tmp_path: Path) -> None:
             **skill("b", "vhs uv"),
         },  # uv is the checkout's pin, fetched
         fakes={"mise": fake, "gh": old_gh},
+        with_mise=False,  # the VM's own mise directory may hold a vhs, which would resolve
     )
     for tool in ("gh", "uv", "vhs"):
         assert re.search(
@@ -357,23 +358,45 @@ def test_a_present_tool_is_not_installed_again(tmp_path: Path) -> None:
     fake = fake_installing_mise(tmp_path, {"gh": "2.99.1"})
     gh_ok = "#!/bin/sh\necho gh version 2.99.0 '(2025-01-01)'\n"
     log, _repo, _env = run_setup(
-        tmp_path, repo_files=skill("a", "gh>=2.99.0"), fakes={"mise": fake, "gh": gh_ok}
+        tmp_path,
+        repo_files=skill("a", "gh>=2.99.0"),
+        fakes={"mise": fake, "gh": gh_ok},
+        with_mise=False,
     )
     assert re.search(r"^require gh: present, 0 s$", log, re.MULTILINE), log
     assert not (tmp_path / "home" / ".local" / "share" / "mise" / "shims" / "gh").exists()
 
 
+def test_a_tool_two_skills_declare_differently_is_handled_once(tmp_path: Path) -> None:
+    """`gh` in one skill and `gh>=2.99.0` in another is one tool with the higher minimum: one log line, one install
+    attempt, one FAILED when mise can't install it."""
+    fake = fake_installing_mise(tmp_path, {})  # mise installs nothing
+    old_gh = "#!/bin/sh\necho gh version 2.50.0\n"
+    log, _repo, _env = run_setup(
+        tmp_path,
+        repo_files={**skill("a", "gh"), **skill("b", "gh>=2.99.0"), **skill("c", "gh>=2.60.0")},
+        fakes={"mise": fake, "gh": old_gh},
+        with_mise=False,
+    )
+    assert log.count("require gh:") == 1, log
+    assert log.count("FAILED: require gh") == 1, (
+        log
+    )  # too old for the highest minimum, which none installs
+
+
 UV_SUMS = "astral-sh/uv/releases/download/0.13.4/uv-x86_64-unknown-linux-gnu.tar.gz"
 
 
-def uv_case(tmp_path: Path, corrupt: str = "") -> tuple[str, subprocess.CompletedProcess[str]]:
+def uv_case(
+    tmp_path: Path, corrupt: str = "", required: str = ">=0.13.4"
+) -> tuple[str, subprocess.CompletedProcess[str]]:
     old_uv = "#!/bin/sh\necho uv 0.11.32\n"
     new_uv = b"#!/bin/sh\necho uv 0.13.4\n"
     log, _repo, env = run_setup(
         tmp_path,
         corrupt=corrupt,
         corrupt_hits=2,  # the pinned uv's release and the required one's both start `uv-`
-        repo_files={"uv.toml": 'required-version = ">=0.13.4"\n'},
+        repo_files={"uv.toml": f'required-version = "{required}"\n'},
         fakes={"uv": old_uv},
         extra_assets={UV_SUMS: {"uv-x86_64-unknown-linux-gnu/uv": new_uv}},
     )
@@ -395,6 +418,14 @@ def test_uv_brought_to_required_version(tmp_path: Path) -> None:
     log, ran = uv_case(tmp_path / "ok")
     assert "uv-required: exit 0" in log, log
     assert ran.stdout.strip() == "uv 0.13.4", (ran, log)
+
+
+@pytest.mark.parametrize("required", [">=0.13.4,<0.14", "~=0.13.4", "== 0.13.4", ">= 0.13.4"])
+def test_a_uv_version_range_names_its_lower_bound(tmp_path: Path, required: str) -> None:
+    """A required-version that is a range, not a bare `>=x`, still brings uv up to its lower bound."""
+    tmp_path.joinpath("r").mkdir()
+    log, ran = uv_case(tmp_path / "r", required=required)
+    assert ran.stdout.strip() == "uv 0.13.4", (required, ran, log)
 
 
 def test_a_wrong_uv_sum_leaves_the_old_uv(tmp_path: Path) -> None:

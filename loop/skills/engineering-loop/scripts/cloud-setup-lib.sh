@@ -62,11 +62,18 @@ satisfies() {
 # tests/test_skill_requires.py checks.
 setup_requires() {
   local entry tool want s id
+  local -A need=()  # the highest minimum each tool is declared with, so a tool two skills name is handled once
+  local -a order=()
   cd "$1" 2>/dev/null || return 0
   for entry in $(sed -n 's/^  requires: "\(.*\)"$/\1/p' .claude/skills/*/SKILL.md .agents/skills/*/SKILL.md \
       */skills/*/SKILL.md 2>/dev/null | tr ' ' '\n' | sort -u); do
     tool=${entry%%>=*}; want=""; [ "$tool" = "$entry" ] || want=${entry#*>=}
-    s=$(date +%s)
+    if [ -z "${need[$tool]+x}" ]; then need[$tool]=$want; order+=("$tool")
+    elif [ -n "$want" ] && { [ -z "${need[$tool]}" ] || ! version_ok "${need[$tool]}" "$want"; }; then need[$tool]=$want
+    fi
+  done
+  for tool in "${order[@]}"; do
+    want=${need[$tool]}; s=$(date +%s)
     if satisfies "$tool" "$want"; then
       echo "require $tool: present, 0 s" >> "$log"; continue
     fi
@@ -86,7 +93,8 @@ setup_requires() {
 # sha256. It goes where mise finds it when mise.toml pins uv, else into ~/.local/bin. A wrong sum leaves the old uv.
 uv_required() {
   local want v a dest
-  want=$(sed -n 's/^required-version *= *"[>=]*\([0-9][0-9.]*\)".*/\1/p' "${1:-.}/uv.toml" 2>/dev/null | head -1)
+  # the first lower bound of the specifier (`>=0.13.4`, `>=0.13.4,<0.14`, `~=0.13.4`, `==0.13.4`); an upper bound alone asks no upgrade
+  want=$(sed -n 's/^required-version *=//p' "${1:-.}/uv.toml" 2>/dev/null | grep -oE '(>=|~=|==) *[0-9][0-9.]*' | head -1 | grep -oE '[0-9][0-9.]*' || true)
   [ -n "$want" ] || return 0
   satisfies uv "$want" && return 0
   v=$(cd "${1:-.}" && pin uv 2>/dev/null); dest="$HOME/.local/bin"
