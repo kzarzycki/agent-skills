@@ -11,6 +11,7 @@ owner's private infrastructure repo and linked from #945; this table holds the p
 | Gate runs | gate records under `.git/approvals/`, `local-ci` status on the head | the poller reads the status (stack) |
 | Verifier passes and fix rounds | verdict reviews on the PR (`Verifier ... pass <n>`) | none on the pack side |
 | Merge queue, evictions | `land` comments, queue batch PRs (`mergify/merge-queue/`) | the poller (stack) |
+| After merge: post-merge checks, nightly run, deploy or restart, sign-off | main's push run and the nightly run on GitHub; the `Landed` comment and the issue's `Sign-off` state | the poller joins them to the PR (stack); a project with none shows `unknown`, never 0 |
 | Merges of main into the branch | PR timeline commits | the poller (stack) |
 | Session role | label `omni.role` | none |
 | Session PR | label `omni.pr` (worker, verifier; a lead may hold several) | none |
