@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from approvals_harness import (
+    AS_WRITTEN,
     AUTO,
     BARE,
     HEAD,
@@ -17,10 +18,12 @@ from approvals_harness import (
     approvals,
     by,
     git_in,
+    issue,
     lands,  # noqa: F401
     loop_md,
     merge,
     pull,
+    record,
     specced,
     verdict_on,
     writers,  # noqa: F401
@@ -32,7 +35,7 @@ SCOPED = loop_md(
 )
 LOW = {**VERDICT, "body": VERDICT["body"] + "Risk: low\n"}
 OWNER_SPEC = [
-    "#1 has no `Approved: spec` record by the owner",
+    "#1 has no `Approved: spec` record by an approver",
     "#1 lacks the `approved:spec` label",
 ]
 
@@ -104,7 +107,7 @@ def test_check_build_passes_a_spec_paths_issue_with_no_owner_record(
     # no label, no policy: the owner approves it
     assert build(2) == (
         1,
-        ["#2 has no `Approved: spec` record by the owner", "#2 lacks the `approved:spec` label"],
+        ["#2 has no `Approved: spec` record by an approver", "#2 lacks the `approved:spec` label"],
     )
     changed[0] = "docs/agents/loop.md app.py\n"
     assert build(1) == (1, owners("the PR changes `app.py`, outside `spec.auto`'s `paths`"))
@@ -337,4 +340,22 @@ def test_a_paths_term_off_its_shape_is_refused_naming_the_key(term: str) -> None
         approvals.settings(loop_md(f"spec:\n  auto:\n{term}"))
     assert str(raised.value).startswith(
         "loop.md's `spec.auto` term must be `paths`, a list of globs"
+    )
+
+
+def test_a_spec_outside_its_paths_passes_on_the_owners_approval(writers: list[str]) -> None:
+    """The `spec:paths` line explains why the spec is the owner's only while the owner's approval is missing."""
+    approved = issue(
+        1,
+        "area:web",
+        "size:S",
+        "kind:chore",
+        "spec:paths",
+        "approved:spec",
+        comments=(record("spec", "owner", spec=AS_WRITTEN),),
+    )
+    spec = by("worker", approved)
+    assert approvals.proofs("build", pull(files=("app.py",)), [spec], SCOPED) == []
+    assert approvals.proofs("build", pull(files=("app.py",)), [tooling()], SCOPED) == owners(
+        "the PR changes `app.py`, outside `spec.auto`'s `paths`"
     )

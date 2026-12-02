@@ -5,6 +5,7 @@ waits for a REST read to move (#1984). A fake GitHub answers as the real one doe
 import hashlib
 import itertools
 import json
+import re
 import subprocess
 from typing import Any
 
@@ -33,20 +34,17 @@ class GitHub:
         if cmd[1] == "pr":  # gh pr view: GraphQL
             self.spent += 1
             return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(self.view))
-        if (
-            "--paginate" in cmd
-        ):  # a paged list (a verdict's comments and reviews): read only once the pull moved
-            self.spent += 1
-            return subprocess.CompletedProcess(
-                cmd,
-                0,
-                stdout="".join(
-                    json.dumps(i) + "\n" for i in self.rest[cmd[3].replace("{owner}/{repo}", "o/r")]
-                ),
-            )
         path = cmd[-1]
+        page = re.search(
+            r"[?&]page=(\d+)", path
+        )  # a paged list (a verdict's comments and reviews): an ETag read per page
+        path = re.sub(r"&page=\d+", "", path)
         assert "--cache" not in cmd and "-i" in cmd, cmd  # every single read is an ETag read
-        body = json.dumps(self.rest[path.replace("{owner}/{repo}", "o/r")])
+        path = path.replace("{owner}/{repo}", "o/r")
+        found = self.rest.get(path)
+        if found is None:
+            found = self.rest[path.removesuffix("?per_page=100")]
+        body = json.dumps(found if not page or page[1] == "1" else [])
         tag = f'"{hashlib.sha1(body.encode()).hexdigest()}"'
         if f"If-None-Match: {tag}" in cmd:
             self.free += 1  # gh exits 1 on a 304, printing the status line with -i
@@ -75,6 +73,7 @@ def rest_answers(**more: Any) -> dict[str, Any]:
             "committer": {"date": "2026-01-01T10:00:00Z"},
         },
         f"repos/o/r/git/matching-refs/heads/loop-gate/{TREE}-": [],
+        f"repos/o/r/git/matching-refs/loop/gate/{TREE}-": [],
         f"repos/o/r/commits/{HEAD}/statuses?per_page=100": [],
         f"repos/o/r/commits/{HEAD}/check-runs?per_page=100": {
             "check_runs": [{"name": "ci", "status": "queued"}]
@@ -92,13 +91,15 @@ def test_gate_wait_spends_nothing_while_the_pr_is_unchanged(
     hub = GitHub(monkeypatch, rest_answers(), {})
     end = lambda: oa.time.monotonic() + 30
     first = hub.round_cost(lambda: oa.gate_outcome(5, end()))
-    assert first == 4  # the pull, its commit, the record refs, the statuses: plain reads
+    assert (
+        first == 5
+    )  # the pull, its commit, the record refs and branches, the statuses: plain reads
     assert [hub.round_cost(lambda: oa.gate_outcome(5, end())) for _ in range(ROUNDS)] == [
         0
     ] * ROUNDS
     assert (
-        hub.free == 3 * ROUNDS
-    )  # three ETag reads a round, each a 304 (the commit is kept for good)
+        hub.free == 4 * ROUNDS
+    )  # four ETag reads a round (the record refs and branches too), each a 304 (the commit is kept for good)
     hub.rest[f"repos/o/r/commits/{HEAD}/statuses?per_page=100"] = [
         {"context": "gate", "state": "success", "created_at": "2026-01-01T11:00:00Z"}
     ]

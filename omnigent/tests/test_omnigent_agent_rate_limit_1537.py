@@ -83,7 +83,9 @@ def test_unchanged_pr_hour_is_bounded(monkeypatch):
         assert oa.gate_outcome(5, oa.time.monotonic() + 30) is None
     # was 4+ calls every 30 s (480+/h); now at most 1 per poll for verdict (+ one full look), 3 for gate
     assert verdict_calls <= polls + 4
-    assert len(asked) <= 3 * polls + 1
+    assert (
+        len(asked) <= 4 * polls + 1
+    )  # the pull, the record refs, the record branches, the statuses
 
 
 def test_head_read_uses_shared_cache(monkeypatch):
@@ -174,8 +176,11 @@ def test_supervise_reads_the_default_branch_rarely_over_an_hour(monkeypatch, tmp
     t.supervised(og, registry, monkeypatch, int(HOUR / step) + 1, tick, notify="cos", console=True)
     heads = [r for r in reads if "repos/o/r/commits/HEAD" in r]
     assert 1 <= len(heads) <= 13
-    # beside them the PR-stall sweep lists the repo's open PRs once per PR_STALL_POLL (#1819)
-    assert len(reads) - len(heads) <= HOUR / oa.PR_STALL_POLL + 1
+    # beside them each PR poll (once per PR_STALL_POLL) lists the repo's open PRs (#1819) and its queue comments (#2085)
+    polls = HOUR / oa.PR_STALL_POLL + 1
+    assert len([r for r in reads if any("issues/comments" in a for a in r)]) <= polls
+    # and the open red-nightly issues (#1386): three reads a poll, each a 304 once nothing moved
+    assert len(reads) - len(heads) <= 3 * polls
 
 
 @pytest.mark.parametrize(

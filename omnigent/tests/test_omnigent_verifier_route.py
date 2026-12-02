@@ -34,22 +34,49 @@ def test_gemini_route_runs_agy_unattended_on_a_named_host() -> None:
         omnigent_agent.apply_route(route("gemini"))
 
 
-def test_claude_route_is_same_family_on_another_model_than_the_author_s() -> None:
-    args = route("claude", model="claude-opus-5-5", author_model="claude-sonnet-5-5")
-    omnigent_agent.apply_route(args)
-    assert (args.agent, args.same_family) == ("claude", True)
-    with pytest.raises(omnigent_agent.Fail, match="pass --model and --author-model"):
-        omnigent_agent.apply_route(route("claude"))
-    with pytest.raises(omnigent_agent.Fail, match="--author-model"):
-        omnigent_agent.apply_route(route("claude", model="claude-opus-5-5"))
-    with pytest.raises(omnigent_agent.Fail, match="different --model"):
-        omnigent_agent.apply_route(route("claude", model="x", author_model="x"))
+def test_claude_route_is_same_family_on_any_model_the_author_s_included() -> None:
+    for given in (
+        {"model": "claude-opus-5-5", "author_model": "claude-opus-5-5"},
+        {"model": "claude-opus-5-5"},
+        {},
+    ):
+        args = route("claude", **given)
+        omnigent_agent.apply_route(args)
+        assert (args.agent, args.same_family) == ("claude", True), given
+
+
+def test_claude_route_start_on_the_author_s_own_model_starts_a_child(
+    tmp_path: Path, role_file: Callable[[str], str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    og = FakeOmnigent()
+    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "b.md").write_text("review")
+    argv = [
+        "start",
+        "codex",
+        "t",
+        "b.md",
+        str(tmp_path / "r.md"),
+        "--role",
+        role_file("verifier.md"),
+    ]
+    argv += [
+        "--verifier-route",
+        "claude",
+        "--model",
+        "claude-opus-5-5",
+        "--author-model",
+        "claude-opus-5-5",
+    ]
+    assert omnigent_agent.main(argv) == 0
+    assert list(og.sessions) == ["s0"]
 
 
 def test_signature_names_agy() -> None:
     assert (
         omnigent_agent.signature("antigravity-native", "gemini-4-hydrogen-medium", None)
-        == "agy/gemini-4-hydrogen-medium/?"
+        == "agy/gemini-4-hydrogen-medium/med"
     )
 
 
@@ -74,6 +101,22 @@ def test_gemini_route_without_a_host_is_refused_by_the_start(
     ]
     assert omnigent_agent.main([*argv, "--verifier-route", "gemini"]) == 1
     assert "pass --host" in capsys.readouterr().err
+
+
+def test_gemini_route_on_the_callers_own_host_starts_a_child(
+    tmp_path: Path, role_file: Callable[[str], str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    og = FakeOmnigent()
+    og.harnesses = {"antigravity-native-ui": "antigravity-native"}
+    og.host = lambda n: {"host": og.host_id}[n]  # type: ignore[method-assign]
+    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "b.md").write_text("review")
+    argv = ["start", "codex", "t", "b.md", str(tmp_path / "r.md")]
+    argv += ["--role", role_file("verifier.md"), "--verifier-route", "gemini", "--host", "host"]
+    argv += ["--model", "gemini-4-hydrogen-medium"]  # an id that carries agy's effort
+    assert omnigent_agent.main(argv) == 0
+    assert list(og.sessions) == ["s0"]
 
 
 def test_agy_on_another_host_reads_its_brief_from_a_file_there(
@@ -221,6 +264,7 @@ def test_verifier_start_reads_a_remote_workspace_head_through_a_session_there(
     def start(head: str, name: str) -> int:
         (tmp_path / "b.md").write_text(f"- Reviewed head: {head}\n")
         argv = ["start", "codex", name, "b.md", "/there/r.md", "--role", role_file("verifier.md")]
+        argv += ["--effort", "medium"]  # a far host's config is not readable from here (#2838)
         return omnigent_agent.main(
             [*argv, "--top-level", "--host", "kris", "--workspace", "/there"]
         )
@@ -281,6 +325,8 @@ def test_env_route_on_a_verifier_start_routes_to_agy(
         "h",
         "--workspace",
         "/w",
+        "--model",
+        "gemini-4-hydrogen-medium",
     ]
     assert omnigent_agent.main(argv) == 0
     assert agents == ["antigravity-native-ui"]
@@ -290,3 +336,309 @@ def test_a_start_here_sees_a_host_with_room() -> None:
     """This module imports none of test_omnigent_agent's fixtures: a gate's own load once made its starts wait 600 s
     on the real check and fail."""
     assert omnigent_agent.capacity() == (True, "")
+
+
+def test_gemini_route_from_a_cloud_vm_is_refused_naming_the_coordinator(
+    tmp_path: Path,
+    role_file: Callable[[str], str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    og = FakeOmnigent()
+    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
+    monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    monkeypatch.delenv("AGY_OAUTH_JSON", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "b.md").write_text("review")
+    argv = [
+        "start",
+        "codex",
+        "t",
+        "b.md",
+        str(tmp_path / "r.md"),
+        "--role",
+        role_file("verifier.md"),
+    ]
+    assert omnigent_agent.main([*argv, "--verifier-route", "gemini", "--host", "host"]) == 1
+    err = capsys.readouterr().err
+    assert "have the coordinator start the verifier on a host" in err
+    assert "AGY_OAUTH_JSON" in err and "--verifier-route gemini --host" in err
+    assert og.sessions == {}
+    with pytest.raises(omnigent_agent.Fail, match="AGY_OAUTH_JSON"):
+        omnigent_agent.apply_route(route("gemini", host="kris"))
+
+
+def test_gemini_route_from_a_cloud_vm_with_the_login_names_the_cloud_pass(
+    tmp_path: Path,
+    role_file: Callable[[str], str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#3041: where cloud_verifier.py's gemini_route says same machine, the start names its Gemini pass."""
+    og = FakeOmnigent()
+    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
+    monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    monkeypatch.setenv("AGY_OAUTH_JSON", "seeded")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "b.md").write_text("review")
+    argv = [
+        "start",
+        "codex",
+        "t",
+        "b.md",
+        str(tmp_path / "r.md"),
+        "--role",
+        role_file("verifier.md"),
+    ]
+    argv += ["--pr", "7", "--effort", "high", "--verifier-route", "gemini", "--host", "host"]
+    assert omnigent_agent.main(argv) == 1  # no Omnigent session: the pass runs in this VM
+    err = capsys.readouterr().err
+    assert "cannot start from a cloud VM" not in err
+    assert "cloud_verifier.py verify --pr 7 --brief b.md --harness gemini --effort high" in err
+    assert og.sessions == {}
+
+
+def fake_gatekeeper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, said: str = ""
+) -> Path:
+    """An installed gatekeeper that logs its arguments and exits ``code``; the log is returned."""
+    folder = tmp_path / "gk"
+    folder.mkdir(exist_ok=True)
+    calls = tmp_path / "gk-calls"
+    monkeypatch.setattr(omnigent_agent, "installed", lambda skill: folder)
+    real = subprocess.run
+
+    def run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if cmd[:2] == ["uv", "run"]:
+            calls.write_text(" ".join(cmd[cmd.index("record") :]))
+            return subprocess.CompletedProcess(cmd, code, "", said)
+        return real(cmd, **kwargs)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(omnigent_agent.subprocess, "run", run)
+    return calls
+
+
+def test_record_verdict_posts_the_report_through_record_verdict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = fake_gatekeeper(tmp_path, monkeypatch, 0)
+    report = tmp_path / "r.md"
+    report.write_text("Head: abc\nSATISFIED: yes\n")
+    omnigent_agent.record_verdict(7, report)
+    assert calls.read_text() == f"record verdict 7 {report}"
+    assert "BLOCKED" not in report.read_text()
+
+
+def test_record_verdict_that_fails_says_so_on_the_report_and_to_the_caller(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_gatekeeper(tmp_path, monkeypatch, 1, "refused: no Head: line")
+    report = tmp_path / "r.md"
+    report.write_text("SATISFIED: yes\n")
+    with pytest.raises(omnigent_agent.Fail, match="^record verdict BLOCKED: exit 1: refused"):
+        omnigent_agent.record_verdict(7, report)
+    assert report.read_text().splitlines()[-1].startswith("record verdict BLOCKED:")
+
+
+def test_gemini_route_run_records_its_verdict_like_every_route(
+    tmp_path: Path,
+    role_file: Callable[[str], str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    og = FakeOmnigent(reply="done")
+    og.harnesses = {"antigravity-native-ui": "antigravity-native"}
+    og.host = lambda n: {"host": og.host_id}[n]  # type: ignore[method-assign]
+    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
+    monkeypatch.chdir(tmp_path)
+    for name in ("check_out_head", "refuse_stale_workspace"):
+        monkeypatch.setattr(omnigent_agent, name, lambda *a, **k: None)
+    (tmp_path / "b.md").write_text("review")
+    done = "Head: abc\nVERDICT: 0 blocker, 0 major, 0 minor\nSATISFIED: yes\n"
+
+    def wait(og_: object, sid: str, report: Path, *a: object, **k: object) -> str:
+        report.write_text(done)
+        return str(report)
+
+    monkeypatch.setattr(omnigent_agent, "wait", wait)
+    calls = fake_gatekeeper(tmp_path, monkeypatch, 0)
+    argv = ["run", "codex", "t", "b.md", str(tmp_path / "r.md"), "--confirm-seconds", "0"]
+    argv += ["--role", role_file("verifier.md"), "--pr", "7"]
+    argv += ["--verifier-route", "gemini", "--host", "host"]
+    argv += ["--model", "gemini-4-hydrogen-medium"]
+    assert omnigent_agent.main(argv) == 0
+    assert calls.read_text() == f"record verdict 7 {tmp_path / 'r.md'}"
+
+
+def test_a_report_on_another_host_is_brought_home_before_it_is_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The step `run` and `wait` share: a remote host's report is read through its file API, written here,
+    and only then recorded, where recording it in place would find no file."""
+    og = FakeOmnigent()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        omnigent_agent, "file_text", lambda og_, sid, path, far=False: "Head: abc\nSATISFIED: yes\n"
+    )
+    calls = fake_gatekeeper(tmp_path, monkeypatch, 0)
+    omnigent_agent.record_collected(og, "s0", Path("/there/r.md"), 7, far=True)
+    assert calls.read_text() == "record verdict 7 tmp/loop/r.md"
+    assert (tmp_path / "tmp/loop/r.md").read_text().startswith("Head: abc")
+    # on this host the report is recorded where it is
+    (tmp_path / "x.md").write_text("Head: abc\n")
+    omnigent_agent.record_collected(og, "s0", tmp_path / "x.md", 8, far=False)
+    assert calls.read_text().startswith("record verdict 8 ")
+
+
+@pytest.mark.parametrize(
+    ("title", "report", "extra"),
+    [
+        ("t", "r.md", ["--same-family"]),
+        ("Fallback verifier for PR 7", "r.md", []),
+        ("t", "verifier-2.md", []),
+    ],
+    ids=["same-family", "title", "report"],
+)
+def test_fallback_verifier_start_without_the_verifier_role_is_refused(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    title: str,
+    report: str,
+    extra: list[str],
+) -> None:
+    og = FakeOmnigent()
+    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "b.md").write_text("review")
+    argv = ["start", "claude", title, "b.md", str(tmp_path / report), "--pr", "7", *extra]
+    assert omnigent_agent.main(argv) == 1
+    assert "without --role" in capsys.readouterr().err
+    assert og.sessions == {}
+
+
+def test_worker_start_with_a_pr_is_not_taken_for_a_verifier(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    args = argparse.Namespace(
+        pr=7, same_family=False, title="Fix the parser", report=tmp_path / "worker.md"
+    )
+    assert not omnigent_agent.verifier_without_role(args)
+
+
+# --- the setup's default verifier: agents.yml's `verifier:` block ---
+
+
+def verifier_start(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    role_file: Callable[[str], str],
+    values: str | None,
+    extra: list[str] | None = None,
+    host: bool = True,
+) -> list[tuple[str, str | None]]:
+    """A verifier start with the given flags, no route or model unless `extra` names them; the (agent, model) each
+    session create got."""
+    og = FakeOmnigent()
+    og.host = lambda n: {"h": "far"}[n]  # type: ignore[method-assign]
+    og.host_names = {"far": "h"}
+    og.harnesses = {"antigravity-native-ui": "antigravity-native"}
+    og.filesystem = lambda sid, path, method, body=None: None  # type: ignore[attr-defined]
+    models = og.models
+    og.models = lambda agent, host_id=None: (  # type: ignore[method-assign]
+        ["setup-model-medium", "flag-model-high"]
+        if agent == "antigravity-native-ui"
+        else models(agent, host_id)
+    )
+    created: list[tuple[str, str | None]] = []
+    create = og.create
+    og.create = lambda agent, title, model=None, *a, **k: (  # type: ignore[method-assign]
+        created.append((agent, model)),
+        create(agent, title, model, *a, **k),
+    )[1]
+    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
+    monkeypatch.delenv("OMNIGENT_VERIFIER_ROUTE", raising=False)
+    monkeypatch.chdir(tmp_path)
+    (Path.home() / ".agents").mkdir(exist_ok=True)
+    (Path.home() / ".agents" / "agents.yml").write_text(values or "")
+    (tmp_path / "b.md").write_text("review")
+    report = "/w/r.md" if host else str(tmp_path / "r.md")
+    argv = ["start", "codex", "t", "b.md", report, "--role", role_file("x/verifier.md")]
+    argv += ["--top-level", "--workspace", "/w", "--host", "h"] if host else []
+    if host and "gemini" not in (
+        values or ""
+    ):  # a far host's codex config is not readable from here (#2838)
+        argv += ["--effort", "medium"]
+    argv += extra or []
+    assert omnigent_agent.main(argv) == 0
+    return created
+
+
+SETTING = "verifier:\n  route: gemini\n  model: setup-model-medium\n  fallback: [codex, claude]\n"
+
+
+def test_setting_route_and_model_start_agy_on_that_model_without_flags(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    role_file: Callable[[str], str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    created = verifier_start(tmp_path, monkeypatch, role_file, SETTING)
+    assert created == [("antigravity-native-ui", "setup-model-medium")]
+    assert (
+        "verifier route: gemini (from agents.yml) (agents.yml fallback: codex, claude)"
+        in capsys.readouterr().err
+    )
+
+
+def test_no_setting_keeps_the_codex_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, role_file: Callable[[str], str]
+) -> None:
+    for values in (None, "hygiene:\n  repos: [a/b]\n"):
+        created = verifier_start(tmp_path, monkeypatch, role_file, values)
+        assert created == [("codex", None)]  # no setting: Codex's own config decides
+
+
+def test_flags_and_the_variable_override_the_setting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, role_file: Callable[[str], str]
+) -> None:
+    # a flag route outranks the setting's
+    created = verifier_start(
+        tmp_path,
+        monkeypatch,
+        role_file,
+        "verifier:\n  route: gemini\n",
+        ["--verifier-route", "claude"],
+        host=False,
+    )
+    assert [a for a, _ in created] == ["claude"]
+    # a flag model outranks the setting's
+    created = verifier_start(
+        tmp_path, monkeypatch, role_file, SETTING, ["--model", "flag-model-high"]
+    )
+    assert created == [("antigravity-native-ui", "flag-model-high")]
+    # the variable outranks the setting's route
+    monkeypatch.setenv("OMNIGENT_VERIFIER_ROUTE", "codex")
+    (Path.home() / ".agents" / "agents.yml").write_text("verifier:\n  route: gemini\n")
+    og = FakeOmnigent()
+    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
+    (tmp_path / "b.md").write_text("review")
+    argv = [
+        "start",
+        "codex",
+        "t",
+        "b.md",
+        str(tmp_path / "r.md"),
+        "--role",
+        role_file("x/verifier.md"),
+    ]
+    assert omnigent_agent.main(argv) == 0
+    assert og.overrides["s0"] != "setup-model-medium"
+
+
+def test_lead_md_names_no_verifier_model_and_points_to_agents_yml() -> None:
+    text = (Path(__file__).parents[2] / "loop/skills/engineering-loop/lead.md").read_text()
+    para = text[text.index("**Verifier route.**") :].split("Triage every finding")[0]
+    assert "gemini-" not in para and "agy models" in para
+    assert "agents.yml's `verifier.route`" in para and "values file" not in para

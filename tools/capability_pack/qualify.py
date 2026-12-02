@@ -228,20 +228,26 @@ def validate_release_candidate(package_root: Path, tag: str) -> None:
     package = package_root.resolve()
     component = r"(?:0|[1-9]\d*)"
     match = re.fullmatch(
-        rf"{re.escape(package.name)}-v({component}\.{component}\.{component})", tag
+        rf"{re.escape(package.name)}-v({component}\.{component}\.{component})(?:-next)?", tag
     )
     if not match:
-        raise ConfigurationError(f"release tag must match {package.name}-vX.Y.Z: {tag}")
+        raise ConfigurationError(
+            f"release tag must match {package.name}-vX.Y.Z or {package.name}-vX.Y.Z-next: {tag}"
+        )
     tag_version = match.group(1)
     try:
         apm = _mapping(yaml.safe_load((package / "apm.yml").read_text()), "apm.yml")
-        plugin = _mapping(
-            json.loads((package / ".claude-plugin" / "plugin.json").read_text()),
-            "plugin.json",
+        manifest = package / ".claude-plugin" / "plugin.json"
+        plugin = (
+            _mapping(json.loads(manifest.read_text()), "plugin.json")
+            if manifest.is_file()
+            else None
         )
     except (OSError, json.JSONDecodeError, yaml.YAMLError) as error:
         raise ConfigurationError(f"invalid package release metadata: {error}") from error
-    versions = {"apm.yml": apm.get("version"), "plugin.json": plugin.get("version")}
+    versions = {"apm.yml": apm.get("version")}
+    if plugin is not None:  # an APM-only package (engineering-hooks) has no plugin manifest
+        versions["plugin.json"] = plugin.get("version")
     mismatched = [name for name, version in versions.items() if version != tag_version]
     if mismatched:
         raise ConfigurationError(f"release tag {tag} does not match {', '.join(mismatched)}")
@@ -251,25 +257,72 @@ def validate_release_candidate(package_root: Path, tag: str) -> None:
         ["diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "HEAD"],
         cwd=repository,
     ).splitlines()
-    # One release commit may cut several packages (#1861), as long as every manifest it changes is released on it:
-    # each package keeps its own tag, which consumers pin, so a manifest change with no tag here is a version no
-    # release names.
+    # Lockstep release (#3156): every released package (directory with `apm.yml` and `changelog.d/`) must share the
+    # same version and be tagged on this commit, and any other changed package manifest must be tagged on it too.
     tagged = set(_git_output(["tag", "--points-at", "HEAD"], cwd=repository).split())
+    drifted = []
     untagged = []
-    for path in sorted(changed):
-        manifest = re.fullmatch(r"([^/]+)/\.claude-plugin/plugin\.json", path)
-        if not manifest or manifest.group(1) == package.name:
+    released_packages = sorted(
+        path
+        for path in repository.iterdir()
+        if (path / "changelog.d").is_dir() and (path / "apm.yml").is_file()
+    )
+    for other in released_packages:
+        other_version = package_version(other)
+        if other_version != tag_version:
+            drifted.append(f"{other.name} ({other_version} != {tag_version})")
             continue
-        try:
-            version = json.loads((repository / path).read_text()).get("version")
-        except OSError, json.JSONDecodeError:
-            version = None
-        if f"{manifest.group(1)}-v{version}" not in tagged:
-            untagged.append(f"{path} ({manifest.group(1)}-v{version} is not tagged on this commit)")
+        if other.name == package.name:
+            continue
+        released = f"{other.name}-v{tag_version}"
+        if released not in tagged and f"{released}-next" not in tagged:
+            untagged.append(f"{other.name}/apm.yml ({released} is not tagged on this commit)")
+    if drifted:
+        raise ConfigurationError(
+            "release commit is not in lockstep across packages: " + ", ".join(drifted)
+        )
+    checked_names = {other.name for other in released_packages} | {package.name}
+    for path in sorted(changed):
+        name = released_package_of(repository, path)
+        if name is None or name in checked_names:
+            continue
+        version = package_version(repository / name)
+        released = f"{name}-v{version}"
+        if released not in tagged and f"{released}-next" not in tagged:
+            untagged.append(f"{path} ({released} is not tagged on this commit)")
     if untagged:
         raise ConfigurationError(
             "release commit changes package manifest(s) it doesn't release: " + ", ".join(untagged)
         )
+
+
+_RELEASE_FILE = re.compile(r"([^/]+)/(?:\.claude-plugin/plugin\.json|apm\.yml|CHANGELOG\.md)")
+
+
+def released_package_of(repository: Path, path: str) -> str | None:
+    """The package a changed repository path is a release of, or None. A package's Claude Code plugin manifest is a
+    release of it as it always was; its `apm.yml` or `CHANGELOG.md` is one only for a released package (a top-level
+    directory with both `apm.yml` and `changelog.d/`), which covers an APM-only package (`engineering-hooks`) that has
+    no plugin manifest. The one place that says which paths a release changes."""
+    found = _RELEASE_FILE.fullmatch(path)
+    if not found:
+        return None
+    name = found.group(1)
+    if path.endswith("plugin.json"):
+        return name
+    package = repository / name
+    return name if (package / "apm.yml").is_file() and (package / "changelog.d").is_dir() else None
+
+
+def package_version(package: Path) -> str | None:
+    """The version a package releases at: its plugin manifest's, or `apm.yml`'s where it has none."""
+    manifest = package / ".claude-plugin" / "plugin.json"
+    try:
+        if manifest.is_file():
+            return json.loads(manifest.read_text()).get("version")
+        return yaml.safe_load((package / "apm.yml").read_text()).get("version")
+    except OSError, json.JSONDecodeError, yaml.YAMLError, AttributeError:
+        return None
 
 
 def _mapping(value: object, label: str) -> dict:

@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import fcntl
-import fnmatch
 import hashlib
 import importlib.util
 import itertools
@@ -128,8 +127,8 @@ OPEN_PULLS = getattr(approvals, "open_pulls", list)
 
 RECORD_REF = approvals.record_ref
 PUSH_RECORD = approvals.push_record
-PUSHED_COMMANDS = approvals.pushed_commands
 DROP_RECORDS = approvals.drop_records
+UPGRADE_SWEEP = approvals.upgrade_sweep
 
 
 def pushed_pass(
@@ -289,7 +288,7 @@ def verdict_on(
 
 VERDICT = verdict_on(HEAD, "0 blocker, 0 major, 2 minor")
 OWNED = ("approved:merge",)
-HELD = f"PR #7 waits for the owner's go on its head (`approve merge 7 --head {HEAD} --by owner`; into main `approved:merge` is no go; `loop.delegate: all` in the policy file lets a delegate's go count), since it is high risk: "
+HELD = f"PR #7 waits for an approver's go on its head (`approve merge 7 --head {HEAD}`; into main `approved:merge` is no go), since it is high risk: "
 
 
 def given_go(pr: dict[str, Any], hub: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
@@ -342,7 +341,6 @@ def test_the_label_rule_is_the_loops_fixed_set_plus_the_tracker_files_sections()
 @pytest.mark.parametrize(
     ("settings", "refused"),
     [
-        ('sizes:\n  XXL: ""\n', "issue-tracker.md has an unknown settings section `sizes`"),
         ("components: api\n", "issue-tracker.md has a setting `components` outside a section"),
         ("[components]\napi\n", "issue-tracker.md's settings block is not YAML"),
         (
@@ -389,7 +387,7 @@ def test_an_approved_spec_with_a_size_is_ready_without_ready_for_agent() -> None
 def test_an_issue_without_approved_spec_is_not_ready() -> None:
     intent = issue(2, "kind:chore", "area:agents", "size:XS", "ready-for-agent")
     assert problems([intent]) + approvals.proofs("build", pull(), [intent], LOOP) == [
-        "#2 has no `Approved: spec` record by the owner",
+        "#2 has no `Approved: spec` record by an approver",
         "#2 lacks the `approved:spec` label",
     ]
 
@@ -424,7 +422,7 @@ def test_check_build_before_the_pr_judges_the_issue(
         return code, capsys.readouterr().out.splitlines()
 
     unapproved = [
-        "#2 has no `Approved: spec` record by the owner",
+        "#2 has no `Approved: spec` record by an approver",
         "#2 lacks the `approved:spec` label",
     ]
     assert build("--issue", "2") == (1, unapproved)
@@ -474,15 +472,13 @@ pull_request_of_record = approvals.pull_request
 @pytest.mark.parametrize(
     "missing", ["Could not resolve to a PullRequest with the number of 3", "Not Found"]
 )
-@pytest.mark.parametrize("point", [["merge", "3"], ["queue", "3", "--head", "abc"]])
-def test_check_merge_and_queue_of_a_number_no_pr_has_fail(
+def test_check_merge_of_a_number_no_pr_has_fails(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    point: list[str],
     missing: str,
 ) -> None:
-    """Only `check build` reads a number no PR has as the issue: `check merge` and `check queue` fail on the lookup,
-    since there is no PR to merge or queue, though #3's spec is approved."""
+    """Only `check build` reads a number no PR has as the issue: `check merge` fails on the lookup, since there is no
+    PR to merge, though #3's spec is approved."""
     monkeypatch.setattr(approvals, "project", lambda: (TRACKER, LOOP))
     monkeypatch.setattr(approvals, "issue_node", lambda n: approved(n, "kind:chore", "area:agents"))
     monkeypatch.setattr(approvals, "unbuilt", lambda *a: pytest.fail("judged the issue"))
@@ -491,7 +487,7 @@ def test_check_merge_and_queue_of_a_number_no_pr_has_fail(
         raise subprocess.CalledProcessError(1, ["gh"], stderr=f"gh: {missing}")
 
     monkeypatch.setattr(approvals, "pull_request", pull_request)
-    assert approvals.main(["check", *point]) == 1
+    assert approvals.main(["check", "merge", "3"]) == 1
     assert capsys.readouterr().out.splitlines() == [f"gh: {missing}"]
 
 
@@ -606,14 +602,15 @@ def test_loop_md_settings_are_read_from_its_yaml_block() -> None:
 @pytest.mark.parametrize(
     ("settings", "refused"),
     [
-        ("loop:\n  caps: 3\n", "loop.md has an unknown setting `loop.caps`"),
-        ("risk:\n  path:\n    - a/**\n", "loop.md has an unknown setting `risk.path`"),
-        ("plan:\n  paths:\n    - a/**\n", "loop.md has an unknown setting `plan.paths`"),
+        ("loop:\n  caps: 3\n", "loop.md has an unknown setting `loop.caps`: did you mean `cap`?"),
+        (
+            "risk:\n  path:\n    - a/**\n",
+            "loop.md has an unknown setting `risk.path`: did you mean `paths`?",
+        ),
         (
             "practice:\n  reviews: code-review\n",
-            "loop.md has an unknown setting `practice.reviews`",
+            "loop.md has an unknown setting `practice.reviews`: did you mean `review`?",
         ),
-        ("approvals:\n  spec: auto\n", "loop.md has an unknown settings section `approvals`"),
         ("spec: auto\n", "loop.md has a setting `spec` outside a section"),
         (
             "bot:\n  paths:\n    - uv.lock\n",
@@ -624,7 +621,6 @@ def test_loop_md_settings_are_read_from_its_yaml_block() -> None:
             "loop.md's `loop.cap` must be a whole number, not 'three'",
         ),
         ("loop:\n  cap: true\n", "loop.md's `loop.cap` must be a whole number, not True"),
-        ('loop:\n  ci: "false"\n', "loop.md's `loop.ci` must be true or false, not 'false'"),
         (
             "spec:\n  auto: auto unless risk\n",
             "loop.md's `spec.auto` must be true, false or a list of bug, follow-up, sub-issue, not 'auto unless risk'",
@@ -633,7 +629,6 @@ def test_loop_md_settings_are_read_from_its_yaml_block() -> None:
             "spec:\n  auto:\n    - bugs\n",
             "loop.md's `spec.auto` must be true, false or a list of bug, follow-up, sub-issue, not ['bugs']",
         ),
-        ("loop:\n  spec: auto\n", "loop.md has an unknown setting `loop.spec`"),
         (
             "risk:\n  labels: size:L, size:XL\n",
             "loop.md's `risk.labels` must be a list of strings, not 'size:L, size:XL'",
@@ -645,8 +640,16 @@ def test_loop_md_settings_are_read_from_its_yaml_block() -> None:
         ("bot:\n  dependabot[bot]:\n", "loop.md's `bot.dependabot[bot]` lacks `paths`"),
         ("land:\n  signed_squash_to: main\n", "loop.md's `land` lacks `allowed_signers`"),
         (
-            "land:\n  signed_squash_to: main\n  allowed_signers: s\n  where: everywhere\n",
-            "loop.md's `land.where` must be one of host, cloud, both, not 'everywhere'",
+            "land:\n  needs: [loop-work]\n",
+            (
+                "loop.md's `land.needs`: 'loop-work' is no capability tag; write it as `<namespace>:<name>`,"
+                " such as `env:loop-work` (namespace in lowercase letters, digits and `-`; name in letters, digits,"
+                " `.`, `_` and `-`)"
+            ),
+        ),
+        (
+            "land:\n  needs: Env:loop-work\n",
+            "loop.md's `land.needs` must be a list of strings, not 'Env:loop-work'",
         ),
         (
             'land:\n  signed_squash_to: ""\n  allowed_signers: s\n',
@@ -701,7 +704,6 @@ def test_a_loop_md_without_its_settings_block_or_with_one_that_is_not_yaml_is_re
             "loop:\n  local_ci_env:\n    - 1.10\n",
             "loop.md's `loop.local_ci_env` must be a list of strings",
         ),
-        ("loop:\n  ci: off-ish\n", "loop.md's `loop.ci` must be true or false, not 'off-ish'"),
         ("bot:\n  yes:\n    paths: []\n", "loop.md's `bot.True` is no name: quote it"),
     ],
 )
@@ -738,14 +740,10 @@ def test_skill_mds_settings_examples_pass_their_schema() -> None:
         {
             "login": "pack-bump",
             "branch": "claude/ready-pack-bump-",
-            "paths": ["apm.yml", "apm.lock.yaml", ".agents/**"],
+            "paths": ["apm.yml", "apm.lock.yaml", ".agents/**", ".claude/**"],
         },
     ]
     assert approvals.tracker_settings(loop_md(tracker))["renames"] == {"frontend": "area:web"}
-    excepted = approvals.settings(loop_md(loop))["carry_over_main"]["except"]
-    # a glob matches the full path: a nested copy needs a glob of its own
-    for path in ("uv.lock", "engineering/uv.lock"):
-        assert any(fnmatch.fnmatch(path, glob) for glob in excepted), path
 
 
 def test_a_script_run_without_pyyaml_says_in_one_line_how_to_run_it() -> None:
@@ -762,13 +760,13 @@ def test_a_script_run_without_pyyaml_says_in_one_line_how_to_run_it() -> None:
     ]
 
 
-EXAMPLE = "## Example\n\n```yaml\nloop:\n  ci: false\n```\n\n"
+EXAMPLE = "## Example\n\n```yaml\nloop:\n  cap: 5\n```\n\n"
 
 
 def test_a_yaml_example_outside_settings_is_never_read_as_the_settings() -> None:
     """Only the block under `## Settings` is read: an example in the prose neither replaces nor stands in for it."""
-    document = EXAMPLE + loop_md("loop:\n  ci: true\nrisk:\n  always: true\n")
-    assert approvals.settings(document)["ci"] is True
+    document = EXAMPLE + loop_md("loop:\n  required: false\nrisk:\n  always: true\n")
+    assert approvals.settings(document)["required"] is False
     assert approvals.ruled(set(), [], document) == "it matches a risk rule (always)"
     with pytest.raises(approvals.Refused, match="loop.md has no ```yaml settings block"):
         approvals.settings("## Approvals\n\n- risk: always\n\n" + EXAMPLE)
@@ -803,10 +801,12 @@ def test_the_policy_is_read_from_gatekeeper_md_under_its_policy_heading(
     _, policy = approvals.project()
     assert approvals.settings(policy)["gate"] == "mise run check"
     assert capsys.readouterr().err == ""
-    (agents / "gatekeeper.md").write_text(gatekeeper_md("loop:\n  ci: no-ish\n"))
-    with pytest.raises(approvals.Refused, match="gatekeeper.md's `loop.ci` must be true or false"):
+    (agents / "gatekeeper.md").write_text(gatekeeper_md("loop:\n  cap: no-ish\n"))
+    with pytest.raises(
+        approvals.Refused, match="gatekeeper.md's `loop.cap` must be a whole number"
+    ):
         approvals.project()
-    (agents / "gatekeeper.md").write_text(loop_md("loop:\n  ci: false\n"))
+    (agents / "gatekeeper.md").write_text(loop_md("loop:\n  cap: 5\n"))
     with pytest.raises(
         approvals.Refused, match="gatekeeper.md has no ```yaml settings block under ## Policy"
     ):
@@ -827,8 +827,8 @@ def test_loop_md_settings_without_gatekeeper_md_are_read_with_one_deprecation_li
 
 def test_a_policy_in_both_gatekeeper_md_and_loop_md_is_refused_naming_both(agents: Path) -> None:
     """Two sources of the bar would drift."""
-    (agents / "loop.md").write_text(loop_md("loop:\n  ci: false\n"))
-    (agents / "gatekeeper.md").write_text(gatekeeper_md("loop:\n  ci: false\n"))
+    (agents / "loop.md").write_text(loop_md("loop:\n  cap: 5\n"))
+    (agents / "gatekeeper.md").write_text(gatekeeper_md("loop:\n  cap: 5\n"))
     with pytest.raises(approvals.Refused) as raised:
         approvals.project()
     assert str(raised.value) == (
@@ -884,7 +884,7 @@ def test_an_approved_spec_passes_build() -> None:
 
 def test_a_spec_nobody_approved_is_named() -> None:
     assert approvals.proofs("build", pull(), [specced(1, "kind:bug")], BARE) == [
-        "#1 has no `Approved: spec` record by the owner",
+        "#1 has no `Approved: spec` record by an approver",
         "#1 lacks the `approved:spec` label",
     ]
 
@@ -899,7 +899,7 @@ def test_a_spec_edited_after_its_approval_needs_approving_again() -> None:
     edited = approved(1, "area:web")
     edited["lastEditedAt"] = "2026-10-02T14:35:27Z"
     assert approvals.proofs("build", pull(), [edited], LOOP) == [
-        "#1 has no `Approved: spec` record by the owner for its current spec: the owner approves it again"
+        "#1 has no `Approved: spec` record by an approver for its current spec: an approver approves it again"
     ]
 
 
@@ -909,7 +909,7 @@ def test_only_the_owners_record_approves_a_spec_and_no_coordinators_is_asked_for
         1, "size:S", "approved:spec", comments=(record("spec", "coordinator", spec=AS_WRITTEN),)
     )
     assert approvals.proofs("build", pull(), [agents], BARE) == [
-        "#1 has no `Approved: spec` record by the owner"
+        "#1 has no `Approved: spec` record by an approver"
     ]
     assert approvals.proofs("build", pull(), [approved(1, "area:api")], BARE) == []
 
@@ -965,7 +965,7 @@ def test_a_due_plan_needs_its_comment_and_approval() -> None:
         approvals.proofs("build", pull(), [planned], BARE) == []
     )  # no agent approves a plan either
     assert approvals.proofs("build", pull(), [planned], loop_md("plan:\n  always: true\n")) == [
-        "#1 has no `Approved: plan` record by the owner",
+        "#1 has no `Approved: plan` record by an approver",
         "#1 lacks the `approved:plan` label",
     ]
 
@@ -1024,6 +1024,7 @@ def test_a_merge_waits_for_check_and_the_owners_go_and_fails_a_missing_proof(
     comments: list[tuple[int, str]] = []
     monkeypatch.setattr(approvals, "comment", lambda number, body: comments.append((number, body)))
     in_project(monkeypatch)
+    monkeypatch.setattr(approvals, "required_checks", lambda _base: {"check"})
     running = pull(reviews=(VERDICT,), checks=(("check", "IN_PROGRESS"),), files=("billing/a.py",))
     assert gated(running) == (
         approvals.WAITING,
@@ -1031,7 +1032,7 @@ def test_a_merge_waits_for_check_and_the_owners_go_and_fails_a_missing_proof(
     )
     labelled = pull(reviews=(VERDICT,), labels=OWNED, files=("billing/a.py",))
     assert gated(labelled) == (approvals.WAITING, [BILLING])  # into main the label is no go
-    assert gated(given_go(labelled, hub)) == (0, [f"PR #7: the go on {HEAD} is the owner's"])
+    assert gated(given_go(labelled, hub)) == (0, [f"PR #7: the go on {HEAD} is an approver's"])
     assert gated(pull(labels=OWNED, checks=(("check", "IN_PROGRESS"),))) == (
         1,
         [
@@ -1041,17 +1042,105 @@ def test_a_merge_waits_for_check_and_the_owners_go_and_fails_a_missing_proof(
     )
 
 
+def owner_pass(*unrun: str, counts: str = "0 blocker, 0 major, 0 minor") -> dict[str, Any]:
+    """A pass with no finding and `SATISFIED: no`, its `Not run:` lines in the review's visible closing block."""
+    review = verdict_on(HEAD, counts, satisfied="no")
+    review["body"] += "".join(f"{line}\n" for line in unrun) + "Risk: low — a test fixture\n"
+    return review
+
+
+OWNER_RUNS = (
+    "Not run: unit tests, owner action: run them on the Mac",
+    "Not run: hardware run, owner action: plug in the board",
+)
+
+
+def gate_merge(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], review: dict[str, Any]
+) -> tuple[int, list[str]]:
+    in_project(monkeypatch)
+    monkeypatch.setattr(approvals, "required_checks", lambda _base: set())
+    pr = pull(reviews=(review,), checks=(), files=("app.py",))
+    pr["closingIssuesReferences"]["nodes"] = [approved(1, "area:web", "kind:bug")]
+    monkeypatch.setattr(approvals, "pull_request", lambda _n: pr)
+    code = approvals.main(["check", "merge", "7"])
+    return code, capsys.readouterr().out.splitlines()
+
+
+def test_a_pass_with_only_owner_actions_open_waits_for_the_owner_not_unsatisfied(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#994: 0/0/0, `SATISFIED: no`, every gap an owner-action line: exit WAITING naming each action, no `risk:high`."""
+    code, out = gate_merge(monkeypatch, capsys, owner_pass(*OWNER_RUNS))
+    assert code == approvals.WAITING
+    assert len(out) == 1 and out[0].startswith("PR #7 waits for the owner: ")
+    assert (
+        "unit tests: run them on the Mac" in out[0] and "hardware run: plug in the board" in out[0]
+    )
+    assert "not satisfied" not in "\n".join(out) and "risk:high" not in "\n".join(out)
+
+
+@pytest.mark.parametrize(
+    "review",
+    [
+        owner_pass(*OWNER_RUNS, "Not run: gate"),
+        owner_pass(*OWNER_RUNS, counts="0 blocker, 1 major, 0 minor"),
+        owner_pass(),
+    ],
+    ids=["another-not-run", "a-major", "no-not-run"],
+)
+def test_a_pass_with_any_other_gap_stays_not_satisfied(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], review: dict[str, Any]
+) -> None:
+    code, out = gate_merge(monkeypatch, capsys, review)
+    assert code == 1
+    assert any("is not satisfied: fix and verify again" in line for line in out)
+    assert not any("waits for the owner" in line for line in out)
+
+
+def test_verdict_posts_the_not_run_lines_in_the_reviews_visible_block(tmp_path: Path) -> None:
+    report = tmp_path / "report.md"
+    report.write_text(
+        REPORT.split("### C1")[0]
+        + "\n".join(OWNER_RUNS)
+        + f"\n\nHead: {HEAD}\nVERDICT: 0 blocker, 0 major, 0 minor\nSATISFIED: no\nRisk: low — a test fixture\n"
+    )
+    closing = approvals.parse_report(report)[3]
+    assert closing[-2:] == list(OWNER_RUNS)
+
+
+def test_check_merge_passes_on_a_base_requiring_no_check_with_no_ci_and_a_satisfied_verdict(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    required: list[str],
+) -> None:
+    """#349, #1872: a repo with no CI, whose base requires no check, has no status on the head at all: `check merge`
+    waits for no aggregate `check` and no local-ci pass, so the verifier's satisfied record lets it pass (exit 0), as
+    `land` merges it."""
+    in_project(monkeypatch)
+    monkeypatch.setattr(approvals, "project", lambda: (TRACKER, LOOP))
+    monkeypatch.setattr(
+        approvals, "reusable", lambda *_a, **_k: pytest.fail("read a local-ci pass")
+    )
+    pr = pull(reviews=(VERDICT,), checks=(), files=("app.py",))
+    pr["closingIssuesReferences"]["nodes"] = [approved(1, "area:web", "kind:bug")]
+    monkeypatch.setattr(approvals, "pull_request", lambda _n: pr)
+    assert approvals.main(["check", "merge", "7"]) == 0
+    assert not [line for line in capsys.readouterr().out.splitlines() if "check" in line]
+    assert required == ["main"]
+
+
 def test_a_label_added_before_the_heads_push_is_no_approval(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     billing = ("billing/a.py",)
     stale = pull(reviews=(VERDICT,), labels=OWNED, labeled="2026-10-01T09:59:59Z", files=billing)
     assert merge(into_feature(stale), [approved(1, "area:web")]) == [
-        "PR #7: `approved:merge` was added before the head was pushed: the owner adds it again"
+        "PR #7: `approved:merge` was added before the head was pushed: an approver adds it again"
     ]
     same_second = pull(reviews=(VERDICT,), labels=OWNED, labeled=PUSHED, files=billing)
     assert merge(into_feature(same_second), [approved(1, "area:web")]) == [
-        "PR #7: `approved:merge` was added before the head was pushed: the owner adds it again"
+        "PR #7: `approved:merge` was added before the head was pushed: an approver adds it again"
     ]
     monkeypatch.setattr(approvals, "head_pushed", lambda _pull: None)
     assert merge(
@@ -1071,27 +1160,21 @@ def test_a_label_added_again_after_the_push_is_the_approval() -> None:
     assert merge(again, [approved(1, "area:web")]) == []
 
 
-DELEGATED = note(record("merge", "delegate"), createdAt="2026-10-01T11:00:01Z")
-
-
 def test_a_label_approves_a_high_risk_merge_into_a_feature_branch_only(
     hub: dict[str, list[dict[str, Any]]],
 ) -> None:
-    """A delegate acting through the owner's account labels no differently from the owner, so into the default branch
-    no label is the go, with a delegate record or without; only the owner's `approve merge` is."""
+    """A label is no go into the default branch, whoever adds it; only an approver's `approve merge` is."""
     high = ("risk:high", "approved:merge")
     held = [HELD + "`risk:high` is on PR #7"]
-    delegated = pull(reviews=(VERDICT,), labels=high, comments=(DELEGATED,))
-    assert merge(delegated, [approved(1, "area:web")]) == held
-    by_hand = pull(reviews=(VERDICT,), labels=high)  # no delegate record
+    by_hand = pull(reviews=(VERDICT,), labels=high)
     assert merge(by_hand, [approved(1, "area:web")]) == held
     assert hub == {}  # and it never becomes a go on the head
-    assert merge(into_feature(delegated), [approved(1, "area:web")]) == []
+    assert merge(into_feature(by_hand), [approved(1, "area:web")]) == []
     assert merge(given_go(by_hand, hub), [approved(1, "area:web")]) == []
     feature = into_feature(pull(reviews=(VERDICT,), labels=("risk:high",)))
     assert merge(feature, [approved(1, "area:web")]) == [
         HELD.replace(
-            "; into main `approved:merge` is no go; `loop.delegate: all` in the policy file lets a delegate's go count",
+            "; into main `approved:merge` is no go",
             ", or `approved:merge`",
         )
         + "`risk:high` is on PR #7"
@@ -1176,9 +1259,9 @@ def test_only_the_aggregate_check_is_read() -> None:
         run("lint", "FAILURE", "2026-10-03T13:00:00Z"),
         {"__typename": "StatusContext", "context": "loop:approvals", "state": "PENDING"},
     )
-    assert approvals.ci("PR #7", pr) == ["PR #7: no `check` on the head commit yet"]
+    assert approvals.ci("PR #7", pr, {"check"}) == ["PR #7: no `check` on the head commit yet"]
     pr = with_runs(run("lint", "FAILURE", "2026-10-03T13:00:00Z"), run("check", "SUCCESS", ""))
-    assert approvals.ci("PR #7", pr) == []
+    assert approvals.ci("PR #7", pr, {"check"}) == []
 
 
 @pytest.mark.parametrize(
@@ -1191,17 +1274,14 @@ def test_only_the_aggregate_check_is_read() -> None:
             ["PR #7: `qualify` is FAILURE on the head commit"],
         ),
         ({"qualify"}, (("check", "SUCCESS"),), ["PR #7: no `qualify` on the head commit yet"]),
-        # a base that requires nothing: the aggregate `check` alone, not land's every check
+        # a base that requires nothing waits for no check, as land reads it (#349, #1872): no aggregate `check`
         (set(), (("check", "SUCCESS"), ("lint", "FAILURE")), []),
-        (set(), (("lint", "SUCCESS"),), ["PR #7: no `check` on the head commit yet"]),
+        (set(), (("lint", "SUCCESS"),), []),
+        (set(), (), []),
         # the shipped ruleset: `loop:approvals` is check merge's own output, never something it waits for
         ({"check", approvals.APPROVALS}, (("check", "SUCCESS"),), []),
         ({approvals.APPROVALS}, (("check", "SUCCESS"),), []),
-        (
-            {approvals.APPROVALS},
-            (("lint", "SUCCESS"),),
-            ["PR #7: no `check` on the head commit yet"],
-        ),
+        ({approvals.APPROVALS}, (("lint", "SUCCESS"),), []),
     ],
 )
 def test_check_merge_waits_for_the_checks_the_base_branch_requires(
@@ -1223,7 +1303,7 @@ def test_a_run_cancelled_by_a_newer_green_run_of_the_same_check_is_not_a_problem
         run("check", "CANCELLED", "2026-10-03T13:44:42Z"),
         run("check", "SUCCESS", "2026-10-03T13:44:49Z"),
     )
-    assert approvals.ci("PR #7", pr) == []
+    assert approvals.ci("PR #7", pr, {"check"}) == []
 
 
 def test_the_newest_run_of_a_check_counts_when_it_failed() -> None:
@@ -1231,7 +1311,7 @@ def test_the_newest_run_of_a_check_counts_when_it_failed() -> None:
         run("check", "SUCCESS", "2026-10-03T13:00:00Z"),
         run("check", "FAILURE", "2026-10-03T14:00:00Z"),
     )
-    assert approvals.ci("PR #7", pr) == ["PR #7: `check` is FAILURE on the head commit"]
+    assert approvals.ci("PR #7", pr, {"check"}) == ["PR #7: `check` is FAILURE on the head commit"]
 
 
 def test_one_job_name_in_two_workflows_is_two_checks() -> None:
@@ -1239,79 +1319,39 @@ def test_one_job_name_in_two_workflows_is_two_checks() -> None:
         run("check", "SUCCESS", "2026-10-03T14:00:00Z", "CI"),
         run("check", "FAILURE", "2026-10-03T13:00:00Z", "Nightly"),
     )
-    assert approvals.ci("PR #7", pr) == ["PR #7: `check` is FAILURE on the head commit"]
+    assert approvals.ci("PR #7", pr, {"check"}) == ["PR #7: `check` is FAILURE on the head commit"]
 
 
-def test_a_high_risk_change_needs_a_default_tier_verdict(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A satisfied lower-tier verdict saying `Risk: high` blocks the merge; a default-tier verdict on the same head
-    clears it, and a heading naming no tier reads as the default."""
-    monkeypatch.setattr(approvals, "writer", lambda _login: False)
-    judged = add(loop_md("spec:\n  auto: true\n"), "risk", "verifier: true\n")
-
-    def said(family: str, number: int, risk: str) -> dict[str, Any]:
-        heading = f"Verifier ({family}), pass {number}"
-        return verdict_on(HEAD, "0 blocker, 0 major, 0 minor", heading=heading) | {
-            "body": f"{heading} on {HEAD[:7]}.\n\nVERDICT: 0 blocker, 0 major, 0 minor\nSATISFIED: yes\nRisk: {risk}\n"
-        }
-
-    def gate(*reviews: dict[str, Any]) -> list[str]:
-        return approvals.proofs(
-            "merge",
-            pull(reviews=reviews, labels=OWNED),
-            [approved(1, "kind:bug", "area:web")],
-            judged,
-        )
-
-    assert gate(said("codex/terra-6.1/med mid", 1, "high — CI permissions")) == [
-        (
-            "PR #7 is high risk (it matches a risk rule's `verifier` term: the verifier's pass 1 on aaaaaaa says"
-            " `Risk: high — CI permissions`), and its newest verdict came from a lower tier (mid): a default-tier"
-            " verifier pass on the head first"
-        )
-    ]
-    assert (
-        gate(said("codex/terra-6.1/med mid", 1, "high"), said("codex/sol-6.1/med", 2, "high")) == []
-    )
-    assert gate(said("codex/terra-6.1/med mid", 1, "low — a fixture")) == []
-    assert gate(said("codex", 1, "high")) == []
-    # a tier word inside the model id is no tier: only a word of its own after the signature is
-    assert gate(said("codex/sol-mid-preview/med", 1, "high")) == []
-    assert gate(said("claude/small-model/?, same-family", 1, "high")) == []
-    assert gate(said("claude, same-family, small", 1, "high"))
-
-
-def test_without_ci_the_merge_proof_is_the_heads_pass_never_a_comment(
+def test_check_merge_passes_on_the_verifiers_record_with_no_local_ci_pass(
     monkeypatch: pytest.MonkeyPatch, no_origin: list[list[str]]
 ) -> None:
-    """Anyone who can comment can write `Local check passed`, the PR's author from a fork included, and an old comment
-    says nothing about today's command and env: only a pass reusable() finds on the head's tree proves it."""
-    no_ci = add(LOOP, "loop", "ci: false\n")
-    missing = [
-        (
-            "PR #7: the project has no CI (loop.md `ci: false`), and no local check passed on"
-            " the head (approvals.py local-ci)"
-        )
-    ]
-    passes: dict[str, dict[str, Any]] = {}
-    monkeypatch.setattr(approvals, "reusable", passes.get)
+    """#1872, #349: on a base that requires no check, a satisfied verifier record is the merge's
+    proof: no local-ci pass is read, and no aggregate `check` is waited for, whatever comments say."""
+    monkeypatch.setattr(
+        approvals, "reusable", lambda *_a, **_k: pytest.fail("read a local-ci pass")
+    )
     monkeypatch.setattr(approvals, "writer", lambda login: False)
 
     def proofs(*comments: dict[str, Any]) -> list[str]:
         merged = pull(reviews=(VERDICT,), comments=comments, labels=OWNED, checks=())
         merged["isCrossRepository"] = True
-        return merge(merged, [approved(1, "area:web")], no_ci)
+        return merge(merged, [approved(1, "area:web")], LOOP)
 
     forged = note(f"{approvals.CHECKED}\nHead: {HEAD}\n", author={"login": "worker"})
     obsolete = note(
         f"{approvals.CHECKED}\nHead: {HEAD}\nCommand: obsolete-gate\nEnv: GATE_SCOPE=smoke\n",
         author={"login": "loop"},
     )
-    assert proofs() == proofs(forged) == proofs(obsolete) == missing
-    passes[HEAD] = {"head": HEAD}
-    assert proofs() == []
+    assert proofs() == proofs(forged) == proofs(obsolete) == []
+    # the same PR with no verdict still fails: the record is what the merge needs
+    unverified = pull(labels=OWNED, checks=())
+    assert merge(unverified, [approved(1, "area:web")], LOOP) == [
+        "PR #7: no verifier review posted (approvals.py verdict)"
+    ]
 
 
-def test_more_checks_than_one_page_is_refused() -> None:
+def test_more_checks_than_one_page_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(approvals, "required_checks", lambda _base: {"check"})
     big = pull(reviews=(VERDICT,), labels=OWNED, checks=(("lint", "SUCCESS"),))
     big["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["totalCount"] = 101
     assert merge(big, [approved(1, "area:web")]) == [
@@ -1325,7 +1365,7 @@ def test_more_comments_than_one_page_is_refused() -> None:
     with pytest.raises(
         approvals.Refused, match="#7 has more than 2 comments: the gate reads one page"
     ):
-        approvals.ran(crowded, loop_md("loop:\n  batch_queue: true\n"))
+        approvals.notes(crowded)
 
 
 def test_a_pr_without_its_proof_names_each_missing_one() -> None:
@@ -1335,10 +1375,10 @@ def test_a_pr_without_its_proof_names_each_missing_one() -> None:
     assert merge(bare, [approved(1, "area:web")]) == [
         "PR #7: its body has no `## Evidence` section with content",
         "PR #7: no verifier review posted (approvals.py verdict)",
-        "PR #7: `check` is FAILURE on the head commit",
         BILLING,
     ]
-    assert "PR #7: no `check` on the head commit yet" in merge(pull(checks=()), [], BARE)
+    # a base that requires no check waits for none (#349)
+    assert not [line for line in merge(pull(checks=()), [], BARE) if "`check`" in line]
 
 
 def test_a_risk_path_rule_holds_only_a_pr_touching_its_path(
@@ -1539,7 +1579,7 @@ def test_an_exact_revert_lands_without_a_spec_or_a_verdict(
     assert gated(monkeypatch, capsys, "build", done) == (0, [])
     assert gated(monkeypatch, capsys, "merge", done) == (
         0,
-        [f"PR #2: the go on {REVERT_HEAD} is the owner's"],
+        [f"PR #2: the go on {REVERT_HEAD} is an approver's"],
     )
     # the inverse comes from GitHub's own diff of #1, not from anything approvals.py writes
     assert "repos/{owner}/{repo}/pulls/1/files?per_page=100" in recorded
@@ -1559,6 +1599,7 @@ def test_an_exact_revert_still_needs_check_and_the_merge_approval(
     capsys: pytest.CaptureFixture[str],
     hub: dict[str, list[dict[str, Any]]],
 ) -> None:
+    monkeypatch.setattr(approvals, "required_checks", lambda _base: {"check"})
     red = given_go(revert_pr(checks=(("check", "FAILURE"),)), hub)
     assert gated(monkeypatch, capsys, "merge", red) == (
         approvals.WAITING,
@@ -1569,7 +1610,7 @@ def test_an_exact_revert_still_needs_check_and_the_merge_approval(
     assert gated(monkeypatch, capsys, "merge", unapproved) == (
         approvals.WAITING,
         [
-            f"PR #2 waits for the owner's go on its head (`approve merge 2 --head {REVERT_HEAD} --by owner`; into main `approved:merge` is no go; `loop.delegate: all` in the policy file lets a delegate's go count), since it is high risk: it matches a risk rule (path `billing/**`)"
+            f"PR #2 waits for an approver's go on its head (`approve merge 2 --head {REVERT_HEAD}`; into main `approved:merge` is no go), since it is high risk: it matches a risk rule (path `billing/**`)"
         ],
     )
     bare = given_go(revert_pr(body="Reverts #1\n"), hub)
@@ -1623,7 +1664,7 @@ def test_an_exact_revert_of_a_high_risk_change_waits_for_the_owners_go(
     """The risk of the change a revert undoes (or re-lands) carries over: `risk:high` on an issue the revert closes,
     on the PR it reverts, or that PR's last verdict saying `Risk: high`."""
     low = {**pull(), "number": 1}
-    held = f"PR #2 waits for the owner's go on its head (`approve merge 2 --head {REVERT_HEAD} --by owner`; into main `approved:merge` is no go; `loop.delegate: all` in the policy file lets a delegate's go count), since it is high risk: "
+    held = f"PR #2 waits for an approver's go on its head (`approve merge 2 --head {REVERT_HEAD}`; into main `approved:merge` is no go), since it is high risk: "
     closing = revert_pr(body=REVERT_BODY + "\nCloses #71\n")
     closing["closingIssuesReferences"] = {"nodes": [specced(71, "kind:bug", "risk:high")]}
     assert held_revert(monkeypatch, capsys, closing, low) == (
@@ -1655,7 +1696,7 @@ def test_an_exact_revert_of_a_high_risk_change_waits_for_the_owners_go(
     # the owner's go clears each, and a revert of a low-risk PR lands without it
     assert held_revert(monkeypatch, capsys, given_go(revert_pr(), hub), high) == (
         0,
-        [f"PR #2: the go on {REVERT_HEAD} is the owner's"],
+        [f"PR #2: the go on {REVERT_HEAD} is an approver's"],
     )
     assert held_revert(monkeypatch, capsys, revert_pr(), low) == (0, [])
 
@@ -1854,7 +1895,7 @@ def test_the_owners_approval_is_recorded_labelled_and_clears_needs_owner(
     github: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(approvals, "issue_node", lambda _n: specced(1, "kind:bug", "needs-owner"))
-    assert approvals.main(["approve", "spec", "1", "--by", "owner"]) == 0
+    assert approvals.main(["approve", "spec", "1"]) == 0
     assert github == [
         ("comment", 1, f"Approved: spec\nBy: owner\nSpec: {TEXTED}\n"),
         ("label", 1, "approved:spec", True),
@@ -1941,19 +1982,19 @@ def test_verdict_refuses_a_report_naming_a_listed_term_before_reading_github(
         (
             "octocat",
             LABELED,
-            "#1: recorded the owner's `approved:spec`, added after the spec's last edit, as their approval",
+            "#1: recorded the approver's `approved:spec`, added after the spec's last edit, as their approval",
         ),
         (
             "octocat",
             "2026-10-01T08:00:00Z",
             (
-                f"#1: the owner's `approved:spec` was added before the spec's last edit ({AS_WRITTEN}): the owner"
+                f"#1: the approver's `approved:spec` was added before the spec's last edit ({AS_WRITTEN}): an approver"
                 " adds it again"
             ),
         ),
-        ("someone", LABELED, None),
+        ("dependabot", LABELED, None),
     ],
-    ids=["the owner after the edit", "the owner before it", "another account"],
+    ids=["a person after the edit", "a person before it", "a bot"],
 )
 def test_the_owners_own_label_after_the_last_edit_is_their_approval(
     monkeypatch: pytest.MonkeyPatch,
@@ -1964,14 +2005,14 @@ def test_the_owners_own_label_after_the_last_edit_is_their_approval(
 ) -> None:
     """With loop.md's `owner`, the owner's `approved:spec` added after the spec's last edit is recorded as their word
     and `needs-owner` comes off, so the gate proceeds; an older label or anyone else's leaves the refusal."""
-    loop = add(LOOP, "loop", "owner: octocat\n")
+    loop = LOOP
     spec = issue(1, "kind:enhancement", "area:web", "size:S", "needs-owner", "approved:spec")
     spec["timelineItems"] = {
         "nodes": [
             {
                 "__typename": "LabeledEvent",
                 "createdAt": at,
-                "actor": {"__typename": "User", "login": actor},
+                "actor": {"__typename": "Bot" if actor == "dependabot" else "User", "login": actor},
                 "label": {"name": "approved:spec"},
             }
         ]
@@ -1995,7 +2036,7 @@ def test_the_owners_own_label_after_the_last_edit_is_their_approval(
     else:
         assert found[:2] == [
             "#1 waits for the owner (needs-owner)",
-            "#1 has no `Approved: spec` record by the owner",
+            "#1 has no `Approved: spec` record by an approver",
         ]
     assert capsys.readouterr().out.splitlines() == ([said] if said else [])
 
@@ -2004,7 +2045,7 @@ def test_check_build_before_the_pr_records_the_owners_own_label(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """`check build --issue <n>`, before a PR exists, adopts the owner's own label as the PR path does."""
-    loop = add(LOOP, "loop", "owner: octocat\n")
+    loop = LOOP
     spec = issue(1, "kind:enhancement", "area:web", "size:S", "needs-owner", "approved:spec")
     spec["timelineItems"] = {
         "nodes": [
@@ -2033,7 +2074,7 @@ def test_check_build_before_the_pr_records_the_owners_own_label(
     )
     assert approvals.main(["check", "build", "--issue", "1"]) == 0
     assert capsys.readouterr().out.splitlines() == [
-        "#1: recorded the owner's `approved:spec`, added after the spec's last edit, as their approval",
+        "#1: recorded the approver's `approved:spec`, added after the spec's last edit, as their approval",
         "#1: every build proof holds; no PR yet",
     ]
 
@@ -2043,7 +2084,7 @@ def test_an_edit_after_the_owners_label_is_never_recorded_under_it(
 ) -> None:
     """The spec is read again to record it: an edit between the check and the record is refused, not approved, and
     loop.md's owner matches the label's actor whatever its casing, as GitHub's logins do."""
-    loop = add(LOOP, "loop", "owner: Octocat\n")
+    loop = LOOP
     spec = issue(1, "kind:enhancement", "area:web", "size:S", "needs-owner", "approved:spec")
     spec["timelineItems"] = {
         "nodes": [
@@ -2061,7 +2102,7 @@ def test_an_edit_after_the_owners_label_is_never_recorded_under_it(
     monkeypatch.setattr(approvals, "comment", lambda _n, body: sent.append(approvals.machine(body)))
     monkeypatch.setattr(approvals, "issue_node", lambda _n: later)
     with pytest.raises(
-        approvals.Refused, match=r"#1: the spec was edited after the owner's `approved:spec`"
+        approvals.Refused, match=r"#1: the spec was edited after the approver's `approved:spec`"
     ):
         approvals.adopted([spec], loop)
     assert sent == []
@@ -2073,92 +2114,9 @@ def test_an_edit_after_the_owners_label_is_never_recorded_under_it(
 def test_approve_refuses_the_coordinator(
     github: list[tuple[Any, ...]], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    with pytest.raises(SystemExit) as exited:
-        approvals.main(["approve", "spec", "1", "--by", "coordinator"])
-    assert exited.value.code == 2
-    assert "invalid choice: 'coordinator'" in capsys.readouterr().err
+    assert approvals.main(["approve", "spec", "1", "--by", "coordinator"]) == 1
+    assert "approve no longer takes `--by coordinator`" in capsys.readouterr().out
     assert github == []
-
-
-def test_delegate_labels_then_records_a_feature_branch_pr_and_refuses_the_default_branch(
-    github: list[tuple[Any, ...]],
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    pr = pull()
-    monkeypatch.setattr(approvals, "pull_request", lambda _n: pr)
-    assert approvals.main(["delegate", "7"]) == 1
-    assert capsys.readouterr().out == (
-        "PR #7 targets main, the default branch, where a label is no go: the head-pinned `approve merge 7 --head <sha>"
-        " --by delegate` gives the delegate's go there with `loop.delegate: all`, and the owner's go always covers it\n"
-    )
-    assert github == []
-    pr["baseRefName"] = "stream"
-    assert approvals.main(["delegate", "7"]) == 0
-    assert github == [
-        ("label", 7, "approved:merge", True),
-        ("comment", 7, "Approved: merge\nBy: delegate\n"),
-    ]
-
-
-def test_delegate_takes_its_label_off_again_when_the_record_fails(
-    github: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A label without its record would read as the owner's once the PR is retargeted to the default branch."""
-    pr = pull()
-    pr["baseRefName"] = "stream"
-    monkeypatch.setattr(approvals, "pull_request", lambda _n: pr)
-
-    def failing(number: int, body: str) -> None:
-        raise subprocess.CalledProcessError(1, "gh", stderr="HTTP 503: Service Unavailable")
-
-    monkeypatch.setattr(approvals, "comment", failing)
-    assert approvals.main(["delegate", "7"]) == 1
-    assert github == [
-        ("label", 7, "approved:merge", True),
-        ("label", 7, "approved:merge", False),
-    ]
-
-
-def test_a_re_approval_says_why_and_minimizes_every_record_it_supersedes(
-    github: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    agents = note(record("spec", "coordinator", spec=AS_WRITTEN))
-    owners = note(record("spec", "owner", spec=AS_WRITTEN))
-    edited = specced(1, "kind:bug", "size:XL")
-    edited["comments"]["nodes"] = [agents, owners]
-    edited["lastEditedAt"] = "2026-10-02T14:35:27Z"
-    monkeypatch.setattr(approvals, "issue_node", lambda _n: edited)
-    assert approvals.main(["approve", "spec", "1", "--by", "owner"]) == 0
-    assert github[:3] == [
-        (
-            "comment",
-            1,
-            (
-                f"Approved: spec\nBy: owner\nSpec: {TEXTED}\n"
-                "The spec changed after the last approval, so it was checked again.\n"
-            ),
-        ),
-        ("minimize", agents["id"]),
-        ("minimize", owners["id"]),
-    ]
-
-
-def test_a_comment_gate_py_cannot_or_need_not_minimize_is_left_alone(
-    github: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    theirs = note(
-        record("spec", "owner", spec="as written 2026-09-01 09:00:00 UTC"),
-        viewerCanMinimize=False,
-    )
-    hidden = note(
-        record("spec", "owner", spec="as written 2026-09-02 09:00:00 UTC"), isMinimized=True
-    )
-    old = specced(1, "kind:bug")
-    old["comments"]["nodes"] = [theirs, hidden]
-    monkeypatch.setattr(approvals, "issue_node", lambda _n: old)
-    assert approvals.main(["approve", "spec", "1", "--by", "owner"]) == 0
-    assert [call for call in github if call[0] == "minimize"] == []
 
 
 def test_approve_merge_posts_the_owners_go_on_the_head_and_a_record_it_writes_whole(
@@ -2167,9 +2125,9 @@ def test_approve_merge_posts_the_owners_go_on_the_head_and_a_record_it_writes_wh
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(approvals, "pull_request", lambda _n: pull())
-    assert approvals.main(["approve", "merge", "7", "--head", HEAD, "--by", "owner"]) == 0
+    assert approvals.main(["approve", "merge", "7", "--head", HEAD]) == 0
     assert [(s["context"], s["description"]) for s in hub[HEAD]] == [
-        ("owner", f"The owner's go on {HEAD[:12]}")
+        ("owner", f"The approver's go on {HEAD[:12]}")
     ]
     assert github == [
         ("comment", 7, f"Approved by the owner.\nApproved: merge\nBy: owner\nHead: {HEAD}\n")
@@ -2182,7 +2140,7 @@ def test_approve_merge_refuses_a_closed_pr(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(approvals, "pull_request", lambda _n: {**pull(), "state": "MERGED"})
-    assert approvals.main(["approve", "merge", "7", "--head", HEAD, "--by", "owner"]) == 1
+    assert approvals.main(["approve", "merge", "7", "--head", HEAD]) == 1
     assert (github, hub) == ([], {})
 
 
@@ -2195,7 +2153,7 @@ def test_the_owners_go_covers_its_head_only(
     owner's record naming the head beside it, so a status alone is no go."""
     high = pull(labels=("risk:high",))
     assert approvals.owner_waits(high, [], LOOP) == [HELD + "`risk:high` is on PR #7"]
-    hub[HEAD] = [status("owner", f"The owner's go on {HEAD[:12]}")]
+    hub[HEAD] = [status("owner", f"The approver's go on {HEAD[:12]}")]
     assert approvals.owner_waits(high, [], LOOP) == [HELD + "`risk:high` is on PR #7"]
     high["comments"]["nodes"].append(note(record("merge", "owner", head=HEAD)))
     assert approvals.owner_waits(high, [], LOOP) == []
@@ -2215,9 +2173,9 @@ def test_approve_merge_refuses_a_head_other_than_the_one_the_owner_was_shown(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.setattr(approvals, "pull_request", lambda _n: pull())
-    assert approvals.main(["approve", "merge", "7", "--head", "c" * 40, "--by", "owner"]) == 1
-    assert approvals.main(["approve", "merge", "7", "--by", "owner"]) == 1
-    assert approvals.main(["approve", "spec", "7", "--head", HEAD, "--by", "owner"]) == 1
+    assert approvals.main(["approve", "merge", "7", "--head", "c" * 40]) == 1
+    assert approvals.main(["approve", "merge", "7"]) == 1
+    assert approvals.main(["approve", "spec", "7", "--head", HEAD]) == 1
     assert (github, hub) == ([], {})
     out = capsys.readouterr().out
     assert f"PR #7's head is {HEAD}, not {'c' * 40}" in out and "needs --head <sha>" in out
@@ -2232,10 +2190,7 @@ def test_withdrawing_a_go_removes_the_label_so_it_stays_withdrawn_into_a_feature
     labelled = into_feature(pull(labels=("risk:high", "approved:merge")))
     monkeypatch.setattr(approvals, "pull_request", lambda _n: labelled)
     assert approvals.owner_waits(labelled, [], LOOP) == []
-    assert (
-        approvals.main(["approve", "merge", "7", "--head", HEAD, "--by", "owner", "--withdraw"])
-        == 0
-    )
+    assert approvals.main(["approve", "merge", "7", "--head", HEAD, "--withdraw"]) == 0
     assert ("label", 7, "approved:merge", False) in github
     unlabelled = into_feature(pull(labels=("risk:high",)))  # what GitHub reads back
     assert approvals.owner_waits(unlabelled, [], LOOP)
@@ -2248,21 +2203,18 @@ def test_a_newer_failing_owner_status_withdraws_the_go(
 ) -> None:
     high = pull(labels=("risk:high",))
     monkeypatch.setattr(approvals, "pull_request", lambda _n: high)
-    assert approvals.main(["approve", "merge", "7", "--head", HEAD, "--by", "owner"]) == 0
+    assert approvals.main(["approve", "merge", "7", "--head", HEAD]) == 0
     # what GitHub reads back
     high["comments"]["nodes"].append(note(record("merge", "owner", head=HEAD)))
     assert approvals.owner_waits(high, [], LOOP) == []
-    assert (
-        approvals.main(["approve", "merge", "7", "--head", HEAD, "--by", "owner", "--withdraw"])
-        == 0
-    )
+    assert approvals.main(["approve", "merge", "7", "--head", HEAD, "--withdraw"]) == 0
     assert [s["state"] for s in hub[HEAD]] == ["failure", "success"]
     assert github[-1] == ("comment", 7, f"Withdrawn: merge\nBy: owner\nHead: {HEAD}\n")
     assert approvals.owner_waits(high, [], LOOP) == [HELD + "`risk:high` is on PR #7"]
 
 
 def test_a_go_once_turned_from_the_label_is_no_go(hub: dict[str, list[dict[str, Any]]]) -> None:
-    """An owner status the gate wrote from the label stays on old heads; the label can be a delegate's, so it is no go."""
+    """An owner status the gate wrote from the label stays on old heads; the label can be anyone's, so it is no go."""
     high = pull(labels=("risk:high",))
     high["comments"]["nodes"].append(note(record("merge", "owner", head=HEAD)))
     hub[HEAD] = [status("owner", f"The owner's go on {HEAD[:12]} {approvals.LABELLED}")]
@@ -2302,6 +2254,8 @@ Verifier: claude, same-family, pass 2
 ### C1 (blocker) app.py:12: a draft merges on its skipped checks
 
 - Failing input: a draft.
+Breaks: Acceptance line 1
+Origin: new
 
 ### C2 (minor) app.py:40: a line outside the diff
 
@@ -2462,6 +2416,11 @@ def test_brief_fills_the_facts_from_the_pr_and_refuses_a_stale_proof(
         f"- Reviewed head: {HEAD}",
         "- Spec: #12",
         f"- Acceptance tests: uv run {os.path.relpath(SCRIPTS / 'acceptance.py')} 12",
+        "- Diff: not available here; run `git diff --stat <base> <head>`",
+        (
+            f"- Budget: {loop_script.TOOL_CALL_BUDGET} tool calls. Read the changed files above, not the tree; at the budget"
+            " stop, write the report with what you checked and what you did not, and say so on a `Budget:` line"
+        ),
         "- Report: tmp/loop/pr7-v3.md",
         f"- Previous report: tmp/loop/pr7-v2.md, on {earlier}: review the diff since that head and rerun its repros",
         f"- Proof log: {proof} (its first line is the head)",
@@ -2570,6 +2529,11 @@ def test_a_far_brief_names_the_verifier_host_s_paths_and_the_worktree_it_makes(
             f"- Worktree: first, in /there/repo, run `git fetch origin pull/7/head` and"
             f" `git worktree add --detach {tree} {HEAD}`, then run every command of this brief in {tree}"
         ),
+        "- Diff: not available here; run `git diff --stat <base> <head>`",
+        (
+            f"- Budget: {loop_script.TOOL_CALL_BUDGET} tool calls. Read the changed files above, not the tree; at the budget"
+            " stop, write the report with what you checked and what you did not, and say so on a `Budget:` line"
+        ),
         "- Report: /there/repo/tmp/loop/pr7-v2.md",
         (
             f"- Previous report: /there/repo/tmp/loop/pr7-v1.md, on {earlier}: review the diff since that head and"
@@ -2632,7 +2596,7 @@ def test_the_verdict_posts_the_report_as_a_review_on_the_commit_it_reviewed(
                 "path": "app.py",
                 "line": 12,
                 "side": "RIGHT",
-                "body": f"**{heading} · C1** (blocker): a draft merges on its skipped checks\n\n- Failing input: a draft.",
+                "body": f"**{heading} · C1** (blocker): a draft merges on its skipped checks\n\n- Failing input: a draft.\nBreaks: Acceptance line 1\nOrigin: new",
             },
             {
                 "path": "app.py",
@@ -2694,6 +2658,7 @@ $ grep x
 # the line that matters
 ### quoted, not a finding
 ```
+Breaks: Acceptance line 1
 
 ### C2 (minor) `app.py:28-29`: a range outside the diff
 
@@ -2721,7 +2686,7 @@ def test_a_finding_takes_a_line_range_any_case_severity_and_a_fenced_heading_in_
             "side": "RIGHT",
             "body": (
                 f"**{heading} · C1** (major): a line range and a capitalised severity\n\n"
-                "```\n$ grep x\n# the line that matters\n### quoted, not a finding\n```"
+                "```\n$ grep x\n# the line that matters\n### quoted, not a finding\n```\nBreaks: Acceptance line 1"
             ),
         },
         {
@@ -2881,7 +2846,10 @@ def test_a_verdict_line_without_all_three_counts_posts_nothing(
 @pytest.mark.parametrize(
     ("extra", "refused"),
     [
-        ("", True),
+        (
+            "",
+            False,
+        ),  # the counts decide: 0 blockers, 0 majors and nothing not run is satisfied (R6)
         ("Not run: gate\n", True),
         ("Not run: login, owner action: sign in to the app\n", False),
     ],
@@ -2982,7 +2950,7 @@ def test_a_review_unsatisfied_or_with_a_blocker_or_major_open_lets_nothing_land(
 def test_no_verifier_review_lets_nothing_land() -> None:
     other = {**VERDICT, "body": "Looks fine.\n\nSATISFIED: yes\n"}
     assert verified(other) == ["PR #7: no verifier review posted (approvals.py verdict)"]
-    assert verified(verdict_on(HEAD, heading="Verifier (claude, same-family), pass 3")) == []
+    assert verified(verdict_on(HEAD, heading="Verifier (claude), pass 3")) == []
 
 
 def test_every_verifier_review_on_the_newest_passs_commit_must_be_satisfied() -> None:
@@ -2999,7 +2967,7 @@ def test_every_verifier_review_on_the_newest_passs_commit_must_be_satisfied() ->
     codex = verdict_on(
         OLD, "1 blocker, 0 major, 0 minor", satisfied="no", heading="Verifier (codex), pass 1"
     )
-    claude = verdict_on(HEAD, heading="Verifier (claude, same-family), pass 2")
+    claude = verdict_on(HEAD, heading="Verifier (claude), pass 2")
     assert verified(codex, claude) == []
 
 
@@ -3010,9 +2978,9 @@ def test_a_later_pass_on_the_same_commit_supersedes_an_earlier_one() -> None:
         HEAD,
         "0 blocker, 1 major, 0 minor",
         satisfied="no",
-        heading="Verifier (claude, same-family), pass 1",
+        heading="Verifier (claude), pass 1",
     )
-    accepted = verdict_on(HEAD, heading="Verifier (claude, same-family), pass 2")
+    accepted = verdict_on(HEAD, heading="Verifier (claude), pass 2")
     assert verified(rejected, accepted) == []
     codex = verdict_on(
         HEAD, "1 blocker, 0 major, 0 minor", satisfied="no", heading="Verifier (codex), pass 2"
@@ -3351,7 +3319,7 @@ def test_a_free_plan_private_repo_requires_no_checks_and_says_github_enforces_no
     landing["rulesets"] = rules_error(403, FREE_PLAN)
     assert approvals.required_checks("main") == set()
     assert capsys.readouterr().out.splitlines() == [
-        "GitHub enforces no rules on main here (its plan has none): land's proofs are the only gate"
+        "GitHub enforces no rules on main here (its plan has none)"
     ]
 
 
@@ -3376,6 +3344,16 @@ def test_the_required_checks_are_the_rulesets_and_the_branch_protections(
         "PR #7: no check on the head commit yet"
     ]
     assert approvals.ci("PR #7", pull(checks=(("lint", "SUCCESS"),)), set()) == []
+
+
+def test_a_required_check_whose_name_holds_spaces_is_one_check(landing: dict[str, Any]) -> None:
+    """A called workflow's check is `<caller job> / <called job>`: each line of the rules is one name (#3246)."""
+    landing.update(rulesets=["loop / check", "loop / lint"], protection=["qualify gate"])
+    assert approvals.required_checks("main") == {"loop / check", "loop / lint", "qualify gate"}
+    required = {"loop / check", "loop / lint"}
+    assert approvals.ci("PR #7", pull(checks=(("loop / check", "SUCCESS"),)), required) == [
+        "PR #7: no `loop / lint` on the head commit yet"
+    ]
 
 
 # --- land: every landable PR in one gated batch, against a bare origin and a GitHub that squashes like GitHub ---
@@ -3565,6 +3543,8 @@ def lands(
         if args[:2] == ("api", "-i"):
             # land --wait's ETag read of a head's checks between rounds (#1915)
             return checks_if_changed(args, pulls)
+        if args[:2] == ("api", "--paginate") and "/commits/main/check-runs" in args[2]:
+            return ""  # the base's push run, which land names when red (#2565): none here
         raise AssertionError(args)
 
     def comment(number: int, body: str) -> None:
@@ -3646,24 +3626,26 @@ def test_land_squashes_with_githubs_default_body_a_session_line_included(
     assert lands["bodies"] == {7: "GitHub's default body"}
 
 
-def test_land_gates_three_landable_prs_once_and_the_base_ends_at_the_gated_tree(
-    lands: dict[str, Any], hub: dict[str, list[dict[str, Any]]]
+def test_land_merges_three_verified_prs_with_no_gate_run(
+    lands: dict[str, Any], hub: dict[str, list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """#1872: with no merge queue, land merges every PR whose verifier record is satisfied, in one batch, and runs
+    no gate command: not the batch's, not the new tip's, and it publishes no pass on main."""
+    monkeypatch.setattr(approvals, "run_steps", lambda *_a, **_k: pytest.fail("land ran the gate"))
     for number in (9, 7, 8):
         lands["open"](number, {f"{number}.txt": f"{number}\n"})
     code, lines = lands["land"]()
     assert code == 0, lines
-    assert (lands["runs"](), lands["merged"]()) == (1, ["7", "8", "9"])
-    tree, command = lands["main"]("^{tree}"), shlex.join(approvals.LOCAL_CI)
-    # each PR's tree is the base with it and those before it merged; the gate ran on the batch's
+    assert (lands["runs"](), lands["merged"]()) == (0, ["7", "8", "9"])
+    # each PR's tree is the base with it and those before it merged
     for number, back in ((7, "~2"), (8, "~1"), (9, "")):
         assert landed_note(lands, number) == {
             "Base": lands["main"](),
             "Tree": lands["main"](f"{back}^{{tree}}"),
-            "Gate": f"{command}, run on {tree}",
+            "Gate": approvals.NO_GATE,
             "Batch": "#7, #8, #9",
         }
-    assert hub[lands["main"]()][0]["description"].startswith(f"Tree {tree} on ")
+    assert [s for s in hub.get(lands["main"](), []) if s["context"] == approvals.PUBLISHED] == []
     assert lands["lock"]() == ""
     assert NAME not in git_in(lands["work"], "worktree", "list")
 
@@ -3704,18 +3686,6 @@ def test_with_head_proof_land_refuses_a_head_without_its_status_and_lands_it_onc
     )
     assert lands["land"]("7")[0] == 0
     assert lands["merged"]() == ["7"]
-
-
-def test_an_up_to_date_pr_reuses_the_pass_on_its_head_and_runs_no_gate(
-    lands: dict[str, Any], refs: dict[str, dict[str, Any]]
-) -> None:
-    head = lands["open"](7, {"7.txt": "7\n"})
-    command = shlex.join(approvals.LOCAL_CI)
-    pushed_pass(refs, head, approvals.tree_of(head), command)
-    assert lands["land"]("7")[0] == 0
-    assert (lands["runs"](), lands["merged"]()) == (0, ["7"])
-    assert landed_note(lands, 7)["Gate"] == f"{command}, reused on {approvals.tree_of(head)}"
-    assert lands["main"]("^{tree}") == approvals.tree_of(head)
 
 
 def lock_commit(lands: dict[str, Any], seconds_ago: int) -> str:
@@ -3760,136 +3730,6 @@ def test_a_held_lock_waits_naming_its_age_and_a_stale_one_is_broken(lands: dict[
     assert (lands["lock"](), lands["merged"]()) == ("", ["7"])
 
 
-def test_a_red_batch_lands_one_pr_at_a_time_and_evicts_only_the_pr_red_alone(
-    lands: dict[str, Any],
-) -> None:
-    lands["open"](7, {"7.txt": "7\n"})
-    red = lands["open"](8, {"red.txt": "red\n"})
-    lands["open"](9, {"9.txt": "9\n"})
-    code, lines = lands["land"]()
-    assert code == 1, lines
-    # the batch, #7 alone, #8 alone twice, #9 on #7
-    assert (lands["runs"](), lands["merged"]()) == (5, ["7", "9"])
-    assert ("pr", "ready", "--undo", "8") in lands["calls"]
-    [(number, body)] = [(n, body) for n, body in lands["comments"] if not body.startswith("Landed")]
-    assert number == 8 and body.startswith(f"{approvals.EVICTED}\nHead: {red}\n")
-    assert "````\n" in body
-    assert landed_note(lands, 9)["Batch"] == "#7, #9"
-    assert git_in(lands["origin"], "ls-tree", "--name-only", "main").split() == [
-        "7.txt",
-        "9.txt",
-        "app.py",
-    ]
-    # an evicted PR is a draft: the next land leaves it out
-    assert lands["land"]() == (0, [])
-
-
-def test_a_pr_red_alone_once_is_a_flake_and_lands(lands: dict[str, Any]) -> None:
-    lands["open"](7, {"flaky.txt": "\n"})
-    lands["open"](8, {"8.txt": "8\n"})
-    assert lands["land"]()[0] == 0
-    assert (lands["runs"](), lands["merged"]()) == (4, ["7", "8"])
-
-
-def test_a_one_pr_batch_red_runs_its_gate_twice_then_evicts(lands: dict[str, Any]) -> None:
-    red = lands["open"](7, {"red.txt": "red\n"})
-    code, lines = lands["land"]()
-    assert code == 1, lines
-    # the batch is its first run alone, then once more: two runs of the PR's tree, then the bare base's own
-    assert (lands["runs"](), lands["merged"]()) == (3, [])
-    assert sum("exited 1 (log" in line for line in lines) == 2
-    assert sum("once more, in case it was a flake" in line for line in lines) == 1
-    assert ("pr", "ready", "--undo", "7") in lands["calls"]
-    [(number, body)] = lands["comments"]
-    assert number == 7 and body.startswith(f"{approvals.EVICTED}\nHead: {red}\n")
-
-
-def test_a_red_bare_base_evicts_nobody(lands: dict[str, Any]) -> None:
-    work = lands["work"]
-    (work / "red.txt").write_text("red\n")
-    git_in(work, "add", "red.txt")
-    git_in(work, "commit", "-qm", "red main")
-    git_in(work, "push", "-q", "origin", "HEAD:main")
-    lands["open"](7, {"7.txt": "7\n"})
-    lands["open"](8, {"8.txt": "8\n"})
-    code, lines = lands["land"]("8")
-    assert code == 1
-    assert (
-        lines[-1]
-        == f"main itself is red at {lands['main']()}: nothing lands and nobody is evicted until it is fixed"
-    )
-    # the batch, #7 alone twice, then the bare base
-    assert (lands["runs"](), lands["merged"](), lands["comments"], lands["calls"]) == (
-        4,
-        [],
-        [],
-        [],
-    )
-    assert lands["lock"]() == ""
-
-
-MACHINE = add(GITHUB_RULE, "loop", "machine_exit: 78\n")
-
-
-def test_a_machine_fault_twice_stops_land_with_nothing_landed_evicted_or_posted(
-    lands: dict[str, Any],
-) -> None:
-    (lands["work"] / "docs" / "agents" / "loop.md").write_text(MACHINE)
-    lands["open"](7, {"machine.txt": "2"})
-    code, lines = lands["land"]("7")
-    assert code == 1
-    assert (lands["runs"](), lands["merged"](), lands["comments"], lands["calls"]) == (
-        2,
-        [],
-        [],
-        [],
-    )
-    assert "a machine fault, not the change's" in "\n".join(lines)
-    assert "Fix the machine, then land again." in "\n".join(lines)
-    assert lines[-1] == "the screen is locked"  # the log's tail
-    assert lands["lock"]() == ""
-
-
-def test_a_machine_fault_once_runs_the_gate_again_and_the_batch_lands(
-    lands: dict[str, Any],
-) -> None:
-    (lands["work"] / "docs" / "agents" / "loop.md").write_text(MACHINE)
-    lands["open"](7, {"machine.txt": "1"})
-    lands["open"](8, {"8.txt": "8\n"})
-    code, lines = lands["land"]()
-    assert code == 0, lines
-    assert (lands["runs"](), lands["merged"]()) == (2, ["7", "8"])
-    assert landed_note(lands, 8)["Batch"] == "#7, #8"
-
-
-def test_without_machine_exit_a_gate_exiting_78_is_red(lands: dict[str, Any]) -> None:
-    lands["open"](7, {"machine.txt": "9"})
-    code, _ = lands["land"]("7")
-    assert code == 1
-    # the batch is #7's first run alone, then once more, then the bare base, which is green: #7 is evicted
-    assert (lands["runs"](), lands["merged"]()) == (3, [])
-    assert ("pr", "ready", "--undo", "7") in lands["calls"]
-
-
-def test_a_machine_fault_twice_on_the_tip_after_the_merges_still_says_landed(
-    lands: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    (lands["work"] / "docs" / "agents" / "loop.md").write_text(MACHINE)
-    for number in (7, 8):
-        lands["open"](number, {f"{number}.txt": f"{number}\n"})
-    refusing(monkeypatch, lambda args: args[2] == "8")
-    codes = iter([0, 78, 78])
-    monkeypatch.setattr(
-        approvals,
-        "ran_step",
-        lambda _step, cwd=None, out=None, load=None, land=False: (next(codes), 0, 0),
-    )
-    code, lines = lands["land"]()
-    assert (code, lands["merged"]()) == (1, ["7"])
-    assert any("a machine fault, not the change's" in line for line in lines)
-    assert landed_note(lands, 7)["Batch"] == "#7"
-
-
 def test_a_low_risk_pr_carrying_approved_merge_is_a_candidate_like_any_other(
     lands: dict[str, Any],
 ) -> None:
@@ -3898,9 +3738,11 @@ def test_a_low_risk_pr_carrying_approved_merge_is_a_candidate_like_any_other(
     assert lands["merged"]() == ["7"]
 
 
-def test_a_pr_with_no_loop_trail_is_never_a_candidate_under_opt_out(lands: dict[str, Any]) -> None:
+def test_a_pr_with_no_loop_trail_is_never_a_candidate_under_required_false(
+    lands: dict[str, Any],
+) -> None:
     (lands["work"] / "docs" / "agents" / "loop.md").write_text(
-        add(GITHUB_RULE, "loop", "opt_out: true\n")
+        add(GITHUB_RULE, "loop", "required: false\n")
     )
     lands["open"](7, {"7.txt": "7\n"}, reviews=())
     lands["pulls"][7]["closingIssuesReferences"]["nodes"] = [specced(1, "kind:bug")]
@@ -3958,6 +3800,22 @@ def pre_land(lands: dict[str, Any], configured: bool = True) -> Path:
     return runs
 
 
+def test_a_host_that_forbids_the_pre_land_check_refuses_land_up_front(
+    lands: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs = pre_land(lands)
+    policy = tmp_path / "host-commands"
+    policy.write_text("check.py  # the host takes no pre-land check\n")
+    monkeypatch.setenv("AGENT_HOST_COMMANDS", str(policy))
+    lands["open"](7, {"7.txt": "7\n"})
+    code, lines = lands["land"]()
+    # before any step: no check ran, nothing merged, and the reason is the place, not a machine fault
+    assert code == 1 and not runs.exists() and lands["merged"]() == []
+    said = "\n".join(lines)
+    assert "this host can't land: run land from a cloud session or a host that can take it" in said
+    assert "machine fault" not in said and "no gate record" not in said
+
+
 def test_a_pr_the_pre_land_check_refuses_is_left_out_with_one_comment_and_stays_ready(
     lands: dict[str, Any],
 ) -> None:
@@ -3974,8 +3832,8 @@ def test_a_pr_the_pre_land_check_refuses_is_left_out_with_one_comment_and_stays_
     git_in(work, "gc", "-q", "--prune=now")
     code, lines = lands["land"]()
     assert code == 1, lines
-    # one gate: what the check left in the worktree never reaches the batch
-    assert (lands["runs"](), lands["merged"]()) == (1, ["7"])
+    # no gate runs, and what the check left in the worktree never reaches the batch
+    assert (lands["runs"](), lands["merged"]()) == (0, ["7"])
     assert runs.read_text().splitlines() == [f"{fine} {base}", f"{old} {base}"]
     command = shlex.join(["STALE=old.txt", sys.executable, "check.py", str(runs)])
     assert (
@@ -4022,6 +3880,61 @@ def test_without_pre_land_no_check_runs(lands: dict[str, Any]) -> None:
     lands["open"](7, {"old.txt": "old\n"})
     assert lands["land"]()[0] == 0
     assert lands["merged"]() == ["7"]
+    assert not runs.exists()
+
+
+def test_check_merge_reports_what_the_pre_land_check_refuses(
+    lands: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#2063: check merge runs land's `pre_land` (pre_land_run) once nothing else holds the merge, so it never calls
+    clear a PR land leaves out; a refusal is a wait, as land keeps the PR ready, and it posts no comment."""
+    runs = pre_land(lands)
+    base = lands["main"]()
+    fine = lands["open"](7, {"7.txt": "7\n"})
+    old = lands["open"](8, {"old.txt": "old\n"})
+    command = shlex.join(["STALE=old.txt", sys.executable, "check.py", str(runs)])
+    assert approvals.main(["check", "merge", "7"]) == 0
+    capsys.readouterr()
+    assert approvals.main(["check", "merge", "8"]) == approvals.WAITING
+    lines = capsys.readouterr().out.splitlines()
+    at = lines.index(
+        f"PR #8: `{command}` refuses it against main at {base}, exiting 1: land leaves it out"
+    )
+    assert lines[at + 1] == "  forked before the restructuring: old.txt is back"
+    assert runs.read_text().splitlines() == [f"{fine} {base}", f"{old} {base}"]
+    assert not [body for _, body in lands["comments"] if body.startswith(approvals.PRE_LAND)]
+    # land agrees: it leaves out the PR check merge held
+    assert lands["land"]()[0] == 1
+    assert lands["merged"]() == ["7"]
+
+
+def test_check_merge_says_pre_land_has_not_run_while_something_else_holds(
+    lands: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    runs = pre_land(lands)
+    lands["open"](8, {"old.txt": "old\n"})
+    lands["pulls"][8]["reviews"]["nodes"] = []  # no verdict: a proof is missing
+    command = shlex.join(["STALE=old.txt", sys.executable, "check.py", str(runs)])
+    assert approvals.main(["check", "merge", "8"]) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert (
+        f"PR #8: pre_land not run: `{command}` (land runs it once nothing else holds the merge)"
+        in lines
+    )
+    assert not runs.exists()
+
+
+def test_check_merge_without_a_working_tree_says_pre_land_is_not_run(
+    lands: dict[str, Any], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs = pre_land(lands)
+    lands["open"](8, {"old.txt": "old\n"})
+    monkeypatch.setattr(approvals, "policy_ref", lambda _root: "refs/remotes/origin/main")
+    assert approvals.main(["check", "merge", "8"]) == approvals.WAITING
+    lines = capsys.readouterr().out.splitlines()
+    assert any(
+        line.startswith("PR #8: pre_land not run:") and "no working tree" in line for line in lines
+    ), lines
     assert not runs.exists()
 
 
@@ -4090,9 +4003,9 @@ def test_land_marks_a_named_draft_ready_and_waits_for_the_required_checks_it_sta
         approvals.WAITING,
         ["PR #7 is ready now", "PR #7: CI starts on ready, so its required checks are pending"],
     )
-    # ready, `check` green and `loop:approvals` not waited for: it lands, gated, since required checks never stand in
+    # ready, `check` green and `loop:approvals` not waited for: it lands, with no gate run
     assert lands["land"]("7")[0] == 0
-    assert (lands["runs"](), lands["merged"]()) == (1, ["7"])
+    assert (lands["runs"](), lands["merged"]()) == (0, ["7"])
 
 
 def test_the_lock_is_taken_broken_and_released_past_a_pre_push_hook_that_fails(
@@ -4139,7 +4052,7 @@ def test_a_high_risk_pr_without_the_owners_go_waits_and_never_merges(
     lands["open"](8, {"8.txt": "8\n"})
     code, lines = lands["land"]("7")
     assert code == approvals.WAITING
-    assert any(line.startswith("PR #7 waits for the owner's go on its head") for line in lines)
+    assert any(line.startswith("PR #7 waits for an approver's go on its head") for line in lines)
     assert lands["merged"]() == ["8"]
 
 
@@ -4230,8 +4143,8 @@ def test_the_batch_starts_from_the_base_as_origin_has_it_when_the_lock_is_taken(
     moved = git_in(work, "rev-parse", "HEAD").strip()
     git_in(work, "update-ref", "refs/remotes/origin/main", tip)
     assert lands["land"]("7")[0] == 0
-    # one gate, on the batch made from the moved base, so the base ended at the gated tree without a second
-    assert (lands["runs"](), lands["main"]("~1")) == (1, moved)
+    # the batch is made from the moved base, and no gate runs on it
+    assert (lands["runs"](), lands["main"]("~1")) == (0, moved)
 
 
 def test_a_release_moves_the_lock_to_a_free_child_of_ours_and_its_history_only_grows(
@@ -4402,7 +4315,7 @@ def test_the_batch_starts_from_the_base_origin_has_once_the_lock_is_taken(
     lands: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Origin's base moves after any earlier fetch but before the lock is taken: the batch is merged onto the moved
-    base and gated once."""
+    base, and no gate runs on it."""
     lands["open"](7, {"7.txt": "7\n"})
     monkeypatch.setattr(approvals, "required_checks", lambda _base: set())
     work = lands["work"]
@@ -4421,7 +4334,7 @@ def test_the_batch_starts_from_the_base_origin_has_once_the_lock_is_taken(
 
     monkeypatch.setattr(approvals, "locked", move_then_lock)
     assert lands["land"]("7")[0] == 0
-    assert (lands["runs"](), lands["main"]("~1")) == (1, moved[0])
+    assert (lands["runs"](), lands["main"]("~1")) == (0, moved[0])
 
 
 def stop_this_thread(sig: int) -> None:
@@ -4635,23 +4548,18 @@ def refusing(monkeypatch: pytest.MonkeyPatch, refuse: Callable[[tuple[str, ...]]
     monkeypatch.setattr(approvals.github, "gh", gh)
 
 
-def test_a_merge_github_refuses_stops_the_rest_and_the_partial_base_is_gated(
+def test_a_merge_github_refuses_stops_the_rest_and_the_partial_base_is_not_gated(
     lands: dict[str, Any], hub: dict[str, list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     for number in (7, 8, 9):
         lands["open"](number, {f"{number}.txt": f"{number}\n"})
     refusing(monkeypatch, lambda args: args[2] == "8")
-    code, lines = lands["land"]()
+    code, _ = lands["land"]()
     assert (code, lands["merged"]()) == (1, ["7"])
     tip, tree = lands["main"](), lands["main"]("^{tree}")
-    assert (
-        f"main holds #7 of the batch, whose tree {tree} was never gated, so {tip} is gated now"
-        in lines
-    )
-    # the batch, then main with #7 alone
-    assert lands["runs"]() == 2
+    assert lands["runs"]() == 0
     assert landed_note(lands, 7)["Tree"] == tree
-    assert hub[tip][0]["description"].startswith(f"Tree {tree} on ")
+    assert [s for s in hub.get(tip, []) if s["context"] == approvals.PUBLISHED] == []
 
 
 def test_a_merge_github_leaves_unmerged_stops_the_rest(
@@ -4674,7 +4582,7 @@ def test_a_merge_github_leaves_unmerged_stops_the_rest(
     assert [n for n, body in lands["comments"] if body.startswith("Landed\n")] == [7]
 
 
-def test_a_base_that_moved_during_the_merges_is_gated_and_red_gets_no_gate_status(
+def test_a_base_that_moved_during_the_merges_is_not_gated(
     lands: dict[str, Any], hub: dict[str, list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     lands["open"](7, {"7.txt": "7\n"})
@@ -4691,24 +4599,11 @@ def test_a_base_that_moved_during_the_merges_is_gated_and_red_gets_no_gate_statu
 
     refusing(monkeypatch, merged_by_hand)
     code, lines = lands["land"]("7")
-    assert (code, lands["merged"](), lands["runs"]()) == (0, ["7"], 2)
-    assert any("someone merged meanwhile" in line for line in lines)
+    assert (code, lands["merged"](), lands["runs"]()) == (0, ["7"], 0), lines
     assert [s for s in hub.get(lands["main"](), []) if s["context"] == "gate"] == []
 
 
-def test_a_gate_that_changes_the_tree_is_red(lands: dict[str, Any]) -> None:
-    lands["open"](7, {"dirty.txt": "\n"})
-    lands["open"](8, {"8.txt": "8\n"})
-    assert lands["land"]()[0] == 1
-    assert lands["merged"]() == ["8"]
-    [body] = [
-        body for n, body in lands["comments"] if n == 7 and body.startswith(approvals.EVICTED)
-    ]
-    assert "the gate changed the tree, so it did not run on the batch as merged:" in body
-    assert "\nM app.py\n" in body
-
-
-def test_a_batch_tree_this_clone_passed_before_runs_no_gate(
+def test_a_refused_batch_lands_on_the_next_land_and_neither_runs_a_gate(
     lands: dict[str, Any], hub: dict[str, list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     lands["open"](7, {"7.txt": "7\n"})
@@ -4722,10 +4617,9 @@ def test_a_batch_tree_this_clone_passed_before_runs_no_gate(
         lands["runs"](),
         lands["merged"](),
         [s["context"] for ss in hub.values() for s in ss],
-    ) == (1, [], ["land", "land"])
+    ) == (0, [], ["land", "land"])
     assert lands["land"]()[0] == 0
-    # neither head holds the batch's tree, and nothing was published: this clone's record is the pass
-    assert (lands["runs"](), lands["merged"]()) == (1, ["7", "8"])
+    assert (lands["runs"](), lands["merged"]()) == (0, ["7", "8"])
 
 
 def test_land_on_a_merged_pr_says_so_and_on_a_closed_one_refuses(lands: dict[str, Any]) -> None:
@@ -4737,21 +4631,155 @@ def test_land_on_a_merged_pr_says_so_and_on_a_closed_one_refuses(lands: dict[str
     assert (lands["lock"](), lands["runs"]()) == ("", 0)
 
 
-def test_the_old_queue_commands_and_settings_work_and_say_they_are_deprecated(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
+def test_the_gate_keys_are_ignored_with_one_line_each(capsys: pytest.CaptureFixture[str]) -> None:
+    """#1872: a policy still setting a key that drove land's gate parses, says once that it is ignored, and reads as
+    one without it."""
     loop = add(
-        add(LOOP, "loop", "ci: false\nbatch_queue: true\n"),
-        "carry_over_main",
-        "except:\n  - mise.toml\n",
+        LOOP,
+        "land",
+        "gate_on: cloud\ncloud_gate_timeout_seconds: 2400\nhost_gate: false\nbatch_wait_seconds: 5\n",
     )
     approvals.DEPRECATED.clear()
-    assert approvals.no_ci(loop) and approvals.batch_queue(loop)
-    approvals.no_ci(loop)
+    read = approvals.settings(loop)
+    assert read["land"] == {"batch_wait_seconds": 5}
     assert capsys.readouterr().err.splitlines() == [
-        f"deprecated: {name} goes in the next release; land batches every landable PR (#650)"
-        for name in ("batch_queue", "ci", "carry_over_main")
+        f"ignored: loop.md's `land.{key}` does nothing, since land runs no gate (#1872): remove it"
+        for key in ("gate_on", "cloud_gate_timeout_seconds", "host_gate")
     ]
+
+
+@pytest.mark.parametrize(
+    ("section", "setting", "gone"),
+    [
+        ("carry_over_main", "except:\n  - mise.toml\n", "carry_over_main"),
+        ("loop", "ci: false\n", "loop.ci"),
+        ("loop", "batch_queue: true\n", "loop.batch_queue"),
+    ],
+    ids=["carry_over_main", "ci", "batch_queue"],
+)
+def test_a_policy_naming_a_removed_setting_is_refused_naming_it(
+    section: str, setting: str, gone: str
+) -> None:
+    """#654: the settings of the retired landing paths are refused, not read or ignored, so a project that still sets
+    one learns it is gone."""
+    with pytest.raises(approvals.Refused, match=f"loop.md's `{gone}` is gone \\(#654\\)"):
+        approvals.settings(add(LOOP, section, setting))
+
+
+def test_a_policy_with_opt_out_is_refused_naming_required() -> None:
+    """#3183: `loop.opt_out` is renamed `loop.required`, inverted, with no deprecation period."""
+    with pytest.raises(
+        approvals.Refused, match=r"`loop.opt_out` is gone \(#3183\).*`required: false`"
+    ):
+        approvals.settings(add(LOOP, "loop", "opt_out: true\n"))
+    assert approvals.opted_out(add(LOOP, "loop", "required: false\n")) is True
+    assert approvals.opted_out(add(LOOP, "loop", "required: true\n")) is False
+    assert approvals.opted_out(LOOP) is False  # the default holds a PR with no loop trail
+
+
+def test_a_diff_setting_that_hides_paths_does_not_let_an_edited_merge_carry(
+    carrying: Callable[..., dict[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`diff.relative` and `diff.ignoreSubmodules` hide part of a plain diff: the remerge proof (catch_up) reads the
+    whole one, so a merge that added a root file still needs its own verdict from a subdirectory."""
+    case = carrying({"other.txt": "main moved\n"}, extra={"extra.txt": "in neither parent\n"})
+    root = Path.cwd()
+    sh("git", "config", "diff.relative", "true", cwd=root)
+    sh("git", "config", "diff.ignoreSubmodules", "all", cwd=root)
+    (root / "sub").mkdir()
+    monkeypatch.chdir(root / "sub")
+    assert merge(carried_pull(case), [approved(1, "area:web")], LOOP) == [
+        (
+            f"PR #7: the newest verifier review is on {case['head']}, not on the head {case['merge']}:"
+            " every commit after a verdict needs a verdict of its own"
+        )
+    ]
+
+
+REFUSED_CASE = (
+    "PR #7: the newest verifier review is on {head}, not on the head {merge}:"
+    " every commit after a verdict needs a verdict of its own"
+)
+
+
+def test_a_text_conversion_driver_does_not_let_an_edited_merge_carry(
+    carrying: Callable[..., dict[str, str]],
+) -> None:
+    """A `textconv` driver that makes two versions of a file read alike must not hide an edit made in the merge."""
+    case = carrying({"other.txt": "main moved\n"}, resolve={"mise.toml": "[tools]\nedited = 1\n"})
+    root = Path.cwd()
+    (root / ".gitattributes").write_text("mise.toml diff=normalized\n")
+    sh("git", "config", "diff.normalized.textconv", "true", cwd=root)
+    assert merge(carried_pull(case), [approved(1, "area:web")], LOOP) == [
+        REFUSED_CASE.format(**case)
+    ]
+
+
+def test_a_gitlink_added_in_the_merge_is_not_hidden_by_ignore_submodules(
+    carrying: Callable[..., dict[str, str]],
+) -> None:
+    """`diff.ignoreSubmodules=all` hides a gitlink a merge adds: the remerge proof reads it anyway."""
+    case = carrying({"other.txt": "main moved\n"}, gitlink="a" * 40)
+    sh("git", "config", "diff.ignoreSubmodules", "all", cwd=Path.cwd())
+    assert merge(carried_pull(case), [approved(1, "area:web")], LOOP) == [
+        REFUSED_CASE.format(**case)
+    ]
+
+
+def test_a_pr_commit_between_two_clean_merges_carries_nothing(
+    carrying: Callable[..., dict[str, str]],
+) -> None:
+    """A clean merge on top hides no PR commit under it: the first-parent walk meets that commit first. Every merge's
+    base side descends from the one before, so only the intervening commit can refuse the walk."""
+    first = carrying({"other.txt": "main moved\n"})
+    second = carrying(
+        {"more.txt": "main moved again\n"},
+        onto=first["merge"],
+        main=first["base"],
+        then={"app.py": APP.replace("line 2\n", "line 2!\n")},
+    )
+    third = carrying(
+        {"third.txt": "main moved a third time\n"}, onto=second["merge"], main=second["base"]
+    )
+    pr = carried_pull(first)
+    pr.update(headRefOid=third["merge"], baseRefOid=third["base"])
+    assert merge(pr, [approved(1, "area:web")], LOOP)[0].startswith(
+        "PR #7: the newest verifier review is on"
+    )
+
+
+def test_a_policy_with_a_removed_setting_stops_affected_tests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The unreadable-policy fallback of the run's budget never reads past a removed setting."""
+    monkeypatch.setattr(approvals, "project", lambda: (None, add(LOOP, "loop", "ci: false\n")))
+    with pytest.raises(approvals.Refused, match="is gone"):
+        approvals.run_budget()
+
+
+def test_the_engineering_loop_skill_names_no_retired_landing_path() -> None:
+    """#654: the loop's skill folder, its docs and its scripts, says nothing of the queue, the carried-verdict section
+    or the batch key."""
+    folder = SCRIPTS.parents[3] / "loop" / "skills" / "engineering-loop"
+    hits = [
+        f"{path.relative_to(folder)}: {word}"
+        for path in sorted(folder.rglob("*"))
+        if path.is_file()
+        and "__pycache__" not in path.parts
+        and path.suffix in {".md", ".py", ".yml"}
+        for word in ("check queue", "batch_queue", "carry_over_main")
+        if word in path.read_text()
+    ]
+    assert hits == []
+
+
+def test_the_queue_verbs_are_gone() -> None:
+    with pytest.raises(SystemExit):
+        approvals.main(["check", "queue", "7", "--head", HEAD])
+    with pytest.raises(SystemExit):
+        approvals.main(
+            ["batch", "7", "--merge", HEAD, "--batch", HEAD, "--exit", "0", "--log", "x"]
+        )
 
 
 # --- land: a local signed squash, where loop.md says so ---
@@ -4990,12 +5018,12 @@ def test_a_batch_squash_lands_the_gated_tree_on_the_commit_before_it(
     )
 
 
-# --- opt-out: a person keeps their PR out of the loop ---
+# --- required: false: a person keeps their PR out of the loop ---
 
-OPTED = add(LOOP, "loop", "opt_out: true\n")
+OPTED = add(LOOP, "loop", "required: false\n")
 OUTSIDE = (
-    "PR #7 is outside the loop (loop.md `opt_out: true`, no verifier review, spec approval,"
-    " revert or bot exemption): its author merges it"
+    "PR #7 is outside the loop (loop.md `required: false`, no verifier review, claim, approval record, loop label,"
+    " revert or bot exemption): land refuses it, and its author merges it"
 )
 
 
@@ -5016,8 +5044,8 @@ def test_a_green_signed_batch_gives_each_pr_a_commit_of_its_own_change(
     lands["open"](7, {"7.txt": "7\n"})
     lands["open"](8, {"8.txt": "8\n"})
     assert lands["land"]()[0] == 0
-    # one gate on the batch, and each commit holds its own PR's change, so reverting one reverts only it
-    assert lands["runs"]() == 1
+    # no gate runs, and each commit holds its own PR's change, so reverting one reverts only it
+    assert lands["runs"]() == 0
     assert git_in(work, "log", "-2", "--name-only", "--format=%s", lands["main"]()).split() == [
         "PR", "8", "(#8)", "8.txt", "PR", "7", "(#7)", "7.txt",
     ]  # fmt: skip
@@ -5025,7 +5053,7 @@ def test_a_green_signed_batch_gives_each_pr_a_commit_of_its_own_change(
 
 # --- land in a cloud session: the landing key from the environment, never the VM's ---
 
-CLOUD_LAND = SIGNED_LAND + "where: cloud\nsigning_key_env: LAND_KEY\n"
+CLOUD_LAND = SIGNED_LAND + "signing_key_env: LAND_KEY\n"
 # a cloud VM's signing program, which signs with the session's key: here it fails, so a land through it fails
 VM_SIGNER = "#!/bin/sh\necho 'the session signer was used' >&2\nexit 1\n"
 
@@ -5151,12 +5179,8 @@ def test_a_cloud_land_signs_the_squash_with_the_environments_key_not_the_vms(
     assert verified.returncode == 0, verified.stderr
     assert 'Good "git" signature for loop@example.com with ED25519 key' in verified.stderr
     assert cloud_land["tips"]() and cloud_land["lock"]() == ""  # the lock was taken and released
-    ref = approvals.RECORD_BRANCH.format(
-        approvals.record_name(cloud_land["main"]("^{tree}"), approvals.gate()[0])
-    )
-    assert any(line.startswith(f"published in origin as the record branch {ref}") for line in lines)
-    # and gone once the tree it holds landed (drop_records)
-    assert git_in(cloud_land["origin"], "for-each-ref", "--format=%(refname)", ref).strip() == ""
+    # no gate ran, so no pass is published on the new tip
+    assert not any(line.startswith("published in origin") for line in lines)
 
 
 @pytest.mark.parametrize(
@@ -5217,37 +5241,43 @@ def test_a_cloud_land_refuses_a_section_naming_no_key_variable(
 
 
 @pytest.mark.parametrize(
-    ("where", "marker", "place"),
-    [("host", True, "a cloud session"), ("cloud", False, "a host")],
+    ("tag", "marker", "place"),
+    [("net:forge-direct", True, "cloud route claude-cloud"), ("env:loop-work", False, "host")],
 )
-def test_land_refuses_where_loop_md_excludes_the_place_it_runs(
+def test_land_refuses_where_the_place_it_runs_lacks_what_loop_md_needs(
     cloud_land: dict[str, Any],
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
-    where: str,
+    tag: str,
     marker: bool,
     place: str,
 ) -> None:
     cloud_land["loop"].write_text(
-        cloud_land["loop"].read_text().replace("where: cloud", f"where: {where}")
+        cloud_land["loop"]
+        .read_text()
+        .replace("signing_key_env: LAND_KEY\n", f"needs: [{tag}]\n  signing_key_env: LAND_KEY\n")
     )
     if not marker:
         monkeypatch.delenv(approvals.CLOUD)
     # never a PR changed (readied, labelled, merged): the refusal comes first, after only the read of its base, whose
     # policy it is (#1047)
-    assert cloud_land["out"](capsys, cloud_land["land"]("7")) == [
-        f"loop.md's `land.where` is `{where}`, so land does not run in {place}"
-    ]
+    [refusal] = cloud_land["out"](capsys, cloud_land["land"]("7"))
+    assert refusal.startswith(f"land needs {tag}: ")
+    assert f"{place.split()[-1]} " in refusal and f"lacks {tag} (runtime defaults" in refusal
     assert cloud_land["calls"] == []
     unmoved(cloud_land)
 
 
-def test_a_cloud_land_with_where_unset_lands_like_both(
+def test_a_cloud_land_that_needs_what_a_cloud_session_offers_lands(
     cloud_land: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """`where` unset is `both` (#1356), so a cloud session lands as it does with `where: both`."""
+    """A cloud session offers `env:loop-work` by default, so a land that needs it goes on as one that needs nothing."""
     text = cloud_land["loop"].read_text()
-    cloud_land["loop"].write_text(text.replace("  where: cloud\n", ""))
+    cloud_land["loop"].write_text(
+        text.replace(
+            "signing_key_env: LAND_KEY\n", "needs: [env:loop-work]\n  signing_key_env: LAND_KEY\n"
+        )
+    )
     code, lines = cloud_land["land"]("7")
     assert (code, cloud_land["main"]()) == (
         0,
@@ -5262,7 +5292,7 @@ def rest_land(cloud_land: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> di
     refused as a cloud session's proxy does; `puts` keeps each REST merge call, `PUT pulls/N/merge`, made as GitHub
     does: a `sha` that is not the PR's head is a 409, else it squashes the head onto main."""
     cloud_land["loop"].write_text(
-        GITHUB_RULE.replace("```yaml\n", "```yaml\nland:\n  where: cloud\n")
+        GITHUB_RULE.replace("```yaml\n", "```yaml\nland:\n  needs: [env:loop-work]\n")
     )
     monkeypatch.delenv("LAND_KEY")
     puts: list[tuple[str, ...]] = []
@@ -5334,7 +5364,8 @@ def test_a_cloud_rest_land_of_a_merge_commit_head_sends_merge_with_no_body(
     `commit_message`, which only a squash carries."""
     rest_land["loop"].write_text(
         GITHUB_RULE.replace(
-            "```yaml\n", "```yaml\nland:\n  where: cloud\n  merge_commit_heads: [sync/*]\n"
+            "```yaml\n",
+            "```yaml\nland:\n  needs: [env:loop-work]\n  merge_commit_heads: [sync/*]\n",
         )
     )
     git_in(rest_land["work"], "config", "commit.gpgsign", "false")  # the VM's signer fails
@@ -5379,7 +5410,7 @@ def refused_merge(
     return rest_land["land"]("7")
 
 
-def test_a_proxy_path_403_on_the_rest_merge_names_the_host_land_not_add_repo(
+def test_a_proxy_path_403_on_the_rest_merge_names_add_repo_and_the_host_land(
     rest_land: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     code, lines = refused_merge(
@@ -5389,7 +5420,7 @@ def test_a_proxy_path_403_on_the_rest_merge_names_the_host_land_not_add_repo(
     )
     text = " ".join(lines)
     assert code == 1 and "from a host checkout" in text and "not permitted through" in text
-    assert "add_repo" not in text
+    assert "add_repo" in text and '"push"' in text
     assert rest_land["main"]() == rest_land["base"]
 
 
@@ -5507,15 +5538,15 @@ def test_a_key_is_listed_only_as_its_type_and_body_together_on_a_live_line(tmp_p
     assert approvals.listed("ssh-ed25519 BODY landing", signers)
 
 
-def test_required_checks_never_stand_in_for_the_gate(
+def test_green_required_checks_and_the_verifiers_record_land_with_no_gate(
     lands: dict[str, Any], hub: dict[str, list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # green required CI on an up-to-date head: the gate still runs, since its pass is published as the gate command's
+    # green required CI on the head: land merges with no gate of its own (#1872)
     monkeypatch.setattr(approvals, "required_checks", lambda _base: {"check"})
     lands["open"](7, {"7.txt": "7\n"})
     assert lands["land"]("7")[0] == 0
-    assert (lands["runs"](), lands["merged"]()) == (1, ["7"])
-    assert landed_note(lands, 7)["Gate"].endswith(", run on " + lands["main"]("^{tree}"))
+    assert (lands["runs"](), lands["merged"]()) == (0, ["7"])
+    assert landed_note(lands, 7)["Gate"] == approvals.NO_GATE
 
 
 def gate(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, list[str]]:
@@ -5523,32 +5554,52 @@ def gate(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, list[str]
     return code, capsys.readouterr().out.splitlines()
 
 
-def test_a_pr_with_no_loop_trail_is_outside_the_loop_where_opt_out_is_allowed(
+def test_a_pr_with_no_loop_trail_is_outside_the_loop_where_required_is_false(
     landing: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
     Path("docs/agents/loop.md").write_text(OPTED)
     mine = landing["pull"]
     mine["reviews"]["nodes"] = []
     mine["closingIssuesReferences"]["nodes"] = [specced(1, "kind:bug")]
-    assert gate(capsys, "check", "merge", "7") == (0, [OUTSIDE])
-    # risk rules hold no PR outside the loop: the project accepted that with the setting
-    mine["labels"]["nodes"].append({"name": "risk:high"})
-    assert gate(capsys, "check", "merge", "7") == (0, [OUTSIDE])
+    # land refuses this PR (proof_gaps), so check merge never exits 0 on it: it exits 4, a status's success (#3218)
+    assert gate(capsys, "check", "merge", "7") == (approvals.OUTSIDE, [OUTSIDE])
+    # a verifier review on the head puts it back in the loop: check merge no longer says it is outside
+    mine["reviews"]["nodes"] = [VERDICT]
+    assert OUTSIDE not in gate(capsys, "check", "merge", "7")[1]
+    mine["reviews"]["nodes"] = []
     # without the setting, the same PR fails the gate as before
     Path("docs/agents/loop.md").write_text(LOOP)
     code, lines = gate(capsys, "check", "merge", "7")
     assert code == 1 and "PR #7: no verifier review posted (approvals.py verdict)" in lines
 
 
-@pytest.mark.parametrize("trail", ["review", "spec-record", "approved-spec", "revert"])
+@pytest.mark.parametrize(
+    "trail",
+    [
+        "review",
+        "spec-record",
+        "plan-record",
+        "claim",
+        "handover",
+        "pr-loop-label",
+        "issue-loop-label",
+        "revert",
+    ],
+)
 def test_any_loop_trail_keeps_the_pr_in_the_loop(landing: dict[str, Any], trail: str) -> None:
     mine = landing["pull"]
     mine["reviews"]["nodes"] = [VERDICT] if trail == "review" else []
-    linked = specced(1, "kind:bug")
-    if trail == "spec-record":
-        linked = issue(1, "kind:bug", comments=(record("spec", "loop", spec="as written x"),))
-    if trail == "approved-spec":
-        linked = specced(1, "kind:bug", "approved:spec")
+    said = {
+        "spec-record": record("spec", "loop", spec="as written x"),
+        "plan-record": record("plan", "loop", plan="as written x"),
+        "claim": "Assigned: @worker\n\nBy: loop\nPR: #7",
+        "handover": "Handover: @worker\n\nBy: claim",
+    }
+    linked = issue(1, "kind:bug", *(["loop:hold"] if trail == "issue-loop-label" else []))
+    if trail in said:
+        linked = issue(1, "kind:bug", comments=(said[trail],))
+    if trail == "pr-loop-label":
+        mine["labels"]["nodes"].append({"name": "loop:queued"})
     if trail == "revert":
         mine["body"] = "Reverts #3\n\n## Evidence\n\nwrong\n"
     mine["closingIssuesReferences"]["nodes"] = [linked]
@@ -5556,10 +5607,103 @@ def test_any_loop_trail_keeps_the_pr_in_the_loop(landing: dict[str, Any], trail:
     assert approvals.outside({**mine, "reviews": {"nodes": []}, "body": ""}, LOOP) is None
 
 
+def test_a_claim_a_bot_wrote_is_no_trail(landing: dict[str, Any]) -> None:
+    mine = landing["pull"]
+    mine["reviews"]["nodes"] = []
+    claimed = note(
+        "Assigned: @worker\n\nBy: loop", author={"__typename": "Bot", "login": "dependabot"}
+    )
+    mine["closingIssuesReferences"]["nodes"] = [issue(1, "kind:bug", comments=(claimed,))]
+    assert approvals.outside(mine, OPTED) == OUTSIDE
+
+
+def test_a_persons_pr_with_approved_spec_on_its_issue_is_outside_the_loop(
+    landing: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#3218 point 2: a team may label every issue `approved:spec` as its own approval, so the bare label puts no PR
+    into the loop, and a person's PR passes `loop:approvals` on exit 4."""
+    Path("docs/agents/loop.md").write_text(OPTED)
+    mine = landing["pull"]
+    mine["reviews"]["nodes"] = []
+    mine["closingIssuesReferences"]["nodes"] = [specced(1, "kind:bug", "approved:spec")]
+    assert approvals.outside(mine, OPTED) == OUTSIDE
+    assert gate(capsys, "check", "merge", "7") == (approvals.OUTSIDE, [OUTSIDE])
+
+
+def test_a_loop_pr_with_a_review_and_no_spec_record_fails_where_required_is_false(
+    landing: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#3218 point 1: the verifier's review makes it a loop PR, so it fails the gate (1) until approved, never 4."""
+    Path("docs/agents/loop.md").write_text(OPTED)
+    mine = landing["pull"]
+    mine["closingIssuesReferences"]["nodes"] = [issue(1, "area:web", "size:S", "kind:feature")]
+    code, lines = gate(capsys, "check", "merge", "7")
+    assert code == 1 and OUTSIDE not in lines
+    assert any("approved:spec" in line or "Approved: spec" in line for line in lines), lines
+
+
+OUTSIDE_HELD = (
+    "PR #7 is outside the loop, but {}, so it waits for `approved:merge`, added by a person after"
+    " its head's last push"
+)
+
+
+def test_an_outside_pr_on_a_risk_rule_waits_for_a_persons_merge_label_after_its_push(
+    landing: dict[str, Any], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#3218 point 3: `risk.paths` and `risk:high` hold a person's PR until a person labels `approved:merge` after the
+    head's last push (owner_waits' label rule); a later push voids it, and a bot's label never counts."""
+    Path("docs/agents/loop.md").write_text(add(GITHUB_RULE, "loop", "required: false\n"))
+    mine = landing["pull"]
+    mine["reviews"]["nodes"] = []
+    mine["closingIssuesReferences"]["nodes"] = [specced(1, "kind:bug", "approved:spec")]
+    mine["files"]["nodes"] = [{"path": ".github/ci.yml"}]
+    paths = OUTSIDE_HELD.format("it matches a risk rule (path `.github/**`)")
+    assert gate(capsys, "check", "merge", "7") == (1, [OUTSIDE, paths])
+    # added after the push (PUSHED, LABELED) by an account GitHub doesn't name, as in owner_waits
+    mine["labels"]["nodes"].append({"name": "approved:merge"})
+    event = {"createdAt": LABELED, "label": {"name": "approved:merge"}}
+    mine["timelineItems"]["nodes"] = [
+        {**event, "actor": {"__typename": "User", "login": "octocat"}}
+    ]
+    assert gate(capsys, "check", "merge", "7") == (approvals.OUTSIDE, [OUTSIDE])
+    # a later push voids it by time
+    with monkeypatch.context() as later:
+        later.setattr(approvals, "head_pushed", lambda _pull: "2026-10-01T12:00:00Z")
+        assert gate(capsys, "check", "merge", "7") == (
+            1,
+            [
+                OUTSIDE,
+                paths,
+                "PR #7: `approved:merge` was added before the head was pushed: an approver adds it again",
+            ],
+        )
+    # a bot's label approves nothing
+    mine["timelineItems"]["nodes"] = [
+        {**event, "actor": {"__typename": "Bot", "login": "dependabot"}}
+    ]
+    assert gate(capsys, "check", "merge", "7") == (
+        1,
+        [
+            OUTSIDE,
+            paths,
+            "PR #7: `approved:merge` was added by dependabot, a bot, which approves nothing: a person adds it",
+        ],
+    )
+    # `risk:high` holds a PR off every risk path the same way
+    mine["files"]["nodes"] = [{"path": "app.py"}]
+    mine["labels"]["nodes"] = [{"name": "risk:high"}]
+    mine["timelineItems"]["nodes"] = []
+    assert gate(capsys, "check", "merge", "7") == (
+        1,
+        [OUTSIDE, OUTSIDE_HELD.format("`risk:high` is on PR #7")],
+    )
+
+
 def test_an_exempt_bot_pr_keeps_its_trail() -> None:
     pr = {**pull(files=("uv.lock",)), "author": {"__typename": "Bot", "login": "dependabot"}}
     pr["authored"] = {"nodes": [authored("dependabot[bot]")]}
-    assert approvals.outside(pr, add(BOTS, "loop", "opt_out: true\n")) is None
+    assert approvals.outside(pr, add(BOTS, "loop", "required: false\n")) is None
     assert approvals.outside(pr, OPTED) is not None  # no `bot` entry: a person's PR like any other
 
 
@@ -5814,21 +5958,67 @@ def test_record_writes_only_a_passing_check_on_a_clean_unchanged_tree(
     assert github == []  # no PR yet: nothing is posted
 
 
-@pytest.mark.parametrize("code", [0, 2])
-def test_record_on_a_checkout_with_changes_runs_the_check_and_records_nothing(
+@pytest.mark.parametrize("flags", [[], ["--rerun"]])
+def test_record_on_a_checkout_with_changes_never_takes_the_host_slot(
+    checkout: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    flags: list[str],
+) -> None:
+    """The refusal comes before the heavy slot is taken, so a queued host never makes it wait hours (#3006)."""
+
+    def slot(*_: Any, **__: Any) -> Any:
+        raise AssertionError("a dirty --record took the host gate slot")
+
+    monkeypatch.setattr(approvals, "heavy_slot", slot)
+    monkeypatch.setattr(approvals, "take_slot", slot)
+    checkout.update({"status": "?? gate.log\n?? gate.pid\n", "exit": 0})
+    try:
+        code = approvals.main(["local-ci", "--record", *flags])
+    except SystemExit as exit_:
+        code = exit_.code
+    out = capsys.readouterr()
+    assert code != 0 and checkout["runs"] == 0
+    assert "gate.log" in out.out + out.err and "gate.pid" in out.out + out.err
+
+
+@pytest.mark.parametrize("flags", [[], ["--step", "check"], ["--rerun"]])
+def test_record_on_a_checkout_with_changes_is_refused_before_the_dispatch_detaches_or_reads_a_plan(
+    checkout: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    flags: list[str],
+) -> None:
+    """A caller that does not lead its session would detach and follow a run already going on the head; a `--step` name
+    reads the plan and a narrowed `--rerun` resolves its base: the refusal comes first, naming the files (#3006)."""
+
+    def boom(*_: Any, **__: Any) -> Any:
+        raise AssertionError("the dispatch went on past a checkout with changes")
+
+    for name in ("detach", "asked_steps", "selection_base", "gate_plan"):
+        monkeypatch.setattr(approvals, name, boom)
+    monkeypatch.setattr(approvals, "leads_its_session", lambda: False)
+    checkout.update({"status": "?? gate.pid\n", "exit": 0})
+    assert approvals.main(["local-ci", "--record", *flags]) == 1
+    assert "gate.pid" in capsys.readouterr().out
+    assert checkout["runs"] == 0
+
+
+def test_record_on_a_checkout_with_changes_is_refused_before_the_check_runs(
     github: list[tuple[Any, ...]],
     checkout: dict[str, Any],
     hub: dict[str, list[dict[str, Any]]],
     capsys: pytest.CaptureFixture[str],
-    code: int,
 ) -> None:
-    """The recording command is the gate while iterating too: a run on changes is no pass on HEAD, so it records
-    nothing, and the check's exit is the command's. A clean green run, the last one, records itself."""
+    """A run on changes is no pass on HEAD, so it can never give the record asked for: it is refused at once, naming
+    the changed files, and the check never runs (#3006). A clean green run records itself."""
     assert approvals.main(["local-ci", "--record"]) == 0
-    checkout.update({"status": " M app.py\n", "exit": code})
-    assert approvals.main(["local-ci", "--record"]) == code
-    assert checkout["runs"] == 2  # a pass on HEAD's tree says nothing about the changes
-    assert "on a checkout with changes, so nothing is recorded" in capsys.readouterr().out
+    checkout.update({"status": " M app.py\n?? gate.log\n", "exit": 0})
+    assert approvals.main(["local-ci", "--record"]) == 1
+    assert checkout["runs"] == 1  # the clean run only: the dirty one never ran the check
+    out = capsys.readouterr()
+    assert "the tree has changes, so the check would not run on the head" in out.out + out.err
+    assert "M app.py" in out.out + out.err and "gate.log" in out.out + out.err
     assert len(hub[HEAD]) == 1 and github == []
 
 
@@ -5873,7 +6063,7 @@ def test_a_recorded_pass_on_the_head_is_posted_without_running_again(
     ]
     posted = [body for kind, _pr, body in github if kind == "comment"]
     merged = pull(reviews=(VERDICT,), comments=tuple(posted), labels=OWNED, checks=())
-    assert merge(merged, [approved(1, "area:web")], add(LOOP, "loop", "ci: false\n")) == []
+    assert merge(merged, [approved(1, "area:web")], LOOP) == []
 
 
 def test_a_local_ci_comment_names_no_host(
@@ -5888,7 +6078,7 @@ def test_a_local_ci_comment_names_no_host(
     [body] = sent
     assert "owner-MacBook" not in body and "/Users/owner" not in body
     merged = pull(reviews=(VERDICT,), comments=(body,), labels=OWNED, checks=())
-    assert merge(merged, [approved(1, "area:web")], add(LOOP, "loop", "ci: false\n")) == []
+    assert merge(merged, [approved(1, "area:web")], LOOP) == []
 
 
 @pytest.mark.parametrize(
@@ -5923,7 +6113,7 @@ def test_local_ci_with_no_record_refuses_without_running_the_gate(
 ) -> None:
     assert approvals.main(["local-ci", "7"]) == 1
     out = capsys.readouterr().out
-    name = approvals.RECORD_BRANCH.format(approvals.record_name(TREE, "mise run check:all"))
+    name = approvals.RECORD_REF.format(approvals.record_name(TREE, "mise run check:all"))
     assert (checkout["runs"], github) == (0, [])
     assert HEAD in out and TREE in out and name in out and "--run" in out
 
@@ -6028,14 +6218,14 @@ def test_record_head_proof_runs_the_gate_with_the_callers_tier_over_the_gate_lin
     assert github == []
 
 
-def test_record_head_proof_on_a_checkout_with_changes_runs_the_callers_tier_and_publishes_nothing(
+def test_record_head_proof_on_a_checkout_with_changes_is_refused_and_publishes_nothing(
     checkout: dict[str, Any], hub: dict[str, list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     gated = add(ENV_LOOP, "loop", "gate: GATE_UI_TESTS=0 mise run check:all\n")
     checkout.update(loop=add(gated, "loop", HEAD_PROOF), status=" M app.py\n")
     monkeypatch.setenv("GATE_UI_TESTS", "smoke")
-    assert approvals.main(["local-ci", "--record", "--head-proof"]) == 0
-    assert checkout["env"]["GATE_UI_TESTS"] == "smoke"
+    assert approvals.main(["local-ci", "--record", "--head-proof"]) == 1
+    assert checkout["runs"] == 0
     assert hub == {}
 
 
@@ -6191,22 +6381,6 @@ def test_a_gate_too_long_for_a_status_publishes_its_digest_and_is_reused_from_it
     assert approvals.reusable(HEAD)["published"] is True
 
 
-def test_a_record_of_todays_command_under_an_old_key_adds_nothing_to_the_refusal(
-    checkout: dict[str, Any],
-) -> None:
-    """A clone that held passes before the gate was keyed by command keeps them under the old key: the refusal must not
-    name today's command as if it were another."""
-    old = approvals.recorded(TREE, "mise run check:all").with_name(f"{TREE}-0123456789ab.json")
-    old.parent.mkdir(parents=True)
-    old.write_text(json.dumps({"tree": TREE, "command": "mise run check:all", "exit": 0}))
-    assert approvals.elsewhere(HEAD) == ""
-    other = old.with_name(f"{TREE}-ba9876543210.json")
-    other.write_text(json.dumps({"tree": TREE, "command": "mise run check", "exit": 0}))
-    assert approvals.elsewhere(HEAD) == (
-        "; its tree passed under `mise run check`, and the gate is now `mise run check:all`"
-    )
-
-
 def test_a_record_without_env_runs_the_check_again(
     github: list[tuple[Any, ...]], checkout: dict[str, Any]
 ) -> None:
@@ -6285,7 +6459,7 @@ def test_a_local_ci_record_is_the_merge_proof_without_ci(
     assert approvals.main(["local-ci", "7", "--run"]) == 0
     posted = [body for kind, _pr, body in github if kind == "comment"]
     merged = pull(reviews=(VERDICT,), comments=tuple(posted), labels=OWNED, checks=())
-    assert merge(merged, [approved(1, "area:web")], add(LOOP, "loop", "ci: false\n")) == []
+    assert merge(merged, [approved(1, "area:web")], LOOP) == []
 
 
 def hidden_untracked(repo: Path) -> None:
@@ -6490,10 +6664,10 @@ def test_a_shallow_clone_that_already_reaches_the_base_is_not_deepened(
     assert "--deepen" not in err and "--unshallow" not in err
 
 
-def test_local_ci_record_on_a_changed_shallow_checkout_gives_the_gate_a_merge_base_and_records_nothing(
+def test_local_ci_record_on_a_changed_shallow_checkout_is_refused_and_records_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    clone, fork, _ = shallow_clone(tmp_path)
+    clone, _, _ = shallow_clone(tmp_path)
     (clone / "app.py").write_text("value = 99\n")
     seen = tmp_path / "seen"
     script = tmp_path / "gate.sh"
@@ -6502,9 +6676,9 @@ def test_local_ci_record_on_a_changed_shallow_checkout_gives_the_gate_a_merge_ba
     monkeypatch.setattr(approvals, "one_repo", lambda: None)
     monkeypatch.chdir(clone)
     monkeypatch.setattr(approvals, "LOCAL_CI", [str(script)])
-    assert approvals.main(["local-ci", "--record"]) == 0
-    assert seen.read_text().strip() == fork
-    assert "nothing is recorded" in capsys.readouterr().out
+    assert approvals.main(["local-ci", "--record"]) == 1
+    assert not seen.exists()  # refused before the gate ran (#3006)
+    assert "the tree has changes" in capsys.readouterr().out
     assert not list((clone / ".git" / "approvals" / "local-ci").glob("*.json"))
 
 
@@ -6523,7 +6697,7 @@ def test_a_pass_recorded_on_one_host_is_reused_on_another_for_the_same_head_and_
         raise AssertionError("host B ran the check")
 
     monkeypatch.setattr(approvals, "run_local_ci", never)
-    assert approvals.reusable(head)["head"] == head  # check queue, batch and check merge read this
+    assert approvals.reusable(head)["head"] == head  # local-ci <pr> reads this
     assert approvals.main(["local-ci", "7", "--run"]) == 0
     [(_, _, body)] = github
     assert f"Reused by tree from the pass recorded on {head} at 2026-" in body
@@ -6537,15 +6711,14 @@ def test_a_pass_published_under_another_command_is_not_reused_on_another_host(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Host B has no record to compare the command with, so the published status's key alone must tell: a gate whose
-    command changed since A's pass runs again, and check merge waits for that run."""
+    command changed since A's pass runs again."""
     head = published_on_a(tmp_path, monkeypatch)
-    no_ci = add(LOOP, "loop", "ci: false\n")
     posted = note(f"{approvals.CHECKED}\nHead: {head}\nCommand: true\nEnv: default\n")
     merged = {
         **pull(reviews=(verdict_on(head),), comments=(posted,), labels=OWNED, checks=()),
         "headRefOid": head,
     }
-    assert merge(merged, [approved(1, "area:web")], no_ci) == []
+    assert merge(merged, [approved(1, "area:web")], LOOP) == []
     monkeypatch.setattr(approvals, "LOCAL_CI", ["true", "--another-tier"])
     ran: list[str | None] = []
 
@@ -6555,9 +6728,8 @@ def test_a_pass_published_under_another_command_is_not_reused_on_another_host(
 
     monkeypatch.setattr(approvals, "run_local_ci", run_local_ci)
     assert approvals.reusable(head) is None
-    assert merge(merged, [approved(1, "area:web")], no_ci) == [
-        f"{NO_LOCAL_CHECK}; its tree passed under `true`, and the gate is now `true --another-tier`"
-    ]
+    # check merge reads no local-ci pass (#1872): only `local-ci` runs the gate again
+    assert merge(merged, [approved(1, "area:web")], LOOP) == []
     assert approvals.main(["local-ci", "7", "--run"]) == 1
     assert (ran, github) == ([head], [])
 
@@ -6610,7 +6782,7 @@ def test_without_github_or_origin_the_pass_is_recorded_here_and_says_what_was_no
     monkeypatch.setattr(approvals, "post_status", offline)
     assert approvals.main(["local-ci", "--record"]) == 0
     out = capsys.readouterr().out
-    assert "published in origin as the record branch refs/heads/loop-gate/" in out
+    assert "published in origin as the record branch refs/loop/gate/" in out
     assert (
         "the `gate` status, which only shows the pass on the PR, was not written: error connecting"
         in out
@@ -6756,10 +6928,10 @@ def test_status_of_a_detached_head_proof_run_reads_the_command_it_ran(tmp_path: 
 
 
 def test_status_never_says_passed_for_a_run_that_recorded_nothing(tmp_path: Path) -> None:
-    """A --record on a checkout with changes exits 0 without a pass on HEAD: --status must not call HEAD passed."""
+    """A --record on a checkout with changes is refused with no pass on HEAD: --status must not call HEAD passed."""
     repo, head, env = gate_faked(tmp_path)
     (repo / "app.py").write_text("value = 3\n")
-    assert caller(repo, env, "--record").wait(timeout=60) == 0
+    assert caller(repo, env, "--record").wait(timeout=60) == 1
     status = subprocess.run(
         [sys.executable, str(SCRIPTS / "approvals.py"), "local-ci", "--status", head],
         cwd=repo,
@@ -6770,7 +6942,7 @@ def test_status_never_says_passed_for_a_run_that_recorded_nothing(tmp_path: Path
     )
     assert (status.returncode, status.stdout.split(":")[0]) == (
         1,
-        f"exited 0 without recording a pass on {head} under the gate's command",
+        f"no detached local-ci run on {head}\n",
     )
 
 
@@ -7028,14 +7200,14 @@ def test_a_spec_policy_covers_needs_no_record_or_label_and_one_it_does_not_needs
     )
     assert approvals.proofs("build", pull(), [bug, child], POLICY) == []
     assert approvals.proofs("build", pull(), [new_epic], POLICY) == [
-        "#3 has no `Approved: spec` record by the owner",
+        "#3 has no `Approved: spec` record by an approver",
         "#3 lacks the `approved:spec` label",
     ]
     # without the policy, a bug is the owner's to approve like any spec
     assert approvals.proofs(
         "build", pull(), [bug], loop_md("risk:\n  paths:\n    - billing/**\n")
     ) == [
-        "#1 has no `Approved: spec` record by the owner",
+        "#1 has no `Approved: spec` record by an approver",
         "#1 lacks the `approved:spec` label",
     ]
     assert problems([specced(1, "kind:bug", "needs-owner")]) == [
@@ -7088,9 +7260,9 @@ def test_check_build_before_the_pr_judges_the_files_the_branch_changed(
         [
             (
                 "#1: its spec is the owner's to approve under `spec.auto: true`, since it matches a risk rule (path"
-                " `billing/**`)"
+                " `billing/**`); it still awaits their approval"
             ),
-            "#1 has no `Approved: spec` record by the owner",
+            "#1 has no `Approved: spec` record by an approver",
             "#1 lacks the `approved:spec` label",
         ],
     )
@@ -7144,18 +7316,82 @@ def test_spec_auto_approves_every_spec_a_writer_opened_but_one_a_risk_rule_holds
         by("drive-by", specced(6, "kind:bug")),
     )
     assert approvals.holds(pull(), [feature, held, outsider], AUTO) == [
-        "#4: its spec is the owner's to approve under `spec.auto: true`, since it matches a risk rule (label `area:api`)",
-        "#6: its spec is the owner's to approve under `spec.auto: true`, since its author @drive-by can't write to the repo",
+        "#4: its spec is the owner's to approve under `spec.auto: true`, since it matches a risk rule (label `area:api`); it still awaits their approval",
+        "#6: its spec is the owner's to approve under `spec.auto: true`, since its author @drive-by can't write to the repo; it still awaits their approval",
     ]
     assert approvals.proofs("build", pull(), [held, outsider], AUTO) == [
-        "#4 has no `Approved: spec` record by the owner",
+        "#4 has no `Approved: spec` record by an approver",
         "#4 lacks the `approved:spec` label",
-        "#6 has no `Approved: spec` record by the owner",
+        "#6 has no `Approved: spec` record by an approver",
         "#6 lacks the `approved:spec` label",
     ]
     # the owner's approval lets a held spec build
     owned = by("worker", approved(4, "kind:enhancement", "area:api"))
     assert approvals.proofs("build", pull(), [owned], AUTO) == []
+
+
+@pytest.mark.parametrize("auto", ["true", "\n    - bug"], ids=["auto", "kinds"])
+def test_a_held_spec_line_says_whether_the_owner_approved_it_and_an_approved_one_is_not_missing(
+    auto: str, writers: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A spec the owner approved is still held under `spec.auto` (it needed them), but its holds() line says the owner
+    approved it, and the gate's list of missing items leaves it out; one still awaiting them says so."""
+    loop = loop_md(
+        f"spec:\n  auto: {auto}\nrisk:\n  critical_paths:\n    - src/orders/**\nlevels:\n  critical:\n    spec: approval\n"
+    )
+    pr = pull(reviews=(judging("low — fine"),), files=("src/orders/place.py",))
+    waiting = by("worker", specced(1, "kind:bug"))
+    given = by("worker", approved(2, "kind:bug"))
+    head = "its spec is the owner's to approve" + (
+        " under `spec.auto: true`" if auto == "true" else ", though `spec.auto` names its kind"
+    )
+    lines = approvals.holds(pr, [waiting, given], loop)
+    assert [line.split(", since ")[0] for line in lines] == [f"#1: {head}", f"#2: {head}"]
+    assert lines[0].endswith("; it still awaits their approval")
+    assert lines[1].endswith("; the owner has approved it")
+    assert approvals.missing_holds(lines) == lines[:1]
+    assert lines[1] in capsys.readouterr().err
+
+
+def test_the_gates_list_of_missing_items_leaves_out_a_held_spec_the_owner_approved(
+    writers: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`check merge`, `check build` (no PR yet) and the pre-land check (proof_gaps) print a held spec's line among the
+    missing items only while it awaits the owner; one the owner approved goes to stderr."""
+    given = by("worker", approved(2, "kind:enhancement"))
+    waiting = by("worker", specced(1, "kind:enhancement"))
+    said = "its spec is the owner's to approve under `spec.auto: true`"
+    done, wait = "; the owner has approved it", "; it still awaits their approval"
+    monkeypatch.setattr(approvals, "project", lambda: (TRACKER, AUTO))
+    monkeypatch.setattr(approvals, "one_repo", lambda: None)
+    monkeypatch.setattr(approvals, "current_pr", lambda: None)
+    monkeypatch.setattr(approvals, "git", lambda *a: "origin/main\n")
+    monkeypatch.setattr(approvals, "issue_node", lambda n: {1: waiting, 2: given}[n])
+    monkeypatch.setattr(approvals, "unopened", lambda: pull(files=("billing/a.py",)))
+
+    def streams() -> tuple[str, str]:
+        out, err = capsys.readouterr()
+        return out, err
+
+    # check build with no PR yet
+    for number, shown in ((2, done), (1, wait)):
+        approvals.main(["check", "build", "--issue", str(number)])
+        out, err = streams()
+        assert (shown in out, shown in err) == (shown == wait, shown == done)
+    # check merge and the pre-land check, on a PR that lacks a verdict so both have something to say
+    pr = pull(files=("billing/a.py",))
+    for number, shown in ((2, done), (1, wait)):
+        pr["closingIssuesReferences"]["nodes"] = [{1: waiting, 2: given}[number]]
+        monkeypatch.setattr(approvals, "pull_request", lambda _n: pr)
+        assert approvals.main(["check", "merge", "7"]) == 1
+        out, err = streams()
+        assert (shown in out, shown in err) == (shown == wait, shown == done)
+        lines, _ = approvals.proof_gaps(pr, TRACKER, AUTO)
+        assert any(said in line and line.endswith(wait) for line in lines) == (shown == wait)
+        assert not any(line.endswith(done) for line in lines)
+        assert (shown in streams()[1]) == (shown == done)
 
 
 def test_under_spec_auto_a_file_the_spec_did_not_foresee_holds_the_spec(
@@ -7164,10 +7400,10 @@ def test_under_spec_auto_a_file_the_spec_did_not_foresee_holds_the_spec(
     feature = by("worker", specced(1, "kind:enhancement"))
     pushed = pull(files=("app.py", "billing/a.py"))
     assert approvals.holds(pushed, [feature], AUTO) == [
-        "#1: its spec is the owner's to approve under `spec.auto: true`, since it matches a risk rule (path `billing/**`)"
+        "#1: its spec is the owner's to approve under `spec.auto: true`, since it matches a risk rule (path `billing/**`); it still awaits their approval"
     ]
     assert approvals.proofs("build", pushed, [feature], AUTO) == [
-        "#1 has no `Approved: spec` record by the owner",
+        "#1 has no `Approved: spec` record by an approver",
         "#1 lacks the `approved:spec` label",
     ]
     # a PR label counts too, and paths the gate can't judge hold
@@ -7177,9 +7413,67 @@ def test_under_spec_auto_a_file_the_spec_did_not_foresee_holds_the_spec(
     assert approvals.holds(crowded, [feature], AUTO) == [
         (
             "#1: its spec is the owner's to approve under `spec.auto: true`, since the gate can't read every file"
-            " the PR changes, so the risk rule's `paths` hold until a person judges them"
+            " the PR changes, so the risk rule's `paths` hold until a person judges them; it still awaits their approval"
         )
     ]
+
+
+def test_a_stale_parent_approval_holds_its_sub_issue_under_spec_auto(
+    writers: list[str],
+) -> None:
+    """Under `spec.auto: true`, a low-risk sub-issue is refused when its native parent carries the owner's stale
+    `approved:spec`, with the same line the parent itself gets; a current or absent parent approval passes."""
+    loop = AUTO
+    pr = pull(reviews=(judging("low — fine"),))
+
+    def labeled_by(actor: str, at: str) -> dict[str, Any]:
+        return {
+            "nodes": [
+                {
+                    "__typename": "LabeledEvent",
+                    "createdAt": at,
+                    "actor": {"__typename": "User", "login": actor},
+                    "label": {"name": "approved:spec"},
+                }
+            ]
+        }
+
+    expected = (
+        "#9: the approver's `approved:spec` was added before the spec's last edit"
+        " (as edited 2026-10-02 14:35:27 UTC): an approver adds it again"
+    )
+    # stale parent: owner's approved:spec label older than the parent spec's last edit (with or without prior record)
+    stale_label_only = {
+        **issue(9, "kind:enhancement", "approved:spec"),
+        "lastEditedAt": EDITED,
+        "timelineItems": labeled_by("octocat", LABELED),
+    }
+    stale_with_record = epic(
+        "approved:spec", lastEditedAt=EDITED, timelineItems=labeled_by("octocat", LABELED)
+    )
+    stale_no_timeline = epic("approved:spec", lastEditedAt=EDITED)
+    for parent in (stale_label_only, stale_with_record, stale_no_timeline):
+        child = story(parent)
+        assert approvals.proofs("merge", pr, [child], loop) == [expected]
+        pr_for_land = {**pr, "closingIssuesReferences": {"nodes": [child]}}
+        assert approvals.proof_gaps(pr_for_land, TRACKER, loop)[0] == [expected]
+
+    # current parent approval: current owner record, or owner's label added after the last edit -> passes
+    current_record = epic("approved:spec")
+    current_relabeled = {
+        **stale_with_record,
+        "timelineItems": labeled_by("octocat", "2026-10-02T15:00:00Z"),
+    }
+    for parent in (current_record, current_relabeled):
+        assert approvals.proofs("merge", pr, [story(parent)], loop) == []
+
+    # parent with no approval at all -> passes as today
+    unapproved_parent = issue(9, "kind:enhancement")
+    assert approvals.proofs("merge", pr, [story(unapproved_parent)], loop) == []
+
+    # GraphQL parent fragment reads timelineItems so the owner's label event is visible on live issues
+    parent_fragment = approvals.github.ISSUE.split("parent {", 1)[1]
+    assert "timelineItems" in parent_fragment
 
 
 def test_under_spec_auto_a_risk_rule_holds_no_merge_but_risk_high_and_the_cap_do(
@@ -7524,7 +7818,7 @@ def test_check_merge_lists_no_open_prs_and_a_duplicate_does_not_hold_it(
 def test_being_assigned_is_no_go_ahead() -> None:
     claimed = held(specced(1, "kind:enhancement"), "loop")
     assert approvals.proofs("build", pull(), [claimed], LOOP) == [
-        "#1 has no `Approved: spec` record by the owner",
+        "#1 has no `Approved: spec` record by an approver",
         "#1 lacks the `approved:spec` label",
     ]
 
@@ -8035,80 +8329,7 @@ def test_a_report_without_a_risk_line_posts_nothing(
     assert [call for call in reviewing if call[0] == "review"] == []
 
 
-# --- a batching merge queue: check queue, batch, and the batch proof check merge accepts ---
-
-
-@pytest.fixture
-def batched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
-    """A bare `origin` whose `main` took a merge queue's batch: the PR's head `feature` merged cleanly onto a `main`
-    that moved since it branched (`merge`), then another story merged on top (`batch`). Beside it, a merge of the head
-    that adds a file no parent has (`evil`), a clean merge of another commit (`other`), and a commit off the batch
-    (`stray`). The test runs in a clone made before the batch was pushed, so check merge must fetch it."""
-    origin, work, checker = (tmp_path / name for name in ("origin.git", "work", "checker"))
-    sh("git", "init", "-q", "--bare", "-b", "main", str(origin), cwd=tmp_path)
-    git = lambda *args: sh(
-        "git",
-        "-c",
-        "commit.gpgsign=false",
-        "-c",
-        "user.name=Queue",
-        "-c",
-        "user.email=q@example.com",
-        *args,
-        cwd=work,
-    )
-    sh("git", "clone", "-q", str(origin), str(work), cwd=tmp_path)
-
-    def commit(name: str) -> None:
-        (work / name).write_text(f"{name}\n")
-        git("add", name)
-        git("commit", "-qm", name)
-
-    commit("base.txt")
-    git("push", "-q", "origin", "HEAD:main")
-    sh("git", "clone", "-q", str(origin), str(checker), cwd=tmp_path)
-    git("switch", "-qc", "feature")
-    commit("feature.txt")
-    head = git("rev-parse", "HEAD")
-    git("switch", "-qc", "story", "main")
-    commit("story.txt")
-    git("switch", "-q", "main")
-    commit("moved.txt")
-    git("merge", "-q", "--no-ff", "-m", "Merge feature", "feature")
-    merge = git("rev-parse", "HEAD")
-    git("merge", "-q", "--no-ff", "-m", "Merge story", "story")
-    batch = git("rev-parse", "HEAD")
-    git("push", "-q", "origin", "HEAD:main")
-    git("switch", "-q", "--detach", f"{merge}^1")
-    git("merge", "-q", "--no-ff", "--no-commit", "feature")
-    (work / "extra.txt").write_text("not in either parent\n")
-    git("add", "extra.txt")
-    git("commit", "-qm", "Merge feature, and more")
-    evil = git("rev-parse", "HEAD")
-    git("switch", "-q", "--detach", f"{merge}^1")
-    git("merge", "-q", "--no-ff", "-m", "Merge story", "story")
-    other = git("rev-parse", "HEAD")
-    commit("stray.txt")
-    stray = git("rev-parse", "HEAD")
-    git("push", "-q", "origin", f"{evil}:refs/heads/evil", f"{stray}:refs/heads/stray")
-    monkeypatch.chdir(checker)
-    # batch reads the PR's base for its policy; the PR merges onto main here
-    monkeypatch.setattr(approvals, "pull_request", lambda _n: {"baseRefName": "main"})
-    return {
-        "head": head,
-        "merge": merge,
-        "batch": batch,
-        "evil": evil,
-        "other": other,
-        "stray": stray,
-    }
-
-
-def batch_note(head: str, merge: str, batch: str, exit: int = 0, env: str = "default") -> str:
-    return (
-        f"{approvals.BATCHED}\nHead: {head}\nMerge: {merge}\nBatch: {batch}\nExit: {exit}\nEnv: {env}\n"
-        "Gated: 2026-01-01T00:00:00Z\nLog: /tmp/gate.log\n"
-    )
+# --- a head's own recorded pass ---
 
 
 def gated_head(head: str, env: dict[str, str | None] | None = None) -> None:
@@ -8130,275 +8351,6 @@ def gated_head(head: str, env: dict[str, str | None] | None = None) -> None:
     where.write_text(json.dumps(record))
 
 
-NO_LOCAL_CHECK = "PR #7: the project has no CI (loop.md `ci: false`), and no local check passed on the head (approvals.py local-ci)"
-NO_CHECK = "PR #7: no `check` on the head commit yet"  # the CI wait a batch proof replaces
-
-
-QUEUED = add(
-    LOOP, "loop", "batch_queue: true\n"
-)  # a project that lands through a batching merge queue
-
-
-def test_a_batch_proof_counts_only_where_loop_md_opts_into_a_queue(batched: dict[str, str]) -> None:
-    """A project that never set up a batching merge queue gets no second way past the CI or local-check wait: the
-    same valid batch proof stands in for it only under `batch_queue: true`."""
-    gated_head(batched["head"])
-    proof = batch_note(batched["head"], batched["merge"], batched["batch"])
-    assert queued_merge(batched["head"], proof) == []
-    pr = pull(reviews=(verdict_on(batched["head"]),), comments=(proof,), checks=())
-    pr["headRefOid"] = batched["head"]
-    assert merge(pr, [approved(1, "area:web")]) == [NO_CHECK]
-
-
-def queued_merge(head: str, *comments: str) -> list[str]:
-    pr = pull(reviews=(verdict_on(head),), comments=comments, checks=())
-    pr["headRefOid"] = head
-    return merge(pr, [approved(1, "area:web")], QUEUED)
-
-
-def queued_reasons(head: str, *comments: str) -> list[str] | None:
-    pr = pull(reviews=(verdict_on(head),), comments=comments, checks=())
-    pr["headRefOid"] = head
-    return approvals.queued(pr)
-
-
-def test_a_green_batch_that_merged_the_head_cleanly_is_its_merge_proof(
-    batched: dict[str, str],
-) -> None:
-    head, merged, batch = batched["head"], batched["merge"], batched["batch"]
-    gated_head(head)
-    assert queued_merge(head, batch_note(head, merged, batch)) == []
-    # the batch's tip is the merge itself when the PR merged last
-    assert queued_merge(head, batch_note(head, merged, merged)) == []
-    # under `ci: false` the head's own pass, which the batch needs, is the merge proof
-    pr = pull(reviews=(verdict_on(head),), comments=(batch_note(head, merged, batch),), checks=())
-    pr["headRefOid"] = head
-    no_ci = add(LOOP, "loop", "ci: false\nbatch_queue: true\n")
-    assert merge(pr, [approved(1, "area:web")], no_ci) == []
-
-
-@pytest.mark.parametrize(
-    ("change", "said"),
-    [
-        ({"exit": 1}, "the merge queue's gate on batch {batch} exited 1"),
-        ({"merge": "other"}, "merge {other} does not merge the head {head} as its second parent"),
-        (
-            {"merge": "evil"},
-            "merge {evil} is not the clean merge of its parents: the queue resolved or added something",
-        ),
-        ({"batch": "stray"}, "batch {stray} does not contain merge {merge}"),
-        ({"merge": "f" * 40}, "merge {fff} is not a commit origin has"),
-    ],
-)
-def test_a_red_or_unproven_batch_is_no_merge_proof(
-    batched: dict[str, str], change: dict[str, Any], said: str
-) -> None:
-    head = batched["head"]
-    gated_head(head)
-    fields = {"merge": batched["merge"], "batch": batched["batch"], "exit": 0}
-    fields.update(
-        {key: batched.get(value, value) for key, value in change.items() if key != "exit"}
-    )
-    fields["exit"] = change.get("exit", 0)
-    names = {**batched, "fff": "f" * 40}
-    proof = batch_note(head, fields["merge"], fields["batch"], fields["exit"])
-    # it adds no hold of its own: the wait is the one a PR with no batch proof has
-    assert queued_merge(head, proof) == [NO_CHECK]
-    assert queued_reasons(head, proof) == [f"PR #7: {said.format(**names)}"]
-
-
-def test_a_batch_cannot_stand_in_for_the_heads_own_gate(
-    batched: dict[str, str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    head, merged, batch = batched["head"], batched["merge"], batched["batch"]
-    note = batch_note(head, merged, batch)
-    ungated = f"PR #7: the head {head} has no green `local-ci --record` pass of its own under the gate command, which a batch never stands in for"
-    other = f"{ungated}; its tree passed under `GATE_UI_TESTS=smoke mise run check:all`, and the gate is now `mise run check:all`"
-    assert queued_merge(head, note) == [NO_CHECK]
-    assert queued_reasons(head, note) == [ungated]
-    gated_head(
-        head, {"GATE_UI_TESTS": "smoke"}
-    )  # gated, but under another gate command than this one
-    assert queued_merge(head, note) == [NO_CHECK]
-    assert queued_reasons(head, note) == [other]
-    smoke = "GATE_UI_TESTS=smoke mise run check:all"
-    monkeypatch.setattr(
-        approvals,
-        "gate",
-        lambda _passed=(): (smoke, approvals.LOCAL_CI, {"GATE_UI_TESTS": "smoke"}),
-    )
-    assert queued_merge(head, note) == [NO_CHECK]
-    assert queued_reasons(head, note) == [
-        f"PR #7: batch {batch} names the head's gate env `default`, its record `GATE_UI_TESTS=smoke`",
-    ]
-    assert queued_merge(head, batch_note(head, merged, batch, env="GATE_UI_TESTS=smoke")) == []
-
-
-def test_no_batch_comment_or_one_for_another_head_leaves_the_wait(batched: dict[str, str]) -> None:
-    head = batched["head"]
-    gated_head(head)
-    assert queued_merge(head) == [NO_CHECK]
-    assert queued_merge(head, batch_note("b" * 40, batched["merge"], batched["batch"])) == [
-        NO_CHECK
-    ]
-    assert queued_merge(head, "> " + batch_note(head, batched["merge"], batched["batch"])) == [
-        NO_CHECK
-    ]
-
-
-def test_only_a_batch_proof_by_the_running_account_or_a_writer_counts(
-    batched: dict[str, str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    head = batched["head"]
-    gated_head(head)
-    proof = note(batch_note(head, batched["merge"], batched["batch"]), author={"login": "stranger"})
-    monkeypatch.setattr(approvals, "writer", lambda login: login == "colleague")
-    pr = pull(reviews=(verdict_on(head),), comments=(proof,), checks=())
-    pr["headRefOid"] = head
-    lines = merge(pr, [approved(1, "area:web")], QUEUED)
-    assert lines and all("batch" not in line for line in lines)  # waits on CI, as with no proof
-    proof["author"] = {"login": "colleague"}
-    assert merge(pr, [approved(1, "area:web")], QUEUED) == []
-    proof["author"] = None  # a deleted account
-    assert merge(pr, [approved(1, "area:web")], QUEUED) == lines
-
-
-def test_comments_that_are_no_batch_proof_cost_no_lookups(monkeypatch: pytest.MonkeyPatch) -> None:
-    """ran() runs on every check merge and land poll: other comments mustn't each cost a GitHub call."""
-    asked: list[str | None] = []
-    monkeypatch.setattr(approvals, "writer", lambda login: asked.append(login) or False)
-    monkeypatch.setattr(approvals, "viewer", lambda: asked.append(None) or "loop")
-    comments = [note(f"review note {n}", author={"login": "some-bot"}) for n in range(20)]
-    approvals.ran(pull(reviews=(VERDICT,), comments=comments), None)
-    assert asked == []
-
-
-RED_BATCH = batch_note(HEAD, "c" * 40, "d" * 40, exit=1)
-
-
-def test_a_red_batch_through_another_pr_leaves_check_merge_on_green_ci() -> None:
-    assert merge(pull(reviews=(VERDICT,), comments=(RED_BATCH,)), [approved(1, "area:web")]) == []
-
-
-def test_a_head_evicted_through_another_pr_may_re_enter_the_queue(
-    queueing: dict[str, Any], capsys: pytest.CaptureFixture[str]
-) -> None:
-    (Path.cwd() / "docs" / "agents" / "loop.md").write_text(
-        add(GITHUB_RULE, "loop", "batch_queue: true\n")
-    )
-    queueing["pull"]["comments"]["nodes"].append(note(RED_BATCH))
-    assert queue_check(capsys) == (0, [f"PR #7 may enter a merge queue at {HEAD}"])
-
-
-def test_with_ci_check_queue_still_needs_the_heads_own_record(
-    queueing: dict[str, Any], capsys: pytest.CaptureFixture[str]
-) -> None:
-    """batch refuses a head without one, so a head check queue admitted would never get its proof."""
-    (Path.cwd() / "docs" / "agents" / "loop.md").write_text(
-        add(GITHUB_RULE, "loop", "batch_queue: true\n")
-    )
-    queueing["records"] = set()
-    assert queue_check(capsys) == (
-        1,
-        [
-            f"PR #7: no `local-ci --record` pass on {HEAD} under the gate command (approvals.py local-ci --record)"
-        ],
-    )
-
-
-def test_the_batch_proof_also_stands_in_for_ci(batched: dict[str, str]) -> None:
-    head = batched["head"]
-    gated_head(head)
-    pr = pull(
-        reviews=(verdict_on(head),),
-        comments=(batch_note(head, batched["merge"], batched["batch"]),),
-        checks=(),
-    )
-    pr["headRefOid"] = head
-    assert merge(pr, [approved(1, "area:web")], QUEUED) == []
-
-
-def test_batch_posts_the_proof_check_merge_reads(
-    batched: dict[str, str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    posted: list[tuple[int, str]] = []
-    monkeypatch.setattr(
-        approvals, "comment", lambda number, body: posted.append((number, approvals.machine(body)))
-    )
-    monkeypatch.setattr(approvals, "one_repo", lambda: None)
-    log = tmp_path / "gate.log"
-    log.write_text("".join(f"line {n}\n" for n in range(1, 41)) + "gate: green\n")
-    args = [
-        "batch",
-        "7",
-        "--merge",
-        batched["merge"],
-        "--batch",
-        batched["batch"],
-        "--exit",
-        "0",
-        "--log",
-        str(log),
-    ]
-    assert approvals.main(args) == 1  # the head has no pass of its own
-    assert posted == []
-    gated_head(batched["head"])
-    assert approvals.main(args) == 0
-    [(number, body)] = posted
-    assert number == 7
-    assert body.startswith(
-        batch_note(batched["head"], batched["merge"], batched["batch"]).replace(
-            "/tmp/gate.log", str(log)
-        )
-    )
-    assert "gate: green" in body and "line 12\n" in body and "line 11\n" not in body
-    assert queued_merge(batched["head"], body) == []
-
-
-def test_batch_posts_a_proof_for_a_head_admitted_on_its_head_proof_and_refuses_one_with_neither(
-    batched: dict[str, str],
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    hub: dict[str, list[dict[str, Any]]],
-) -> None:
-    """A head that entered the queue on loop.md's head proof (a light gate's green status for its own tree) and has
-    no `local-ci --record` pass gets a proof naming that status and tree, which queued() and check merge read; a head
-    with neither is refused, and a proof claiming a stand-in the head lacks proves nothing."""
-    head, merged, batch = batched["head"], batched["merge"], batched["batch"]
-    loop = add(QUEUED, "loop", HEAD_PROOF)
-    posted: list[str] = []
-    monkeypatch.setattr(
-        approvals, "comment", lambda _number, body: posted.append(approvals.machine(body))
-    )
-    monkeypatch.setattr(approvals, "one_repo", lambda: None)
-    monkeypatch.setattr(approvals, "project", lambda: (TRACKER, loop))
-    log = tmp_path / "gate.log"
-    log.write_text("gate: green\n")
-    args = ["batch", "7", "--merge", merged, "--batch", batch, "--exit", "0", "--log", str(log)]
-    assert approvals.main(args) == 1
-    assert posted == []
-    tree = approvals.tree_of(head)
-    entry = f"gate-ui status on tree {tree}"
-    forged = f"{approvals.BATCHED}\nHead: {head}\nMerge: {merged}\nBatch: {batch}\nExit: 0\nAdmitted: {entry}\n"
-    pr = pull(reviews=(verdict_on(head),), comments=(forged,), checks=())
-    pr["headRefOid"] = head
-    assert approvals.queued(pr, loop) is not None
-    assert merge(pr, [approved(1, "area:web")], loop) == [NO_CHECK]
-    hub[head] = [status("gate-ui", f"Tree {tree} on {head[:12]}: GATE_UI_TESTS=smoke")]
-    assert approvals.main(args) == 0
-    [body] = posted
-    assert body.startswith(forged + f"Log: {log}\n") and "Env:" not in body and "Gated:" not in body
-    pr = pull(reviews=(verdict_on(head),), comments=(body,), checks=())
-    pr["headRefOid"] = head
-    assert approvals.queued(pr, loop) is None
-    assert merge(pr, [approved(1, "area:web")], loop) == []
-    # without the setting the status stands in for nothing
-    assert approvals.queued(pr, QUEUED) is not None
-    # a record made after the proof leaves it valid: the proof's `Admitted:` line, not today's record, picks the check
-    gated_head(head)
-    assert approvals.queued(pr, loop) is None
-
-
 def posts(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Every body comment() hands gh, from a fake host whose name and home name its owner."""
     sent: list[str] = []
@@ -8407,31 +8359,6 @@ def posts(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(approvals.socket, "gethostname", lambda: "owner-MacBook.local")
     monkeypatch.setenv("HOME", "/Users/owner")
     return sent
-
-
-def test_posted_comments_name_no_host_or_home(
-    batched: dict[str, str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """A queue gate comment quoting build notes under the home directory, from a host named for its owner."""
-    sent = posts(monkeypatch)
-    monkeypatch.setattr(approvals, "one_repo", lambda: None)
-    # a gate env naming a path under the home directory, posted as `~` and still matching the head's record
-    env = {"CACHE": "/Users/owner/cache"}
-    command = "CACHE=/Users/owner/cache mise run check:all"
-    monkeypatch.setattr(approvals, "gate", lambda _passed=(): (command, approvals.LOCAL_CI, env))
-    gated_head(batched["head"], env)
-    record = approvals.recorded(approvals.tree_of(batched["head"]), command)
-    record.write_text(record.read_text().replace('"host": "host"', '"host": "owner-MacBook.local"'))
-    log = tmp_path / "gate.log"
-    log.write_text(
-        "note: cached at /Users/owner/Library/Caches/x\nhome /Users/owner\ngate: green\n"
-    )
-    args = ["batch", "7", "--merge", batched["merge"], "--batch", batched["batch"], "--exit", "0"]
-    assert approvals.main([*args, "--log", str(log)]) == 0
-    [body] = sent
-    assert "owner-MacBook" not in body and "/Users/owner" not in body
-    assert "note: cached at ~/Library/Caches/x\nhome ~\n" in body and "Env: CACHE=~/cache\n" in body
-    assert queued_merge(batched["head"], body) == []
 
 
 def test_a_posted_review_names_no_home_however_it_is_spelled(
@@ -8477,218 +8404,9 @@ def test_posted_text_names_no_account_in_a_temp_path(monkeypatch: pytest.MonkeyP
     )
 
 
-@pytest.fixture
-def queueing(landing: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """`landing` with `ci: false`, and a local-ci pass recorded on HEAD under the current env."""
-    (Path.cwd() / "docs" / "agents" / "loop.md").write_text(
-        add(GITHUB_RULE, "loop", "ci: false\nbatch_queue: true\n")
-    )
-    landing["records"] = {HEAD}
-    monkeypatch.setattr(
-        approvals,
-        "reusable",
-        lambda head, _p=(): {"head": head} if head in landing["records"] else None,
-    )
-    monkeypatch.setattr(approvals, "one_repo", lambda: None)
-    return landing
+# --- a clean merge of main carries the head's verdict (catch_up), where the carrying fixture builds it ---
 
-
-def queue_check(capsys: pytest.CaptureFixture[str], head: str = HEAD) -> tuple[int, list[str]]:
-    code = approvals.main(["check", "queue", "7", "--head", head])
-    return code, capsys.readouterr().out.splitlines()
-
-
-def test_check_queue_refuses_a_project_without_the_setting(
-    queueing: dict[str, Any], capsys: pytest.CaptureFixture[str]
-) -> None:
-    (Path.cwd() / "docs" / "agents" / "loop.md").write_text(add(GITHUB_RULE, "loop", "ci: false\n"))
-    assert queue_check(capsys) == (
-        1,
-        [
-            (
-                "PR #7: loop.md doesn't opt into a batching merge queue (`batch_queue: true` under `loop`), so it lands"
-                " through `land`"
-            )
-        ],
-    )
-
-
-def test_check_queue_waits_for_the_checks_the_base_branch_requires(
-    queueing: dict[str, Any], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    (Path.cwd() / "docs" / "agents" / "loop.md").write_text(
-        add(GITHUB_RULE, "loop", "batch_queue: true\n")
-    )
-    monkeypatch.setattr(
-        approvals, "required_checks", lambda _base: {"qualify", approvals.APPROVALS}
-    )
-    assert queue_check(capsys) == (1, ["PR #7: no `qualify` on the head commit yet"])
-
-
-def test_a_verified_head_with_its_recorded_pass_may_enter_the_queue(
-    queueing: dict[str, Any], capsys: pytest.CaptureFixture[str]
-) -> None:
-    assert queue_check(capsys) == (0, [f"PR #7 may enter a merge queue at {HEAD}"])
-    assert queueing["calls"] == []
-
-
-def test_check_queue_admits_a_head_without_a_recorded_pass_on_its_head_proof(
-    queueing: dict[str, Any],
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-    hub: dict[str, list[dict[str, Any]]],
-) -> None:
-    (Path.cwd() / "docs" / "agents" / "loop.md").write_text(
-        add(GITHUB_RULE, "loop", "ci: false\nbatch_queue: true\n" + HEAD_PROOF)
-    )
-    queueing["records"] = set()
-    monkeypatch.setattr(approvals, "tree_of", lambda _commit: "e" * 40)
-    monkeypatch.setattr(approvals, "elsewhere", lambda _head: "")  # no other gate command's records
-    refused = (
-        f"PR #7: no `local-ci --record` pass on {HEAD} under the gate command (approvals.py local-ci --record),"
-        " nor its loop.md `head_proof` status"
-    )
-    assert queue_check(capsys) == (1, [refused])
-    hub[HEAD] = [status("gate-ui", f"Tree {'e' * 40} on {HEAD[:12]}: GATE_UI_TESTS=smoke")]
-    assert queue_check(capsys) == (0, [f"PR #7 may enter a merge queue at {HEAD}"])
-
-
-def test_check_queue_refuses_another_head(
-    queueing: dict[str, Any], capsys: pytest.CaptureFixture[str]
-) -> None:
-    code, lines = queue_check(capsys, "c" * 40)
-    assert code == 1
-    assert f"PR #7's head is {HEAD}, not {'c' * 40}: queue the head the verifier reviewed" in lines
-
-
-def test_check_queue_refuses_a_head_without_a_recorded_pass(
-    queueing: dict[str, Any], capsys: pytest.CaptureFixture[str]
-) -> None:
-    queueing["records"] = set()
-    assert queue_check(capsys) == (
-        1,
-        [
-            f"PR #7: no `local-ci --record` pass on {HEAD} under the gate command (approvals.py local-ci --record)"
-        ],
-    )
-
-
-def owner_labels(pr: dict[str, Any], labels: tuple[str, ...], at: str) -> None:
-    pr["labels"]["nodes"] = [{"name": name} for name in labels]
-    pr["timelineItems"]["nodes"] += [{"createdAt": at, "label": {"name": name}} for name in labels]
-
-
-def test_an_owner_approved_high_risk_pr_may_enter_the_queue(
-    queueing: dict[str, Any],
-    capsys: pytest.CaptureFixture[str],
-    hub: dict[str, list[dict[str, Any]]],
-) -> None:
-    """The owner's go on the head covers that head, in a batch as through `land`; their label alone does not."""
-    owner_labels(queueing["pull"], ("risk:high", "approved:merge"), LABELED)
-    assert queue_check(capsys)[0] == 1
-    given_go(queueing["pull"], hub)
-    assert queue_check(capsys) == (0, [f"PR #7 may enter a merge queue at {HEAD}"])
-
-
-@pytest.mark.parametrize(
-    ("labels", "labeled", "said"),
-    [
-        (
-            ("risk:high",),
-            LABELED,
-            f"PR #7 waits for the owner's go on its head (`approve merge 7 --head {HEAD} --by owner`; into main `approved:merge` is no go; `loop.delegate: all` in the policy file lets a delegate's go count), since it is high risk: `risk:high` is on PR #7",
-        ),
-        (
-            ("risk:high", "approved:merge"),
-            LABELED,
-            f"PR #7 waits for the owner's go on its head (`approve merge 7 --head {HEAD} --by owner`; into main `approved:merge` is no go; `loop.delegate: all` in the policy file lets a delegate's go count), since it is high risk: `risk:high` is on PR #7",
-        ),
-    ],
-)
-def test_check_queue_keeps_out_a_high_risk_pr_the_owner_has_not_approved_at_its_head(
-    queueing: dict[str, Any],
-    capsys: pytest.CaptureFixture[str],
-    labels: tuple[str, ...],
-    labeled: str,
-    said: str,
-) -> None:
-    owner_labels(queueing["pull"], labels, labeled)
-    assert queue_check(capsys) == (1, [said])
-
-
-def test_check_merge_takes_the_batch_proof_of_an_owner_approved_high_risk_pr(
-    batched: dict[str, str], hub: dict[str, list[dict[str, Any]]]
-) -> None:
-    """Once the queue landed it, the batch stands in for the CI wait, and the owner's go covers the landed head only:
-    another head still waits for the owner."""
-    head = batched["head"]
-    gated_head(head)
-    pr = pull(
-        reviews=(verdict_on(head),),
-        comments=(batch_note(head, batched["merge"], batched["batch"]),),
-        labels=("risk:high",),
-        checks=(),
-    )
-    pr["headRefOid"] = head
-    loop = add(LOOP, "loop", "ci: false\nbatch_queue: true\n")
-    assert merge(given_go(pr, hub), [approved(1, "area:web")], loop) == []
-    hub.clear()
-    assert merge(pr, [approved(1, "area:web")], loop) == [
-        HELD.replace(HEAD, head) + "`risk:high` is on PR #7"
-    ]
-
-
-def test_check_queue_refuses_a_missing_merge_proof(
-    queueing: dict[str, Any], capsys: pytest.CaptureFixture[str]
-) -> None:
-    queueing["pull"]["reviews"]["nodes"] = []
-    queueing["pull"]["reviewThreads"]["nodes"] = [{"isResolved": False}]
-    code, lines = queue_check(capsys)
-    assert code == 1
-    assert "PR #7: no verifier review posted (approvals.py verdict)" in lines
-    assert any("review thread(s) unresolved" in line for line in lines)
-
-
-def test_with_ci_check_queue_needs_the_heads_check_green(
-    queueing: dict[str, Any], capsys: pytest.CaptureFixture[str]
-) -> None:
-    (Path.cwd() / "docs" / "agents" / "loop.md").write_text(
-        add(GITHUB_RULE, "loop", "batch_queue: true\n")
-    )
-    assert queue_check(capsys) == (0, [f"PR #7 may enter a merge queue at {HEAD}"])
-    queueing["pull"]["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"][0][
-        "conclusion"
-    ] = "FAILURE"
-    code, lines = queue_check(capsys)
-    assert code == 1
-    assert "PR #7: `check` is FAILURE on the head commit" in lines
-
-
-def test_queue_and_head_go_together(
-    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(approvals, "one_repo", lambda: None)
-    assert approvals.main(["check", "queue", "7"]) == 1
-    assert approvals.main(["check", "merge", "7", "--head", HEAD]) == 1
-    assert capsys.readouterr().out.splitlines() == [
-        "check queue takes a PR number and --head <sha>, the head the queue would merge",
-        "--head goes with check queue only",
-    ]
-
-
-# --- a clean merge of main carries the head's verdict, never its local-ci record, where loop.md's carry_over_main says so ---
-
-NO_CI = add(LOOP, "loop", "ci: false\n")
-CARRY = add(NO_CI, "carry_over_main", "except:\n  - mise.toml\n")
 APP = "".join(f"line {n}\n" for n in range(1, 11))
-
-
-def carries(merge: str, head: str, base: str, since: str, branch: str = "main") -> str:
-    return (
-        f"{merge} carries the proofs of {head}: it is the clean merge (git merge-tree) of {head} and {branch}'s"
-        f" {base}, whose changes since {since} touch none of the PR's files, and neither side touches a"
-        " `carry_over_main.except` path"
-    )
 
 
 @pytest.fixture
@@ -8730,6 +8448,7 @@ def carrying(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., d
         onto: str | None = None,
         main: str = "main",
         then: dict[str, str] | None = None,
+        gitlink: str | None = None,
     ) -> dict[str, str]:
         n = next(cases)
         git("switch", "-qc", f"base{n}", main)
@@ -8755,6 +8474,8 @@ def carrying(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., d
             check=False,
         )
         write({**(resolve or {}), **(extra or {})})
+        if gitlink:
+            git("update-index", "--add", "--cacheinfo", f"160000,{gitlink},deps/lib")
         git("commit", "-qm", f"Merge main {n}")
         if then:
             write(then)
@@ -8781,44 +8502,6 @@ def carried_pull(case: dict[str, str], *comments: str, risk: str = "") -> dict[s
     pr = pull(reviews=(review,), comments=comments, checks=(), files=("app.py",))
     pr.update(headRefOid=case["merge"], baseRefOid=case["base"])
     return pr
-
-
-@pytest.fixture
-def posting(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """`local-ci <pr>` against a stubbed GitHub: `pull` is the PR, `loop` loop.md; `posted` holds each comment and
-    `ran` each head the check would run on, which it never does here."""
-    state: dict[str, Any] = {"posted": [], "ran": [], "loop": CARRY}
-
-    def run_local_ci(pr: int | None, head: str | None, _passed: Any = ()) -> dict[str, Any]:
-        state["ran"].append(head)
-        raise approvals.Refused("the check would run")
-
-    monkeypatch.setattr(approvals, "comment", lambda _number, body: state["posted"].append(body))
-    monkeypatch.setattr(approvals, "pull_request", lambda _n: state["pull"])
-    monkeypatch.setattr(approvals, "project", lambda: (None, state["loop"]))
-    monkeypatch.setattr(approvals, "one_repo", lambda: None)
-    monkeypatch.setattr(approvals, "run_local_ci", run_local_ci)
-    return state
-
-
-def test_a_clean_merge_of_main_carries_the_verdict_but_never_the_local_ci_record(
-    carrying: Callable[..., dict[str, str]],
-    posting: dict[str, Any],
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """Under `ci: false` the merge reruns its own gate, as CI would: the head's record stays the head's."""
-    case = carrying({"other.txt": "main moved\n"})
-    head, merge_sha = case["head"], case["merge"]
-    gated_head(head)
-    posting["pull"] = carried_pull(case)
-    assert approvals.main(["local-ci", "7", "--run"]) == 1
-    assert (posting["ran"], posting["posted"]) == ([merge_sha], [])
-    capsys.readouterr()
-    on_head = f"{approvals.CHECKED}\nHead: {head}\nCommand: mise run check:all\nEnv: default\n"
-    assert merge(carried_pull(case, on_head), [approved(1, "area:web")], CARRY) == [NO_LOCAL_CHECK]
-    assert capsys.readouterr().out.splitlines() == [
-        f"PR #7: {carries(merge_sha, head, case['base'], case['since'])}"
-    ]
 
 
 # --- the go on a head carries over merges of the base a verifier pass says change no logic (#808) ---
@@ -8861,12 +8544,12 @@ def test_the_go_carries_over_a_merge_of_the_base_with_conflict_fixes_a_verdict_c
     assert approvals.owner_waits(pr, [], LOOP) == []
     assert approvals.whose(pr, LOOP) == [
         (
-            f"PR #7: the go on {case['head']} is the owner's, carried to {case['merge']}: every commit since is a"
+            f"PR #7: the go on {case['head']} is an approver's, carried to {case['merge']}: every commit since is a"
             " merge of main, and the verifier's pass on it says `Logic change: none`"
         )
     ]
     # a go withdrawn on the old head has nothing to carry
-    withdrawn = status("owner", "The owner withdrew their go", state="failure")
+    withdrawn = status("owner", "The approver withdrew their go", state="failure")
     hub[case["head"]].insert(0, withdrawn)
     held = [HELD.replace(HEAD, case["merge"]) + "`risk:high` is on PR #7"]
     assert approvals.owner_waits(pr, [], LOOP) == held
@@ -8938,29 +8621,15 @@ def test_a_clean_merge_of_the_base_carries_the_verdict_and_the_go_with_no_new_pa
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """#1314: the proof is mechanical (catch_up), so neither a verifier pass on the merge nor its `Logic change: none`
-    is read, and a project without `carry_over_main` gets it too."""
+    is read."""
     case = carrying({"other.txt": "main moved\n"})
     pr = go_over(case, hub, logic="", on="head")
     assert approvals.owner_waits(pr, [], LOOP) == []
     [line] = approvals.whose(pr, LOOP)
     assert f"carried to {case['merge']}: every commit since is a merge of main whose" in line
     assert "git show --remerge-diff` is empty" in line
-    assert merge(carried_pull(case), [approved(1, "area:web")], NO_CI) == [NO_LOCAL_CHECK]
+    assert merge(carried_pull(case), [approved(1, "area:web")], LOOP) == []
     assert "carried to" in capsys.readouterr().out
-
-
-def test_a_project_with_carry_over_main_keeps_its_own_rule_for_the_go_as_for_the_verdict(
-    carrying: Callable[..., dict[str, str]],
-    hub: dict[str, list[dict[str, Any]]],
-) -> None:
-    """The mechanical proof (catch_up) is for a project without `carry_over_main`: with it, the go carries only by the
-    verifier's pass on the new head, as the verdict carries only by the project's own merge rule (B3)."""
-    case = carrying({"other.txt": "main moved\n"})
-    pr = go_over(case, hub, logic="", on="head")
-    assert isinstance(approvals.carried_go(pr, LOOP), tuple)
-    found = approvals.carried_go(pr, CARRY)
-    assert isinstance(found, str) and found.startswith("the go on") and "carries nothing" in found
-    assert approvals.whose(pr, CARRY) == []
 
 
 def test_a_verifier_reports_logic_change_line_is_posted_with_its_verdict(tmp_path: Path) -> None:
@@ -8978,7 +8647,7 @@ def test_a_carried_verdicts_risk_line_still_holds_the_merge(
 ) -> None:
     case = carrying({"other.txt": "main moved\n"})
     pr = carried_pull(case, risk="Risk: high — a test fixture\n")
-    assert approvals.risk(pr, [], add(CARRY, "risk", "verifier: true\n")) == (
+    assert approvals.risk(pr, [], add(LOOP, "risk", "verifier: true\n")) == (
         f"it matches a risk rule (verifier): the verifier's pass 1 on {case['head'][:7]} says"
         " `Risk: high — a test fixture`"
     )
@@ -8989,224 +8658,43 @@ REFUSED = {
     "a resolved conflict": (
         {"app.py": CONFLICTED},
         {"resolve": {"app.py": APP.replace("line 1\n", "line 1, both\n")}},
-        CARRY,
-        "{head} and {base} conflict",
     ),
     "an evil merge": (
         {"other.txt": "main moved\n"},
         {"extra": {"extra.txt": "in neither parent\n"}},
-        CARRY,
-        "{merge}'s tree is not git merge-tree's of its parents: the merge resolved or added something",
-    ),
-    "an overlapping file": (
-        {"app.py": APP.replace("line 10\n", "line 10, on main\n")},
-        {},
-        CARRY,
-        "app.py changed on both sides since {since}",
-    ),
-    "a touched except-path": (
-        {"mise.toml": "[tools]\nuv = 'latest'\n"},
-        {},
-        CARRY,
-        "main's changes since {since} touch mise.toml, a `carry_over_main.except` path",
-    ),
-    "the PR's own except-path change": (
-        {"other.txt": "main moved\n"},
-        {},
-        add(NO_CI, "carry_over_main", "except:\n  - '*.py'\n"),
-        "the PR's changes since {since} touch app.py, a `carry_over_main.except` path",
-    ),
-    "a criss-cross merge": (
-        {"other.txt": "main moved\n"},
-        {"crossed": True},
-        CARRY,
-        "{head} and {base} have 2 merge bases",
-    ),
-    "a project without the line": (
-        {"app.py": CONFLICTED},
-        {"resolve": {"app.py": APP.replace("line 1\n", "line 1, both\n")}},
-        NO_CI,
-        None,
     ),
 }
 
 
-def test_a_submodule_bump_main_hides_with_ignore_all_still_meets_the_except_guard(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """`ignore = all` in .gitmodules hides a submodule's bump from a plain git diff."""
-    who = ("-c", "commit.gpgsign=false", "-c", "user.name=Lead", "-c", "user.email=l@example.com")
-    git = lambda *args: sh("git", *who, *args, cwd=tmp_path)
-    git("init", "-q", "-b", "main")
-
-    def commit(text: str) -> None:
-        (tmp_path / "app").write_text(text)
-        git("add", "-A")
-        git("commit", "-qm", text)
-
-    commit("lib 1\n")
-    lib1 = git("rev-parse", "HEAD")
-    commit("lib 2\n")
-    lib2 = git("rev-parse", "HEAD")
-    (tmp_path / ".gitmodules").write_text(
-        '[submodule "deps/lib"]\n\tpath = deps/lib\n\turl = ./lib\n\tignore = all\n'
-    )
-    (tmp_path / "deps" / "lib").mkdir(parents=True)
-    git("update-index", "--add", "--cacheinfo", f"160000,{lib1},deps/lib")
-    commit("base\n")
-    git("switch", "-qc", "feature")
-    commit("feature\n")
-    head = git("rev-parse", "HEAD")
-    git("switch", "-q", "main")
-    git("update-index", "--cacheinfo", f"160000,{lib2},deps/lib")
-    git("commit", "-qm", "main bumps the dependency")
-    tip = git("rev-parse", "HEAD")
-    monkeypatch.chdir(tmp_path)
-    why = approvals.merged(head, tip, ["deps/**"], "main")
-    assert isinstance(why, str) and why.endswith("touch deps/lib, a `carry_over_main.except` path")
-
-
-def test_diff_relative_run_from_a_subdirectory_still_meets_the_except_guard(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """`diff.relative` makes a porcelain diff drop what lies outside the current directory."""
-    who = ("-c", "commit.gpgsign=false", "-c", "user.name=Lead", "-c", "user.email=l@example.com")
-    git = lambda *args: sh("git", *who, *args, cwd=tmp_path)
-    git("init", "-q", "-b", "main")
-    git("config", "diff.relative", "true")
-    (tmp_path / "pkg").mkdir()
-
-    def commit(files: dict[str, str]) -> str:
-        for name, text in files.items():
-            (tmp_path / name).write_text(text)
-        git("add", "-A")
-        git("commit", "-qm", "commit")
-        return git("rev-parse", "HEAD")
-
-    commit({"guard.cfg": "a\n", "pkg/feature": "a\n"})
-    git("switch", "-qc", "feature")
-    head = commit({"pkg/feature": "b\n"})
-    git("switch", "-q", "main")
-    tip = commit({"guard.cfg": "b\n"})
-    monkeypatch.chdir(tmp_path / "pkg")
-    why = approvals.merged(head, tip, ["guard.cfg"], "main")
-    assert isinstance(why, str) and why.endswith("touch guard.cfg, a `carry_over_main.except` path")
-
-
-@pytest.mark.parametrize(("files", "merging", "loop", "why"), REFUSED.values(), ids=REFUSED.keys())
+@pytest.mark.parametrize(("files", "merging"), REFUSED.values(), ids=REFUSED.keys())
 def test_a_merge_that_may_have_changed_the_prs_code_carries_nothing(
     carrying: Callable[..., dict[str, str]],
-    capsys: pytest.CaptureFixture[str],
     files: dict[str, str],
     merging: dict[str, Any],
-    loop: str,
-    why: str | None,
 ) -> None:
     """Each falls back to today's proofs: a verifier pass on the merge."""
     case = carrying(files, **merging)
     head, merge_sha = case["head"], case["merge"]
-    assert merge(carried_pull(case), [approved(1, "area:web")], loop) == [
+    assert merge(carried_pull(case), [approved(1, "area:web")], LOOP) == [
         (
             f"PR #7: the newest verifier review is on {head}, not on the head {merge_sha}:"
             " every commit after a verdict needs a verdict of its own"
         ),
-        NO_LOCAL_CHECK,
-    ]
-    said = (
-        []
-        if why is None
-        else [f"PR #7: {merge_sha} carries nothing from {head}: {why.format(**case)}"]
-    )
-    assert capsys.readouterr().out.splitlines() == said
-
-
-def test_a_merge_of_a_commit_not_on_the_base_carries_nothing(
-    carrying: Callable[..., dict[str, str]], capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Another branch merged in is no merge of main, however disjoint: main's tip here never reached it."""
-    case = carrying({"other.txt": "not on main\n"})
-    pr = carried_pull(case)
-    pr["baseRefOid"] = case["since"]
-    assert merge(pr, [approved(1, "area:web")], CARRY)[0].startswith(
-        "PR #7: the newest verifier review is on"
-    )
-    assert capsys.readouterr().out.splitlines() == [
-        f"PR #7: {case['merge']} carries nothing from {case['head']}: its second parent {case['base']} is not on main"
     ]
 
 
-def test_two_clean_merges_of_main_carry_the_verdict_from_before_both(
-    carrying: Callable[..., dict[str, str]], capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Main merged in twice since the verdict: each merge carries its first parent's, down to the verified head."""
-    first = carrying({"other.txt": "main moved\n"})
-    second = carrying({"more.txt": "main moved again\n"}, onto=first["merge"], main=first["base"])
-    pr = carried_pull(first)
-    pr.update(headRefOid=second["merge"], baseRefOid=second["base"])
-    assert merge(pr, [approved(1, "area:web")], CARRY) == [NO_LOCAL_CHECK]
-    assert capsys.readouterr().out.splitlines() == [
-        f"PR #7: {carries(first['merge'], first['head'], first['base'], first['since'])}",
-        f"PR #7: {carries(second['merge'], first['merge'], second['base'], first['base'])}",
-    ]
+# --- an approver's go on a head (#748, #3181) ---
 
-
-def test_a_pr_commit_after_a_clean_merge_carries_nothing(
-    carrying: Callable[..., dict[str, str]], capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The commit on top of the merge is the PR's own, never reviewed: the head needs its own verdict. A rebased or
-    amended head is the same case, a commit of one parent where the walk looks for a merge."""
-    case = carrying(
-        {"other.txt": "main moved\n"}, then={"app.py": APP.replace("line 5\n", "line 5, new\n")}
-    )
-    assert merge(carried_pull(case), [approved(1, "area:web")], CARRY)[0].startswith(
-        "PR #7: the newest verifier review is on"
-    )
-    assert capsys.readouterr().out.splitlines() == [
-        f"PR #7: {case['merge']} carries nothing from {case['head']}: it is no merge of two parents"
-    ]
-
-
-def test_a_pr_commit_between_two_clean_merges_carries_nothing(
-    carrying: Callable[..., dict[str, str]], capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A clean merge on top hides no PR commit under it: the walk meets that commit before the verified one."""
-    first = carrying({"other.txt": "main moved\n"})
-    rewritten = carrying(
-        {"more.txt": "main moved again\n"}, then={"app.py": APP.replace("line 2\n", "line 2!\n")}
-    )
-    case = carrying(
-        {"third.txt": "main moved a third time\n"}, onto=rewritten["merge"], main=first["base"]
-    )
-    pr = carried_pull(first)
-    pr.update(headRefOid=case["merge"], baseRefOid=case["base"])
-    assert merge(pr, [approved(1, "area:web")], CARRY)[0].startswith(
-        "PR #7: the newest verifier review is on"
-    )
-    assert capsys.readouterr().out.splitlines() == [
-        f"PR #7: {case['merge']} carries nothing from {first['head']}: {rewritten['merge']} is no merge of two parents"
-    ]
-
-
-# --- the delegated approver's go on a head (#748) ---
-
-DELEGATE_ALL = add(GITHUB_RULE, "loop", "delegate: all\n")
-DELEGATE_GO = f"The delegate's go on {HEAD[:12]}, under the owner's delegation"
-DELEGATE_RECORD = (
-    f"Approved under the owner's delegation.\nApproved: merge\nBy: delegate\nHead: {HEAD}\n"
-)
+APPROVER_GO = f"The approver's go on {HEAD[:12]}"
 LABELLED_HIGH = HELD + "`risk:high` is on PR #7"
-DELEGATED_HIGH = LABELLED_HIGH.replace(
-    "--by owner`; into main `approved:merge` is no go; `loop.delegate: all` in the policy file lets a delegate's go count)",
-    f"--by owner`, or the delegate's: `approve merge 7 --head {HEAD} --by delegate`; into main `approved:merge` is no go)",
-)
 OWNER_RECORD = f"Approved by the owner.\nApproved: merge\nBy: owner\nHead: {HEAD}\n"
 
 
 @pytest.fixture
-def delegating(landing: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, str]]:
-    """The landing checkout with `loop.delegate: all` and a high-risk PR into main; each comment posted lands on the
-    PR, as GitHub reads it back."""
-    Path("docs/agents/loop.md").write_text(DELEGATE_ALL)
+def approving(landing: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, str]]:
+    """The landing checkout with a high-risk PR into main; each comment posted lands on the PR, as GitHub reads it
+    back."""
+    Path("docs/agents/loop.md").write_text(GITHUB_RULE)
     landing["pull"]["files"]["nodes"] = [{"path": ".github/ci.yml"}]
     landing["pull"]["labels"]["nodes"] = [{"name": "risk:high"}]
     posted: list[tuple[int, str]] = []
@@ -9219,130 +8707,79 @@ def delegating(landing: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> list
     return posted
 
 
-def test_with_delegate_all_the_delegates_go_into_main_posts_its_status_and_record_and_clears_check_merge(
-    delegating: list[tuple[int, str]],
+def test_an_approvers_go_into_main_posts_its_status_and_record_and_clears_check_merge(
+    approving: list[tuple[int, str]],
     hub: dict[str, list[dict[str, Any]]],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     code, lines = gate(capsys, "check", "merge", "7")
-    assert (code, lines[0]) == (approvals.WAITING, DELEGATED_HIGH)
-    assert gate(capsys, "approve", "merge", "7", "--head", HEAD, "--by", "delegate") == (
+    assert (code, lines[0]) == (approvals.WAITING, LABELLED_HIGH)
+    assert gate(capsys, "approve", "merge", "7", "--head", HEAD) == (
         0,
-        [f"PR #7: the delegate's go is on {HEAD}, under the owner's delegation"],
+        [f"PR #7: the approver's go is on {HEAD}"],
     )
-    assert [(s["context"], s["description"]) for s in hub[HEAD]] == [("owner", DELEGATE_GO)]
-    assert delegating == [(7, DELEGATE_RECORD)]
+    assert [(s["context"], s["description"]) for s in hub[HEAD]] == [("owner", APPROVER_GO)]
+    assert approving == [(7, OWNER_RECORD)]
     assert gate(capsys, "check", "merge", "7") == (
         0,
-        [f"PR #7: the go on {HEAD} is the delegate's, under the owner's delegation"],
+        [f"PR #7: the go on {HEAD} is an approver's"],
     )
 
 
-def test_without_the_setting_the_delegates_go_into_main_is_refused_naming_it(
-    delegating: list[tuple[int, str]],
+def test_a_head_that_moved_is_refused(
+    approving: list[tuple[int, str]],
     hub: dict[str, list[dict[str, Any]]],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    Path("docs/agents/loop.md").write_text(GITHUB_RULE)
-    code, lines = gate(capsys, "approve", "merge", "7", "--head", HEAD, "--by", "delegate")
-    assert code == 1 and "`loop.delegate: all`" in lines[0] and "main" in lines[0]
-    assert (delegating, hub) == ([], {})
-    Path("docs/agents/loop.md").write_text(add(GITHUB_RULE, "loop", "delegate: feature\n"))
-    assert gate(capsys, "approve", "merge", "7", "--head", HEAD, "--by", "delegate")[0] == 1
-    assert (delegating, hub) == ([], {})
+    code, lines = gate(capsys, "approve", "merge", "7", "--head", "c" * 40)
+    assert (code, lines) == (
+        1,
+        [f"PR #7's head is {HEAD}, not {'c' * 40}: ask about the head it has now"],
+    )
+    assert (approving, hub) == ([], {})
 
 
-def test_into_a_feature_branch_the_delegates_go_needs_no_setting(
-    delegating: list[tuple[int, str]],
-    hub: dict[str, list[dict[str, Any]]],
-    landing: dict[str, Any],
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    Path("docs/agents/loop.md").write_text(GITHUB_RULE)
-    into_feature(landing["pull"])
-    assert gate(capsys, "approve", "merge", "7", "--head", HEAD, "--by", "delegate")[0] == 0
-    assert approvals.owner_waits(landing["pull"], [], GITHUB_RULE) == []
-
-
-def test_a_head_that_moved_is_refused_for_the_delegate_as_for_the_owner(
-    delegating: list[tuple[int, str]],
-    hub: dict[str, list[dict[str, Any]]],
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    for by in ("owner", "delegate"):
-        code, lines = gate(capsys, "approve", "merge", "7", "--head", "c" * 40, "--by", by)
-        assert (code, lines) == (
-            1,
-            [f"PR #7's head is {HEAD}, not {'c' * 40}: ask about the head it has now"],
-        )
-    assert (delegating, hub) == ([], {})
-
-
-def test_a_delegates_status_no_longer_counts_once_the_setting_is_removed(
-    delegating: list[tuple[int, str]],
+def test_the_go_record_opens_with_its_plain_line_and_a_withdrawal_takes_it_back(
+    approving: list[tuple[int, str]],
     hub: dict[str, list[dict[str, Any]]],
     landing: dict[str, Any],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    assert gate(capsys, "approve", "merge", "7", "--head", HEAD, "--by", "delegate")[0] == 0
-    assert approvals.owner_waits(landing["pull"], [], DELEGATE_ALL) == []
-    assert approvals.owner_waits(landing["pull"], [], GITHUB_RULE) == [LABELLED_HIGH]
-    Path("docs/agents/loop.md").write_text(GITHUB_RULE)
-    code, lines = gate(capsys, "check", "merge", "7")
-    assert (code, lines) == (approvals.WAITING, [LABELLED_HIGH])
-    # nor is the delegate's record read as the owner's, or the owner's status with the delegate's record
-    hub[HEAD] = [status("owner", f"The owner's go on {HEAD[:12]}")]
-    assert approvals.owner_waits(landing["pull"], [], DELEGATE_ALL) == [DELEGATED_HIGH]
-
-
-def test_the_owners_and_the_delegates_records_open_with_their_own_plain_line(
-    delegating: list[tuple[int, str]],
-    hub: dict[str, list[dict[str, Any]]],
-    landing: dict[str, Any],
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    assert gate(capsys, "approve", "merge", "7", "--head", HEAD, "--by", "owner") == (
+    assert gate(capsys, "approve", "merge", "7", "--head", HEAD) == (
         0,
-        [f"PR #7: the owner's go is on {HEAD}"],
+        [f"PR #7: the approver's go is on {HEAD}"],
     )
-    assert gate(capsys, "check", "merge", "7") == (0, [f"PR #7: the go on {HEAD} is the owner's"])
-    assert gate(capsys, "approve", "merge", "7", "--head", HEAD, "--by", "delegate")[0] == 0
-    assert delegating == [(7, OWNER_RECORD), (7, DELEGATE_RECORD)]
-    assert [approvals.parsed(body, "merge")["by"] for _, body in delegating] == [
-        "owner",
-        "delegate",
-    ]
-    assert (
-        gate(capsys, "approve", "merge", "7", "--head", HEAD, "--by", "delegate", "--withdraw")[0]
-        == 0
-    )
-    assert delegating[-1] == (7, f"Withdrawn: merge\nBy: delegate\nHead: {HEAD}\n")
+    assert gate(capsys, "check", "merge", "7") == (0, [f"PR #7: the go on {HEAD} is an approver's"])
+    assert approving == [(7, OWNER_RECORD)]
+    assert approvals.parsed(approving[0][1], "merge")["by"] == "owner"
+    assert gate(capsys, "approve", "merge", "7", "--head", HEAD, "--withdraw")[0] == 0
+    assert approving[-1] == (7, f"Withdrawn: merge\nBy: owner\nHead: {HEAD}\n")
     assert hub[HEAD][0]["state"] == "failure"
-    assert approvals.owner_waits(landing["pull"], [], DELEGATE_ALL) == [DELEGATED_HIGH]
+    assert approvals.owner_waits(landing["pull"], [], GITHUB_RULE) == [LABELLED_HIGH]
 
 
 def test_land_says_whose_go_it_landed_on(
     lands: dict[str, Any], hub: dict[str, list[dict[str, Any]]]
 ) -> None:
-    (lands["work"] / "docs" / "agents" / "loop.md").write_text(DELEGATE_ALL)
+    (lands["work"] / "docs" / "agents" / "loop.md").write_text(GITHUB_RULE)
     head = lands["open"](1, {".github/ci.yml": "on: push\n"}, labels=("risk:high",))
     pr = lands["pulls"][1]
-    pr["comments"]["nodes"].append(note(DELEGATE_RECORD.replace(HEAD, head)))
-    hub[head] = [status("owner", f"The delegate's go on {head[:12]}, under the owner's delegation")]
+    pr["comments"]["nodes"].append(note(OWNER_RECORD.replace(HEAD, head)))
+    hub[head] = [status("owner", f"The approver's go on {head[:12]}")]
     code, lines = lands["land"]("1")
     assert code == 0, lines
-    assert f"PR #1: the go on {head} is the delegate's, under the owner's delegation" in lines
+    assert f"PR #1: the go on {head} is an approver's" in lines
 
 
 def test_check_merge_names_no_go_on_a_low_risk_head_that_carries_one(
-    delegating: list[tuple[int, str]],
+    approving: list[tuple[int, str]],
     landing: dict[str, Any],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     # a later pass that says `Risk: low` takes `risk:high` off a head that already carries a go
     landing["pull"]["files"]["nodes"] = [{"path": "app.py"}]
     landing["pull"]["labels"]["nodes"] = []
-    assert gate(capsys, "approve", "merge", "7", "--head", HEAD, "--by", "owner")[0] == 0
+    assert gate(capsys, "approve", "merge", "7", "--head", HEAD)[0] == 0
     assert gate(capsys, "check", "merge", "7") == (0, [])
 
 
@@ -9355,40 +8792,6 @@ def test_land_names_no_go_on_a_low_risk_head_that_carries_one(
     code, lines = lands["land"]("1")
     assert code == 0, lines
     assert not [line for line in lines if "the go on" in line], lines
-
-
-def test_without_the_setting_the_delegate_still_withdraws_their_go_into_main_naming_themself(
-    delegating: list[tuple[int, str]],
-    hub: dict[str, list[dict[str, Any]]],
-    landing: dict[str, Any],
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    assert gate(capsys, "approve", "merge", "7", "--head", HEAD, "--by", "delegate")[0] == 0
-    Path("docs/agents/loop.md").write_text(GITHUB_RULE)
-    assert gate(
-        capsys, "approve", "merge", "7", "--head", HEAD, "--by", "delegate", "--withdraw"
-    ) == (0, [f"PR #7: the delegate's go on {HEAD} is withdrawn"])
-    assert (hub[HEAD][0]["state"], hub[HEAD][0]["description"]) == (
-        "failure",
-        f"The delegate withdrew their go on {HEAD[:12]}",
-    )
-    assert delegating[-1] == (7, f"Withdrawn: merge\nBy: delegate\nHead: {HEAD}\n")
-
-
-def test_delegate_is_a_choice_of_all_or_feature() -> None:
-    assert approvals.settings(add(BARE, "loop", "delegate: all\n"))["delegate"] == "all"
-    assert approvals.delegation(BARE) == "feature"
-    with pytest.raises(approvals.Refused, match=r"`loop.delegate` must be one of all, feature"):
-        approvals.settings(add(BARE, "loop", "delegate: everything\n"))
-
-
-def test_a_spec_is_not_the_delegates_to_approve_without_delegate_all(
-    github: list[tuple[Any, ...]], capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The fixture project's policy sets no `loop.delegate: all` (test_approvals_delegate_spec.py has the rest)."""
-    assert approvals.main(["approve", "spec", "1", "--by", "delegate"]) == 1
-    assert "needs `loop.delegate: all`" in capsys.readouterr().out
-    assert github == []
 
 
 # --- one route for a gate pass: the record branch in origin (#798, #807) ---
@@ -9404,7 +8807,6 @@ def real_refs(monkeypatch: pytest.MonkeyPatch) -> None:
     for name, real in (
         ("record_ref", RECORD_REF),
         ("push_record", PUSH_RECORD),
-        ("pushed_commands", PUSHED_COMMANDS),
         ("drop_records", DROP_RECORDS),
     ):
         monkeypatch.setattr(approvals, name, real)
@@ -9437,6 +8839,12 @@ def name_of(head: str, command: str = "true") -> str:
 
 
 def branch_of(head: str, command: str = "true") -> str:
+    """The ref a host publishes a record at (#2821): outside refs/heads/, so no branch list shows it."""
+    return f"refs/loop/gate/{name_of(head, command)}"
+
+
+def loop_branch_of(head: str, command: str = "true") -> str:
+    """The branch a cloud session pushes a record to, where origin refuses the ref."""
     return f"refs/heads/loop-gate/{name_of(head, command)}"
 
 
@@ -9461,7 +8869,7 @@ def test_a_pass_from_a_host_or_a_cloud_session_is_pushed_and_reused_by_another_c
     message = git_in(tmp_path / "origin.git", "log", "-1", "--format=%B", branch)
     assert message.splitlines()[0] == line
     assert git_in(tmp_path / "origin.git", "for-each-ref", "--format=%(refname)") == (
-        f"refs/heads/feature\n{branch}\nrefs/heads/main\nrefs/loop/gate/master\n"
+        f"refs/heads/feature\nrefs/heads/main\n{branch}\nrefs/loop/gate/master\n"
     )
     if where == "host":
         assert [s["description"] for s in hub.pop(head)] == [line]
@@ -9481,6 +8889,48 @@ def test_a_pass_from_a_host_or_a_cloud_session_is_pushed_and_reused_by_another_c
     assert {(s["context"], s["state"], s["description"]) for s in hub[head]} == {
         ("gate", "success", line)
     }
+
+
+def test_a_cloud_session_gate_run_records_and_pushes_its_pass_with_no_host_credential(
+    github: list[tuple[Any, ...]],
+    hub: dict[str, list[dict[str, Any]]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#2579: in a session where Claude Code sets CLAUDE_CODE_REMOTE and GitHub refuses the status write, a green
+    `local-ci --record` leaves the head's record in the clone and pushes it as a branch (a plain git push, no host
+    credential), which `gate-record` and another clone read."""
+    monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    head = published_on_a_with(tmp_path, monkeypatch, no_status)
+    out = capsys.readouterr().out
+    assert approvals.in_cloud()
+    assert f"published in origin as the record branch {branch_of(head)}" in out
+    local = tmp_path / "a" / ".git" / "approvals" / "local-ci"
+    [record] = local.glob("*.json")
+    assert json.loads(record.read_text())["head"] == head
+    monkeypatch.chdir(tmp_path / "b")
+    assert approvals.main(["gate-record", head]) == 0
+
+
+def test_a_cloud_session_gate_run_that_fails_records_and_pushes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    real_refs(monkeypatch)
+    origin, a = tmp_path / "origin.git", tmp_path / "a"
+    git_in(tmp_path, "init", "-q", "--bare", str(origin))
+    committed(a)
+    git_in(a, "remote", "add", "origin", str(origin))
+    git_in(a, "push", "-q", "origin", "HEAD:refs/heads/main")
+    monkeypatch.setattr(approvals, "one_repo", lambda: None)
+    monkeypatch.chdir(a)
+    monkeypatch.setattr(approvals, "LOCAL_CI", ["false"])
+    assert approvals.main(["local-ci", "--record"]) == 1
+    assert "nothing recorded" in capsys.readouterr().out
+    assert not list((a / ".git" / "approvals" / "local-ci").glob("*.json"))
+    assert "loop-gate" not in git_in(origin, "for-each-ref", "--format=%(refname)")
+    assert approvals.main(["gate-record", git_in(a, "rev-parse", "HEAD").strip()]) == 1
 
 
 def test_gate_record_reuses_origins_record_only_for_the_same_tree_and_command(
@@ -9521,37 +8971,6 @@ def test_gate_record_reuses_origins_record_only_for_the_same_tree_and_command(
     assert f"no record of `{gate}` on tree {approvals.tree_of(other)}" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("risk", [(), ("risk:high",)], ids=["low", "high"])
-def test_check_merge_and_land_reuse_a_record_branch_with_no_status_at_every_risk(
-    hub: dict[str, list[dict[str, Any]]],
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    risk: tuple[str, ...],
-) -> None:
-    """Acceptance 3: a PR whose only pass is the record branch, with no `gate` status on its head (GitHub refuses
-    every status write), has no gate line in check merge, and land's batch gate on that tree is reused, naming it."""
-    in_project(monkeypatch)
-    head, _ = pushed_from_a_cloud(tmp_path, monkeypatch, capsys)
-    monkeypatch.chdir(tmp_path / "b")
-    monkeypatch.setattr(approvals, "post_status", no_status)
-    no_ci = add(LOOP, "loop", "ci: false\n")
-    pr = {
-        **pull(reviews=(verdict_on(head),), labels=(*OWNED, *risk), checks=()),
-        "headRefOid": head,
-    }
-    monkeypatch.setattr(approvals, "record_ref", lambda *_args: None)
-    assert NO_LOCAL_CHECK in merge(pr, [approved(1, "area:web")], no_ci)  # without the record
-    real_refs(monkeypatch)
-    lines = merge(pr, [approved(1, "area:web")], no_ci)
-    assert lines == [] or not [line for line in lines if "local check" in line]
-    git_in(tmp_path / "b", "checkout", "-q", head)
-    monkeypatch.setattr(approvals, "ran_step", lambda *_a, **_k: pytest.fail("land ran the gate"))
-    assert approvals.gate_batch(tmp_path / "b", [pr]) == (approvals.tree_of(head), "reused")
-    assert f"passed on it before, reused from {branch_of(head)}" in capsys.readouterr().out
-    assert hub.get(head) is None
-
-
 def test_a_green_gate_status_naming_the_tree_with_no_record_branch_is_not_reused(
     hub: dict[str, list[dict[str, Any]]],
     tmp_path: Path,
@@ -9583,7 +9002,7 @@ def forged(
     a = tmp_path / "a"
     parents = [arg for parent in (head, *more) for arg in ("-p", parent)]
     commit = git_in(a, "commit-tree", tree, *parents, "-m", f"{line}\n\nEnv: {env}\n").strip()
-    git_in(a, "push", "-q", "-f", "origin", f"{commit}:refs/heads/loop-gate/{name}")
+    git_in(a, "push", "-q", "-f", "origin", f"{commit}:refs/loop/gate/{name}")
 
 
 @pytest.mark.parametrize(
@@ -9699,14 +9118,14 @@ def test_a_record_branch_with_no_committer_or_unreadable_says_why_it_was_rejecte
     ]
 
 
-def test_a_ref_for_another_tree_or_command_is_not_reused_and_the_refusal_names_its_command(
+def test_a_ref_for_another_tree_or_command_is_not_reused(
     hub: dict[str, list[dict[str, Any]]],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The record is found by the tree asked about and today's gate command: another head's tree, or a changed gate,
-    looks for another name and runs the gate; the refusal names the command the record branch passed under."""
+    looks for another name and runs the gate."""
     head, _ = pushed_from_a_cloud(tmp_path, monkeypatch, capsys)
     b = tmp_path / "b"
     assert approvals.reusable(head) is not None
@@ -9714,9 +9133,6 @@ def test_a_ref_for_another_tree_or_command_is_not_reused_and_the_refusal_names_i
     assert approvals.reusable(base) is None
     monkeypatch.setattr(approvals, "LOCAL_CI", ["true", "--another-tier"])
     assert approvals.reusable(head) is None
-    assert approvals.elsewhere(head) == (
-        "; its tree passed under `true`, and the gate is now `true --another-tier`"
-    )
 
 
 def test_a_record_on_the_prs_fork_does_not_count(
@@ -9745,10 +9161,8 @@ def test_a_record_on_the_prs_fork_does_not_count(
     monkeypatch.setattr(approvals, "post_status", no_status)
     monkeypatch.chdir(a)
     assert approvals.main(["local-ci", "--record"]) == 0
-    assert (
-        "published in origin as the record branch refs/heads/loop-gate/" in capsys.readouterr().out
-    )
-    assert git_in(fork, "for-each-ref", "refs/heads/loop-gate/")
+    assert "published in origin as the record branch refs/loop/gate/" in capsys.readouterr().out
+    assert git_in(fork, "for-each-ref", "refs/loop/gate/")
     monkeypatch.chdir(b)
     assert approvals.reusable(head) is None
     ref = branch_of(head)
@@ -9768,13 +9182,17 @@ def test_origin_refusing_refs_outside_branches_still_takes_the_record(
     git_in(tmp_path, "init", "-q", "--bare", str(origin))
     hook = origin / "hooks" / "pre-receive"
     hook.write_text(
-        "#!/bin/sh\nwhile read old new ref; do case $ref in refs/heads/*) ;; *) echo refused $ref; exit 1;; esac;"
+        "#!/bin/sh\nwhile read old new ref; do case $ref in refs/heads/*) ;; *) echo refused $ref; echo $ref >> refused.log; exit 1;; esac;"
         " done\n"
     )
     hook.chmod(0o755)
     head, out = pushed_from_a_cloud(tmp_path, monkeypatch, capsys)
-    assert f"published in origin as the record branch {branch_of(head)}" in out
-    assert approvals.reusable(head)["ref"] == branch_of(head)
+    assert f"published in origin as the record branch {loop_branch_of(head)}" in out
+    assert approvals.reusable(head)["ref"] == loop_branch_of(head)
+    assert git_in(origin, "for-each-ref", "refs/loop/gate/") == ""
+    assert (
+        branch_of(head) in (origin / "refused.log").read_text().split()
+    )  # the ref was tried first
 
 
 def recorded_in_origin(b: Path, tree_of_commit: str, when: str) -> str:
@@ -9805,9 +9223,11 @@ def open_prs(*heads: str) -> Any:
 
 
 def loop_gate_branches(origin: Path) -> set[str]:
-    return set(
-        git_in(origin, "for-each-ref", "--format=%(refname)", "refs/heads/loop-gate/").split()
-    )
+    """Origin's gate records under both names (#2821): refs/loop/gate/ also holds the gate's events, which are none."""
+    found = git_in(
+        origin, "for-each-ref", "--format=%(refname)", "refs/loop/gate/", "refs/heads/loop-gate/"
+    ).split()
+    return {ref for ref in found if approvals.RECORD_NAME.fullmatch(ref.rsplit("/", 1)[1])}
 
 
 def test_land_deletes_the_records_it_landed_and_old_ones_no_open_pr_needs(
@@ -9843,9 +9263,7 @@ def test_land_deletes_the_records_it_landed_and_old_ones_no_open_pr_needs(
     monkeypatch.setattr(approvals.github, "gh", open_prs(commits["open"]))
     capsys.readouterr()
     approvals.drop_records([head])
-    left = set(
-        git_in(origin, "for-each-ref", "--format=%(refname)", "refs/heads/loop-gate/").split()
-    )
+    left = loop_gate_branches(origin)
     assert left == kept
     assert not {branch_of(head), replaced, landed_other} & left
     assert capsys.readouterr().out == ""
@@ -9874,8 +9292,8 @@ def test_a_refused_delete_is_said_and_without_the_open_prs_only_landed_records_g
     )
     hook.unlink()
     approvals.drop_records([head])
-    left = git_in(origin, "for-each-ref", "--format=%(refname)", "refs/heads/loop-gate/").split()
-    assert left == [other]  # old, but whether an open PR needs it is unknown
+    left = loop_gate_branches(origin)
+    assert left == {other}  # old, but whether an open PR needs it is unknown
 
 
 def test_an_old_record_goes_while_a_pr_is_open_reading_the_open_prs_as_gh_prints_them(
@@ -9931,15 +9349,14 @@ def test_an_open_head_whose_tree_is_unknown_keeps_every_record_but_the_landed_on
     assert gone not in loop_gate_branches(origin)
 
 
-def test_a_landing_on_the_gated_tree_leaves_no_record_of_it_and_shows_the_pass_on_the_tip(
+def test_a_landing_leaves_no_record_of_the_landed_head_and_publishes_no_pass_on_the_tip(
     hub: dict[str, list[dict[str, Any]]],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """F3: merges() publishes the pass on the new tip, which pushes the landed tree's record again when it is the
-    head's tree; the record clean-up runs after it, so origin ends with no record of the landed tree, and the tip
-    still shows the `gate` status."""
+    """F3: merges() runs no gate and publishes no pass on the new tip (#1872); the record clean-up leaves origin with no
+    record of the landed head, and the tip shows only the `land` status."""
     head = published_on_a_with(tmp_path, monkeypatch, approvals.post_status)
     b, origin = tmp_path / "b", tmp_path / "origin.git"
     tree = approvals.tree_of(head)
@@ -9957,12 +9374,46 @@ def test_a_landing_on_the_gated_tree_leaves_no_record_of_it_and_shows_the_pass_o
     monkeypatch.setattr(approvals, "pull_request", lambda _n: {"state": "MERGED"})
     monkeypatch.setattr(approvals, "comment", lambda *_a: None)
     hub.clear()
-    approvals.merges(
-        [({**pull(), "headRefOid": head}, tree, tree, "reused")], "main", head, b, LOOP, set()
-    )
+    capsys.readouterr()
+    approvals.merges([({**pull(), "headRefOid": head}, tree)], "main", head, LOOP, set())
     assert loop_gate_branches(origin) == set()
-    assert f"published in origin as the record branch {branch_of(head)}" in capsys.readouterr().out
-    assert sorted(found["context"] for found in hub[head]) == sorted([approvals.PUBLISHED, "land"])
+    assert "published in origin" not in capsys.readouterr().out
+    # the status the head keeps names the record the clean-up deleted (#2310)
+    assert [found["context"] for found in hub[head]] == ["land", "land"]
+    assert hub[head][0]["description"] == f"Landed: record {name_of(head)}"
+
+
+def test_a_landing_of_a_head_with_no_record_says_so_in_its_land_status(
+    hub: dict[str, list[dict[str, Any]]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#2310: merges() runs no gate and publishes no pass on the new tip (#1872); the record clean-up leaves origin with no
+    record of the landed head, and the tip shows only the `land` status."""
+    head = published_on_a_with(tmp_path, monkeypatch, approvals.post_status)
+    b, origin = tmp_path / "b", tmp_path / "origin.git"
+    tree = approvals.tree_of(head)
+    git_in(b, "push", "-q", "origin", f":{branch_of(head)}")  # a head that was never recorded
+    assert loop_gate_branches(origin) == set()
+    listing = open_prs()
+
+    def gh(*args: str) -> str:
+        if args[:2] == ("pr", "merge"):
+            git_in(b, "push", "-q", "origin", f"{head}:refs/heads/main")
+            return ""
+        return listing(*args)
+
+    monkeypatch.setattr(approvals.github, "gh", gh)
+    # the squash body is tested on its own
+    monkeypatch.setattr(approvals, "pull_request", lambda _n: {"state": "MERGED"})
+    monkeypatch.setattr(approvals, "comment", lambda *_a: None)
+    hub.clear()
+    capsys.readouterr()
+    approvals.merges([({**pull(), "headRefOid": head}, tree)], "main", head, LOOP, set())
+    assert loop_gate_branches(origin) == set()
+    assert [found["context"] for found in hub[head]] == ["land", "land"]
+    assert hub[head][0]["description"] == "Landed: no record"
 
 
 def test_land_deletes_the_record_branches_of_the_prs_it_merged(
@@ -9974,11 +9425,9 @@ def test_land_deletes_the_record_branches_of_the_prs_it_merged(
     # the squash body is tested on its own
     monkeypatch.setattr(approvals, "pull_request", lambda _n: {"state": "MERGED"})
     monkeypatch.setattr(approvals, "git", lambda *args: TREE if args[0] == "rev-parse" else "")
-    monkeypatch.setattr(approvals, "publish", lambda *_a, **_k: None)
     monkeypatch.setattr(approvals, "comment", lambda *_a: None)
     monkeypatch.setattr(approvals, "project", lambda: (None, LOOP))
-    landed = [(pull(), TREE, TREE, "run")]
-    approvals.merges(landed, "main", BASE, tmp_path, LOOP, set())
+    approvals.merges([(pull(), TREE)], "main", BASE, LOOP, set())
     assert dropped == [[HEAD]]
 
 
@@ -9987,9 +9436,9 @@ def test_land_deletes_the_record_branches_of_the_prs_it_merged(
 ORDERS = loop_md("risk:\n  merge_paths:\n    - src/orders/**\n")
 ORDERS_AUTO = loop_md("spec:\n  auto: true\nrisk:\n  merge_paths:\n    - src/orders/**\n")
 ORDERS_HELD = (
-    f"PR #7 waits for the owner's go on its head (`approve merge 7 --head {HEAD} --by owner`; the delegate's go and"
-    " `approved:merge` are no go), since it touches `src/orders/place.py`, which `risk.merge_paths` names"
-    " (`src/orders/**`), so only the owner approves its merge"
+    f"PR #7 waits for an approver's go on its head (`approve merge 7 --head {HEAD}`; `approved:merge` is"
+    " no go), since it touches `src/orders/place.py`, which `risk.merge_paths` names"
+    " (`src/orders/**`), so only an approver approves its merge"
 )
 # a satisfied pass that judges the change low, so neither label nor verifier holds it
 LOW = {**VERDICT, "body": VERDICT["body"] + "Risk: low\n"}
@@ -10018,7 +9467,7 @@ def test_merge_paths_hold_a_pr_whose_files_the_gate_cannot_read_all_of() -> None
     unread["files"]["totalCount"] = 101
     assert approvals.owner_waits(unread, [], ORDERS) == [
         ORDERS_HELD.split(", since ")[0]
-        + ", since the gate can't read every file the PR changes, so `risk.merge_paths` holds until the owner"
+        + ", since the gate can't read every file the PR changes, so `risk.merge_paths` holds until an approver"
         " judges them"
     ]
 
@@ -10032,37 +9481,30 @@ def test_a_pr_touching_no_merge_path_behaves_as_without_the_setting(
             orders_pull(*files), issues, BARE
         )
         assert merge(orders_pull(*files), issues, ORDERS) == []
-    # a high-risk one still takes the delegate's go or the label where it did before
+    # a high-risk one still takes the label where it did before
     feature = into_feature(orders_pull("web/app.ts", labels=("risk:high", "approved:merge")))
     assert approvals.owner_waits(feature, issues, ORDERS) == []
     assert approvals.settings(BARE).get("risk") is None
 
 
-def test_merge_paths_take_no_label_and_no_delegate_status_as_the_go(
+def test_merge_paths_take_no_label_into_any_branch_but_an_approvers_go_on_the_head(
     hub: dict[str, list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # the default branch's policy is the one passed here, not the repo's real origin/main (#842)
     labelled = into_feature(orders_pull(labels=("risk:high", "approved:merge")))
-    held = ORDERS_HELD
-    assert approvals.owner_waits(labelled, [], ORDERS) == [held]
-    # the delegate's status and record on the head, with `delegate: all`, into main and into a feature branch
-    delegated = orders_pull()
-    delegated["comments"]["nodes"].append(note(DELEGATE_RECORD))
-    hub[HEAD] = [status("owner", DELEGATE_GO)]
-    everyone = add(ORDERS, "loop", "delegate: all\n")
-    assert approvals.owned(delegated, everyone) == "delegate"
-    assert approvals.owner_waits(delegated, [], everyone) == [held]
-    assert approvals.owner_waits(into_feature(delegated), [], everyone) == [held]
+    assert approvals.owner_waits(labelled, [], ORDERS) == [ORDERS_HELD]
+    given = given_go(orders_pull(), hub)
+    assert approvals.owned(given, ORDERS) == "owner"
+    assert approvals.owner_waits(given, [], ORDERS) == []
+    assert approvals.owner_waits(into_feature(given), [], ORDERS) == []
 
 
 @pytest.fixture
 def ordering(landing: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """The landing checkout with `risk.merge_paths` and `delegate: all`, a low-risk PR touching a listed path; each
+    """The landing checkout with `risk.merge_paths`, a low-risk PR touching a listed path; each
     comment and label lands on the PR, as GitHub reads it back."""
     Path("docs/agents/loop.md").write_text(
-        add(
-            add(GITHUB_RULE, "risk", "merge_paths:\n  - src/orders/**\n"), "loop", "delegate: all\n"
-        )
+        add(GITHUB_RULE, "risk", "merge_paths:\n  - src/orders/**\n")
     )
     landing["pull"]["files"]["nodes"] = [{"path": "src/orders/place.py"}]
     landing["pull"]["reviews"]["nodes"] = [LOW]
@@ -10082,7 +9524,7 @@ def ordering(landing: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[s
     return landing
 
 
-def test_check_merge_refuses_a_delegates_go_on_a_merge_path_and_passes_the_owners_until_a_push(
+def test_check_merge_waits_on_a_merge_path_and_passes_an_approvers_go_until_a_push(
     ordering: dict[str, Any],
     hub: dict[str, list[dict[str, Any]]],
     capsys: pytest.CaptureFixture[str],
@@ -10090,24 +9532,9 @@ def test_check_merge_refuses_a_delegates_go_on_a_merge_path_and_passes_the_owner
     assert gate(capsys, "check", "merge", "7") == (approvals.WAITING, [ORDERS_HELD])
     assert (7, "risk:high", True) in ordering["posted"]  # the board shows why it waits
     ordering["posted"].clear()
-    code, lines = gate(capsys, "approve", "merge", "7", "--head", HEAD, "--by", "delegate")
-    assert (code, ordering["posted"], hub) == (1, [], {})
-    assert lines == [
-        (
-            "PR #7: the delegate's go is no go here, since it touches `src/orders/place.py`, which"
-            " `risk.merge_paths` names (`src/orders/**`), so only the owner approves its merge: it waits for the"
-            " owner's"
-        )
-    ]
-    into_feature(ordering["pull"])
-    code, lines = gate(capsys, "delegate", "7")
-    assert (code, ordering["posted"]) == (1, [])
-    assert lines[0].startswith(
-        "PR #7: `approved:merge` is no go here, since it touches `src/orders/place.py`"
-    )
     ordering["pull"]["baseRefName"] = "main"
-    assert gate(capsys, "approve", "merge", "7", "--head", HEAD, "--by", "owner")[0] == 0
-    assert gate(capsys, "check", "merge", "7") == (0, [f"PR #7: the go on {HEAD} is the owner's"])
+    assert gate(capsys, "approve", "merge", "7", "--head", HEAD)[0] == 0
+    assert gate(capsys, "check", "merge", "7") == (0, [f"PR #7: the go on {HEAD} is an approver's"])
     ordering["pull"]["headRefOid"] = "c" * 40
     ordering["pull"]["reviews"]["nodes"] = [{**LOW, "commit": {"oid": "c" * 40}}]
     assert gate(capsys, "check", "merge", "7") == (
@@ -10116,48 +9543,22 @@ def test_check_merge_refuses_a_delegates_go_on_a_merge_path_and_passes_the_owner
     )
 
 
-def test_check_queue_keeps_out_a_merge_path_pr_until_the_owners_go(
-    queueing: dict[str, Any],
-    capsys: pytest.CaptureFixture[str],
-    hub: dict[str, list[dict[str, Any]]],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    rule = add(
-        add(GITHUB_RULE, "loop", "ci: false\nbatch_queue: true\n"),
-        "risk",
-        "merge_paths:\n  - src/orders/**\n",
-    )
-    (Path.cwd() / "docs" / "agents" / "loop.md").write_text(rule)
-    queueing["pull"]["files"]["nodes"] = [{"path": "src/orders/place.py"}]
-    queueing["pull"]["reviews"]["nodes"] = [LOW]
-    assert queue_check(capsys) == (1, [ORDERS_HELD])
-    given_go(queueing["pull"], hub)
-    assert queue_check(capsys) == (0, [f"PR #7 may enter a merge queue at {HEAD}"])
-
-
 def test_land_never_merges_a_merge_path_pr_without_the_owners_go_on_its_head(
     lands: dict[str, Any], hub: dict[str, list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(approvals, "label", lambda *args, **kwargs: None)
     loop = lands["work"] / "docs" / "agents" / "loop.md"
-    loop.write_text(
-        add(
-            add(GITHUB_RULE, "risk", "merge_paths:\n  - src/orders/**\n"), "loop", "delegate: all\n"
-        )
-    )
+    loop.write_text(add(GITHUB_RULE, "risk", "merge_paths:\n  - src/orders/**\n"))
     head = lands["open"](7, {"src/orders/place.py": "orders\n"})
     pr = lands["pulls"][7]
     pr["files"] = {"nodes": [{"path": "src/orders/place.py"}]}
     pr["reviews"]["nodes"] = [{**LOW, "commit": {"oid": head}}]
-    # the delegate's go, under `delegate: all`, is no go here
-    pr["comments"]["nodes"].append(note(DELEGATE_RECORD.replace(HEAD, head)))
-    hub[head] = [status("owner", f"The delegate's go on {head[:12]}, under the owner's delegation")]
     code, lines = lands["land"]("7")
     assert code == approvals.WAITING
     assert ORDERS_HELD.replace(HEAD, head) in lines
     assert lands["merged"]() == []
     pr["comments"]["nodes"].append(note(OWNER_RECORD.replace(HEAD, head)))
-    hub[head].insert(0, status("owner", f"The owner's go on {head[:12]}"))
+    hub[head] = [status("owner", f"The owner's go on {head[:12]}")]
     code, lines = lands["land"]("7")
     assert code == 0, lines
     assert lands["merged"]() == ["7"]
@@ -10207,7 +9608,7 @@ def test_a_moved_file_whose_old_name_github_wont_give_holds(
     assert approvals.touched(moved) is None
     assert approvals.owner_waits(moved, [], ORDERS) == [
         ORDERS_HELD.split(", since ")[0]
-        + ", since the gate can't read every file the PR changes, so `risk.merge_paths` holds until the owner"
+        + ", since the gate can't read every file the PR changes, so `risk.merge_paths` holds until an approver"
         " judges them"
     ]
     assert approvals.risk(moved, [], GITHUB_RULE) == (
@@ -10236,7 +9637,7 @@ def test_a_file_list_that_gives_no_old_name_for_each_moved_file_holds(
         node["changeType"] = "RENAMED"
     assert approvals.touched(moved) is None
     assert approvals.owner_waits(moved, [], ORDERS)[0].endswith(
-        "since the gate can't read every file the PR changes, so `risk.merge_paths` holds until the owner judges them"
+        "since the gate can't read every file the PR changes, so `risk.merge_paths` holds until an approver judges them"
     )
     assert approvals.risk(moved, [], GITHUB_RULE) == (
         "the gate can't read every file the PR changes, so the risk rule's `paths` hold until a person judges them"
@@ -10399,21 +9800,6 @@ def test_land_only_lands_the_named_pr_and_leaves_the_other_untouched(lands: dict
     assert lands["lock"]() == ""
     # without the flag it lands with the next
     assert lands["land"]()[0] == 0 and lands["merged"]() == ["7", "8"]
-
-
-def test_land_only_evicts_the_named_pr_red_alone_and_leaves_the_other_untouched(
-    lands: dict[str, Any],
-) -> None:
-    red = lands["open"](7, {"red.txt": "red\n"})
-    lands["open"](8, {"8.txt": "8\n"})
-    code, lines = lands["land"]("7", "--only")
-    assert code == 1, lines
-    assert lands["merged"]() == []
-    assert ("pr", "ready", "--undo", "7") in lands["calls"]
-    [(number, body)] = lands["comments"]
-    assert number == 7 and body.startswith(f"{approvals.EVICTED}\nHead: {red}\n")
-    assert lands["pulls"][8]["state"] == "OPEN" and not lands["pulls"][8]["isDraft"]
-    assert all("8" not in args[2:3] for args in lands["calls"])
 
 
 def test_land_only_with_wait_lands_the_named_pr_alone(lands: dict[str, Any]) -> None:
@@ -10668,10 +10054,11 @@ def test_in_a_cloud_session_each_command_completes_with_no_graphql_call_past_the
 
 
 def test_without_graphql_check_merge_still_fails_a_missing_proof(
-    cloud: Cloud, capsys: pytest.CaptureFixture[str]
+    cloud: Cloud, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """REST reads every proof GraphQL did: an unresolved thread, a red check and a spec changed after its approval
-    each still hold the merge."""
+    """REST reads every proof GraphQL did: an unresolved thread, a red required check and a spec changed after its
+    approval each still hold the merge."""
+    monkeypatch.setattr(approvals, "required_checks", lambda _base: {"check"})
     pages = cloud.routes
     pages["repos/{owner}/{repo}/pulls/7/ccr/review_threads"] = [{"resolved": False}]
     runs = pages[f"repos/{{owner}}/{{repo}}/commits/{HEAD}/check-runs?filter=all&per_page=100"]
@@ -10685,7 +10072,7 @@ def test_without_graphql_check_merge_still_fails_a_missing_proof(
     )
     assert "PR #7: `check` is FAILURE on the head commit" in out
     assert (
-        "#1 has no `Approved: spec` record by the owner for its current spec: the owner approves it again"
+        "#1 has no `Approved: spec` record by an approver for its current spec: an approver approves it again"
         in out
     )
 
@@ -10819,7 +10206,7 @@ def test_an_approval_of_the_spec_text_holds_until_the_text_changes(
     assert approvals.proofs("build", pull(), [shape(spec)], LOOP) == []
     spec["body"] = "the spec\nand one more line"
     assert approvals.proofs("build", pull(), [shape(spec)], LOOP) == [
-        "#1 has no `Approved: spec` record by the owner for its current spec: the owner approves it again"
+        "#1 has no `Approved: spec` record by an approver for its current spec: an approver approves it again"
     ]
     spec["body"] = "the spec"  # exactly the approved text again: the approval holds again
     assert approvals.proofs("build", pull(), [shape(spec)], LOOP) == []
@@ -10838,8 +10225,8 @@ def test_a_record_of_the_last_edit_holds_where_graphql_dates_it_and_over_rest_sa
     assert approvals.proofs("build", pull(), [approved(1, "area:web")], LOOP) == []
     assert approvals.proofs("build", pull(), [rest_shaped(approved(1, "area:web"))], LOOP) == [
         (
-            "#1 has no `Approved: spec` record by the owner for its current text: its record names the spec's last"
-            " edit, which GitHub's REST API can't date, so the owner approves it again (`approve spec 1 --by owner`)"
+            "#1 has no `Approved: spec` record by an approver for its current text: its record names the spec's last"
+            " edit, which GitHub's REST API can't date, so an approver approves it again (`approve spec 1`)"
             " or the check runs where GraphQL answers"
         )
     ]
@@ -10850,7 +10237,7 @@ def test_over_rest_the_owners_label_is_recorded_only_when_nothing_changed_the_sp
 ) -> None:
     """REST has no edit time, so the spec's `updatedAt`, which every edit moves, dates its last change: a label the
     owner added after it is their word; one at or before it is never taken as covering the text."""
-    loop = add(LOOP, "loop", "owner: octocat\n")
+    loop = LOOP
     spec = rest_shaped(issue(1, "kind:enhancement", "area:web", "size:S", "approved:spec"))
     spec["timelineItems"] = {
         "nodes": [
@@ -10869,9 +10256,9 @@ def test_over_rest_the_owners_label_is_recorded_only_when_nothing_changed_the_sp
     approvals.adopted([spec], loop)
     assert sent == []
     assert capsys.readouterr().out == (
-        "#1: the owner's `approved:spec` can't be dated after the spec's last edit, since GitHub's REST API gives no"
-        f" edit time and the spec changed at {LABELED}, after it: the owner records it with `approve spec 1 --by"
-        " owner`, or the check runs where GraphQL answers\n"
+        "#1: the approver's `approved:spec` can't be dated after the spec's last edit, since GitHub's REST API gives no"
+        f" edit time and the spec changed at {LABELED}, after it: an approver records it with `approve spec 1`,"
+        " or the check runs where GraphQL answers\n"
     )
     spec["updatedAt"] = PUSHED
     approvals.adopted([spec], loop)
@@ -10889,10 +10276,250 @@ def test_approve_over_rest_records_the_text_and_minimizes_nothing_it_cannot_tell
         )
     )
     monkeypatch.setattr(approvals, "issue_node", lambda _n: earlier)
-    assert approvals.main(["approve", "spec", "1", "--by", "owner"]) == 0
+    assert approvals.main(["approve", "spec", "1"]) == 0
     assert github[0] == (
         "comment",
         1,
         f"Approved: spec\nBy: owner\nSpec: {TEXTED}\n{approvals.CHANGED['spec']}",
     )
     assert not any(call[0] == "minimize" for call in github)
+
+
+def test_prune_records_leaves_origin_no_record_of_a_pr_merged_or_closed_without_land(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#1869: a PR merged by a merge queue, Mergify or by hand, or closed unmerged, never reaches `land`'s
+    drop_records, so its `loop-gate/` records piled up on origin. `prune-records --head <sha>` (the sweep every land
+    ends with, or run by hand) deletes that head's tree's records at once (its record is
+    fresh, so only the closed head's name saves it), keeps a fresh record of an unopened tree and an open PR's
+    record, and with no head deletes the old record of no open PR."""
+    head = published_on_a_with(tmp_path, monkeypatch, approvals.post_status)
+    a, b, origin = tmp_path / "a", tmp_path / "b", tmp_path / "origin.git"
+    commits = {}
+    for name in ("unopened", "open"):
+        (a / "app.py").write_text(f"value = {name!r}\n")
+        git_in(a, "commit", "-qam", name)
+        commits[name] = git_in(a, "rev-parse", "HEAD").strip()
+        git_in(a, "push", "-q", "origin", f"HEAD:refs/heads/{name}")
+    git_in(b, "fetch", "-q", "origin")
+    kept = {
+        recorded_in_origin(b, commits["unopened"], approvals.now()),
+        recorded_in_origin(b, commits["open"], "2026-01-01T00:00:00Z"),
+    }
+    monkeypatch.setattr(approvals.github, "gh", open_prs(commits["open"]))
+    assert branch_of(head) in loop_gate_branches(origin)
+    assert approvals.main(["prune-records", "--head", head]) == 0
+    assert loop_gate_branches(origin) == kept
+    assert approvals.main(["prune-records"]) == 0  # the daily run: nothing old and unneeded is left
+    assert loop_gate_branches(origin) == kept
+
+
+def test_every_land_ends_with_the_record_sweep_and_a_failed_sweep_never_fails_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#1869: a land that handed its PR to a queue, or was refused, sweeps too: the merged named PR's head goes to
+    drop_records, an unmerged one's does not (its record is what the queue's check reads), a round a wait repeats
+    sweeps not at all, and a sweep that raises is one warning line with the land's own exit."""
+    swept: list[list[str]] = []
+    monkeypatch.setattr(approvals, "drop_records", lambda heads: swept.append(list(heads)))
+    state = {"1": "MERGED", "2": "OPEN"}
+    monkeypatch.setattr(approvals, "pull_status", lambda n: {"state": state[str(n)]})
+
+    def run(code: int, again: bool) -> Any:
+        def landing_run(*_a: Any, **_k: Any) -> tuple[int, bool]:
+            approvals.watched["pulls"] = [
+                {"number": 1, "headRefOid": "a" * 40},
+                {"number": 2, "headRefOid": "b" * 40},
+            ]
+            return code, again
+
+        return landing_run
+
+    monkeypatch.setattr(approvals, "landing_run", run(1, False))
+    assert approvals.landing(None) == (1, False)
+    assert swept == [["a" * 40]]
+    monkeypatch.setattr(approvals, "landing_run", run(3, True))
+    assert approvals.landing(None) == (3, True)
+    assert len(swept) == 1
+
+    def refused(_heads: list[str]) -> None:
+        raise OSError("proxy refuses deletes")
+
+    monkeypatch.setattr(approvals, "drop_records", refused)
+    monkeypatch.setattr(approvals, "landing_run", run(0, False))
+    assert approvals.landing(None) == (0, False)
+    assert "the record sweep after land failed: proxy refuses deletes" in capsys.readouterr().out
+
+
+def test_a_land_that_finds_its_pr_already_merged_sweeps_that_prs_records(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1869 F1: land_base and queue_landed read a PR merged by Mergify, a queue or by hand, and land_base leaves it out
+    of `named`, so `watched["pulls"]` never holds it; the real landing_run, not a stub, still hands its head to the
+    sweep for a named PR; the mixed land and bare `land`'s trail are the two tests below."""
+    swept: list[list[str]] = []
+    monkeypatch.setattr(approvals, "drop_records", lambda heads: swept.append(list(heads)))
+    merged = {"number": 42, "state": "MERGED", "headRefOid": "a" * 40}
+    monkeypatch.setattr(approvals, "pull_request", lambda _n: merged)
+    monkeypatch.setattr(approvals, "queue_landed", lambda _pull: None)
+    assert approvals.landing(42) == (0, False)
+    assert swept == [["a" * 40]]
+
+
+def test_land_base_with_a_merged_and_an_open_pr_collects_the_merged_ones_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1869 F3: `land <merged> <open>` leaves the merged PR out of `named`, but its head is collected for the sweep."""
+    pulls = {
+        1: {"number": 1, "state": "MERGED", "headRefOid": "a" * 40, "baseRefName": "main"},
+        2: {"number": 2, "state": "OPEN", "headRefOid": "b" * 40, "baseRefName": "main"},
+    }
+    monkeypatch.setattr(approvals, "pull_request", lambda n: pulls[n])
+    monkeypatch.setattr(approvals, "queue_landed", lambda _pull: None)
+    approvals.merged_heads.clear()
+    named, base, worst = approvals.land_base([1, 2])
+    assert [pull["number"] for pull in named or []] == [2]
+    assert (base, worst) == ("main", 0)
+    assert approvals.merged_heads == ["a" * 40]
+    approvals.merged_heads.clear()
+
+
+def test_bare_lands_queue_trail_collects_the_heads_of_the_prs_a_queue_merged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1869 F3: bare `land` reads the merged PRs into the base that still carry QUEUED through queue_trail; their
+    heads are collected for the sweep, a PR it reads as not merged is not."""
+
+    class Forge:
+        def merged_labelled(self, _base: str, _name: str) -> list[int]:
+            return [7, 8]
+
+    pulls = {
+        7: {"number": 7, "state": "MERGED", "headRefOid": "c" * 40},
+        8: {"number": 8, "state": "OPEN", "headRefOid": "d" * 40},
+    }
+    monkeypatch.setattr(approvals, "port", lambda _name: Forge())
+    monkeypatch.setattr(approvals, "pull_request", lambda n: pulls[n])
+    monkeypatch.setattr(approvals, "queue_landed", lambda _pull: None)
+    approvals.merged_heads.clear()
+    approvals.queue_trail("main")
+    assert approvals.merged_heads == ["c" * 40]
+    approvals.merged_heads.clear()
+
+
+def test_a_host_publishes_the_record_under_refs_loop_gate_and_makes_no_branch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2821 acceptance 1: a host's record lands at refs/loop/gate/<tree>-<key>, and no refs/heads/ ref is made for it."""
+    head = published_on_a_with(tmp_path, monkeypatch, approvals.post_status)
+    origin = tmp_path / "origin.git"
+    assert loop_gate_branches(origin) == {branch_of(head)}
+    assert git_in(origin, "for-each-ref", "--format=%(refname)", "refs/heads/").split() == [
+        "refs/heads/feature",
+        "refs/heads/main",
+    ]
+
+
+def record_on_branch(b: Path, commit: str, when: str) -> str:
+    """Push from clone `b` a record of `true` on `commit`'s tree as a loop-gate/ branch, as a cloud session does."""
+    held = approvals.tree_of(commit)
+    record = {"head": commit, "tree": held, "command": "true", "env": {}, "time": when}
+    ref = loop_branch_of(commit)
+    git_in(b, "push", "-q", "origin", f"{approvals.record_commit(record)}:{ref}")
+    return ref
+
+
+def test_the_sweep_deletes_stale_records_under_both_names_and_keeps_young_and_open_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#2821 acceptance 3 (the sweep of #2785 over both names): a record over a day old whose tree is no open PR's head
+    is deleted whether it is a refs/loop/gate/ ref or a loop-gate/ branch; a young one and an open PR's stay."""
+    head = published_on_a_with(tmp_path, monkeypatch, approvals.post_status)
+    a, b, origin = tmp_path / "a", tmp_path / "b", tmp_path / "origin.git"
+    commits = {}
+    for name in ("old-ref", "old-branch", "young-ref", "young-branch", "open-ref", "open-branch"):
+        (a / "app.py").write_text(f"value = {name!r}\n")
+        git_in(a, "commit", "-qam", name)
+        commits[name] = git_in(a, "rev-parse", "HEAD").strip()
+        git_in(a, "push", "-q", "origin", f"HEAD:refs/heads/{name}")
+    git_in(b, "fetch", "-q", "origin")
+    old, fresh = "2026-01-01T00:00:00Z", approvals.now()
+    kept = {
+        recorded_in_origin(b, commits["young-ref"], fresh),
+        record_on_branch(b, commits["young-branch"], fresh),
+        recorded_in_origin(b, commits["open-ref"], old),
+        record_on_branch(b, commits["open-branch"], old),
+    }
+    gone = {
+        recorded_in_origin(b, commits["old-ref"], old),
+        record_on_branch(b, commits["old-branch"], old),
+    }
+    monkeypatch.setattr(
+        approvals.github, "gh", open_prs(commits["open-ref"], commits["open-branch"])
+    )
+    capsys.readouterr()
+    approvals.drop_records([head])
+    left = loop_gate_branches(origin)
+    assert left == kept
+    assert not gone & left and branch_of(head) not in left
+    assert "refs/loop/gate/master" in git_in(
+        origin, "for-each-ref", "--format=%(refname)"
+    )  # an event stays
+
+
+def git_ref_names(repo: Path, *patterns: str) -> list[str]:
+    return git_in(repo, "for-each-ref", "--format=%(refname)", *patterns).split()
+
+
+def test_the_upgrade_sweep_moves_old_branches_and_deletes_only_finished_claude_branches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#2821 item 6: every loop-gate/ and loop-event/ branch moves to its refs/loop/ name; a claude/ branch that is no
+    open PR's head and whose PR is merged or closed is deleted; one with an open PR, or none, stays; and a land after
+    the sweep, which wrote its marker, does nothing."""
+    head = published_on_a_with(tmp_path, monkeypatch, approvals.post_status)
+    a, b, origin = tmp_path / "a", tmp_path / "b", tmp_path / "origin.git"
+    record = record_on_branch(b, head, "2026-01-01T00:00:00Z")
+    (a / "app.py").write_text("value = 'rerun'\n")
+    git_in(a, "commit", "-qam", "an open PR's head")
+    open_head = git_in(a, "rev-parse", "HEAD").strip()
+    git_in(a, "push", "-q", "origin", f"{open_head}:refs/heads/open-pr")
+    git_in(b, "fetch", "-q", "origin")
+    open_record = record_on_branch(b, open_head, "2026-01-01T00:00:00Z")  # as rerun.yml pushes one
+    git_in(a, "push", "-q", "origin", f"{head}:refs/heads/loop-event/lead/feat/x")
+    for name in ("claude/merged", "claude/closed", "claude/open", "claude/no-pr"):
+        git_in(a, "push", "-q", "origin", f"{head}:refs/heads/{name}")
+    git_in(a, "push", "-q", "origin", f"{head}:refs/heads/claude/loop-event/lead/feat/y")
+    monkeypatch.chdir(a)
+    asked: list[tuple[str, ...]] = []
+
+    def gh(*args: str) -> str:
+        asked.append(args)
+        if "state=open" in args[2]:  # open_heads: the open PR on the rerun record's head
+            return json.dumps({"head": {"sha": open_head, "ref": "open-pr"}}) + "\n"
+        pulls = [("closed", "claude/merged"), ("closed", "claude/closed"), ("open", "claude/open")]
+        return "".join(json.dumps({"state": s, "ref": r}) + "\n" for s, r in pulls)
+
+    monkeypatch.setattr(approvals.github, "gh", gh)
+    UPGRADE_SWEEP()
+    # F2: an open PR's record branch stays a branch, since the rerun check asks the forge who pushed that branch
+    assert git_ref_names(origin, "refs/heads/") == [
+        "refs/heads/claude/no-pr",
+        "refs/heads/claude/open",
+        "refs/heads/feature",
+        open_record,
+        "refs/heads/main",
+        "refs/heads/open-pr",
+    ]
+    kept_name = approvals.RECORD_REF.format(open_record.rsplit("/", 1)[1])
+    assert kept_name not in git_ref_names(origin, "refs/loop/")
+    moved = git_ref_names(origin, "refs/loop/")
+    assert approvals.RECORD_REF.format(record.rsplit("/", 1)[1]) in moved
+    assert {"refs/loop/lead/feat/x", "refs/loop/lead/feat/y", approvals.SWEPT} <= set(moved)
+    assert "1 claude/ branches kept" in capsys.readouterr().out
+    git_in(
+        a, "push", "-q", "origin", f"{head}:refs/heads/claude/merged"
+    )  # a new leftover: no marker-less sweep
+    asked.clear()
+    UPGRADE_SWEEP()
+    assert asked == [] and "refs/heads/claude/merged" in git_ref_names(origin, "refs/heads/")

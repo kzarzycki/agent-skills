@@ -32,8 +32,12 @@ def test_a_land_that_merges_posts_land_on_the_head_before_the_merge_call(
     head = lands["open"](7, {"7.txt": "7\n"})
     code, lines = lands["land"]()
     assert code == 0, lines
-    [(sha, context, description, state, merges_before)] = [p for p in posted if p[1] == "land"]
+    # the landing status first, then the one that names the record (#2310) once the merge went through
+    [(sha, context, description, state, merges_before), after] = [
+        p for p in posted if p[1] == "land"
+    ]
     assert (sha, context, state) == (head, "land", "success")
+    assert after[0] == head and after[2].startswith("Landed: ") and after[4] > merges_before
     assert re.search(r"nonce [0-9a-f]{16}$", description), description
     # the nonce is the one in the lock commit this land pushed
     nonce = description.rsplit(" ", 1)[-1]
@@ -45,8 +49,8 @@ def test_a_land_that_merges_posts_land_on_the_head_before_the_merge_call(
 def test_a_land_that_does_not_merge_posts_no_land_status(
     lands: dict[str, Any], posted: list[tuple[Any, ...]]
 ) -> None:
-    lands["open"](7, {"7.txt": "7\n", "red.txt": ""})
-    code, lines = lands["land"]()
+    lands["open"](7, {"7.txt": "7\n"}, reviews=())
+    code, lines = lands["land"]("7")
     assert code == 1, lines
     assert not any(call[:2] == ("pr", "merge") for call in lands["calls"])
     assert [p for p in posted if p[1] == "land"] == []

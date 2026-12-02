@@ -31,8 +31,13 @@ def test_the_check_task_runs_the_gates_ci_runs_in_its_order() -> None:
     ran = re.findall(r"^\s*run: (mise run \S+)$", workflow, re.MULTILINE)
 
     # CI runs the cheap checks on a PR or push, the tests on a Mergify batch's draft PR (#1821) and the full check
-    # on the nightly schedule
-    assert ran == ["mise run check-fast", "mise run test-batch", "mise run check"]
+    # on the nightly schedule, and the `lint` job's lint-only run comes first (#2687)
+    assert ran == [
+        "mise run lint-changed",
+        "mise run check-fast",
+        "mise run test-batch",
+        "mise run check",
+    ]
     assert tasks["check"]["run"][0] == "mise run vendor-engineering-check"
 
 
@@ -99,3 +104,19 @@ def test_advertised_package_gate_rejects_marketplace_mutation(
     assert "test_claude_marketplace_exposes_only_the_owned_engineering_package" in (
         result.stdout + result.stderr
     )
+
+
+def test_the_affected_tests_line_runs_the_selected_tests() -> None:
+    """#2232 row 1: the worker's recorded `Affected tests:` run proves the PR's tests, so the batch floor (#2178) may
+    drop them; a line naming check-fast alone proves lint only."""
+    line = re.search(
+        r"^Affected tests:[ \t]*(.+?)[ \t]*$",
+        (REPOSITORY / "docs" / "agents" / "loop.md").read_text(),
+        re.MULTILINE,
+    )
+    assert line and line[1] == "mise run check-affected"
+    tasks = tomllib.loads((REPOSITORY / "mise.toml").read_text())["tasks"]
+    assert tasks["check-affected"]["run"].splitlines() == [
+        "mise run check-fast",
+        "GATE_IN_QUEUE=1 CROSS_CHANGE_PR_HEAD=1 mise run test-batch",
+    ]

@@ -9,6 +9,9 @@ import test_omnigent_agent as base
 from test_omnigent_agent import no_model, no_sleep  # noqa: F401  (the fixtures apply here by name)
 
 oa = base.omnigent_agent
+WRITES_LEAD_EVENTS = (
+    True  # the module that tests the writer, against a bare origin of its own (conftest.py)
+)
 BRANCH = "loop/x"
 
 
@@ -72,7 +75,8 @@ def test_needs_owner_carries_the_whole_question(
     og = Workspace(clone, base.told("brief", 60), base.ending(line, 1))
     base.supervised(og, base.following(tmp_path), monkeypatch, 3, notify="cos", console=True)
     [post] = base.posted(og)
-    assert "[owner]" in post and text.strip() in post  # all 2,000 characters reach the owner
+    # no card is open, so the question is the manager's to act on (#2170); all 2,000 characters reach it
+    assert "[act]" in post and text.strip() in post
 
 
 def test_event_beats_cos_footer(clone: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -195,7 +199,7 @@ def test_a_later_hand_written_user_needed_does_not_carry_the_old_question(
     [post] = settled(
         clone, tmp_path, monkeypatch, "USER NEEDED: Approve the second step? Report: r.md"
     )
-    assert "[owner]" in post and "OLD-QUESTION-BODY" not in post
+    assert "[act]" in post and "OLD-QUESTION-BODY" not in post  # no card: the manager's (#2170)
 
 
 def test_a_later_hand_written_done_does_not_carry_the_old_question(
@@ -235,3 +239,18 @@ def test_only_the_followed_leads_own_branch_is_read(
         clone, tmp_path, monkeypatch, "USER NEEDED: Should the epic split into two? Report: r.md"
     )
     assert "OLD-QUESTION-BODY" not in post
+
+
+class Spawned(BaseException):
+    """A process start: a BaseException, so no reader's `except Exception` turns it into "unknown"."""
+
+
+def test_a_supervisor_test_reads_no_origin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """conftest.no_origin_reads reaches modules that never import it: a real read here hung CI to the 60 s timeout
+    (#2384). Any process start raises, so a reader that runs fails here even where origin is unreachable."""
+
+    def spawned(*args: object, **kwargs: object) -> None:
+        raise Spawned(args)
+
+    monkeypatch.setattr(subprocess, "Popen", spawned)
+    assert oa.read_loop_events() is None

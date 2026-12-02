@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import sys
 from pathlib import Path
@@ -58,12 +59,15 @@ def test_the_gatekeeper_is_found_in_its_sibling_package() -> None:
 
 
 def test_a_missing_skill_is_named(tmp_path: Path) -> None:
-    """Copied alone, loop.py says which skill to install instead of a traceback."""
+    """Copied with its `_installed.py`, loop.py says which skill to install instead of a traceback."""
     # deep enough that the resolver's search of a plugin cache two levels up stays inside this test's folder
     folder = tmp_path / "cache" / "pkg" / "skills" / "engineering-loop" / "scripts"
     folder.mkdir(parents=True)
     script = folder / "loop.py"
     script.write_text(loop.Path(loop.__file__).read_text())
+    (folder / "_installed.py").write_text(
+        (loop.Path(loop.__file__).parent / "_installed.py").read_text()
+    )
     import subprocess
 
     run = subprocess.run(
@@ -113,3 +117,47 @@ def test_the_loop_states_the_gatekeepers_default_cap() -> None:
     assert f"The cap is the gatekeeper's: {gk.cap(None)} passes by default" in skill.replace(
         "\n", " "
     )
+
+
+def test_brief_reads_the_cap_from_the_gatekeeper_policy_not_loop_md(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """When gatekeeper.md sets `loop.cap`, `brief` passes that Policy to `over_cap` even after replacing `loop` with loop.md."""
+    monkeypatch.chdir(tmp_path)
+    reviews = tuple(verdict_on("c" * 40, heading=f"Verifier (codex), pass {n}") for n in (1, 2))
+    pr = pull(body="Closes #12.\n", reviews=reviews)
+    policy = gk.Policy(gatekeeper_md("loop:\n  cap: 1\n"))
+    monkeypatch.setattr(gk, "pull_request", lambda _n: pr)
+    monkeypatch.setattr(gk, "policy_from", lambda _ref: contextlib.nullcontext())
+    monkeypatch.setattr(gk, "project", lambda: (None, policy))
+    monkeypatch.setattr(gk, "conflicted", lambda _pr, _ref, _head: [])
+    monkeypatch.setattr(gk, "merge_base", lambda _base, _head: BASE)
+    assert loop.main(["brief", "7"]) == 1
+    assert "pass 3 is past the cap (1)" in capsys.readouterr().out
+
+
+def test_repeat_counts_matches_origin_case_insensitively() -> None:
+    """`repeat_counts()` matches `Origin: prior F<n> not fixed` case-insensitively, as `gatekeeper.ORIGIN` does."""
+    pr = pull(body="Closes #12.\n")
+    pr["reviewThreads"] = {
+        "totalCount": 1,
+        "nodes": [
+            {
+                "isResolved": False,
+                "comments": {
+                    "nodes": [
+                        {"body": "**Verifier (codex), pass 1 · F1** (major): a gap\n\nit fails"},
+                        {
+                            "body": "**Verifier (codex), pass 2 · F1** (major): reworded\n\n"
+                            "still broken\nOrigin: Prior F1 not fixed\n"
+                        },
+                        {
+                            "body": "**Verifier (codex), pass 2 · F2** (major): also reworded\n\n"
+                            "still broken\norigin: prior f1 not fixed\n"
+                        },
+                    ]
+                },
+            }
+        ],
+    }
+    assert loop.repeat_counts(pr, 2) == {"F1": 2, "F2": 2}

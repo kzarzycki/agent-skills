@@ -12,8 +12,14 @@ from typing import Any
 # the same to the scripts the tests run as subprocesses (#1022).
 sys.dont_write_bytecode = True
 os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+# The pack's own tests run its scripts from this checkout, which the installed-copy resolver otherwise never
+# searches (#2485); tests/test_installed_pack.py unsets it to prove that.
+os.environ["AGENT_SKILLS_CHECKOUT"] = "1"
 
 import pytest
+
+from tools import test_env
+from tools.gh_trap import install_trap, without_trap
 
 # the gatekeeper's test harness, whose fixtures every package's tests run under, and the Omnigent driver's tests
 for package in (
@@ -31,6 +37,7 @@ from approvals_harness import (  # noqa: F401
     attached,
     board_risks,
     graphql_answers,
+    green_base,
     hub,
     merging,
     others_open,
@@ -38,7 +45,33 @@ from approvals_harness import (  # noqa: F401
     refs,
     repo_template,
     required,
+    reran,
+    session_fields,
 )
+
+# No test reaches GitHub through the real `gh` (tools/gh_trap.py, #2035); the trap folder this process made is removed
+# when its run ends, and an xdist worker reuses its controller's (inherited through GH_NO_GITHUB_TRAP)
+_made_trap: list[Path] = []
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    if made := install_trap(os.environ):
+        _made_trap.append(made)
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    for made in _made_trap:
+        shutil.rmtree(made, ignore_errors=True)
+
+
+@pytest.fixture(autouse=True)
+def _real_gh_for_live_agents(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `live_agent` test drives a real harness against the real forge: it gets PATH without the trap."""
+    trap = os.environ.get("GH_NO_GITHUB_TRAP")
+    if trap and request.node.get_closest_marker("live_agent"):
+        monkeypatch.setenv("PATH", without_trap(os.environ["PATH"], trap))
 
 
 @pytest.fixture
@@ -78,6 +111,16 @@ def no_origin(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
 def _no_wait_place(monkeypatch: pytest.MonkeyPatch) -> None:
     """A test that mocks the rerun's execv leaves the wait's place in the environment; the next land would resume it."""
     monkeypatch.delenv("LOOP_LAND_WAIT", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _not_where_it_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A test sees the same environment in the merge queue, a PR's CI, a cloud VM and a host: the runner's variables
+    are gone, and a test that needs one sets it. The queue's batch sets GITHUB_HEAD_REF to `mergify/merge-queue/...`,
+    which makes the test selector read its queue policy (tools/affected_tests.py, #2445, #2449). tools/test_env.py holds
+    the list; tests/test_env_reads.py fails on a variable product code reads that it does not name (#2455)."""
+    for var in test_env.RUNNER:
+        monkeypatch.delenv(var, raising=False)
 
 
 _Environ = type(os.environ)
@@ -232,19 +275,27 @@ def _no_loop_events_read(request: pytest.FixtureRequest, monkeypatch: pytest.Mon
         monkeypatch.setattr(module, "read_loop_events", lambda cwd=None: None)
 
 
+# The one module that runs land's `own-pr` start for real, against a fake script.
+STARTS_OWN_PR = {"test_approvals_own_prs"}
+
+
+@pytest.fixture(autouse=True)
+def _no_own_pr_start(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """land starts omnigent_agent.py `own-pr` for each PR it names (#2161): a test of land starts none."""
+    if request.module.__name__ in STARTS_OWN_PR:
+        return
+    from approvals_harness import approvals
+
+    monkeypatch.setattr(approvals, "own_prs", lambda pulls: None)
+
+
 @pytest.fixture(autouse=True)
 def _outside_omnigent(monkeypatch: pytest.MonkeyPatch) -> None:
     """Tests run as if outside an Omnigent session; one that needs a session sets it."""
     for var in (
-        "OMNIGENT_RUNNER_PRIMARY_SESSION_ID",
-        "OMNIGENT_SESSION_ID",
-        "OMNIGENT_TERMINAL_LAUNCH_SESSION_ID",
-        "LOOP_HEAVY_LOCK",
-        "OMNIGENT_PERMISSION_MODE",
-        # a cloud session's marker: land refuses there without a landing key, so tests run as a host's
-        "CLAUDE_CODE_REMOTE",
+        *test_env.SESSION,  # CLAUDE_CODE_REMOTE, a cloud session's marker: land refuses there without a landing key
         # the host's defaults for a child's model and effort
-        *(v for v in os.environ if v.startswith(("OMNIGENT_MODEL_", "OMNIGENT_EFFORT_"))),
+        *(v for v in os.environ if v.startswith(test_env.SESSION_PREFIXES)),
     ):
         monkeypatch.delenv(var, raising=False)
 
@@ -259,6 +310,7 @@ def _own_gate_slot(
     held by a gate running above this suite (#940)."""
     if request.module.__name__.startswith("test_approvals"):
         monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path_factory.mktemp("cache")))
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("config")))
         monkeypatch.delenv("LOOP_GATE_SLOT_HELD", raising=False)
         monkeypatch.setenv("GATE_SLOTS", "1")  # one slot, so a held slot 1 is a full host (#1138)
 
@@ -300,6 +352,15 @@ def _status_follows_the_pull(
     if module.__name__.startswith("test_approvals") and hasattr(module, "approvals"):
         approvals = module.approvals
         monkeypatch.setattr(approvals, "pull_status", lambda n: approvals.pull_request(n))
+
+
+@pytest.fixture(autouse=True)
+def _land_heads_recorded(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The local queue's land refuses a head with no pass record on origin (head_recorded, R6): its other tests have no
+    origin holding one, so every head reads recorded there. test_approvals_land_record.py runs the real read."""
+    module = request.module
+    if module.__name__ != "test_approvals_land_record" and hasattr(module, "approvals"):
+        monkeypatch.setattr(module.approvals, "head_recorded", lambda _pull: True)
 
 
 @pytest.fixture(autouse=True)

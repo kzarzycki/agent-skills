@@ -14,7 +14,6 @@ import re
 import subprocess
 from datetime import UTC, datetime, timedelta
 from itertools import count
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -62,7 +61,7 @@ def ccr(state: dict[str, Any], inner: Any) -> Any:
 
 @pytest.fixture
 def cloud_queue(queue: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """`queue` run in a cloud session: the cloud marker set, loop.md's `land` section with `where: cloud` and no
+    """`queue` run in a cloud session: the cloud marker set, loop.md's `land` section with `needs: [env:loop-work]` and no
     landing key, and GitHub behind the proxy (ccr), GraphQL refused from the run's start. A PR's queue state is
     REST's alone: its `timeline` events, its group's readonly ref (`readonly`, the group's commit, made at `made`
     with `suites` check suites) and the repo's `merge_group` runs (`group_runs`), read through the adapter's rest_queue,
@@ -74,7 +73,7 @@ def cloud_queue(queue: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[
     state.update(timeline={}, readonly={}, made={}, suites={}, group_runs=[], moved={}, methods=[])
     monkeypatch.setenv(approvals.CLOUD, "true")
     loop = state["work"] / "docs" / "agents" / "loop.md"
-    loop.write_text(add(loop.read_text(), "land", "where: cloud\n"))
+    loop.write_text(add(loop.read_text(), "land", "needs: [env:loop-work]\n"))
     monkeypatch.setattr(approvals.github, "_rest_only", True)
     monkeypatch.setattr(approvals.github, "required_checks", lambda _base: state["rules"])
 
@@ -365,7 +364,7 @@ def test_an_entry_whose_group_waited_for_checks_github_never_started_is_taken_ou
     assert cloud_queue["dequeued"] == [7] and cloud_queue["enqueued"] == [(7, head)] * 2
 
 
-def test_land_wait_on_the_rest_queue_enqueues_and_exits_with_no_poll_and_no_graphql(
+def test_land_on_the_rest_queue_enqueues_and_exits_with_no_poll_and_no_graphql(
     cloud_queue: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     head = cloud_queue["opened"](7)
@@ -377,7 +376,8 @@ def test_land_wait_on_the_rest_queue_enqueues_and_exits_with_no_poll_and_no_grap
         "sleep",
         lambda seconds: pytest.fail("polled the queue") if seconds >= 1 else real_sleep(seconds),
     )
-    code, lines = cloud_queue["land"]("7", "--wait")
+    # without --wait; `land --wait` waits on for the merge (test_land_wait_queue_budget.py)
+    code, lines = cloud_queue["land"]("7")
     assert code == 0, lines
     assert cloud_queue["enqueued"] == [(7, head)] and cloud_queue["graphql"] == []
 
@@ -423,19 +423,6 @@ def test_a_named_draft_is_marked_ready_through_the_draft_route_on_the_local_merg
     assert "PR #7 is ready now" in lines
     assert cloud_land["routes"] == [("POST", "ready_for_review", 7)]
     assert any(line.startswith("PR #7 landed in main as ") for line in lines), lines
-
-
-def test_a_cloud_eviction_from_the_local_merge_queue_turns_the_pr_back_to_draft(
-    cloud_land: dict[str, Any], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(approvals.github, "_rest_only", True)
-    monkeypatch.setattr(approvals.github, "gh", ccr(cloud_land, approvals.github.gh))
-    approvals.evict(cloud_land["pulls"][7], "main", "c" * 40, Path("missing.log"))
-    assert "PR #7 is red alone on main at " + "c" * 40 + ", twice: evicted" in (
-        capsys.readouterr().out.splitlines()
-    )
-    assert cloud_land["routes"] == [("POST", "convert_to_draft", 7)]
-    assert cloud_land["pulls"][7]["isDraft"]
 
 
 def test_rest_pull_reads_the_queue_state_from_the_timeline(cloud: Cloud) -> None:

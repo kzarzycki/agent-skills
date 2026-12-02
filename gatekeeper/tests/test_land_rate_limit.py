@@ -26,6 +26,9 @@ def refuse(stderr: str) -> subprocess.CalledProcessError:
 def poll_unstretched(monkeypatch: pytest.MonkeyPatch) -> None:
     """The quota read is a `gh` call: tests of the wait loop poll at POLL without it."""
     monkeypatch.setattr(approvals, "poll_seconds", lambda *_: approvals.POLL)
+    monkeypatch.setattr(
+        approvals, "project", lambda: (None, None)
+    )  # the wait's length is the default
 
 
 @pytest.fixture
@@ -295,7 +298,7 @@ def test_a_failed_quota_read_keeps_the_poll(monkeypatch: pytest.MonkeyPatch) -> 
     assert real_poll_seconds() == max(approvals.POLL, approvals.QUEUE_POLL)
 
 
-@pytest.mark.parametrize("site", ["batch", "merges", "base_branch", "settled_head"])
+@pytest.mark.parametrize("site", ["merges", "base_branch", "settled_head"])
 def test_a_status_only_read_asks_pull_status_not_the_whole_pull(site: str) -> None:
     """The conftest fake answers pull_status from pull_request, so no behaviour test tells the two apart; the
     function's own calls do (#1271)."""

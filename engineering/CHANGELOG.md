@@ -5,6 +5,159 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.21 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.20 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.19 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.18 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.17 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.16 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.15 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.14 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.13 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.12 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.11 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.10 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.9 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.8 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.7 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.6 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.5 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.4 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.3 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.2 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.1 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.0 - 2026-11-30
+
+- release: sync version numbers across all capability-pack packages in lockstep starting at `0.36.0` (the next clean minor above `engineering`'s `0.35.15`), so every release bumps all package manifests and internal sibling `ref:` pins together, folds untouched packages with a lockstep note, verifies the unified cut in `release-verify` and `release-check`, and tags every package in one push (#3156).
+
+## 0.35.15 - 2026-11-26
+
+- Tests: the hook commands fail open on a missing script, and one `apm install` across a hook move leaves Bash working (#2773).
+
+## 0.35.14 - 2026-11-26
+
+- engineering: `renovate/stable.json` and `renovate/next.json` are shareable Renovate presets (`github>kzarzycki/agent-skills//renovate/stable` or `//renovate/next`) holding the regex for the pack pin in `apm.yml`, so a project picks its release line with one `extends` line and a tag-format change reaches it through the preset; `next` also follows the `-next` tags, which have had the merge's test selection, not the full nightly suite (#2766).
+
+## 0.35.13 - 2026-11-26
+
+- engineering: each release ships `bump-from.yml` naming the oldest pin it can be bumped from in one PR and the release to stop at first, and the README says to bump in steps across a larger gap, since the loop's gate cannot judge a bump PR whose gate files are that much newer than the base's (#2709).
+
+## 0.35.12 - 2026-11-26
+
+- engineering: every PR push now checks that `changelog.d/` entries are named `<issue>.md`, with the rule the release cut uses, so a misnamed entry fails its PR instead of the next cut (#2713).
+
+## 0.35.11 - 2026-11-26
+
+This repo's loop settings join the rule set (#2232, part of #2143): gatekeeper.md states `select` (the selector's own code and the runner's config are build inputs, so such a change runs the whole suite) and `timeouts` (pytest's per-test limit and the qualify job's `timeout-minutes` read it; pyproject.toml holds no limit of its own).
+heavy-run hook: its docstring and refusal messages point to engineering-loop's "Where work runs" (renamed from "Where heavy steps run", #2469); the hook's behaviour and its `LOOP_HOST_RUN` escape are unchanged.
+- engineering: the deprecated forwarders (`orchestrating-agents`, `chief-of-staff`, `omnigent-telemetry`, `engineering-loop`) run the installed script, never a developer checkout of the pack: a checkout (a git tree holding the marketplace file) is searched only where `AGENT_SKILLS_CHECKOUT` is set, as the pack's own tests set it (#2485).
+- engineering: the loop says when the verifier's proof runs are skipped (a change that cannot alter the product) and what the skip never covers (instructions, anything a tool parses, the gate's policy, a gating CI job, a `high` or `critical` change); its review and verdict stay (#2492).
+- engineering: the pack's own CI finds its scripts in the checkout it runs in: a checkout counts when it is the `GITHUB_WORKSPACE` of the job running there, so main's push run, the nightly and the tag check run `nightly.py moved` again (#2560).
+- gatekeeper: `check merge` on an opt-out PR with no loop trail exits 1 and names the proofs it lacks, as `land` refuses the same PR (one rule, `outside`), instead of exiting 0 (#2576).
+- gatekeeper: `land` refuses up front, before any lock or step, a loop.md `pre_land` that the host's `~/.agents/host-commands` forbids, naming the rule and saying to run land from a cloud session or a host that can take it, instead of refusing midway (#2577).
+- engineering: a PreToolUse hook refuses a `git push` of a merge of the base into a PR branch that merges cleanly, since `land` merges the head onto main itself; `LOOP_MERGE_MAIN=<why>` bypasses it when `land` reported a conflict (#2602).
+- engineering: the heavy-run PreToolUse hook also refuses, in a cloud session too, a hand-written poll loop (a `while`/`until` loop with `sleep`, or a `sleep` of 30 s or more) and names the pack's `wait-for` helper (#2623).
+- tdd and the engineering loop's flaky-test rule say a timing test takes an injected clock and a real-time wait is bounded only by `timeouts.test`; nine tests drop wall-clock upper-bound assertions (#2641).
+- agent-hygiene names an `omnigent-supervise-*` systemd user unit that is not active or restarts in a loop, with its last log line, so a supervisor stuck in `Restart=always` no longer goes unseen (#2671).
+- The release workflow cuts a `-next` release after every merge-queue-tested merge to the default branch and promotes the newest covered one to stable when a green nightly has run the full suite; a tag check accepts a commit tagged only `-next`, and releases on request are replaced by this (#2678).
+- engineering-hooks: the pack's Claude Code hooks (`hooks/hooks-claude.json` and the guards it runs) move out of `engineering` into this package, whose `apm.yml` says `target: claude`, and `engineering` depends on it, so `engineering` installs on apm 0.36 and later into a project that targets both Claude and Codex (apm 0.36 sends every hook file to every target and refused with "Target 'codex' would newly activate: hooks/hooks-claude.json"). The hooks reach `.claude/` only and every skill still reaches both agents; apm 0.30.0 and 0.33.0 install it the same way, so the minimum apm stays 0.30.0. The deployed hook path moves from `.claude/hooks/engineering/hooks/` to `.claude/hooks/engineering-hooks/hooks/` on the next install (#2683).
+
+## 0.35.10 - 2026-11-25
+
+- agent-hygiene: once a day a round archives the Omnigent sessions idle over a day through `omnigent_agent.py sweep`, the DONE path's `finish_delivered`; it keeps running sessions, open cards, background work, managers and the keep list (`~/.config/agent-hygiene/keep`), holds a stale `omnigent.keep` label only while a reason stands, and puts the sessions the owner talked to on one multiSelect owner card it prints for the round to post (#1580).
+- engineering: the pack's PreToolUse hook on Bash gains `secret_env_guard.py` beside `heavy_run_guard.py` (in `hooks/hooks-claude.json`, and this repo's own `.claude/settings.json`): it refuses a command that prints the whole environment (`env`, `printenv`, `set`, `export -p`, `declare -p`, `/proc/<pid>/environ`, an interpreter one-liner printing `os.environ` or `process.env`) or a variable named like a secret (`*_TOKEN`, `*_KEY`, `*_SECRET`, `*AUTH*`, `*PASSWORD*`), since a session's transcript is stored by the agent server; it lets `env FOO=1 cmd`, `printenv HOME`, `${#NAME}` and output piped to `wc` or `sha256sum` through, and the refusal says how to check a variable by length and hash (#2359).
+- engineering: `secret_env_guard.py` closes more dump forms and stops refusing one-liners that only start with `set`, `export` or `env`: a `python3 -c` command string such as `set -e; make`, `export FOO=1; make` or `['env', 'FOO=1', 'ls']` passes, while a bare `env`/`set`/`export`, `-p`, or one followed by a pipe, redirect or `;` is still refused; it also refuses a bare `environ` after `from os import environ`, `os.environb`, `find -exec env`, a secret read one step through a variable (`x=` assigned from a secret variable, then echoed) and `curl -v`, `--verbose` or `--trace*` with a header that expands a secret variable (#2429).
+
+## 0.35.9 - 2026-11-24
+
+- `engineering/skills/engineering-loop/` no longer holds copies of the loop's role docs (`lead.md`, `worker.md`, `verifier.md`, `proof-run.md`, `coding-standards.md`, `issues.md`): they live only in the `loop` package's `loop/skills/engineering-loop/`, so a rule edit is made once. A start that named an old doc path by hand names `loop/skills/engineering-loop/<role>.md`, or `--role <role>`, which finds the installed file. The forwarding scripts in that folder stay until the release that drops engineering's dependencies on the split packages (#2232).
+- engineering-loop: `_installed.py` in engineering's forwarder folder says it only serves forwarders, so `tests/test_one_package_per_skill_name.py` passes again (#2364)
+
+## 0.35.8 - 2026-11-24
+
+- engineering-loop: lead.md's `claude` verifier route no longer asks for a `--model` other than the author's (#2297).
+
+## 0.35.7 - 2026-11-24
+
+- loop: lead.md says a lead holds a PR it must not land with `loop:hold` and a PR comment naming who holds it and why, and removes the label before landing; `loop:dequeued` is no hold (#2162).
+- loop: lead.md step 1 says a lead asks the owner its own questions on its own question card (`sys_ask_user_question`), acts only on an `answered` read, and ends `USER NEEDED` with the card open; a question that spans projects goes to the session that started it with no card; while the card is open the lead keeps working on its recommended answer, holding back only what is hard to undo or reaches outside the project (#2170).
+- loop: once the owner approves a spec, plan or merge on the lead's own card (`answered`), the lead records it with `approvals.py approve … --by owner` instead of asking the owner to add the label by hand (#2170).
+
+## 0.35.6 - 2026-11-23
+
+- agent-hygiene: a run reads each repo's closed and merged PRs once (`gh pr list --state closed`, GraphQL, newest 1000) and matches branch and detached-HEAD worktrees in memory, so its GitHub calls no longer grow with the worktree count (it was a call per branch worktree and a REST call per detached one) (#2081).
+
+## 0.35.5 - 2026-11-23
+
+- Carries gatekeeper 0.1.5: `loop.delegate_spec: false` keeps spec and plan approvals the owner's under `loop.delegate: all`, while the delegate's merge go still counts (#2018). Gatekeeper 0.1.5 is also the first tagged gatekeeper with #1872's behaviour change, which its 0.1.4 notes list but the `gatekeeper-v0.1.4` tag predates: on a base with no merge queue, `land` merges each landable PR on the verifier's record with no gate step, and `batch_queue` under `loop` and `land`'s `gate_on`, `cloud_gate_timeout_seconds` and `host_gate` now do nothing (see the upgrade note in gatekeeper's CHANGELOG) (#1872, #2026).
+
+## 0.35.4 - 2026-11-23
+
+- Releasing: one `Release` workflow run (`gh workflow run release.yml`) cuts every package with pending `changelog.d/` entries in one PR, lands it through the merge queue with no verifier, since `qualify` refuses a release PR whose tree isn't exactly the fold (`cli release-verify`), and pushes each package's tag on the squash commit. `cli cut-release` is the fold the workflow, the gate and a person all run, and `release-check` accepts a commit that releases several packages when each manifest it changes is tagged on it (#1861).
+
 ## 0.35.3 - 2026-11-23
 
 - release-check: the pre-tag smoke run in a private organization repository (#1270) is off unless `RELEASE_SMOKE_REPOSITORY` is set; without it `release-check` prints `smoke run: off (RELEASE_SMOKE_REPOSITORY unset)` and passes. Setting `RELEASE_SMOKE_REPOSITORY` and `RELEASE_SMOKE_WORKFLOW` turns it back on (#1855).

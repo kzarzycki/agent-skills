@@ -24,24 +24,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-
-def installed(skill: str) -> Path:
-    """The scripts folder of `skill`, which another package ships, found by the host's install layout: a sibling
-    skill folder (APM's one skills directory), a sibling plugin's (this repo, or a marketplace Claude Code loads in
-    place), else the newest version of a plugin in Claude Code's cache (`<marketplace>/<plugin>/<version>/`) that
-    no update has orphaned. Exits naming the skill to install when none holds it."""
-    # ponytail: three layouts, the ones APM and Claude Code use; a host with another adds its glob here.
-    own = Path(__file__).resolve().parents[1]
-    plugin = own.parent.parent
-    cached = plugin.parent.parent.glob(f"[!.]*/[!.]*/skills/{skill}")
-    for folder in [
-        own.parent / skill,
-        *sorted(plugin.parent.glob(f"[!.]*/skills/{skill}")),
-        *sorted(cached, key=lambda path: path.stat().st_mtime, reverse=True),
-    ]:
-        if (folder / "SKILL.md").is_file() and not (folder.parents[1] / ".orphaned_at").exists():
-            return folder / "scripts"
-    sys.exit(f"{Path(__file__).name} needs the `{skill}` skill: install the package that ships it")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _installed import installed
 
 
 def load(skill: str, name: str) -> ModuleType:
@@ -76,24 +60,76 @@ def fenced(text: str) -> list[str]:
     return [ticks, text.rstrip("\n"), ticks]
 
 
-def previous_findings(pull: dict[str, Any], number: int) -> list[str]:
-    """The findings pass `number` posted on the PR, each as its comment's text (`verdict` heads it `**Verifier (<family>),
-    pass <n> · <id>** (<severity>): <title>`), the ones on a file outside the diff from the review's body, as their
-    first line. Read from GitHub, so a verifier on any host gets them the way a host one does."""
-    mine = re.compile(rf"\**Verifier \([^)]*\), pass {number} · ")
-    found = [
-        note["body"].strip()
-        for thread in (pull.get("reviewThreads") or {}).get("nodes") or []
-        for note in (thread.get("comments") or {}).get("nodes") or []
-        if mine.match(note.get("body") or "")
+# a verifier pass's tool-call budget: past it the pass stops and reports what it checked (#2870). Passes seen ran 11-62
+# calls, most under 30; 40 leaves a full pass room and stops a pass that explores the tree on a resent ~100k context.
+TOOL_CALL_BUDGET = 40
+FILE_LIST_CAP = 120
+# lines of a PR body a verifier gains nothing from, since no criterion is about them
+NOISE = re.compile(r"^(?:Token estimate|Tokens spent):.*\n?", re.MULTILINE)
+
+
+def diff_summary(base: str, head: str) -> list[str]:
+    """The brief's diff lines: `git diff --stat` between the merge-base and the head and the changed files with their
+    status, so the verifier reads them from the brief instead of exploring the tree for them. The head is fetched
+    first when this clone lacks it; where git can't answer, one line says so."""
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", *args], capture_output=True, text=True, check=True
+        ).stdout.rstrip("\n")
+
+    try:
+        try:
+            git("cat-file", "-e", f"{head}^{{commit}}")
+        except subprocess.CalledProcessError:
+            git("fetch", "-q", "origin", head)
+        stat = git("diff", "--stat=100", base, head)
+        names = git("diff", "--name-status", base, head).splitlines()
+    except (subprocess.CalledProcessError, OSError):
+        return ["- Diff: not available here; run `git diff --stat <base> <head>`"]
+    shown = names[:FILE_LIST_CAP]
+    more = [f"  ...and {len(names) - FILE_LIST_CAP} more: run `git diff --name-status`"] * (
+        len(names) > FILE_LIST_CAP
+    )
+    return [
+        f"- Changed files ({len(names)}, status then path):",
+        *(f"  {line}" for line in shown),
+        *more,
+        "- Diff stat (base to head):",
+        *(f"  {line}" for line in stat.splitlines()[-FILE_LIST_CAP - 1 :]),
     ]
-    for review in (pull.get("reviews") or {}).get("nodes") or []:
-        found += [
-            line.strip()[2:]
-            for line in (review.get("body") or "").splitlines()
-            if line.startswith("- ") and mine.match(line[2:].strip())
+
+
+def repeat_counts(pull: dict[str, Any], last: int) -> dict[str, int]:
+    """How many passes have reported each finding of pass `last` (R4): a finding repeats one of the pass before it when
+    it says `Origin: prior <id> not fixed` for it or carries its title. Keyed by the finding's id in pass `last`."""
+    head = re.compile(r"\**Verifier \([^)]*\), pass \d+ · (\S+?)\*\*\s*\(\w+\):\s*(.+)")
+    outside = re.compile(r", at `[^`]+`, a file outside the diff$")
+    found = {
+        n: [
+            (m[1], outside.sub("", m[2].strip()).lower(), t)
+            for t in gatekeeper.previous_findings(pull, n)
+            if (m := head.match(t))
         ]
-    return found
+        for n in range(1, last + 1)
+    }
+
+    def count(n: int, title: str, text: str) -> int:
+        for other, earlier, before in found.get(n - 1, []):
+            if earlier == title or re.search(
+                rf"^Origin:[ \t]*prior {re.escape(other)} not fixed\b",
+                text,
+                re.MULTILINE | re.IGNORECASE,
+            ):
+                return 1 + count(n - 1, earlier, before)
+        return 1
+
+    return {name: count(last, title, text) for name, title, text in found.get(last, [])}
+
+
+def fid(text: str) -> str:
+    """The id (`F1`) a posted finding's comment heads itself with."""
+    return (re.match(r"\**Verifier \([^)]*\), pass \d+ · (\S+?)\*\*", text) or [None, ""])[1]
 
 
 def brief(
@@ -118,6 +154,7 @@ def brief(
     pull = gatekeeper.pull_request(pr)
     with gatekeeper.policy_from(pull["baseRefName"]):
         _, loop = gatekeeper.project()
+    policy = loop  # the cap's setting is the policy's, not loop.md's
     if isinstance(loop, gatekeeper.Policy):
         where = gatekeeper.toplevel() / gatekeeper.LOOP
         loop = gatekeeper.read(where) if where.exists() else None
@@ -141,6 +178,8 @@ def brief(
     if isinstance(reviewed, str):
         raise gatekeeper.Refused(f"PR #{pr} {reviewed}")
     number = max((n for _, n, _ in reviewed), default=0) + 1
+    if over := gatekeeper.over_cap(pull, number, policy):
+        raise gatekeeper.Refused(f"PR #{pr}: {over}")
     base = gatekeeper.merge_base(pull["baseRepository"]["defaultBranchRef"]["name"], head)
     issues = sorted(
         {issue["number"] for issue in pull["closingIssuesReferences"]["nodes"]}
@@ -174,6 +213,11 @@ def brief(
             f"- Worktree: first, in {far}, run `git fetch origin pull/{pr}/head` and"
             f" `git worktree add --detach {tree} {head}`, then run every command of this brief in {tree}"
         )
+    lines += diff_summary(base, head)
+    lines.append(
+        f"- Budget: {TOOL_CALL_BUDGET} tool calls. Read the changed files above, not the tree; at the budget stop,"
+        " write the report with what you checked and what you did not, and say so on a `Budget:` line"
+    )
     lines.append(f"- Report: {loop_dir / f'pr{pr}-v{number}.md'}")
     if reviewed:
         newest = next(commit for commit, n, _ in reversed(reviewed) if n == number - 1)
@@ -182,11 +226,28 @@ def brief(
             " and rerun its repros"
         )
         # the findings themselves, since the previous report stays on the lead's host and a cloud verifier can't read it
-        if prior := previous_findings(pull, number - 1):
+        if prior := gatekeeper.previous_findings(pull, number - 1):
+            repeats = repeat_counts(pull, number - 1)
             lines += [
                 f"- Previous findings, pass {number - 1}:",
-                *(f"  {n}. " + f.replace("\n", "\n     ") for n, f in enumerate(prior, 1)),
+                *(
+                    f"  {n}. "
+                    + f.replace("\n", "\n     ")
+                    + f"\n     Repeat count: {repeats.get(fid(f), 1)}"
+                    for n, f in enumerate(prior, 1)
+                ),
             ]
+            # R4: the same finding twice means the patches are not closing the class
+            if again := {name: n for name, n in repeats.items() if n >= 2}:
+                lines.append(
+                    "- Repeated findings: "
+                    + ", ".join(f"{name} (reported {n} times)" for name, n in again.items())
+                    + ". The fix needs one design note naming the class and the single mechanism that replaces the"
+                    " patches, or the lead's `Cap:` exit: review that note, not another patch"
+                )
+            # R2: a delta pass mutates the production change for each prior finding being closed, and these mutants
+            if mutants := gatekeeper.mutants_listed(prior):
+                lines.append(f"- Mutants to kill, pass {number - 1}: " + "; ".join(mutants))
         # a far verifier works in its worktree, but the last one saved its repros beside its report, in the clone's
         # tmp/loop/: each by its path there, from the copy wait brought home
         if far and (home := Path("tmp/loop") / f"pr{pr}-v{number - 1}.md").is_file():
@@ -211,7 +272,7 @@ def brief(
         *fenced(pull["title"] or ""),
         "",
         "PR body:",
-        *fenced(pull["body"] or ""),
+        *fenced(NOISE.sub("", pull["body"] or "")),
     ]
     if priorities is not None:
         lines += ["", "Priorities:", priorities.read_text().rstrip()]

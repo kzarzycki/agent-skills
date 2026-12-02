@@ -10,16 +10,16 @@ blocks a PR the owner wants landed anyway, or when writing the proof.
 - `approvals.py breakglass-proof <pr> --head <sha> --failed-run <id> [--rerun <id>] [--smoke <id>] [--earlier <id>...]`:
   any writer or agent posts the proof comment. It names run ids only. The owner's record pins its hash, so an edit voids
   the approval.
-- `approvals.py approve breakglass <pr> --head <full-sha> --by owner --reason <line> [--expires <ISO time>]`: the owner's
+- `approvals.py approve breakglass <pr> --head <full-sha> --reason <line> [--expires <ISO time>]`: an approver's
   word. It writes the `breakglass` commit status and an `Approved: breakglass` record (`By`, `Head`, `Proof`, `Expires`,
-  `Reason`). `--by delegate` is refused, and `loop.delegate: all` never covers it. `--withdraw` revokes it. A push moves
+  `Reason`). `--withdraw` revokes it. A push moves
   the head and voids it; the carry-over of a go (same tree, merge of base) does not apply.
 - `check merge`: where a required check is red or missing and the record is current, it prints
   `required check `qualify` red; break-glass approved by the owner on <sha>` and does not hold on that check. Every other
   proof (spec, verifier, a `risk:high` go) is still required. With no record its output is unchanged.
 
-The approval counts only when `loop.owner` (the policy) names the login that created the status and wrote the comment.
-Without `loop.owner` no login is the owner's, and every record is refused.
+The approval counts only when the account that created the status and wrote the comment is a person: the account running the
+gate or a writer, never a bot or an app. No policy key names who; an approval is a person's own act.
 
 ## What land verifies
 
@@ -34,12 +34,13 @@ its `completed_at`; all but the failing run's own must be of the workflow that p
 - **Classification**: each failed test against completed runs of the workflow on `main`'s recent heads and the PR's merge
   base, within `max_commits` of the head. It is `not caused by this change` when it also failed there, else `unexplained`,
   which refuses: only the change can explain it. The classification and the run links go in the proof comment.
-- **Re-run alone**: a green run on the exact head whose `selected` list holds every failed test (`gh workflow run` with
-  `tests` set, on the workflow that has that input). Not asked for `infra`.
+- **Re-run**: a green run on the exact head whose `selected` list holds every failed test (`gh workflow run` with
+  `tests` set to the failed ids, on the workflow that has that input). The run is `approvals.py rerun-tests` on them, the red
+  run's whole selection (R5), never the failed ids alone, since a test that fails only after others passes alone. Not asked for `infra`.
 - **Smoke**: a local-ci record for the head's tree whose command is `breakglass.smoke`, exit 0; or a green full Actions run on the head (`--smoke <run id>`).
 - **Full run**: a smoke or earlier run counts only if it ran the whole required check: of the workflow that produces it,
   started by a `pull_request`, `push` or `schedule`, never a `workflow_dispatch` (its `tests` input can empty or narrow it),
-  with a green job of each required check. Only the re-run alone is a dispatch.
+  with a green job of each required check. Only the re-run is a dispatch.
 - **Earlier green runs**: `breakglass.earlier_runs` green full runs of the workflow on recent heads that are ancestors of the head
   or of the base.
 
