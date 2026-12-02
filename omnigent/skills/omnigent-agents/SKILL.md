@@ -64,11 +64,25 @@ delivering a second. With `--wait`, a report left from the earlier turn does not
 end the wait: only one written after the send counts. A session whose runner Omnigent
 reaped (idle over an hour) is revived in place first (`retry_session`, operating-omnigent
 skill), keeping its conversation. Exit 4 means the revive failed or the answer did not
-land: start a fresh run whose brief carries the question and the answer.
+land: the line says which. An answer that did not land is sent again (`relay --unarchive <session>`
+resumes the session in place); only once that resume fails, start a fresh run whose brief carries
+the question and the answer.
+
+**A dead child is resumed, not replaced (#3360).** A child that died from a crash or a closed
+terminal (`last_task_error` code `required_terminal_exited`, its terminal exited, or its runner
+went away) still holds its context, its worktree and its half-done work, the cheapest way to
+finish. `run` and `wait` resume their own child once in place: a revive (`retry_session`) and one
+continue message, named on stderr, as they continue a stalled cloud child once. A failed revive or
+a second crash fails the run, and so does any other failure; the failure line names
+`relay --unarchive <session> <message>` with the session's id, the resume to take first (the run
+archived it). Every other line that finds a dead or archived child names that resume first, too: a
+fresh run is the fallback once the resume fails, and a fresh session is right on its own only for a
+failure before the first turn (a cloud setup failure), which holds nothing to resume.
 
 **Follow-ups** (a fix pass, a merge of the base) are a fresh run whose brief points at the earlier
 report: after an idle hour the cache is cold, so the report is cheaper than the old
-transcript. A `run` may reuse the report path: a report already there counts only once
+transcript. That is a new pass with a new brief, not a dead child: a child that died before its
+report is resumed (above). A `run` may reuse the report path: a report already there counts only once
 rewritten after the launch. `start` refuses one, since the `wait` after it has no launch
 time to compare.
 
@@ -229,7 +243,9 @@ round goes to it with `send --pr <n> --wait`, else to a fresh `run --pr` (Follow
 child that fails in setup, before its first turn (`cloud session setup failed` and no assistant
 message), `run` starts once more in a fresh session with the same brief, and one that stalls
 (`made no progress`, the bridge's `CLAUDE_CLOUD_STALL_TIMEOUT_S`) `wait` sends one continue
-message; each is named on stderr, and a second of either fails, naming both. `send --pr <n> --wait`
+message, and one that crashed (its terminal exited, its runner gone) `wait` revives in place and
+sends one continue message (A dead child is resumed); each is named on stderr, and a second of any
+fails, naming the first. `send --pr <n> --wait`
 reaches a worker still open (kept, or one whose turn ended without a report), wherever its
 workspace is, since the report is the file `wait` writes here (for a path on another host, `tmp/loop/<its name>`, as `wait --pr` writes it), and takes only a comment
 created after the report already there, so a turn that ends on the old comment's link, or on
