@@ -9943,7 +9943,7 @@ def cloud_routes(spec: str = "the spec", record_of: str | None = None) -> dict[s
                 for name in ("kind:enhancement", "area:web", "size:S", "approved:spec")
             ],
             "user": user("loop"),
-            "assignees": [user("octocat")],
+            "assignees": [user("loop")],  # the account running the loop; octocat approved the spec
         },
         "issues/1/comments?per_page=100": [
             rest_comment(record("spec", "owner", spec=approved_text))
