@@ -62,19 +62,23 @@ satisfies() {
 # with its seconds, and `FAILED: require <tool>` when it still doesn't resolve. The entries' format is the one
 # tests/test_skill_requires.py checks.
 setup_requires() {
-  local entry tool want s id
-  local -A need=()  # the highest minimum each tool is declared with, so a tool two skills name is handled once
-  local -a order=()
+  local entry tool want s id i
+  # bash 3.2 has no associative arrays: order[i] is a tool, need[i] the highest minimum it is declared with, so a tool
+  # two skills name is handled once
+  local -a order=() need=()
   cd "$1" 2>/dev/null || return 0
   for entry in $(sed -n 's/^  requires: "\(.*\)"$/\1/p' .claude/skills/*/SKILL.md .agents/skills/*/SKILL.md \
       */skills/*/SKILL.md 2>/dev/null | tr ' ' '\n' | sort -u); do
     tool=${entry%%>=*}; want=""; [ "$tool" = "$entry" ] || want=${entry#*>=}
-    if [ -z "${need[$tool]+x}" ]; then need[$tool]=$want; order+=("$tool")
-    elif [ -n "$want" ] && { [ -z "${need[$tool]}" ] || ! version_ok "${need[$tool]}" "$want"; }; then need[$tool]=$want
+    i=0
+    while [ "$i" -lt "${#order[@]}" ] && [ "${order[$i]}" != "$tool" ]; do i=$((i + 1)); done
+    if [ "$i" -ge "${#order[@]}" ]; then order[$i]=$tool; need[$i]=$want
+    elif [ -n "$want" ] && { [ -z "${need[$i]}" ] || ! version_ok "${need[$i]}" "$want"; }; then need[$i]=$want
     fi
   done
-  for tool in "${order[@]}"; do
-    want=${need[$tool]}; s=$(date +%s)
+  i=0
+  while [ "$i" -lt "${#order[@]}" ]; do
+    tool=${order[$i]}; want=${need[$i]}; i=$((i + 1)); s=$(date +%s)
     if satisfies "$tool" "$want"; then
       echo "require $tool: present, 0 s" >> "$log"; continue
     fi
