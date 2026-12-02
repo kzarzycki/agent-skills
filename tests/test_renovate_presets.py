@@ -1,4 +1,4 @@
-"""The shareable Renovate presets for the pack pin in apm.yml (#2766).
+"""The shareable Renovate presets for the pack pin in apm.yml (#2766), and `next`, the old name of `dev` (#3334).
 
 Renovate reads each regex with RE2 and fills `{{{group}}}` templates from the match groups; the
 test applies both to fixture `apm.yml` text and fixture tags the way a lookup does, and orders
@@ -21,13 +21,15 @@ TAGS = [
     "engineering-v0.35.14-next",
     "engineering-v0.35.14",
     "engineering-v0.36.0-next",
+    "engineering-v0.36.1-dev",
     "omnigent-v0.1.21-next",
+    "omnigent-v0.1.22-dev",
     "engineering-v0.35.12-rc1",
     "gatekeeper-v0.1.15",
     "gatekeeper-v0.1.16",
-    "loop-v0.1.9-next",
+    "loop-v0.1.9-dev",
     "loop-v0.1.10",
-    "engineering-hooks-v0.1.0-next",
+    "engineering-hooks-v0.1.0-dev",
 ]
 APM = """dependencies:
   apm:
@@ -65,7 +67,7 @@ def newest(line: str, package: str) -> str:
     return max(found, key=version) if found else None
 
 
-@pytest.mark.parametrize("line", ["stable", "next"])
+@pytest.mark.parametrize("line", ["stable", "dev"])
 def test_preset_extracts_the_pin(line):
     m = extract(line, "engineering-v0.35.5")
     assert m
@@ -85,7 +87,7 @@ PINS = [
 ]
 
 
-@pytest.mark.parametrize("line", ["stable", "next"])
+@pytest.mark.parametrize("line", ["stable", "dev"])
 @pytest.mark.parametrize(("package", "current"), PINS)
 def test_any_package_pin_is_extracted(line, package, current):
     m = extract(line, f"{package}-v{current}", package)
@@ -98,30 +100,37 @@ def test_any_package_pin_is_extracted(line, package, current):
     )
 
 
-def test_next_pin_of_a_package_with_only_next_tags():
-    assert extract("stable", "engineering-hooks-v0.1.0-next", "engineering-hooks") is None
-    m = extract("next", "engineering-hooks-v0.1.0-next", "engineering-hooks")
+def test_dev_pin_of_a_package_with_only_dev_tags():
+    assert extract("stable", "engineering-hooks-v0.1.0-dev", "engineering-hooks") is None
+    m = extract("dev", "engineering-hooks-v0.1.0-dev", "engineering-hooks")
     assert m["package"] == "engineering-hooks"
-    assert m["currentValue"] == "0.1.0-next"
+    assert m["currentValue"] == "0.1.0-dev"
 
 
 def test_package_newest_tags_per_line():
-    assert newest("stable", "gatekeeper") == newest("next", "gatekeeper") == "0.1.16"
+    assert newest("stable", "gatekeeper") == newest("dev", "gatekeeper") == "0.1.16"
     assert newest("stable", "loop") == "0.1.10"
-    assert newest("next", "loop") == "0.1.10"  # the stable release sorts above its own -next
-    assert newest("stable", "engineering-hooks") is None  # only a -next tag exists
-    assert newest("next", "engineering-hooks") == "0.1.0-next"
+    assert newest("dev", "loop") == "0.1.10"  # the stable release sorts above its own -dev
+    assert newest("stable", "engineering-hooks") is None  # only a -dev tag exists
+    assert newest("dev", "engineering-hooks") == "0.1.0-dev"
     assert (
-        newest("next", "engineering") == "0.36.0-next"
+        newest("dev", "engineering") == "0.36.1-dev"
     )  # engineering-hooks tags are not engineering's
 
 
-def test_stable_ignores_a_next_pin():
-    assert extract("stable", "engineering-v0.35.5-next") is None
+@pytest.mark.parametrize("suffix", ["-dev", "-next"])
+def test_stable_ignores_a_dev_or_next_pin(suffix):
+    assert extract("stable", f"engineering-v0.35.5{suffix}") is None
 
 
-def test_next_extracts_a_next_pin():
-    assert extract("next", "engineering-v0.35.5-next")["currentValue"] == "0.35.5-next"
+def test_dev_extracts_a_dev_pin():
+    assert extract("dev", "engineering-v0.35.5-dev")["currentValue"] == "0.35.5-dev"
+
+
+def test_dev_extracts_an_old_next_pin_and_moves_it_to_the_newest_dev_tag():
+    """#3334: a pin on a `-next` tag cut before `-dev` replaced it still matches, and the newest tag is a `-dev` one."""
+    assert extract("dev", "engineering-v0.36.0-next")["currentValue"] == "0.36.0-next"
+    assert version(newest("dev", "engineering")) > version("0.36.0-next")
 
 
 def test_stable_tags_only():
@@ -129,12 +138,12 @@ def test_stable_tags_only():
     pattern = py(
         manager("stable")["extractVersionTemplate"].replace("{{{package}}}", "engineering")
     )
-    assert not any(re.match(pattern, t) for t in TAGS if t.endswith("-next"))
+    assert not any(re.match(pattern, t) for t in TAGS if t.endswith(("-dev", "-next")))
 
 
-def test_next_picks_a_next_tag_over_an_older_stable_one():
-    assert newest("next", "engineering") == "0.36.0-next"
-    older = [t for t in TAGS if t != "engineering-v0.36.0-next"]
+def test_dev_picks_a_dev_tag_over_an_older_stable_one():
+    assert newest("dev", "engineering") == "0.36.1-dev"
+    older = [t for t in TAGS if t.startswith("engineering-v0.35")]
     assert (
         max(
             (t.split("-v")[1] for t in older if t.startswith("engineering-v") and "rc" not in t),
@@ -145,11 +154,19 @@ def test_next_picks_a_next_tag_over_an_older_stable_one():
 
 
 def test_a_package_ignores_other_packages_tags():
-    assert newest("next", "loop") == "0.1.10"
-    assert newest("next", "omnigent") == "0.1.21-next"
+    assert newest("dev", "loop") == "0.1.10"
+    assert newest("dev", "omnigent") == "0.1.22-dev"
 
 
-def test_next_lifts_the_unstable_filter():
-    rules = json.loads((ROOT / "next.json").read_text())["packageRules"]
+def test_dev_lifts_the_unstable_filter():
+    rules = json.loads((ROOT / "dev.json").read_text())["packageRules"]
     assert any(r.get("ignoreUnstable") is False for r in rules)
     assert "packageRules" not in json.loads((ROOT / "stable.json").read_text())
+
+
+def test_next_is_the_old_name_of_dev():
+    """#3334: a consumer that extends `renovate/next` gets the `dev` preset, unchanged."""
+    alias = json.loads((ROOT / "next.json").read_text())
+    assert alias["extends"] == ["github>kzarzycki/agent-skills//renovate/dev"]
+    assert set(alias) <= {"$schema", "description", "extends"}
+    assert "old name" in alias["description"]
