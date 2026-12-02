@@ -104,7 +104,10 @@ def prepare_consumer(
     if len(locked) != 1:
         raise ConsumerSyncError("root lock must contain exactly one engineering dependency")
     old = locked[0]
-    if _version(source_tag) <= _version(str(old.get("version", ""))):
+    # a `-next` lock may record version X.Y.Z (the manifest's) beside resolved_ref X.Y.Z-next: the ref says which
+    resolved_ref = str(old.get("resolved_ref", ""))
+    locked_version = resolved_ref if TAG.fullmatch(resolved_ref) else str(old.get("version", ""))
+    if _version(source_tag) <= _version(locked_version):
         raise ConsumerSyncError("consumer sync must move to a newer engineering SemVer")
     old_commit = old.get("resolved_commit")
     if not isinstance(old_commit, str) or not _is_ancestor(pack, old_commit, source_commit):

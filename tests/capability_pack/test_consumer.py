@@ -152,7 +152,11 @@ def test_a_next_tag_is_not_newer_than_the_stable_of_its_number(tmp_path, monkeyp
         prepare_consumer(repository, "engineering-v0.3.0-next", "2" * 40)
     # the stable of a number is newer than the pinned -next of it
     (repository / "apm.lock.yaml").write_text(
-        (repository / "apm.lock.yaml").read_text().replace("version: 0.3.0", "version: 0.3.0-next")
+        (repository / "apm.lock.yaml")
+        .read_text()
+        .replace("version: 0.3.0", "version: 0.3.0-next")
+        .replace("resolved_ref: engineering-v0.3.0", "resolved_ref: engineering-v0.3.0-next")
+        .replace("resolved_tag: engineering-v0.3.0", "resolved_tag: engineering-v0.3.0-next")
     )
     assert prepare_consumer(repository, "engineering-v0.3.0", "2" * 40) == "0.3.0"
 
@@ -200,3 +204,17 @@ def test_lock_identity_accepts_both_spellings_of_a_next_version() -> None:
         consumer._validate_lock_identity(
             {**dependency, "version": "0.3.1"}, "engineering-v0.3.0-next", "2" * 40
         )
+
+
+def test_a_pinned_next_whose_lock_records_the_plain_version_still_promotes_to_its_stable(
+    tmp_path, monkeypatch
+) -> None:
+    repository = _repository(tmp_path)
+    lock = yaml.safe_load((repository / "apm.lock.yaml").read_text())
+    lock["dependencies"][0].update(version="0.3.0", resolved_ref="engineering-v0.3.0-next")
+    (repository / "apm.lock.yaml").write_text(yaml.safe_dump(lock))
+    _git_outputs(monkeypatch)
+    monkeypatch.setattr(consumer, "_is_ancestor", lambda *_: True)
+    assert prepare_consumer(repository, "engineering-v0.3.0", "2" * 40) == "0.3.0"
+    with pytest.raises(ConsumerSyncError, match="newer"):
+        prepare_consumer(repository, "engineering-v0.3.0-next", "2" * 40)
