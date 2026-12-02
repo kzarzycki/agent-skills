@@ -1,7 +1,8 @@
 """The generated agent files match their `.apm` source, and settings.json wires each guard once (#2770).
 
-`apm install` regenerates `.claude/rules/project.md` and `AGENTS.md` from `.apm/instructions/`, so a line added
-only to a generated file is dropped by the next install and a session then commits the drift. It also appends a
+`apm install` regenerates `AGENTS.md` from `.apm/instructions/`, and the `CLAUDE.md` it writes imports it for Claude
+Code (apm 0.39 retired `.claude/rules/project.md` for that), so a line added only to a generated file is dropped by the
+next install and a session then commits the drift. It also appends a
 hook entry that does not equal one already in `.claude/settings.json`, which wired a guard twice.
 """
 
@@ -28,12 +29,13 @@ def test_generated_instruction_files_hold_every_line_of_their_apm_source() -> No
     source = "\n".join(
         ln for ln in source.splitlines() if not ln.startswith(("description:", "applyTo:"))
     )
-    for generated in (".claude/rules/project.md", "AGENTS.md"):
-        text = (REPOSITORY / generated).read_text()
-        lines = [ln for ln in _body(text).splitlines() if ln.strip()]
-        assert lines == [ln for ln in source.splitlines() if ln.strip()], (
-            f"{generated} differs from its .apm source (edit the source, run mise run agent-sync)"
-        )
+    lines = [ln for ln in _body((REPOSITORY / "AGENTS.md").read_text()).splitlines() if ln.strip()]
+    assert lines == [ln for ln in source.splitlines() if ln.strip()], (
+        "AGENTS.md differs from its .apm source (edit the source, run mise run agent-sync)"
+    )
+    assert "@AGENTS.md" in (REPOSITORY / "CLAUDE.md").read_text().splitlines(), (
+        "CLAUDE.md no longer imports AGENTS.md"
+    )
 
 
 def test_settings_wires_each_hook_command_once() -> None:

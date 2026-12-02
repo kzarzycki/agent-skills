@@ -19,7 +19,10 @@ with the last round:
 1. Run `~/.local/bin/agent-hygiene --hold-asks`. It clears, posts a low-disk warning, a
    stale pack and drift to the chief of staff as usual, and prints each question as an
    `ASK:` line instead of posting it.
-2. Settle the routine `ASK:` lines yourself (Settling what it kept). Leave the rest.
+2. Settle the routine `ASK:` lines yourself (Settling what it kept). Leave the rest. When it
+   printed a `CARD:` line (Idle sessions), post that JSON once as `sys_ask_user_question`'s input.
+   Every run until the next sweep prints the same card again (`~/.local/state/agent-hygiene/card`),
+   so it is never lost to a rerun; post it only when this conversation has not posted that card yet.
 3. When an `ASK:` line is left, run `~/.local/bin/agent-hygiene` once more: what you
    settled is gone, so it posts only the rest, each question once.
 4. Reply with the exit code of the last run and what changed since the last round:
@@ -48,6 +51,17 @@ A round outside a schedule (a low disk, a pty pool near its limit) is the same s
   the prune at that account's files (`Permission denied`): the round doesn't fail on it, and
   tells the chief of staff once, naming the cache folder and how to share or split it; it
   changes no ownership or permissions itself.
+- **Stragglers in the temp folders:** directories this user owns directly under `/var/tmp` and
+  `$TMPDIR` (default `/tmp`) that no process has open (or as cwd, or names) and nothing in
+  changed for more than 3 days (24 hours for scratch a test run made, by prefix: `agent-task-bin-`,
+  `project-template-test-`, `gate-slot-test-`, `agent-sync-home-`, `engineering-fixture-`,
+  `code-mode-check-`, `playwright-artifacts-`, `cloud-verifier-`, `terraform-task-bin-`, `tmp.`,
+  `TemporaryDirectory.`), each removed with its size reported. macOS's own `com.apple.*` folders are
+  skipped without a line. A directory a live
+  process holds, or one another user owns, is kept and named in the report; files and symlinks
+  there are left alone. Scratch homes and proof directories belong under `$TMPDIR`, made with
+  `T=$(mktemp -d)` and removed on exit (`trap 'rm -rf "$T"' EXIT`), never left under `/var/tmp`
+  (the OS cleans it after 30 days, if at all); the sweep removes the ones that were left.
 - **Worktrees** under `~/dev` whose branch has a merged PR on the GitHub origin (or,
   detached, whose HEAD is the head of a merged or closed PR), and the worktrees with no PR
   of their own inside one (a worker's or agent's), judged with that PR and removed first.
@@ -81,6 +95,10 @@ A round outside a schedule (a low disk, a pty pool near its limit) is the same s
   A kept worktree's log line names every path and reason that holds it.
 - **Environments:** `.venv` and `node_modules` beside their manifest, in a checkout under
   `~/dev` with no process in it and no change for 14 days (`--idle-days`).
+- **Looping supervisors:** `omnigent-supervise-*` systemd user units that are not active, or
+  restarted over 3 times and started within the last hour. `Restart=always` hides a unit that
+  exits at once, so its manager sees only silence. They go to the chief of staff with each
+  unit's state, restart count and last journal line, once per unit and state.
 - **Dead Omnigent terminals:** this user's `omnigent/terminals/program_status.py` wrappers
   with ppid 1 whose `--bridge-dir` directory no longer exists. They leak ptys (macOS has
   511 machine-wide; at the limit every new session fails at launch). The wrapper ignores
@@ -88,6 +106,31 @@ A round outside a schedule (a low disk, a pty pool near its limit) is the same s
   the zombies. A wrapper with no `--bridge-dir`, or whose directory exists, is left alone.
   The log shows ptys and zombies before and after, and `WARN` lines when zombies stay
   above 20 or ptys exceed 80% of the limit.
+
+- **Idle sessions**, at most once a day (`~/.local/state/agent-hygiene/swept`; the other
+  rounds of the day skip it): every unarchived Omnigent session idle (not updated) for over a
+  day is archived through `omnigent_agent.py sweep`, which finishes each with
+  `finish_delivered`, the function the `DONE` path uses, so a failed, cancelled or errored
+  session counts as finished. Each session is judged on its own, so archiving a parent never takes
+  a child that is kept, talked to or not idle. Kept: a running session,
+  one with an open question card, a pending prompt, background work or input pending, the chief
+  of staff and project managers (`omni.role` `cos`, `pm`), this session, a `start --keep`
+  session (`omni.keep`), a worker whose PR is open, and each session on the keep list. An
+  `omnigent.keep` label (set when a round needed the owner, cleared by nothing) keeps a session
+  only while its reason stands, an open card or one of the holds above; on its own it is stale
+  and holds nothing. A session the owner talked to directly (a message they typed, not a brief,
+  relay or post) is never archived by the sweep: they all go on one owner card, printed as a
+  `CARD:` line (`sys_ask_user_question` input): one multiSelect question listing them,
+  "Archive all" recommended, a "Keep" option per session for the exceptions. Whoever posts it
+  archives the others with `omnigent_agent.py reap <id>...` once the owner answers. Without the
+  omnigent-agents skill in the home skill install the sweep is skipped; a sweep that fails fails
+  the run, and the next round sweeps again. `--dry-run` says what it would archive.
+
+  **The keep list** is `~/.config/agent-hygiene/keep`, beside the hygiene state, not code: one
+  session id or exact session title per line, `#` starting a comment; an entry matches a whole id
+  or title, never a prefix. A keep list that is there but can't be read (a directory, no
+  permission) fails the sweep, which then archives nothing. A session on it is never
+  swept, however long it is idle; take the line out to let the sweep have it.
 
 If `lsof` or `ps` fails, nothing is removed and the run exits 1. Agent state (`~/.claude`,
 `~/.codex`, `~/.omnigent`), user files, simulator devices, VM and container images are
