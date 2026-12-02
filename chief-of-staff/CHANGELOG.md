@@ -8,6 +8,7 @@ them here.
 ## 0.36.30 - 2026-12-02
 
 - The pin updater moves a pin on a `-dev` tag, or on an old `-next` tag, to the newest tag of either suffix, so a `-next` pin follows the `-dev` tags that replace it (#3334).
+- No changes in this package; bumped in lockstep.
 
 ## 0.36.29 - 2026-12-02
 

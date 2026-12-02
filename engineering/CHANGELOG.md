@@ -9,6 +9,7 @@ them here.
 
 - release-check no longer runs or requires the private-repository smoke run, and `--skip-smoke` is gone (the tag check and the release workflow no longer pass it or run the smoke). The smoke run stays available on demand as `cli smoke-run <commit>`, which dispatches the workflow named by `RELEASE_SMOKE_REPOSITORY` and `RELEASE_SMOKE_WORKFLOW`, prints the run URL and result, and gates nothing (#1454).
 - The pack's dev release line is tagged `<package>-vX.Y.Z-dev` from this release on, replacing `-next`; the Renovate preset is `renovate/dev`, and `renovate/next` extends it. Every reader (the tag check, release-check, consumer sync, the pull bump, the promotion) accepts both suffixes, so existing `-next` pins keep moving (#3334).
+- agent-hygiene's temp sweep removes a test run's scratch under `$TMPDIR` (`agent-task-bin-`, `project-template-test-`, `gate-slot-test-`, `agent-sync-home-`, `engineering-fixture-`, `code-mode-check-`, `playwright-artifacts-`, `cloud-verifier-`, `terraform-task-bin-`, `tmp.`, `TemporaryDirectory.`) after 24 hours instead of 3 days, still keeping a directory a process has open, and skips macOS's `com.apple.*` folders without a FAIL line (#3418).
 
 ## 0.36.29 - 2026-12-02
 
