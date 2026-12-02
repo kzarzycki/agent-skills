@@ -34,15 +34,13 @@ the session record's ``created_at`` to the ``created_at`` of its first assistant
 only once it has its ``SATISFIED:`` line; ``send`` and ``wait`` take ``--verdict`` for that); exit 3 prints the
 path of a question the child wrote (``<report>.question``) instead of a report; exit 1 prints the
 reason and the child's last message (for a failed session, its ``last_task_error``, the resume
-command with its id, ``relay --unarchive <sid> <message>``, and its runner log)
-and writes ``FAILED: <code>: <message>`` to the report path, as a SIGTERM, SIGINT or SIGHUP does
+command and runner log) and writes ``FAILED: <code>: <message>`` to the report path, as a SIGTERM, SIGINT or SIGHUP does
 (exit 128 plus its number), when no report is there (the child's, or an earlier pass's); no reader takes that line as a report.
 A ``start`` whose launch fails or is stopped writes it the same way.
 A report already at the path is a pass before: only one written after the launch counts. It counts
 once final (``settled``): the child's turn has ended and the file is unchanged since, since a child
 can rewrite its report until then. The first turn that ends with neither gets one nudge to write
-it; a second fails. A child that crashed (its terminal exited, its runner gone) is resumed in place
-once, a revive and one continue message, never replaced by a fresh session (#3360). With ``--pr N`` (a worker in a cloud session, which can't write a host
+it; a second fails. With ``--pr N`` (a worker in a cloud session, which can't write a host
 file) the preamble, top-level or not, has the child post its report as a comment on PR N through
 REST and end its turn with the comment's URL, and tells it that its checkout is the branch of the
 workspace it started from and that a foreground command stops at 10 minutes; ``wait --pr N`` then writes that comment's body to the report path,
