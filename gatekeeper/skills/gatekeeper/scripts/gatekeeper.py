@@ -7808,7 +7808,7 @@ def wait_loop(pr: int | Sequence[int] | None, only: bool) -> int:
         atexit.register(reap, earlier)
     said, spoke, heard = "", 0.0, ""
     # rounds in a row whose state did not change: the poll backs off with each (poll_seconds)
-    quiet = 0
+    quiet, rounds = 0, 0
     github.wait_until = deadline  # a GitHub rate limit waits, inside the ceiling
     missed = 0  # network failures in a row, of landing() and of the lock poll
     while True:
@@ -7840,7 +7840,9 @@ def wait_loop(pr: int | Sequence[int] | None, only: bool) -> int:
             # a background command's log: each state once, not every 30 seconds, a held lock's age being no new
             # state; again every SLOT_SAY_SECONDS, so wait-for's stall check never reads a long wait as a hang
             state = re.sub(r"\d+ minutes? ago", "", out.getvalue())
+            fresh = rounds == 0 or state != said
             quiet = quiet + 1 if state == said else 0
+            rounds += 1
             if state != said or time.monotonic() - spoke >= SLOT_SAY_SECONDS:
                 print(out.getvalue(), end="", flush=True)
                 spoke = time.monotonic()
@@ -7877,7 +7879,7 @@ def wait_loop(pr: int | Sequence[int] | None, only: bool) -> int:
         # land is never asked of GitHub; a CI state that moved runs the round again after `nap`, and nothing moving
         # runs it again only after FULL. A land that names no PR
         # and holds no lock has nothing to probe, so its round runs again after `nap`
-        probe, asleep, beaten = Probe(), 0.0, 0.0
+        probe, asleep, beaten = Probe(fresh=fresh), 0.0, 0.0
         while time.monotonic() + POLL <= deadline:
             time.sleep(POLL)
             github.read_afresh()  # the next read is GitHub's, not this run's memory (#2016)
@@ -7930,7 +7932,7 @@ class Probe:
     starts from what the round read (the base's tip and each head as the PRs gave them, each head's checks read at
     once), so a move between the round and the first poll is still a move."""
 
-    def __init__(self) -> None:
+    def __init__(self, fresh: bool = True) -> None:
         self.lock = held_tip
         self.since = time.monotonic()  # when the held lock last moved
         self.base, self.required = watched["base"], set(watched["required"])
@@ -7950,12 +7952,20 @@ class Probe:
         self.watched_at = time.monotonic()
         self.idle = not self.lock and not self.heads
         self.stirred = False
+        self.ready = False
         if not self.lock and not self.queued:
             for head in filter(None, self.heads.values()):
                 try:
                     self.checks[head] = ci_state(head, self.required)
                 except subprocess.CalledProcessError:
                     pass  # the first poll reads it
+            self.ready = fresh and not self.deferred and self._all_green()
+
+    def _all_green(self) -> bool:
+        heads = [head for head in self.heads.values() if head]
+        return bool(heads) and all(
+            head in self.checks and ci_green(self.checks[head]) for head in heads
+        )
 
     def beat(self) -> None:
         """This land's place in the waiting order and each named PR's `waiting` event, as a round writes them, so a
@@ -7975,13 +7985,19 @@ class Probe:
     def moved(self) -> bool:
         """Whether landing() should run again now: the held lock moved past a heartbeat, or has not moved for STALE
         seconds; a PR a merge queue holds merged, closed, left the queue or was pushed to (queue_moved); for a wait on
-        CI, never: it sets `stirred` instead, which runs the round after its poll."""
+        CI, only when every watched head's required checks were already green when the wait began and stayed green on
+        the first poll (so a readied PR whose checks already passed does not wait for a change that never comes);
+        otherwise it sets `stirred`, which runs the round after its poll."""
         if self.lock:
             return self.lock_moved()
         if self.queued:
             return self.queue_moved()
-        self.stirred = self.ci_moved()
-        return False
+        if self.ci_moved():
+            if self.ready and self._all_green():
+                return True
+            self.stirred = True
+            return False
+        return self.ready
 
     def queue_moved(self) -> bool:
         """At most once per QUEUE_WATCH seconds, one queue_watch read of the PRs a merge queue holds (#2101): True once
@@ -8040,7 +8056,12 @@ class Probe:
             if not now:
                 continue
             state = ci_state(now, self.required)
-            if self.checks.setdefault(now, state) != state:
+            prev = self.checks.get(now)
+            self.checks[now] = state
+            if prev is None:
+                if not self.deferred and ci_green(state):
+                    return True
+            elif prev != state:
                 return True
         return False
 
@@ -8059,6 +8080,11 @@ def lock_free(ref: str, tip: str) -> bool:
     name = ref.removeprefix("refs/heads/")
     git("fetch", "-q", forge(), f"+{ref}:refs/remotes/{forge()}/{name}")
     return git("log", "-1", "--format=%s", tip).strip().startswith(FREE)
+
+
+def ci_green(state: tuple[tuple[str, str], ...]) -> bool:
+    """Whether every check in a ci_state() snapshot is green (not missing, pending, red, or a draft's skip)."""
+    return bool(state) and all(status.upper() in {"SUCCESS", "NEUTRAL"} for _, status in state)
 
 
 def ci_state(head: str, required: set[str]) -> tuple[tuple[str, str], ...]:
