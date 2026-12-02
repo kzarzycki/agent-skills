@@ -3,20 +3,25 @@
 # requires-python = ">=3.9"
 # dependencies = []
 # ///
-"""Acceptance checks (engineering-loop): run one spec's checks from a folder of executables.
+"""Acceptance checks (engineering-loop): run one spec's checks from its folder.
 
     uv run scripts/acceptance.py <issue>
     uv run scripts/acceptance.py --all
 
 The fallback for a project whose `docs/agents/loop.md` has no `Acceptance tests: <command>` line
-(SKILL.md, Acceptance checks). It runs every executable file in `acceptance/<issue>/` at the repo
-root (the top of the git checkout it is run in, else the current directory), in name order, each
-from the repo root with no input: a shell script, a SQL client call, an HTTP call, any language,
-since the runner reads only each file's exit code. A non-executable file (a fixture, a README) and
-a subfolder are not checks and are skipped. Each check's own output passes through, then one line:
+(SKILL.md, Acceptance checks). It runs the checks in `acceptance/<issue>/` at the repo root (the top
+of the git checkout it is run in, else the current directory), in name order, each from the repo
+root with no input: a shell script, a SQL client call, an HTTP call, any language, since the runner
+reads only each file's exit code. A `*.py` check runs as `uv run python <check>`, executable or not,
+so it imports the project's own packages rather than those of its shebang's python; any other
+executable file runs as itself. A file it does not run gets a `SKIP` line with the reason: a dotfile,
+`.md`, `.txt` and `.json` (docs) whatever their mode, since a Windows checkout reads every file as
+executable, and any other file without the exec bit (not executable), so a check committed without
+it is seen. A subfolder (fixtures) is not read. Each check's own output passes through, then one line:
 
     PASS acceptance/7/01-ok.sh (0.1s)
     FAIL acceptance/7/02-broken.sh (2.3s)
+    SKIP acceptance/7/README.md (docs)
 
 A check whose first lines say `# acceptance: live` needs a live environment (a cloud session, a server), and one that
 says `# acceptance: skip <issue link>` is known red with its issue linked; `--all` skips either with a
@@ -24,7 +29,7 @@ says `# acceptance: skip <issue link>` is known red with its issue linked; `--al
 
 A file that cannot be started (no shebang, say) is a FAIL with the reason. `--all` runs every
 `acceptance/*/` folder in issue order, for the nightly. The last line is the total:
-`TOTAL <n> checks, <p> passed, <k> skipped, <f> failed (<s>s)`: `<n>` is every check found, so the three parts add up
+`TOTAL <n> checks, <p> passed, <k> skipped, <f> failed (<s>s)`: `<n>` is every file found, so the three parts add up
 (a `skip` marker with no issue linked is not honoured: that check runs, after a `NOTE` line saying so).
 
 The budget: one spec's run should finish within 10 min and the `--all` run within 90 min, or the
@@ -34,7 +39,7 @@ signal to split a slow check or move it to the nightly, not a gate. A malformed 
 reported and the defaults apply.
 
 Exit codes: 0 every check passed; 1 a check failed; 2 nothing to run (the folder is missing or holds
-no executable file, or under `--all` no folder does, or one folder holds none and nothing failed),
+no check to run, or under `--all` no folder does, or one folder holds none and nothing failed),
 so "no checks" is never read as "passed"; a usage error also exits 2.
 """
 
@@ -88,12 +93,24 @@ def budget(root: Path) -> tuple[float, float]:
     return float(value.group(1)), float(value.group(2))
 
 
-def checks(folder: Path) -> list[Path]:
-    """Every executable regular file directly in `folder`, in name order."""
-    return sorted(
-        (p for p in folder.iterdir() if p.is_file() and os.access(p, os.X_OK)),
-        key=lambda p: p.name,
-    )
+DOCS = {".md", ".txt", ".json"}
+
+
+def unrun(path: Path) -> str | None:
+    """Why the runner does not run `path`, else None: a dotfile or docs whatever its mode, since a Windows checkout
+    reads every file as executable; a `*.py` check runs executable or not; any other file needs the exec bit."""
+    if path.name.startswith("."):
+        return "dotfile"
+    if path.suffix.lower() in DOCS:
+        return "docs"
+    if path.suffix.lower() == ".py" or os.access(path, os.X_OK):
+        return None
+    return "not executable"
+
+
+def files(folder: Path) -> list[Path]:
+    """Every regular file directly in `folder`, in name order."""
+    return sorted((p for p in folder.iterdir() if p.is_file()), key=lambda p: p.name)
 
 
 MARKER = re.compile(r"^#\s*acceptance:\s*(live|skip)\b[ \t]*(\S*)", re.IGNORECASE | re.MULTILINE)
@@ -137,9 +154,10 @@ def run(check: Path, root: Path) -> bool:
     sys.stdout.flush()
     started = time.monotonic()
     try:
-        code = subprocess.run(
-            [str(check)], cwd=root, stdin=subprocess.DEVNULL, check=False
-        ).returncode
+        command = (
+            ["uv", "run", "python", str(check)] if check.suffix.lower() == ".py" else [str(check)]
+        )
+        code = subprocess.run(command, cwd=root, stdin=subprocess.DEVNULL, check=False).returncode
         reason = "" if code == 0 else f", exit {code}"
     except OSError as error:
         code, reason = -1, f", not started: {error.strerror or error}"
@@ -150,7 +168,7 @@ def run(check: Path, root: Path) -> bool:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Run a spec's acceptance checks: every executable in acceptance/<issue>/."
+        description="Run a spec's acceptance checks: the files in acceptance/<issue>/."
     )
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("issue", nargs="?", help="the spec's issue number")
@@ -187,10 +205,17 @@ def main(argv: list[str] | None = None) -> int:
     passed = failed = skips = 0
     empty = []
     for folder in folders:
-        found = checks(folder)
+        found = []
+        for path in files(folder):
+            reason = unrun(path)
+            if reason:
+                print(f"SKIP {path.relative_to(root).as_posix()} ({reason})", flush=True)
+                skips += 1
+            else:
+                found.append(path)
         if not found:
             empty.append(folder)
-            print(f"NONE {folder.relative_to(root).as_posix()}/ (no executable file)", flush=True)
+            print(f"NONE {folder.relative_to(root).as_posix()}/ (no check to run)", flush=True)
         if args.all:
             for check in (c for c in found if skipped(c)):
                 print(f"SKIP {check.relative_to(root).as_posix()} ({skipped(check)})", flush=True)

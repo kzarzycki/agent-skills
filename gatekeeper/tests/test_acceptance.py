@@ -98,16 +98,69 @@ def test_a_missing_folder_exits_2(repo: Path) -> None:
     assert verdicts(result.stdout) == []
 
 
-def test_a_folder_of_only_non_executable_files_exits_2(repo: Path) -> None:
-    check(repo, "acceptance/7/README.md", "fixtures\n", executable=False)
+def test_a_folder_of_no_check_to_run_exits_2(repo: Path) -> None:
+    check(repo, "acceptance/7/README.md", FAILING)
     check(repo, "acceptance/7/ok.sh", PASSING, executable=False)
     check(repo, "acceptance/7/fixtures/data.sh", PASSING)
 
     result = acceptance(repo, "7")
 
     assert result.returncode == 2, result
-    assert "NONE acceptance/7/ (no executable file)" in result.stdout
+    assert "NONE acceptance/7/ (no check to run)" in result.stdout
     assert verdicts(result.stdout) == []
+
+
+def skips(out: str) -> list[str]:
+    return [line for line in out.splitlines() if line.startswith("SKIP ")]
+
+
+def test_every_file_not_run_gets_a_skip_line_with_its_reason(repo: Path) -> None:
+    """#3216: a check committed without its exec bit was skipped with no line, so `TOTAL` looked clean; and on a
+    checkout where every file reads as executable (Windows), docs, data and dotfiles ran as checks. Each of these
+    fails if it runs, so exit 0 says none did."""
+    check(repo, "acceptance/7/01-ok.sh", PASSING)
+    check(repo, "acceptance/7/02-no-bit.sh", FAILING, executable=False)
+    check(repo, "acceptance/7/README.md", FAILING)
+    check(repo, "acceptance/7/notes.TXT", FAILING)
+    check(repo, "acceptance/7/fixture.json", FAILING)
+    check(repo, "acceptance/7/.env.sh", FAILING)
+
+    result = acceptance(repo, "7")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert verdicts(result.stdout) == ["PASS acceptance/7/01-ok.sh"]
+    assert skips(result.stdout) == [
+        "SKIP acceptance/7/.env.sh (dotfile)",
+        "SKIP acceptance/7/02-no-bit.sh (not executable)",
+        "SKIP acceptance/7/README.md (docs)",
+        "SKIP acceptance/7/fixture.json (docs)",
+        "SKIP acceptance/7/notes.TXT (docs)",
+    ]
+    assert "TOTAL 6 checks, 1 passed, 5 skipped, 0 failed" in result.stdout
+
+
+@pytest.mark.parametrize("executable", [False, True])
+def test_a_py_check_runs_in_the_projects_environment_executable_or_not(
+    repo: Path, executable: bool
+) -> None:
+    """#3216: a `*.py` check runs as `uv run python <check>` from the repo root, so it imports the project's
+    packages: not through its shebang's PATH python, and not skipped for a missing exec bit."""
+    (repo / "pyproject.toml").write_text(
+        '[project]\nname = "fixture"\nversion = "0"\nrequires-python = ">=3.9"\ndependencies = []\n'
+        "[tool.uv]\npackage = false\n"
+    )
+    check(
+        repo,
+        "acceptance/7/env.py",
+        "#!/usr/bin/env python3\nimport sys\nfrom pathlib import Path\n"
+        'sys.exit(0 if Path(sys.prefix).resolve() == (Path.cwd() / ".venv").resolve() else 1)\n',
+        executable=executable,
+    )
+
+    result = acceptance(repo, "7")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert verdicts(result.stdout) == ["PASS acceptance/7/env.py"]
 
 
 def test_a_check_that_cannot_start_fails(repo: Path) -> None:
