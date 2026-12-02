@@ -63,7 +63,7 @@ ends``, it lands then), 5 while an approval prompt or a question holds it, 4 whe
 delivered (archived, a failed revive, neither pending nor in the history), 7 when the message was posted and
 a later read failed (delivered, unconfirmed: run it again, it posts no second copy), 8 when the
 session's host is offline (nothing sent, nothing kept: run it again once the host is back).
-``relay --unarchive`` unarchives an archived session first, so it resumes with its history; ``send`` does so for a session the
+``relay --unarchive`` unarchives an archived session first, so it resumes with its history, and with ``--registry`` puts back the registry line the archive kept (its own report path, #3333); ``send`` does so for a session the
 supervisor registry lists, and ``send --unarchive`` for one it does not. An open
 question card (``sys_ask_user_question``: elicitation id ``question_…``, not ``elicit_question_…``) holds
 nothing (``holds_input``): ``relay``, ``broadcast`` and ``watch`` treat the session as free and show
@@ -9498,6 +9498,7 @@ def finish_delivered(
         return f"{name}: kept (card open: {'; '.join(cards)})", False
     stuck = force and status in RUNNING and stuck_minutes(info, og.items(sid)) is not None
     if stuck or twin_stop:
+        keep_archived(registry, sid)
         arm_quietly(registry, sid)
         try:
             og.interrupt(sid)
@@ -9527,6 +9528,7 @@ def finish_delivered(
         return f"{name}: kept ({busy}){note}", False
     # ponytail: a supervisor that read the registry just before this drop can still post
     # `archived` once, and a finish that then fails leaves the session unfollowed; reap again.
+    keep_archived(registry, sid)
     arm_quietly(registry, sid)
     try:
         og.archive(sid)
@@ -10936,6 +10938,76 @@ def arm(
         return rest + ["\t".join([f"{sid}={report}", *map(str, files), *flag])]
 
     edit_registry(path, edit)
+
+
+def archived_path(registry: Path) -> Path:
+    """The side file beside ``registry`` that keeps the lines of sessions archived out of it (#3333)."""
+    return registry.with_name(registry.name + ".archived")
+
+
+def keep_archived(registry: Path | None, sid: str) -> None:
+    """Before ``sid`` leaves ``registry`` for an archive, keep its line in the side file, so ``relay --unarchive``
+    and ``send --unarchive`` (and the supervisor's re-follow) restore its own report path instead of a guessed one.
+    A failure is a warning: the archive goes ahead and the restore falls back to what it did before."""
+    if not registry:
+        return
+
+    def names(line: str) -> bool:
+        return line.partition("=")[0].strip() == sid and not line.lstrip().startswith("#")
+
+    try:
+        line = next((x for x in reversed(edit_registry(registry)) if names(x)), None)
+        if line:
+            entry(line)  # a malformed line is not worth keeping
+            edit_registry(
+                archived_path(registry), lambda ls: [x for x in ls if not names(x)] + [line]
+            )
+    except (Fail, OSError) as e:
+        print(
+            f"registry {registry}: {sid}'s line was not kept for an unarchive: {e}", file=sys.stderr
+        )
+
+
+def take_archived(registry: Path | None, sid: str) -> str | None:
+    """``sid``'s line kept by ``keep_archived``, removed from the side file; None when none was kept."""
+    if not registry or not archived_path(registry).exists():
+        return None
+    found: list[str] = []
+
+    def edit(lines: list[str]) -> list[str]:
+        for x in lines:
+            if x.partition("=")[0].strip() == sid and not x.lstrip().startswith("#"):
+                found[:] = [x]
+        return [x for x in lines if x.partition("=")[0].strip() != sid]
+
+    try:
+        edit_registry(archived_path(registry), edit)
+    except OSError:
+        return None
+    return found[0] if found else None
+
+
+def restore_archived(registry: Path | None, sid: str) -> bool:
+    """Put the line kept for an archived ``sid`` back in ``registry``, with its report path; a session the registry
+    lists again already keeps the line it has. True when a line was restored."""
+    if not registry or not (line := take_archived(registry, sid)):
+        return False
+    restored = False
+
+    def edit(lines: list[str]) -> list[str]:
+        nonlocal restored
+        if any(
+            x.partition("=")[0].strip() == sid and not x.lstrip().startswith("#") for x in lines
+        ):
+            return lines
+        restored = True
+        return [*lines, line]
+
+    try:
+        edit_registry(registry, edit)
+    except OSError as e:
+        print(f"registry {registry}: {sid} not restored: {e}", file=sys.stderr)
+    return restored
 
 
 def mark_direct(path: Path, sid: str, on: bool = True) -> bool:
@@ -14344,7 +14416,13 @@ def supervise_registry(
                 continue  # its launcher may not have written its registry line yet: a later poll adopts it (#2313)
             # ponytail: the lead's real report is unknown; follow reads none, and a path in its workspace costs nothing.
             # Upgrade: read it from the lead's brief (its preamble names the report path) if a followed lead ever owes one.
-            arm(registry, sid, Path(f"tmp/loop/{sid}.report.md"), followed=True)
+            if kept := take_archived(
+                registry, sid
+            ):  # archived out of a registry: its own report path (#3333)
+                _, kept_report, kept_briefs, *_ = entry(kept)
+                arm(registry, sid, kept_report, kept_briefs, followed=True)
+            else:
+                arm(registry, sid, Path(f"tmp/loop/{sid}.report.md"), followed=True)
             head = f"{sid} {row.get('title') or ''}".rstrip()
             say(
                 f"{head}: a lead on no registry, followed from now on",
@@ -15532,13 +15610,14 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             "ssh",
         ):
             p.add_argument("--timeout", type=float, default=3 * 3600, help="seconds (default 3h)")
-        if p.prog.split()[-1] in ("run", "start", "send", "wait", "reap", "direct"):
+        if p.prog.split()[-1] in ("run", "start", "send", "relay", "wait", "reap", "direct"):
             p.add_argument(
                 "--registry",
                 type=Path,
                 default=os.environ.get("OMNIGENT_SUPERVISE_REGISTRY") or None,
                 help="supervisor registry to arm with session=report, or for reap to drop each"
-                " finished session from (default: $OMNIGENT_SUPERVISE_REGISTRY)",
+                " finished session from, or for relay --unarchive to restore an archived"
+                " session's line to (default: $OMNIGENT_SUPERVISE_REGISTRY)",
             )
     args = ap.parse_args(argv)
     if stale := pack_behind(__file__):
@@ -15844,6 +15923,8 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     unarchive=args.unarchive,
                 )
             )
+            if args.unarchive and restore_archived(args.registry, args.session):
+                print(f"registry {args.registry}: restored {args.session}'s line", file=sys.stderr)
             return 0
         if args.cmd == "broadcast":
             text = text_or_file(args.message)[0]
@@ -16243,6 +16324,10 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 )
             except Undeleted as e:  # the answer landed: supervise it, then fail on the question
                 undeleted = e
+            if (
+                args.unarchive or listed
+            ):  # its kept line back (#3333); a send with a report then re-arms it
+                restore_archived(registry, args.session)
             # armed once the message is in the history: before it, the report or question of the
             # turn before reads as newer than the last instruction; never for --pr
             if not args.pr:
