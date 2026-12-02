@@ -6446,16 +6446,7 @@ def policy_ref(root: Path) -> str | None:
             ["git", "-C", str(root), *args], capture_output=True, text=True, check=False
         )
 
-    # origin/HEAD as the clone recorded it, else as origin says now
-    name = run("symbolic-ref", "-q", "--short", f"refs/remotes/{forge(root)}/HEAD").stdout.strip()
-    name = name.removeprefix(f"{forge(root)}/") or "".join(
-        re.findall(
-            r"^ref: refs/heads/(\S+)\tHEAD$",
-            run("ls-remote", "--symref", forge(root), "HEAD").stdout,
-            re.MULTILINE,
-        )[:1]
-    )
-    if not name:
+    if not (name := default_base(str(root))):
         raise Refused(
             f"{root} has no working tree and origin names no default branch, so there is no policy to read:"
             " run where the files are checked out"
@@ -6603,26 +6594,10 @@ def policy_base(root: str, base: str | None = None) -> tuple[str, str] | None:
     return (f"{forge(root)}/{base}", tip) if tip else None
 
 
-@functools.cache
 def default_base(root: str) -> str | None:
-    """The default branch of the checkout at `root`, as base_branch finds it (origin/HEAD, else what `origin` says its
-    HEAD is), None when neither answers. Once per run, since project() is read many times and asking origin is a
-    network call."""
-
-    def ask(*args: str) -> str:
-        done = subprocess.run(
-            ["git", "-C", root, *args], capture_output=True, text=True, check=False
-        )
-        return done.stdout.strip() if done.returncode == 0 else ""
-
-    if base := ask("symbolic-ref", "--short", f"refs/remotes/{forge(root)}/HEAD").removeprefix(
-        f"{forge(root)}/"
-    ):
-        return base
-    for line in ask("ls-remote", "--symref", forge(root), "HEAD").splitlines():
-        if line.startswith("ref: refs/heads/"):
-            return line.split("\t")[0].removeprefix("ref: refs/heads/")
-    return None
+    """The default branch of the checkout at `root`, as its forge's remote names it now, else as the clone recorded it
+    (loop_events.default_branch, which asks once per run); None when neither answers."""
+    return loop_events.default_branch(root, forge(root))
 
 
 @functools.cache
@@ -7239,7 +7214,11 @@ def unopened() -> dict[str, Any]:
     changed since it left origin's default branch, as a PR's would be at `check build`; when git can't tell, more files
     than it lists (paths() None), so a `paths` risk rule holds rather than reading as unmatched."""
     try:
-        base = git("rev-parse", "--abbrev-ref", f"{forge()}/HEAD").strip()
+        if not (name := loop_events.default_branch(None, forge(), git)):
+            raise subprocess.CalledProcessError(
+                1, ["git", "ls-remote", "--symref", forge(), "HEAD"]
+            )
+        base = f"{forge()}/{name}"
         # NUL-separated, since git quotes a non-ASCII name and a name may hold spaces
         # --no-renames: a moved file lists its old name too, since moving it out of a ruled path changes it
         found = git("diff", "--name-only", "--no-renames", "-z", f"{base}...HEAD").split("\0")[:-1]
@@ -14398,21 +14377,11 @@ def checkout_state() -> tuple[str, str]:
 
 
 def base_branch(pr: int | None) -> str | None:
-    """The branch `local-ci` diffs against: PR `pr`'s base, else the default branch (`origin/HEAD`, else what `origin`
-    says its HEAD is); None when neither answers."""
+    """The branch `local-ci` diffs against: PR `pr`'s base, else the default branch (loop_events.default_branch: what
+    the forge's remote says now, else the clone's recorded HEAD); None when neither answers."""
     if pr is not None:
         return str(pull_status(pr)["baseRefName"])
-    with contextlib.suppress(subprocess.CalledProcessError):
-        return (
-            git("symbolic-ref", "--short", f"refs/remotes/{forge()}/HEAD")
-            .strip()
-            .removeprefix(f"{forge()}/")
-        )
-    with contextlib.suppress(subprocess.CalledProcessError):
-        for line in git("ls-remote", "--symref", forge(), "HEAD").splitlines():
-            if line.startswith("ref: refs/heads/"):
-                return line.split("\t")[0].removeprefix("ref: refs/heads/")
-    return None
+    return loop_events.default_branch(None, forge(), git)
 
 
 DEEPEN_STEPS = 3
