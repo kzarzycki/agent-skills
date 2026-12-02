@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.21 - 2026-12-01
+
+- `check merge` no longer refuses a high-risk PR for a verdict whose heading names a lower tier (`mid`, `small`), and a pin bump's verdicts are no longer judged by the tag's own tier rule: per-risk models in `agents.yml` replace the tier word (#2979).
+
 ## 0.36.20 - 2026-12-01
 
 - No changes in this package; bumped in lockstep.
