@@ -63,6 +63,32 @@ def test_a_cloud_start_on_a_host_whose_row_says_2500_starts_at_1300_mb(
     assert omnigent_agent.main(host) == 1  # a host start there: 1300 under its row's 2500
 
 
+def test_a_bridge_host_s_row_sets_its_cloud_floor_and_others_keep_1200() -> None:
+    assert omnigent_agent.min_available_mb("bridge-kzarzycki", cloud=True) == 250
+    assert omnigent_agent.host_limits("bridge-kzarzycki", cloud=True)[0] == 250
+    assert omnigent_agent.min_available_mb("ip-172-26-1-174", cloud=True) == 1200
+    assert omnigent_agent.min_available_mb("bridge-kzarzycki") == omnigent_agent.MIN_AVAILABLE_MB
+
+
+def test_541_mb_passes_a_bridge_host_and_fails_another(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.undo()  # the real capacity check
+    monkeypatch.setattr(omnigent_agent, "available_mb", lambda: 541.0)
+    for host, ok in (("bridge-kzarzycki", True), ("laptop", False)):
+        floor = omnigent_agent.min_available_mb(host, cloud=True)
+        assert (541.0 >= floor) is ok
+        assert omnigent_agent.capacity(min_mb=floor, cpu=False)[0] is ok
+
+
+def test_the_variable_beats_a_host_row_s_cloud_floor(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OMNIGENT_CLOUD_MIN_AVAILABLE_MB", "600")
+    spec = importlib.util.spec_from_file_location("fresh_omnigent_agent", base.spec.origin)
+    assert spec and spec.loader
+    fresh = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fresh)
+    assert fresh.min_available_mb("bridge-kzarzycki", cloud=True) == 600
+    assert fresh.min_available_mb("other", cloud=True) == 600
+
+
 def test_capacity_cloud_judges_by_the_cloud_floor(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
