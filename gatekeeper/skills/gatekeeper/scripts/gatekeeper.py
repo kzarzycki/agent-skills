@@ -2910,19 +2910,22 @@ def approver(issue: dict[str, Any]) -> str | None:
 
 
 def others(issue: dict[str, Any]) -> str | None:
-    """A line when the issue is assigned to anyone but its spec's approver: an assignee is who the issue belongs to,
-    so the loop never builds someone else's. None when it is assigned to no one or to the approver alone."""
+    """A line when the issue is assigned to anyone but the account running the loop: an assignee is who the issue
+    belongs to, so the loop never builds someone else's, whoever approved its spec. None when it is assigned to no one
+    or to that account alone."""
     held = assignees(issue)
     if not held:
         return None
-    login = approver(issue)
+    login = viewer()
     if held <= {login}:
         return None
     who = ", ".join(f"@{name}" for name in sorted(held))
-    return (
-        f"#{issue['number']} is assigned to {who}, not to its approver {f'@{login}' if login else '(a person)'}"
-        " alone: someone else's issue is theirs, so the loop leaves it"
+    running = (
+        f"@{login}, the account running the loop, alone"
+        if login
+        else "the account running the loop (the forge names none)"
     )
+    return f"#{issue['number']} is assigned to {who}, not to {running}: someone else's issue is theirs, so the loop leaves it"
 
 
 def closed(pull: dict[str, Any], repo: str, loop: str | None) -> set[int]:

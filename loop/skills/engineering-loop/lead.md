@@ -59,7 +59,7 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
    question id in your report: it records their word and removes the label, so never ask
    them to add the label by hand. You never approve on your own judgment: an approval is a
    person's word or the owner's policy in gatekeeper.md. An issue
-   assigned to anyone but its approver is theirs: leave it (issues.md, Assignee). As soon as you take
+   assigned to anyone but the account you run as is theirs: leave it (issues.md, Assignee). As soon as you take
    an issue, before any PR exists, run `OMNIGENT_SESSION_LINK=<link> uv run <gatekeeper>/scripts/approvals.py claim <issue>`: it
    writes the `Assigned:` claim with its `Session:` line and the issue's `Session` field, so a reader sees which session
    has the issue from the start, not only once `check build` runs after the draft PR (a run with no session link writes
