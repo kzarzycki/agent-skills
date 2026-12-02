@@ -4226,12 +4226,10 @@ PLUGIN_NOTICE = re.compile(r"The [\w.:-]+ plugin sent a message:")
 
 
 def agent_posted(text: str) -> bool:
-    def opens(t: str) -> bool:
-        first = t.split("\n", 1)[0]
-        return t.startswith(POSTED) or bool(BRIEF.fullmatch(first) or PLUGIN_NOTICE.fullmatch(first))
-
+    # no unwrapped() pass: a `[Message from …]` first line opens with FROM_OPEN, already in POSTED
     text = text.strip()
-    return opens(text) or opens(unwrapped(text))
+    first = text.split("\n", 1)[0]
+    return text.startswith(POSTED) or bool(BRIEF.fullmatch(first) or PLUGIN_NOTICE.fullmatch(first))
 
 
 def owner_message(item: dict) -> bool:
