@@ -2873,7 +2873,10 @@ def test_send_exits_gone_naming_the_reply_when_the_revive_fails(tmp_path: Path) 
     og = FakeOmnigent()
     sid = og.create("claude", "t")
     reaped(og, {"queued": False, "recovered": False, "recovery": "no_runner"})
-    with pytest.raises(omnigent_agent.Gone, match='revive failed: .*"no_runner"'):
+    with pytest.raises(
+        omnigent_agent.Gone,
+        match='revive failed: .*"no_runner".*the resume in place failed, so start a fresh run',
+    ):
         omnigent_agent.send(og, sid, "use main", tmp_path / "r.md", 0)
     assert og.sessions[sid] == [{"type": "resource_event"}]
 
@@ -4943,10 +4946,17 @@ def test_a_child_killed_mid_run_leaves_a_failed_line_at_the_report_within_one_po
         monkeypatch.setattr(omnigent_agent.time, "sleep", polls.append)
 
     killed_mid_run(og, 4, kill)
+    # a lost runner is a crash, resumed in place once (#3360): here that revive fails
+    og.retry = lambda s: {"recovered": False, "recovery": "no_runner"}  # type: ignore[attr-defined]
     argv = ["run", "claude", "t", "b.md", "r.md", "--confirm-seconds", "0"]
     assert omnigent_agent.main(argv) == 1
-    assert (tmp_path / "r.md").read_text() == (
-        "FAILED: failed/runner_disconnected: session s0 ended (failed): runner lost\n"
+    assert (
+        (tmp_path / "r.md")
+        .read_text()
+        .startswith(
+            "FAILED: failed/runner_disconnected: session s0 crashed (runner lost) and its resume in"
+            " place failed: "
+        )
     )
     assert len(polls) <= 1
 
@@ -5248,6 +5258,127 @@ def test_wait_continues_a_stalled_child_once(
     capped(og, 2)
     with pytest.raises(omnigent_agent.Fail, match=f"(?s)session {sid} stalled .*boom"):
         omnigent_agent.wait(og, sid, tmp_path / "u.md")
+
+
+CRASH_CODE = "required_terminal_exited"
+
+
+def crashing(og: FakeOmnigent, looks: list[str], reply: dict | None = None) -> list[str]:
+    """``failing``, each ``crash`` look a failure with the terminal-exited code and no telling
+    message, and a ``retry_session`` answering ``reply`` (a revive); returns the revived ids."""
+    failing(og, {s: [] for s in og.sessions})
+    info, retried = og.info, []
+
+    def look(s: str) -> dict:
+        snap = info(s)
+        error = looks.pop(0) if len(looks) > 1 else looks[0]
+        if error == "running":
+            return {**snap, "status": "running"}
+        if error == "crash":
+            return {
+                **snap,
+                "status": "failed",
+                "last_task_error": {"code": CRASH_CODE, "message": "the session ended"},
+            }
+        return (
+            {**snap, "status": "failed", "last_task_error": {"message": error}} if error else snap
+        )
+
+    og.info = look  # type: ignore[method-assign]
+    og.retry = lambda s: (retried.append(s), reply or {"recovered": True})[1]  # type: ignore[attr-defined]
+    return retried
+
+
+def test_wait_resumes_a_crashed_child_in_place_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(omnigent_agent, "POLL_SECONDS", 0)
+    og = FakeOmnigent(reply="done")
+    sid, _ = omnigent_agent.start(og, "claude", "t", "do X", tmp_path / "r.md", None, 0)
+    # the crash, the revive's look, and after the continue one look still at the crash's end (no
+    # second crash: its new turn is to come), then the new turn's report
+    looks = ["crash", "crash", "crash", ""]
+    retried = crashing(og, looks)
+    look = og.info
+    og.info = lambda s: (  # type: ignore[method-assign]
+        (tmp_path / "r.md").write_text("ok") if looks == [""] else None,
+        look(s),
+    )[1]
+    assert omnigent_agent.wait(og, sid, tmp_path / "r.md") == str(tmp_path / "r.md")
+    assert retried == [sid]  # revived in place, the same session: no fresh one
+    assert len(og.sessions) == 1
+    assert og.posts == 2  # the brief and one continue
+    assert omnigent_agent.text_of(og.items(sid)[-2]) == omnigent_agent.CRASHED
+    assert f"session {sid} crashed (the session ended); resumed it in place" in (
+        capsys.readouterr().err
+    )
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "the agent's terminal exited (code 137)",
+        "runner went away",
+        "runner lost: heartbeat timed out",
+    ],
+)
+def test_a_crash_is_known_by_its_message_too(error: str) -> None:
+    assert omnigent_agent.recovery(error, []) == "crash"
+    assert omnigent_agent.recovery("the session ended", [], CRASH_CODE) == "crash"
+    assert omnigent_agent.recovery("claude exited: boom", []) is None
+
+
+def test_a_second_crash_fails_naming_the_resume_before_a_fresh_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(omnigent_agent, "POLL_SECONDS", 0)
+    og = FakeOmnigent(reply="done")
+    sid, _ = omnigent_agent.start(og, "claude", "t", "do X", tmp_path / "r.md", None, 0)
+    # the revive reads the crash once more; it crashes again once its new turn ran
+    retried = crashing(og, ["crash", "crash", "running", "crash"])
+    capped(og, 2)
+    with pytest.raises(omnigent_agent.Fail) as failed:
+        omnigent_agent.wait(og, sid, tmp_path / "r.md")
+    said = str(failed.value)
+    assert re.search(f"(?s)session {sid} crashed .*session {sid} ended \\(failed\\)", said)
+    resume = f"relay --unarchive {sid} <message>"
+    assert resume in said and said.index(resume) < said.index("fresh run")
+    assert retried == [sid] and og.posts == 2
+
+
+def test_a_failed_revive_of_a_crashed_child_fails_naming_the_resume_and_the_fresh_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(omnigent_agent, "POLL_SECONDS", 0)
+    og = FakeOmnigent(reply="done")
+    sid, _ = omnigent_agent.start(og, "claude", "t", "do X", tmp_path / "r.md", None, 0)
+    retried = crashing(og, ["crash"], {"recovered": False, "recovery": "no_runner"})
+    capped(og, 1)  # no continue goes to a session that did not come back
+    with pytest.raises(omnigent_agent.Fail) as failed:
+        omnigent_agent.wait(og, sid, tmp_path / "r.md")
+    said = str(failed.value)
+    assert f"session {sid} crashed (the session ended) and its resume in place failed" in said
+    assert '"no_runner"' in said
+    resume = f"relay --unarchive {sid} <message>"
+    assert resume in said and said.index(resume) < said.index("fresh run")
+    assert retried == [sid] and og.posts == 1
+
+
+def test_any_other_failure_names_the_resume_and_a_setup_failure_a_fresh_run(
+    tmp_path: Path,
+) -> None:
+    og = FakeOmnigent()
+    sid, _ = omnigent_agent.start(og, "claude", "t", "do X", tmp_path / "r.md", None, 0)
+    failing(og, {sid: ["claude exited: boom"]})
+    with pytest.raises(omnigent_agent.Fail, match=f"relay --unarchive {sid} <message>"):
+        omnigent_agent.wait(og, sid, tmp_path / "r.md")
+    og = FakeOmnigent()
+    sid, _ = omnigent_agent.start(og, "claude", "t", "do X", tmp_path / "s.md", None, 0)
+    failing(og, {sid: [SETUP_ERROR]})  # no relaunch: a setup failure fails at once
+    with pytest.raises(omnigent_agent.Fail) as failed:
+        omnigent_agent.wait(og, sid, tmp_path / "s.md")
+    assert "before its first turn, so it holds nothing to resume: a fresh run" in str(failed.value)
+    assert "relay --unarchive" not in str(failed.value)
 
 
 def test_wait_neither_retries_nor_continues_a_failure_after_the_first_turn_or_any_other(
@@ -7636,11 +7767,31 @@ def test_relay_to_an_archived_session_names_its_state_and_where_its_work_continu
     assert relay(og, sid, tmp_path, monkeypatch) == omnigent_agent.GONE
     err = capsys.readouterr().err
     assert f"session {sid} is archived (title '?', status idle; 1 background task(s)" in err
-    assert "its work continues in sub-agents s9: relay there" in err
+    assert "its work also continues in sub-agents s9: relay there" in err
     og.kids = []
     relay(og, sid, tmp_path, monkeypatch)
     assert "no sub-agent or successor session is recorded" in capsys.readouterr().err
     assert og.posts == 0
+
+
+def test_archived_note_names_the_resume_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    og = FakeOmnigent()
+    sid = og.create("claude", "worker")
+    og.archive(sid)
+    for kids in ([], ["s9"]):
+        og.kids = kids
+        note = omnigent_agent.archived_note(og, sid, og.info(sid))
+        resume = f"resume it in place with its history: `omnigent_agent.py relay --unarchive {sid} <message>`"
+        assert resume in note
+        assert note.index(resume) < note.index("relay there" if kids else "fresh run")
+    og.kids = []
+    assert relay(og, sid, tmp_path, monkeypatch) == omnigent_agent.GONE
+    err = capsys.readouterr().err
+    assert err.index(f"relay --unarchive {sid} <message>") < err.index(
+        "only if that resume fails, start a fresh run"
+    )
 
 
 def test_relay_unarchive_brings_an_archived_session_back_then_delivers(
@@ -8176,7 +8327,11 @@ def test_broadcast_relays_concurrently_one_line_each_and_exits_1_on_a_failure(
     ids = [a for s in [lost, *slow] for a in ("--include", s)]
     assert broadcast(og, tmp_path, monkeypatch, *ids, "--confirm-seconds", "0") == 1
     lines = {line.split()[0]: line for line in capsys.readouterr().out.splitlines()}
-    assert lines[lost].endswith("neither pending nor in history for 0s; start a fresh run instead")
+    assert lines[lost].endswith(
+        f"neither pending nor in history for 0s; send it again (`omnigent_agent.py relay --unarchive"
+        f" {lost} <message>` finds a copy before it posts, and resumes the session in place with"
+        " its history); start a fresh run only if that resume fails too"
+    )
     assert ": failed: session " in lines[lost]
     assert all(lines[s].endswith(": delivered") for s in slow)
 

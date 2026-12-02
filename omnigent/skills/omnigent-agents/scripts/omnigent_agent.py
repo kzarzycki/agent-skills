@@ -33,8 +33,8 @@ the session record's ``created_at`` to the ``created_at`` of its first assistant
 ``run`` is ``start`` then ``wait`` in one process: exit 0 prints the report path (a verifier's
 only once it has its ``SATISFIED:`` line; ``send`` and ``wait`` take ``--verdict`` for that); exit 3 prints the
 path of a question the child wrote (``<report>.question``) instead of a report; exit 1 prints the
-reason and the child's last message (for a failed session, its ``last_task_error`` and runner log)
-and writes ``FAILED: <code>: <message>`` to the report path, as a SIGTERM, SIGINT or SIGHUP does
+reason and the child's last message (for a failed session, its ``last_task_error``, the resume
+command and runner log) and writes ``FAILED: <code>: <message>`` to the report path, as a SIGTERM, SIGINT or SIGHUP does
 (exit 128 plus its number), when no report is there (the child's, or an earlier pass's); no reader takes that line as a report.
 A ``start`` whose launch fails or is stopped writes it the same way.
 A report already at the path is a pass before: only one written after the launch counts. It counts
@@ -423,7 +423,20 @@ STALLED = ("made no progress", "next message continues it")
 CONTINUE = (
     "Your session made no progress for a while and was stopped. Continue from where you left off."
 )
-# A continued session can still read failed, the stall's own end, until its new turn starts.
+# A crash: the child's terminal exited (a closed terminal, a crash on its host) or its runner went
+# away. The session holds its whole context and half-done work, so it is resumed in place, once:
+# revived (``revive``, the web UI's "Resume session") and sent CRASHED (#3360).
+CRASH_CODES = ("required_terminal_exited", "runner_disconnected")
+CRASHED_ERROR = re.compile(
+    r"\bterminal\b.{0,40}?\b(exited|closed|was closed|gone|died|killed)\b"
+    r"|\brunner (lost|is offline|disconnected|went away|gone|exited|crashed)",
+    re.IGNORECASE,
+)
+CRASHED = (
+    "Your session crashed (its terminal exited or its runner went away) and was resumed in place."
+    " Continue from where you left off."
+)
+# A continued session can still read failed, the stall's or crash's own end, until its new turn starts.
 CONTINUE_SECONDS = 120.0
 # The line after a revive, which can relaunch a session with its context dropped: it names the
 # brief files and the report. Like the resume line, no instruction; found by this fixed start.
@@ -3457,17 +3470,18 @@ def live_tasks(info: dict) -> list[dict]:
 
 
 def archived_note(og: Omnigent, sid: str, info: dict) -> str:
-    """Why a relay to archived session ``sid`` goes nowhere: its state and where its work
-    continues, the live sub-agents it left (Omnigent records no successor session)."""
+    """Why a relay to archived session ``sid`` goes nowhere: its state, the resume in place first
+    (``relay --unarchive`` with its id, #3360), then where else its work continues, the live
+    sub-agents it left (Omnigent records no successor session); a fresh run only after a failed resume."""
     try:
         kids = og.children(sid)
     except Fail:
         kids = []
     where = (
-        f"its work continues in sub-agents {', '.join(kids)}: relay there"
+        f"its work also continues in sub-agents {', '.join(kids)}: relay there"
         if kids
-        else "no sub-agent or successor session is recorded for it: start a fresh run, or"
-        " relay to the session that started it"
+        else "no sub-agent or successor session is recorded for it: only if that resume fails,"
+        " start a fresh run, or relay to the session that started it"
     )
     tasks = live_tasks(info)
     work = (
@@ -3477,7 +3491,8 @@ def archived_note(og: Omnigent, sid: str, info: dict) -> str:
     )
     return (
         f"session {sid} is archived (title {info.get('title') or '?'!r}, status"
-        f" {info.get('status') or '?'}{work}); {where}; `relay --unarchive` resumes it with its history"
+        f" {info.get('status') or '?'}{work}); resume it in place with its history:"
+        f" `omnigent_agent.py relay --unarchive {sid} <message>`; {where}"
     )
 
 
@@ -3845,7 +3860,13 @@ def send(
             " for it; send again once the host is back"
         )
     if not info.get("runner_online", True):
-        revive(og, sid)
+        try:
+            revive(og, sid)
+        except Gone as e:  # the resume in place itself failed: now a fresh run is the way (#3360)
+            raise Gone(
+                f"{e}; the resume in place failed, so start a fresh run (or relay to the session"
+                " that started it), or resume again once its host is back"
+            ) from e
 
     # A copy is the same text exactly (both harnesses store it verbatim): a different message that
     # merely contains it is a new one.
@@ -3919,10 +3940,12 @@ def send(
         elif time.monotonic() >= deadline:
             raise Gone(
                 f"session {sid}: message neither pending nor in history for {confirm_seconds:.0f}s;"
-                " start a fresh run instead"
+                f" send it again (`omnigent_agent.py relay --unarchive {sid} <message>` finds a"
+                " copy before it posts, and resumes the session in place with its history);"
+                " start a fresh run only if that resume fails too"
             )
         time.sleep(POLL_SECONDS)
-    if question:  # kept until the answer lands, for the fresh run
+    if question:  # kept until the answer lands, for a resend
         file_unlink(og, sid, question, far)
     return "delivered", posted
 
@@ -6924,10 +6947,13 @@ def wait(
     since only this wait writes it. A host child's report fails the wait while its workspace holds
     a tracked change missing from ``baseline`` (its ``tracked_changes`` at the start; without one,
     any), naming each path: the child left a mutation or an edit behind. A cloud child (``pr``) or
-    one on another host is not checked here, since its tree is not this one. A cloud child
-    recovers once from each failure that is no fault of its own (``recovery``): one that failed in setup goes to ``relaunch``, which briefs a fresh
-    session the same way (``run``'s; without it, it fails), and one that stalled gets one continue
-    message; a second of either fails, naming the first. An ``acp:claude-cloud`` child without
+    one on another host is not checked here, since its tree is not this one. A child
+    recovers once from each failure that is no fault of its own (``recovery``): a cloud one that failed in setup goes to ``relaunch``, which briefs a fresh
+    session the same way (``run``'s; without it, it fails), a cloud one that stalled gets one continue
+    message, and one that crashed (its terminal exited, its runner gone) is resumed in place, a
+    ``revive`` and one ``CRASHED`` message (#3360); a second of any fails, naming the first, and a
+    failed revive fails at once. Every failure line but a setup failure's names the resume,
+    ``relay --unarchive <sid> <message>``, before a fresh run (``resume_advice``). An ``acp:claude-cloud`` child without
     ``pr`` reports in its last message (``CLOUD_REPLIES``), since its files stay in its VM: a turn
     ending on a marked report (``cloud_reply``) has it written to ``report`` (on the session's
     host), one ending on a marked question has it written to ``<report>.question`` and raises
@@ -6944,7 +6970,8 @@ def wait(
     told: list[str] = []  # the background runs last named as what an idle cloud child waits on
     checked = 0.0  # when the idle cloud child was last checked in on (or first seen pending)
     recovered: dict[str, str] = {}  # what each recovery so far did, by its kind
-    continued: float | None = None  # when the stalled session was told to continue
+    continued: float | None = None  # when the stalled or crashed session was told to continue
+    resumed = ""  # the kind of that continue: ``stall`` or ``crash``
     ended: dict[str, float] = {}
     pane_ids: set[str] | None = (
         None  # the Error IDs an Antigravity pane showed when this wait attached
@@ -6989,14 +7016,15 @@ def wait(
             raise Asked(str(question))
         status = str(info.get("status"))
         error = (info.get("last_task_error") or {}).get("message") or ""
+        code = str((info.get("last_task_error") or {}).get("code") or "")
         if status in RUNNING or continued and time.monotonic() - continued >= CONTINUE_SECONDS:
             continued = None
         elif (
             continued
             and status == "failed"
-            and recovery(error, []) == "stall"  # another error is a new failure
+            and recovery(error, [], code) == resumed  # another error is a new failure
             and time.monotonic() < deadline
-        ):  # the stall's own end: its new turn is to come
+        ):  # the stall's or crash's own end: its new turn is to come
             time.sleep(POLL_SECONDS)
             continue
         items = og.items(sid)
@@ -7097,7 +7125,7 @@ def wait(
                                 route_name, failure[0], reset=failure[1], detail=snippet
                             )
                             break
-                kind = recovery(error, items)
+                kind = recovery(error, items, code)
                 if kind == "setup" and kind not in recovered and relaunch:
                     old, sid = sid, relaunch()
                     recovered[kind] = (
@@ -7112,12 +7140,37 @@ def wait(
                     recovered[kind] = (
                         f"session {sid} stalled ({error}); sent it one continue message"
                     )
-                    continued = time.monotonic()
+                    continued, resumed = time.monotonic(), kind
+                    print(recovered[kind], file=sys.stderr)
+                elif kind == "crash" and kind not in recovered:
+                    try:
+                        revive(og, sid)
+                    except Gone as e:
+                        raise Fail(
+                            "".join(f"{r}\n" for r in recovered.values())
+                            + f"session {sid} crashed ({error}) and its resume in place failed: {e}"
+                            f"\n{resume_advice(sid, 'once its host is back')}"
+                            f"\nrunner log: {runner_log(info)}\nlast message: {said}"
+                        ) from e
+                    send_to_confirm(og, sid, CRASHED)
+                    delivered(og, sid, CRASHED, 60.0)
+                    recovered[kind] = (
+                        f"session {sid} crashed ({error}); resumed it in place and sent it one"
+                        " continue message"
+                    )
+                    continued, resumed = time.monotonic(), kind
                     print(recovered[kind], file=sys.stderr)
                 else:
+                    # a session that failed before its first turn holds nothing to resume
+                    advice = (
+                        "it failed before its first turn, so it holds nothing to resume: a fresh run"
+                        if kind == "setup"
+                        else resume_advice(sid)
+                    )
                     raise Fail(
                         "".join(f"{r}\n" for r in recovered.values())
-                        + f"session {sid} ended (failed): {error}\nrunner log: {runner_log(info)}\nlast message: {said}"
+                        + f"session {sid} ended (failed): {error}\n{advice}"
+                        f"\nrunner log: {runner_log(info)}\nlast message: {said}"
                     )
                 idle_since = None
                 continue
@@ -7185,15 +7238,29 @@ def wait(
     return str(report)
 
 
-def recovery(error: str, items: list[dict]) -> str | None:
-    """Which failure of a cloud child's ``last_task_error`` is no fault of its own: ``setup``, its
-    bridge's bootstrap failing before the brief reached the cloud (no assistant message yet; one
-    after it may have written, so it is no setup failure), or ``stall``, the cloud session left
-    as it is past the bridge's stall limit, which the next message continues; else None."""
+def recovery(error: str, items: list[dict], code: str = "") -> str | None:
+    """Which failure of a child's ``last_task_error`` (its ``message``, and its ``code``) is no
+    fault of its own: ``setup``, a cloud bridge's bootstrap failing before the brief reached the
+    cloud (no assistant message yet; one after it may have written, so it is no setup failure),
+    ``stall``, the cloud session left as it is past the bridge's stall limit, which the next
+    message continues, or ``crash``, its terminal exited or its runner went away (``CRASH_CODES``,
+    ``CRASHED_ERROR``), which a revive resumes in place with its context; else None."""
     said = any(i.get("type") == "message" and i.get("role") == "assistant" for i in items)
     if SETUP_FAILED in error and not said:
         return "setup"
-    return "stall" if all(s in error for s in STALLED) else None
+    if all(s in error for s in STALLED):
+        return "stall"
+    return "crash" if code in CRASH_CODES or CRASHED_ERROR.search(error) else None
+
+
+def resume_advice(sid: str, when: str = "") -> str:
+    """What a lead does with dead child ``sid``: resume it in place, with its context and
+    half-done work, and only once that resume fails start a fresh run (#3360)."""
+    when = f" {when}" if when else ""
+    return (
+        f"resume it in place{when}: `omnigent_agent.py relay --unarchive {sid} <message>`"
+        " (it keeps its history and worktree); start a fresh run only if that resume fails"
+    )
 
 
 # A file a cloud worker's report names under tmp/loop/ rides in its comment as this marker line and a
