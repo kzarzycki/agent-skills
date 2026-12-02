@@ -89,8 +89,8 @@ owner's current record and `approved:spec`, unless gatekeeper.md's `spec.auto` c
 (`label_names`): a category is `kind:<name>`, a component `area:<name>`, whether the tracker file names it bare or in
 full.
 `check build` with a PR also runs `check merge`'s keyword check (below), where the lead hands the PR over, so a wrong
-keyword is fixed before the PR reaches the landing queue. `check build` also refuses an issue assigned to anyone but its approver (the person who last added `approved:spec`,
-or for a spec the policy approves the account running this), since an assignee says whose the issue is; and, with a
+keyword is fixed before the PR reaches the landing queue. `check build` also refuses an issue assigned to anyone but the account running it, whoever approved the spec, since
+an assignee says whose the issue is; and, with a
 PR, an issue another open PR closes too (a closing keyword, or `Implements` under a `signoff` rule), naming that PR
 and its branch, since each build runs its own verifier, gate and queue. When every build proof holds, it assigns each issue no one holds to its approver, comments a record that the loop did, and gives
 the PR its issues' assignees, reporting a refusal and carrying on. A flow that releases the claim (the loop's `release`) removes an assignee that record names,
