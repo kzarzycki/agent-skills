@@ -12,7 +12,7 @@ APM is the project installer. Add one dependency to the consuming repository:
 dependencies:
   apm:
     - git: kzarzycki/agent-skills/engineering
-      ref: ^0.35.15
+      ref: ^0.36.25
 ```
 
 Then run:
@@ -118,6 +118,21 @@ A bump can break every loop step while the repo's own `mise run check` stays gre
 - **The bump branch.** Push a bump to `claude/ready-pack-bump-<tag>` (a cloud session may push only `claude/ready-*` branches), and name that prefix in the policy's `bot.pack-bump` section: `branch: claude/ready-pack-bump-`, with `paths` for `apm.yml`, the lock and the generated agent files. The gatekeeper then needs no verifier review and no spec approval for a bump whose `apm.yml` changes only the engineering dependency's `ref:` line, to a release (a version, a range of one or the `engineering-v` tag, never a branch or a commit), whoever's cloud worker committed it. The policy change lands on the base before the bump, as the policy migration above does.
 - **The gate step.** `uv run --python '>=3.11' .agents/skills/engineering-loop/scripts/approvals.py check setup` (no PR, no GitHub) reads the policy as the loop does and scans the repo's mise config and workflows for the two mistakes above. Put it in the repo's `check` task, so the next bump fails its own gate, not every loop step.
 
+- **Pull the bump, per consumer.** Instead of a lead session, a repository can call this repository's reusable [bump-pack.yml](https://github.com/kzarzycki/agent-skills/blob/main/.github/workflows/bump-pack.yml) on a schedule. The consumer owns its schedule, token, PR and merge; this repository knows no consumer and needs no App, secret or variable of its own. The caller:
+
+  ```yaml
+  name: Pack bump
+  on:
+    schedule: [{cron: "*/15 * * * *"}]   # dev stream; use "17 3 * * *" for stable
+    workflow_dispatch:
+  permissions: {contents: write, pull-requests: write}
+  jobs:
+    bump:
+      uses: kzarzycki/agent-skills/.github/workflows/bump-pack.yml@<pinned release tag or sha>
+      with: {stream: dev}                # or: stable
+  ```
+
+  Two streams: `stable` follows `engineering-vX.Y.Z` releases only; `dev` also follows `engineering-vX.Y.Z-next` (a `-next` counts as newer than the pin only until the stable of the same number exists, and sorts below it). A tick first reads the pin from the default branch's `apm.yml` and lists the pack's tags with `git ls-remote`: that is a git-protocol call, about two seconds, and spends no GitHub API quota, so a tick with nothing new checks out and installs nothing. For a newer tag it runs `prepare-consumer` and `agent-sync --refresh`, commits the candidate, replays it with `agent-sync --frozen` and the Codex inventory assertion (any failure pushes no branch; the next tick retries), then opens one **ready** PR `chore: adopt <tag>` on `claude/ready-pack-bump-<tag>` and closes every older open `claude/ready-pack-bump-*` PR with "superseded by #<n>" and deletes its branch. A bump branch that already exists on the consumer counts as an open bump: delete it to have the tick open that tag again. The repository needs the `agent-sync` mise task, "Allow GitHub Actions to create and approve pull requests" and, to merge unattended, "Allow auto-merge". A PR opened with `GITHUB_TOKEN` starts no checks of its own and a bump that changes workflow files needs a token with workflow write: pass one as the caller's `secrets: {token: ${{ secrets.<name> }}}` and the workflow uses it for the clone, the push and the PR.
 - **Bump in steps across a big gap.** The loop judges a bump PR with the base's own gate, and a PR's own copy of the gate is refused, so a bump from a pin whose gate cannot read the new release's files (a different check record, the policy moved between files) cannot land: seen from 0.24 to 0.35, where the old gatekeeper refused, the base's `approvals.py` did not read the new check record and local-ci read the settings from a file that had moved. Each release ships [bump-from.yml](bump-from.yml): `oldest`, the oldest pin it can be bumped from in one PR, and `via`, the release to stop at first. The pin updater reads it at the new tag and, for an older pin, moves nothing and says which release to bump to and land first. Do the same by hand when you bump without the updater.
 
 ## Install from the Claude marketplace
@@ -198,8 +213,9 @@ schedule. No schedule is configured yet. Each run:
 - A reviewer with a fresh context checks every port before anything lands.
 - It merges its own PR once the required `qualify` check passes and, when a shipped
   skill changed, tags `engineering-vX.Y.Z`. The tag check re-qualifies the release, and the
-  consumer-sync workflow opens a PR bumping this repository's own APM ref, which
-  the next run merges.
+  consumer-sync workflow opens a ready PR on `claude/ready-pack-bump-<tag>` bumping this
+  repository's own APM ref, closing any older bump PR, which the next run merges. It waits on
+  `release-check` alone, so a suite that is red for an unrelated reason does not skip the bump.
 - It stops and opens an `engineering-routine:blocked` issue instead of landing
   when upstream removes a skill, the upstream licence changes, the gates fail, or
   the reviewer still objects after two revisions. Later runs stop until a person

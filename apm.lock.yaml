@@ -1,5 +1,5 @@
 lockfile_version: '2'
-generated_at: '2026-11-26T19:34:53.594906+00:00'
+generated_at: '2026-12-01T20:49:57.233506+00:00'
 apm_version: 0.30.0
 dependencies:
 - repo_url: kzarzycki/agent-skills
@@ -789,7 +789,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:1d22559973ecdcf2c3581c5e3aac236a0c1f3f4d47393b4d860089c5ae193bf1
+  content_hash: sha256:be08d4ed6fd76aa1c593b3873e9c48b44564272b095c260e500ba8fbdbd537ee
 - kind: project-relative
   target: claude
   value: .claude/skills/agent-hygiene
@@ -4159,4 +4159,4 @@ deployments:
 local_deployed_files:
 - .claude/rules/project.md
 local_deployed_file_hashes:
-  .claude/rules/project.md: sha256:1d22559973ecdcf2c3581c5e3aac236a0c1f3f4d47393b4d860089c5ae193bf1
+  .claude/rules/project.md: sha256:be08d4ed6fd76aa1c593b3873e9c48b44564272b095c260e500ba8fbdbd537ee

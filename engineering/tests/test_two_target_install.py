@@ -52,9 +52,10 @@ def test_the_hooks_package_serves_claude_only_and_engineering_depends_on_it() ->
     assert (HOOKS_PACKAGE / "hooks" / "hooks-claude.json").is_file()
     engineering = yaml.safe_load((PACKAGE / "apm.yml").read_text())
     assert engineering["targets"] == ["claude", "codex"]
-    assert {"git": "kzarzycki/agent-skills/engineering-hooks", "ref": "^0.1.0"} in engineering[
-        "dependencies"
-    ]["apm"]
+    assert {
+        "git": "kzarzycki/agent-skills/engineering-hooks",
+        "ref": f"^{engineering['version']}",
+    } in engineering["dependencies"]["apm"]
     assert not (PACKAGE / "hooks").exists(), (
         "a hook file in engineering would reach Codex on apm 0.36+"
     )
@@ -106,6 +107,7 @@ def test_engineering_installs_into_a_two_target_project(tmp_path: Path, release:
     commands = [h["command"] for e in settings["hooks"]["PreToolUse"] for h in e["hooks"]]
     assert sorted(re.search(r"[\w-]+\.py", c).group() for c in commands) == [
         "heavy_run_guard.py",
+        "hold_guard.py",
         "push_merge_guard.py",
         "secret_env_guard.py",
     ]

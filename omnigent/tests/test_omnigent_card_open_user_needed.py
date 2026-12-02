@@ -84,3 +84,42 @@ def test_an_answered_card_or_a_direct_lead_raises_no_reminder(tmp_path, monkeypa
     )
     event = {"kind": "card-waiting", "line": "a: its card waits unanswered", "direct": True}
     assert omnigent_agent.route(event, lambda: ("none", ""))[1] == "record"
+
+
+def test_a_wait_on_an_open_card_records_its_deadline_and_acts_once_the_card_is_answered(
+    tmp_path, monkeypatch
+):
+    """#3225: a lead whose ``Waits: card question_<id>`` names a card open on its notify session is not flagged as
+    stalled; once the card is answered, its deadline acts as any other's."""
+    pm = "9" * 32
+    card = {"elicitation_id": "question_x", "params": {"message": "which base?"}}
+    held = [card]
+
+    class Carded(Lead):
+        def info(self, sid):
+            info = super().info(sid)
+            return {**info, "pending_elicitations": list(held)} if sid == pm else info
+
+    registry = following(tmp_path)
+    wait = "STILL WORKING: the owner picks the base\nWaits: card question_x"
+    og = Carded(told("brief", 600), ending(wait, 400))
+    og.snap = {"status": "idle"}
+    offset = skewed(monkeypatch)
+    deadlines = lambda: [e["action"] for e in events_of(registry) if e["kind"] == "deadline"]
+    run = lambda start: supervised(
+        og,
+        registry,
+        monkeypatch,
+        3,
+        lambda poll: offset.__setitem__(0, start + 400.0 * poll),
+        notify=pm,
+        console=True,
+    )
+    run(0.0)
+    assert deadlines() == ["record"]
+    assert not [t for s, t in og.inbox if s == pm and "[act]" in t]
+    held.clear()  # the owner answered
+    run(1200.0)
+    assert deadlines() == ["record", "act"]
+    [act] = [t for s, t in og.inbox if s == pm and "[act]" in t]
+    assert "card question_x" in act

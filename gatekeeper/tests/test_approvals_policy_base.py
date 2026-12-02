@@ -194,9 +194,7 @@ def test_land_decides_under_the_policy_it_fetched_under_the_lock(
     monkeypatch.setattr(
         approvals,
         "locked",
-        lambda *_a: (
-            based["push"](gatekeeper_md("loop:\n  gate: echo newer\n  owner: ann\n")) or True
-        ),
+        lambda *_a: based["push"](gatekeeper_md("loop:\n  gate: echo newer\n  cap: 5\n")) or True,
     )
     monkeypatch.setattr(approvals, "unlock", lambda *_a: subprocess.CompletedProcess([], 0, "", ""))
     judged: list[tuple[list[dict[str, Any]], dict[str, Any]]] = []
@@ -209,7 +207,7 @@ def test_land_decides_under_the_policy_it_fetched_under_the_lock(
     )
     assert approvals.landing(7) == (0, False)
     [(named, policy)] = judged
-    assert (policy["gate"], policy.get("owner")) == ("echo newer", "ann")
+    assert (policy["gate"], policy.get("cap")) == ("echo newer", 5)
     assert "verdict" not in named[0]
 
 
@@ -237,11 +235,9 @@ def test_the_default_branch_is_asked_of_origin_once_per_run(
 @pytest.mark.parametrize(
     "command",
     [
-        lambda: approvals.go(7, "a" * 40, approvals.DELEGATE),
-        lambda: approvals.delegate(7),
         lambda: approvals.brief(7, None, []),
     ],
-    ids=["approve merge --by delegate", "delegate", "brief"],
+    ids=["brief"],
 )
 def test_each_command_on_a_pr_reads_its_bases_policy(
     based: dict[str, Any], monkeypatch: pytest.MonkeyPatch, command: Any
@@ -259,17 +255,20 @@ def test_each_command_on_a_pr_reads_its_bases_policy(
     assert read == ["feature"]
 
 
-def where(place: str) -> str:
+def where(needs: str) -> str:
     return gatekeeper_md(
-        f"loop:\n  gate: echo {place}\nland:\n  signed_squash_to: main\n  allowed_signers: signers\n"
-        f"  where: {place}\n"
+        f"loop:\n  gate: echo {needs}\nland:\n  signed_squash_to: main\n  allowed_signers: signers\n"
+        f"  needs: [{needs}]\n"
     )
 
 
 @pytest.mark.parametrize(
     ("main", "feature", "refused"),
-    [("host", "cloud", True), ("cloud", "host", False)],
-    ids=["feature excludes the host", "feature allows the host"],
+    [
+        ("net:forge-direct", "env:loop-work", True),
+        ("env:loop-work", "net:forge-direct", False),
+    ],
+    ids=["feature needs what the host lacks", "feature needs what the host offers"],
 )
 def test_where_a_land_runs_is_its_bases_policy(
     based: dict[str, Any],
@@ -279,7 +278,7 @@ def test_where_a_land_runs_is_its_bases_policy(
     feature: str,
     refused: bool,
 ) -> None:
-    """A land of a PR into `feature` on a host is placed by feature's `land.where`, not main's."""
+    """A land of a PR into `feature` on a host is placed by feature's `land.needs`, not main's."""
     repo = based["repo"]
     policy(repo, where(main), "main's place")
     git_in(repo, "push", "-q", "origin", "main")
@@ -291,14 +290,14 @@ def test_where_a_land_runs_is_its_bases_policy(
     monkeypatch.setattr(approvals, "landing_here", lambda *_a: (0, False))
     if refused:
         with pytest.raises(
-            approvals.Refused, match="`land.where` is `cloud`, so land does not run in a host"
+            approvals.Refused, match="land needs env:loop-work: host .* lacks env:loop-work"
         ):
             approvals.landing(7)
     else:
         assert approvals.landing(7) == (0, False)
 
 
-OWNED = gatekeeper_md("loop:\n  gate: echo newer\n  owner: ann\n")
+OWNED = gatekeeper_md("loop:\n  gate: echo newer\n  cap: 5\n")
 
 
 def test_a_land_reads_origins_policy_not_the_clones_last_fetch(
@@ -312,13 +311,13 @@ def test_a_land_reads_origins_policy_not_the_clones_last_fetch(
     seen: list[Any] = []
 
     def readied(named: list[dict[str, Any]], required: set[str], tracker: Any, loop: Any) -> Any:
-        seen.append(approvals.settings(loop).get("owner"))
+        seen.append(approvals.settings(loop).get("cap"))
         raise approvals.Refused("readied")
 
     monkeypatch.setattr(approvals, "readied", readied)
     with pytest.raises(approvals.Refused, match="readied"):
         approvals.landing(7)
-    assert seen == ["ann"]
+    assert seen == [5]
 
 
 @pytest.mark.parametrize(
@@ -356,7 +355,7 @@ def test_a_draft_readied_before_the_lock_wait_goes_back_to_draft_when_the_new_po
     def landable(pull: dict[str, Any], _tracker: Any, loop: Any, *_a: Any, **_kw: Any) -> Any:
         judging.append(pull["number"])
         assert pull["isDraft"]
-        if approvals.settings(loop).get("owner"):
+        if approvals.settings(loop).get("cap"):
             return approvals.Verdict((approvals.WAITING, False), issues=[])
         return approvals.Verdict(None, draft=True, issues=[])
 
@@ -421,7 +420,7 @@ def test_a_base_that_stops_allowing_this_place_during_the_wait_refuses_and_relea
     based: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo = based["repo"]
-    policy(repo, where("host"), "main lands on a host")
+    policy(repo, where("net:forge-direct"), "main lands on a host")
     git_in(repo, "push", "-q", "origin", "main")
     based["pull"].update(baseRefName="main")
     monkeypatch.setattr(approvals, "in_cloud", lambda: False)
@@ -430,7 +429,9 @@ def test_a_base_that_stops_allowing_this_place_during_the_wait_refuses_and_relea
     monkeypatch.setattr(
         approvals,
         "locked",
-        lambda _base, held, _pr: based["push"](where("cloud")) or held.append("c" * 40) or True,
+        lambda _base, held, _pr: (
+            based["push"](where("env:loop-work")) or held.append("c" * 40) or True
+        ),
     )
     released: list[str] = []
     monkeypatch.setattr(
@@ -440,7 +441,7 @@ def test_a_base_that_stops_allowing_this_place_during_the_wait_refuses_and_relea
     )
     monkeypatch.setattr(approvals, "local_queue", lambda *_a: pytest.fail("local_queue"))
     with pytest.raises(
-        approvals.Refused, match="`land.where` is `cloud`, so land does not run in a host"
+        approvals.Refused, match="land needs env:loop-work: host .* lacks env:loop-work"
     ):
         approvals.landing(7)
     assert released == ["main"]
@@ -465,7 +466,7 @@ def test_a_land_signs_with_the_key_the_policy_names_under_the_lock(
     def keyed(name: str) -> str:
         return gatekeeper_md(
             "loop:\n  gate: echo cloud\nland:\n  signed_squash_to: main\n"
-            f"  allowed_signers: {keys / 'signers'}\n  where: cloud\n  signing_key_env: {name}\n"
+            f"  allowed_signers: {keys / 'signers'}\n  signing_key_env: {name}\n"
         )
 
     repo = based["repo"]

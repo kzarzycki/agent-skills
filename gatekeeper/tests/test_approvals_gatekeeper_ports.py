@@ -79,8 +79,11 @@ class Memory:
             # the gate's own status under either name is never waited on
             "required_checks": lambda base: {"check", approvals.APPROVALS, approvals.GATEKEEPER},
             "default_branch": lambda: "main",
+            "repo_settings": lambda: {"allow_auto_merge": None},
             "viewer": lambda: "loop",
             "writer": lambda login: login == "loop",
+            "team_members": lambda team: None,
+            "collaborator_permission": lambda login: None,
             "github_repo": lambda url: None,
             "one_repo": lambda: None,
             "ready": lambda n, undo=False: None,
@@ -159,7 +162,7 @@ def test_check_merge_runs_end_to_end_through_an_in_memory_tracker_forge_and_evid
     assert HELD in out
     memory.statuses[HEAD] = [status("owner", f"The owner's go on {HEAD[:12]}")]
     assert approvals.main(["check", "merge", "7"]) == 0
-    assert capsys.readouterr().out == f"PR #7: the go on {HEAD} is the owner's\n"
+    assert capsys.readouterr().out == f"PR #7: the go on {HEAD} is an approver's\n"
     called = {op for op, _args in memory.calls}
     assert {"one_repo", "pull_request", "issues", "required_checks", "statuses"} <= called
     assert ("issues", ([1],)) in memory.calls
@@ -275,8 +278,8 @@ def test_report_json_refuses_an_unfinished_report_as_report_does(
     ("today", "contract", "called"),
     [
         (
-            ["approve", "spec", "3", "--by", "owner"],
-            ["record", "approval", "spec", "3", "--by", "owner"],
+            ["approve", "spec", "3"],
+            ["record", "approval", "spec", "3"],
             "approve",
         ),
         (["verdict", "7", "r.md"], ["record", "verdict", "7", "r.md"], "verdict"),

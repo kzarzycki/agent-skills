@@ -1,6 +1,7 @@
-"""omnigent_agent.py supervise: the owner's own words in a followed session mark it ``direct``; a session's message
-(a relay, a tool message, the supervisor, a brief) never does; an approval prompt and a long-open card are recorded, not
-posted, unless steward mode is on (#2824)."""
+"""omnigent_agent.py supervise: an owner message in a followed session records ``owner_at`` and
+suppresses that single turn's relay without marking the lead ``direct`` (#3175); a session's
+message (a relay, a tool message, the supervisor, a brief) never suppresses or marks ``direct``;
+an approval prompt and a long-open card are recorded, not posted, unless steward mode is on (#2824)."""
 
 from pathlib import Path
 
@@ -17,16 +18,31 @@ def fields(registry: Path, sid: str = "a") -> list[str]:
     return line.split("\t")
 
 
-def test_an_owner_message_marks_the_lead_direct_and_logs_it_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_an_owner_message_leaves_lead_unmarked_and_suppresses_only_that_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(omnigent_agent, "POST_SECONDS", 0)
     registry = base.following(tmp_path)
     og = base.Lead(base.told("brief", 600), typed("how is it going?", 1))
+    og.histories["a"].append(base.ending("USER NEEDED: pick A or B", 0))
     base.supervised(og, registry, monkeypatch, 3, notify="cos", console=True)
-    assert "direct" in fields(registry)
-    og.histories["a"].append(typed("and the tests?", 2))  # a second owner message
+    assert "direct" not in fields(registry)
+    assert (
+        base.state_of(registry)["leads"]["a"]["owner_at"]
+        == typed("how is it going?", 1)["created_at"]
+    )
+    assert base.posted(og) == []  # that single turn's [owner] is not double-relayed
+
+    # A subsequent non-owner turn's USER NEEDED and DONE events still reach the coordinator
+    og.histories["a"].append(base.told("resume with A", 0))
+    og.histories["a"].append(base.ending("USER NEEDED: confirm C", 0))
     base.supervised(og, registry, monkeypatch, 3, notify="cos", console=True)
-    assert capsys.readouterr().out.count("marked direct") == 1
+    assert any("confirm C" in p for p in base.posted(og))
+
+    og.histories["a"].append(base.told("Owner's answer: C", 0))
+    og.histories["a"].append(base.ending("DONE: shipped #3175", 0))
+    base.supervised(og, registry, monkeypatch, 3, notify="cos", console=True)
+    assert any("DONE: shipped #3175" in p for p in base.posted(og))
 
 
 @pytest.mark.parametrize(
@@ -70,19 +86,31 @@ def test_a_session_owing_a_report_is_not_marked_direct(
     assert any("report written" in p for p in base.posted(og))  # its caller is told
 
 
-def test_direct_off_stays_off_until_a_newer_owner_message(
+def test_direct_off_stays_off_even_on_a_newer_owner_message(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     registry = base.following(tmp_path)
+    assert omnigent_agent.mark_direct(registry, "a", True)
     og = base.Lead(typed("hello", 1))
     base.supervised(og, registry, monkeypatch, 3, notify="cos", console=True)
     assert "direct" in fields(registry)
     assert omnigent_agent.mark_direct(registry, "a", False)  # direct a --off
     base.supervised(og, registry, monkeypatch, 3, notify="cos", console=True)
-    assert "direct" not in fields(registry)  # the message was seen already
+    assert "direct" not in fields(registry)
     og.histories["a"].append(typed("one more thing", 2))
     base.supervised(og, registry, monkeypatch, 3, notify="cos", console=True)
+    assert "direct" not in fields(registry)  # direct is explicit only (#3175)
+
+
+def test_explicit_direct_still_silences_subsequent_non_owner_turns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = base.following(tmp_path)
+    assert omnigent_agent.mark_direct(registry, "a", True)
+    og = base.Lead(base.told("brief", 600), base.ending("USER NEEDED: confirm", 0))
+    base.supervised(og, registry, monkeypatch, 3, notify="cos", console=True)
     assert "direct" in fields(registry)
+    assert base.posted(og) == []
 
 
 def test_owner_talked_does_not_count_a_tool_message_from_a_session() -> None:
@@ -135,7 +163,7 @@ def test_a_manager_the_owner_wrote_to_tells_only_its_waiters_when_its_turn_ends_
             og.histories["a"].append(base.ending("DONE: plan agreed", 0))
 
     base.supervised(og, registry, monkeypatch, 3, done, notify="cos", console=True)
-    assert "direct" in fields(registry)
+    assert "direct" not in fields(registry)
     assert base.posted(og) == []
     assert [(s, t) for s, t in og.inbox] == [
         ("b", "Supervisor: a t-a, the lead you wait on, ended: DONE: plan agreed")

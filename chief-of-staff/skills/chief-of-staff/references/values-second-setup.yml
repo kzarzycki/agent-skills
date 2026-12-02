@@ -19,5 +19,7 @@ decisions:
   file: log/decisions.md
 hygiene:
   repos: [owner-a/repo-a]
+dashboard:
+  repos: {owner-a/repo-a: repo-a}
 pin:
   tag_prefix: pack-v

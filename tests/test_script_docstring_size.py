@@ -229,16 +229,15 @@ def test_gate_record_says_it_finds_a_step_by_its_inputs_and_prints_a_missing_tre
 
 def test_approval_help_says_breakglass_takes_a_head_even_when_withdrawn():
     listing = flat_text(run_help("record"))
-    assert "breakglass" in listing and "owner only" in listing
+    assert "breakglass" in listing and "their word" in listing
     description = flat_text(run_help("record", "approval"))
     assert (
-        "is the owner's alone: --by owner and --head, plus --reason unless --withdraw (see breakglass.md)"
+        "`breakglass` needs --head, plus --reason unless --withdraw (see breakglass.md)"
         in description
     )
     usage = flat_text((GATEKEEPER.parent.parent / "verbs.md").read_text())
     assert (
-        "approve breakglass <pr> --by owner --head <sha> (--reason <why>" in usage
-        and "| --withdraw)" in usage
+        "approve breakglass <pr> --head <sha> (--reason <why>" in usage and "| --withdraw)" in usage
     )
 
 

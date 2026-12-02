@@ -5,6 +5,120 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.25 - 2026-12-02
+
+- `approvals.py check build` refuses an issue assigned to anyone but the account running the loop, not anyone but its spec's approver: since anyone can add `approved:spec`, an issue a teammate approved and its assignee builds now passes (#3282).
+
+## 0.36.24 - 2026-12-02
+
+- `acceptance.py` runs a `*.py` check as `uv run python <check>` from the repo root, executable or not, so it imports the project's packages; it prints a `SKIP` line with the reason for every file it does not run, so a check committed without its exec bit is seen, and never runs a dotfile, `.md`, `.txt` or `.json` file, whatever its mode (#3216).
+
+## 0.36.23 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.22 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.21 - 2026-12-01
+
+- `check merge` no longer refuses a high-risk PR for a verdict whose heading names a lower tier (`mid`, `small`), and a pin bump's verdicts are no longer judged by the tag's own tier rule: per-risk models in `agents.yml` replace the tier word (#2979).
+
+## 0.36.20 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.19 - 2026-12-01
+
+- gatekeeper: `verifier_pass.py` is the one predicate of a Codex verifier pass on a head, read from a PR's REST reviews and comments by the rules of `passes()`: the verifier heading is the start of the body and the author is the PR's author, the account running the guard or a collaborator with write permission. A comment of `cloud_verifier.py`'s own (its `## Verifier report`, or a thread's `Head:` first) counts from such an author (#3003)
+- `check merge` (and `land`) refuses an issue whose native parent carries an approver's stale `approved:spec`, with the parent's "an approver adds it again" line, whatever `spec.auto` says for the child (#3097).
+
+## 0.36.18 - 2026-12-01
+
+- `gatekeeper.py hold <n> [--why <reason>] [--release]`: sets (or lifts) the `loop:hold` label on an issue or PR with a comment naming who and why, the manager's stop or hold command; the pre-push and PR-create check in engineering-hooks refuse a held number's push and PR (#2998)
+
+## 0.36.17 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.16 - 2026-12-01
+
+- `local-ci --record` (and `affected-tests --record`, `--rerun`, `--step`, `--head-proof`) on a checkout with changes is refused at once, naming the changed files, before it detaches, reads a step name's plan or a narrowed base, or takes the host's heavy slot, instead of running the whole gate and then recording nothing (#3006).
+
+## 0.36.15 - 2026-12-01
+
+- `check merge`'s second risk line names only the sources that gave a rating (the label, the verdict or both), and conflicting labels with no verdict no longer "disagree" with a verdict (#2962).
+
+## 0.36.14 - 2026-12-01
+
+- gatekeeper: `check merge` reports a verifier pass with no blocker or major whose only unrun items are `Not run: <step>, owner action: <what>` lines as `waits for the owner: <each action>` (exit 3), not `not satisfied`; `approvals.py verdict` posts a report's `Not run:` lines in the review's visible block so the gate can read them; the lead posts one owner card listing the actions (#994).
+
+## 0.36.13 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.12 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.11 - 2026-12-01
+
+- gatekeeper: tests pin one `inputs` reuse rule for `local-ci --record`, `gate-record <head>` and `land`'s read (`reusable`): a step reused for unchanged `paths` (two keyed steps), an input change ending the reuse in all three, and `approvals/local-ci` shared by every worktree of the clone through `git rev-parse --git-common-dir`, on purpose. The refusal reported by a consuming project came from a pack older than #2042, which made `gate-record` read a keyed step by its tree alone; no code change was needed (#3277).
+
+## 0.36.10 - 2026-12-01
+
+- gatekeeper: a required check whose name holds spaces, such as a called workflow's `loop / check`, is read as one check, so `loop:approvals merge` no longer waits on `loop` and `/` (#3246).
+
+## 0.36.9 - 2026-12-01
+
+- **Breaking for `loop.required: false`: a PR outside the loop exits 4 at `check merge` (#3218).** A person's PR with no loop trail now exits 4, not 1, so it can pass a required `loop:approvals` status; `land` still refuses it. A consumer repo's `ci:approvals` task (or whatever posts `loop:approvals` from `check merge`) must map exit 4 to `success` and keep 1 as `failure`, in the same PR that bumps its pins: left as it is, every person's PR reads 4 as a failure, as it read 1 before. Repos with the default `required: true` see no change.
+- A loop trail is only what the loop leaves: a verifier review, or on the PR or an issue it links a claim (`Assigned:` or `Handover:` record), an `Approved: spec` or `Approved: plan` record, or a `loop:*` label. A bare `approved:spec` label no longer puts a PR into the loop, since a team may label every issue that way as its own approval; it is still the approval a loop PR needs.
+- An outside PR that matches a risk rule (`risk.paths`, `risk:high`, or another risk term) exits 1 at `check merge`, naming the rule, until a person adds `approved:merge` after the head's last push: the same label rule as a feature branch's merge, so a later push voids it and a bot's label never counts.
+
+## 0.36.8 - 2026-12-01
+
+- **Breaking: no setting names who approves (#3181).** `loop.owner`, `loop.delegate`, `loop.delegate_spec` and `loop.approvers` are gone: an approval is the label itself (`approved:spec`, `approved:plan`, `approved:merge`), or the go and the record someone writes. Any labeler's approval counts once the keys are gone (labelling takes triage access), with the freshness rule unchanged (an `approved:spec` label counts when added after the spec's last edit) and the head-pinned go still the only go into the default branch. A bot or an app never approves: a label, status, go or record written by an account GitHub types as a bot, or whose login ends in `[bot]`, counts for nothing; the type is now fetched for label events, comment authors and commit statuses.
+- **What a consumer repo changes, in the same PR that bumps its pins** (the old pinned scripts refuse the new names and the new ones refuse the old): delete `owner`, `delegate`, `delegate_spec` and `approvers` from its policy file (a policy that still sets one is refused, naming the key, and `check setup` prints that refusal); rename the `owner` value of `levels.<level>.spec` and `levels.<level>.merge` to `approval` (`owner` is refused, naming the rename); and drop `--by` from any script that calls `approve spec|plan|merge|breakglass` (the record is written the same, `By: owner` stays its wire format so records already on open issues stay valid, and a script still passing `--by` is refused, naming the fix). `approve ... --by delegate` and the `delegate <pr>` verb are removed.
+- `approval` means an explicit approval by someone, never a bot; it keeps the record with its text digest beside the label for specs and plans. Break-glass is recorded by any non-bot account with write access, its status and record staying as the audit trail; there is no login to name.
+- gatekeeper: `check build` no longer reads the lead's session labels or prints the `inherit.work_items` advice line (#3235).
+
+## 0.36.7 - 2026-12-01
+
+- gatekeeper: under Omnigent, `check build` prints one advice line when the lead's session doesn't name the issues the PR builds in its `inherit.work_items` label. It reads the labels with the host's Omnigent login, prints nothing without a login or a server (as in a cloud VM), and never fails the check (#3226).
+
+## 0.36.6 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.5 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.4 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.3 - 2026-11-30
+
+- `check setup` warns, under its `on GitHub` group, when the repository's `allow_auto_merge` is off, and prints its findings under the same two group names as the new policy.md section "Where each setting lives", which lists every GitHub setting and every `docs/agents/gatekeeper.md` key the loop depends on and what happens when each is off (#3182).
+
+## 0.36.2 - 2026-11-30
+
+- gatekeeper: `loop.required` replaces `loop.opt_out`, inverted: `required: true` (the default) holds a PR with no loop trail, `required: false` lets it pass. A policy that still sets `opt_out` is refused at once, with no deprecation period, naming `required` (`check setup` prints the refusal). A consumer repo whose `docs/agents/gatekeeper.md` sets `loop.opt_out: true` must write `loop.required: false` before it bumps its pins; one that never set `opt_out` changes nothing (#3183).
+
+## 0.36.1 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.0 - 2026-11-30
+
+- gatekeeper: `land.needs` (capability tags such as `env:loop-work`, `net:forge-direct`) replaces `land.where`, which is gone and refused with a pointer to it: `land` refuses, naming the missing tags, the host config key and the matching environments, where the host or cloud route's offers (`offers`, `offers.<owner>/<repo>`, `host.<name>.offers*`, `cloud.<kind>.offers` in `${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host`, defaults `os:<platform>` plus `net:forge-direct` on a host and `os:linux` plus `env:loop-work` in a cloud session) lack one; a malformed tag or unreadable host config is refused; new read-only `match-hosts [--repo] [--needs] [--json]` verb lists the matching environments (#3133).
+
+## 0.1.43 - 2026-11-30
+
+- gatekeeper: `verifier.same_family` adds `when_unavailable`, landing a same-family verdict at any risk level only when the verdict's `Routes:` record (read from `<report>.routes` and posted by `record verdict`) shows every other-family route from `${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host` (`verifier_routes`) off or unavailable at verifier start, refusing otherwise and naming the route that was available; removes the dated same-family policy override (#3132).
+
 ## 0.1.42 - 2026-11-29
 
 - `heavy <command>` now runs inside `heavy_slot()`, exports `LOOP_GATE_SLOT_HELD` so nested `heavy` calls reuse the slot, and holds the slot until the command's process group and tracked detached descendants exit via `scripts/job.py` (moved to `gatekeeper` so `gatekeeper` needs no upward dependency on `loop`); `take_slot()` adds host-config load-ceiling (`max_load_1m`, `load_wait_seconds`) and concurrent-job memory/swap admission (`min_available_mb`, `max_swap_used_mb`) that free the slot and exit with `loop.machine_exit` on timeout; and `orchestration_host = true` makes `heavy` and `heavy --check` refuse with `machine_exit` before starting unless `--override <reason>` is supplied and logged (#3128).

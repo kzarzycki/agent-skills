@@ -42,7 +42,9 @@ def denied(text: str) -> None:
 WRITE = {"admin", "maintain", "write"}
 
 
-NOTE = "id url author { login } body createdAt lastEditedAt isMinimized viewerCanMinimize"
+NOTE = (
+    "id url author { __typename login } body createdAt lastEditedAt isMinimized viewerCanMinimize"
+)
 
 
 SPECCED = f"number state body createdAt lastEditedAt labels(first: 50) {{ nodes {{ name }} }} comments(last: 100) {{ totalCount nodes {{ {NOTE} }} }}"
@@ -57,8 +59,8 @@ EVENTS = """timelineItems(last: 100, itemTypes: [LABELED_EVENT, ASSIGNED_EVENT])
   ... on AssignedEvent { createdAt assignee { ... on User { login } ... on Bot { login } } } } }"""
 
 
-# an issue with its author and its native parent (an epic), which spec_policy() reads, its assignees and events
-ISSUE = f"{SPECCED} author {{ login }} parent {{ {SPECCED} }} {ASSIGNEES} {EVENTS}"
+# an issue with its author and its native parent (an epic), which spec_policy() and stale_label() read, its assignees and events
+ISSUE = f"{SPECCED} author {{ login }} parent {{ {SPECCED} {EVENTS} }} {ASSIGNEES} {EVENTS}"
 
 
 # a PR's review threads, which PULL reads and rest_threads() asks for alone where GitHub's REST has none
@@ -71,7 +73,7 @@ PULL = f"""id number url title isCrossRepository author {{ __typename login }} {
   {THREADS}
   authored: commits(first: 100) {{ totalCount nodes {{ commit {{ author {{ user {{ login }} }} committer {{ user {{ login }} }} }} }} }}
   timelineItems(last: 100, itemTypes: [LABELED_EVENT, READY_FOR_REVIEW_EVENT]) {{ nodes {{ __typename
-    ... on LabeledEvent {{ createdAt label {{ name }} }} ... on ReadyForReviewEvent {{ createdAt }} }} }}
+    ... on LabeledEvent {{ createdAt actor {{ __typename login }} label {{ name }} }} ... on ReadyForReviewEvent {{ createdAt }} }} }}
   mergeQueueEntry {{ state position headCommit {{ committedDate checkSuites {{ totalCount }} }} }}
   removals: timelineItems(last: 50, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) {{ nodes {{
     ... on RemovedFromMergeQueueEvent {{ reason createdAt beforeCommit {{ oid }} }} }} }}
@@ -695,7 +697,8 @@ def rest_issue(number: int) -> dict[str, Any] | None:
     if "pull_request" in found:
         return None
     try:
-        parent = rest_specced(rest(f"repos/{{owner}}/{{repo}}/issues/{number}/parent"))
+        parent_raw = rest(f"repos/{{owner}}/{{repo}}/issues/{number}/parent")
+        parent = rest_specced(parent_raw) | {"timelineItems": rest_timeline(parent_raw["number"])}
     except subprocess.CalledProcessError as exc:
         if "HTTP 404" not in (exc.stderr or ""):
             raise
@@ -1159,8 +1162,10 @@ def read_required(base: str) -> Required:
         "--jq",
         ".protection.required_status_checks.contexts // [] | .[]",
     )
-    queue = [word for word in rulesets.split() if word.startswith(":merge_queue")]
-    found = Required(set((rulesets + protection).split()) - set(queue))
+    # one context per line: a called workflow's check is `<caller job> / <called job>`, spaces and all (#3246)
+    lines = rulesets.splitlines() + protection.splitlines()
+    queue = [line for line in lines if line.startswith(":merge_queue")]
+    found = Required(set(lines) - set(queue))
     if queue:
         found.queue = queue[0].rpartition(":")[2]
     return found
@@ -1605,6 +1610,13 @@ def default_branch() -> str:
     return found
 
 
+def repo_settings() -> dict[str, Any]:
+    """The repository's settings `check setup` reads: `allow_auto_merge`, True or False, or None where GitHub shows the
+    caller none (it leaves the key out for an account without write access)."""
+    found = rest("repos/{owner}/{repo}")
+    return {"allow_auto_merge": found.get("allow_auto_merge")}
+
+
 def ready(number: int, undo: bool = False) -> None:
     """Mark PR #number ready for review, or with `undo` back to draft: over GraphQL, else the draft routes a cloud
     session's proxy serves."""
@@ -1987,6 +1999,7 @@ forge = Port(
     "open_heads",
     "required_checks",
     "default_branch",
+    "repo_settings",
     "viewer",
     "writer",
     "github_repo",

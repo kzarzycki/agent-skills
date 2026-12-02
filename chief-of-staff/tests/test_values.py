@@ -208,24 +208,6 @@ def test_relative_home_resolves_to_absolute(tmp_path, monkeypatch):
     assert v.path("registry") == tmp_path / "h/tmp/loop/leads.registry"
 
 
-def test_verifier_block_is_optional_and_checked(tmp_path, monkeypatch):
-    monkeypatch.delenv(cv.ENV_VAR, raising=False)
-    assert cv.load(home=tmp_path).get("verifier.route") is None
-    _write(
-        tmp_path, "verifier:\n  route: gemini\n  model: some-model\n  fallback: [codex, claude]\n"
-    )
-    v = cv.load(home=tmp_path)
-    assert [v.get(f"verifier.{k}") for k in ("route", "model", "fallback")] == [
-        "gemini",
-        "some-model",
-        ["codex", "claude"],
-    ]
-    _write(tmp_path, "verifier:\n  route: gpt\n  fallback: [codex, bard]\n  mode: x\n")
-    with pytest.raises(cv.ValuesError) as e:
-        cv.load(home=tmp_path)
-    assert set(e.value.keys) == {"verifier.route", "verifier.fallback", "verifier.mode"}
-
-
 def test_hosts_orchestration_is_optional_and_checked(tmp_path, monkeypatch):
     monkeypatch.delenv(cv.ENV_VAR, raising=False)
     assert cv.load(home=tmp_path).get("hosts.orchestration") is None
@@ -235,6 +217,20 @@ def test_hosts_orchestration_is_optional_and_checked(tmp_path, monkeypatch):
     with pytest.raises(cv.ValuesError) as e:
         cv.load(home=tmp_path)
     assert set(e.value.keys) == {"hosts.orchestration"}
+
+
+def test_direct_idle_minutes_schema(tmp_path, monkeypatch):
+    monkeypatch.delenv(cv.ENV_VAR, raising=False)
+    assert cv.load(home=tmp_path).get("direct_idle_minutes") == 10
+    _write(tmp_path, "direct_idle_minutes: 0\n")
+    assert cv.load(home=tmp_path).get("direct_idle_minutes") == 0
+    _write(tmp_path, "direct_idle_minutes: 15.5\n")
+    assert cv.load(home=tmp_path).get("direct_idle_minutes") == 15.5
+    for bad in ("-1", "true", "ten"):
+        _write(tmp_path, f"direct_idle_minutes: {bad}\n")
+        with pytest.raises(cv.ValuesError) as e:
+            cv.load(home=tmp_path)
+        assert set(e.value.keys) == {"direct_idle_minutes"}
 
 
 DROPPED = [
@@ -260,6 +256,7 @@ DROPPED = [
     "prompts.cos_approves",
     "owner.language",
     "owner.reply_format",
+    *("verifier." + k for k in ("route", "model", "fallback")),  # agents.yml holds them now
 ]
 
 
@@ -273,3 +270,15 @@ def test_a_dropped_key_is_not_in_the_table_and_fails_as_unknown(name, tmp_path):
     # A group with no key left is unknown as a whole, and is the name the loader gives.
     named = name if any(k.startswith(group + ".") for k in cv.KEYS) or not leaf else group
     assert f"{named}: unknown key" in str(e.value)
+
+
+def test_queue_duty_schema(tmp_path, monkeypatch):
+    monkeypatch.delenv(cv.ENV_VAR, raising=False)
+    assert cv.load(home=tmp_path).get("queue_duty") is None
+    _write(tmp_path, "queue_duty: [o/a, o/b]\n")
+    assert cv.load(home=tmp_path).get("queue_duty") == ["o/a", "o/b"]
+    _write(tmp_path, "queue_duty: []\n")
+    assert cv.load(home=tmp_path).get("queue_duty") == []
+    _write(tmp_path, "queue_duty: o/a\n")
+    with pytest.raises(cv.ValuesError):
+        cv.load(home=tmp_path)

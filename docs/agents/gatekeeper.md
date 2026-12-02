@@ -18,9 +18,8 @@ levels:
 loop:
   # the merge check `local-ci` runs, and `land`'s batch gate where it lands without a queue (with `land.queue: mergify` below no landing runs it): vendor check, lint and the Mergify template drift check, about a minute, no tests: the command `qualify` runs on a PR head, so a worker's `local-ci --record` pass of it is the record CI reads and skips on (tools/pr_head_record.py). Since the Mergify batch's `qualify` runs the tests its combined diff touches (test-batch) once per tree. The nightly run covers the full suite; a red nightly becomes an issue, a bisect over the day's merges, and a revert or fix PR through the loop.
   gate: mise run check-fast
+  # no `required: false`: every PR here is a loop PR, so `check merge` never exits 4 (outside the loop, #3218)
   machine_exit: 78   # qualify exits 78 when a step stops on QUALIFY_TIMEOUT (vendor-engineering-check's own default, mise.toml): the host's load, not the change
-  owner: kzarzycki   # the login whose own records count as the owner's: break-glass approvals, and an approved:spec or approved:plan label added after the issue's last edit
-  delegate: all   # the delegated approver's go on a head covers a PR into the default branch too
 
 incubating:
   # a feature may append lines to the layer table (every new skill needs its layer, #1288); no waive list: all five
@@ -91,8 +90,11 @@ risk:
     - CODEOWNERS
     - docs/agents/loop.md
     - docs/agents/gatekeeper.md
+
+verifier:
+  same_family: when_unavailable
 ```
 
 ## A spec-only finding
 
-A verdict that is not satisfied on spec-only findings lands on the same head, with no new verifier pass, once a newer spec approval names each finding (`approve spec <n> --by owner --closes "F1 of the pass-<n> verdict on <sha>"`): the rule is in the gatekeeper skill's [A spec-only finding](../../gatekeeper/skills/gatekeeper/SKILL.md#a-spec-only-finding).
+A verdict that is not satisfied on spec-only findings lands on the same head, with no new verifier pass, once a newer spec approval names each finding (`approve spec <n> --closes "F1 of the pass-<n> verdict on <sha>"`): the rule is in the gatekeeper skill's [A spec-only finding](../../gatekeeper/skills/gatekeeper/SKILL.md#a-spec-only-finding).

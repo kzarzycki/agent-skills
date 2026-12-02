@@ -12,7 +12,7 @@ refusal from the heavy-run hook names that call, and `LOOP_HOST_RUN=<reason>` is
 `claude-cloud-run` could not make or one that needs this host.
 Inside a claude-cloud session, a helper for its own work (a check, a gate, a test run) is a native subagent in the VM, never a session made with `sys_session_create`: a created child lands on the bridge host, which runs no loop work. A worker or verifier the brief asks for is a separate agent, not a helper, and starts as `brief` describes.
 A lead that runs as a `claude-cloud` session reads *Cloud lead* below first: it replaces the host rules here.
-A cloud lead starts its worker through the Omnigent session tools the bridge serves in the VM: `sys_session_create` with an explicit `model` (it fails without one), `sys_session_get_history` for a child's reply and `sys_session_update(archived: true)` to end it (`sys_session_close` refuses a sibling: *Cloud lead*, point 2). It starts no verifier: it ends its turn with `READY FOR VERIFIER: PR #<n> head <sha>`, and the manager that started it runs the verifier and sends back the verdict, which the lead posts (step 7). `omnigent_agent.py start` needs a server URL and a login the VM lacks, so a cloud lead never calls it.
+A cloud lead starts its worker through the Omnigent session tools the bridge serves in the VM: `sys_session_create` (*Cloud lead*, point 2, names its arguments), `sys_session_get_history` for a child's reply and `sys_session_update(archived: true)` to end it (`sys_session_close` refuses a sibling: *Cloud lead*, point 2). It starts no verifier: it ends its turn with `READY FOR VERIFIER: PR #<n> head <sha>`, and the manager that started it runs the verifier and sends back the verdict, which the lead posts (step 7). `omnigent_agent.py start` needs a server URL and a login the VM lacks, so a cloud lead never calls it.
 
 Each piece of work is done by you or by a worker, never both. Builds, gates, log forensics,
 edits and commits of a size M or larger change go to a worker (an XS or S change stays with you, step 4): your context is re-read on every call (about 150k
@@ -32,7 +32,7 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
    `approved:spec` goes to its open PR's step, else to its plan when one is due and
    missing, else to step 3; no state label is triaged here. Read the request, the evidence the owner gave
    and the code it touches, far enough to see what has to change, and research what the
-   code can't answer. A decision only the owner can make (a preference, a fork in what gets
+   code can't answer. Before you propose a new table, migration, route, config setting, storage mechanism or abstraction, or put a question to the owner whose cost premise is that an option needs one, search the existing models and schemas, config stores, routes and sibling features, and name in the question what the option reuses or the search that found nothing: an assumed absence makes a false trade-off. A decision only the owner can make (a preference, a fork in what gets
    built) is asked with the Intent skill from SKILL.md's Practice (in rounds, each question
    with your recommendation) on your own question card where the backend has one (Omnigent's
    `sys_ask_user_question`): the card reaches the owner in their Inbox beside your session, so
@@ -55,15 +55,16 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
    this session with the request; otherwise comment the questions, add `needs-owner`, and stop. Once the owner has
    answered, remove `needs-owner`. Once they approve a spec, plan or merge on your own card
    and `sys_read_answer` reads `answered`, or in their own words on the issue, run
-   `approvals.py approve <spec|plan|merge> <n> --by owner` yourself, naming the card's
+   `approvals.py approve <spec|plan|merge> <n>` yourself, naming the card's
    question id in your report: it records their word and removes the label, so never ask
    them to add the label by hand. You never approve on your own judgment: an approval is a
    person's word or the owner's policy in gatekeeper.md. An issue
-   assigned to anyone but its approver is theirs: leave it (issues.md, Assignee). As soon as you take
+   assigned to anyone but the account you run as is theirs: leave it (issues.md, Assignee). As soon as you take
    an issue, before any PR exists, run `OMNIGENT_SESSION_LINK=<link> uv run <gatekeeper>/scripts/approvals.py claim <issue>`: it
    writes the `Assigned:` claim with its `Session:` line and the issue's `Session` field, so a reader sees which session
    has the issue from the start, not only once `check build` runs after the draft PR (a run with no session link writes
-   none). Whenever
+   none). The Factory Dashboard reads that field, and `check build`'s `Owner:` line on the PR, to show you and every session
+   you start on the issue and the PR, so record nothing else. Whenever
    you park an issue (`needs-owner`) or drop it, run `uv run <this skill's folder>/scripts/loop.py release
    <issue>`, which removes only an assignee the loop added. Each state change here and below also moves the ticket on
    the board (github.md, Board); a failed move is reported, never blocking, because the
@@ -71,7 +72,7 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
 2. **Spec.** Write the spec into the intent's issue with the Spec skill (SKILL.md,
    Practice). The default, `to-spec`, you follow by reading its `SKILL.md`: the model
    cannot invoke it, and its template keeps every section, one line each for a small
-   change. Choose the test seams yourself and state them, with the acceptance examples in
+   change. Apply step 1's search before the spec proposes new infrastructure (a table, migration, route, config setting, storage mechanism or abstraction), and cite in the spec what it reuses or the search that found nothing. Choose the test seams yourself and state them, with the acceptance examples in
    the spec's `## Acceptance` as two lists, each line naming the reference it checks against,
    in the order of loop.md § Acceptance references: `### Before merge`, what the proof (step 6)
    and the verifier run on the PR branch, and `### After merge`, only the checks that need the
@@ -211,9 +212,7 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
    and loop.md's `## Verifier brief` (the project's own lines, such as host load rules)
    appended; it refuses a proof log whose first line isn't the head. It first checks that the head merges cleanly into the PR's own base (`git merge-tree --write-tree origin/<base> <head>`, after fetching both): a head that conflicts exits 1 naming the conflicted files and writes no brief, since CI doesn't run and `land` skips it, so merge the base in first, and one pass covers the fix and the merge; `--allow-conflict` writes the brief anyway, for a pass meant to review the conflicting head. The report path matters:
    outside its workspace a Codex child's sandbox refuses the write and a Claude Code child is
-   prompted for a read (denied in auto mode), which nobody answers. Its model: SKILL.md, Models, in the verifier's family, and the brief names that tier so the verdict's `Verifier:` line carries it. A lower-tier
-   verdict that says `Risk: high`, even a satisfied one, calls for a default-tier pass on the head before landing,
-   and `check merge` refuses the change until one is posted. Name the family that wrote the diff when the backend takes it
+   prompted for a read (denied in auto mode), which nobody answers. Its model: SKILL.md, Models. Name the family that wrote the diff when the backend takes it
    (Omnigent: `--author`, plus `--same-family` when the verifier shares it), and keep the
    brief silent about it (SKILL.md, Independent verification). When the change has something to see, first
    bring your instance up on that head from the verifier's worktree (loop.md § Proof on a branch),
@@ -238,22 +237,24 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
    worktree; the proof logs and the previous report go there with `start --file`, you make no
    worktree for it, `wait --verdict` copies its report to your `tmp/loop/`, and a check that
    host can't run comes back as a proof-run question as above.
-   **Verifier route.** The setup's default verifier is its values file's `verifier:` block (`route`, `model`,
-   `fallback`: the setup's `cos_values.py` checks it), which a verifier start with no `--verifier-route` or
-   `--model` reads and prints; `$COS_VALUES` names the file, and the flags and `$OMNIGENT_VERIFIER_ROUTE`
-   override it. With no block, Codex is the default whenever it has quota. When the default refuses (the quota error
-   text goes to the owner at once), `--verifier-route <route>` on the same verifier start, or
-   `$OMNIGENT_VERIFIER_ROUTE`, picks the next route in the block's `fallback` order (else `gemini`, then `claude`), with the same brief, report format and `verdict` post:
-   `gemini` runs agy's Gemini (experimental) on a `--host` that has agy logged in, in bypass mode (a lead in a cloud VM can't start it, since the VM has no Omnigent server route: it asks its coordinator to start the Gemini verifier, and `start` refuses at once from the cloud), with the setting's model, else one
+   **Verifier route.** Verifier routes and their availability come from the environment, never from repo policy:
+   `${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host` lists `verifier_routes` in order (default `codex, gemini, claude`)
+   and any routes switched off in `verifier_routes_off`, so switching a family off or on is a host config edit, not a PR.
+   Without `verifier_routes` there, the launcher reads agents.yml's `verifier.route` and `verifier.fallback`
+   (omnigent-agents' SKILL.md, Model and effort), and `--verifier-route` and
+   `$OMNIGENT_VERIFIER_ROUTE` override the choice for one start. When a route refuses a start (or fails a turn) for a usage
+   limit or login problem, the launcher records it unavailable in `${XDG_CACHE_HOME:-~/.cache}/engineering-loop/verifier-routes.json`
+   until the provider's reset time where given, skips off and unavailable routes on the next verifier start, and uses the
+   route again automatically after that time. Each verifier start writes its `Routes:` record beside the report
+   (`<report>.routes`), which `record verdict` carries into the posted review:
+   `gemini` runs agy's Gemini (experimental) on a `--host` that has agy logged in, in bypass mode (a lead in a cloud VM can't start it, since the VM has no Omnigent server route: it asks its coordinator to start the Gemini verifier, and `start` refuses at once from the cloud), with agents.yml's verifier model, else one
    from that host's `agy models` (verifier.md's `Verifier:` line names it as
    `agy/<model>/<effort>`), and the PR body's review line says "verifier ran on Gemini (experimental
    fallback)"; where the worker is a claude-cloud VM, try `cloud_verifier.py verify --harness gemini` in it first
    (SKILL.md, Gemini verifier in the worker's VM): exit 5 means no agy login there (or a host worker), so start
-   the host route above; the VM runs the same `agy`, so use an id the host's `agy models` lists; `claude`, only when Gemini fails or can't be driven, starts a fresh Claude session with no
+   the host route above; the VM runs the same `agy`, so use an id the host's `agy models` lists; `claude`, only when other-family routes are off or unavailable, starts a fresh Claude session with no
    author context, the report labelled `Verifier: claude,
-   same-family, pass <n> (Codex out of quota)` and the PR body's review line "same-family verifier (Codex out
-   of quota)". A satisfied Gemini fallback verdict lands a change of any risk the way a Codex one does: `check merge` reads
-   its family as no tier, and refuses only a `mid` or `small` Codex tier on a high-risk change. A same-family verdict lands only up to the risk level loop.md's `verifier.same_family` names (default `never`, or `low` or `high`), or through the date of its `verifier.same_family_until`, and `check merge` names the setting when it refuses. agy on another host takes the brief
+   same-family, pass <n>` and the PR body's review line "same-family verifier". A satisfied Gemini fallback verdict lands a change of any risk the way a Codex one does: A same-family verdict lands under gatekeeper.md's `verifier.same_family` (default `never`, `low`, `high`, or `when_unavailable`, which lands at any risk level only when the verdict's `Routes:` record shows every other-family route off or unavailable at verifier start), and `check merge` names the setting or the available route when it refuses. agy on another host takes the brief
    as a file there (backends/omnigent.md, Antigravity). Triage every finding (SKILL.md) and hand the fixes to a worker,
    or make them yourself (`worker.md`, Trail), and
    the fix round runs the PR's affected tests only (worker.md, Gates and push). A correctness finding's fix
@@ -320,12 +321,11 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
      children included. A
      session Omnigent has no usage for is named as uncounted rather than guessed, since a guess
      would read as a measurement. Information only, like the estimate; on another backend, write
-     `Tokens spent: not counted (<backend>)`. Where the change is high risk, the merge approval is also the owner's
+     `Tokens spent: not counted (<backend>)`. Where the change is high risk, the merge approval is also an approver's
      go on the head that lands (SKILL.md, Approvals and proof): `approvals.py approve merge
-     <pr> --head <sha> --by owner` naming the head you showed them, when they say it in your
+     <pr> --head <sha>` naming the head you showed them, when they say it in your
      session; you never give it, and `approved:merge` into the default branch is none. Into a
-     feature branch the label is a go too, and the delegated approver loop.md names may add it
-     with `approvals.py delegate <pr>`. `land` adds `risk:high` to the PR when it infers the risk, and a failure
+     feature branch the label is a go too, when an approver adds it. `land` adds `risk:high` to the PR when it infers the risk, and a failure
      to add it is reported, not fatal.
    - Once the body is written, run `uv run <gatekeeper>/scripts/approvals.py check ready <pr>` before you start the verifier: it checks the body's `## Evidence` section with the same code `check merge` runs, so a missing proof is yours to fix now, not after a pass spent on a PR `land` would refuse.
    - End the PR body with `Impl: <signature>` of the agent that did most of the work, instead of the harness's
@@ -365,7 +365,10 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
      - `main itself is red` (a queue's batch check red on main alone): nobody is evicted, since
        the fault is on main; fix main first (Rules for every role, Revert first);
      - a merge GitHub refused: as the bullet below says.
-     Exit 3 is what `--wait` doesn't clear: the owner's go, or 2 hours of another land's lock
+     Exit 3 is what `--wait` doesn't clear: the owner's go, a line `waits for the owner: <each action>` (the newest
+     pass has no blocker or major and every unrun item is a `Not run: …, owner action: …` line: post one owner card
+     listing every action, and when the owner has done them and the evidence is in, a new verifier pass judges
+     again), or 2 hours of another land's lock
      (one whose PR already merged is broken at once). On a GitHub-queue
      base exit 3 for a conflict GitHub is still working out, or for main's checks on the commit a red group was
      built on, ends the run: run `land` again later. With gatekeeper.md's `land` section it squashes, signs and pushes
@@ -383,8 +386,12 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
      (exit 0) or land what is left. In GitHub's each enqueues what is landable, and the queue
      groups the entries. Host load is no reason to serialize: `land` runs no tests on the host.
    - A PR held for the owner carries `needs-owner` (or `risk:high` when it waits for a merge
-     go on a head), which the owner's `approve merge --by owner` removes: a question card
+     go on a head), which the owner's `approve merge` removes: a question card
      alone holds nothing, since `land` batches every PR that is ready.
+   - A hold is the `loop:hold` label, never a message: a hold or stop sent mid-turn is read only after the turn in
+     flight ends, so the manager sets it with `gatekeeper.py hold <n> --why <reason>` (`--release` lifts it) on the PR
+     or issue, and engineering-hooks' `hold_guard` refuses a `git push` to a held PR's branch and a PR created for
+     a held issue, naming who set it. A lead that meets that refusal stops and reports; it never removes the label.
    - A lead holds a PR it must not land (its own pause, or another coordinator's claim) with `loop:hold` and a PR
      comment naming who holds it and why, never only in its report, and removes the label before landing: `land` and
      `check merge` refuse a held PR and Mergify takes none. `loop:dequeued` is no hold.
@@ -545,11 +552,14 @@ A step only the owner can unblock is parked (SKILL.md, Owner steps park): a repo
 process still hung on one is yours to stop and release, since its owner has ended its turn.
 A tool call held for approval waits for the owner, not a hang: never make its change by another route, since the approval is theirs to give (SKILL.md, Owner steps park).
 End every `STILL WORKING` with one last line from `python3 <orchestrating-agents' folder>/scripts/omnigent_agent.py wait-on
-supervisor|session <id>|pr <n>|ci|run <Actions run URL>|until <UTC time>`, pasted as printed (`Waits: supervisor`, `Waits: session <id>`,
-`Waits: #<pr>`, `Waits: CI`, `Waits: https://github.com/<owner>/<repo>/actions/runs/<n>`, `Waits: until 2026-10-21T23:17Z`): it refuses a malformed wait, and the supervisor reads
+supervisor|session <id>|pr <n>|ci|run <Actions run URL>|card question_<id>|until <UTC time>`, pasted as printed (`Waits: supervisor`, `Waits: session <id>`,
+`Waits: #<pr>`, `Waits: CI`, `Waits: https://github.com/<owner>/<repo>/actions/runs/<n>`, `Waits: card question_<id>`, `Waits: until 2026-10-21T23:17Z`): it refuses a malformed wait, and the supervisor reads
 that line exactly, where prose such as "waiting on the CoS spec approval" or "cloud session <id>" is only a fallback it
 can misread. `supervisor` is any wait on the chief of staff or project manager (a spec to approve, a decision), which
-they act on at once; for a wait on a session, name its full id. The line may name a set (`Waits: #12, #13 and session <id>`): the supervisor wakes you on the first failure, or when
+they act on at once; for a wait on a session, name its full id. `card question_<id>` is a wait on the owner's answer to
+an open question card, yours or one your manager posted (its id, as `sys_ask_user_question` returned it): while that card
+is open on you or up your manager chain, your deadline is recorded instead of flagged as a stall, since the answer is what
+wakes you; once it closes, a quiet deadline is acted on as any other. The line may name a set (`Waits: #12, #13 and session <id>`): the supervisor wakes you on the first failure, or when
 every member has ended, and records the successes between. A child you started that reaches a final state (`DONE`,
 `USER NEEDED`, `PARKED`, failed, archived; or idle with a last message that is no `STILL WORKING`, as a verifier
 of another harness or a cloud run that answers in its report does, which counts for a session your wait names, and for
@@ -595,7 +605,8 @@ on (SKILL.md, The cap).
    doesn't show it under `builtins`. Set `placement: same_host`, which makes a sibling in your
    family. Set `permission_mode: auto`: the server refuses an approval-skipping mode for a
    session another session creates, and `auto` runs edits and Bash with no prompt. Set
-   `model` to the worker tier (the call fails without one). The child gets the agent's default
+   `model` to the worker's from agents.yml (the call fails without one). Set `labels` to `{"omni.role": "worker"}`, so
+   the dashboard and `AGENT_ROLE` know its role. The child gets the agent's default
    cloud environment, since no MCP call pins one. Give each child a title unique to its PR and
    role, and record it in `## Lead state` (5). Finish a child with
    `sys_session_update(archived: true)`, since `sys_session_close` refuses a sibling. The worker
@@ -630,10 +641,14 @@ on (SKILL.md, The cap).
    the scripts and is never a record.
 6. **Gate and landing.** Where the project's CI has a required check, that check green on the
    head is the per-head gate (#1597), so you start no `local-ci --record` session for it.
-   `approvals.py approve merge … --by delegate` and `land` run in the VM, since both read
-   REST, on a base that requires the merge queue or has no `land` section (`where: both`, the
-   default). A project with `land.where: host`, or a signed squash without `signing_key_env`,
-   can't land from a cloud lead: report the head SHA and the reason, ending `USER NEEDED`.
+   `approvals.py approve merge …` and `land` run in the VM, since both read
+   REST, on a base that requires the merge queue or has no `land` section (no `land.needs`, the
+   default). A project whose `land.needs` names a tag a cloud session doesn't offer (`net:forge-direct`, the
+   merge write its proxy refuses, unless the host config's `cloud.<kind>.offers` grants it), or a signed squash
+   without `signing_key_env`, can't land from a cloud lead: report the head SHA and the reason, ending
+   `USER NEEDED`. You are not placed by hand: `omnigent_agent.py start` and `run` place a lead by `land.needs`
+   (`gatekeeper.py match-hosts`, omnigent-agents), so `land` is refused for placement only on a manual or
+   misrouted run; a repo declares what a step needs, never a host.
 7. **The record, and telling the parent.** Your report never reaches a host disk, so a
    supervisor that follows a report path misses it. Whenever a turn ends with a question for
    the parent, a head SHA for the go, `USER NEEDED` or `DONE`, also send that same text to the

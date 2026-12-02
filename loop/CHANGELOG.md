@@ -5,6 +5,115 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.25 - 2026-12-02
+
+- issues.md, Assignee, and lead.md say the loop leaves an issue assigned to anyone but the account running it, whoever approved the spec, matching `check build` (#3282).
+
+## 0.36.24 - 2026-12-02
+
+- SKILL.md, Acceptance checks: says how the fallback runner runs a `*.py` check and which files it skips with a `SKIP` line (#3216).
+
+## 0.36.23 - 2026-12-02
+
+- `engineering-loop`'s lead checks existing mechanisms before a spec or an owner trade-off question claims an option needs new infrastructure, and cites what it reuses or the search that found nothing (#3341).
+
+## 0.36.22 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.21 - 2026-12-01
+
+- The `Worker model:`, `Verifier model:` and `Lead model:` loop.md lines and SKILL.md's small/mid/top/frontier tier guidance are gone: models and effort come from `agents.yml` (omnigent-agents' Model and effort). `cloud_verifier.py` no longer defaults a Codex pass to a model and effort: with no `--model` or `--effort` it takes the `verifier` entry of `agents.yml` (`by_risk` by the PR's rating), else the host's Codex config decides (#2979).
+
+## 0.36.20 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.19 - 2026-12-01
+
+- engineering-loop: `cloud_verifier.py`'s repeat-Codex-pass guard (`verify` and `thread`) counts only a real verifier pass, by gatekeeper's `verifier_pass.py`: a review that only quotes or discusses an earlier verdict, or one from an account without write access, no longer refuses a first pass, and the report this script posts is still found (#3003)
+
+## 0.36.18 - 2026-12-01
+
+- lead.md: a hold is the `loop:hold` label, never a message, set by `gatekeeper.py hold` and enforced by engineering-hooks' `hold_guard` on push and PR creation (#2998)
+
+## 0.36.17 - 2026-12-01
+
+- Record the design rule that choices which change often (models, effort, routes, hosts, budgets) live in YAML config, not in skills, in AGENTS.md and engineering-loop's Rules (#2993)
+
+## 0.36.16 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.15 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.14 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.13 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.12 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.11 - 2026-12-01
+
+- engineering-loop's lead.md documents the `Waits: card question_<id>` form (#3225): a lead whose next step is the owner's answer on an open question card names that card, and the supervisor records its deadline until the card closes.
+
+## 0.36.10 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.9 - 2026-12-01
+
+- engineering-loop's SKILL.md states the gatekeeper's new rule for `loop.required: false` (#3218): `check merge` exits 4 on a PR outside the loop, which the project's `loop:approvals` status maps to success, a bare `approved:spec` label is no loop trail, and a risk rule holds an outside PR until a person's `approved:merge` after the head's last push.
+
+## 0.36.8 - 2026-12-01
+
+- engineering-loop's SKILL.md, lead.md and issues.md describe approvals as the label or the go a person writes (#3181): no `loop.owner`, `loop.delegate` or approver setting, `approved:merge` into a feature branch counts when a person added it, a bot never approves, and there is no `--by delegate` or `delegate <pr>`. A consumer deletes `owner:`/`delegate:` from its policy file in the same PR that bumps its pins.
+- loop: a lead no longer sets `inherit.work_items` or `omni.role` on its session; the Factory Dashboard finds it from the issue's `Session` field and the PR's `Owner:` comment, which every lead writes, cloud VMs included (#3235).
+
+## 0.36.7 - 2026-12-01
+
+- lead: under Omnigent, a lead records the issue it takes, and later its PR, in its own session's `inherit.work_items` label with `omni.role=lead`. Omnigent copies `inherit.*` labels to the sessions it starts, so its workers and verifiers show on the issue in the Factory Dashboard. A cloud lead starts its worker with `labels={"omni.role": "worker"}` (#3226).
+
+## 0.36.6 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.5 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.4 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.3 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.2 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.1 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.0 - 2026-11-30
+
+- engineering-loop: the lead's guide documents `land.needs` in place of `land.where` and placement by `gatekeeper.py match-hosts`, so a repo declares what a step needs and the launcher picks the host (#3133).
+
+## 0.1.32 - 2026-11-30
+
+- engineering-loop: document environment-driven verifier routes (`verifier_routes`, `verifier_routes_off` in `${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host`), automatic unavailability tracking on usage-limit and login refusals, and `verifier.same_family: when_unavailable`, removing the dated same-family override (#3132).
+
 ## 0.1.31 - 2026-11-29
 
 - `scripts/job.py` starts, inspects, and stops an agent's long-lived jobs in their own session and process group, holding any `--lock` in a detached guardian until the group and any `setsid`-detached descendants are gone, surviving broken stdio pipes, and refusing `~/.agents/host.md` `Protected:` targets, unrecorded PIDs, and the caller's own group; `verifier.md` moves its detached-run recipe onto it and checks that long-lived processes use it (#3106).

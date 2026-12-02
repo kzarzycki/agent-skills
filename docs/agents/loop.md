@@ -11,16 +11,6 @@ Test report: .qualify/junit.xml
 
 <!-- ponytail: `check-affected` is check-fast plus the PR's tests that tools/affected_tests.py selects against the base, the selection test-batch runs: this repo's `affected-tests` selector, which names its own build inputs in gatekeeper.md's `select` (#2232). -->
 
-Worker model: mid for size:S or smaller
-
-A mid worker costs about half a top one per item, and a small item needs no more.
-
-Verifier model: mid for not risk:high
-
-Lead model: mid for size:S or smaller
-
-A lead on a size:S item runs routine rounds, and a mid lead costs half a top one per token.
-
 Lead autocompact: 200k
 
 A lead re-reads its whole context every turn, so a smaller window costs less per turn; its notes
@@ -29,10 +19,9 @@ file carries the run's state across a compaction. Raise or remove the line if le
 ## Approvals
 
 Specs and merges are approved by policy, so work doesn't stop on them; the owner sees only
-what no automated check can settle. A `risk:high` PR into a feature branch lands on the chief
-of staff's `approved:merge` (`approvals.py delegate`), so dependent work doesn't stall; into
-main the chief of staff's go is `approvals.py approve merge --by delegate` on the head (`delegate: all` in
-gatekeeper.md).
+what no automated check can settle. A `risk:high` PR into a feature branch lands on an
+approver's `approved:merge`, so dependent work doesn't stall; into main the go is `approvals.py approve merge` on the
+head, by a person (never a bot).
 
 `land` hands PRs to the Mergify merge queue (`land.queue: mergify` in gatekeeper.md, `.mergify.yml`): it posts the `land` status and adds `loop:queued` on each landable PR's head and exits, and Mergify tests each batch of up to `land.batch_size` (3) as a draft PR from `mergify/merge-queue/` into main, where `qualify` runs `test-batch` (tools/cross_change_tests.py: the `select.unkeyed` checks, the tests two of the merge's changes both reach, and the affected tests of a PR with no record; else the batch's affected tests, saying why) and a batch merges only on its `queue-run` job, retries a red batch once, splits a batch still red until only the failing PR leaves, and squash-merges the rest on green. A PR head's `qualify` runs only `check-fast` (vendor check, lint, the `.mergify.yml` template drift check), so each tree's tests run once, on its batch. A PR it drops gets `loop:dequeued`, and the next `land` turns it back to draft. No host runs a landing gate.
 

@@ -232,14 +232,13 @@ gate reads):
   pass 2` when you are the model family that wrote the diff. Give your signature as the family: what omnigent-agents'
   `scripts/omnigent_agent.py signature` prints in your session, else the `AGENT_SIGNATURE=` line atop your brief
   (`<harness>/<model>/<effort>`, `?` for any part you can't know): `Verifier: codex/terra-6.1/med, pass 5`.
-  When your brief names your tier (`mid` or `small`, loop.md's `Verifier model:` line), write it after the
-  signature, `Verifier: codex/terra-6.1/med mid, pass 1`: `check merge` refuses a high-risk change whose newest
-  verdict names a lower tier, and reads a line without one as the default tier.
   Text after the pass number is a qualifier the posted review's first line carries, such as
   `Verifier: claude, same-family, pass 2 (merge of main)`.
   A Gemini pass through agy gives its signature, `Verifier: agy/gemini-4-hydrogen-medium/?, pass 1`, and a
-  same-family one on the Codex fallback `Verifier: claude, same-family, pass 1 (Codex out of quota)`: `check
-  merge` reads either as the default tier. A Gemini one lands a high-risk change too; a same-family one lands only up to the risk level loop.md's `verifier.same_family` allows (default `never`), or at `high` through the date of its `verifier.same_family_until`.
+  same-family one `Verifier: claude, same-family, pass 1`. A Gemini one
+  lands a high-risk change too; a same-family one lands under gatekeeper.md's `verifier.same_family` (default `never`,
+  `low`, `high`, or `when_unavailable`, where the verdict's `Routes:` record from `<report>.routes` must show every
+  other-family route off or unavailable at verifier start).
 - Sections: `## Criteria` first (Criteria first), then the Review skill's (code-review's
   Standards and Spec), then Correctness.
 - Per finding, a heading `### <id> (<blocker|major|minor>) <path>:<line>: <title>`, the
@@ -249,7 +248,8 @@ gate reads):
   output) up to the next heading outside a code fence. A blocker or major also has a `Breaks: Acceptance <line>|repro
   <command>|standing bar <kind>` line, a standing bar a `Path: <input, steps, impact>` line, and from pass 2 every finding
   `Origin: prior F<n> not fixed|regression of <commit>|present at <head>|new` (`present at` is a minor unless it breaks an
-  Acceptance line); `verdict` refuses a major without them. Any other `### ` heading is a
+  Acceptance line); `verdict` refuses a major without them. `new` covers any finding first seen at the head under review;
+  `present at <head>` names an earlier head where the finding already existed, never the current one. Any other `### ` heading is a
   sub-heading and posts nothing. `verdict` refuses a `### ` heading with a `(<severity>)`
   it can't read, and finding headings that don't add up to the `VERDICT:` counts, rather
   than leave a finding off the review.

@@ -310,6 +310,7 @@ def _own_gate_slot(
     held by a gate running above this suite (#940)."""
     if request.module.__name__.startswith("test_approvals"):
         monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path_factory.mktemp("cache")))
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("config")))
         monkeypatch.delenv("LOOP_GATE_SLOT_HELD", raising=False)
         monkeypatch.setenv("GATE_SLOTS", "1")  # one slot, so a held slot 1 is a full host (#1138)
 

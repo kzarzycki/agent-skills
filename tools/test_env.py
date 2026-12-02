@@ -37,7 +37,10 @@ SESSION = (
     "OMNIGENT_PERMISSION_MODE",
     "OMNIGENT_RUNNER_TOKEN",  # cloud_verifier.py reads it; main's own test_env_reads was red on it (#2804)
     "CLAUDE_CODE_REMOTE",
+    "LOOP_HOST_NAME",  # the gatekeeper's name for this host and its cloud route, which a repo's `land.needs` is matched for (#3133)
+    "LOOP_CLOUD_KIND",
     "OMNIGENT_AGY_PANE_CMD",  # a shell command omnigent_agent.py runs to read an agy pane; a test that needs it sets it (#3020)
+    "OMNIGENT_MCP_REGISTRY_SERVICES",  # services omnigent_agent.py start attaches to every session; a test that needs it sets it (#3203)
 )
 SESSION_PREFIXES = ("OMNIGENT_MODEL_", "OMNIGENT_EFFORT_")
 
@@ -56,6 +59,7 @@ HOST_NEUTRAL = (
     "CODEX_CLOUD_USAGE",
     "CODEX_CLOUD_WS",
     "CODEX_HOME",
+    "DEMO_HIDE",  # demo-video's recorder reads it: rows to hide in a take, set per take by whoever records
     "GATEKEEPER_REST_ONLY",
     "GATE_DURATIONS",
     "GATE_INCUBATING",

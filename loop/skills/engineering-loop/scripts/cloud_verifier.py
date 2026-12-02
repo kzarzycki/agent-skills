@@ -114,7 +114,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 # importing the gatekeeper skill's folding.py would cache its bytecode in the installed skill folder, an untracked change there
@@ -124,6 +124,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _installed import installed
 
 sys.path.insert(0, str(installed("gatekeeper")))
+import verifier_pass
 from folding import fold
 
 VAR = "CODEX_AUTH_JSON"
@@ -605,41 +606,13 @@ def report_path(brief: str) -> Path | None:
     return Path(found[1]) if found else None
 
 
-# A Codex verifier pass with no model or effort named runs on these, never on Codex's own defaults (a Sol model, an
-# unset effort), which resend ~100k tokens of context on every tool call at the larger model's rate (#2870). A start
-# asks for Sol (risk:high, design-heavy work) with `--model`, and for another effort with `--effort`.
-CODEX_MODEL, CODEX_EFFORT = "gpt-6.1-terra", "medium"
-
-
-def codex_defaults(model: str | None, effort: str | None) -> tuple[str, str]:
-    """The model and effort a Codex verifier pass runs on: the start's own, else Terra at medium effort."""
-    return model or CODEX_MODEL, effort or CODEX_EFFORT
-
-
-CODEX_PASS = re.compile(r"Verifier(?: \(|: )(codex[^,)\n]*)\)?, pass (\d+)")
-
-
 def earlier_codex_pass(
-    reviews: list[dict], comments: list[dict], head: str
+    reviews: list[dict], comments: list[dict], head: str, logins: Iterable[str] = ()
 ) -> tuple[str, str] | None:
-    """The (family, pass) of a Codex verifier pass already posted on `head`, else None: a review on that commit headed
-    `Verifier (codex/...), pass <n>`, or a comment of this script's own (`Head: <sha>` in view, `Verifier: codex/...,
-    pass <n>` folded below). A second Codex pass on an unchanged head repeats the first one's reading at the same
-    cost, so the lead pushes a fix, or starts another route, instead (#2870)."""
-    found = []
-    for review in reviews:
-        if review.get("commit_id") == head and (m := CODEX_PASS.search(review.get("body") or "")):
-            found.append((int(m[2]), m[1]))
-    for comment in comments:
-        body = comment.get("body") or ""
-        if re.search(rf"^Head: {re.escape(head)}\s*$", body, re.MULTILINE) and (
-            m := CODEX_PASS.search(body)
-        ):
-            found.append((int(m[2]), m[1]))
-    if not found:
-        return None
-    number, family = max(found)
-    return family, str(number)
+    """The (family, pass) of a Codex verifier pass already posted on `head`, else None, by gatekeeper's one predicate
+    (verifier_pass.py, the same rules as its `passes()`: the heading first, a trusted author) so a review that only
+    quotes a verdict is none (#2870, #3003)."""
+    return verifier_pass.earlier_codex_pass(reviews, comments, head, logins, can_write)
 
 
 def pass_history(pr: int) -> tuple[list[dict], list[dict]]:
@@ -656,9 +629,35 @@ def pass_history(pr: int) -> tuple[list[dict], list[dict]]:
     return both[0], both[1]
 
 
+def can_write(login: str) -> bool:
+    """Whether `login` can write to the repo, by its collaborator permission; one GitHub can't answer can't."""
+    got = run(
+        "gh",
+        "api",
+        f"repos/{{owner}}/{{repo}}/collaborators/{login}/permission",
+        "--jq",
+        ".permission",
+        check=False,
+    )
+    return got.returncode == 0 and verifier_pass.can_write(got.stdout)
+
+
+def pass_logins(pr: int) -> set[str]:
+    """The PR's author and the account running this: the logins whose Codex pass counts beside a writer's. One GitHub
+    can't answer is no login, which only narrows what counts."""
+    found = set()
+    for path, owner in ((f"repos/{{owner}}/{{repo}}/pulls/{pr}", "user"), ("user", None)):
+        try:
+            got = json.loads(run("gh", "api", path).stdout)
+            found.add((got[owner] if owner else got)["login"])
+        except (Refused, ValueError, KeyError, TypeError):
+            pass
+    return found
+
+
 def refuse_repeat_codex_pass(pr: int, head: str) -> None:
     """The one place every Codex route (`verify`, `thread`) refuses a second pass on `head`, naming the first."""
-    if again := earlier_codex_pass(*pass_history(pr), head):
+    if again := earlier_codex_pass(*pass_history(pr), head, pass_logins(pr)):
         raise Refused(
             f"PR #{pr} head {head[:12]} already has a Codex verifier pass ({again[0]}, pass {again[1]}): a second pass on"
             " an unchanged head repeats it. Push a fix and verify the new head, or use another route"
@@ -682,7 +681,7 @@ def json_arrays(text: str) -> list[dict]:
 
 def signature(model: str | None, effort: str | None, harness: str = "codex") -> str:
     """`codex/<model>/<effort>` (`cc/...` for Claude) as orchestrating-agents' launcher writes it atop a brief
-    (`gpt-6.1-terra` is `terra-6.1`, `claude-sonnet-5-5` is `sonnet-5.5`, `medium` is `med`, `?` for the CLI's own
+    (`<vendor>-6.1-<name>` is `<name>-6.1`, `<vendor>-<name>-5-5` is `<name>-5.5`, `medium` is `med`, `?` for the CLI's own
     default), so the report's `Verifier:` line names what ran."""
     short = re.sub(r"^(gpt|claude)-", "", model or "")
     if found := re.fullmatch(r"(\d+)[.-](\d+)-([a-z]+)", short):
@@ -1065,8 +1064,6 @@ def verify(
     requested: float | None = None,
 ) -> int:
     """One pass (`review`) that writes its `verifier` event: an exception leaves the event `failed`, the default."""
-    if harness == "codex":
-        model, effort = codex_defaults(model, effort)
     event = PassEvent()
     try:
         return review(pr, brief_file, model, effort, harness, requested, event)
@@ -1506,7 +1503,6 @@ def thread_verify(
     pending_head: str | None = None,
 ) -> int:
     """One thread pass (`thread_review`) that writes its `verifier` event: an exit without a report ends it `failed`."""
-    model, effort = codex_defaults(model, effort)
     event = PassEvent()
     try:
         return thread_review(pr, brief_file, model, effort, thread, env, pending_head, event)
@@ -1650,6 +1646,39 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout, sys.stderr = out, err
 
 
+def configured(args: argparse.Namespace) -> None:
+    """Fill the model and effort a Codex pass was not given from agents.yml's `verifier` entry, by the resolver every
+    start uses (omnigent-agents' omnigent_agent.py: the project's file over the setup's, `by_risk` by the PR's rating).
+    None found, or no omnigent-agents installed: the host's Codex config decides, as with no file."""
+    if (args.command == "verify" and args.harness != "codex") or (args.model and args.effort):
+        return
+    try:
+        path = installed("omnigent-agents") / "omnigent_agent.py"
+        spec = importlib.util.spec_from_file_location("omnigent_agent", path)
+        agent = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+        spec.loader.exec_module(agent)  # type: ignore[union-attr]
+        here = os.getcwd()
+        got = agent.resolve(
+            agent.agent_config(here),
+            "verifier",
+            lambda: agent.job_attributes("verifier", "", here, True, args.pr),
+            {"model": args.model, "effort": args.effort},
+        )
+    except (Exception, SystemExit) as e:  # noqa: BLE001 - the config is an aid: a pass never fails on it
+        print(
+            f"cloud_verifier: agents.yml not read ({e}): the host's Codex config decides",
+            file=sys.stderr,
+        )
+        return
+    args.model, args.effort = got["model"][0], got["effort"][0]
+    if args.model or args.effort:
+        print(
+            f"model: {args.model or 'the harness default'} (from {got['model'][1]}), effort:"
+            f" {args.effort or 'the harness default'} (from {got['effort'][1]})",
+            file=sys.stderr,
+        )
+
+
 def command(argv: list[str] | None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1692,10 +1721,10 @@ def command(argv: list[str] | None) -> int:
         help="the verifier's CLI: codex for a Claude-written PR, claude for a Codex-written one, gemini when Codex has"
         " no quota (exit 5: no agy login here, use a host)",
     )
-    v.add_argument("--model", help=f"the model; Codex runs {CODEX_MODEL} when unset")
+    v.add_argument("--model", help="the model id; the harness's own config decides when unset")
     v.add_argument(
         "--effort",
-        help="Codex's reasoning effort, medium when unset; refused with --harness claude",
+        help="Codex's reasoning effort, the harness's own config when unset; refused with --harness claude",
     )
     v.add_argument(
         "--requested",
@@ -1740,6 +1769,7 @@ def command(argv: list[str] | None) -> int:
             )
             print(said, end="")
             return code
+        configured(args)
         if args.command == "thread":
             return thread_verify(
                 args.pr, args.brief, args.model, args.effort, args.thread, args.env, args.head

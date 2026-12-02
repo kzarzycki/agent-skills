@@ -93,18 +93,19 @@ jobs:
           printf '%s\n' \
             "Adopt \`$SOURCE_TAG\` at \`$SOURCE_COMMIT\` exactly." \
             '' \
-            '- [ ] Tag workflow passed' \
+            '- [ ] `release-check` passed' \
             '- [ ] After merge, run `mise run agent-sync --refresh` locally' \
             "- [ ] Resolve PACKAGE_COMMIT from \`$SOURCE_TAG^{commit}\` and run the Codex inventory assertion locally" \
             > /tmp/engineering-consumer-pr-body.md
-      - name: Reconcile exact consumer draft
+      - name: Reconcile exact consumer PR
         if: steps.app-token.outputs.token != ''
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           SOURCE_TAG: ${{ inputs.source_tag }}
         run: |
-          uv run python -m tools.capability_pack.cli reconcile-draft-pr . \
-            --branch automation/engineering-consumer-sync \
+          uv run python -m tools.capability_pack.cli reconcile-pr . --ready \
+            --branch "claude/ready-pack-bump-$SOURCE_TAG" \
+            --supersede-prefix claude/ready-pack-bump- \
             --title "chore: adopt $SOURCE_TAG" \
             --body-file /tmp/engineering-consumer-pr-body.md \
             --commit-message "chore: adopt $SOURCE_TAG"

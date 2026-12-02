@@ -5,6 +5,115 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.25 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.24 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.23 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.22 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.21 - 2026-12-01
+
+- Every start takes its model and effort from `agents.yml`, never from code: the flags, then the project's `.agents/agents.yml` over the setup's `~/.agents/agents.yml`, then the harness's own config. One resolver walks the top level, the role (`lead`, `worker`, `verifier`, `helper`) and its `by_size` (a lead's issues) or `by_risk` (a worker's issues, a verifier's `check merge` rating) entry, and each start prints where its model and effort came from (`flag`, `project`, `setup`, `harness`). `verifier.route` and `verifier.fallback` move there from the values file. Removed: loop.md's `Lead model:` line, the tier tables and `tier_model()`, `DEFAULT_MODELS`, the Codex verifier's Terra-at-medium default, `$OMNIGENT_MODEL_<AGENT>`, `$OMNIGENT_EFFORT_<AGENT>`, `$OMNIGENT_SMALL_MODEL` and `$OMNIGENT_MODEL_CLAUDE_CLOUD_RUN`. (#2979).
+
+## 0.36.20 - 2026-12-01
+
+- Inline the role file in `<role-file>` when starting a child session on another host, not only in a cloud VM (#3099).
+
+## 0.36.19 - 2026-12-01
+
+- omnigent-agents: `omnigent_agent.py start`'s repeat-Codex-pass guard uses the same predicate as `cloud_verifier.py` (gatekeeper's `verifier_pass.py`, so the package now depends on gatekeeper): a quoted verdict, a read-only member's review or an untrusted account's review no longer refuses a first Codex pass (#3003)
+
+## 0.36.18 - 2026-12-01
+
+- `broadcast --stop` puts `loop:hold` on every PR the stopped sessions own before it relays the message, so the push and PR-create checks of engineering-hooks refuse a lead that has not read the stop yet (#2998)
+
+## 0.36.17 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.16 - 2026-12-01
+
+- `omnigent_agent.py agy-quota clear` lifts a recorded Antigravity quota-out (it sets `until` to 0 and keeps the banners already seen), `agy-quota show` prints each model group's `until` (UTC), and the record is kept per model group (Gemini, partner), since agy's two buckets run out separately: a Gemini start reads only the Gemini key (#3038).
+
+## 0.36.15 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.14 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.13 - 2026-12-01
+
+- omnigent-agents: relays, supervisor nudges, revive lines, briefs and notifications open with `[Message from session <id>]` (`[Message from Supervisor]` when no sender session is known), so the web chat shows them as message rows instead of owner turns. The prefix is added once, the line matchers (`POSTED`, `OWN_LINES`, `agent_posted`) know it, and exact-text comparisons ignore it (#3001)
+- `omnigent_agent.py --verifier-route gemini` in a cloud VM that holds the agy login no longer refuses: it names the `cloud_verifier.py verify --harness gemini` pass to run in that VM, deciding it with `cloud_verifier.py`'s own `gemini_route()`. Without the login the refusal stays and names both fixes, `$AGY_OAUTH_JSON` and a host start (#3041).
+
+## 0.36.12 - 2026-12-01
+
+- omnigent-agents: `wait --pr N` reads PR N in the repository of the waited session's workspace, as `start` resolves it, not the current directory's, so a lead waiting from a checkout of another repo finds the worker's report comment instead of timing out; a report link to PR N in another repository is now named on stderr instead of dropped (#3223).
+
+## 0.36.11 - 2026-12-01
+
+- `omnigent_agent.py` reads a `Waits: card question_<id>` line (`wait-on card question_<id>` prints it) as a wait on the owner's answer to that card (#3225): while the card is open on the lead or up its manager chain, the lead's deadline is recorded instead of acted on, so the supervisor no longer flags it as stalled every interval; once the card closes, a quiet deadline acts as any other.
+
+## 0.36.10 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.9 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.8 - 2026-12-01
+
+- **Breaking: the lead delegation text is gone (#3181).** A top-level lead's brief no longer gains the "the owner delegated specs and merges to you" lines where the base policy set `loop.delegate: all`: `loop.delegate` and `loop.delegate_spec` no longer exist (no key names who approves any more: an approval is the label, or the record a person writes), `approve --by delegate` is gone, and nothing in a policy says a lead may settle a spec or give a merge go on its own account. A lead asks its owner on its own card and records an approver's word with `approve ...`, as `lead.md` says. Removed with it: `lead_delegation`, `far_policy_texts` and the `delegation` argument of `first_message`; `brief` prints the same body `start` sends.
+
+## 0.36.7 - 2026-12-01
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.6 - 2026-11-30
+
+- `supervise`: `queue_duty` (`cos-values.yml`, or repeatable `--queue-duty OWNER/NAME`) names the repos watched repo-wide (queue and PR stalls, red nightly, `approved:spec` with no build, unowned dequeues, `queue-flake`, `queue-rejects`); any other repo a lead works in raises only the stalls and dequeues of PRs that setup's leads own. **Unset keeps today's behaviour** (every watched repo has duty), so an existing setup goes quiet only once it sets the list (#3180).
+
+## 0.36.5 - 2026-11-30
+
+- `omnigent_agent.py`: `start` and `run` accept repeatable `--mcp-registry-service NAME` flags and comma-separated `OMNIGENT_MCP_REGISTRY_SERVICES`, merging and deduplicating them into `POST /v1/sessions` `mcp_registry_services` when non-empty (#3203).
+
+## 0.36.4 - 2026-11-30
+
+- `supervise`: wake the coordinator once per open `approved:spec` issue in watched repos when it has no linked open PR and no active non-direct lead, and wake once per idle stretch when a `direct` session sits idle for `direct_idle_minutes` (default `10`, configurable via `cos-values.yml` or `--direct-idle-minutes`) (#3195).
+
+## 0.36.3 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.2 - 2026-11-30
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.1 - 2026-11-30
+
+- `omnigent_agent.py`: `direct` is now explicit only (`start --top-level --direct` or `direct <session>`); an owner message in a followed lead records `owner_at` and suppresses duplicate relay for that single turn without silencing subsequent `[owner]` or `DONE` events (#3175).
+
+## 0.36.0 - 2026-11-30
+
+- `omnigent_agent.py`: `start` and `run` place a lead, a session given the new `--needs <tag>...`, and a no-`--host` start in a repo whose policy sets `land.needs` by `gatekeeper.py match-hosts --json`: a host session stays when this host matches, else goes to the online matching host with the most memory, a cloud agent needs its cloud route among the matches, an explicit `--host` must match, and where none matches or all matching hosts are offline it fails before any session exists, naming the unmet tags (#3133).
+
+## 0.1.47 - 2026-11-30
+
+- `omnigent_agent.py`: verifier starts read ordered routes and switched-off routes from `${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host` (`verifier_routes`, `verifier_routes_off`), record routes unavailable in `${XDG_CACHE_HOME:-~/.cache}/engineering-loop/verifier-routes.json` on usage-limit or login refusals until the provider's reset time (reusing them automatically afterward), skip off and unavailable routes on the next start, and write `<report>.routes` for the verdict (#3132).
+
 ## 0.1.46 - 2026-11-29
 
 - `omnigent_agent.py`: `pr_stall` reads the newest `Waiting: <what> until <ISO-8601 UTC time>` line on a PR comment or review, holding the PR quiet while the time is in the future and reporting `a declared wait expired: <what>` once expired past the threshold (#3126).

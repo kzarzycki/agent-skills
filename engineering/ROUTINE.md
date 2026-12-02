@@ -23,9 +23,9 @@ In order, and start nothing new while any of these is open:
 - **Tag check:** the newest tag's `Engineering tag check` run
   (`gh run list --workflow engineering-tag-check.yml`) still running means stop until
   the next run; failed, or missing for a tag older than an hour, means blocked.
-- **Open consumer sync:** if the `automation/engineering-consumer-sync` PR (the tag
-  check's bump of this repository's own APM ref) is open, bring it up to date with
-  main, wait for its checks, mark it ready and squash-merge it. Its checklist commands
+- **Open consumer sync:** if the `claude/ready-pack-bump-*` PR (the tag
+  check's bump of this repository's own APM ref, opened ready) is open, bring it up to date with
+  main, wait for its checks and squash-merge it. Its checklist commands
   already ran in its CI.
 - **Open routine PR:** if a PR from an `engineering-upstream/*` branch is open, draft or
   not, check it out and carry it on from step 4.
