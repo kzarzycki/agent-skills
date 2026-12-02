@@ -271,7 +271,7 @@ def test_the_pack_registers_the_hook_on_bash_for_claude() -> None:
     hooks = json.loads((HOOKS / "hooks-claude.json").read_text())
     (group,) = hooks["hooks"]["PreToolUse"]
     assert group["matcher"] == "Bash"
-    hook, secrets, pushes = group[
+    hook, secrets, pushes, holds = group[
         "hooks"
     ]  # the secret-env (#2359) and push-merge (#2602) guards ride beside it
     # each command skips a missing script and runs the script otherwise (#2773; test_hook_fail_open.py runs them)
@@ -279,6 +279,7 @@ def test_the_pack_registers_the_hook_on_bash_for_claude() -> None:
         (hook, "heavy_run_guard.py"),
         (secrets, "secret_env_guard.py"),
         (pushes, "push_merge_guard.py"),
+        (holds, "hold_guard.py"),
     ):
         assert f'f="${{CLAUDE_PLUGIN_ROOT}}/hooks/{name}"' in entry["command"]
         assert entry["command"].endswith('exec python3 "$f"')

@@ -54,6 +54,8 @@ def test_an_id_on_a_later_line_of_the_wait_is_named_but_not_one_after_a_blank_li
         ("Waits: #976", "#976"),
         ("Waits: owner/repo#976", "owner/repo#976"),
         ("Waits: CI", "CI"),
+        ("Waits: card question_x1-b", "card question_x1-b"),
+        ("Waits: card `question_x1`, #12", "card question_x1, #12"),
         ("Waits: until 2026-10-21T23:17Z", "until 2026-10-21T23:17Z"),
         ("**Waits:** until 2026-10-21 23:17 UTC", "until 2026-10-21T23:17Z"),
     ],
@@ -82,11 +84,19 @@ def test_wait_on_prints_only_a_well_formed_line_the_parser_reads_back() -> None:
         (["session", CHILD], CHILD),
         (["pr", "976"], "#976"),
         (["ci"], "CI"),
+        (["card", "question_x1"], "card question_x1"),
         (["until", "2026-10-21T23:17Z"], "until 2026-10-21T23:17Z"),
     ]:
         line = oa.wait_line(words)
         assert oa.wait_of(f"STILL WORKING: x\n{line}") == wait
-    for bad in (["session", "ef38cdf6"], ["pr"], ["ci", "now"], ["until", "2026-13-40T99:99Z"], []):
+    for bad in (
+        ["session", "ef38cdf6"],
+        ["pr"],
+        ["ci", "now"],
+        ["until", "2026-13-40T99:99Z"],
+        ["card", "x1"],
+        [],
+    ):
         with pytest.raises(oa.Fail):
             oa.wait_line(bad)
 

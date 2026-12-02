@@ -102,6 +102,7 @@ class FakeOmnigent:
         self.modes: dict[str, str | None] = {}  # the permission_mode each session was created with
         # the levels a Codex model lists, by model (None: the default one); unlisted: none named
         self.levels: dict[str | None, list[str]] = {}
+        self.mcp_registry_services: dict[str, list[str]] = {}
 
     def session_id(self, sid: str) -> str:  # the real lookup, over these sessions
         return REAL_SESSION_ID(self, sid)
@@ -160,8 +161,13 @@ class FakeOmnigent:
             raise omnigent_agent.Gone(f"{path}: not found")
         return proc[path]
 
-    def loop_text(self, workspace: str, host_id: str | None) -> str:  # no loop.md on another host
+    def loop_text(
+        self, workspace: str, host_id: str | None, rel=None
+    ) -> str:  # no file on another host
         return ""
+
+    def host(self, name: str) -> str:
+        return name
 
     def host_of(self, sid: str) -> str:
         return next((str(o.get("host_id")) for o in self.others if o.get("id") == sid), "")
@@ -193,17 +199,20 @@ class FakeOmnigent:
         role: str | None = None,
         effort: str | None = None,
         pr: str = "",
+        mcp_registry_services: object = None,
     ) -> str:
         if title in self.taken:
             error = HTTPError("http://x/v1/sessions", 409, "Conflict", Message(), None)
             raise omnigent_agent.Fail("POST /v1/sessions: HTTP 409 Conflict") from error
         sid = f"s{len(self.sessions)}"
-        self.overrides[sid] = omnigent_agent.model_for(agent, model)[0]  # as the real body
+        self.overrides[sid] = model
         self.top_level.append(top_level)
         self.roles.append(role)
         self.prs.append(pr)
         self.efforts[sid] = effort
         self.modes[sid] = permission_mode
+        if resolved := omnigent_agent.mcp_registry_services_for(mcp_registry_services):
+            self.mcp_registry_services[sid] = resolved
         self.workspaces.append(workspace)
         self.hosts_of[sid] = host_id or self.host_id
         self.sessions[sid] = [{"type": "resource_event"}]
@@ -337,6 +346,13 @@ REAL_TRIAGE = omnigent_agent.triage
 REAL_TRUSTED = omnigent_agent.folder_trusted
 
 
+def agents_yml(text: str) -> None:
+    """The setup's `~/.agents/agents.yml` (HOME is a temp folder, see harness_config_home)."""
+    path = Path.home() / ".agents" / "agents.yml"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(text)
+
+
 @pytest.fixture(autouse=True)
 def trusted_folders(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every folder trusted, so a cloud start never reads the host's Claude config (#980)."""
@@ -405,9 +421,8 @@ def test_start_gives_the_child_its_signature_from_what_it_passes(
     env: str | None,
     expected: str,
 ) -> None:
-    monkeypatch.delenv(f"OMNIGENT_MODEL_{agent.upper()}", raising=False)
     if env:
-        monkeypatch.setenv(f"OMNIGENT_MODEL_{agent.upper()}", env)
+        agents_yml(f"model: {env}\n")
     og = FakeOmnigent()
     omnigent_agent.start(og, agent, "t", "do X", tmp_path / "r.md", None, 0, model=model)
     assert f"AGENT_SIGNATURE={expected}\n" in (tmp_path / "r.md.brief").read_text()
@@ -416,17 +431,16 @@ def test_start_gives_the_child_its_signature_from_what_it_passes(
 @pytest.mark.parametrize(
     ("model", "env", "named"),
     [
-        ("gpt-5.5-terra", None, "--model gpt-5.5-terra"),
-        (None, "gpt-5.5-terra", "OMNIGENT_MODEL_CODEX"),
+        ("gpt-5.5-terra", None, "flag model"),
+        (None, "gpt-5.5-terra", "setup model"),
     ],
 )
 def test_start_refuses_a_model_the_harness_does_not_list(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model: str | None, env: str | None, named: str
 ) -> None:
     """The server launches an unlisted id on the harness default with no error (#621)."""
-    monkeypatch.delenv("OMNIGENT_MODEL_CODEX", raising=False)
     if env:
-        monkeypatch.setenv("OMNIGENT_MODEL_CODEX", env)
+        agents_yml(f"model: {env}\n")
     og = FakeOmnigent()
     with pytest.raises(omnigent_agent.Fail, match=f"{named}.*lists no such model.*gpt-6.1-terra"):
         omnigent_agent.start(og, "codex", "t", "do X", tmp_path / "r.md", None, 0, model=model)
@@ -888,7 +902,9 @@ def test_a_host_child_that_reports_with_a_tracked_change_fails_the_wait_naming_i
         with pytest.raises(omnigent_agent.Fail, match=f"changed while it ran: .*{re.escape(name)}"):
             omnigent_agent.wait(og, sid, report, baseline=start)
     # a cloud child's tree is not this one
-    monkeypatch.setattr(omnigent_agent, "pr_report", lambda said, pr, since=None: "from the PR")
+    monkeypatch.setattr(
+        omnigent_agent, "pr_report", lambda said, pr, repo, since=None, told=None: "from the PR"
+    )
     og.reply = "https://github.com/o/r/pull/7#issuecomment-1"
     og.land(sid, "go")
     assert omnigent_agent.wait(og, sid, tmp_path / "pr.md", pr=7) == str(tmp_path / "pr.md")
@@ -1271,6 +1287,8 @@ def test_create_files_a_sub_agent_under_the_primary_session_and_a_lead_under_non
     og.create("claude", "child")
     og.create("claude", "helper", None, True)
     assert [b.get("parent_session_id") for b in og.bodies] == ["lead", None]
+    # the launcher is named, so Omnigent passes it its MCP services, child and lead alike
+    assert [b.get("created_by_session_id") for b in og.bodies] == ["lead", "lead"]
 
 
 def test_notify_tells_loop_notify_of_an_unexpected_exception_and_reraises_it(
@@ -2260,6 +2278,52 @@ def test_create_labels_the_session_with_its_loop_role_from_the_role_file(
         assert "labels" not in bodies[-1]
 
 
+def test_start_role_land_labels_session_without_a_role_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bodies: list[dict] = []
+
+    def call(self, method: str, path: str, body: dict | None = None) -> object:
+        if method == "POST" and path == "/v1/sessions":
+            bodies.append(body or {})
+            return {"id": "s1"}
+        if path == "/v1/agents":
+            return [{"name": n, "id": a} for a, n in omnigent_agent.AGENTS.items()]
+        if path == "/v1/agents?scope=user":
+            return []
+        if path == "/v1/projects":
+            return {"data": []}
+        if path == "/v1/hosts":
+            return {"hosts": [{"host_id": "h", "name": "box"}]}
+        if path.startswith("/v1/sessions/s1"):
+            return {"id": "s1", "status": "idle", "items": [{"role": "user", "text": "x"}]}
+        return {"data": []}
+
+    monkeypatch.setattr(omnigent_agent.Omnigent, "call", call)
+    monkeypatch.setattr(
+        omnigent_agent.Omnigent,
+        "__init__",
+        lambda self, server=None: (
+            (
+                setattr(self, "host_id", "h"),
+                setattr(self, "base", "https://omnigent.test"),
+                setattr(self, "expires", 0.0),
+            )[0]
+            and None
+        ),
+    )
+    monkeypatch.setattr(omnigent_agent, "host_capacity", lambda *_a, **_k: (True, ""))
+    monkeypatch.setattr(omnigent_agent, "send_to_confirm", lambda *_a, **_k: None)
+    monkeypatch.setattr(omnigent_agent, "delivered", lambda *_a, **_k: True)
+    monkeypatch.setattr(omnigent_agent, "report_cold_start", lambda *_a, **_k: None)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "b.md").write_text("land PR #7")
+    assert omnigent_agent.role_line("land", inline=False) == ""
+    assert omnigent_agent.role_line("land", inline=True) == ""
+    assert omnigent_agent.main(["start", "codex", "land-7", "b.md", "r.md", "--role", "land"]) == 0
+    assert bodies[-1]["labels"] == {"omni.role": "land"}
+
+
 def test_create_sets_a_claude_session_s_permission_mode_from_the_flag_or_the_environment(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -2333,15 +2397,12 @@ def test_create_asks_for_the_effort_given_and_the_brief_signs_with_the_one_taken
     assert (tmp_path / "r.md.brief").read_text().startswith("AGENT_SIGNATURE=cc/?/max\n")
 
 
-def test_start_takes_the_effort_from_omnigent_effort_agent_unless_one_is_given(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.delenv("OMNIGENT_MODEL_CODEX", raising=False)
-    monkeypatch.setenv("OMNIGENT_EFFORT_CODEX", "high")
+def test_start_takes_the_effort_from_agents_yml_unless_one_is_given(tmp_path: Path) -> None:
+    agents_yml("effort: high\n")
     fake = FakeOmnigent()
     omnigent_agent.start(fake, "codex", "a", "do X", tmp_path / "a.md", None, 0)
     omnigent_agent.start(fake, "codex", "b", "do X", tmp_path / "b.md", None, 0, effort="low")
-    monkeypatch.delenv("OMNIGENT_EFFORT_CODEX")
+    (Path.home() / ".agents" / "agents.yml").unlink()
     omnigent_agent.start(fake, "codex", "c", "do X", tmp_path / "c.md", None, 0)
     assert list(fake.efforts.values()) == ["high", "low", None]
     assert [(tmp_path / f"{n}.md.brief").read_text().split("\n")[0] for n in "abc"] == [
@@ -2351,10 +2412,7 @@ def test_start_takes_the_effort_from_omnigent_effort_agent_unless_one_is_given(
     ]
 
 
-def test_start_refuses_an_effort_for_antigravity_and_ignores_the_variables(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.setenv("OMNIGENT_EFFORT_AGY", "max")  # no alias, so not a variable start reads
+def test_start_refuses_an_effort_for_antigravity(tmp_path: Path) -> None:
     og = FakeOmnigent()
     og.harnesses["agy"] = "antigravity-native"
     with pytest.raises(omnigent_agent.Fail, match="applies no effort"):
@@ -2447,14 +2505,10 @@ def test_effort_levels_reads_the_named_models_row_or_the_default_one() -> None:
     assert og.models("codex") == ["sol", "gpt-6.1-sol", "terra", "gpt-6.1-terra", "luna", "routed"]
 
 
-def test_start_names_the_variable_whose_effort_it_refuses(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.setenv("OMNIGENT_EFFORT_CLAUDE", "ultra")  # a Codex level copied over
+def test_start_names_the_file_whose_effort_it_refuses(tmp_path: Path) -> None:
+    agents_yml("effort: ultra\n")  # a Codex level copied over
     og = FakeOmnigent()
-    with pytest.raises(
-        omnigent_agent.Fail, match="^OMNIGENT_EFFORT_CLAUDE=ultra: claude runs only"
-    ):
+    with pytest.raises(omnigent_agent.Fail, match="^setup effort: claude runs only"):
         omnigent_agent.start(og, "claude", "t", "x", tmp_path / "r.md", None, 0)
     assert og.efforts == {}
 
@@ -2471,7 +2525,7 @@ def test_the_brief_signs_with_the_effort_the_session_took_not_the_one_asked(tmp_
     assert (tmp_path / "r.md.brief").read_text().startswith("AGENT_SIGNATURE=cc/?/high\n")
 
 
-def test_the_cli_passes_effort_over_the_variable_and_refuses_one_with_no_session(
+def test_the_cli_passes_effort_over_the_file_and_refuses_one_with_no_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     og = FakeOmnigent(reply="done")
@@ -2486,7 +2540,7 @@ def test_the_cli_passes_effort_over_the_variable_and_refuses_one_with_no_session
         )
 
     assert start("claude", "a.md", "--effort", "max") == 0
-    monkeypatch.setenv("OMNIGENT_EFFORT_CLAUDE", "low")
+    agents_yml("effort: low\n")
     assert start("claude", "b.md", "--effort", "xhigh") == 0
     assert list(og.efforts.values()) == ["max", "xhigh"]
     assert (tmp_path / "a.md.brief").read_text().startswith("AGENT_SIGNATURE=cc/?/max\n")
@@ -2671,85 +2725,15 @@ def test_two_loose_project_matches_fail_rather_than_pick_by_order(
         object.__new__(omnigent_agent.Omnigent).project("voice_note")
 
 
-def test_the_model_is_the_flag_else_the_agents_environment_variable_else_the_harness_default(
-    monkeypatch: pytest.MonkeyPatch,
+def test_start_passes_a_claude_cloud_model_unchecked(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    bodies: list[dict] = []
-
-    def call(self, method: str, path: str, body: dict | None = None) -> object:
-        if body is not None:
-            bodies.append(body)
-        return {
-            "/v1/agents": [{"name": "codex-native-ui", "id": "a1"}],
-            "/v1/agents?scope=user": [],
-            "/v1/projects": [],
-        }.get(path, {"id": "s1"})
-
-    monkeypatch.setattr(omnigent_agent.Omnigent, "call", call)
-    monkeypatch.setattr(
-        omnigent_agent.Omnigent, "__init__", lambda self: setattr(self, "host_id", "h")
-    )
-    monkeypatch.delenv("OMNIGENT_MODEL_CODEX", raising=False)
-    omnigent_agent.Omnigent().create("codex", "t")
-    monkeypatch.setenv("OMNIGENT_MODEL_CODEX", "from-env")
-    monkeypatch.setenv("OMNIGENT_MODEL_CLAUDE", "not-codex")
-    omnigent_agent.Omnigent().create("codex", "t")
-    omnigent_agent.Omnigent().create("codex", "t", "from-flag")
-    assert [body.get("model_override") for body in bodies] == [None, "from-env", "from-flag"]
-
-
-@pytest.mark.parametrize(
-    ("agent", "flag", "env", "expected"),
-    [
-        ("claude-cloud", None, None, "sonnet"),  # the server refuses acp without a model (#896)
-        ("claude-cloud", None, "from-env", "from-env"),
-        ("claude-cloud", "from-flag", "from-env", "from-flag"),
-        ("claude", None, None, None),
-        ("codex", None, None, None),
-        ("antigravity", None, "from-env", None),  # only the aliases and claude-cloud read one
-    ],
-)
-def test_a_cloud_session_always_names_a_model_and_the_others_only_when_given_one(
-    monkeypatch: pytest.MonkeyPatch,
-    agent: str,
-    flag: str | None,
-    env: str | None,
-    expected: str | None,
-) -> None:
-    bodies: list[dict] = []
-
-    def call(self, method: str, path: str, body: dict | None = None) -> object:
-        if body is not None:
-            bodies.append(body)
-        return {
-            "/v1/agents": [{"name": n, "id": n} for n in ("claude-native-ui", "codex-native-ui")],
-            "/v1/agents?scope=user": [
-                {"name": n, "id": n} for n in ("claude-cloud", "antigravity")
-            ],
-            "/v1/projects": [],
-        }.get(path, {"id": "s1"})
-
-    monkeypatch.setattr(omnigent_agent.Omnigent, "call", call)
-    monkeypatch.setattr(
-        omnigent_agent.Omnigent, "__init__", lambda self: setattr(self, "host_id", "h")
-    )
-    for name in ("CLAUDE", "CODEX", "CLAUDE_CLOUD"):
-        monkeypatch.delenv(f"OMNIGENT_MODEL_{name}", raising=False)
-    if env:
-        monkeypatch.setenv(f"OMNIGENT_MODEL_{agent.upper().replace('-', '_')}", env)
-    omnigent_agent.Omnigent().create(agent, "t", flag)
-    assert bodies[-1].get("model_override") == expected
-
-
-def test_start_claude_cloud_checks_its_default_model_and_passes_it_unchecked(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """An acp harness has no host model list, so the default goes on as the env one would."""
-    monkeypatch.delenv("OMNIGENT_MODEL_CLAUDE_CLOUD", raising=False)
+    """An acp harness has no host model list, so the configured model goes on unchecked."""
+    agents_yml("model: sonnet\n")
     og = FakeOmnigent()
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
     omnigent_agent.start(og, "claude-cloud", "t", "do X", tmp_path / "r.md", None, 0, pr=7)
-    assert "default sonnet: the host has no model list for claude-cloud" in capsys.readouterr().err
+    assert "setup model: the host has no model list for claude-cloud" in capsys.readouterr().err
     assert list(og.overrides.values()) == ["sonnet"]
 
 
@@ -3651,6 +3635,7 @@ def test_without_top_level_the_create_body_and_brief_are_unchanged(
             "workspace": os.getcwd(),
             "project_id": "p1",
             "parent_session_id": "coord",
+            "created_by_session_id": "coord",
         }
     ]
     assert omnigent_agent.PREAMBLE == DEFAULT_PREAMBLE
@@ -3891,6 +3876,48 @@ def fake_gh(monkeypatch: pytest.MonkeyPatch, comments: dict[str, dict]) -> list[
 
 def on_pr(n: int, body: str = "", repo: str = "o/r") -> dict:
     return {"issue_url": f"https://api.github.com/repos/{repo}/issues/{n}", "body": body}
+
+
+def test_wait_from_a_checkout_of_another_repo_reads_the_pr_of_the_session_s_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A bare ``--pr`` names the PR of the waited session's workspace, as ``start`` resolves it, never
+    the current directory's (#3223); a link to that number in another repository is named, not dropped."""
+    there, here = git_checkout(tmp_path / "there"), git_checkout(tmp_path / "here")
+    slugs = {there: "o/r", here: "a/b"}  # this_repo's fake, by checkout
+    monkeypatch.setattr(omnigent_agent, "repo_slug", lambda cwd=None: slugs[cwd or Path.cwd()])
+    calls: list[tuple[str, ...]] = []
+
+    def gh(*args: str) -> str:
+        calls.append(args)
+        if args[:2] == ("repo", "view"):  # gh in the current directory, as pr_slug read it
+            return slugs[Path.cwd()] + "\n"
+        if args[1] == "repos/o/r/issues/7/comments":  # the unposted report, posted from here
+            return "https://github.com/o/r/pull/7#issuecomment-43\n"
+        assert args[1] == "repos/o/r/issues/comments/42", args
+        return json.dumps(on_pr(7, "Head: abc\n"))
+
+    monkeypatch.setattr(omnigent_agent, "gh", gh)
+    monkeypatch.chdir(here)
+    wrong = "https://github.com/a/b/pull/7#issuecomment-41"
+    og = FakeOmnigent(reply=f"see {wrong} and https://github.com/o/r/pull/7#issuecomment-42")
+    sid = og.create("claude-cloud", "t", workspace=str(there))
+    og.land(sid, "go")
+    report = tmp_path / "r.md"
+    assert omnigent_agent.wait(og, sid, report, pr=omnigent_agent.pr_ref("7")) == str(report)
+    assert report.read_text() == "Head: abc\n"
+    assert ("api", "repos/a/b/issues/comments/41") not in calls
+    told = f"{wrong} is a comment on a/b#7, not on o/r#7"
+    assert capsys.readouterr().err.count(told) == 1
+    seen = {wrong}  # a wait polling the same turn again names it once
+    assert omnigent_agent.pr_report(f"see {wrong}", 7, "o/r", None, seen) is None
+    assert told not in capsys.readouterr().err
+    # a report the worker could not post goes on the workspace's PR too
+    og.reply = "UNPOSTED REPORT\nHead: def\n"
+    sid = og.create("claude-cloud", "t2", workspace=str(there))
+    og.land(sid, "go")
+    assert omnigent_agent.wait(og, sid, tmp_path / "u.md", pr=omnigent_agent.pr_ref("7"))
+    assert calls[-1][:2] == ("api", "repos/o/r/issues/7/comments")
 
 
 def test_a_cloud_worker_s_report_is_the_pr_comment_its_last_message_links(
@@ -4350,7 +4377,11 @@ def test_a_top_level_cloud_worker_on_another_host_gets_the_pr_preamble_and_repor
     assert "checked out in the workspace this session started from" in brief
     assert "git fetch origin pull/7/head" in brief and "10 minutes" not in brief
     assert "A run may not outlive the turn" in brief and LONG_RUN_POINTER not in brief
-    # its report is the PR comment, written here under tmp/loop/, as a far report comes home
+    # its report is the PR comment, written here under tmp/loop/, as a far report comes home; a bare
+    # --pr names the repository the far workspace's origin holds, as the start's does (#3223)
+    monkeypatch.setattr(omnigent_agent, "far_checkout_root", lambda *a: Path("/there/repo"))
+    monkeypatch.setattr(omnigent_agent, "far_origin_slug", lambda og, host, root, what: "o/r")
+    monkeypatch.setattr(omnigent_agent, "repo_slug", lambda cwd=None: "here/x")  # never read
     info = og.info
     og.info = lambda sid: {**info(sid), "host_id": og.hosts_of[sid]}  # type: ignore[method-assign]
     assert omnigent_agent.main(["wait", "s0", report, "--pr", "7"]) == 0
@@ -4713,17 +4744,50 @@ def test_an_epic_burst_box_is_refused_over_its_memory_load_or_session_line(
     assert omnigent_agent.main(argv) == 0 and og.sessions  # room: starts
     capsys.readouterr()
     og.sessions = {}
-    og.others = [  # four live sessions; an archived one doesn't count
-        {"id": f"x{i}", "host_id": "far", "status": "idle", "updated_at": i} for i in range(4)
-    ] + [{"id": "old", "host_id": "far", "status": "idle", "archived": True}]
-    assert omnigent_agent.main(argv) == 1  # a fifth is refused
-    assert "epic-t1 over capacity for 0s: 4 live sessions (max 4); load 1.0" in (
+    og.others = [  # twelve running sessions; an archived one doesn't count
+        {"id": f"x{i}", "host_id": "far", "status": "running", "updated_at": i} for i in range(12)
+    ] + [{"id": "old", "host_id": "far", "status": "running", "archived": True}]
+    assert omnigent_agent.main(argv) == 1  # a thirteenth is refused
+    assert "epic-t1 over capacity for 0s: 12 live sessions (max 12); load 1.0" in (
         capsys.readouterr().err
     )
     assert og.sessions == {}
     og.procs = {}  # load and memory unreadable: the session count still refuses
     assert omnigent_agent.main(argv) == 1
-    assert "4 live sessions (max 4)" in capsys.readouterr().err
+    assert "12 live sessions (max 12)" in capsys.readouterr().err
+
+
+def test_idle_sessions_leave_room_under_the_session_cap_and_running_ones_fill_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    og = far_host(monkeypatch, tmp_path, "epic-t1", meminfo=mem(6000), loadavg="1.0 1 1")
+    idle = [{"id": f"i{i}", "host_id": "far", "status": "idle"} for i in range(4)]
+    run = [{"id": f"r{i}", "host_id": "far", "status": "running"} for i in range(3)]
+    og.others = idle + run  # 4 finished sessions hold no slot
+    ok, line = omnigent_agent.host_capacity(og, "far", "epic-t1")
+    assert ok and "live sessions" not in line
+    og.others = idle + [{"id": f"r{i}", "host_id": "far", "status": "running"} for i in range(12)]
+    ok, line = omnigent_agent.host_capacity(og, "far", "epic-t1")
+    assert ok is False and "12 live sessions (max 12)" in line
+    for status in ("queued", "launching", "starting"):  # a queued or starting turn counts too
+        og.others = [{"id": f"q{i}", "host_id": "far", "status": status} for i in range(12)]
+        assert omnigent_agent.host_capacity(og, "far", "epic-t1")[0] is False
+
+
+def test_an_archived_session_never_counts_toward_the_cap_even_while_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    og = far_host(monkeypatch, tmp_path, "epic-t1", meminfo=mem(6000), loadavg="1.0 1 1")
+    live = [{"id": f"r{i}", "host_id": "far", "status": "running"} for i in range(11)]
+    gone = [  # archived, yet their runner is still online and running a turn
+        {"id": f"a{i}", "host_id": "far", "status": "running", "archived": True} for i in range(5)
+    ]
+    og.others = live + gone
+    ok, line = omnigent_agent.host_capacity(og, "far", "epic-t1")
+    assert ok and "live sessions" not in line  # 11 count, the 5 archived do not
+    og.others = live + [{"id": "r11", "host_id": "far", "status": "running"}] + gone
+    ok, line = omnigent_agent.host_capacity(og, "far", "epic-t1")
+    assert ok is False and "12 live sessions (max 12)" in line
 
 
 def test_bridged_cloud_sessions_neither_hit_nor_fill_the_session_cap(
@@ -4734,13 +4798,13 @@ def test_bridged_cloud_sessions_neither_hit_nor_fill_the_session_cap(
     # harness is its agent's
     cloud = {"harness": "acp", "agent_name": "claude-cloud"}
     og.others = [
-        {"id": f"x{i}", "host_id": "far", "status": "idle", "updated_at": i} for i in range(4)
+        {"id": f"x{i}", "host_id": "far", "status": "running", "updated_at": i} for i in range(12)
     ]
     ok, line = omnigent_agent.host_capacity(og, "far", "epic-t1", cpu=False)
     assert ok and "live sessions" not in line  # a cloud start isn't capped
-    og.others = [{**r, **cloud} for r in og.others[:3]] + og.others[3:]
+    og.others = [{**r, **cloud} for r in og.others[:11]] + og.others[11:]
     ok, line = omnigent_agent.host_capacity(og, "far", "epic-t1")
-    assert ok and "live sessions" not in line  # 3 bridges and 1 local session leave room
+    assert ok and "live sessions" not in line  # 11 bridges and 1 local session leave room
 
 
 def test_local_sessions_still_fill_the_session_cap(
@@ -4748,19 +4812,25 @@ def test_local_sessions_still_fill_the_session_cap(
 ) -> None:
     og = far_host(monkeypatch, tmp_path, "epic-t1", meminfo=mem(6000), loadavg="1.0 1 1")
     og.others = [
-        {"id": f"x{i}", "host_id": "far", "status": "idle", "harness": "acp", "agent_name": "codex"}
-        for i in range(4)
+        {
+            "id": f"x{i}",
+            "host_id": "far",
+            "status": "running",
+            "harness": "acp",
+            "agent_name": "codex",
+        }
+        for i in range(12)
     ]
     og.harnesses["codex"] = "acp:codex"
     ok, line = omnigent_agent.host_capacity(og, "far", "epic-t1")
-    assert ok is False and "4 live sessions (max 4)" in line
+    assert ok is False and "12 live sessions (max 12)" in line
 
 
 def test_a_host_with_no_row_has_no_session_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     og = far_host(monkeypatch, tmp_path, "burst-1", meminfo=mem(6000), loadavg="1.0 1 1")
-    og.others = [{"id": f"x{i}", "host_id": "far", "status": "idle"} for i in range(9)]
+    og.others = [{"id": f"x{i}", "host_id": "far", "status": "running"} for i in range(9)]
     argv = [*far_start("claude", "burst-1"), "--workspace", "/there/repo"]
     assert omnigent_agent.main(argv) == 0 and og.sessions
 
@@ -5194,7 +5264,7 @@ def test_wait_neither_retries_nor_continues_a_failure_after_the_first_turn_or_an
     assert relaunched == []
 
 
-def test_a_codex_verifier_defaults_to_its_model_unless_one_is_named(
+def test_a_codex_verifier_takes_the_models_agents_yml_names_unless_one_is_flagged(
     tmp_path: Path, role_file: Callable[[str], str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     models = []
@@ -5206,20 +5276,17 @@ def test_a_codex_verifier_defaults_to_its_model_unless_one_is_named(
         create(a, t, m),
     )[1]  # type: ignore[method-assign]
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
-    monkeypatch.delenv("OMNIGENT_MODEL_CODEX", raising=False)
     monkeypatch.chdir(tmp_path)
     (tmp_path / "b.md").write_text("verify")
     base = ["start", "codex", "t", "b.md", "r.md", "--confirm-seconds", "0"]
     omnigent_agent.main([*base, "--role", role_file("verifier.md")])
     omnigent_agent.main([*base[:2], "t2", *base[3:]])
-    monkeypatch.setenv("OMNIGENT_MODEL_CODEX", "named")
+    agents_yml("model: named\n")
     omnigent_agent.main([*base[:2], "t3", *base[3:], "--role", role_file("verifier.md")])
     omnigent_agent.main(
         [*base[:2], "t4", *base[3:], "--role", role_file("verifier.md"), "--model", "flag"]
     )
-    # no Terra tier listed here, so the first verifier keeps the agent's own model (#2870: tests/test_omnigent_codex_verifier_2870.py)
-    assert models == [None, None, None, "flag"]  # Omnigent.create reads OMNIGENT_MODEL_CODEX
-    assert not hasattr(omnigent_agent, "CODEX_VERIFIER_MODEL")
+    assert models == [None, None, "named", "flag"]
 
 
 def test_start_refuses_a_report_already_there(
@@ -8191,7 +8258,7 @@ def test_a_lead_on_another_host_gets_its_host_and_the_brief_inline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     bodies = create_bodies(monkeypatch)
-    monkeypatch.setattr(omnigent_agent.Omnigent, "loop_text", lambda self, ws, host: "")
+    monkeypatch.setattr(omnigent_agent.Omnigent, "loop_text", lambda self, ws, host, rel=None: "")
     omnigent_agent.Omnigent().create("claude", "t", top_level=True, host_id="m1")
     assert bodies[-1]["host_id"] == "m1"
     og = FakeOmnigent()
@@ -8596,7 +8663,11 @@ def model_answers(monkeypatch: pytest.MonkeyPatch, answer: object) -> list[dict]
     exception to raise."""
     calls: list[dict] = []
 
+    real = subprocess.run
+
     def run(cmd: list[str], **kw: object) -> subprocess.CompletedProcess:
+        if cmd[0] != "claude":  # the checkout lookup agents.yml's read makes
+            return real(cmd, **kw)
         calls.append({"cmd": cmd, **kw})
         if isinstance(answer, BaseException):
             raise answer
@@ -8611,18 +8682,20 @@ def test_the_small_model_is_one_headless_call_with_the_event_cut_on_stdin(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls = model_answers(monkeypatch, 'thinking\n{"route": "none", "why": "mid-work"}\n')
+    monkeypatch.setattr(omnigent_agent, "agent_config", lambda *_: {})
     assert REAL_TRIAGE("x" * 5000, "- merge on green") == ("none", "mid-work")
     cmd, kw = calls[0]["cmd"], calls[0]
-    assert cmd[:4] == ["claude", "-p", "--model", "claude-haiku-5-5"]
+    assert cmd[:3] == ["claude", "-p", "--tools"]  # agents.yml names no helper: the harness's own
     for flag, value in (("--tools", ""), ("--setting-sources", "")):
         assert cmd[cmd.index(flag) + 1] == value
     assert "--strict-mcp-config" in cmd
     assert "- merge on green" in cmd[cmd.index("--system-prompt") + 1]
     assert kw["input"] == "x" * 4000 and kw["timeout"] == 20
     assert kw["env"]["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "1000"
-    monkeypatch.setenv("OMNIGENT_SMALL_MODEL", "claude-other")
+    helper = {"helper": {"model": ("m-helper", "setup"), "effort": ("low", "setup")}}
+    monkeypatch.setattr(omnigent_agent, "agent_config", lambda *_: helper)
     REAL_TRIAGE("e", "")
-    assert calls[1]["cmd"][3] == "claude-other"
+    assert calls[1]["cmd"][2:6] == ["--model", "m-helper", "--effort", "low"]
     assert "(none)" in calls[1]["cmd"][calls[1]["cmd"].index("--system-prompt") + 1]
 
 
@@ -10360,8 +10433,7 @@ def test_antigravity_runs_a_role_only_with_its_approvals_bypassed(
     )
     omnigent_agent.Omnigent().create("agy", "t", permission_mode="bypassPermissions")
     assert calls[-1][2]["terminal_launch_args"] == ["--dangerously-skip-permissions"]
-    # Effort is the user's agy settings; the launcher passes none, whatever the environment says.
-    monkeypatch.setenv("OMNIGENT_EFFORT_ANTIGRAVITY", "high")
+    # Effort is the user's agy settings; the launcher passes none.
     omnigent_agent.Omnigent().create("agy", "t")
     assert "terminal_launch_args" not in calls[-1][2]
 
@@ -11258,7 +11330,7 @@ def test_every_brief_points_to_the_role_file_s_long_run_rule_and_carries_no_copy
         assert "Only the owner's own words approve" in brief
     # the rule the pointer names is there, with both variant conditions
     rule = long_run_rule()
-    assert "since macOS has no `setsid` command" in rule
+    assert "`scripts/job.py` runs on Linux and macOS with no `setsid` command" in rule
     assert "is not woken by a finished background task" in rule
     assert "wait in the same turn with" in " ".join(rule.split())
     assert "10-minute tool limit" in rule
@@ -11467,6 +11539,26 @@ def test_a_cloud_child_s_question_is_asked_beside_its_report(
     assert not report.exists() and og.posts == 1  # no nudge
 
 
+class CloudPosting(Posting, CloudFake):
+    """A ``Posting`` whose sessions are ``claude-cloud`` ones, so a QUESTION reply is read as one."""
+
+
+def test_a_covered_child_that_writes_a_question_wakes_its_lead_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    og = CloudPosting(reply="QUESTION\nWhich option should I choose: A or B?")
+    calls = notify_stub(tmp_path, monkeypatch)
+    monkeypatch.setenv("OMNIGENT_SESSION_ID", "lead")
+    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
+    monkeypatch.chdir(tmp_path)
+    report = tmp_path / "r.md"
+    sid, _ = omnigent_agent.start(og, "claude-cloud", "t", "do X", report, None, 0)
+    og.parents[sid] = "lead"  # covered: Omnigent tells the lead when this turn ends
+    assert omnigent_agent.main(["wait", sid, str(report), "--notify"]) == omnigent_agent.ASKED
+    assert og.wakes(calls) == 1 and not calls.exists()  # Omnigent's notice only
+    assert "not telling $LOOP_NOTIFY" in capsys.readouterr().err
+
+
 def test_a_far_cloud_child_s_question_is_written_on_its_host(tmp_path: Path) -> None:
     og = CloudFake(reply="QUESTION\nA or B?")
     report = tmp_path / "r.md"
@@ -11663,12 +11755,14 @@ def test_the_lead_preamble_asks_for_the_ending_line_with_the_report_path() -> No
     assert omnigent_agent.wait_of(wait) == "verifier"
 
 
-@pytest.mark.needs_tool("perl")
 def test_the_role_files_detach_runs_here_and_records_its_exit_code(tmp_path: Path) -> None:
     """The launcher the long-run rule names starts the command in its own session and returns at once."""
     rule = long_run_rule()
-    assert f"`{omnigent_agent.DETACH} sh -c" in rule
     flat = " ".join(rule.split())  # the relocated clauses, each the only copy now
+    assert (
+        "`python3 <this skill's folder>/scripts/job.py start --record <record> --log <log> "
+        "--pid-file <pid> --lock <lock>" in flat
+    )
     # one wake per run: one tracked wait as long as the run, never a poll loop (waste audit, finding 1)
     assert (
         "--budget <the run's expected length>` started as a background call whose exit wakes the session"
@@ -11679,23 +11773,41 @@ def test_the_role_files_detach_runs_here_and_records_its_exit_code(tmp_path: Pat
         "up to a total budget you state" not in flat
         and "a sleep loop that checks the log" not in flat
     )
-    assert "starts detached (in its own session)" in flat
+    assert "starts detached (in its own session and process group) through `scripts/job.py`" in flat
     assert (
         "A claude-cloud session (Claude Code in a hosted VM) is not woken by a finished background task"
         in flat
     )
     assert "a gate your role file says to run bare" in flat
-    pid, log = tmp_path / "pid", tmp_path / "log"
-    script = f'echo $$ > {pid}; sleep 1; (exit 3); echo "exit $?" > {log}'
+    job_script = VERIFIER_MD.parent / "scripts" / "job.py"
+    record, pid, log = tmp_path / "job.json", tmp_path / "pid", tmp_path / "log"
     began = time.monotonic()
     subprocess.run(
-        ["sh", "-c", f"{omnigent_agent.DETACH} sh -c '{script}'"], check=True, timeout=10
+        [
+            sys.executable,
+            str(job_script),
+            "start",
+            "--record",
+            str(record),
+            "--log",
+            str(log),
+            "--pid-file",
+            str(pid),
+            "--",
+            "sh",
+            "-c",
+            "sleep 2; exit 3",
+        ],
+        check=True,
+        timeout=10,
+        env={**os.environ, "AGENT_SKILLS_CHECKOUT": "1"},
     )
-    assert time.monotonic() - began < 1  # the caller's shell is gone before the run ends
+    assert time.monotonic() - began < 1.5  # the caller's shell is gone before the run ends
     deadline = time.monotonic() + 10
-    while not (log.is_file() and log.read_text()) and time.monotonic() < deadline:
+    while not (log.is_file() and "exit 3\n" in log.read_text()) and time.monotonic() < deadline:
         time.sleep(0.1)
-    assert log.read_text() == "exit 3\n"
+    assert "exit 3\n" in log.read_text()
+    assert json.loads(record.read_text())["exit_code"] == 3
     assert int(pid.read_text()) != os.getpid()
 
 
@@ -12799,6 +12911,15 @@ class FarVerifierHost(FarFiles, FakeOmnigent):
     def __init__(self, *args: object, **kwargs: object) -> None:
         super().__init__(*args, **kwargs)
         self.there_at_brief: list[list[str]] = []
+        self.procs.setdefault("mac", {})["/there/repo/.git/config"] = GIT_CONFIG
+
+    def call(self, method: str, path: str, body: object = None) -> dict:
+        if path.startswith("/v1/hosts/") and "/files/" in path:
+            host, rel = path.split("/files/", 1)
+            host = host.removeprefix("/v1/hosts/")
+            if (text := self.procs.get(host, {}).get("/" + unquote(rel).strip("/"))) is not None:
+                return {"content": text}
+        return super().call(method, path, body)
 
     def host(self, name: str) -> str:
         return {"here": "h", "h": "h", "mac": "mac"}[name]
@@ -12889,7 +13010,9 @@ def test_a_verifier_starts_on_a_host_loop_md_lists_with_its_files_there_and_repo
     assert omnigent_agent.main(argv) == 0
     out, err = capsys.readouterr()
     home = tmp_path / "tmp" / "loop" / "pr7-v1.md"
+    home_routes = omnigent_agent.routes_of(home)
     assert out.strip() == str(home) and home.read_text() == report
+    assert home_routes.read_text().startswith("Routes: ")
     assert "tracked changes are not checked here" in err
     made = {p for p in tmp_path.rglob("*") if ".git" not in p.parts}
     assert made - {tmp_path / p for p in ("docs", "docs/agents", "docs/agents/loop.md")} == {
@@ -12898,6 +13021,7 @@ def test_a_verifier_starts_on_a_host_loop_md_lists_with_its_files_there_and_repo
         tmp_path / "tmp",
         tmp_path / "tmp/loop",
         home,
+        home_routes,
     }
 
 
@@ -13043,7 +13167,6 @@ def test_supervise_install_writes_a_restarting_service_per_registry(
         "RUNNER_SERVER_URL": "http://server",
         "OMNIGENT_USER_ID": "u1",
         "OMNIGENT_SUPERVISE_REGISTRY": str(one),
-        "OMNIGENT_MODEL_CLAUDE": "m",
         "OMNIGENT_STUCK_SECONDS": "900",
         "OMNIGENT_RUNNER_ID": "runner-token",
         "OMNIGENT_RUNNER_PARENT_PID": "41",
@@ -13058,7 +13181,6 @@ def test_supervise_install_writes_a_restarting_service_per_registry(
     env = omnigent_agent.service_env(session_env)
     assert env == {
         "PATH": "/home/u/.local/bin:/usr/bin",
-        "OMNIGENT_MODEL_CLAUDE": "m",
         "OMNIGENT_STUCK_SECONDS": "900",
         "OMNIGENT_SUPERVISE_REGISTRY": str(one),
         "OMNIGENT_USER_ID": "u1",
@@ -13857,7 +13979,7 @@ def test_a_claude_child_inherits_its_claude_starter_s_permission_mode(
         Starter.launch = starter
         omnigent_agent.start(og, agent, f"t{n}", "do X", tmp_path / "r.md", None, 0, **kw)
         err = capsys.readouterr().err  # less the mode read back, which every start prints
-        return modes[-1], re.sub(r"session \S+: permission mode .*\n", "", err)
+        return modes[-1], re.sub(r"(session \S+: permission mode |model: ).*\n", "", err)
 
     mode, err = child("claude", bypass)
     assert mode == "bypassPermissions" and "bypassPermissions inherited" in err
@@ -13904,6 +14026,44 @@ def test_a_named_repository_reaches_the_far_verifiers_head_read(
     )
     assert omnigent_agent.main(named_pr_argv("mac", tmp_path)) == 0
     assert seen == [(7, Path.cwd(), "a/b")]
+
+
+def test_a_remote_verifier_with_a_bare_pr_reads_the_head_from_the_workspace_repo_or_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#3036: a remote verifier with bare ``--pr N`` reads the PR head from the remote workspace's
+    origin repo (never the launcher's cwd repo), refuses before starting when the origin cannot be
+    read (naming ``--pr owner/repo#N``), and keeps ``--pr owner/repo#N`` working."""
+    og = far_verifier(tmp_path, monkeypatch, "")
+    subprocess.run(
+        ["git", "remote", "add", "origin", "git@github.com:launcher/cwd.git"],
+        cwd=tmp_path,
+        check=True,
+    )
+    gh_log = tmp_path.parent / f"{tmp_path.name}-gh.log"
+    gh_bin = tmp_path.parent / f"{tmp_path.name}-ghbin" / "gh"
+    gh_bin.write_text(f'#!/bin/sh\necho "$*" >> "{gh_log}"\necho {PR7_HEAD}\n')
+    gh_bin.chmod(0o755)
+
+    # Readable remote checkout origin (o/r): gh pr view targets o/r, never launcher/cwd
+    assert omnigent_agent.main([*VERIFY_FAR]) == 0
+    calls = gh_log.read_text().splitlines()
+    assert any("--repo o/r" in line for line in calls) and not any(
+        "launcher/cwd" in line for line in calls
+    )
+
+    # Unreadable remote checkout origin + bare --pr 7: refused before any session or gh call
+    og.procs["mac"].clear()
+    og.sessions.clear()
+    gh_log.unlink()
+    capsys.readouterr()
+    assert omnigent_agent.main([*VERIFY_FAR]) == 1
+    assert "--pr owner/repo#7" in capsys.readouterr().err
+    assert og.sessions == {} and not gh_log.exists()
+
+    # Explicit --pr a/b#7 still works even when the remote checkout's origin is unreadable
+    assert omnigent_agent.main(named_pr_argv("mac", tmp_path)) == 0
+    assert any("--repo a/b" in line for line in gh_log.read_text().splitlines())
 
 
 def test_a_named_repository_reaches_the_verifiers_checkout(
@@ -14998,6 +15158,18 @@ def test_every_cloud_preamble_says_a_helper_is_a_native_subagent(
     assert "sys_session_create`: a created child" not in omnigent_agent.first_message(
         False, top_level, None, "r.md", None, "do X"
     )
+
+
+def test_role_line_inlines_when_inline_true_and_names_path_when_false(tmp_path: Path) -> None:
+    """Inlining a role embeds its text in <role-file>; otherwise the child reads it by path (#3099)."""
+    role = tmp_path / "worker.md"
+    role.write_text("Act as a careful worker.\n")
+    inlined = omnigent_agent.role_line(str(role), True)
+    assert "<role-file>" in inlined
+    assert "Act as a careful worker." in inlined
+    by_path = omnigent_agent.role_line(str(role), False)
+    assert "read it first" in by_path
+    assert "<role-file>" not in by_path
 
 
 def test_a_report_on_another_host_is_its_path_there_with_or_without_pr(

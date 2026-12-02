@@ -137,8 +137,8 @@ class Stop(Exception):
     ("agent", "host", "top_level", "role", "reads"),
     [
         ("claude", OTHER, True, None, 1),
-        ("claude", OTHER, False, "/x/worker.md", 1),
-        ("claude", OTHER, False, "/x/lead.md", 0),  # a role that keeps every tool
+        ("claude", OTHER, False, "worker.md", 1),
+        ("claude", OTHER, False, "lead.md", 0),  # a role that keeps every tool
         ("claude", OTHER, False, None, 0),
         ("claude", "h", True, None, 0),  # this machine, named
         ("codex", OTHER, True, None, 0),
@@ -150,7 +150,11 @@ def test_a_start_reads_the_remote_loop_md_once_and_only_when_a_claude_session_ne
     top_level: bool,
     role: str | None,
     reads: int,
+    tmp_path: Path,
 ) -> None:
+    if role:  # a remote start inlines the role file, so it must exist (a missing one fails loud)
+        (tmp_path / role).write_text("# role\n")
+        role = str(tmp_path / role)
     og = Server({**CHECKOUT, LOOP: "Lead autocompact: 150k\n"})
 
     def create(*args: object, **kwargs: object) -> str:

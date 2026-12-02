@@ -19,7 +19,7 @@ fi
 mode=default
 if [ "${usage_refresh:-false}" = true ]; then mode=refresh; fi
 if [ "${usage_frozen:-false}" = true ]; then mode=frozen; fi
-command -v apm >/dev/null || { echo "error: apm 0.30.0 is required; run 'mise install'" >&2; exit 127; }
+command -v apm >/dev/null || { echo "error: apm is required; run 'mise install'" >&2; exit 127; }
 command -v python3 >/dev/null || { echo "error: python3 is required; run 'mise install'" >&2; exit 127; }
 agent_targets="$(python3 -c '
 import re
@@ -40,21 +40,36 @@ for line in Path("apm.yml").read_text().splitlines():
     targets.append(match.group(1))
 print(",".join(targets))
 ')"
+# The agent configuration apm writes: --frozen verifies it is unchanged.
+watched() {
+  "$@" -- apm.yml apm.lock.yaml .apm AGENTS.md CLAUDE.md \
+    ':(glob)**/AGENTS.md' ':(glob)**/CLAUDE.md' \
+    .agents .claude .codex .github/instructions
+}
+frozen_check() {
+  frozen_changes="$(watched git status --porcelain=v1 --untracked-files=all)"
+  if [ -n "$frozen_changes" ]; then
+    echo "error: frozen agent configuration changed:" >&2
+    echo "$frozen_changes" >&2
+    echo "run 'mise run agent-sync' and commit the resulting agent configuration" >&2
+    return 1
+  fi
+}
 if [ -z "$agent_targets" ]; then
   echo "error: apm.yml must activate at least one coding agent target" >&2
   exit 2
 fi
 if [ "$mode" = frozen ]; then
-  frozen_changes="$(git status --porcelain=v1 --untracked-files=all -- \
-    apm.yml apm.lock.yaml .apm AGENTS.md CLAUDE.md \
-    ':(glob)**/AGENTS.md' ':(glob)**/CLAUDE.md' \
-    .agents .claude .codex .github/instructions)"
-  if [ -n "$frozen_changes" ]; then
-    echo "error: frozen agent configuration changed:" >&2
-    echo "$frozen_changes" >&2
-    echo "run 'mise run agent-sync' and commit the resulting agent configuration" >&2
-    exit 1
-  fi
+  frozen_check || exit 1
+  # The watched paths start clean, so a failed --frozen puts them back at HEAD, which is how it found them;
+  # files outside them, and ignored ones inside, stay as they were (#3230).
+  trap 'status=$?
+    if [ "$status" != 0 ]; then
+      watched git diff --name-only -z HEAD | xargs -0 -r git checkout HEAD --
+      watched git clean -fdq
+      echo "agent-sync --frozen failed: the agent configuration is back at HEAD" >&2
+    fi
+    exit "$status"' EXIT
 fi
 case "$mode" in
   default) apm install --target "$agent_targets" ;;
@@ -70,16 +85,7 @@ apm audit --ci --no-policy
 if [ -f .mcp.json ]; then python3 -m json.tool .mcp.json >/dev/null; fi
 if [ -f .codex/config.toml ]; then python3 -c 'import tomllib; tomllib.load(open(".codex/config.toml", "rb"))'; fi
 if [ "$mode" = frozen ]; then
-  frozen_changes="$(git status --porcelain=v1 --untracked-files=all -- \
-    apm.yml apm.lock.yaml .apm AGENTS.md CLAUDE.md \
-    ':(glob)**/AGENTS.md' ':(glob)**/CLAUDE.md' \
-    .agents .claude .codex .github/instructions)"
-  if [ -n "$frozen_changes" ]; then
-    echo "error: frozen agent configuration changed:" >&2
-    echo "$frozen_changes" >&2
-    echo "run 'mise run agent-sync' and commit the resulting agent configuration" >&2
-    exit 1
-  fi
+  frozen_check
 fi
 """
 

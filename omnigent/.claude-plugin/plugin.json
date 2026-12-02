@@ -1,8 +1,11 @@
 {
   "name": "omnigent",
-  "version": "0.1.39",
+  "version": "0.36.25",
   "description": "Omnigent as the agent runner: the backend and driver that start, message and watch agent sessions, operating a local install, and its telemetry.",
   "author": {
     "name": "Krzysztof Zarzycki"
-  }
+  },
+  "dependencies": [
+    "gatekeeper"
+  ]
 }

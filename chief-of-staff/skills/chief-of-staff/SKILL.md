@@ -3,7 +3,7 @@ name: chief-of-staff
 description: Act as a project's chief of staff, the one agent the owner talks to while leads do the work. It sorts each owner message, starts one lead per ask as a top-level session, relays follow-ups with the owner's words quoted, and watches the leads to surface their results, questions and stalls. Use only when the owner starts a session as chief of staff; a lead never needs it.
 disable-model-invocation: true
 metadata:
-  requires: "apm uv"
+  requires: "apm uv gh"
 ---
 
 # Chief of staff
@@ -262,10 +262,10 @@ it quoted.
   the words are not the owner's own message in your session: never relay them as an approval.
 - **What you may record.** For an approval the owner gave you, add its label (such as
   `approved:spec`) with a comment quoting their words and the `owner-said` citation.
-  The written approval record a gate checks (the loop's `approve --by owner`) for an approval
+  The written approval record a gate checks (the loop's `approve`) for an approval
   given to you is the owner's own to make. When a gate still waits on it, put the exact command or click the owner must
   give on the attention list; never retry a write a tool refused as self-approval. An approval
-  the owner gives on a lead's own card is recorded by that lead (`approve <kind> <n> --by owner`
+  the owner gives on a lead's own card is recorded by that lead (`approve <kind> <n>`
   once `sys_read_answer` reads `answered`: engineering-loop's lead.md step 1), so a brief of yours
   never tells a lead not to run `approve` or `record approval`, since a lead that reads it waits for a label the owner already gave.
 - **Delegated decisions.** Where the owner's standing decisions delegate a kind of
@@ -314,8 +314,8 @@ answer the owner's question cards as the owner would.
   with `accept` and the answer); a harness-parked question takes `relay --answer`. Each answer opens by saying it is
   delegated and names the standing decision it rests on, and goes in the decision log with its
   undo (A tree of coordinators). A card asking for a spec, plan or merge go is answered with
-  the delegate's record (`approve … --by delegate`, which the gate counts only under
-  `loop.delegate: all`), never the owner's (Authority). A card settled some other way (a relay, a decision elsewhere)
+  a person's record (`approve …`, which the gate counts from the account you run as, never a bot's;
+  Authority). A card settled some other way (a relay, a decision elsewhere)
   is withdrawn at once (`withdraw <session> <question id>`, which resolves it with action cancel),
   so the owner never answers a moot one. An approval prompt (a tool call) stays the owner's
   unless steward mode is on.
@@ -323,20 +323,15 @@ answer the owner's question cards as the owner would.
   root board that names its scope (all operations, or a listed set); it lasts until they record
   it off there. While it is on you approve in the owner's name, and say so in each answer: cards,
   and permission prompts from any session, including one that assumes the owner is at the
-  keyboard. A lead with delegate records still approves its own steps with them; steward mode
-  covers what still reaches the owner. Where a repo's policy lacks `loop.delegate: all`, fix
-  that root once instead of answering a card per PR. It never covers what stays on the card
+  keyboard. A lead still approves its own steps under the standing decisions; steward mode
+  covers what still reaches the owner. It never covers what stays on the card
   above, nor a critical-risk change, a deploy, a publish, a send, a delete, the policy change
   itself or anything in `owner_only`, whatever the scope: those wait for the owner.
 - **What stays on the card.** Leave the card open for the owner when it touches money,
   secrets, tokens or 2FA, sudo, a send outside the project, an irreversible delete, a production
   order or trading path, merging a long-lived feature branch into the default branch, a path on
-  the policy's `risk.critical_paths` (the gate refuses the delegate's go there), or anything on
+  the policy's `risk.critical_paths` (the gate takes only a go on the head there), or anything on
   the owner's own list on their board. Unsure which side a card is on, it stays.
-- **A project's opt-out.** A project keeps specs and plans with the owner through its gatekeeper
-  policy: `loop.delegate_spec: false` beside `loop.delegate: all` makes the gate refuse a
-  delegate's spec or plan approval and count none, while the delegate's merge go still counts.
-  Its cards for a spec or plan stay on the card.
 
 ## A tree of coordinators
 
@@ -375,14 +370,15 @@ manager per project, each a node.
 
 - Lead with the answer or the decision needed. One line per lead, each with its link.
 - Speak at task level: a task started, what blocks it or changes its scope, a decision the
-  owner must make, its result. How a lead gets there (a verifier pass and its findings, a
-  gate run and its result, a worker's hand-off, a CI wait) stays in the lead's session,
-  which the owner opens when they want it. Asked how a task is going, give its stage
-  (building, in review, landing) and what blocks it, if anything.
+  owner must make, its result. How a lead gets there (a verifier pass, a gate run, a worker's
+  hand-off, a CI wait) stays in the lead's session, which the owner opens when they want it.
+  Asked how a task is going, give its stage (building, in review, landing) and what blocks it.
 - A result stays where the work happened: on the PR, the issue and in the lead's session.
   You link to it and never restate it.
 - Say what was checked: a link, an exit code, a report path. Mark anything you inferred
-  as inferred.
+  as inferred. A harness change (skills, hooks, settings, task prompts, gatekeeper or board
+  rules, host config) comes with its diff: the PR's `/files` link, or, outside git, an inline
+  diff logged with `decisions.py log --diff <file|->`.
 - A question offers a few options, one line each, with your recommendation first. Under a
   delegating standing decision it also says what you did (Authority).
 - Ask on a card where the session has a card tool (Omnigent's `sys_ask_user_question`): it posts
@@ -487,6 +483,8 @@ buys nothing, but a lead missing from the board is one a successor never finds:
 
 ## Hygiene scan
 
+`scripts/factory.py` serves the Factory Dashboard, one self-updating page per setup: what needs the owner, every repo's epics and PRs with their stage and sessions, the backlog and what was completed recently. It reads `server`, `board` and the `dashboard.*` keys, and calls no model. Read `references/factory-dashboard.md` when setting it up.
+
 `scripts/hygiene.py` is the nightly scan, run as the account that owns the setup and reading `hygiene.repos`, the registries and the board through the values file. It reports the board when it is over 4 KB (never rewriting it, since the board is the owner's), archives a report older than 14 days that no registry or state file names (a live lead's report is never moved), names a `budget`, `parked` or `models.tiers` entry past its end date or with none, names each host whose installed package is behind the pack's latest release, and names a setup file that copies a pack sentence. It ends with the hosts and repos it did not reach, because a skipped one looks the same as a clean one. Read it when setting up or reading the nightly run; its header holds the options.
 
 ## Values file
@@ -517,7 +515,7 @@ business. Read it when setting up or debugging a repo's pin updates.
 
 ## Start gate
 
-Before starting a lead, run `python3 <this skill's folder>/scripts/start_gate.py check --repo <repo> --host <host> [--owner-requested] [--registry <name>]`; exit 0 allows the start and exit 1 refuses it, printing each reason. It reads `hosts.table`, `hosts.owner_requested_only` and `managers` and refuses a host the table does not list for the repo, an owner-requested-only host when the owner did not ask, and a managed repo started outside its manager's registry. With no table it allows any host; the capacity check (`omnigent_agent.py capacity`) still judges memory and CPU.
+Before starting a lead, run `python3 <this skill's folder>/scripts/start_gate.py check --repo <repo> --host <host> [--owner-requested] [--registry <name>] [--role <role>] [--agent <agent>]`; exit 0 allows the start and exit 1 refuses it, printing each reason. It reads `hosts.table`, `hosts.owner_requested_only`, `hosts.orchestration` and `managers` and refuses a host the table does not list for the repo, an owner-requested-only host when the owner did not ask, a managed repo started outside its manager's registry, any verifier on `hosts.orchestration`, and any `agy` (`antigravity`) start on `hosts.orchestration` outside the `manager` role. With no table it allows any host; the capacity check (`omnigent_agent.py capacity`) still judges memory and CPU.
 
 ## Memory
 

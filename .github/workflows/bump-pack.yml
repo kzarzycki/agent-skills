@@ -1,0 +1,164 @@
+# Pull-per-consumer pack bump (#2011). A consumer repository calls this from a small workflow of its own, on a
+# schedule and on workflow_dispatch; this repository knows no consumer and holds no token that reaches into one.
+#
+#   jobs:
+#     bump:
+#       uses: kzarzycki/agent-skills/.github/workflows/bump-pack.yml@<pinned release tag or sha>
+#       with: {stream: dev}   # or: stable
+#
+# The first step is the whole cost of a tick with nothing new: `git ls-remote` is a git-protocol call, so it spends
+# no GitHub API quota, and nothing is checked out or installed before it. Every later step runs only for a newer tag.
+name: Bump pack
+
+on:
+  workflow_call:
+    inputs:
+      stream:
+        description: "dev follows every engineering release tag, -next included; stable only engineering-vX.Y.Z"
+        required: true
+        type: string
+    secrets:
+      token:
+        description: "Optional: a token that can write workflow files, or whose PR should start the consumer's CI; the caller's GITHUB_TOKEN when unset"
+        required: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+env:
+  PACK_URL: https://github.com/kzarzycki/agent-skills
+  BUMP_PREFIX: claude/ready-pack-bump-
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - id: check
+        name: Look for a newer pack tag
+        env:
+          STREAM: ${{ inputs.stream }}
+          CONSUMER_URL: ${{ github.server_url }}/${{ github.repository }}
+          GIT_AUTH_TOKEN: ${{ secrets.token || github.token }}
+        run: |
+          set -euo pipefail
+          case "$STREAM" in dev | stable) ;; *) echo "stream must be dev or stable, not '$STREAM'" >&2; exit 1 ;; esac
+          probe="${RUNNER_TEMP:-/tmp}/pack-bump-probe"
+          rm -rf "$probe"
+          auth=$(printf 'x-access-token:%s' "$GIT_AUTH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          git_consumer() { git -c "http.extraheader=Authorization: Basic $auth" "$@"; }
+          # the pinned ref, from the default branch's apm.yml: one commit, no blobs but that file's
+          git_consumer clone -q --depth 1 --filter=blob:none --no-checkout "$CONSUMER_URL" "$probe"
+          base=$(git -C "$probe" symbolic-ref --short HEAD)
+          apm=$(git -C "$probe" show HEAD:apm.yml)
+          tags=$(git ls-remote --tags --refs "$PACK_URL" 'engineering-v*')
+          picked=$(APM="$apm" TAGS="$tags" python3 - <<'PY'
+          import os, re
+
+          def key(tag):
+              found = re.fullmatch(r"engineering-v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-next)?", tag)
+              if not found:
+                  return None
+              major, minor, patch, pre = found.groups()
+              return int(major), int(minor), int(patch), 0 if pre else 1  # X.Y.Z-next sorts before X.Y.Z
+
+          dev = os.environ["STREAM"] == "dev"
+          dependency = re.search(
+              r"git:\s*['\"]?kzarzycki/agent-skills/engineering['\"]?\s*\n\s*ref:\s*['\"]?([^\s'\"]+)", os.environ["APM"]
+          )
+          pin = dependency.group(1) if dependency else ""
+          tags = [line.split("refs/tags/", 1)[1] for line in os.environ["TAGS"].splitlines() if "refs/tags/" in line]
+          best = max(((key(t), t) for t in tags if key(t) and (dev or not t.endswith("-next"))), default=None)
+          newer = best is not None and key(pin) is not None and best[0] > key(pin)
+          print(f"pin={pin}")
+          print(f"newest={best[1] if newer else ''}")
+          PY
+          )
+          pin=$(printf '%s\n' "$picked" | sed -n 's/^pin=//p')
+          newest=$(printf '%s\n' "$picked" | sed -n 's/^newest=//p')
+          if [ -z "$pin" ]; then
+            echo "No engineering dependency ref in $base's apm.yml: nothing to bump." | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          fi
+          tag=""
+          if [ -n "$newest" ]; then
+            if [ -n "$(git_consumer ls-remote --heads "$CONSUMER_URL" "$BUMP_PREFIX$newest")" ]; then
+              echo "A bump to $newest is already open on $BUMP_PREFIX$newest." | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            else
+              tag="$newest"
+              echo "Pinned $pin; the $STREAM stream is at $tag: bumping." | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
+          elif [ -n "$pin" ]; then
+            echo "Pinned $pin is the newest on the $STREAM stream: nothing to do." | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          fi
+          printf 'tag=%s\nbase=%s\n' "$tag" "$base" >> "${GITHUB_OUTPUT:-/dev/null}"
+      - if: steps.check.outputs.tag != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.check.outputs.base }}
+          token: ${{ secrets.token || github.token }}
+      - if: steps.check.outputs.tag != ''
+        uses: jdx/mise-action@9e7f7633ff6f6d6048a9418a68d48f288f50eb14 # v4.2.3
+        with:
+          version: 2026.9.2
+          install: false
+      - if: steps.check.outputs.tag != ''
+        run: mise install
+      - id: pack
+        if: steps.check.outputs.tag != ''
+        name: Fetch the pack at the tag
+        env:
+          TAG: ${{ steps.check.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git clone -q --filter=blob:none "$PACK_URL" "$RUNNER_TEMP/pack"
+          git -C "$RUNNER_TEMP/pack" checkout -q --detach "refs/tags/$TAG"
+          printf 'commit=%s\n' "$(git -C "$RUNNER_TEMP/pack" rev-parse "$TAG^{commit}")" >> "$GITHUB_OUTPUT"
+      - if: steps.check.outputs.tag != ''
+        name: Prepare and refresh the candidate
+        env:
+          TAG: ${{ steps.check.outputs.tag }}
+          COMMIT: ${{ steps.pack.outputs.commit }}
+        run: |
+          set -euo pipefail
+          mise x uv@0.11.8 -- uv run --directory "$RUNNER_TEMP/pack" --frozen python -m tools.capability_pack.cli \
+            prepare-consumer "$GITHUB_WORKSPACE" "$TAG" "$COMMIT" --pack "$RUNNER_TEMP/pack"
+          mise run agent-sync --refresh
+      - if: steps.check.outputs.tag != ''
+        name: Verify the candidate with a frozen replay
+        env:
+          TAG: ${{ steps.check.outputs.tag }}
+          COMMIT: ${{ steps.pack.outputs.commit }}
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add --all
+          if git diff --cached --quiet; then
+            echo 'The refresh produced no candidate changes.' >&2
+            exit 1
+          fi
+          git commit -q -m "chore: adopt $TAG"
+          mise run agent-sync --frozen
+          mise x uv@0.11.8 -- uv run --directory "$RUNNER_TEMP/pack" --frozen python -m tools.capability_pack.cli \
+            assert-codex-inventory "$GITHUB_WORKSPACE" "$TAG" "$COMMIT" --pack "$RUNNER_TEMP/pack"
+      - if: steps.check.outputs.tag != ''
+        name: Open the ready PR and close the older bumps
+        env:
+          GH_TOKEN: ${{ secrets.token || github.token }}
+          TAG: ${{ steps.check.outputs.tag }}
+          COMMIT: ${{ steps.pack.outputs.commit }}
+          BASE: ${{ steps.check.outputs.base }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "Adopt \`$TAG\` at \`$COMMIT\` exactly." '' \
+            'Opened by the pack bump workflow after `agent-sync --frozen` and the Codex inventory assertion passed.' \
+            > "$RUNNER_TEMP/bump-body.md"
+          mise x uv@0.11.8 -- uv run --directory "$RUNNER_TEMP/pack" --frozen python -m tools.capability_pack.cli \
+            reconcile-pr "$GITHUB_WORKSPACE" --ready --base "$BASE" \
+            --branch "$BUMP_PREFIX$TAG" \
+            --title "chore: adopt $TAG" \
+            --body-file "$RUNNER_TEMP/bump-body.md" \
+            --commit-message "chore: adopt $TAG" \
+            --supersede-prefix "$BUMP_PREFIX"

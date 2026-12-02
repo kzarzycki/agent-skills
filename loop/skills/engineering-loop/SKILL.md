@@ -10,9 +10,9 @@ that lands as a PR runs it, from the owner's request to the merge: tooling, agen
 configuration and files under `~/` too, through the repo that owns them. Each step
 prevents a failure, and leaves proof on GitHub that `approvals.py` checks. Size changes who
 builds and how long the spec is, never which steps run: a step is skipped only when the
-owner asks for that change, and the PR body says so. Where gatekeeper.md allows an opt-out, a
+owner asks for that change, and the PR body says so. Where gatekeeper.md sets `loop.required: false`, a
 developer whose personal instructions hold the line `Engineering loop: off` works outside
-it (the `gatekeeper` skill's policy.md, Opting out); no step runs for their changes.
+it (the `gatekeeper` skill's policy.md, `required`); no step runs for their changes.
 
 | Step | Prevents |
 |---|---|
@@ -34,7 +34,7 @@ question for the owner, not a guess:
 |---|---|---|
 | mise tasks (what each does is its `description`: `mise tasks ls`) | when the loop runs them: `test:changed` while iterating, and on each pushed head `approvals.py affected-tests` where loop.md has an `Affected tests:` line (Adopting the loop), else `test:changed`; `check`, the full suite, only in the nightly (Merge model); `loop:approvals <build\|merge> [pr]` before building and before merging, `loop:land <pr>` to merge, `setup:dev` on a fresh checkout | Build, Gates, Land |
 | `docs/agents/gatekeeper.md` | Policy (the block `approvals.py` reads, below), which nothing else reads | Spec, Gates, Land |
-| `docs/agents/loop.md` | Owner; Proof on a branch (bring an instance up, tell it is up, read its log, a step to rerun after a schema or build change); Acceptance references, in order; Approvals (the owner's reasons for the settings, short); Risk criteria (optional, the project's own, in words, which the verifier reads); In use (how to judge a finding); Worktree (create and tear down); Ledger (its path); Verifier checklist. Optional lines `Orchestration backend: <name>` (a pin), `OMP worker profile: <name>`, `Worker model: <tier> for <condition>` and `Verifier model: <tier> for <condition>` (Models), `Worker tools: <list>` and `Verifier tools: <list>` (the tools and MCP servers a role needs beyond the lean set, or `full`: orchestrating-agents' Omnigent backend, Lean children), `Lead autocompact: <size>` (the window a top-level Claude lead compacts at: the same file, Lead window), `Lead model: <tier> for <condition>` (the tier a top-level Claude lead starts on when the issues its brief names match the condition: Models), `Gate cost: <cores> cores, <GB> GB` (what one run of the heaviest gate costs, with optional `, reserve <GB> GB`, from which the host's gate slot count follows: Rules, One heavy gate per host slot), `Affected tests: <command>` (the command that selects and runs the tests a change affects, plus the project's cheap whole-repo lint and type checks, against the base it reads from the `Gate base:` variable, else `GATE_BASE`, and from no local state it doesn't select everything without: Adopting the loop; `approvals.py affected-tests` sets it to `git merge-base origin/<base> HEAD`, or to its `--base`; a merge queue's batch check runs it too, against the base tip the batch merges onto: Merge model; a project without a selector omits the line and its worker runs `test:changed`), `Test report: <path>` (where the `Affected tests:` command writes its JUnit XML report, relative to the checkout's root, so `rerun-tests` can tell a rerun that collected zero tests from a flake that passed: R5), `Gate: full` (the opt-out for a merge queue's batch check: it runs the full check rather than the selection), `Gate base: <variable>` (the one its `check` and `Affected tests:` read as the commit to select changed tests from, when not `GATE_BASE`; a project whose `check` reads either names it in `local_ci_env` too, so `local-ci` never records a part run: worker.md, Gates and push) and `Cloud worker: <agent>, gate <task>` (with `, env <name>` for its cloud environment) where a project's cloud workers differ from the default `claude-cloud` with the policy's gate, or `Cloud worker: none` and its reason where its heavy runs stay on hosts (Cloud worker), with `Cloud verifier: worker session` beside it where the verifier runs in the worker's VM, `Verifier hosts: <name>, <name>` (the Omnigent hosts a verifier may run on: lead.md step 7), `Verifier session: reuse | fresh` (default `fresh`, a new verifier session each pass; `reuse` keeps one across passes: Independent verification), `Acceptance tests: <command>` (the command that runs one spec's checks) and `Acceptance budget: <spec minutes>, <nightly minutes>` (both: Acceptance checks), which agents read. | every step but Gates |
+| `docs/agents/loop.md` | Owner; Proof on a branch (bring an instance up, tell it is up, read its log, a step to rerun after a schema or build change); Acceptance references, in order; Approvals (the owner's reasons for the settings, short); Risk criteria (optional, the project's own, in words, which the verifier reads); In use (how to judge a finding); Worktree (create and tear down); Ledger (its path); Verifier checklist. Optional lines `Orchestration backend: <name>` (a pin), `OMP worker profile: <name>`, `Worker tools: <list>` and `Verifier tools: <list>` (the tools and MCP servers a role needs beyond the lean set, or `full`: orchestrating-agents' Omnigent backend, Lean children), `Lead autocompact: <size>` (the window a top-level Claude lead compacts at: the same file, Lead window), `Gate cost: <cores> cores, <GB> GB` (what one run of the heaviest gate costs, with optional `, reserve <GB> GB`, from which the host's gate slot count follows: Rules, One heavy gate per host slot), `Affected tests: <command>` (the command that selects and runs the tests a change affects, plus the project's cheap whole-repo lint and type checks, against the base it reads from the `Gate base:` variable, else `GATE_BASE`, and from no local state it doesn't select everything without: Adopting the loop; `approvals.py affected-tests` sets it to `git merge-base origin/<base> HEAD`, or to its `--base`; a merge queue's batch check runs it too, against the base tip the batch merges onto: Merge model; a project without a selector omits the line and its worker runs `test:changed`), `Test report: <path>` (where the `Affected tests:` command writes its JUnit XML report, relative to the checkout's root, so `rerun-tests` can tell a rerun that collected zero tests from a flake that passed: R5), `Gate: full` (the opt-out for a merge queue's batch check: it runs the full check rather than the selection), `Gate base: <variable>` (the one its `check` and `Affected tests:` read as the commit to select changed tests from, when not `GATE_BASE`; a project whose `check` reads either names it in `local_ci_env` too, so `local-ci` never records a part run: worker.md, Gates and push) and `Cloud worker: <agent>, gate <task>` (with `, env <name>` for its cloud environment) where a project's cloud workers differ from the default `claude-cloud` with the policy's gate, or `Cloud worker: none` and its reason where its heavy runs stay on hosts (Cloud worker), with `Cloud verifier: worker session` beside it where the verifier runs in the worker's VM, `Verifier hosts: <name>, <name>` (the Omnigent hosts a verifier may run on: lead.md step 7), `Verifier session: reuse | fresh` (default `fresh`, a new verifier session each pass; `reuse` keeps one across passes: Independent verification), `Acceptance tests: <command>` (the command that runs one spec's checks) and `Acceptance budget: <spec minutes>, <nightly minutes>` (both: Acceptance checks), which agents read. | every step but Gates |
 | `docs/agents/issue-tracker.md` | the line `Tracker: GitHub (engineering-loop's github.md)`; Settings (the block `approvals.py`, `labels.py` and `board.py` read, below); Never on GitHub | Intent, Spec, Land |
 | `docs/agents/coding-standards.md` | Domain facts | Build, Verify |
 
@@ -54,7 +54,7 @@ type and what it does, the base's copy the gatekeeper reads, the migration from 
 `## Settings` block (still read, with a deprecation line) and issue-tracker.md's own settings
 block are in the `gatekeeper` skill's policy.md. The gatekeeper is that skill's
 `scripts/gatekeeper.py` (`check build|merge`, `record approval|verdict|checks`,
-`land [--wait]`, `report [--json]`, `delegate`): exit 0 allowed, 1 refused, 3 waiting.
+`land [--wait]`, `report [--json]`): exit 0 allowed, 1 refused, 3 waiting.
 `scripts/approvals.py` in the `gatekeeper` skill is its former name, which runs it with today's verbs
 (`approve`, `verdict`, `local-ci`) for one release line, so every `approvals.py` command below works
 either way. This skill's own `scripts/loop.py` runs the loop's two operations that decide nothing,
@@ -98,6 +98,7 @@ repo's `project_type` into a scratch directory with `copier copy` and copy the r
   (`rulesets.py snapshot` writes them from a repo set up by hand): GitHub sends no alert when
   a ruleset is deleted, disabled, narrowed or given a bypass actor, so a project runs the check
   on a schedule, for example from its hygiene job.
+  Which settings live on GitHub and which in `docs/agents/gatekeeper.md`, with what each does when off: the gatekeeper's policy.md, § Where each setting lives.
 
 **Which token the agents use.** What the token can do bounds what a misbehaving agent can undo.
 
@@ -208,7 +209,7 @@ Each derived rule follows from the one above.
 - **R2. Scope by what the change touches.** A diff that cannot reach the product (agentic layer, skills, docs, CI config outside the gating job) runs no product suite; it runs the checks of the layer it touches (the `checks` entries of `select`). A file `select` doesn't classify counts as a build input, so the product's affected tests run for it. Where: worker, PR CI, queue, the verifier's pass on an instructions change.
 - **R3. Affected tests only, selected by what a test executes.** The selector picks tests whose executed files or functions changed, from a per-test map the nightly builds; name matching is the fallback where there is no map. It diffs against the right base (the merge commit's first parent on a PR run). Where: worker, queue, nightly-built map.
 - **R4. A fix round runs only what the round's diff reaches.** A test or proof that passed on the previous head and whose inputs the round didn't change is known. The selection for a fix round diffs against the last head its run passed on, not the PR's base. Where: worker fix rounds, the lead's stale-proof check before a pass, the verifier's later passes (acceptance checks and repros the delta reaches, plus every repro still `NOT FIXED`).
-- **R5. A red run reruns once, and only after it is read.** A fix since the red: the failed tests plus what the fix reaches (R4), where the changes since the red reselect every failed test. No change since the red (a flake candidate, an infrastructure fault), or a change that misses a failed test: the red run's own selection once, in the same order and environment, since a test that fails only after others passes alone and would look like a flake. A failed test that passes there is a flake: open or update its `Flaky:` issue and count the run green. Red again: the change caused it, and the PR leaves the queue. Never the whole suite again on the same head, never the failed tests alone on an unchanged tree, and never a rerun before the red is read. `approvals.py rerun-tests <failed-tests.json> --red <head> [--base <rev>]` takes the red run's failed test ids, its head and its base, recomputes the selection from them and runs it, saying in one line which case and why. The command is the red head's own `Affected tests:` line, never the base's, since a head behind its base may lack what the base's line names. A rerun that ran no test (the command can't start, the red head has no `Affected tests:` line, the line names a task the head lacks, or loop.md's `Test report:` shows zero tests where the red run had some, after a green exit or in a report the rerun wrote) prints `rerun did not run` and exits 75, never "red again", since it says nothing about the change. A red exit that wrote no report failed before its tests ran, and that is red again. Neither the rerun nor a fix adds a sleep, a wait loop or a retry to the test itself, since a retry hidden in the test turns the one-rerun exception into a permanent mask: a flaky test is fixed under [#1482](https://github.com/kzarzycki/agent-skills/issues/1482), or skipped at its third occurrence (Flaky tests). Where: CI job reruns, the merge queue's red entry, `land`, the nightly's red, the verifier, the flaky retry.
+- **R5. A red run reruns once, and only after it is read.** A fix since the red: the failed tests plus what the fix reaches (R4), where the changes since the red reselect every failed test. No change since the red (a flake candidate, an infrastructure fault), or a change that misses a failed test: the red run's own selection once, in the same order and environment, since a test that fails only after others passes alone and would look like a flake. Only a failed test the change did not select again, a flake candidate, is a flake, and only when the whole selection runs green (a red run that listed no failed test id has none; a red whole selection is red again, whichever candidates passed): open or update its `Flaky:` issue and count the run green. Red again: the change caused it, and the PR leaves the queue. Never the whole suite again on the same head, never the failed tests alone on an unchanged tree, and never a rerun before the red is read. `approvals.py rerun-tests <failed-tests.json> --red <head> [--base <rev>]` takes the red run's failed test ids, its head and its base, recomputes the selection from them and runs it, saying in one line which case and why. The command is the red head's own `Affected tests:` line, never the base's, since a head behind its base may lack what the base's line names. A rerun that ran no test (the command can't start, the red head has no `Affected tests:` line, the line names a task the head lacks, or loop.md's `Test report:` shows zero tests where the red run had some, after a green exit or in a report the rerun wrote) prints `rerun did not run` and exits 75, never "red again", since it says nothing about the change. A red exit that wrote no report failed before its tests ran, and that is red again. Neither the rerun nor a fix adds a sleep, a wait loop or a retry to the test itself, since a retry hidden in the test turns the one-rerun exception into a permanent mask: a flaky test is fixed under [#1482](https://github.com/kzarzycki/agent-skills/issues/1482), or skipped at its third occurrence (Flaky tests). Where: CI job reruns, the merge queue's red entry, `land`, the nightly's red, the verifier, the flaky retry.
 - **R6. The merge queue runs only the cross-change check.** A test that only the PR's diff reaches passed on the PR's head with the same inputs; a test only the base's new commits reach is the base's, not this PR's. The queue runs the `select.unkeyed` checks and the tests that the PR's diff and the rest of the merge (the base's commits since the PR's tested base, the other PRs in the entry) both reach. The floor: a PR in the entry with no record for its tree (R1) of loop.md's `Affected tests:` command, a run of its selected tests (the worker's `affected-tests --record` on its final head), adds its own affected tests (a record of the gate alone proves no test, and without that line every PR's own tests run), so an empty set passes only when every PR has a record. The refusal: a queue run that would run nothing on a PR with no record is refused, the queue merges only on a check its test step sets once it ran its selection, so a path that skips that step merges nothing and says why, and the local queue's `land`, which no queue run tests, refuses a head with no record of that same `Affected tests:` run (`gate-record <head> -- <the narrowed command>`), naming the `affected-tests --record` that makes one; a project with no narrowed run (no `Affected tests:` line, `Gate: full`, `gate_steps`) reads its gate's record (`local-ci --record`) there, since its gate is the run that tests the PR. Without a per-test map it falls back to the entry's affected tests, saying so and why. Batch size, wait time or one PR per entry are the project's, in gatekeeper.md's `land` block (`batch_size`, `batch_wait_seconds`), from which the pack renders the queue's config (`approvals.py queue-config`). Where: GitHub's and Mergify's queue batch check, which runs the commands `approvals.py queue-select [<base>]` prints for the batch checked out at HEAD, one per line, each to pass: the unkeyed checks, then the floor, so a project whose selection is a command rather than a per-test map runs R6 as shipped; it exits 1 with the reason under the refusal above. The local queue runs no test today and stays so.
 - **R7. After the merge, only a tree nobody tested runs.** The push run on main skips a commit whose tree the queue already tested; the nightly runs only when main moved since its last green, and then runs the full suite, which stays the guard against what the selector misses. Where: step 9's read of main's push run, the nightly.
 
@@ -262,7 +263,7 @@ today's `paths` give its own tree the same key. Each step that runs
 holds the host gate slot (Rules, One heavy gate per host slot) for its own run only, so a land whose host steps all
 reuse never waits on it for them, and every record, a step's or the one gate's, carries the seconds it ran, the
 seconds it waited for the slot, and the host's 1-minute load average and swap in use when it started. A run on a
-checkout with changes records nothing. A project whose check reads environment variables (a
+checkout with changes is refused before it takes a slot. A project whose check reads environment variables (a
 tier, a scope) names them in gatekeeper.md's `local_ci_env`, and they are cleared for the run, so a
 host's own setting never changes what a pass proves; the tier the merge needs goes in
 front of the command in `gate`. `local-ci` runs the check in a session of
@@ -288,7 +289,7 @@ which installs what its inline header declares. `<browsing>/scripts/browse.py` r
 asked, and screenshots it (worker.md, Report; its docstring has the flags). `scripts/mutate.py` applies
 each mutation patch alone, runs the tests and restores the tree, writing a log stamped with the head: the worker
 runs it before its report and the verifier in review (verifier.md, Mutation-check the new tests; its
-docstring has the log format and exit codes). `<gatekeeper>/scripts/events.py` writes and reads a step's state as a git ref (`emit`, `read`, `wait`, `clear`); the kinds, states, beat intervals and `event.json` fields are in the `gatekeeper` skill's events.md, which a producer or a reader of an event reads first.
+docstring has the log format and exit codes). `scripts/job.py` starts (`start`), inspects (`status`), and stops (`stop`) an agent's long-lived jobs in their own session and process group, recording what it owns (`--record <file>`), holding any `--lock <path>` in a detached guardian until the group and any detached descendants are gone, surviving broken stdout/stderr pipes, and refusing any target listed as `Protected: <target>` (one per line, optional `- ` bullet) in `~/.agents/host.md` (verifier.md, A long or locked run is detached). `<gatekeeper>/scripts/events.py` writes and reads a step's state as a git ref (`emit`, `read`, `wait`, `clear`); the kinds, states, beat intervals and `event.json` fields are in the `gatekeeper` skill's events.md, which a producer or a reader of an event reads first.
 
 **Acceptance checks.** Each scriptable Before merge line of a spec becomes a check committed in
 its PR, so a later change that breaks the example fails a run rather than a reader's memory.
@@ -298,7 +299,10 @@ The acceptance command runs one spec's checks: with loop.md's optional line `Acc
 line per check and exits 0 when all pass; the loop names no runner. Without the line it is
 `uv run <gatekeeper>/scripts/acceptance.py <issue>`, which runs every executable file in
 `acceptance/<issue>/` at the repo root, in name order, from the repo root (a shell script, a SQL
-client call, an HTTP call, any language), prints `PASS` or `FAIL` per file and the total, and
+client call, an HTTP call, any language; a `*.py` check runs as `uv run python <check>`, executable or not,
+in the project's environment), prints `PASS` or `FAIL` per file, a `SKIP` line with the reason for every file
+it does not run (a dotfile, `.md`, `.txt` or `.json` whatever its mode, any other file without the exec bit),
+and the total, and
 exits 0 when all pass, 1 when one fails and 2 when there is nothing to run, so "no checks" is
 never read as "passed"; `--all` runs every `acceptance/*/` folder, for a nightly. The worker runs
 it on the head before its report (worker.md, Report), and its docstring has the line formats.
@@ -394,16 +398,14 @@ by the bot, is `STALE_DAYS` (30) old. It blocks no PR: only its own run turns re
 
 ### Approvals and proof
 
-Only people approve: the owner, or a teammate where loop.md asks for one. No agent writes
+Only people approve: whoever GitHub lets add the label, or give the go, never a bot, and no setting names who. No agent writes
 an approval record, since an agent approving its own work is no approval; where nobody
 was asked, the authority is the owner's standing policy in gatekeeper.md, which
 `approvals.py` evaluates from the evidence on GitHub. A spec or plan approval is a comment
-`uv run <gatekeeper>/scripts/approvals.py approve <spec|plan> <issue> --by owner` writes on the
-owner's word, tied to the spec's or plan's text by its sha256, so any change to the text
-needs approving again, plus the `approved:<point>` label. With `loop.delegate: all` on the
-default branch's policy, `--by delegate` records the delegated approver's, under the owner's
-delegation, which the gate counts in its place unless the PR touches `risk.critical_paths`
-(gatekeeper.py's docstring). A re-approval says
+`uv run <gatekeeper>/scripts/approvals.py approve <spec|plan> <issue>` writes on the
+approver's word, tied to the spec's or plan's text by its sha256, so any change to the text
+needs approving again, plus the `approved:<point>` label. A person's own label, added
+after the text's last edit, is recorded as their approval; a bot's is not. A re-approval says
 what changed and minimizes the records it supersedes as outdated. The verifier only gives
 the verdict, which `uv run <gatekeeper>/scripts/approvals.py verdict <pr> <report>` posts as a PR
 review on the commit it reviewed.
@@ -432,7 +434,7 @@ gatekeeper.md's policy (Settings) holds:
   critical ones: a spec the `risk` rule matches, or one opened by an account without write
   access, since anyone who can open an issue would otherwise approve their own, waits for
   the owner's record and `approved:spec`. The risk rule then holds the spec instead of the
-  merge (the default `high` level there is `{spec: owner, merge: gates}`, below): the owner
+  merge (the default `high` level there is `{spec: approval, merge: gates}`, below): the owner
   decides while the change is still cheap, and its merge is automatic like any other. `approvals.py` judges the rule on the labels of the issue and the PR
   and the PR's files, at `check build` the files pushed so far, so a file the spec didn't
   foresee still reaches the owner before the merge. `auto: true` moves the rule rather than
@@ -460,37 +462,38 @@ gatekeeper.md's policy (Settings) holds:
   verifier reads.
 - `risk.critical_paths`, globs matched on the PR's files as `paths` are, names the paths
   that rate `critical`, such as the code that places orders or moves money, whatever the
-  PR's labels, `spec.auto` and the verifier's `Risk:` line say. By default only the owner's
-  go on its head (`approve merge <pr> --head <sha> --by owner`) lets such a PR merge, into
+  PR's labels, `spec.auto` and the verifier's `Risk:` line say. By default only an approver's
+  go on its head (`approve merge <pr> --head <sha>`) lets such a PR merge, into
   any branch: `check merge` and `land` wait for it, a new push needs a new
-  go, `approve merge --by delegate` and `delegate` refuse it, and `approved:merge` is no go,
+  go, and `approved:merge` is no go,
   since a rule that depends on someone remembering a label is no rule. It is a list of its
   own beside `paths`, so a project keeps a wide list holding the spec under `auto: true` and
   a short one holding every merge. Paths it can't judge hold. `merge_paths`, its old name,
   is deprecated for one release: read as `critical_paths` with one `deprecated:` line, and
   refused beside it, since two sources of one list would drift.
-- `verifier.same_family` (`never`, the default, `low` or `high`) is the highest risk level at which a verdict from the
-  author's own family (a heading naming `same-family`, or the family of the PR body's `Impl:` signature) may land;
-  `verifier.same_family_until`, a quoted `YYYY-MM-DD`, lifts it to `high` through that day for an outage the owner
-  approved. `check merge` and `land` refuse above it, naming the setting (#609).
+- `verifier.same_family` (`never`, the default, `low`, `high` or `when_unavailable`) decides when a verdict from the
+  author's own family (a heading naming `same-family`, or the family of the PR body's `Impl:` signature) may land:
+  `low` and `high` cap the risk level; `when_unavailable` lands it at any risk level only when the verdict's `Routes:`
+  record (written by the verifier start from `${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host` and recorded route
+  unavailability) shows every other-family route off or unavailable at verifier start. `check merge` and `land` refuse
+  otherwise, naming the setting or the route that was available (#609, #3132).
 - `levels` says what each level of the rating needs, so a project changes the rule without
   changing the rating: `low` (everything the rating doesn't raise), `high` and `critical`,
-  each with `spec`, `policy` (`spec.auto` decides) or `owner` (a spec rated at that level
-  before the build waits for the owner's record and `approved:spec`, whatever `spec.auto`
-  says), and `merge`, `gates` (the gates are the merge approval), `go` (a person's go on
-  the head: the owner's, or the delegate's where `loop.delegate` and the feature-branch rule
-  below allow) or `owner` (the owner's own go on the head, into any branch, as above). A key
+  each with `spec`, `policy` (`spec.auto` decides) or `approval` (a spec rated at that level
+  before the build waits for an approver's record and `approved:spec`, whatever `spec.auto`
+  says), and `merge`, `gates` (the gates are the merge approval), `go` (an approver's go on
+  the head, or `approved:merge` where the feature-branch rule below allows) or `approval` (an
+  approver's go on the head, into any branch, no label, as above). A key
   left out keeps its default, which reproduces the rule before `levels`: `low` `{spec:
   policy, merge: gates}`, `high` `{spec: policy, merge: go}`, or under `spec.auto: true`
-  `{spec: owner, merge: gates}`, and `critical` `{spec: policy, merge: owner}`. A change
+  `{spec: approval, merge: gates}`, and `critical` `{spec: policy, merge: approval}`. A change
   rated by several terms takes the strictest `merge` any of them asks. A term the spec's
   hold never reads (`risk:high`, an exact revert of a high-risk change, the `verifier` term)
   rates the change only after its spec was approved: it takes its level's `merge`,
-  or `go` where that level's `spec` is `owner` and its `merge` is `gates`, since the owner
+  or `go` where that level's `spec` is `approval` and its `merge` is `gates`, since the owner
   never saw that rating. `high: {merge: gates}` lands high risk on the gates in a low-stakes
   repo, and the rating still shows as `risk:high`; `low: {merge: go}` holds every merge for
-  a go. The verifier's tier rule stays tied to the rating: a `high` or `critical` change
-  needs a default-tier verdict whatever its `merge` says. `check merge` and `land` print the
+  a go. `check merge` and `land` print the
   level and the action they applied on stderr (`PR #7: risk: high (it matches a risk rule
   (path `.github/**`)); merge: go`).
 - `plan` asks for the owner's approval of a matching plan.
@@ -532,32 +535,25 @@ when it touches `risk.critical_paths`. A high-risk spec covered by policy is sti
 and PR'd; where its level asks a go (by default `high`, but for a rule that held its spec
 under `spec.auto: true`, and `critical`), its merge waits for the owner's go on its head,
 asked for once `check` is green there: `uv run <gatekeeper>/scripts/approvals.py
-approve merge <pr> --head <sha> --by owner`, naming the head you showed them and run in
+approve merge <pr> --head <sha>`, naming the head you showed them and run in
 the session where the owner said it, posts a commit status `owner` on that one commit and a
 record naming it, and refuses a head that moved since; the script writes every word, so
 nobody's paraphrase of the change travels with it. `--withdraw` takes the go back, removing
-the `approved:merge` label too. The owner's go relayed from another session is none: ask the
-owner to say it where the landing runs, or record it as the delegate's. The delegated
-approver's go may be relayed to the session where landing runs: `approve merge <pr> --head
-<sha> --by delegate` records it, pinned to that head the same way, with a status and a record
-that name it the delegate's, so the PR shows whose go landed it, and `check merge` and `land`
-print whose go they used. Into the default branch it is refused unless the policy on
-`origin/<base>` sets `delegate: all` under `loop` (a branch's own edit of it is not the owner's;
-a base with no policy file leaves the default branch's), and there a delegate's go counts only while it does; without the
-key (`feature`) the owner's go alone covers the default branch. A status covers one commit, so
+the `approved:merge` label too. A go relayed from another session is none: ask the
+approver to say it where the landing runs. The go counts when the account that wrote the status and the
+record is a person (the account running the gate or a writer; never a bot), so the PR shows whose go landed it, and `check merge` and `land` print that one did. A status covers one commit, so
 it never covers code the approver did not see; it carries to a head that only takes the base in
 (the catch-up rule below), else to one whose commits since are only merges of the base, once the verifier's pass there says `Logic change: none`. Into the default branch these are the only go:
 anyone with triage rights can add a label, so `approved:merge` there is no go. On a change whose level asks no go
 `approved:merge` means nothing. On a PR into a feature branch (any base but the default
-branch) the label added after the head's push is a go too, and it may be the delegated
-approver's, where loop.md names one: once the gate is green and a satisfied verdict from the
-verifier's top model covers the head, it runs `approvals.py delegate <pr>`, which adds the
-label and a record naming it the delegate's. So dependent work can go on landing behind a
-high-risk change. `delegate` refuses a PR into the default branch, and the branch's own
+branch) the label added after the head's push is a go too, when an approver added it (the label event's actor):
+once the gate is green and a satisfied verdict from the
+verifier's top model covers the head, an approver adds `approved:merge`. So dependent work can go on landing behind a
+high-risk change. The branch's own
 merge to the default branch is high risk while any PR merged into the branch carries
-`risk:high`: the stream gets one go, as a whole, the owner's or, with `loop.delegate: all`, the delegate's. When the gate rates a change `high` or `critical`, it adds `risk:high` to the PR, except
+`risk:high`: the stream gets one go, as a whole, an approver's. When the gate rates a change `high` or `critical`, it adds `risk:high` to the PR, except
 for a term the label, read back as a `high` rating after the spec, would ask more of: a
-rule that held the spec at a level on `{spec: owner, merge: gates}` (the default under
+rule that held the spec at a level on `{spec: approval, merge: gates}` (the default under
 `spec.auto: true`), or a level whose `merge` is lighter than that rating's, such as
 `critical: {merge: gates}` beside the default `high`. Where the level asks `gates`,
 the merge approval is the gates themselves: every verifier review on the newest pass's
@@ -568,10 +564,10 @@ part of it (Merge model). A pass counts whichever model family wrote it (Indepen
 When a spec or plan needs the owner, add `needs-owner`, comment what to approve, and stop:
 a person approves by adding `approved:<point>`, by saying so in the session, or, for a spec
 on a repo with a board, by moving the issue to `Ready` while it has `needs-owner` (`uv run
-<github-tracker>/scripts/board.py column <issue>` prints `Ready`), and then you run `approve --by owner`,
-which records their word, adds the label and removes `needs-owner`. With `owner: <login>`
-under gatekeeper.md's `loop`, `check` and `land` do that themselves for a label that login added
-after the spec's last edit, since nothing in it needs an agent's judgment. Changing an
+<github-tracker>/scripts/board.py column <issue>` prints `Ready`), and then you run `approve`,
+which records their word, adds the label and removes `needs-owner`. For a label a person (never a
+bot) added after the spec's last edit, `check` and `land` do that themselves, since nothing in it needs
+an agent's judgment; no setting names who may add it. Changing an
 approved spec's scope or acceptance is a decision the owner never saw: rewrite the issue
 body, comment briefly what changed and why, remove `approved:spec`, add `needs-owner`, stop
 until they approve. A spec the owner approved and then edited for wording needs their
@@ -692,15 +688,16 @@ rule: no verdict on H' until a verifier reviews it, and the go carries only on `
 changes no line the PR wrote, so only what the old pass would have read for how main's new code meets the PR's is left,
 to a merge queue's batch check where the base has one and else to the nightly (Merge model).
 
-With `opt_out: true` in gatekeeper.md, a developer may keep their own PRs out of the
+With `required: false` in gatekeeper.md, a developer may keep their own PRs out of the
 loop, by the line `Engineering loop: off` in their personal instructions and nothing on the
-PR. `check merge` then reads a PR with no loop trail (no verifier review, no
-`Approved: spec` record or `approved:spec` on an issue it links, no `Reverts #<n>` line,
-not an exempt bot PR) as outside the loop: it prints one line saying so, naming the proofs it lacks, and exits 1,
-as `land` does for the same PR: `land` leaves it out of every batch and, named, prints the same
-line and exits 1, so no agent merges it and the PR's author merges it their usual way, under the
-repo's own rules. Risk rules and `risk:high` hold no PR outside the loop; the project
-accepts that by setting it. A spec a policy covers is no trail, since under
+PR. `check merge` then reads a PR with no loop trail (no verifier review, and on the PR or an issue it links no
+claim, no `Approved: spec` or `Approved: plan` record and no `loop:*` label; no `Reverts #<n>` line, not an exempt
+bot PR) as outside the loop: it prints one line saying so, naming the proofs it lacks, and exits 4, which the
+project's `loop:approvals` status maps to success, while `land` leaves it out of every batch and, named, prints the
+same line and exits 1, so no agent merges it and the PR's author merges it their usual way, under the
+repo's own rules. A bare `approved:spec` label is no trail, since a team may use it as its own approval. A risk rule
+(`risk.paths`, `risk:high`) still holds such a PR: `check merge` exits 1 until a person adds `approved:merge` after
+the head's last push. A spec a policy covers is no trail, since under
 `spec.auto: true` every issue is covered. Any trail puts the PR back under every proof. Without
 it, a PR with no trail fails the gate.
 
@@ -711,6 +708,7 @@ it, a PR with no trail fails the gate.
   and verifiers are given theirs by the brief that starts them.
 - **Worker** ([worker.md](worker.md)): implements a piece of the spec, or a list of
   findings, on its own branch. The lead follows it too when it builds itself.
+- **One-shot verifier** ([one-shot-verifier.md](one-shot-verifier.md)): a cheap Codex pass over one bundle, built by `scripts/one_shot.py`; read it when starting that pass.
 - **Verifier** ([verifier.md](verifier.md)): reviews the PR, drives its instance, and
   leaves the tree as it found it.
 
@@ -724,7 +722,7 @@ verifier, review angles run as native subagents, never as full harness sessions.
 One rule, for every project, every machine and every role, and the only place placement is stated: role files and briefs point here instead of restating it. All loop work runs in the cloud: the lead, the worker and the verifier, whatever the step. A physical host is used only when the step needs that machine: a device, an Apple build, production or a deploy, host-held secrets or a login, or a repo not allowed in the cloud. Work goes, in this order:
 
 1. To a Claude cloud session: the agent the project's `docs/agents/loop.md` names on its `Cloud worker:` line, else `claude-cloud` (Cloud worker), since a cloud session adds only a bridge process to the host. The gate and the verifier run on the same machine as the worker, which shares its checkout and build. The loop.md line `Placement:` sets where the verifier runs: `same machine` (the default when the line is absent), `hosts: <name>, <name>` or `CI`. It replaces the older `Cloud verifier:` and `Verifier hosts:` lines, which keep their meaning where a project still has one; the new line wins. For a host worker the same default means that worker's own host. A worker's machine that can't take the verifier (no Codex login, a PR that needs a Claude verifier) goes to a Codex Cloud thread, then a host.
-2. Else to a host that offers the harness the step needs, under the start's capacity check; with `Cloud worker: none` every run starts here. A `start` in a cloud session without `--host` follows `Placement:`: the first online host it names, and a refusal naming `--host` where it names none, never the host the bridge runs on.
+2. Else to a host that offers the harness the step needs, under the start's capacity check; with `Cloud worker: none` every run starts here. An `agy` (`antigravity-native`) session may run on any agy-capable worker host; on the orchestration host (named in the setup's values file as `hosts.orchestration`) only manager roles may start an `agy` session, and verifiers never start there. Apple-tool host limits and load/`min_mb` capacity guards stay as configured. A `start` in a cloud session without `--host` follows `Placement:`: the first online host it names, and a refusal naming `--host` where it names none, never the host the bridge runs on.
 3. A step that needs a particular machine (a production service, a device, an Apple build, a browser login) stays on that machine, and a run the VM is known not to make goes straight to a host.
 
 On a host, the verifier reviews in the worker's own worktree when lead.md step 7's shared-worktree conditions hold, else in a detached worktree of its own; in the cloud and with `Placement: same machine` it already shares the worker's VM.
@@ -838,9 +836,9 @@ or the owner's private network.
   the pass: the lead sends it the brief `loop.py brief` prints, with `send --pr --wait`, asking it to save the
   brief to a file, run that command detached, poll it and end its turn with the URL it prints, changing and
   reviewing nothing itself. `wait --pr` writes the comment to the report path, and the lead posts the verdict
-  from it as for a host verifier. The VM has no Codex configuration, so the lead passes the model and effort
-  the host's Codex is configured with as `--model` and `--effort` (or the `Verifier model:` tier's model);
-  without them the CLI's own default runs. It also passes `--requested <unix seconds>`, the time the lead asked for
+  from it as for a host verifier. The VM has no Codex configuration: `cloud_verifier.py` reads the checkout's and the VM's
+  `agents.yml` verifier entry itself (`by_risk` by the PR's rating), and `--model` and `--effort` outrank it; with
+  neither, the CLI's own default runs. It also passes `--requested <unix seconds>`, the time the lead asked for
   the pass (`date +%s` when it sends the brief), so the comment's `Seconds:` footer and the run's JSON line can
   show how long the pass waited to start. Exit 3 means the verifier stopped on a question, posted as that
   comment: answer it and send the pass again. Exit 4 means the pass left the checkout changed, whatever else it did (the
@@ -895,6 +893,7 @@ or the owner's private network.
 
 ## Rules for every role
 
+- **Choices that change often (models, effort, routes, hosts, budgets) live in YAML config, never in skill code, `.md` prose or environment variables;** AGENTS.md's design rules have the rest.
 - **The owner is on the loop, not in it.** They read specs, never code: gates, tests and
   the verifier are the review. Ask them only at a fork that changes what gets built,
   before something hard to undo (deploy, publish, send, spend), for a credential only
@@ -965,17 +964,36 @@ or the owner's private network.
   one line in `${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host`, a `heavy_wrapper = <prefix>` line (`key = value` lines, so later host settings share the file), a command prefix (`systemd-run --user
   --scope --quiet --slice=loop-heavy.slice -p CPUQuota=400% -p MemoryMax=6G --`), and every heavy step then runs under
   it: each gate step of `local-ci` and `land`, the `pre_land` check, `mutate.py`'s test runs, and any command run as
-  `uv run <gatekeeper>/scripts/approvals.py heavy <cmd>`. Without the file every step runs as before; a prefix
+  `uv run <gatekeeper>/scripts/approvals.py heavy <cmd>` (which also takes a host gate slot, exports
+  `LOOP_GATE_SLOT_HELD` so nested `heavy` calls reuse it, and holds the slot until the command's process group exits via
+  `scripts/job.py`). The same host config also supports `orchestration_host = true` (makes `heavy` and `heavy --check`
+  refuse with `machine_exit` unless `--override <reason>` is passed and logged), `max_load_1m` (waits while 1-minute
+  load exceeds the ceiling), `min_available_mb` and `max_swap_used_mb` (gates a second concurrent job when another slot
+  is held, never holding back a single job on an idle host), and `load_wait_seconds` (bounds the wait, freeing the slot
+  and exiting with `machine_exit`). Without the file every step runs as before; a prefix
   that can't run (its command not on `PATH`, or `<prefix> true` failing) prints one line and runs the step unwrapped,
   so the gate never fails for it, and a wrapped step carries `LOOP_HEAVY_WRAPPED=1`, so a heavy call under it adds no
   scope of its own. Limits given on the scope cap each step alone; `systemctl --user set-property loop-heavy.slice
   CPUQuota=… MemoryMax=…` caps all of them together. A database server's backend runs in the server's own cgroup,
   so wrapping its client caps only the client.
+- **Long-lived processes go through `scripts/job.py`.** Every long-lived process any role
+  starts (a gate, repro, e2e or proof run, a log stream, a fake service, a build under a
+  host lock) starts through `scripts/job.py start` and stops through `scripts/job.py stop
+  --record`, never a hand-written `setsid`, `nohup`, or backgrounded shell: it records
+  what it owns beside the log, holds any lock in a detached guardian until the whole
+  process group and its detached descendants are gone, and refuses protected targets named
+  in `~/.agents/host.md` or unrecorded PIDs. See verifier.md, A long or locked run is
+  detached, for the full command line.
 - **Independent verification.** The verifier is a fresh session, never the author's. It
   is of the other model family when that family is installed, within quota and the
   backend can start it (native starts only its own harness's subagents; Omnigent starts
   either), since it misses different things; otherwise, as for a user with one family installed, a fresh
-  session of the same family is the normal path. When Codex refuses, lead.md's Verifier route names the two fallbacks, Gemini through agy and then a same-family Claude, each labelled; a satisfied Gemini one lands a change of any risk like a Codex verdict, a same-family one only up to the level loop.md's `verifier.same_family` allows (default `never`; `same_family_until` lifts it for an outage). The PR body names which ran
+  session of the same family is the normal path. Verifier route order and switches live in the setup's host config
+  (`${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host`: `verifier_routes`, `verifier_routes_off`), and start refusals
+  from usage limits or login problems are recorded automatically until the provider's reset time (lead.md's Verifier
+  route); a satisfied Gemini verdict lands a change of any risk like a Codex verdict, and a same-family one lands under
+  `verifier.same_family` (default `never`, `low`, `high`, or `when_unavailable`, where the verdict's `Routes:` record
+  must show every other-family route off or unavailable at verifier start). The PR body names which ran
   (`verifier: same family` for the latter). A PR with code from both families gets a
   verifier for each family's changes where both are available, integration edits
   included; each writes its own report, and the cap counts rounds they share. The family
@@ -1086,30 +1104,11 @@ or the owner's private network.
   rather than append. A process failure or a costly manual step becomes a deterministic
   tool (a script, one call, no judgement). A routine that finds nothing to do succeeds
   silently.
-- **Models.** Every start names a model fit for the job, never the harness default. The owner's named model wins; else loop.md's `Worker model:
-  <tier> for <condition>` line names a tier for a worker whose issue matches the condition
-  (on the issue's labels), so the choice sits in one file the owner can change; else the lead
-  picks by design complexity times risk, for a worker and a verifier alike: `small` for mechanical work (a rename, a generated file, a docs fix); `mid` for the usual range and when unsure; `top` for high complexity or high risk; `frontier` only for very high complexity or very high risk, since "high" is common and `frontier` costs several times `top`. Effort high or below. A `Lead model: <tier> for <condition>` line does the same for a
-  Claude lead: `start --top-level` reads it on the lead's host and starts the lead on the tier
-  when the issues its brief names match the condition (`size:<S> or smaller`, size order XS < S < M < L < XL,
-  or a bare label; a brief naming no issue, or issues with no size label, never matches),
-  and `--model` outranks it. A line it can't parse fails the start. A `Verifier model:` line does the same for a verifier whose PR
-  matches, judged as `check merge` judges risk: on the labels of the PR and its issues and
-  on the PR's files, so a PR that `check merge` rates high never gets a lower tier. The
-  verifier's own `Risk:` line comes after the launch: a lower-tier verdict that says
-  `Risk: high` takes the PR out of the condition, so the PR needs a default-tier verdict on
-  its head before it lands, even when the lower-tier verdict is satisfied; `check merge`
-  reads the tier from the verdict's `Verifier:` line (verifier.md) and refuses until then. It applies within the verifier's own family: it lowers the tier, never the family, which
-  stays the other one from the author's (Independent verification). The tier is `frontier`, `top`, `mid` or `small` (Claude's Fable, Opus, Sonnet, Haiku;
-  Codex's Astra, Sol, Terra, Luna; each family names its own), so one line holds for every family
-  and outlives a release. Resolve the tier
-  at launch from the newest generation of the family's tier models only: its model of that
-  tier, else its closest higher tier (its highest when none is higher), never an older
-  generation's model, which the family has already superseded (`omnigent_agent.py start` refuses a Codex model when the host lists a newer generation). A lead that can't read the
-  family's current lineup (the backend's Model section) names the tier's alias, and when the backend refuses a model it can't check (its Model section), waits for a host that lists them. A Codex verifier start that names
-  no model or effort runs Terra at medium effort, never Codex's own defaults, which cost several times as much per
-  pass; a start asks for Sol or another effort itself. A second Codex pass on a head that already has one is refused
-  at start, naming it (#2870). A launch that fails on
+- **Models.** Every agent's model and effort come from configuration, never from code or this file: the flags, then the
+  project's `.agents/agents.yml` laid over the setup's `~/.agents/agents.yml`, then the harness's own config (the backend's
+  Model and effort section: the format, the `by_size` and `by_risk` entries, and the sources a start prints). The owner edits
+  those files when prices, quotas or releases change which model fits a job; a PR `check merge` rates high never gets a
+  `by_risk.low` entry. A second Codex pass on a head that already has one is refused at start, naming it (#2870). A launch that fails on
   capacity takes the next placement option (Where work runs); with none left it is retried
   later on the same model (the backend's Model section). When one
   family is out of quota, continue on the other in a fresh session briefed from the run's
@@ -1120,8 +1119,10 @@ or the owner's private network.
   `STILL WORKING` or `USER NEEDED`; a `USER NEEDED` line wins over an earlier `DONE`, since an ask
   after it still needs its answer. A status reply opens with a tl;dr: the loop step with
   links to the spec, the PR and the instance, what is blocked, what the owner must do (or
-  "nothing"), and each open question restated. Past about 150K tokens of context, at a
-  natural break, offer the owner a ready compact command with the summary it should keep.
+  "nothing"), and each open question restated. A report naming an automation change (skills, hooks,
+  settings, task prompts, gatekeeper or board rules) carries its diff: the PR's `/files` link, or,
+  outside git, an inline diff logged with `decisions.py log --diff`. Past about 150K tokens of
+  context, at a natural break, offer the owner a ready compact command with the summary it should keep.
 - **Landing.** Land starts once the last verdict is satisfied and triaged with no core finding open (or, at
   the cap, the exception The cap's `Cap:` rule gives) and
   the ledger is updated; it writes the PR's evidence and runs `approvals.py land <pr> --wait`,
@@ -1148,9 +1149,9 @@ that nobody sees) or visible (crash, stale result, usability).
 A fail-fast guard is the cheapest thing that turns a silent wrong answer into a loud
 refusal at the boundary (an assert on the assumption, a raise naming the ceiling) plus a
 `ponytail:` comment. A rejection costs one line in the PR body. A fix that needs a new
-mechanism (a lock, a trap, a baseline format) is a design change: one design note or ADR,
-implemented once, not iterated against the verifier. A finding that contradicts the spec
-may be resolved by correcting the spec.
+mechanism (a lock, a trap, a baseline format), or a finding the brief's repeat count shows reported twice, is a
+design change: one design note or ADR naming the class and the one mechanism that replaces the patches, implemented
+once, not iterated against the verifier (or the `Cap:` exit). A finding that contradicts the spec may be resolved by correcting the spec.
 
 The ledger (loop.md § Ledger) has one line per entry: what, where, the guard if
 any, what would make it matter, and its issue. The lead writes it during triage,

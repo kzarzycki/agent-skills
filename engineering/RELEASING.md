@@ -1,9 +1,9 @@
 # Releasing the packages
 
-A release moves each package's entries in `changelog.d/` under a version heading in its `CHANGELOG.md` (see
-[changelog.d/README.md](changelog.d/README.md)), sets its version, and tags it. One release cuts every package
-with pending entries in one PR and one commit, and each package keeps its own tag, `<package>-vX.Y.Z`, since
-consumers pin each package separately (#1861).
+A release moves every package in lockstep onto one unified version (`X.Y.Z`) whenever any package has pending
+entries in `changelog.d/` (see [changelog.d/README.md](changelog.d/README.md)). One release cuts every package in
+one PR and one commit, and every package gets its own tag at that same version, `<package>-vX.Y.Z`, since consumers
+pin each package separately (#1861, #3156).
 
 ## Two release lines
 
@@ -11,12 +11,13 @@ Each package has two, with no one asking for a release (#2678):
 
 - **`next`**, `<package>-vX.Y.Z-next`, after every tested merge. When a push run of the CI workflow on main goes
   green and a merge-queue batch tested its tree (`nightly.py moved push` names the batch), `release.yml`'s `gate`
-  lets `cut` fold every package's `changelog.d/` as below. No entries is `nothing to release` (a green run, no PR);
-  while a `release/` PR is open no second one opens. A commit that reached main with no tested batch releases
-  nothing, and the step summary says why. The tag step pushes the `-next` tag on the release PR's squash commit.
+  lets `cut` fold every package's `changelog.d/` as below. No entries anywhere is `nothing to release` (a green run,
+  no PR); while a `release/` PR is open no second one opens. A commit that reached main with no tested batch releases
+  nothing, and the step summary says why. The tag step pushes every package's `-next` tag on the release PR's squash
+  commit in one push.
 - **`stable`**, `<package>-vX.Y.Z`, promoted by a green nightly. When a scheduled run of the CI workflow on main
-  is green and ran the full suite (a run that skipped because main had not moved promotes nothing), `promote` tags,
-  for each package, the newest `-next` commit that run covered (its commit or an ancestor) as `<package>-vX.Y.Z`,
+  is green and ran the full suite (a run that skipped because main had not moved promotes nothing), `promote` tags
+  every package at the newest `-next` commit that run covered (its commit or an ancestor) as `<package>-vX.Y.Z`,
   on that same commit: no rebuild, no second fold, so stable ships the tree the nightly tested. Older `next`
   versions in between are skipped. A red nightly promotes nothing; a rerun of it that turns green does. Stable
   tags start the tag check and the consumer-sync PR; `-next` tags start neither. Consumers pin stable
@@ -29,7 +30,7 @@ format reaches every project through the preset (#2766):
 - `github>kzarzycki/agent-skills//renovate/stable` follows `<package>-vX.Y.Z` only: the commits a green nightly
   tested in full. A pin on a `-next` tag is not matched, so the project moves to a stable tag by hand once.
 - `github>kzarzycki/agent-skills//renovate/next` follows `<package>-vX.Y.Z-next` as well: Renovate orders
-  `0.35.13-next` above `0.35.12`, below `0.35.13`, and proposes the newest, so a project on it gets each tested merge.
+  `0.36.1-next` above `0.36.0`, below `0.36.1`, and proposes the newest, so a project on it gets each tested merge.
   A `-next` tag has had the merge's test selection (the queue batch's), not the full nightly suite.
 
 A release by a lead on request is replaced by these two lines. `workflow_dispatch` stays for a minor bump
@@ -40,24 +41,27 @@ A release by a lead on request is replaced by these two lines. `workflow_dispatc
 `gh workflow run release.yml` (add `-f magnitude=minor` for a minor release; the default is patch) runs the same cut
 as a merge does, with no agent:
 
-1. It runs `uv run python -m tools.capability_pack.cli cut-release --magnitude <patch|minor>`, which folds every
-   package's entries in issue order under `## X.Y.Z - <date>` (or extends that heading when it is already there),
-   deletes them, and sets X.Y.Z in `apm.yml`, `.claude-plugin/plugin.json` and the package's `ref: ^X.Y.Z` pins in
-   its README and `tests/consumer/apm.yml`. X.Y.Z is the package's last tag moved by the magnitude, or `apm.yml`'s
-   version when an update already moved it further. A package with no entries is left alone; no entries anywhere
-   ends the run with `nothing to release`.
+1. It runs `uv run python -m tools.capability_pack.cli cut-release --magnitude <patch|minor>`, which computes the
+   single next lockstep version `X.Y.Z` across the repository (the highest existing `<package>-v*` tag moved by
+   `magnitude`, or the highest manifest version when an update or baseline bump already moved it further), folds
+   every package's `changelog.d/` entries in issue order under `## X.Y.Z - <date>` (or adds `- No changes in this
+   package; bumped in lockstep.` for untouched packages), deletes the folded entries, and sets `X.Y.Z` in every
+   package's `apm.yml` (including internal sibling `ref: ^X.Y.Z` pins), `.claude-plugin/plugin.json`, and any
+   package `ref: ^X.Y.Z` pins in its README and `tests/consumer/apm.yml`. No entries anywhere ends the run with
+   `nothing to release`.
 2. It commits that tree on a `release/<run id>` branch and opens the PR with `loop:queued` and the `land` status,
    so the Mergify queue takes it. The PR's `qualify` runs `cli release-verify`, which reruns the fold on the PR's
-   branch point and fails unless the PR's tree is identical: a hand edit beyond the fold fails the gate. Since
-   nothing in it is a hand edit, a release PR is risk low and needs no verifier (`bot.release` in
-   `docs/agents/gatekeeper.md`).
-3. When the squash commit reaches main, it creates every released package's `-next` tag on that commit, runs
-   `release-check <package> <tag>` for each, and pushes them all in one push. `release-check` passes a commit that
-   releases several packages when every manifest the commit changes is tagged on it, and refuses one that changes
-   a manifest it doesn't tag. Each stable `engineering-v*` tag (not `-next`) starts the tag check, which re-qualifies the release and
-   opens the consumer-sync PR. It skips `test` and `test-slow` when a green nightly already ran the tagged commit,
-   since the nightly's `mise run check` runs those two (#2264); the release check, the vendor check and the package
-   gate run on every tag.
+   branch point and fails unless the PR's tree is identical and all packages share the unified version: a hand edit
+   beyond the fold fails the gate. Since nothing in it is a hand edit, a release PR is risk low and needs no verifier
+   (`bot.release` in `docs/agents/gatekeeper.md`).
+3. When the squash commit reaches main, `cli release-tags` emits `<package>-vX.Y.Z` for every released package, the
+   workflow creates every package's `-next` tag on that commit, runs `release-check <package> <tag>` for each, and
+   pushes them all in one push. `release-check` requires every released package in the repository to share the same
+   manifest version and be tagged on the commit, and refuses any drift or untagged package. Each stable
+   `engineering-v*` tag (not `-next`) starts the tag check, which re-qualifies the release and opens the
+   consumer-sync PR. It skips `test` and `test-slow` when a green nightly already ran the tagged commit, since the
+   nightly's `mise run check` runs those two (#2264); the release check, the vendor check and the package gate run on
+   every tag.
 
 The workflow pushes with the `RELEASE_TOKEN` secret, a token that can push branches and tags and open PRs here: a
 PR or tag pushed with the workflow's own token starts no workflow, so neither the PR's `qualify` nor the tag check
