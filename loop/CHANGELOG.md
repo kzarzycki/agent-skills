@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.22 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.21 - 2026-12-01
 
 - The `Worker model:`, `Verifier model:` and `Lead model:` loop.md lines and SKILL.md's small/mid/top/frontier tier guidance are gone: models and effort come from `agents.yml` (omnigent-agents' Model and effort). `cloud_verifier.py` no longer defaults a Codex pass to a model and effort: with no `--model` or `--effort` it takes the `verifier` entry of `agents.yml` (`by_risk` by the PR's rating), else the host's Codex config decides (#2979).

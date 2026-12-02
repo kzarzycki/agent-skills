@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.22 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.21 - 2026-12-01
 
 - The values file's optional `verifier:` block (`route`, `model`, `fallback`) is gone: those keys are `verifier` entries of `agents.yml` now, so a file that still has the block fails `check` as unknown (#2979).
