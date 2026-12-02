@@ -211,7 +211,7 @@ def test_every_pinned_tool_but_node_is_installed_where_mise_finds_it(tmp_path: P
 @pytest.mark.parametrize(
     ("tool", "asset", "installs"),
     [
-        ("vendir", "vendir-", "ubi-carvel-dev-vendir"),
+        ("vendir", "vendir-", "github-carvel-dev-vendir"),
         ("uv", "uv-", "uv"),
         ("apm", "apm-", "github-microsoft-apm"),
         ("python", "cpython-", "python"),
