@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.32 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.31 - 2026-12-02
 
 - orchestrating-agents: a rule, A dead child is resumed, not replaced: a child that died before its report is resumed in place where the backend keeps its session (Omnigent: `relay --unarchive <session> <message>`), and a fresh child starts only once that resume fails or where nothing is left to resume; a follow-up pass with a new brief is a fresh child (#3360).

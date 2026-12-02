@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.32 - 2026-12-02
+
+- `heavy_run_guard.py`'s refusal names the `omnigent-agents` skill's `scripts/omnigent_agent.py` (the deployed `.claude`/`.agents` copy, else the pack's own), not the deprecated `orchestrating-agents` forwarder that prints a deprecation notice first (#3280).
+
 ## 0.36.31 - 2026-12-02
 
 - No changes in this package; bumped in lockstep.
