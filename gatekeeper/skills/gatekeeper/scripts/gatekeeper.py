@@ -7140,9 +7140,8 @@ def setup() -> int:
     except Refused as refusal:
         problems.append(str(refusal))
         policy_lines.append(str(refusal))
-    for refusal in tree_removals(
-        root
-    ):  # a tree only off its schema adds nothing: the steps read the base's
+    # a tree only off its schema adds nothing, since the steps read the base's
+    for refusal in tree_removals(root):
         problems.append(refusal)
         policy_lines.append(refusal)
     others = setup_problems(root)
