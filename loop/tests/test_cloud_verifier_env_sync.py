@@ -187,3 +187,11 @@ def test_the_script_is_read_from_the_base_named_by_base(synced) -> None:
     assert cv.main(["env-sync", "--env", "env_1"]) == 1  # main still has NEW
     assert cv.main(["env-sync", "--env", "env_1", "--base", "later"]) == 0
     assert cv.main(["env-sync", "--env", "env_1", "--base", "nope"]) == 2
+
+
+def test_the_base_is_the_branch_origin_names_over_a_stale_origin_head(
+    stale_head, monkeypatch
+) -> None:
+    """The setup script is read from origin's default branch, trunk, not the clone's stale record of main (#3197)."""
+    monkeypatch.chdir(stale_head.repo)
+    assert cv.base_ref() == "origin/trunk"
