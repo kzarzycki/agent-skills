@@ -217,11 +217,13 @@ def on_hosts(text: str) -> bool:
     (block_keys), `cloud_worker` once with the value `none` on its own line, no legacy `Cloud worker:` line beside
     it. Anything else (a flow mapping, an unknown key, a second heading or fence, an anchor ...) fails closed: the
     run is cloud-routed, so a heavy run off the host is refused, never allowed on a guess."""
+    section = LOOP_BLOCK.search(text)
+    if (
+        section is None
+    ):  # no `## Loop settings` section: the legacy line, whatever other headings the file has
+        return bool(NO_CLOUD.search(text))
     if len(ANY_LOOP_HEADING.findall(text)) > 1:
         return False  # a second block the loader refuses, or one this hook would not read
-    section = LOOP_BLOCK.search(text)
-    if section is None:
-        return bool(NO_CLOUD.search(text))
     fences = FENCE.findall(section[1])
     if len(fences) != 1 or len(FENCE_LINE.findall(section[1])) != 2:
         # no block, or more than one fence: the loader refuses it or the hook can't tell

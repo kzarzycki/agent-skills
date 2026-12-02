@@ -97,7 +97,7 @@ def budget(root: Path) -> tuple[float, float]:
     try:
         found = gk.loop_setting(text, "acceptance.budget")  # type: ignore[attr-defined]
     except gk.Refused as e:  # type: ignore[attr-defined]
-        if gk.LOOP_HEAD.search(text):  # type: ignore[attr-defined]
+        if gk.loop_heads(text):  # type: ignore[attr-defined]
             sys.exit(f"acceptance: {LOOP_MD}: {e}")
         print(f"acceptance: {LOOP_MD}: {e}; using 10, 90", file=sys.stderr)
         return DEFAULT_BUDGET

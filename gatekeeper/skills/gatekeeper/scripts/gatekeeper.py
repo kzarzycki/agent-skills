@@ -553,12 +553,14 @@ def source(policy: str | None) -> str:
     return "gatekeeper.md" if isinstance(policy, Policy) else "loop.md"
 
 
-def block(text: str, file: str, heading: str = "Settings") -> dict[str, Any]:
+def block(
+    text: str, file: str, heading: str = "Settings", body: str | None = None
+) -> dict[str, Any]:
     """The file's settings block, parsed as YAML; refused without one under `## <heading>`, since a file still on the
     line form would otherwise lose its settings unnoticed, or when it is no YAML mapping. Only that section is
     searched, so a YAML example elsewhere in the prose is never read as the settings. A key set twice is refused,
     since YAML would keep the last one silently."""
-    found = SETTINGS.search(section(text, heading))
+    found = SETTINGS.search(section(text, heading) if body is None else body)
     if found is None:
         raise Refused(
             f"{file} has no ```yaml settings block under ## {heading}: the bullet form is no longer read. Write the "
@@ -904,6 +906,33 @@ def deprecated(name: str, instead: str = "land batches every landable PR (#650)"
 # the block and as its line is refused, naming the key.
 LOOP_HEADING = "Loop settings"
 LOOP_HEAD = re.compile(r"^## Loop settings[ \t]*$", re.MULTILINE)
+FENCE_MARK = re.compile(r"[ \t]*(`{3,}|~{3,})(.*)$")
+
+
+def loop_heads(text: str) -> list[tuple[int, int]]:
+    """The (start, end) offsets of each real `## Loop settings` heading line of `text`: the lines outside fenced code
+    blocks, so an example of the heading inside a fence (under `## Examples`, say) is no section."""
+    heads: list[tuple[int, int]] = []
+    fence: str | None = None
+    pos = 0
+    for line in text.split("\n"):
+        mark = FENCE_MARK.match(line)
+        if fence is not None:
+            if (
+                mark
+                and mark[1][0] == fence[0]
+                and len(mark[1]) >= len(fence)
+                and not mark[2].strip()
+            ):
+                fence = None
+        elif mark:
+            fence = mark[1]
+        elif LOOP_HEAD.fullmatch(line):
+            heads.append((pos, pos + len(line) + 1))
+        pos += len(line) + 1
+    return heads
+
+
 BACKENDS = ("native", "omnigent", "herdr-link")
 LOOP_TOOLS = either("`full` or a list of tools and servers", Choice(("full",)), list)
 LOOP_KEYS: dict[str, Any] = {
@@ -1150,22 +1179,25 @@ def loop_block(text: str) -> dict[str, Any]:
     """The values of loop.md's `## Loop settings` block, checked against LOOP_SCHEMA, one entry per dotted key; {}
     where `text` has no such heading. Refused, naming the key, for an unknown key, a wrong type, a key set twice, or
     a key the block sets that its old line sets too. The heading twice is refused, naming it. A heading with no `yaml` block under it is refused."""
-    if not LOOP_HEAD.search(text):
+    heads = loop_heads(text)
+    if not heads:
         return {}
     file = "loop.md"
-    # section() reads the first heading, so a second one would hide a block unread
-    if len(LOOP_HEAD.findall(text)) > 1:
+    # the section is read from the first heading, so a second one would hide a block unread
+    if len(heads) > 1:
         raise Refused(
             f"{file} has the ## {LOOP_HEADING} heading more than once: keep one heading holding one ```yaml block"
         )
-    if SETTINGS.search(section(text, LOOP_HEADING)) is None:
+    body = re.match(r"(.*?)(?=^## |\Z)", text[heads[0][1] :], re.DOTALL | re.MULTILINE)
+    body = body[1] if body else ""
+    if SETTINGS.search(body) is None:
         raise Refused(f"{file} has a ## {LOOP_HEADING} heading but no ```yaml block under it")
-    if len(blocks := SETTINGS.findall(section(text, LOOP_HEADING))) > 1:
+    if len(blocks := SETTINGS.findall(body)) > 1:
         extra = blocks[1].strip().splitlines()[0] if blocks[1].strip() else "an empty block"
         raise Refused(
             f"{file}'s ## {LOOP_HEADING} holds a second ```yaml block (it starts `{extra}`): keep one, as only the first is read"
         )
-    data = block(text, file, LOOP_HEADING)
+    data = block(text, file, LOOP_HEADING, body)
     strict(data, LOOP_SCHEMA, "", file)
     typed(data, LOOP_SCHEMA, "", file)
     flat = loop_flat(data, file)
@@ -1222,7 +1254,7 @@ def loop_migrate(text: str) -> str:
     inserted before the first `## ` heading (else at the end). Prose lines stay. A `Cloud worker: none` reason is kept
     as a comment on the block's line. Refused where the text has the heading already, or where a line's value does not
     fit the block's schema, naming the key; the result is read back and refused unless every key reads the same."""
-    if LOOP_HEAD.search(text):
+    if loop_heads(text):
         raise Refused(f"loop.md has a ## {LOOP_HEADING} block already: nothing to migrate")
     values = {key: value for key in LOOP_LABELS if (value := LOOP_LINES[key](text)) is not None}
     if not values:

@@ -460,6 +460,24 @@ def test_a_repeated_loop_settings_heading_is_refused_naming_it() -> None:
         approvals.loop_migrate(text)  # the migration reads no block it would leave behind
 
 
+def test_a_loop_settings_heading_inside_a_fenced_example_is_no_second_heading() -> None:
+    example = "## Examples\n\n````markdown\n## Loop settings\n\n```yaml\ngate: full\n```\n````\n"
+    approvals.loop_block.cache_clear()
+    after = loop("gate_base: main\n") + "\n" + example  # the real block first, the example after
+    assert approvals.loop_setting(after, "gate_base") == "main"
+    before = (
+        example + "\n" + loop("gate_base: main\n")
+    )  # the example first: the real section is still the one read
+    assert approvals.loop_setting(before, "gate_base") == "main"
+    assert approvals.loop_setting(before, "gate") is None
+    legacy = (
+        "# Loop\n\nGate base: dev\n\n" + example
+    )  # the example alone is no section: the old lines read
+    assert approvals.loop_setting(legacy, "gate_base") == "dev"
+    with pytest.raises(approvals.Refused, match="already"):
+        approvals.loop_migrate(after)
+
+
 @pytest.mark.parametrize(
     ("body", "named"),
     [

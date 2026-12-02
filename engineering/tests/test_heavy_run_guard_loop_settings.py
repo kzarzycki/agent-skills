@@ -74,6 +74,15 @@ CASES = [
         False,
     ),
     (HEADING.format(body="cloud_worker: none\n") + "\n## Loop settings\n\nProse.\n", False),
+    # prose subheadings that merely start with the words are no section: the legacy line reads, as on main
+    (
+        "# Loop\n\nCloud worker: none\n\n### Loop settings notes\n\nx\n\n### Loop settings examples\n\ny\n",
+        True,
+    ),
+    (
+        "# Loop\n\nCloud worker: claude-cloud\n\n### Loop settings notes\n\n### Loop settings examples\n",
+        False,
+    ),
     # anchors, tags, duplicates, a block scalar, a quote left open
     (BLOCK.format(body="cloud_worker: none\ncloud_worker: none\n"), False),
     (BLOCK.format(body="x: &a 1\ncloud_worker: none\n"), False),
