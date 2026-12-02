@@ -30,7 +30,7 @@ def test_brief_names_host_only_lines(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     _, base, head = clone
-    stand_in(monkeypatch, base, head, "Closes #962\n")
+    stand_in(monkeypatch, base, head, "Closes #962\nSpec deviations: none\n")
     pull = loop.gatekeeper.pull_request(7)
     pull["closingIssuesReferences"]["nodes"][0]["body"] = SPEC
     assert loop.brief(7, None, []) == 0
@@ -50,7 +50,7 @@ def test_a_spec_with_no_host_line_adds_no_heading(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     _, base, head = clone
-    stand_in(monkeypatch, base, head, "Closes #962\n")
+    stand_in(monkeypatch, base, head, "Closes #962\nSpec deviations: none\n")
     pull = loop.gatekeeper.pull_request(7)
     pull["closingIssuesReferences"]["nodes"][0]["body"] = "## Acceptance\n\n- Manual: look.\n"
     assert loop.brief(7, None, []) == 0
