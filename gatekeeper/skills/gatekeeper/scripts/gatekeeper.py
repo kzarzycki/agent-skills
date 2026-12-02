@@ -1166,9 +1166,9 @@ PACK_NAME_RE = r"[a-z0-9][a-z0-9_-]*"
 
 def release_pattern(pack: str) -> str:
     """The `ref:` values a bump may give the pack `pack`: a version or a range of one (`^0.36.0`, `0.36.0`), or the
-    pack's own tag, stable (`engineering-v0.36.0`) or its `-next` line (`omnigent-v0.1.34-next`); never a branch or a
-    commit, which no release review saw, nor another pack's tag."""
-    tag = re.escape(pack) + r"-v\d+\.\d+\.\d+(?:-next)?"
+    pack's own tag, stable (`engineering-v0.36.0`) or its `-dev` line (`omnigent-v0.1.34-dev`, `-next` before #3334); never a
+    branch or a commit, which no release review saw, nor another pack's tag."""
+    tag = re.escape(pack) + r"-v\d+\.\d+\.\d+(?:-dev|-next)?"
     return r"(?:(?:\^|~|>=|=)?v?\d+\.\d+\.\d+|" + tag + ")"
 
 

@@ -11,29 +11,32 @@ pin each package separately (#1861, #3156).
 
 Each package has two, with no one asking for a release (#2678):
 
-- **`next`**, `<package>-vX.Y.Z-next`, after every tested merge. When a push run of the CI workflow on main goes
+- **`dev`**, `<package>-vX.Y.Z-dev`, after every tested merge. When a push run of the CI workflow on main goes
   green and a merge-queue batch tested its tree (`nightly.py moved push` names the batch), `release.yml`'s `gate`
   lets `cut` fold every package's `changelog.d/` as below. No entries anywhere is `nothing to release` (a green run,
   no PR); while a `release/` PR is open no second one opens. A commit that reached main with no tested batch releases
-  nothing, and the step summary says why. The tag step pushes every package's `-next` tag on the release PR's squash
-  commit in one push.
+  nothing, and the step summary says why. The tag step pushes every package's `-dev` tag on the release PR's squash
+  commit in one push. Until #3334 these tags were `<package>-vX.Y.Z-next`; those tags stay, since tags are pins, and
+  every reader below accepts both suffixes, which order the same way, so a version never has both.
 - **`stable`**, `<package>-vX.Y.Z`, promoted by a green nightly. When a scheduled run of the CI workflow on main
   is green and ran the full suite (a run that skipped because main had not moved promotes nothing), `promote` tags
-  every package at the newest `-next` commit that run covered (its commit or an ancestor) as `<package>-vX.Y.Z`,
-  on that same commit: no rebuild, no second fold, so stable ships the tree the nightly tested. Older `next`
+  every package at the newest `-dev` commit that run covered (its commit or an ancestor) as `<package>-vX.Y.Z`,
+  on that same commit: no rebuild, no second fold, so stable ships the tree the nightly tested. Older `dev`
   versions in between are skipped. A red nightly promotes nothing; a rerun of it that turns green does. Stable
-  tags start the tag check and the consumer-sync PR; `-next` tags start neither. Consumers pin stable
-  (`^<package>-v(\d+\.\d+\.\d+)$` never matches a `-next` tag).
+  tags start the tag check and the consumer-sync PR; `-dev` and `-next` tags start neither. Consumers pin stable
+  (`^<package>-v(\d+\.\d+\.\d+)$` never matches a `-dev` or `-next` tag).
 
 A project picks its line with one `extends` entry in its Renovate config, and the preset holds the regex for the pack
-pin in `apm.yml` (`- git: owner/repo/<package>` followed by `ref: <package>-vX.Y.Z[-next]`), so a change to the tag
+pin in `apm.yml` (`- git: owner/repo/<package>` followed by `ref: <package>-vX.Y.Z[-dev]`), so a change to the tag
 format reaches every project through the preset (#2766):
 
 - `github>kzarzycki/agent-skills//renovate/stable` follows `<package>-vX.Y.Z` only: the commits a green nightly
-  tested in full. A pin on a `-next` tag is not matched, so the project moves to a stable tag by hand once.
-- `github>kzarzycki/agent-skills//renovate/next` follows `<package>-vX.Y.Z-next` as well: Renovate orders
-  `0.36.1-next` above `0.36.0`, below `0.36.1`, and proposes the newest, so a project on it gets each tested merge.
-  A `-next` tag has had the merge's test selection (the queue batch's), not the full nightly suite.
+  tested in full. A pin on a `-dev` or `-next` tag is not matched, so the project moves to a stable tag by hand once.
+- `github>kzarzycki/agent-skills//renovate/dev` follows `<package>-vX.Y.Z-dev` (and the old `-next` tags) as well:
+  Renovate orders `0.36.1-dev` above `0.36.0`, below `0.36.1`, and proposes the newest, so a project on it gets each
+  tested merge, and a pin on a `-next` tag moves to the newest `-dev` one. A `-dev` tag has had the merge's test
+  selection (the queue batch's), not the full nightly suite. `renovate/next`, the preset's old name, extends
+  `renovate/dev`, so a project that extends it keeps working.
 
 A release by a lead on request is replaced by these two lines. `workflow_dispatch` stays for a minor bump
 (`-f magnitude=minor`) or a rerun of a cut.
@@ -57,10 +60,10 @@ as a merge does, with no agent:
    beyond the fold fails the gate. Since nothing in it is a hand edit, a release PR is risk low and needs no verifier
    (`bot.release` in `docs/agents/gatekeeper.md`).
 3. When the squash commit reaches main, `cli release-tags` emits `<package>-vX.Y.Z` for every released package, the
-   workflow creates every package's `-next` tag on that commit, runs `release-check <package> <tag>` for each, and
+   workflow creates every package's `-dev` tag on that commit, runs `release-check <package> <tag>` for each, and
    pushes them all in one push. `release-check` requires every released package in the repository to share the same
    manifest version and be tagged on the commit, and refuses any drift or untagged package. Each stable
-   `engineering-v*` tag (not `-next`) starts the tag check, which re-qualifies the release and opens the
+   `engineering-v*` tag (not `-dev` or `-next`) starts the tag check, which re-qualifies the release and opens the
    consumer-sync PR. It skips `test` and `test-slow` when a green nightly already ran the tagged commit, since the
    nightly's `mise run check` runs those two (#2264); the release check, the vendor check and the package gate run on
    every tag.

@@ -149,7 +149,10 @@ def test_nothing_is_promoted_when_stable_already_has_that_version_or_later():
 def test_an_old_next_tag_is_promoted_like_a_dev_tag():
     """#3334: the `-next` tags cut before `-dev` replaced them stay on the line, ordered by version with `-dev`."""
     tags = {"a-v1.0.1-next": "c1", "a-v1.0.2-dev": "c2", "b-v0.1.0-next": "c1"}
-    assert plan_promotions(tags, {"c1", "c2"}.__contains__) == [("a-v1.0.2", "c2"), ("b-v0.1.0", "c1")]
+    assert plan_promotions(tags, {"c1", "c2"}.__contains__) == [
+        ("a-v1.0.2", "c2"),
+        ("b-v0.1.0", "c1"),
+    ]
     assert plan_promotions(tags, {"c1"}.__contains__) == [("a-v1.0.1", "c1"), ("b-v0.1.0", "c1")]
 
 

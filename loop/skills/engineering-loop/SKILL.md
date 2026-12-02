@@ -512,8 +512,8 @@ gatekeeper.md's policy (Settings) holds:
   pushed nothing. Such a PR whose `apm.yml`
   changes only `ref:` lines of dependencies on this repository's packs (`kzarzycki/agent-skills/<pack>`:
   `engineering`, `gatekeeper`, `omnigent`, `loop` and the rest), one or several in one bump, each to a
-  release of its own pack (a version, or the pack's tag `<pack>-vX.Y.Z` or its `-next` tag
-  `<pack>-vX.Y.Z-next`, never a branch or a commit), the rest being the lock and generated
+  release of its own pack (a version, or the pack's tag `<pack>-vX.Y.Z` or its `-dev` tag
+  `<pack>-vX.Y.Z-dev` (`-next` before #3334), never a branch or a commit), the rest being the lock and generated
   files `paths` covers, is a pack bump: its issue's spec needs no approval, since the
   releases it pins were reviewed and tagged. Name the pack bump's section by the branch
   `claude/ready-pack-bump-<tag>`, which a cloud session may push. A PR labelled

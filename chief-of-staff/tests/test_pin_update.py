@@ -318,6 +318,14 @@ def test_a_next_pin_moves_to_the_newest_dev_tag(world):
     assert "ref: engineering-v1.11.0-dev" in _refs(world)
 
 
+def test_a_next_pin_never_moves_down_to_an_older_dev_tag(world):
+    """#3334: an old `-next` pin is ordered by its version, so a `-dev` tag below it is not newer."""
+    _tags(world, "engineering-v1.10.5-next", "engineering-v1.10.4-dev")
+    _pin(world, "engineering-v1.10.5-next")
+    run(world)
+    assert "ref: engineering-v1.10.5-next" in _refs(world)
+
+
 def test_a_dev_pin_never_moves_down(world):
     _tags(world, "engineering-v1.10.5-dev", "engineering-v1.10.4-next")
     _pin(world, "engineering-v1.10.5-dev")

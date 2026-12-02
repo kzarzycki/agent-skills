@@ -30,6 +30,8 @@ TAGS = [
     "loop-v0.1.9-dev",
     "loop-v0.1.10",
     "engineering-hooks-v0.1.0-dev",
+    "github-v0.2.0",
+    "github-v0.2.1-next",
 ]
 APM = """dependencies:
   apm:
@@ -131,6 +133,12 @@ def test_dev_extracts_an_old_next_pin_and_moves_it_to_the_newest_dev_tag():
     """#3334: a pin on a `-next` tag cut before `-dev` replaced it still matches, and the newest tag is a `-dev` one."""
     assert extract("dev", "engineering-v0.36.0-next")["currentValue"] == "0.36.0-next"
     assert version(newest("dev", "engineering")) > version("0.36.0-next")
+
+
+def test_dev_follows_a_package_whose_newest_tag_is_an_old_next_one():
+    """#3334: a package with no `-dev` tag since the rename still resolves to its newest `-next` tag."""
+    assert newest("dev", "github") == "0.2.1-next"
+    assert newest("stable", "github") == "0.2.0"
 
 
 def test_stable_tags_only():

@@ -354,7 +354,7 @@ aaa\trefs/tags/engineering-v0.9.0
 bbb\trefs/tags/engineering-v0.36.0
 ccc\trefs/tags/engineering-v0.36.1-next
 ddd\trefs/tags/engineering-v0.36.1
-eee\trefs/tags/engineering-v0.37.0-next
+eee\trefs/tags/engineering-v0.37.0-dev
 fff\trefs/tags/engineering-hooks-v9.9.9
 """
 
@@ -430,11 +430,12 @@ def _run_noop_check(
 @pytest.mark.parametrize(
     ("stream", "pin", "expected"),
     [
-        ("stable", "engineering-v0.36.0", "engineering-v0.36.1"),  # the -next 0.37.0 is ignored
-        ("dev", "engineering-v0.36.0", "engineering-v0.37.0-next"),
-        ("dev", "engineering-v0.36.1", "engineering-v0.37.0-next"),
+        ("stable", "engineering-v0.36.0", "engineering-v0.36.1"),  # the -dev 0.37.0 is ignored
+        ("dev", "engineering-v0.36.0", "engineering-v0.37.0-dev"),
+        ("dev", "engineering-v0.36.1", "engineering-v0.37.0-dev"),
+        ("dev", "engineering-v0.36.1-next", "engineering-v0.37.0-dev"),  # an old -next pin (#3334)
         ("stable", "engineering-v0.36.1", ""),  # newest stable already pinned
-        ("dev", "engineering-v0.37.0-next", ""),  # newest of both already pinned
+        ("dev", "engineering-v0.37.0-dev", ""),  # newest of both already pinned
         ("dev", "engineering-v0.38.0", ""),  # a pin that is already newer
         (
             "stable",
@@ -450,8 +451,9 @@ def test_bump_tag_selection_by_stream(tmp_path, stream, pin, expected) -> None:
     assert outputs["base"] == "main"
 
 
-def test_dev_stream_does_not_move_from_a_stable_to_its_own_next(tmp_path) -> None:
-    tags = "x\trefs/tags/engineering-v0.36.1\ny\trefs/tags/engineering-v0.36.1-next\n"
+@pytest.mark.parametrize("suffix", ["-dev", "-next"])
+def test_dev_stream_does_not_move_from_a_stable_to_its_own_dev(tmp_path, suffix) -> None:
+    tags = f"x\trefs/tags/engineering-v0.36.1\ny\trefs/tags/engineering-v0.36.1{suffix}\n"
     _, outputs, _ = _run_noop_check(tmp_path, stream="dev", pin="engineering-v0.36.1", tags=tags)
     assert outputs["tag"] == ""
 
