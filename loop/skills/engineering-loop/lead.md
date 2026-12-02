@@ -12,7 +12,7 @@ refusal from the heavy-run hook names that call, and `LOOP_HOST_RUN=<reason>` is
 `claude-cloud-run` could not make or one that needs this host.
 Inside a claude-cloud session, a helper for its own work (a check, a gate, a test run) is a native subagent in the VM, never a session made with `sys_session_create`: a created child lands on the bridge host, which runs no loop work. A worker or verifier the brief asks for is a separate agent, not a helper, and starts as `brief` describes.
 A lead that runs as a `claude-cloud` session reads *Cloud lead* below first: it replaces the host rules here.
-A cloud lead starts its worker through the Omnigent session tools the bridge serves in the VM: `sys_session_create` (*Cloud lead*, point 2, names its arguments), `sys_session_get_history` for a child's reply and `sys_session_update(archived: true)` to end it (`sys_session_close` refuses a sibling: *Cloud lead*, point 2). It starts no verifier: it ends its turn with `READY FOR VERIFIER: PR #<n> head <sha>`, and the manager that started it runs the verifier and sends back the verdict, which the lead posts (step 7). `omnigent_agent.py start` needs a server URL and a login the VM lacks, so a cloud lead never calls it.
+A cloud lead starts its worker through the Omnigent session tools the bridge serves in the VM: `sys_session_create` (*Cloud lead*, point 2, names its arguments), `sys_session_get_history` for a child's reply and `sys_session_update(archived: true)` to end it. It starts no verifier: it ends its turn with `READY FOR VERIFIER: PR #<n> head <sha>`, and the manager that started it runs the verifier and sends back the verdict, which the lead posts (step 7). `omnigent_agent.py start` needs a server URL and a login the VM lacks, so a cloud lead never calls it.
 
 Each piece of work is done by you or by a worker, never both. Builds, gates, log forensics,
 edits and commits of a size M or larger change go to a worker (an XS or S change stays with you, step 4): your context is re-read on every call (about 150k
@@ -601,17 +601,16 @@ on (SKILL.md, The cap).
 2. **Starting a worker.** Pass the body that `omnigent_agent.py brief <brief> <report>
    --cloud --pr <n>` prints as `sys_session_create`'s `message`. Leave out `--role` and name
    the role file by its repo path in the brief, since the child's clone has it: `--role`
-   inlines the file, which goes over the 8,000-character limit on a sibling's first message
+   inlines the file, which goes over the 8,000-character limit on a child's first message
    (worker.md alone is about 18,900), until `brief` names repo files by path (#1604). Set `agent_id`
    to the `claude-cloud` id from your own `sys_session_get_info`, since `sys_agent_list`
-   doesn't show it under `builtins`. Set `placement: same_host`, which makes a sibling in your
-   family. Set `permission_mode: auto`: the server refuses an approval-skipping mode for a
+   doesn't show it under `builtins`. Set `placement: child` with your own `agent_id`, since the server refuses `same_host`. Set `permission_mode: auto`: the server refuses an approval-skipping mode for a
    session another session creates, and `auto` runs edits and Bash with no prompt. Set
    `model` to the worker's from agents.yml (the call fails without one). Set `labels` to `{"omni.role": "worker"}`, so
    the dashboard and `AGENT_ROLE` know its role. The child gets the agent's default
    cloud environment, since no MCP call pins one. Give each child a title unique to its PR and
    role, and record it in `## Lead state` (5). Finish a child with
-   `sys_session_update(archived: true)`, since `sys_session_close` refuses a sibling. The worker
+   `sys_session_update(archived: true)` (`sys_session_close` works on a child too). The worker
    pushes to its own session branch, never one you name, so take the branch and head from its
    report and open or retarget the PR from there.
 3. **The verifier.** You start none: when the PR is ready for review you end the turn with
@@ -626,7 +625,7 @@ on (SKILL.md, The cap).
 4. **Waiting.** After you start or send to a child, end the turn with `STILL WORKING` and a
    `Waits: session <id>` or `Waits: #<pr>` line, which the supervisor reads. Resume on the
    supervisor's news of the session or PR that line names, or a sub-agent's `finished` notice:
-   a sibling's end posts no `finished` notice into you, and nothing in the VM can watch it.
+   a child's end posts no `finished` notice into you, and nothing in the VM can watch it.
    Don't poll, since each check re-reads your whole context. A wait that has to block inside a
    turn is a foreground `omnigent_agent.py wait-for --pr <n> --until gate|verdict --budget 570`,
    which reads only REST, so it runs in the VM; a detached run's end wakes no cloud session, so
