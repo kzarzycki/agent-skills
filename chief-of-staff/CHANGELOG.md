@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.29 - 2026-12-02
+
+- Role as an agent file: `chief-of-staff/agents/chief-of-staff.md` in the Claude Code subagent format, pointing at the `chief-of-staff` skill (#1067).
+
 ## 0.36.28 - 2026-12-02
 
 - No changes in this package; bumped in lockstep.
