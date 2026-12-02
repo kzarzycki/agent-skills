@@ -4221,14 +4221,17 @@ POSTED = (
     NO_REPORT,
 )
 BRIEF = re.compile(r"Work on .+(\. Your brief:|: read .+ and do what it says\.)")
+# The first line of a notice a Claude Code plugin posts into the session as a user message (#3338).
+PLUGIN_NOTICE = re.compile(r"The [\w.:-]+ plugin sent a message:")
 
 
 def agent_posted(text: str) -> bool:
+    def opens(t: str) -> bool:
+        first = t.split("\n", 1)[0]
+        return t.startswith(POSTED) or bool(BRIEF.fullmatch(first) or PLUGIN_NOTICE.fullmatch(first))
+
     text = text.strip()
-    if text.startswith(POSTED) or bool(BRIEF.fullmatch(text.split("\n", 1)[0])):
-        return True
-    text = unwrapped(text)
-    return text.startswith(POSTED) or bool(BRIEF.fullmatch(text.split("\n", 1)[0]))
+    return opens(text) or opens(unwrapped(text))
 
 
 def owner_message(item: dict) -> bool:
@@ -9636,16 +9639,32 @@ def keep_list(path: Path | None) -> set[str]:
     return {line.split("#", 1)[0].strip() for line in text.splitlines()} - {""}
 
 
-def owner_talked(og: Omnigent, sid: str) -> bool:
+# The server's session labels naming who started a session other than the owner: a scheduled task's run, and the
+# session that created it (#3338). A stored message carries no origin of its own until #2827 lands.
+STARTED_BY = ("omnigent.scheduled_task_origin", "omnigent.created_by_session_id")
+
+
+def owner_talked(og: Omnigent, sid: str, info: dict) -> bool:
     """Whether the owner typed a message in ``sid``, anywhere in its history (paged back): a ``role: user`` message with
     a ``created_by``, not ``is_meta``, with no ``sender_session_id`` and opening as no agent's post (``agent_posted``),
-    the rule ``owner_said`` reads typed words by. A brief, a relay or a supervisor's post is no talk."""
+    the rule ``owner_said`` reads typed words by. A brief, a relay or a supervisor's post is no talk.
+
+    In a session a schedule or another session started (``info``'s ``parent_session_id`` or a ``STARTED_BY`` label),
+    its opening user message is the starter's prompt or brief, as is every repeat of it, since a schedule that continues
+    one session posts its prompt again each run (#3338).
+    ponytail: a schedule whose prompt was edited between runs counts its newer prompt as talk; #2827's message origin
+    replaces this text match."""
+    labels = info.get("labels") or {}
+    prompt = ""
+    if info.get("parent_session_id") or any(labels.get(k) for k in STARTED_BY):
+        first = next((i for i in og.first_items(sid) if from_user(i)), {})
+        prompt = " ".join(text_of(first).split())
     after = ""
     while True:
         page = og.older(sid, after)
         data = page.get("data") or []
         for i in data:
-            if owner_message(i):
+            if owner_message(i) and not (prompt and " ".join(text_of(i).split()) == prompt):
                 return True
         if not data or not page.get("has_more"):
             return False
@@ -9722,7 +9741,7 @@ def sweep(
         if why := hold_of(info):
             lines.append(f"{name}: kept ({why})")
             continue
-        if owner_talked(og, sid):
+        if owner_talked(og, sid, info):
             spared.add(sid)
             talked.append({"id": sid, "title": title})
             lines.append(f"{name}: kept (the owner talked to it: on the owner card)")
