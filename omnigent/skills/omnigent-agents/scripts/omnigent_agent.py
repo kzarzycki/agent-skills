@@ -315,6 +315,15 @@ TWIN_ROLES = (
 # servers stay. A project's `Worker tools:` or `Verifier tools:` line names more, or `full`.
 LEAN_ROLES = ("worker", "verifier")
 LEAN_TOOLS = "Bash,Read,Edit,Write,Agent,Skill,ToolSearch,WebFetch,WebSearch"
+# Claude Code's own setting: a check that would open a permission dialog denies the call instead, with the reason the
+# agent reads. Nobody sits at a started session's terminal, so its dialog reaches the owner's UI instead (#3358).
+# Claude Code reads it from flag, user and policy settings, never a repo's; Omnigent's bridge merges it into its own.
+NO_PROMPTS = ["--settings", json.dumps({"permissions": {"denyInsteadOfPrompting": True}})]
+# the reason a declined prompt gives the child, which Claude reads as its denial message
+NO_ONE_ANSWERS = (
+    "Declined: nobody answers permission prompts in this session, which runs unattended."
+    " Change the approach, or report what you need to the session that started you."
+)
 COLD_START_SECONDS = 20.0  # how long ``start`` waits for a first turn to time (``wait`` has one)
 LOOP_FILE = Path("docs") / "agents" / "loop.md"
 COMPACT_ENV = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"  # outranks Claude Code's --autocompact flag
@@ -2440,7 +2449,10 @@ class Omnigent:
         effort: str | None = None,
         pr: str = "",
         mcp_registry_services: Iterable[str] | None = None,
+        direct: bool = False,
     ) -> str:
+        """Create the session; return its id. A Claude session denies instead of prompting (``NO_PROMPTS``)
+        unless it is ``direct``, a lead the owner drives in person."""
         body: dict[str, object] = {
             "agent_id": self.agent_id(agent),
             "title": title,
@@ -2484,6 +2496,8 @@ class Omnigent:
                 args += lean_args(str(body["workspace"]), stem, self, host_id)
             if top_level:
                 args += autocompact_args(str(body["workspace"]), self, host_id)
+            if not direct:
+                args += NO_PROMPTS
             if args:
                 body["terminal_launch_args"] = args
         elif mode == BYPASS and agent not in AGENTS and self.harness(agent) == AGY_HARNESS:
@@ -4354,6 +4368,33 @@ def hold_prs(og: Omnigent, targets: list[tuple[str, str]]) -> list[str]:
             except Fail as e:
                 lines.append(f"{repo}#{number}: not held ({e})")
     return lines
+
+
+def decline_prompts(og: Omnigent, sid: str, info: dict, declined: set[str]) -> bool:
+    """Decline each prompt holding ``sid``'s input, with ``NO_ONE_ANSWERS`` as the reason the child reads, and say so on
+    stderr: nobody answers an unattended session's prompt, and a decline lets its turn go on (#3358). Return whether
+    any was declined; an open question card holds nothing and is left to its user. Fail on a prompt already in
+    ``declined`` (the server kept it) or one whose decline is refused, naming it."""
+    found = False
+    for e in info.get("pending_elicitations") or []:
+        if not holds_input(e):
+            continue
+        eid, what = str(e.get("elicitation_id") or ""), _asks(e)
+        if eid in declined:
+            raise Fail(f"session {sid} is blocked on a prompt it was declined: {what}")
+        try:
+            og.resolve(sid, eid, "decline", {"feedback": NO_ONE_ANSWERS})
+        except Fail as x:
+            raise Fail(
+                f"session {sid} is blocked on a prompt: {what} (declining it failed: {x})"
+            ) from x
+        declined.add(eid)
+        found = True
+        print(
+            f"session {sid}: declined {what}: nobody answers an unattended session's prompts",
+            file=sys.stderr,
+        )
+    return found
 
 
 def approve(og: Omnigent, sid: str, decline: bool = False) -> tuple[list[str], bool]:
@@ -6473,6 +6514,7 @@ def start(
     registered: Callable[[str, bool], None] | None = None,
     manager: bool = False,
     mcp_registry_services: Iterable[str] | None = None,
+    direct: bool = False,
 ) -> tuple[str, list[str]]:
     """Return the confirmed session id and any abandoned sessions whose finish failed. A top-level
     lead subscribes its starter's root session (``subscriber`` when given) unless ``subscribe`` is false: a
@@ -6485,7 +6527,8 @@ def start(
     verifier reviews, labelled ``PR_LABEL`` on it as a ``--pr`` worker is, so its spend groups by PR (#945).
     ``registered(sid, True)`` runs once the session exists, before its brief is sent, and ``registered(sid, False)``
     when it is abandoned: the caller's registry line is there the whole time the brief is confirmed, which can
-    outlast the supervisor's ``ADOPT_GRACE_SECONDS`` (#2319)."""
+    outlast the supervisor's ``ADOPT_GRACE_SECONDS`` (#2319). A Claude session denies instead of prompting unless
+    ``direct``, a lead the owner drives in person (``Omnigent.create``)."""
     harness = agent if agent in AGENTS else og.harness(agent)
     agy = harness == AGY_HARNESS
     cloud = harness in CLOUD_HARNESSES
@@ -6756,6 +6799,7 @@ def start(
                         effort,
                         label,
                         mcp_registry_services,
+                        direct,
                     ),
                     None,
                 )
@@ -6938,9 +6982,9 @@ def wait(
     With ``verdict`` (a verifier), the report counts only once it has a ``SATISFIED:`` line: a
     verifier can write its findings before its gate run ends. Raises ``Asked`` with the question's
     path when the child wrote one instead. Fails when the turn ends without a report, when the
-    child is blocked on an approval or input prompt (nothing answers it), or after ``timeout``
-    seconds. With ``since`` (a follow-up), only a report modified after that ``st_mtime_ns``
-    counts: the one from the earlier turn is still there. A report that counts is returned once
+    child is blocked on a prompt it already declined, or after ``timeout`` seconds. Each other prompt
+    holding the child's input is declined (``decline_prompts``), and the wait goes on. With ``since``
+    (a follow-up), only a report modified after that ``st_mtime_ns`` counts: the one from the earlier turn is still there. A report that counts is returned once
     ``settled``, read again first, since the child can rewrite it until its turn ends. With ``pr``
     (a cloud worker), a turn whose last message links a comment on that PR (created after ``since``)
     has that comment's body written to ``report`` as the report; a file already there never counts,
@@ -6977,6 +7021,7 @@ def wait(
         None  # the Error IDs an Antigravity pane showed when this wait attached
     )
     question = question_of(report)
+    declined: set[str] = set()  # the prompts this wait declined
     repo = ""  # the PR's repository, from the session's workspace as ``start`` names it (#3223)
     dropped: set[str] = set()  # the links to PR ``pr`` in another repository, told once each
 
@@ -7042,11 +7087,14 @@ def wait(
             pane_ids = agy_pane_ids(sid)
         if not counts() and (banner := agy_silent_banner(sid, info, items, pane_ids)):
             raise agy_quota_failure(sid, banner)
-        prompts = prompts_of(info)
-        if prompts and not counts():  # a report that counts is taken once settled
-            raise Fail(
-                f"session {sid} is blocked on a prompt: {'; '.join(prompts)}\nlast message: {said}"
-            )
+        # a report that counts is taken once settled; past the deadline the timeout below ends the wait
+        if (
+            not counts()
+            and time.monotonic() < deadline
+            and decline_prompts(og, sid, info, declined)
+        ):
+            time.sleep(POLL_SECONDS)  # its turn goes on with the denial
+            continue
         # Idle with the brief last is a turn that ended with no output (codex forwarder maps an
         # empty completed turn to idle), unless it is the launch idle, the gap before a follow-up's
         # turn or a mid-turn idle: so only once the idle outlasted IDLE_GRACE_SECONDS.
@@ -16366,6 +16414,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     registered=line_for,
                     manager=is_manager(args.role, args.leads),
                     mcp_registry_services=args.mcp_registry_service,
+                    direct=bool(getattr(args, "direct", False)),
                 )
             except Fail as e:
                 if verifier and (failure := classify_route_failure(str(e))):
