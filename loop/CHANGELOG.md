@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.31 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.30 - 2026-12-02
 
 - `scripts/cloud-setup-lib.sh` is the one sourced shell library a project's cloud setup script uses (`step`, `fetch`, `setup_mise`, `setup_requires`, `setup_pins`): mise comes from npm, each installed skill's `metadata.requires` tool is installed with mise when missing or too old and logged with its seconds, and uv is brought to its `uv.toml` `required-version` by a checksummed release download; `loop.py brief` lists a spec's `Host:` Before merge lines under their own heading, so a cloud verifier leaves them to the lead (#962, #2270).
