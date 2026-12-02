@@ -321,8 +321,9 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
      children included. A
      session Omnigent has no usage for is named as uncounted rather than guessed, since a guess
      would read as a measurement. Information only, like the estimate; on another backend, write
-     `Tokens spent: not counted (<backend>)`. Where the change is high risk, the merge approval is also an approver's
-     go on the head that lands (SKILL.md, Approvals and proof): `approvals.py approve merge
+     `Tokens spent: not counted (<backend>)`. The merge approval is the action `check merge` prints for the change's level
+     (`gates`, `go` or `owner`; SKILL.md, Approvals and proof). Ask for an approver's go only when that action is `go`
+     or `owner`: it is on the head that lands, `approvals.py approve merge
      <pr> --head <sha>` naming the head you showed them, when they say it in your
      session; you never give it, and `approved:merge` into the default branch is none. Into a
      feature branch the label is a go too, when an approver adds it. `land` adds `risk:high` to the PR when it infers the risk, and a failure
@@ -400,7 +401,7 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
      with the failing log as its brief, rather than fixing it yourself. It fixes the check,
      runs the affected tests of worker.md step 2 and pushes; a fresh verifier (step 7) reviews only the change
      since its last verdict's head; then `land` runs again on the new head.
-   - Where a high-risk change waits for the owner's go, `land` exits 3 with only that left
+   - Where a change waits for a go (`check merge` prints `go` or `owner`), `land` exits 3 with only that left
      once nothing else is left, so the owner never approves a head `land` could still refuse: give them the PR link and the head, ask for their go, and run `land` again once it is on.
      The PR has landed only once `land` exits 0, or `gh pr view <pr> --json state,mergeCommit`
      shows `MERGED`. Then use the merge commit in the steps below.
