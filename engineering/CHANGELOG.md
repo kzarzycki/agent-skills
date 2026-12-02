@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.23 - 2026-12-02
+
+- `to-spec` requires checking existing models, config stores, routes and sibling features before the spec proposes new infrastructure or asks a trade-off question that assumes it, and citing what it reuses or the search that found nothing (#3341).
+
 ## 0.36.22 - 2026-12-02
 
 - Pull-per-consumer pack bump: a repository adopts new releases by calling the reusable `bump-pack.yml` (a `dev` or `stable` stream) from a ~10-line workflow of its own, see [README.md](../README.md); a tick with nothing new costs one `git ls-remote` and no API quota. `prepare-consumer` accepts `engineering-vX.Y.Z-next`, and `reconcile-pr --ready` opens a ready PR and closes older `claude/ready-pack-bump-*` ones (`reconcile-draft-pr` is deprecated). This repository's own bump waits on `release-check` alone and opens ready (#2011).
