@@ -57,7 +57,7 @@ def packages(root: Path) -> list[Path]:
 
 
 def latest_released_version(repository: Path) -> str | None:
-    """The highest `<package>-vX.Y.Z` (or `-next`) tag across all packages in `repository`'s local tags."""
+    """The highest `<package>-vX.Y.Z` (or `-dev`, or its old name `-next`) tag across all packages in `repository`'s local tags."""
     result = subprocess.run(
         ["git", "tag", "--list", "*-v*"],
         cwd=repository,
@@ -70,7 +70,7 @@ def latest_released_version(repository: Path) -> str | None:
         raise ConfigurationError(f"git tag --list failed: {result.stderr.strip()}")
     newest: tuple[int, int, int] | None = None
     for tag in result.stdout.split():
-        match = re.fullmatch(r"(.+)-v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-next)?", tag)
+        match = re.fullmatch(r"(.+)-v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-dev|-next)?", tag)
         if match:
             version = (int(match.group(2)), int(match.group(3)), int(match.group(4)))
             if newest is None or version > newest:

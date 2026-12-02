@@ -168,7 +168,7 @@ def test_cut_release_honors_unified_baseline_ahead_of_last_tag(tmp_path: Path) -
     tags = release_tags(repo)
     assert tags == ["alpha-v0.36.0", "beta-v0.36.0"]
     for tag in tags:
-        _git(repo, "tag", f"{tag}-next")
+        _git(repo, "tag", f"{tag}-dev")
     assert latest_released_version(repo) == "0.36.0"
 
     (repo / "beta" / "changelog.d" / "3200.md").write_text("- beta: next (#3200)\n")
@@ -206,23 +206,33 @@ def test_verify_accepts_the_fold_and_its_tags_pass_release_check(tmp_path: Path)
         validate_release_candidate(repo / tag.split("-v")[0], tag)
 
 
-def test_a_commit_tagged_only_next_passes_the_tag_check_and_counts_as_the_last_release(
+def test_a_commit_tagged_only_dev_passes_the_tag_check_and_counts_as_the_last_release(
     tmp_path: Path,
 ) -> None:
-    """#2678: `-next` tags are releases: the tag check accepts them, and the next version moves past them."""
+    """#2678: `-dev` tags are releases: the tag check accepts them, and the next version moves past them."""
     repo = _repository(tmp_path)
     _cut_and_commit(repo, "minor")
-    _git(repo, "tag", "alpha-v1.1.0-next")
+    _git(repo, "tag", "alpha-v1.1.0-dev")
     with pytest.raises(ConfigurationError, match="beta-v1.1.0 is not tagged"):
-        validate_release_candidate(repo / "alpha", "alpha-v1.1.0-next")
-    _git(repo, "tag", "beta-v1.1.0-next")
-    _git(repo, "tag", "gamma-v1.1.0-next")
-    validate_release_candidate(repo / "alpha", "alpha-v1.1.0-next")
-    validate_release_candidate(repo / "beta", "beta-v1.1.0-next")
-    validate_release_candidate(repo / "gamma", "gamma-v1.1.0-next")
+        validate_release_candidate(repo / "alpha", "alpha-v1.1.0-dev")
+    _git(repo, "tag", "beta-v1.1.0-dev")
+    _git(repo, "tag", "gamma-v1.1.0-dev")
+    validate_release_candidate(repo / "alpha", "alpha-v1.1.0-dev")
+    validate_release_candidate(repo / "beta", "beta-v1.1.0-dev")
+    validate_release_candidate(repo / "gamma", "gamma-v1.1.0-dev")
     assert latest_released_version(repo) == "1.1.0"
     with pytest.raises(ConfigurationError, match="must match"):
         validate_release_candidate(repo / "alpha", "alpha-v1.1.0-rc")
+
+
+def test_a_commit_tagged_with_old_next_tags_still_passes_the_tag_check(tmp_path: Path) -> None:
+    """#3334: the `-next` tags cut before `-dev` replaced them stay releases, so a rerun of the check on one passes."""
+    repo = _repository(tmp_path)
+    _cut_and_commit(repo, "minor")
+    for package in ("alpha", "beta", "gamma"):
+        _git(repo, "tag", f"{package}-v1.1.0-next")
+    validate_release_candidate(repo / "alpha", "alpha-v1.1.0-next")
+    assert latest_released_version(repo) == "1.1.0"
 
 
 @pytest.mark.parametrize(

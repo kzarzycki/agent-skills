@@ -106,6 +106,38 @@ def test_the_frozen_agent_sync_runs_on_an_apm_change_and_nightly() -> None:
     assert all(step["if"] == "steps.changed.outputs.skip != 'true'" for step in after)
 
 
+def test_the_tag_step_cuts_only_dev_tags(tmp_path: Path) -> None:
+    """#3334: the release run's tag step tags, checks and pushes `<pkg>-vX.Y.Z-dev` for each package, no `-next`."""
+    step = next(
+        st
+        for st in _workflow("release.yml")["jobs"]["tag"]["steps"]
+        if st.get("name", "").startswith("Tag every released package")
+    )
+    calls = tmp_path / "calls"
+    for tool in ("git", "uv"):
+        stub = tmp_path / tool
+        stub.write_text(f'#!/bin/sh\necho "{tool} $*" >> "{calls}"\n')
+        stub.chmod(0o755)
+    env = {
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "SHA": "abc123",
+        "TAGS": "alpha-v1.2.3 beta-v1.2.3",
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+    }
+    subprocess.run(["bash", "-c", step["run"]], env=env, check=True, capture_output=True)
+    log = calls.read_text().splitlines()
+    assert [c for c in log if c.startswith("git tag")] == [
+        "git tag -a alpha-v1.2.3-dev -m alpha-v1.2.3-dev abc123",
+        "git tag -a beta-v1.2.3-dev -m beta-v1.2.3-dev abc123",
+    ]
+    assert [c.split()[-2:] for c in log if "release-check" in c] == [
+        ["alpha", "alpha-v1.2.3-dev"],
+        ["beta", "beta-v1.2.3-dev"],
+    ]
+    assert "git push origin alpha-v1.2.3-dev beta-v1.2.3-dev" in log
+    assert "-next" not in calls.read_text()
+
+
 def test_tag_workflow_is_package_scoped() -> None:
     workflow = _workflow("engineering-tag-check.yml")
     commands = "\n".join(step.get("run", "") for step in _steps(workflow))
@@ -113,7 +145,12 @@ def test_tag_workflow_is_package_scoped() -> None:
         step.get("run", "") for step in workflow["jobs"]["release-check"]["steps"]
     )
 
-    assert workflow["on"]["push"]["tags"] == ["engineering-v*", "!engineering-v*-next"]
+    # a `-dev` cut, or an old `-next` tag pushed again, is not a stable promotion (#3334)
+    assert workflow["on"]["push"]["tags"] == [
+        "engineering-v*",
+        "!engineering-v*-dev",
+        "!engineering-v*-next",
+    ]
     assert "release-check engineering" in release_check
     assert "--skip-smoke" not in release_check  # the smoke run is on demand (#1454)
     assert "release-check engineering" not in workflow["jobs"]["qualify"]["steps"].__str__()
@@ -317,7 +354,7 @@ aaa\trefs/tags/engineering-v0.9.0
 bbb\trefs/tags/engineering-v0.36.0
 ccc\trefs/tags/engineering-v0.36.1-next
 ddd\trefs/tags/engineering-v0.36.1
-eee\trefs/tags/engineering-v0.37.0-next
+eee\trefs/tags/engineering-v0.37.0-dev
 fff\trefs/tags/engineering-hooks-v9.9.9
 """
 
@@ -348,7 +385,7 @@ def _run_noop_check(
         'while [ "${args[0]}" = -c ] || [ "${args[0]}" = -C ]; do args=("${args[@]:2}"); done\n'
         'case "${args[0]}" in\n'
         f'  ls-remote) if [ "${{args[1]}}" = --heads ]; then cat {tmp_path / "heads.txt"}; else cat {tmp_path / "tags.txt"}; fi ;;\n'
-        '  clone) mkdir -p "${args[-1]}" ;;\n'
+        '  clone) mkdir -p "${args[${#args[@]}-1]}" ;;\n'
         "  symbolic-ref) echo main ;;\n"
         f"  show) cat {tmp_path / 'apm.yml'} ;;\n"
         '  *) echo "unexpected git $*" >&2; exit 9 ;;\n'
@@ -393,11 +430,12 @@ def _run_noop_check(
 @pytest.mark.parametrize(
     ("stream", "pin", "expected"),
     [
-        ("stable", "engineering-v0.36.0", "engineering-v0.36.1"),  # the -next 0.37.0 is ignored
-        ("dev", "engineering-v0.36.0", "engineering-v0.37.0-next"),
-        ("dev", "engineering-v0.36.1", "engineering-v0.37.0-next"),
+        ("stable", "engineering-v0.36.0", "engineering-v0.36.1"),  # the -dev 0.37.0 is ignored
+        ("dev", "engineering-v0.36.0", "engineering-v0.37.0-dev"),
+        ("dev", "engineering-v0.36.1", "engineering-v0.37.0-dev"),
+        ("dev", "engineering-v0.36.1-next", "engineering-v0.37.0-dev"),  # an old -next pin (#3334)
         ("stable", "engineering-v0.36.1", ""),  # newest stable already pinned
-        ("dev", "engineering-v0.37.0-next", ""),  # newest of both already pinned
+        ("dev", "engineering-v0.37.0-dev", ""),  # newest of both already pinned
         ("dev", "engineering-v0.38.0", ""),  # a pin that is already newer
         (
             "stable",
@@ -413,8 +451,9 @@ def test_bump_tag_selection_by_stream(tmp_path, stream, pin, expected) -> None:
     assert outputs["base"] == "main"
 
 
-def test_dev_stream_does_not_move_from_a_stable_to_its_own_next(tmp_path) -> None:
-    tags = "x\trefs/tags/engineering-v0.36.1\ny\trefs/tags/engineering-v0.36.1-next\n"
+@pytest.mark.parametrize("suffix", ["-dev", "-next"])
+def test_dev_stream_does_not_move_from_a_stable_to_its_own_dev(tmp_path, suffix) -> None:
+    tags = f"x\trefs/tags/engineering-v0.36.1\ny\trefs/tags/engineering-v0.36.1{suffix}\n"
     _, outputs, _ = _run_noop_check(tmp_path, stream="dev", pin="engineering-v0.36.1", tags=tags)
     assert outputs["tag"] == ""
 

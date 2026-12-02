@@ -137,8 +137,8 @@ def test_release_candidate_rejects_lockstep_drift_or_untagged_sibling(tmp_path: 
     with pytest.raises(ConfigurationError, match="gatekeeper-v0.36.0 is not tagged"):
         validate_release_candidate(repo / "engineering", "engineering-v0.36.0")
 
-    _git(repo, "tag", "gatekeeper-v0.36.0-next")
-    validate_release_candidate(repo / "engineering", "engineering-v0.36.0-next")
+    _git(repo, "tag", "gatekeeper-v0.36.0-dev")
+    validate_release_candidate(repo / "engineering", "engineering-v0.36.0-dev")
 
 
 @pytest.mark.parametrize(

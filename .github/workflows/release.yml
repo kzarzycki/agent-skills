@@ -1,10 +1,10 @@
 # One run releases every package in lockstep on one unified version whenever any package has pending `changelog.d/`
 # entries, with no agent (#1861, #3156), on two lines (#2678):
-# - `next`: `gate` accepts a green push run of the CI workflow on main whose tree a merge-queue batch tested (`nightly.py
+# - `dev`: `gate` accepts a green push run of the CI workflow on main whose tree a merge-queue batch tested (`nightly.py
 #   moved push`) while no release PR is open; `cut` bumps every package to the unified version, and `tag` pushes
-#   `<pkg>-vX.Y.Z-next` for every package in one push.
+#   `<pkg>-vX.Y.Z-dev` for every package in one push (`-next` until #3334; those tags stay).
 # - `stable`: `promote` accepts a green scheduled run of the CI workflow that ran the full suite, and tags
-#   `<pkg>-vX.Y.Z` for every package on the newest covered `-next` commit, the same sha. `workflow_dispatch` stays for
+#   `<pkg>-vX.Y.Z` for every package on the newest covered `-dev` commit, the same sha. `workflow_dispatch` stays for
 #   a minor bump or a rerun.
 # - `cut` runs `cli cut-release`, the fold a person and the gate run too, commits its tree on a
 #   `release/` branch and opens the PR with `loop:queued` and the `land` status, so Mergify queues it. Its `qualify`
@@ -38,7 +38,7 @@ permissions:
   contents: read
 
 jobs:
-  # `next`: is there a tested merge to release, and no release PR already open?
+  # `dev`: is there a tested merge to release, and no release PR already open?
   gate:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
@@ -78,7 +78,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$EVENT" = workflow_run ]; then
-            uv run python -m tools.capability_pack.release_lines gate next --tested "$TESTED"
+            uv run python -m tools.capability_pack.release_lines gate dev --tested "$TESTED"
           else
             echo "go=true" >> "$GITHUB_OUTPUT"; echo "sha=main" >> "$GITHUB_OUTPUT"
           fi
@@ -219,10 +219,10 @@ jobs:
           set -euo pipefail
           git config user.name "Release workflow"
           git config user.email "release-workflow@users.noreply.invalid"
-          # the `next` line: a stable tag is a later nightly's promotion of this same commit (#2678)
-          nexts=""
-          for tag in $TAGS; do nexts="$nexts $tag-next"; done
-          TAGS=${nexts# }
+          # the `dev` line: a stable tag is a later nightly's promotion of this same commit (#2678)
+          devs=""
+          for tag in $TAGS; do devs="$devs $tag-dev"; done
+          TAGS=${devs# }
           for tag in $TAGS; do git tag -a "$tag" -m "$tag" "$SHA"; done
           # every manifest the commit changes is tagged on it now, which each check requires
           for tag in $TAGS; do
@@ -232,7 +232,7 @@ jobs:
           git push origin $TAGS
           printf 'tagged %s: %s\n' "$SHA" "$TAGS" | tee -a "$GITHUB_STEP_SUMMARY"
 
-  # `stable`: a green nightly that ran the full suite promotes the newest `next` commit it covered, with no rebuild
+  # `stable`: a green nightly that ran the full suite promotes the newest `dev` commit it covered, with no rebuild
   promote:
     if: github.event_name == 'workflow_run' && github.event.workflow_run.event == 'schedule'
     runs-on: ubuntu-latest
@@ -277,13 +277,13 @@ jobs:
           [ "$(grep '^go=' "$GITHUB_OUTPUT" | tail -1)" = go=true ] || exit 0
           plan=$(uv run python -m tools.capability_pack.release_lines promote --head "$RUN_SHA")
           if [ -z "$plan" ]; then
-            echo "nothing to promote: no unpromoted next tag on a commit this nightly covered" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0
+            echo "nothing to promote: no unpromoted dev tag on a commit this nightly covered" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0
           fi
           git config user.name "Release workflow"
           git config user.email "release-workflow@users.noreply.invalid"
           tags=""
           while read -r tag commit; do
-            git tag -a "$tag" -m "$tag" "$commit"   # the next tag's own commit: stable ships exactly the tested tree
+            git tag -a "$tag" -m "$tag" "$commit"   # the dev tag's own commit: stable ships exactly the tested tree
             tags="$tags $tag"
           done <<< "$plan"
           git push origin $tags

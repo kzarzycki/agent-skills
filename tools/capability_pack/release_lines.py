@@ -1,6 +1,6 @@
 """The two release lines of `release.yml` (#2678): the decisions its `gate`, `cut` and `promote` jobs make.
 
-`next` is cut after a merge-queue-tested push run on `main` goes green; `stable` is promoted by a green nightly that
+`dev` is cut after a merge-queue-tested push run on `main` goes green; `stable` is promoted by a green nightly that
 ran the full suite. Each decision is a function over data the workflow reads from the event and the forge, so a unit
 test covers each case; `main` is the thin command line the workflow calls. Nothing here is read from a fork's text:
 the run's fields arrive as JSON in an environment variable, never interpolated into a shell line.
@@ -18,8 +18,9 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-LINES = {"next": "push", "stable": "schedule"}
-_TAG = re.compile(r"(.+)-v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-next)?")
+LINES = {"dev": "push", "stable": "schedule"}
+# `-next` is the old name of `-dev` (#3334): its tags stay on the line until no consumer pins one
+_TAG = re.compile(r"(.+)-v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-dev|-next)?")
 
 
 @dataclass(frozen=True)
@@ -31,8 +32,8 @@ class Decision:
 def gate(
     run: Mapping, repo: str, line: str, *, tested: bool = False, full_suite: bool = False
 ) -> Decision:
-    """May the CI `run` (a `workflow_run` payload) cut `next` or promote `stable`? Never for a fork's run, a branch
-    other than main, the wrong event or a run that is not green; `next` also needs the merge-queue batch to have
+    """May the CI `run` (a `workflow_run` payload) cut `dev` or promote `stable`? Never for a fork's run, a branch
+    other than main, the wrong event or a run that is not green; `dev` also needs the merge-queue batch to have
     tested the tree, `stable` a nightly that ran the full suite."""
     event = LINES[line]
     head_repo = (run.get("head_repository") or {}).get("full_name")
@@ -46,7 +47,7 @@ def gate(
         return Decision(False, f"run concluded {run.get('conclusion')}, not success")
     if not run.get("head_sha"):
         return Decision(False, "run names no commit")
-    if line == "next" and not tested:
+    if line == "dev" and not tested:
         return Decision(False, "no merge-queue batch tested this commit's tree: nothing to release")
     if line == "stable" and not full_suite:
         return Decision(
@@ -83,23 +84,23 @@ def _parse(tag: str):
 def plan_promotions(
     tags: Mapping[str, str], covered: Callable[[str], bool]
 ) -> list[tuple[str, str]]:
-    """`(stable tag, commit)` for each package: its newest `-next` tag on a commit the nightly covered
+    """`(stable tag, commit)` for each package: its newest `-dev` tag on a commit the nightly covered
     (`covered(commit)`: the nightly's own commit or an ancestor), unless that version or a later one is already
-    stable. Older `next` versions in between are skipped."""
-    next_tags: dict[str, list[tuple[tuple[int, int, int], str]]] = {}
+    stable. Older `dev` versions in between are skipped."""
+    dev_tags: dict[str, list[tuple[tuple[int, int, int], str]]] = {}
     stable: dict[str, tuple[int, int, int]] = {}
     for tag, commit in tags.items():
         parsed = _parse(tag)
         if not parsed:
             continue
-        package, version, is_next = parsed
-        if is_next:
-            next_tags.setdefault(package, []).append((version, commit))
+        package, version, is_dev = parsed
+        if is_dev:
+            dev_tags.setdefault(package, []).append((version, commit))
         else:
             stable[package] = max(stable.get(package, version), version)
     plan = []
-    for package in sorted(next_tags):
-        for version, commit in sorted(next_tags[package], reverse=True):
+    for package in sorted(dev_tags):
+        for version, commit in sorted(dev_tags[package], reverse=True):
             if not covered(commit):
                 continue
             if version > stable.get(package, (-1, 0, 0)):
@@ -156,7 +157,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     verbs.add_parser("open-pr", help="open release PR among the JSON list on stdin")
     promote = verbs.add_parser(
-        "promote", help="print `<stable tag> <commit>` lines for HEAD's covered next tags"
+        "promote", help="print `<stable tag> <commit>` lines for HEAD's covered dev tags"
     )
     promote.add_argument("--head", required=True)
     promote.add_argument("--root", type=Path, default=Path("."))

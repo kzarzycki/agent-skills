@@ -155,7 +155,7 @@ def test_older_bump_prs_are_closed_as_superseded_and_others_left_alone(tmp_path)
     others = (
         '[{"number":60,"headRefName":"claude/ready-pack-bump-engineering-v0.37.0"},'
         '{"number":51,"headRefName":"claude/ready-pack-bump-engineering-v0.36.9"},'
-        '{"number":52,"headRefName":"claude/ready-pack-bump-engineering-v0.36.8-next"},'
+        '{"number":52,"headRefName":"claude/ready-pack-bump-engineering-v0.36.8-dev"},'
         '{"number":7,"headRefName":"claude/ready-feature"}]'
     )
     runner = _ready_runner(calls, others=others)

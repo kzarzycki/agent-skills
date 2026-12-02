@@ -229,11 +229,11 @@ def validate_release_candidate(package_root: Path, tag: str) -> None:
     package = package_root.resolve()
     component = r"(?:0|[1-9]\d*)"
     match = re.fullmatch(
-        rf"{re.escape(package.name)}-v({component}\.{component}\.{component})(?:-next)?", tag
+        rf"{re.escape(package.name)}-v({component}\.{component}\.{component})(?:-dev|-next)?", tag
     )
     if not match:
         raise ConfigurationError(
-            f"release tag must match {package.name}-vX.Y.Z or {package.name}-vX.Y.Z-next: {tag}"
+            f"release tag must match {package.name}-vX.Y.Z or {package.name}-vX.Y.Z-dev: {tag}"
         )
     tag_version = match.group(1)
     try:
@@ -276,7 +276,7 @@ def validate_release_candidate(package_root: Path, tag: str) -> None:
         if other.name == package.name:
             continue
         released = f"{other.name}-v{tag_version}"
-        if released not in tagged and f"{released}-next" not in tagged:
+        if tagged.isdisjoint({released, f"{released}-dev", f"{released}-next"}):
             untagged.append(f"{other.name}/apm.yml ({released} is not tagged on this commit)")
     if drifted:
         raise ConfigurationError(
@@ -289,7 +289,7 @@ def validate_release_candidate(package_root: Path, tag: str) -> None:
             continue
         version = package_version(repository / name)
         released = f"{name}-v{version}"
-        if released not in tagged and f"{released}-next" not in tagged:
+        if tagged.isdisjoint({released, f"{released}-dev", f"{released}-next"}):
             untagged.append(f"{path} ({released} is not tagged on this commit)")
     if untagged:
         raise ConfigurationError(
