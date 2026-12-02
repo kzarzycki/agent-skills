@@ -4,7 +4,9 @@ on:
   push:
     tags:
       - engineering-v*
-      - "!engineering-v*-next" # the tag check runs on a stable promotion (#2678), not on every next cut
+      # the tag check runs on a stable promotion (#2678), not on every dev cut; `-next` is the old name of `-dev`
+      - "!engineering-v*-dev"
+      - "!engineering-v*-next"
 
 permissions:
   contents: read

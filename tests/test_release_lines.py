@@ -1,4 +1,4 @@
-"""#2678: the decisions of `release.yml`'s `next` and `stable` lines, one test per case."""
+"""#2678: the decisions of `release.yml`'s `dev` and `stable` lines, one test per case."""
 
 from __future__ import annotations
 
@@ -35,18 +35,18 @@ def run(**over) -> dict:
     return base | over
 
 
-def test_next_goes_on_a_green_main_push_run_a_batch_tested():
-    assert gate(run(), REPO, "next", tested=True) == Decision(True, "go")
+def test_dev_goes_on_a_green_main_push_run_a_batch_tested():
+    assert gate(run(), REPO, "dev", tested=True) == Decision(True, "go")
 
 
-def test_next_releases_nothing_for_a_tree_no_batch_tested():
-    decision = gate(run(), REPO, "next", tested=False)
+def test_dev_releases_nothing_for_a_tree_no_batch_tested():
+    decision = gate(run(), REPO, "dev", tested=False)
     assert not decision.ok and "no merge-queue batch" in decision.reason
 
 
 @pytest.mark.parametrize("conclusion", ["failure", "cancelled", "skipped", None])
-def test_next_releases_nothing_for_a_run_that_is_not_green(conclusion):
-    decision = gate(run(conclusion=conclusion), REPO, "next", tested=True)
+def test_dev_releases_nothing_for_a_run_that_is_not_green(conclusion):
+    decision = gate(run(conclusion=conclusion), REPO, "dev", tested=True)
     assert not decision.ok and "not success" in decision.reason
 
 
@@ -60,8 +60,8 @@ def test_next_releases_nothing_for_a_run_that_is_not_green(conclusion):
         ({"event": "schedule"}, "event"),
     ],
 )
-def test_next_refuses_a_fork_a_branch_or_another_event(over, why):
-    decision = gate(run(**over), REPO, "next", tested=True)
+def test_dev_refuses_a_fork_a_branch_or_another_event(over, why):
+    decision = gate(run(**over), REPO, "dev", tested=True)
     assert not decision.ok and why in decision.reason
 
 
@@ -119,40 +119,50 @@ def test_open_pr_command_reads_paginated_arrays(monkeypatch, capsys):
 
 TAGS = {
     "a-v1.0.0": "c0",
-    "a-v1.0.0-next": "c0",
-    "a-v1.0.1-next": "c1",
-    "a-v1.0.2-next": "c2",
-    "a-v1.0.3-next": "c3",
-    "b-v0.1.0-next": "c2",
+    "a-v1.0.0-dev": "c0",
+    "a-v1.0.1-dev": "c1",
+    "a-v1.0.2-dev": "c2",
+    "a-v1.0.3-dev": "c3",
+    "b-v0.1.0-dev": "c2",
     "c-v2.0.0": "c1",
-    "c-v2.0.0-next": "c1",
-    "c-v2.0.1-next": "c3",
+    "c-v2.0.0-dev": "c1",
+    "c-v2.0.1-dev": "c3",
     "unrelated": "c9",
 }
 
 
-def test_promotion_tags_the_newest_covered_next_commit_and_skips_older_versions():
+def test_promotion_tags_the_newest_covered_dev_commit_and_skips_older_versions():
     covered = {"c0", "c1", "c2"}.__contains__  # the nightly ran c2; c3 is newer
     assert plan_promotions(TAGS, covered) == [("a-v1.0.2", "c2"), ("b-v0.1.0", "c2")]
 
 
-def test_a_next_commit_newer_than_the_nightly_is_not_promoted():
+def test_a_dev_commit_newer_than_the_nightly_is_not_promoted():
     assert plan_promotions(TAGS, {"c0", "c1"}.__contains__) == [("a-v1.0.1", "c1")]
 
 
 def test_nothing_is_promoted_when_stable_already_has_that_version_or_later():
-    assert plan_promotions({"a-v1.0.1-next": "c1", "a-v1.0.1": "c1"}, lambda _: True) == []
-    assert plan_promotions({"a-v1.0.1-next": "c1", "a-v1.0.5": "c0"}, lambda _: True) == []
+    assert plan_promotions({"a-v1.0.1-dev": "c1", "a-v1.0.1": "c1"}, lambda _: True) == []
+    assert plan_promotions({"a-v1.0.1-dev": "c1", "a-v1.0.5": "c0"}, lambda _: True) == []
     assert plan_promotions({}, lambda _: True) == []
 
 
-def test_lockstep_next_tags_promote_every_package_together_on_one_commit():
+def test_an_old_next_tag_is_promoted_like_a_dev_tag():
+    """#3334: the `-next` tags cut before `-dev` replaced them stay on the line, ordered by version with `-dev`."""
+    tags = {"a-v1.0.1-next": "c1", "a-v1.0.2-dev": "c2", "b-v0.1.0-next": "c1"}
+    assert plan_promotions(tags, {"c1", "c2"}.__contains__) == [
+        ("a-v1.0.2", "c2"),
+        ("b-v0.1.0", "c1"),
+    ]
+    assert plan_promotions(tags, {"c1"}.__contains__) == [("a-v1.0.1", "c1"), ("b-v0.1.0", "c1")]
+
+
+def test_lockstep_dev_tags_promote_every_package_together_on_one_commit():
     tags = {
-        "chief-of-staff-v0.36.0-next": "c1",
-        "engineering-v0.36.0-next": "c1",
-        "gatekeeper-v0.36.0-next": "c1",
-        "loop-v0.36.0-next": "c1",
-        "omnigent-v0.36.0-next": "c1",
+        "chief-of-staff-v0.36.0-dev": "c1",
+        "engineering-v0.36.0-dev": "c1",
+        "gatekeeper-v0.36.0-dev": "c1",
+        "loop-v0.36.0-dev": "c1",
+        "omnigent-v0.36.0-dev": "c1",
     }
     assert plan_promotions(tags, {"c1"}.__contains__) == [
         ("chief-of-staff-v0.36.0", "c1"),
@@ -176,15 +186,15 @@ def _git(repo: Path, *args: str) -> str:
 
 
 def test_promote_command_on_a_real_repository(tmp_path, capsys):
-    """Annotated next tags resolve to their commit; the head and its ancestors are covered, a later commit is not."""
+    """Annotated dev tags resolve to their commit; the head and its ancestors are covered, a later commit is not."""
     _git(tmp_path, "init", "-b", "main")
     shas = []
     for n in range(3):
         _git(tmp_path, "commit", "--allow-empty", "-m", f"c{n}")
         shas.append(_git(tmp_path, "rev-parse", "HEAD"))
-    _git(tmp_path, "tag", "-a", "p-v0.0.1-next", "-m", "t", shas[0])
-    _git(tmp_path, "tag", "-a", "p-v0.0.2-next", "-m", "t", shas[1])
-    _git(tmp_path, "tag", "-a", "p-v0.0.3-next", "-m", "t", shas[2])
+    _git(tmp_path, "tag", "-a", "p-v0.0.1-dev", "-m", "t", shas[0])
+    _git(tmp_path, "tag", "-a", "p-v0.0.2-dev", "-m", "t", shas[1])
+    _git(tmp_path, "tag", "-a", "p-v0.0.3-dev", "-m", "t", shas[2])
     assert lines.main(["promote", "--head", shas[1], "--root", str(tmp_path)]) == 0
     assert capsys.readouterr().out.split() == ["p-v0.0.2", shas[1]]
 

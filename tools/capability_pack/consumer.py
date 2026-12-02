@@ -7,7 +7,8 @@ from pathlib import Path
 
 import yaml
 
-TAG = re.compile(r"^engineering-v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-next)?$")
+# `-next` is the old name of `-dev` (#3334): consumers still pin its tags
+TAG = re.compile(r"^engineering-v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-dev|-next)?$")
 
 
 class ConsumerSyncError(RuntimeError):
@@ -15,9 +16,9 @@ class ConsumerSyncError(RuntimeError):
 
 
 def _version(value: str) -> tuple[int, int, int, int]:
-    """Sort key of a pack version: a `-next` of X.Y.Z sorts before the stable X.Y.Z."""
+    """Sort key of a pack version: a `-dev` (or `-next`) of X.Y.Z sorts before the stable X.Y.Z."""
     match = re.fullmatch(
-        r"(?:engineering-v)?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-next)?", value
+        r"(?:engineering-v)?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-dev|-next)?", value
     )
     if not match:
         raise ConsumerSyncError(f"version is not canonical SemVer: {value}")
@@ -69,8 +70,8 @@ def _validate_lock_identity(dependency: dict, source_tag: str, source_commit: st
     for field, value in required.items():
         if dependency.get(field) != value:
             raise ConsumerSyncError(f"engineering lock {field} does not equal {value}")
-    # a `-next` tag releases the manifest's X.Y.Z; the lock records either spelling of it
-    if dependency.get("version") not in {full, full.removesuffix("-next")}:
+    # a `-dev` tag releases the manifest's X.Y.Z; the lock records either spelling of it
+    if dependency.get("version") not in {full, full.removesuffix("-dev").removesuffix("-next")}:
         raise ConsumerSyncError(f"engineering lock version does not equal {full}")
     resolved_tag = dependency.get("resolved_tag")
     if resolved_tag is not None and resolved_tag != source_tag:
@@ -104,7 +105,7 @@ def prepare_consumer(
     if len(locked) != 1:
         raise ConsumerSyncError("root lock must contain exactly one engineering dependency")
     old = locked[0]
-    # a `-next` lock may record version X.Y.Z (the manifest's) beside resolved_ref X.Y.Z-next: the ref says which
+    # a `-dev` lock may record version X.Y.Z (the manifest's) beside resolved_ref X.Y.Z-dev: the ref says which
     resolved_ref = str(old.get("resolved_ref", ""))
     locked_version = resolved_ref if TAG.fullmatch(resolved_ref) else str(old.get("version", ""))
     if _version(source_tag) <= _version(locked_version):

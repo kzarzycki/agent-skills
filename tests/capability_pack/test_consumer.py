@@ -132,16 +132,16 @@ def test_consumer_rejects_nonforward_release_without_editing_manifest(
     assert (repository / "apm.yml").read_bytes() == before
 
 
-def test_consumer_update_accepts_a_next_tag_of_a_newer_version(tmp_path, monkeypatch) -> None:
+def test_consumer_update_accepts_a_dev_tag_of_a_newer_version(tmp_path, monkeypatch) -> None:
     repository = _repository(tmp_path)
     _git_outputs(monkeypatch)
     monkeypatch.setattr(consumer, "_is_ancestor", lambda *_: True)
-    assert prepare_consumer(repository, "engineering-v0.3.0-next", "2" * 40) == "0.3.0"
+    assert prepare_consumer(repository, "engineering-v0.3.0-dev", "2" * 40) == "0.3.0"
     dependency = yaml.safe_load((repository / "apm.yml").read_text())["dependencies"]["apm"][0]
-    assert dependency["ref"] == "engineering-v0.3.0-next"
+    assert dependency["ref"] == "engineering-v0.3.0-dev"
 
 
-def test_a_next_tag_is_not_newer_than_the_stable_of_its_number(tmp_path, monkeypatch) -> None:
+def test_a_dev_tag_is_not_newer_than_the_stable_of_its_number(tmp_path, monkeypatch) -> None:
     repository = _repository(tmp_path)
     (repository / "apm.lock.yaml").write_text(
         (repository / "apm.lock.yaml").read_text().replace("0.2.0", "0.3.0")
@@ -149,20 +149,20 @@ def test_a_next_tag_is_not_newer_than_the_stable_of_its_number(tmp_path, monkeyp
     _git_outputs(monkeypatch)
     monkeypatch.setattr(consumer, "_is_ancestor", lambda *_: True)
     with pytest.raises(ConsumerSyncError, match="newer"):
-        prepare_consumer(repository, "engineering-v0.3.0-next", "2" * 40)
-    # the stable of a number is newer than the pinned -next of it
+        prepare_consumer(repository, "engineering-v0.3.0-dev", "2" * 40)
+    # the stable of a number is newer than the pinned -dev of it
     (repository / "apm.lock.yaml").write_text(
         (repository / "apm.lock.yaml")
         .read_text()
-        .replace("version: 0.3.0", "version: 0.3.0-next")
-        .replace("resolved_ref: engineering-v0.3.0", "resolved_ref: engineering-v0.3.0-next")
-        .replace("resolved_tag: engineering-v0.3.0", "resolved_tag: engineering-v0.3.0-next")
+        .replace("version: 0.3.0", "version: 0.3.0-dev")
+        .replace("resolved_ref: engineering-v0.3.0", "resolved_ref: engineering-v0.3.0-dev")
+        .replace("resolved_tag: engineering-v0.3.0", "resolved_tag: engineering-v0.3.0-dev")
     )
     assert prepare_consumer(repository, "engineering-v0.3.0", "2" * 40) == "0.3.0"
 
 
 @pytest.mark.parametrize(
-    "tag", ["engineering-v0.3.0-dev", "engineering-v0.3-next", "v0.3.0", "engineering-v01.3.0"]
+    "tag", ["engineering-v0.3.0-rc", "engineering-v0.3-dev", "v0.3.0", "engineering-v01.3.0"]
 )
 def test_consumer_update_refuses_noncanonical_tags(tmp_path, monkeypatch, tag) -> None:
     repository = _repository(tmp_path)
@@ -194,27 +194,48 @@ def test_a_pack_clone_supplies_the_tag_and_ancestry_not_the_consumer(tmp_path, m
     ] == ("engineering-v0.3.0")
 
 
-def test_lock_identity_accepts_both_spellings_of_a_next_version() -> None:
-    dependency = {"resolved_ref": "engineering-v0.3.0-next", "resolved_commit": "2" * 40}
-    for version in ("0.3.0-next", "0.3.0"):
+def test_lock_identity_accepts_both_spellings_of_a_dev_version() -> None:
+    dependency = {"resolved_ref": "engineering-v0.3.0-dev", "resolved_commit": "2" * 40}
+    for version in ("0.3.0-dev", "0.3.0"):
         consumer._validate_lock_identity(
-            {**dependency, "version": version}, "engineering-v0.3.0-next", "2" * 40
+            {**dependency, "version": version}, "engineering-v0.3.0-dev", "2" * 40
         )
     with pytest.raises(ConsumerSyncError, match="version"):
         consumer._validate_lock_identity(
-            {**dependency, "version": "0.3.1"}, "engineering-v0.3.0-next", "2" * 40
+            {**dependency, "version": "0.3.1"}, "engineering-v0.3.0-dev", "2" * 40
         )
 
 
-def test_a_pinned_next_whose_lock_records_the_plain_version_still_promotes_to_its_stable(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("suffix", ["-dev", "-next"])  # `-next`: the old name of `-dev` (#3334)
+def test_a_pinned_dev_whose_lock_records_the_plain_version_still_promotes_to_its_stable(
+    tmp_path, monkeypatch, suffix
 ) -> None:
     repository = _repository(tmp_path)
     lock = yaml.safe_load((repository / "apm.lock.yaml").read_text())
-    lock["dependencies"][0].update(version="0.3.0", resolved_ref="engineering-v0.3.0-next")
+    lock["dependencies"][0].update(version="0.3.0", resolved_ref=f"engineering-v0.3.0{suffix}")
     (repository / "apm.lock.yaml").write_text(yaml.safe_dump(lock))
     _git_outputs(monkeypatch)
     monkeypatch.setattr(consumer, "_is_ancestor", lambda *_: True)
     assert prepare_consumer(repository, "engineering-v0.3.0", "2" * 40) == "0.3.0"
     with pytest.raises(ConsumerSyncError, match="newer"):
-        prepare_consumer(repository, "engineering-v0.3.0-next", "2" * 40)
+        prepare_consumer(repository, "engineering-v0.3.0-dev", "2" * 40)
+
+
+def test_a_lock_on_an_old_next_tag_moves_to_a_newer_dev_tag(tmp_path, monkeypatch) -> None:
+    """#3334: `-dev` replaced `-next`; a consumer locked on a `-next` tag moves on to the `-dev` tags cut after it."""
+    repository = _repository(tmp_path)
+    lock = yaml.safe_load((repository / "apm.lock.yaml").read_text())
+    lock["dependencies"][0].update(version="0.2.0", resolved_ref="engineering-v0.2.0-next")
+    (repository / "apm.lock.yaml").write_text(yaml.safe_dump(lock))
+    _git_outputs(monkeypatch)
+    monkeypatch.setattr(consumer, "_is_ancestor", lambda *_: True)
+    assert prepare_consumer(repository, "engineering-v0.3.0-dev", "2" * 40) == "0.3.0"
+    consumer._validate_lock_identity(
+        {
+            "resolved_ref": "engineering-v0.2.0-next",
+            "resolved_commit": "1" * 40,
+            "version": "0.2.0",
+        },
+        "engineering-v0.2.0-next",
+        "1" * 40,
+    )
