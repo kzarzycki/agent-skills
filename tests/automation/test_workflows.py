@@ -115,9 +115,9 @@ def test_tag_workflow_is_package_scoped() -> None:
 
     assert workflow["on"]["push"]["tags"] == ["engineering-v*", "!engineering-v*-next"]
     assert "release-check engineering" in release_check
-    assert "--skip-smoke" in release_check
+    assert "--skip-smoke" not in release_check  # the smoke run is on demand (#1454)
     assert "release-check engineering" not in workflow["jobs"]["qualify"]["steps"].__str__()
-    assert "--skip-smoke" in commands  # CI cannot reach the private smoke repository
+    assert "--skip-smoke" not in commands
     assert "mise run vendor-engineering-check" in commands
     assert "mise run test-engineering-package" in commands
     assert (
