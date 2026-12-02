@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.25 - 2026-12-02
+
+- issues.md, Assignee, and lead.md say the loop leaves an issue assigned to anyone but the account running it, whoever approved the spec, matching `check build` (#3282).
+
 ## 0.36.24 - 2026-12-02
 
 - SKILL.md, Acceptance checks: says how the fallback runner runs a `*.py` check and which files it skips with a `SKIP` line (#3216).

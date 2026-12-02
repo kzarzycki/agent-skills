@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.25 - 2026-12-02
+
+- `approvals.py check build` refuses an issue assigned to anyone but the account running the loop, not anyone but its spec's approver: since anyone can add `approved:spec`, an issue a teammate approved and its assignee builds now passes (#3282).
+
 ## 0.36.24 - 2026-12-02
 
 - `acceptance.py` runs a `*.py` check as `uv run python <check>` from the repo root, executable or not, so it imports the project's packages; it prints a `SKIP` line with the reason for every file it does not run, so a check committed without its exec bit is seen, and never runs a dotfile, `.md`, `.txt` or `.json` file, whatever its mode (#3216).
