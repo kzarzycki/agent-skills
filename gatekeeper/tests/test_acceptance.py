@@ -196,7 +196,26 @@ def test_all_skips_a_live_check_and_a_named_issue_runs_it(repo: Path) -> None:
     assert everything.returncode == 0, everything.stdout + everything.stderr
     assert "SKIP acceptance/6/live.sh" in everything.stdout
     assert verdicts(everything.stdout) == ["PASS acceptance/5/01-ok.sh"]
-    assert acceptance(repo, "6").returncode == 1
+    assert acceptance(repo, "6", "--live").returncode == 1
+
+
+def test_a_named_issue_skips_a_live_check_unless_asked_with_live(repo: Path) -> None:
+    """#3397: a run by issue number skips a `# acceptance: live` check as `--all` does, so a spec's run before its
+    change merges is not red for a check that needs the merged change; `--live` runs it."""
+    check(repo, "acceptance/6/01-ok.sh", PASSING)
+    check(repo, "acceptance/6/02-live.sh", "#!/bin/sh\n# acceptance: live\nexit 3\n")
+
+    plain = acceptance(repo, "6")
+    assert plain.returncode == 0, plain.stdout + plain.stderr
+    assert "SKIP acceptance/6/02-live.sh (needs a live environment" in plain.stdout
+    assert verdicts(plain.stdout) == ["PASS acceptance/6/01-ok.sh"]
+    assert "TOTAL 2 checks, 1 passed, 1 skipped, 0 failed" in plain.stdout
+
+    live = acceptance(repo, "6", "--live")
+    assert live.returncode == 1, live.stdout + live.stderr
+    assert verdicts(live.stdout) == ["PASS acceptance/6/01-ok.sh", "FAIL acceptance/6/02-live.sh"]
+
+    assert "SKIP acceptance/6/02-live.sh" not in acceptance(repo, "--all", "--live").stdout
 
 
 def test_all_skips_a_known_red_check_naming_its_issue_and_a_named_issue_runs_it(repo: Path) -> None:

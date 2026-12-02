@@ -21,6 +21,13 @@ LIB = (
 PINS = tomllib.loads((ROOT / "mise.toml").read_text())["tools"]
 
 
+def test_mise_toml_pins_no_ubi_backend() -> None:
+    """#3397: mise on a Claude cloud session has no `ubi:` backend, so a pin back on it fails `mise install` there,
+    while a host whose mise still has it passes: pin the file itself, not what a host resolves."""
+    assert not [tool for tool in PINS if tool.split(":")[0] == "ubi"], PINS
+    assert not re.search(r"(?m)^\s*[\"']?ubi:", (ROOT / "mise.toml").read_text())
+
+
 def test_apm_install_follows_mise_install() -> None:
     assert "step mise-install mise install" in LIB  # setup_pins runs it
     assert SETUP.index('setup_pins "$repo"') < SETUP.index(
