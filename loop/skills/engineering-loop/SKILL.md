@@ -299,7 +299,10 @@ The acceptance command runs one spec's checks: with loop.md's optional line `Acc
 line per check and exits 0 when all pass; the loop names no runner. Without the line it is
 `uv run <gatekeeper>/scripts/acceptance.py <issue>`, which runs every executable file in
 `acceptance/<issue>/` at the repo root, in name order, from the repo root (a shell script, a SQL
-client call, an HTTP call, any language), prints `PASS` or `FAIL` per file and the total, and
+client call, an HTTP call, any language; a `*.py` check runs as `uv run python <check>`, executable or not,
+in the project's environment), prints `PASS` or `FAIL` per file, a `SKIP` line with the reason for every file
+it does not run (a dotfile, `.md`, `.txt` or `.json` whatever its mode, any other file without the exec bit),
+and the total, and
 exits 0 when all pass, 1 when one fails and 2 when there is nothing to run, so "no checks" is
 never read as "passed"; `--all` runs every `acceptance/*/` folder, for a nightly. The worker runs
 it on the head before its report (worker.md, Report), and its docstring has the line formats.
