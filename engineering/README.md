@@ -198,8 +198,8 @@ schedule. No schedule is configured yet. Each run:
 - A reviewer with a fresh context checks every port before anything lands.
 - It merges its own PR once the required `qualify` check passes and, when a shipped
   skill changed, tags `engineering-vX.Y.Z`. The tag check re-qualifies the release, and the
-  consumer-sync workflow opens a PR bumping this repository's own APM ref, which
-  the next run merges.
+  consumer-sync workflow opens a ready PR bumping this repository's own APM ref, which
+  the merge queue lands. A consumer pulls a release from its own side: this repository names none.
 - It stops and opens an `engineering-routine:blocked` issue instead of landing
   when upstream removes a skill, the upstream licence changes, the gates fail, or
   the reviewer still objects after two revisions. Later runs stop until a person

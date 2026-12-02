@@ -23,10 +23,9 @@ In order, and start nothing new while any of these is open:
 - **Tag check:** the newest tag's `Engineering tag check` run
   (`gh run list --workflow engineering-tag-check.yml`) still running means stop until
   the next run; failed, or missing for a tag older than an hour, means blocked.
-- **Open consumer sync:** if the `automation/engineering-consumer-sync` PR (the tag
-  check's bump of this repository's own APM ref) is open, bring it up to date with
-  main, wait for its checks, mark it ready and squash-merge it. Its checklist commands
-  already ran in its CI.
+- **Open pack bump:** the tag check's bump of this repository's own APM ref opens ready on
+  `claude/ready-pack-bump-<tag>` and queued for Mergify, so it lands by itself. If one is still
+  open, see why its queue stopped (a red check, a dequeue) and fix that, rather than merge it by hand.
 - **Open routine PR:** if a PR from an `engineering-upstream/*` branch is open, draft or
   not, check it out and carry it on from step 4.
 
@@ -117,8 +116,7 @@ Commit, push and rerun the gates.
    If it fails, fix, commit and go back to step 4; a third failure is blocked. If main
    moved, update the branch and wait again. Never use `--admin`, and never push to main.
 3. For a release, follow [RELEASING.md](RELEASING.md): the pre-tag smoke run and `release-check` come before the tag.
-   The tag check re-qualifies the release and opens the consumer-sync PR, which step 1
-   of the next run merges.
+   The tag check re-qualifies the release and opens the self-bump PR, which the merge queue lands.
 
 ## Blocked
 

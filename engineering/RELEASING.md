@@ -58,8 +58,9 @@ as a merge does, with no agent:
    workflow creates every package's `-next` tag on that commit, runs `release-check <package> <tag>` for each, and
    pushes them all in one push. `release-check` requires every released package in the repository to share the same
    manifest version and be tagged on the commit, and refuses any drift or untagged package. Each stable
-   `engineering-v*` tag (not `-next`) starts the tag check, which re-qualifies the release and opens the
-   consumer-sync PR. It skips `test` and `test-slow` when a green nightly already ran the tagged commit, since the
+   `engineering-v*` tag (not `-next`) starts the tag check. Its `release` job checks the release's identity and starts
+   the self-bump: a ready PR on `claude/ready-pack-bump-<tag>` bumping this repository's own pin, handed to the Mergify
+   queue, which closes an older bump PR. Its `qualify` job re-qualifies the release beside it and holds no bump. It skips `test` and `test-slow` when a green nightly already ran the tagged commit, since the
    nightly's `mise run check` runs those two (#2264); the release check, the vendor check and the package gate run on
    every tag.
 

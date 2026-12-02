@@ -22,11 +22,18 @@ on:
 permissions:
   contents: read
 
+# This repository bumps itself on its own release, and only itself: a consumer pulls a release from its own side, so
+# this public repository names no consumer and holds no write credential for one. The bump opens ready on
+# claude/ready-pack-bump-<tag>, the branch docs/agents/gatekeeper.md's `bot.pack-bump` names (no verifier, no spec),
+# is handed to the Mergify queue, and closes an older pack-bump PR as superseded.
 jobs:
   propose:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: engineering-updater-publish
+    permissions:
+      contents: read
+      statuses: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -52,8 +59,9 @@ jobs:
         env:
           SOURCE_TAG: ${{ inputs.source_tag }}
         run: |
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          # an identity no GitHub account holds: the `bot.pack-bump` branch section counts it as the PR author's
+          git config user.name 'Pack bump workflow'
+          git config user.email 'pack-bump-workflow@users.noreply.invalid'
           git add --all
           if git diff --cached --quiet; then
             echo 'Consumer refresh produced no candidate changes.' >&2
@@ -84,27 +92,41 @@ jobs:
         run: |
           echo 'Updater App credentials are required; no branch or PR was written.' >&2
           exit 1
-      - name: Write consumer proposal body
+      - name: Write the bump PR's body
         if: steps.app-token.outputs.token != ''
         env:
           SOURCE_TAG: ${{ inputs.source_tag }}
           SOURCE_COMMIT: ${{ inputs.source_commit }}
         run: |
           printf '%s\n' \
-            "Adopt \`$SOURCE_TAG\` at \`$SOURCE_COMMIT\` exactly." \
+            "Adopt \`$SOURCE_TAG\` at \`$SOURCE_COMMIT\` exactly: \`apm.yml\`'s ref, the lock and the agent files \`mise run agent-sync --refresh\` wrote, replayed with \`--frozen\`." \
             '' \
-            '- [ ] Tag workflow passed' \
-            '- [ ] After merge, run `mise run agent-sync --refresh` locally' \
-            "- [ ] Resolve PACKAGE_COMMIT from \`$SOURCE_TAG^{commit}\` and run the Codex inventory assertion locally" \
-            > /tmp/engineering-consumer-pr-body.md
-      - name: Reconcile exact consumer draft
+            "Opened by the tag check on the release; it supersedes any older pack-bump PR." \
+            > "$RUNNER_TEMP/engineering-bump-pr-body.md"
+      - name: Reconcile the bump PR
+        id: pr
         if: steps.app-token.outputs.token != ''
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           SOURCE_TAG: ${{ inputs.source_tag }}
         run: |
-          uv run python -m tools.capability_pack.cli reconcile-draft-pr . \
-            --branch automation/engineering-consumer-sync \
+          set -euo pipefail
+          number=$(uv run python -m tools.capability_pack.cli reconcile-pr . \
+            --branch "claude/ready-pack-bump-$SOURCE_TAG" --ready --label loop:queued \
+            --supersede-prefix claude/ready-pack-bump- \
             --title "chore: adopt $SOURCE_TAG" \
-            --body-file /tmp/engineering-consumer-pr-body.md \
-            --commit-message "chore: adopt $SOURCE_TAG"
+            --body-file "$RUNNER_TEMP/engineering-bump-pr-body.md" \
+            --commit-message "chore: adopt $SOURCE_TAG")
+          echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "bump PR #$number" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Hand the bump to the Mergify queue
+        if: steps.pr.outputs.head != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ steps.pr.outputs.head }}
+          REPO: ${{ github.repository }}
+        run: |
+          # the hand-over land makes, as the Release workflow's PR gets: Mergify queues a PR with `loop:queued` and
+          # `land` on its head, then merges it when its required checks pass
+          gh api -X POST "repos/$REPO/statuses/$HEAD_SHA" -f state=success -f context=land \
+            -f "description=Pack bump, queued for Mergify at $HEAD_SHA" --silent

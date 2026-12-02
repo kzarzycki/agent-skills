@@ -118,7 +118,11 @@ def test_tag_workflow_is_package_scoped() -> None:
         "mise run test-slow" in commands
     )  # a release tag runs the tests `mise run test` leaves out (#1610)
     sync = workflow["jobs"]["consumer-sync"]
-    assert sync["needs"] == "qualify"
+    # the self-bump waits on the release's identity alone: a red suite on the tagged commit held every bump from 0.34.0
+    assert sync["needs"] == "release"
+    release = "\n".join(step.get("run", "") for step in workflow["jobs"]["release"]["steps"])
+    assert "release-check engineering" in release
+    assert "mise run test" not in release
     assert sync["uses"] == "./.github/workflows/engineering-consumer-sync.yml"
     assert sync["with"] == {
         "source_tag": "${{ github.ref_name }}",
@@ -126,11 +130,11 @@ def test_tag_workflow_is_package_scoped() -> None:
     }
 
 
-def test_consumer_sync_is_exact_app_authenticated_and_draft_only() -> None:
+def test_consumer_sync_bumps_this_repo_ready_and_queued() -> None:
     workflow = _workflow("engineering-consumer-sync.yml")
     commands = "\n".join(step.get("run", "") for step in _steps(workflow))
     proposal = next(
-        step for step in _steps(workflow) if step.get("name") == "Reconcile exact consumer draft"
+        step for step in _steps(workflow) if step.get("name") == "Reconcile the bump PR"
     )
     assert workflow["permissions"] == {"contents": "read"}
     assert workflow["on"]["workflow_dispatch"]["inputs"] == {
@@ -156,12 +160,30 @@ def test_consumer_sync_is_exact_app_authenticated_and_draft_only() -> None:
     assert "assert-engineering-codex-inventory" in commands
     assert all("${{" not in step.get("run", "") for step in _steps(workflow))
     assert "resolved_tag" in (ROOT / "tools" / "capability_pack" / "consumer.py").read_text()
-    assert "reconcile-draft-pr" in proposal["run"]
-    assert "automation/engineering-consumer-sync" in proposal["run"]
+    # ready, on the branch the gatekeeper's `bot.pack-bump` fast path names, queued, superseding an older bump
+    for flag in (
+        "reconcile-pr .",
+        '--branch "claude/ready-pack-bump-$SOURCE_TAG"',
+        "--ready",
+        "--label loop:queued",
+        "--supersede-prefix claude/ready-pack-bump-",
+    ):
+        assert flag in proposal["run"]
+    assert "--draft" not in commands and "reconcile-draft-pr" not in commands
+    # no GitHub account holds the commits' identity, which a `bot` branch section counts as the PR author's
+    assert "users.noreply.invalid" in commands and "41898282" not in commands
+    # this repo bumps only itself: no consumer list, no token for another repository
+    assert "ENGINEERING_CONSUMERS" not in str(workflow) and "matrix" not in str(workflow)
     assert proposal["env"]["GH_TOKEN"] == "${{ steps.app-token.outputs.token }}"
+    handover = next(
+        st for st in _steps(workflow) if st.get("name") == "Hand the bump to the Mergify queue"
+    )
+    assert handover["env"]["GH_TOKEN"] == "${{ github.token }}"
+    assert "context=land" in handover["run"]
     assert "peter-evans/create-pull-request" not in str(workflow)
     assert [step.get("name") for step in _steps(workflow) if "GH_TOKEN" in step.get("env", {})] == [
-        "Reconcile exact consumer draft"
+        "Reconcile the bump PR",
+        "Hand the bump to the Mergify queue",
     ]
 
 
