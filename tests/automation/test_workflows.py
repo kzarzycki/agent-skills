@@ -75,16 +75,34 @@ def test_the_scheduled_run_runs_acceptance_all_and_a_red_one_opens_the_nightly_i
     assert acceptance["if"] == "github.event_name == 'schedule'"
     assert any(step.get("run", "").endswith("acceptance.py --all") for step in acceptance["steps"])
     red = jobs["nightly-red"]
-    assert set(red["needs"]) == {"qualify", "acceptance"}
+    assert set(red["needs"]) == {"qualify", "acceptance", "agent-sync-frozen"}
     assert red["if"].startswith("always() && github.event_name == 'schedule'")
-    assert "needs.qualify.result == 'failure'" in red["if"]
-    assert "needs.acceptance.result == 'failure'" in red["if"]
+    for job in red["needs"]:
+        assert f"needs.{job}.result == 'failure'" in red["if"]
     # the one job that writes issues; the workflow's default stays read-only
     assert red["permissions"]["issues"] == "write"
     assert "issues" not in workflow["permissions"]
     call = next(step for step in red["steps"] if "nightly.py red" in step.get("run", ""))
     for flag in ("--last-green", "--red", "--run"):
         assert flag in call["run"]
+
+
+def test_the_frozen_agent_sync_runs_on_an_apm_change_and_nightly() -> None:
+    """#3230: `agent-sync --frozen` runs on a PR that changes apm.yml, apm.lock.yaml or mise.toml, and nightly."""
+    job = _workflow("engineering-ci.yml")["jobs"]["agent-sync-frozen"]
+    assert job["if"] == "github.event_name == 'pull_request' || github.event_name == 'schedule'"
+    changed = next(step for step in job["steps"] if step.get("id") == "changed")
+    assert changed["if"] == "github.event_name == 'pull_request'"
+    assert (
+        'git diff --quiet "$BASE_SHA"...HEAD -- apm.yml apm.lock.yaml mise.toml' in changed["run"]
+    )
+    frozen = next(
+        step for step in job["steps"] if step.get("run") == "mise run agent-sync --frozen"
+    )
+    # every step after the diff is skipped together, so the job still reports on a PR it does not check
+    after = job["steps"][job["steps"].index(changed) + 1 :]
+    assert frozen in after
+    assert all(step["if"] == "steps.changed.outputs.skip != 'true'" for step in after)
 
 
 def test_tag_workflow_is_package_scoped() -> None:
