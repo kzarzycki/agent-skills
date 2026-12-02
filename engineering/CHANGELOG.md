@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.24 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.23 - 2026-12-02
 
 - `to-spec` requires checking existing models, config stores, routes and sibling features before the spec proposes new infrastructure or asks a trade-off question that assumes it, and citing what it reuses or the search that found nothing (#3341).
