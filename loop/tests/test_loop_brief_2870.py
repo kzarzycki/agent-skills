@@ -166,3 +166,52 @@ def test_the_brief_says_whether_the_head_has_a_recorded_gate_pass(
     assert (
         "- Gates: passed on the head's tree at T1, recorded: don't rerun" in capsys.readouterr().out
     )
+
+
+@pytest.mark.parametrize(
+    ("body", "refused"),
+    [
+        ("Spec deviations:\n", True),  # a bare line lists nothing
+        ("Spec deviations: drops the children\n", True),  # inline, no link
+        ("Spec deviations: drops the children, see #630\n", False),
+        (
+            "Spec deviations:\n- drops it, owner said so at https://github.com/o/r/issues/1#issuecomment-2\n",
+            False,
+        ),  # a comment URL with no `#n` is a link too
+        (
+            "Spec deviations:\n- first, see #630\n- second has no link\n",
+            True,
+        ),  # one bad bullet refuses
+        ("Spec deviations:\n- first, see #630\n- second, see #631\n", False),
+        ("Spec deviations: none\n", False),
+    ],
+)
+def test_deviations_gap_reads_inline_empty_url_and_multi_bullet_deviations(
+    body: str, refused: bool
+) -> None:
+    assert (loop.deviations_gap(body) is not None) is refused
+
+
+def test_the_gates_line_is_read_under_the_prs_own_base_policy(
+    clone: tuple[Path, str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _, base, head = clone
+    stand_in(monkeypatch, base, head, "Spec deviations: none\n", base_ref="stack-base")
+    seen: list[str | None] = []
+    active: list[str | None] = [None]
+
+    @contextlib.contextmanager
+    def policy_from(ref: str) -> object:
+        active[0] = ref
+        try:
+            yield
+        finally:
+            active[0] = None
+
+    monkeypatch.setattr(loop.gatekeeper, "policy_from", policy_from)
+    monkeypatch.setattr(loop.gatekeeper, "reusable", lambda h: seen.append(active[0]) or None)
+    loop.brief(7, None, [])
+    capsys.readouterr()
+    assert seen == ["stack-base"]
