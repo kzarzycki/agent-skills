@@ -385,7 +385,7 @@ def _run_noop_check(
         'while [ "${args[0]}" = -c ] || [ "${args[0]}" = -C ]; do args=("${args[@]:2}"); done\n'
         'case "${args[0]}" in\n'
         f'  ls-remote) if [ "${{args[1]}}" = --heads ]; then cat {tmp_path / "heads.txt"}; else cat {tmp_path / "tags.txt"}; fi ;;\n'
-        '  clone) mkdir -p "${args[-1]}" ;;\n'
+        '  clone) mkdir -p "${args[${#args[@]}-1]}" ;;\n'
         "  symbolic-ref) echo main ;;\n"
         f"  show) cat {tmp_path / 'apm.yml'} ;;\n"
         '  *) echo "unexpected git $*" >&2; exit 9 ;;\n'
