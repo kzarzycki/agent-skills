@@ -5,6 +5,14 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.30 - 2026-12-02
+
+- `scripts/cloud-setup-lib.sh` is the one sourced shell library a project's cloud setup script uses (`step`, `fetch`, `setup_mise`, `setup_requires`, `setup_pins`): mise comes from npm, each installed skill's `metadata.requires` tool is installed with mise when missing or too old and logged with its seconds, and uv is brought to its `uv.toml` `required-version` by a checksummed release download; `loop.py brief` lists a spec's `Host:` Before merge lines under their own heading, so a cloud verifier leaves them to the lead (#962, #2270).
+- `cloud_verifier.py env-sync [--env ID] [--script PATH] [--apply]` compares the cloud environment's `init_script` with the base branch's setup script, prints `in sync` or `environment setup is stale` with the apply command (exit 1), and `--apply` posts it, keeping every other config key, and reads it back (#989).
+- `coding-standards.md` § Tests names the speed rules: a fixture repo built once and copied, `git` stubbed where a test does not check it, no sleeps, and the per-test and per-file budgets in `timeouts` (#1400).
+- engineering-loop's SKILL.md loop.md row points to the `## Loop settings` block's schema (the gatekeeper's policy.md) instead of listing the lines scripts read, and `loop.py brief` reads `Acceptance tests:` through the gatekeeper's loader, so it reads `acceptance.tests` of the block too (#2830).
+- A pack bump may pin a pack's `-dev` tag, the dev line's new name for `-next` (#3334).
+
 ## 0.36.29 - 2026-12-02
 
 - Roles as agent files: `loop/agents/{lead,worker,verifier}.md` in the Claude Code subagent format, each pointing at its role prose in the `engineering-loop` skill (#1067).

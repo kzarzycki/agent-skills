@@ -5,6 +5,16 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.30 - 2026-12-02
+
+- `land` runs the loop's `env-sync` after a landing whose diff touches the cloud setup script (`.claude/claude-cloud-setup.sh`, or loop.md's `Cloud setup script:` line) and prints the stale line with its apply command; a diff that leaves the script alone makes no environment call, and a failed check never fails the landing (#989).
+- `local-ci --record --place` runs the gate on the Placement host with a free slot and the lowest load, as `omnigent_agent.py gate-host` picks it, and says in one line where it ran or why it stayed; the policy's `loop.gate_exclude_hosts` are never chosen, and a held gate slot now names its holder's pid in its lock file (#1139). `land` takes no `--place`: it runs no gate (the verifier's record on each head is its proof), so it has none to place.
+- gatekeeper: `scripts/verifier_metrics.py` (`verifier-metrics <owner/repo>... --since <date> [--days N]`) prints, per verifier family and tier, the findings by resolution (`ADDRESSED`, `WONT_FIX`, `INVALID`), the `INVALID` share, reverts after a satisfied verdict on the PR's final head and passes per landed PR, read-only from GitHub. The lead's and worker's thread replies now start with the reason word, which the report reads. The replay set of past bad changes stays open (#1252).
+- `durations --record` takes `--tests-out` for each test's time beside each file's, and `durations --check <durations.json> [--tests <file>]` lists the slowest files and tests and fails, naming the file, test, time and budget, for each one over `timeouts.file_budget` or `timeouts.test_budget`; both keys are optional in the policy's `timeouts` (#1400).
+- `forge_remote` asks git for the remotes alone when the checkout has only `origin` (or none), since every rule ends in `origin` there: one git call instead of six, which halves the git calls of a `land` (#1400).
+- loop.md's lines that scripts read move into one fenced `yaml` block under `## Loop settings` (`affected_tests`, `test_report`, `gate`, `gate_base`, `gate_cost`, `wall_clock_variable`, `acceptance`, `cloud_worker`, `placement`, `lead_autocompact`, `tools`, `verifier_session`, `orchestration_backend`), read by one loader, `loop_setting`, on the policy block's parser: an unknown key or a wrong type is refused naming the key, and a key set in the block and as its old line is refused. A loop.md with no block reads its lines as before. `approvals.py loop-migrate [<loop.md>] [--write]` writes the block from the old lines; policy.md, Loop settings, documents every key. `acceptance.py` reads its budget through the loader and now declares PyYAML (#2830). A second `yaml` block under `## Loop settings` is refused, naming it (#2830).
+- A pack bump to a `-dev` tag skips the spec gate as a `-next` one does: `-dev` is the dev line's new suffix, and the old `-next` tags stay accepted (#3334).
+
 ## 0.36.29 - 2026-12-02
 
 - No changes in this package; bumped in lockstep.
