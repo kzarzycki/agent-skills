@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.29 - 2026-12-02
+
+- Roles as agent files: `loop/agents/{lead,worker,verifier}.md` in the Claude Code subagent format, each pointing at its role prose in the `engineering-loop` skill (#1067).
+
 ## 0.36.28 - 2026-12-02
 
 - engineering-loop: `loop.py brief` refuses a PR whose body has no `Spec deviations:` line (`none`, or each deviation with a link to the owner's decision), takes the base from the PR's own base branch so a stacked PR gets its real base, and prints a `- Gates:` line saying whether the head's tree has a recorded gate pass, so the verifier reruns the gate only when it has none (#629, #630).
