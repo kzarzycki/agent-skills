@@ -125,7 +125,7 @@ def test_brief_reads_the_cap_from_the_gatekeeper_policy_not_loop_md(
     """When gatekeeper.md sets `loop.cap`, `brief` passes that Policy to `over_cap` even after replacing `loop` with loop.md."""
     monkeypatch.chdir(tmp_path)
     reviews = tuple(verdict_on("c" * 40, heading=f"Verifier (codex), pass {n}") for n in (1, 2))
-    pr = pull(body="Closes #12.\n", reviews=reviews)
+    pr = pull(body="Closes #12.\nSpec deviations: none\n", reviews=reviews)
     policy = gk.Policy(gatekeeper_md("loop:\n  cap: 1\n"))
     monkeypatch.setattr(gk, "pull_request", lambda _n: pr)
     monkeypatch.setattr(gk, "policy_from", lambda _ref: contextlib.nullcontext())
@@ -138,7 +138,7 @@ def test_brief_reads_the_cap_from_the_gatekeeper_policy_not_loop_md(
 
 def test_repeat_counts_matches_origin_case_insensitively() -> None:
     """`repeat_counts()` matches `Origin: prior F<n> not fixed` case-insensitively, as `gatekeeper.ORIGIN` does."""
-    pr = pull(body="Closes #12.\n")
+    pr = pull(body="Closes #12.\nSpec deviations: none\n")
     pr["reviewThreads"] = {
         "totalCount": 1,
         "nodes": [
