@@ -44,8 +44,8 @@ cd "$repo" 2>/dev/null || { echo "FAILED: no checkout at $repo" >> "$log"; exit 
 # the tools mise can't look up here (the library's setup_pins runs this before `mise install`)
 pinned_fetches() {
   mi="$HOME/.local/share/mise/installs" gh=${CLOUD_SETUP_RELEASES:-https://github.com}
-  v=$(pin ubi:carvel-dev/vendir); a=$gh/carvel-dev/vendir/releases/download/v$v
-  step vendir fetch "$a/vendir-linux-amd64" "$a/checksums.txt" "$mi/ubi-carvel-dev-vendir/$v/vendir"
+  v=$(pin github:carvel-dev/vendir); a=$gh/carvel-dev/vendir/releases/download/v$v
+  step vendir fetch "$a/vendir-linux-amd64" "$a/checksums.txt" "$mi/github-carvel-dev-vendir/$v/vendir"
   v=$(pin uv); a=$gh/astral-sh/uv/releases/download/$v/uv-x86_64-unknown-linux-gnu.tar.gz
   step uv fetch "$a" "$a.sha256" "$mi/uv/$v" 1
   v=$(pin github:microsoft/apm); a=$gh/microsoft/apm/releases/download/v$v/apm-linux-x86_64.tar.gz
