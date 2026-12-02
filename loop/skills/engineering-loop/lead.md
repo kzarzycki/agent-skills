@@ -72,7 +72,7 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
 2. **Spec.** Write the spec into the intent's issue with the Spec skill (SKILL.md,
    Practice). The default, `to-spec`, you follow by reading its `SKILL.md`: the model
    cannot invoke it, and its template keeps every section, one line each for a small
-   change. Choose the test seams yourself and state them, with the acceptance examples in
+   change. Before the spec or a trade-off question to the owner claims an option needs new infrastructure (a table, migration, route, config setting or abstraction), search the existing models, config stores, routes and sibling features, and cite what the spec reuses or the search that found nothing. Choose the test seams yourself and state them, with the acceptance examples in
    the spec's `## Acceptance` as two lists, each line naming the reference it checks against,
    in the order of loop.md § Acceptance references: `### Before merge`, what the proof (step 6)
    and the verifier run on the PR branch, and `### After merge`, only the checks that need the
