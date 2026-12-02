@@ -77,8 +77,9 @@ def test_deployed_relative_references_and_packaged_scripts_resolve(tmp_path: Pat
     fixture = install_fixture(tmp_path)
     source = source_manifest()
 
-    assert local_reference_failures(fixture.catalog(CLAUDE).root) == []
-    assert local_reference_failures(fixture.catalog(CODEX).root) == []
+    for adapter in (CLAUDE, CODEX):
+        for root in fixture.catalog(adapter).roots:
+            assert local_reference_failures(root) == []
     assert fixture.catalog(CLAUDE).script_manifest
     assert_catalog_matches(source, fixture.catalog(CLAUDE))
     assert_catalog_matches(source, fixture.catalog(CODEX))

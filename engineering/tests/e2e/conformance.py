@@ -26,37 +26,54 @@ LOCAL_MARKDOWN_REFERENCE = re.compile(r"\[[^\]]+\]\(([^)]+\.md)(?:#[^)]+)?\)")
 class TargetAdapter:
     name: str
     catalog_path: Path
+    # apm 0.38.1+ installs a package it reads as a whole Claude plugin (gatekeeper) into `.agents/plugins/<name>/`, and
+    # Claude loads that plugin's skills beside the loose ones (#2284).
+    plugin_skills: str | None = None
 
     def catalog(self, root: Path) -> SkillCatalog:
-        return SkillCatalog(root / self.catalog_path)
+        plugins = tuple(sorted(root.glob(self.plugin_skills))) if self.plugin_skills else ()
+        return SkillCatalog(root / self.catalog_path, plugins)
 
 
-CLAUDE = TargetAdapter("claude", Path(".claude/skills"))
+CLAUDE = TargetAdapter("claude", Path(".claude/skills"), ".agents/plugins/*/skills")
 CODEX = TargetAdapter("codex", Path(".agents/skills"))
 
 
 def file_manifest(root: Path) -> dict[str, str]:
-    return _file_manifest(root)
+    """Leaves out the `__pycache__` marker files (#428) too: apm 0.35+ deploys none into a loose skill."""
+    return {
+        path: digest
+        for path, digest in _file_manifest(root).items()
+        if Path(path).name != "__pycache__"
+    }
 
 
 @dataclass(frozen=True)
 class SkillCatalog:
     root: Path
+    plugins: tuple[Path, ...] = ()
+
+    @property
+    def roots(self) -> tuple[Path, ...]:
+        return (self.root, *self.plugins)
 
     @property
     def skill_names(self) -> set[str]:
-        return {path.parent.name for path in self.root.glob("*/SKILL.md")}
+        return {path.parent.name for root in self.roots for path in root.glob("*/SKILL.md")}
+
+    @property
+    def manifest(self) -> dict[str, str]:
+        return {path: digest for root in self.roots for path, digest in file_manifest(root).items()}
 
     @property
     def script_manifest(self) -> dict[str, str]:
-        return {
-            path: digest
-            for path, digest in file_manifest(self.root).items()
-            if "/scripts/" in f"/{path}"
-        }
+        return {path: digest for path, digest in self.manifest.items() if "/scripts/" in f"/{path}"}
 
     def skill_root(self, skill_name: str) -> Path:
-        return self.root / skill_name
+        return next(
+            (root / skill_name for root in self.plugins if (root / skill_name).is_dir()),
+            self.root / skill_name,
+        )
 
     def file_bytes(self, skill_name: str, relative_path: str = "SKILL.md") -> bytes:
         return (self.skill_root(skill_name) / relative_path).read_bytes()
@@ -106,7 +123,7 @@ def _global_catalogs() -> dict[str, dict[str, str]]:
 
 
 def assert_catalog_matches(source: dict[str, str], catalog: SkillCatalog) -> None:
-    actual = file_manifest(catalog.root)
+    actual = catalog.manifest
     missing = sorted(source.keys() - actual.keys())
     extra = sorted(actual.keys() - source.keys())
     changed = sorted(path for path in source.keys() & actual.keys() if source[path] != actual[path])

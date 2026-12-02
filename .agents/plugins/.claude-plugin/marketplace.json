@@ -1,0 +1,12 @@
+{
+  "name": "apm-p-521170af",
+  "owner": {
+    "name": "APM"
+  },
+  "plugins": [
+    {
+      "name": "gatekeeper",
+      "source": "./gatekeeper"
+    }
+  ]
+}
