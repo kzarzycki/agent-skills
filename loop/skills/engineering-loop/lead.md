@@ -262,9 +262,9 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
    a finding, that the same change fixes in files the PR already touches; a sibling past that cap
    is filed as its own issue (SKILL.md, Triage), since one case a pass costs a round per case and
    a fix reaching further grows the PR past its spec. The fixer replies on each fixed thread with
-   the SHA and resolves it `ADDRESSED`. Resolve each deferred finding's thread yourself,
-   `WONT_FIX`, replying with its triage and the issue it waits in, and each rejected one
-   `INVALID`, with the one-line why; then push. Each later pass gets a fresh verifier, started the same way in a
+   the SHA, starting `ADDRESSED`, and resolves it `ADDRESSED`. Resolve each deferred finding's thread yourself,
+   `WONT_FIX`, replying `WONT_FIX: <triage>` and the issue it waits in, and each rejected one
+   `INVALID`, replying `INVALID: <the one-line why>`; then push. Each later pass gets a fresh verifier, started the same way in a
    worktree at the new head, plus the previous report's copy and head; reviving the old one re-reads its whole earlier
    review every turn. With loop.md's `Verifier session: reuse` (SKILL.md, What the project states), keep the
    verifier's session across passes instead: `send` it the next pass's brief (`loop.py brief`, as above)

@@ -116,7 +116,7 @@ from the remote.
 - Reply on a thread: `gh api 'repos/{owner}/{repo}/pulls/<pr>/comments/<first comment databaseId>/replies' -f body="Fixed in <sha>."`
 - Resolve it with the triage's reason, `ADDRESSED`, `WONT_FIX` or `INVALID` (the loop's SKILL.md,
   Review trail on the PR): `gh api graphql -f t=<thread id> -f r=ADDRESSED -f query='mutation($t:ID!,$r:PullRequestReviewThreadResolutionReason){resolveReviewThread(input:{threadId:$t,resolutionReason:$r}){thread{isResolved}}}'`.
-  GitHub keeps no readable reason, so the reply says why.
+  GitHub keeps no readable reason, so the reply says why and starts with the reason word (`ADDRESSED in <sha>`, `WONT_FIX: <triage>`, `INVALID: <why>`): `verifier_metrics.py` counts it from there.
 - Dismiss a review, only as the loop's SKILL.md, Review trail on the PR allows:
   `gh api -X PUT 'repos/{owner}/{repo}/pulls/<pr>/reviews/<id>/dismissals' -f message="<the owner's ask, quoted>" -f event=DISMISS`.
 - `gh pr create --draft` needs a commit the base lacks: before anything is built, push an
