@@ -229,10 +229,16 @@ def test_a_project_pinned_to_engineering_keeps_the_old_script_paths(tmp_path: Pa
             check=False,
         )
 
+    def deployed(skills: Path, relative: str) -> Path:
+        """Claude gets gatekeeper from its native plugin under apm 0.38.1+ (#2284), and no loose copy."""
+        loose = skills / relative
+        plugin = next((consumer / ".agents/plugins").glob(f"*/skills/{relative}"), None)
+        return plugin if plugin and not loose.exists() else loose
+
     for target in (".claude", ".agents"):
         skills = consumer / target / "skills"
         for old, args, new in FORWARDED:
-            was, now = run(skills / old, args), run(skills / new, args)
+            was, now = run(skills / old, args), run(deployed(skills, new), args)
             deprecation = f"{old} is deprecated: run the `{new.split('/')[0]}` skill's {new.split('/', 1)[1]}\n"
             assert (was.returncode, was.stdout, was.stderr) == (
                 now.returncode,
@@ -261,8 +267,10 @@ def test_the_package_packs_and_installs_for_claude_and_codex(name: str, tmp_path
     _write_manifest(consumer / "apm.yml", {"git": f"{SLUG}/{name}", "ref": f"^{version}"})
     _run(["apm", "install"], cwd=consumer, env=env)
     expected = skills(package).union(*(skills(dep) for dep in _dependencies(package)))
-    for target in (".claude", ".agents"):
-        assert skills(consumer / target) == expected
+    # apm 0.38.1+ installs a package it reads as a whole Claude plugin into .agents/plugins/<name>/ for Claude (#2284)
+    plugins = (consumer / ".agents/plugins").glob("*")
+    assert skills(consumer / ".claude").union(*map(skills, plugins)) == expected
+    assert skills(consumer / ".agents") == expected
     lock = (consumer / "apm.lock.yaml").read_text()
     _run(["apm", "install", "--frozen"], cwd=consumer, env=env)
     assert (consumer / "apm.lock.yaml").read_text() == lock

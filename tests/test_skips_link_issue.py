@@ -79,7 +79,7 @@ def test_every_skip_and_xfail_in_the_repository_links_its_issue() -> None:
     tracked = [
         path
         for path in REPOSITORY.rglob("test_*.py")
-        if not {".venv", "apm_modules", ".claude", "node_modules", ".git"}
+        if not {".venv", "apm_modules", ".claude", ".agents", "node_modules", ".git"}
         & set(path.relative_to(REPOSITORY).parts)
     ]
     bad = [
