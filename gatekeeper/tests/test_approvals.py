@@ -7627,18 +7627,34 @@ def test_the_approver_is_who_added_approved_spec_else_the_account_running_the_lo
 
 @pytest.mark.parametrize(
     ("logins", "refused"),
-    [((), False), (("ann",), False), (("bob",), True), (("ann", "bob"), True)],
+    [
+        ((), False),  # unassigned: the loop builds it
+        (("loop",), False),  # assigned to the account running the loop, approved by ann
+        (("ann",), True),  # assigned to its approver, who isn't running the loop
+        (("ann", "loop"), True),
+    ],
 )
-def test_check_build_refuses_an_issue_assigned_to_anyone_but_its_approver(
+def test_check_build_refuses_an_issue_assigned_to_anyone_but_the_account_running_the_loop(
     logins: tuple[str, ...], refused: bool
 ) -> None:
     found = held(approved(1, "kind:bug", "area:web"), *logins, events=(labelled("ann"),))
     line = (
-        f"#1 is assigned to {', '.join('@' + login for login in logins)}, not to its approver @ann alone:"
-        " someone else's issue is theirs, so the loop leaves it"
+        f"#1 is assigned to {', '.join('@' + login for login in logins)}, not to @loop, the account running"
+        " the loop, alone: someone else's issue is theirs, so the loop leaves it"
     )
     assert approvals.proofs("build", pull(), [found], LOOP) == ([line] if refused else [])
     assert approvals.proofs("merge", pull(reviews=(VERDICT,), labels=OWNED), [found], LOOP) == []
+
+
+def test_check_build_refuses_an_assigned_issue_when_the_forge_names_no_account(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(approvals, "viewer", lambda: None)
+    found = held(approved(1, "kind:bug", "area:web"), "ann", events=(labelled("ann"),))
+    assert approvals.others(found) == (
+        "#1 is assigned to @ann, not to the account running the loop (the forge names none):"
+        " someone else's issue is theirs, so the loop leaves it"
+    )
 
 
 def listed(number: int, branch: str, body: str, *closing: int) -> dict[str, Any]:
@@ -9927,7 +9943,7 @@ def cloud_routes(spec: str = "the spec", record_of: str | None = None) -> dict[s
                 for name in ("kind:enhancement", "area:web", "size:S", "approved:spec")
             ],
             "user": user("loop"),
-            "assignees": [user("octocat")],
+            "assignees": [user("loop")],  # the account running the loop; octocat approved the spec
         },
         "issues/1/comments?per_page=100": [
             rest_comment(record("spec", "owner", spec=approved_text))
