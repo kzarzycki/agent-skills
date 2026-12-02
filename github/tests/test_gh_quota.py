@@ -499,3 +499,95 @@ def test_a_token_with_a_slash_is_masked_whole(setup: tuple[dict[str, str], Path]
         ["sh", "-c", "GH_TOKEN=abc/def123 gh x; true"], env=env, check=False, capture_output=True
     )
     assert "def123" not in log.read_text()  # the mask runs before paths are cut to their file names
+
+
+@pytest.fixture
+def managed(setup: tuple[dict[str, str], Path], tmp_path: Path) -> tuple[dict[str, str], Path]:
+    """A fake mise shim (a gh that runs the next gh on PATH) ahead of the logging shim, the real gh behind both."""
+    env, log = setup
+    mise = tmp_path / ".local" / "share" / "mise" / "shims"
+    mise.mkdir(parents=True)
+    (mise / "gh").write_text(
+        '#!/bin/sh\nme=$(cd "$(dirname "$0")" && pwd -P)\nIFS=:\nfor d in $PATH; do\n'
+        '  [ "$d" = "$me" ] && continue\n  [ -x "$d/gh" ] && exec "$d/gh" "$@"\ndone\nexit 1\n'
+    )
+    (mise / "gh").chmod(0o755)
+    return {**env, "PATH": f"{mise}:{env['PATH']}"}, log
+
+
+def test_a_mise_shim_ahead_of_the_shim_reaches_the_real_gh_with_one_log_line(
+    managed: tuple[dict[str, str], Path],
+) -> None:
+    env, log = managed
+    done = subprocess.run(
+        ["gh", "--version"], env=env, input="", capture_output=True, text=True, check=False
+    )
+    assert (done.returncode, done.stdout) == (3, "out:--version\n")
+    assert len(log.read_text().splitlines()) == 1
+
+
+def test_a_mise_shim_behind_the_shim_is_skipped_too(
+    managed: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    env, log = managed
+    mise = env["PATH"].split(":")[0]
+    rest = env["PATH"].split(":")[1:]
+    env = {**env, "PATH": ":".join([rest[0], mise, *rest[1:]])}
+    done = subprocess.run(
+        ["gh", "x"], env=env, input="", capture_output=True, text=True, check=False
+    )
+    assert done.stdout == "out:x\n"
+    assert len(log.read_text().splitlines()) == 1
+
+
+def test_gh_quota_real_still_overrides_the_lookup(
+    managed: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    env, log = managed
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "gh").write_text("#!/bin/sh\necho other\n")
+    (other / "gh").chmod(0o755)
+    done = subprocess.run(
+        ["gh", "v"],
+        env={**env, "GH_QUOTA_REAL": str(other / "gh")},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.stdout == "other\n"
+    assert len(log.read_text().splitlines()) == 1
+
+
+def test_install_warns_when_a_version_manager_shim_is_ahead(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    real = tmp_path / "real"
+    mise = tmp_path / "mise" / "shims"
+    for folder in (real, mise):
+        folder.mkdir(parents=True)
+    for folder in (real, mise):
+        (folder / "gh").write_text(FAKE_GH)
+        (folder / "gh").chmod(0o755)
+    path = f"{mise}:{tmp_path / 'bin'}:{real}"
+    assert gq.install(tmp_path / "bin", path) == 0
+    assert "mise/shims" in capsys.readouterr().err
+    assert gq.install(tmp_path / "bin", f"{tmp_path / 'bin'}:{mise}:{real}") == 0
+    assert capsys.readouterr().err == ""
+
+
+def test_real_ghs_skips_a_version_manager_shim_and_a_link_to_mise(tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    mise = tmp_path / "mise" / "shims"
+    linked = tmp_path / "linked"
+    for folder in (real, mise, linked):
+        folder.mkdir(parents=True)
+    for folder in (real, mise):
+        (folder / "gh").write_text(FAKE_GH)
+        (folder / "gh").chmod(0o755)
+    binary = tmp_path / "bin" / "mise"
+    binary.parent.mkdir()
+    binary.write_text("#!/bin/sh\n")
+    binary.chmod(0o755)
+    (linked / "gh").symlink_to(binary)
+    assert gq.real_ghs(f"{mise}:{linked}:{real}") == [real / "gh"]
