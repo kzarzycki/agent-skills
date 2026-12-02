@@ -857,15 +857,6 @@ deployments:
   content_hash: sha256:ff4952fb7aab562204f4684f54182ae42a008164b9087c09de51b6a99fa744da
 - kind: project-relative
   target: claude
-  value: .claude/rules/project.md
-  runtime: null
-  scope: project
-  owners:
-  - .
-  active_owner: .
-  content_hash: sha256:be08d4ed6fd76aa1c593b3873e9c48b44564272b095c260e500ba8fbdbd537ee
-- kind: project-relative
-  target: claude
   value: .claude/skills/agent-hygiene
   runtime: null
   scope: project
@@ -4329,7 +4320,3 @@ deployments:
   - kzarzycki/agent-skills/engineering
   active_owner: kzarzycki/agent-skills/engineering
   content_hash: sha256:2b9bceab14f71bf05d54847155b37c466065f2e86d83b348a70dacc0bff0a01f
-local_deployed_files:
-- .claude/rules/project.md
-local_deployed_file_hashes:
-  .claude/rules/project.md: sha256:be08d4ed6fd76aa1c593b3873e9c48b44564272b095c260e500ba8fbdbd537ee
