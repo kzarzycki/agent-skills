@@ -1621,7 +1621,7 @@ def mechanical(pull: dict[str, Any], loop: str | None) -> str | None:
     """Why the PR is no mechanical pack bump, whose spec then needs no approval, or None when it is one: a `branch`
     section of `bot` exempts it (exempting); it changes the root `apm.yml`, so it moves a pack; and every `apm.yml`
     it changes changes only `ref:` lines of dependencies on this repository's packs (PACK_PREFIX), one or several,
-    each to a release of its own pack, stable or `-next` (ref_only), so the rest of the diff is the lock and
+    each to a release of its own pack, stable or `-dev` (ref_only), so the rest of the diff is the lock and
     generated files the section's `paths` cover. The releases such a bump pins were reviewed and tagged already.
     A PR that leaves `apm.yml` alone (an updater's lock-only PR, a hand edit of a generated file), any other
     `apm.yml` change, a login section's PR, or a patch GitHub can't give keeps the spec gate."""
