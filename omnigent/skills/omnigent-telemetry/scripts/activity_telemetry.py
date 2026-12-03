@@ -1025,12 +1025,47 @@ def classify_single_shell_stmt(stmt: str, hbody: str, role: str) -> tuple[str, s
             return ("testing.smoke", "curl:local", 0.75)
         return ("exploring.inspect", cmd, 0.8)
     if cmd == "ssh":
-        if rest and not rest[-1].startswith("-"):
-            remote = rest[-1]
-            if len(remote.split()) > 1:
-                sub_out, conf, _ = classify_shell_command(remote, role)
-                if sub_out:
-                    return (sub_out[0][0], f"ssh:{sub_out[0][2]}", conf)
+        ssh_val_opts = frozenset(
+            {
+                "-b",
+                "-c",
+                "-D",
+                "-E",
+                "-e",
+                "-F",
+                "-I",
+                "-i",
+                "-J",
+                "-L",
+                "-l",
+                "-m",
+                "-O",
+                "-o",
+                "-p",
+                "-Q",
+                "-R",
+                "-S",
+                "-W",
+                "-w",
+            }
+        )
+        si = 0
+        while si < len(rest):
+            tok = rest[si]
+            if tok == "--":
+                si += 1
+                break
+            if tok in ssh_val_opts and si + 1 < len(rest):
+                si += 2
+            elif tok.startswith("-"):
+                si += 1
+            else:
+                break
+        if si + 1 < len(rest):
+            remote = " ".join(rest[si + 1 :])
+            sub_out, conf, _ = classify_shell_command(remote, role)
+            if sub_out:
+                return (sub_out[0][0], f"ssh:{sub_out[0][2]}", conf)
         return ("exploring.read", "ssh:remote", 0.65)
     if cmd in ("scp", "rsync"):
         return ("overhead.orchestration", cmd, 0.8)
@@ -1077,9 +1112,35 @@ def aggregate_weighted_results(
     return (out, min_conf, packed)
 
 
+def _is_detached_test_poll(cmd_str: str) -> bool:
+    """Detect direct shell polling of a detached test run (e.g. ``sleep 5; tail test.log``)."""
+    low = cmd_str.lower()
+    if not re.search(r"\bsleep\b", low):
+        return False
+    if not re.search(r"\b(?:pgrep|tail|cat|grep|ps)\b", low):
+        return False
+    return any(
+        k in low
+        for k in (
+            "pytest",
+            "unittest",
+            "vitest",
+            "cargo test",
+            "xcodebuild",
+            "test.log",
+            "tests.log",
+            "pytest.log",
+            "gate.log",
+            "acceptance",
+        )
+    ) or bool(re.search(r"test[^\s]*\.log\b", low))
+
+
 def classify_shell_command(
     cmd_str: str, role: str
 ) -> tuple[list[tuple[str, float, str]], float, bool]:
+    if _is_detached_test_poll(cmd_str):
+        return ([("testing.unit", 1.0, "shell:detached-test-wait")], 0.92, False)
     stmts = split_shell_statements_with_heredocs(cmd_str)
     results: list[tuple[str, str, float]] = []
     for st, hbody in stmts:

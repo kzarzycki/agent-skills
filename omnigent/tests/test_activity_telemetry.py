@@ -113,6 +113,11 @@ def test_shell_wrappers_and_task_runners_classify_to_expected_subactivities() ->
         ("git diff origin/main...HEAD", "worker", "exploring.inspect", "git:diff"),
         ("git commit -m 'msg'", "worker", "overhead.git", "git:commit"),
         ("gh pr create --draft", "lead", "overhead.forge", "gh:pr"),
+        ("ssh runner pytest", "worker", "testing.unit", "ssh:pytest"),
+        ("ssh -p 2222 -o BatchMode=yes user@host 'mise run test'", "worker", "testing.unit", "ssh:mise:test"),
+        ("sleep 5; tail test.log", "worker", "testing.unit", "shell:detached-test-wait"),
+        ("sleep 10 && pgrep -f pytest && tail -n 20 run-tests.log", "worker", "testing.unit", "shell:detached-test-wait"),
+        ("sleep 10", "worker", "waiting.sync_poll", "sleep"),
         (
             "python3 scripts/omnigent_agent.py wait s1 out.md",
             "lead",
