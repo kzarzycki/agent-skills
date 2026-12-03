@@ -358,5 +358,6 @@ def test_owner_requested_except_check_cli(tmp_path):
         capture_output=True,
         text=True,
         env={"PATH": "/usr/bin:/bin"},
+        check=False,
     )
     assert r.returncode == 1 and "hosts.owner_requested_except.a" in (r.stdout + r.stderr)
