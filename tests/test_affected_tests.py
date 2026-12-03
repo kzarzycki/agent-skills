@@ -694,11 +694,27 @@ def test_a_script_a_test_scans_as_text_selects_that_test_though_nothing_names_it
     tmp_path, monkeypatch
 ) -> None:
     """#3027: tests/test_env_reads.py reads `tools/` and each skill's `scripts/` as text, so a script that starts
-    reading an environment variable names no test and imports into none of them."""
+    reading an environment variable is imported by no test. Another test names each script here, as it did in #3027,
+    so the home-tests fallback (which selects every test) never decides."""
     (tmp_path / "tests").mkdir()
     (tmp_path / "tests/test_env_reads.py").write_text("def test_x(): pass\n")
-    (tmp_path / "tests/test_other.py").write_text("def test_y(): pass\n")
+    (tmp_path / "tests/test_other.py").write_text("# helper run run_helper\ndef test_y(): pass\n")
     monkeypatch.chdir(tmp_path)
     for scanned in ("tools/helper.py", "tools/sub/helper.py", "pack/skills/s/scripts/run.py"):
         assert "tests/test_env_reads.py" in a.targets([scanned]), scanned
-    assert "tests/test_env_reads.py" not in a.targets(["pack/skills/s/SKILL.md"])
+    for unscanned in ("pack/skills/s/SKILL.md", "pack/skills/s/scripts/tests/run_helper.py"):
+        assert "tests/test_env_reads.py" not in a.targets([unscanned]), unscanned
+
+
+def test_a_scanned_script_under_a_non_product_path_still_selects_the_test(
+    tmp_path, monkeypatch
+) -> None:
+    """A pack bump adds scripts under `.agents/` and `.claude/`, which the scan reads and no test names."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_env_reads.py").write_text("def test_x(): pass\n")
+    monkeypatch.chdir(tmp_path)
+    for f in (
+        ".agents/skills/foo/scripts/new_script.py",
+        ".claude/skills/foo/scripts/new_script.py",
+    ):
+        assert "tests/test_env_reads.py" in a.targets([f]), f

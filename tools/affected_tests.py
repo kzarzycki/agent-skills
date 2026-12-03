@@ -500,6 +500,7 @@ def targets(
             say(f"{f}: {len(by_path)} test files read it by path")
             picked |= by_path
             product = True
+        scanned = False
         for scanner, globs in SCANNERS.items():
             if (
                 path.suffix == ".py"
@@ -509,6 +510,7 @@ def targets(
             ):
                 say(f"{f}: {scanner} scans it as text")
                 picked.add(scanner)
+                scanned = product = True
         if (
             path.name.startswith("test_")
             and path.suffix == ".py"
@@ -532,7 +534,7 @@ def targets(
             )
             picked |= named
             product = product or bool(named)
-            if not (named or by_path):
+            if not (named or by_path or scanned):
                 say(f"{f}: non-product, and no test reads it")
         elif path.suffix == ".md":
             product = True
