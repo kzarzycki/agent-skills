@@ -31,7 +31,7 @@
   `LOOP_GATE_SLOT_HELD` to its path, as `mutate.py` does (both through one function, `approvals.take_slot`), so a wrapper under them that finds
   the variable naming its lock takes none, since it would wait on its own parent.
   Beside it runs a short lane, a lock on `${XDG_CACHE_HOME:-~/.cache}/engineering-loop/gate.short.lock`, which
-  a job expected to finish within the policy's `short_seconds` (Settings, default 120) takes instead of the
+  a job expected to finish within the policy's `short_seconds` (SKILL.md, Settings; default 120) takes instead of the
   heavy one, so a two-minute job waits only for another short job, never behind a long gate: at most one heavy
   and one short job load a host at once. A short-lane run that goes past `short_seconds` prints one overrun
   line, so a job wrongly declared short shows in its log; `short_seconds: 0` turns the lane off and every job

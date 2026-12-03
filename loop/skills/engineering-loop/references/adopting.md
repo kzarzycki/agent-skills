@@ -18,14 +18,14 @@ repo's `project_type` into a scratch directory with `copier copy` and copy the r
   hold a merge as pending), runs again when CI completes, and removes `approved:merge` on a
   push;
 - `.github/check-paths.yml`: each part's path filter;
-- the test runner's retry of a failed test, once (Rules for every role, Flaky tests);
+- the test runner's retry of a failed test, once (SKILL.md, Flaky tests);
 - `.github/rulesets/main.json`: a ruleset on main allowing squash merges only, requiring
   the one check `loop:approvals` and no up-to-date branch, since no CI check gates a PR head
-  (Merge model). The ruleset picks `land`'s merge queue. Without a
+  (references/check-rules.md, Merge model). The ruleset picks `land`'s merge queue. Without a
   `merge_queue` rule it is the local merge queue: `land` merges each PR on its satisfied
   verdict within one call, with no gate step. With one it is the GitHub merge queue: `land`
   enqueues each landable PR, and the queue's `merge_group` check, the one test run on the
-  merged tree, runs only what R6 selects, the unkeyed checks and the cross-change tests with the floor (A check runs only if it can fail because of the change) and merges it, so nothing heavy runs
+  merged tree, runs only what R6 selects, the unkeyed checks and the cross-change tests with the floor (SKILL.md, A check runs only if it can fail because of the change) and merges it, so nothing heavy runs
   on a laptop and no test runs twice. It suits a project that has code built around the queue.
   CI then needs `merge_group` triggers and `loop:approvals` success on the queue's commit. A private repo on
   GitHub's free plan has no rulesets, branch protection or auto-merge, so the ruleset can't be

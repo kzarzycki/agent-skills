@@ -1,10 +1,10 @@
 # Approvals and merge
 
-gatekeeper.md's policy (Settings) holds:
+gatekeeper.md's policy (SKILL.md, Settings) holds:
 
 - `spec.auto`, a list, approves by policy, with no record or label, the spec of each
   kind it names: `bug`, a `kind:bug`; `follow-up`, an issue whose body has a `Found while
-  #<n>` line (a follow-up an agent raised, Triage); `sub-issue`, a native sub-issue of an
+  #<n>` line (a follow-up an agent raised, SKILL.md, Triage); `sub-issue`, a native sub-issue of an
   epic the owner approved (their current record and `approved:spec`), opened by an account
   with write access to the repo. Any other spec, a new epic for one, needs the owner's
   approval; without `auto`, or with `false` or an empty list, every spec does.
@@ -147,9 +147,9 @@ rule that held the spec at a level on `{spec: approval, merge: gates}` (the defa
 `spec.auto: true`), or a level whose `merge` is lighter than that rating's, such as
 `critical: {merge: gates}` beside the default `high`. Where the level asks `gates`,
 the merge approval is the gates themselves: every verifier review on the newest pass's
-commit satisfied with no blocker or major open (at the cap, what the lead's `Cap:` line covers: The cap), that commit covering the head that lands,
+commit satisfied with no blocker or major open (at the cap, what the lead's `Cap:` line covers: SKILL.md, The cap), that commit covering the head that lands,
 every review thread resolved, and no review requesting changes; no CI check on the head is
-part of it (Merge model). A pass of the author's own model family counts only as gatekeeper.md's `verifier.same_family` allows, `never` by default (SKILL.md, Independent verification).
+part of it (references/check-rules.md, Merge model). A pass of the author's own model family counts only as gatekeeper.md's `verifier.same_family` allows, `never` by default (SKILL.md, Independent verification).
 
 When a spec or plan needs the owner, add `needs-owner`, comment what to approve, and stop:
 a person approves by adding `approved:<point>`, by saying so in the session, or, for a spec
@@ -171,12 +171,12 @@ the verbs. The gatekeeper's own names for `approve`, `verdict` and `local-ci` ar
 approval`, `record verdict` and `record checks`, and `report --json <report>` prints a
 verifier report's facts as JSON, for a flow engine that should not parse the prose. It reaches
 the tracker, the forge and the evidence only through its ports, each run by the adapter the
-policy's `adapters` names (Settings); `scripts/github_adapter.py` is GitHub's, the default,
+policy's `adapters` names (SKILL.md, Settings); `scripts/github_adapter.py` is GitHub's, the default,
 read when a GitHub call misbehaves. `<gatekeeper>/scripts/folding.py` builds and reads the folded comments (github.md, Comment shape). Its own commit status counts under `loop:approvals` and,
 for one release line, under `gatekeeper`: a ruleset may require either, and the gate waits
 for neither. An agent merges only with `uv run <gatekeeper>/scripts/approvals.py land [<pr>...]` (the
 project's `loop:land` task). It lands every landable PR through the base's merge queue, the
-local one or GitHub's where the ruleset requires it (Adopting the loop), so a base that moved
+local one or GitHub's where the ruleset requires it (references/adopting.md, Adopting the loop), so a base that moved
 costs no merge and no new verdict per PR. The two take the same candidates and differ in
 whether a test runs on the merged tree (none in the local one; GitHub's batch check of the
 tests the batch affects), when (within one `land` call, or continuously) and how a red group is
@@ -226,7 +226,7 @@ organisation-owned repo can have. `land` judges each candidate as above, then po
 status on its head (`Queued for Mergify at <sha>`) and adds `loop:queued`, and exits: no lock, no
 gate, nothing merged, and every call REST. The repo's `.mergify.yml` takes a PR in only with that
 label and `land` green on its head, and no CI check on the head; it tests each batch as a draft PR
-on top of the base, with a batch check that runs only what R6 selects, the unkeyed checks and the cross-change tests with the floor (A check runs only if it can fail because of the change), retries a red
+on top of the base, with a batch check that runs only what R6 selects, the unkeyed checks and the cross-change tests with the floor (SKILL.md, A check runs only if it can fail because of the change), retries a red
 one once (the whole check: the same gap against R5 as the GitHub queue's, below) and squash-merges on green. A push leaves the new head without `land`, so it no longer qualifies; a PR Mergify
 dequeues gets `loop:dequeued`, and the next `land` turns it back to draft with `land` `error` on its
 head and an `Evicted from the merge queue` comment. A bare `land` writes the `Landed` comment
@@ -235,9 +235,9 @@ queue above, with no test step, stays the path for a project with no queue.
 
 The GitHub merge queue takes no lock and runs no local gate: `land` enqueues each candidate,
 oldest first, pinned to the head its proofs judged, and GitHub orders, groups and merges them,
-its `merge_group` check running only what R6 selects, the unkeyed checks and the cross-change tests with the floor (A check runs only if it can fail because of the change). An entry the queue removes for a red check gets a comment with that check's log tail and
+its `merge_group` check running only what R6 selects, the unkeyed checks and the cross-change tests with the floor (SKILL.md, A check runs only if it can fail because of the change). An entry the queue removes for a red check gets a comment with that check's log tail and
 goes in once more; a second red on the same head turns it back to draft. That second run repeats the
-whole check, which R5 rules out (A check runs only if it can fail because of the change): a red reruns by
+whole check, which R5 rules out (SKILL.md, A check runs only if it can fail because of the change): a red reruns by
 `approvals.py rerun-tests`, once, after its log is read. `land`'s once-more enqueue and Mergify's retry of a red batch
 don't call it yet and rerun the whole check, until [kzarzycki/agent-skills#1400](https://github.com/kzarzycki/agent-skills/issues/1400)
 (no once-more rerun in `land`) and [kzarzycki/agent-skills#1794](https://github.com/kzarzycki/agent-skills/issues/1794) (CI reruns by that verb) land. A red main counts
@@ -267,7 +267,7 @@ which the loop obeys and never overrides.
 A project's own batching merge queue and the settings that fed it, a verdict carried by a glob list and a repo with no CI
 are gone (#654): `check setup` refuses a working-tree gatekeeper.md that still sets one of those keys, naming
 the key, and every other read of the base's copy drops it with one `ignored:` line (#3428). `land` merges on the
-verdict with no gate step (Merge model), so a queue of its own and a `local-ci` pass on the head add nothing.
+verdict with no gate step (references/check-rules.md, Merge model), so a queue of its own and a `local-ci` pass on the head add nothing.
 
 A verdict, and the owner's go, recorded on head H stay valid for a new head H' that only takes the base in with no hand edit,
 so `land` and `check merge` ask for no new verifier pass and no new `Logic change: none`. The gate computes the proof
@@ -277,7 +277,7 @@ dropped; for a merge of the base, every commit after H is a merge of the base wh
 whose `git show --remerge-diff` is empty. A resolved conflict, a changed or new commit, or a dropped one keeps the old
 rule: no verdict on H' until a verifier reviews it, and the go carries only on `Logic change: none`. A clean catch-up
 changes no line the PR wrote, so only what the old pass would have read for how main's new code meets the PR's is left,
-to a merge queue's batch check where the base has one and else to the nightly (Merge model).
+to a merge queue's batch check where the base has one and else to the nightly (references/check-rules.md, Merge model).
 
 With `required: false` in gatekeeper.md, a developer may keep their own PRs out of the
 loop, by the line `Engineering loop: off` in their personal instructions and nothing on the

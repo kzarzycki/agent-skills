@@ -8,9 +8,9 @@ from pathlib import Path
 
 LOOP = Path(__file__).resolve().parents[1] / "loop" / "skills" / "engineering-loop"
 OLD = "only the tests the batch's PRs affect"
-POINTER = (
-    "only what R6 selects, the unkeyed checks and the cross-change tests with the floor"
-    " (A check runs only if it can fail because of the change"
+POINTER = re.compile(
+    r"only what R6 selects, the unkeyed checks and the cross-change tests with the floor"
+    r" \((?:SKILL\.md, )?A check runs only if it can fail because of the change"
 )
 
 
@@ -27,8 +27,8 @@ def test_no_line_still_says_the_batch_runs_every_test_its_prs_affect() -> None:
 
 
 def test_the_queue_lines_point_at_the_rule_section() -> None:
-    assert sum(text(name).count(POINTER) for name in ("SKILL.md", *REFERENCES)) == 5
-    assert text("lead.md").count(POINTER) == 1
+    assert sum(len(POINTER.findall(text(name))) for name in ("SKILL.md", *REFERENCES)) == 5
+    assert len(POINTER.findall(text("lead.md"))) == 1
 
 
 def test_the_r6_bullet_holds_the_floor_the_refusal_the_fallback_and_the_batching() -> None:

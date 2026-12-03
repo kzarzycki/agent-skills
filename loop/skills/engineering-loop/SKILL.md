@@ -21,7 +21,7 @@ it (the `gatekeeper` skill's policy.md, `required`); no step runs for their chan
 | **Intent.** File the request as an issue; read it and the code it touches; ask the owner only at a fork, or park the issue for them. | building the wrong thing |
 | **Spec.** Written into the intent's issue for the owner, then approved (`approved:spec`, the ready state); the PR closes it, or implements it where the owner signs it off. | a decision the owner never saw |
 | **Build.** Workers, or the lead when delegating costs more than it saves, always under the worker's rules. | nothing: the one step that scales |
-| **Gates.** On each head, the worker runs only the tests the PR affects: loop.md's `Affected tests:` selection (`approvals.py affected-tests`; lint is the CI `lint` job's, on every push, since a cloud session ran no commit hook), else `mise run test:changed` (worker.md, Gates and push), behind a host gate slot that exports `GATE_JOBS` (Rules, One heavy gate per host slot). No full suite runs on the PR, and no gate of record but the worker's one `local-ci --record` on its final head, which the PR's CI and the verifier read instead of running that command again (A check runs only if it can fail because of the change, R1): without a merge queue the verifier's e2e proof is the last run before the merge; with one, the queue's batch check runs after it, on the merged tree, and only what R6 selects, the unkeyed checks and the cross-change tests with the floor (A check runs only if it can fail because of the change). The nightly runs the full suite (Merge model). | a broken change |
+| **Gates.** On each head, the worker runs only the tests the PR affects: loop.md's `Affected tests:` selection (`approvals.py affected-tests`; lint is the CI `lint` job's, on every push, since a cloud session ran no commit hook), else `mise run test:changed` (worker.md, Gates and push), behind a host gate slot that exports `GATE_JOBS` (Rules, One heavy gate per host slot). No full suite runs on the PR, and no gate of record but the worker's one `local-ci --record` on its final head, which the PR's CI and the verifier read instead of running that command again (A check runs only if it can fail because of the change, R1): without a merge queue the verifier's e2e proof is the last run before the merge; with one, the queue's batch check runs after it, on the merged tree, and only what R6 selects, the unkeyed checks and the cross-change tests with the floor (A check runs only if it can fail because of the change). The nightly runs the full suite (references/check-rules.md, Merge model). | a broken change |
 | **Proof.** The spec's Before merge list on the PR branch before review, then its After merge list (checks that need the merged default branch or a deployed environment) after landing: each new result against a reference the code did not produce. | works in tests, not in use |
 | **Verify.** A fresh verifier, of the other model family where one is available, up to the cap (The cap). | the author's blind spots |
 | **Land**, clean up everything the run created, then report. | a disk full of finished runs |
@@ -34,7 +34,7 @@ question for the owner, not a guess:
 
 | Where | Sections | Read at |
 |---|---|---|
-| mise tasks (what each does is its `description`: `mise tasks ls`) | when the loop runs them: `test:changed` while iterating, and on each pushed head `approvals.py affected-tests` where loop.md has an `Affected tests:` line (Adopting the loop), else `test:changed`; `check`, the full suite, only in the nightly (Merge model); `loop:approvals <build\|merge> [pr]` before building and before merging, `loop:land <pr>` to merge, `setup:dev` on a fresh checkout | Build, Gates, Land |
+| mise tasks (what each does is its `description`: `mise tasks ls`) | when the loop runs them: `test:changed` while iterating, and on each pushed head `approvals.py affected-tests` where loop.md has an `Affected tests:` line (references/adopting.md, Adopting the loop), else `test:changed`; `check`, the full suite, only in the nightly (references/check-rules.md, Merge model); `loop:approvals <build\|merge> [pr]` before building and before merging, `loop:land <pr>` to merge, `setup:dev` on a fresh checkout | Build, Gates, Land |
 | `docs/agents/gatekeeper.md` | Policy (the block `approvals.py` reads, below), which nothing else reads | Spec, Gates, Land |
 | `docs/agents/loop.md` | Owner; Proof on a branch (bring an instance up, tell it is up, read its log, a step to rerun after a schema or build change); Acceptance references, in order; Approvals (the owner's reasons for the settings, short); Risk criteria (optional, the project's own, in words, which the verifier reads); In use (how to judge a finding); Worktree (create and tear down); Ledger (its path); Verifier checklist. Every value a script reads sits in one fenced `yaml` block under `## Loop settings`: policy.md, Loop settings, has each key, its type, its default and its old line (`Verifier session: reuse or fresh` is read by an agent: Independent verification). Lines no script reads stay prose: `OMP worker profile: <name>`, `Cloud verifier: worker session` and `Standing decisions: <path>` (below). | every step but Gates |
 | `docs/agents/issue-tracker.md` | the line `Tracker: GitHub (engineering-loop's github.md)`; Settings (the block `approvals.py`, `labels.py` and `board.py` read, below); Never on GitHub | Intent, Spec, Land |
@@ -61,6 +61,8 @@ block are in the `gatekeeper` skill's policy.md. The gatekeeper is that skill's
 (`approve`, `verdict`, `local-ci`) for one release line, so every `approvals.py` command below works
 either way. This skill's own `scripts/loop.py` runs the loop's two operations that decide nothing,
 `brief` (a verifier pass's brief) and `release` (removes the assignee the loop added).
+
+Before you turn the loop on in a repo or change how it is set up there (the `Affected tests:` line, the token agents use, hooks and drafts, moving a repo onto the rule set), read [references/adopting.md](references/adopting.md).
 
 #### A check runs only if it can fail because of the change
 
@@ -91,6 +93,8 @@ Each derived rule follows from the one above.
 - **R7. After the merge, only a tree nobody tested runs.** The push run on main skips a commit whose tree the queue already tested; the nightly runs only when main moved since its last green, and then runs the full suite, which stays the guard against what the selector misses. Where: step 9's read of main's push run, the nightly.
 
 A head rated at a level whose gatekeeper.md `levels.<level>.rerun` is on (off by default at every level) merges only on a rerun of its selection where the worker has no control, not on the worker's record (the gatekeeper skill's policy.md, Independent rerun).
+
+How each role applies this rule (the merge model, narrowed mode, `local-ci` records), acceptance checks, the nightly and fixing the gate itself are in [references/check-rules.md](references/check-rules.md): read it before you write or run a spec's acceptance checks, read a nightly red, or change the gate.
 
 [coding-standards.md](coding-standards.md) is the generic half of the standards, read
 with the project's. Issue states, categories, sizes and board columns are the method's,
@@ -131,6 +135,8 @@ produces what this table says:
 Whatever the practice, the issue and the board hold the state, the gates run, the
 verifier is a fresh session (Independent verification), and the loop merges. A practice skill's own
 merging or state-keeping is overridden, because two writers of one state drift apart.
+
+Before you work on an issue, PR or epic labelled `incubating`, read [references/incubating.md](references/incubating.md).
 
 ### Approvals and proof
 
@@ -180,7 +186,7 @@ verifier, review angles run as native subagents, never as full harness sessions.
 
 One rule, for every project, every machine and every role, and the only place placement is stated: role files and briefs point here instead of restating it. All loop work runs in the cloud: the lead, the worker and the verifier, whatever the step. A physical host is used only when the step needs that machine: a device, an Apple build, production or a deploy, host-held secrets or a login, or a repo not allowed in the cloud. Work goes, in this order:
 
-1. To a Claude cloud session: the agent the project's `docs/agents/loop.md` names on its `Cloud worker:` line, else `claude-cloud` (Cloud worker), since a cloud session adds only a bridge process to the host. The gate and the verifier run on the same machine as the worker, which shares its checkout and build. The loop.md line `Placement:` sets where the verifier runs: `same machine` (the default when the line is absent), `hosts: <name>, <name>` or `CI`. It replaces the older `Cloud verifier:` and `Verifier hosts:` lines, which keep their meaning where a project still has one; the new line wins. For a host worker the same default means that worker's own host. A worker's machine that can't take the verifier (no Codex login, a PR that needs a Claude verifier) goes to a Codex Cloud thread, then a host.
+1. To a Claude cloud session: the agent the project's `docs/agents/loop.md` names on its `Cloud worker:` line, else `claude-cloud` (references/cloud-worker.md, Cloud worker), since a cloud session adds only a bridge process to the host. The gate and the verifier run on the same machine as the worker, which shares its checkout and build. The loop.md line `Placement:` sets where the verifier runs: `same machine` (the default when the line is absent), `hosts: <name>, <name>` or `CI`. It replaces the older `Cloud verifier:` and `Verifier hosts:` lines, which keep their meaning where a project still has one; the new line wins. For a host worker the same default means that worker's own host. A worker's machine that can't take the verifier (no Codex login, a PR that needs a Claude verifier) goes to a Codex Cloud thread, then a host.
 2. Else to a host that offers the harness the step needs, under the start's capacity check; with `Cloud worker: none` every run starts here. An `agy` (`antigravity-native`) session may run on any agy-capable worker host; on the orchestration host (named in the setup's values file as `hosts.orchestration`) only manager roles may start an `agy` session, and verifiers never start there. Apple-tool host limits and load/`min_mb` capacity guards stay as configured. A `start` in a cloud session without `--host` follows `Placement:`: the first online host it names, and a refusal naming `--host` where it names none, never the host the bridge runs on.
 3. A step that needs a particular machine (a production service, a device, an Apple build, a browser login) stays on that machine, and a run the VM is known not to make goes straight to a host.
 
@@ -192,7 +198,7 @@ A brief that names a host worktree for a test run says where the code is, not wh
 
 Where the orchestration backend is native (no Omnigent), a run's cloud route is orchestrating-agents' `scripts/claude_cloud.py start <task file>`, which pushes the branch and starts the cloud session from any agent's Bash, since a bare `claude --cloud` needs a terminal a subagent lacks. The lead or subagent then waits on the session's results through the branch's PR (`gh pr view`, `gh pr checks`). Where the project's cloud environment is missing, `start` prints one line naming `claude-cloud:setup` and exits 2: the step then runs locally, and the report says so in one line that names `claude-cloud:setup`, since the colleague who has not run it is the one who can fix it.
 
-With a cloud worker, a host makes no gate pass, since the worker's VM already holds the checkout and build and the host's cores run the sessions. No head gets a gate or a CI check before it merges (Merge model), so start no cloud session per head just to make a record. The worker's own session makes one on its final head, the run CI then reads instead of running its checks (worker.md, Report). Beyond that run, a head gets a record only in two cases: a configured `head_proof`, by `local-ci --record --head-proof`, since plain `--record` publishes no proof status and `land` stops at the missing proof before it reads CI; and a `host` step of `gate_steps`, which a cloud worker never runs. For the first, when `local-ci <pr>` on a host finds no pass for the head, have the worker run the command above on that head and push its record, then run `local-ci <pr>` again; never `--run` it, or `--record` it, on the host. A `host` step has its own follow-up, since the worker's retry can't make its pass: `local-ci --record` in the VM leaves it unrun and exits 0 with no pass on the whole gate, so pass the step on a host on that head. A `head_proof` in a project with a host step needs both: `local-ci --record --head-proof` returns with the host step left, before it publishes the proof, and `land` stops at the missing proof before it builds a batch, so neither recovers it. Get the host pass on the PR head first, then publish the proof by running `local-ci --record --head-proof` on that head from a host that can run the steps, since only then does it see no step left. One step stays on the host because no cloud pass can cover it: a `host` step of `gate_steps`. A lead that reaches a host step over SSH runs it through orchestrating-agents' `omnigent_agent.py ssh <host> --why <purpose> -- <command>` and posts the card it prints when the host's SSH check asks the owner to approve (its Omnigent backend, Host steps over SSH).
+With a cloud worker, a host makes no gate pass, since the worker's VM already holds the checkout and build and the host's cores run the sessions. No head gets a gate or a CI check before it merges (references/check-rules.md, Merge model), so start no cloud session per head just to make a record. The worker's own session makes one on its final head, the run CI then reads instead of running its checks (worker.md, Report). Beyond that run, a head gets a record only in two cases: a configured `head_proof`, by `local-ci --record --head-proof`, since plain `--record` publishes no proof status and `land` stops at the missing proof before it reads CI; and a `host` step of `gate_steps`, which a cloud worker never runs. For the first, when `local-ci <pr>` on a host finds no pass for the head, have the worker run the command above on that head and push its record, then run `local-ci <pr>` again; never `--run` it, or `--record` it, on the host. A `host` step has its own follow-up, since the worker's retry can't make its pass: `local-ci --record` in the VM leaves it unrun and exits 0 with no pass on the whole gate, so pass the step on a host on that head. A `head_proof` in a project with a host step needs both: `local-ci --record --head-proof` returns with the host step left, before it publishes the proof, and `land` stops at the missing proof before it builds a batch, so neither recovers it. Get the host pass on the PR head first, then publish the proof by running `local-ci --record --head-proof` on that head from a host that can run the steps, since only then does it see no step left. One step stays on the host because no cloud pass can cover it: a `host` step of `gate_steps`. A lead that reaches a host step over SSH runs it through orchestrating-agents' `omnigent_agent.py ssh <host> --why <purpose> -- <command>` and posts the card it prints when the host's SSH check asks the owner to approve (its Omnigent backend, Host steps over SSH).
 
 Unless loop.md's `Cloud worker:` line says `none`, read [references/cloud-worker.md](references/cloud-worker.md) before starting a worker or verifier (who does what, the PR, waiting, proof, the verifier in the worker's VM).
 
@@ -225,7 +231,7 @@ Unless loop.md's `Cloud worker:` line says `none`, read [references/cloud-worker
   prerequisite the queued items need (loop.md § Proof on a branch, the specs' acceptance)
   while the owner can still answer, and check such a precondition before a heavy step
   takes a slot.
-- **One heavy gate per host slot.** A test suite, gate, build or mutation run takes the host's slot, so concurrent runs don't starve each other: [references/long-runs.md](references/long-runs.md).
+- **One heavy gate per host slot.** A test suite, gate, build or mutation run takes the host's slot, so concurrent runs don't starve each other: read [references/long-runs.md](references/long-runs.md) before you start one on a host.
 
 - **Long-lived processes go through `scripts/job.py`.** Every long-lived process any role
   starts (a gate, repro, e2e or proof run, a log stream, a fake service, a build under a
@@ -290,7 +296,7 @@ Unless loop.md's `Cloud worker:` line says `none`, read [references/cloud-worker
   verdict lets the next lead meet the same red. Mark it with its runner's skip that links a new
   issue (pytest: `skip`, or `xfail(run=False)`, with `reason="<why>, #<issue>"`; another runner
   uses its own equivalent), and file that issue, the fix's home, in the same change. The
-  nightly's new red (Nightly, above) gets the same: one PR from main that adds the marker and
+  nightly's new red (references/check-rules.md, Nightly) gets the same: one PR from main that adds the marker and
   opens the issue. The project's repo check refuses a skip without an issue link, since an
   unlinked skip is a test nobody tracks. A project that keeps an expected-failures list turns
   each entry into a marked skip and drops the list. A skip for an environment (a missing tool,
@@ -349,7 +355,7 @@ Unless loop.md's `Cloud worker:` line says `none`, read [references/cloud-worker
   in the dismissal. A human review follows the same pattern. The PR is marked ready once no core finding (blocker or major)
   is open and the verdict is satisfied, or at the cap under the exception The cap's `Cap:` rule gives, and squashed on merge. The PR keeps a public trail of what was found, fixed and
   iterated, and the project's CI skips draft PRs, so it doesn't run on half-done work:
-  the worker's `Affected tests:` selection (`approvals.py affected-tests`, else `mise run test:changed`) on each pushed head is the check while a PR is a draft, and no gate of record runs on a head but the worker's one on its final head (Merge model).
+  the worker's `Affected tests:` selection (`approvals.py affected-tests`, else `mise run test:changed`) on each pushed head is the check while a PR is a draft, and no gate of record runs on a head but the worker's one on its final head (references/check-rules.md, Merge model).
 - **Remove, don't append.** Remove a thing as if it never existed. Edit and compress
   rather than append. A process failure or a costly manual step becomes a deterministic
   tool (a script, one call, no judgement). A routine that finds nothing to do succeeds
@@ -376,7 +382,7 @@ Unless loop.md's `Cloud worker:` line says `none`, read [references/cloud-worker
 - **Landing.** Land starts once the last verdict is satisfied and triaged with no core finding open (or, at
   the cap, the exception The cap's `Cap:` rule gives) and
   the ledger is updated; it writes the PR's evidence and runs `approvals.py land <pr> --wait`,
-  which marks it ready and lands it with every other landable PR in one batch, with no gate step (Merge model). The PR merges only when the newest
+  which marks it ready and lands it with every other landable PR in one batch, with no gate step (references/check-rules.md, Merge model). The PR merges only when the newest
   verdict covers the head that lands, a merge queue's batch check is green where the base has a queue, and, where the
   change's risk level asks a go (Approvals and proof), the owner's go is on that head.
   The verdict's commit is the head itself: any commit after it, a merge of main included,
