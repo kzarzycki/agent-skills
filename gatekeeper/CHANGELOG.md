@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.43 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.42 - 2026-12-03
 
 - `check merge` and `land` run from a PR's own checkout now say why they refuse and how to fix it: run from a clean checkout of `origin/<base>`, with the `git fetch` and `git checkout --detach` command (#2923).

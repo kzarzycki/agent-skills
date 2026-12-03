@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.43 - 2026-12-03
+
+- `cloud_verifier.py verify` and `thread` refuse a verifier brief with no `- Budget: N tool calls` line, which `loop.py brief` writes, so a pass never starts without its tool-call budget (#2989).
+
 ## 0.36.42 - 2026-12-03
 
 - No changes in this package; bumped in lockstep.
