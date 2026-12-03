@@ -6,10 +6,12 @@ description: Report Omnigent spend, tokens by model, session trees, scheduled-ta
 # Omnigent telemetry
 
 ```sh
-python3 scripts/omnigent_telemetry.py [--days N] [--server URL] [--max-sessions N] [--json] [--html PATH] [--split-tool NAME | --split-label KEY] [--values FILE]
+python3 scripts/omnigent_telemetry.py [--days N] [--server URL] [--max-sessions N] [--json] [--html PATH] [--split-tool NAME | --split-label KEY] [--values FILE] [--activities [--max-activity-sessions N] [--no-activity-cache] [--loop-only] [--role ROLE] [--pr-num N] [--workspace TEXT]]
 ```
 
-`scripts/omnigent_telemetry.py` is relative to this skill's folder. `scripts/__pycache__` is a file, not a folder, so running it leaves no bytecode in an installed copy. The window is the last
+`scripts/omnigent_telemetry.py` is relative to this skill's folder; `scripts/activity_telemetry.py`
+holds the opt-in activity classifier, local item cache, time/cost attributor, and text/HTML
+renderers (read it when tuning classification rules or activity flag thresholds). `scripts/__pycache__` is a file, not a folder, so running it leaves no bytecode in an installed copy. The window is the last
 `N` UTC days, today included (default 7), counted as `GET /v1/usage` counts its 7 and 30; each request carries the window, so the server builds only that, and the report waits up to 180 s for it.
 Outside an Omnigent session on a machine with several logins,
 `--server URL` names the server the API sections are read from; without it they are left out
@@ -79,3 +81,34 @@ Thresholds are constants at the top of the script; a flag fires at its threshold
   session it started did); `last error` names the latest code, such as `host_offline`.
 - `SIDEBAR_NOISE`: 10 or more unarchived top-level sessions that scheduled-task runs created,
   found by their run, not their title. Usually a task whose runs never archive themselves.
+
+## Activity breakdown (`--activities`)
+
+Pass `--activities` to fetch per-session items (`GET /v1/sessions/{id}/items`) and break down
+where active time, blocking wait, cost, and distinct uncached vs. cache-read tokens go across a
+hierarchical `role x category.sub + command` taxonomy:
+
+- **Categories:** `coding` (`edit`, `docs`, `notebook`), `exploring` (`read`, `search`,
+  `inspect`), `building` (`compile`, `typecheck`, `lint`, `deps`), `testing`
+  (`unit`, `e2e`, `smoke`), `verifying` (`mutation`, `gate`, `review`, `evidence`),
+  `overhead` (`git`, `forge`, `tracker`, `orchestration`, `env`), `waiting`
+  (`sync_poll`), and `unclassified` (`unknown`).
+- **Compound shell and REPL calls:** Unwraps shell wrappers (`bash -c`, `zsh -lc`, `mise`, `uv`,
+  `just`, `pnpm`, `npm`, `ssh`) and generic `*__repl` / `repl` script payloads, weighting heavy
+  commands (`testing`, `building`, `verifying`) over featherweight setup/inspection statements so
+  packed scripts are not diluted.
+- **Four time metrics:** **Active time** (capped active step deltas), **Blocking wait** (explicit
+  waits/timers; async user-question tools are never counted as blocking wait), **Between-turns
+  idle** (inter-turn/user gaps over 300 s), and **Calendar span** (`updated_at - created_at`,
+  reference only). Where a session's call/output timestamps record real tool execution durations,
+  exact **LLM vs. Tool** time is reported alongside exact-pair coverage.
+- **Caching and scope:** Items are cached under `${XDG_CACHE_HOME:-~/.cache}/omnigent-telemetry/items/`
+  keyed by `(session_id, updated_at)`; repeat runs skip unchanged sessions (`--no-activity-cache`
+  bypasses the cache). `--max-activity-sessions N` (default 100 highest-cost sessions; `0` = all)
+  caps item fetches and prints when capped. Filter with `--loop-only`, `--role <role>`,
+  `--pr-num <N>` (alias `--pr`), or `--workspace <text>`.
+- **Activity flags** (thresholds at the top of `scripts/activity_telemetry.py`):
+  - `HIGH_OVERHEAD`: `overhead` is 25% or more of active time.
+  - `HIGH_BLOCKING_WAIT`: `blocking_wait` is 20% or more of `(active + blocking_wait)`.
+  - `TEST_THINK_BOTTLENECK`: `testing` is 25% or more of active time.
+  - `HIGH_UNCLASSIFIED`: 10% or more of tool calls are unclassified (lists the top unknown commands).
