@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.46 - 2026-12-03
+
+- omnigent-agents: the cloud-session section now says a lead needs its target repo attached with push access, and that the proxy refuses commit-status and `check-runs` writes on every repo, so gate state goes in a PR comment or pushed ref (#2935).
+
 ## 0.36.45 - 2026-12-03
 
 - omnigent-agents: `start` refuses a Codex verifier on a PR head that an earlier verifier session (running, finished or archived) already took, linking the first session; a verifier session now carries the head it was started on as an `omni.head` label, and a new head still starts (#2987).
