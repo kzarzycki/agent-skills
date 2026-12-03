@@ -142,6 +142,20 @@ def test_release_ends_only_this_sessions_claim(
     assert [b.split("\n")[0] for _n, b in posted] == ["Released: @owner"]
 
 
+@pytest.mark.usefixtures("omnigent")
+def test_claim_on_a_closed_issue_writes_nothing_and_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+    posted: list[tuple[int, str]],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    claim_args(monkeypatch, LOOP)
+    closed = {**approvals.issue_node(1), "state": "CLOSED"}
+    monkeypatch.setattr(approvals, "issue_node", lambda _n: closed)
+    assert approvals.main(["claim", "1"]) == 0
+    assert "#1: is closed, so there is nothing to claim: nothing written" in capsys.readouterr().out
+    assert posted == []
+
+
 def test_a_run_with_no_session_writes_reads_and_refuses_nothing(
     monkeypatch: pytest.MonkeyPatch,
     posted: list[tuple[int, str]],
