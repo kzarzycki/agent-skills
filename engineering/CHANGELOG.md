@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.34 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.33 - 2026-12-03
 
 - `agent-hygiene`'s refresh pulls the branch origin says is its default now, and the clone's recorded `origin/HEAD` only when origin can't be reached, since `git fetch` never moves the recorded one (#3197).
