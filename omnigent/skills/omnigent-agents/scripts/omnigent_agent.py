@@ -2700,23 +2700,33 @@ class Omnigent:
         """``read_file``'s answer as the server gives it: a file's ``content`` or a folder's
         ``data``. ``method`` ``PUT`` (``body`` ``{"content": text}``) writes ``path`` instead, and
         ``DELETE`` removes it, on the session's host as the read does."""
+        absolute = path
         if path.startswith("/"):
             try:  # no workspace known: the absolute read reports its own error
                 root = str(self.info(sid).get("workspace") or "").rstrip("/") + "/"
             except Fail:
                 root = "/"
             path = path[len(root) :] if root != "/" and path.startswith(root) else path
-        segments = "/".join(quote(s, safe="") for s in path.split("/") if s)
-        url = f"/v1/sessions/{sid}/resources/environments/default/filesystem/{segments}"
-        # a directory lists 20 entries unless asked; 1000 is the server's most
-        query = ["limit=1000"] * (method == "GET") + ["base=host"] * path.startswith("/")
+
+        def attempt(p: str) -> dict:
+            segments = "/".join(quote(s, safe="") for s in p.split("/") if s)
+            url = f"/v1/sessions/{sid}/resources/environments/default/filesystem/{segments}"
+            # a directory lists 20 entries unless asked; 1000 is the server's most
+            query = ["limit=1000"] * (method == "GET") + ["base=host"] * p.startswith("/")
+            try:
+                return self.call(method, url + "?" * bool(query) + "&".join(query), body)
+            except Fail as e:
+                if isinstance(e.__cause__, HTTPError) and e.__cause__.code == 404:
+                    raise Gone(f"{p}: not found") from e
+                raise
+
         try:
-            out = self.call(method, url + "?" * bool(query) + "&".join(query), body)
-        except Fail as e:
-            if isinstance(e.__cause__, HTTPError) and e.__cause__.code == 404:
-                raise Gone(f"{path}: not found") from e
-            raise
-        return out
+            return attempt(path)
+        except Gone:
+            if path == absolute:
+                raise
+            # the shortcut's relative root may not be the reported workspace: ask the host itself
+            return attempt(absolute)
 
     def loop_text(self, workspace: str, host_id: str | None, rel: Path = LOOP_FILE) -> str:
         """The project's ``docs/agents/loop.md`` (or another file, ``rel``) on host ``host_id``, which a session started for
