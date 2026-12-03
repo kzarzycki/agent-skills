@@ -14,18 +14,20 @@ POINTER = (
 )
 
 
+REFERENCES = tuple(f"references/{p.name}" for p in (LOOP / "references").glob("*.md"))
+
+
 def text(name: str) -> str:
     return " ".join((LOOP / name).read_text().split())
 
 
 def test_no_line_still_says_the_batch_runs_every_test_its_prs_affect() -> None:
-    for name in ("SKILL.md", "lead.md"):
+    for name in ("SKILL.md", "lead.md", *REFERENCES):
         assert OLD not in text(name), name
 
 
 def test_the_queue_lines_point_at_the_rule_section() -> None:
-    files = ["SKILL.md", *(f"references/{p.name}" for p in (LOOP / "references").glob("*.md"))]
-    assert sum(text(name).count(POINTER) for name in files) == 5
+    assert sum(text(name).count(POINTER) for name in ("SKILL.md", *REFERENCES)) == 5
     assert text("lead.md").count(POINTER) == 1
 
 
@@ -51,7 +53,7 @@ def test_the_r6_bullet_holds_the_floor_the_refusal_the_fallback_and_the_batching
 def test_no_skill_line_says_a_run_that_cant_tell_runs_or_records_nothing() -> None:
     """After #2217 a run that can't tell never runs nothing, and a `--record` run records against the merge base
     (#2361): the skill text must not drift back to the old rule."""
-    for name in ("SKILL.md", "worker.md"):
+    for name in ("SKILL.md", "worker.md", *REFERENCES):
         assert "or can't tell records nothing" not in text(name), name
     worker = text("worker.md")
     assert (

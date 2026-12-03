@@ -44,7 +44,8 @@ def test_r5_states_both_reruns_and_the_verb_that_makes_them():
 
 
 def test_no_line_reruns_the_failed_tests_alone():
-    for name in ("SKILL.md", "lead.md", "worker.md", "verifier.md"):
+    references = (f"references/{p.name}" for p in (SKILL / "references").glob("*.md"))
+    for name in ("SKILL.md", "lead.md", "worker.md", "verifier.md", *references):
         text = (SKILL / name).read_text()
         assert "failed tests only" not in text and "rerun only the failed tests" not in text, name
     skill = (SKILL / "SKILL.md").read_text()
