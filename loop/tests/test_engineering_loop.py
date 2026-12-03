@@ -234,12 +234,14 @@ def test_a_held_approval_prompt_is_never_routed_around() -> None:
     skill = " ".join((LOOP / "SKILL.md").read_text().split())
     assert "A tool call held for approval is waiting for the owner, not hung" in skill
     assert "never make its change by another route (REST, another tool, a script)" in skill
+    # each role carries it as a marked copy (tests/test_loop_rule_registry.py checks the marker reaches it)
     for role in ("lead.md", "worker.md", "verifier.md"):
         text = " ".join((LOOP / role).read_text().split())
+        assert "<!-- ref-rule: held-approval -->" in text, role
         assert (
-            "A tool call held for approval waits for the owner, not a hang: never make its change"
-            " by another route, since the approval is theirs to give (SKILL.md, Owner steps park)."
-        ) in text, role
+            "A tool call held for approval waits for the owner, not a hang: never make its change by another route"
+            in text
+        ), role
 
 
 def test_the_verifier_keeps_real_data_out_of_the_report_it_posts() -> None:
