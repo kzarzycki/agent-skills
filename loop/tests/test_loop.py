@@ -161,3 +161,26 @@ def test_repeat_counts_matches_origin_case_insensitively() -> None:
         ],
     }
     assert loop.repeat_counts(pr, 2) == {"F1": 2, "F2": 2}
+
+
+def test_repeat_counts_origin_id_must_end_at_a_word_boundary() -> None:
+    """`Origin: prior F1 not fixedish` is not `prior F1 not fixed`: the trailing \\b keeps it from linking."""
+    pr = pull(body="Closes #12.\nSpec deviations: none\n")
+    pr["reviewThreads"] = {
+        "totalCount": 1,
+        "nodes": [
+            {
+                "isResolved": False,
+                "comments": {
+                    "nodes": [
+                        {"body": "**Verifier (codex), pass 1 · F1** (major): a gap\n\nit fails"},
+                        {
+                            "body": "**Verifier (codex), pass 2 · F1** (major): reworded\n\n"
+                            "Origin: prior F1 not fixedish\n"
+                        },
+                    ]
+                },
+            }
+        ],
+    }
+    assert loop.repeat_counts(pr, 2) == {"F1": 1}
