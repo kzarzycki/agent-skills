@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.33 - 2026-12-03
+
+- The default branch is what origin says its HEAD is now (`git ls-remote --symref`), and the clone's recorded `origin/HEAD` answers only when origin can't be reached: `git fetch` never moves the recorded one, so a clone made while the default was another branch read the policy, `local-ci`'s base, `check build`'s changed files and the `forge_remote` setting from that branch. One lookup, `events.default_branch`, serves them all and asks origin once per run (#3197).
+- `mechanical()`'s docstring names the `-dev` pre-release refs, after their rename from `-next` (#3197).
+
 ## 0.36.32 - 2026-12-02
 
 - No changes in this package; bumped in lockstep.
