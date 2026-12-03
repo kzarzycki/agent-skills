@@ -24,7 +24,8 @@ def test_no_line_still_says_the_batch_runs_every_test_its_prs_affect() -> None:
 
 
 def test_the_queue_lines_point_at_the_rule_section() -> None:
-    assert text("SKILL.md").count(POINTER) == 5
+    files = ["SKILL.md", *(f"references/{p.name}" for p in (LOOP / "references").glob("*.md"))]
+    assert sum(text(name).count(POINTER) for name in files) == 5
     assert text("lead.md").count(POINTER) == 1
 
 
@@ -56,6 +57,6 @@ def test_no_skill_line_says_a_run_that_cant_tell_runs_or_records_nothing() -> No
     assert (
         "a run that fails records nothing, nor does a run with no `Affected tests:` line" in worker
     )
-    skill = text("SKILL.md")
+    skill = text("SKILL.md") + " " + text("references/check-rules.md")
     assert "never nothing for a change it can't classify" in skill
     assert "A selection over half the suite runs as picked (#1872)" in skill

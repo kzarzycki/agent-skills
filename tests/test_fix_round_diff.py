@@ -46,7 +46,7 @@ def test_later_verifier_pass_reruns_what_the_delta_reaches_and_open_repros():
 
 
 def test_acceptance_budget_stays_with_run_time_as_its_reason():
-    skill = text("SKILL.md")
+    skill = text("references/check-rules.md")
     assert "Acceptance budget: <spec minutes>, <nightly minutes>" in skill
     assert "reruns them on every pass" not in skill
     assert re.search(r"adds to the spec's and the nightly's run time", skill)

@@ -638,7 +638,8 @@ def test_flags_and_the_variable_override_the_setting(
 
 
 def test_lead_md_names_no_verifier_model_and_points_to_agents_yml() -> None:
-    text = (Path(__file__).parents[2] / "loop/skills/engineering-loop/lead.md").read_text()
-    para = text[text.index("**Verifier route.**") :].split("Triage every finding")[0]
+    skill = Path(__file__).parents[2] / "loop/skills/engineering-loop"
+    assert "(references/verifier-routes.md)" in (skill / "lead.md").read_text()
+    para = (skill / "references/verifier-routes.md").read_text()
     assert "gemini-" not in para and "agy models" in para
     assert "agents.yml's `verifier.route`" in para and "values file" not in para

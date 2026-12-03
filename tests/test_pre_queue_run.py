@@ -36,6 +36,8 @@ def test_the_selector_reads_the_queues_policy_from_that_command(monkeypatch, tmp
 
 
 def test_the_skill_names_the_pre_queue_run_for_the_lead_the_verifier_and_the_worker() -> None:
-    for name in ("SKILL.md", "lead.md", "verifier.md"):
+    for name in ("references/check-rules.md", "lead.md", "verifier.md"):
         assert "pre-queue run" in (LOOP / name).read_text(), name
-    assert 'never "the changed test files"' in " ".join((LOOP / "SKILL.md").read_text().split())
+    assert 'never "the changed test files"' in " ".join(
+        (LOOP / "references/check-rules.md").read_text().split()
+    )
