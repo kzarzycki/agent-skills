@@ -398,20 +398,44 @@ def split_shell_statements_with_heredocs(cmd: str) -> list[tuple[str, str]]:
     in_sq = False
     in_dq = False
 
-    def update_quote_state(text: str, sq: bool, dq: bool) -> tuple[bool, bool]:
+    def strip_line_comment(text: str, sq: bool, dq: bool) -> tuple[str, bool, bool]:
+        out_chars: list[str] = []
         i = 0
         n = len(text)
         while i < n:
             ch = text[i]
             if ch == "\\" and not sq and i + 1 < n:
+                out_chars.append(ch)
+                out_chars.append(text[i + 1])
                 i += 2
                 continue
             if ch == "'" and not dq:
                 sq = not sq
-            elif ch == '"' and not sq:
+                out_chars.append(ch)
+                i += 1
+                continue
+            if ch == '"' and not sq:
                 dq = not dq
+                out_chars.append(ch)
+                i += 1
+                continue
+            if (
+                ch == "#"
+                and not sq
+                and not dq
+                and (i == 0 or text[i - 1].isspace() or text[i - 1] in ";&|()")
+            ):
+                break
+            out_chars.append(ch)
             i += 1
-        return sq, dq
+        return "".join(out_chars), sq, dq
+
+    def _has_line_continuation(text: str) -> bool:
+        stripped_r = text.rstrip()
+        if not stripped_r.endswith("\\"):
+            return False
+        trailing = len(stripped_r) - len(stripped_r.rstrip("\\"))
+        return trailing % 2 == 1
 
     for line in raw_lines:
         if heredoc_end is not None:
@@ -424,17 +448,16 @@ def split_shell_statements_with_heredocs(cmd: str) -> list[tuple[str, str]]:
                 heredoc_buf.append(line)
             continue
 
+        cleaned, in_sq, in_dq = strip_line_comment(line, in_sq, in_dq)
         if acc_line:
-            acc_line = acc_line + "\n" + line
+            acc_line = acc_line + "\n" + cleaned
         else:
-            stripped = line.strip()
-            if not stripped or stripped.startswith("#"):
+            if not cleaned.strip():
                 continue
-            acc_line = line
+            acc_line = cleaned
 
-        in_sq, in_dq = update_quote_state(line, in_sq, in_dq)
-        if in_sq or in_dq or line.rstrip().endswith("\\"):
-            if not in_sq and not in_dq and acc_line.rstrip().endswith("\\"):
+        if in_sq or in_dq or _has_line_continuation(cleaned):
+            if not in_sq and not in_dq and _has_line_continuation(acc_line):
                 acc_line = acc_line.rstrip()[:-1] + " "
             continue
 
@@ -656,26 +679,6 @@ def _first_pipeline_stage(cmd_line: str) -> str:
     return cmd_line.strip()
 
 
-def _strip_shell_comment(stmt: str) -> str:
-    """Strip an unquoted trailing ``# ...`` shell comment without touching quotes or ``${x#y}``."""
-    sq = dq = False
-    i = 0
-    n = len(stmt)
-    while i < n:
-        ch = stmt[i]
-        if ch == "\\" and not sq and i + 1 < n:
-            i += 2
-            continue
-        if ch == "'" and not dq:
-            sq = not sq
-        elif ch == '"' and not sq:
-            dq = not dq
-        elif ch == "#" and not sq and not dq and (i == 0 or stmt[i - 1].isspace()):
-            return stmt[:i]
-        i += 1
-    return stmt
-
-
 class _StmtItem(NamedTuple):
     bucket: str
     tag: str
@@ -687,7 +690,7 @@ def _classify_shell_stmt_items(
     stmt: str, hbody: str, role: str, *, _depth: int = 0
 ) -> list[_StmtItem]:
     """Unwrap launchers/wrappers and return all weighted statement items (preserving compound splits)."""
-    s = _strip_shell_comment(stmt).strip()
+    s = stmt.strip()
     if not s or s.startswith("#"):
         return []
     s = re.sub(r"^(?:then|else|do|!|\()\s+", "", s)
