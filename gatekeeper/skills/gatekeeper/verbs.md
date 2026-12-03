@@ -235,7 +235,7 @@ from origin's default branch (policy_ref), step 3 makes no worktree: the heads m
 base's tip, once nothing else holds the merge, so it never calls clear a PR `land` would leave out: a refusal prints
 `PR #<n>: `<cmd>` refuses it against <base> at <tip>, exiting <code>: land leaves it out` with its output's last
 lines and exits WAITING, not 1, since land keeps the PR ready; it posts no comment. While something else holds the
-merge it prints `PR #<n>: pre_land not run: `<cmd>` (land runs it once nothing else holds the merge)`, and from a
+merge it prints `PR #<n>: pre_land not run: `<cmd>`; land will still run it once nothing else holds the merge, and may refuse the PR then`, and from a
 clone with no working tree, where land refuses a `pre_land`, a `pre_land not run` line saying so, exiting WAITING.
 4. It merges each PR through GitHub in that order, pinned to its head (`gh pr merge --squash
 --match-head-commit`), with the body the repo's squash default writes. A merge GitHub refuses, or leaves unmerged

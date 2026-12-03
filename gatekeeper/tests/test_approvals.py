@@ -3925,10 +3925,40 @@ def test_check_merge_says_pre_land_has_not_run_while_something_else_holds(
     assert approvals.main(["check", "merge", "8"]) == 1
     lines = capsys.readouterr().out.splitlines()
     assert (
-        f"PR #8: pre_land not run: `{command}` (land runs it once nothing else holds the merge)"
+        f"PR #8: pre_land not run: `{command}`; land will still run it once nothing else holds the merge, and may refuse the PR then"
         in lines
     )
     assert not runs.exists()
+
+
+def test_check_merge_and_land_agree_on_an_inexact_revert_claim(
+    lands: dict[str, Any], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#3014: an inexact `Reverts #<n>` is a gap in both, with the same line, so `land` never refuses what `check
+    merge` called clear, and the refusal says why."""
+    lands["open"](7, {"7.txt": "7\n"})
+    said = "PR #7 is not an exact revert of #1: it changes `7.txt`, which #1 did not. It needs every proof of any PR"
+    monkeypatch.setattr(approvals, "reverts", lambda _pull: (None, [said]))
+    lands["pulls"][7]["reviews"]["nodes"] = []  # the proof the claim's own path would have waived
+    assert approvals.main(["check", "merge", "7"]) == 1
+    checked_lines = capsys.readouterr().out.splitlines()
+    code, landed_lines = lands["land"]("7")
+    assert code == 1
+    assert said in checked_lines
+    assert said in landed_lines
+    assert lands["merged"]() == []
+
+
+def test_a_named_pr_left_out_with_no_line_still_gets_a_reason(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#3014: `outcome` is the last place a refusal is made; a named PR it finds neither exiting nor marked says why."""
+    approvals.OUTCOMES.clear()
+    named = [{"number": 9, "headRefOid": "a" * 40, "url": ""}]
+    assert approvals.outcome(named, {}, 0, set()) == (1, False)
+    out = capsys.readouterr().out
+    assert "PR #9: left out of this land, and no step said why: run `check merge 9`" in out
+    approvals.OUTCOMES.clear()
 
 
 def test_check_merge_without_a_working_tree_says_pre_land_is_not_run(

@@ -9268,7 +9268,12 @@ def outcome(
     over 0; with none 1 when one `failed`, else 3 while a wait would clear one of `exits`, else 0."""
     for pull in named:
         if pull["number"] not in exits and pull["number"] not in OUTCOMES:
-            mark(pull, "refused", "github")  # left out of the batch by a refusal that said why
+            mark(pull, "refused", "github")
+            # every refusal says why; one that reached here without a line must not leave land exiting 1 in silence (#3014)
+            print(
+                f"PR #{pull['number']}: left out of this land, and no step said why: run `check merge {pull['number']}`"
+                " for the gaps it finds"
+            )
     if named:
         found = [exits.get(pull["number"], (1, False)) for pull in named]
         code = max((c for c, _ in found), key=lambda c: {1: 2, WAITING: 1}.get(c, 0), default=0)
@@ -9714,7 +9719,7 @@ def pre_land_holds(pull: dict[str, Any], loop: str | None, rest_holds: bool) -> 
     command = command_line(written, "pre_land")[0]
     if rest_holds:
         return [
-            f"{where}: pre_land not run: `{command}` (land runs it once nothing else holds the merge)"
+            f"{where}: pre_land not run: `{command}`; land will still run it once nothing else holds the merge, and may refuse the PR then"
         ]
     if policy_ref(toplevel()) is not None:
         return [
