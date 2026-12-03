@@ -9750,8 +9750,27 @@ def caller_venv(tmp_path: Path) -> Path:
     return venv
 
 
-UV = [shutil.which("uv") or "uv", "run", "-q", "--script"]
+# --offline: uv otherwise revalidates the script's dependencies against the index on every run, a network round trip
+# whose time is the host's load, not the behaviour under test (#3272); the cache_primed fixture fills the cache once
+UV = [shutil.which("uv") or "uv", "run", "-q", "--offline", "--script"]
 needs_uv = pytest.mark.skipif(shutil.which("uv") is None, reason="uv is not installed")
+
+
+def warm_uv_cache(env: dict[str, str]) -> None:
+    """Make the script's dependencies resolvable offline under `env` (its PATH picks the interpreter, so the wheel):
+    a warm cache costs nothing, a cold one is filled here, online, once."""
+    script = str(SCRIPTS / "approvals.py")
+    for flags in (["--offline"], []):
+        run = subprocess.run(
+            [*UV[:3], *flags, "--script", script, "--help"],
+            env=os.environ | env,
+            capture_output=True,
+            timeout=300,
+            check=False,
+        )
+        if run.returncode == 0:
+            return
+    pytest.skip("uv could not resolve the script's dependencies, online or from its cache")
 
 
 def test_the_gate_started_in_the_scripts_own_environment_does_not_see_it(tmp_path: Path) -> None:
@@ -9795,9 +9814,9 @@ def test_under_uv_run_the_gate_gets_no_virtual_env_and_the_callers_path(
     """The gate gets no VIRTUAL_ENV, never a guessed one, and the caller's PATH without the script's own bin."""
     virtual_env, entries = CALLERS[case](caller_venv(tmp_path))
     path = os.pathsep.join(entries)
-    seen = gate_sees(
-        tmp_path, UV, {"PATH": path} | ({"VIRTUAL_ENV": virtual_env} if virtual_env else {})
-    )
+    env = {"PATH": path} | ({"VIRTUAL_ENV": virtual_env} if virtual_env else {})
+    warm_uv_cache(env)
+    seen = gate_sees(tmp_path, UV, env)
     assert seen["VIRTUAL_ENV"] is None
     assert seen["PATH"] == path
 
