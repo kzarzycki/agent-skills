@@ -1,5 +1,7 @@
 # Approvals and merge
 
+## Policy keys and levels
+
 gatekeeper.md's policy (SKILL.md, Settings) holds:
 
 - `spec.auto`, a list, approves by policy, with no record or label, the spec of each
@@ -119,6 +121,8 @@ gatekeeper.md's policy (SKILL.md, Settings) holds:
   a PR, so it is fixed before the PR reaches `land`. Without a `signoff` section
   no keyword is checked, and `Implements` is a link like `Part of`.
 
+## Rating a change and the go
+
 A change rates `high` when `risk:high` is on the PR or an issue it closes, a risk rule
 matches, and `critical`
 when it touches `risk.critical_paths`. A high-risk spec covered by policy is still built
@@ -151,6 +155,8 @@ commit satisfied with no blocker or major open (at the cap, what the lead's `Cap
 every review thread resolved, and no review requesting changes; no CI check on the head is
 part of it (references/check-rules.md, Merge model). A pass of the author's own model family counts only as gatekeeper.md's `verifier.same_family` allows, `never` by default (SKILL.md, Independent verification).
 
+## Owner approvals and spec changes
+
 When a spec or plan needs the owner, add `needs-owner`, comment what to approve, and stop:
 a person approves by adding `approved:<point>`, by saying so in the session, or, for a spec
 on a repo with a board, by moving the issue to `Ready` while it has `needs-owner` (`uv run
@@ -174,7 +180,11 @@ the tracker, the forge and the evidence only through its ports, each run by the 
 policy's `adapters` names (SKILL.md, Settings); `scripts/github_adapter.py` is GitHub's, the default,
 read when a GitHub call misbehaves. `<gatekeeper>/scripts/folding.py` builds and reads the folded comments (github.md, Comment shape). Its own commit status counts under `loop:approvals` and,
 for one release line, under `gatekeeper`: a ruleset may require either, and the gate waits
-for neither. An agent merges only with `uv run <gatekeeper>/scripts/approvals.py land [<pr>...]` (the
+for neither.
+
+## Landing and the local merge queue
+
+An agent merges only with `uv run <gatekeeper>/scripts/approvals.py land [<pr>...]` (the
 project's `loop:land` task). It lands every landable PR through the base's merge queue, the
 local one or GitHub's where the ruleset requires it (references/adopting.md, Adopting the loop), so a base that moved
 costs no merge and no new verdict per PR. The two take the same candidates and differ in
@@ -220,6 +230,8 @@ isolated (GitHub's per-entry groups). The local merge queue:
   GitHub merge posts it, and the Mergify path's hand-over (below): a signed squash (`signed_squash_to`) and a
   GitHub merge queue post none, so a base that lands either way must not require `land`. It then checks the
   base ended at the merged tree and comments `Landed` on each.
+
+## Mergify and GitHub merge queues
 
 With `land.queue: mergify`, a Mergify merge queue stands in for GitHub's, which only an
 organisation-owned repo can have. `land` judges each candidate as above, then posts the `land`
@@ -269,6 +281,8 @@ are gone (#654): `check setup` refuses a working-tree gatekeeper.md that still s
 the key, and every other read of the base's copy drops it with one `ignored:` line (#3428). `land` merges on the
 verdict with no gate step (references/check-rules.md, Merge model), so a queue of its own and a `local-ci` pass on the head add nothing.
 
+## Carried verdicts
+
 A verdict, and the owner's go, recorded on head H stay valid for a new head H' that only takes the base in with no hand edit,
 so `land` and `check merge` ask for no new verifier pass and no new `Logic change: none`. The gate computes the proof
 (`catch_up`, one function for the verdict and the go) and prints which one carried it and from which head: for a rebase,
@@ -278,6 +292,8 @@ whose `git show --remerge-diff` is empty. A resolved conflict, a changed or new 
 rule: no verdict on H' until a verifier reviews it, and the go carries only on `Logic change: none`. A clean catch-up
 changes no line the PR wrote, so only what the old pass would have read for how main's new code meets the PR's is left,
 to a merge queue's batch check where the base has one and else to the nightly (references/check-rules.md, Merge model).
+
+## Opting out with required: false
 
 With `required: false` in gatekeeper.md, a developer may keep their own PRs out of the
 loop, by the line `Engineering loop: off` in their personal instructions and nothing on the
