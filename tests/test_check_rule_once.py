@@ -45,7 +45,10 @@ def test_rule_precedes_and_replaces_the_merge_model_opening():
     skill = text("SKILL.md")
     assert "**Merge model.**" not in skill
     assert "**Merge model.**" in text("references/check-rules.md")
-    for name in ("SKILL.md", *(f"references/{p.name}" for p in (SKILL / "references").glob("*.md"))):
+    for name in (
+        "SKILL.md",
+        *(f"references/{p.name}" for p in (SKILL / "references").glob("*.md")),
+    ):
         assert "A PR's tests run once per tree, by the role that needs them" not in text(name), name
 
 

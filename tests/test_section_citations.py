@@ -45,6 +45,17 @@ def sources() -> list[Path]:
     ]
 
 
+def holds(found: list[str], cited: str, short: str) -> bool:
+    """Whether `cited` names one of the anchors `found`: the whole anchor, or its opening words up to the
+    citation's punctuation (`short`)."""
+    return any(cited.startswith(a) or a.startswith(short) for a in found)
+
+
+def longest(found: list[str], cited: str) -> int:
+    """The length of the longest anchor in `found` that `cited` starts with; 0 for none."""
+    return max((len(a) for a in found if cited.startswith(a)), default=0)
+
+
 def own_skill(name: str) -> list[str]:
     """The anchors of the SKILL.md of the skill that `name` sits in, when it sits in one."""
     parts = name.split("/")
@@ -71,28 +82,22 @@ def broken() -> list[str]:
             cited = plain(text[match.end() : match.end() + 160])
             if before.rstrip().endswith(("omnigent-agents'", "orchestrating-agents'")):
                 continue
-            # The whole anchor, or its opening words up to the citation's punctuation (R6, Owner steps park).
+            # Its opening words up to the citation's punctuation (R6, Owner steps park).
             short = re.split(r"[,;:.()]", cited)[0]
-
-            def holds(found: list[str]) -> bool:
-                return any(cited.startswith(a) or a.startswith(short) for a in found)
-
-            # A section that moved out of the cited file, whose name starts with one that stayed ("Verifier in the
-            # worker's VM" against "Verifier"), is the moved one.
-            def match_len(found: list[str]) -> int:
-                return max((len(a) for a in found if cited.startswith(a)), default=0)
-
             elsewhere = [a for other, found in known.items() if other != target for a in found]
-
             # Another skill's bare SKILL.md is its own where it holds the section.
             if (
                 target == "SKILL.md"
                 and match[1] == "SKILL.md"
                 and not (name.startswith("loop/") or "engineering-loop" in before)
-                and holds(own_skill(name))
+                and holds(own_skill(name), cited, short)
             ):
                 continue
-            if not holds(known[target]) or match_len(elsewhere) > match_len(known[target]):
+            # A section that moved out of the cited file, whose name starts with one that stayed ("Verifier in the
+            # worker's VM" against "Verifier"), is the moved one.
+            if not holds(known[target], cited, short) or longest(elsewhere, cited) > longest(
+                known[target], cited
+            ):
                 line = text.count("\n", 0, match.start()) + 1
                 found.append(f"{name}:{line}: {target}, {cited[:60]}")
     return found
