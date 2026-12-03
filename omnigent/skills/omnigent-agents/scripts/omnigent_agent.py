@@ -14119,6 +14119,32 @@ def supervise_registry(
         )
         say(line, sid, f"direct-idle:{sid}:{turn_key}", "direct-idle")
 
+    def kin_of(sid: str) -> str:
+        """One ``kin:`` line for a deadline: each live child and subscription of ``sid`` with its short
+        id, title, state and the time of its last item, so whoever reads the alarm checks them first
+        and not the forge. Empty when it has none or they are unread."""
+        try:
+            found = og.kin(sid)
+        except Exception as e:  # noqa: BLE001 - unread: the deadline reads as without it
+            log(("kin", sid), f"{sid}: children not read: {reason(e)}")
+            return ""
+        parts = []
+        for other in found:
+            try:
+                info = og.info(other)
+                items = og.items(other)
+                state = lead_status(info, items)["state"]
+            except Exception as e:  # noqa: BLE001 - this one unread: the rest still count
+                log(("kin", other), f"{other}: history not read: {reason(e)}")
+                continue
+            last = (
+                max((float(i.get("created_at") or 0) for i in items), default=0.0) or found[other]
+            )
+            at = datetime.fromtimestamp(last, timezone.utc).strftime("%H:%MZ") if last else "?"
+            title = str(info.get("title") or "").strip()[:60]
+            parts.append(f"{other[:8]}{' ' + title if title else ''}: {state}, last item {at}")
+        return f"kin: {'; '.join(parts)}" if parts else ""
+
     def overdue(sid: str, lead: dict) -> None:
         """Raise a followed lead's ``deadline`` events: ``DEADLINE_SECONDS`` with no progress, and
         for a lead whose wait is unknown and that was nudged, ``NUDGED_SECONDS`` more. A timed
@@ -14251,6 +14277,8 @@ def supervise_registry(
                     line += f"\n{other} has no runner (last activity {at})"
                 if still := [n for n in quiet_named if n not in no_runner]:
                     line += f"\nquiet: {', '.join(still)}"
+                if kin_line := kin_of(sid):
+                    line += f"\n{kin_line}"
                 # a wait that names no session is one event per wait text, not per progress chain;
                 # one that names some (a session, a group, a PR, a task) is keyed on its text and
                 # the sessions it names, so a reply that restates it starts no new chain, and it
@@ -14364,13 +14392,12 @@ def supervise_registry(
                 except Exception as e:  # noqa: BLE001 - GitHub unread: the deadline is the net
                     log(("pr", sid), f"{sid}: PR #{m[2]} not read: {reason(e)}")
                     gone = any(w in str(e) for w in ("Could not resolve", "Not Found", "HTTP 404"))
-                    if (
-                        gone and not m[1] and (own := wait_repo(sid, ""))
-                    ):  # REST says 404 where GraphQL said "resolve"
-                        try:  # told only when the lead's repo is known and has no such PR or issue
-                            gh("api", f"repos/{own}/issues/{m[2]}")
+                    if gone and (own := m[1] or wait_repo(sid, "")):
+                        # REST says 404 where GraphQL said "resolve"; told only when the repo is known
+                        try:
+                            body = gh("api", f"repos/{own}/issues/{m[2]}")
                         except Fail as no:
-                            if "404" in str(no) or "Not Found" in str(no):
+                            if not m[1] and ("404" in str(no) or "Not Found" in str(no)):
                                 say(
                                     f"{head}: no PR or issue #{m[2]} in {own}, so this wait never "
                                     f"ends; name its repo as owner/repo#{m[2]} in your Waits: line",
@@ -14378,6 +14405,22 @@ def supervise_registry(
                                     f"badref:{sid}:{m[2]}",
                                     "news",
                                 )
+                        else:
+                            try:
+                                is_pr = "pull_request" in json.loads(body or "{}")
+                            except ValueError:
+                                is_pr = True  # unreadable: not known to be an issue
+                            if (
+                                not is_pr
+                            ):  # an issue ends only with the lead's own PR: no member ends
+                                say(
+                                    f"{head}: {item} is an issue: this wait ends only when your PR "
+                                    "merges; name the PR or the session in a Waits: line",
+                                    sid,
+                                    f"badref:{sid}:{m[2]}:issue",
+                                    "news",
+                                )
+                                continue
                     pending = True
                     continue
                 log(("pr", sid), None)
