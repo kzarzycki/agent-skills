@@ -236,8 +236,8 @@ def _keys() -> dict[str, Key]:
         Key(
             "direct_idle_minutes",
             "nonneg",
-            10,
-            "Minutes a direct session sits idle before waking the coordinator once per idle stretch (0 turns it off)",
+            240,
+            "Minutes a direct session has had no owner turn before waking the coordinator once per idle stretch, so a thread that looks abandoned (0 turns it off)",
             (),
         ),
         Key(
