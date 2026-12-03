@@ -90,6 +90,17 @@ def test_read_ignores_a_gate_record_under_refs_loop_gate(
     assert [e["branch"] for e in events.read(cwd=b)] == ["feat/x"]
 
 
+def test_read_ignores_a_rerun_record_with_a_run_id_under_refs_loop_gate(
+    clones: tuple[Path, Path, Path],
+) -> None:
+    """#3256: a rerun record is named `<tree>-<key>-<run id>`, and is no event either."""
+    bare, a, b = clones
+    events.emit("gate", "feat/x", "ok", cwd=a)
+    sha = git(bare, "rev-parse", "refs/loop/gate/feat/x").strip()
+    git(bare, "update-ref", f"refs/loop/gate/{'a' * 40}-{'b' * 12}-{'c' * 8}", sha)
+    assert [e["branch"] for e in events.read(cwd=b)] == ["feat/x"]
+
+
 def test_read_picks_up_a_branch_only_event(
     clones: tuple[Path, Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
