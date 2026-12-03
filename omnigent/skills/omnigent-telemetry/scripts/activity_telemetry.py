@@ -16,7 +16,7 @@ import tempfile
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 sys.dont_write_bytecode = True
 
@@ -385,22 +385,10 @@ def statement_dominance_weight(bucket: str, tag: str) -> float:
     return 1.0
 
 
-def unwrap_shell_wrapper(cmd: str) -> str:
-    s = cmd.strip()
-    m = re.match(r"^(?:/bin/|/usr/bin/)?(?:zsh|bash|sh)\s+-(?:l?c|cl)\s+(.+)$", s, re.DOTALL)
-    if not m:
-        return s
-    inner = m.group(1).strip()
-    if len(inner) >= 2 and inner[0] == inner[-1] and inner[0] in ("'", '"'):
-        inner = inner[1:-1]
-    return inner
-
-
 def split_shell_statements_with_heredocs(cmd: str) -> list[tuple[str, str]]:
     """Split shell text into ``(statement, heredoc_body)`` respecting quotes and continuations."""
     if not cmd:
         return []
-    cmd = unwrap_shell_wrapper(cmd)
     raw_lines = cmd.splitlines()
     logical_lines: list[tuple[str, str]] = []
     heredoc_end: str | None = None
@@ -668,11 +656,38 @@ def _first_pipeline_stage(cmd_line: str) -> str:
     return cmd_line.strip()
 
 
+def _strip_shell_comment(stmt: str) -> str:
+    """Strip an unquoted trailing ``# ...`` shell comment without touching quotes or ``${x#y}``."""
+    sq = dq = False
+    i = 0
+    n = len(stmt)
+    while i < n:
+        ch = stmt[i]
+        if ch == "\\" and not sq and i + 1 < n:
+            i += 2
+            continue
+        if ch == "'" and not dq:
+            sq = not sq
+        elif ch == '"' and not sq:
+            dq = not dq
+        elif ch == "#" and not sq and not dq and (i == 0 or stmt[i - 1].isspace()):
+            return stmt[:i]
+        i += 1
+    return stmt
+
+
+class _StmtItem(NamedTuple):
+    bucket: str
+    tag: str
+    conf: float
+    is_test_probe: bool = False
+
+
 def _classify_shell_stmt_items(
     stmt: str, hbody: str, role: str, *, _depth: int = 0
-) -> list[tuple[str, str, float]]:
+) -> list[_StmtItem]:
     """Unwrap launchers/wrappers and return all weighted statement items (preserving compound splits)."""
-    s = stmt.strip()
+    s = _strip_shell_comment(stmt).strip()
     if not s or s.startswith("#"):
         return []
     s = re.sub(r"^(?:then|else|do|!|\()\s+", "", s)
@@ -756,7 +771,7 @@ def _classify_shell_stmt_items(
                 while ti < len(tokens) and tokens[ti].startswith("-"):
                     ti += 1
                 task = tokens[ti] if ti < len(tokens) else "run"
-                return [classify_task_runner(task, prefix="mise:")]
+                return [_StmtItem(*classify_task_runner(task, prefix="mise:"))]
             if sub in ("x", "exec"):
                 wrapper_tag = "mise:"
                 if "--" in tokens[idx + 2 :]:
@@ -767,11 +782,11 @@ def _classify_shell_stmt_items(
                         idx += 1
                 continue
             if sub in ("use", "trust", "prune"):
-                return [("overhead.env", f"mise:{sub}", 0.95)]
+                return [_StmtItem("overhead.env", f"mise:{sub}", 0.95)]
             if sub in ("install", "upgrade", "sync"):
-                return [("building.deps", f"mise:{sub}", 0.95)]
+                return [_StmtItem("building.deps", f"mise:{sub}", 0.95)]
             if sub in ("ls", "tasks", "doctor", "env", "which", "current", "version"):
-                return [("exploring.inspect", f"mise:{sub}", 0.9)]
+                return [_StmtItem("exploring.inspect", f"mise:{sub}", 0.9)]
         if t == "uv" and idx + 1 < len(tokens):
             sub = tokens[idx + 1]
             if sub == "run":
@@ -792,9 +807,9 @@ def _classify_shell_stmt_items(
                         idx += 1
                 continue
             if sub == "venv":
-                return [("overhead.env", "uv:venv", 0.95)]
+                return [_StmtItem("overhead.env", "uv:venv", 0.95)]
             if sub in ("sync", "pip", "add", "lock", "tool"):
-                return [("building.deps", f"uv:{sub}", 0.95)]
+                return [_StmtItem("building.deps", f"uv:{sub}", 0.95)]
         if t in ("npx", "bunx"):
             wrapper_tag = f"{t}:"
             idx += 1
@@ -808,12 +823,12 @@ def _classify_shell_stmt_items(
                 idx += 2
                 continue
             if sub == "run" and idx + 2 < len(tokens):
-                return [classify_task_runner(tokens[idx + 2], prefix="pnpm:")]
+                return [_StmtItem(*classify_task_runner(tokens[idx + 2], prefix="pnpm:"))]
             if sub in ("install", "add", "remove", "up", "update"):
-                return [("building.deps", f"pnpm:{sub}", 0.95)]
-            return [classify_task_runner(sub, prefix="pnpm:")]
+                return [_StmtItem("building.deps", f"pnpm:{sub}", 0.95)]
+            return [_StmtItem(*classify_task_runner(sub, prefix="pnpm:"))]
         if t == "just" and idx + 1 < len(tokens):
-            return [classify_task_runner(tokens[idx + 1], prefix="just:")]
+            return [_StmtItem(*classify_task_runner(tokens[idx + 1], prefix="just:"))]
         break
 
     if idx >= len(tokens):
@@ -825,32 +840,35 @@ def _classify_shell_stmt_items(
 
     if cmd in ("bash", "sh", "zsh"):
         if "-n" in rest:
-            return [("building.lint", f"{cmd}:syntax-check", 0.95)]
+            return [_StmtItem("building.lint", f"{cmd}:syntax-check", 0.95)]
         shell_c_idx = next((i for i, tok in enumerate(rest) if tok in ("-c", "-lc", "-cl")), None)
         if shell_c_idx is not None and shell_c_idx + 1 < len(rest):
             if _depth < 4:
-                sub_results = _collect_shell_stmt_results(
+                sub_items = _collect_shell_stmt_items(
                     rest[shell_c_idx + 1], role, _depth=_depth + 1
                 )
-                if sub_results:
-                    return [(b, f"{wrapper_tag}{cmd}:{tag}", conf) for b, tag, conf in sub_results]
-            return [("exploring.read", f"{wrapper_tag}{cmd}:inline", 0.5)]
+                if sub_items:
+                    return [
+                        _StmtItem(it.bucket, f"{wrapper_tag}{it.tag}", it.conf, it.is_test_probe)
+                        for it in sub_items
+                    ]
+            return [_StmtItem("exploring.read", f"{wrapper_tag}{cmd}:inline", 0.5)]
         if rest:
             target = Path(rest[0]).name.lower()
             if "proof" in target:
-                return [("verifying.evidence", f"sh:{target}", 0.95)]
+                return [_StmtItem("verifying.evidence", f"sh:{target}", 0.95)]
             if "smoke" in target:
-                return [("testing.smoke", f"sh:{target}", 0.9)]
+                return [_StmtItem("testing.smoke", f"sh:{target}", 0.9)]
             if "gate" in target or "check" in target:
-                return [("verifying.gate", f"sh:{target}", 0.9)]
+                return [_StmtItem("verifying.gate", f"sh:{target}", 0.9)]
             if "test" in target or "accept" in target:
-                return [("testing.unit", f"sh:{target}", 0.9)]
+                return [_StmtItem("testing.unit", f"sh:{target}", 0.9)]
             if "setup" in target or "install" in target or "deploy" in target:
-                return [("building.deps", f"sh:{target}", 0.85)]
+                return [_StmtItem("building.deps", f"sh:{target}", 0.85)]
             if "changelog" in target:
-                return [("overhead.forge", f"sh:{target}", 0.85)]
-            return [("overhead.orchestration", f"sh:{target}", 0.65)]
-        return [("exploring.read", f"{cmd}:inline", 0.5)]
+                return [_StmtItem("overhead.forge", f"sh:{target}", 0.85)]
+            return [_StmtItem("overhead.orchestration", f"sh:{target}", 0.65)]
+        return [_StmtItem("exploring.read", f"{cmd}:inline", 0.5)]
 
     if cmd == "ssh":
         si = 0
@@ -868,13 +886,20 @@ def _classify_shell_stmt_items(
         if si + 1 < len(rest):
             remote = " ".join(rest[si + 1 :])
             if _depth < 4:
-                sub_results = _collect_shell_stmt_results(remote, role, _depth=_depth + 1)
-                if sub_results:
-                    return [(b, f"{wrapper_tag}ssh:{tag}", conf) for b, tag, conf in sub_results]
-        return [("exploring.read", f"{wrapper_tag}ssh:remote", 0.65)]
+                sub_items = _collect_shell_stmt_items(remote, role, _depth=_depth + 1)
+                if sub_items:
+                    return [
+                        _StmtItem(
+                            it.bucket, f"{wrapper_tag}ssh:{it.tag}", it.conf, it.is_test_probe
+                        )
+                        for it in sub_items
+                    ]
+        return [_StmtItem("exploring.read", f"{wrapper_tag}ssh:remote", 0.65)]
 
     leaf = _classify_leaf_shell_stmt(raw_cmd, cmd, rest, s, hbody, full_low, wrapper_tag, role)
-    return [leaf] if leaf is not None else []
+    if leaf is None:
+        return []
+    return [_StmtItem(leaf[0], leaf[1], leaf[2], _is_test_poll_probe_leaf(s, leaf[0], leaf[1]))]
 
 
 def _classify_leaf_shell_stmt(
@@ -1215,11 +1240,8 @@ _TEST_LOG_RE = re.compile(
 )
 
 
-def _is_test_poll_probe_stmt(stmt: str, items: list[tuple[str, str, float]]) -> bool:
-    """Return True only when *stmt* itself probes a test process or test log file."""
-    if len(items) != 1:
-        return False
-    bucket, tag, _ = items[0]
+def _is_test_poll_probe_leaf(leaf_stmt: str, bucket: str, tag: str) -> bool:
+    """Return True only when a comment-stripped leaf statement probes a test process or test log."""
     if tag not in _POLL_PROBE_TAGS or bucket not in (
         "exploring.read",
         "exploring.search",
@@ -1228,30 +1250,26 @@ def _is_test_poll_probe_stmt(stmt: str, items: list[tuple[str, str, float]]) -> 
         return False
     if tag == "pgrep:test-poll":
         return True
-    low = stmt.lower()
+    low = leaf_stmt.lower()
     if tag in ("pgrep", "ps", "sys:ps", "grep") and any(k in low for k in _TEST_PROC_MARKERS):
         return True
     return bool(_TEST_LOG_RE.search(low))
 
 
-def _rewrite_detached_test_poll_entries(
-    entries: list[tuple[str, list[tuple[str, str, float]]]],
-) -> list[tuple[str, str, float]]:
-    """Pair each ``sleep`` only with immediately following test-poll probes."""
-    out: list[tuple[str, str, float]] = []
+def _rewrite_detached_test_poll_entries(entries: list[list[_StmtItem]]) -> list[_StmtItem]:
+    """Pair each ``sleep`` only with immediately following test-poll probe entries."""
+    out: list[_StmtItem] = []
     i = 0
     n = len(entries)
     while i < n:
-        _st, items = entries[i]
-        is_sleep = len(items) == 1 and items[0][0] == "waiting.sync_poll" and items[0][1] == "sleep"
-        if (
-            is_sleep
-            and i + 1 < n
-            and _is_test_poll_probe_stmt(entries[i + 1][0], entries[i + 1][1])
-        ):
-            out.append(("testing.unit", "shell:detached-test-wait", 0.92))
+        items = entries[i]
+        is_sleep = (
+            len(items) == 1 and items[0].bucket == "waiting.sync_poll" and items[0].tag == "sleep"
+        )
+        if is_sleep and i + 1 < n and all(it.is_test_probe for it in entries[i + 1]):
+            out.append(_StmtItem("testing.unit", "shell:detached-test-wait", 0.92, False))
             j = i + 1
-            while j < n and _is_test_poll_probe_stmt(entries[j][0], entries[j][1]):
+            while j < n and all(it.is_test_probe for it in entries[j]):
                 j += 1
             i = j
             continue
@@ -1260,16 +1278,23 @@ def _rewrite_detached_test_poll_entries(
     return out
 
 
-def _collect_shell_stmt_results(
-    cmd_str: str, role: str, *, _depth: int = 0
-) -> list[tuple[str, str, float]]:
+def _collect_shell_stmt_items(cmd_str: str, role: str, *, _depth: int = 0) -> list[_StmtItem]:
     stmts = split_shell_statements_with_heredocs(cmd_str)
-    entries: list[tuple[str, list[tuple[str, str, float]]]] = []
+    entries: list[list[_StmtItem]] = []
     for st, hbody in stmts:
         items = _classify_shell_stmt_items(st, hbody, role, _depth=_depth)
         if items:
-            entries.append((st, items))
+            entries.append(items)
     return _rewrite_detached_test_poll_entries(entries)
+
+
+def _collect_shell_stmt_results(
+    cmd_str: str, role: str, *, _depth: int = 0
+) -> list[tuple[str, str, float]]:
+    return [
+        (it.bucket, it.tag, it.conf)
+        for it in _collect_shell_stmt_items(cmd_str, role, _depth=_depth)
+    ]
 
 
 def classify_shell_command(
@@ -1329,8 +1354,8 @@ def classify_repl_script(code: str, role: str) -> tuple[list[tuple[str, float, s
     for m in re.finditer(r"(?:spawn|execSync|spawnSync|exec)\s*\(\s*\[([^\]]+)\]", code):
         toks = re.findall(r"['\"]([^'\"]+)['\"]", m.group(1))
         if toks:
-            for b, tag, conf in _classify_shell_stmt_items(shlex.join(toks), "", role):
-                results.append((b, f"repl:{tag}", conf))
+            for it in _classify_shell_stmt_items(shlex.join(toks), "", role):
+                results.append((it.bucket, f"repl:{it.tag}", it.conf))
 
     for m in re.finditer(
         r"\b(?:write|edit|writeFileSync|writeFile|Bun\.write)\s*\(\s*([^,\)]+)", code
