@@ -380,7 +380,9 @@ Unless loop.md's `Cloud worker:` line says `none`, read [references/cloud-worker
   verdict covers the head that lands, a merge queue's batch check is green where the base has a queue, and, where the
   change's risk level asks a go (Approvals and proof), the owner's go is on that head.
   The verdict's commit is the head itself: any commit after it, a merge of main included,
-  needs a verifier pass first, and a triage or comment is no verdict.
+  needs a verifier pass first, unless the head has the verdict's tree or only takes the base in with no
+  hand edit (a clean catch-up, which carries the verdict and the go: references/approvals-and-merge.md),
+  and a triage or comment is no verdict.
 
 ## Triage
 

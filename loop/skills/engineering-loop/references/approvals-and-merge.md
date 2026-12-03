@@ -149,7 +149,7 @@ rule that held the spec at a level on `{spec: approval, merge: gates}` (the defa
 the merge approval is the gates themselves: every verifier review on the newest pass's
 commit satisfied with no blocker or major open (at the cap, what the lead's `Cap:` line covers: The cap), that commit covering the head that lands,
 every review thread resolved, and no review requesting changes; no CI check on the head is
-part of it (Merge model). A pass counts whichever model family wrote it (Independent verification).
+part of it (Merge model). A pass of the author's own model family counts only as gatekeeper.md's `verifier.same_family` allows, `never` by default (SKILL.md, Independent verification).
 
 When a spec or plan needs the owner, add `needs-owner`, comment what to approve, and stop:
 a person approves by adding `approved:<point>`, by saying so in the session, or, for a spec
