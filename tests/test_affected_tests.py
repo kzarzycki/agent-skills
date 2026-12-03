@@ -718,3 +718,18 @@ def test_a_scanned_script_under_a_non_product_path_still_selects_the_test(
         ".claude/skills/foo/scripts/new_script.py",
     ):
         assert "tests/test_env_reads.py" in a.targets([f]), f
+
+
+def test_a_changed_test_file_selects_the_tests_that_scan_every_test_file(
+    tmp_path, monkeypatch
+) -> None:
+    """#2552: an unlinked skip added to one test file fails the repo-wide skip check, which no name or import finds."""
+    (tmp_path / "tests").mkdir()
+    for scanner in a.TEST_SCANNERS:
+        (tmp_path / scanner).write_text("def test_x(): pass\n")
+    (tmp_path / "tests/test_new.py").write_text("def test_n(): pass\n")
+    monkeypatch.chdir(tmp_path)
+    picked = a.targets(["tests/test_new.py"])
+    for scanner in a.TEST_SCANNERS:
+        assert scanner in picked, scanner
+    assert not set(a.TEST_SCANNERS) & set(a.targets(["tools/helper.md"]))

@@ -83,6 +83,8 @@ CHEAP = sorted([*(str(p) for p in Path("tests").glob("test_skill_*.py")), *SWEEP
 # tests that read code as text, never import or run it, so neither the map nor the name match finds them: a change to
 # a file under one of their globs runs them (#3027; fnmatch: `*` crosses `/`; a path with a `tests` part is not scanned)
 SCANNERS = {"tests/test_env_reads.py": ("tools/*.py", "*/skills/*/scripts/*.py")}
+# the same for tests that read every other test file as text: a changed test file runs itself, and these too (#2552)
+TEST_SCANNERS = ("tests/test_skips_link_issue.py", "tests/test_session_checks.py")
 # docs a test holds byte for byte against a copy, which no name match finds: a change to one runs that test
 DOC_TESTS = {
     "loop/skills/engineering-loop/": "tests/test_old_paths.py",
@@ -520,6 +522,10 @@ def targets(
             picked.add(f)
             product = True
             say(f"{f}: a changed test")
+            for scanner in TEST_SCANNERS:
+                if Path(scanner).exists() and scanner not in picked:
+                    say(f"{f}: {scanner} scans every test file as text")
+                    picked.add(scanner)
         elif path.name == "conftest.py":  # a nested one: the root's is a build input
             here = path.parent.as_posix()
             under = [str(t) for t in tests if t.as_posix().startswith(f"{here}/")]
