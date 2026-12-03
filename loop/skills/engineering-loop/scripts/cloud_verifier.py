@@ -1095,6 +1095,14 @@ def publish(pr: int, body: str, phases: dict[str, int | None]) -> str:
     return url
 
 
+def show(pr: int, body: str, phases: dict[str, int | None]) -> str:
+    """`verify --no-post`: print the report as it would have been posted, then the pass's JSON line, and post nothing,
+    so a proof run of the verifier leaves no verdict-like comment on a PR. No URL exists: the empty string."""
+    print(REDACT(body.rstrip("\n")))
+    print(pass_line(pr, phases))
+    return ""
+
+
 HEAD = [""]  # the head the running pass reviews, for its JSON line
 
 
@@ -1172,11 +1180,13 @@ def verify(
     effort: str | None,
     harness: str = "codex",
     requested: float | None = None,
+    post: bool = True,
 ) -> int:
-    """One pass (`review`) that writes its `verifier` event: an exception leaves the event `failed`, the default."""
+    """One pass (`review`) that writes its `verifier` event: an exception leaves the event `failed`, the default.
+    With post=False (`--no-post`) the report is printed and no comment is posted."""
     event = PassEvent()
     try:
-        return review(pr, brief_file, model, effort, harness, requested, event)
+        return review(pr, brief_file, model, effort, harness, requested, event, post)
     finally:
         event.finish()
         while SCRATCH:  # the final-message folder `review` made: nothing reads it after the pass
@@ -1191,7 +1201,9 @@ def review(
     harness: str,
     requested: float | None,
     event: PassEvent,
+    post: bool = True,
 ) -> int:
+    send = publish if post else show
     began = time.time()
     if harness == "claude" and effort:
         raise Refused("`--effort` is not Claude's: the claude CLI has no effort flag, so pass none")
@@ -1222,7 +1234,8 @@ def review(
     HEAD[0] = head
     if harness == "codex":
         refuse_repeat_codex_pass(pr, head)
-    event.start(ref)
+    if post:  # a proof run emits no loop event, which a lead waiting on this branch would take for a verdict
+        event.start(ref)
     was = (
         run("git", "symbolic-ref", "-q", "--short", "HEAD", check=False).stdout.strip()
         or run("git", "rev-parse", "HEAD").stdout.strip()
@@ -1328,7 +1341,7 @@ def review(
             return 4 if stuck else 1
         if not code and ask.strip():
             # verifier.md: a verifier that needs something from the lead writes <report>.question and stops
-            event.url = publish(
+            event.url = send(
                 pr, fold("## Verifier question", ask.strip().splitlines()[0], ask), phases
             )
             event.state, event.question = "needs-owner", ask
@@ -1339,7 +1352,7 @@ def review(
             )
             print(pass_line(pr, phases))
             return 4 if stuck else 1
-        event.url = publish(pr, folded_report(body), phases)
+        event.url = send(pr, folded_report(body), phases)
         event.ended(body)
     except (Refused, OSError, ValueError) as e:  # not posted, so a failed pass
         print(f"cloud_verifier: {e}", file=sys.stderr)
@@ -1859,6 +1872,11 @@ def command(argv: list[str] | None) -> int:
         type=float,
         help="unix seconds the lead asked for the pass, for the footer's `Seconds: start`; unknown without it",
     )
+    v.add_argument(
+        "--no-post",
+        action="store_true",
+        help="a proof run: print the report and post no PR comment, so no verdict-like comment is left on the PR",
+    )
     t = sub.add_parser(
         "thread",
         help="run a Codex verifier pass on a Codex Cloud thread, driven from this host (route 1b)",
@@ -1904,7 +1922,15 @@ def command(argv: list[str] | None) -> int:
             return thread_verify(
                 args.pr, args.brief, args.model, args.effort, args.thread, args.env, args.head
             )
-        return verify(args.pr, args.brief, args.model, args.effort, args.harness, args.requested)
+        return verify(
+            args.pr,
+            args.brief,
+            args.model,
+            args.effort,
+            args.harness,
+            args.requested,
+            not args.no_post,
+        )
     except (Refused, OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         if not args.command.startswith("thread") and not isinstance(e, Refused):
             raise
