@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.35 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.34 - 2026-12-03
 
 - omnigent-agents: `wait-for` run in a `code-mode` session (as in a claude-cloud one) tells `$LOOP_NOTIFY` how the run ended even without `--notify`, since a finished background shell does not re-invoke either; with `LOOP_NOTIFY` unset it warns on stderr. The supervisor's nudge for an unwakeable wait names code-mode too (#3453).
