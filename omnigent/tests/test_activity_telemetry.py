@@ -1,0 +1,454 @@
+"""Unit and integration tests for scripts/activity_telemetry.py and omnigent_telemetry --activities."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "omnigent-telemetry" / "scripts"
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+
+
+def _load(name: str):
+    spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+activity = _load("activity_telemetry")
+telemetry = _load("omnigent_telemetry")
+
+NOW = 1_800_000_000.0
+SINCE = telemetry.window_start(7, NOW)
+
+
+def _session(
+    sid: str,
+    *,
+    title: str = "worker task",
+    role: str | None = None,
+    pr_num: int | None = None,
+    workspace: str = "/work/repo",
+    cost_usd: float = 2.0,
+    input_tokens: int = 100_000,
+    output_tokens: int = 50_000,
+    cache_read_input_tokens: int = 2_000_000,
+    created_at: float = SINCE + 100,
+    updated_at: float = SINCE + 700,
+    sub_agent_name: str | None = None,
+) -> dict:
+    labels: dict[str, object] = {}
+    if role:
+        labels["omni.role"] = role
+    if pr_num is not None:
+        labels["omni.pr"] = str(pr_num)
+    return {
+        "id": sid,
+        "parent_id": None,
+        "root_id": sid,
+        "title": title,
+        "created_at": created_at,
+        "updated_at": updated_at,
+        "archived": False,
+        "items": 10,
+        "agent": "codex-native-ui",
+        "host": "host-a",
+        "workspace": workspace,
+        "live_status": "idle",
+        "sub_agent_name": sub_agent_name,
+        "labels": labels,
+        "usage": {
+            "cost_usd": cost_usd,
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "cache_read_input_tokens": cache_read_input_tokens,
+        },
+        "compactions": 0,
+        "inherited_items": 0,
+    }
+
+
+def _call_pair(cid: str, name: str, args: dict | str, call_ts: float, out_ts: float) -> list[dict]:
+    raw = args if isinstance(args, str) else json.dumps(args)
+    return [
+        {
+            "id": f"fc-{cid}",
+            "type": "function_call",
+            "call_id": cid,
+            "name": name,
+            "arguments": raw,
+            "created_at": call_ts,
+        },
+        {
+            "id": f"fco-{cid}",
+            "type": "function_call_output",
+            "call_id": cid,
+            "output_len": 120,
+            "created_at": out_ts,
+        },
+    ]
+
+
+def test_shell_wrappers_and_task_runners_classify_to_expected_subactivities() -> None:
+    cases = [
+        ("bash -lc 'mise run test-unit'", "worker", "testing.unit", "mise:test-unit"),
+        ("zsh -c 'uv run pytest tests/test_a.py'", "worker", "testing.unit", "uv:pytest"),
+        ("mise r lint", "worker", "building.lint_format", "mise:lint"),
+        ("just typecheck", "worker", "building.typecheck", "just:typecheck"),
+        ("pnpm run build", "worker", "building.compile", "pnpm:build"),
+        ("uv sync", "worker", "building.deps", "uv:sync"),
+        ("uv run mutate.py --test 'pytest'", "verifier", "verifying.mutation", "mutate.py"),
+        ("uv run approvals.py check merge 42", "lead", "verifying.gate_check", "approvals:check"),
+        ("git diff origin/main...HEAD", "verifier", "verifying.code_review", "git:diff"),
+        ("git diff origin/main...HEAD", "worker", "exploring.git_inspect", "git:diff"),
+        ("git commit -m 'msg'", "worker", "overhead.git", "git:commit"),
+        ("gh pr create --draft", "lead", "overhead.forge", "gh:pr"),
+        (
+            "python3 scripts/omnigent_agent.py wait s1 out.md",
+            "lead",
+            "waiting.sync_poll",
+            "omnigent_agent:wait",
+        ),
+        (
+            "python3 scripts/omnigent_agent.py start codex t b r",
+            "lead",
+            "overhead.orchestration",
+            "omnigent_agent:start",
+        ),
+    ]
+    for cmd, role, want_bucket, want_tag in cases:
+        buckets, conf, _packed = activity.classify_shell_command(cmd, role)
+        assert buckets[0][0] == want_bucket, (cmd, buckets)
+        assert buckets[0][2] == want_tag, (cmd, buckets)
+        assert conf >= 0.8
+
+
+def test_compound_shell_dominance_weights_heavy_tests_above_featherweight_checks() -> None:
+    cmd = "cd /repo && git status && git rev-parse HEAD && uv run pytest -q tests/ && tail -n 20 out.log"
+    buckets, _conf, packed = activity.classify_shell_command(cmd, "worker")
+    assert packed is True
+    by_b = {b: w for b, w, _ in buckets}
+    # pytest (10.0) must dominate git status (0.5) + rev-parse (0.5) + tail (0.5)
+    assert by_b["testing.unit"] > 0.85
+
+
+def test_multiline_continuations_and_heredocs_stay_intact() -> None:
+    cmd = (
+        "uv run \\\n"
+        "  pytest -q \\\n"
+        "  tests/test_sample.py\n"
+        "python3 - <<'PY'\n"
+        "from pathlib import Path\n"
+        "Path('src/app.py').write_text('x')\n"
+        "PY\n"
+    )
+    buckets, _conf, packed = activity.classify_shell_command(cmd, "worker")
+    assert packed is True
+    names = {b for b, _, _ in buckets}
+    assert "testing.unit" in names and "coding.edit" in names
+
+
+def test_generic_repl_tool_parses_embedded_calls_detached_test_poll_and_truncated_json() -> None:
+    # Detached test polling inside a generic REPL tool
+    poll_code = "await sleep(20000); await sh(`pgrep pytest && tail -n 5 pt.log`);"
+    buckets, conf, src, _ = activity.classify_tool_call(
+        "mcp__runner__repl", json.dumps({"code": poll_code}), "worker"
+    )
+    assert src == "repl" and conf >= 0.85
+    assert buckets[0][0] == "testing.unit"
+
+    # Truncated JSON payload fallback recovers embedded write/edit calls
+    truncated = (
+        '{"code": "edit(\\"src/mod.py\\", \\"a\\", \\"b\\"); // truncated without closing quote'
+    )
+    buckets2, _conf2, src2, _ = activity.classify_tool_call("repl", truncated, "worker")
+    assert src2 == "repl"
+    assert buckets2[0][0] == "coding.edit"
+
+
+def test_direct_tools_separate_bookkeeping_async_questions_and_blocking_waits() -> None:
+    b_loop, _, _, _ = activity.classify_tool_call(
+        "write_file", json.dumps({"Path": "/repo/tmp/loop/pr10-v1.md"}), "lead"
+    )
+    assert b_loop[0][0] == "overhead.orchestration"
+
+    b_test, _, _, _ = activity.classify_tool_call(
+        "Edit", json.dumps({"file_path": "/repo/tests/test_foo.py"}), "worker"
+    )
+    assert b_test[0][0] == "coding.test_authoring"
+
+    b_doc, _, _, _ = activity.classify_tool_call(
+        "Edit", json.dumps({"file_path": "/repo/README.md"}), "worker"
+    )
+    assert b_doc[0][0] == "coding.docs"
+
+    # Async owner question is overhead.orchestration, never blocking wait
+    b_ask, _, _, _ = activity.classify_tool_call(
+        "call_mcp_tool",
+        json.dumps({"ToolName": "sys_ask_user_question", "Arguments": {"question": "ok?"}}),
+        "lead",
+    )
+    assert b_ask[0][0] == "overhead.orchestration"
+
+    # Explicit schedule timer is blocking wait
+    b_sched, _, _, _ = activity.classify_tool_call(
+        "schedule", json.dumps({"DurationSeconds": 60}), "lead"
+    )
+    assert b_sched[0][0] == "waiting.sync_poll"
+
+
+def test_time_decomposition_llm_tool_split_and_distinct_token_attribution() -> None:
+    s_exact = _session(
+        "s-exact",
+        title="build #42",
+        role="worker",
+        cost_usd=10.0,
+        input_tokens=800_000,
+        output_tokens=200_000,
+        cache_read_input_tokens=10_000_000,
+        created_at=1000.0,
+        updated_at=2600.0,
+    )
+    items_exact = [
+        {"type": "message", "role": "user", "created_at": 1000.0},
+        # LLM thinks 10s, tool runs 50s (exact pair: out - call = 50s > 1s)
+        *_call_pair("c1", "Bash", {"command": "pytest -q"}, 1010.0, 1060.0),
+        # Blocking wait: 40s (excluded from active_seconds, counted in blocking_wait_seconds)
+        *_call_pair("c2", "schedule", {"DurationSeconds": 40}, 1060.0, 1100.0),
+        # Turn 2 after 500s user idle gap (> 300s IDLE_GAP_SECONDS)
+        {"type": "message", "role": "user", "created_at": 1600.0},
+        # LLM thinks 20s, Edit takes 20s
+        *_call_pair("c3", "Edit", {"file_path": "/repo/src/app.py"}, 1620.0, 1640.0),
+    ]
+
+    s_comp = _session(
+        "s-comp",
+        title="verify #42 pass 1",
+        role="verifier",
+        cost_usd=2.0,
+        input_tokens=100_000,
+        output_tokens=0,
+        cache_read_input_tokens=1_000_000,
+        created_at=2000.0,
+        updated_at=2100.0,
+    )
+    # Completion-only harness: call and output share timestamp (dt == 0)
+    items_comp = [
+        {"type": "message", "role": "user", "created_at": 2000.0},
+        *_call_pair("v1", "Bash", {"command": "git diff origin/main"}, 2030.0, 2030.0),
+    ]
+
+    rep = activity.analyze_activities(
+        [s_exact, s_comp],
+        {"s-exact": items_exact, "s-comp": items_comp},
+        total_matched=2,
+        scope_desc="PR #42",
+    )
+    sm = rep["summary"]
+    assert sm["active_seconds"] == pytest.approx(130.0)  # 60 + 40 + 30
+    assert sm["blocking_wait_seconds"] == pytest.approx(40.0)
+    assert sm["idle_seconds"] == pytest.approx(500.0)
+    assert sm["calendar_span_seconds"] == pytest.approx(1700.0)
+    assert sm["llm_seconds"] == pytest.approx(30.0)  # 10 + 20 on s-exact only
+    assert sm["tool_seconds"] == pytest.approx(70.0)  # 50 + 20 on s-exact only
+    assert sm["uncached_tokens"] == 1_100_000
+    assert sm["cache_read_tokens"] == 11_000_000
+    assert rep["coverage"]["exact_pair_sessions"] == 1
+    assert rep["coverage"]["analyzed_sessions"] == 2
+
+    # Uncached and cache-read tokens remain distinct per category and sum to totals
+    cats = {c["category"]: c for c in rep["categories"]}
+    assert sum(c["uncached_tokens"] for c in cats.values()) == pytest.approx(1_100_000, abs=5)
+    assert sum(c["cache_read_tokens"] for c in cats.values()) == pytest.approx(11_000_000, abs=5)
+    assert cats["testing"]["cost_usd"] > cats["coding"]["cost_usd"]
+    assert cats["verifying"]["active_seconds"] == pytest.approx(30.0)
+    assert "waiting" not in cats
+    assert [r["role"] for r in rep["by_role"]] == ["worker", "verifier"]
+
+
+def test_filter_sessions_supports_scope_flags_and_cost_ordered_cap() -> None:
+    sessions = [
+        _session(
+            "w1", title="build #77", role="worker", pr_num=77, workspace="/w/alpha", cost_usd=5.0
+        ),
+        _session("w2", title="fix #77", role="worker", workspace="/w/alpha", cost_usd=1.0),
+        _session("v1", title="pr-77 pass 1", role="verifier", workspace="/w/alpha", cost_usd=3.0),
+        _session("chat", title="quick question", workspace="/w/beta", cost_usd=9.0),
+    ]
+    sel, total = activity.filter_sessions(sessions, loop_only=True, max_sessions=2)
+    assert total == 3
+    assert [s["id"] for s in sel] == ["w1", "v1"]  # highest cost first
+
+    sel_pr, total_pr = activity.filter_sessions(sessions, pr_num=77, max_sessions=0)
+    assert total_pr == 3 and {s["id"] for s in sel_pr} == {"w1", "w2", "v1"}
+
+    sel_role, _ = activity.filter_sessions(sessions, role="verifier", workspace="ALPHA")
+    assert [s["id"] for s in sel_role] == ["v1"]
+
+
+def test_local_item_cache_hits_on_matching_updated_at_and_invalidates_on_change(
+    tmp_path: Path,
+) -> None:
+    calls: list[str] = []
+
+    class FakeClient:
+        def call(self, method: str, path: str, **kw: object) -> dict:
+            calls.append(path)
+            if "after=p1" in path:
+                return {
+                    "items": [
+                        {"id": "i2", "type": "message", "role": "assistant", "created_at": 20}
+                    ],
+                    "has_more": False,
+                }
+            return {
+                "items": [{"id": "i1", "type": "message", "role": "user", "created_at": 10}],
+                "has_more": True,
+                "next_cursor": "p1",
+            }
+
+    s1 = _session("sess-1", updated_at=500)
+    items1, st1 = activity.fetch_session_items(
+        FakeClient(), [s1], use_cache=True, cache_dir=tmp_path
+    )
+    assert st1 == {"hits": 0, "misses": 1, "errors": 0}
+    assert len(items1["sess-1"]) == 2
+    assert len(calls) == 2  # paginated
+
+    # Second run with same updated_at hits cache with zero server calls
+    items2, st2 = activity.fetch_session_items(
+        FakeClient(), [s1], use_cache=True, cache_dir=tmp_path
+    )
+    assert st2 == {"hits": 1, "misses": 0, "errors": 0}
+    assert len(calls) == 2 and items2 == items1
+
+    # Updated timestamp invalidates cache and refetches
+    s1_newer = {**s1, "updated_at": 600}
+    _, st3 = activity.fetch_session_items(
+        FakeClient(), [s1_newer], use_cache=True, cache_dir=tmp_path
+    )
+    assert st3 == {"hits": 0, "misses": 1, "errors": 0}
+    assert len(calls) == 4
+
+    # Bypass cache flag forces fresh fetch even when updated_at matches
+    _, st4 = activity.fetch_session_items(
+        FakeClient(), [s1_newer], use_cache=False, cache_dir=tmp_path
+    )
+    assert st4 == {"hits": 0, "misses": 1, "errors": 0}
+    assert len(calls) == 6
+
+
+def test_activity_flags_fire_at_thresholds_and_stay_quiet_below() -> None:
+    # 1. Trigger all 4 flags
+    s_bad = _session("bad", role="worker", cost_usd=10.0)
+    items_bad = [
+        {"type": "message", "role": "user", "created_at": 100.0},
+        # 30s overhead (30% >= 25%)
+        *_call_pair("a", "Bash", {"command": "git push origin main"}, 100.0, 130.0),
+        # 30s testing (30% >= 25%)
+        *_call_pair("b", "Bash", {"command": "pytest -q"}, 130.0, 160.0),
+        # 40s unclassified (1/4 calls = 25% >= 10%)
+        *_call_pair("c", "Bash", {"command": "mysterytool --run"}, 160.0, 200.0),
+        # 30s blocking wait (30 / 130 = 23% >= 20%)
+        *_call_pair("d", "schedule", {"DurationSeconds": 30}, 200.0, 230.0),
+    ]
+    rep_bad = activity.analyze_activities([s_bad], {"bad": items_bad})
+    kinds = {f.split(":")[0] for f in rep_bad["flags"]}
+    assert kinds == {
+        "HIGH_OVERHEAD",
+        "HIGH_BLOCKING_WAIT",
+        "TEST_THINK_BOTTLENECK",
+        "HIGH_UNCLASSIFIED",
+    }
+    assert any("mysterytool" in f for f in rep_bad["flags"])
+
+    # 2. Stay quiet below thresholds
+    s_ok = _session("ok", role="worker", cost_usd=4.0)
+    items_ok = [
+        {"type": "message", "role": "user", "created_at": 100.0},
+        *_call_pair("e", "Edit", {"file_path": "/repo/src/main.py"}, 100.0, 180.0),
+        *_call_pair("f", "Bash", {"command": "pytest -q"}, 180.0, 195.0),
+        *_call_pair("g", "Bash", {"command": "git commit -m 'x'"}, 195.0, 200.0),
+        *_call_pair("h", "schedule", {"DurationSeconds": 5}, 200.0, 205.0),
+    ]
+    rep_ok = activity.analyze_activities([s_ok], {"ok": items_ok})
+    assert rep_ok["flags"] == []
+
+
+def test_cli_activities_end_to_end_json_text_and_zero_js_html(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    s1 = _session("root0001", title="build #99", role="worker", pr_num=99, cost_usd=8.0)
+    items_doc = {
+        "items": [
+            {"type": "message", "role": "user", "created_at": SINCE + 100},
+            *_call_pair(
+                "k1", "Bash", {"command": "uv run pytest tests/"}, SINCE + 110, SINCE + 170
+            ),
+            *_call_pair("k2", "Edit", {"file_path": "/repo/src/x.py"}, SINCE + 180, SINCE + 200),
+        ],
+        "has_more": False,
+    }
+    tel_doc = {
+        "daily_cost": [],
+        "models": [],
+        "sessions": [s1],
+        "scheduled_tasks": [],
+        "sidebar": {"unarchived": 0, "from_scheduled_tasks": 0},
+        "truncated": [],
+    }
+
+    class FakeServer:
+        def __call__(self, named: str = "") -> FakeServer:
+            return self
+
+        def call(self, method: str, path: str, **kw: object) -> dict:
+            if path.startswith("/v1/usage/telemetry"):
+                return tel_doc
+            if path.startswith("/v1/usage"):
+                return {
+                    "cost_today": 8.0,
+                    "cost_last_7d": 8.0,
+                    "cost_last_30d": 8.0,
+                    "sessions": [],
+                }
+            if path.startswith("/v1/sessions/root0001/items"):
+                return items_doc
+            raise AssertionError(f"unexpected path {path}")
+
+    monkeypatch.setattr(telemetry, "Omnigent", FakeServer())
+    monkeypatch.setattr(telemetry, "codex_rate_limits", lambda: None)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+
+    html_out = tmp_path / "report.html"
+    rc = telemetry.main(["--activities", "--pr", "99", "--html", str(html_out), "--json"])
+    assert rc == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["activities"]["scope"] == "PR #99"
+    assert report["activities"]["summary"]["sessions_analyzed"] == 1
+    assert report["activities"]["command_sinks"][0]["cmd"] == "uv:pytest"
+
+    txt = telemetry.text(report)
+    assert "Activities (PR #99)" in txt
+    assert "Top command sinks" in txt
+    assert "uv:pytest" in txt
+    assert "Role x sub-activity" in txt
+
+    page = html_out.read_text(encoding="utf-8")
+    assert "<script" not in page
+    assert "Time by category" in page
+    assert "<details><summary>worker" in page
+    assert "uv:pytest" in page
+
+
+def test_activity_telemetry_has_no_setup_specific_tool_names() -> None:
+    src = (SCRIPTS / "activity_telemetry.py").read_text(encoding="utf-8")
+    assert "code-mode" not in src and "code_mode" not in src and "codemode" not in src.lower()

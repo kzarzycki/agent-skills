@@ -32,7 +32,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # no __pycache__ left in the sibling skill's folder
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "omnigent-agents" / "scripts"))
+import activity_telemetry
 from omnigent_agent import Fail, Omnigent
 
 # /v1/usage and /v1/usage/telemetry build their window on request: slower than the 30 s of any other call
@@ -430,6 +432,7 @@ def build(
     left_out: dict[str, str] | None = None,
     split_tool: str | None = None,
     split_label: str | None = None,
+    activities: dict | None = None,
 ) -> dict:
     """The report from whatever sources answered; ``left_out`` maps each missing section to why."""
     since = window_start(days, now)
@@ -465,6 +468,7 @@ def build(
         "sidebar": db.get("sidebar") if db else None,
         "flags": flags_of(db, trees, since) if db else None,
         "split": split_of(db["sessions"], split_tool, split_label) if db else None,
+        "activities": activities,
         "cloud": cloud_of(db["sessions"], child_usage_of(usage)) if db else None,
         "truncated": [str(t) for t in (db or {}).get("truncated") or []],
         "unpriced": [
@@ -636,6 +640,8 @@ def text(r: dict) -> str:
         sp = r["split"]
         table(f"Split by {sp['kind']} {sp['key']}", SPLIT_HEAD, split_rows(r))
         out.append(f"  Note: {SPLIT_NOTE}")
+    if r.get("activities"):
+        out.extend(activity_telemetry.render_activities_text(r["activities"]))
     if r.get("cloud") and r["cloud"]["sessions"]:
         c = r["cloud"]
         table(
@@ -671,7 +677,7 @@ CSS = """
 --line:#2f2f2c;--bar:#6c9fd6;--flag:#e08a5a}}
 body{background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,sans-serif;margin:0;
 padding:24px 16px;max-width:1200px;margin-inline:auto}
-h1{font-size:20px;margin:0 0 4px}h2{font-size:15px;margin:28px 0 8px}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:15px;margin:28px 0 8px}h3{font-size:14px;margin:18px 0 6px}
 .muted{color:var(--muted)}.cards{display:flex;flex-wrap:wrap;gap:12px;margin-top:16px}
 .card{border:1px solid var(--line);border-radius:8px;padding:10px 14px;min-width:130px}
 .card b{display:block;font-size:20px;font-variant-numeric:tabular-nums}
@@ -681,6 +687,7 @@ th{color:var(--muted);font-weight:600}td:last-child{white-space:normal}
 .bars{display:grid;grid-template-columns:auto 1fr auto;gap:4px 10px;align-items:center}
 .bar{height:14px;background:var(--bar);border-radius:3px;min-width:1px}
 ul.flags li{color:var(--flag);margin:4px 0}
+details{margin:6px 0}summary{cursor:pointer;font-weight:600}
 """
 
 
@@ -741,6 +748,8 @@ def page(r: dict) -> str:
     if r.get("split"):
         table(f"Split by {r['split']['kind']} {r['split']['key']}", SPLIT_HEAD, split_rows(r))
         body.append(f"<p class=muted>{e(SPLIT_NOTE)}</p>")
+    if r.get("activities"):
+        body.extend(activity_telemetry.render_activities_html(r["activities"]))
     if r.get("cloud") and r["cloud"]["sessions"]:
         table(
             f"Cloud sessions: {r['cloud']['sessions']}, {usd(r['cloud']['cost_usd'])}"
@@ -803,6 +812,38 @@ def main(argv: list[str] | None = None) -> int:
         metavar="FILE",
         help="JSON file with split_tool / split_label, as the setup passes them",
     )
+    p.add_argument(
+        "--activities",
+        action="store_true",
+        help="classify tool calls and report active time, wait, cost and tokens by activity",
+    )
+    p.add_argument(
+        "--max-activity-sessions",
+        type=int,
+        default=activity_telemetry.MAX_ACTIVITY_SESSIONS,
+        help=(
+            f"highest-cost sessions analyzed with --activities; 0 for all"
+            f" ({activity_telemetry.MAX_ACTIVITY_SESSIONS})"
+        ),
+    )
+    p.add_argument(
+        "--no-activity-cache",
+        action="store_true",
+        help="bypass the local read-through session-item cache with --activities",
+    )
+    p.add_argument(
+        "--loop-only",
+        action="store_true",
+        help="with --activities, include only sessions carrying workflow roles or PR labels",
+    )
+    p.add_argument("--role", help="with --activities, filter to one role (lead, worker, verifier)")
+    p.add_argument(
+        "--pr", dest="pr_num", type=int, help="with --activities, filter to one PR number"
+    )
+    p.add_argument(
+        "--workspace",
+        help="with --activities, filter to sessions whose workspace contains this substring",
+    )
     args = p.parse_args(argv)
     if args.values:
         vals = json.loads(Path(args.values).read_text())
@@ -812,9 +853,11 @@ def main(argv: list[str] | None = None) -> int:
         p.error("--split-tool and --split-label are one split each: pick one")
     if not 1 <= args.days <= MAX_DAYS:
         p.error(f"--days must be 1 to {MAX_DAYS}: the server serves at most {MAX_DAYS} days")
+    if args.max_activity_sessions < 0:
+        p.error("--max-activity-sessions must be >= 0 (0 means all matched sessions)")
     now = time.time()
     left_out: dict[str, str] = {}
-    usage = db = None
+    usage = db = activities = None
     client = Omnigent(args.server)
     try:  # first: its daily cost and /v1/usage's are read under a second apart
         db = fetch_telemetry(client, window_start(args.days, now), int(now), args.max_sessions)
@@ -825,8 +868,51 @@ def main(argv: list[str] | None = None) -> int:
         usage = client.call("GET", f"/v1/usage?days={args.days}", timeout=USAGE_SECONDS)
     except (Fail, OSError, ValueError) as e:
         left_out["spend and session-tree cost (API)"] = str(e)
+    if args.activities:
+        if db is None:
+            left_out["activities"] = "requires GET /v1/usage/telemetry"
+        else:
+            selected, total_matched = activity_telemetry.filter_sessions(
+                db["sessions"],
+                loop_only=args.loop_only,
+                role=args.role,
+                pr_num=args.pr_num,
+                workspace=args.workspace,
+                max_sessions=args.max_activity_sessions,
+            )
+            items_by_sid, cache_stats = activity_telemetry.fetch_session_items(
+                client,
+                selected,
+                use_cache=not args.no_activity_cache,
+                error_types=(Fail, OSError, ValueError, RuntimeError),
+            )
+            parts = []
+            if args.loop_only:
+                parts.append("loop-only")
+            if args.role:
+                parts.append(f"role={args.role}")
+            if args.pr_num is not None:
+                parts.append(f"PR #{args.pr_num}")
+            if args.workspace:
+                parts.append(f"workspace~{args.workspace}")
+            scope_desc = ", ".join(parts) if parts else "all sessions"
+            activities = activity_telemetry.analyze_activities(
+                selected,
+                items_by_sid,
+                total_matched=total_matched,
+                cache_stats=cache_stats,
+                scope_desc=scope_desc,
+            )
     r = build(
-        usage, db, codex_rate_limits(), args.days, now, left_out, args.split_tool, args.split_label
+        usage,
+        db,
+        codex_rate_limits(),
+        args.days,
+        now,
+        left_out,
+        args.split_tool,
+        args.split_label,
+        activities,
     )
     if args.html:
         Path(args.html).write_text(page(r))
