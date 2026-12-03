@@ -406,11 +406,14 @@ def test_cli_activities_end_to_end_json_text_and_zero_js_html(
         "truncated": [],
     }
 
+    item_calls = 0
+
     class FakeServer:
         def __call__(self, named: str = "") -> FakeServer:
             return self
 
         def call(self, method: str, path: str, **kw: object) -> dict:
+            nonlocal item_calls
             if path.startswith("/v1/usage/telemetry"):
                 return tel_doc
             if path.startswith("/v1/usage"):
@@ -421,6 +424,7 @@ def test_cli_activities_end_to_end_json_text_and_zero_js_html(
                     "sessions": [],
                 }
             if path.startswith("/v1/sessions/root0001/items"):
+                item_calls += 1
                 return items_doc
             raise AssertionError(f"unexpected path {path}")
 
@@ -429,12 +433,25 @@ def test_cli_activities_end_to_end_json_text_and_zero_js_html(
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
 
     html_out = tmp_path / "report.html"
-    rc = telemetry.main(["--activities", "--pr", "99", "--html", str(html_out), "--json"])
+    # Default run without --activities must not fetch items and leaves activities=None
+    rc_default = telemetry.main(["--json"])
+    assert rc_default == 0
+    default_report = json.loads(capsys.readouterr().out)
+    assert default_report["activities"] is None
+    assert item_calls == 0
+
+    # Primary --pr-num option works identically to --pr alias
+    rc = telemetry.main(["--activities", "--pr-num", "99", "--html", str(html_out), "--json"])
     assert rc == 0
     report = json.loads(capsys.readouterr().out)
     assert report["activities"]["scope"] == "PR #99"
     assert report["activities"]["summary"]["sessions_analyzed"] == 1
     assert report["activities"]["command_sinks"][0]["cmd"] == "uv:pytest"
+
+    rc_alias = telemetry.main(["--activities", "--pr", "99", "--json"])
+    assert rc_alias == 0
+    alias_report = json.loads(capsys.readouterr().out)
+    assert alias_report["activities"]["scope"] == "PR #99"
 
     txt = telemetry.text(report)
     assert "Activities (PR #99)" in txt

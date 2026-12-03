@@ -6,7 +6,7 @@ description: Report Omnigent spend, tokens by model, session trees, scheduled-ta
 # Omnigent telemetry
 
 ```sh
-python3 scripts/omnigent_telemetry.py [--days N] [--server URL] [--max-sessions N] [--json] [--html PATH] [--split-tool NAME | --split-label KEY] [--values FILE] [--activities [--max-activity-sessions N] [--no-activity-cache] [--loop-only] [--role ROLE] [--pr N] [--workspace TEXT]]
+python3 scripts/omnigent_telemetry.py [--days N] [--server URL] [--max-sessions N] [--json] [--html PATH] [--split-tool NAME | --split-label KEY] [--values FILE] [--activities [--max-activity-sessions N] [--no-activity-cache] [--loop-only] [--role ROLE] [--pr-num N] [--workspace TEXT]]
 ```
 
 `scripts/omnigent_telemetry.py` is relative to this skill's folder; `scripts/activity_telemetry.py`
@@ -106,7 +106,7 @@ hierarchical `role x category.sub + command` taxonomy:
   keyed by `(session_id, updated_at)`; repeat runs skip unchanged sessions (`--no-activity-cache`
   bypasses the cache). `--max-activity-sessions N` (default 100 highest-cost sessions; `0` = all)
   caps item fetches and prints when capped. Filter with `--loop-only`, `--role <role>`,
-  `--pr <N>`, or `--workspace <text>`.
+  `--pr-num <N>` (alias `--pr`), or `--workspace <text>`.
 - **Activity flags** (thresholds at the top of `scripts/activity_telemetry.py`):
   - `HIGH_OVERHEAD`: `overhead` is 25% or more of active time.
   - `HIGH_BLOCKING_WAIT`: `blocking_wait` is 20% or more of `(active + blocking_wait)`.

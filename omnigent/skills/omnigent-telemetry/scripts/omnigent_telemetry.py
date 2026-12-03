@@ -838,7 +838,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("--role", help="with --activities, filter to one role (lead, worker, verifier)")
     p.add_argument(
-        "--pr", dest="pr_num", type=int, help="with --activities, filter to one PR number"
+        "--pr-num",
+        "--pr",
+        dest="pr_num",
+        type=int,
+        help="with --activities, filter to one PR number",
     )
     p.add_argument(
         "--workspace",
