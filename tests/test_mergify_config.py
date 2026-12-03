@@ -143,7 +143,11 @@ def test_a_pr_head_runs_only_cheap_checks_and_the_batch_runs_the_tests() -> None
         "startsWith(github.head_ref, 'mergify/merge-queue/') && steps.read.outputs.red != 'read'",
         "steps.read.outputs.red == 'read'",
         "github.event_name == 'workflow_dispatch' && inputs.tests != ''",
-        "github.event_name == 'schedule' && steps.tested.outputs.skip != 'true'",
+        # the nightly's full run, and a dispatch with no `tests` input (#3260)
+        (
+            "(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.tests == ''))"
+            " && steps.tested.outputs.skip != 'true'"
+        ),
     ]
 
 
