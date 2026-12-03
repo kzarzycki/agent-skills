@@ -1400,6 +1400,7 @@ HEAD_SECONDS = 300.0
 # Each followed repo's `check stalled` (the gatekeeper's: an approved, verified PR its queue never took) runs at most
 # this often, and is stopped past STALLED_TIMEOUT, so a hung GitHub read never holds the next one off.
 STALLED_SECONDS = 3600.0
+LOGIN_RETRY = 300.0  # after a server outage (HTTP 5xx), ``login_watch`` looks again after this long
 LOGIN_POLL = 3600.0  # ``login_watch`` runs ``omnigent login-status --live`` at most this often
 LOGIN_TIMEOUT = 120.0  # one ``--live`` run renews the grant over the network
 STALLED_TIMEOUT = 900.0
@@ -3417,6 +3418,14 @@ def tokens_text(n: int) -> str:
     return f"{n / 1e6:.1f}M" if n >= 100_000 else f"{n / 1e3:.0f}k"
 
 
+def outage(e: Fail) -> bool:
+    """Whether ``e`` is the server being down (an HTTP 5xx answer, or no answer at all) rather than a
+    refusal of one request (#3254)."""
+    if e.status is not None:
+        return e.status >= 500
+    return isinstance(e.__cause__, (OSError, http.client.HTTPException))
+
+
 def usage_lines(og: Omnigent, sids: list[str]) -> list[str]:
     """``usage``'s lines: one per session of ``sids``, read from its record, whose
     ``usage_by_model`` and ``total_cost_usd`` already total its whole spawn tree (its children,
@@ -3432,6 +3441,10 @@ def usage_lines(og: Omnigent, sids: list[str]) -> list[str]:
         try:
             info = og.info(sid, usage=True)
         except Fail as e:
+            if outage(
+                e
+            ):  # the server is down, not the session unread: a 0k would pass a budget check
+                raise
             lines.append(f"{sid}: uncounted (not read: {e})")
             uncounted.append(sid)
             continue
@@ -11169,13 +11182,22 @@ def login_watch(
             if done.returncode == 2 and "No such command" in done.stderr:
                 note("login-cli", "this omnigent has no login-status: its login is not watched")
             elif done.returncode in (0, 1, 2):
-                note("login-cli", None)
-                memo["cli"] = ("ok", "expiring", "cannot-renew")[done.returncode]
                 try:
                     why = str(json.loads(done.stdout).get("reason") or "")
                 except (ValueError, AttributeError):
                     why = ""
-                memo["why"] = why[:200]
+                if done.returncode == 2 and re.search(r"(?i)http[_ ]?5\d\d(?!\d)", why):
+                    # a 5xx is the server or its proxy failing, not the login refused (#3254): no
+                    # alert, keep the last state, look again soon
+                    note(
+                        "login-cli",
+                        f"the Omnigent server of {server} is unavailable ({why[:80]}); retrying",
+                    )
+                    memo["checked_at"] = now - LOGIN_POLL + LOGIN_RETRY
+                else:
+                    note("login-cli", None)
+                    memo["cli"] = ("ok", "expiring", "cannot-renew")[done.returncode]
+                    memo["why"] = why[:200]
             else:
                 note("login-cli", f"omnigent login-status exited {done.returncode}")
     problems = [p for p in (memo.get("cli", "ok"),) if p != "ok"] + (
