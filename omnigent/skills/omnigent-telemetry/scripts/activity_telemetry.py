@@ -2192,7 +2192,7 @@ def render_activities_text(act: dict[str, Any]) -> list[str]:
                 out.append(
                     "    activity | active | time% | cost | uncached | cache read | LLM/Tool"
                 )
-                for sub in r["subactivities"][:10]:
+                for sub in r["subactivities"]:
                     out.append(
                         "    "
                         + " | ".join(
@@ -2307,7 +2307,7 @@ def render_activities_html(act: dict[str, Any]) -> list[str]:
                 )
                 + "</tr>"
             )
-            for sub in r["subactivities"][:10]:
+            for sub in r["subactivities"]:
                 cells = [
                     sub["activity"],
                     _fmt_hours(sub["active_seconds"]),

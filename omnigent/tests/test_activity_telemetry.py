@@ -637,6 +637,40 @@ def test_cli_activities_end_to_end_json_text_and_zero_js_html(
     assert "0.0% unclassified" in page
 
 
+def test_role_drilldown_renders_all_subactivities_without_silent_cap() -> None:
+    s = _session("many-subs", role="worker", cost_usd=11.0)
+    calls = [
+        ("Edit", {"file_path": "/repo/src/a.py"}),  # coding.edit
+        ("Edit", {"file_path": "/repo/README.md"}),  # coding.docs
+        ("NotebookEdit", {"notebook_path": "/repo/a.ipynb"}),  # coding.notebook
+        ("Read", {"file_path": "/repo/src/a.py"}),  # exploring.read
+        ("Grep", {"pattern": "foo"}),  # exploring.search
+        ("Bash", {"command": "git log -n 1"}),  # exploring.inspect
+        ("Bash", {"command": "mise run build"}),  # building.compile
+        ("Bash", {"command": "mypy src/"}),  # building.typecheck
+        ("Bash", {"command": "ruff check ."}),  # building.lint
+        ("Bash", {"command": "uv sync"}),  # building.deps
+        ("Bash", {"command": "pytest -q"}),  # testing.unit (11th, smallest duration)
+    ]
+    items: list[dict] = [{"type": "message", "role": "user", "created_at": 0.0}]
+    t = 0.0
+    for idx, (tool_name, args) in enumerate(calls):
+        # Give earlier items slightly longer durations so testing.unit ranks 11th
+        dur = 20.0 - idx
+        items.extend(_call_pair(f"m{idx}", tool_name, args, t, t + dur))
+        t += dur
+    rep = activity.analyze_activities([s], {"many-subs": items})
+    role_subs = [sub["activity"] for sub in rep["by_role"][0]["subactivities"]]
+    assert len(role_subs) == 11
+    assert role_subs[-1] == "testing.unit"
+
+    txt = "\n".join(activity.render_activities_text(rep))
+    html_str = "\n".join(activity.render_activities_html(rep))
+    for sub_name in role_subs:
+        assert sub_name in txt, f"{sub_name} missing from text role drill-down"
+        assert sub_name in html_str, f"{sub_name} missing from HTML role drill-down"
+
+
 def test_activity_telemetry_has_no_setup_specific_tool_names() -> None:
     src = (SCRIPTS / "activity_telemetry.py").read_text(encoding="utf-8")
     assert "code-mode" not in src and "code_mode" not in src and "codemode" not in src.lower()
