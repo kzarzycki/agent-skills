@@ -1108,8 +1108,7 @@ def aggregate_weighted_results(
             del bucket_w["unclassified.unknown"]
     total = sum(bucket_w.values())
     out = [
-        (b, w / total, tags[b])
-        for b, w in sorted(bucket_w.items(), key=lambda kv: (-kv[1], kv[0]))
+        (b, w / total, tags[b]) for b, w in sorted(bucket_w.items(), key=lambda kv: (-kv[1], kv[0]))
     ]
     packed = len(results) > 1 and len(bucket_w) > 1
     return (out, min_conf, packed)
@@ -1177,6 +1176,32 @@ def _extract_wrapped_shell(stmt: str) -> tuple[str, str] | None:
     return None
 
 
+_POLL_PROBE_TAGS = frozenset({"tail", "cat", "head", "pgrep", "ps", "grep", "pgrep:test-poll"})
+
+
+def _rewrite_detached_test_poll(
+    cmd_str: str, results: list[tuple[str, str, float]]
+) -> list[tuple[str, str, float]]:
+    """Rewrite detached test-polling statements into ``testing.unit`` without dropping other work."""
+    if not _is_detached_test_poll(cmd_str) or not any(
+        b == "waiting.sync_poll" for b, _, _ in results
+    ):
+        return results
+    out: list[tuple[str, str, float]] = []
+    for b, tag, conf in results:
+        if b == "waiting.sync_poll":
+            out.append(("testing.unit", "shell:detached-test-wait", 0.92))
+        elif tag in _POLL_PROBE_TAGS and b in (
+            "exploring.read",
+            "exploring.search",
+            "testing.unit",
+        ):
+            continue
+        else:
+            out.append((b, tag, conf))
+    return out
+
+
 def _collect_shell_stmt_results(
     cmd_str: str, role: str, *, _depth: int = 0
 ) -> list[tuple[str, str, float]]:
@@ -1194,7 +1219,7 @@ def _collect_shell_stmt_results(
         res = classify_single_shell_stmt(st, hbody, role)
         if res is not None:
             results.append(res)
-    return results
+    return _rewrite_detached_test_poll(cmd_str, results)
 
 
 def _is_detached_test_poll(cmd_str: str) -> bool:
@@ -1224,8 +1249,6 @@ def _is_detached_test_poll(cmd_str: str) -> bool:
 def classify_shell_command(
     cmd_str: str, role: str
 ) -> tuple[list[tuple[str, float, str]], float, bool]:
-    if _is_detached_test_poll(cmd_str):
-        return ([("testing.unit", 1.0, "shell:detached-test-wait")], 0.92, False)
     results = _collect_shell_stmt_results(cmd_str, role)
     return aggregate_weighted_results(results)
 

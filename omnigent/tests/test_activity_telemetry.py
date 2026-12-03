@@ -166,6 +166,15 @@ def test_compound_shell_dominance_weights_heavy_tests_above_featherweight_checks
     assert ssh_by_b["testing.unit"] == pytest.approx(10.0 / 11.5, abs=1e-4)
     assert ssh_by_b["exploring.read"] == pytest.approx(1.5 / 11.5, abs=1e-4)
 
+    # Compound build + detached test poll keeps BOTH building.compile and testing.unit
+    poll_buckets, _poll_conf, poll_packed = activity.classify_shell_command(
+        "mise run build; sleep 5; tail test.log", "worker"
+    )
+    assert poll_packed is True
+    poll_by_b = {b: w for b, w, _ in poll_buckets}
+    assert poll_by_b["building.compile"] == pytest.approx(0.5, abs=1e-4)
+    assert poll_by_b["testing.unit"] == pytest.approx(0.5, abs=1e-4)
+
 
 def test_multiline_continuations_and_heredocs_stay_intact() -> None:
     cmd = (
