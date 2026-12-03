@@ -8,11 +8,12 @@
     start_gate.py check --repo <repo> --host <host> [--owner-requested] [--registry <name>] [--role <role>] [--agent <agent>]
 
 Exit 0 allows the start; exit 1 refuses it and prints each reason; exit 2 is a bad values file.
-It reads ``hosts.table``, ``hosts.owner_requested_only``, ``hosts.orchestration`` and ``managers``
+It reads ``hosts.table``, ``hosts.owner_requested_only``, ``hosts.owner_requested_except``, ``hosts.orchestration`` and ``managers``
 through ``cos_values``, and refuses:
 
 * a host in ``hosts.owner_requested_only`` when the start is not ``--owner-requested``: such a
-  host takes only starts the owner asked for;
+  host takes only starts the owner asked for, except for a repo whose
+  ``hosts.owner_requested_except`` row lists the host (a standing owner rule, no ask per start);
 * on ``hosts.orchestration``, any ``verifier`` role start, and any ``agy`` / ``antigravity``
   start whose role is not ``manager``;
 * a host the table does not list for the repo, once the table has any row (except a ``manager``
@@ -74,7 +75,12 @@ def refusals(
 ) -> list[str]:
     """Every reason the start is refused; empty when it is allowed."""
     out: list[str] = []
-    if host in values.get("hosts.owner_requested_only") and not owner_requested:
+    standing = _hosts(values.get("hosts.owner_requested_except").get(repo))
+    if (
+        host in values.get("hosts.owner_requested_only")
+        and not owner_requested
+        and host not in standing
+    ):
         out.append(f"host {host} takes only starts the owner asked for (pass --owner-requested)")
     orch = values.get("hosts.orchestration")
     on_orch = bool(orch and host == orch)
