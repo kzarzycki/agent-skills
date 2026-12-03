@@ -8833,14 +8833,30 @@ def gate_stall(log: Path, run: str | None) -> float | None:
         return None
     gk = _load_gatekeeper()
     root = checkout_root(str(Path.cwd()))
-    if not gk or not root:
-        return None
+    if not gk:
+        return gate_stall_fallback("the gatekeeper module did not load (PyYAML missing, or not installed)")
+    if not root:
+        return gate_stall_fallback(f"{Path.cwd()} is no git checkout, so there is no policy to read")
     try:  # the policy as the gatekeeper reads it: gatekeeper.md's `## Policy`, else loop.md's `## Settings`
         return float(gk.timeouts(gk.tree_policy(Path(root)))["run"])
-    except (
-        gk.Refused
-    ):  # no settings block (a bullet-form loop.md) or a malformed one: the default stands
-        return None
+    except gk.Refused as e:  # no settings block (a bullet-form loop.md) or a malformed one: the default stands
+        return gate_stall_fallback(f"the policy was refused: {e}")
+
+
+_STALL_SAID: set[str] = set()
+
+
+def gate_stall_fallback(why: str) -> None:
+    """None, after saying once on stderr (stdout and the machine output stay as they were) that a gate run's stall
+    limit fell back to ``WAIT_FOR_STALL`` and why: a silent fallback killed quiet gate steps at 300 s (#3208)."""
+    if why not in _STALL_SAID:
+        _STALL_SAID.add(why)
+        print(
+            f"wait-for: gate run's stall limit falls back to {WAIT_FOR_STALL:.0f}s: {why}"
+            " (pass --stall <seconds> to set it)",
+            file=sys.stderr,
+        )
+    return None
 
 
 def wait_for(
