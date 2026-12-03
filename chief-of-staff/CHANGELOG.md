@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.47 - 2026-12-03
+
+- `hosts.owner_requested_except` (repo -> hosts) in `cos-values.yml` lets a setup say a host in `hosts.owner_requested_only` needs no per-start owner ask for one repo (a standing owner rule); `start_gate.py` honours it and `cos_values.py check` refuses an entry whose host is not in `owner_requested_only` or not in the repo's `hosts.table` row (#2699).
+- `cos_values.py`: `direct_idle_minutes` now defaults to `240` (was `10`) so the direct-idle wakeup means a direct thread looks abandoned (#3580).
+
 ## 0.36.46 - 2026-12-03
 
 - No changes in this package; bumped in lockstep.

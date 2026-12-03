@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.47 - 2026-12-03
+
+- `supervise`: `direct-idle` now defaults to 240 minutes (was 10) and its alert says the direct session looks abandoned, so an owner back-and-forth with gaps under the threshold wakes the coordinator zero times; `approved-spec` alerts are unchanged (#3580).
+
 ## 0.36.46 - 2026-12-03
 
 - omnigent-agents: the cloud-session section now says a lead needs its target repo attached with push access, and that the proxy refuses commit-status and `check-runs` writes on every repo, so gate state goes in a PR comment or pushed ref (#2935).
