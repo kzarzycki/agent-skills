@@ -546,3 +546,93 @@ def test_an_unpriced_model_in_a_sessions_usage_shows_a_dash_not_zero() -> None:
     models = telemetry.models_of(rows)
     assert [(m["model"], m["cost_usd"]) for m in models] == [("model-g", None)]
     assert telemetry.model_cells(models[0])[2] == "-"
+
+
+def test_split_and_trees_keep_uncached_and_cache_read_tokens_separate() -> None:
+    rows = [
+        called(
+            "a",
+            "tool-x",
+            2,
+            usage={
+                "cost_usd": 4.0,
+                "input_tokens": 1_000_000,
+                "output_tokens": 500_000,
+                "cache_read_input_tokens": 20_000_000,
+            },
+            title="lead a",
+        ),
+        called(
+            "b",
+            "tool-x",
+            1,
+            usage={"cost_usd": 1.0, "cache_read_input_tokens": 5_000_000},
+            title="worker b",
+        ),
+        called("c", None, usage={"cost_usd": 2.0}, title="lead c"),
+    ]
+    r = telemetry.build(None, db(sessions=rows), None, 7, NOW, None, "tool-x", None)
+    yes = r["split"]["sides"]["called tool-x"]
+    no = r["split"]["sides"]["never called tool-x"]
+    assert yes["tokens"] == 1_500_000
+    assert yes["cache_read_tokens"] == 25_000_000
+    assert no["tokens"] is None and no["cache_read_tokens"] is None
+    by_id = {t["id"]: t for t in r["trees"]}
+    assert by_id["a"]["tokens"] == 1_500_000 and by_id["a"]["cache_read_tokens"] == 20_000_000
+    assert by_id["b"]["tokens"] == 0 and by_id["b"]["cache_read_tokens"] == 5_000_000
+    out = telemetry.text(r)
+    assert "uncached tok | cache read" in out
+    assert "1.5M | 25.0M" in out
+    assert "no tokens recorded | -" in out
+    page = telemetry.page(r)
+    assert "<th>uncached tok</th><th>cache read</th>" in page
+    assert "<td>1.5M</td><td>25.0M</td>" in page
+
+
+def test_any_unpriced_harness_lists_distinct_uncached_and_cache_read_tokens() -> None:
+    rows = [
+        session(
+            "u-cloud",
+            "u-cloud",
+            agent="agy-cloud",
+            usage={
+                "cost_usd": 0,
+                "input_tokens": 1_200_000,
+                "output_tokens": 300_000,
+                "cache_read_input_tokens": 19_500_000,
+            },
+        ),
+        session(
+            "u-ui",
+            "u-ui",
+            agent="antigravity-native-ui",
+            usage={"cost_usd": None, "cache_read_input_tokens": 4_000},
+        ),
+        session(
+            "priced",
+            "priced",
+            agent="agy-cloud",
+            usage={
+                "cost_usd": 1.25,
+                "input_tokens": 500,
+                "output_tokens": 100,
+                "cache_read_input_tokens": 9_000,
+            },
+        ),
+    ]
+    r = telemetry.build(None, db(sessions=rows), None, 7, NOW)
+    notes = {u["id"]: u["note"] for u in r["unpriced"]}
+    assert notes == {
+        "u-cloud": "1,500,000 uncached + 19,500,000 cache read tokens, no price",
+        "u-ui": "0 uncached + 4,000 cache read tokens, no price",
+    }
+    for rendered in (telemetry.text(r), telemetry.page(r)):
+        assert "1,500,000 uncached + 19,500,000 cache read tokens, no price" in rendered
+        assert "0 uncached + 4,000 cache read tokens, no price" in rendered
+        assert "priced" not in rendered.split("Tokens with no price", 1)[1]
+
+
+def test_skill_md_does_not_claim_claude_harnesses_record_no_tokens() -> None:
+    skill = (Path(telemetry.__file__).parent.parent / "SKILL.md").read_text()
+    assert "Claude harnesses record cost but no tokens" not in skill
+    assert "uncached" in skill and "cache-read" in skill
