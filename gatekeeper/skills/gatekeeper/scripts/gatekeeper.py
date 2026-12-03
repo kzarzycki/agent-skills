@@ -4295,8 +4295,10 @@ def over_cap(pull: dict[str, Any], number: int, loop: str | None) -> str | None:
     )
 
 
-# a blocker or major's sibling the verifier didn't run (the verifier role, Siblings): `Sibling: <case>: not run`
-UNRUN_SIBLING = re.compile(r"^Siblings?:(?:.*:)?\s*[`*_]*not run\b[^:]*$", re.IGNORECASE)
+# a blocker or major's sibling the verifier didn't run (the verifier role, Siblings): `Sibling: <case>: not run`, optionally `: <reason>`
+UNRUN_SIBLING = re.compile(
+    r"^Siblings?:(?:.*:)?\s*[`*_]*not run(?![-\w])(?::?[^:]*)$", re.IGNORECASE
+)
 
 
 def check_siblings(report: Path, found: list[tuple[str, ...]], lines: list[str]) -> None:
