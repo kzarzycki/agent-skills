@@ -30,7 +30,9 @@ credentials. A source that does not answer leaves its sections out, and the repo
 lists each one with why. A section the server cut at `--max-sessions` comes back in `truncated`
 and prints under "Truncated by the server" as a gap, never as zeros: raise the cap or narrow
 `--days`. Tokens and per-model numbers are each session's lifetime totals for the sessions the
-server returned; Claude harnesses record cost but no tokens. A tree's cost is the API's subtree
+server returned; harnesses report uncached (`input_tokens + output_tokens`) and cache-read
+(`cache_read_input_tokens`) tokens separately where recorded, and sessions without token counts
+show `no tokens recorded`. A tree's cost is the API's subtree
 sum, and the API lists only unarchived top-level sessions, so an archived tree is missing.
 `SUBSCRIPTION_AMPLIFICATION` is computed from each session's `subscribes_to` among the returned
 sessions, and `SIDEBAR_NOISE` from `sidebar.from_scheduled_tasks`. `--days` is 1 to 90, the longest
@@ -42,8 +44,8 @@ The setup, not the pack, names what to compare: `--split-tool <tool name>` puts 
 that tool at least once against those that never did; `--split-label <key>` does the same by a launch
 label key (and by each value when there are several). `--values FILE` takes the same two keys
 (`split_tool`, `split_label`) from a JSON file the setup passes. Each side, and each role on it (lead,
-worker, verifier, from the `omni.role` label or a word of the title), shows sessions, cost, tokens
-where recorded, turns, wall time, tool calls and the share of calls that went to the split's tool.
+worker, verifier, from the `omni.role` label or a word of the title), shows sessions, cost,
+uncached and cache-read tokens where recorded, turns, wall time, tool calls and the share of calls that went to the split's tool.
 One call of a tool that runs code can do the work of several direct calls, so raw call counts are not
 comparable across sides. Needs the telemetry call: without it the split is left out.
 
@@ -54,8 +56,8 @@ the server recorded) and, under each, the usage its `codex` or `agy` children po
 back from `GET /v1/usage` `sessions[].child_usage[]`, which `cloud_verifier.py` fills by posting to
 `POST /v1/sessions/{id}/child-usage` where the deployment sets `OMNIGENT_SERVER_URL`. The server adds
 child usage into neither cost nor models, and the report does not either, so nothing is counted
-twice: the table shows it beside its parent. A Gemini (`antigravity-native`) session with tokens and
-no cost is listed under "Tokens with no price" instead of showing a bare $0.
+twice: the table shows it beside its parent. Any session with recorded tokens (uncached or
+cache-read) and no cost is listed under "Tokens with no price" instead of showing a bare $0.
 
 ## Flags
 
