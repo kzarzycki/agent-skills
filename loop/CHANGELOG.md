@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.38 - 2026-12-03
+
+- `cloud_verifier.py verify --no-post` prints the report and the pass's JSON line and posts no PR comment, for a proof run of the verifier itself, so a smoke run leaves no verdict-like comment (#3067).
+
 ## 0.36.37 - 2026-12-03
 
 - No changes in this package; bumped in lockstep.
