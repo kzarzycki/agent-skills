@@ -421,7 +421,7 @@ def checkout(tmp_path, monkeypatch):
     monkeypatch.setattr(cv, "ensure_codex", lambda: None)
     monkeypatch.setattr(cv, "codex_exec", codex)
     brief = tmp_path / "brief.md"
-    brief.write_text("Review PR #7.\n- Report: tmp/loop/pr7-v1.md\n")
+    brief.write_text("Review PR #7.\n- Budget: 40 tool calls\n- Report: tmp/loop/pr7-v1.md\n")
     return work, head, brief, posted, seen
 
 
@@ -462,7 +462,7 @@ def test_a_pass_leaves_no_cloud_verifier_scratch_folder_behind(
 
 def test_the_final_message_is_the_report_when_the_brief_names_no_file(checkout) -> None:
     _, _, brief, posted, seen = checkout
-    brief.write_text("Review PR #7.\n")
+    brief.write_text("Review PR #7.\n- Budget: 40 tool calls\n")
     assert cv.verify(7, brief, None, None) == 0
     assert posted == [cv.folded_report("final\nSATISFIED: yes\n")]
     assert "-m" not in seen["cmd"]  # no model or effort named: the host's Codex config decides
@@ -920,7 +920,7 @@ def route_1b(tmp_path, monkeypatch):
         ),
     )
     brief = tmp_path / "brief.md"
-    brief.write_text(f"Review.\n- Report: {tmp_path}/out/pr1-v1.md\n")
+    brief.write_text(f"Review.\n- Budget: 40 tool calls\n- Report: {tmp_path}/out/pr1-v1.md\n")
     return token, brief, tmp_path / "out" / "pr1-v1.md"
 
 
@@ -1048,7 +1048,7 @@ def test_a_report_that_cannot_be_cleared_stops_the_pass_before_the_turn(
     assert "turn/addUserMessage" not in fake.seen and not out.exists()
 
 
-ANSWERED_BRIEF = "Review PR #7.\n- Report: tmp/loop/pr7-v1.md\n\nPriorities:\n## Answer to your question\nlogs: tmp/loop/a.log\n"
+ANSWERED_BRIEF = "Review PR #7.\n- Budget: 40 tool calls\n- Report: tmp/loop/pr7-v1.md\n\nPriorities:\n## Answer to your question\nlogs: tmp/loop/a.log\n"
 
 
 def test_a_second_question_without_a_new_in_the_answer_line_is_refused(checkout, capsys) -> None:
@@ -1068,7 +1068,7 @@ def test_a_second_question_with_the_line_and_a_first_question_are_passed_on(chec
     assert cv.verify(7, brief, None, None) == 3
     assert posted == [cv.fold("## Verifier question", asked.strip().splitlines()[0], asked)]
     posted.clear()
-    brief.write_text("Review PR #7.\n- Report: tmp/loop/pr7-v1.md\n")  # no answer yet
+    brief.write_text("Review PR #7.\n- Budget: 40 tool calls\n- Report: tmp/loop/pr7-v1.md\n")  # no answer yet
     seen.update(question="Run all of it.\n")
     assert cv.verify(7, brief, None, None) == 3
     assert posted == [cv.fold("## Verifier question", "Run all of it.", "Run all of it.\n")]
