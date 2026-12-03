@@ -675,7 +675,8 @@ such as a required review or a code owner, belongs in branch protection or `CODE
 which the loop obeys and never overrides.
 
 A project's own batching merge queue and the settings that fed it, a verdict carried by a glob list and a repo with no CI
-are gone (#654): a gatekeeper.md that still sets one of those keys is refused, naming the key. `land` merges on the
+are gone (#654): `check setup` refuses a working-tree gatekeeper.md that still sets one of those keys, naming
+the key, and every other read of the base's copy drops it with one `ignored:` line (#3428). `land` merges on the
 verdict with no gate step (Merge model), so a queue of its own and a `local-ci` pass on the head add nothing.
 
 A verdict, and the owner's go, recorded on head H stay valid for a new head H' that only takes the base in with no hand edit,
