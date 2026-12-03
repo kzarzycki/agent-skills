@@ -413,7 +413,9 @@ def test_check_build_before_the_pr_judges_the_issue(
             if changed[0] is None:
                 raise subprocess.CalledProcessError(128, ["git", *args])
             return "".join(f"{path}\0" for path in changed[0].split())
-        return ("origin/main" if args[-1] == "origin/HEAD" else branch[0]) + "\n"
+        if args[:2] == ("ls-remote", "--symref"):
+            return "ref: refs/heads/main\tHEAD\n"
+        return branch[0] + "\n"
 
     monkeypatch.setattr(approvals, "git", git)
 
@@ -7246,7 +7248,11 @@ def test_check_build_before_the_pr_judges_the_files_the_branch_changed(
             if changed[0] is None:
                 raise subprocess.CalledProcessError(128, ["git", *args])
             return "".join(f"{path}\0" for path in changed[0].split())
-        return "origin/main\n" if args[-1] == "origin/HEAD" else "loop/1-fix\n"
+        return (
+            "ref: refs/heads/main\tHEAD\n"
+            if args[:2] == ("ls-remote", "--symref")
+            else "loop/1-fix\n"
+        )
 
     monkeypatch.setattr(approvals, "project", lambda: (TRACKER, AUTO))
     monkeypatch.setattr(approvals, "one_repo", lambda: None)

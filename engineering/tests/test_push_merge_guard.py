@@ -86,3 +86,23 @@ def test_a_push_that_is_no_merge_passes(tmp_path):
     assert (
         guard.verdict({"cwd": str(repo), "tool_input": {"command": "git push origin pr"}})[0] == 0
     )
+
+
+def test_the_base_is_the_branch_origin_names_over_a_stale_origin_head(stale_head):
+    """A clone's recorded origin/HEAD says main, origin says trunk: a clean merge of trunk is refused (#3197)."""
+    repo = stale_head.repo
+    (repo / "docs" / "agents" / "loop.md").write_text("Cloud worker: claude\n")
+    stale_head.git(repo, "switch", "-qc", "pr", "origin/main")
+    (repo / "mine.txt").write_text("pr\n")
+    stale_head.git(repo, "add", "-A")
+    stale_head.git(repo, "commit", "-qm", "pr")
+    stale_head.git(repo, "merge", "-q", "--no-edit", "origin/trunk")
+    assert guard.base_ref(repo) == "origin/trunk"
+    got = guard.verdict(
+        {"tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": "git push origin pr"}}
+    )
+    assert got[0] == 2
+    stale_head.cut()  # origin unreachable: the recorded one answers, whichever branch it names
+    assert guard.base_ref(repo) == "origin/main"
+    stale_head.git(repo, "remote", "set-head", "origin", "trunk")
+    assert guard.base_ref(repo) == "origin/trunk"

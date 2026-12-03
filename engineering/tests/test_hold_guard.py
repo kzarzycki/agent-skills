@@ -1,6 +1,7 @@
 """The engineering pack's PreToolUse hook refuses a push to a held PR's branch and a PR created for a held issue,
 and allows both once the `loop:hold` label is off (#2998). A fake `gh` on PATH answers from a JSON state file."""
 
+import importlib.util
 import json
 import os
 import stat
@@ -183,3 +184,25 @@ def test_git_pre_push_hook_refuses_a_held_branch_for_an_agent_with_no_claude_hoo
     assert done.returncode == 1 and "loop:hold" in done.stderr
     set_state({"5": []}, pulls=[])
     assert run().returncode == 0
+
+
+def test_the_commits_judged_before_a_pr_are_those_since_the_branch_origin_names(
+    stale_head, monkeypatch
+):
+    """A stale origin/HEAD (main) would read trunk's own commits as the branch's, holding it for trunk's issue (#3197)."""
+    spec = importlib.util.spec_from_file_location("hold_guard", SCRIPT)
+    guard = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(guard)
+    repo, seed = stale_head.repo, stale_head.origin.parent / "seed"
+    stale_head.git(
+        seed, "commit", "--allow-empty", "-qm", "Landed\n\nCloses #9"
+    )  # trunk's own, already merged
+    stale_head.git(seed, "push", "-q", str(stale_head.origin), "trunk")
+    stale_head.git(repo, "fetch", "-q", "origin")
+    stale_head.git(repo, "switch", "-qc", "claude/work", "origin/trunk")
+    stale_head.git(repo, "commit", "--allow-empty", "-qm", "Build it\n\nCloses #5")
+    monkeypatch.setattr(guard, "api", lambda cwd, *args: [])
+    asked = []
+    monkeypatch.setattr(guard, "held", lambda cwd, repo, number: asked.append(number) or "")
+    assert guard.branch_held(repo, "acme/widgets", "claude/work") == ""
+    assert asked == [5]

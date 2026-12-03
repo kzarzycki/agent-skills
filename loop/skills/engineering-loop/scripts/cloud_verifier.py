@@ -124,6 +124,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _installed import installed
 
 sys.path.insert(0, str(installed("gatekeeper")))
+import events
 import verifier_pass
 from folding import fold
 
@@ -504,14 +505,15 @@ LOOP_MD = "docs/agents/loop.md"
 
 
 def base_ref(base: str | None = None) -> str | None:
-    """The base branch's ref in this checkout: `base` when given, else origin's HEAD, else origin/main, else main;
-    None when none exists (an explicit `base` that does not exist is refused)."""
+    """The base branch's ref in this checkout: `base` when given, else origin's default branch (gatekeeper's
+    events.default_branch: what origin says now, else the clone's recorded HEAD), else origin/main, else main; None
+    when none exists (an explicit `base` that does not exist is refused)."""
     if base:
         if run("git", "rev-parse", "--verify", "-q", base, check=False).returncode:
             raise Refused(f"no base branch {base} in this checkout")
         return base
-    head = run("git", "symbolic-ref", "-q", "refs/remotes/origin/HEAD", check=False).stdout.strip()
-    for ref in (head.removeprefix("refs/remotes/"), "origin/main", "main"):
+    default = events.default_branch(None)
+    for ref in (f"origin/{default}" if default else "", "origin/main", "main"):
         if ref and run("git", "rev-parse", "--verify", "-q", ref, check=False).returncode == 0:
             return ref
     return None
