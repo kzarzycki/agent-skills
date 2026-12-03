@@ -8834,12 +8834,18 @@ def gate_stall(log: Path, run: str | None) -> float | None:
     gk = _load_gatekeeper()
     root = checkout_root(str(Path.cwd()))
     if not gk:
-        return gate_stall_fallback("the gatekeeper module did not load (PyYAML missing, or not installed)")
+        return gate_stall_fallback(
+            "the gatekeeper module did not load (PyYAML missing, or not installed)"
+        )
     if not root:
-        return gate_stall_fallback(f"{Path.cwd()} is no git checkout, so there is no policy to read")
+        return gate_stall_fallback(
+            f"{Path.cwd()} is no git checkout, so there is no policy to read"
+        )
     try:  # the policy as the gatekeeper reads it: gatekeeper.md's `## Policy`, else loop.md's `## Settings`
         return float(gk.timeouts(gk.tree_policy(Path(root)))["run"])
-    except gk.Refused as e:  # no settings block (a bullet-form loop.md) or a malformed one: the default stands
+    except (
+        gk.Refused
+    ) as e:  # no settings block (a bullet-form loop.md) or a malformed one: the default stands
         return gate_stall_fallback(f"the policy was refused: {e}")
 
 
@@ -8856,7 +8862,6 @@ def gate_stall_fallback(why: str) -> None:
             " (pass --stall <seconds> to set it)",
             file=sys.stderr,
         )
-    return None
 
 
 def wait_for(
