@@ -242,3 +242,82 @@ def test_a_phone_only_take_records(tmp_path: Path) -> None:
         pytest.skip("Playwright's Chromium is not installed")
     assert run.returncode == 0, run.stderr
     assert float(probe(out, "format=duration")) > 2.0
+
+
+def test_cut_keeps_the_head_of_a_still_that_runs_to_the_end(tmp_path: Path) -> None:
+    src, out = tmp_path / "in.mp4", tmp_path / "out.mp4"
+    # 3 s moving, then a 12 s still to the end of the clip: freezedetect gives no freeze_end
+    graph = "testsrc=d=3:s=320x240:r=30[a];color=c=gray:d=12:s=320x240:r=30[b];[a][b]concat=n=2[v]"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-loglevel",
+            "error",
+            "-filter_complex",
+            graph,
+            "-map",
+            "[v]",
+            "-pix_fmt",
+            "yuv420p",
+            str(src),
+        ],
+        check=True,
+    )
+    removed = load_cut().cut(str(src), str(out), 8, 1.5)
+    assert removed == pytest.approx(10.5, abs=0.2)
+    assert float(probe(out, "format=duration")) == pytest.approx(4.5, abs=0.2)
+
+
+class _Resp:
+    def __init__(self, ok, body):
+        self.ok, self._body = ok, body
+
+    def json(self):
+        import json
+
+        return json.loads(self._body)
+
+
+def _api_recorder(resp):
+    rec = load_recorder()
+    r = object.__new__(rec.Recorder)
+    r.base = "http://app.test"
+    r.ctx = type("C", (), {"request": type("Q", (), {"get": lambda self, url: resp})()})()
+    return r
+
+
+def test_api_returns_empty_on_a_200_that_is_not_json() -> None:
+    assert _api_recorder(_Resp(True, "<!doctype html><html></html>")).api("/api/typo") == {}
+    assert _api_recorder(_Resp(False, "{}")).api("/api/x") == {}
+    assert _api_recorder(_Resp(True, '{"a": 1}')).api("/api/x") == {"a": 1}
+
+
+def test_copy_auth_writes_a_file_only_the_owner_can_read(tmp_path: Path, monkeypatch) -> None:
+    rec = load_recorder()
+
+    class Browser:
+        def __init__(self):
+            state = {"cookies": [], "origins": []}
+            self.contexts = [type("X", (), {"storage_state": lambda self: state})()]
+
+        def new_browser_cdp_session(self):
+            return type("S", (), {"send": lambda self, m: {"userAgent": "UA"}})()
+
+    class PW:
+        chromium = type("Ch", (), {"connect_over_cdp": lambda self, cdp: Browser()})()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(rec, "sync_playwright", lambda: PW())
+    out = tmp_path / "auth.json"
+    old = os.umask(0)  # a permissive umask must not widen the file
+    try:
+        rec.copy_auth(str(out), "example.com", "http://cdp")
+    finally:
+        os.umask(old)
+    assert out.stat().st_mode & 0o777 == 0o600
