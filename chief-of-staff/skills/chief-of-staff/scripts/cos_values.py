@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["pyyaml"]
+# ///
 """The chief-of-staff setup's values file and the one loader every pack script uses.
 
 A setup (one chief of staff and its home folder) keeps its own settings in one YAML file,
