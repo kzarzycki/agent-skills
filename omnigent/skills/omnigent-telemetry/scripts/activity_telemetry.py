@@ -1107,9 +1107,94 @@ def aggregate_weighted_results(
         if non_unc >= bucket_w["unclassified.unknown"]:
             del bucket_w["unclassified.unknown"]
     total = sum(bucket_w.values())
-    out = [(b, w / total, tags[b]) for b, w in bucket_w.items()]
+    out = [
+        (b, w / total, tags[b])
+        for b, w in sorted(bucket_w.items(), key=lambda kv: (-kv[1], kv[0]))
+    ]
     packed = len(results) > 1 and len(bucket_w) > 1
     return (out, min_conf, packed)
+
+
+_SSH_VAL_OPTS = frozenset(
+    {
+        "-b",
+        "-c",
+        "-D",
+        "-E",
+        "-e",
+        "-F",
+        "-I",
+        "-i",
+        "-J",
+        "-L",
+        "-l",
+        "-m",
+        "-O",
+        "-o",
+        "-p",
+        "-Q",
+        "-R",
+        "-S",
+        "-W",
+        "-w",
+    }
+)
+
+
+def _extract_wrapped_shell(stmt: str) -> tuple[str, str] | None:
+    """Return ``(prefix, inner_command)`` for ``ssh`` or ``bash/sh/zsh -c`` wrappers."""
+    s = stmt.strip()
+    if not s or s.startswith("#"):
+        return None
+    try:
+        tokens = shlex.split(s)
+    except ValueError:
+        tokens = s.split()
+    if not tokens:
+        return None
+    cmd = Path(tokens[0]).name
+    rest = tokens[1:]
+    if cmd == "ssh":
+        si = 0
+        while si < len(rest):
+            tok = rest[si]
+            if tok == "--":
+                si += 1
+                break
+            if tok in _SSH_VAL_OPTS and si + 1 < len(rest):
+                si += 2
+            elif tok.startswith("-"):
+                si += 1
+            else:
+                break
+        if si + 1 < len(rest):
+            return ("ssh", " ".join(rest[si + 1 :]))
+        return None
+    if cmd in ("bash", "sh", "zsh") and ("-c" in rest or "-lc" in rest):
+        ci = rest.index("-c") if "-c" in rest else rest.index("-lc")
+        if ci + 1 < len(rest):
+            return (cmd, rest[ci + 1])
+    return None
+
+
+def _collect_shell_stmt_results(
+    cmd_str: str, role: str, *, _depth: int = 0
+) -> list[tuple[str, str, float]]:
+    stmts = split_shell_statements_with_heredocs(cmd_str)
+    results: list[tuple[str, str, float]] = []
+    for st, hbody in stmts:
+        if _depth < 4 and not hbody:
+            wrapped = _extract_wrapped_shell(st)
+            if wrapped is not None:
+                prefix, inner = wrapped
+                sub_results = _collect_shell_stmt_results(inner, role, _depth=_depth + 1)
+                if sub_results:
+                    results.extend((b, f"{prefix}:{tag}", conf) for b, tag, conf in sub_results)
+                    continue
+        res = classify_single_shell_stmt(st, hbody, role)
+        if res is not None:
+            results.append(res)
+    return results
 
 
 def _is_detached_test_poll(cmd_str: str) -> bool:
@@ -1141,12 +1226,7 @@ def classify_shell_command(
 ) -> tuple[list[tuple[str, float, str]], float, bool]:
     if _is_detached_test_poll(cmd_str):
         return ([("testing.unit", 1.0, "shell:detached-test-wait")], 0.92, False)
-    stmts = split_shell_statements_with_heredocs(cmd_str)
-    results: list[tuple[str, str, float]] = []
-    for st, hbody in stmts:
-        res = classify_single_shell_stmt(st, hbody, role)
-        if res is not None:
-            results.append(res)
+    results = _collect_shell_stmt_results(cmd_str, role)
     return aggregate_weighted_results(results)
 
 

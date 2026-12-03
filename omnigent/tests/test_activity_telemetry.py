@@ -156,6 +156,16 @@ def test_compound_shell_dominance_weights_heavy_tests_above_featherweight_checks
     # pytest (10.0) must dominate git status (0.5) + rev-parse (0.5) + tail (0.5)
     assert by_b["testing.unit"] > 0.85
 
+    # Compound ssh remote script preserves full weighted classification and dominance
+    ssh_buckets, _ssh_conf, ssh_packed = activity.classify_shell_command(
+        "ssh runner 'cat README.md; pytest -q'", "worker"
+    )
+    assert ssh_packed is True
+    ssh_by_b = {b: w for b, w, _ in ssh_buckets}
+    assert ssh_buckets[0][0] == "testing.unit"
+    assert ssh_by_b["testing.unit"] == pytest.approx(10.0 / 11.5, abs=1e-4)
+    assert ssh_by_b["exploring.read"] == pytest.approx(1.5 / 11.5, abs=1e-4)
+
 
 def test_multiline_continuations_and_heredocs_stay_intact() -> None:
     cmd = (
