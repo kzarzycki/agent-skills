@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.44 - 2026-12-03
+
+- The hygiene scan's `restate` check now reads every Markdown file of a skill (role files such as `roles/pm.md` included, not only `SKILL.md`) and scans the `AGENTS.md` and `CLAUDE.md` in each `managers` entry's board folder, so a manager node file that copies a role sentence is reported (#2701).
+
 ## 0.36.43 - 2026-12-03
 
 - No changes in this package; bumped in lockstep.
