@@ -297,7 +297,7 @@ jobs:
         run: mise run agent-sync --frozen
 
   # A red scheduled run opens, or adds to, the one `Nightly red since <sha>` issue listing the merges since the last green
-  # (#1386, SKILL.md Nightly): a lead bisects from it and lands a fix or a revert as a PR, never an auto-revert. The
+  # (#1386, engineering-loop's references/check-rules.md, Nightly): a lead bisects from it and lands a fix or a revert as a PR, never an auto-revert. The
   # supervisor reads that issue as an `act` event the day it opens. `issues: write` is this job's alone.
   nightly-red:
     needs: [qualify, acceptance, agent-sync-frozen]

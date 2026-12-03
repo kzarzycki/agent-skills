@@ -37,7 +37,7 @@ Workers run in an environment that holds one secret, so their compute leaves the
 machines: a ChatGPT access token for the verifier, which lasts up to 10 days and carries no
 refresh token, so a session can run Codex but cannot renew or replace the login. The verifier
 of a cloud worker's PR runs in that worker's kept session, on its checkout and build
-(SKILL.md, Verifier in the worker's VM). Before starting a worker, run
+(engineering-loop's references/cloud-worker.md, Verifier in the worker's VM). Before starting a worker, run
 `loop/skills/engineering-loop/scripts/cloud_verifier.py seed`: it renews the stored
 seed login when under 5 days are left, or uses the host's own Codex login (read only, never
 refreshed or written) when its access token has at least a day left (`--host-min-days`),

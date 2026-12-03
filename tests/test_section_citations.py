@@ -1,4 +1,9 @@
-"""Every "<file>, <Section>" or "<file> § <Section>" citation of engineering-loop's files names a real section."""
+"""Every "<file>, <Section>" or "<file> § <Section>" citation of engineering-loop's files names a real section.
+
+It reads the repo's tracked text: code, docs/agents, the CI workflows. A bare "SKILL.md" outside loop/ means the
+citing skill's own SKILL.md where that holds the section, else engineering-loop's; "engineering-loop, <Section>"
+means engineering-loop's SKILL.md.
+"""
 
 from __future__ import annotations
 
@@ -12,7 +17,7 @@ FILES = {path.relative_to(SKILL).as_posix(): path for path in SKILL.rglob("*.md"
 # A section is a heading, or the bold phrase that opens a paragraph or list item.
 ANCHOR = re.compile(r"^(?:#{1,6} +(.+)| *(?:(?:-|\d+\.) +)?\*\*(.+?)\*\*)", re.MULTILINE)
 CITATION = re.compile(
-    r"(?<![\w./-])((?:references/)?[\w-]+\.md)`?(?:,| §)(?:\s|#(?=\s))*[*_]?(?=[A-Z])"
+    r"(?<![\w./-])((?:references/)?[\w-]+\.md|engineering-loop(?=,))`?(?:,| §)(?:\s|#(?=\s))*[*_]?(?=[A-Z])"
 )
 
 
@@ -29,12 +34,25 @@ def sources() -> list[Path]:
     return [
         REPOSITORY / name
         for name in names.splitlines()
-        if name.endswith((".md", ".py", ".sh"))
-        and not name.startswith(".")
+        if (
+            name.endswith((".md", ".py", ".sh"))
+            and not name.startswith(".")
+            or name.startswith(".github/workflows/")
+        )
         and "changelog" not in name.lower()
         and "/tests/" not in f"/{name}"
         and not (REPOSITORY / name).is_symlink()
     ]
+
+
+def own_skill(name: str) -> list[str]:
+    """The anchors of the SKILL.md of the skill that `name` sits in, when it sits in one."""
+    parts = name.split("/")
+    if len(parts) > 3 and parts[1] == "skills":
+        own = REPOSITORY.joinpath(*parts[:3], "SKILL.md")
+        if own.is_file() and own.parent != SKILL:
+            return anchors(own)
+    return []
 
 
 def broken() -> list[str]:
@@ -44,23 +62,37 @@ def broken() -> list[str]:
         name = source.relative_to(REPOSITORY).as_posix()
         text = source.read_text(errors="ignore")
         for match in CITATION.finditer(text):
-            target = match[1]
+            target = "SKILL.md" if match[1] == "engineering-loop" else match[1]
             if target not in known or (
                 target == "coding-standards.md" and not name.startswith("loop/")
             ):
                 continue
-            # Other skills have their own SKILL.md: outside loop/ it counts only when named.
             before = text[max(0, match.start() - 80) : match.start()]
-            if target == "SKILL.md" and not (
-                name.startswith("loop/") or "engineering-loop" in before
-            ):
-                continue
             cited = plain(text[match.end() : match.end() + 160])
             if before.rstrip().endswith(("omnigent-agents'", "orchestrating-agents'")):
                 continue
             # The whole anchor, or its opening words up to the citation's punctuation (R6, Owner steps park).
             short = re.split(r"[,;:.()]", cited)[0]
-            if not any(cited.startswith(a) or a.startswith(short) for a in known[target]):
+
+            def holds(found: list[str]) -> bool:
+                return any(cited.startswith(a) or a.startswith(short) for a in found)
+
+            # A section that moved out of the cited file, whose name starts with one that stayed ("Verifier in the
+            # worker's VM" against "Verifier"), is the moved one.
+            def match_len(found: list[str]) -> int:
+                return max((len(a) for a in found if cited.startswith(a)), default=0)
+
+            elsewhere = [a for other, found in known.items() if other != target for a in found]
+
+            # Another skill's bare SKILL.md is its own where it holds the section.
+            if (
+                target == "SKILL.md"
+                and match[1] == "SKILL.md"
+                and not (name.startswith("loop/") or "engineering-loop" in before)
+                and holds(own_skill(name))
+            ):
+                continue
+            if not holds(known[target]) or match_len(elsewhere) > match_len(known[target]):
                 line = text.count("\n", 0, match.start()) + 1
                 found.append(f"{name}:{line}: {target}, {cited[:60]}")
     return found
