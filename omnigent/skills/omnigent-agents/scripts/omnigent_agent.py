@@ -6108,7 +6108,7 @@ def cloud_places(og: Omnigent, host: str, workspace: Path | None, far: bool) -> 
 
 
 def pick_cloud_host(
-    og: Omnigent, workspace: Path | None, harness: str = CLOUD_HARNESS
+    og: Omnigent, workspace: Path | None, harness: str = CLOUD_HARNESS, explicit_env: bool = False
 ) -> tuple[str, Path] | None:
     """The host and workspace a cloud child started with no ``--host`` goes to (#838): the online
     host configuring ``harness`` (default ``CLOUD_HARNESS``) with the most ``memory_available_mb``
@@ -6116,7 +6116,8 @@ def pick_cloud_host(
     memory on its host. When this host offers no cloud harness or says nothing of it (#1693), a
     far host is tried with ``workspace`` and then with each launch dir ``far_launch_dirs`` finds
     there, since the launcher's own path (``/Users/<me>/<repo>``, a gate's temporary dir) is
-    seldom on the bridge host. A host that fails or can't be verified is skipped with the reason
+    seldom on the bridge host. With ``explicit_env`` (``--cloud-env`` names the environment, #3500)
+    the workspace's pin is not needed, so ``check_far_workspace`` is skipped. A host that fails or can't be verified is skipped with the reason
     printed. None, so the start stays here, when none qualifies or the hosts call fails, but a
     ``Fail`` naming each reason when this host is known to offer no cloud harness, since a start
     here would only be the server's 412. The choice is printed."""
@@ -6135,7 +6136,7 @@ def pick_cloud_host(
             continue
         for place in cloud_places(og, host, workspace, mapped and host != og.host_id):
             try:
-                if host != og.host_id and harness == CLOUD_HARNESS:
+                if host != og.host_id and harness == CLOUD_HARNESS and not explicit_env:
                     check_far_workspace(og, host, row, place)
             except Fail as e:
                 why.append(f"host {name}: {e}")
@@ -6155,11 +6156,16 @@ def pick_cloud_host(
 
 
 def refuse_unfit_cloud_host(
-    og: Omnigent, host_id: str, workspace: Path, harness: str = CLOUD_HARNESS
+    og: Omnigent,
+    host_id: str,
+    workspace: Path,
+    harness: str = CLOUD_HARNESS,
+    explicit_env: bool = False,
 ) -> None:
     """Before a cloud session is created on host ``host_id`` (#838): refuse a host whose configured
     harnesses lack ``harness``, and for ``CLOUD_HARNESS`` on another host than this one a workspace
-    that fails ``check_far_workspace``. What can't be verified is refused too, saying how to go on."""
+    that fails ``check_far_workspace``, unless ``explicit_env`` (``--cloud-env`` names the environment,
+    so the workspace needs no pin, #3500). What can't be verified is refused too, saying how to go on."""
     row = next((h for h in og.call("GET", "/v1/hosts")["hosts"] if h["host_id"] == host_id), {})
     host = str(row.get("name") or host_id)
     if configures_cloud(row, harness) is False:
@@ -6168,7 +6174,7 @@ def refuse_unfit_cloud_host(
             f"host {host} configures no {harness} (it has: {', '.join(have) or 'none'}):"
             " pick another with --host"
         )
-    if host_id == og.host_id or harness != CLOUD_HARNESS:
+    if host_id == og.host_id or harness != CLOUD_HARNESS or explicit_env:
         return
     try:
         check_far_workspace(og, host_id, row, workspace)
@@ -16284,7 +16290,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             # --workspace, only then, so a launcher offering the harness keeps #838's behaviour; a
             # lead stays where it is until the server can move it (omnigent#539, #489)
             picked = (
-                pick_cloud_host(og, args.workspace or Path.cwd())
+                pick_cloud_host(og, args.workspace or Path.cwd(), explicit_env=bool(args.cloud_env))
                 if agent_harness == CLOUD_HARNESS
                 else pick_cloud_host(og, args.workspace or Path.cwd(), agent_harness)
             )
@@ -16470,7 +16476,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             and (agent_harness := og.harness(args.agent)) in CLOUD_HARNESSES
         ):
             if agent_harness == CLOUD_HARNESS:
-                refuse_unfit_cloud_host(og, host, workspace)
+                refuse_unfit_cloud_host(og, host, workspace, explicit_env=bool(args.cloud_env))
             else:
                 refuse_unfit_cloud_host(og, host, workspace, agent_harness)
         if remote and args.agent not in AGENTS and og.harness(args.agent) == CLOUD_HARNESS:
