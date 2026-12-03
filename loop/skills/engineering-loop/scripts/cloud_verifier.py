@@ -63,7 +63,7 @@ checkout, the cleanliness checks); `review`, the CLI run; `post`, the comment's 
 comment (`Seconds: post unknown` until then; a failed edit is a warning on stderr, the comment stays as posted and the
 exit code is unchanged). A phase that did not run prints `unknown`, never 0, and so does a `start` whose
 `--requested` is later than `verify`'s start, since the two clocks then disagree. A pass that ran the CLI but posted
-nothing (no report, a repeated question, a refused post) still prints its JSON line. `verify --no-post` is for a proof run of the verifier itself (a smoke brief that checks the harness receives the brief): it prints the report and the JSON line and posts no comment, so no `SATISFIED:` comment that looks like a verdict is left on the PR. The `thread` route records none: the
+nothing (no report, a repeated question, a refused post) still prints its JSON line. The `thread` route records none: the
 thread API reports no phase times. With `--harness claude` it runs
 `claude -p` on the brief instead, in permission mode `bypassPermissions` for the same reason, on the session's own
 Claude login (no install, no login step, no seeded variable), and keeps what it prints on stdout as the final
