@@ -189,6 +189,28 @@ def gates_line(head: str) -> str:
     return "- Gates: no recorded pass on the head: run `approvals.py gate-record <head>` and run the gate only if it names a missing record"
 
 
+def reviewed_path(path: Path, top: Path, root: Path | None = None) -> Path:
+    """The reviewed checkout's own copy of a pack file (#3429): the file at the same repo-relative path under `root` (default
+    `top`, the checkout under review), where it exists. The running script may sit in another checkout of the repo, at another
+    pack version, so its own copy is the fallback, used when the reviewed tree lacks the file or the path can't be placed
+    in a repo. With `root` given (a far verifier's worktree, not yet made here) the mapping is not checked for existence."""
+    try:
+        found = subprocess.run(
+            ["git", "-C", str(path.parent), "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        relative = path.relative_to(Path(found).resolve())
+    except (subprocess.CalledProcessError, OSError, ValueError):
+        try:
+            relative = path.relative_to(top.resolve())  # the script is in the reviewed tree already
+        except ValueError:
+            return path
+    mapped = (root or top) / relative
+    return mapped if root is not None or mapped.is_file() else path
+
+
 def brief(
     pr: int,
     priorities: Path | None,
@@ -249,13 +271,17 @@ def brief(
     )
     role = Path(__file__).resolve().parents[1] / "verifier.md"
     runner = Path(gatekeeper.__file__).resolve().with_name("acceptance.py")
+    top = gatekeeper.toplevel()
     loop_dir = far / "tmp" / "loop" if far else Path("tmp/loop")  # the verifier's tmp/loop/
     tree = loop_dir / f"pr{pr}-v{number}-tree"
     if far:
         if not far.is_absolute():
             raise gatekeeper.Refused(f"--far {far}: an absolute path on the verifier's host")
-        role = tree / role.relative_to(gatekeeper.toplevel())  # the worktree's own copy
-        runner = tree / runner.relative_to(gatekeeper.toplevel())
+        role = reviewed_path(role, top, tree)  # the worktree's own copy
+        runner = reviewed_path(runner, top, tree)
+    else:
+        role = reviewed_path(role, top)
+        runner = reviewed_path(runner, top)
     lines = [
         f"Review PR #{pr} as the verifier, pass {number}, following {os.path.relpath(role) if not far else role}.",
         f"- Base: {base}",
