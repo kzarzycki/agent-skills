@@ -2,7 +2,7 @@
 name: engineering-loop
 description: The engineering loop, run for every change that will land as a PR, however small - intent, a spec the owner reads, build, gates, proof, an independent verifier, triage, the pass cap and autonomous landing. Use from the owner's request onward, when working or verifying part of one, or when deciding whether a finding is worth fixing.
 metadata:
-  requires: "git gh uv"
+  requires: "gh>=2.99.0 uv"
 ---
 
 # Engineering loop

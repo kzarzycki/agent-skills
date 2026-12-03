@@ -188,7 +188,7 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
    instead of in a host worktree (references/cloud-worker.md, Verifier in the worker's VM), with the proof logs named in its
    brief and the priorities file already in that checkout (copied there like the logs). Where else it runs is SKILL.md, Where work runs.
    Once the body is written, run `uv run <gatekeeper>/scripts/approvals.py check ready <pr>` before you start the verifier: it checks the body's `## Evidence` section with the same code `check merge` runs, so a missing proof is yours to fix now, not after a pass spent on a PR `land` would refuse.
-    A verifier on a host starts on that pushed
+   A verifier on a host starts on that pushed
    head (SKILL.md, Independent verification) in a worktree of its own at that head,
    `git worktree add --detach <path> <head>`, listed in your notes, so you keep working in
    yours while it reviews and no commit of yours moves the head under review.
@@ -233,13 +233,13 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
    verifier, running at the same time, gets its own detached worktree the same way. A verifier
    may instead run on another host loop.md's `Placement: hosts:` line lists (SKILL.md, Where work runs), so its tests and
    mutation runs load that host: a top-level session there (omnigent-agents'
-    SKILL.md, Verifiers on another host) whose `--workspace` holds a clone of the repo, briefed by
+   SKILL.md, Verifiers on another host) whose `--workspace` holds a clone of the repo, briefed by
    `loop.py brief <pr> --far <that clone>`, which tells it to fetch the head and make its own
    worktree; the proof logs and the previous report go there with `start --file`, you make no
    worktree for it, `wait --verdict` copies its report to your `tmp/loop/`, and a check that
    host can't run comes back as a proof-run question as above.
    **Verifier route.** Which family and host verify, and what a refused route does: [references/verifier-routes.md](references/verifier-routes.md); read it before you start a verifier.
-    Triage every finding (SKILL.md) and hand the fixes to a worker,
+   Triage every finding (SKILL.md) and hand the fixes to a worker,
    or make them yourself (`worker.md`, Trail), and
    the fix round runs the PR's affected tests only (worker.md, Gates and push). A correctness finding's fix
    covers its class: each sibling the verifier lists under it (verifier.md, Siblings), triaged like
@@ -363,9 +363,9 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
      refuses a PR whose proof is missing: `land` itself marks each draft it names ready, before it
      waits for the lock, so the batch ahead of you takes it, and several PRs named in one `land`
      land in one batch. A push after it needs `gh pr ready --undo` first; a clean
-      catch-up (a rebase or a merge of the base with no hand edit) carries the verdict and the owner's
-      go; a resolved conflict or a new commit needs a verifier pass, and the go then carries only on
-      `Logic change: none` (SKILL.md, Approvals and proof), after which `land` runs again.
+     catch-up (a rebase or a merge of the base with no hand edit) carries the verdict and the owner's
+     go; a resolved conflict or a new commit needs a verifier pass, and the go then carries only on
+     `Logic change: none` (SKILL.md, Approvals and proof), after which `land` runs again.
    - Land every approved PR at once: start `land --wait` on each as soon as its proofs hold,
      never after another PR's merge. In the local queue whichever runs first takes the lock and
      lands every landable PR in one batch; the others wait for the lock and find their PR merged
