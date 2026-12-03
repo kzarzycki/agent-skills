@@ -170,11 +170,13 @@ jobs:
           mkdir -p .qualify
           python3 -c 'import json,os; print(json.dumps({"failed": os.environ["TESTS"].split()}))' > .qualify/dispatch.json
           uv run gatekeeper/skills/gatekeeper/scripts/approvals.py rerun-tests .qualify/dispatch.json --red "$GITHUB_SHA" --base origin/main
-      - if: github.event_name == 'schedule' && steps.tested.outputs.skip != 'true'
+      # A dispatch with no `tests` runs the full check as the nightly does (#3260), so a fix to a red nightly is provable on its branch;
+      # the map, durations and cache steps below stay schedule-only, so a branch's dispatch never saves its map as main's.
+      - if: (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.tests == '')) && steps.tested.outputs.skip != 'true'
         run: |
           mkdir -p .test-map
           git rev-parse HEAD > .test-map/sha
-      - if: github.event_name == 'schedule' && steps.tested.outputs.skip != 'true'
+      - if: (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.tests == '')) && steps.tested.outputs.skip != 'true'
         env:
           COVERAGE_FILE: .test-map/coverage
           # the tests it skips, which leave no coverage context (tools/test_map_plugin.py)
