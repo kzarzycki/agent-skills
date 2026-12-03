@@ -17,6 +17,7 @@ class Rig:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         self.code, self.err, self.raises, self.runs = 0, "", None, []
+        self.reason = "grant ends soon"
         self.alerts: list[tuple[str, str]] = []
         self.notes: list[tuple[object, str | None]] = []
         self.memo: dict = {}
@@ -27,7 +28,7 @@ class Rig:
         self.runs.append(cmd)
         if self.raises:
             raise self.raises
-        out = json.dumps({"state": "x", "reason": "grant ends soon", "access_expires_in": 1})
+        out = json.dumps({"state": "x", "reason": self.reason, "access_expires_in": 1})
         return subprocess.CompletedProcess(cmd, self.code, out, self.err)
 
     def watch(self, now: float) -> None:
@@ -64,6 +65,24 @@ def test_exit_one_and_two_alert_naming_the_login_command(rig: Rig, code: int, wo
     assert eid.startswith(f"login:{word}:")
     assert line.startswith("USER NEEDED:") and f"`omnigent login {SERVER}`" in line
     assert "grant ends soon" in line
+
+
+@pytest.mark.parametrize("reason", ["refused_http_502", "refused_http_503", "refused_http_504"])
+def test_a_server_5xx_is_an_outage_not_a_dead_login(rig: Rig, reason: str) -> None:
+    """#3254: a 5xx must not ask the owner to log in again; it is looked at again soon."""
+    rig.code, rig.reason = 2, reason
+    rig.watch(0)
+    assert rig.alerts == []
+    assert any(k == "login-cli" and m and "unavailable" in m for k, m in rig.notes)
+    rig.watch(oa.LOGIN_RETRY + 1)  # a retry long before the hour is up
+    assert len(rig.runs) == 2
+
+
+def test_a_401_refusal_still_asks_for_a_login(rig: Rig) -> None:
+    rig.code, rig.reason = 2, "refused_http_401"
+    rig.watch(0)
+    [(eid, line)] = rig.alerts
+    assert eid.startswith("login:cannot-renew:") and "refused_http_401" in line
 
 
 def test_rejection_file_alerts_without_running_the_cli_again(rig: Rig) -> None:

@@ -68,6 +68,36 @@ def test_a_session_not_read_is_uncounted_naming_why() -> None:
     ]
 
 
+@pytest.mark.parametrize("status", [502, 503, 504])
+def test_a_server_outage_fails_usage_naming_the_status_not_0k(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], status: int
+) -> None:
+    """#3254: a gateway 5xx must not read as an idle session."""
+
+    class Down(Records):
+        def info(self, sid: str, usage: bool = False) -> dict:
+            failure = omnigent_agent.Fail(f"GET /v1/sessions/{sid}: HTTP {status} Bad Gateway")
+            failure.status = status
+            raise failure
+
+    og = Down({})
+    with pytest.raises(omnigent_agent.Fail, match=str(status)):
+        omnigent_agent.usage_lines(og, ["lead"])
+    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda *a: og)
+    monkeypatch.setenv("OMNIGENT_SESSION_ID", "lead")
+    assert omnigent_agent.main(["usage"]) != 0
+    assert "0k" not in capsys.readouterr().out
+
+
+def test_an_unreachable_server_fails_usage() -> None:
+    class Unreachable(Records):
+        def info(self, sid: str, usage: bool = False) -> dict:
+            raise omnigent_agent.Fail("GET x: refused") from ConnectionRefusedError("refused")
+
+    with pytest.raises(omnigent_agent.Fail):
+        omnigent_agent.usage_lines(Unreachable({}), ["lead"])
+
+
 def test_the_command_adds_the_session_it_runs_in(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
