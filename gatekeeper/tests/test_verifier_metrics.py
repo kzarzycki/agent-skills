@@ -203,3 +203,171 @@ def test_calls_are_one_search_and_two_listings_per_merged_pr() -> None:
 def test_an_api_error_exits_1_naming_the_call(capsys) -> None:
     assert verifier_metrics.main([REPO, "--since", "2026-11-17"], FakeGh({})) == 1
     assert "search/issues" in capsys.readouterr().err
+
+
+RICH_RECORDED: dict[str, Any] = {
+    "search/issues": {
+        "items": [
+            item(10),
+            item(11),
+            item(12),
+        ]
+    },
+    "repos/acme/widgets/pulls/10/reviews": [
+        review(ALPHA, 1, "h1", False),
+        review(ALPHA, 2, "h2", False),
+        review(ALPHA, 3, "h3", True),
+    ],
+    "repos/acme/widgets/pulls/10/comments": [
+        {
+            "id": 100,
+            "body": (
+                f"**Verifier ({ALPHA}), pass 1 · F1** (blocker): Race in cache write\n\n"
+                "Caught by: repro\nBreaks: repro python3 tmp/repro.py"
+            ),
+        },
+        reply(101, 100, "ADDRESSED in aaa111"),
+        {
+            "id": 102,
+            "body": (
+                f"**Verifier ({ALPHA}), pass 2 · F2** (major): Missed edge case\n\n"
+                "Breaks: Acceptance edge case\nOrigin: present at h1"
+            ),
+        },
+        reply(103, 102, "ADDRESSED in bbb222"),
+        {
+            "id": 104,
+            "body": (
+                f"**Verifier ({ALPHA}), pass 2 · F3** (major): Fix broke sibling\n\n"
+                "Mutant survived under mutate.py\nOrigin: regression of aaa111"
+            ),
+        },
+        reply(105, 104, "ADDRESSED in ccc333"),
+        {
+            "id": 106,
+            "body": (
+                f"**Verifier ({ALPHA}), pass 3 · F2** (major): Still failing\n\n"
+                "Origin: prior F2 not fixed\nRepeat count: 2\nIndependent repro failed"
+            ),
+        },
+        reply(107, 106, "WONT_FIX: cap #999"),
+    ],
+    "repos/acme/widgets/pulls/11/reviews": [review(BETA, 1, "k1", True)],
+    "repos/acme/widgets/pulls/11/comments": [
+        {
+            "id": 200,
+            "body": (
+                f"**Verifier ({BETA}), pass 1 · F1** (minor): Typo in log\n\n"
+                "Static check during diff reading."
+            ),
+        },
+        reply(201, 200, "ADDRESSED in ddd444"),
+        {
+            "id": 202,
+            "body": (
+                f"**Verifier ({BETA}), pass 1 · F2** (major): Live smoke failed\n\n"
+                "Live smoke run showed 500 error."
+            ),
+        },
+        reply(203, 202, "INVALID: stale env"),
+    ],
+    "repos/acme/widgets/pulls/12/reviews": [],
+    "repos/acme/widgets/pulls/12/comments": [],
+}
+
+
+def test_severity_roi_pass_origin_and_source_breakdown() -> None:
+    gh = FakeGh(RICH_RECORDED)
+    data = verifier_metrics.collect(gh, REPO, SINCE, SINCE + dt.timedelta(days=6))
+
+    # Zero extra API calls: 1 search + 3 comments + 3 reviews
+    assert len([c for c in gh.calls if c.startswith("search/issues")]) == 1
+    assert len([c for c in gh.calls if "/comments" in c]) == 3
+    assert len([c for c in gh.calls if "/reviews" in c]) == 3
+
+    # ROI: PR #10 had addressed blocker+majors; PR #11 had only addressed minor + invalid major; PR #12 unverified
+    assert data["roi"] == {
+        "prs_verified": 2,
+        "prs_with_addressed_blocker_or_major": 1,
+        "addressed_blockers": 1,
+        "addressed_majors": 2,
+        "addressed_minors": 1,
+    }
+
+    # Severity x resolution
+    assert data["by_severity"]["blocker"]["total"] == 1
+    assert data["by_severity"]["blocker"]["ADDRESSED"] == 1
+    assert data["by_severity"]["major"]["total"] == 4
+    assert data["by_severity"]["major"]["ADDRESSED"] == 2
+    assert data["by_severity"]["major"]["WONT_FIX"] == 1
+    assert data["by_severity"]["major"]["INVALID"] == 1
+    assert data["by_severity"]["minor"]["total"] == 1
+    assert data["by_severity"]["minor"]["ADDRESSED"] == 1
+
+    # Pass-by-pass
+    assert data["by_pass"]["pass 1"] == {
+        "total": 3,
+        "blocker": 1,
+        "major": 1,
+        "minor": 1,
+        "unknown": 0,
+    }
+    assert data["by_pass"]["pass 2"] == {
+        "total": 2,
+        "blocker": 0,
+        "major": 2,
+        "minor": 0,
+        "unknown": 0,
+    }
+    assert data["by_pass"]["pass 3+"] == {
+        "total": 1,
+        "blocker": 0,
+        "major": 1,
+        "minor": 0,
+        "unknown": 0,
+    }
+
+    # Pass 2+ origin split: 1 missed (present at), 1 regression (regression of), 1 repeat (prior not fixed)
+    assert data["pass2plus_origin"]["missed"]["major"] == 1
+    assert data["pass2plus_origin"]["regression"]["major"] == 1
+    assert data["pass2plus_origin"]["repeat"]["major"] == 1
+    assert data["pass2plus_origin"]["new"]["total"] == 0
+
+    # Detection source: explicit Caught by: repro, inferred acceptance/mutation/repro/review/proof
+    assert data["by_source"]["repro"]["total"] == 2
+    assert data["by_source"]["repro"]["ADDRESSED"] == 1
+    assert data["by_source"]["acceptance"]["total"] == 1
+    assert data["by_source"]["mutation"]["total"] == 1
+    assert data["by_source"]["review"]["total"] == 1
+    assert data["by_source"]["proof"]["total"] == 1
+
+
+def test_parse_origin_and_source_edge_cases() -> None:
+    assert verifier_metrics.parse_origin("Origin: introduced by deadbeef") == "regression"
+    assert verifier_metrics.parse_origin("Origin: new") == "new"
+    assert verifier_metrics.parse_origin("Repeat count: 3") == "repeat"
+    assert verifier_metrics.parse_origin("No origin line") == "unspecified"
+    # Explicit Caught by: beats keyword fallback
+    assert (
+        verifier_metrics.parse_source("Caught by: review\nBreaks: Acceptance foo\nmutate.py")
+        == "review"
+    )
+    assert verifier_metrics.parse_source("Caught by: PROOF\nsome text") == "proof"
+
+
+def test_breakdown_text_and_json_cli_modes(capsys) -> None:
+    import json
+
+    text = verifier_metrics.report(FakeGh(RICH_RECORDED), REPO, SINCE, 7, breakdown=True)
+    assert "ROI: 1/2 verified PRs (50%) had an addressed blocker/major" in text
+    assert "Severity:" in text
+    assert "By pass:" in text
+    assert "Pass 2+ origin:" in text
+    assert "Caught by:" in text
+
+    rc = verifier_metrics.main([REPO, "--since", "2026-11-17", "--json"], FakeGh(RICH_RECORDED))
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload[REPO]["roi"]["prs_with_addressed_blocker_or_major"] == 1
+    assert payload[REPO]["pass2plus_origin"]["regression"]["major"] == 1
+    assert payload[REPO]["by_source"]["mutation"]["ADDRESSED"] == 1
