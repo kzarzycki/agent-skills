@@ -82,7 +82,20 @@ SWEEPS = ("tests/test_one_package_per_skill_name.py",)
 CHEAP = sorted([*(str(p) for p in Path("tests").glob("test_skill_*.py")), *SWEEPS])
 # tests that read code as text, never import or run it, so neither the map nor the name match finds them: a change to
 # a file under one of their globs runs them (#3027; fnmatch: `*` crosses `/`; a path with a `tests` part is not scanned)
-SCANNERS = {"tests/test_env_reads.py": ("tools/*.py", "*/skills/*/scripts/*.py")}
+SCRIPTS = "*/skills/*/scripts/*.py"
+SCANNERS = {
+    "tests/test_env_reads.py": ("tools/*.py", SCRIPTS),
+    # every script of the repo, whatever the language: the bypass flag (#2552)
+    "gatekeeper/tests/test_approvals_no_bypass.py": tuple(
+        f"*{s}" for s in (".py", ".sh", ".bash", ".zsh", ".js", ".mjs", ".ts", ".rb")
+    ),
+    "loop/tests/test_one_shot.py": (
+        SCRIPTS,
+    ),  # a script that imports the gatekeeper declares pyyaml
+    "omnigent/tests/test_omnigent_agents_yml_2979.py": (
+        SCRIPTS,
+    ),  # no literal model id in a script
+}
 # the same for tests that read every other test file as text: a changed test file runs itself, and these too (#2552)
 TEST_SCANNERS = ("tests/test_skips_link_issue.py", "tests/test_session_checks.py")
 # docs a test holds byte for byte against a copy, which no name match finds: a change to one runs that test
@@ -505,14 +518,18 @@ def targets(
         scanned = False
         for scanner, globs in SCANNERS.items():
             if (
-                path.suffix == ".py"
-                and "tests" not in path.parts
+                "tests" not in path.parts
                 and any(fnmatch.fnmatch(f, g) for g in globs)
                 and Path(scanner).exists()
             ):
                 say(f"{f}: {scanner} scans it as text")
                 picked.add(scanner)
                 scanned = product = True
+        if path.name.startswith("test_") and path.suffix == ".py" and path.exists():
+            for scanner in TEST_SCANNERS:  # any test file, also one outside the suite roots
+                if Path(scanner).exists() and scanner not in picked:
+                    say(f"{f}: {scanner} scans every test file as text")
+                    picked.add(scanner)
         if (
             path.name.startswith("test_")
             and path.suffix == ".py"
@@ -522,10 +539,6 @@ def targets(
             picked.add(f)
             product = True
             say(f"{f}: a changed test")
-            for scanner in TEST_SCANNERS:
-                if Path(scanner).exists() and scanner not in picked:
-                    say(f"{f}: {scanner} scans every test file as text")
-                    picked.add(scanner)
         elif path.name == "conftest.py":  # a nested one: the root's is a build input
             here = path.parent.as_posix()
             under = [str(t) for t in tests if t.as_posix().startswith(f"{here}/")]
