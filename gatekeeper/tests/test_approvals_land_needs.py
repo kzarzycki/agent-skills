@@ -25,6 +25,8 @@ def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setenv(approvals.HOST_NAME_VAR, "mac-1")
     monkeypatch.delenv(approvals.CLOUD_KIND_VAR, raising=False)
     monkeypatch.setattr(approvals, "in_cloud", lambda: False)
+    # the worker-1 / mac-1 fleet below names its own platforms, so the host running the tests must not add its own
+    monkeypatch.setattr(approvals, "platform_tag", lambda: "os:linux")
     monkeypatch.setattr(approvals, "repo_slug", lambda: REPO)
 
     def write(text: str | None) -> Path:

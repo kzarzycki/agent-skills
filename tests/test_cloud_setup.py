@@ -173,6 +173,7 @@ def run_setup(
     }
     env |= {
         "HOME": str(home),
+        "TMPDIR": str(tmp_path / "tmp"),
         "PATH": os.pathsep.join([str(bin_), *mise_dir, "/usr/bin", "/bin", "/usr/sbin", "/sbin"]),
         "CLOUD_SETUP_LOG": str(tmp_path / "setup.log"),
         "CLOUD_SETUP_REPO": str(repo),
@@ -183,6 +184,9 @@ def run_setup(
     env["CLOUD_SETUP_IMAGE_PATH"] = str(
         bin_
     )  # the script's own image directories hold this VM's mise and npm
+    (tmp_path / "tmp").mkdir(
+        exist_ok=True
+    )  # not the host's $TMPDIR, whose leftovers are not this run's
     setup = gh_quota_pinned(SETUP, GH_QUOTA)
     if gh_quota_sum:
         setup = re.sub(

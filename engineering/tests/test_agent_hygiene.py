@@ -562,6 +562,10 @@ def landing_world(tmp_path, monkeypatch):
     for name, body in {
         "lsof": "true",
         "ps": "true",
+        "brew": "true",  # the host's package manager, container and service tools stay out of the world
+        "docker": "true",
+        "xcrun": "true",
+        "systemctl": "true",
         "gh": f'exec python3 -S {home}/gh.py "$@"',
     }.items():
         (bin_ / name).write_text(f"#!/bin/sh\n{body}\n")
@@ -617,9 +621,14 @@ def landing_world(tmp_path, monkeypatch):
     hygiene.REPO, hygiene.DOTAGENTS = home / "no-checkout", home / "no-doctor"
     hygiene.tell = lambda text, repo=None: "cos-session"
     hygiene.told_to = []
+    hygiene.temp_roots = (
+        list  # no temp roots: the host's /var/tmp and $TMPDIR entries are not this world's
+    )
 
     def run():
-        monkeypatch.setattr(sys, "argv", ["agent-hygiene", "--dev", str(dev), "--dry-run"])
+        # --floor-gb 0: the free-space floor is the host's, so a low-disk host would add a warning to the output
+        argv = ["agent-hygiene", "--dev", str(dev), "--floor-gb", "0", "--dry-run"]
+        monkeypatch.setattr(sys, "argv", argv)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             hygiene.main()
@@ -702,6 +711,7 @@ def agent_hygiene_runs(home, dev, repo, git, monkeypatch):
         home / "no-checkout",
         home / "no-doctor",
     )  # the real ones would fetch and run
+    hygiene.temp_roots = list  # no temp roots: this world's runs delete, and the host's /var/tmp and $TMPDIR are not it
     hygiene.CACHES = [(n, c, 0.1 if n == "go" else t, b) for n, c, t, b in hygiene.CACHES]
     told = []
     hygiene.told_to = []
