@@ -33,6 +33,7 @@ map without one, every such file that can skip. A line no test ran selects nothi
 
 from __future__ import annotations
 
+import ast
 import fnmatch
 import importlib.metadata
 import os
@@ -209,6 +210,85 @@ def home_tests(path: str, tests: list[Path]) -> tuple[str, list[str]]:
             if under and (found := [str(t) for t in tests if t.as_posix().startswith(f"{root}/")]):
                 return root, found
     return "", []
+
+
+SKIP_DIRS = {"node_modules", "venv", "site-packages", "__pycache__", "build", "dist"}
+
+
+def python_files() -> list[Path]:
+    """Every `.py` file under the working directory outside hidden and vendored directories."""
+    return [
+        p
+        for p in Path().rglob("*.py")
+        if not any(part.startswith(".") or part in SKIP_DIRS for part in p.parts)
+    ]
+
+
+def module_names(path: Path) -> set[str]:
+    """The dotted names `path` is imported by: from the root of its package (its topmost directory chain holding an
+    `__init__.py`), from the repo root, from the directory after a `src` or `scripts` folder, and its bare stem, which
+    a file beside it imports it by (a script's directory is on the path)."""
+    parts = list(path.with_suffix("").parts)
+    if parts[-1] == "__init__":
+        parts.pop()
+    if not parts:
+        return set()
+    starts = {0} | {i + 1 for i, part in enumerate(parts[:-1]) if part in ("src", "scripts")}
+    top, here = len(path.parts) - 1, path.parent
+    while top > 0 and (here / "__init__.py").exists():
+        top, here = top - 1, here.parent
+    starts.add(top)
+    return {".".join(parts[i:]) for i in starts if i < len(parts)} | {parts[-1]}
+
+
+def imports_of(path: Path) -> set[str]:
+    """The dotted names `path` imports (`import a.b`, `from a import b` as `a` and `a.b`), relative ones resolved
+    against its package; empty for source that does not parse."""
+    try:
+        tree = ast.parse(path.read_text(errors="ignore"))
+    except SyntaxError, ValueError:
+        return set()
+    here = list(path.parent.parts)
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = here[: len(here) - node.level + 1] if node.level else []
+            module = ".".join([*base, *([node.module] if node.module else [])])
+            found.add(module)
+            found.update(f"{module}.{alias.name}".strip(".") for alias in node.names)
+    found.discard("")
+    return found
+
+
+def importers(changed_files: list[str], tests: list[Path]) -> dict[str, set[str]]:
+    """For each changed `.py` file, the test files that import it, directly or through other files of the repo: a test
+    that builds an app from its routes, or a generator from a schema, fails when they change though it names neither
+    (#3262). Over-selects where a bare name matches several files; never misses an import the AST can see."""
+    wanted = [Path(f) for f in changed_files if f.endswith(".py") and Path(f).exists()]
+    if not wanted:
+        return {}
+    files = python_files()
+    by_name: dict[str, set[Path]] = {}
+    for f in files:
+        for name in module_names(f):
+            by_name.setdefault(name, set()).add(f)
+    edges = {f: {t for name in imports_of(f) for t in by_name.get(name, ())} - {f} for f in files}
+    out: dict[str, set[str]] = {}
+    for target in wanted:
+        hit: set[str] = set()
+        for t in tests:
+            seen, todo = set(), [t]
+            while todo:
+                for nxt in edges.get(todo.pop(), ()):
+                    if nxt not in seen:
+                        seen.add(nxt)
+                        todo.append(nxt)
+            if target in seen:
+                hit.add(str(t))
+        out[str(target)] = hit
+    return out
 
 
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? [^\n]*\n((?:[-+ \\][^\n]*\n?)*)", re.MULTILINE)
@@ -410,6 +490,7 @@ def targets(
     moved = moved_since(mapped[0], base) if mapped else set()
     skips = skipped() if mapped else None
     red = failed() if mapped else set()
+    imported = importers(files, tests)  # one pass over the repo's imports for every changed script
     for f in files:
         path = Path(f)
         if by_path := {str(t) for t, text in sources.items() if reads(f, text)}:
@@ -497,7 +578,13 @@ def targets(
             else:
                 say(f"{f}: {len(named)} test files name it")
             picked.update(str(t) for t in named)
-            if not named and not by_path:
+            # where the name match decides (no map, or a line an import ran), the imports decide beside it: a test
+            # that builds the app from a changed route module names neither the module nor its file (#3262)
+            by_import = imported.get(f, set())
+            if by_import:
+                say(f"{f}: {len(by_import)} test files import it, directly or through other files")
+                picked |= by_import
+            if not named and not by_path and not by_import:
                 home, found = home_tests(f, tests)
                 say(f"{f}: no test names it: the {len(found)} test files under {home or 'nothing'}")
                 picked.update(found)
