@@ -2109,7 +2109,9 @@ def render_activities_text(act: dict[str, Any]) -> list[str]:
                 f" | cache read {_fmt_mtok(r['cache_read_tokens'])}"
             )
             if r["subactivities"]:
-                out.append("    activity | active | time% | cost | uncached | cache read | LLM/Tool")
+                out.append(
+                    "    activity | active | time% | cost | uncached | cache read | LLM/Tool"
+                )
                 for sub in r["subactivities"][:10]:
                     out.append(
                         "    "

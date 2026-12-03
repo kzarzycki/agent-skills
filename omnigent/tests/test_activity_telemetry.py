@@ -114,9 +114,19 @@ def test_shell_wrappers_and_task_runners_classify_to_expected_subactivities() ->
         ("git commit -m 'msg'", "worker", "overhead.git", "git:commit"),
         ("gh pr create --draft", "lead", "overhead.forge", "gh:pr"),
         ("ssh runner pytest", "worker", "testing.unit", "ssh:pytest"),
-        ("ssh -p 2222 -o BatchMode=yes user@host 'mise run test'", "worker", "testing.unit", "ssh:mise:test"),
+        (
+            "ssh -p 2222 -o BatchMode=yes user@host 'mise run test'",
+            "worker",
+            "testing.unit",
+            "ssh:mise:test",
+        ),
         ("sleep 5; tail test.log", "worker", "testing.unit", "shell:detached-test-wait"),
-        ("sleep 10 && pgrep -f pytest && tail -n 20 run-tests.log", "worker", "testing.unit", "shell:detached-test-wait"),
+        (
+            "sleep 10 && pgrep -f pytest && tail -n 20 run-tests.log",
+            "worker",
+            "testing.unit",
+            "shell:detached-test-wait",
+        ),
         ("sleep 10", "worker", "waiting.sync_poll", "sleep"),
         (
             "python3 scripts/omnigent_agent.py wait s1 out.md",
@@ -448,6 +458,83 @@ def test_activity_flags_fire_at_thresholds_and_stay_quiet_below() -> None:
     assert rep_ok["flags"] == []
 
 
+def test_activity_flags_exact_boundary_thresholds() -> None:
+    def _kinds(items: list[dict]) -> set[str]:
+        s = _session("bnd", role="worker", cost_usd=1.0)
+        rep = activity.analyze_activities([s], {"bnd": items})
+        return {f.split(":")[0] for f in rep["flags"]}
+
+    # 1. HIGH_OVERHEAD: exact 25% fires; 24% stays quiet
+    assert "HIGH_OVERHEAD" in _kinds(
+        [
+            {"type": "message", "role": "user", "created_at": 0.0},
+            *_call_pair("o1", "Bash", {"command": "git push origin main"}, 0.0, 25.0),
+            *_call_pair("o2", "Edit", {"file_path": "/repo/src/a.py"}, 25.0, 100.0),
+        ]
+    )
+    assert "HIGH_OVERHEAD" not in _kinds(
+        [
+            {"type": "message", "role": "user", "created_at": 0.0},
+            *_call_pair("o1", "Bash", {"command": "git push origin main"}, 0.0, 24.0),
+            *_call_pair("o2", "Edit", {"file_path": "/repo/src/a.py"}, 24.0, 100.0),
+        ]
+    )
+
+    # 2. HIGH_BLOCKING_WAIT: exact 20% of (active + wait) fires; 19% stays quiet
+    assert "HIGH_BLOCKING_WAIT" in _kinds(
+        [
+            {"type": "message", "role": "user", "created_at": 0.0},
+            *_call_pair("w1", "Edit", {"file_path": "/repo/src/a.py"}, 0.0, 80.0),
+            *_call_pair("w2", "schedule", {"DurationSeconds": 20}, 80.0, 100.0),
+        ]
+    )
+    assert "HIGH_BLOCKING_WAIT" not in _kinds(
+        [
+            {"type": "message", "role": "user", "created_at": 0.0},
+            *_call_pair("w1", "Edit", {"file_path": "/repo/src/a.py"}, 0.0, 81.0),
+            *_call_pair("w2", "schedule", {"DurationSeconds": 19}, 81.0, 100.0),
+        ]
+    )
+
+    # 3. TEST_THINK_BOTTLENECK: exact 25% testing fires; 24% stays quiet
+    assert "TEST_THINK_BOTTLENECK" in _kinds(
+        [
+            {"type": "message", "role": "user", "created_at": 0.0},
+            *_call_pair("t1", "Bash", {"command": "pytest -q"}, 0.0, 25.0),
+            *_call_pair("t2", "Edit", {"file_path": "/repo/src/a.py"}, 25.0, 100.0),
+        ]
+    )
+    assert "TEST_THINK_BOTTLENECK" not in _kinds(
+        [
+            {"type": "message", "role": "user", "created_at": 0.0},
+            *_call_pair("t1", "Bash", {"command": "pytest -q"}, 0.0, 24.0),
+            *_call_pair("t2", "Edit", {"file_path": "/repo/src/a.py"}, 24.0, 100.0),
+        ]
+    )
+
+    # 4. HIGH_UNCLASSIFIED: exact 1/10 (10%) fires; 1/11 (~9.1%) stays quiet
+    base_nine = [
+        {"type": "message", "role": "user", "created_at": 0.0},
+        *[
+            it
+            for i in range(9)
+            for it in _call_pair(
+                f"e{i}", "Edit", {"file_path": "/repo/src/a.py"}, float(i * 10), float((i + 1) * 10)
+            )
+        ],
+    ]
+    assert "HIGH_UNCLASSIFIED" in _kinds(
+        [*base_nine, *_call_pair("u1", "Bash", {"command": "mysterytool"}, 90.0, 100.0)]
+    )
+    assert "HIGH_UNCLASSIFIED" not in _kinds(
+        [
+            *base_nine,
+            *_call_pair("e9", "Edit", {"file_path": "/repo/src/a.py"}, 90.0, 100.0),
+            *_call_pair("u1", "Bash", {"command": "mysterytool"}, 100.0, 110.0),
+        ]
+    )
+
+
 def test_cli_activities_end_to_end_json_text_and_zero_js_html(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
@@ -531,7 +618,10 @@ def test_cli_activities_end_to_end_json_text_and_zero_js_html(
     assert "Time by category" in page
     assert "<h3>Activity categories</h3>" in page
     assert "<th>uncached</th><th>cache read</th><th>calls</th>" in page
-    assert "<td>testing</td><td>1.2m</td><td>70.0%</td><td>$5.60</td><td>70.0%</td><td>105.0k</td><td>1.4M</td><td>1</td>" in page
+    assert (
+        "<td>testing</td><td>1.2m</td><td>70.0%</td><td>$5.60</td><td>70.0%</td><td>105.0k</td><td>1.4M</td><td>1</td>"
+        in page
+    )
     assert "<details><summary>worker" in page
     assert "uv:pytest" in page
     assert "0.0% unclassified" in page
