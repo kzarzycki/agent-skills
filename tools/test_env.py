@@ -24,6 +24,7 @@ RUNNER = (
     "GITHUB_TOKEN",
     "GITHUB_WORKFLOW_REF",
     "GITHUB_WORKSPACE",
+    "AGENT_SKILLS_GATEKEEPER_DIR",  # one_shot.py's pointer at the gatekeeper skill (#3019): a test names it itself
     "REPO",
     "RUN_JSON",
 )
