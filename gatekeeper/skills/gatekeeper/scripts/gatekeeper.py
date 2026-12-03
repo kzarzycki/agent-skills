@@ -3615,16 +3615,9 @@ def previous_findings(pull: dict[str, Any], number: int) -> list[str]:
     ]
     for review in (pull.get("reviews") or {}).get("nodes") or []:
         current: list[str] | None = None
-        fence: str | None = None
-        for line in (review.get("body") or "").splitlines():
-            if fence is not None:
-                if current is not None:
-                    current.append(line)
-                if re.match(rf"^[ \t>]*{re.escape(fence[0])}{{{len(fence)},}}[ \t]*$", line):
-                    fence = None
-                continue
-            if opened := re.match(r"^[ \t>]*(`{3,}(?![^\n]*`)|~{3,})", line):
-                fence = opened[1]
+        lines = (review.get("body") or "").splitlines()
+        for line, fenced in zip(lines, _fenced(lines)):
+            if fenced:
                 if current is not None:
                     current.append(line)
                 continue
@@ -3648,20 +3641,28 @@ def previous_findings(pull: dict[str, Any], number: int) -> list[str]:
 MUTANTS = re.compile(r"^Mutants:[ \t]*(\S.*?)[ \t]*$", re.MULTILINE)
 
 
-def _unfenced_lines(text: str) -> list[str]:
-    """Lines of `text` outside fenced code blocks (``` or ~~~)."""
-    lines: list[str] = []
-    fence: str | None = None
-    for line in text.splitlines():
-        if fence is not None:
-            if re.match(rf"^[ \t>]*{re.escape(fence[0])}{{{len(fence)},}}[ \t]*$", line):
-                fence = None
-            continue
-        if opened := re.match(r"^[ \t>]*(`{3,}(?![^\n]*`)|~{3,})", line):
+def _fenced(lines: list[str]) -> list[bool]:
+    """Which of `lines` sit in a closed fenced code block (``` or ~~~), its fence lines included. A fence nothing closes
+    quotes nothing, as `QUOTED` has it: its opening line and what follows read as plain text."""
+    fenced = [False] * len(lines)
+    start = 0
+    while start < len(lines):
+        opened = re.match(r"^[ \t>]*(`{3,}(?![^\n]*`)|~{3,})", lines[start])
+        if opened:
             fence = opened[1]
-            continue
-        lines.append(line)
-    return lines
+            closer = re.compile(rf"^[ \t>]*{re.escape(fence[0])}{{{len(fence)},}}[ \t]*$")
+            end = next((i for i in range(start + 1, len(lines)) if closer.match(lines[i])), None)
+            if end is not None:
+                fenced[start : end + 1] = [True] * (end + 1 - start)
+                start = end
+        start += 1
+    return fenced
+
+
+def _unfenced_lines(text: str) -> list[str]:
+    """Lines of `text` outside closed fenced code blocks (``` or ~~~)."""
+    lines = text.splitlines()
+    return [line for line, fenced in zip(lines, _fenced(lines)) if not fenced]
 
 
 def _mutant(text: str) -> str:
