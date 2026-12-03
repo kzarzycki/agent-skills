@@ -3931,22 +3931,98 @@ def test_check_merge_says_pre_land_has_not_run_while_something_else_holds(
     assert not runs.exists()
 
 
-def test_check_merge_and_land_agree_on_an_inexact_revert_claim(
-    lands: dict[str, Any], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """#3014: an inexact `Reverts #<n>` is a gap in both, with the same line, so `land` never refuses what `check
-    merge` called clear, and the refusal says why."""
-    lands["open"](7, {"7.txt": "7\n"})
+def refuse_cross_repository(lands: dict[str, Any], mp: pytest.MonkeyPatch) -> str:
+    lands["pulls"][7]["isCrossRepository"] = True
+    return "PR #7 comes from another repository: land merges only branches of this one"
+
+
+def refuse_merge_method(lands: dict[str, Any], mp: pytest.MonkeyPatch) -> str:
+    def refused(_pull: dict[str, Any], _loop: str | None) -> str:
+        raise approvals.Refused("PR #7: merge method refused")
+
+    mp.setattr(approvals, "merge_method", refused)
+    return "PR #7: merge method refused"
+
+
+def refuse_session(lands: dict[str, Any], mp: pytest.MonkeyPatch) -> str:
+    said = "PR #7: its `Impl:` line has no session part"
+    mp.setattr(approvals, "session_gap", lambda _pull: [said])
+    return said
+
+
+def refuse_head_proof(lands: dict[str, Any], mp: pytest.MonkeyPatch) -> str:
+    mp.setattr(approvals, "head_proof", lambda _loop: {"status": "local-ci", "env": []})
+    mp.setattr(approvals, "proved", lambda _head, _status: False)
+    return "has no green `local-ci` status for its tree"
+
+
+def refuse_unsignable(lands: dict[str, Any], mp: pytest.MonkeyPatch) -> str:
+    said = "PR #7: cannot sign the squash"
+    mp.setattr(approvals, "signed", lambda _loop: ("main", Path("signers")))
+    mp.setattr(approvals, "unsignable", lambda _pull, _branch, _signers: said)
+    return said
+
+
+def refuse_inexact_revert(lands: dict[str, Any], mp: pytest.MonkeyPatch) -> str:
+    # the PR keeps its review and every other proof: the claim alone is what refuses it
     said = "PR #7 is not an exact revert of #1: it changes `7.txt`, which #1 did not. It needs every proof of any PR"
-    monkeypatch.setattr(approvals, "reverts", lambda _pull: (None, [said]))
-    lands["pulls"][7]["reviews"]["nodes"] = []  # the proof the claim's own path would have waived
+    mp.setattr(approvals, "reverts", lambda _pull: (None, [said]))
+    return said
+
+
+@pytest.mark.parametrize(
+    "refuse",
+    [
+        refuse_cross_repository,
+        refuse_merge_method,
+        refuse_session,
+        refuse_head_proof,
+        refuse_unsignable,
+        refuse_inexact_revert,
+    ],
+)
+def test_check_merge_and_land_agree_on_a_head_and_land_says_why(
+    lands: dict[str, Any],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    refuse: Callable[[dict[str, Any], pytest.MonkeyPatch], str],
+) -> None:
+    """#3014: both run the same proof_gaps rules on a head: whatever refuses it in one refuses it in the other with the
+    same line, so `land` never refuses what `check merge` called clear, and the refusal says why."""
+    lands["open"](7, {"7.txt": "7\n"})
+    said = refuse(lands, monkeypatch)
     assert approvals.main(["check", "merge", "7"]) == 1
     checked_lines = capsys.readouterr().out.splitlines()
     code, landed_lines = lands["land"]("7")
     assert code == 1
-    assert said in checked_lines
-    assert said in landed_lines
+    assert any(said in line for line in checked_lines), checked_lines
+    assert any(said in line for line in landed_lines), landed_lines
     assert lands["merged"]() == []
+
+
+def test_check_merge_and_land_both_pass_a_head_with_every_proof(
+    lands: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    lands["open"](7, {"7.txt": "7\n"})
+    assert approvals.main(["check", "merge", "7"]) == 0
+    capsys.readouterr()
+    assert lands["land"]("7")[0] == 0
+    assert lands["merged"]() == ["7"]
+
+
+def test_a_land_refusal_that_prints_nothing_still_says_why(
+    lands: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#3014: whichever step refuses, `land` exiting 1 never exits silent: it names the PR and its recorded cause."""
+    lands["open"](7, {"7.txt": "7\n"})
+    silent = approvals.Verdict((1, False), outcome=("refused", "proof"))
+    monkeypatch.setattr(approvals, "landable", lambda *_a, **_k: silent)
+    code, lines = lands["land"]("7")
+    assert code == 1
+    assert any(
+        line.startswith("PR #7: land refused it (refused: proof) and no step printed why")
+        for line in lines
+    ), lines
 
 
 def test_a_named_pr_left_out_with_no_line_still_gets_a_reason(
