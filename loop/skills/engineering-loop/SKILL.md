@@ -158,7 +158,6 @@ Policy keys, levels and ratings, the go, feature branches, needs-owner, spec cha
 | [references/incubating.md](references/incubating.md) | a project or area marked incubating |
 | [references/cloud-worker.md](references/cloud-worker.md) | workers or the verifier run in the cloud |
 | [references/long-runs.md](references/long-runs.md) | before a test suite, gate, build or mutation run on a host |
-| [references/cloud-lead.md](references/cloud-lead.md) | you are a lead running in a cloud VM |
 | [references/verifier-routes.md](references/verifier-routes.md) | starting a verifier, or a verifier route is refused |
 
 ## Roles
