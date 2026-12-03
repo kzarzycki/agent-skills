@@ -74,9 +74,11 @@ def mutate(
     to: Path | None = None,
     env: dict[str, str] | None = None,
     timeout: float = 60,
+    after: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run mutate.py in its own session; past `timeout` its whole process group is stopped, so a hung run leaves
-    nothing behind, and subprocess.TimeoutExpired is raised."""
+    nothing behind, and subprocess.TimeoutExpired is raised. With `after`, the timeout counts from that file
+    appearing (a loaded host may start the test command late), waited on for 60 s at most."""
     run = subprocess.Popen(
         [
             # -B: mutate.py itself, which imports approvals.py from the skill folder, writes no bytecode there, while
@@ -98,6 +100,10 @@ def mutate(
         text=True,
         start_new_session=True,
     )
+    if after is not None:
+        appears = time.monotonic() + 60
+        while not after.exists() and run.poll() is None and time.monotonic() < appears:
+            time.sleep(0.05)
     try:
         out, err = run.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -606,7 +612,9 @@ def test_a_run_that_hangs_is_stopped_with_everything_it_started(repo: Path, tmp_
     killed = patch(repo, "add.patch", "a + b", "a - b")
     pidfile = tmp_path / "sleeper.pid"
     with pytest.raises(subprocess.TimeoutExpired):
-        mutate(repo, killed, test=f"echo $$ > {pidfile} && exec sleep 300", timeout=3)
+        mutate(
+            repo, killed, test=f"echo $$ > {pidfile} && exec sleep 300", timeout=3, after=pidfile
+        )
     pid = int(pidfile.read_text())
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
