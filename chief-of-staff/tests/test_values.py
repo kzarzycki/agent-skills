@@ -221,7 +221,7 @@ def test_hosts_orchestration_is_optional_and_checked(tmp_path, monkeypatch):
 
 def test_direct_idle_minutes_schema(tmp_path, monkeypatch):
     monkeypatch.delenv(cv.ENV_VAR, raising=False)
-    assert cv.load(home=tmp_path).get("direct_idle_minutes") == 10
+    assert cv.load(home=tmp_path).get("direct_idle_minutes") == 240
     _write(tmp_path, "direct_idle_minutes: 0\n")
     assert cv.load(home=tmp_path).get("direct_idle_minutes") == 0
     _write(tmp_path, "direct_idle_minutes: 15.5\n")

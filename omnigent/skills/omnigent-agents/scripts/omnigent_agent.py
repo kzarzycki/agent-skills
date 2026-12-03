@@ -8369,7 +8369,9 @@ def pr_stalls(
 
 NIGHTLY_RED = "Nightly red since "  # the title `nightly.py red` gives the issue it opens (engineering-loop, Nightly)
 APPROVED_SPEC_LABEL = "approved:spec"
-DIRECT_IDLE_MINUTES = 10.0
+DIRECT_IDLE_MINUTES = (
+    240.0  # hours, not minutes: the alert means "looks abandoned", not "paused" (#3580)
+)
 DIRECT_IDLE_SECONDS = DIRECT_IDLE_MINUTES * 60.0
 
 CLOSING_ISSUE_REF = re.compile(
@@ -11876,7 +11878,7 @@ def route(event: dict, ask: Callable[[], tuple[str, str]]) -> tuple[str, str, st
         return (
             "rule",
             "act",
-            "direct session idle past threshold: check for finished handoffs or post an Archive/Snooze/Keep-open Inbox card",
+            "direct session looks abandoned (no owner turn for hours): check for a finished handoff, else one Archive/Snooze/Keep-open Inbox card",
         )
     if kind == "login":  # read from the host and the CLI, never from a lead's words
         return "rule", "owner", "the Omnigent login ends or is rejected: only the owner logs in"
@@ -14060,9 +14062,10 @@ def supervise_registry(
             n["pending"] = False
 
     def direct_idle(sid: str, lead: dict) -> None:
-        """Wake the coordinator once per idle stretch when a ``direct`` session sits idle for
-        ``direct_idle_after`` seconds (#3195). Quiet during active owner back-and-forth (turns less
-        than ``direct_idle_after`` apart); resets only when a new turn happens."""
+        """Wake the coordinator once per idle stretch when a ``direct`` session has had no turn and no
+        owner message for ``direct_idle_after`` seconds (#3195, #3580: a threshold of hours, so it
+        means "looks abandoned"). Quiet during owner back-and-forth (gaps under the threshold);
+        resets only when a new turn happens."""
         if not direct_idle_after or not lead.get("direct"):
             return
         if lead.get("state") == "running":
@@ -14086,10 +14089,12 @@ def supervise_registry(
             return
         lead["direct_idle_told"] = turn_key
         head = f"{sid} {lead.get('title') or ''}".rstrip()
-        mins = int(idle_s // 60)
+        hours, mins = divmod(int(idle_s // 60), 60)
+        span = f"{hours}h{mins:02d}m" if hours else f"{mins}m"
         line = (
-            f"{head}: direct session idle {mins}m: check for finished handoffs"
-            " or post an Archive / Snooze / Keep open Inbox card"
+            f"{head}: direct session idle {span}, no owner turn since: it looks abandoned."
+            " Check for a finished handoff; if none, post one Archive / Snooze / Keep open"
+            " Inbox card (an owner-driven thread under the threshold is never carded)"
         )
         say(line, sid, f"direct-idle:{sid}:{turn_key}", "direct-idle")
 
