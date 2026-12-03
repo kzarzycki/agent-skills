@@ -8735,6 +8735,30 @@ def test_report_reads_an_absolute_path_inside_the_workspace_relative_to_it(
     assert seen[-1] == f"{FS}/Users/k/wsx/r.md?limit=1000&base=host"
 
 
+def test_report_retries_the_absolute_path_when_the_relative_root_differs_from_workspace(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # the server's relative root is not the reported workspace: the relative read is 404
+    files = {
+        "/v1/sessions/s9": {"workspace": "/Users/k/ws"},
+        f"{FS}/Users/k/ws/tmp/r.md?limit=1000&base=host": {"content": "ok"},
+    }
+    seen = serve_files(monkeypatch, files)
+    assert omnigent_agent.main(["report", "s9", "/Users/k/ws/tmp/r.md"]) == 0
+    assert seen[-2:] == [
+        f"{FS}/tmp/r.md?limit=1000",
+        f"{FS}/Users/k/ws/tmp/r.md?limit=1000&base=host",
+    ]
+    assert capsys.readouterr().out == "ok\n"
+
+
+def test_report_missing_in_both_roots_is_still_not_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    serve_files(monkeypatch, {"/v1/sessions/s9": {"workspace": "/Users/k/ws"}})
+    assert omnigent_agent.main(["report", "s9", "/Users/k/ws/tmp/r.md"]) == 4
+
+
 def test_report_lists_a_directory_one_entry_per_line(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
