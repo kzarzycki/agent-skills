@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.48 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.47 - 2026-12-03
 
 - `supervise`: `direct-idle` now defaults to 240 minutes (was 10) and its alert says the direct session looks abandoned, so an owner back-and-forth with gaps under the threshold wakes the coordinator zero times; `approved-spec` alerts are unchanged (#3580).
