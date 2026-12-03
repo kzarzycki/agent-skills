@@ -284,6 +284,33 @@ def test_rerun_goes_with_record_alone(
     assert "--rerun goes with --record alone" in capsys.readouterr().out
 
 
+def test_two_reruns_on_one_tree_both_publish_and_are_listed(
+    repo: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#3256: a second rerun of one tree and command pushes under its own name, and reruns() lists both."""
+    monkeypatch.setattr(approvals, "push_record", REAL_PUSH)
+    repo["loop"]("# Loop\n")
+    head = repo["head"]()
+    held = git_in(repo["work"], "rev-parse", "HEAD^{tree}").strip()
+    rerun = {
+        "head": head,
+        "tree": held,
+        "command": f"{approvals.RERUN_VAR}=1 mise run check",
+        "env": {approvals.RERUN_VAR: "1"},
+        "time": "2026-01-01T00:00:00Z",
+    }
+    first, second = approvals.push_record(rerun), approvals.push_record(rerun)
+    assert first != second
+    for ref in (first, second):
+        assert approvals.RECORD_NAME.fullmatch(ref.rsplit("/", 1)[1])
+    listed = {ref for ref, _ in approvals.reruns(held)}
+    assert listed == {first, second}
+    # a worker's record keeps its one deterministic name
+    worker = rerun | {"command": "mise run check", "env": {}}
+    assert approvals.push_record(worker) == approvals.push_record(worker)
+
+
 def test_reruns_lists_only_the_rerun_records_on_origin(
     repo: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
