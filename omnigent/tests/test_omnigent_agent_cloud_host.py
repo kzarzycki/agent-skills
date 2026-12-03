@@ -237,6 +237,39 @@ def test_the_pick_skips_a_host_whose_pin_file_is_not_json() -> None:
     assert omnigent_agent.pick_cloud_host(og, Path(WORK)) is None
 
 
+def test_an_explicit_cloud_env_needs_no_pin_on_the_far_workspace_3500() -> None:
+    rows = [row("there", 900, CLOUD)]
+    og = Hosts(rows, {f"{WORK}/x": ""})  # no settings.local.json there
+    omnigent_agent.refuse_unfit_cloud_host(og, "there", Path(WORK), explicit_env=True)
+    with pytest.raises(omnigent_agent.Fail, match="THERE.*missing"):  # without it: still checked
+        omnigent_agent.refuse_unfit_cloud_host(og, "there", Path(WORK))
+    # the far host must still configure the cloud harness
+    og = Hosts([row("there", 900, "claude-native")], {})
+    with pytest.raises(omnigent_agent.Fail, match="THERE configures no"):
+        omnigent_agent.refuse_unfit_cloud_host(og, "there", Path(WORK), explicit_env=True)
+
+
+def test_the_pick_with_an_explicit_cloud_env_places_on_an_unpinned_far_host_3500() -> None:
+    og = Hosts([row("here", 100, CLOUD), row("far", 9000, CLOUD)], {f"{WORK}/x": ""})
+    assert omnigent_agent.pick_cloud_host(og, Path(WORK), explicit_env=True) == ("far", Path(WORK))
+    assert omnigent_agent.pick_cloud_host(og, Path(WORK)) == ("here", Path(WORK))  # no env: skipped
+    og = Hosts([row("far", 9000, "claude-native")], {})  # a host without the harness stays out
+    assert omnigent_agent.pick_cloud_host(og, Path(WORK), explicit_env=True) is None
+
+
+def test_start_with_cloud_env_on_an_unpinned_far_host_creates_the_session_3500(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    og = cloud_far(monkeypatch, tmp_path, [row("h", 100, CLOUD), row("far", 9000, CLOUD)])
+    og.procs["far"].pop("/there/repo/.claude/settings.local.json")
+    assert started(og, "/there/repo", "--host", "far", report=str(tmp_path / "r.md")) == 1
+    assert og.sessions == {}  # no env: the pin is still required
+    argv = ["--host", "far", "--cloud-env", "env_abc"]
+    assert started(og, "/there/repo", *argv, report=str(tmp_path / "r2.md")) == 0
+    assert og.hosts_of == {"s0": "far"}
+    assert (og.clouds[-1] or {})["cloud_environment_id"] == "env_abc"
+
+
 def cloud_far(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, rows: list[dict], work: str = "/there/repo"
 ) -> FakeOmnigent:
