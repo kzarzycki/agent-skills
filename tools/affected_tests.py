@@ -80,6 +80,9 @@ SKIPS = re.compile(r"needs_tool|skipif|pytest\.skip|importorskip")
 # change (#2372). test_one_package_per_skill_name.py rejects a file a batch adds to a skill folder.
 SWEEPS = ("tests/test_one_package_per_skill_name.py",)
 CHEAP = sorted([*(str(p) for p in Path("tests").glob("test_skill_*.py")), *SWEEPS])
+# tests that read code as text, never import or run it, so neither the map nor the name match finds them: a change to
+# a file under one of their globs runs them (#3027; fnmatch: `*` crosses `/`; a path with a `tests` part is not scanned)
+SCANNERS = {"tests/test_env_reads.py": ("tools/*.py", "*/skills/*/scripts/*.py")}
 # docs a test holds byte for byte against a copy, which no name match finds: a change to one runs that test
 DOC_TESTS = {
     "loop/skills/engineering-loop/": "tests/test_old_paths.py",
@@ -497,6 +500,17 @@ def targets(
             say(f"{f}: {len(by_path)} test files read it by path")
             picked |= by_path
             product = True
+        scanned = False
+        for scanner, globs in SCANNERS.items():
+            if (
+                path.suffix == ".py"
+                and "tests" not in path.parts
+                and any(fnmatch.fnmatch(f, g) for g in globs)
+                and Path(scanner).exists()
+            ):
+                say(f"{f}: {scanner} scans it as text")
+                picked.add(scanner)
+                scanned = product = True
         if (
             path.name.startswith("test_")
             and path.suffix == ".py"
@@ -520,7 +534,7 @@ def targets(
             )
             picked |= named
             product = product or bool(named)
-            if not (named or by_path):
+            if not (named or by_path or scanned):
                 say(f"{f}: non-product, and no test reads it")
         elif path.suffix == ".md":
             product = True
