@@ -1461,7 +1461,6 @@ def analyze_activities(
             turn_cmd_llm: Counter[tuple[str, str]] = Counter()
             turn_cmd_tool: Counter[tuple[str, str]] = Counter()
             turn_cmd_calls: Counter[tuple[str, str]] = Counter()
-            turn_chars = 0
             prev_ts = turn_start
             seen_calls: set[str] = set()
 
@@ -1471,11 +1470,6 @@ def analyze_activities(
                 if ts_raw is None:
                     continue
                 ts = float(ts_raw)
-                turn_chars += (
-                    int(it.get("content_len") or 0)
-                    + int(it.get("output_len") or 0)
-                    + len(it.get("arguments") or "")
-                )
 
                 if t == "function_call":
                     cid = str(it.get("call_id") or it.get("id") or "")
@@ -1594,62 +1588,85 @@ def analyze_activities(
                     "cmd_tool": turn_cmd_tool,
                     "cmd_calls": turn_cmd_calls,
                     "active_s": t_active,
-                    "chars": turn_chars,
                 }
             )
 
-        weights = [
-            tr["active_s"] + 0.001 * tr["chars"] + (1.0 if tr["buckets_s"] else 0.0)
-            for tr in turn_records
-        ]
-        w_sum = sum(weights)
+        active_turns = [tr for tr in turn_records if tr["buckets_s"]]
+        if active_turns:
+            sum_active = sum(tr["active_s"] for tr in active_turns)
+            if sum_active > 0:
+                weights = [tr["active_s"] for tr in active_turns]
+            else:
+                weights = [
+                    float(sum(tr["cmd_calls"].values()) or len(tr["buckets_s"]))
+                    for tr in active_turns
+                ]
+            w_sum = sum(weights)
 
-        for tr, wt in zip(turn_records, weights):
-            t_cost = sess_cost * (wt / w_sum) if w_sum > 0 else 0.0
-            t_unc = sess_uncached * (wt / w_sum) if w_sum > 0 else 0.0
-            t_cache = sess_cache_read * (wt / w_sum) if w_sum > 0 else 0.0
-            tot_b = sum(tr["buckets_s"].values())
-            n_b = len(tr["buckets_s"])
+            for tr, wt in zip(active_turns, weights):
+                t_cost = sess_cost * (wt / w_sum) if w_sum > 0 else 0.0
+                t_unc = sess_uncached * (wt / w_sum) if w_sum > 0 else 0.0
+                t_cache = sess_cache_read * (wt / w_sum) if w_sum > 0 else 0.0
+                tot_b = sum(tr["buckets_s"].values())
+                n_b = len(tr["buckets_s"])
 
-            for b, v in tr["buckets_s"].items():
-                frac = v / tot_b if tot_b > 0 else (1.0 / n_b if n_b else 0.0)
-                llm_v = tr["llm"][b]
-                tool_v = tr["tool"][b]
-                total_llm_s += llm_v
-                total_tool_s += tool_v
-                _add_metrics(
-                    sub_metrics[b],
-                    v,
-                    t_cost * frac,
-                    t_unc * frac,
-                    t_cache * frac,
-                    llm_s=llm_v,
-                    tool_s=tool_v,
-                )
-                _add_metrics(
-                    role_subs[role][b],
-                    v,
-                    t_cost * frac,
-                    t_unc * frac,
-                    t_cache * frac,
-                    llm_s=llm_v,
-                    tool_s=tool_v,
-                )
+                for b, v in tr["buckets_s"].items():
+                    frac = v / tot_b if tot_b > 0 else (1.0 / n_b if n_b else 0.0)
+                    llm_v = tr["llm"][b]
+                    tool_v = tr["tool"][b]
+                    total_llm_s += llm_v
+                    total_tool_s += tool_v
+                    _add_metrics(
+                        sub_metrics[b],
+                        v,
+                        t_cost * frac,
+                        t_unc * frac,
+                        t_cache * frac,
+                        llm_s=llm_v,
+                        tool_s=tool_v,
+                    )
+                    _add_metrics(
+                        role_subs[role][b],
+                        v,
+                        t_cost * frac,
+                        t_unc * frac,
+                        t_cache * frac,
+                        llm_s=llm_v,
+                        tool_s=tool_v,
+                    )
 
-            tot_cmd = sum(tr["cmd_s"].values())
-            n_cmd = len(tr["cmd_s"])
-            for key, v in tr["cmd_s"].items():
-                frac = v / tot_cmd if tot_cmd > 0 else (1.0 / n_cmd if n_cmd else 0.0)
-                _add_metrics(
-                    cmd_metrics[key],
-                    v,
-                    t_cost * frac,
-                    t_unc * frac,
-                    t_cache * frac,
-                    calls=tr["cmd_calls"][key],
-                    llm_s=tr["cmd_llm"][key],
-                    tool_s=tr["cmd_tool"][key],
-                )
+                tot_cmd = sum(tr["cmd_s"].values())
+                tot_cmd_calls = sum(tr["cmd_calls"].values())
+                n_cmd = len(tr["cmd_s"])
+                for key, v in tr["cmd_s"].items():
+                    if tot_cmd > 0:
+                        frac = v / tot_cmd
+                    elif tot_cmd_calls > 0:
+                        frac = tr["cmd_calls"][key] / tot_cmd_calls
+                    else:
+                        frac = 1.0 / n_cmd if n_cmd else 0.0
+                    _add_metrics(
+                        cmd_metrics[key],
+                        v,
+                        t_cost * frac,
+                        t_unc * frac,
+                        t_cache * frac,
+                        calls=tr["cmd_calls"][key],
+                        llm_s=tr["cmd_llm"][key],
+                        tool_s=tr["cmd_tool"][key],
+                    )
+        elif sess_cost > 0 or sess_uncached > 0 or sess_cache_read > 0:
+            fallback_b = (
+                "verifying.code_review"
+                if role == "verifier"
+                else "overhead.orchestration"
+                if role in ("lead", "pm")
+                else "coding.edit"
+            )
+            _add_metrics(sub_metrics[fallback_b], 0.0, sess_cost, sess_uncached, sess_cache_read)
+            _add_metrics(
+                role_subs[role][fallback_b], 0.0, sess_cost, sess_uncached, sess_cache_read
+            )
 
     # Roll up top-level categories
     cat_map: dict[str, dict[str, float]] = defaultdict(_empty_metrics)

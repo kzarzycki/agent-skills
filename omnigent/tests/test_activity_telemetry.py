@@ -500,3 +500,75 @@ def test_completion_only_gaps_and_exact_pair_waits_not_double_counted() -> None:
     assert rep_ex["summary"]["llm_seconds"] == pytest.approx(10.0)
     assert rep_ex["summary"]["tool_seconds"] == pytest.approx(0.0)
     assert rep_ex["summary"]["idle_seconds"] == pytest.approx(0.0)
+
+
+def test_active_time_cost_and_token_weighting_conserves_totals() -> None:
+    # 1. Equal active time (10s each) with vastly different argument lengths -> exact 50/50 split
+    s_eq = _session(
+        "eq-time",
+        role="worker",
+        cost_usd=10.0,
+        input_tokens=6_000,
+        output_tokens=4_000,
+        cache_read_input_tokens=200_000,
+    )
+    items_eq = [
+        {"type": "message", "role": "user", "created_at": 0.0},
+        *_call_pair("a1", "Bash", {"command": "pytest"}, 0.0, 10.0),
+        {"type": "message", "role": "user", "created_at": 20.0},
+        *_call_pair(
+            "a2",
+            "Bash",
+            {"command": "git push origin main " + ("# " + "x" * 4000)},
+            20.0,
+            30.0,
+        ),
+    ]
+    rep_eq = activity.analyze_activities([s_eq], {"eq-time": items_eq})
+    cats_eq = {c["category"]: c for c in rep_eq["categories"]}
+    assert cats_eq["testing"]["cost_usd"] == pytest.approx(5.0, abs=1e-4)
+    assert cats_eq["overhead"]["cost_usd"] == pytest.approx(5.0, abs=1e-4)
+    assert cats_eq["testing"]["uncached_tokens"] == 5_000
+    assert cats_eq["overhead"]["uncached_tokens"] == 5_000
+    assert cats_eq["testing"]["cache_read_tokens"] == 100_000
+    assert cats_eq["overhead"]["cache_read_tokens"] == 100_000
+
+    # 2. Separate pure blocking-wait turn must NOT absorb or leak session cost/tokens
+    s_wait = _session(
+        "wait-turn",
+        role="worker",
+        cost_usd=10.0,
+        input_tokens=6_000,
+        output_tokens=4_000,
+        cache_read_input_tokens=200_000,
+    )
+    items_wait = [
+        {"type": "message", "role": "user", "created_at": 0.0},
+        *_call_pair("w1", "Bash", {"command": "pytest -q"}, 0.0, 10.0),
+        {"type": "message", "role": "user", "created_at": 20.0},
+        *_call_pair("w2", "schedule", {"DurationSeconds": 40, "note": "x" * 2000}, 20.0, 60.0),
+    ]
+    rep_wait = activity.analyze_activities([s_wait], {"wait-turn": items_wait})
+    cats_wait = {c["category"]: c for c in rep_wait["categories"]}
+    assert sum(c["cost_usd"] for c in rep_wait["categories"]) == pytest.approx(10.0, abs=1e-4)
+    assert cats_wait["testing"]["cost_usd"] == pytest.approx(10.0, abs=1e-4)
+    assert cats_wait["testing"]["uncached_tokens"] == 10_000
+    assert cats_wait["testing"]["cache_read_tokens"] == 200_000
+
+    # 3. Zero-active-time session (completion-only idle gap) still conserves cost and tokens
+    s_zero = _session(
+        "zero-act",
+        role="worker",
+        cost_usd=6.0,
+        input_tokens=2_000,
+        output_tokens=1_000,
+        cache_read_input_tokens=50_000,
+    )
+    items_zero = [
+        {"type": "message", "role": "user", "created_at": 0.0},
+        *_call_pair("z1", "Bash", {"command": "pytest -q"}, 400.0, 400.0),
+    ]
+    rep_zero = activity.analyze_activities([s_zero], {"zero-act": items_zero})
+    assert sum(c["cost_usd"] for c in rep_zero["categories"]) == pytest.approx(6.0, abs=1e-4)
+    assert sum(c["uncached_tokens"] for c in rep_zero["categories"]) == 3_000
+    assert sum(c["cache_read_tokens"] for c in rep_zero["categories"]) == 50_000
