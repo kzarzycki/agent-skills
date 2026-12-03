@@ -53,7 +53,6 @@ SUBSCRIBERS = 2  # sessions one target wakes when it ends a turn
 CRON_FAILURES = 3  # failed runs of one scheduled task in the window
 SIDEBAR_SESSIONS = 10  # unarchived top-level sessions scheduled runs created
 CLOUD_AGENT = "claude-cloud"  # agent name of a session that runs in a cloud VM
-GEMINI_AGENT = "antigravity-native"
 ROLES = ("lead", "worker", "verifier")  # `omni.role` label values, else a word of the title
 PASS = re.compile(r"(?:-p|\bpass\s*)(\d+)\b", re.IGNORECASE)
 
@@ -163,11 +162,21 @@ def role_of(s: dict) -> str:
 
 
 def has_tokens(usage: dict) -> bool:
-    return usage.get("input_tokens") is not None or usage.get("output_tokens") is not None
+    return (
+        usage.get("input_tokens") is not None
+        or usage.get("output_tokens") is not None
+        or usage.get("cache_read_input_tokens") is not None
+    )
 
 
 def tokens_of(usage: dict) -> int:
+    """Uncached tokens (`input_tokens + output_tokens`), kept separate from cache reads."""
     return int((usage.get("input_tokens") or 0) + (usage.get("output_tokens") or 0))
+
+
+def cache_read_of(usage: dict) -> int:
+    """Cache-read tokens (`cache_read_input_tokens`), reported beside uncached tokens."""
+    return int(usage.get("cache_read_input_tokens") or 0)
 
 
 def side_metrics(members: list[dict], tool: str | None) -> dict:
@@ -179,6 +188,7 @@ def side_metrics(members: list[dict], tool: str | None) -> dict:
         "sessions": len(members),
         "cost_usd": sum(cost(s["usage"]) for s in members),
         "tokens": sum(tokens_of(s["usage"]) for s in priced) if priced else None,
+        "cache_read_tokens": sum(cache_read_of(s["usage"]) for s in priced) if priced else None,
         "turns": sum(s.get("turns") or 0 for s in members),
         "wall_seconds": sum(
             max(0, (s["updated_at"] or 0) - (s["created_at"] or 0)) for s in members
@@ -279,10 +289,14 @@ def cloud_of(sessions: list[dict], kids: dict[str, list[dict]]) -> dict:
 
 
 def priced_note(s: dict) -> str | None:
-    """ "no price" for a Gemini session that has tokens and no cost, so $0 is never shown for it."""
+    """A note for any session with recorded tokens and no cost, so $0 is never shown for it."""
     u = s["usage"]
-    if s.get("agent") == GEMINI_AGENT and tokens_of(u) and not cost(u):
-        return f"{tokens_of(u):,} tokens, no price"
+    uncached = tokens_of(u)
+    cached = cache_read_of(u)
+    if (uncached or cached) and not cost(u):
+        if cached:
+            return f"{uncached:,} uncached + {cached:,} cache read tokens, no price"
+        return f"{uncached:,} tokens, no price"
     return None
 
 
@@ -347,6 +361,7 @@ def trees_of(api_sessions: list[dict], sessions: list[dict] | None, since: int) 
                 inherited=root.get("inherited_items") or 0,
                 compactions=sum(s.get("compactions") or 0 for s in members),
                 tokens=sum(tokens_of(s["usage"]) for s in members),
+                cache_read_tokens=sum(cache_read_of(s["usage"]) for s in members),
                 late_verifiers=sorted(
                     s["title"] for s in children if verifier_pass(s["title"]) >= VERIFIER_PASS
                 ),
@@ -532,6 +547,7 @@ def split_rows(r: dict) -> list[list[str]]:
         for role, m in [("all", side), *side["roles"].items()]:
             share = "-" if m["split_tool_share"] is None else f"{100 * m['split_tool_share']:.0f}%"
             tok = "no tokens recorded" if m["tokens"] is None else mtok(m["tokens"])
+            cache_tok = "-" if m.get("cache_read_tokens") is None else mtok(m["cache_read_tokens"])
             rows.append(
                 [
                     name,
@@ -539,6 +555,7 @@ def split_rows(r: dict) -> list[list[str]]:
                     str(m["sessions"]),
                     usd(m["cost_usd"]),
                     tok,
+                    cache_tok,
                     str(m["turns"]),
                     f"{m['wall_seconds'] / 3600:.1f}h",
                     str(m["tool_calls"]),
@@ -553,7 +570,8 @@ SPLIT_HEAD = [
     "role",
     "sessions",
     "cost",
-    "tokens",
+    "uncached tok",
+    "cache read",
     "turns",
     "wall",
     "tool calls",
