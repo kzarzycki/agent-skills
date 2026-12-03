@@ -107,7 +107,7 @@ def test_lead_step_9_leaves_the_epic_handoff_note_at_the_last_sub_issue_merge() 
 
 
 def test_skill_has_a_nightly_section_naming_nightly_py_red() -> None:
-    skill = _flat("SKILL.md")
+    skill = _flat("references/check-rules.md")
     start = skill.index("**Nightly.**")
     nightly_section = skill[start : skill.index("**", start + len("**Nightly.**"))]
     assert "full suite" in nightly_section

@@ -1481,9 +1481,6 @@ HOST_PREFIX_LIMITS: dict[str, dict[str, float]] = {
 }
 FAR_READS = 3  # live sessions on another host tried for its load and memory, newest first
 
-# The detach the role files prescribe (engineering-loop's verifier.md, A long or locked run is detached): Perl's
-# setsid, since macOS has no setsid command.
-DETACH = "perl -MPOSIX=setsid -e 'fork and exit; setsid; exec @ARGV'"
 # The brief's detach sentence, which holds on a host and not in a cloud VM (#1002): a follow-up turn
 # keeps the conversation, not the machine, so a run detached in one turn dies when it ends.
 DETACH_LINE = "A long run follows engineering-loop's verifier.md, A long or locked run is detached, whatever your role."
@@ -1849,7 +1846,8 @@ def pack_latest() -> str:
 def pack_line(brief: str) -> str:
     """A cloud session's line on where the pack's scripts come from (#1987): a clone of the newest release, resolved
     in the VM at run time, or of the release ``brief`` pins with a ``Pack:`` line; never the checkout's vendored copy,
-    which its pin may hold releases behind. The pack's own repo runs its plugin folders at the checked-out head."""
+    which its pin may hold releases behind. The pack's own repo runs its plugin folders at the checked-out head. It also
+    says where engineering-loop's reference files are, since an inlined role file cites them."""
     pin = PACK_PIN.search(brief)
     ref, which = (
         (pin[1], f"the release this brief pins, {pin[1]}")
@@ -1861,7 +1859,9 @@ def pack_line(brief: str) -> str:
         f' `git clone -q --depth 1 --branch {ref} {PACK_URL} "$HOME/pack"`, each skill\'s from its folder there'
         " (`$HOME/pack/<plugin>/skills/<skill>/scripts/`), never from the checkout's vendored `.agents/skills` or"
         " `.claude/skills` copy, whose pin may be releases old. In a checkout of the pack's own repo, run its"
-        " plugin folders at the checkout instead.\n"
+        " plugin folders at the checkout instead. A role file's `references/<name>.md` is engineering-loop's: read it at"
+        " `$HOME/pack/loop/skills/engineering-loop/references/`, or in the pack's own repo at"
+        " `loop/skills/engineering-loop/references/`.\n"
     )
 
 
@@ -8367,7 +8367,7 @@ def pr_stalls(
     return said
 
 
-NIGHTLY_RED = "Nightly red since "  # the title `nightly.py red` gives the issue it opens (engineering-loop, Nightly)
+NIGHTLY_RED = "Nightly red since "  # the title `nightly.py red` gives the issue it opens (engineering-loop's references/check-rules.md, Nightly)
 APPROVED_SPEC_LABEL = "approved:spec"
 DIRECT_IDLE_MINUTES = (
     240.0  # hours, not minutes: the alert means "looks abandoned", not "paused" (#3580)
@@ -16358,7 +16358,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 " there by default. "
                 + (
                     "A verifier runs in this VM: `cloud_verifier.py verify --pr N --brief FILE`"
-                    " (engineering-loop, Cloud worker; `--harness gemini` for a Gemini pass, exit 5 means no login there: use a host); or pass --top-level --host <name> for"
+                    " (engineering-loop's references/cloud-worker.md, Cloud worker; `--harness gemini` for a Gemini pass, exit 5 means no login there: use a host); or pass --top-level --host <name> for"
                     " a host loop.md's Placement line lists"
                     if verifier
                     else "Pass --top-level --host <name> to run it on a host, or start a"
@@ -16544,7 +16544,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 route = (
                     f"; a cloud PR's verifier runs through engineering-loop's cloud_verifier.py"
                     f" (`verify --pr {args.pr}` in the worker's VM, or `thread` from a host, per"
-                    " loop.md's Placement: line; SKILL.md, Cloud worker, Starting a PR's cloud worker)"
+                    " loop.md's Placement: line; references/cloud-worker.md, Cloud worker)"
                 )
             raise Fail(
                 f"--pr {args.pr}: {args.agent} is not a cloud agent; start claude-cloud for a cloud"

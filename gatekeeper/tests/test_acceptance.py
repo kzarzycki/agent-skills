@@ -336,7 +336,7 @@ def flat(name: str) -> str:
 
 
 def test_skill_states_the_acceptance_lines_and_names_the_runner() -> None:
-    skill = flat("SKILL.md")
+    skill = flat("references/check-rules.md")
     assert "`Acceptance tests: <command>`" in skill
     assert "`Acceptance budget: <spec minutes>, <nightly minutes>`" in skill
     assert "`uv run <gatekeeper>/scripts/acceptance.py <issue>`" in skill

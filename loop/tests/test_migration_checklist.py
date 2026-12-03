@@ -1,19 +1,18 @@
 """The checklist that moves a repo onto the loop rule set (#2231): its three steps, the keys a repo states and the
-kinds of local copy it deletes are in SKILL.md, so a repo's migration story can name each by its kind."""
+kinds of local copy it deletes are in references/adopting.md, so a repo's migration story can name each by its kind."""
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
 
-SKILL = Path(__file__).parents[1] / "skills" / "engineering-loop" / "SKILL.md"
+SKILL = Path(__file__).parents[1] / "skills" / "engineering-loop" / "references" / "adopting.md"
 
 
 def section() -> str:
     text = SKILL.read_text()
     start = text.index("#### Moving a repo onto the rule set")
-    end = text.index("\n#### ", start + 1)
-    return text[start:end]
+    return text[start:]
 
 
 def rows(text: str, header: str) -> list[str]:

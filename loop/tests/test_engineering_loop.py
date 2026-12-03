@@ -99,7 +99,7 @@ def section_of(text: str, heading: str) -> str:
 def test_the_cloud_is_the_default_and_none_opts_out() -> None:
     """No line means claude-cloud with the policy's gate; `none` means host workers (#1119)."""
     skill = (LOOP / "SKILL.md").read_text()
-    section = section_of(skill, "Cloud worker")
+    section = section_of((LOOP / "references/cloud-worker.md").read_text(), "Cloud worker")
     assert section.startswith("With the loop.md line `Cloud worker: <agent>, gate <task>`")
     assert (
         "Without the line the same holds with `claude-cloud` as the agent and the policy's `gate`"
