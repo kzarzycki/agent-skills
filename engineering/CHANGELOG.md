@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.47 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.46 - 2026-12-03
 
 - orchestrating-agents: a cloud lead needs its target repo attached with push access, and commit-status and `check-runs` writes are refused by the proxy on every repo, so report gate state in a PR comment or pushed ref (#2935).
