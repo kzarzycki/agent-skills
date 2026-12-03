@@ -333,6 +333,7 @@ CONFIG = Path.home() / ".omnigent" / "config.yaml"
 AUTH_TOKENS = Path.home() / ".omnigent" / "auth_tokens.json"
 # the label start puts on a --pr worker: the PR whose closing or merge ends it
 PR_LABEL = "omni.pr"
+HEAD_LABEL = "omni.head"  # the PR head a verifier was started on, so a second pass on that head is found (#2987)
 PHASE_LABEL = (
     "omni.phase"  # the loop phase a session works in, beside `omni.role` and `omni.pr` (#945)
 )
@@ -2486,6 +2487,7 @@ class Omnigent:
         mcp_registry_services: Iterable[str] | None = None,
         direct: bool = False,
         cloud: dict[str, str] | None = None,
+        head: str = "",
     ) -> str:
         """Create the session; return its id. A Claude session denies instead of prompting (``NO_PROMPTS``)
         unless it is ``direct``, a lead the owner drives in person."""
@@ -2567,6 +2569,8 @@ class Omnigent:
             )
         if pr:
             labels[PR_LABEL] = pr
+        if head:
+            labels[HEAD_LABEL] = head
         if me := own_id():
             # Omnigent records the launcher as creator (``creations``) and starts the session with
             # the launcher's MCP services (the registry's, e.g. the apps platform), as it does a
@@ -6824,10 +6828,26 @@ def start(
     # whole run on the same head, so the start waits until the first ends or is stopped
     kind = Path(role).stem if role else ""
     held = f"{slug}#{pr}" if slug else label
+    head = (
+        pr_head_sha(label) if label and reviews(role) else ""
+    )  # a repo-less label has none (#2987)
     if kind in TWIN_ROLES and held and (twin := running_twin(og, held, kind)):
         raise Fail(
             f"PR {held} already has a running {kind}, {twin}: wait on it, or stop it with"
             f" `reap --force {twin}`, then start again"
+        )
+    # a Codex verifier on a PR head an earlier verifier session already took: the same pass again (#2987)
+    if (
+        head
+        and label
+        and reviews(role)
+        and "codex" in harness
+        and (first := earlier_verifier_session(og, label, head))
+    ):
+        raise Fail(
+            f"PR {label} head {head[:12]} already has a verifier session, {og.base}/c/{first}: a second Codex"
+            " pass on an unchanged head repeats it. Read that session's report, push a fix and verify the new"
+            " head, or start another route (--verifier-route)"
         )
     # Omnigent refuses a sibling with a title an earlier child holds, archived or not, abandoned
     # here or left by an earlier run: each refusal and each abandon moves to the next <title>-r<n>.
@@ -6855,6 +6875,7 @@ def start(
                         mcp_registry_services,
                         direct,
                         **({"cloud": cloud_body} if cloud_body else {}),
+                        **({"head": head} if head and label else {}),
                     ),
                     None,
                 )
@@ -9364,6 +9385,46 @@ def replaced(og: Omnigent, sid: str, info: dict) -> bool:
         and float(s.get("created_at") or 0) > made
         for s in page.get("data", [])
     )
+
+
+def pr_head_sha(ref: str) -> str:
+    """The head commit of the PR ``ref`` (``owner/name#N``) names (REST), else empty: a ref with no repository, or a
+    head that can't be read, leaves the start as it was, since the start itself is what the lead asked for."""
+    if not (found := pr_label(ref)):
+        return ""
+    repo, number = found
+    try:
+        out = subprocess.run(
+            ["gh", "api", f"repos/{repo}/pulls/{number}", "--jq", ".head.sha"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+    except (subprocess.CalledProcessError, OSError):
+        return ""
+    return out if re.fullmatch(r"[0-9a-f]{40}", out) else ""
+
+
+def earlier_verifier_session(og: Omnigent, label: str, head: str) -> str:
+    """The id of the first verifier session, archived or not, labelled ``PR_LABEL`` ``label`` and ``HEAD_LABEL``
+    ``head``, else empty (#2987). A second Codex pass on an unchanged head repeats the first, and the review comment
+    the other guard reads may not be posted yet, or ever. Sessions that can't be listed are none known."""
+    try:
+        page = og.call(
+            "GET", "/v1/sessions?kind=any&include_archived=true&include_side_chats=true&limit=1000"
+        )
+    except Exception:  # noqa: BLE001 - unread: no earlier session known
+        return ""
+    found = [
+        s
+        for s in page.get("data", [])
+        if (labels := s.get("labels") or {}).get("omni.role") == "verifier"
+        and label in label_refs(labels.get(PR_LABEL, ""))
+        and labels.get(HEAD_LABEL) == head
+        and str(s.get("status")) != "failed"
+    ]
+    found.sort(key=lambda s: str(s.get("created_at") or ""))
+    return str(found[0].get("id")) if found else ""
 
 
 def running_twin(og: Omnigent, label: str, role: str) -> str:
