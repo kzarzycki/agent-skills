@@ -224,3 +224,40 @@ def test_mutants_normalisation_preserves_inline_backticks_and_ignores_code_fence
     )
     report.write_text(delta(fenced_finding, "0 blocker, 1 major, 0 minor"))
     assert approvals.main(["report", str(report), "--prior", str(prior)]) == 0
+
+
+def review_pull(body: str) -> dict[str, Any]:
+    return {"reviews": {"nodes": [{"body": body}]}, "reviewThreads": {"nodes": []}}
+
+
+def bullet(n: int, text: str = "gap") -> str:
+    return f"- **Verifier (codex), pass 1 · F{n}** (major): {text}"
+
+
+def test_an_unclosed_fence_in_a_finding_quotes_nothing_so_the_next_finding_stays_apart() -> None:
+    body = "\n".join([bullet(1), "```py", "broken()", "", bullet(2), "Mutants: drop the guard"])
+    found = approvals.previous_findings(review_pull(body), 1)
+    assert len(found) == 2 and "F2" in found[1] and "Mutants: drop the guard" in found[1]
+    assert approvals.mutants_listed(found) == ["drop the guard"]
+
+
+def test_a_closed_fence_in_a_finding_hides_a_finding_shaped_line() -> None:
+    body = "\n".join([bullet(1), "```", bullet(2, "quoted"), "```", "tail", bullet(3)])
+    found = approvals.previous_findings(review_pull(body), 1)
+    assert len(found) == 2 and "F2" in found[0] and "tail" in found[0] and "F3" in found[1]
+
+
+def test_details_close_ends_a_finding_in_the_review_body() -> None:
+    body = "\n".join([bullet(1), "It fails.", "</details>", "Not a finding line."])
+    found = approvals.previous_findings(review_pull(body), 1)
+    assert len(found) == 1 and "It fails." in found[0] and "Not a finding line" not in found[0]
+
+
+def test_an_unclosed_fence_hides_no_mutant_line_from_check_mutants(tmp_path: Path) -> None:
+    body = "It fails.\n```\nMutant: rename the helper\n"
+    with pytest.raises(approvals.Refused, match="a new survivor is a minor"):
+        approvals.check_mutants(
+            tmp_path / "r.md", [("F1", "major", "app.py", "3", "a gap", body)], ["drop the guard"]
+        )
+    assert approvals.mutants_listed(["Mutants: a\n```\nMutants: b"]) == ["a", "b"]
+    assert approvals.mutants_listed(["```\nMutants: a\n```\nMutants: b"]) == ["b"]
