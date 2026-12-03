@@ -69,7 +69,9 @@ def test_flaky_tests_point_to_the_rule():
 
 def test_rule_names_no_language_or_runner():
     skill = text("SKILL.md")
-    section = skill[skill.index(f"#### {HEADING}") : skill.index("### Supporting files and scripts")]
+    section = skill[
+        skill.index(f"#### {HEADING}") : skill.index("### Supporting files and scripts")
+    ]
     found = re.findall(
         r"\b(?:pytest|python|npm|cargo|gradle|maven|jest|go test|mise)\b", section, re.IGNORECASE
     )
