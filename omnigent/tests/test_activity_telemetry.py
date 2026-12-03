@@ -674,10 +674,12 @@ def test_role_drilldown_renders_all_subactivities_without_silent_cap() -> None:
     assert role_subs[-1] == "testing.unit"
 
     txt = "\n".join(activity.render_activities_text(rep))
+    role_txt = txt.split("Role x sub-activity", 1)[1]
     html_str = "\n".join(activity.render_activities_html(rep))
+    role_html = html_str.split("<h3>Role drill-down</h3>", 1)[1]
     for sub_name in role_subs:
-        assert sub_name in txt, f"{sub_name} missing from text role drill-down"
-        assert sub_name in html_str, f"{sub_name} missing from HTML role drill-down"
+        assert sub_name in role_txt, f"{sub_name} missing from text role drill-down"
+        assert sub_name in role_html, f"{sub_name} missing from HTML role drill-down"
 
 
 def test_activity_telemetry_has_no_setup_specific_tool_names() -> None:
