@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -558,3 +561,52 @@ def test_a_delta_pass_after_merging_main_reviews_only_the_prs_files(
     followup_head = git("rev-parse", "HEAD").strip()
     assert os_.plan(followup_head, [{"head": merged_head}], "main")["base"] == merged_head
     assert os_.changed_paths(followup_head, merged_head, "main") == ["followup.txt"]
+
+
+def test_a_script_that_imports_the_gatekeeper_at_module_level_and_hints_uv_run_declares_pyyaml() -> (
+    None
+):
+    """The `uv run <script>` hint only works when the script carries the metadata that brings PyYAML (#3019)."""
+    scripts = ROOT / "loop/skills/engineering-loop/scripts"
+    checked = []
+    for path in sorted(scripts.glob("*.py")):
+        text = path.read_text()
+        if re.search(r"^import gatekeeper$", text, re.MULTILINE) and "uv run" in text:
+            checked.append(path.name)
+            block = re.search(r"^# /// script\n(.*?)^# ///$", text, re.MULTILINE | re.DOTALL)
+            assert block and "PyYAML" in block.group(1), f"{path.name}: no PyYAML metadata"
+    assert "one_shot.py" in checked
+
+
+def _run_from_a_bare_copy(tmp_path: Path, **env: str) -> subprocess.CompletedProcess:
+    """one_shot.py copied with only its resolver into a folder with no gatekeeper skill anywhere near it."""
+    scripts = tmp_path / "loop" / "skills" / "engineering-loop" / "scripts"
+    scripts.mkdir(parents=True, exist_ok=True)
+    src = ROOT / "loop/skills/engineering-loop/scripts"
+    for name in ("one_shot.py", "_installed.py"):
+        (scripts / name).write_text((src / name).read_text())
+    return subprocess.run(
+        [sys.executable, str(scripts / "one_shot.py"), "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={"HOME": str(tmp_path / "home"), "PATH": os.environ["PATH"], **env},
+    )
+
+
+def test_a_missing_gatekeeper_names_where_it_looked_and_how_to_provide_it(tmp_path: Path) -> None:
+    run = _run_from_a_bare_copy(tmp_path)
+    assert run.returncode == 1
+    assert "found none" in run.stderr and "plugins/cache" in run.stderr
+    assert (
+        "gatekeeper/skills/gatekeeper" in run.stderr and "AGENT_SKILLS_GATEKEEPER_DIR" in run.stderr
+    )
+
+
+def test_the_environment_variable_provides_the_gatekeeper(tmp_path: Path) -> None:
+    gk = ROOT / "gatekeeper/skills/gatekeeper"
+    for given in (gk, gk / "scripts"):
+        run = _run_from_a_bare_copy(tmp_path, AGENT_SKILLS_GATEKEEPER_DIR=str(given))
+        assert run.returncode == 0, run.stderr
+    bad = _run_from_a_bare_copy(tmp_path, AGENT_SKILLS_GATEKEEPER_DIR=str(tmp_path))
+    assert bad.returncode == 1 and "holds no gatekeeper.py" in bad.stderr
