@@ -12082,7 +12082,7 @@ def test_the_role_files_detach_runs_here_and_records_its_exit_code(tmp_path: Pat
     assert "a gate your role file says to run bare" in flat
     job_script = VERIFIER_MD.parent / "scripts" / "job.py"
     record, pid, log = tmp_path / "job.json", tmp_path / "pid", tmp_path / "log"
-    began = time.monotonic()
+    release = tmp_path / "release"
     subprocess.run(
         [
             sys.executable,
@@ -12097,13 +12097,17 @@ def test_the_role_files_detach_runs_here_and_records_its_exit_code(tmp_path: Pat
             "--",
             "sh",
             "-c",
-            "sleep 2; exit 3",
+            # the child holds until the test releases it, so no clock decides the order
+            f'i=0; while [ ! -e "{release}" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done; exit 3',
         ],
         check=True,
         timeout=10,
         env={**os.environ, "AGENT_SKILLS_CHECKOUT": "1"},
     )
-    assert time.monotonic() - began < 1.5  # the caller's shell is gone before the run ends
+    # start returned while the child is still held: the caller's shell is gone before the run ends
+    assert not release.exists()
+    assert json.loads(record.read_text())["status"] == "running"
+    release.touch()
     deadline = time.monotonic() + 10
     while not (log.is_file() and "exit 3\n" in log.read_text()) and time.monotonic() < deadline:
         time.sleep(0.1)
