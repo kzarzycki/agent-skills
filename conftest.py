@@ -326,14 +326,17 @@ def _own_clock(monkeypatch: pytest.MonkeyPatch) -> None:
     """approvals.time is the real `time` module, so a test's `setattr(approvals.time, "sleep", ...)` replaced it for the
     whole process: the standard library's own waits (Popen.wait's 0.001 .. 0.05 s backoff while a real git or gh
     finishes) then landed in the test's recorded sleeps, or in its `pytest.fail("land waited")` (#3478). approvals
-    gets a copy of the module of its own, so a patched sleep or monotonic is seen by approvals only."""
+    gets a module of its own that falls back to the real one, so a sleep or monotonic set on approvals.time is seen by
+    approvals only, and one patched on the real module still is."""
     import time
     import types
 
     from approvals_harness import approvals
 
     own = types.ModuleType("time")
-    own.__dict__.update({k: v for k, v in vars(time).items() if not k.startswith("__")})
+    # only a name a test sets on approvals.time lives on `own`; every other name is read from the real module at the
+    # call, so a test that patches the global `time.sleep` or `github.time.monotonic` is still seen by approvals (#3495)
+    own.__getattr__ = lambda name: getattr(time, name)  # type: ignore[attr-defined]
     monkeypatch.setattr(approvals, "time", own)
 
 
