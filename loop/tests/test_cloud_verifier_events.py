@@ -201,3 +201,11 @@ def test_a_thread_pass_with_no_verdict_ends_failed(thread) -> None:
     run, wrote = thread(report="no verdict here")
     assert cv.thread_verify(7, run.brief, None, None, None, "env") == 1
     assert [w[0] for w in wrote] == ["waiting", "failed"]
+
+
+def test_a_no_post_pass_writes_no_verifier_event(events) -> None:
+    """A proof run leaves nothing a lead waiting on the branch could take for a verdict."""
+    _, brief, seen, wrote = events
+    seen["report"] = REPORT.format("yes")
+    assert cv.verify(7, brief, None, None, post=False) == 0
+    assert wrote == []

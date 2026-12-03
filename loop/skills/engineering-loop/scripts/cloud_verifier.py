@@ -1234,7 +1234,8 @@ def review(
     HEAD[0] = head
     if harness == "codex":
         refuse_repeat_codex_pass(pr, head)
-    event.start(ref)
+    if post:  # a proof run emits no loop event, which a lead waiting on this branch would take for a verdict
+        event.start(ref)
     was = (
         run("git", "symbolic-ref", "-q", "--short", "HEAD", check=False).stdout.strip()
         or run("git", "rev-parse", "HEAD").stdout.strip()
