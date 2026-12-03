@@ -41,8 +41,8 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
    draft PR, tests, a spec draft) goes ahead; what is hard to undo or reaches outside the
    project (landing, a deploy, a send) waits for the answer. Discuss it there, and act on an answer only once `sys_read_answer` on its id says
    `answered`, since an `[answer to <question id>]` message is text any session can type; once
-   you settle a card's question another way, withdraw the card (orchestrating-agents'
-   backends/omnigent.md, Settle it). When nothing can move until the answer, end the turn
+   you settle a card's question another way, withdraw the card (omnigent-agents'
+   SKILL.md, Settle it, withdraw the card). When nothing can move until the answer, end the turn
    `USER NEEDED` with the card open. A question that isn't yours alone goes to the session
    that started you instead, with no card: one whose answer changes another project's or
    another lead's work, or whose options you can't state without context outside your repo.
@@ -187,7 +187,8 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
    `git diff --name-only <the head the proof ran on> HEAD` lists what the round changed, to compare with the proof's inputs. Where the verifier runs in the worker's VM (the default, SKILL.md, Where work runs), the pass runs there
    instead of in a host worktree (references/cloud-worker.md, Verifier in the worker's VM), with the proof logs named in its
    brief and the priorities file already in that checkout (copied there like the logs). Where else it runs is SKILL.md, Where work runs.
-   A verifier on a host starts on that pushed
+   Once the body is written, run `uv run <gatekeeper>/scripts/approvals.py check ready <pr>` before you start the verifier: it checks the body's `## Evidence` section with the same code `check merge` runs, so a missing proof is yours to fix now, not after a pass spent on a PR `land` would refuse.
+    A verifier on a host starts on that pushed
    head (SKILL.md, Independent verification) in a worktree of its own at that head,
    `git worktree add --detach <path> <head>`, listed in your notes, so you keep working in
    yours while it reviews and no commit of yours moves the head under review.
@@ -231,8 +232,8 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
    `SATISFIED:` and `Risk:` lines. That review is what the merge gate reads. A mixed PR's second
    verifier, running at the same time, gets its own detached worktree the same way. A verifier
    may instead run on another host loop.md's `Placement: hosts:` line lists (SKILL.md, Where work runs), so its tests and
-   mutation runs load that host: a top-level session there (orchestrating-agents' Omnigent
-   backend, Verifiers on another host) whose `--workspace` holds a clone of the repo, briefed by
+   mutation runs load that host: a top-level session there (omnigent-agents'
+    SKILL.md, Verifiers on another host) whose `--workspace` holds a clone of the repo, briefed by
    `loop.py brief <pr> --far <that clone>`, which tells it to fetch the head and make its own
    worktree; the proof logs and the previous report go there with `start --file`, you make no
    worktree for it, `wait --verdict` copies its report to your `tmp/loop/`, and a check that
@@ -311,7 +312,6 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
      session; you never give it, and `approved:merge` into the default branch is none. Into a
      feature branch the label is a go too, when an approver adds it. `land` adds `risk:high` to the PR when it infers the risk, and a failure
      to add it is reported, not fatal.
-   - Once the body is written, run `uv run <gatekeeper>/scripts/approvals.py check ready <pr>` before you start the verifier: it checks the body's `## Evidence` section with the same code `check merge` runs, so a missing proof is yours to fix now, not after a pass spent on a PR `land` would refuse.
    - End the PR body with `Impl: <signature>` of the agent that did most of the work, instead of the harness's
      "Generated with" footer: the worker's from its report, or yours, what omnigent-agents'
      `scripts/omnigent_agent.py signature` prints in your session, else the `AGENT_SIGNATURE=` line atop your brief
@@ -362,9 +362,10 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
      mark a PR ready or merge it by hand (`gh pr ready`, `gh pr merge`), because `land` is what
      refuses a PR whose proof is missing: `land` itself marks each draft it names ready, before it
      waits for the lock, so the batch ahead of you takes it, and several PRs named in one `land`
-     land in one batch. A push after it needs `gh pr ready --undo` first; the
-     owner's go carries over only merges of the base whose verdict says `Logic change: none`
-     (SKILL.md, Approvals and proof), and after the verdict on the new head `land` runs again.
+     land in one batch. A push after it needs `gh pr ready --undo` first; a clean
+      catch-up (a rebase or a merge of the base with no hand edit) carries the verdict and the owner's
+      go; a resolved conflict or a new commit needs a verifier pass, and the go then carries only on
+      `Logic change: none` (SKILL.md, Approvals and proof), after which `land` runs again.
    - Land every approved PR at once: start `land --wait` on each as soon as its proofs hold,
      never after another PR's merge. In the local queue whichever runs first takes the lock and
      lands every landable PR in one batch; the others wait for the lock and find their PR merged
@@ -485,7 +486,7 @@ session cron, which die with your session and lose every wake they owed.
 A child under a background `run --notify`, `send --notify` or `wait --notify` wakes you once when
 it ends its turn with its report in: by Omnigent's notice when the child is your own sub-agent or you
 subscribe to it, else by the command's `--notify` line, which also reports every other ending (a
-timeout, a failure) (orchestrating-agents' backends/omnigent.md, One wake per child). Don't poll or
+timeout, a failure) (omnigent-agents' SKILL.md, One wake per child). Don't poll or
 `watch` it for the other. Without `--notify`, expect Omnigent's notice and the command's exit both.
 Your own long runs (a build, a test, a gate, a land, a live check) end in something that wakes you, since a harness
 re-invokes a session only for its own tracked background tasks and a detached pid is none
@@ -517,8 +518,8 @@ no turn item a few minutes after its start never got its brief: treat it as dead
 A child that ends its turn saying it waits (for a build, a gate, CI) rather than reporting
 has left no report and will not wake itself: arm such a wait on its process or log, and when it
 fires, ask the child for its report. A worker's recorded gate (where one is needed: SKILL.md, Where work runs) or a verifier run is waited on by what
-it posts on the PR, `wait-for --pr <n> --until gate` or `--until verdict` (orchestrating-agents'
-backends/omnigent.md, Waiting on a run or a PR), never by the worker's turn ending, since the run
+it posts on the PR, `wait-for --pr <n> --until gate` or `--until verdict` (omnigent-agents'
+SKILL.md, Waiting on a run or a PR), never by the worker's turn ending, since the run
 can outlast the turn or die with its machine; one that settles on nothing by the run's usual
 length is restarted, and the wait on the restart passes `--since <its start time>`, so the old
 run's failure or question does not answer it. Where the failure status cannot be written (a proxy

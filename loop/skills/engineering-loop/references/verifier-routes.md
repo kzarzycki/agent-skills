@@ -14,8 +14,8 @@
    from that host's `agy models` (verifier.md's `Verifier:` line names it as
    `agy/<model>/<effort>`), and the PR body's review line says "verifier ran on Gemini (experimental
    fallback)"; where the worker is a claude-cloud VM, try `cloud_verifier.py verify --harness gemini` in it first
-   (SKILL.md, Gemini verifier in the worker's VM): exit 5 means no agy login there (or a host worker), so start
+   (references/cloud-worker.md, Gemini verifier in the worker's VM): exit 5 means no agy login there (or a host worker), so start
    the host route above; the VM runs the same `agy`, so use an id the host's `agy models` lists; `claude`, only when other-family routes are off or unavailable, starts a fresh Claude session with no
    author context, the report labelled `Verifier: claude,
    same-family, pass <n>` and the PR body's review line "same-family verifier". A satisfied Gemini fallback verdict lands a change of any risk the way a Codex one does: A same-family verdict lands under gatekeeper.md's `verifier.same_family` (default `never`, `low`, `high`, or `when_unavailable`, which lands at any risk level only when the verdict's `Routes:` record shows every other-family route off or unavailable at verifier start), and `check merge` names the setting or the available route when it refuses. agy on another host takes the brief
-   as a file there (backends/omnigent.md, Antigravity).
+   as a file there (the `omnigent-agents` skill).

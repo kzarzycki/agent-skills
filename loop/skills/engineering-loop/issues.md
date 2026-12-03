@@ -55,8 +55,8 @@ read as approved.
 - **Risk**, `risk:high` on an issue or PR: the rating, saying its consequences are high (money,
   data, security, another team's contract); what a high change needs at merge, by default the
   owner's go, is gatekeeper.md's `levels` (SKILL.md, Approvals and proof). A person sets it, or the lead at
-  triage, and `approvals.py` adds it to a PR when gatekeeper.md's `risk` rule matches, a path
-  `risk.critical_paths` names is touched, or the cap was reached with a core finding open. It names consequences, not urgency: how soon a
+  triage, and `approvals.py` adds it to a PR when gatekeeper.md's `risk` rule matches
+  or a path `risk.critical_paths` names is touched. It names consequences, not urgency: how soon a
   thing matters is the tracker's priority (its realization file says where it lives), which the
   gate never reads.
 - **Queue**, `loop:queued` on a PR: `land` added it when it put the PR in GitHub's merge queue, and

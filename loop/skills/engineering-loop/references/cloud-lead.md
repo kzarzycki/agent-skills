@@ -11,7 +11,7 @@
    --cloud --pr <n>` prints as `sys_session_create`'s `message`. Leave out `--role` and name
    the role file by its repo path in the brief, since the child's clone has it: `--role`
    inlines the file, which goes over the 8,000-character limit on a child's first message
-   (worker.md alone is about 18,900), until `brief` names repo files by path (#1604). Set `agent_id`
+   (worker.md alone is longer), until `brief` names repo files by path (#1604). Set `agent_id`
    to the `claude-cloud` id from your own `sys_session_get_info`, since `sys_agent_list`
    doesn't show it under `builtins`. Set `placement: child` with your own `agent_id`, since the server refuses `same_host`. Set `permission_mode: auto`: the server refuses an approval-skipping mode for a
    session another session creates, and `auto` runs edits and Bash with no prompt. Set
@@ -24,7 +24,7 @@
    report and open or retarget the PR from there.
 3. **The verifier.** You start none: when the PR is ready for review you end the turn with
    `READY FOR VERIFIER: PR #<n> head <sha>`, and the manager that started you runs it and sends
-   the verdict back, which you post (step 7). It runs in the kept worker's VM (SKILL.md,
+   the verdict back, which you post (step 7). It runs in the kept worker's VM (references/cloud-worker.md,
    *Verifier in the worker's VM*): the manager sends the worker the `loop.py brief` text
    with `sys_session_message`, asking it to run `cloud_verifier.py verify` detached and end with
    the comment URL. `seed` and the Codex Cloud thread route are host-only. With no usable Codex

@@ -1481,9 +1481,6 @@ HOST_PREFIX_LIMITS: dict[str, dict[str, float]] = {
 }
 FAR_READS = 3  # live sessions on another host tried for its load and memory, newest first
 
-# The detach the role files prescribe (engineering-loop's verifier.md, A long or locked run is detached): Perl's
-# setsid, since macOS has no setsid command.
-DETACH = "perl -MPOSIX=setsid -e 'fork and exit; setsid; exec @ARGV'"
 # The brief's detach sentence, which holds on a host and not in a cloud VM (#1002): a follow-up turn
 # keeps the conversation, not the machine, so a run detached in one turn dies when it ends.
 DETACH_LINE = "A long run follows engineering-loop's verifier.md, A long or locked run is detached, whatever your role."
@@ -16544,7 +16541,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 route = (
                     f"; a cloud PR's verifier runs through engineering-loop's cloud_verifier.py"
                     f" (`verify --pr {args.pr}` in the worker's VM, or `thread` from a host, per"
-                    " loop.md's Placement: line; references/cloud-worker.md, Cloud worker, Starting a PR's cloud worker)"
+                    " loop.md's Placement: line; references/cloud-worker.md, Cloud worker)"
                 )
             raise Fail(
                 f"--pr {args.pr}: {args.agent} is not a cloud agent; start claude-cloud for a cloud"

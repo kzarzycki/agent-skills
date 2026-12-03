@@ -58,7 +58,7 @@ repo's `project_type` into a scratch directory with `copier copy` and copy the r
 - *On a personal account:* a fine-grained token can't reach a repo the account only collaborates
   on, nor a user-owned Projects board, so the loop needs a classic `repo` token (plus the
   `project` scope for `board.py`). That token is admin, so rulesets don't bind it; the
-  protection is detection: no-bypass rulesets plus a scheduled `rulesets.py check` (not yet shipped: issue #1041).
+  protection is detection: no-bypass rulesets plus `rulesets.py check` run on a schedule (the command ships, the schedule doesn't: issue #1041).
 - *Renewal:* the `github-authentication-token-expiration` header of `gh api -i user` shows
   when a token runs out.
 

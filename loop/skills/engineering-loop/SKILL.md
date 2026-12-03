@@ -1,6 +1,8 @@
 ---
 name: engineering-loop
 description: The engineering loop, run for every change that will land as a PR, however small - intent, a spec the owner reads, build, gates, proof, an independent verifier, triage, the pass cap and autonomous landing. Use from the owner's request onward, when working or verifying part of one, or when deciding whether a finding is worth fixing.
+metadata:
+  requires: "git gh uv"
 ---
 
 # Engineering loop
@@ -76,7 +78,7 @@ A check can fail again on inputs that look identical when it reads something out
 
 The rule is stated in inputs and results only, so it needs no language or tool. What a project knows about its own checks goes in gatekeeper.md: which files are build inputs (`select.build_inputs` and `checks`), which environment names a check reads (`local_ci_env`), and which checks are unkeyed (`select.unkeyed`).
 
-When the loop can't tell whether a check's inputs changed, it treats them as changed. An affected-test selector that can't tell exactly which tests a change touches runs the narrowest set it can still name, never nothing: a precise selector that can't run (no per-test map, no testmon data, a base git can't resolve) falls back to the next coarser selection, a base to the merge base with the default branch; a test-setup file (a `conftest.py`) runs the tests under its directory; a file a test reads by path runs that test; a file no test names runs its package's or directory's tests; a build input (`select.build_inputs`) runs the whole suite. It selects zero only when `select` puts every changed path in a layer whose checks reach no product test, and says so in one line: `0 selected: <layer>`. A selection over half the suite runs as picked (#1872), and the run's record says `0 selected: <layer>`, the narrowed record still keyed `select.checks: none`.
+When the loop can't tell whether a check's inputs changed, it treats them as changed. An affected-test selector that can't tell exactly which tests a change touches runs the narrowest set it can still name, never nothing: a precise selector that can't run (no per-test map, no testmon data, a base git can't resolve) falls back to the next coarser selection, a base to the merge base with the default branch; a test-setup file (a `conftest.py`) runs the tests under its directory; a file a test reads by path runs that test; a file no test names runs its package's or directory's tests; a build input (`select.build_inputs`) runs the whole suite. It selects zero only when `select` puts every changed path in a layer whose checks reach no product test, and says so in one line: `0 selected: <layer>`; the run's record says the same, the narrowed record still keyed `select.checks: none`. A selection over half the suite runs as picked (#1872).
 
 Each derived rule follows from the one above.
 
@@ -247,10 +249,9 @@ A repo with loop.md's `Cloud worker:` line: [references/cloud-worker.md](referen
   (`verifier: same family` for the latter). A PR with code from both families gets a
   verifier for each family's changes where both are available, integration edits
   included; each writes its own report, and the cap counts rounds they share. The family
-  is a preference the lead follows and a record, not a gate: the verifier names it
-  in its review's heading, and the merge gate checks only that the newest pass on the head
-  is satisfied, whichever family wrote it, since the heading is the verifier's own word
-  and proves nothing the gate could hold it to. loop.md's `Verifier session: reuse` keeps one
+  is also a hard gate: a same-family verdict lands only as gatekeeper.md's `verifier.same_family`
+  allows (default `never`), which the merge gate reads from the review's heading and the PR body's
+  `Impl:` signature. loop.md's `Verifier session: reuse` keeps one
   verifier session across a PR's passes (lead.md step 7): it stays independent of the author but
   not fresh, so a project chooses it knowing its costs: the verifier anchors on its own earlier
   findings, the lead's triage replies can persuade it, and its context grows until it compacts. A brief never says who wrote the code or

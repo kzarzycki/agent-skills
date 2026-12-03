@@ -137,8 +137,8 @@ or the owner's private network.
     Google account's Cloud projects and possibly its Drive. Sign out with `/logout` on the machine that made the login,
     or remove the app at the Google account's third-party access page, then replace the variable. **Open:** a dedicated
     Google account holding only the subscription would limit the reach; the owner decides.
-  - *Model and effort:* `--model` and `--effort` go to `agy` as given (a host's `agy models` id such as
-    `gemini-4-hydrogen-medium`). **Open:** that this id works in a VM and that `agy -p` reads the brief on stdin,
+  - *Model and effort:* `--model` and `--effort` go to `agy` as given (an id from a host's `agy models`).
+    `agy -p` ignores stdin, so the brief is its prompt argument. **Open:** that a host's id works in a VM,
     which one pass with a login shows.
 - **Verifier on a Codex Cloud thread.** With `Placement: same machine` (or the old `Cloud verifier: worker session, else codex thread`), a
   pass with no worker VM to carry it (the PR has no Claude cloud worker, or Claude tokens are short) runs on a Codex Cloud
