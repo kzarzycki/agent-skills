@@ -9751,7 +9751,7 @@ def caller_venv(tmp_path: Path) -> Path:
 
 
 # --offline: uv otherwise revalidates the script's dependencies against the index on every run, a network round trip
-# whose time is the host's load, not the behaviour under test (#3272); the cache_primed fixture fills the cache once
+# whose time is the host's load, not the behaviour under test (#3272); warm_uv_cache fills a cold cache once
 UV = [shutil.which("uv") or "uv", "run", "-q", "--offline", "--script"]
 needs_uv = pytest.mark.skipif(shutil.which("uv") is None, reason="uv is not installed")
 
