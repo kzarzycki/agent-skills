@@ -1,7 +1,5 @@
 """wait-for's stall limit follows a gate run's timeout; claude-cloud-run beats while it works (#2510)."""
 
-import contextlib
-import os
 import subprocess
 import sys
 import time
@@ -226,17 +224,18 @@ JOB = Path(__file__).resolve().parents[2] / "gatekeeper/skills/gatekeeper/script
 
 
 def test_a_real_uncontended_job_start_lock_run_keeps_the_gate_timeout(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """job.py start --lock with the lock free used to write no `lock` line, so wait-for fell back to the stall
     default and killed the quiet gate's guardian (#3208). The default is shrunk to 1 s; timeouts.run is 2h."""
     monkeypatch.setattr(omnigent_agent, "WAIT_FOR_STALL", 1.0)
     policy_text = "# Gatekeeper\n\n## Policy\n\n```yaml\ntimeouts:\n  run: 2h\n```\n"
     project(tmp_path, monkeypatch, {"docs/agents/gatekeeper.md": policy_text})
-    log, pidfile = tmp_path / "gate.log", tmp_path / "gate.pid"
+    log, pidfile = tmp_path / "job.log", tmp_path / "gate.pid"  # a fresh log, not project()'s
+    record = tmp_path / "rec.json"
     started = subprocess.run(
         [
-            sys.executable, str(JOB), "start", "--record", str(tmp_path / "rec.json"),
+            sys.executable, str(JOB), "start", "--record", str(record),
             "--lock", str(tmp_path / "gate.lock"), "--log", str(log), "--pid-file", str(pidfile),
             "--", "sh", "-c", "echo quiet; sleep 60",
         ],
@@ -246,11 +245,15 @@ def test_a_real_uncontended_job_start_lock_run_keeps_the_gate_timeout(
     pid = int(pidfile.read_text())
     try:
         wait_for_text(log, "quiet")
-        assert "lock " in log.read_text() and "locked" in log.read_text()
+        assert log.read_text().splitlines()[1:3] == [f"lock {tmp_path / 'gate.lock'}", "locked"]
         age(log, 5)
         argv = ["wait-for", "--log", str(log), "--pid", str(pidfile), "--budget", "0.5"]
         assert omnigent_agent.main(argv) == omnigent_agent.LIMIT
+        assert "still running" in capsys.readouterr().out
         assert not gone(pid)
     finally:
-        with contextlib.suppress(OSError):
-            os.killpg(os.getpgid(pid), 9)
+        subprocess.run(
+            [sys.executable, str(JOB), "stop", "--record", str(record)],
+            capture_output=True,
+            check=False,
+        )
