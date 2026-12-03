@@ -1817,11 +1817,12 @@ def analyze_activities(
                     )
 
                 tot_cmd = sum(tr["cmd_s"].values())
+                cmd_denom = max(tot_b, tot_cmd)
                 tot_cmd_calls = sum(tr["cmd_calls"].values())
                 n_cmd = len(tr["cmd_s"])
                 for key, v in tr["cmd_s"].items():
-                    if tot_cmd > 0:
-                        frac = v / tot_cmd
+                    if cmd_denom > 0:
+                        frac = v / cmd_denom
                     elif tot_cmd_calls > 0:
                         frac = tr["cmd_calls"][key] / tot_cmd_calls
                     else:

@@ -834,3 +834,30 @@ def test_active_time_cost_and_token_weighting_conserves_totals() -> None:
     assert sum(c["cost_usd"] for c in rep_zero["categories"]) == pytest.approx(6.0, abs=1e-4)
     assert sum(c["uncached_tokens"] for c in rep_zero["categories"]) == 3_000
     assert sum(c["cache_read_tokens"] for c in rep_zero["categories"]) == 50_000
+
+    # 4. Exact wait with pre-call LLM followed by pytest in the same turn:
+    # pre-wait LLM cost stays in overhead and must NOT double pytest's command-sink cost
+    s_mix = _session(
+        "mix-wait-test",
+        role="worker",
+        cost_usd=10.0,
+        input_tokens=6_000,
+        output_tokens=4_000,
+        cache_read_input_tokens=200_000,
+    )
+    items_mix = [
+        {"type": "message", "role": "user", "created_at": 0.0},
+        *_call_pair("mw1", "schedule", {"DurationSeconds": 40}, 10.0, 50.0),
+        *_call_pair("mw2", "Bash", {"command": "pytest -q"}, 50.0, 60.0),
+    ]
+    rep_mix = activity.analyze_activities([s_mix], {"mix-wait-test": items_mix})
+    cats_mix = {c["category"]: c for c in rep_mix["categories"]}
+    assert cats_mix["overhead"]["active_seconds"] == pytest.approx(10.0)
+    assert cats_mix["overhead"]["cost_usd"] == pytest.approx(5.0, abs=1e-4)
+    assert cats_mix["testing"]["active_seconds"] == pytest.approx(10.0)
+    assert cats_mix["testing"]["cost_usd"] == pytest.approx(5.0, abs=1e-4)
+    pytest_sink = next(c for c in rep_mix["command_sinks"] if c["cmd"] == "pytest")
+    assert pytest_sink["active_seconds"] == pytest.approx(10.0)
+    assert pytest_sink["cost_usd"] == pytest.approx(5.0, abs=1e-4)
+    assert pytest_sink["uncached_tokens"] == 5_000
+    assert pytest_sink["cache_read_tokens"] == 100_000
