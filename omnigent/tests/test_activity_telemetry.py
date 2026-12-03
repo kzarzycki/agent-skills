@@ -156,15 +156,27 @@ def test_compound_shell_dominance_weights_heavy_tests_above_featherweight_checks
     # pytest (10.0) must dominate git status (0.5) + rev-parse (0.5) + tail (0.5)
     assert by_b["testing.unit"] > 0.85
 
-    # Compound ssh remote script preserves full weighted classification and dominance
-    ssh_buckets, _ssh_conf, ssh_packed = activity.classify_shell_command(
-        "ssh runner 'cat README.md; pytest -q'", "worker"
-    )
-    assert ssh_packed is True
-    ssh_by_b = {b: w for b, w, _ in ssh_buckets}
-    assert ssh_buckets[0][0] == "testing.unit"
-    assert ssh_by_b["testing.unit"] == pytest.approx(10.0 / 11.5, abs=1e-4)
-    assert ssh_by_b["exploring.read"] == pytest.approx(1.5 / 11.5, abs=1e-4)
+    # Compound ssh and nested launcher wrappers preserve full weighted classification and dominance
+    for wrapped_cmd in (
+        "ssh runner 'cat README.md; pytest -q'",
+        "env CI=1 ssh runner 'cat README.md; pytest -q'",
+        "timeout 120 ssh runner 'cat README.md; pytest -q'",
+        "uv run bash -c 'cat README.md; pytest -q'",
+        "mise x -- bash -c 'cat README.md; pytest -q'",
+        "ssh runner 'cat README.md | head -n 5; pytest -q'",
+    ):
+        w_buckets, _w_conf, w_packed = activity.classify_shell_command(wrapped_cmd, "worker")
+        assert w_packed is True, wrapped_cmd
+        w_by_b = {b: w for b, w, _ in w_buckets}
+        assert w_buckets[0][0] == "testing.unit", (wrapped_cmd, w_buckets)
+        assert w_by_b["testing.unit"] == pytest.approx(10.0 / 11.5, abs=1e-4), (
+            wrapped_cmd,
+            w_buckets,
+        )
+        assert w_by_b["exploring.read"] == pytest.approx(1.5 / 11.5, abs=1e-4), (
+            wrapped_cmd,
+            w_buckets,
+        )
 
     # Compound build + detached test poll keeps BOTH building.compile and testing.unit
     poll_buckets, _poll_conf, poll_packed = activity.classify_shell_command(

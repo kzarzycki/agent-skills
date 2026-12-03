@@ -622,10 +622,59 @@ def _classify_known_script(base: str, rest: list[str]) -> tuple[str, str, float]
     return None
 
 
-def classify_single_shell_stmt(stmt: str, hbody: str, role: str) -> tuple[str, str, float] | None:
+_SSH_VAL_OPTS = frozenset(
+    {
+        "-b",
+        "-c",
+        "-D",
+        "-E",
+        "-e",
+        "-F",
+        "-I",
+        "-i",
+        "-J",
+        "-L",
+        "-l",
+        "-m",
+        "-O",
+        "-o",
+        "-p",
+        "-Q",
+        "-R",
+        "-S",
+        "-W",
+        "-w",
+    }
+)
+
+
+def _first_pipeline_stage(cmd_line: str) -> str:
+    """Return the first unquoted pipeline stage (before an unquoted ``|``)."""
+    sq = dq = False
+    i = 0
+    n = len(cmd_line)
+    while i < n:
+        ch = cmd_line[i]
+        if ch == "\\" and not sq and i + 1 < n:
+            i += 2
+            continue
+        if ch == "'" and not dq:
+            sq = not sq
+        elif ch == '"' and not sq:
+            dq = not dq
+        elif ch == "|" and not sq and not dq:
+            return cmd_line[:i].strip()
+        i += 1
+    return cmd_line.strip()
+
+
+def _classify_shell_stmt_items(
+    stmt: str, hbody: str, role: str, *, _depth: int = 0
+) -> list[tuple[str, str, float]]:
+    """Unwrap launchers/wrappers and return all weighted statement items (preserving compound splits)."""
     s = stmt.strip()
     if not s or s.startswith("#"):
-        return None
+        return []
     s = re.sub(r"^(?:then|else|do|!|\()\s+", "", s)
     while True:
         m = re.match(
@@ -637,29 +686,66 @@ def classify_single_shell_stmt(stmt: str, hbody: str, role: str) -> tuple[str, s
             break
         s = m.group(1).strip()
     if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", s):
-        return None
+        return []
     cmd_line = re.sub(r"<<-?\s*['\"]?[A-Za-z_][A-Za-z0-9_]*['\"]?.*$", "", s).strip()
-    first_pipe = cmd_line.split("|")[0].strip()
+    first_pipe = _first_pipeline_stage(cmd_line)
     try:
         tokens = shlex.split(first_pipe)
     except ValueError:
         tokens = first_pipe.split()
     if not tokens:
-        return None
+        return []
 
     wrapper_tag = ""
     idx = 0
     while idx < len(tokens):
         t = Path(tokens[idx]).name
-        if t in ("env", "command", "time", "nohup", "sudo"):
+        if t == "env":
             idx += 1
-            while idx < len(tokens) and (tokens[idx].startswith("-") or "=" in tokens[idx]):
+            while idx < len(tokens):
+                if tokens[idx] in ("-u", "-C", "-S") and idx + 1 < len(tokens):
+                    idx += 2
+                elif tokens[idx].startswith("-") or "=" in tokens[idx]:
+                    idx += 1
+                else:
+                    break
+            continue
+        if t in ("command", "time", "nohup"):
+            idx += 1
+            while idx < len(tokens) and tokens[idx].startswith("-"):
+                if tokens[idx] == "--":
+                    idx += 1
+                    break
                 idx += 1
+            continue
+        if t == "sudo":
+            idx += 1
+            while idx < len(tokens):
+                if tokens[idx] in (
+                    "-u",
+                    "-g",
+                    "-C",
+                    "-h",
+                    "-p",
+                    "-r",
+                    "-t",
+                    "-U",
+                ) and idx + 1 < len(tokens):
+                    idx += 2
+                elif tokens[idx].startswith("-") or "=" in tokens[idx]:
+                    idx += 1
+                else:
+                    break
             continue
         if t == "timeout":
             idx += 1
             while idx < len(tokens) and tokens[idx].startswith("-"):
-                idx += 1
+                if tokens[idx] in ("-k", "--kill-after", "-s", "--signal") and idx + 1 < len(
+                    tokens
+                ):
+                    idx += 2
+                else:
+                    idx += 1
             if idx < len(tokens):
                 idx += 1
             continue
@@ -670,7 +756,7 @@ def classify_single_shell_stmt(stmt: str, hbody: str, role: str) -> tuple[str, s
                 while ti < len(tokens) and tokens[ti].startswith("-"):
                     ti += 1
                 task = tokens[ti] if ti < len(tokens) else "run"
-                return classify_task_runner(task, prefix="mise:")
+                return [classify_task_runner(task, prefix="mise:")]
             if sub in ("x", "exec"):
                 wrapper_tag = "mise:"
                 if "--" in tokens[idx + 2 :]:
@@ -681,11 +767,11 @@ def classify_single_shell_stmt(stmt: str, hbody: str, role: str) -> tuple[str, s
                         idx += 1
                 continue
             if sub in ("use", "trust", "prune"):
-                return ("overhead.env", f"mise:{sub}", 0.95)
+                return [("overhead.env", f"mise:{sub}", 0.95)]
             if sub in ("install", "upgrade", "sync"):
-                return ("building.deps", f"mise:{sub}", 0.95)
+                return [("building.deps", f"mise:{sub}", 0.95)]
             if sub in ("ls", "tasks", "doctor", "env", "which", "current", "version"):
-                return ("exploring.inspect", f"mise:{sub}", 0.9)
+                return [("exploring.inspect", f"mise:{sub}", 0.9)]
         if t == "uv" and idx + 1 < len(tokens):
             sub = tokens[idx + 1]
             if sub == "run":
@@ -706,9 +792,9 @@ def classify_single_shell_stmt(stmt: str, hbody: str, role: str) -> tuple[str, s
                         idx += 1
                 continue
             if sub == "venv":
-                return ("overhead.env", "uv:venv", 0.95)
+                return [("overhead.env", "uv:venv", 0.95)]
             if sub in ("sync", "pip", "add", "lock", "tool"):
-                return ("building.deps", f"uv:{sub}", 0.95)
+                return [("building.deps", f"uv:{sub}", 0.95)]
         if t in ("npx", "bunx"):
             wrapper_tag = f"{t}:"
             idx += 1
@@ -722,20 +808,85 @@ def classify_single_shell_stmt(stmt: str, hbody: str, role: str) -> tuple[str, s
                 idx += 2
                 continue
             if sub == "run" and idx + 2 < len(tokens):
-                return classify_task_runner(tokens[idx + 2], prefix="pnpm:")
+                return [classify_task_runner(tokens[idx + 2], prefix="pnpm:")]
             if sub in ("install", "add", "remove", "up", "update"):
-                return ("building.deps", f"pnpm:{sub}", 0.95)
-            return classify_task_runner(sub, prefix="pnpm:")
+                return [("building.deps", f"pnpm:{sub}", 0.95)]
+            return [classify_task_runner(sub, prefix="pnpm:")]
         if t == "just" and idx + 1 < len(tokens):
-            return classify_task_runner(tokens[idx + 1], prefix="just:")
+            return [classify_task_runner(tokens[idx + 1], prefix="just:")]
         break
 
     if idx >= len(tokens):
-        return None
+        return []
     raw_cmd = tokens[idx]
     cmd = Path(raw_cmd).name
     rest = tokens[idx + 1 :]
     full_low = (s + "\n" + hbody).lower()
+
+    if cmd in ("bash", "sh", "zsh"):
+        if "-n" in rest:
+            return [("building.lint", f"{cmd}:syntax-check", 0.95)]
+        shell_c_idx = next((i for i, tok in enumerate(rest) if tok in ("-c", "-lc", "-cl")), None)
+        if shell_c_idx is not None and shell_c_idx + 1 < len(rest):
+            if _depth < 4:
+                sub_results = _collect_shell_stmt_results(
+                    rest[shell_c_idx + 1], role, _depth=_depth + 1
+                )
+                if sub_results:
+                    return [(b, f"{wrapper_tag}{cmd}:{tag}", conf) for b, tag, conf in sub_results]
+            return [("exploring.read", f"{wrapper_tag}{cmd}:inline", 0.5)]
+        if rest:
+            target = Path(rest[0]).name.lower()
+            if "proof" in target:
+                return [("verifying.evidence", f"sh:{target}", 0.95)]
+            if "smoke" in target:
+                return [("testing.smoke", f"sh:{target}", 0.9)]
+            if "gate" in target or "check" in target:
+                return [("verifying.gate", f"sh:{target}", 0.9)]
+            if "test" in target or "accept" in target:
+                return [("testing.unit", f"sh:{target}", 0.9)]
+            if "setup" in target or "install" in target or "deploy" in target:
+                return [("building.deps", f"sh:{target}", 0.85)]
+            if "changelog" in target:
+                return [("overhead.forge", f"sh:{target}", 0.85)]
+            return [("overhead.orchestration", f"sh:{target}", 0.65)]
+        return [("exploring.read", f"{cmd}:inline", 0.5)]
+
+    if cmd == "ssh":
+        si = 0
+        while si < len(rest):
+            tok = rest[si]
+            if tok == "--":
+                si += 1
+                break
+            if tok in _SSH_VAL_OPTS and si + 1 < len(rest):
+                si += 2
+            elif tok.startswith("-"):
+                si += 1
+            else:
+                break
+        if si + 1 < len(rest):
+            remote = " ".join(rest[si + 1 :])
+            if _depth < 4:
+                sub_results = _collect_shell_stmt_results(remote, role, _depth=_depth + 1)
+                if sub_results:
+                    return [(b, f"{wrapper_tag}ssh:{tag}", conf) for b, tag, conf in sub_results]
+        return [("exploring.read", f"{wrapper_tag}ssh:remote", 0.65)]
+
+    leaf = _classify_leaf_shell_stmt(raw_cmd, cmd, rest, s, hbody, full_low, wrapper_tag, role)
+    return [leaf] if leaf is not None else []
+
+
+def _classify_leaf_shell_stmt(
+    raw_cmd: str,
+    cmd: str,
+    rest: list[str],
+    s: str,
+    hbody: str,
+    full_low: str,
+    wrapper_tag: str,
+    role: str,
+) -> tuple[str, str, float] | None:
 
     if raw_cmd.startswith("$"):
         if any(x in rest for x in ("wait", "wait-for")):
@@ -762,31 +913,6 @@ def classify_single_shell_stmt(stmt: str, hbody: str, role: str) -> tuple[str, s
         return ("building.deps", cmd, 0.9)
     if cmd == "sleep":
         return ("waiting.sync_poll", "sleep", 0.98)
-
-    if cmd in ("bash", "sh", "zsh"):
-        if "-n" in rest:
-            return ("building.lint", f"{cmd}:syntax-check", 0.95)
-        if "-c" in rest or "-lc" in rest:
-            ci = rest.index("-c") if "-c" in rest else rest.index("-lc")
-            if ci + 1 < len(rest):
-                sub_out, conf, _ = classify_shell_command(rest[ci + 1], role)
-                return (sub_out[0][0], f"{cmd}:{sub_out[0][2]}", conf)
-        if rest:
-            target = Path(rest[0]).name.lower()
-            if "proof" in target:
-                return ("verifying.evidence", f"sh:{target}", 0.95)
-            if "smoke" in target:
-                return ("testing.smoke", f"sh:{target}", 0.9)
-            if "gate" in target or "check" in target:
-                return ("verifying.gate", f"sh:{target}", 0.9)
-            if "test" in target or "accept" in target:
-                return ("testing.unit", f"sh:{target}", 0.9)
-            if "setup" in target or "install" in target or "deploy" in target:
-                return ("building.deps", f"sh:{target}", 0.85)
-            if "changelog" in target:
-                return ("overhead.forge", f"sh:{target}", 0.85)
-            return ("overhead.orchestration", f"sh:{target}", 0.65)
-        return ("exploring.read", f"{cmd}:inline", 0.5)
 
     if cmd in ("python", "python3"):
         for tok in rest:
@@ -1024,49 +1150,6 @@ def classify_single_shell_stmt(stmt: str, hbody: str, role: str) -> tuple[str, s
         if any(k in full_low for k in ("localhost", "127.0.0.1", ":6767", ":8000")):
             return ("testing.smoke", "curl:local", 0.75)
         return ("exploring.inspect", cmd, 0.8)
-    if cmd == "ssh":
-        ssh_val_opts = frozenset(
-            {
-                "-b",
-                "-c",
-                "-D",
-                "-E",
-                "-e",
-                "-F",
-                "-I",
-                "-i",
-                "-J",
-                "-L",
-                "-l",
-                "-m",
-                "-O",
-                "-o",
-                "-p",
-                "-Q",
-                "-R",
-                "-S",
-                "-W",
-                "-w",
-            }
-        )
-        si = 0
-        while si < len(rest):
-            tok = rest[si]
-            if tok == "--":
-                si += 1
-                break
-            if tok in ssh_val_opts and si + 1 < len(rest):
-                si += 2
-            elif tok.startswith("-"):
-                si += 1
-            else:
-                break
-        if si + 1 < len(rest):
-            remote = " ".join(rest[si + 1 :])
-            sub_out, conf, _ = classify_shell_command(remote, role)
-            if sub_out:
-                return (sub_out[0][0], f"ssh:{sub_out[0][2]}", conf)
-        return ("exploring.read", "ssh:remote", 0.65)
     if cmd in ("scp", "rsync"):
         return ("overhead.orchestration", cmd, 0.8)
 
@@ -1114,68 +1197,6 @@ def aggregate_weighted_results(
     return (out, min_conf, packed)
 
 
-_SSH_VAL_OPTS = frozenset(
-    {
-        "-b",
-        "-c",
-        "-D",
-        "-E",
-        "-e",
-        "-F",
-        "-I",
-        "-i",
-        "-J",
-        "-L",
-        "-l",
-        "-m",
-        "-O",
-        "-o",
-        "-p",
-        "-Q",
-        "-R",
-        "-S",
-        "-W",
-        "-w",
-    }
-)
-
-
-def _extract_wrapped_shell(stmt: str) -> tuple[str, str] | None:
-    """Return ``(prefix, inner_command)`` for ``ssh`` or ``bash/sh/zsh -c`` wrappers."""
-    s = stmt.strip()
-    if not s or s.startswith("#"):
-        return None
-    try:
-        tokens = shlex.split(s)
-    except ValueError:
-        tokens = s.split()
-    if not tokens:
-        return None
-    cmd = Path(tokens[0]).name
-    rest = tokens[1:]
-    if cmd == "ssh":
-        si = 0
-        while si < len(rest):
-            tok = rest[si]
-            if tok == "--":
-                si += 1
-                break
-            if tok in _SSH_VAL_OPTS and si + 1 < len(rest):
-                si += 2
-            elif tok.startswith("-"):
-                si += 1
-            else:
-                break
-        if si + 1 < len(rest):
-            return ("ssh", " ".join(rest[si + 1 :]))
-        return None
-    if cmd in ("bash", "sh", "zsh") and ("-c" in rest or "-lc" in rest):
-        ci = rest.index("-c") if "-c" in rest else rest.index("-lc")
-        if ci + 1 < len(rest):
-            return (cmd, rest[ci + 1])
-    return None
-
-
 _POLL_PROBE_TAGS = frozenset({"tail", "cat", "head", "pgrep", "ps", "grep", "pgrep:test-poll"})
 
 
@@ -1208,17 +1229,7 @@ def _collect_shell_stmt_results(
     stmts = split_shell_statements_with_heredocs(cmd_str)
     results: list[tuple[str, str, float]] = []
     for st, hbody in stmts:
-        if _depth < 4 and not hbody:
-            wrapped = _extract_wrapped_shell(st)
-            if wrapped is not None:
-                prefix, inner = wrapped
-                sub_results = _collect_shell_stmt_results(inner, role, _depth=_depth + 1)
-                if sub_results:
-                    results.extend((b, f"{prefix}:{tag}", conf) for b, tag, conf in sub_results)
-                    continue
-        res = classify_single_shell_stmt(st, hbody, role)
-        if res is not None:
-            results.append(res)
+        results.extend(_classify_shell_stmt_items(st, hbody, role, _depth=_depth))
     return _rewrite_detached_test_poll(cmd_str, results)
 
 
@@ -1288,16 +1299,12 @@ def classify_repl_script(code: str, role: str) -> tuple[list[tuple[str, float, s
     for m in re.finditer(r"(?:\$|sh\s*\()\s*`((?:\\.|[^`\\])*)`", code, re.DOTALL):
         shell_snippet = m.group(1).replace("\\n", "\n").replace('\\"', '"')
         shell_snippet = re.sub(r"\$\{[^}]*\}", "ARG", shell_snippet)
-        for st, hb in split_shell_statements_with_heredocs(shell_snippet):
-            r = classify_single_shell_stmt(st, hb, role)
-            if r:
-                results.append((r[0], f"repl:${r[1]}", r[2]))
+        for b, tag, conf in _collect_shell_stmt_results(shell_snippet, role):
+            results.append((b, f"repl:${tag}", conf))
     for m in re.finditer(r"sh\s*\(\s*(['\"])((?:\\.|(?!\1).)*)\1", code, re.DOTALL):
         shell_snippet = m.group(2).replace("\\n", "\n").replace('\\"', '"')
-        for st, hb in split_shell_statements_with_heredocs(shell_snippet):
-            r = classify_single_shell_stmt(st, hb, role)
-            if r:
-                results.append((r[0], f"repl:sh:{r[1]}", r[2]))
+        for b, tag, conf in _collect_shell_stmt_results(shell_snippet, role):
+            results.append((b, f"repl:sh:{tag}", conf))
 
     for m in re.finditer(r"String\.raw`((?:\\.|[^`\\])*)`", code, re.DOTALL):
         body = m.group(1).lower()
@@ -1307,9 +1314,8 @@ def classify_repl_script(code: str, role: str) -> tuple[list[tuple[str, float, s
     for m in re.finditer(r"(?:spawn|execSync|spawnSync|exec)\s*\(\s*\[([^\]]+)\]", code):
         toks = re.findall(r"['\"]([^'\"]+)['\"]", m.group(1))
         if toks:
-            res = classify_single_shell_stmt(" ".join(toks), "", role)
-            if res:
-                results.append((res[0], f"repl:{res[1]}", res[2]))
+            for b, tag, conf in _classify_shell_stmt_items(shlex.join(toks), "", role):
+                results.append((b, f"repl:{tag}", conf))
 
     for m in re.finditer(
         r"\b(?:write|edit|writeFileSync|writeFile|Bun\.write)\s*\(\s*([^,\)]+)", code
