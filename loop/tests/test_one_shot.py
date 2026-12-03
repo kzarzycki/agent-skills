@@ -563,19 +563,20 @@ def test_a_delta_pass_after_merging_main_reviews_only_the_prs_files(
     assert os_.changed_paths(followup_head, merged_head, "main") == ["followup.txt"]
 
 
-def test_a_script_that_imports_the_gatekeeper_at_module_level_and_hints_uv_run_declares_pyyaml() -> (
-    None
-):
-    """The `uv run <script>` hint only works when the script carries the metadata that brings PyYAML (#3019)."""
-    scripts = ROOT / "loop/skills/engineering-loop/scripts"
+def test_every_script_that_imports_the_gatekeeper_declares_pyyaml() -> None:
+    """The `uv run <script>` hint (the gatekeeper's, on a missing PyYAML) only works when the importing script
+    carries the metadata that brings PyYAML (#3019): any skill folder, any import form."""
+    imports = re.compile(
+        r"^\s*(import (gatekeeper|approvals)\b|from (gatekeeper|approvals) import)", re.MULTILINE
+    )
     checked = []
-    for path in sorted(scripts.glob("*.py")):
+    for path in sorted(ROOT.glob("[!.]*/skills/*/scripts/*.py")):
         text = path.read_text()
-        if re.search(r"^import gatekeeper$", text, re.MULTILINE) and "uv run" in text:
+        if imports.search(text):
             checked.append(path.name)
             block = re.search(r"^# /// script\n(.*?)^# ///$", text, re.MULTILINE | re.DOTALL)
             assert block and "PyYAML" in block.group(1), f"{path.name}: no PyYAML metadata"
-    assert "one_shot.py" in checked
+    assert {"one_shot.py", "board.py", "labels.py"} <= set(checked)
 
 
 def _run_from_a_bare_copy(tmp_path: Path, **env: str) -> subprocess.CompletedProcess:

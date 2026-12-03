@@ -51,8 +51,9 @@ def _find_gatekeeper() -> Path:
     except SystemExit:
         here = Path(__file__).resolve().parents[1]
         sys.exit(
-            f"one_shot.py needs the `gatekeeper` skill and found none. It looked beside {here} ({here.parent}/gatekeeper "
-            f"and sibling `<package>/skills/gatekeeper` folders) and in ~/.claude/plugins/cache. "
+            f"one_shot.py needs the `gatekeeper` skill and found none. It looked for a `gatekeeper` skill folder beside "
+            f"{here} (`<package>/skills/gatekeeper`, or `.agents/plugins/*/skills/gatekeeper`) and in "
+            "~/.claude/plugins/cache; a pack checkout counts only with AGENT_SKILLS_CHECKOUT=1. "
             "Extract `gatekeeper/skills/gatekeeper` from the pack beside it, install the package that ships it, "
             "or set AGENT_SKILLS_GATEKEEPER_DIR to that folder (or its scripts folder)."
         )
