@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.33 - 2026-12-03
+
+- `push_merge_guard` and `hold_guard` take the base from what origin says its HEAD is now, and from the clone's recorded `origin/HEAD` only when origin can't be reached, since `git fetch` never moves the recorded one: a clone made while the default was another branch judged a push against that branch (#3197).
+
 ## 0.36.32 - 2026-12-02
 
 - `heavy_run_guard.py`'s refusal names the `omnigent-agents` skill's `scripts/omnigent_agent.py` (the deployed `.claude`/`.agents` copy, else the pack's own), not the deprecated `orchestrating-agents` forwarder that prints a deprecation notice first (#3280).
