@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.42 - 2026-12-03
+
+- omnigent-agents: a report at an absolute path inside the session workspace that answers 404 relative now retries the absolute path with `base=host` before reporting it not found (#2786).
+
 ## 0.36.41 - 2026-12-03
 
 - No changes in this package; bumped in lockstep.

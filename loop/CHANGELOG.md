@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.42 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.41 - 2026-12-03
 
 - Document optional `Caught by: review|repro|mutation|acceptance|proof` field in `verifier.md` for exact detection-source metrics (#3521).
