@@ -790,6 +790,8 @@ def run_guardian(args: argparse.Namespace) -> int:
                 os.write(lock_fd, f"{guardian_pid}\n".encode())
             if waited_lock:
                 safe_append_log(log_path, "locked\n")
+            else:  # uncontended: still show the gate lock, which wait-for keys a gate run's stall limit on (#3208)
+                safe_append_log(log_path, f"lock {lock_path}\nlocked\n")
 
         # Once the job is about to launch, ignore SIGTERM in the guardian so a stray signal
         # never releases the lock while the job's group is still alive.
