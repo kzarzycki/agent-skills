@@ -329,7 +329,7 @@ def test_local_item_cache_hits_on_matching_updated_at_and_invalidates_on_change(
     items1, st1 = activity.fetch_session_items(
         FakeClient(), [s1], use_cache=True, cache_dir=tmp_path
     )
-    assert st1 == {"hits": 0, "misses": 1, "errors": 0}
+    assert st1 == {"hits": 0, "misses": 1, "errors": 0, "incomplete": 0}
     assert len(items1["sess-1"]) == 2
     assert len(calls) == 2  # paginated
 
@@ -337,7 +337,7 @@ def test_local_item_cache_hits_on_matching_updated_at_and_invalidates_on_change(
     items2, st2 = activity.fetch_session_items(
         FakeClient(), [s1], use_cache=True, cache_dir=tmp_path
     )
-    assert st2 == {"hits": 1, "misses": 0, "errors": 0}
+    assert st2 == {"hits": 1, "misses": 0, "errors": 0, "incomplete": 0}
     assert len(calls) == 2 and items2 == items1
 
     # Updated timestamp invalidates cache and refetches
@@ -345,15 +345,65 @@ def test_local_item_cache_hits_on_matching_updated_at_and_invalidates_on_change(
     _, st3 = activity.fetch_session_items(
         FakeClient(), [s1_newer], use_cache=True, cache_dir=tmp_path
     )
-    assert st3 == {"hits": 0, "misses": 1, "errors": 0}
+    assert st3 == {"hits": 0, "misses": 1, "errors": 0, "incomplete": 0}
     assert len(calls) == 4
 
     # Bypass cache flag forces fresh fetch even when updated_at matches
     _, st4 = activity.fetch_session_items(
         FakeClient(), [s1_newer], use_cache=False, cache_dir=tmp_path
     )
-    assert st4 == {"hits": 0, "misses": 1, "errors": 0}
+    assert st4 == {"hits": 0, "misses": 1, "errors": 0, "incomplete": 0}
     assert len(calls) == 6
+
+
+def test_pagination_fetches_past_ten_pages_and_never_caches_incomplete(tmp_path: Path) -> None:
+    calls: list[str] = []
+
+    class TwelvePageClient:
+        def call(self, method: str, path: str, timeout: float = 60.0) -> dict:
+            calls.append(path)
+            if "after=" not in path:
+                page = 1
+            else:
+                page = int(path.split("after=p")[1]) + 1
+            return {
+                "items": [{"id": f"i{page}", "type": "message", "created_at": page}],
+                "has_more": page < 12,
+                "next_cursor": f"p{page}" if page < 12 else None,
+            }
+
+    s_long = _session("long1", updated_at=700)
+    # 1. Default max_pages handles >10 pages completely and caches the full 12 items
+    items, st = activity.fetch_session_items(
+        TwelvePageClient(), [s_long], use_cache=True, cache_dir=tmp_path
+    )
+    assert len(items["long1"]) == 12
+    assert st == {"hits": 0, "misses": 1, "errors": 0, "incomplete": 0}
+    assert len(calls) == 12
+
+    items_cached, st_cached = activity.fetch_session_items(
+        TwelvePageClient(), [s_long], use_cache=True, cache_dir=tmp_path
+    )
+    assert len(items_cached["long1"]) == 12
+    assert st_cached == {"hits": 1, "misses": 0, "errors": 0, "incomplete": 0}
+    assert len(calls) == 12
+
+    # 2. If max_pages is hit while has_more=True, mark incomplete and NEVER cache it
+    s_cut = _session("cut1", updated_at=800)
+    calls_before = len(calls)
+    items_cut, st_cut = activity.fetch_session_items(
+        TwelvePageClient(), [s_cut], use_cache=True, cache_dir=tmp_path, max_pages=3
+    )
+    assert len(items_cut["cut1"]) == 3
+    assert st_cut == {"hits": 0, "misses": 1, "errors": 0, "incomplete": 1}
+    assert len(calls) - calls_before == 3
+
+    # Next call must miss cache (not silently reuse the truncated 3-item fetch)
+    items_retry, st_retry = activity.fetch_session_items(
+        TwelvePageClient(), [s_cut], use_cache=True, cache_dir=tmp_path
+    )
+    assert len(items_retry["cut1"]) == 12
+    assert st_retry == {"hits": 0, "misses": 1, "errors": 0, "incomplete": 0}
 
 
 def test_activity_flags_fire_at_thresholds_and_stay_quiet_below() -> None:

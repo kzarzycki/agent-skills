@@ -27,7 +27,7 @@ IDLE_GAP_SECONDS = 300.0  # inter-turn/user gaps past this count as idle, not ac
 MAX_STEP_SECONDS = 1800.0  # cap on one single tool/step wall duration
 FETCH_WORKERS = 8  # concurrent session-item requests on cache miss
 ITEMS_PAGE_LIMIT = 1000
-ITEMS_MAX_PAGES = 10
+ITEMS_MAX_PAGES = 200
 ITEMS_TIMEOUT = 60.0
 
 HIGH_OVERHEAD_SHARE = 0.25  # overhead >= 25% of active time
@@ -218,30 +218,41 @@ def _write_cached_items(
         pass
 
 
-def _fetch_one_session_items(client: Any, sid: str) -> list[dict[str, Any]]:
-    """Fetch a session's items via ``GET /v1/sessions/{id}/items`` (paginated up to cap)."""
+def _fetch_one_session_items(
+    client: Any, sid: str, *, max_pages: int = ITEMS_MAX_PAGES
+) -> tuple[list[dict[str, Any]], bool]:
+    """Fetch a session's items via ``GET /v1/sessions/{id}/items`` until exhausted.
+
+    Returns ``(items, complete)``. ``complete`` is ``False`` if pagination hits
+    *max_pages* or stops advancing while ``has_more`` is still true; callers must
+    never cache an incomplete fetch as complete.
+    """
     all_items: list[dict[str, Any]] = []
     after: str | None = None
-    for _ in range(ITEMS_MAX_PAGES):
+    seen_cursors: set[str] = set()
+    for _ in range(max_pages):
         query = f"/v1/sessions/{sid}/items?limit={ITEMS_PAGE_LIMIT}"
         if after:
             query += f"&after={after}"
         doc = client.call("GET", query, timeout=ITEMS_TIMEOUT)
         if isinstance(doc, list):
             all_items.extend(x for x in doc if isinstance(x, dict))
-            break
+            return all_items, True
         if not isinstance(doc, dict):
-            break
+            return all_items, False
         page = doc.get("items") or doc.get("data") or []
-        if not isinstance(page, list) or not page:
-            break
+        if not isinstance(page, list):
+            return all_items, False
         all_items.extend(x for x in page if isinstance(x, dict))
         has_more = bool(doc.get("has_more"))
+        if not has_more:
+            return all_items, True
         next_cursor = doc.get("next_cursor") or doc.get("last_id")
-        if not has_more or not next_cursor or str(next_cursor) == after:
-            break
+        if not page or not next_cursor or str(next_cursor) in seen_cursors:
+            return all_items, False
+        seen_cursors.add(str(next_cursor))
         after = str(next_cursor)
-    return all_items
+    return all_items, False
 
 
 def fetch_session_items(
@@ -251,6 +262,7 @@ def fetch_session_items(
     use_cache: bool = True,
     cache_dir: Path | None = None,
     max_workers: int = FETCH_WORKERS,
+    max_pages: int = ITEMS_MAX_PAGES,
     error_types: tuple[type[BaseException], ...] = (OSError, ValueError, RuntimeError),
 ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, int]]:
     """Load items for each session using a read-through cache keyed by ``(id, updated_at)``."""
@@ -259,6 +271,7 @@ def fetch_session_items(
     misses: list[dict[str, Any]] = []
     hits = 0
     errors = 0
+    incomplete = 0
 
     for s in sessions:
         sid = s.get("id")
@@ -272,35 +285,47 @@ def fetch_session_items(
                 continue
         misses.append(s)
 
+    def _record(s: dict[str, Any], fetched: list[dict[str, Any]], complete: bool) -> None:
+        nonlocal incomplete
+        sid = s["id"]
+        items_by_sid[sid] = fetched
+        if complete:
+            if use_cache:
+                _write_cached_items(cdir, sid, s.get("updated_at"), fetched)
+        else:
+            incomplete += 1
+
     if misses:
         workers = max(1, min(max_workers, len(misses)))
         if workers == 1:
             for s in misses:
-                sid = s["id"]
                 try:
-                    fetched = _fetch_one_session_items(client, sid)
-                    items_by_sid[sid] = fetched
-                    if use_cache:
-                        _write_cached_items(cdir, sid, s.get("updated_at"), fetched)
+                    fetched, complete = _fetch_one_session_items(
+                        client, s["id"], max_pages=max_pages
+                    )
+                    _record(s, fetched, complete)
                 except error_types:
                     errors += 1
         else:
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 fut_map = {
-                    pool.submit(_fetch_one_session_items, client, s["id"]): s for s in misses
+                    pool.submit(_fetch_one_session_items, client, s["id"], max_pages=max_pages): s
+                    for s in misses
                 }
                 for fut in as_completed(fut_map):
                     s = fut_map[fut]
-                    sid = s["id"]
                     try:
-                        fetched = fut.result()
-                        items_by_sid[sid] = fetched
-                        if use_cache:
-                            _write_cached_items(cdir, sid, s.get("updated_at"), fetched)
+                        fetched, complete = fut.result()
+                        _record(s, fetched, complete)
                     except error_types:
                         errors += 1
 
-    return items_by_sid, {"hits": hits, "misses": len(misses), "errors": errors}
+    return items_by_sid, {
+        "hits": hits,
+        "misses": len(misses),
+        "errors": errors,
+        "incomplete": incomplete,
+    }
 
 
 # --- hierarchical deterministic classifier ---------------------------------------------------
@@ -1882,6 +1907,7 @@ def analyze_activities(
             "cache_hits": cstats.get("hits", 0),
             "cache_misses": cstats.get("misses", 0),
             "fetch_errors": cstats.get("errors", 0),
+            "incomplete_sessions": cstats.get("incomplete", 0),
             "low_confidence_samples": [
                 {"signature": sig, "count": cnt}
                 for sig, cnt in low_conf_samples.most_common(TOP_LOW_CONF_SAMPLES)
