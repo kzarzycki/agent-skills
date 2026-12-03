@@ -2894,6 +2894,10 @@ def claim_verb(number: int, takeover: bool = False, release: bool = False) -> in
         )
         return 0
     issue = issue_node(number)
+    if issue.get("state") == "CLOSED" and not release:
+        # a claim on a closed issue blocks nothing (claim_holder reads none), so its record is only noise (#2591)
+        print(f"#{number}: is closed, so there is nothing to claim: nothing written")
+        return 0
     holder = claim_holder(issue)
     login = approver(issue) or viewer()
     if not login:
