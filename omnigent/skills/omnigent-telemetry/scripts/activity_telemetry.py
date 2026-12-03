@@ -1197,29 +1197,66 @@ def aggregate_weighted_results(
     return (out, min_conf, packed)
 
 
-_POLL_PROBE_TAGS = frozenset({"tail", "cat", "head", "pgrep", "ps", "grep", "pgrep:test-poll"})
+_POLL_PROBE_TAGS = frozenset(
+    {"tail", "cat", "head", "pgrep", "ps", "sys:ps", "grep", "pgrep:test-poll"}
+)
+_TEST_PROC_MARKERS = (
+    "pytest",
+    "unittest",
+    "vitest",
+    "cargo test",
+    "xcodebuild",
+    "acceptance",
+    "jest",
+    "mocha",
+)
+_TEST_LOG_RE = re.compile(
+    r"(?:^|[/\s\"'=._-])(?:test[a-z0-9._-]*|tests|pytest|unittest|vitest|acceptance|gate)[a-z0-9._-]*\.(?:log|out|txt)\b"
+)
 
 
-def _rewrite_detached_test_poll(
-    cmd_str: str, results: list[tuple[str, str, float]]
-) -> list[tuple[str, str, float]]:
-    """Rewrite detached test-polling statements into ``testing.unit`` without dropping other work."""
-    if not _is_detached_test_poll(cmd_str) or not any(
-        b == "waiting.sync_poll" for b, _, _ in results
+def _is_test_poll_probe_stmt(stmt: str, items: list[tuple[str, str, float]]) -> bool:
+    """Return True only when *stmt* itself probes a test process or test log file."""
+    if len(items) != 1:
+        return False
+    bucket, tag, _ = items[0]
+    if tag not in _POLL_PROBE_TAGS or bucket not in (
+        "exploring.read",
+        "exploring.search",
+        "testing.unit",
     ):
-        return results
+        return False
+    if tag == "pgrep:test-poll":
+        return True
+    low = stmt.lower()
+    if tag in ("pgrep", "ps", "sys:ps", "grep") and any(k in low for k in _TEST_PROC_MARKERS):
+        return True
+    return bool(_TEST_LOG_RE.search(low))
+
+
+def _rewrite_detached_test_poll_entries(
+    entries: list[tuple[str, list[tuple[str, str, float]]]],
+) -> list[tuple[str, str, float]]:
+    """Pair each ``sleep`` only with immediately following test-poll probes."""
     out: list[tuple[str, str, float]] = []
-    for b, tag, conf in results:
-        if b == "waiting.sync_poll":
-            out.append(("testing.unit", "shell:detached-test-wait", 0.92))
-        elif tag in _POLL_PROBE_TAGS and b in (
-            "exploring.read",
-            "exploring.search",
-            "testing.unit",
+    i = 0
+    n = len(entries)
+    while i < n:
+        _st, items = entries[i]
+        is_sleep = len(items) == 1 and items[0][0] == "waiting.sync_poll" and items[0][1] == "sleep"
+        if (
+            is_sleep
+            and i + 1 < n
+            and _is_test_poll_probe_stmt(entries[i + 1][0], entries[i + 1][1])
         ):
+            out.append(("testing.unit", "shell:detached-test-wait", 0.92))
+            j = i + 1
+            while j < n and _is_test_poll_probe_stmt(entries[j][0], entries[j][1]):
+                j += 1
+            i = j
             continue
-        else:
-            out.append((b, tag, conf))
+        out.extend(items)
+        i += 1
     return out
 
 
@@ -1227,34 +1264,12 @@ def _collect_shell_stmt_results(
     cmd_str: str, role: str, *, _depth: int = 0
 ) -> list[tuple[str, str, float]]:
     stmts = split_shell_statements_with_heredocs(cmd_str)
-    results: list[tuple[str, str, float]] = []
+    entries: list[tuple[str, list[tuple[str, str, float]]]] = []
     for st, hbody in stmts:
-        results.extend(_classify_shell_stmt_items(st, hbody, role, _depth=_depth))
-    return _rewrite_detached_test_poll(cmd_str, results)
-
-
-def _is_detached_test_poll(cmd_str: str) -> bool:
-    """Detect direct shell polling of a detached test run (e.g. ``sleep 5; tail test.log``)."""
-    low = cmd_str.lower()
-    if not re.search(r"\bsleep\b", low):
-        return False
-    if not re.search(r"\b(?:pgrep|tail|cat|grep|ps)\b", low):
-        return False
-    return any(
-        k in low
-        for k in (
-            "pytest",
-            "unittest",
-            "vitest",
-            "cargo test",
-            "xcodebuild",
-            "test.log",
-            "tests.log",
-            "pytest.log",
-            "gate.log",
-            "acceptance",
-        )
-    ) or bool(re.search(r"test[^\s]*\.log\b", low))
+        items = _classify_shell_stmt_items(st, hbody, role, _depth=_depth)
+        if items:
+            entries.append((st, items))
+    return _rewrite_detached_test_poll_entries(entries)
 
 
 def classify_shell_command(

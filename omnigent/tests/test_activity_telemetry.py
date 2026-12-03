@@ -187,6 +187,35 @@ def test_compound_shell_dominance_weights_heavy_tests_above_featherweight_checks
     assert poll_by_b["building.compile"] == pytest.approx(0.5, abs=1e-4)
     assert poll_by_b["testing.unit"] == pytest.approx(0.5, abs=1e-4)
 
+    # SSH-wrapped detached test poll still resolves to testing.unit (100%)
+    ssh_poll, _ssh_poll_conf, ssh_poll_packed = activity.classify_shell_command(
+        "ssh runner 'sleep 5; tail test.log'", "worker"
+    )
+    assert ssh_poll_packed is False
+    assert ssh_poll[0][0] == "testing.unit"
+    assert ssh_poll[0][1] == pytest.approx(1.0, abs=1e-4)
+
+    # Unrelated sleep + non-test tail + later pytest keeps wait, read, AND testing
+    unrel_buckets, _unrel_conf, unrel_packed = activity.classify_shell_command(
+        "sleep 5; tail README.md; pytest -q", "worker"
+    )
+    assert unrel_packed is True
+    unrel_by_b = {b: w for b, w, _ in unrel_buckets}
+    assert set(unrel_by_b) == {"testing.unit", "waiting.sync_poll", "exploring.read"}
+    assert unrel_by_b["testing.unit"] == pytest.approx(10.0 / 18.5, abs=1e-4)
+    assert unrel_by_b["waiting.sync_poll"] == pytest.approx(8.0 / 18.5, abs=1e-4)
+    assert unrel_by_b["exploring.read"] == pytest.approx(0.5 / 18.5, abs=1e-4)
+
+    # Detached test poll followed by an unrelated sleep preserves that second explicit wait
+    extra_sleep, _extra_conf, extra_packed = activity.classify_shell_command(
+        "sleep 5; tail test.log; sleep 300", "worker"
+    )
+    assert extra_packed is True
+    extra_by_b = {b: w for b, w, _ in extra_sleep}
+    assert set(extra_by_b) == {"testing.unit", "waiting.sync_poll"}
+    assert extra_by_b["testing.unit"] == pytest.approx(10.0 / 18.0, abs=1e-4)
+    assert extra_by_b["waiting.sync_poll"] == pytest.approx(8.0 / 18.0, abs=1e-4)
+
 
 def test_multiline_continuations_and_heredocs_stay_intact() -> None:
     cmd = (
