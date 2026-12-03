@@ -1846,7 +1846,8 @@ def pack_latest() -> str:
 def pack_line(brief: str) -> str:
     """A cloud session's line on where the pack's scripts come from (#1987): a clone of the newest release, resolved
     in the VM at run time, or of the release ``brief`` pins with a ``Pack:`` line; never the checkout's vendored copy,
-    which its pin may hold releases behind. The pack's own repo runs its plugin folders at the checked-out head."""
+    which its pin may hold releases behind. The pack's own repo runs its plugin folders at the checked-out head. It also
+    says where engineering-loop's reference files are, since an inlined role file cites them."""
     pin = PACK_PIN.search(brief)
     ref, which = (
         (pin[1], f"the release this brief pins, {pin[1]}")
@@ -1858,7 +1859,9 @@ def pack_line(brief: str) -> str:
         f' `git clone -q --depth 1 --branch {ref} {PACK_URL} "$HOME/pack"`, each skill\'s from its folder there'
         " (`$HOME/pack/<plugin>/skills/<skill>/scripts/`), never from the checkout's vendored `.agents/skills` or"
         " `.claude/skills` copy, whose pin may be releases old. In a checkout of the pack's own repo, run its"
-        " plugin folders at the checkout instead.\n"
+        " plugin folders at the checkout instead. A role file's `references/<name>.md` is engineering-loop's: read it at"
+        " `$HOME/pack/loop/skills/engineering-loop/references/`, or in the pack's own repo at"
+        " `loop/skills/engineering-loop/references/`.\n"
     )
 
 
