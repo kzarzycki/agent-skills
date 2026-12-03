@@ -395,6 +395,9 @@ EMPTY_SPAN = re.compile(r"(?<!`)``(?!`)")  # a name an unquoted heredoc ran as a
 # An RST literal (``-``): text with no space after the opening pair or before the closing one,
 # so it is not the empty pair a heredoc leaves, which is followed by the sentence's own spaces.
 RST_LITERAL = re.compile(r"(?<!`)``(?=[^\s`])[^`\n]*(?<=[^\s`])``(?!`)")
+# A CommonMark code span quoting backticks: pair, space, text holding a backtick, space, pair, on
+# one line. Text with no backtick is not matched, so `a `` b and c `` d` stays two lost names.
+CM_SPAN = re.compile(r"(?<!`)`` [^\n`]*`[^\n]*?\S ``(?!`)")
 RUNNER_LOGS = Path.home() / ".omnigent" / "logs" / "runner"
 # Both nudges open with NO_REPORT, so OWN_LINES finds either however the rest is worded.
 NO_REPORT = "Your turn ended without the report."
@@ -6716,7 +6719,7 @@ def start(
         print(f"{name} over capacity, waiting: {room[1]}", file=sys.stderr)
         time.sleep(POLL_SECONDS * 6)
     # a literal holds no newline, so blanking it leaves the line number below right
-    if span := EMPTY_SPAN.search(RST_LITERAL.sub(" ", brief)):
+    if span := EMPTY_SPAN.search(CM_SPAN.sub(" ", RST_LITERAL.sub(" ", brief))):
         line = brief[: span.start()].count("\n") + 1
         raise Fail(
             f"brief line {line} has an empty `` span: a name lost in an unquoted heredoc; quote it (<<'EOF')"

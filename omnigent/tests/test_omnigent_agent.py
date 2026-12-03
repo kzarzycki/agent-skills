@@ -5257,6 +5257,23 @@ def test_a_double_backtick_literal_passes_but_a_real_empty_span_still_fails(
         )
 
 
+def test_a_commonmark_double_backtick_span_passes_but_a_lost_name_still_fails(
+    tmp_path: Path,
+) -> None:
+    og = FakeOmnigent()
+    repro = "   - `docs/agents/loop.md:6`: `` `.apm/x.md` (compiled into `CLAUDE.md`) ``"
+    assert omnigent_agent.EMPTY_SPAN.search(repro)  # the span alone looks empty, so it is blanked
+    omnigent_agent.start(og, "claude", "t", repro, tmp_path / "r.md", None, 0)
+    nested = "a `` `x` and ``y`` and `z` `` then `` `q` `` end"
+    omnigent_agent.start(og, "claude", "t", nested, tmp_path / "r.md", None, 0)
+    with pytest.raises(omnigent_agent.Fail, match="line 2 has an empty `` span"):
+        omnigent_agent.start(og, "claude", "t", "a\nrun `` now", tmp_path / "r.md", None, 0)
+    # a lost name after a CommonMark span on the same line is still refused
+    lost = "`` `a` `` and the `` file"
+    with pytest.raises(omnigent_agent.Fail, match="line 1 has an empty `` span"):
+        omnigent_agent.start(og, "claude", "t", lost, tmp_path / "r.md", None, 0)
+
+
 def test_a_failed_session_reports_its_last_task_error_and_runner_log(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
