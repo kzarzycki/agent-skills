@@ -16136,9 +16136,7 @@ def test_supervise_install_from_a_developer_checkout_refuses_and_names_the_insta
     assert _service_script_of(installed_script, monkeypatch, tmp_path) == installed_script.resolve()
 
 
-def test_parallel_registry_writers_keep_every_entry_in_a_file_that_parses_2406(
-    tmp_path: Path,
-) -> None:
+def _run_parallel_registry_writers(tmp_path: Path, n: int = 8) -> Path:
     registry = tmp_path / "registry"
     go = tmp_path / "go"
     # every worker imports, says it is ready, then waits for `go`, so their writes really overlap
@@ -16151,12 +16149,12 @@ def test_parallel_registry_writers_keep_every_entry_in_a_file_that_parses_2406(
         "[m.arm(Path(sys.argv[1]),f's{sys.argv[2]}_{k}',Path(f'r{sys.argv[2]}_{k}.md'))"
         " for k in range(8)]"
     )
-    n = 8
-    procs = [
-        subprocess.Popen([sys.executable, "-c", code, str(registry), str(i), str(go)])
-        for i in range(n)
-    ]
-    try:
+    procs: list[subprocess.Popen] = []
+    try:  # start inside the cleanup block: a later Popen that raises must not strand the earlier workers
+        for i in range(n):
+            procs.append(
+                subprocess.Popen([sys.executable, "-c", code, str(registry), str(i), str(go)])
+            )
         deadline = time.time() + 60
         while len(list(tmp_path.glob("go.ready*"))) < n and time.time() < deadline:
             time.sleep(0.01)
@@ -16168,9 +16166,37 @@ def test_parallel_registry_writers_keep_every_entry_in_a_file_that_parses_2406(
             if p.poll() is None:
                 p.kill()
             p.wait()
+    return registry
+
+
+def test_parallel_registry_writers_keep_every_entry_in_a_file_that_parses_2406(
+    tmp_path: Path,
+) -> None:
+    n = 8
+    registry = _run_parallel_registry_writers(tmp_path, n)
     owed, bad = omnigent_agent.registered(registry)
     assert bad == []
     assert sorted(owed) == sorted(f"s{i}_{k}" for i in range(n) for k in range(8))
+
+
+def test_parallel_registry_workers_are_reaped_when_a_later_one_fails_to_start_2924(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started: list[subprocess.Popen] = []
+    real_popen = subprocess.Popen
+
+    def flaky_popen(*args: object, **kwargs: object) -> subprocess.Popen:
+        if len(started) == 1:
+            raise OSError("cannot start the second worker")
+        proc = real_popen(*args, **kwargs)
+        started.append(proc)
+        return proc
+
+    monkeypatch.setattr(subprocess, "Popen", flaky_popen)
+    with pytest.raises(OSError, match="second worker"):
+        _run_parallel_registry_writers(tmp_path)
+    assert len(started) == 1
+    assert [p.poll() is not None for p in started] == [True]  # killed and reaped, not left polling
 
 
 def test_a_registry_writer_waits_on_the_sidecar_lock_before_it_reads_and_edits_2406(
