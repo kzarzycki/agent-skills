@@ -217,6 +217,78 @@ def test_compound_shell_dominance_weights_heavy_tests_above_featherweight_checks
     assert extra_by_b["waiting.sync_poll"] == pytest.approx(8.0 / 18.0, abs=1e-4)
 
 
+def test_leading_shell_wrapper_preserves_outer_statements() -> None:
+    # Regression for #3523: a leading `bash -c '...'` must keep BOTH inner statements AND outer trailing commands
+    outer_tail, _ot_conf, ot_packed = activity.classify_shell_command(
+        "bash -c 'cat README.md; pytest -q'; git status", "worker"
+    )
+    assert ot_packed is True
+    ot_by_b = {b: w for b, w, _ in outer_tail}
+    assert set(ot_by_b) == {"testing.unit", "exploring.read", "overhead.git"}
+    assert ot_by_b["testing.unit"] == pytest.approx(10.0 / 12.0, abs=1e-4)
+    assert ot_by_b["exploring.read"] == pytest.approx(1.5 / 12.0, abs=1e-4)
+    assert ot_by_b["overhead.git"] == pytest.approx(0.5 / 12.0, abs=1e-4)
+
+
+def test_detached_test_poll_propagates_through_shell_and_ssh_wrappers() -> None:
+    # Regression for #3523: separately wrapped test-log probes still pair with a preceding local sleep
+    for wrapped_poll in (
+        "sleep 5; ssh runner 'tail test.log'",
+        "sleep 5; bash -c 'tail test.log'",
+        "sleep 5; env CI=1 ssh runner 'pgrep -f pytest && tail -n 20 run-tests.log'",
+    ):
+        wp, _wp_conf, wp_packed = activity.classify_shell_command(wrapped_poll, "worker")
+        assert wp_packed is False, (wrapped_poll, wp)
+        assert wp[0][0] == "testing.unit", (wrapped_poll, wp)
+        assert wp[0][1] == pytest.approx(1.0, abs=1e-4), (wrapped_poll, wp)
+
+
+def test_inline_shell_comments_do_not_split_or_swallow_statements() -> None:
+    # Regression for #3523: inline comments are stripped at the shell lexical boundary before
+    # statement splitting, quote continuation, or detached test-probe detection
+    for commented_cmd in (
+        "sleep 5; tail README.md # test.log",
+        "sleep 5; ssh runner 'tail README.md # test.log'",
+        "sleep 5; tail README.md # note; pytest -q",
+        "sleep 5; tail README.md # note && pytest -q",
+        "sleep 5; tail README.md # note || pytest -q",
+        "sleep 5; ssh runner 'tail README.md # note; tail test.log'",
+    ):
+        cm, _cm_conf, cm_packed = activity.classify_shell_command(commented_cmd, "worker")
+        assert cm_packed is True, (commented_cmd, cm)
+        cm_by_b = {b: w for b, w, _ in cm}
+        assert set(cm_by_b) == {"waiting.sync_poll", "exploring.read"}, (commented_cmd, cm)
+        assert cm_by_b["waiting.sync_poll"] == pytest.approx(8.0 / 8.5, abs=1e-4)
+        assert cm_by_b["exploring.read"] == pytest.approx(0.5 / 8.5, abs=1e-4)
+
+    # Semicolon inside a comment after sleep must not synthesize a trailing test probe
+    only_sleep, _os_conf, os_packed = activity.classify_shell_command(
+        "sleep 5 # waiting; tail test.log", "worker"
+    )
+    assert os_packed is False
+    assert [(b, round(w, 4)) for b, w, _ in only_sleep] == [("waiting.sync_poll", 1.0)]
+
+    # Unmatched quote or trailing backslash inside a comment must not swallow the next real line
+    for next_line_cmd in (
+        "sleep 5; tail README.md # don't run tests\npytest -q",
+        "sleep 5; tail README.md # \\\npytest -q",
+    ):
+        nl, _nl_conf, nl_packed = activity.classify_shell_command(next_line_cmd, "worker")
+        assert nl_packed is True, (next_line_cmd, nl)
+        nl_by_b = {b: w for b, w, _ in nl}
+        assert set(nl_by_b) == {"waiting.sync_poll", "exploring.read", "testing.unit"}, (
+            next_line_cmd,
+            nl,
+        )
+
+    # Quoted test.log followed by an ordinary comment still pairs as detached test wait
+    quoted_log, _ql_conf, ql_packed = activity.classify_shell_command(
+        "sleep 5; tail 'test.log' # ordinary", "worker"
+    )
+    assert ql_packed is False
+    assert [(b, round(w, 4)) for b, w, _ in quoted_log] == [("testing.unit", 1.0)]
+
+
 def test_multiline_continuations_and_heredocs_stay_intact() -> None:
     cmd = (
         "uv run \\\n"
