@@ -523,12 +523,18 @@ def test_cli_activities_end_to_end_json_text_and_zero_js_html(
     assert "Top command sinks" in txt
     assert "uv:pytest" in txt
     assert "Role x sub-activity" in txt
+    assert "testing.unit | 1.2m | 70.0% | $5.60 | 105.0k | 1.4M" in txt
+    assert "0.0% unclassified" in txt
 
     page = html_out.read_text(encoding="utf-8")
     assert "<script" not in page
     assert "Time by category" in page
+    assert "<h3>Activity categories</h3>" in page
+    assert "<th>uncached</th><th>cache read</th><th>calls</th>" in page
+    assert "<td>testing</td><td>1.2m</td><td>70.0%</td><td>$5.60</td><td>70.0%</td><td>105.0k</td><td>1.4M</td><td>1</td>" in page
     assert "<details><summary>worker" in page
     assert "uv:pytest" in page
+    assert "0.0% unclassified" in page
 
 
 def test_activity_telemetry_has_no_setup_specific_tool_names() -> None:

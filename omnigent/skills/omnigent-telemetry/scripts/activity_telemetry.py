@@ -2007,6 +2007,51 @@ def _llm_tool_str(llm_s: float, tool_s: float) -> str:
     return f"LLM {100 * llm_s / tot:.0f}% / Tool {100 * tool_s / tot:.0f}%"
 
 
+_CATEGORY_HEAD = [
+    "category",
+    "active",
+    "time%",
+    "cost",
+    "cost%",
+    "uncached",
+    "cache read",
+    "calls",
+    "LLM/Tool",
+]
+
+
+def _category_rows(act: dict[str, Any]) -> list[list[str]]:
+    return [
+        [
+            c["category"],
+            _fmt_hours(c["active_seconds"]),
+            f"{100 * c['time_share']:.1f}%",
+            f"${_fmt_cost(c['cost_usd'])}",
+            f"{100 * c['cost_share']:.1f}%",
+            _fmt_mtok(c["uncached_tokens"]),
+            _fmt_mtok(c["cache_read_tokens"]),
+            f"{c['calls']:.0f}",
+            _llm_tool_str(c["llm_seconds"], c["tool_seconds"]),
+        ]
+        for c in act["categories"]
+    ]
+
+
+def _coverage_summary(cov: dict[str, Any]) -> str:
+    notes = ""
+    if cov.get("fetch_errors"):
+        notes += f" ({cov['fetch_errors']} fetch errors)"
+    if cov.get("incomplete_sessions"):
+        notes += f" ({cov['incomplete_sessions']} incomplete)"
+    return (
+        f"Coverage: {cov['total_calls']} calls ({cov['packed_calls']} packed),"
+        f" {cov['classified_pct']:.1f}% classified, {cov['low_confidence_pct']:.1f}% low-confidence,"
+        f" {cov['unclassified_pct']:.1f}% unclassified,"
+        f" exact LLM/Tool on {cov['exact_pair_sessions']}/{cov['analyzed_sessions']} sessions;"
+        f" cache {cov['cache_hits']} hit / {cov['cache_misses']} miss{notes}"
+    )
+
+
 def render_activities_text(act: dict[str, Any]) -> list[str]:
     """Render the activity-level report as plain-text lines for ``omnigent_telemetry.text()``."""
     s = act["summary"]
@@ -2035,34 +2080,7 @@ def render_activities_text(act: dict[str, Any]) -> list[str]:
         out.extend(["", title, "  " + " | ".join(head)])
         out.extend("  " + " | ".join(row) for row in rows)
 
-    table(
-        "Activity categories",
-        [
-            "category",
-            "active",
-            "time%",
-            "cost",
-            "cost%",
-            "uncached",
-            "cache read",
-            "calls",
-            "LLM/Tool",
-        ],
-        [
-            [
-                c["category"],
-                _fmt_hours(c["active_seconds"]),
-                f"{100 * c['time_share']:.1f}%",
-                f"${_fmt_cost(c['cost_usd'])}",
-                f"{100 * c['cost_share']:.1f}%",
-                _fmt_mtok(c["uncached_tokens"]),
-                _fmt_mtok(c["cache_read_tokens"]),
-                f"{c['calls']:.0f}",
-                _llm_tool_str(c["llm_seconds"], c["tool_seconds"]),
-            ]
-            for c in act["categories"]
-        ],
-    )
+    table("Activity categories", _CATEGORY_HEAD, _category_rows(act))
     if act["command_sinks"]:
         table(
             f"Top command sinks (top {len(act['command_sinks'])})",
@@ -2081,46 +2099,34 @@ def render_activities_text(act: dict[str, Any]) -> list[str]:
             ],
         )
     if act["by_role"]:
-        role_rows: list[list[str]] = []
+        out.extend(["", "Role x sub-activity"])
         for r in act["by_role"]:
-            top_subs = ", ".join(
-                f"{sub['activity']} ({100 * sub['time_share']:.0f}%)"
-                for sub in r["subactivities"][:4]
+            out.append(
+                f"  {r['role']} ({r['sessions']} sessions): active {_fmt_hours(r['active_seconds'])}"
+                f" | wait {_fmt_hours(r['blocking_wait_seconds'])}"
+                f" | ${_fmt_cost(r['cost_usd'])}"
+                f" | uncached {_fmt_mtok(r['uncached_tokens'])}"
+                f" | cache read {_fmt_mtok(r['cache_read_tokens'])}"
             )
-            role_rows.append(
-                [
-                    r["role"],
-                    str(r["sessions"]),
-                    _fmt_hours(r["active_seconds"]),
-                    _fmt_hours(r["blocking_wait_seconds"]),
-                    f"${_fmt_cost(r['cost_usd'])}",
-                    _fmt_mtok(r["uncached_tokens"]),
-                    _fmt_mtok(r["cache_read_tokens"]),
-                    top_subs,
-                ]
-            )
-        table(
-            "Role x sub-activity",
-            [
-                "role",
-                "sessions",
-                "active",
-                "wait",
-                "cost",
-                "uncached",
-                "cache read",
-                "top sub-activities",
-            ],
-            role_rows,
-        )
+            if r["subactivities"]:
+                out.append("    activity | active | time% | cost | uncached | cache read | LLM/Tool")
+                for sub in r["subactivities"][:10]:
+                    out.append(
+                        "    "
+                        + " | ".join(
+                            [
+                                sub["activity"],
+                                _fmt_hours(sub["active_seconds"]),
+                                f"{100 * sub['time_share']:.1f}%",
+                                f"${_fmt_cost(sub['cost_usd'])}",
+                                _fmt_mtok(sub["uncached_tokens"]),
+                                _fmt_mtok(sub["cache_read_tokens"]),
+                                _llm_tool_str(sub["llm_seconds"], sub["tool_seconds"]),
+                            ]
+                        )
+                    )
 
-    out.append(
-        f"\n  Coverage: {cov['total_calls']} calls ({cov['packed_calls']} packed),"
-        f" {cov['classified_pct']:.1f}% classified, {cov['low_confidence_pct']:.1f}% low-confidence,"
-        f" exact LLM/Tool on {cov['exact_pair_sessions']}/{cov['analyzed_sessions']} sessions;"
-        f" cache {cov['cache_hits']} hit / {cov['cache_misses']} miss"
-        + (f" ({cov['fetch_errors']} fetch errors)" if cov["fetch_errors"] else "")
-    )
+    out.append("\n  " + _coverage_summary(cov))
     return out
 
 
@@ -2155,6 +2161,15 @@ def render_activities_html(act: dict[str, Any]) -> list[str]:
             + "".join(f"<li>{e(f)}</li>" for f in act["flags"])
             + "</ul>"
         )
+
+    def table(title: str, head: list[str], rows: list[list[str]]) -> None:
+        out.append(f"<h3>{e(title)}</h3><div class=scroll><table><tr>")
+        out.append("".join(f"<th>{e(h)}</th>" for h in head) + "</tr>")
+        out.extend(
+            "<tr>" + "".join(f"<td>{e(cell)}</td>" for cell in row) + "</tr>" for row in rows
+        )
+        out.append("</table></div>")
+
     if act["categories"]:
         top_s = max(c["active_seconds"] for c in act["categories"]) or 1.0
         out.append("<h3>Time by category</h3><div class=bars>")
@@ -2166,14 +2181,7 @@ def render_activities_html(act: dict[str, Any]) -> list[str]:
                 f"<span>{e(_fmt_hours(c['active_seconds']))} ({100 * c['time_share']:.0f}%, ${_fmt_cost(c['cost_usd'])})</span>"
             )
         out.append("</div>")
-
-    def table(title: str, head: list[str], rows: list[list[str]]) -> None:
-        out.append(f"<h3>{e(title)}</h3><div class=scroll><table><tr>")
-        out.append("".join(f"<th>{e(h)}</th>" for h in head) + "</tr>")
-        out.extend(
-            "<tr>" + "".join(f"<td>{e(cell)}</td>" for cell in row) + "</tr>" for row in rows
-        )
-        out.append("</table></div>")
+        table("Activity categories", _CATEGORY_HEAD, _category_rows(act))
 
     if act["command_sinks"]:
         table(
@@ -2230,10 +2238,5 @@ def render_activities_html(act: dict[str, Any]) -> list[str]:
                 out.append("<tr>" + "".join(f"<td>{e(c)}</td>" for c in cells) + "</tr>")
             out.append("</table></div></details>")
 
-    out.append(
-        f"<p class=muted>Coverage: {cov['total_calls']} calls ({cov['packed_calls']} packed),"
-        f" {cov['classified_pct']:.1f}% classified, {cov['low_confidence_pct']:.1f}% low-confidence,"
-        f" exact LLM/Tool on {cov['exact_pair_sessions']}/{cov['analyzed_sessions']} sessions;"
-        f" cache {cov['cache_hits']} hit / {cov['cache_misses']} miss.</p>"
-    )
+    out.append(f"<p class=muted>{e(_coverage_summary(cov))}.</p>")
     return out
