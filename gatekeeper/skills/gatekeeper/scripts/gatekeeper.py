@@ -8515,7 +8515,8 @@ def judge_with_base(base: str, fetch: bool = False, rules: bool = True) -> None:
     if differ := base_drift(base, rules):
         raise Drifted(
             f"{', '.join(differ)} differ{'s' * (len(differ) == 1)} from {forge()}/{base}'s: a PR's own copy would judge it;"
-            f" run from the base's code (a checkout of {forge()}/{base})",
+            f" run from a clean checkout of {forge()}/{base}, not the PR's own:"
+            f" `git fetch -q {forge()} && git checkout -q --detach {forge()}/{base}`",
             base,
         )
 
