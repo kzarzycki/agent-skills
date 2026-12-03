@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.42 - 2026-12-03
+
+- `check merge` and `land` run from a PR's own checkout now say why they refuse and how to fix it: run from a clean checkout of `origin/<base>`, with the `git fetch` and `git checkout --detach` command (#2923).
+
 ## 0.36.41 - 2026-12-03
 
 - Add `--breakdown` and `--json` to `scripts/verifier_metrics.py` for verifier ROI (addressed blockers/majors per verified PR), severity, pass-by-pass, pass-2+ `Origin:` (`missed`/`regression`/`repeat`/`new`), and detection-source (`review`/`repro`/`mutation`/`acceptance`/`proof`) metrics (#3521).
