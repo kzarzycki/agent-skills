@@ -617,9 +617,14 @@ def landing_world(tmp_path, monkeypatch):
     hygiene.REPO, hygiene.DOTAGENTS = home / "no-checkout", home / "no-doctor"
     hygiene.tell = lambda text, repo=None: "cos-session"
     hygiene.told_to = []
+    hygiene.temp_roots = (
+        list  # no temp roots: the host's /var/tmp and $TMPDIR entries are not this world's
+    )
 
     def run():
-        monkeypatch.setattr(sys, "argv", ["agent-hygiene", "--dev", str(dev), "--dry-run"])
+        # --floor-gb 0: the free-space floor is the host's, so a low-disk host would add a warning to the output
+        argv = ["agent-hygiene", "--dev", str(dev), "--floor-gb", "0", "--dry-run"]
+        monkeypatch.setattr(sys, "argv", argv)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             hygiene.main()
