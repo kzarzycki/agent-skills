@@ -322,6 +322,22 @@ def _fresh_viewer() -> None:
 
 
 @pytest.fixture(autouse=True)
+def _own_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """approvals.time is the real `time` module, so a test's `setattr(approvals.time, "sleep", ...)` replaced it for the
+    whole process: the standard library's own waits (Popen.wait's 0.001 .. 0.05 s backoff while a real git or gh
+    finishes) then landed in the test's recorded sleeps, or in its `pytest.fail("land waited")` (#3478). approvals
+    gets a copy of the module of its own, so a patched sleep or monotonic is seen by approvals only."""
+    import time
+    import types
+
+    from approvals_harness import approvals
+
+    own = types.ModuleType("time")
+    own.__dict__.update({k: v for k, v in vars(time).items() if not k.startswith("__")})
+    monkeypatch.setattr(approvals, "time", own)
+
+
+@pytest.fixture(autouse=True)
 def _fresh_commit_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     """omnigent_agent keeps `git/commits/<sha>` answers for the process (a commit never changes); tests reuse shas
     with different dates, so each test starts with none (#1537)."""
