@@ -651,3 +651,40 @@ def test_the_fallback_base_is_the_merge_base_with_the_branch_origin_names(
     stale_head.git(repo, "commit", "--allow-empty", "-qm", "work")
     monkeypatch.chdir(repo)
     assert a.default_base() == stale_head.git(repo, "rev-parse", "origin/trunk").strip()
+
+
+def test_a_test_that_reaches_a_changed_module_through_other_imports_is_selected(
+    tmp_path, monkeypatch
+) -> None:
+    """#3262: a drift test builds an app that mounts the routes, so a route or schema change breaks it though it names
+    neither: the selector follows the imports, through a package and a relative import."""
+    files = {
+        "app/__init__.py": "",
+        "app/main.py": "from . import routes\n\ndef build(): return routes\n",
+        "app/routes.py": "from app.schemas import Item\n",
+        "app/schemas.py": "class Item: ...\n",
+        "app/unrelated.py": "x = 1\n",
+        "tests/test_drift.py": "from app.main import build\n\ndef test_drift(): build()\n",
+        "tests/test_other.py": "from app import unrelated\n\ndef test_other(): pass\n",
+    }
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    monkeypatch.chdir(tmp_path)
+    for changed in ("app/routes.py", "app/schemas.py", "app/main.py"):
+        picked = a.targets([changed])
+        assert "tests/test_drift.py" in picked, changed
+        assert "tests/test_other.py" not in picked, changed
+    assert "tests/test_drift.py" not in a.targets(["app/unrelated.py"])
+
+
+def test_a_script_beside_its_importer_is_found_by_its_bare_name(tmp_path, monkeypatch) -> None:
+    for name, text in {
+        "pkg/scripts/gen.py": "import helper\n",
+        "pkg/scripts/helper.py": "v = 1\n",
+        "tests/test_gen.py": "import sys\nsys.path.insert(0, 'pkg/scripts')\nimport gen\n",
+    }.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    monkeypatch.chdir(tmp_path)
+    assert "tests/test_gen.py" in a.targets(["pkg/scripts/helper.py"])
