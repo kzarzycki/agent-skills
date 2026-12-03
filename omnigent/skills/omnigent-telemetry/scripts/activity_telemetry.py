@@ -1499,23 +1499,22 @@ def analyze_activities(
                         if out_item and out_item.get("created_at") is not None
                         else ts
                     )
-
-                    raw_llm_gap = max(0.0, ts - prev_ts)
-                    if raw_llm_gap > IDLE_GAP_SECONDS:
-                        total_idle_s += raw_llm_gap
-                        raw_llm_gap = 0.0
+                    has_wait = any(b == "waiting.sync_poll" for b, _, _ in buckets)
 
                     if has_exact_pairs:
-                        llm_dt = min(MAX_STEP_SECONDS, raw_llm_gap)
+                        raw_llm_gap = max(0.0, ts - prev_ts)
+                        if raw_llm_gap > IDLE_GAP_SECONDS:
+                            total_idle_s += raw_llm_gap
+                            llm_dt = 0.0
+                        else:
+                            llm_dt = min(MAX_STEP_SECONDS, raw_llm_gap)
                         tool_dt = min(MAX_STEP_SECONDS, max(0.0, out_ts - ts))
                         step_dt = llm_dt + tool_dt
                         prev_ts = max(prev_ts, out_ts)
                     else:
                         end_ts = max(ts, out_ts)
                         raw_step = max(0.0, end_ts - prev_ts)
-                        if raw_step > IDLE_GAP_SECONDS and not any(
-                            b == "waiting.sync_poll" for b, _, _ in buckets
-                        ):
+                        if raw_step > IDLE_GAP_SECONDS and not has_wait:
                             total_idle_s += raw_step
                             step_dt = 0.0
                         else:
@@ -1528,9 +1527,20 @@ def analyze_activities(
                             unclassified_calls += w
                             unknown_cmds[tag] += 1
                         if b == "waiting.sync_poll":
-                            wait_s = step_dt * w
-                            total_blocking_wait_s += wait_s
-                            rt["blocking_wait_seconds"] += wait_s
+                            if has_exact_pairs:
+                                # Only tool execution duration is blocking wait; any pre-call
+                                # LLM thinking belongs to active orchestration, not wait.
+                                wait_s = tool_dt * w
+                                total_blocking_wait_s += wait_s
+                                rt["blocking_wait_seconds"] += wait_s
+                                pre_llm = llm_dt * w
+                                if pre_llm > 0:
+                                    turn_bucket_s["overhead.orchestration"] += pre_llm
+                                    turn_llm_s["overhead.orchestration"] += pre_llm
+                            else:
+                                wait_s = step_dt * w
+                                total_blocking_wait_s += wait_s
+                                rt["blocking_wait_seconds"] += wait_s
                         else:
                             sub_metrics[b]["calls"] += w
                             part_s = step_dt * w

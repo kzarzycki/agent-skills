@@ -452,3 +452,51 @@ def test_cli_activities_end_to_end_json_text_and_zero_js_html(
 def test_activity_telemetry_has_no_setup_specific_tool_names() -> None:
     src = (SCRIPTS / "activity_telemetry.py").read_text(encoding="utf-8")
     assert "code-mode" not in src and "code_mode" not in src and "codemode" not in src.lower()
+
+
+def test_completion_only_gaps_and_exact_pair_waits_not_double_counted() -> None:
+    # 1. Completion-only non-wait long gap (>300s): counted once as idle (400s), active=0
+    s_idle = _session("co-idle", role="worker", cost_usd=1.0)
+    rep_idle = activity.analyze_activities(
+        [s_idle],
+        {
+            "co-idle": [
+                {"type": "message", "role": "user", "created_at": 0.0},
+                *_call_pair("c1", "Bash", {"command": "pytest -q"}, 400.0, 400.0),
+            ]
+        },
+    )
+    assert rep_idle["summary"]["idle_seconds"] == pytest.approx(400.0)
+    assert rep_idle["summary"]["active_seconds"] == pytest.approx(0.0)
+    assert rep_idle["summary"]["blocking_wait_seconds"] == pytest.approx(0.0)
+
+    # 2. Completion-only long blocking wait (>300s): counted once as blocking wait, NOT also idle
+    s_wait = _session("co-wait", role="worker", cost_usd=1.0)
+    rep_wait = activity.analyze_activities(
+        [s_wait],
+        {
+            "co-wait": [
+                {"type": "message", "role": "user", "created_at": 0.0},
+                *_call_pair("w1", "schedule", {"DurationSeconds": 400}, 400.0, 400.0),
+            ]
+        },
+    )
+    assert rep_wait["summary"]["blocking_wait_seconds"] == pytest.approx(400.0)
+    assert rep_wait["summary"]["idle_seconds"] == pytest.approx(0.0)
+
+    # 3. Exact-pair blocking wait preceded by 10s of LLM work: 40s wait, 10s active LLM
+    s_ex = _session("ex-wait", role="worker", cost_usd=2.0)
+    rep_ex = activity.analyze_activities(
+        [s_ex],
+        {
+            "ex-wait": [
+                {"type": "message", "role": "user", "created_at": 0.0},
+                *_call_pair("w2", "schedule", {"DurationSeconds": 40}, 10.0, 50.0),
+            ]
+        },
+    )
+    assert rep_ex["summary"]["blocking_wait_seconds"] == pytest.approx(40.0)
+    assert rep_ex["summary"]["active_seconds"] == pytest.approx(10.0)
+    assert rep_ex["summary"]["llm_seconds"] == pytest.approx(10.0)
+    assert rep_ex["summary"]["tool_seconds"] == pytest.approx(0.0)
+    assert rep_ex["summary"]["idle_seconds"] == pytest.approx(0.0)
