@@ -223,7 +223,10 @@ def test_without_the_wrapper_mutate_runs_the_shells_own_argv(
     real = loaded.subprocess.Popen
 
     def spy(args: list[str], **kw: Any) -> Any:
-        seen.append(args)
+        # run_command also looks the child up with `ps -p <pid> -o lstart=` (a Popen
+        # on the same module); that lookup is not the step's argv, so keep it out.
+        if args[:1] != ["ps"]:
+            seen.append(args)
         return real(args, **kw)
 
     monkeypatch.setattr(loaded.subprocess, "Popen", spy)
