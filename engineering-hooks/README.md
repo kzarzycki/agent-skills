@@ -18,9 +18,11 @@ The hook scripts run on the consumer's own `python3` (macOS ships 3.9).
 
 ## A missing script does not block Bash
 
-Each command in `hooks/hooks-claude.json` checks that its script exists and, when it does not, prints one line to
-stderr and exits 0; when it does, it runs the script and passes its exit code through, so a real block (exit 2) still
-blocks. A PreToolUse hook that exits 2 blocks the call, and `python3 <missing file>` exits 2, so a bare command whose
+Each command in `hooks/hooks-claude.json` checks that its script exists and, when it does not, exits 0; when it
+does, it runs the script and passes its exit code through, so a real block (exit 2) still blocks. The command is a
+`[ -f script ] || exit 0` test and a plain `python3 script`, with no brace group or variable: apm 0.39.3 checks every
+hook command for the script it runs, and drops (with a warning, and an install that still exits 0) one it cannot
+verify. A PreToolUse hook that exits 2 blocks the call, and `python3 <missing file>` exits 2, so a bare command whose
 file a package move deleted refused every Bash call.
 
 `apm install` does not remove the entries a package wrote before it stopped shipping hooks (apm 0.39.1 leaves them
