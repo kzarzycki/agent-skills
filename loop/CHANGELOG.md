@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.33 - 2026-12-03
+
+- `cloud_verifier.py` reads the setup script from the branch origin says is its default now (gatekeeper's `events.default_branch`), not the clone's recorded `origin/HEAD`, which `git fetch` never moves (#3197).
+
 ## 0.36.32 - 2026-12-02
 
 - No changes in this package; bumped in lockstep.
