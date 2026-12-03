@@ -1068,7 +1068,9 @@ def test_a_second_question_with_the_line_and_a_first_question_are_passed_on(chec
     assert cv.verify(7, brief, None, None) == 3
     assert posted == [cv.fold("## Verifier question", asked.strip().splitlines()[0], asked)]
     posted.clear()
-    brief.write_text("Review PR #7.\n- Budget: 40 tool calls\n- Report: tmp/loop/pr7-v1.md\n")  # no answer yet
+    brief.write_text(
+        "Review PR #7.\n- Budget: 40 tool calls\n- Report: tmp/loop/pr7-v1.md\n"
+    )  # no answer yet
     seen.update(question="Run all of it.\n")
     assert cv.verify(7, brief, None, None) == 3
     assert posted == [cv.fold("## Verifier question", "Run all of it.", "Run all of it.\n")]

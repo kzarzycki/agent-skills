@@ -162,7 +162,9 @@ class Thread:
             ),
         )
         self.brief = tmp_path / "brief.md"
-        self.brief.write_text(f"Review.\n- Budget: 40 tool calls\n- Report: {tmp_path / 'out.md'}\n")
+        self.brief.write_text(
+            f"Review.\n- Budget: 40 tool calls\n- Report: {tmp_path / 'out.md'}\n"
+        )
 
     def answer(self, rpc, thread, env, command):
         if not command.startswith("cat "):
