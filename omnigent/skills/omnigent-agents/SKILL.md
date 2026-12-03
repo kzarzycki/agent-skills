@@ -274,6 +274,7 @@ never to write under `.git/`, since a write there waits on a permission prompt n
 cloud answers, and that `tmp/loop/` is scratch, never committed: a fresh clone lacks the host's
 `.git/info/exclude`, so the project's own `.gitignore` names `tmp/loop/`, and a session that
 sees its report untracked has nothing to "fix".
+A cloud lead needs the target repo attached to its session with push access: the proxy binds a session to its configured repos, so any call to another repo, a read included, answers HTTP 403 `GitHub access to this repository is not enabled for this session`, until the repo is added to the environment's repositories. Separately, the proxy refuses writes to commit statuses (`statuses/<sha>`) and `check-runs` on every repo, an attached one too, with HTTP 403 `Write access to this GitHub API path is not permitted through this proxy` (no GitHub headers on it, so it is the proxy's, not GitHub's). A cloud session therefore never relies on either: it records gate or approval state in a PR comment or a pushed ref, and a host writes any status it needs. Issue and PR comments, labels and issue edits pass.
 It closes with the owner's standing branch grant (`CLOUD_BRANCHES`): new `claude/ready-*` branches, one
 per PR, besides the one the session started on; no force-push, no deleting a branch it didn't create, nothing
 pushed to `main` or outside `claude/`. A cloud session takes a push grant only from its first user message and

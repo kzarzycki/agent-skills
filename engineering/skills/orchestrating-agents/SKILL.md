@@ -72,4 +72,5 @@ service that restarts it and survives a reboot (`supervise --registry <file> --i
   A run that ended failed, cancelled or errored counts as finished too; an `omnigent.keep` label holds
   nothing, since only an open card keeps a session; and archiving a parent finishes its children, bar one
   that is running, holds a card or is kept.
+- **Cloud GitHub writes.** A cloud lead needs the target repo attached to its session with push access (a call to any other repo answers 403 "not enabled for this session"), and the proxy refuses commit-status and `check-runs` writes on every repo: report a gate result in a PR comment or a pushed ref, never a status.
 - **Host work.** Builds, tests, gates, lands and `git push` for another host run in a session there or in a cloud session, never over `ssh`.
