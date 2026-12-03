@@ -47,6 +47,7 @@ import json
 import math
 import os
 import re
+import secrets
 import shlex
 import shutil
 import signal
@@ -181,7 +182,7 @@ RECORD_BRANCH = "refs/heads/loop-gate/{}"
 # first, then the branch, and `drop_records` sweeps both.
 RECORD_REF = "refs/loop/gate/{}"
 # a record's name, `<tree>-<gate key>`: refs/loop/gate/ also holds the gate's loop events, named by their branch
-RECORD_NAME = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?-[0-9a-f]{12}")
+RECORD_NAME = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?-[0-9a-f]{12}(?:-[0-9a-f]{8})?")
 # how old a record branch whose tree is no open PR's head must be before land deletes it: a record may be pushed
 # before its PR is opened
 RECORD_AGE = 24 * 60 * 60
@@ -15369,6 +15370,10 @@ def push_record(record: dict[str, Any]) -> str:
     it ran on, its message the status description and env (record_message), and return the ref. The commit's author,
     committer and dates are fixed, so pushing a pass again pushes the same commit. Refused: CalledProcessError."""
     name = record_name(record["tree"], record["command"])
+    if RERUN_VAR in (
+        record.get("env") or {}
+    ):  # a rerun's name ends in a run id, so reruns of a tree pile up (#3256)
+        name = f"{name}-{secrets.token_hex(4)}"
     commit = record_commit(record)
     ref = RECORD_REF.format(name)
     try:
