@@ -263,7 +263,8 @@ LOCAL_ONLY_WARNED: set[str] = set()
 
 
 def remotes_of(cwd: Path | str | None) -> list[str]:
-    """The checkout's remote names; empty for a local-only repo (and when git can't say)."""
+    """The checkout's remote names (empty for a local-only repo); `["origin"]` when git can't say, so a failed
+    `git remote` reads as an unreachable origin, not a local-only repo."""
     try:
         return run(cwd, "remote").split()
     except UNREACHABLE:
@@ -271,7 +272,7 @@ def remotes_of(cwd: Path | str | None) -> list[str]:
 
 
 def warn_once_local_only(cwd: Path | str | None, exc: Exception) -> None:
-    """A repo with no remote has no origin to read: say so once per process and checkout, so a supervisor that
+    """A repo without its forge remote has nothing to read: say so once per process and checkout, so a supervisor that
     polls twice a minute does not fill its log (#3160)."""
     key = str(Path(cwd or ".").resolve())
     if key not in LOCAL_ONLY_WARNED:
@@ -417,7 +418,7 @@ def read(kind: str | None = None, *, cwd: Path | str | None = None) -> list[dict
         )
         remote = True
     except UNREACHABLE as exc:
-        if not remotes_of(cwd):
+        if forge_remote(cwd) not in remotes_of(cwd):
             warn_once_local_only(cwd, exc)
         else:
             warn("origin not read, showing the local refs", exc)
