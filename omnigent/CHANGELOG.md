@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.45 - 2026-12-03
+
+- omnigent-agents: `start` refuses a Codex verifier on a PR head that an earlier verifier session (running, finished or archived) already took, linking the first session; a verifier session now carries the head it was started on as an `omni.head` label, and a new head still starts (#2987).
+
 ## 0.36.44 - 2026-12-03
 
 - No changes in this package; bumped in lockstep.
