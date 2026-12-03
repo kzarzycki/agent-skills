@@ -77,6 +77,7 @@ class FakeOmnigent:
         self.top_level: list[bool] = []  # per create, and per lookup after a failed one
         self.roles: list[str | None] = []  # per create
         self.prs: list[str] = []
+        self.heads: list[str] = []
         self.workspaces: list[str | None] = []
         self.hosts_of: dict[str, str] = {}  # each created session's host
         self.others: list[dict] = []  # sessions this script did not create, as the list shows them
@@ -204,8 +205,10 @@ class FakeOmnigent:
         mcp_registry_services: object = None,
         direct: bool = False,
         cloud: dict[str, str] | None = None,
+        head: str = "",
     ) -> str:
         self.clouds.append(cloud)
+        self.heads.append(head)
         if title in self.taken:
             error = HTTPError("http://x/v1/sessions", 409, "Conflict", Message(), None)
             raise omnigent_agent.Fail("POST /v1/sessions: HTTP 409 Conflict") from error
