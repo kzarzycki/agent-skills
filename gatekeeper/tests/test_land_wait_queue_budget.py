@@ -166,9 +166,11 @@ def wait(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> dic
     monkeypatch.setattr(github, "gh", REAL_GH)
     monkeypatch.setattr(github.subprocess, "run", run)
     monkeypatch.setattr(github.random, "randint", lambda low, high: 0)
-    monkeypatch.setattr(approvals.time, "monotonic", lambda: state["now"])
-    monkeypatch.setattr(approvals.time, "time", lambda: EPOCH + state["now"])
-    monkeypatch.setattr(approvals.time, "sleep", sleep)
+    # github keeps the real module, approvals its own (conftest._own_clock): the fake clock goes on both (#3495)
+    for clock in (approvals.time, github.time):
+        monkeypatch.setattr(clock, "monotonic", lambda: state["now"])
+        monkeypatch.setattr(clock, "time", lambda: EPOCH + state["now"])
+        monkeypatch.setattr(clock, "sleep", sleep)
     monkeypatch.setattr(approvals, "landing", counted)
     monkeypatch.setattr(approvals, "CEILING", 2 * WAIT)
     monkeypatch.setattr(
