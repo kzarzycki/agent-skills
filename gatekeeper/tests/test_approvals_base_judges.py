@@ -185,6 +185,20 @@ def test_outside_actions_a_head_that_is_not_the_base_tip_is_no_refusal(
     approvals.judge_with_base("main")
 
 
+def test_check_merge_from_the_prs_checkout_names_a_clean_base_checkout(
+    judging: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2923: a lead that runs check merge where it built the change is told the cause and the fix, not left to read
+    the refusal as a problem with the PR."""
+    judging["open"](7, {"7.txt": "7\n"})
+    pr_by_number(monkeypatch, judging, 7)
+    edit(judging["work"], LOOP)  # the PR's own copy of a rule file
+    with pytest.raises(approvals.Drifted) as refused:
+        approvals.check("merge", 7)
+    assert "run from a clean checkout of origin/main" in str(refused.value)
+    assert "git fetch -q origin && git checkout -q --detach origin/main" in str(refused.value)
+
+
 def moved_script(judging: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> str:
     """The running script, now at a path inside the checkout that origin's main has no file at (a PR adds or moves it)."""
     moved = judging["work"] / "scripts" / "moved_approvals.py"
@@ -295,7 +309,7 @@ def test_check_stalled_from_a_checkout_whose_running_script_differs_judges_nothi
     assert lines == [
         (
             "PR #7 into main is not judged here: scripts/approvals.py differs from origin/main's: a PR's own copy would"
-            " judge it; run from the base's code (a checkout of origin/main)"
+            " judge it; run from a clean checkout of origin/main, not the PR's own: `git fetch -q origin && git checkout -q --detach origin/main`"
         ),
         "1 of 1 open PRs not judged here",
     ]
