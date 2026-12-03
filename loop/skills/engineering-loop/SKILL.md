@@ -96,6 +96,8 @@ A head rated at a level whose gatekeeper.md `levels.<level>.rerun` is on (off by
 
 How each role applies this rule (the merge model, narrowed mode, `local-ci` records), acceptance checks, the nightly and fixing the gate itself are in [references/check-rules.md](references/check-rules.md): read it before you write or run a spec's acceptance checks, read a nightly red, or change the gate.
 
+### Supporting files and scripts
+
 [coding-standards.md](coding-standards.md) is the generic half of the standards, read
 with the project's. Issue states, categories, sizes and board columns are the method's,
 in [issues.md](issues.md), so every project's board looks the same; the `github-tracker` skill's github.md
@@ -176,6 +178,7 @@ Policy keys, levels and ratings, the go, feature branches, needs-owner, spec cha
 - **One-shot verifier** ([one-shot-verifier.md](one-shot-verifier.md)): a cheap Codex pass over one bundle, built by `scripts/one_shot.py`; read it when starting that pass.
 - **Verifier** ([verifier.md](verifier.md)): reviews the PR, drives its instance, and
   leaves the tree as it found it.
+- **Proof run** ([proof-run.md](proof-run.md)): the brief the lead sends a child to make a verifier's runs when the host's heavy slot was not free or the verifier's sandbox refused a run; read it when a verifier asks for its runs.
 
 Agents are started, messaged, watched and closed with the `orchestrating-agents` skill,
 which picks the backend and holds its rules, reports
@@ -387,7 +390,7 @@ Unless loop.md's `Cloud worker:` line says `none`, read [references/cloud-worker
   change's risk level asks a go (Approvals and proof), the owner's go is on that head.
   The verdict's commit is the head itself: any commit after it, a merge of main included,
   needs a verifier pass first, unless the head has the verdict's tree or only takes the base in with no
-  hand edit (a clean catch-up, which carries the verdict and the go: references/approvals-and-merge.md),
+  hand edit (a clean catch-up, which carries the verdict and the go: references/approvals-and-merge.md, Carried verdicts),
   and a triage or comment is no verdict.
 
 ## Triage
