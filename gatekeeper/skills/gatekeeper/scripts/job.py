@@ -781,7 +781,7 @@ def run_guardian(args: argparse.Namespace) -> int:
                             "exit_code": 143,
                         },
                     )
-                    safe_append_log(log_path, "exit 143\n")
+                    safe_append_log(log_path, f"\nloop-exit {guardian_pid} 143\n")
                     return 0
 
             with contextlib.suppress(OSError):
@@ -861,7 +861,7 @@ def run_guardian(args: argparse.Namespace) -> int:
         record["exit_code"] = exit_code
         record["ended_at"] = utc_now()
         write_record(record_path, record)
-        safe_append_log(log_path, f"exit {exit_code}\n")
+        safe_append_log(log_path, f"\nloop-exit {guardian_pid} {exit_code}\n")
 
         if args.on_exit:
             with contextlib.suppress(OSError):
