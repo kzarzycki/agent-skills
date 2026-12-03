@@ -619,6 +619,18 @@ def test_any_unpriced_harness_lists_distinct_uncached_and_cache_read_tokens() ->
                 "cache_read_input_tokens": 9_000,
             },
         ),
+        session(
+            "zero-tok",
+            "zero-tok",
+            agent="agy-cloud",
+            usage={
+                "cost_usd": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cache_read_input_tokens": 0,
+            },
+        ),
+        session("absent-tok", "absent-tok", agent="agy-cloud", usage={"cost_usd": None}),
     ]
     r = telemetry.build(None, db(sessions=rows), None, 7, NOW)
     notes = {u["id"]: u["note"] for u in r["unpriced"]}
@@ -629,7 +641,8 @@ def test_any_unpriced_harness_lists_distinct_uncached_and_cache_read_tokens() ->
     for rendered in (telemetry.text(r), telemetry.page(r)):
         assert "1,500,000 uncached + 19,500,000 cache read tokens, no price" in rendered
         assert "0 uncached + 4,000 cache read tokens, no price" in rendered
-        assert "priced" not in rendered.split("Tokens with no price", 1)[1]
+        tail = rendered.split("Tokens with no price", 1)[1]
+        assert "priced" not in tail and "zero-tok" not in tail and "absent-tok" not in tail
 
 
 def test_skill_md_does_not_claim_claude_harnesses_record_no_tokens() -> None:
