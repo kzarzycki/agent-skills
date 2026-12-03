@@ -221,6 +221,16 @@ def test_standing_exception_does_not_cover_other_repos(home):
     assert gate(h, "--repo", "c/d", "--host", "h2", "--owner-requested").returncode == 0
 
 
+def test_standing_exception_covers_only_its_own_host(home):
+    h = home(
+        "hosts:\n  owner_requested_only: [h2, h3]\n  owner_requested_except: {a/b: [h2]}\n"
+        "  table:\n    a/b: [h2, h3]\n"
+    )
+    assert gate(h, "--repo", "a/b", "--host", "h2").returncode == 0
+    r = gate(h, "--repo", "a/b", "--host", "h3")
+    assert r.returncode == 1 and "owner asked for" in r.stdout
+
+
 def test_standing_exception_accepts_a_single_host_string(home):
     h = home("hosts:\n  owner_requested_only: [h2]\n  owner_requested_except: {a/b: h2}\n")
     assert gate(h, "--repo", "a/b", "--host", "h2").returncode == 0

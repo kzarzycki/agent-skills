@@ -482,7 +482,8 @@ def _check_exceptions(out: dict[str, Any], errors: list[tuple[str, str]]) -> Non
             if h not in only:
                 errors.append((at, f"{at}: host {h} is not in hosts.owner_requested_only"))
             elif table and repo in table:
-                row = [table[repo]] if isinstance(table[repo], str) else table[repo]
+                row = table[repo] if isinstance(table[repo], list) else [table[repo]]
+                row = [r for r in row if isinstance(r, str)]
                 if h not in row:
                     errors.append((at, f"{at}: host {h} is not in the hosts.table row for {repo}"))
 

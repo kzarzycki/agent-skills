@@ -331,6 +331,22 @@ def test_owner_requested_except_default_and_valid(tmp_path, monkeypatch):
             "repo is not in hosts.table",
         ),
         (
+            "hosts:\n  owner_requested_only: [h]\n  owner_requested_except: {'': [h]}\n",
+            "non-empty string repo",
+        ),
+        (
+            "hosts:\n  owner_requested_only: [h]\n  owner_requested_except: {3: [h]}\n",
+            "non-empty string repo",
+        ),
+        (
+            "hosts:\n  owner_requested_only: [h]\n  table: {a: }\n  owner_requested_except: {a: [h]}\n",
+            "not in the hosts.table row for a",
+        ),
+        (
+            "hosts:\n  owner_requested_only: [h]\n  table: {a: 3}\n  owner_requested_except: {a: [h]}\n",
+            "not in the hosts.table row for a",
+        ),
+        (
             "hosts:\n  owner_requested_only: [h, g]\n  table: {a: [g]}\n  owner_requested_except: {a: [h]}\n",
             "not in the hosts.table row for a",
         ),
