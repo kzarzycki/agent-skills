@@ -135,6 +135,13 @@ def _keys() -> dict[str, Key]:
             (F,),
         ),
         Key(
+            "hosts.owner_requested_except",
+            "repohosts",
+            {},
+            "Repo -> hosts in hosts.owner_requested_only that need no per-start owner ask for that repo (a standing owner rule)",
+            (),
+        ),
+        Key(
             "hosts.orchestration",
             "str",
             None,
@@ -329,6 +336,16 @@ def _check_key(key: Key, v: Any, errors: list[tuple[str, str]]) -> None:
                 elif (why := _check_kind(kind, m[f])) is not None:
                     bad(f"{at}.{f}", why)
         return
+    if key.kind == "repohosts":
+        if not isinstance(v, dict):
+            return bad(key.name, "a mapping repo -> host or list of hosts")
+        for repo, hs in v.items():
+            at = f"{key.name}.{repo}"
+            if not _is_str(repo):
+                bad(key.name, "a mapping with non-empty string repo names")
+            elif _check_kind("str|strs", hs) is not None or hs == []:
+                bad(at, "a host or a non-empty list of hosts")
+        return
     if key.kind == "tiers":
         if not isinstance(v, dict):
             return bad(key.name, "a mapping job -> model")
@@ -448,6 +465,28 @@ class Values:
         return {name: self.get(name) for name in KEYS}
 
 
+def _check_exceptions(out: dict[str, Any], errors: list[tuple[str, str]]) -> None:
+    """``hosts.owner_requested_except`` only lifts the ask on a host that has it: each host must be
+    in ``hosts.owner_requested_only``, and, once the table lists the repo, in that repo's row."""
+    exc = out.get("hosts.owner_requested_except")
+    if not exc:
+        return
+    only = out.get("hosts.owner_requested_only", [])
+    table = out.get("hosts.table") or {}
+    for repo, hs in exc.items():
+        at = f"hosts.owner_requested_except.{repo}"
+        hosts = [hs] if isinstance(hs, str) else hs
+        if table and repo not in table:
+            errors.append((at, f"{at}: repo is not in hosts.table"))
+        for h in hosts:
+            if h not in only:
+                errors.append((at, f"{at}: host {h} is not in hosts.owner_requested_only"))
+            elif table and repo in table:
+                row = [table[repo]] if isinstance(table[repo], str) else table[repo]
+                if h not in row:
+                    errors.append((at, f"{at}: host {h} is not in the hosts.table row for {repo}"))
+
+
 def load(path: str | os.PathLike | None = None, *, home: str | os.PathLike | None = None) -> Values:
     """Load the setup's values; raises ``ValuesError`` naming each bad key."""
     file = find(path, home=home)
@@ -466,6 +505,7 @@ def load(path: str | os.PathLike | None = None, *, home: str | os.PathLike | Non
     if not isinstance(data, dict):
         raise ValuesError(f"{file}: must be a mapping of keys")
     _walk(data, "", out, errors)
+    _check_exceptions(out, errors)
     if errors:
         msg = f"{file}: " + "; ".join(m for _, m in errors)
         raise ValuesError(msg, tuple(n for n, _ in errors))

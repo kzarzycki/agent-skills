@@ -282,3 +282,81 @@ def test_queue_duty_schema(tmp_path, monkeypatch):
     _write(tmp_path, "queue_duty: o/a\n")
     with pytest.raises(cv.ValuesError):
         cv.load(home=tmp_path)
+
+
+def _exc(tmp_path, monkeypatch, text):
+    monkeypatch.delenv(cv.ENV_VAR, raising=False)
+    _write(tmp_path, text)
+    return cv.load(home=tmp_path)
+
+
+def test_owner_requested_except_default_and_valid(tmp_path, monkeypatch):
+    monkeypatch.delenv(cv.ENV_VAR, raising=False)
+    assert cv.load(home=tmp_path).get("hosts.owner_requested_except") == {}
+    v = _exc(
+        tmp_path,
+        monkeypatch,
+        "hosts:\n  owner_requested_only: [h2, h3]\n  table:\n    a/b: [h1, h2]\n    c: h3\n"
+        "  owner_requested_except:\n    a/b: [h2]\n    c: h3\n",
+    )
+    assert v.get("hosts.owner_requested_except") == {"a/b": ["h2"], "c": "h3"}
+
+
+@pytest.mark.parametrize(
+    "text, match",
+    [
+        ("hosts:\n  owner_requested_except: [a]\n", "must be a mapping repo"),
+        (
+            "hosts:\n  owner_requested_only: [h]\n  owner_requested_except: {a: []}\n",
+            "non-empty list",
+        ),
+        (
+            "hosts:\n  owner_requested_only: [h]\n  owner_requested_except: {a: 3}\n",
+            "non-empty list",
+        ),
+        (
+            "hosts:\n  owner_requested_only: [h]\n  owner_requested_except: {a: [h, '']}\n",
+            "non-empty list",
+        ),
+        (
+            "hosts:\n  owner_requested_except: {a: [h]}\n",
+            "host h is not in hosts.owner_requested_only",
+        ),
+        (
+            "hosts:\n  owner_requested_only: [h]\n  owner_requested_except: {a: [x]}\n",
+            "host x is not in hosts.owner_requested_only",
+        ),
+        (
+            "hosts:\n  owner_requested_only: [h]\n  table: {b: [h]}\n  owner_requested_except: {a: [h]}\n",
+            "repo is not in hosts.table",
+        ),
+        (
+            "hosts:\n  owner_requested_only: [h, g]\n  table: {a: [g]}\n  owner_requested_except: {a: [h]}\n",
+            "not in the hosts.table row for a",
+        ),
+    ],
+)
+def test_owner_requested_except_malformed_is_refused(tmp_path, monkeypatch, text, match):
+    with pytest.raises(cv.ValuesError, match=match) as e:
+        _exc(tmp_path, monkeypatch, text)
+    assert any(k.startswith("hosts.owner_requested_except") for k in e.value.keys)
+
+
+def test_owner_requested_except_check_cli(tmp_path):
+    import subprocess
+
+    _write(tmp_path, "hosts:\n  owner_requested_except: {a: [h]}\n")
+    r = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            str(SKILL / "scripts" / "cos_values.py"),
+            "--home",
+            str(tmp_path),
+            "check",
+        ],
+        capture_output=True,
+        text=True,
+        env={"PATH": "/usr/bin:/bin"},
+    )
+    assert r.returncode == 1 and "hosts.owner_requested_except.a" in (r.stdout + r.stderr)

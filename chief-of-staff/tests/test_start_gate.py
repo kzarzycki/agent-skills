@@ -200,3 +200,39 @@ def test_orchestration_host_refuses_verifiers(home):
         "antigravity-native-ui",
     )
     assert r_worker.returncode == 0, r_worker.stdout + r_worker.stderr
+
+
+STANDING = (
+    "hosts:\n  owner_requested_only: [h2]\n  owner_requested_except:\n    a/b: [h2]\n"
+    "  table:\n    a/b: [h1, h2]\n    c/d: [h1, h2]\n"
+)
+
+
+def test_standing_exception_allows_the_repo_without_an_ask(home):
+    h = home(STANDING)
+    r = gate(h, "--repo", "a/b", "--host", "h2")
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_standing_exception_does_not_cover_other_repos(home):
+    h = home(STANDING)
+    r = gate(h, "--repo", "c/d", "--host", "h2")
+    assert r.returncode == 1 and "owner asked for" in r.stdout
+    assert gate(h, "--repo", "c/d", "--host", "h2", "--owner-requested").returncode == 0
+
+
+def test_standing_exception_accepts_a_single_host_string(home):
+    h = home("hosts:\n  owner_requested_only: [h2]\n  owner_requested_except: {a/b: h2}\n")
+    assert gate(h, "--repo", "a/b", "--host", "h2").returncode == 0
+
+
+def test_standing_exception_leaves_the_other_checks(home):
+    h = home(STANDING + "managers:\n  - scope: [a/b]\n    registry: r\n    board: b\n")
+    r = gate(h, "--repo", "a/b", "--host", "h2")
+    assert r.returncode == 1 and r.stdout.count("REFUSED") == 1 and "registry r" in r.stdout
+
+
+def test_malformed_standing_exception_exits_2(home):
+    h = home("hosts:\n  owner_requested_only: [h2]\n  owner_requested_except: {a/b: [h3]}\n")
+    r = gate(h, "--repo", "a/b", "--host", "h3", "--owner-requested")
+    assert r.returncode == 2 and "hosts.owner_requested_except.a/b" in r.stderr
