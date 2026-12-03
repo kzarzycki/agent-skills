@@ -718,3 +718,40 @@ def test_a_scanned_script_under_a_non_product_path_still_selects_the_test(
         ".claude/skills/foo/scripts/new_script.py",
     ):
         assert "tests/test_env_reads.py" in a.targets([f]), f
+
+
+def test_a_changed_test_file_selects_the_tests_that_scan_every_test_file(
+    tmp_path, monkeypatch
+) -> None:
+    """#2552: an unlinked skip added to one test file fails the repo-wide skip check, which no name or import finds."""
+    scanners = ("tests/test_skips_link_issue.py", "tests/test_session_checks.py")
+    assert a.TEST_SCANNERS == scanners
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tools").mkdir()
+    for scanner in scanners:
+        (tmp_path / scanner).write_text("def test_x(): pass\n")
+    monkeypatch.chdir(tmp_path)
+    for name in ("tests/test_new.py", "tools/test_plugin.py"):  # also one outside the suite roots
+        (tmp_path / name).write_text("def test_n(): pass\n")
+        assert set(scanners) <= set(a.targets([name])), name
+    assert not set(scanners) & set(a.targets(["tools/helper.md"]))
+
+
+def test_a_script_the_repo_wide_script_scans_read_selects_those_tests(
+    tmp_path, monkeypatch
+) -> None:
+    """#2552: three more tests read every skill script as text; one reads shell and JavaScript too."""
+    names = (
+        "gatekeeper/tests/test_approvals_no_bypass.py",
+        "loop/tests/test_one_shot.py",
+        "omnigent/tests/test_omnigent_agents_yml_2979.py",
+    )
+    for name in names:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("def test_x(): pass\n")
+    monkeypatch.chdir(tmp_path)
+    assert set(names) <= set(a.targets(["pack/skills/s/scripts/run.py"]))
+    picked = a.targets(["pack/skills/s/scripts/run.sh"])
+    assert names[0] in picked
+    assert not set(names[1:]) & set(picked)
+    assert not set(names) & set(a.targets(["pack/skills/s/SKILL.md"]))
