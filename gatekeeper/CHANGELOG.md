@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.36 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.35 - 2026-12-03
 
 - The pack's selector (`tools/affected_tests.py`) now selects the tests that import a changed script, directly or through other files of the repo (read from the AST), where the name match decides. A drift test that builds an app from its routes was skipped when only a route or schema module changed (#3262).

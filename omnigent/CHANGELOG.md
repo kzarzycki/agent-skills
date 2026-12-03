@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.36 - 2026-12-03
+
+- omnigent-telemetry: report uncached (`input_tokens + output_tokens`) and cache-read (`cache_read_input_tokens`) tokens separately in split tables and tree JSON, list any unpriced session with recorded tokens regardless of harness/agent under "Tokens with no price", and remove the stale Claude-tokens note from `SKILL.md` (#3512).
+
 ## 0.36.35 - 2026-12-03
 
 - No changes in this package; bumped in lockstep.
