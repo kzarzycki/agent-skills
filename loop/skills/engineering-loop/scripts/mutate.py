@@ -20,8 +20,7 @@ nothing after the head run is refused. A test command that did not run says noth
 127 (not found) or 5 (pytest collected no tests; any command's 5 is read so, since it is rare as a real failure) on the
 head run is refused (exit 2, naming the exit and the command), since a wrong `--test` would otherwise prove every patch;
 on a patch's run, which a patch can break (a collection error, a deleted script), it is `inconclusive: test command did
-not run`. Without `--built` and the reserved code the log and exit codes are as before.
-
+not run`.
 It refuses a tracked change or an untracked file that isn't ignored, the check `approvals.py local-ci` makes, so
 patches under a gitignored `tmp/loop/` don't count, and it refuses any patch that doesn't apply before running a test,
 and a head run (below) that leaves a change, which the first patch's restore would take for its own.
