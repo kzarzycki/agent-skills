@@ -475,7 +475,7 @@ LEAD_UNTRACKED = (
     "Supervisor: your turn ended waiting on something that does not wake you when it ends (a pid,"
     " a log, or a background subagent in a cloud session). Check whether it has ended; if not, wait"
     " on it in the foreground with `omnigent_agent.py wait-for --log <log> --pid <pid file> --budget 570`, called"
-    " again on `still running` (or the subagent's own result), since a claude-cloud session is not woken by a"
+    " again on `still running` (or the subagent's own result), since a claude-cloud or code-mode session is not woken by a"
     " finished background task, or restart it detached with LOOP_NOTIFY set. Then end your turn with DONE, STILL WORKING naming"
     " what wakes you, or USER NEEDED."
 )
@@ -1903,6 +1903,33 @@ def cloud_reply(items: list[dict], verdict: bool = False) -> tuple[str, str] | N
     if mark == CLOUD_QUESTION_LINE and rest:
         return "question", rest + "\n"
     return None
+
+
+# Agents whose session is not re-invoked when a background shell ends after its turn (#3453), as a
+# claude-cloud session is not: their wake is `wait-for --notify` (`$LOOP_NOTIFY`).
+NOTIFY_ONLY_AGENTS = ("code-mode",)
+
+
+def notify_only_session(og: Omnigent, info: dict) -> bool:
+    """Whether the session ``info`` describes is woken by a finished background run only through
+    ``$LOOP_NOTIFY``: a cloud session (``cloud_session``) or one of a ``NOTIFY_ONLY_AGENTS`` agent
+    (a ``code-mode`` lead, or a ``<base>-code-mode`` variant), whose shell runs through the code-mode REPL."""
+    name = str(info.get("agent_name") or "").lower()
+    if name and any(name == a or name.endswith(f"-{a}") for a in NOTIFY_ONLY_AGENTS):
+        return True
+    return cloud_session(og, info)
+
+
+def own_notify_only(server: str = "") -> bool:
+    """Whether the session this runs in is a ``notify_only_session``; False outside a session or
+    with no server to ask, so a plain shell keeps its behaviour."""
+    if not (own := own_id()):
+        return False
+    try:
+        og = Omnigent(server) if server else Omnigent()
+        return notify_only_session(og, og.info(own))
+    except (Fail, OSError):
+        return False
 
 
 def cloud_session(og: Omnigent, info: dict) -> bool:
@@ -15775,6 +15802,16 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             print(outcome)
             if args.notify:
                 notify(outcome)
+            elif own_notify_only(args.server):
+                # #3453: nothing re-invokes this session for a background run that ends after its turn
+                if os.environ.get("LOOP_NOTIFY"):
+                    notify(outcome)
+                else:
+                    print(
+                        "warning: this session is woken by a finished background run only through"
+                        " --notify with LOOP_NOTIFY set; restart the wait with both, or wait in the foreground",
+                        file=sys.stderr,
+                    )
             return code
         if args.cmd == "claude-cloud-run":
             words = args.run[1:] if args.run[:1] == ["--"] else args.run

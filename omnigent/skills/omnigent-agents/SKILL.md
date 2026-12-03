@@ -364,6 +364,8 @@ when it ends; unset, nothing is sent. `run`, `send` and `wait`, which can wait h
 take the same `--notify`: once they end, however they end, `$LOOP_NOTIFY` gets one line, `exit <code>:`
 and the report path, or the failure's first line.
 
+In a `code-mode` session, as in a claude-cloud one, a finished background shell does not re-invoke the session, so `wait-for` tells `$LOOP_NOTIFY` at its end even without `--notify`, and warns on stderr with it unset (#3453).
+
 **One wake per child.** Omnigent wakes a session when a child's turn ends in two cases: the child is
 a sub-agent of that session (always, and no field turns it off), or that session subscribes to it
 (`start --top-level` subscribes the root of its starter's tree). `$LOOP_NOTIFY` names the session
