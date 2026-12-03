@@ -688,3 +688,17 @@ def test_a_script_beside_its_importer_is_found_by_its_bare_name(tmp_path, monkey
         (tmp_path / name).write_text(text)
     monkeypatch.chdir(tmp_path)
     assert "tests/test_gen.py" in a.targets(["pkg/scripts/helper.py"])
+
+
+def test_a_script_a_test_scans_as_text_selects_that_test_though_nothing_names_it(
+    tmp_path, monkeypatch
+) -> None:
+    """#3027: tests/test_env_reads.py reads `tools/` and each skill's `scripts/` as text, so a script that starts
+    reading an environment variable names no test and imports into none of them."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_env_reads.py").write_text("def test_x(): pass\n")
+    (tmp_path / "tests/test_other.py").write_text("def test_y(): pass\n")
+    monkeypatch.chdir(tmp_path)
+    for scanned in ("tools/helper.py", "tools/sub/helper.py", "pack/skills/s/scripts/run.py"):
+        assert "tests/test_env_reads.py" in a.targets([scanned]), scanned
+    assert "tests/test_env_reads.py" not in a.targets(["pack/skills/s/SKILL.md"])
