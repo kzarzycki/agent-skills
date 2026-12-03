@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.40 - 2026-12-03
+
+- Fix shell wrapper compound splitting when `bash -c` is followed by outer commands and support wrapped or comment-stripped detached test-poll probes (#3523).
+
 ## 0.36.39 - 2026-12-03
 
 - No changes in this package; bumped in lockstep.

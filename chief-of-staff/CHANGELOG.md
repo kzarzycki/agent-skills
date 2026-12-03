@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.40 - 2026-12-03
+
+- The scripts that import `cos_values` (`cos_values.py`, `start_gate.py`, `decisions.py`, `hygiene.py`, `pin_update.py`) now carry a PEP 723 block naming PyYAML, so the `uv run <script>` the loader's error message tells people to run installs it (#2698).
+
 ## 0.36.39 - 2026-12-03
 
 - No changes in this package; bumped in lockstep.
