@@ -51,7 +51,7 @@ def test_claude_route_start_on_the_author_s_own_model_starts_a_child(
     og = FakeOmnigent()
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("review")
+    (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     argv = [
         "start",
         "codex",
@@ -87,7 +87,7 @@ def test_gemini_route_without_a_host_is_refused_by_the_start(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     brief = tmp_path / "b.md"
-    brief.write_text("review")
+    brief.write_text("review\n- Budget: 40 tool calls\n")
     monkeypatch.setattr(omnigent_agent, "Omnigent", FakeOmnigent)
     monkeypatch.chdir(tmp_path)
     argv = [
@@ -111,7 +111,7 @@ def test_gemini_route_on_the_callers_own_host_starts_a_child(
     og.host = lambda n: {"host": og.host_id}[n]  # type: ignore[method-assign]
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("review")
+    (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     argv = ["start", "codex", "t", "b.md", str(tmp_path / "r.md")]
     argv += ["--role", role_file("verifier.md"), "--verifier-route", "gemini", "--host", "host"]
     argv += ["--model", "gemini-4-hydrogen-medium"]  # an id that carries agy's effort
@@ -130,7 +130,7 @@ def test_agy_on_another_host_reads_its_brief_from_a_file_there(
     og.filesystem = lambda sid, path, method, body=None: written.update({path: body["content"]})  # type: ignore[attr-defined]
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("review the head " * 400)
+    (tmp_path / "b.md").write_text("review the head " * 400 + "\n- Budget: 40 tool calls\n")
     argv = ["start", "antigravity-native-ui", "t", "b.md", "/there/r.md", "--top-level"]
     argv += ["--host", "kris", "--workspace", "/there", "--permission-mode", "bypassPermissions"]
     assert omnigent_agent.main(argv) == 0
@@ -160,7 +160,7 @@ def test_verifier_start_refuses_a_workspace_not_at_the_briefs_reviewed_head(
     monkeypatch.chdir(tmp_path)
 
     def start(line: str, name: str) -> int:
-        (tmp_path / "b.md").write_text(f"Review it.\n{line}\n")
+        (tmp_path / "b.md").write_text(f"Review it.\n{line}\n- Budget: 40 tool calls\n")
         argv = [
             "start",
             "codex",
@@ -188,7 +188,7 @@ def test_verifier_start_refuses_a_workspace_not_at_the_briefs_reviewed_head(
     plain.mkdir()
     og.sessions.clear()
     capsys.readouterr()
-    (tmp_path / "b.md").write_text(f"- Reviewed head: {shas[0]}\n")
+    (tmp_path / "b.md").write_text(f"- Reviewed head: {shas[0]}\n- Budget: 40 tool calls\n")
     argv = [
         "start",
         "codex",
@@ -225,7 +225,7 @@ def test_a_start_with_a_pr_whose_head_moved_asks_for_a_new_brief(
     og = FakeOmnigent()
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text(f"- Reviewed head: {old}\n")
+    (tmp_path / "b.md").write_text(f"- Reviewed head: {old}\n- Budget: 40 tool calls\n")
     argv = [
         "start",
         "codex",
@@ -262,7 +262,7 @@ def test_verifier_start_reads_a_remote_workspace_head_through_a_session_there(
     monkeypatch.chdir(tmp_path)
 
     def start(head: str, name: str) -> int:
-        (tmp_path / "b.md").write_text(f"- Reviewed head: {head}\n")
+        (tmp_path / "b.md").write_text(f"- Reviewed head: {head}\n- Budget: 40 tool calls\n")
         argv = ["start", "codex", name, "b.md", "/there/r.md", "--role", role_file("verifier.md")]
         argv += ["--effort", "medium"]  # a far host's config is not readable from here (#2838)
         return omnigent_agent.main(
@@ -285,7 +285,7 @@ def test_route_flag_without_the_verifier_role_is_refused_before_a_session(
     og = FakeOmnigent()
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("review")
+    (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     argv = ["start", "codex", "t", "b.md", "r.md", "--verifier-route", name, "--host", "h"]
     assert omnigent_agent.main(argv) == 1
     err = capsys.readouterr().err
@@ -311,7 +311,7 @@ def test_env_route_on_a_verifier_start_routes_to_agy(
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.setenv("OMNIGENT_VERIFIER_ROUTE", "gemini")
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("review")
+    (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     argv = [
         "start",
         "codex",
@@ -350,7 +350,7 @@ def test_gemini_route_from_a_cloud_vm_is_refused_naming_the_coordinator(
     monkeypatch.delenv("AGY_OAUTH_JSON", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("review")
+    (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     argv = [
         "start",
         "codex",
@@ -382,7 +382,7 @@ def test_gemini_route_from_a_cloud_vm_with_the_login_names_the_cloud_pass(
     monkeypatch.setenv("AGY_OAUTH_JSON", "seeded")
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("review")
+    (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     argv = [
         "start",
         "codex",
@@ -454,7 +454,7 @@ def test_gemini_route_run_records_its_verdict_like_every_route(
     monkeypatch.chdir(tmp_path)
     for name in ("check_out_head", "refuse_stale_workspace"):
         monkeypatch.setattr(omnigent_agent, name, lambda *a, **k: None)
-    (tmp_path / "b.md").write_text("review")
+    (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     done = "Head: abc\nVERDICT: 0 blocker, 0 major, 0 minor\nSATISFIED: yes\n"
 
     def wait(og_: object, sid: str, report: Path, *a: object, **k: object) -> str:
@@ -511,7 +511,7 @@ def test_fallback_verifier_start_without_the_verifier_role_is_refused(
     og = FakeOmnigent()
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("review")
+    (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     argv = ["start", "claude", title, "b.md", str(tmp_path / report), "--pr", "7", *extra]
     assert omnigent_agent.main(argv) == 1
     assert "without --role" in capsys.readouterr().err
@@ -562,7 +562,7 @@ def verifier_start(
     monkeypatch.chdir(tmp_path)
     (Path.home() / ".agents").mkdir(exist_ok=True)
     (Path.home() / ".agents" / "agents.yml").write_text(values or "")
-    (tmp_path / "b.md").write_text("review")
+    (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     report = "/w/r.md" if host else str(tmp_path / "r.md")
     argv = ["start", "codex", "t", "b.md", report, "--role", role_file("x/verifier.md")]
     argv += ["--top-level", "--workspace", "/w", "--host", "h"] if host else []
@@ -623,7 +623,7 @@ def test_flags_and_the_variable_override_the_setting(
     (Path.home() / ".agents" / "agents.yml").write_text("verifier:\n  route: gemini\n")
     og = FakeOmnigent()
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
-    (tmp_path / "b.md").write_text("review")
+    (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     argv = [
         "start",
         "codex",

@@ -97,7 +97,7 @@ def test_a_gemini_start_is_refused_until_the_recorded_reset_passes(
     og.host = lambda n: {"host": og.host_id}[n]  # type: ignore[method-assign]
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("review")
+    (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     argv = ["start", "codex", "t", "b.md", str(tmp_path / "r.md")]
     argv += ["--role", role_file("verifier.md"), "--verifier-route", "gemini", "--host", "host"]
     argv += ["--model", "gemini-4-hydrogen-medium"]

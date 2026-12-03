@@ -761,7 +761,7 @@ def pass_logins(pr: int) -> set[str]:
     return found
 
 
-BUDGET_LINE = re.compile(r"^- Budget: \d+ tool calls", re.MULTILINE)
+BUDGET_LINE = re.compile(r"^- Budget: [1-9]\d* tool calls", re.MULTILINE)
 
 
 def require_budget(brief: str) -> None:
