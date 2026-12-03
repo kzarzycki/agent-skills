@@ -26,7 +26,9 @@ report and no host or repo went unreached.
   (JSON or YAML), of which every package counts, transitive ones too.
 * ``restate``: a setup file (``CLAUDE.md``, ``AGENTS.md``, ``docs/agents/*.md``) of a repo in
   ``hygiene.repos``, found at ``--checkouts/<name>``, or the ``## Standing decisions`` section of
-  the board, with a sentence copied from a skill of the pack at ``--pack``.
+  the board, or an ``AGENTS.md``/``CLAUDE.md`` in the folder of a ``managers`` entry's board,
+  with a sentence copied from any Markdown file of a skill of the pack at ``--pack`` (role
+  files included).
 * ``not reached``: every host and repo the scan could not read, since a skipped one looks the same
   as a clean one.
 
@@ -264,14 +266,19 @@ def check_pack_lag(
 
 
 def pack_sentences(pack: Path) -> dict[str, str]:
-    """Normalized sentence -> the skill it is from, for every long enough sentence in the pack."""
+    """Normalized sentence -> the skill it is from, for every long enough sentence in the pack.
+
+    Every Markdown file of a skill counts (role files and references too), not only SKILL.md.
+    """
     out: dict[str, str] = {}
-    for f in sorted(pack.glob("*/skills/*/SKILL.md")):
-        text = re.sub(r"\n\s*\n", "\n", f.read_text().split("---", 2)[-1])
+    for f in sorted(pack.glob("*/skills/*/**/*.md")):
+        skill = f.relative_to(pack).parts[2]
+        raw = f.read_text()
+        text = re.sub(r"\n\s*\n", "\n", raw.split("---", 2)[-1] if raw.startswith("---") else raw)
         for s in re.split(r"(?<=[.!?])\s+|\n", text):
             n = _words(s)
             if len(n.split()) >= MIN_WORDS:
-                out.setdefault(n, f.parent.name)
+                out.setdefault(n, skill)
     return out
 
 
@@ -287,11 +294,44 @@ def standing_decisions(board: Path) -> str:
     return m[1] if m else ""
 
 
+def manager_nodes(values: cos_values.Values) -> list[Path]:
+    """The folder of each manager's board: a node of the tree of coordinators."""
+    root = values.path("board")
+    nodes = []
+    for m in values.get("managers"):
+        b = Path(m["board"]).expanduser()
+        nodes.append((b if b.is_absolute() else root.parent / b).parent)
+    return nodes
+
+
+def check_nodes(nodes: list[Path], pack: Path | None) -> list[str]:
+    """Findings for a manager node's setup file that copies a sentence of the pack."""
+    if pack is None or not pack.is_dir():
+        return []
+    rules, found = pack_sentences(pack), []
+    for node in dict.fromkeys(nodes):
+        for n in SETUP_FILES:
+            f = node / n
+            if f.is_file():
+                body = _words(f.read_text())
+                found += [
+                    f"manager node {node.name}: {n} restates the {skill} skill: “{rule[:70]}…”"
+                    for rule, skill in rules.items()
+                    if rule in body
+                ]
+    return found
+
+
 def check_restate(
-    repos: list[str], checkouts: Path | None, pack: Path | None, board: Path | None = None
+    repos: list[str],
+    checkouts: Path | None,
+    pack: Path | None,
+    board: Path | None = None,
+    nodes: list[Path] | None = None,
 ) -> tuple[list[str], list[str]]:
     """(findings, repos not reached)."""
     found, missed = [], []
+    found += check_nodes(nodes or [], pack)
     if pack is not None and pack.is_dir() and board is not None:
         body = _words(standing_decisions(board))
         for rule, skill in pack_sentences(pack).items():
@@ -334,6 +374,7 @@ def scan(values: cos_values.Values, args: argparse.Namespace) -> dict:
         Path(args.checkouts).expanduser() if args.checkouts else None,
         Path(args.pack).expanduser() if args.pack else None,
         values.path("board"),
+        manager_nodes(values),
     )
     return {
         "board": check_board(values.path("board")),
