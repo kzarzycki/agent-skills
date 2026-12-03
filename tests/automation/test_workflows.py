@@ -61,6 +61,9 @@ def test_engineering_ci_runs_on_every_pr_and_all_deterministic_gates() -> None:
         "(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.tests == ''))"
         " && steps.tested.outputs.skip != 'true'"
     )
+    # the prep step makes `.test-map/`, which the coverage plugin's files need under that same run
+    prep = next(st for st in _steps(workflow) if "mkdir -p .test-map" in st.get("run", ""))
+    assert prep["if"] == full["if"]
     map_step = next(st for st in _steps(workflow) if st.get("id") == "map")
     assert "workflow_dispatch" not in map_step["if"] and "'schedule'" in map_step["if"]
     for command in (
