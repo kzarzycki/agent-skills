@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.37 - 2026-12-03
+
+- omnigent-telemetry: add opt-in `--activities` breakdown (`scripts/activity_telemetry.py`) with hierarchical `role x category.sub + command` classification, compound shell and REPL dominance weighting, local read-through item cache, active vs. blocking-wait vs. idle vs. calendar-span time metrics, exact LLM/Tool split where timestamps support it, distinct uncached vs. cache-read token attribution, top command sinks, activity flags, and zero-JS offline HTML bars and drill-down (#3514).
+
 ## 0.36.36 - 2026-12-03
 
 - omnigent-telemetry: report uncached (`input_tokens + output_tokens`) and cache-read (`cache_read_input_tokens`) tokens separately in split tables and tree JSON, list any unpriced session with recorded tokens regardless of harness/agent under "Tokens with no price", and remove the stale Claude-tokens note from `SKILL.md` (#3512).
