@@ -101,14 +101,16 @@ def test_shell_wrappers_and_task_runners_classify_to_expected_subactivities() ->
     cases = [
         ("bash -lc 'mise run test-unit'", "worker", "testing.unit", "mise:test-unit"),
         ("zsh -c 'uv run pytest tests/test_a.py'", "worker", "testing.unit", "uv:pytest"),
-        ("mise r lint", "worker", "building.lint_format", "mise:lint"),
+        ("mise r lint", "worker", "building.lint", "mise:lint"),
         ("just typecheck", "worker", "building.typecheck", "just:typecheck"),
         ("pnpm run build", "worker", "building.compile", "pnpm:build"),
         ("uv sync", "worker", "building.deps", "uv:sync"),
+        ("uv venv", "worker", "overhead.env", "uv:venv"),
+        ("mise run smoke", "worker", "testing.smoke", "mise:smoke"),
         ("uv run mutate.py --test 'pytest'", "verifier", "verifying.mutation", "mutate.py"),
-        ("uv run approvals.py check merge 42", "lead", "verifying.gate_check", "approvals:check"),
-        ("git diff origin/main...HEAD", "verifier", "verifying.code_review", "git:diff"),
-        ("git diff origin/main...HEAD", "worker", "exploring.git_inspect", "git:diff"),
+        ("uv run approvals.py check merge 42", "lead", "verifying.gate", "approvals:check"),
+        ("git diff origin/main...HEAD", "verifier", "verifying.review", "git:diff"),
+        ("git diff origin/main...HEAD", "worker", "exploring.inspect", "git:diff"),
         ("git commit -m 'msg'", "worker", "overhead.git", "git:commit"),
         ("gh pr create --draft", "lead", "overhead.forge", "gh:pr"),
         (
@@ -180,10 +182,18 @@ def test_direct_tools_separate_bookkeeping_async_questions_and_blocking_waits() 
     )
     assert b_loop[0][0] == "overhead.orchestration"
 
+    b_nb, _, _, _ = activity.classify_tool_call(
+        "NotebookEdit", json.dumps({"notebook_path": "/repo/analysis/a.ipynb"}), "worker"
+    )
+    assert b_nb[0][0] == "coding.notebook"
+
     b_test, _, _, _ = activity.classify_tool_call(
         "Edit", json.dumps({"file_path": "/repo/tests/test_foo.py"}), "worker"
     )
-    assert b_test[0][0] == "coding.test_authoring"
+    assert b_test[0][0] == "coding.edit"
+
+    b_unk, _, _, _ = activity.classify_tool_call("UnknownCustomTool", "{}", "worker")
+    assert b_unk[0][0] == "unclassified.unknown"
 
     b_doc, _, _, _ = activity.classify_tool_call(
         "Edit", json.dumps({"file_path": "/repo/README.md"}), "worker"
@@ -469,6 +479,46 @@ def test_cli_activities_end_to_end_json_text_and_zero_js_html(
 def test_activity_telemetry_has_no_setup_specific_tool_names() -> None:
     src = (SCRIPTS / "activity_telemetry.py").read_text(encoding="utf-8")
     assert "code-mode" not in src and "code_mode" not in src and "codemode" not in src.lower()
+
+
+def test_emitted_taxonomy_identifiers_match_spec_contract() -> None:
+    import re
+
+    spec_buckets = {
+        "coding.edit",
+        "coding.docs",
+        "coding.notebook",
+        "exploring.read",
+        "exploring.search",
+        "exploring.inspect",
+        "building.compile",
+        "building.typecheck",
+        "building.lint",
+        "building.deps",
+        "testing.unit",
+        "testing.e2e",
+        "testing.smoke",
+        "verifying.mutation",
+        "verifying.gate",
+        "verifying.review",
+        "verifying.evidence",
+        "overhead.git",
+        "overhead.forge",
+        "overhead.tracker",
+        "overhead.orchestration",
+        "overhead.env",
+        "waiting.sync_poll",
+        "unclassified.unknown",
+    }
+    src = (SCRIPTS / "activity_telemetry.py").read_text(encoding="utf-8")
+    emitted = set(
+        re.findall(
+            r'"((?:coding|exploring|building|testing|verifying|overhead|waiting|unclassified)\.[a-z0-9_]+)"',
+            src,
+        )
+    )
+    assert emitted <= spec_buckets, f"unexpected buckets: {emitted - spec_buckets}"
+    assert spec_buckets <= emitted, f"missing spec buckets: {spec_buckets - emitted}"
 
 
 def test_completion_only_gaps_and_exact_pair_waits_not_double_counted() -> None:

@@ -321,11 +321,8 @@ def coding_sub_for_path(path: str) -> str:
         )
     ):
         return "overhead.orchestration"
-    if any(
-        tok in p
-        for tok in ("/tests/", "/test/", "test_", "_test.", ".spec.", ".test.", "/acceptance/")
-    ):
-        return "coding.test_authoring"
+    if p.endswith(".ipynb"):
+        return "coding.notebook"
     if p.endswith((".md", ".mdx", ".rst", ".txt")) or "/docs/" in p or "changelog" in p:
         return "coding.docs"
     return "coding.edit"
@@ -352,10 +349,14 @@ def statement_dominance_weight(bucket: str, tag: str) -> float:
         return 1.5
     if bucket == "exploring.search":
         return 1.5
-    if bucket == "exploring.git_inspect":
+    if bucket == "exploring.inspect":
         if "rev-parse" in t:
             return 0.5
         return 1.5
+    if bucket == "overhead.env":
+        if any(k in t for k in ("fs:cp", "fs:rm", "fs:mv", "fs:ln")):
+            return 0.5
+        return 2.0
     return 1.0
 
 
@@ -504,7 +505,7 @@ def classify_python_body(body: str) -> tuple[str, str, float]:
         k in low for k in ("'w'", '"w"', "write_text", "overwrite")
     ):
         if any(k in low for k in ("test_", "/tests/")):
-            return ("coding.test_authoring", "python:edit-test", 0.8)
+            return ("coding.edit", "python:edit-test", 0.8)
         return ("coding.edit", "python:edit", 0.8)
     if any(
         k in low for k in ("read_text", "json.load", "glob", "re.search", "re.findall", "open(")
@@ -515,14 +516,14 @@ def classify_python_body(body: str) -> tuple[str, str, float]:
 
 def classify_task_runner(task: str, prefix: str = "mise:") -> tuple[str, str, float]:
     t = task.lower()
-    if any(k in t for k in ("e2e", "accept", "browser", "smoke")):
+    if "smoke" in t:
+        return ("testing.smoke", f"{prefix}{task}", 0.95)
+    if any(k in t for k in ("e2e", "accept", "browser")):
         return ("testing.e2e", f"{prefix}{task}", 0.95)
-    if any(k in t for k in ("integration", "int-test")):
-        return ("testing.integration", f"{prefix}{task}", 0.95)
-    if any(k in t for k in ("test", "pytest", "spec", "unit")):
+    if any(k in t for k in ("integration", "int-test", "test", "pytest", "spec", "unit")):
         return ("testing.unit", f"{prefix}{task}", 0.95)
     if any(k in t for k in ("lint", "fmt", "format", "ruff", "style", "clippy")):
-        return ("building.lint_format", f"{prefix}{task}", 0.95)
+        return ("building.lint", f"{prefix}{task}", 0.95)
     if any(k in t for k in ("type", "mypy", "pyrefly", "tsc", "pyright")):
         return ("building.typecheck", f"{prefix}{task}", 0.95)
     if any(
@@ -534,7 +535,7 @@ def classify_task_runner(task: str, prefix: str = "mise:") -> tuple[str, str, fl
         return ("building.deps", f"{prefix}{task}", 0.9)
     if "mutat" in t:
         return ("verifying.mutation", f"{prefix}{task}", 0.95)
-    return ("unclassified.shell", f"{prefix}{task}", 0.3)
+    return ("unclassified.unknown", f"{prefix}{task}", 0.3)
 
 
 def _classify_known_script(base: str, rest: list[str]) -> tuple[str, str, float] | None:
@@ -570,10 +571,10 @@ def _classify_known_script(base: str, rest: list[str]) -> tuple[str, str, float]
     if base == "mutate.py":
         return ("verifying.mutation", "mutate.py", 0.98)
     if base == "gatekeeper.py":
-        return ("verifying.gate_check", "gatekeeper.py", 0.98)
+        return ("verifying.gate", "gatekeeper.py", 0.98)
     if base == "approvals.py":
         if any(x in rest for x in ("check", "status", "verify", "gate-record", "local-ci")):
-            return ("verifying.gate_check", "approvals:check", 0.95)
+            return ("verifying.gate", "approvals:check", 0.95)
         if "affected-tests" in rest:
             return ("testing.unit", "approvals:affected-tests", 0.95)
         return ("overhead.tracker", "approvals:op", 0.95)
@@ -590,7 +591,7 @@ def _classify_known_script(base: str, rest: list[str]) -> tuple[str, str, float]
     if base in ("events.py", "start-lead.py", "loop.py", "job.py"):
         return ("overhead.orchestration", base, 0.95)
     if base in ("cloud_verifier.py", "one_shot.py"):
-        return ("verifying.proof_run", base, 0.98)
+        return ("verifying.evidence", base, 0.98)
     if base in ("browse.py", "acceptance.py"):
         return ("testing.e2e", base, 0.95)
     return None
@@ -654,10 +655,12 @@ def classify_single_shell_stmt(stmt: str, hbody: str, role: str) -> tuple[str, s
                     while idx < len(tokens) and tokens[idx].startswith("-"):
                         idx += 1
                 continue
-            if sub in ("install", "upgrade", "use", "trust", "prune", "sync"):
+            if sub in ("use", "trust", "prune"):
+                return ("overhead.env", f"mise:{sub}", 0.95)
+            if sub in ("install", "upgrade", "sync"):
                 return ("building.deps", f"mise:{sub}", 0.95)
             if sub in ("ls", "tasks", "doctor", "env", "which", "current", "version"):
-                return ("exploring.read", f"mise:{sub}", 0.9)
+                return ("exploring.inspect", f"mise:{sub}", 0.9)
         if t == "uv" and idx + 1 < len(tokens):
             sub = tokens[idx + 1]
             if sub == "run":
@@ -677,7 +680,9 @@ def classify_single_shell_stmt(stmt: str, hbody: str, role: str) -> tuple[str, s
                     else:
                         idx += 1
                 continue
-            if sub in ("sync", "pip", "add", "lock", "venv", "tool"):
+            if sub == "venv":
+                return ("overhead.env", "uv:venv", 0.95)
+            if sub in ("sync", "pip", "add", "lock", "tool"):
                 return ("building.deps", f"uv:{sub}", 0.95)
         if t in ("npx", "bunx"):
             wrapper_tag = f"{t}:"
@@ -711,7 +716,7 @@ def classify_single_shell_stmt(stmt: str, hbody: str, role: str) -> tuple[str, s
         if any(x in rest for x in ("wait", "wait-for")):
             return ("waiting.sync_poll", "var:wait-for", 0.85)
         if any(x in rest for x in ("check", "gate-record", "claim", "land", "verify")):
-            return ("verifying.gate_check", "var:approvals", 0.8)
+            return ("verifying.gate", "var:approvals", 0.8)
         if any(
             x in rest for x in ("start", "send", "status", "reap", "list", "read", "close", "adopt")
         ):
@@ -735,7 +740,7 @@ def classify_single_shell_stmt(stmt: str, hbody: str, role: str) -> tuple[str, s
 
     if cmd in ("bash", "sh", "zsh"):
         if "-n" in rest:
-            return ("building.lint_format", f"{cmd}:syntax-check", 0.95)
+            return ("building.lint", f"{cmd}:syntax-check", 0.95)
         if "-c" in rest or "-lc" in rest:
             ci = rest.index("-c") if "-c" in rest else rest.index("-lc")
             if ci + 1 < len(rest):
@@ -744,9 +749,11 @@ def classify_single_shell_stmt(stmt: str, hbody: str, role: str) -> tuple[str, s
         if rest:
             target = Path(rest[0]).name.lower()
             if "proof" in target:
-                return ("verifying.proof_run", f"sh:{target}", 0.95)
+                return ("verifying.evidence", f"sh:{target}", 0.95)
+            if "smoke" in target:
+                return ("testing.smoke", f"sh:{target}", 0.9)
             if "gate" in target or "check" in target:
-                return ("verifying.gate_check", f"sh:{target}", 0.9)
+                return ("verifying.gate", f"sh:{target}", 0.9)
             if "test" in target or "accept" in target:
                 return ("testing.unit", f"sh:{target}", 0.9)
             if "setup" in target or "install" in target or "deploy" in target:
@@ -771,7 +778,7 @@ def classify_single_shell_stmt(stmt: str, hbody: str, role: str) -> tuple[str, s
                 if "pytest" in mod or "unittest" in mod:
                     return ("testing.unit", f"py:{mod}", 0.95)
                 if mod in ("ruff", "black", "isort", "flake8"):
-                    return ("building.lint_format", f"py:{mod}", 0.95)
+                    return ("building.lint", f"py:{mod}", 0.95)
                 if mod in ("py_compile", "compileall"):
                     return ("building.compile", f"py:{mod}", 0.95)
                 if mod in ("mypy", "pyrefly", "pyright"):
@@ -797,8 +804,10 @@ def classify_single_shell_stmt(stmt: str, hbody: str, role: str) -> tuple[str, s
             return ("building.compile", "xcodebuild:build", 0.95)
         if any(k in full_low for k in ("e2e", "acceptance", "uitest")):
             return ("testing.e2e", f"{wrapper_tag}{cmd}:e2e", 0.95)
+        if "smoke" in full_low:
+            return ("testing.smoke", f"{wrapper_tag}{cmd}:smoke", 0.95)
         if "integration" in full_low:
-            return ("testing.integration", f"{wrapper_tag}{cmd}:int", 0.9)
+            return ("testing.unit", f"{wrapper_tag}{cmd}:int", 0.9)
         return ("testing.unit", f"{wrapper_tag}{cmd}", 0.98)
     if cmd == "cypress":
         return ("testing.e2e", f"{wrapper_tag}{cmd}", 0.95)
@@ -809,7 +818,7 @@ def classify_single_shell_stmt(stmt: str, hbody: str, role: str) -> tuple[str, s
         if sub in ("build", "check", "rustc"):
             return ("building.compile", f"cargo:{sub}", 0.98)
         if sub in ("clippy", "fmt"):
-            return ("building.lint_format", f"cargo:{sub}", 0.98)
+            return ("building.lint", f"cargo:{sub}", 0.98)
         if sub in ("fetch", "update", "add"):
             return ("building.deps", f"cargo:{sub}", 0.95)
 
@@ -826,7 +835,7 @@ def classify_single_shell_stmt(stmt: str, hbody: str, role: str) -> tuple[str, s
         "yamllint",
         "hadolint",
     ):
-        return ("building.lint_format", f"{wrapper_tag}{cmd}", 0.98)
+        return ("building.lint", f"{wrapper_tag}{cmd}", 0.98)
     if cmd in ("pyrefly", "mypy", "pyright", "tsc", "basedpyright", "ty"):
         return ("building.typecheck", f"{wrapper_tag}{cmd}", 0.98)
     if cmd in ("make", "cmake", "ninja", "bazel", "buf", "podman", "helm", "terraform", "tofu"):
@@ -872,24 +881,24 @@ def classify_single_shell_stmt(stmt: str, hbody: str, role: str) -> tuple[str, s
             "remote",
         ):
             if gsub == "diff" and role == "verifier":
-                return ("verifying.code_review", "git:diff", 0.9)
+                return ("verifying.review", "git:diff", 0.9)
             if gsub in ("branch", "tag") and any(
                 f in rest[gi + 1 :] for f in ("-d", "-D", "-m", "-f")
             ):
                 return ("overhead.git", f"git:{gsub}", 0.95)
-            return ("exploring.git_inspect", f"git:{gsub}", 0.95)
+            return ("exploring.inspect", f"git:{gsub}", 0.95)
         return ("overhead.git", f"git:{gsub or 'other'}", 0.95)
 
     if cmd == "gh":
         gsub = rest[0] if rest else ""
         gsub2 = rest[1] if len(rest) > 1 else ""
         if gsub == "pr" and gsub2 in ("diff", "view", "checks", "status") and role == "verifier":
-            return ("verifying.code_review", f"gh:pr-{gsub2}", 0.9)
+            return ("verifying.review", f"gh:pr-{gsub2}", 0.9)
         return ("overhead.forge", f"gh:{gsub or 'other'}", 0.95)
 
     if cmd in ("omnigent", "omni", "claude", "codex", "agy"):
         if cmd == "claude" and "validate" in rest:
-            return ("building.lint_format", "claude:validate", 0.95)
+            return ("building.lint", "claude:validate", 0.95)
         if cmd in ("claude", "codex", "agy") and any(
             x in rest for x in ("--version", "-V", "auth", "status", "mcp")
         ):
@@ -969,7 +978,7 @@ def classify_single_shell_stmt(stmt: str, hbody: str, role: str) -> tuple[str, s
             if m:
                 return (coding_sub_for_path(m.group(1)), "cat:write", 0.9)
         if "skill.md" in full_low or "/skills/" in full_low:
-            return ("overhead.skills_meta", f"{cmd}:skill", 0.9)
+            return ("overhead.orchestration", f"{cmd}:skill", 0.9)
         label = (
             cmd
             if cmd in ("cat", "head", "tail", "ls", "jq", "diff", "awk", "pgrep", "wc")
@@ -982,14 +991,14 @@ def classify_single_shell_stmt(stmt: str, hbody: str, role: str) -> tuple[str, s
             return ("exploring.read", "sed:view", 0.9)
         return ("coding.edit", cmd, 0.85)
     if cmd in ("cp", "mv", "rm", "ln"):
-        return ("overhead.git", f"fs:{cmd}", 0.75)
+        return ("overhead.env", f"fs:{cmd}", 0.75)
 
     if cmd in ("curl", "wget", "http"):
         if "api.github.com" in full_low:
             return ("overhead.forge", "curl:github-api", 0.95)
         if any(k in full_low for k in ("localhost", "127.0.0.1", ":6767", ":8000")):
-            return ("testing.e2e", "curl:local", 0.75)
-        return ("exploring.web", cmd, 0.8)
+            return ("testing.smoke", "curl:local", 0.75)
+        return ("exploring.inspect", cmd, 0.8)
     if cmd == "ssh":
         if rest and not rest[-1].startswith("-"):
             remote = rest[-1]
@@ -1004,19 +1013,21 @@ def classify_single_shell_stmt(stmt: str, hbody: str, role: str) -> tuple[str, s
     if "/" in raw_cmd:
         cl = cmd.lower()
         if "proof" in cl:
-            return ("verifying.proof_run", f"script:{cmd}", 0.9)
+            return ("verifying.evidence", f"script:{cmd}", 0.9)
+        if "smoke" in cl:
+            return ("testing.smoke", f"script:{cmd}", 0.85)
         if any(k in full_low for k in ("acceptance", "e2e", "live")):
             return ("testing.e2e", f"script:{cmd}", 0.85)
         if "test" in cl:
             return ("testing.unit", f"script:{cmd}", 0.8)
         if "gate" in cl or "check" in cl:
-            return ("verifying.gate_check", f"script:{cmd}", 0.85)
+            return ("verifying.gate", f"script:{cmd}", 0.85)
         if "build" in cl or "compile" in cl:
             return ("building.compile", f"script:{cmd}", 0.8)
         if "hygiene" in cl or "clean" in cl:
             return ("overhead.tracker", f"script:{cmd}", 0.8)
 
-    return ("unclassified.shell", cmd, 0.2)
+    return ("unclassified.unknown", cmd, 0.2)
 
 
 def aggregate_weighted_results(
@@ -1031,10 +1042,10 @@ def aggregate_weighted_results(
         bucket_w[b] += statement_dominance_weight(b, tag)
         tags.setdefault(b, tag)
         min_conf = min(min_conf, conf)
-    if len(bucket_w) > 1 and "unclassified.shell" in bucket_w:
-        non_unc = sum(v for k, v in bucket_w.items() if k != "unclassified.shell")
-        if non_unc >= bucket_w["unclassified.shell"]:
-            del bucket_w["unclassified.shell"]
+    if len(bucket_w) > 1 and "unclassified.unknown" in bucket_w:
+        non_unc = sum(v for k, v in bucket_w.items() if k != "unclassified.unknown")
+        if non_unc >= bucket_w["unclassified.unknown"]:
+            del bucket_w["unclassified.unknown"]
     total = sum(bucket_w.values())
     out = [(b, w / total, tags[b]) for b, w in bucket_w.items()]
     packed = len(results) > 1 and len(bucket_w) > 1
@@ -1073,7 +1084,7 @@ def extract_repl_source(raw_args: str | None) -> str:
 def classify_repl_script(code: str, role: str) -> tuple[list[tuple[str, float, str]], float, bool]:
     """Classify a script-execution REPL call by inspecting embedded shell, file, and MCP calls."""
     if not code:
-        return ([("unclassified.repl", 1.0, "repl:empty")], 0.1, False)
+        return ([("unclassified.unknown", 1.0, "repl:empty")], 0.1, False)
     results: list[tuple[str, str, float]] = []
     code_low = code.lower()
 
@@ -1102,7 +1113,7 @@ def classify_repl_script(code: str, role: str) -> tuple[list[tuple[str, float, s
     for m in re.finditer(r"String\.raw`((?:\\.|[^`\\])*)`", code, re.DOTALL):
         body = m.group(1).lower()
         if any(k in body for k in ("mise run", "pytest", "claude plugin validate")):
-            results.append(("verifying.proof_run", "repl:proof-script", 0.9))
+            results.append(("verifying.evidence", "repl:proof-script", 0.9))
 
     for m in re.finditer(r"(?:spawn|execSync|spawnSync|exec)\s*\(\s*\[([^\]]+)\]", code):
         toks = re.findall(r"['\"]([^'\"]+)['\"]", m.group(1))
@@ -1125,7 +1136,7 @@ def classify_repl_script(code: str, role: str) -> tuple[list[tuple[str, float, s
         if "api.github.com" in code_low:
             results.append(("overhead.forge", "repl:github-fetch", 0.9))
         else:
-            results.append(("exploring.web", "repl:fetch", 0.75))
+            results.append(("exploring.inspect", "repl:fetch", 0.75))
     if re.search(r"sys_session_|sys_ask_user|sys_read_answer|sys_scheduled_task|agent_name", code):
         results.append(("overhead.orchestration", "repl:omnigent-mcp", 0.85))
     if re.search(r"browser_", code):
@@ -1137,7 +1148,7 @@ def classify_repl_script(code: str, role: str) -> tuple[list[tuple[str, float, s
             for k in ("JSON.parse", "JSON.stringify", ".filter(", ".map(", ".slice(", ".split(")
         ):
             return ([("exploring.read", 1.0, "repl:js-transform")], 0.65, False)
-        return ([("unclassified.repl", 1.0, "repl:js")], 0.25, False)
+        return ([("unclassified.unknown", 1.0, "repl:js")], 0.25, False)
 
     return aggregate_weighted_results(results)
 
@@ -1195,12 +1206,16 @@ def classify_tool_call(
     ):
         path = str(
             args.get("file_path")
+            or args.get("notebook_path")
             or args.get("Path")
             or args.get("TargetFile")
             or args.get("path")
             or ""
         )
-        return ([(coding_sub_for_path(path), 1.0, tool)], 0.98, "direct", False)
+        sub = coding_sub_for_path(path)
+        if tool == "NotebookEdit" and sub != "overhead.orchestration":
+            sub = "coding.notebook"
+        return ([(sub, 1.0, tool)], 0.98, "direct", False)
 
     if tool in ("Read", "read_file", "view_file", "view_file_outline", "view_code_item"):
         path = str(
@@ -1211,7 +1226,7 @@ def classify_tool_call(
             or ""
         )
         if "skill.md" in path.lower():
-            return ([("overhead.skills_meta", 1.0, f"{tool}:skill")], 0.95, "direct", False)
+            return ([("overhead.orchestration", 1.0, f"{tool}:skill")], 0.95, "direct", False)
         return ([("exploring.read", 1.0, tool)], 0.98, "direct", False)
 
     if tool in (
@@ -1225,11 +1240,11 @@ def classify_tool_call(
         "get_skill_resources",
     ):
         if tool in ("ToolSearch", "lookup_skill", "get_skill_resources"):
-            return ([("overhead.skills_meta", 1.0, tool)], 0.95, "direct", False)
+            return ([("overhead.orchestration", 1.0, tool)], 0.95, "direct", False)
         return ([("exploring.search", 1.0, tool)], 0.98, "direct", False)
 
     if tool in ("WebFetch", "WebSearch", "search_web", "read_url_content"):
-        return ([("exploring.web", 1.0, tool)], 0.98, "direct", False)
+        return ([("exploring.inspect", 1.0, tool)], 0.98, "direct", False)
 
     if "browser_" in tool:
         return ([("testing.e2e", 1.0, tool.split("__")[-1])], 0.98, "direct", False)
@@ -1283,12 +1298,12 @@ def classify_tool_call(
         )
     ):
         if short in ("compact_after_turn", "update_steps", "TodoWrite", "Skill", "Artifact"):
-            return ([("overhead.skills_meta", 1.0, short)], 0.95, "direct", False)
+            return ([("overhead.orchestration", 1.0, short)], 0.95, "direct", False)
         if short == "turn_diff":
-            return ([("exploring.git_inspect", 1.0, short)], 0.9, "direct", False)
+            return ([("exploring.inspect", 1.0, short)], 0.9, "direct", False)
         return ([("overhead.orchestration", 1.0, short)], 0.95, "direct", False)
 
-    return ([("unclassified.tool", 1.0, tool)], 0.1, "direct", False)
+    return ([("unclassified.unknown", 1.0, tool)], 0.1, "direct", False)
 
 
 # --- time, cost, and distinct token attribution ----------------------------------------------
@@ -1565,7 +1580,7 @@ def analyze_activities(
                                     turn_llm_s[b] += share
                         else:
                             default_b = (
-                                "verifying.code_review"
+                                "verifying.review"
                                 if role == "verifier"
                                 else "overhead.orchestration"
                                 if role in ("lead", "pm")
@@ -1657,7 +1672,7 @@ def analyze_activities(
                     )
         elif sess_cost > 0 or sess_uncached > 0 or sess_cache_read > 0:
             fallback_b = (
-                "verifying.code_review"
+                "verifying.review"
                 if role == "verifier"
                 else "overhead.orchestration"
                 if role in ("lead", "pm")

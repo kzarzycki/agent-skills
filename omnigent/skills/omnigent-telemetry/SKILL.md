@@ -88,11 +88,11 @@ Pass `--activities` to fetch per-session items (`GET /v1/sessions/{id}/items`) a
 where active time, blocking wait, cost, and distinct uncached vs. cache-read tokens go across a
 hierarchical `role x category.sub + command` taxonomy:
 
-- **Categories:** `coding` (`edit`, `test_authoring`, `docs`), `exploring` (`read`, `search`,
-  `git_inspect`, `web`), `building` (`compile`, `typecheck`, `lint_format`, `deps`), `testing`
-  (`unit`, `integration`, `e2e`), `verifying` (`mutation`, `gate_check`, `code_review`,
-  `proof_run`), `overhead` (`git`, `forge`, `tracker`, `orchestration`, `skills_meta`), `waiting`
-  (`sync_poll`), and `unclassified`.
+- **Categories:** `coding` (`edit`, `docs`, `notebook`), `exploring` (`read`, `search`,
+  `inspect`), `building` (`compile`, `typecheck`, `lint`, `deps`), `testing`
+  (`unit`, `e2e`, `smoke`), `verifying` (`mutation`, `gate`, `review`, `evidence`),
+  `overhead` (`git`, `forge`, `tracker`, `orchestration`, `env`), `waiting`
+  (`sync_poll`), and `unclassified` (`unknown`).
 - **Compound shell and REPL calls:** Unwraps shell wrappers (`bash -c`, `zsh -lc`, `mise`, `uv`,
   `just`, `pnpm`, `npm`, `ssh`) and generic `*__repl` / `repl` script payloads, weighting heavy
   commands (`testing`, `building`, `verifying`) over featherweight setup/inspection statements so
