@@ -1,6 +1,9 @@
 """wait-for's stall limit follows a gate run's timeout; claude-cloud-run beats while it works (#2510)."""
 
+import contextlib
+import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -172,7 +175,9 @@ def test_a_gatekeeper_that_did_not_load_says_so_on_stderr(
     log = project(tmp_path, monkeypatch, {})
     monkeypatch.setattr(omnigent_agent, "_load_gatekeeper", lambda: None)
     assert omnigent_agent.gate_stall(log, None) is None
-    assert "did not load" in capsys.readouterr().err
+    omnigent_agent.gate_stall(log, None)
+    out, err = capsys.readouterr()
+    assert out == "" and err.count("did not load") == 1
 
 
 def test_a_non_checkout_cwd_says_so_on_stderr(
@@ -186,7 +191,9 @@ def test_a_non_checkout_cwd_says_so_on_stderr(
     monkeypatch.chdir(bare)
     monkeypatch.setattr(omnigent_agent, "checkout_root", lambda workspace: "")
     assert omnigent_agent.gate_stall(log, None) is None
-    assert "no git checkout" in capsys.readouterr().err
+    omnigent_agent.gate_stall(log, None)
+    out, err = capsys.readouterr()
+    assert out == "" and err.count("no git checkout") == 1
 
 
 def test_a_non_gate_log_falls_back_without_a_diagnostic(
@@ -213,3 +220,37 @@ def test_a_gate_step_silent_past_300s_is_not_killed_with_the_real_policy(
     assert omnigent_agent.main(argv) == omnigent_agent.LIMIT
     assert not gone(pid)
     subprocess.run(["pkill", "-g", str(pid)], check=False)
+
+
+JOB = Path(__file__).resolve().parents[2] / "gatekeeper/skills/gatekeeper/scripts/job.py"
+
+
+def test_a_real_uncontended_job_start_lock_run_keeps_the_gate_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """job.py start --lock with the lock free used to write no `lock` line, so wait-for fell back to the stall
+    default and killed the quiet gate's guardian (#3208). The default is shrunk to 1 s; timeouts.run is 2h."""
+    monkeypatch.setattr(omnigent_agent, "WAIT_FOR_STALL", 1.0)
+    policy_text = "# Gatekeeper\n\n## Policy\n\n```yaml\ntimeouts:\n  run: 2h\n```\n"
+    project(tmp_path, monkeypatch, {"docs/agents/gatekeeper.md": policy_text})
+    log, pidfile = tmp_path / "gate.log", tmp_path / "gate.pid"
+    started = subprocess.run(
+        [
+            sys.executable, str(JOB), "start", "--record", str(tmp_path / "rec.json"),
+            "--lock", str(tmp_path / "gate.lock"), "--log", str(log), "--pid-file", str(pidfile),
+            "--", "sh", "-c", "echo quiet; sleep 60",
+        ],
+        capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    assert started.returncode == 0, started.stderr
+    pid = int(pidfile.read_text())
+    try:
+        wait_for_text(log, "quiet")
+        assert "lock " in log.read_text() and "locked" in log.read_text()
+        age(log, 5)
+        argv = ["wait-for", "--log", str(log), "--pid", str(pidfile), "--budget", "0.5"]
+        assert omnigent_agent.main(argv) == omnigent_agent.LIMIT
+        assert not gone(pid)
+    finally:
+        with contextlib.suppress(OSError):
+            os.killpg(os.getpgid(pid), 9)
