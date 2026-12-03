@@ -562,6 +562,10 @@ def landing_world(tmp_path, monkeypatch):
     for name, body in {
         "lsof": "true",
         "ps": "true",
+        "brew": "true",  # the host's package manager, container and service tools stay out of the world
+        "docker": "true",
+        "xcrun": "true",
+        "systemctl": "true",
         "gh": f'exec python3 -S {home}/gh.py "$@"',
     }.items():
         (bin_ / name).write_text(f"#!/bin/sh\n{body}\n")
@@ -707,6 +711,7 @@ def agent_hygiene_runs(home, dev, repo, git, monkeypatch):
         home / "no-checkout",
         home / "no-doctor",
     )  # the real ones would fetch and run
+    hygiene.temp_roots = list  # no temp roots: this world's runs delete, and the host's /var/tmp and $TMPDIR are not it
     hygiene.CACHES = [(n, c, 0.1 if n == "go" else t, b) for n, c, t, b in hygiene.CACHES]
     told = []
     hygiene.told_to = []
