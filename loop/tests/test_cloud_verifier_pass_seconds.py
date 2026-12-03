@@ -188,3 +188,24 @@ def test_a_pass_that_ran_but_posted_nothing_still_prints_its_json_line(
     line = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert line["pass_seconds"]["start"] >= 2 and line["pass_seconds"]["review"] >= 1
     assert line["pass_seconds"]["post"] is None
+
+
+def test_no_post_prints_the_report_and_posts_and_edits_nothing(pass_run, capsys) -> None:
+    brief, _, posts, edits = pass_run
+    assert cv.verify(7, brief, None, None, requested=time.time() - 2, post=False) == 0
+    assert not posts and not edits
+    out = capsys.readouterr().out.rstrip("\n").splitlines()
+    assert "SATISFIED: yes" in out
+    assert json.loads(out[-1])["pr"] == 7  # the JSON line ends the output: there is no URL
+
+
+def test_no_post_reaches_verify_from_the_command_line(pass_run) -> None:
+    brief, _, posts, _ = pass_run
+    assert cv.command(["verify", "--pr", "7", "--brief", str(brief), "--no-post"]) == 0
+    assert not posts
+
+
+def test_without_no_post_a_pass_still_posts(pass_run) -> None:
+    brief, _, posts, _ = pass_run
+    assert cv.command(["verify", "--pr", "7", "--brief", str(brief)]) == 0
+    assert len(posts) == 1
