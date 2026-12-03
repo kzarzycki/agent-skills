@@ -1058,8 +1058,8 @@ LOOP_LABELS = {
 VARIABLE = re.compile(r"[A-Za-z_]\w*")
 # the lines the keys replace, read as they always were: the narrowed mode's command (engineering-loop's references/adopting.md, Adopting the loop), where
 # it writes its JUnit XML report (rerun-tests counts the tests it ran), the opt-out `Gate: full`, the variable a
-# project's affected-tests wall-clock limit is set in (seconds), what one heavy gate run costs (SKILL.md, One heavy
-# gate per host slot: `Gate cost: <cores> cores, <GB> GB`, optionally `, reserve <GB> GB`) and the acceptance budget
+# project's affected-tests wall-clock limit is set in (seconds), what one heavy gate run costs (engineering-loop's
+# references/long-runs.md, One heavy gate per host slot: `Gate cost: <cores> cores, <GB> GB`, optionally `, reserve <GB> GB`) and the acceptance budget
 AFFECTED = re.compile(r"^Affected tests:[ \t]*(.+?)[ \t]*$", re.MULTILINE)
 TEST_REPORT = re.compile(r"^Test report:[ \t]*`?(.+?)`?[ \t]*$", re.MULTILINE)
 FULL_GATE = re.compile(r"^Gate:[ \t]*`?full`?[ \t]*$", re.MULTILINE)
@@ -13555,8 +13555,8 @@ def gate_env(step: dict[str, Any]) -> dict[str, str]:
     return {name: value for name, value in os.environ.items() if name not in cleared} | step["sets"]
 
 
-# the variable naming the host gate slot a run holds, so a gate wrapper under it takes no lock of its own (SKILL.md, One
-# heavy gate per host slot; mutate.py sets it the same way)
+# the variable naming the host gate slot a run holds, so a gate wrapper under it takes no lock of its own (engineering-loop's
+# references/long-runs.md, One heavy gate per host slot; mutate.py sets it the same way)
 SLOT_HELD = "LOOP_GATE_SLOT_HELD"
 
 
@@ -13566,7 +13566,7 @@ def slot_file(name: str) -> str:
     return os.path.join(cache, "engineering-loop", name)
 
 
-# loop.md's line stating what one heavy gate run costs, measured on the project's heaviest gate (references/long-runs.md, One heavy
+# loop.md's line stating what one heavy gate run costs, measured on the project's heaviest gate (engineering-loop's references/long-runs.md, One heavy
 # gate per host slot): `Gate cost: <cores> cores, <GB> GB`, optionally `, reserve <GB> GB`
 GIB = 1 << 30
 
@@ -13882,7 +13882,7 @@ def take_slot(
     return acquired_fd, acquired_path
 
 
-# the heavy wrapper (SKILL.md, One heavy gate per host slot): a command prefix a host sets in a file outside every repo,
+# the heavy wrapper (engineering-loop's references/long-runs.md, One heavy gate per host slot): a command prefix a host sets in a file outside every repo,
 # which every heavy step runs under; a wrapped step carries the variable, so a heavy call under it adds no second one
 HEAVY_WRAPPED = "LOOP_HEAVY_WRAPPED"
 # how long `<prefix> true` may take before the wrapper counts as unavailable
