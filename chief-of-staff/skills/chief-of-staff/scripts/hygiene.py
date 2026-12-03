@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["pyyaml"]
+# ///
 """The chief of staff's nightly hygiene scan (SKILL.md, "Hygiene scan").
 
 Five checks and one list, printed as a report; the exit code is 0 only when there is nothing to

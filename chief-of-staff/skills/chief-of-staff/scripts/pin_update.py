@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["pyyaml"]
+# ///
 """The pin updater: moves a consumer repo's pack pin to the newest release tag, safely.
 
 A consumer repo pins the pack in its ``apm.yml`` (``ref: <tag_prefix>X.Y.Z``) and deploys it with
