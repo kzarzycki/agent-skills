@@ -4214,7 +4214,7 @@ def test_the_pr_refusal_names_the_verifier_route_for_a_codex_harness_only(
             assert "`verify --pr 1` in the worker's VM" in err  # where verify runs
             assert "or `thread` from a host" in err  # where thread runs
             assert "per loop.md's Placement: line" in err
-            assert "SKILL.md, Cloud worker, Starting a PR's cloud worker" in err
+            assert "references/cloud-worker.md, Cloud worker, Starting a PR's cloud worker" in err
             assert err.count("\n") == 1 and og.sessions == {}  # one line, nothing started
         for agent in ("claude", "codex-review-coordinator"):  # the message it had
             assert omnigent_agent.main([cmd, agent, *base]) == 1

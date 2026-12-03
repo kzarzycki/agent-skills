@@ -13566,7 +13566,7 @@ def slot_file(name: str) -> str:
     return os.path.join(cache, "engineering-loop", name)
 
 
-# loop.md's line stating what one heavy gate run costs, measured on the project's heaviest gate (SKILL.md, One heavy
+# loop.md's line stating what one heavy gate run costs, measured on the project's heaviest gate (references/long-runs.md, One heavy
 # gate per host slot): `Gate cost: <cores> cores, <GB> GB`, optionally `, reserve <GB> GB`
 GIB = 1 << 30
 

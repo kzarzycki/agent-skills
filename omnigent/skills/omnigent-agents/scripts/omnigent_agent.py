@@ -16544,7 +16544,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 route = (
                     f"; a cloud PR's verifier runs through engineering-loop's cloud_verifier.py"
                     f" (`verify --pr {args.pr}` in the worker's VM, or `thread` from a host, per"
-                    " loop.md's Placement: line; SKILL.md, Cloud worker, Starting a PR's cloud worker)"
+                    " loop.md's Placement: line; references/cloud-worker.md, Cloud worker, Starting a PR's cloud worker)"
                 )
             raise Fail(
                 f"--pr {args.pr}: {args.agent} is not a cloud agent; start claude-cloud for a cloud"

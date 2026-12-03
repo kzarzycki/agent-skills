@@ -289,7 +289,7 @@ def brief(
         f"- Spec: {', '.join(f'#{n}' for n in issues) or 'none linked'}",
         gate_line,
     ]
-    # the command the worker ran for each spec's checks, so the verifier runs the same one (SKILL.md, Acceptance checks)
+    # the command the worker ran for each spec's checks, so the verifier runs the same one (references/check-rules.md, Acceptance checks)
     command = gatekeeper.loop_setting(loop or "", "acceptance.tests") or (
         f"uv run {runner if far else os.path.relpath(runner)}"
     )

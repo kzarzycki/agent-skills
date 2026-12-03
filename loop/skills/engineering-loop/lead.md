@@ -4,7 +4,7 @@ You take the owner's request to merged PRs: one PR per story (an epic's sub-issu
 request itself when it has none), each on its own branch in a worktree of your own
 (loop.md § Worktree), and stories nothing blocks run at the same time. You lead the
 design, wireframes included for a UI, and delegate the rest. You run no test suite: the worker's affected-test run and the
-verifier's e2e proof are the only runs on a head (the affected-test run is the pre-queue run: SKILL.md, Narrowed mode), so read their logs to sort a failure, since a rerun of yours
+verifier's e2e proof are the only runs on a head (the affected-test run is the pre-queue run: references/check-rules.md, Narrowed mode), so read their logs to sort a failure, since a rerun of yours
 doubles the run. Every other run, a worker's or your own (a build, an e2e run), goes where SKILL.md, Where work
 runs says, which also gives your own run's recipe.
 Your own check run is one `omnigent_agent.py claude-cloud-run -- <command>` on a pushed head; a
@@ -79,7 +79,7 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
    merged default branch or a deployed environment (step 9), or `none`. A spec with one flat
    `## Acceptance` list reads as all Before merge, since a spec written before the split needs
    no rewrite. Each Before merge line ends with the check that runs it (a test name, or
-   `acceptance/<issue>/<file>`: SKILL.md, Acceptance checks), or starts with `Manual:` and
+   `acceptance/<issue>/<file>`: references/check-rules.md, Acceptance checks), or starts with `Manual:` and
    names the evidence it needs, for a judgment no command can run ("the page reads clearly"),
    so the worker knows which checks to write and the verifier which to run. Where gatekeeper.md has a `signoff` rule, end the spec with a line `Sign-off:
    owner` or `Sign-off: none`: `owner` where a rule matches or the change needs a person to
@@ -160,8 +160,8 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
    verifier's report, so the verifier stays independent and runs the same checks itself.
    The brief also names how the worker tests (worker.md, Gates and push): the narrowest check that covers the
    change first, then the tests the PR affects on each head it pushes, never the whole suite and never a gate of
-   record, and the e2e tests it writes for the verifier to prove the change with (SKILL.md, Merge model).
-   Unless loop.md's `Cloud worker:` line says `none`, workers run in the cloud (SKILL.md, Cloud worker, which you wait on through what their runs post on the PR; placement is SKILL.md, Where work runs):
+   record, and the e2e tests it writes for the verifier to prove the change with (references/check-rules.md, Merge model).
+   Unless loop.md's `Cloud worker:` line says `none`, workers run in the cloud (references/cloud-worker.md, Cloud worker, which you wait on through what their runs post on the PR; placement is SKILL.md, Where work runs):
    each pushes its own `claude/…` branch, which you fetch from its report and merge, so its
    brief names no worktree or branch (a branch it names anyway is ignored: the worker pushes to its own `claude/…` branch and reports it).
 5. **After each merge into the PR branch** (resolve conflicts by each side's intent, never
@@ -171,7 +171,7 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
    loop.md § Proof on a branch says, runs the spec's Before merge list there, and
    reports; you read the report. Each proof log names the commit it ran on (worker.md,
    Report), so the verifier can tie it to the head it reviews. The acceptance proof is the
-   acceptance command's log on the head (SKILL.md, Acceptance checks), plus the evidence each
+   acceptance command's log on the head (references/check-rules.md, Acceptance checks), plus the evidence each
    `Manual:` line names. Green tests are necessary, not sufficient.
 7. **Verify** (board: `Verify`). A worker report or fix-round gate log naming a test that passed only on its
    retry is yours to record on its `Flaky:` issue, and at the third occurrence to start
@@ -185,7 +185,7 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
    counts it as missing and the pass is spent on it; a proof is stale by its inputs, not
    because its log names another commit (SKILL.md, A check runs only if it can fail because of the change, R4).
    `git diff --name-only <the head the proof ran on> HEAD` lists what the round changed, to compare with the proof's inputs. Where the verifier runs in the worker's VM (the default, SKILL.md, Where work runs), the pass runs there
-   instead of in a host worktree (SKILL.md, Verifier in the worker's VM), with the proof logs named in its
+   instead of in a host worktree (references/cloud-worker.md, Verifier in the worker's VM), with the proof logs named in its
    brief and the priorities file already in that checkout (copied there like the logs). Where else it runs is SKILL.md, Where work runs.
    A verifier on a host starts on that pushed
    head (SKILL.md, Independent verification) in a worktree of its own at that head,
@@ -237,25 +237,8 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
    worktree; the proof logs and the previous report go there with `start --file`, you make no
    worktree for it, `wait --verdict` copies its report to your `tmp/loop/`, and a check that
    host can't run comes back as a proof-run question as above.
-   **Verifier route.** Verifier routes and their availability come from the environment, never from repo policy:
-   `${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host` lists `verifier_routes` in order (default `codex, gemini, claude`)
-   and any routes switched off in `verifier_routes_off`, so switching a family off or on is a host config edit, not a PR.
-   Without `verifier_routes` there, the launcher reads agents.yml's `verifier.route` and `verifier.fallback`
-   (omnigent-agents' SKILL.md, Model and effort), and `--verifier-route` and
-   `$OMNIGENT_VERIFIER_ROUTE` override the choice for one start. When a route refuses a start (or fails a turn) for a usage
-   limit or login problem, the launcher records it unavailable in `${XDG_CACHE_HOME:-~/.cache}/engineering-loop/verifier-routes.json`
-   until the provider's reset time where given, skips off and unavailable routes on the next verifier start, and uses the
-   route again automatically after that time. Each verifier start writes its `Routes:` record beside the report
-   (`<report>.routes`), which `record verdict` carries into the posted review:
-   `gemini` runs agy's Gemini (experimental) on a `--host` that has agy logged in, in bypass mode (a lead in a cloud VM can't start it, since the VM has no Omnigent server route: it asks its coordinator to start the Gemini verifier, and `start` refuses at once from the cloud), with agents.yml's verifier model, else one
-   from that host's `agy models` (verifier.md's `Verifier:` line names it as
-   `agy/<model>/<effort>`), and the PR body's review line says "verifier ran on Gemini (experimental
-   fallback)"; where the worker is a claude-cloud VM, try `cloud_verifier.py verify --harness gemini` in it first
-   (SKILL.md, Gemini verifier in the worker's VM): exit 5 means no agy login there (or a host worker), so start
-   the host route above; the VM runs the same `agy`, so use an id the host's `agy models` lists; `claude`, only when other-family routes are off or unavailable, starts a fresh Claude session with no
-   author context, the report labelled `Verifier: claude,
-   same-family, pass <n>` and the PR body's review line "same-family verifier". A satisfied Gemini fallback verdict lands a change of any risk the way a Codex one does: A same-family verdict lands under gatekeeper.md's `verifier.same_family` (default `never`, `low`, `high`, or `when_unavailable`, which lands at any risk level only when the verdict's `Routes:` record shows every other-family route off or unavailable at verifier start), and `check merge` names the setting or the available route when it refuses. agy on another host takes the brief
-   as a file there (backends/omnigent.md, Antigravity). Triage every finding (SKILL.md) and hand the fixes to a worker,
+   **Verifier route.** Which family and host verify, and what a refused route does: [references/verifier-routes.md](references/verifier-routes.md); read it before you start a verifier.
+    Triage every finding (SKILL.md) and hand the fixes to a worker,
    or make them yourself (`worker.md`, Trail), and
    the fix round runs the PR's affected tests only (worker.md, Gates and push). A correctness finding's fix
    covers its class: each sibling the verifier lists under it (verifier.md, Siblings), triaged like
@@ -270,7 +253,7 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
    verifier's session across passes instead: `send` it the next pass's brief (`loop.py brief`, as above)
    rather than starting one, and close it once the PR lands. Start it as soon as the fixer reports the pushed head, which has had its affected tests only. A head
    the verifier is satisfied with goes to step 8 as it is: no gate of record, no CI gate and no full-suite run
-   follows the verdict (SKILL.md, Merge model), since the verifier's e2e proof was the run on that tree. A finding that doesn't make the PR wrong or unmergeable, a note on a
+   follows the verdict (references/check-rules.md, Merge model), since the verifier's e2e proof was the run on that tree. A finding that doesn't make the PR wrong or unmergeable, a note on a
    satisfied verdict included, waits for the merge and starts from main (SKILL.md, One
    concern per PR). Every fix after a verdict needs a verdict on its head, because `land`
    (step 8) merges only a head the newest verifier review covers. A fix that changes nothing an
@@ -339,7 +322,7 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
      newest verifier review, satisfied with no core finding open (or at the cap, only what a `Cap:` line covers: SKILL.md, The cap),
      covers the head, and every review thread is resolved (SKILL.md, Review trail on the PR). No gate step comes
      between the verdict and the merge: no new gate of record, no `check-fast` run again (the head's CI reads the
-     worker's record for its tree), no full suite and no cloud session per head for a record (SKILL.md, Merge model). Without a merge queue `land` merges on the
+     worker's record for its tree), no full suite and no cloud session per head for a record (references/check-rules.md, Merge model). Without a merge queue `land` merges on the
      verdict; with one, the queue's batch check is the one test run on the merged tree, and it runs only what R6 selects, the unkeyed checks and the cross-change tests with the floor (A check runs only if it can fail because of the change). Start it as a background
      command whose exit wakes you, one per PR, the way the backend runs one (Waiting), and work
      on other items meanwhile. It lands every landable PR into main through main's merge
@@ -416,7 +399,7 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
      so CI skips the half-done fix, then each fix its own pushed commit, replied on its
      thread with the SHA and resolved (`worker.md`, Trail), and a verifier pass (step 7)
      before `land` runs again. Never cascade a fix down a stack or re-prove a merge
-     order: a merge queue's batch check tests each batch on top of main, the nightly catches the rest (SKILL.md, Nightly), and a PR stacked on this one moves
+     order: a merge queue's batch check tests each batch on top of main, the nightly catches the rest (references/check-rules.md, Nightly), and a PR stacked on this one moves
      onto main when it lands (SKILL.md, Stacks are one deep). Dismiss a teammate's review
      requesting changes only as SKILL.md, Review trail on the PR allows (github.md, Review trail).
    - Closing keywords fire only on a PR merged into the default branch, and GitHub misses
@@ -444,7 +427,7 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
      never push to another owner's PR (SKILL.md, One concern per PR).
 9. **Accept.** First read main's push run on the merge SHA where the project has one
    (`gh run list --branch main --event push --commit <merge sha> --json conclusion,status`;
-   the nightly is the run that tests main in full: SKILL.md, Nightly).
+   the nightly is the run that tests main in full: references/check-rules.md, Nightly).
    A merge whose tree the queue tested has a push run that tests nothing and names the queue's run in its summary:
    read that run's result instead, and wait on no push run
    (SKILL.md, A check runs only if it can fail because of the change). When it ends red, revert before anything else
@@ -466,8 +449,8 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
    Otherwise, or once that verifier's session has ended, run the list as above.
    **Epic handoff note.** When the merge closed an epic's last open sub-issue (step 8), once the
    After merge list has run, comment on the epic: each story's PR and merge commit, each spec's
-   acceptance checks (the acceptance command with its issue, SKILL.md, Acceptance checks), the
-   After merge results, and what the next nightly must confirm (SKILL.md, Nightly), so the owner
+   acceptance checks (the acceptance command with its issue, references/check-rules.md, Acceptance checks), the
+   After merge results, and what the next nightly must confirm (references/check-rules.md, Nightly), so the owner
    reads one note on what landed and what is still to be confirmed. The epic closes as step 8 says.
 10. **Clean up** once acceptance has run, pass or fail. Close the agents, and stop only the
    processes you started, as worker.md, Report says, since a shared pattern kills other
@@ -593,68 +576,4 @@ on (SKILL.md, The cap).
 
 ## Cloud lead
 
-1. **Who you are.** You are a cloud lead when `sys_session_get_info` on your own session
-   names agent `claude-cloud`, or `/root/.ccr/README.md` exists. The host rules in this file
-   (`claude-cloud-run`, `LOOP_HOST_RUN`, `supervise`, `watch`, `--notify`, `LOOP_NOTIFY`, detached
-   host runs, `ssh`) don't apply to you: the VM can't reach the Omnigent server over HTTP, and
-   nothing it starts outlives the VM.
-2. **Starting a worker.** Pass the body that `omnigent_agent.py brief <brief> <report>
-   --cloud --pr <n>` prints as `sys_session_create`'s `message`. Leave out `--role` and name
-   the role file by its repo path in the brief, since the child's clone has it: `--role`
-   inlines the file, which goes over the 8,000-character limit on a child's first message
-   (worker.md alone is about 18,900), until `brief` names repo files by path (#1604). Set `agent_id`
-   to the `claude-cloud` id from your own `sys_session_get_info`, since `sys_agent_list`
-   doesn't show it under `builtins`. Set `placement: child` with your own `agent_id`, since the server refuses `same_host`. Set `permission_mode: auto`: the server refuses an approval-skipping mode for a
-   session another session creates, and `auto` runs edits and Bash with no prompt. Set
-   `model` to the worker's from agents.yml (the call fails without one). Set `labels` to `{"omni.role": "worker"}`, so
-   the dashboard and `AGENT_ROLE` know its role. The child gets the agent's default
-   cloud environment, since no MCP call pins one. Give each child a title unique to its PR and
-   role, and record it in `## Lead state` (5). Finish a child with
-   `sys_session_update(archived: true)` (`sys_session_close` works on a child too). The worker
-   pushes to its own session branch, never one you name, so take the branch and head from its
-   report and open or retarget the PR from there.
-3. **The verifier.** You start none: when the PR is ready for review you end the turn with
-   `READY FOR VERIFIER: PR #<n> head <sha>`, and the manager that started you runs it and sends
-   the verdict back, which you post (step 7). It runs in the kept worker's VM (SKILL.md,
-   *Verifier in the worker's VM*): the manager sends the worker the `loop.py brief` text
-   with `sys_session_message`, asking it to run `cloud_verifier.py verify` detached and end with
-   the comment URL. `seed` and the Codex Cloud thread route are host-only. With no usable Codex
-   login in the VM (exit 2) the pass runs as `verify --harness claude`, and the verdict says it
-   is same-family, so the owner can weigh it; where Codex has no quota, step 7's Gemini route
-   (`--harness gemini`, on agy) comes first.
-4. **Waiting.** After you start or send to a child, end the turn with `STILL WORKING` and a
-   `Waits: session <id>` or `Waits: #<pr>` line, which the supervisor reads. Resume on the
-   supervisor's news of the session or PR that line names, or a sub-agent's `finished` notice:
-   a child's end posts no `finished` notice into you, and nothing in the VM can watch it.
-   Don't poll, since each check re-reads your whole context. A wait that has to block inside a
-   turn is a foreground `omnigent_agent.py wait-for --pr <n> --until gate|verdict --budget 570`,
-   which reads only REST, so it runs in the VM; a detached run's end wakes no cloud session, so
-   never end a turn on one. This replaces *Waiting* above for you.
-5. **State lives on GitHub, not in the VM.** A later turn may get a fresh VM with a fresh
-   clone. Approvals (statuses, reviews, labels) and `local-ci` record branches are already on
-   GitHub. Your own notes go in one PR comment headed `## Lead state`, which you edit in
-   place: each child by its session title (such as `<issue> worker`), with what the host
-   registry line would hold (its role, report and briefs), the pass count, and the head of the
-   last verdict. Never write a session id there: nothing on GitHub names a session, and a
-   public repo publishes it. Find a child's id again with `sys_session_list` by its title and
-   `created_by_session_id`. At every turn's start, read the comment and `git fetch` before you
-   act. `.git/approvals` (the land lock's local copy, `cloud-gate.json`, caches) is rebuilt by
-   the scripts and is never a record.
-6. **Gate and landing.** Where the project's CI has a required check, that check green on the
-   head is the per-head gate (#1597), so you start no `local-ci --record` session for it.
-   `approvals.py approve merge …` and `land` run in the VM, since both read
-   REST, on a base that requires the merge queue or has no `land` section (no `land.needs`, the
-   default). A project whose `land.needs` names a tag a cloud session doesn't offer (`net:forge-direct`, the
-   merge write its proxy refuses, unless the host config's `cloud.<kind>.offers` grants it), or a signed squash
-   without `signing_key_env`, can't land from a cloud lead: report the head SHA and the reason, ending
-   `USER NEEDED`. You are not placed by hand: `omnigent_agent.py start` and `run` place a lead by `land.needs`
-   (`gatekeeper.py match-hosts`, omnigent-agents), so `land` is refused for placement only on a manual or
-   misrouted run; a repo declares what a step needs, never a host.
-7. **The record, and telling the parent.** Your report never reaches a host disk, so a
-   supervisor that follows a report path misses it. Whenever a turn ends with a question for
-   the parent, a head SHA for the go, `USER NEEDED` or `DONE`, also send that same text to the
-   parent session. Its id is in your brief, else the `created_by_session_id` in your own
-   `sys_session_get_info`. Use `sys_session_send` for a parent you are a sub-agent of, else
-   `sys_session_message`, since `sys_session_send` reaches only your own children. The parent
-   learns of the result from that message. The PR's comments (worker report, verdict,
-   `## Lead state`, `Landed`) stay the durable copy.
+You are a cloud lead when `sys_session_get_info` on your own session names agent `claude-cloud`, or `/root/.ccr/README.md` exists: read [references/cloud-lead.md](references/cloud-lead.md) before anything else, since this file's host rules don't all apply to you.

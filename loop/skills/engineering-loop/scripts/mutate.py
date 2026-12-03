@@ -29,7 +29,7 @@ On SIGINT or SIGTERM it stops the test command, undoes the applied patch and the
 leaves no mutation in the tree. The test command runs with PYTHONDONTWRITEBYTECODE=1, since a .pyc written in the
 same second as its source would hide the next same-sized patch of that file.
 
-Each test run takes a host gate slot (SKILL.md, One heavy gate per host slot): the heavy slot, an exclusive flock on
+Each test run takes a host gate slot (references/long-runs.md, One heavy gate per host slot): the heavy slot, an exclusive flock on
 `${XDG_CACHE_HOME:-~/.cache}/engineering-loop/gate.<n>.lock` (the first free one of the host's slots, approvals.py's `heavy --plan`, as a project's gate takes), or the short lane,
 `gate.short.lock` beside it, which waits only for another short job; under `GATE_SLOTS=off` neither, and no lock. Before any patch, the test command runs once on
 the unmutated head in the short lane, timed: when it passes within the policy's `short_seconds` (default 120), every
@@ -112,7 +112,7 @@ def on_signal(signum: int, _frame: object) -> None:
     raise Interrupted(signum)
 
 
-# the host's gate slots (SKILL.md, One heavy gate per host slot): the heavy ones, which approvals.py's take_slot picks
+# the host's gate slots (references/long-runs.md, One heavy gate per host slot): the heavy ones, which approvals.py's take_slot picks
 # from, and the short lane
 SHORT = "gate.short.lock"
 # the policy's `short_seconds` when it sets none

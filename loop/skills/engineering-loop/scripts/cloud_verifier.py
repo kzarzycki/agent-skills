@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a Codex verifier inside a Claude cloud session's VM, on a login the host seeds once (SKILL.md, Cloud worker).
+"""Run a Codex verifier inside a Claude cloud session's VM, on a login the host seeds once (references/cloud-worker.md, Cloud worker).
 
 On the host that starts cloud sessions:
 
