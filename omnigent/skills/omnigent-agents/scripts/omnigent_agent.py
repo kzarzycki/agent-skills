@@ -9075,6 +9075,15 @@ def workspace_head(og: Omnigent, sid: str, workspace: str) -> str:
         return og.read_file(sid, posixpath.normpath(posixpath.join(gitdir, common, ref))).strip()
 
 
+def require_budget(brief: str) -> None:
+    """A verifier's brief carries `- Budget: N tool calls` (`loop.py brief` writes it): refuse, before any session
+    exists, one that does not, since a pass with no budget explores the tree and runs far past the median (#2989)."""
+    if not re.search(r"^- Budget: [1-9]\d* tool calls", brief, re.MULTILINE):
+        raise Fail(
+            "the verifier brief has no `- Budget: N tool calls` line: build it with `loop.py brief`, which adds one"
+        )
+
+
 def refuse_stale_workspace(
     og: Omnigent, brief: str, workspace: Path, remote: bool, host_id: str, pr: int | None = None
 ) -> None:
@@ -16530,6 +16539,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 file=sys.stderr,
             )
         if verifier:
+            require_budget(brief)
             refuse_stale_workspace(og, brief, workspace, remote, host, verifies)
         if here:  # a remote lead's report is written on its host, never read here
             report.parent.mkdir(parents=True, exist_ok=True)

@@ -250,7 +250,7 @@ def vm(world, tmp_path, monkeypatch):
         cv, "EVENTS", None
     )  # this clone has no origin: the event's push warning is not under test
     brief = tmp_path / "brief.md"
-    brief.write_text("Review PR #7.\n")
+    brief.write_text("Review PR #7.\n- Budget: 40 tool calls\n")
     return ["verify", "--pr", "7", "--brief", str(brief)], seen
 
 

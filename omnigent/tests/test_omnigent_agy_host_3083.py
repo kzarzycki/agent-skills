@@ -52,7 +52,7 @@ def _setup_hosts(
     values.write_text(f"hosts:\n  orchestration: {orch}\n")
     monkeypatch.setenv("COS_VALUES", str(values))
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("do the thing")
+    (tmp_path / "b.md").write_text("do the thing\n- Budget: 40 tool calls\n")
     return og
 
 

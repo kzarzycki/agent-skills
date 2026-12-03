@@ -761,6 +761,18 @@ def pass_logins(pr: int) -> set[str]:
     return found
 
 
+BUDGET_LINE = re.compile(r"^- Budget: [1-9]\d* tool calls", re.MULTILINE)
+
+
+def require_budget(brief: str) -> None:
+    """Refuse a verifier brief with no `- Budget: N tool calls` line, which `loop.py brief` writes: without it a pass
+    explores the tree and runs past the median several times over (#2989)."""
+    if not BUDGET_LINE.search(brief):
+        raise Refused(
+            "the brief has no `- Budget: N tool calls` line: build it with `loop.py brief`, which adds one, or add the line"
+        )
+
+
 def refuse_repeat_codex_pass(pr: int, head: str) -> None:
     """The one place every Codex route (`verify`, `thread`) refuses a second pass on `head`, naming the first."""
     if again := earlier_codex_pass(*pass_history(pr), head, pass_logins(pr)):
@@ -1214,6 +1226,7 @@ def review(
                 print(why, file=sys.stderr)
             return 5
     brief = brief_file.read_text()
+    require_budget(brief)
     if not brief.startswith("AGENT_SIGNATURE="):
         brief = f"AGENT_SIGNATURE={signature(model, effort, harness)}\n{brief}"
     os.chdir(run("git", "rev-parse", "--show-toplevel").stdout.strip())
@@ -1649,6 +1662,7 @@ def thread_review(
     """One pass on a Codex Cloud thread: clone the PR head (a later pass reuses the thread's checkout), run the brief,
     read the report back from the thread's checkout, else take its final message, and write it at the brief's path."""
     brief = brief_file.read_text()
+    require_budget(brief)
     out = report_path(brief)
     token = host_token()
     print(f"quota before: {quota(token)}")

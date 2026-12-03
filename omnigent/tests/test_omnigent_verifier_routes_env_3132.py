@@ -67,7 +67,7 @@ def test_switching_a_route_off_in_environment_file_skips_it_without_touching_rep
     )
     og, created = setup_fake_og(monkeypatch)
     monkeypatch.chdir(repo)
-    (repo / "b.md").write_text("review")
+    (repo / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     report = repo / "r.md"
     argv = ["start", "codex", "v1", "b.md", str(report), "--role", role_file("verifier.md")]
     assert omnigent_agent.main(argv) == 0
@@ -112,7 +112,7 @@ def test_usage_limit_with_reset_time_skips_route_until_reset_then_uses_it_again(
     )
     og, created = setup_fake_og(monkeypatch)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("review")
+    (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
 
     t0 = 1_800_000_000.0
     monkeypatch.setattr(omnigent_agent.time, "time", lambda: t0)
@@ -192,7 +192,7 @@ def test_login_refusal_records_route_unavailable_and_skips_it(
     )
     og, created = setup_fake_og(monkeypatch)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("review")
+    (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     t0 = 1_800_000_000.0
     monkeypatch.setattr(omnigent_agent.time, "time", lambda: t0)
 
@@ -269,7 +269,7 @@ def test_all_routes_off_or_unavailable_fails_naming_every_route(
     )
     setup_fake_og(monkeypatch)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("review")
+    (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     argv = [
         "start",
         "codex",
@@ -298,7 +298,7 @@ def test_launcher_route_record_round_trips_through_gatekeeper_when_unavailable(
     )
     og, created = setup_fake_og(monkeypatch)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("review")
+    (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     now = time.time()
     omnigent_agent.record_route_unavailable("codex", "usage limit", reset=now + 7200.0, now=now)
 
@@ -383,7 +383,7 @@ def test_reset_time_formats_and_explicit_flag_refusals(
     write_host_config(tmp_path, monkeypatch, "verifier_routes_off = codex\n")
     setup_fake_og(monkeypatch)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("review")
+    (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     argv = [
         "start",
         "codex",
@@ -405,7 +405,7 @@ def test_agy_quota_banner_causes_automatic_route_selection_to_skip_gemini(
     write_host_config(tmp_path, monkeypatch, "verifier_routes = gemini, codex, claude\n")
     _, created = setup_fake_og(monkeypatch)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("review")
+    (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     omnigent_agent.record_agy_quota(time.time() + 3600.0)
     report = tmp_path / "r.md"
     argv = ["start", "codex", "v", "b.md", str(report), "--role", role_file("verifier.md")]
@@ -423,7 +423,7 @@ def test_unknown_route_in_host_config_is_refused(
     write_host_config(tmp_path, monkeypatch, "verifier_routes = codex, bogus\n")
     og, _ = setup_fake_og(monkeypatch)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("review")
+    (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     argv = [
         "start",
         "codex",
@@ -448,7 +448,7 @@ def test_author_family_is_tried_last_in_automatic_route_selection(
     )
     _, created = setup_fake_og(monkeypatch)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("review")
+    (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     argv = [
         "start",
         "codex",
@@ -512,7 +512,7 @@ def test_positional_non_codex_verifier_records_and_clears_its_own_route_not_code
     sets `args.verifier_route` to its own route (never leaving it as `codex`) and does not re-run `apply_route`."""
     og, created = setup_fake_og(monkeypatch)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("review")
+    (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     t0 = 1_800_000_000.0
     monkeypatch.setattr(omnigent_agent.time, "time", lambda: t0)
 
@@ -619,7 +619,7 @@ def test_auto_selected_gemini_runs_locally_when_host_offers_agy_and_falls_throug
     write_host_config(tmp_path, monkeypatch, "verifier_routes = gemini, codex, claude\n")
     og, created = setup_fake_og(monkeypatch)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("review")
+    (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     r1 = tmp_path / "r1.md"
     argv1 = ["start", "codex", "v1", "b.md", str(r1), "--role", role_file("verifier.md")]
     assert omnigent_agent.main(argv1) == 0
