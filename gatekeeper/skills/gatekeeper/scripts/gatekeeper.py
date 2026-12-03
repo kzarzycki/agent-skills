@@ -7165,6 +7165,9 @@ def checked(point: str, pull: dict[str, Any]) -> int:
             else f"PR #{pull['number']}: its body holds the evidence proof"
         )
         return 1 if found else 0
+    if point == "merge" and (early := early_gaps(pull, loop)):
+        print("\n".join(early))  # land refuses it on the same rule (proof_gaps, #3014)
+        return 1
     if point == "merge" and (why := outside(pull, loop)):
         # land refuses this PR on the same rule (proof_gaps), so the check never exits 0 (#2576); a risk rule holds it
         # until a person's `approved:merge` (1), else it exits OUTSIDE, which a team's status maps to success (#3218)
@@ -7177,6 +7180,8 @@ def checked(point: str, pull: dict[str, Any]) -> int:
     found, issues = gated(point, pull, tracker, loop)
     if point == "merge":
         found += session_gap(pull)
+        if not found:  # land's last gaps, read once every proof holds (proof_gaps, #3014)
+            found += late_gaps(pull, loop)
     if point == "build":
         found += held_claims(
             issues, loop
@@ -8267,10 +8272,19 @@ def landing_run(pr: int | Sequence[int] | None, only: bool = False) -> tuple[int
         rules = required_checks(base)
         watched["required"] = (set(rules) - OWN) | listed_checks(loop)
         # Mergify, like GitHub's queue, merges and signs each PR itself, so a cloud land needs no key for it
-        with placed(loop, held_by(loop, rules) != "land"):
+        with placed(loop, held_by(loop, rules) != "land"), printing() as printed:
             code, again = landing_here(
                 named, base, worst, tracker, loop, only, not fetch.returncode, rules
             )
+        if code == 1 and not printed[0]:
+            # every refusal says why; an exit 1 that printed nothing names what each named PR's outcome recorded (#3014)
+            for pull in named:
+                seen = OUTCOMES.get(pull["number"], {})
+                print(
+                    f"PR #{pull['number']}: land refused it ({seen.get('state', 'refused')}"
+                    f"{': ' + seen['cause'] if seen.get('cause') else ''}) and no step printed why: run"
+                    f" `check merge {pull['number']}` for the gaps it finds"
+                )
         if (
             waiting and again
         ):  # the beat of a wait that goes on: each poll rewrites it, but never an end of this round
@@ -8278,6 +8292,32 @@ def landing_run(pr: int | Sequence[int] | None, only: bool = False) -> tuple[int
                 if pull["headRefName"] not in ended:
                     land_event(pull, "waiting")
         return code, again
+
+
+class Counting:
+    """A stdout that counts what is written to it and passes everything on to the stream it stands in for."""
+
+    def __init__(self, stream: Any, printed: list[int]) -> None:
+        self.stream, self.printed = stream, printed
+
+    def write(self, text: str) -> int:
+        self.printed[0] += len(text.strip())
+        return self.stream.write(text)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.stream, name)
+
+
+@contextlib.contextmanager
+def printing() -> Iterator[list[int]]:
+    """How many non-blank characters the block prints to stdout, in a one-item list read after it."""
+    printed = [0]
+    stream = sys.stdout
+    sys.stdout = Counting(stream, printed)  # type: ignore[assignment]
+    try:
+        yield printed
+    finally:
+        sys.stdout = stream
 
 
 def land_base(
@@ -8900,31 +8940,46 @@ def proof_gaps(
 ) -> tuple[list[str], Any]:
     """What keeps the PR from landing before CI is asked about, as lines to print (none: it holds every proof, and a
     draft may be marked ready, since ready starts CI), with the issues its spec links."""
-    where, local = f"PR #{pull['number']}", signed(loop)
-    try:
-        merge_method(pull, loop)
-    except Refused as exc:
-        return [str(exc)], None
-    if pull["isCrossRepository"]:
-        return [
-            f"{where} comes from another repository: land merges only branches of this one"
-        ], None
+    if early := early_gaps(pull, loop):
+        return early, None
     if why := outside(pull, loop):
         # land is the loop's merge: a PR no verifier saw merges its author's way
         return [why], None
     found, issues = gated("merge", pull, tracker, loop)
+    found += session_gap(pull)  # check merge reads it too (#3014)
     if found:
         return missing_holds(holds(pull, issues, loop)) + found, issues
+    return late_gaps(pull, loop), issues
+
+
+def early_gaps(pull: dict[str, Any], loop: str | None) -> list[str]:
+    """The merge gaps read before any proof: a merge method the policy refuses, a PR from another repository. Shared by
+    proof_gaps (land) and check merge, so the two agree on a head (#3014)."""
+    try:
+        merge_method(pull, loop)
+    except Refused as exc:
+        return [str(exc)]
+    if pull["isCrossRepository"]:
+        return [
+            f"PR #{pull['number']} comes from another repository: land merges only branches of this one"
+        ]
+    return []
+
+
+def late_gaps(pull: dict[str, Any], loop: str | None) -> list[str]:
+    """The merge gaps read once every proof holds: the head's `head_proof` status, a squash that can be signed. Shared
+    by proof_gaps (land) and check merge (#3014)."""
+    where, local = f"PR #{pull['number']}", signed(loop)
     if (proof := head_proof(loop)) and not proved(pull["headRefOid"], proof["status"]):
         names = f", with the tier set in {', '.join(proof['env'])}" if proof["env"] else ""
         gone = (
             f"{where}: its head {pull['headRefOid']} has no green `{proof['status']}` status for its tree (loop.md"
             f" `head_proof`): run `approvals.py local-ci --record --head-proof` on a clean checkout of it{names}"
         )
-        return [gone], issues
+        return [gone]
     if local and (why := unsignable(pull, *local)):
-        return [why], issues
-    return [], issues
+        return [why]
+    return []
 
 
 def mark_ready(pull: dict[str, Any], required: set[str]) -> tuple[int, bool] | None:
@@ -9268,7 +9323,12 @@ def outcome(
     over 0; with none 1 when one `failed`, else 3 while a wait would clear one of `exits`, else 0."""
     for pull in named:
         if pull["number"] not in exits and pull["number"] not in OUTCOMES:
-            mark(pull, "refused", "github")  # left out of the batch by a refusal that said why
+            mark(pull, "refused", "github")
+            # every refusal says why; one that reached here without a line must not leave land exiting 1 in silence (#3014)
+            print(
+                f"PR #{pull['number']}: left out of this land, and no step said why: run `check merge {pull['number']}`"
+                " for the gaps it finds"
+            )
     if named:
         found = [exits.get(pull["number"], (1, False)) for pull in named]
         code = max((c for c, _ in found), key=lambda c: {1: 2, WAITING: 1}.get(c, 0), default=0)
@@ -9714,7 +9774,7 @@ def pre_land_holds(pull: dict[str, Any], loop: str | None, rest_holds: bool) -> 
     command = command_line(written, "pre_land")[0]
     if rest_holds:
         return [
-            f"{where}: pre_land not run: `{command}` (land runs it once nothing else holds the merge)"
+            f"{where}: pre_land not run: `{command}`; land will still run it once nothing else holds the merge, and may refuse the PR then"
         ]
     if policy_ref(toplevel()) is not None:
         return [
