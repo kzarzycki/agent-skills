@@ -63,13 +63,16 @@ def test_a_new_head_still_starts_and_the_session_records_the_head(
     sid, _ = begin(og, tmp_path, NEW_HEAD, monkeypatch=monkeypatch)
     assert sid
     assert og.prs[-1] == "o/r#7"
-    assert og.heads[-1] == NEW_HEAD
+    # the real Omnigent.create writes the label, not only the fake
+    assert og.bodies[-1]["labels"]["omni.head"] == NEW_HEAD
 
 
 @pytest.mark.parametrize(
     "other",
     [
         earlier(status="failed"),  # a pass that never ran
+        earlier(status="errored"),
+        earlier(status="cancelled"),
         earlier(labels={"omni.role": "worker", "omni.pr": "o/r#7", "omni.head": HEAD}),
         earlier(labels={"omni.role": "verifier", "omni.pr": "o/r#8", "omni.head": HEAD}),
         earlier(labels={"omni.role": "verifier", "omni.pr": "o/r#7"}),  # before heads were labelled
@@ -95,3 +98,36 @@ def test_an_unread_head_or_a_non_codex_agent_is_not_refused(
     listing(og2, earlier())
     og2.harnesses["claude"] = "claude-native"
     assert begin(og2, tmp_path, HEAD, agent="claude", monkeypatch=monkeypatch)[0]
+
+
+def test_a_running_first_session_is_refused_with_its_link_not_the_twin_notice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    og = base.Posting()
+    listing(og, earlier(status="running"))
+    with pytest.raises(omnigent_agent.Fail, match=rf"head {HEAD[:12]} .*{og.base}/c/first"):
+        begin(og, tmp_path, HEAD, monkeypatch=monkeypatch)
+
+
+def test_two_starts_within_a_second_leave_one_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both passed the first check; the one created later finds the earlier one and is abandoned."""
+    og = base.Posting()
+    rival = earlier(status="running", created_at="2026-12-03T10:00:00Z")
+    me = {**earlier(status="running", created_at="2026-12-03T10:00:01Z"), "id": "s0"}
+    calls = iter(
+        [[], [rival, me]]
+    )  # the check before the create sees none; the one after sees both
+    real = og.call
+
+    def call(method: str, path: str, *a):
+        if method == "GET" and path == SESSIONS:
+            return {"data": next(calls)}
+        return real(method, path, *a)
+
+    og.call = call
+    monkeypatch.setattr(omnigent_agent, "running_twin", lambda *_: "")
+    with pytest.raises(omnigent_agent.Fail, match=rf"{og.base}/c/first"):
+        begin(og, tmp_path, HEAD, monkeypatch=monkeypatch)
+    assert og.archived == ["s0"]  # the later one was abandoned

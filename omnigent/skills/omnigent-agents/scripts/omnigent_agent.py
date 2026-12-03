@@ -6831,23 +6831,15 @@ def start(
     head = (
         pr_head_sha(label) if label and reviews(role) else ""
     )  # a repo-less label has none (#2987)
+    # a Codex verifier on a PR head an earlier verifier session already took (running or not): the same pass
+    # again, refused with that session's link before the running-twin refusal, which names no link (#2987)
+    again = bool(head and label and reviews(role) and "codex" in harness)
+    if again and (first := earlier_verifier_session(og, label, head)):
+        raise Fail(second_pass_refusal(og, label, head, first))
     if kind in TWIN_ROLES and held and (twin := running_twin(og, held, kind)):
         raise Fail(
             f"PR {held} already has a running {kind}, {twin}: wait on it, or stop it with"
             f" `reap --force {twin}`, then start again"
-        )
-    # a Codex verifier on a PR head an earlier verifier session already took: the same pass again (#2987)
-    if (
-        head
-        and label
-        and reviews(role)
-        and "codex" in harness
-        and (first := earlier_verifier_session(og, label, head))
-    ):
-        raise Fail(
-            f"PR {label} head {head[:12]} already has a verifier session, {og.base}/c/{first}: a second Codex"
-            " pass on an unchanged head repeats it. Read that session's report, push a fix and verify the new"
-            " head, or start another route (--verifier-route)"
         )
     # Omnigent refuses a sibling with a title an earlier child holds, archived or not, abandoned
     # here or left by an earlier run: each refusal and each abandon moves to the next <title>-r<n>.
@@ -6909,6 +6901,11 @@ def start(
             registered(sid, True)
         if name != title:
             print(f"session {sid} is titled {name}", file=sys.stderr)
+        # two starts within one second both passed the check above: the earlier-created session keeps the head,
+        # the other is abandoned (#2987)
+        if again and (first := earlier_verifier_session(og, label, head, own=sid)):
+            abandon(sid)
+            raise failed(second_pass_refusal(og, label, head, first))
         try:
             took = og.info(sid)
         except Fail as e:  # the session is there, so a brief signed "?" beats none
@@ -9394,18 +9391,22 @@ def pr_head_sha(ref: str) -> str:
         return ""
     repo, number = found
     try:
-        out = subprocess.run(
-            ["gh", "api", f"repos/{repo}/pulls/{number}", "--jq", ".head.sha"],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
-    except (subprocess.CalledProcessError, OSError):
+        out = gh("api", f"repos/{repo}/pulls/{number}", "--jq", ".head.sha").strip()
+    except Fail:
         return ""
     return out if re.fullmatch(r"[0-9a-f]{40}", out) else ""
 
 
-def earlier_verifier_session(og: Omnigent, label: str, head: str) -> str:
+def second_pass_refusal(og: Omnigent, label: str, head: str, first: str) -> str:
+    """Why a Codex verifier start on PR ``label`` at ``head`` is refused: session ``first`` already took that head."""
+    return (
+        f"PR {label} head {head[:12]} already has a verifier session, {og.base}/c/{first}: a second Codex"
+        " pass on an unchanged head repeats it. Read that session's report, push a fix and verify the new"
+        " head, or start another route (--verifier-route)"
+    )
+
+
+def earlier_verifier_session(og: Omnigent, label: str, head: str, own: str = "") -> str:
     """The id of the first verifier session, archived or not, labelled ``PR_LABEL`` ``label`` and ``HEAD_LABEL``
     ``head``, else empty (#2987). A second Codex pass on an unchanged head repeats the first, and the review comment
     the other guard reads may not be posted yet, or ever. Sessions that can't be listed are none known."""
@@ -9421,10 +9422,11 @@ def earlier_verifier_session(og: Omnigent, label: str, head: str) -> str:
         if (labels := s.get("labels") or {}).get("omni.role") == "verifier"
         and label in label_refs(labels.get(PR_LABEL, ""))
         and labels.get(HEAD_LABEL) == head
-        and str(s.get("status")) != "failed"
+        and str(s.get("status")) not in FAILED_STATUSES
     ]
-    found.sort(key=lambda s: str(s.get("created_at") or ""))
-    return str(found[0].get("id")) if found else ""
+    found.sort(key=lambda s: (str(s.get("created_at") or ""), str(s.get("id"))))
+    # with ``own`` (a session this start just made): the first one named is another only when it came before it
+    return str(found[0].get("id")) if found and found[0].get("id") != own else ""
 
 
 def running_twin(og: Omnigent, label: str, role: str) -> str:
