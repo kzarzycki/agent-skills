@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.40 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.39 - 2026-12-03
 
 - `one_shot.py` runs under `uv run` on a host without PyYAML (inline metadata), finds the gatekeeper skill at `AGENT_SKILLS_GATEKEEPER_DIR` when it is not installed beside it, and a missing gatekeeper names where it looked and how to provide it (#3019).
