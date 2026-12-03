@@ -59,10 +59,12 @@ NONE = "no verifier"
 
 _MUTATION_RE = re.compile(r"\b(?:mutate\.py|mutants?|mutation)\b", re.IGNORECASE)
 _ACCEPTANCE_RE = re.compile(
-    r"Breaks:\s*Acceptance\b|\bacceptance/\d+|\bacceptance\.(?:py|sh)\b", re.IGNORECASE
+    r"Breaks:\s*Acceptance\b|\bacceptance/[A-Za-z0-9._/-]+|\bacceptance\.(?:py|sh)\b",
+    re.IGNORECASE,
 )
 _PROOF_RE = re.compile(
-    r"\b(?:e2e|live smoke|proof run|smoke run|headless browser|playwright)\b", re.IGNORECASE
+    r"\b(?:e2e|proofs?|smoke|headless browser|playwright)\b",
+    re.IGNORECASE,
 )
 _REPRO_RE = re.compile(r"\b(?:repros?|independent repro|reproducer)\b", re.IGNORECASE)
 
@@ -201,12 +203,16 @@ def _severity_counts() -> dict[str, int]:
     return {"total": 0, **{s: 0 for s in SEVERITIES}}
 
 
+def _origin_counts() -> dict[str, int]:
+    return {"total": 0, "majors_plus": 0, **{s: 0 for s in SEVERITIES}}
+
+
 def collect(gh: Gh, repo: str, first: dt.date, last: dt.date) -> dict[str, Any]:
     prs = merged_prs(gh, repo, first, last)
     rows: dict[str, dict[str, Any]] = {}
     by_severity = {s: _reason_counts() for s in SEVERITIES}
     by_pass = {b: _severity_counts() for b in PASS_BUCKETS}
-    pass2plus_origin = {o: _severity_counts() for o in ORIGINS}
+    pass2plus_origin = {o: _origin_counts() for o in ORIGINS}
     by_source = {src: _reason_counts() for src in SOURCES}
     roi = {
         "prs_verified": 0,
@@ -249,6 +255,8 @@ def collect(gh: Gh, repo: str, first: dt.date, last: dt.date) -> dict[str, Any]:
                 orig = item["origin"]
                 pass2plus_origin[orig]["total"] += 1
                 pass2plus_origin[orig][sev] += 1
+                if sev in ("blocker", "major"):
+                    pass2plus_origin[orig]["majors_plus"] += 1
 
             src = item["source"]
             by_source[src]["total"] += 1
@@ -402,11 +410,12 @@ def breakdown_lines(data: dict[str, Any]) -> list[str]:
         "Pass 2+ origin:",
         *_align(
             [
-                ["origin", "total", "blocker", "major", "minor", "unknown"],
+                ["origin", "total", "majors+", "blocker", "major", "minor", "unknown"],
                 *[
                     [
                         orig,
                         str(data["pass2plus_origin"][orig]["total"]),
+                        str(data["pass2plus_origin"][orig]["majors_plus"]),
                         str(data["pass2plus_origin"][orig]["blocker"]),
                         str(data["pass2plus_origin"][orig]["major"]),
                         str(data["pass2plus_origin"][orig]["minor"]),
@@ -443,7 +452,9 @@ def report(gh: Gh, repo: str, since: dt.date, days: int, *, breakdown: bool = Fa
     data = collect(gh, repo, since, last)
     head = f"{repo} {since}..{last}: merged {data['merged']}"
     if not data["merged"]:
-        return head
+        if not breakdown:
+            return head
+        return "\n".join([head, *breakdown_lines(data)])
     lines = [
         head,
         *table(data["rows"]),

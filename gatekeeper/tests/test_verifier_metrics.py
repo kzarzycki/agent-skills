@@ -238,7 +238,7 @@ RICH_RECORDED: dict[str, Any] = {
         {
             "id": 104,
             "body": (
-                f"**Verifier ({ALPHA}), pass 2 · F3** (major): Fix broke sibling\n\n"
+                f"**Verifier ({ALPHA}), pass 2 · F3** (blocker): Fix broke sibling\n\n"
                 "Mutant survived under mutate.py\nOrigin: regression of aaa111"
             ),
         },
@@ -285,20 +285,20 @@ def test_severity_roi_pass_origin_and_source_breakdown() -> None:
     assert len([c for c in gh.calls if "/comments" in c]) == 3
     assert len([c for c in gh.calls if "/reviews" in c]) == 3
 
-    # ROI: PR #10 had addressed blocker+majors; PR #11 had only addressed minor + invalid major; PR #12 unverified
+    # ROI: PR #10 had addressed blockers+major; PR #11 had only addressed minor + invalid major; PR #12 unverified
     assert data["roi"] == {
         "prs_verified": 2,
         "prs_with_addressed_blocker_or_major": 1,
-        "addressed_blockers": 1,
-        "addressed_majors": 2,
+        "addressed_blockers": 2,
+        "addressed_majors": 1,
         "addressed_minors": 1,
     }
 
     # Severity x resolution
-    assert data["by_severity"]["blocker"]["total"] == 1
-    assert data["by_severity"]["blocker"]["ADDRESSED"] == 1
-    assert data["by_severity"]["major"]["total"] == 4
-    assert data["by_severity"]["major"]["ADDRESSED"] == 2
+    assert data["by_severity"]["blocker"]["total"] == 2
+    assert data["by_severity"]["blocker"]["ADDRESSED"] == 2
+    assert data["by_severity"]["major"]["total"] == 3
+    assert data["by_severity"]["major"]["ADDRESSED"] == 1
     assert data["by_severity"]["major"]["WONT_FIX"] == 1
     assert data["by_severity"]["major"]["INVALID"] == 1
     assert data["by_severity"]["minor"]["total"] == 1
@@ -314,8 +314,8 @@ def test_severity_roi_pass_origin_and_source_breakdown() -> None:
     }
     assert data["by_pass"]["pass 2"] == {
         "total": 2,
-        "blocker": 0,
-        "major": 2,
+        "blocker": 1,
+        "major": 1,
         "minor": 0,
         "unknown": 0,
     }
@@ -327,11 +327,16 @@ def test_severity_roi_pass_origin_and_source_breakdown() -> None:
         "unknown": 0,
     }
 
-    # Pass 2+ origin split: 1 missed (present at), 1 regression (regression of), 1 repeat (prior not fixed)
+    # Pass 2+ origin split: 1 missed major (present at), 1 regression blocker (regression of), 1 repeat major
     assert data["pass2plus_origin"]["missed"]["major"] == 1
-    assert data["pass2plus_origin"]["regression"]["major"] == 1
+    assert data["pass2plus_origin"]["missed"]["majors_plus"] == 1
+    assert data["pass2plus_origin"]["regression"]["blocker"] == 1
+    assert data["pass2plus_origin"]["regression"]["major"] == 0
+    assert data["pass2plus_origin"]["regression"]["majors_plus"] == 1
     assert data["pass2plus_origin"]["repeat"]["major"] == 1
+    assert data["pass2plus_origin"]["repeat"]["majors_plus"] == 1
     assert data["pass2plus_origin"]["new"]["total"] == 0
+    assert data["pass2plus_origin"]["new"]["majors_plus"] == 0
 
     # Detection source: explicit Caught by: repro, inferred acceptance/mutation/repro/review/proof
     assert data["by_source"]["repro"]["total"] == 2
@@ -353,6 +358,12 @@ def test_parse_origin_and_source_edge_cases() -> None:
         == "review"
     )
     assert verifier_metrics.parse_source("Caught by: PROOF\nsome text") == "proof"
+    # Historical fallback signals for bare proof, smoke, and non-numeric acceptance paths
+    assert verifier_metrics.parse_source("proof failed on staging") == "proof"
+    assert verifier_metrics.parse_source("smoke test failed after deploy") == "proof"
+    assert verifier_metrics.parse_source("e2e failure on login") == "proof"
+    assert verifier_metrics.parse_source("acceptance/custom-check.sh failed") == "acceptance"
+    assert verifier_metrics.parse_source("Static diff reading only.") == "review"
 
 
 def test_breakdown_text_and_json_cli_modes(capsys) -> None:
@@ -363,11 +374,24 @@ def test_breakdown_text_and_json_cli_modes(capsys) -> None:
     assert "Severity:" in text
     assert "By pass:" in text
     assert "Pass 2+ origin:" in text
+    assert "majors+" in text
     assert "Caught by:" in text
+
+    # Empty period keeps default output unchanged, while --breakdown renders zeroed breakdown tables
+    empty = {"search/issues": {"items": []}}
+    assert verifier_metrics.report(FakeGh(empty), REPO, SINCE, 7) == (
+        "acme/widgets 2026-11-17..2026-11-23: merged 0"
+    )
+    empty_bd = verifier_metrics.report(FakeGh(empty), REPO, SINCE, 7, breakdown=True)
+    assert "merged 0" in empty_bd
+    assert "ROI: 0/0 verified PRs" in empty_bd
+    assert "Pass 2+ origin:" in empty_bd
+    assert "Caught by:" in empty_bd
 
     rc = verifier_metrics.main([REPO, "--since", "2026-11-17", "--json"], FakeGh(RICH_RECORDED))
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload[REPO]["roi"]["prs_with_addressed_blocker_or_major"] == 1
-    assert payload[REPO]["pass2plus_origin"]["regression"]["major"] == 1
+    assert payload[REPO]["pass2plus_origin"]["regression"]["blocker"] == 1
+    assert payload[REPO]["pass2plus_origin"]["regression"]["majors_plus"] == 1
     assert payload[REPO]["by_source"]["mutation"]["ADDRESSED"] == 1
