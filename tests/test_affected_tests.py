@@ -640,3 +640,14 @@ def test_a_script_the_map_does_not_hold_says_the_map_has_no_entry_for_it(mapped,
     git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "edit")
     a.targets(["pkg/other.py"])
     assert "map has no entry for pkg/other.py" in capsys.readouterr().err
+
+
+def test_the_fallback_base_is_the_merge_base_with_the_branch_origin_names(
+    stale_head, monkeypatch
+) -> None:
+    """A stale origin/HEAD (main) would select trunk's own changes too; origin says trunk is the default (#3197)."""
+    repo = stale_head.repo
+    stale_head.git(repo, "switch", "-qc", "work", "origin/trunk")
+    stale_head.git(repo, "commit", "--allow-empty", "-qm", "work")
+    monkeypatch.chdir(repo)
+    assert a.default_base() == stale_head.git(repo, "rev-parse", "origin/trunk").strip()
