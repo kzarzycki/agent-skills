@@ -209,6 +209,7 @@ def test_a_failed_launch_exits_with_its_own_code_and_prints_the_host_fallback(
     assert cloud_run(checkout, "mise run check") == FAILED
     err = capsys.readouterr().err
     assert "the cloud session gave no result" in err
+    assert "takes --model, or agents.yml's helper.model" in err
     assert "LOOP_HOST_RUN=<reason> mise run check" in err
 
 
@@ -219,6 +220,23 @@ def test_the_projects_agents_yml_names_another_helper_model(
     (checkout / ".agents").mkdir()
     (checkout / ".agents" / "agents.yml").write_text("helper:\n  model: sonnet\n")
     assert cloud_run(checkout, "pytest") == 0
+    assert og.overrides["s0"] == "sonnet"
+
+
+def test_model_runs_the_session_on_that_model_over_the_helper_entry(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A server whose blocked_models refuses the harness default needs a model named (agents.yml's helper sets haiku)."""
+    og = cloud(monkeypatch, "REPORT\nEXIT: 0")
+    launched: list[list[str]] = []
+    real = omnigent_agent.command
+    monkeypatch.setattr(
+        omnigent_agent, "command", lambda argv, ended: launched.append(argv) or real(argv, ended)
+    )
+    argv = ["claude-cloud-run", "--checkout", str(checkout), "--model", "sonnet", "--", "pytest"]
+    assert omnigent_agent.main(argv) == 0
+    run = launched[1]
+    assert run[run.index("--model") + 1] == "sonnet" and run[run.index("--effort") + 1] == "low"
     assert og.overrides["s0"] == "sonnet"
 
 
