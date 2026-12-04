@@ -13,6 +13,7 @@ from __future__ import annotations
 import importlib.util
 import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -25,15 +26,47 @@ LEAD_IN = re.compile(
     r"^\s*(?:[-*] |\d+\. )?(?:\*\*[^*]+\*\*[,.:]?\s*)?(?:<!-- (?:rule|ref-rule): [a-z0-9-]+ -->\s*)*"
 )
 ALL = {"lead", "worker", "verifier"}
-RULES: dict[str, tuple[set[str], tuple[str, ...]]] = {
+# each id: (the roles that must see it, the words every copy holds[, {file: the words that file's copy holds too}]); a
+# clause a retired test guarded gets a word of its own, so deleting it fails even when its copy keeps the other words
+RULES: dict[str, tuple[Any, ...]] = {
     # A lead read a call held for the owner's approval as a hang and made the change over REST (#696).
     "held-approval": (ALL, ("by another route",)),
     "stop-on-repeated-failure": (ALL, ("Three", "in a row")),
-    "no-whole-suite": (ALL, ("suite",)),
+    "no-whole-suite": (
+        ALL,
+        ("suite",),
+        {
+            "SKILL.md": ("No role runs the whole suite", "the nightly does"),
+            "lead.md": ("You run no test suite",),
+            "worker.md": ("never the whole suite",),
+            "verifier.md": ("Never widen it into a whole-suite run",),
+        },
+    ),
     # One tracked wait as long as the run, never a loop of short waits (waste audit, finding 1).
-    "one-wake-wait": (ALL, ("wake",)),
+    "one-wake-wait": (
+        ALL,
+        ("wake", "--budget"),
+        {
+            "verifier.md": (
+                "one wake",
+                "Never a short `wait-for`, an `until grep` or a `sleep` loop",
+            )
+        },
+    ),
     # Fallback reruns once by R5 (approvals.py rerun-tests), never a retry hidden in the test (#2177, #1482).
-    "flaky-and-known-red": (ALL, ("retry",)),
+    "flaky-and-known-red": (
+        ALL,
+        ("retry",),
+        {
+            "SKILL.md": ("never a sleep, wait or retry in the test", "`Flaky: <test id>`", "third"),
+            "lead.md": ("`Flaky:` issue", "third"),
+            "worker.md": (
+                "Never add a sleep, wait loop or retry inside a test",
+                "skip linking a new issue",
+            ),
+            "verifier.md": ("no waiver", "expected-failures list"),
+        },
+    ),
     "nothing-private-on-github": (ALL, ("host", "private project")),
     # A bare pytest pass took 4,895 s against 223 s through the task (waste audit, finding 2).
     "project-test-task": ({"worker", "verifier"}, ("bare runner", "`pytest`")),
@@ -44,11 +77,17 @@ RULES: dict[str, tuple[set[str], tuple[str, ...]]] = {
     "cloud-push-own-branch": ({"worker", "lead"}, ("`claude/…`",)),
     "stop-own-processes": ({"worker", "lead"}, ("top only", "started")),
     # The verifier writes its criteria from the spec before it reads the worker's report (#1157).
-    "criteria-first": ({"verifier"}, ("`## Criteria`",)),
+    "criteria-first": (
+        {"verifier"},
+        ("Before reading the worker's report", "spec alone", "`## Criteria`", "no line covers"),
+    ),
     "verifier-no-memory": ({"verifier"}, ("memory",)),
     "verifier-tree-hygiene": ({"verifier"}, ("`git status --porcelain`",)),
     # The report is posted as the PR review, so real data stays in a local evidence file.
-    "real-data-out-of-review": ({"verifier"}, ("no real data", "`tmp/loop/`")),
+    "real-data-out-of-review": (
+        {"verifier"},
+        ("no real data", "`tmp/loop/`", "without the values"),
+    ),
     "verifier-one-question": ({"verifier"}, ("`<report>.question`", "New in the answer")),
     "satisfied-follows-counts": ({"verifier"}, ("`SATISFIED: yes`",)),
     "brief-silent-on-author": ({"lead"}, ("who wrote the code", "shares its family")),
@@ -60,7 +99,7 @@ RULES: dict[str, tuple[set[str], tuple[str, ...]]] = {
     "remove-dont-append": ({"lead"}, ("as if it never existed",)),
     "turn-endings": ({"lead"}, ("`DONE`", "`USER NEEDED`")),
     # A lead and its verifier both ran the suite on the same heads (waste audit, finding 9; #1872).
-    "lead-runs-no-suite": ({"lead"}, ("You run no test suite",)),
+    "lead-runs-no-suite": ({"lead"}, ("You run no test suite", "read their logs")),
     "standing-decisions": ({"lead"}, ("Standing decisions:", "git fetch")),
     # A tool that waits for the owner's answer holds the turn and queues every relay behind it (#658).
     "owner-question-card": ({"lead"}, ("`sys_ask_user_question`", "question card")),
@@ -69,34 +108,75 @@ RULES: dict[str, tuple[set[str], tuple[str, ...]]] = {
     "claim-issue": ({"lead"}, ("approvals.py claim <issue>",)),
     "token-and-impl-lines": ({"lead"}, ("Token estimate:", "Impl:")),
     # The verifier's priority checks are written once, pasted into worker briefs as text, never a verdict.
-    "priorities-file": ({"lead", "worker"}, ("the verifier will check",)),
+    "priorities-file": (
+        {"lead", "worker"},
+        ("the verifier will check",),
+        {
+            "lead.md": ("never a verdict, review text or the verifier's report",),
+            "worker.md": ("own head",),
+        },
+    ),
     # A proof is stale by its inputs, not by the commit its log names (R4).
     "stale-proof-by-inputs": ({"lead"}, ("stale by its inputs",)),
     # An instructions change runs its layer's checks, never the product suite, and keeps its review (R2, #2446).
     "instructions-are-code": ({"lead"}, ("Instructions are code",)),
     "merge-main-only-on-conflict": (
         {"lead"},
-        ("`Conflicts in the landing batch`", "LOOP_MERGE_MAIN"),
+        ("`Conflicts in the landing batch`", "LOOP_MERGE_MAIN", "voids the verdict"),
     ),
     "land-only": ({"lead"}, ("approvals.py land <pr> --wait", "gh pr merge")),
     "hold-label": ({"lead"}, ("`loop:hold`",)),
     "revert-first": ({"lead"}, ("git revert", "Reverts #<pr>")),
     "waits-line": ({"lead"}, ("Waits:", "end-on")),
     # The check rule, stated once with its exceptions (#2174, #2301).
-    "check-rule-exceptions": ({"lead"}, ("Flaky or time-dependent", "unkeyed")),
+    "check-rule-exceptions": (
+        {"lead"},
+        (
+            "The base moved and the check reads it",
+            "Flaky or time-dependent",
+            "Environment-dependent",
+            "Secrets and network",
+            "never reused",
+        ),
+    ),
     # A run that can't tell runs the narrowest set it can name, never nothing (#2217); over half runs as picked (#1872).
     "never-select-nothing": ({"lead"}, ("never nothing", "0 selected")),
     # A push used to run test:changed and check:secrets again on a tree the worker's run passed (once per tree).
-    "r1-once-per-tree": ({"lead", "verifier"}, ("tree", "record")),
+    "r1-once-per-tree": (
+        {"lead", "verifier"},
+        ("tree", "record"),
+        {
+            "SKILL.md": ("No test set runs again", "lint"),
+            "verifier.md": ("gate-record", "run nothing"),
+        },
+    ),
     # R1's CI line and R2's layer scope; an unclassified file is a build input.
-    "r2-scope-by-layer": ({"lead"}, ("build input", "layer")),
+    "r2-scope-by-layer": ({"lead"}, ("build input", "layer", "runs no product suite")),
     "r3-affected-only": ({"lead"}, ("per-test map",)),
     # A fix round once selected against the PR's base, and later passes reran every repro.
-    "r4-fix-round-delta": ({"lead", "worker", "verifier"}, ("round",)),
+    "r4-fix-round-delta": (
+        {"lead", "worker", "verifier"},
+        ("round",),
+        {
+            "SKILL.md": ("last head its run passed on", "`NOT FIXED`"),
+            "worker.md": ("--base <the last head its run passed on>",),
+            "verifier.md": ("diff since its head", "`NOT FIXED`", "never skipped"),
+        },
+    ),
     # Both reruns, the verb that makes them, and only a failed test the change did not reselect is a flake (#2966).
-    "r5-rerun-once": ({"lead"}, ("approvals.py rerun-tests", "never the failed tests alone")),
+    "r5-rerun-once": (
+        {"lead"},
+        (
+            "the failed tests plus what the fix reaches",
+            "same order and environment",
+            "approvals.py rerun-tests",
+            "never the failed tests alone",
+            "never a sleep, wait loop or retry added to the test",
+            "did not reselect",
+        ),
+    ),
     # The queue's floor, refusal and fallback (#2143, #2362); approvals.py queue-select holds the mechanics.
-    "r6-queue-cross-change": ({"lead"}, ("`approvals.py queue-select`", "floor")),
+    "r6-queue-cross-change": ({"lead"}, ("`approvals.py queue-select`", "floor", "is refused")),
     # Step 9 reads the queue's run instead of waiting on a push run that tests nothing.
     "r7-after-merge-untested": ({"lead"}, ("the queue tested",)),
     # gatekeeper.md levels.<level>.rerun, off by default.
@@ -117,14 +197,34 @@ RULES: dict[str, tuple[set[str], tuple[str, ...]]] = {
     # Each Before merge line names the check that runs it or is a Manual: line with its evidence.
     "acceptance-checks": ({"lead", "worker"}, ("`Manual:`", "acceptance")),
     # The verifier counts Before merge lines only and lists After merge lines apart.
-    "before-merge-only": ({"verifier"}, ("`After merge: none`",)),
+    "before-merge-only": (
+        {"verifier"},
+        ("Before merge line run", "`After merge: none`", "never counted as run or not run"),
+    ),
     # The four conditions for a verifier in the worker's worktree (#1157).
-    "shared-worktree": ({"lead"}, ("`git status --porcelain` is empty", "stopped")),
+    "shared-worktree": (
+        {"lead"},
+        (
+            "pushed head under review",
+            "`git status --porcelain` is empty",
+            "seed step",
+            "session is stopped",
+            "runs nothing beside the pass",
+        ),
+    ),
     "verifier-session-reuse": ({"lead"}, ("`Verifier session: reuse or fresh`",)),
     "after-merge-to-kept-verifier": ({"lead"}, ("kept verifier", "After merge list")),
-    "epic-handoff-note": ({"lead"}, ("what the next nightly must confirm",)),
+    "epic-handoff-note": (
+        {"lead"},
+        (
+            "last open sub-issue",
+            "acceptance checks",
+            "After merge results",
+            "what the next nightly must confirm",
+        ),
+    ),
     # loop.py brief exits 1 on a conflicted head: merge the base in first.
-    "brief-refusals": ({"lead"}, ("`--allow-conflict`", "merge the base in first")),
+    "brief-refusals": ({"lead"}, ("exits 1", "`--allow-conflict`", "merge the base in first")),
     "spec-comments": ({"worker"}, ("comments",)),
     # The worker's one recorded run on its final head; a red run or no Affected tests: line records nothing (#2361).
     "final-head-records": ({"worker"}, ("local-ci --record", "affected-tests --record")),
@@ -241,10 +341,20 @@ def test_every_copy_holds_its_rule_s_words() -> None:
     missing = [
         (f"{name}:{number}", rid, word)
         for name, number, _, rid, body in copies()
-        for word in RULES[rid][1]
+        for word in (*RULES[rid][1], *(RULES[rid][2:] or [{}])[0].get(name, ()))
         if word not in body
     ]
     assert missing == []
+
+
+def test_each_file_s_words_name_a_file_holding_that_rule() -> None:
+    marked = {(name, rid) for name, _, _, rid, _ in copies()}
+    assert [
+        (n, rid)
+        for rid, (_, _, *by) in RULES.items()
+        for n in (by or [{}])[0]
+        if (n, rid) not in marked
+    ] == []
 
 
 @pytest.mark.parametrize("rule", sorted(RULES))
