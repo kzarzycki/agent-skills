@@ -203,3 +203,29 @@ def test_supervisors_of_the_arm_stop_even_when_they_ignore_sigterm(tmp_path):
         for p in procs:
             p.kill()
             p.wait()
+
+
+def test_collect_finds_an_archived_child_by_its_parent_in_the_listing():
+    """child_sessions lists live children only: a verifier archived before collect is found by its parent."""
+
+    class FakeOG:
+        def call(self, method, path):
+            return {
+                "data": [
+                    {"id": "lead", "created_at": 0},
+                    {"id": "ver", "parent_session_id": "lead", "created_at": 0, "title": "pr2-verifier"},
+                    {"id": "other", "parent_session_id": "elsewhere", "created_at": 0},
+                ]
+            }
+
+        def info(self, sid, usage=False):
+            return {"usage_by_model": {}, "total_cost_usd": 0}
+
+        def older(self, sid, cursor):
+            return {"data": []}
+
+        def children(self, sid):
+            return []
+
+    got = eval_loop.collect_sessions(FakeOG(), "lead", "o/loop-eval-x", since=1e12)
+    assert sorted(s["id"] for s in got) == ["lead", "ver"]

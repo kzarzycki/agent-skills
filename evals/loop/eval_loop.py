@@ -1023,7 +1023,9 @@ def family(model: str) -> str:
 
 def collect_sessions(og, lead: str, mirror: str, since: float) -> list[dict]:
     """The lead's spawn tree, plus each session made since the arm started that names the mirror (a top-level
-    verifier or cloud worker the lead started is a tree of its own)."""
+    verifier or cloud worker the lead started is a tree of its own). A child is found by its parent in the listing,
+    which includes archived sessions, as well as through child_sessions, which lists live ones only: a verifier that
+    finished before collect is archived, and child_sessions alone dropped it."""
     seen, todo = {}, [lead]
     rows, after = [], ""
     while True:
@@ -1037,6 +1039,10 @@ def collect_sessions(og, lead: str, mirror: str, since: float) -> list[dict]:
             break
         after = str(page["last_id"])
     short = mirror.split("/")[1]
+    kids: dict[str, list[str]] = {}
+    for r in rows:
+        if parent := r.get("parent_session_id") or r.get("parent_id"):
+            kids.setdefault(str(parent), []).append(str(r["id"]))
     todo += [
         str(r["id"])
         for r in rows
@@ -1075,7 +1081,7 @@ def collect_sessions(og, lead: str, mirror: str, since: float) -> list[dict]:
         }
         if sid == lead and not seen[sid]["role"]:
             seen[sid]["role"] = "lead"
-        todo += [c for c in og.children(sid) if c not in seen]
+        todo += [c for c in og.children(sid) + kids.get(sid, []) if c not in seen]
     return list(seen.values())
 
 
