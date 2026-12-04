@@ -6573,6 +6573,7 @@ def start(
     mcp_registry_services: Iterable[str] | None = None,
     direct: bool = False,
     cloud_body: dict[str, str] | None = None,
+    follow: bool = False,
 ) -> tuple[str, list[str]]:
     """Return the confirmed session id and any abandoned sessions whose finish failed. A top-level
     lead subscribes its starter's root session (``subscriber`` when given) unless ``subscribe`` is false: a
@@ -6586,7 +6587,8 @@ def start(
     ``registered(sid, True)`` runs once the session exists, before its brief is sent, and ``registered(sid, False)``
     when it is abandoned: the caller's registry line is there the whole time the brief is confirmed, which can
     outlast the supervisor's ``ADOPT_GRACE_SECONDS`` (#2319). A Claude session denies instead of prompting unless
-    ``direct``, a lead the owner drives in person (``Omnigent.create``)."""
+    ``direct``, a lead the owner drives in person (``Omnigent.create``). With ``follow`` (a ``start`` no registry
+    follows), a sub-agent whose parent is not the starter subscribes the starter: Omnigent tells only the parent."""
     harness = agent if agent in AGENTS else og.harness(agent)
     agy = harness == AGY_HARNESS
     cloud = harness in CLOUD_HARNESSES
@@ -6981,6 +6983,14 @@ def start(
                         me = og.info(me).get("root_conversation_id") or me
                     except Fail as e:  # the starter, as before, rather than no one
                         print(f"no root session for {me} ({e}); subscribing it", file=sys.stderr)
+                og.subscribe(me, sid)
+            except Fail as e:
+                print(f"not subscribed to {sid} ({e}); follow it with watch", file=sys.stderr)
+        elif follow and (me := own_id()) and me != ("" if parentless else parent_id()):
+            # Omnigent files a sub-agent under the runner's primary session and tells only that parent of its
+            # turn ends: a starter that is not it (a child or terminal session, or a cloud child placed with no
+            # parent) would hear nothing of a child no supervisor follows
+            try:
                 og.subscribe(me, sid)
             except Fail as e:
                 print(f"not subscribed to {sid} ({e}); follow it with watch", file=sys.stderr)
@@ -16748,6 +16758,8 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     mcp_registry_services=args.mcp_registry_service,
                     direct=bool(getattr(args, "direct", False)),
                     cloud_body=cloud_args,
+                    # a start no registry follows: its starter hears the child, else no one does
+                    follow=args.cmd == "start" and not registry,
                 )
             except Fail as e:
                 if verifier and (failure := classify_route_failure(str(e))):
