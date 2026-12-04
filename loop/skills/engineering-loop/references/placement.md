@@ -1,6 +1,6 @@
 # Placement details
 
-Read when a run goes to a host, a cloud launch fails, you place a verifier, or the orchestration backend is native. The rule itself, and its order, is SKILL.md, Where work runs.
+Read when a run goes to a host, a cloud launch fails, you place or start a verifier, a verifier route is refused, or the orchestration backend is native. The rule itself, and its order, is SKILL.md, Where work runs.
 
 ## The verifier's machine
 
@@ -17,3 +17,10 @@ The engineering pack's PreToolUse hook makes the cloud route the default in a Cl
 ## A native backend
 
 Where the orchestration backend is native (no Omnigent), a run's cloud route is orchestrating-agents' `scripts/claude_cloud.py start <task file>`, which pushes the branch and starts the cloud session from any agent's Bash, since a bare `claude --cloud` needs a terminal a subagent lacks. The lead or subagent then waits on the session's results through the branch's PR (`gh pr view`, `gh pr checks`). Where the project's cloud environment is missing, `start` prints one line naming `claude-cloud:setup` and exits 2: the step then runs locally, and the report says so in one line naming `claude-cloud:setup`, since the colleague who has not run it is the one who can fix it.
+
+## Verifier routes
+
+Verifier routes and their availability come from the environment, never from repo policy: `${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host` lists `verifier_routes` in order (default `codex, gemini, claude`) and any routes switched off in `verifier_routes_off`, so switching a family off or on is a host config edit, not a PR. Without `verifier_routes` there, the launcher reads agents.yml's `verifier.route` and `verifier.fallback` (omnigent-agents' SKILL.md, Model and effort), and `--verifier-route` and `$OMNIGENT_VERIFIER_ROUTE` override the choice for one start. A route that refuses a start or fails a turn for a usage limit or login problem is recorded unavailable until the provider's reset time where given, skipped on the next verifier start, and used again automatically after that time. Each verifier start writes its `Routes:` record beside the report (`<report>.routes`), which `record verdict` carries into the posted review, so the gate can judge `verifier.same_family` (SKILL.md, Independent verification).
+
+- `gemini` runs agy's Gemini (experimental) on a `--host` that has agy logged in, in bypass mode, with agents.yml's verifier model, else one from that host's `agy models` (verifier.md's `Verifier:` line names it as `agy/<model>/<effort>`); the PR body's review line says "verifier ran on Gemini (experimental fallback)". A lead in a cloud VM can't start it, since the VM has no Omnigent server route: it asks its coordinator to start the Gemini verifier, and `start` refuses at once from the cloud. Where the worker is a claude-cloud VM, try the pass in it first (references/cloud-worker.md, Gemini verifier in the worker's VM); its exit 5 means start the host route. A satisfied Gemini verdict lands a change of any risk the way a Codex one does. agy on another host takes the brief as a file there (the `omnigent-agents` skill).
+- `claude`, only when the other-family routes are off or unavailable, starts a fresh Claude session with no author context, the report labelled `Verifier: claude, same-family, pass <n>` and the PR body's review line "same-family verifier". It lands only as gatekeeper.md's `verifier.same_family` allows (`when_unavailable` reads the `Routes:` record), and `check merge` names the setting or the available route when it refuses.
