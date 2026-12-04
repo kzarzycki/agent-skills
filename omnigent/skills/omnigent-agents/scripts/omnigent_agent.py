@@ -11644,23 +11644,24 @@ def end_line(word: str, text: str, report: str = "") -> str:
 
 def handback_line(pr: str, what: list[str], ready: bool = False, head: str = "") -> str:
     """The line a lead hands a step back to its manager with, so the supervisor's HANDBACK and HANDED_BACK_END read it:
-    ``Handback: #<n> <what>``, or with ``ready`` ``READY FOR VERIFIER: PR #<n> head <sha>`` (a cloud lead's ending, the
-    checkout's HEAD unless ``head`` names one). Refuses a PR that isn't a number, an empty ``what`` or a head that
-    isn't a commit id."""
+    ``Handback: #<n> <what>`` on one line, or with ``ready`` ``READY FOR VERIFIER: PR #<n> head <head>`` (a cloud lead's
+    ending). ``head`` is required there, never the checkout's HEAD, since a cloud lead's VM doesn't check out the PR
+    branch its worker pushed. Refuses a PR that isn't a positive number, an empty ``what``, a head that isn't a commit
+    id, and a ``what`` with ``ready`` or a ``head`` without it, which one of the two lines would drop."""
     number = pr.lstrip("#")
-    if not number.isdigit():
+    if not number.isdigit() or not int(number):
         raise Fail(f"handback: {pr!r} is no PR number")
     if ready:
-        head = (
-            head
-            or subprocess.run(
-                ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True
-            ).stdout.strip()
-        )
+        if what:
+            raise Fail(f"handback: --ready prints a fixed line, so it takes no {' '.join(what)!r}")
         if not re.fullmatch(r"[0-9a-fA-F]{7,40}", head):
-            raise Fail(f"handback: {head!r} is no commit id")
+            raise Fail(
+                f"handback: --ready needs --head <sha>, the PR's head from the worker's report, not {head!r}"
+            )
         return f"READY FOR VERIFIER: PR #{number} head {head.lower()}"
-    if not (text := " ".join(what).strip()):
+    if head:
+        raise Fail("handback: --head goes with --ready")
+    if not (text := " ".join(" ".join(what).split())):
         raise Fail(
             "handback: name what you hand back, as in `handback 12 READY FOR VERIFY abc1234`"
         )
@@ -15731,7 +15732,9 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
     p.add_argument("what", nargs="*", help="what is handed back, in one line")
     p.add_argument("--ready", action="store_true", help="the PR is ready for its verifier")
     p.add_argument(
-        "--head", default="", help="with --ready: the head (default: the checkout's HEAD)"
+        "--head",
+        default="",
+        help="with --ready (required): the PR's head, from the worker's report",
     )
     p = sub.add_parser(
         "wait-until",
