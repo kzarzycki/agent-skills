@@ -11652,7 +11652,7 @@ def test_every_brief_points_to_the_role_file_s_long_run_rule_and_carries_no_copy
     # the rule the pointer names is there, with both variant conditions
     rule = long_run_rule()
     assert "`scripts/job.py` runs on Linux and macOS with no `setsid` command" in rule
-    assert "is not woken by a finished background task" in rule
+    assert "is not woken when a detached run ends" in rule  # #2611: a tracked task has woken one
     assert "wait in the same turn with" in " ".join(rule.split())
     assert "10-minute tool limit" in rule
     assert (
@@ -12096,7 +12096,7 @@ def test_the_role_files_detach_runs_here_and_records_its_exit_code(tmp_path: Pat
     )
     assert "starts detached (in its own session and process group) through `scripts/job.py`" in flat
     assert (
-        "A claude-cloud session (Claude Code in a hosted VM) is not woken by a finished background task"
+        "A claude-cloud session (Claude Code in a hosted VM) is not woken when a detached run ends (#2611)"
         in flat
     )
     assert "a gate your role file says to run bare" in flat
