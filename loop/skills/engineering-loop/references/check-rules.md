@@ -15,7 +15,7 @@
 - The nightly runs the full suite (Nightly). Main may stay broken until it does, since a break shows within a day
   and costs less than a full run on every PR. A red nightly becomes an issue, a bisect and a fix or revert PR
   through the loop.
-- Owner-only merges (`risk.critical_paths`, and a project's own owner-only paths) stay as SKILL.md, Approvals and proof
+- Owner-only merges (`risk.critical_paths`, and a project's own owner-only paths) stay as references/approvals-and-merge.md, Policy keys and levels
   says: the owner's go is on the head that lands.
 
 ## Narrowed mode
@@ -122,7 +122,7 @@ What SKILL.md, A check runs only if it can fail because of the change states in 
 - R2: where: the worker, PR CI, the queue, the verifier's pass on an instructions change (lead.md step 7). R3: the worker, the queue, the nightly-built map.
 - R4: where: worker fix rounds (`affected-tests --base <the last head its run passed on>`), the lead's stale-proof check before a pass, the verifier's later passes.
 - R5: where: CI job reruns, the merge queue's red entry, `land`, the nightly's red, the verifier, the flaky retry. A red run that listed no failed test id has no flake candidate; a rerun that ran no test prints why and is never "red again" (`rerun-tests`'s docstring).
-- R6: the local queue's `land` refuses a head with no record of the `Affected tests:` run (`gate-record <head> -- <the narrowed command>`), naming the `affected-tests --record` that makes one; a project with no narrowed run (no `Affected tests:` line, `Gate: full`, `gate_steps`) reads its gate's `local-ci --record` there, since its gate is the run that tests the PR. The queue merges only on a check its test step sets once it ran its selection, so a path that skips that step merges nothing and says why. GitHub's and Mergify's batch checks run the lines `approvals.py queue-select [<base>]` prints for the batch at HEAD, each to pass; the local queue runs no test.
+- R6: the local queue's `land` refuses a head with no record of the `Affected tests:` run (`gate-record <head> -- <the narrowed command>`), naming the `affected-tests --record` that makes one; a project with no narrowed run (no `Affected tests:` line, `Gate: full`, `gate_steps`) reads its gate's `local-ci --record` there, since its gate is the run that tests the PR. The queue merges only on a check its test step sets once it ran its selection, so a path that skips that step merges nothing and says why. A record of the gate alone proves no test, and without an `Affected tests:` line every PR's own tests run. Without a per-test map the queue falls back to the entry's affected tests, saying so and why. GitHub's and Mergify's batch checks run the lines `approvals.py queue-select [<base>]` prints for the batch at HEAD, each to pass; the local queue runs no test. Batch size and wait are gatekeeper.md's `land` block (`batch_size`, `batch_wait_seconds`), from which `approvals.py queue-config` renders the queue's config.
 - R7: where: lead.md step 9's read of main's push run, and the nightly (Nightly).
 
 ## Flaky and known-red in detail

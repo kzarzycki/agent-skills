@@ -116,7 +116,7 @@ def test_the_loop_states_the_gatekeepers_default_cap() -> None:
     """The gatekeeper's SKILL.md holds the default; any number the loop's SKILL.md names is the same, so the two never
     disagree (the cap's rule reaching the lead is tests/test_loop_rule_registry.py's cap-line)."""
     skill = " ".join((Path(loop.__file__).resolve().parents[1] / "SKILL.md").read_text().split())
-    assert set(re.findall(r"(\d+) passes by default", skill)) <= {str(gk.cap(None))}
+    assert set(re.findall(r"(\d+) passes by default", skill)) == {str(gk.cap(None))}
 
 
 def test_brief_reads_the_cap_from_the_gatekeeper_policy_not_loop_md(

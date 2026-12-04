@@ -1794,12 +1794,23 @@ def role_line(role: str | None, inline: bool) -> str:
     the file at its path."""
     if not role or role in LABEL_ROLES:
         return ""
+    # A lead's role file is the lead half of engineering-loop's SKILL.md, which states the rules every role shares
+    # (triage, the cap, the check rule): a lead gets both, so a cloud lead loads what a host lead loads.
+    skill = Path(role).with_name("SKILL.md") if Path(role).name == "lead.md" else None
+    skill = skill if skill and skill.is_file() else None
     if not inline:
-        return f"Your role file is {role}; read it first.\n"
+        also = f" and {skill}" if skill else ""
+        return f"Your role file is {role}; read it{also} first.\n"
+    shared = f"<skill-file>\n{skill.read_text().rstrip()}\n</skill-file>\n" if skill else ""
+    what = (
+        "Your role file and the skill file it is half of follow"
+        if skill
+        else "Your role file follows"
+    )
     return (
-        "Your role file follows, since this VM may hold no copy of it: the other files it names may"
-        " not be in this checkout; where they are not, work from what it and this brief state.\n"
-        f"<role-file>\n{Path(role).read_text().rstrip()}\n</role-file>\n"
+        f"{what}, since this VM may hold no copy: the other files named may not be in this checkout; where they"
+        " are not, work from what this brief states.\n"
+        f"{shared}<role-file>\n{Path(role).read_text().rstrip()}\n</role-file>\n"
     )
 
 
@@ -1859,9 +1870,9 @@ def pack_line(brief: str) -> str:
         f' `git clone -q --depth 1 --branch {ref} {PACK_URL} "$HOME/pack"`, each skill\'s from its folder there'
         " (`$HOME/pack/<plugin>/skills/<skill>/scripts/`), never from the checkout's vendored `.agents/skills` or"
         " `.claude/skills` copy, whose pin may be releases old. In a checkout of the pack's own repo, run its"
-        " plugin folders at the checkout instead. A role file's `references/<name>.md` is engineering-loop's: read it at"
-        " `$HOME/pack/loop/skills/engineering-loop/references/`, or in the pack's own repo at"
-        " `loop/skills/engineering-loop/references/`.\n"
+        " plugin folders at the checkout instead. A file a role file cites (`SKILL.md`, `verifier.md`,"
+        " `references/<name>.md`) is engineering-loop's: read it under `$HOME/pack/loop/skills/engineering-loop/`, or in"
+        " the pack's own repo under `loop/skills/engineering-loop/`.\n"
     )
 
 

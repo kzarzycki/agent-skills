@@ -15521,6 +15521,19 @@ def test_role_line_inlines_when_inline_true_and_names_path_when_false(tmp_path: 
     assert "<role-file>" not in by_path
 
 
+def test_a_lead_gets_the_skill_file_its_role_file_is_half_of(tmp_path: Path) -> None:
+    """A cloud lead loads what a host lead loads: lead.md with engineering-loop's SKILL.md, whose rules it leaves out."""
+    (tmp_path / "lead.md").write_text("LEAD-HALF\n")
+    (tmp_path / "SKILL.md").write_text("SHARED-RULES\n")
+    inlined = omnigent_agent.role_line(str(tmp_path / "lead.md"), True)
+    assert inlined.index("<skill-file>\nSHARED-RULES") < inlined.index("<role-file>\nLEAD-HALF")
+    assert f"read it and {tmp_path / 'SKILL.md'} first" in omnigent_agent.role_line(
+        str(tmp_path / "lead.md"), False
+    )
+    (tmp_path / "worker.md").write_text("W\n")
+    assert "<skill-file>" not in omnigent_agent.role_line(str(tmp_path / "worker.md"), True)
+
+
 def test_a_report_on_another_host_is_its_path_there_with_or_without_pr(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

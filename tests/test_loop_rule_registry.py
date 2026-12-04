@@ -1,10 +1,11 @@
-"""Every load-bearing loop rule reaches each role that acts on it.
+"""Every load-bearing loop rule reaches each role that acts on it, as a sentence, not just a marker.
 
-A rule is a paragraph or list item marked `<!-- rule: <id> -->` where it is stated once, and `<!-- ref-rule: <id> -->`
-where a role file restates it for a reader that does not load the canonical file. RULES names, for each id, the roles
-that must see it: the lead loads SKILL.md and lead.md, the verifier verifier.md, and the worker worker.md, which a cloud
-child gets inlined in its first message. The test checks ids and reachability only, never wording, so a rule can be
-rewritten freely but not dropped from a reader.
+A rule is marked `<!-- rule: <id> -->` where it is stated once, and `<!-- ref-rule: <id> -->` where a role file restates it
+for a reader that does not load the canonical file. A marker starts its line (after a list bullet or a bold lead-in), and
+the text it heads is the rest of that line: RULES names, for each id, the roles that must see it and the words every
+copy's line must hold, so deleting a rule's sentence fails here even when its marker stays. What a role sees is what its
+launch gives it: a host lead SKILL.md and lead.md, a cloud lead its brief with both inlined, a verifier verifier.md, a
+worker worker.md and its cloud brief with worker.md inlined.
 """
 
 from __future__ import annotations
@@ -19,117 +20,142 @@ REPOSITORY = Path(__file__).resolve().parents[1]
 SKILL = REPOSITORY / "loop/skills/engineering-loop"
 DRIVER = REPOSITORY / "omnigent/skills/omnigent-agents/scripts/omnigent_agent.py"
 MARKER = re.compile(r"<!-- (rule|ref-rule): ([a-z0-9-]+) -->")
+# where a marker may stand: a line's indent, a list bullet, a bold lead-in, other markers
+LEAD_IN = re.compile(
+    r"^\s*(?:[-*] |\d+\. )?(?:\*\*[^*]+\*\*[,.:]?\s*)?(?:<!-- (?:rule|ref-rule): [a-z0-9-]+ -->\s*)*"
+)
 ALL = {"lead", "worker", "verifier"}
-RULES: dict[str, set[str]] = {
+RULES: dict[str, tuple[set[str], tuple[str, ...]]] = {
     # A lead read a call held for the owner's approval as a hang and made the change over REST (#696).
-    "held-approval": ALL,
-    "stop-on-repeated-failure": ALL,
-    "no-whole-suite": ALL,
+    "held-approval": (ALL, ("by another route",)),
+    "stop-on-repeated-failure": (ALL, ("Three", "in a row")),
+    "no-whole-suite": (ALL, ("suite",)),
     # One tracked wait as long as the run, never a loop of short waits (waste audit, finding 1).
-    "one-wake-wait": ALL,
+    "one-wake-wait": (ALL, ("wake",)),
     # Fallback reruns once by R5 (approvals.py rerun-tests), never a retry hidden in the test (#2177, #1482).
-    "flaky-and-known-red": ALL,
-    "nothing-private-on-github": ALL,
+    "flaky-and-known-red": (ALL, ("retry",)),
+    "nothing-private-on-github": (ALL, ("host", "private project")),
     # A bare pytest pass took 4,895 s against 223 s through the task (waste audit, finding 2).
-    "project-test-task": {"worker", "verifier"},
-    "proof-log-head": {"worker", "verifier"},
-    "mutation-one-at-a-time": {"worker", "verifier"},
-    "spec-deviations": {"worker", "lead"},
-    "how-not-whether": {"worker", "lead"},
-    "cloud-push-own-branch": {"worker", "lead"},
-    "stop-own-processes": {"worker", "lead"},
+    "project-test-task": ({"worker", "verifier"}, ("bare runner", "`pytest`")),
+    "proof-log-head": ({"worker", "verifier"}, ("`git rev-parse HEAD`",)),
+    "mutation-one-at-a-time": ({"worker", "verifier"}, ("condition, branch or value", "mutate.py")),
+    "spec-deviations": ({"worker", "lead"}, ("Spec deviations:",)),
+    "how-not-whether": ({"worker", "lead"}, ("never whether",)),
+    "cloud-push-own-branch": ({"worker", "lead"}, ("`claude/…`",)),
+    "stop-own-processes": ({"worker", "lead"}, ("top only", "started")),
     # The verifier writes its criteria from the spec before it reads the worker's report (#1157).
-    "criteria-first": {"verifier"},
-    "verifier-no-memory": {"verifier"},
-    "verifier-tree-hygiene": {"verifier"},
+    "criteria-first": ({"verifier"}, ("`## Criteria`",)),
+    "verifier-no-memory": ({"verifier"}, ("memory",)),
+    "verifier-tree-hygiene": ({"verifier"}, ("`git status --porcelain`",)),
     # The report is posted as the PR review, so real data stays in a local evidence file.
-    "real-data-out-of-review": {"verifier"},
-    "verifier-one-question": {"verifier"},
-    "satisfied-follows-counts": {"verifier"},
-    "brief-silent-on-author": {"lead"},
-    "agents-never-approve": {"lead"},
-    "search-before-filing": {"lead"},
+    "real-data-out-of-review": ({"verifier"}, ("no real data", "`tmp/loop/`")),
+    "verifier-one-question": ({"verifier"}, ("`<report>.question`", "New in the answer")),
+    "satisfied-follows-counts": ({"verifier"}, ("`SATISFIED: yes`",)),
+    "brief-silent-on-author": ({"lead"}, ("who wrote the code", "shares its family")),
+    "agents-never-approve": ({"lead"}, ("approv", "never")),
+    "search-before-filing": ({"lead"}, ("search", "fil")),
     # A hand-written setsid or nohup left processes and locks behind (loop/tests/test_job.py pins job.py itself).
-    "job-helper": {"lead", "verifier"},
-    "real-exit-codes": {"lead"},
-    "remove-dont-append": {"lead"},
-    "turn-endings": {"lead"},
+    "job-helper": ({"lead", "worker", "verifier"}, ("job.py", "stop --record")),
+    "real-exit-codes": ({"lead"}, ("real exit code",)),
+    "remove-dont-append": ({"lead"}, ("as if it never existed",)),
+    "turn-endings": ({"lead"}, ("`DONE`", "`USER NEEDED`")),
     # A lead and its verifier both ran the suite on the same heads (waste audit, finding 9; #1872).
-    "lead-runs-no-suite": {"lead"},
-    "standing-decisions": {"lead"},
+    "lead-runs-no-suite": ({"lead"}, ("You run no test suite",)),
+    "standing-decisions": ({"lead"}, ("Standing decisions:", "git fetch")),
     # A tool that waits for the owner's answer holds the turn and queues every relay behind it (#658).
-    "owner-question-card": {"lead"},
-    "read-answer-before-acting": {"lead"},
+    "owner-question-card": ({"lead"}, ("`sys_ask_user_question`", "question card")),
+    "read-answer-before-acting": ({"lead"}, ("`sys_read_answer`", "`answered`")),
     # The claim runs at take-up, before any PR, so the dashboard links the session (#2825).
-    "claim-issue": {"lead"},
-    "token-and-impl-lines": {"lead"},
+    "claim-issue": ({"lead"}, ("approvals.py claim <issue>",)),
+    "token-and-impl-lines": ({"lead"}, ("Token estimate:", "Impl:")),
     # The verifier's priority checks are written once, pasted into worker briefs as text, never a verdict.
-    "priorities-file": {"lead", "worker"},
+    "priorities-file": ({"lead", "worker"}, ("the verifier will check",)),
     # A proof is stale by its inputs, not by the commit its log names (R4).
-    "stale-proof-by-inputs": {"lead"},
+    "stale-proof-by-inputs": ({"lead"}, ("stale by its inputs",)),
     # An instructions change runs its layer's checks, never the product suite, and keeps its review (R2, #2446).
-    "instructions-are-code": {"lead"},
-    "merge-main-only-on-conflict": {"lead"},
-    "land-only": {"lead"},
-    "hold-label": {"lead"},
-    "revert-first": {"lead"},
-    "waits-line": {"lead"},
+    "instructions-are-code": ({"lead"}, ("Instructions are code",)),
+    "merge-main-only-on-conflict": (
+        {"lead"},
+        ("`Conflicts in the landing batch`", "LOOP_MERGE_MAIN"),
+    ),
+    "land-only": ({"lead"}, ("approvals.py land <pr> --wait", "gh pr merge")),
+    "hold-label": ({"lead"}, ("`loop:hold`",)),
+    "revert-first": ({"lead"}, ("git revert", "Reverts #<pr>")),
+    "waits-line": ({"lead"}, ("Waits:", "end-on")),
     # The check rule, stated once with its exceptions (#2174, #2301).
-    "check-rule-exceptions": {"lead"},
+    "check-rule-exceptions": ({"lead"}, ("Flaky or time-dependent", "unkeyed")),
     # A run that can't tell runs the narrowest set it can name, never nothing (#2217); over half runs as picked (#1872).
-    "never-select-nothing": {"lead"},
+    "never-select-nothing": ({"lead"}, ("never nothing", "0 selected")),
     # A push used to run test:changed and check:secrets again on a tree the worker's run passed (once per tree).
-    "r1-once-per-tree": {"lead", "verifier"},
+    "r1-once-per-tree": ({"lead", "verifier"}, ("tree", "record")),
     # R1's CI line and R2's layer scope; an unclassified file is a build input.
-    "r2-scope-by-layer": {"lead"},
-    "r3-affected-only": {"lead"},
+    "r2-scope-by-layer": ({"lead"}, ("build input", "layer")),
+    "r3-affected-only": ({"lead"}, ("per-test map",)),
     # A fix round once selected against the PR's base, and later passes reran every repro.
-    "r4-fix-round-delta": {"lead", "worker", "verifier"},
+    "r4-fix-round-delta": ({"lead", "worker", "verifier"}, ("round",)),
     # Both reruns, the verb that makes them, and only a failed test the change did not reselect is a flake (#2966).
-    "r5-rerun-once": {"lead"},
+    "r5-rerun-once": ({"lead"}, ("approvals.py rerun-tests", "never the failed tests alone")),
     # The queue's floor, refusal and fallback (#2143, #2362); approvals.py queue-select holds the mechanics.
-    "r6-queue-cross-change": {"lead"},
+    "r6-queue-cross-change": ({"lead"}, ("`approvals.py queue-select`", "floor")),
     # Step 9 reads the queue's run instead of waiting on a push run that tests nothing.
-    "r7-after-merge-untested": {"lead"},
+    "r7-after-merge-untested": ({"lead"}, ("the queue tested",)),
     # gatekeeper.md levels.<level>.rerun, off by default.
-    "independent-rerun": {"lead"},
+    "independent-rerun": ({"lead"}, ("`levels.<level>.rerun`",)),
     # A clean catch-up carries the verdict and the go with no setting (#2966).
-    "carried-verdict": {"lead"},
-    "cap-line": {"lead"},
+    "carried-verdict": ({"lead"}, ("Carried verdicts",)),
+    "cap-line": ({"lead"}, ("`Cap: #<follow-up>`", "passes by default")),
     # Every run goes to the cloud first, one rule in one place (#1119, #2469); the report says where each went.
-    "placement": {"lead"},
+    "placement": ({"lead"}, ("cloud", "host")),
     # A lead's own run is one claude-cloud-run call; LOOP_HOST_RUN only past it (#1233).
-    "lead-own-run": {"lead"},
+    "lead-own-run": ({"lead"}, ("claude-cloud-run", "LOOP_HOST_RUN")),
     # The pre-queue run is the Affected tests: selection, never the changed test files (#2455).
-    "pre-queue-run": {"lead", "verifier"},
+    "pre-queue-run": ({"lead", "verifier"}, ("pre-queue run",)),
     # A queue's second run repeats the whole check R5 rules out: read the red's log at once.
-    "read-red-at-once": {"lead"},
+    "read-red-at-once": ({"lead"}, ("read the red's log at once",)),
     # A spec's acceptance is a Before merge and an After merge list; the proof runs one, step 9 the other.
-    "acceptance-two-lists": {"lead"},
+    "acceptance-two-lists": ({"lead"}, ("Before merge", "After merge")),
     # Each Before merge line names the check that runs it or is a Manual: line with its evidence.
-    "acceptance-checks": {"lead", "worker"},
+    "acceptance-checks": ({"lead", "worker"}, ("`Manual:`", "acceptance")),
     # The verifier counts Before merge lines only and lists After merge lines apart.
-    "before-merge-only": {"verifier"},
+    "before-merge-only": ({"verifier"}, ("`After merge: none`",)),
     # The four conditions for a verifier in the worker's worktree (#1157).
-    "shared-worktree": {"lead"},
-    "verifier-session-reuse": {"lead"},
-    "after-merge-to-kept-verifier": {"lead"},
-    "epic-handoff-note": {"lead"},
+    "shared-worktree": ({"lead"}, ("`git status --porcelain` is empty", "stopped")),
+    "verifier-session-reuse": ({"lead"}, ("`Verifier session: reuse or fresh`",)),
+    "after-merge-to-kept-verifier": ({"lead"}, ("kept verifier", "After merge list")),
+    "epic-handoff-note": ({"lead"}, ("what the next nightly must confirm",)),
     # loop.py brief exits 1 on a conflicted head: merge the base in first.
-    "brief-refusals": {"lead"},
-    "spec-comments": {"worker"},
+    "brief-refusals": ({"lead"}, ("`--allow-conflict`", "merge the base in first")),
+    "spec-comments": ({"worker"}, ("comments",)),
     # The worker's one recorded run on its final head; a red run or no Affected tests: line records nothing (#2361).
-    "final-head-records": {"worker"},
-    "edge-inputs": {"verifier"},
-    "verifier-runs-own-checks": {"verifier"},
+    "final-head-records": ({"worker"}, ("local-ci --record", "affected-tests --record")),
+    "edge-inputs": ({"verifier"}, ("empty, missing, malformed",)),
+    "verifier-runs-own-checks": ({"verifier"}, ("never rely on the worker's test log",)),
     # A fix round's reruns go together from one script (waste audit, finding 1).
-    "repros-one-script": {"verifier"},
+    "repros-one-script": ({"verifier"}, ("one script",)),
     # The lead writes its estimate on the draft PR and the measured spend at landing.
-    "tokens-spent": {"lead"},
-    "run-notes": {"lead"},
+    "tokens-spent": ({"lead"}, ("Tokens spent:", "usage <session>")),
+    "run-notes": ({"lead"}, ("scratchpad", "session id")),
     # A detached run never wakes a claude-cloud session, so it waits in the foreground (#2593, #2611).
-    "cloud-foreground-wait": {"lead", "worker"},
-    "verifier-routes": {"lead"},
+    "cloud-foreground-wait": ({"lead", "worker"}, ("foreground", "detached run")),
+    "verifier-routes": ({"lead"}, ("references/verifier-routes.md",)),
+    # A verifier beats its wait ref often enough that a long run never reads as dead.
+    "verifier-beat": ({"verifier"}, ("half your longest wait",)),
+}
+# lead.md's numbered step each lead.md marker of a rule stands in, so a rule can't drift out of the step that acts on it
+STEPS = {
+    "claim-issue": {1},
+    "owner-question-card": {1},
+    "acceptance-two-lists": {2, 9},
+    "token-and-impl-lines": {3},
+    "run-notes": {3},
+    "acceptance-checks": {2, 6},
+    "shared-worktree": {7},
+    "brief-refusals": {7},
+    "tokens-spent": {8},
+    "land-only": {8},
+    "revert-first": {9},
+    "after-merge-to-kept-verifier": {9},
+    "epic-handoff-note": {9},
 }
 
 
@@ -137,47 +163,105 @@ def files() -> dict[str, str]:
     return {p.relative_to(SKILL).as_posix(): p.read_text() for p in sorted(SKILL.rglob("*.md"))}
 
 
-def reachable(role: str) -> list[str]:
-    """The text each role loads; the worker's twice, as a host reads it and as a cloud brief inlines it."""
-    text = files()
-    if role == "lead":
-        return [text["SKILL.md"] + text["lead.md"]]
-    if role == "verifier":
-        return [text["verifier.md"]]
+def driver():
     spec = importlib.util.spec_from_file_location("omnigent_agent_registry", DRIVER)
     assert spec and spec.loader
-    driver = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(driver)
-    inlined = driver.role_line(str(SKILL / "worker.md"), inline=True)
-    return [text["worker.md"], inlined]
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
-def ids(text: str) -> set[str]:
-    return {m[2] for m in MARKER.finditer(text)}
+def reachable(role: str) -> list[str]:
+    """Each text a role is launched with: the host's and the cloud's."""
+    text = files()
+    if role == "verifier":
+        return [text["verifier.md"]]
+    brief = driver().first_message(
+        True, role == "lead", None, "r.md", str(SKILL / f"{role}.md"), ""
+    )
+    if role == "lead":
+        return [text["SKILL.md"] + text["lead.md"], brief]
+    return [text["worker.md"], brief]
+
+
+def copies() -> list[tuple[str, int, str, str, str]]:
+    """(file, line, kind, id, the text the marker heads) for every marker."""
+    found = []
+    for name, text in files().items():
+        lines = text.splitlines()
+        for number, line in enumerate(lines, 1):
+            marks = list(MARKER.finditer(line))
+            if not marks:
+                continue
+            start = LEAD_IN.match(line)
+            assert start and all(m.start() < start.end() for m in marks), (
+                f"{name}:{number}: a marker mid-line"
+            )
+            # a marker alone on its line heads the next one
+            body = " ".join((line[start.end() :] or lines[number]).split())
+            found += [(name, number, m[1], m[2], body) for m in marks]
+    return found
 
 
 def test_each_rule_is_stated_once_and_every_copy_has_one() -> None:
-    canonical = [
-        (name, m[2]) for name, t in files().items() for m in MARKER.finditer(t) if m[1] == "rule"
-    ]
-    stated = [rid for _, rid in canonical]
+    stated = [rid for _, _, kind, rid, _ in copies() if kind == "rule"]
     assert sorted(rid for rid in set(stated) if stated.count(rid) > 1) == []
-    copies = {m[2] for t in files().values() for m in MARKER.finditer(t) if m[1] == "ref-rule"}
-    assert sorted(copies - set(stated)) == []
+    refs = {rid for _, _, kind, rid, _ in copies() if kind == "ref-rule"}
+    assert sorted(refs - set(stated)) == []
     assert (
         sorted(set(stated) ^ set(RULES)) == []
     )  # every marked rule is registered, every registered one marked
 
 
+def test_every_copy_holds_its_rule_s_words() -> None:
+    missing = [
+        (f"{name}:{number}", rid, word)
+        for name, number, _, rid, body in copies()
+        for word in RULES[rid][1]
+        if word not in body
+    ]
+    assert missing == []
+
+
 @pytest.mark.parametrize("rule", sorted(RULES))
 def test_a_rule_reaches_every_role_that_acts_on_it(rule: str) -> None:
-    for role in sorted(RULES[rule]):
+    for role in sorted(RULES[rule][0]):
         for text in reachable(role):
-            assert rule in ids(text), (rule, role)
+            assert rule in {m[2] for m in MARKER.finditer(text)}, (rule, role)
 
 
-def test_every_marker_heads_text() -> None:
-    for name, text in files().items():
-        for m in MARKER.finditer(text):
-            after = MARKER.sub("", text[m.end() :].split("\n\n", 1)[0]).strip()
-            assert len(after) > 20, (name, m[0])
+def test_a_cloud_lead_gets_what_a_host_lead_loads() -> None:
+    brief = reachable("lead")[1]
+    assert "<skill-file>" in brief and "## Triage" in brief and "## The cap" in brief
+
+
+def test_lead_rules_stand_in_their_step() -> None:
+    steps: dict[str, set[int]] = {}
+    step = 0
+    for line in files()["lead.md"].split("\n## ", 1)[0].splitlines():
+        if m := re.match(r"(\d+)\. \*\*", line):
+            step = int(m[1])
+        for mark in MARKER.finditer(line):
+            steps.setdefault(mark[2], set()).add(step)
+    assert {rid: steps.get(rid) for rid in STEPS} == STEPS
+
+
+def test_the_verifier_writes_criteria_before_it_reads_the_worker_s_evidence() -> None:
+    verifier = files()["verifier.md"]
+    criteria = verifier.index("<!-- rule: criteria-first -->")
+    assert (
+        criteria < verifier.index("## Method") < verifier.index("<!-- ref-rule: proof-log-head -->")
+    )
+
+
+def test_placement_keeps_its_order_and_a_lead_s_own_run_names_no_launch_dir() -> None:
+    skill = files()["SKILL.md"]
+    rule = skill[skill.index("## Where work runs") : skill.index("## Rules for every role")]
+    order = [
+        "1. A Claude cloud session",
+        "2. Else a host",
+        "3. A step that needs a particular machine",
+    ]
+    assert [rule.index(s) for s in order] == sorted(rule.index(s) for s in order)
+    own = next(body for _, _, _, rid, body in copies() if rid == "lead-own-run")
+    assert "launch-dir" not in own

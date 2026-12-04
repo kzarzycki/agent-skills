@@ -27,6 +27,14 @@ def test_the_queue_paragraphs_name_the_whole_rerun_as_a_gap_against_r5():
     assert "the same gap against R5" in paragraph(skill, "With `land.queue: mergify`")
 
 
+def test_lead_reads_a_red_at_once_instead_of_waiting_on_the_rerun():
+    lead = " ".join((SKILL / "lead.md").read_text().split())
+    step = lead[lead.index("a red is enqueued once more") :][:600]
+    assert "R5 rules out" in step and "only where its own CI calls `rerun-tests`" in step
+    assert not any(issue in step for issue in GAP)
+    assert "read the red's log at once" in step
+
+
 def test_no_line_reruns_the_failed_tests_alone():
     references = (f"references/{p.name}" for p in (SKILL / "references").glob("*.md"))
     for name in ("SKILL.md", "lead.md", "worker.md", "verifier.md", *references):

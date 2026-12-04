@@ -130,6 +130,35 @@ def _acceptance(text: str) -> list[str]:
     return re.findall(r"^### .+$", section, flags=re.MULTILINE)
 
 
+def _lead_steps() -> dict[int, str]:
+    """lead.md's numbered steps, by number, each up to the next step or paragraph heading."""
+    # the loop's steps only: the Cloud lead section below them numbers its own points
+    text = (LOOP / "lead.md").read_text().split("\n## ", 1)[0]
+    parts = re.split(r"^(\d+)\. \*\*", text, flags=re.MULTILINE)
+    return {
+        int(number): " ".join(body.split("\n\n")[0].split())
+        for number, body in zip(parts[1::2], parts[2::2], strict=True)
+    }
+
+
+def test_lead_splits_acceptance_into_before_and_after_merge_lists() -> None:
+    steps = _lead_steps()
+    assert "`### Before merge`" in steps[2] and "`### After merge`" in steps[2]
+    assert "flat `## Acceptance` list reads as all Before merge" in steps[2]
+    assert "runs the spec's Before merge list there" in steps[6]
+    assert "run only the spec's After merge list" in steps[9]
+    assert "`After merge: none`" in steps[9]
+    assert "owner's instance" not in steps[9]
+
+
+def test_the_loop_tables_name_both_acceptance_lists() -> None:
+    lines = (LOOP / "SKILL.md").read_text().splitlines()
+    proof = next(line for line in lines if line.startswith("| **Proof.**"))
+    spec = next(line for line in lines if line.startswith("| Spec |"))
+    for row in (proof, spec):
+        assert "Before merge" in row and "After merge" in row
+
+
 def test_no_loop_file_names_the_owners_instance() -> None:
     loop = LOOP
     assert [
