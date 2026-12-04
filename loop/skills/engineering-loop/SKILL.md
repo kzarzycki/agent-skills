@@ -33,7 +33,7 @@ The loop never names a project's tools. Each step reads a section of one of thes
 
 ### Settings
 
-The gatekeeper's policy is the `yaml` block under `## Policy` in `docs/agents/gatekeeper.md`, read only by the `gatekeeper` skill's `scripts/gatekeeper.py` (its policy.md has every key, default and migration). Its verbs (`check build|merge`, `record approval|verdict|checks`, `land [--wait]`, `report [--json]`) exit 0 allowed, 1 refused, 3 waiting; `scripts/approvals.py`, its former name, runs it with today's verbs (`approve`, `verdict`, `local-ci`), so every `approvals.py` command here works. This skill's `scripts/loop.py` runs `brief` (a verifier pass's brief) and `release` (drops the assignee the loop added).
+The gatekeeper's policy is the `yaml` block under `## Policy` in `docs/agents/gatekeeper.md`, read only by the `gatekeeper` skill's `scripts/gatekeeper.py` (its policy.md has every key, default and migration). Its verbs (`check build|merge`, `record approval|verdict|checks`, `land [--wait]`, `report [--json]`) exit 0 allowed, 1 refused, 3 waiting; `scripts/approvals.py`, its former name, runs it with today's verbs (`approve`, `verdict`, `local-ci`), so every `approvals.py` command here works. This skill's `scripts/loop.py` runs `brief` (a verifier pass's brief), `release` (drops the loop's assignee) and `stamp` (a host verifier's report lines).
 
 ## A check runs only if it can fail because of the change
 
