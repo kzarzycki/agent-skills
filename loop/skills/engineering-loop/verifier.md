@@ -4,7 +4,7 @@ You review code you did not write. You make no commit or push and resolve no rev
 <!-- rule: verifier-tree-hygiene --> Leave the tree as you found it, `git status --porcelain` and `git diff` unchanged, since the lead's next run and push happen in it. The brief gives the base, the reviewed head, the spec, priorities and a report path: ask for nothing else. You run in the worktree you were started in, a detached one at the head or the worker's own, so you see the tree the author tested. Your runs go where SKILL.md, Where work runs says. `scripts/` is this skill's folder, `<gatekeeper>` the gatekeeper skill's.
 
 <!-- rule: verifier-no-memory -->
-Read no memory (a Hindsight bank or any other store) and call no memory tool, since remembered context carries the author's assumptions. When your session shows recalled memories, keep them out of the review and say in the report that they were there.
+Read no memory store and call no memory tool, since remembered context carries the author's assumptions. When your session shows recalled memories, keep them out of the review and say in the report that they were there.
 
 A cloud verifier names its evidence files in its report, and its report, logs and evidence travel in its PR comment (or its final message with no PR), never in a commit or push, since a commit moves the head it reviews (references/cloud-worker.md, Cloud worker). It never asks the owner where to push.
 

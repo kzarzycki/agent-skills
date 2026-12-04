@@ -3856,29 +3856,6 @@ def test_children_of_one_lead_share_one_heavy_lock_and_another_lead_s_get_their_
 
 
 @pytest.mark.needs_tool("perl")
-def test_worker_md_s_heavy_lock_command_waits_for_the_lock_and_passes_the_exit_through(
-    tmp_path: Path,
-) -> None:
-    import fcntl
-
-    text = (
-        Path(__file__).resolve().parents[2] / "loop/skills/engineering-loop/worker.md"
-    ).read_text()
-    command = re.search(
-        r"`(perl -MFcntl=:flock .*?)\s+<path> uv run <gatekeeper>/scripts/approvals\.py heavy\s+mise run test:changed`",
-        text,
-        re.DOTALL,
-    )
-    assert command, "worker.md's gate step names the lock command"
-    lock = tmp_path / "heavy.lock"
-    argv = ["sh", "-c", command.group(1) + ' "$0" sh -c "exit 7"', str(lock)]
-    with lock.open("a") as held:
-        fcntl.flock(held, fcntl.LOCK_EX)
-        with pytest.raises(subprocess.TimeoutExpired):
-            subprocess.run(argv, timeout=1, check=False)
-    assert subprocess.run(argv, timeout=10, check=False).returncode == 7
-
-
 def test_a_top_level_start_has_no_parent_and_the_lead_preamble(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -15564,7 +15541,7 @@ def test_role_name_resolves_to_the_pack_role_file_with_no_file_in_the_launch_dir
         found.is_file() and found.name == f"{role}.md" and found.parent.name == "engineering-loop"
     )
     assert omnigent_agent.main(["brief", "do X", "r.md", "--cloud", "--role", role]) == 0
-    assert f"<role-file>\n{found.read_text().rstrip()}" in capsys.readouterr().out
+    assert f"<role-file>\n{omnigent_agent.bare(found.read_text())}" in capsys.readouterr().out
     # a path, or a name that is no role, is left as given
     assert omnigent_agent.resolve_role("x/verifier.md") == "x/verifier.md"
     assert omnigent_agent.resolve_role("other") == "other"

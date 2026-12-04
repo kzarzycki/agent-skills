@@ -14432,9 +14432,20 @@ def heavy_slot(
         if beat:
             beat()
 
+    # A host child's brief opens LOOP_HEAVY_LOCK=<path>, one lock per lead, so the lead's parallel workers run one heavy
+    # step at a time: taken before the slot, and dropped from the environment so a nested heavy step can't wait on it.
+    lead = None
+    if lock := os.environ.pop("LOOP_HEAVY_LOCK", ""):
+        Path(lock).parent.mkdir(parents=True, exist_ok=True)
+        lead = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+        fcntl.flock(lead, fcntl.LOCK_EX)
     token = SLOT_SAY.set(say_reason)
     try:
         fd, path = take_slot(say, land)
+    except BaseException:
+        if lead is not None:
+            os.close(lead)
+        raise
     finally:
         SLOT_SAY.reset(token)
     try:
@@ -14442,6 +14453,8 @@ def heavy_slot(
     finally:
         if fd is not None:
             os.close(fd)
+        if lead is not None:
+            os.close(lead)
 
 
 def local_ci_dir() -> Path:

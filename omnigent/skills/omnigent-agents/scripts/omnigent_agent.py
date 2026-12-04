@@ -1788,7 +1788,19 @@ def resolve_role(role: str) -> str:
     )
 
 
-def role_line(role: str | None, inline: bool) -> str:
+# engineering-loop's rule markers (tests/test_loop_rule_registry.py reads them on disk): a brief needs none of them
+RULE_MARKER = re.compile(
+    r"^[ \t]*<!-- (?:rule|ref-rule): [a-z0-9-]+ -->[ \t]*\n|<!-- (?:rule|ref-rule): [a-z0-9-]+ --> ?",
+    re.MULTILINE,
+)
+
+
+def bare(text: str) -> str:
+    """``text`` without its rule markers, as a brief inlines it."""
+    return RULE_MARKER.sub("", text).rstrip()
+
+
+def role_line(role: str | None, inline: bool, cloud: bool = False) -> str:
     """The preamble's role sentence. A cloud VM or another host has none of this host's files, so
     when ``inline`` is true the brief carries the role file's text; otherwise a local child reads
     the file at its path."""
@@ -1801,7 +1813,11 @@ def role_line(role: str | None, inline: bool) -> str:
     if not inline:
         also = f" and {skill}" if skill else ""
         return f"Your role file is {role}; read it{also} first.\n"
-    shared = f"<skill-file>\n{skill.read_text().rstrip()}\n</skill-file>\n" if skill else ""
+    shared = f"<skill-file>\n{bare(skill.read_text())}\n</skill-file>\n" if skill else ""
+    # a cloud lead's own rules (the bridge's session tools, the VM's limits), which a host lead never loads
+    venue = Path(role).with_name("cloud-lead.md") if skill and cloud else None
+    if venue and venue.is_file():
+        shared += f"<role-file>\n{bare(venue.read_text())}\n</role-file>\n"
     what = (
         "Your role file and the skill file it is half of follow"
         if skill
@@ -1810,7 +1826,7 @@ def role_line(role: str | None, inline: bool) -> str:
     return (
         f"{what}, since this VM may hold no copy: the other files named may not be in this checkout; where they"
         " are not, work from what this brief states.\n"
-        f"{shared}<role-file>\n{Path(role).read_text().rstrip()}\n</role-file>\n"
+        f"{shared}<role-file>\n{bare(Path(role).read_text())}\n</role-file>\n"
     )
 
 
@@ -1834,7 +1850,9 @@ def first_message(
         preamble = preamble.removesuffix("\n") + HOST_RUN_NOTE + "\n"
     role_inline = cloud if inline_role is None else inline_role
     return (
-        preamble.format(report=report, pr=pr, unposted=UNPOSTED, role=role_line(role, role_inline))
+        preamble.format(
+            report=report, pr=pr, unposted=UNPOSTED, role=role_line(role, role_inline, cloud)
+        )
         + brief
     )
 

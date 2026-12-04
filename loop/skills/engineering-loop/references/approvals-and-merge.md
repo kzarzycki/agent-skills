@@ -141,8 +141,7 @@ it never covers code the approver did not see; it carries to a head that only ta
 anyone with triage rights can add a label, so `approved:merge` there is no go. On a change whose level asks no go
 `approved:merge` means nothing. On a PR into a feature branch (any base but the default
 branch) the label added after the head's push is a go too, when an approver added it (the label event's actor):
-once the gate is green and a satisfied verdict from the
-verifier's top model covers the head, an approver adds `approved:merge`. So dependent work can go on landing behind a
+once a satisfied verdict covers the head, an approver adds `approved:merge`. So dependent work can go on landing behind a
 high-risk change. The branch's own
 merge to the default branch is high risk while any PR merged into the branch carries
 `risk:high`: the stream gets one go, as a whole, an approver's. When the gate rates a change `high` or `critical`, it adds `risk:high` to the PR, except

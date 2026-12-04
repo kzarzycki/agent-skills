@@ -172,16 +172,40 @@ def driver():
 
 
 def reachable(role: str) -> list[str]:
-    """Each text a role is launched with: the host's and the cloud's."""
+    """Each set of files a role loads: a host lead SKILL.md and lead.md, a cloud lead cloud-lead.md too (its brief
+    inlines all three, test_a_brief_inlines_each_file_a_role_loads), a verifier verifier.md, a worker worker.md."""
     text = files()
     if role == "verifier":
         return [text["verifier.md"]]
-    brief = driver().first_message(
-        True, role == "lead", None, "r.md", str(SKILL / f"{role}.md"), ""
-    )
     if role == "lead":
-        return [text["SKILL.md"] + text["lead.md"], brief]
-    return [text["worker.md"], brief]
+        return [
+            text["SKILL.md"] + text["lead.md"],
+            text["SKILL.md"] + text["cloud-lead.md"] + text["lead.md"],
+        ]
+    return [text["worker.md"]]
+
+
+@pytest.mark.parametrize(
+    ("role", "cloud", "loads"),
+    [
+        ("lead", True, ("SKILL.md", "cloud-lead.md", "lead.md")),
+        ("lead", False, ("SKILL.md", "lead.md")),
+        ("worker", True, ("worker.md",)),
+    ],
+)
+def test_a_brief_inlines_each_file_a_role_loads(
+    role: str, cloud: bool, loads: tuple[str, ...]
+) -> None:
+    """What a cloud or far-host child gets in its first message: each file it loads, markers stripped, and no other."""
+    oa = driver()
+    brief = oa.first_message(
+        cloud, role == "lead", None, "r.md", str(SKILL / f"{role}.md"), "", inline_role=True
+    )
+    for name in loads:
+        assert oa.bare(files()[name]) in brief, name
+    assert not MARKER.search(brief)
+    if not cloud:
+        assert "# Cloud lead" not in brief
 
 
 def copies() -> list[tuple[str, int, str, str, str]]:
@@ -228,11 +252,6 @@ def test_a_rule_reaches_every_role_that_acts_on_it(rule: str) -> None:
     for role in sorted(RULES[rule][0]):
         for text in reachable(role):
             assert rule in {m[2] for m in MARKER.finditer(text)}, (rule, role)
-
-
-def test_a_cloud_lead_gets_what_a_host_lead_loads() -> None:
-    brief = reachable("lead")[1]
-    assert "<skill-file>" in brief and "## Triage" in brief and "## The cap" in brief
 
 
 def test_lead_rules_stand_in_their_step() -> None:
