@@ -7,8 +7,9 @@ run it.
 
 ## Commands
 
-- `mise run eval-loop --old <ref> --new <ref> --cases <set> [--seeds N] [--run-id ID]`: provision, run, collect,
-  score and write the scorecard. A `<ref>` is any git ref of this repo (a tag such as
+- `mise run eval-loop --old <ref> --new <ref> --cases <set> [--seeds N] [--run-id ID] [--parallel N]`: provision,
+  run, collect, score and write the scorecard. `--parallel` caps the cases run at once (both arms of a case always
+  run side by side), since every arm runs a lead and its verifiers on this host. A `<ref>` is any git ref of this repo (a tag such as
   `engineering-v0.37.0-alpha.1`). A `<set>` is a name under `sets/`, a set file's path, a case file's path or a
   folder of case files.
 - `mise run eval-loop-teardown --run-id ID`: deletes the run's mirrors. Without the `delete_repo` scope on the gh

@@ -33,6 +33,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import yaml
@@ -1066,23 +1067,33 @@ def run(a: argparse.Namespace, cfg: dict) -> int:
                     }
                 )
         save(rundir / "run.json", meta)
-        threads = [
-            threading.Thread(target=run_arm, args=(cfg, case, arm, a.provision_only))
-            for case, arm in batch
-        ]
-        for t in threads:
-            t.start()
-            time.sleep(5)  # the order the pairing chose, a few seconds apart
-        for t in threads:
-            t.join()
         if a.provision_only:
-            return 0
-        for _, arm in batch:
-            try:
-                collect(cfg, arm)
-            except Fail as e:
-                log(f"{arm['key']}: collect failed: {str(e)[:300]}")
-            reap(arm)
+            for case, arm in batch:
+                run_arm(cfg, case, arm, True)
+            continue
+
+        def one_case(pairs: list[tuple[dict, dict]]) -> None:
+            """Both arms of one case side by side, the order the pairing chose a few seconds apart; then collect
+            and reap them, so their sessions end before the next case starts."""
+            threads = [threading.Thread(target=run_arm, args=(cfg, c, arm)) for c, arm in pairs]
+            for t in threads:
+                t.start()
+                time.sleep(5)
+            for t in threads:
+                t.join()
+            for _, arm in pairs:
+                try:
+                    collect(cfg, arm)
+                except Fail as e:
+                    log(f"{arm['key']}: collect failed: {str(e)[:300]}")
+                reap(arm)
+
+        # ponytail: --parallel caps cases at once (each runs both arms); a seed's cases all finish before the next
+        with ThreadPoolExecutor(max_workers=a.parallel or len(cases)) as pool:
+            by_case = [[(c, arm) for c, arm in batch if c["id"] == case["id"]] for case in cases]
+            list(pool.map(one_case, by_case))
+    if a.provision_only:
+        return 0
     return score_run(cfg, run_id, judge_on=not a.no_judge)
 
 
@@ -1165,6 +1176,9 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--run-id")
     r.add_argument("--arms", default="old,new")
     r.add_argument("--no-judge", action="store_true")
+    r.add_argument(
+        "--parallel", type=int, default=0, help="cases at once, each with both arms (default: all)"
+    )
     r.add_argument(
         "--provision-only",
         action="store_true",
