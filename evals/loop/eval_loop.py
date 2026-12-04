@@ -393,8 +393,12 @@ def pack_script(ws: Path, skill: str, script: str) -> Path:
 
 def start_lead(cfg: dict, arm: dict, armdir: Path) -> str:
     ws = Path(arm["workspace"])
-    brief = armdir / "brief.md"
+    # the brief and the report sit in the lead's workspace, where start wants them (tmp/loop/, the loop's scratch)
+    (ws / "tmp" / "loop").mkdir(parents=True, exist_ok=True)
+    brief = ws / "tmp" / "loop" / "eval-brief.md"
     brief.write_text(BRIEF.format(**arm))
+    shutil.copy(brief, armdir / "brief.md")
+    arm["report"] = str(ws / "tmp" / "loop" / "eval-report.md")
     lead = cfg["lead"]
     cmd = [
         "python3",
@@ -403,7 +407,7 @@ def start_lead(cfg: dict, arm: dict, armdir: Path) -> str:
         lead["agent"],
         f"eval {arm['run_id']} {arm['case']} {arm['arm']} s{arm['seed']}",
         str(brief),
-        str(armdir / "report.md"),
+        arm["report"],
         "--top-level",
         "--role",
         "lead",
@@ -457,7 +461,7 @@ def owner_stand_in(oa, og, arm: dict, sid: str, state: dict) -> str | None:
         return None
     if str(info.get("status")) in ("running", "busy", "working", "in_progress"):
         return None
-    report = Path(arm["armdir"]) / "report.md"
+    report = Path(arm["report"])
     if (
         report.exists()
         and report.stat().st_mtime > state["started"]
