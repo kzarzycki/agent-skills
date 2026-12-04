@@ -1815,7 +1815,7 @@ def role_line(role: str | None, inline: bool, cloud: bool = False) -> str:
         return f"Your role file is {role}; read it{also} first.\n"
     shared = f"<skill-file>\n{bare(skill.read_text())}\n</skill-file>\n" if skill else ""
     # a cloud lead's own rules (the bridge's session tools, the VM's limits), which a host lead never loads
-    venue = Path(role).with_name("cloud-lead.md") if skill and cloud else None
+    venue = Path(role).with_name(f"cloud-{Path(role).name}") if skill and cloud else None
     if venue and venue.is_file():
         shared += f"<role-file>\n{bare(venue.read_text())}\n</role-file>\n"
     what = (
