@@ -277,7 +277,7 @@ def walk_dicts(x: object):
 
 
 def provision(cfg: dict, case: dict, arm: dict, armdir: Path) -> dict:
-    owner, name = cfg["owner"], arm["mirror"]
+    owner, name = arm["mirror"].split("/")
     url = f"https://github.com/{owner}/{name}.git"
     src = source(cfg, case["repo"])
     sh(
@@ -301,8 +301,19 @@ def provision(cfg: dict, case: dict, arm: dict, armdir: Path) -> dict:
             f"{name}: the pack resolved off the arm's commit {arm['sha'][:12]}: " + "; ".join(wrong)
         )
     sh(["git", "add", "-A"], cwd=ws)
-    sh(["git", "commit", "-q", "-m", f"eval: pin the engineering pack at {arm['ref']}"], cwd=ws)
-    sh(["git", "push", "-q", "origin", "HEAD:main"], cwd=ws)
+    # the harness's setup commit, not the loop's work: the project's hooks judge the loop's commits only
+    sh(
+        [
+            "git",
+            "commit",
+            "-q",
+            "--no-verify",
+            "-m",
+            f"eval: pin the engineering pack at {arm['ref']}",
+        ],
+        cwd=ws,
+    )
+    sh(["git", "push", "-q", "--no-verify", "origin", "HEAD:main"], cwd=ws)
     pinned = sh(["git", "rev-parse", "HEAD"], cwd=ws).stdout.strip()
     sh(["gh", "label", "clone", case["repo"], "-R", f"{owner}/{name}", "--force"], check=False)
     issue = case["issue"]
@@ -492,12 +503,26 @@ def burn(og, sid: str, state: dict, cfg: dict) -> bool:
     return since >= cfg["limits"]["burn_usd"] * cfg["limits"]["burn_stop_fraction"]
 
 
-def run_arm(cfg: dict, case: dict, arm: dict) -> dict:
+def run_arm(cfg: dict, case: dict, arm: dict, provision_only: bool = False) -> dict:
     armdir = Path(arm["armdir"])
     armdir.mkdir(parents=True, exist_ok=True)
     state = {"owner_answers": 0, "spend": [], "started": time.time()}
+    done = json.loads((armdir / "arm.json").read_text()) if (armdir / "arm.json").exists() else {}
     try:
-        arm.update(provision(cfg, case, arm, armdir))
+        if done.get(
+            "issue"
+        ):  # provisioned by an earlier call of this run (--provision-only): reuse it
+            arm.update(
+                {k: done[k] for k in ("mirror", "url", "pinned", "issue_url", "issue", "workspace")}
+            )
+        else:
+            arm.update(provision(cfg, case, arm, armdir))
+        if provision_only:
+            save(armdir / "arm.json", arm)
+            log(
+                f"{arm['key']}: provisioned {arm['url']} at {arm['pinned'][:12]}; no lead (--provision-only)"
+            )
+            return arm
         save(armdir / "arm.json", arm)
         log(
             f"{arm['key']}: mirror {arm['mirror']} pinned at {arm['ref']}, issue {arm['issue_url']}"
@@ -899,7 +924,6 @@ def run(a: argparse.Namespace, cfg: dict) -> int:
                     "mirror": f"{cfg['owner']}/{mirror_name(cfg, case, arm_name, run_id, seed)}",
                     "started_at": time.time(),
                 }
-                arm["mirror"] = arm["mirror"].split("/")[1]
                 batch.append((case, arm))
                 meta["arms"].append(
                     {
@@ -909,12 +933,17 @@ def run(a: argparse.Namespace, cfg: dict) -> int:
                     }
                 )
         save(rundir / "run.json", meta)
-        threads = [threading.Thread(target=run_arm, args=(cfg, case, arm)) for case, arm in batch]
+        threads = [
+            threading.Thread(target=run_arm, args=(cfg, case, arm, a.provision_only))
+            for case, arm in batch
+        ]
         for t in threads:
             t.start()
             time.sleep(5)  # the order the pairing chose, a few seconds apart
         for t in threads:
             t.join()
+        if a.provision_only:
+            return 0
         for _, arm in batch:
             try:
                 collect(cfg, arm)
@@ -1003,6 +1032,11 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--run-id")
     r.add_argument("--arms", default="old,new")
     r.add_argument("--no-judge", action="store_true")
+    r.add_argument(
+        "--provision-only",
+        action="store_true",
+        help="make the mirrors and stop; a later run reuses them",
+    )
     c = sub.add_parser("case-add")
     c.add_argument("--repo", required=True)
     c.add_argument("--issue", type=int, required=True)
