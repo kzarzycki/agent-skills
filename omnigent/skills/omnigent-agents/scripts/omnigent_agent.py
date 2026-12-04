@@ -1788,7 +1788,7 @@ def resolve_role(role: str) -> str:
     )
 
 
-def role_line(role: str | None, inline: bool, cloud: bool = False) -> str:
+def role_line(role: str | None, inline: bool) -> str:
     """The preamble's role sentence. A cloud VM or another host has none of this host's files, so
     when ``inline`` is true the brief carries the role file's text; otherwise a local child reads
     the file at its path."""
@@ -1802,10 +1802,6 @@ def role_line(role: str | None, inline: bool, cloud: bool = False) -> str:
         also = f" and {skill}" if skill else ""
         return f"Your role file is {role}; read it{also} first.\n"
     shared = f"<skill-file>\n{skill.read_text().rstrip()}\n</skill-file>\n" if skill else ""
-    # a cloud lead's own rules (the bridge's session tools, the VM's limits), which a host lead never reads
-    venue = Path(role).with_name("cloud-lead.md") if skill and cloud else None
-    if venue and venue.is_file():
-        shared += f"<role-file>\n{venue.read_text().rstrip()}\n</role-file>\n"
     what = (
         "Your role file and the skill file it is half of follow"
         if skill
@@ -1838,9 +1834,7 @@ def first_message(
         preamble = preamble.removesuffix("\n") + HOST_RUN_NOTE + "\n"
     role_inline = cloud if inline_role is None else inline_role
     return (
-        preamble.format(
-            report=report, pr=pr, unposted=UNPOSTED, role=role_line(role, role_inline, cloud)
-        )
+        preamble.format(report=report, pr=pr, unposted=UNPOSTED, role=role_line(role, role_inline))
         + brief
     )
 
