@@ -57,8 +57,26 @@ def release(number: int) -> int:
 
 STAMPED = re.compile(r"(Verifier|Head|VERDICT|SATISFIED):")
 NOT_RUN = re.compile(r"Not run:(?!\s*none\.?\s*$)", re.IGNORECASE)
-# a closing line `verdict` reads only after `Head:` (Scope:, Rerun:) or beside it: the block stamp's lines open
-CLOSING = re.compile(r"(Risk|Scope|Logic change|Rerun|Not run|Out of scope):")
+# a line of the closing block stamp's lines open: one `verdict` reads only after `Head:` (Scope:, Rerun:), one it reads
+# anywhere (Risk:, Logic change:, Not run:, Accepted on evidence:), or one verifier.md places beside them (Out of scope:,
+# After merge: and its list); any case, since gatekeeper reads `Not run:` in any case and a stray case only widens the block
+CLOSING = re.compile(
+    "|".join(
+        re.escape(key)
+        for key in (
+            "Risk:",
+            "Scope:",
+            f"{gatekeeper.LOGIC}:",
+            f"{gatekeeper.RERUN_LINE}:",
+            "Not run:",
+            "Out of scope:",
+            "After merge:",
+            gatekeeper.ACCEPTED,
+        )
+    ),
+    re.IGNORECASE,
+)
+LISTED = re.compile(r"(?:[-*+]|\d+[.)])[ \t]")
 
 
 def stamp(
@@ -68,8 +86,9 @@ def stamp(
     `Verifier: <signature>, pass <n>` atop it (orchestrating-agents' `omnigent_agent.py signature` unless `signature`
     names one), and `Head:` (this checkout's HEAD), `VERDICT:` (the finding headings, counted as `verdict` counts them)
     and `SATISFIED:` (yes exactly with no blocker, no major and no `Not run:` line) before the run of closing lines
-    (CLOSING, blank lines between them) that holds its last `Risk:` line, so a `Scope:` or `Rerun:` the verifier wrote
-    above `Risk:` still follows `Head:`, where `verdict` reads it; with no `Risk:` line, at its end. Then check it as
+    (CLOSING, with blank lines and an `After merge:` list between them) that holds its last `Risk:` line, so a
+    `Scope:` or `Rerun:` the verifier wrote above `Risk:` still follows `Head:`, where `verdict` reads it; with
+    no `Risk:` line, at its end. Then check it as
     `verdict` reads it (gatekeeper.py report), which refuses what is left to fix. Refuses, writing nothing, a pass
     below 1, a report it can't read, a directory outside a git checkout and a signature it can't find."""
     if number < 1:
@@ -122,9 +141,12 @@ def stamp(
     if risk is None:
         kept += ["", *closing]
     else:
-        while risk and (CLOSING.match(kept[risk - 1].strip()) or not kept[risk - 1].strip()):
+        while risk and (
+            CLOSING.match(above := kept[risk - 1].strip()) or LISTED.match(above) or not above
+        ):
             risk -= 1
-        while not kept[risk].strip():  # the block starts at its first closing line, after any blank
+        # the block starts at its first closing line, after any blank or a finding's list the walk passed
+        while not CLOSING.match(kept[risk].strip()):
             risk += 1
         kept[risk:risk] = closing
     family = f"{signature}, same-family" if same_family else signature

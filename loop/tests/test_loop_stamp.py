@@ -146,6 +146,26 @@ def test_a_scope_or_rerun_written_above_risk_still_follows_head(tmp_path: Path) 
     assert (facts["scope"], facts["rerun"], facts["head"]) == ("full", HEAD, HEAD)
 
 
+@pytest.mark.parametrize(
+    "between",
+    [
+        "After merge: none\n",
+        "Accepted on evidence: Manual: the page loads — proof.log\n",
+        "not run: none\n",
+        "After merge:\n- the nightly runs green\n\n",
+    ],
+)
+def test_a_line_verifier_md_allows_between_scope_and_risk_keeps_scope_after_head(
+    between: str, tmp_path: Path
+) -> None:
+    report = tmp_path / "report.md"
+    report.write_text(BODY.format(closing=f"Scope: full\n{between}").removesuffix("Scope: full\n"))
+    assert loop.stamp(report, 1, "x/y/z") == 0
+    lines = report.read_text().splitlines()
+    assert lines[lines.index(f"Head: {HEAD}") + 3] == "Scope: full"
+    assert loop.gatekeeper.report_facts(report)["scope"] == "full"
+
+
 def test_a_restamp_changes_nothing(tmp_path: Path) -> None:
     code, first = stamped(tmp_path)
     assert loop.stamp(tmp_path / "report.md", 1, "codex/terra-6.1/med") == code == 0
