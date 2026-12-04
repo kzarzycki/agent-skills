@@ -77,6 +77,25 @@ def test_the_pin_clears_what_the_pack_deployed_and_keeps_the_rest(tmp_path):
     assert got == {"model": "x", "hooks": {"PreToolUse": [own_hook]}}
 
 
+def test_owner_stand_in_ends_a_failed_session_instead_of_waiting_for_wall_cap():
+    class FakeOG:
+        def __init__(self, status: str, items: list[dict]):
+            self._status, self._items = status, items
+
+        def info(self, sid: str) -> dict:
+            return {"status": self._status, "pending_elicitations": []}
+
+        def items(self, sid: str) -> list[dict]:
+            return self._items
+
+    arm = {"key": "c/old/s1", "issue": 1, "mirror": "o/r"}
+    state = {"owner_answers": 0}
+    assert eval_loop.owner_stand_in(None, FakeOG("failed", []), arm, "s", state) == "failed"
+    done = [{"type": "message", "role": "assistant", "id": "1", "content": "ok\nDONE"}]
+    assert eval_loop.owner_stand_in(None, FakeOG("failed", done), arm, "s", state) == "done"
+    assert eval_loop.owner_stand_in(None, FakeOG("idle", []), arm, "s", state) is None
+
+
 @pytest.mark.parametrize("codes", [(1, 0), (1, 1)])
 def test_pincheck_retries_once_and_refuses_a_persistent_failure(tmp_path, monkeypatch, codes):
     cfg = {"runs_dir": tmp_path}

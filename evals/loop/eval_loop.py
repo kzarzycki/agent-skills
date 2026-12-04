@@ -683,7 +683,11 @@ def owner_stand_in(oa, og, arm: dict, sid: str, state: dict) -> str | None:
         state["owner_answers"] += 1
         log(f"{arm['key']}: answered USER NEEDED on the issue")
         return None
-    return {"DONE": "done", "PARKED": "parked"}.get(ending)
+    if ending in ("DONE", "PARKED"):
+        return {"DONE": "done", "PARKED": "parked"}[ending]
+    if str(info.get("status")) in ("failed", "error", "errored"):
+        return "failed"
+    return None
 
 
 def burn(og, sid: str, state: dict, cfg: dict) -> bool:
