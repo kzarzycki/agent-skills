@@ -235,6 +235,62 @@ def test_a_script_installed_outside_the_checkout_has_nothing_to_compare(
     assert approvals.base_drift("main") == []
 
 
+def ignored_install(judging: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> str:
+    """The running script in a gitignored install inside the checkout that origin's main has no file at, as a consumer
+    repo's agent-sync writes `.agents/skills`."""
+    work = judging["work"]
+    (work / ".gitignore").write_text(".agents/skills/\n")
+    git_in(work, "add", ".gitignore")
+    git_in(work, "commit", "-qm", "ignore the install")
+    git_in(work, "push", "-q", "origin", "HEAD:refs/heads/main")
+    git_in(work, "fetch", "-q", "origin")
+    name = ".agents/skills/gatekeeper/scripts/approvals.py"
+    (work / name).parent.mkdir(parents=True)
+    (work / name).write_text((work / "scripts" / "approvals.py").read_text())
+    running_at(monkeypatch, work / name)
+    return name
+
+
+def test_a_script_the_checkout_ignores_and_the_base_lacks_has_nothing_to_compare(
+    judging: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ignored_install(judging, monkeypatch)
+    assert approvals.base_drift("main") == []
+
+
+def test_a_land_from_a_gitignored_install_merges(
+    judging: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    judging["open"](7, {"7.txt": "7\n"})
+    ignored_install(judging, monkeypatch)
+    code, lines = judging["land"]("7")
+    assert code == 0, lines
+    assert judging["merged"]() == ["7"]
+
+
+def test_an_ignored_path_a_pr_commits_is_still_compared(
+    judging: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`git add -f` tracks a file under an ignore rule: a PR's own copy there judges nothing."""
+    name = ignored_install(judging, monkeypatch)
+    git_in(judging["work"], "add", "-f", name)
+    git_in(judging["work"], "commit", "-qm", "a PR's own copy")
+    assert approvals.base_drift("main") == [name]
+
+
+def test_a_script_the_base_tracks_is_compared_though_the_checkout_now_ignores_it(
+    judging: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A PR that untracks the base's script and ignores it still runs its own copy, so that copy is compared."""
+    work = judging["work"]
+    (work / ".gitignore").write_text("scripts/\n")
+    git_in(work, "rm", "-q", "--cached", "scripts/approvals.py")
+    git_in(work, "add", ".gitignore")
+    git_in(work, "commit", "-qm", "untrack and ignore the script")
+    edit(work, "scripts/approvals.py")
+    assert approvals.base_drift("main") == ["scripts/approvals.py"]
+
+
 def test_check_merge_stops_when_it_cannot_fetch_the_base_naming_the_ref(
     judging: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
