@@ -1796,7 +1796,7 @@ def role_line(role: str | None, inline: bool) -> str:
         return ""
     # A lead's role file is the lead half of engineering-loop's SKILL.md, which states the rules every role shares
     # (triage, the cap, the check rule): a lead gets both, so a cloud lead loads what a host lead loads.
-    skill = Path(role).with_name("SKILL.md") if Path(role).name == "lead.md" else None
+    skill = Path(role).with_name("SKILL.md") if Path(role).stem == "lead" else None
     skill = skill if skill and skill.is_file() else None
     if not inline:
         also = f" and {skill}" if skill else ""
@@ -1870,7 +1870,7 @@ def pack_line(brief: str) -> str:
         f' `git clone -q --depth 1 --branch {ref} {PACK_URL} "$HOME/pack"`, each skill\'s from its folder there'
         " (`$HOME/pack/<plugin>/skills/<skill>/scripts/`), never from the checkout's vendored `.agents/skills` or"
         " `.claude/skills` copy, whose pin may be releases old. In a checkout of the pack's own repo, run its"
-        " plugin folders at the checkout instead. A file a role file cites (`SKILL.md`, `verifier.md`,"
+        " plugin folders at the checkout instead. A file a role file cites (`SKILL.md`, another role file,"
         " `references/<name>.md`) is engineering-loop's: read it under `$HOME/pack/loop/skills/engineering-loop/`, or in"
         " the pack's own repo under `loop/skills/engineering-loop/`.\n"
     )

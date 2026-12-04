@@ -28,7 +28,7 @@ def test_a_cloud_brief_clones_the_latest_release_by_default() -> None:
     )  # no tag written in: resolved when it runs
     assert "never from the checkout's vendored `.agents/skills`" in text
     # a role file inlined into the brief cites engineering-loop's other files, which the checkout may not hold
-    assert "(`SKILL.md`, `verifier.md`, `references/<name>.md`)" in text
+    assert "(`SKILL.md`, another role file, `references/<name>.md`)" in text
     assert "under `$HOME/pack/loop/skills/engineering-loop/`" in text
     assert (
         "{{" not in text and "}}" not in text
