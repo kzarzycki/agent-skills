@@ -3855,7 +3855,6 @@ def test_children_of_one_lead_share_one_heavy_lock_and_another_lead_s_get_their_
     assert lock_line("w5") == first
 
 
-@pytest.mark.needs_tool("perl")
 def test_a_top_level_start_has_no_parent_and_the_lead_preamble(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
