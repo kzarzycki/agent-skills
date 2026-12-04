@@ -36,9 +36,10 @@ the files it reads, and its pass is then reused on any tree with the same inputs
 gives every step `paths` that leave `docs/**` out, and a change to `paths` is high risk, since a wrong glob passes a
 step that never ran on what it reads. A project whose check reads environment variables (a tier, a scope) names them in
 gatekeeper.md's `local_ci_env`, cleared for the run so a host's own setting never changes what a pass proves; the tier
-the merge needs goes in front of the command in `gate`. How a pass is keyed, published, reused and pruned, the
-step kinds (`any`, `host`, `linux`, `on_demand`), the slot each step holds, the detached run and `local-ci --status
-<head>`, and what is refused: the gatekeeper skill's verbs.md, `check build`, `check merge`, `land` and the other verbs.
+the merge needs goes in front of the command in `gate`. The step kinds (`any`, `host`, `linux`, `on_demand`)
+and `paths`: the gatekeeper skill's policy.md, `gate_steps`. How a pass is keyed, published, reused and pruned, the
+slot each step holds, the detached run and `local-ci --status <head>`, and what is refused: the gatekeeper skill's
+verbs.md, `check build`, `check merge`, `land` and the other verbs.
 
 **Acceptance checks.** Each scriptable Before merge line of a spec becomes a check committed in
 its PR, so a later change that breaks the example fails a run rather than a reader's memory.
