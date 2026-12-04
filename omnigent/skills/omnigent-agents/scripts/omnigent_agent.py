@@ -196,10 +196,9 @@ command or a heavy-slot wait) is stuck: ``status`` and ``watch`` report it once 
 ``reap --force`` stops its turn and archives it, printing its workspace to check with ``git status`` (a dead mutation run can
 leave its patch applied); a running session with recent activity stays kept.
 
-``claude-cloud-run`` runs one shell command in a Claude cloud session on the checkout's HEAD and exits with
+``claude-cloud-run`` runs one shell command in a cloud session on the checkout's HEAD and exits with
 the command's code from its report's ``EXIT:`` line; it refuses tracked changes and an unpushed HEAD
-before any session exists, runs on ``--model`` (default: agents.yml's ``helper`` model, else the harness default,
-which a server with ``blocked_models`` refuses), reuses ``claude-cloud-run-<branch>`` beside the worktree it serves as its launch dir,
+before any session exists, reuses ``claude-cloud-run-<branch>`` beside its worktree as its launch dir,
 or, on a host that runs no cloud session, starts on the host and launch dir of the project's newest cloud
 session elsewhere (``cloud_placement``, read from the server), and exits ``CLOUD_RUN_FAILED`` (125) with the host fallback when the cloud route fails.
 
