@@ -203,7 +203,9 @@ def test_carry_text_says_a_clean_base_merge_or_rebase_carries_with_no_setting_29
     for text in (policy, skill):
         assert "carry_over_main" not in text
     cap = skill.split("## The cap", 1)[1].split("## ", 1)[0]
-    assert "opt-in" not in cap and "opts in" not in cap  # the carry itself: the registry's carried-verdict
+    assert (
+        "opt-in" not in cap and "opts in" not in cap
+    )  # the carry itself: the registry's carried-verdict
 
 
 def test_flake_text_names_only_the_failed_tests_the_change_did_not_select_again_2966():

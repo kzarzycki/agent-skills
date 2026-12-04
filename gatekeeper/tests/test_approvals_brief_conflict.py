@@ -11,7 +11,6 @@ import pytest
 from approvals_harness import LOOP, approvals, pull
 
 
-
 def git(cwd: Path, *args: str) -> str:
     return subprocess.run(
         [

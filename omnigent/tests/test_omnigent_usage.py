@@ -1,6 +1,5 @@
 """omnigent_agent.py ``usage``: a lead's session tree's tokens and cost for its PR body (#1127)."""
 
-
 import pytest
 import test_omnigent_agent as base  # the module under test, its fixtures
 from test_omnigent_agent import no_model, no_sleep  # noqa: F401  (the fixtures apply here by name)

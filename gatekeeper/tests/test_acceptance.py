@@ -341,5 +341,3 @@ def test_skill_states_the_acceptance_lines_and_names_the_runner() -> None:
     assert "`Acceptance budget: <spec minutes>, <nightly minutes>`" in skill
     assert "`uv run <gatekeeper>/scripts/acceptance.py <issue>`" in skill
     assert "`acceptance/<issue>/`" in skill
-
-
