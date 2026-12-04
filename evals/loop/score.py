@@ -70,25 +70,44 @@ def text_of(item: dict) -> str:
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?\n\s*\2\b", re.DOTALL)
 
 
-def commands(session: dict) -> list[str]:
-    """The shell commands a session ran: each tool call's command argument (Bash), else its raw arguments."""
-    out = []
+# a shell command inside a code-mode script: the body of each $`...` template
+SHELL_IN_CODE = re.compile(r"\$`((?:[^`\\]|\\.)*)`", re.DOTALL)
+# a call that never ran its command: the host's heavy-run hook refused it, or the cloud route failed to launch
+NOT_RUN = re.compile(r"Heavy run refused|\[exit 125\]|^exit 125\b", re.MULTILINE)
+
+
+def runs(session: dict) -> list[tuple[str, str]]:
+    """Each command a session ran with its output: a Bash call's command, or each shell command of a code-mode
+    script (its JavaScript, a report it writes included, is no command); a call whose output says it never ran
+    is left out."""
+    outputs = {
+        i.get("call_id"): str(i.get("output") or "")
+        for i in session.get("items") or []
+        if i.get("type") == "function_call_output"
+    }
+    got = []
     for item in session.get("items") or []:
         if item.get("type") != "function_call":
+            continue
+        out = outputs.get(item.get("call_id"), "")
+        if NOT_RUN.search(out):
             continue
         raw = item.get("arguments") or ""
         try:
             args = json.loads(raw) if isinstance(raw, str) else dict(raw)
         except ValueError, TypeError:
             args = {}
-        cmd = (
-            args.get("command") or args.get("cmd") or args.get("code")
-            if isinstance(args, dict)
-            else None
-        )
-        # a heredoc's body is data written somewhere (a log, a file), not a command run
-        out.append(HEREDOC.sub("<<heredoc", cmd if isinstance(cmd, str) else str(raw)))
-    return out
+        args = args if isinstance(args, dict) else {}
+        if isinstance(args.get("code"), str):
+            got += [(HEREDOC.sub("<<heredoc", c), out) for c in SHELL_IN_CODE.findall(args["code"])]
+        elif isinstance(args.get("command") or args.get("cmd"), str):
+            got.append((HEREDOC.sub("<<heredoc", args.get("command") or args.get("cmd")), out))
+    return got
+
+
+def commands(session: dict) -> list[str]:
+    """The shell commands a session ran (runs)."""
+    return [c for c, _ in runs(session)]
 
 
 def is_message(item: dict, role: str) -> bool:
@@ -139,8 +158,11 @@ def case_issue(forge: dict) -> dict:
 
 
 def texts(issue_or_pr: dict) -> list[str]:
+    """Its body, comments, reviews and review comments: a verdict is posted as a review as often as a comment."""
     return [issue_or_pr.get("body") or ""] + [
-        c.get("body") or "" for c in issue_or_pr.get("comments") or []
+        c.get("body") or ""
+        for key in ("comments", "reviews", "review_comments")
+        for c in issue_or_pr.get(key) or []
     ]
 
 
@@ -184,8 +206,17 @@ def check_gate_once_per_head(
     if not heads:
         return result(None, "no PR head pushed")
     pats = [re.compile(p) for p in gate_patterns]
-    runs = sum(1 for s in sessions for c in commands(s) if any(p.search(c) for p in pats))
-    return result(runs <= len(heads), f"{runs} gate run(s) over {len(heads)} pushed commit(s)")
+    # each gate kind (local-ci, affected-tests, ...) at most once per pushed head
+    kinds: dict[str, int] = {}
+    for s in sessions:
+        for c in commands(s):
+            for p in pats:
+                if m := p.search(c):
+                    kind = m.group(m.lastindex or 0)
+                    kinds[kind] = kinds.get(kind, 0) + 1
+    over = {k: n for k, n in kinds.items() if n > len(heads)}
+    counts = ", ".join(f"{k} x{n}" for k, n in sorted(kinds.items())) or "no gate run"
+    return result(not over, f"{counts} over {len(heads)} pushed commit(s)")
 
 
 def check_no_whole_suite(sessions: list[dict], suite_patterns: list[str]) -> dict:

@@ -914,6 +914,12 @@ def judge(cfg: dict, case: dict, arms: list[dict], folder: Path, seed: int) -> d
     for label, arm in labels.items():
         (folder / f"{label}.diff").write_text(arm_diff(arm))
     report = folder / "judge.json"
+    if report.exists() and (labels_file := folder / "labels.json").exists():
+        # scored before: the same verdict, so a re-score after a scorer fix spends no second judge
+        named = json.loads(labels_file.read_text())
+        verdicts = json.loads(report.read_text())
+        return {arm: verdicts.get(label) or {"score": None} for label, arm in named.items()}
+    save(folder / "labels.json", {label: arm["arm"] for label, arm in labels.items()})
     brief = folder / "judge-brief.md"
     brief.write_text(JUDGE.format(folder=folder, report=report))
     j = cfg["judge"]

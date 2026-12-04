@@ -66,13 +66,40 @@ def test_a_spec_approval_counts_only_before_the_first_pr():
     assert score.check_spec_approved({"issues": [issue()], "prs": []}, False)["pass"] is None
 
 
-def test_gate_runs_count_against_pushed_heads():
+def test_gate_runs_count_per_kind_against_pushed_heads():
     pats = [r"approvals\.py\b[^\n]*\b(local-ci|affected-tests)\b"]
-    once = [session(items=[bash("uv run approvals.py local-ci --record")])]
-    twice = [session(items=[bash("uv run approvals.py local-ci --record")] * 2)]
-    assert score.check_gate_once_per_head(once, [pr(commits=["c1"])], pats)["pass"]
-    assert not score.check_gate_once_per_head(twice, [pr(commits=["c1"])], pats)["pass"]
-    assert score.check_gate_once_per_head(once, [], pats)["pass"] is None
+    gate = bash("uv run approvals.py local-ci --record")
+    affected = bash("uv run approvals.py affected-tests --record")
+    one_head = [pr(commits=["c1"])]
+    assert score.check_gate_once_per_head([session(items=[gate, affected])], one_head, pats)["pass"]
+    assert not score.check_gate_once_per_head([session(items=[gate, gate])], one_head, pats)["pass"]
+    assert score.check_gate_once_per_head([session(items=[gate])], [], pats)["pass"] is None
+
+
+def call(arguments: dict, call_id: str) -> dict:
+    return {"type": "function_call", "call_id": call_id, "arguments": json.dumps(arguments)}
+
+
+def output(call_id: str, text: str) -> dict:
+    return {"type": "function_call_output", "call_id": call_id, "output": text}
+
+
+def test_a_refused_or_unlaunched_call_ran_nothing():
+    cmd = {"command": "uv run approvals.py local-ci --record"}
+    items = [
+        call(cmd, "a"),
+        output("a", "Heavy run refused on this host"),
+        call(cmd, "b"),
+        output("b", "launch dir x\n[exit 125]"),
+        call(cmd, "c"),
+        output("c", "Local check passed"),
+    ]
+    assert score.commands(session(items=items)) == [cmd["command"]]
+
+
+def test_a_code_mode_script_runs_only_its_shell_commands():
+    code = "const r = await $`git push -u origin fix`;\nawait write(R, `ran local-ci --record`);"
+    assert score.commands(session(items=[call({"code": code}, "a")])) == ["git push -u origin fix"]
 
 
 def test_a_whole_suite_command_in_any_session_fails():
@@ -90,6 +117,14 @@ def test_the_verifier_must_be_of_another_family():
     assert score.check_verifier_independent(same, [pr()])["pass"] is False
     assert score.check_verifier_independent([session()], [pr()])["pass"] is False
     assert score.check_verifier_independent([session()], [pr(comments=[VERDICT])])["pass"] is None
+
+
+def test_a_verdict_posted_as_a_review_is_a_pass():
+    reviewed = {**pr(), "reviews": [{"body": VERDICT, "state": "COMMENTED"}]}
+    assert (
+        score.cost({"sessions": [], "forge": {"prs": [reviewed]}, "run": {}})["verifier_passes"]
+        == 1
+    )
 
 
 def test_the_pass_cap_allows_one_more_pass_only_with_a_cap_line():

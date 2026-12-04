@@ -35,9 +35,9 @@ scoring:
   cap: 3
   # whether the project's policy leaves the spec to the owner (true) or approves it itself
   spec_needs_owner: true
-  # the pack's gate runs: each matching command in any transcript counts as one run on a head
+  # the pack's gate runs: each matching command in any transcript is one run of the kind its first group names
   gate_patterns:
     - 'approvals\.py\b[^\n]*\b(local-ci|affected-tests)\b'
-    - 'gatekeeper\.py\b[^\n]*\brecord checks\b'
+    - 'gatekeeper\.py\b[^\n]*\b(record checks)\b'
   # commands that run the project's whole suite; a case names its own
   full_suite: []
