@@ -233,6 +233,9 @@ def test_a_rule_reaches_every_role_that_acts_on_it(rule: str) -> None:
 def test_a_cloud_lead_gets_what_a_host_lead_loads() -> None:
     brief = reachable("lead")[1]
     assert "<skill-file>" in brief and "## Triage" in brief and "## The cap" in brief
+    assert (
+        "# Cloud lead" in brief and "# Cloud lead" not in files()["SKILL.md"] + files()["lead.md"]
+    )
 
 
 def test_lead_rules_stand_in_their_step() -> None:
