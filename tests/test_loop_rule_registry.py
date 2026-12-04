@@ -257,7 +257,10 @@ def test_a_rule_reaches_every_role_that_acts_on_it(rule: str) -> None:
 def test_lead_rules_stand_in_their_step() -> None:
     steps: dict[str, set[int]] = {}
     step = 0
-    for line in files()["lead.md"].split("\n## ", 1)[0].splitlines():
+    lead = files()["lead.md"]
+    for line in lead[
+        : lead.index("\n**Waiting.**")
+    ].splitlines():  # the numbered steps end where Waiting starts
         if m := re.match(r"(\d+)\. \*\*", line):
             step = int(m[1])
         for mark in MARKER.finditer(line):
