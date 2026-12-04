@@ -14326,6 +14326,9 @@ def run_heavy(
     prefix = heavy_prefix(env)
     job_id = job_helper.make_job_id()
     run_env = {**(os.environ if env is None else env), job_helper.JOB_ID_ENV: job_id}
+    # held by heavy_slot, which drops it from os.environ: a step nested in it must not wait on its parent's lock
+    if LEAD_LOCK not in os.environ:
+        run_env.pop(LEAD_LOCK, None)
     if prefix:
         run_env[HEAVY_WRAPPED] = "1"
     argv = [*prefix, *words]
@@ -14366,6 +14369,9 @@ def run_heavy(
             raise
     return step.returncode, output
 
+
+# a host child's lead lock (heavy_slot): one heavy step at a time across a lead's parallel workers
+LEAD_LOCK = "LOOP_HEAVY_LOCK"
 
 # how often a run queued on a host gate slot says it still waits: wait-for kills a run whose log is silent for 300 s
 SLOT_SAY_SECONDS = 60.0
@@ -14433,28 +14439,36 @@ def heavy_slot(
             beat()
 
     # A host child's brief opens LOOP_HEAVY_LOCK=<path>, one lock per lead, so the lead's parallel workers run one heavy
-    # step at a time: taken before the slot, and dropped from the environment so a nested heavy step can't wait on it.
+    # step at a time: taken before the slot, saying its wait as the slot's does, and dropped from the environment while
+    # held, so a nested heavy step can't wait on it (run_heavy drops it from a passed env too); restored after, so this
+    # process's next heavy step takes it again.
     lead = None
-    if lock := os.environ.pop("LOOP_HEAVY_LOCK", ""):
-        Path(lock).parent.mkdir(parents=True, exist_ok=True)
-        lead = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
-        fcntl.flock(lead, fcntl.LOCK_EX)
-    token = SLOT_SAY.set(say_reason)
+    if lock := os.environ.pop(LEAD_LOCK, ""):
+        try:
+            Path(lock).parent.mkdir(parents=True, exist_ok=True)
+            lead = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+            flock_saying(lead, lambda: say_reason(f"waiting for the lead's heavy lock {lock}"))
+        except BaseException:
+            if lead is not None:
+                os.close(lead)
+            os.environ[LEAD_LOCK] = lock
+            raise
     try:
-        fd, path = take_slot(say, land)
-    except BaseException:
+        token = SLOT_SAY.set(say_reason)
+        try:
+            fd, path = take_slot(say, land)
+        finally:
+            SLOT_SAY.reset(token)
+        try:
+            yield path, 0 if fd is None else round(time.monotonic() - began)
+        finally:
+            if fd is not None:
+                os.close(fd)
+    finally:
         if lead is not None:
             os.close(lead)
-        raise
-    finally:
-        SLOT_SAY.reset(token)
-    try:
-        yield path, 0 if fd is None else round(time.monotonic() - began)
-    finally:
-        if fd is not None:
-            os.close(fd)
-        if lead is not None:
-            os.close(lead)
+        if lock:
+            os.environ[LEAD_LOCK] = lock
 
 
 def local_ci_dir() -> Path:
