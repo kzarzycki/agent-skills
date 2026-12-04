@@ -247,6 +247,7 @@ def ignored_install(judging: dict[str, Any], monkeypatch: pytest.MonkeyPatch) ->
     name = ".agents/skills/gatekeeper/scripts/approvals.py"
     (work / name).parent.mkdir(parents=True)
     (work / name).write_text((work / "scripts" / "approvals.py").read_text())
+    (work / name).parents[1].joinpath("SKILL.md").write_text((work / "SKILL.md").read_text())
     running_at(monkeypatch, work / name)
     return name
 
