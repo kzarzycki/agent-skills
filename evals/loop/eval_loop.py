@@ -409,6 +409,9 @@ def start_lead(cfg: dict, arm: dict, armdir: Path) -> str:
         "lead",
         "--workspace",
         str(ws),
+        # the arm's own registry: its supervisor follows only this lead, and no chief of staff's console adopts it
+        "--registry",
+        str(armdir / "leads.registry"),
     ]
     for flag in ("model", "effort", "permission_mode"):
         if lead.get(flag):
@@ -544,7 +547,8 @@ def run_arm(cfg: dict, case: dict, arm: dict, provision_only: bool = False) -> d
             "python3",
             str(pack_script(Path(arm["workspace"]), "omnigent-agents", "omnigent_agent.py")),
             "supervise",
-            f"{arm['session']}={armdir / 'report.md'}",
+            "--registry",
+            str(armdir / "leads.registry"),
         ],
         cwd=arm["workspace"],
         stdout=open(armdir / "supervise.log", "w"),  # noqa: SIM115 - the supervisor's, for its lifetime
