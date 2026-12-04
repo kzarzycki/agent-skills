@@ -57,6 +57,8 @@ def release(number: int) -> int:
 
 STAMPED = re.compile(r"(Verifier|Head|VERDICT|SATISFIED):")
 NOT_RUN = re.compile(r"Not run:(?!\s*none\.?\s*$)", re.IGNORECASE)
+# a closing line `verdict` reads only after `Head:` (Scope:, Rerun:) or beside it: the block stamp's lines open
+CLOSING = re.compile(r"(Risk|Scope|Logic change|Rerun|Not run|Out of scope):")
 
 
 def stamp(
@@ -65,24 +67,38 @@ def stamp(
     """Write the lines a verifier report's counts settle, replacing any the verifier wrote outside a code fence:
     `Verifier: <signature>, pass <n>` atop it (orchestrating-agents' `omnigent_agent.py signature` unless `signature`
     names one), and `Head:` (this checkout's HEAD), `VERDICT:` (the finding headings, counted as `verdict` counts them)
-    and `SATISFIED:` (yes exactly with no blocker, no major and no `Not run:` line) before its last `Risk:` line, else
-    at its end. Then check it as `verdict` reads it (gatekeeper.py report), which refuses what is left to fix."""
+    and `SATISFIED:` (yes exactly with no blocker, no major and no `Not run:` line) before the run of closing lines
+    (CLOSING, blank lines between them) that holds its last `Risk:` line, so a `Scope:` or `Rerun:` the verifier wrote
+    above `Risk:` still follows `Head:`, where `verdict` reads it; with no `Risk:` line, at its end. Then check it as
+    `verdict` reads it (gatekeeper.py report), which refuses what is left to fix. Refuses, writing nothing, a pass
+    below 1, a report it can't read, a directory outside a git checkout and a signature it can't find."""
+    if number < 1:
+        raise gatekeeper.Refused(f"stamp: --pass {number}: a pass is numbered from 1")
+    text = gatekeeper.read(report)
+    try:
+        head = subprocess.run(
+            ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise gatekeeper.Refused(
+            "stamp: no git checkout here: run it in the tree you reviewed"
+        ) from exc
     if not signature:
-        driver = installed("omnigent-agents") / "omnigent_agent.py"
+        hint = "pass --signature with the value of the brief's AGENT_SIGNATURE= line"
+        try:
+            driver = installed("omnigent-agents") / "omnigent_agent.py"
+        except SystemExit as exc:
+            raise gatekeeper.Refused(f"stamp: {exc.code}: {hint}") from exc
         said = subprocess.run(
             [sys.executable, str(driver), "signature"], capture_output=True, text=True, check=False
         )
         if said.returncode or not (signature := said.stdout.strip()):
             raise gatekeeper.Refused(
-                f"stamp: `omnigent_agent.py signature` failed ({said.stderr.strip()[-200:]}): pass --signature with"
-                " the value of the brief's AGENT_SIGNATURE= line"
+                f"stamp: `omnigent_agent.py signature` failed ({said.stderr.strip()[-200:]}): {hint}"
             )
-    head = subprocess.run(
-        ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True
-    ).stdout.strip()
     kept: list[str] = []
     risk, fence = None, ""
-    for line in report.read_text().splitlines():
+    for line in text.splitlines():
         bare = line.strip()
         if fence:
             fence = "" if bare.startswith(fence) else fence
@@ -106,9 +122,16 @@ def stamp(
     if risk is None:
         kept += ["", *closing]
     else:
+        while risk and (CLOSING.match(kept[risk - 1].strip()) or not kept[risk - 1].strip()):
+            risk -= 1
+        while not kept[risk].strip():  # the block starts at its first closing line, after any blank
+            risk += 1
         kept[risk:risk] = closing
     family = f"{signature}, same-family" if same_family else signature
     top = f"Verifier: {family}, pass {number}" + (f" {qualifier}" if qualifier else "")
+    # a restamp drops the blank its earlier `Verifier:` line left
+    while kept and not kept[0].strip():
+        kept.pop(0)
     report.write_text("\n".join([top, "", *kept]).rstrip("\n") + "\n")
     return gatekeeper.report_check(report)
 

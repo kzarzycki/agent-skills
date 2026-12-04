@@ -120,3 +120,61 @@ def test_without_a_signature_it_asks_the_driver(
     monkeypatch.setattr(loop, "installed", lambda skill: tmp_path)
     code, lines = stamped(tmp_path, signature="")
     assert (code, lines[0]) == (0, "Verifier: cc/sonnet-5.5/high, pass 1")
+
+
+def test_a_blocker_alone_holds_the_verdict(tmp_path: Path) -> None:
+    report = tmp_path / "report.md"
+    report.write_text(BODY.format(closing="").replace("(major)", "(blocker)"))
+    assert loop.stamp(report, 1, "x/y/z") == 0
+    lines = report.read_text().splitlines()
+    assert "VERDICT: 1 blocker, 0 major, 1 minor" in lines
+    assert "SATISFIED: no" in lines
+
+
+def test_a_scope_or_rerun_written_above_risk_still_follows_head(tmp_path: Path) -> None:
+    report = tmp_path / "report.md"
+    closing = f"Scope: full\nRerun: {HEAD}\n\n"
+    report.write_text(
+        BODY.format(closing=closing).removesuffix("Scope: full\n")
+    )  # the one above Risk: only
+    assert loop.stamp(report, 1, "x/y/z") == 0
+    lines = report.read_text().splitlines()
+    assert (
+        lines[lines.index(f"Head: {HEAD}") - 1] == ""
+    )  # the block opens after the blank, not inside the fence's line
+    facts = loop.gatekeeper.report_facts(report)
+    assert (facts["scope"], facts["rerun"], facts["head"]) == ("full", HEAD, HEAD)
+
+
+def test_a_restamp_changes_nothing(tmp_path: Path) -> None:
+    code, first = stamped(tmp_path)
+    assert loop.stamp(tmp_path / "report.md", 1, "codex/terra-6.1/med") == code == 0
+    assert (tmp_path / "report.md").read_text().splitlines() == first
+
+
+@pytest.mark.parametrize("case", ["missing", "pass 0", "pass -1", "no checkout"])
+def test_a_bad_input_is_refused_and_writes_nothing(
+    case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    report = tmp_path / "report.md"
+    if case != "missing":
+        report.write_text(BODY.format(closing=""))
+    if case == "no checkout":
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+    number = {"pass 0": "0", "pass -1": "-1"}.get(case, "1")
+    before = report.read_text() if report.exists() else None
+    assert loop.main(["stamp", str(report), "--pass", number, "--signature", "x/y/z"]) == 1
+    assert (report.read_text() if report.exists() else None) == before
+    assert capsys.readouterr().out.startswith(("stamp: ", str(report)))
+
+
+def test_a_host_without_the_driver_is_told_to_pass_the_signature(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def missing(skill: str) -> Path:
+        raise SystemExit(f"loop.py needs the `{skill}` skill: install the package that ships it")
+
+    monkeypatch.setattr(loop, "installed", missing)
+    with pytest.raises(loop.gatekeeper.Refused, match="--signature .*AGENT_SIGNATURE"):
+        stamped(tmp_path, signature="")
