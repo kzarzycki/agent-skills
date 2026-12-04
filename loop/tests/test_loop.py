@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib.util
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -112,11 +113,10 @@ def test_parking_removes_only_the_assignee_the_loop_added(
 
 
 def test_the_loop_states_the_gatekeepers_default_cap() -> None:
-    """The gatekeeper's SKILL.md holds the default; the loop's names the same number, so the two never disagree."""
-    skill = (Path(loop.__file__).resolve().parents[1] / "SKILL.md").read_text()
-    assert f"The cap is the gatekeeper's: {gk.cap(None)} passes by default" in skill.replace(
-        "\n", " "
-    )
+    """The gatekeeper's SKILL.md holds the default; any number the loop's SKILL.md names is the same, so the two never
+    disagree (the cap's rule reaching the lead is tests/test_loop_rule_registry.py's cap-line)."""
+    skill = " ".join((Path(loop.__file__).resolve().parents[1] / "SKILL.md").read_text().split())
+    assert set(re.findall(r"(\d+) passes by default", skill)) == {str(gk.cap(None))}
 
 
 def test_brief_reads_the_cap_from_the_gatekeeper_policy_not_loop_md(

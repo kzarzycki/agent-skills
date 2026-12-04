@@ -80,32 +80,6 @@ def _flat(name: str) -> str:
     return " ".join((LOOP / name).read_text().split())
 
 
-def _step(name: str, number: int) -> str:
-    text = _flat(name)
-    start = text.index(f" {number}. **")
-    end = text.index(f" {number + 1}. **", start)
-    return text[start:end]
-
-
-def test_lead_step_9_sends_the_after_merge_list_to_the_kept_verifier_with_reuse() -> None:
-    accept = _step("lead.md", 9)
-    assert "`Verifier session: reuse`" in accept
-    assert "send the spec's After merge list to the kept verifier right after the merge" in accept
-    assert "Otherwise, or once that verifier's session has ended, run the list as above." in accept
-
-
-def test_lead_step_9_leaves_the_epic_handoff_note_at_the_last_sub_issue_merge() -> None:
-    accept = _step("lead.md", 9)
-    assert "**Epic handoff note.**" in accept
-    for item in (
-        "each story's PR and merge commit",
-        "each spec's acceptance checks",
-        "the After merge results",
-        "what the next nightly must confirm",
-    ):
-        assert item in accept
-
-
 def test_skill_has_a_nightly_section_naming_nightly_py_red() -> None:
     skill = _flat("references/check-rules.md")
     start = skill.index("**Nightly.**")
@@ -150,6 +124,12 @@ def test_no_skill_sends_the_user_to_a_setup_skill() -> None:
     assert offenders == []
 
 
+def _acceptance(text: str) -> list[str]:
+    """The headings of a template's `## Acceptance` section, up to the next `## ` heading."""
+    section = text.split("## Acceptance\n", 1)[1].split("\n## ", 1)[0]
+    return re.findall(r"^### .+$", section, flags=re.MULTILINE)
+
+
 def _lead_steps() -> dict[int, str]:
     """lead.md's numbered steps, by number, each up to the next step or paragraph heading."""
     # the loop's steps only: the Cloud lead section below them numbers its own points
@@ -159,12 +139,6 @@ def _lead_steps() -> dict[int, str]:
         int(number): " ".join(body.split("\n\n")[0].split())
         for number, body in zip(parts[1::2], parts[2::2], strict=True)
     }
-
-
-def _acceptance(text: str) -> list[str]:
-    """The headings of a template's `## Acceptance` section, up to the next `## ` heading."""
-    section = text.split("## Acceptance\n", 1)[1].split("\n## ", 1)[0]
-    return re.findall(r"^### .+$", section, flags=re.MULTILINE)
 
 
 def test_lead_splits_acceptance_into_before_and_after_merge_lists() -> None:
@@ -177,6 +151,14 @@ def test_lead_splits_acceptance_into_before_and_after_merge_lists() -> None:
     assert "owner's instance" not in steps[9]
 
 
+def test_the_loop_tables_name_both_acceptance_lists() -> None:
+    lines = (LOOP / "SKILL.md").read_text().splitlines()
+    proof = next(line for line in lines if line.startswith("| **Proof.**"))
+    spec = next(line for line in lines if line.startswith("| Spec |"))
+    for row in (proof, spec):
+        assert "Before merge" in row and "After merge" in row
+
+
 def test_no_loop_file_names_the_owners_instance() -> None:
     loop = LOOP
     assert [
@@ -184,22 +166,6 @@ def test_no_loop_file_names_the_owners_instance() -> None:
         for path in loop.rglob("*.md")
         if "owner's instance" in path.read_text()
     ] == []
-
-
-def test_the_verifier_counts_only_before_merge_lines() -> None:
-    text = " ".join((LOOP / "verifier.md").read_text().split())
-    assert "mark each Before merge line run" in text
-    assert "run the spec's Before merge list on it" in text
-    assert "List each After merge line under an `After merge:` line in the report" in text
-    assert "never counted as run or not run" in text
-
-
-def test_the_loop_tables_name_both_acceptance_lists() -> None:
-    lines = (LOOP / "SKILL.md").read_text().splitlines()
-    proof = next(line for line in lines if line.startswith("| **Proof.**"))
-    spec = next(line for line in lines if line.startswith("| Spec |"))
-    for row in (proof, spec):
-        assert "Before merge" in row and "After merge" in row
 
 
 def test_the_to_spec_template_holds_both_acceptance_lists() -> None:

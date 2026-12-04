@@ -19,37 +19,29 @@
   cores free at start), never `-n auto` or a fixed count, and never more than the host's cores divided by `<N>`,
   since `<N>` gates load the host at once and a larger share each would oversubscribe it.
   A land's gate step holds the landing lock while it waits, which stops every other land, so it takes a freed slot
-  ahead of a waiting PR gate: a waiting land holds a shared lock on `gate.land.lock`, and a PR gate that finds it
-  takes no slot until no land waits. A project's own wrapper takes the same care: it skips its lock when
-  `LOOP_GATE_SLOT_HELD` names any `gate.<n>.lock` of that directory, not only `gate.1.lock`, since a gate under slot 2
-  would otherwise hold two; one that waits in a plain blocking `flock` is woken by the kernel ahead of a polling
-  gate, so a project that wants a land to go first has its wrapper take its slot the way `approvals.take_slot` does
-  (this repo's `tools/gate_slot.py`). With one slot a land blocks in the kernel too, so it competes evenly with a
-  wrapper's `flock`.
-  `test:changed` while iterating and the lint parts stay outside the slot. `approvals.py`'s
-  `local-ci` and `land` take a slot's lock around each gate step they run and set
-  `LOOP_GATE_SLOT_HELD` to its path, as `mutate.py` does (both through one function, `approvals.take_slot`), so a wrapper under them that finds
-  the variable naming its lock takes none, since it would wait on its own parent.
+  ahead of a waiting PR gate (a shared lock on `gate.land.lock`: `approvals.take_slot`'s docstring).
+  `approvals.py`'s `local-ci` and `land` take a slot around each gate step they run and set `LOOP_GATE_SLOT_HELD`
+  to its path, as `mutate.py` and `heavy` do, so a project's own wrapper under them skips its lock when that
+  variable names any `gate.<n>.lock` of the directory, not only `gate.1.lock`, since it would otherwise wait on its
+  own parent or hold two slots. A wrapper that waits in a plain blocking `flock` is woken by the kernel ahead of a
+  polling gate, so a project that wants a land to go first takes its slot through `approvals.take_slot` (this repo's
+  `tools/gate_slot.py`). Lint stays outside the slot.
   Beside it runs a short lane, a lock on `${XDG_CACHE_HOME:-~/.cache}/engineering-loop/gate.short.lock`, which
   a job expected to finish within the policy's `short_seconds` (SKILL.md, Settings; default 120) takes instead of the
   heavy one, so a two-minute job waits only for another short job, never behind a long gate: at most one heavy
-  and one short job load a host at once. A short-lane run that goes past `short_seconds` prints one overrun
-  line, so a job wrongly declared short shows in its log; `short_seconds: 0` turns the lane off and every job
-  takes the heavy slot. `mutate.py` measures rather than declares: it runs the tests once on the unmutated head
-  in the short lane and keeps the patches there only when that run passed within `short_seconds`.
+  and one short job load a host at once. A short-lane run past `short_seconds` prints one overrun line, so a job
+  wrongly declared short shows in its log; `short_seconds: 0` turns the lane off. `mutate.py` measures rather
+  than declares (its docstring).
   The slot limits how many heavy steps run at once; the heavy wrapper limits what each takes. A host turns it on with
-  one line in `${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host`, a `heavy_wrapper = <prefix>` line (`key = value` lines, so later host settings share the file), a command prefix (`systemd-run --user
-  --scope --quiet --slice=loop-heavy.slice -p CPUQuota=400% -p MemoryMax=6G --`), and every heavy step then runs under
-  it: each gate step of `local-ci` and `land`, the `pre_land` check, `mutate.py`'s test runs, and any command run as
-  `uv run <gatekeeper>/scripts/approvals.py heavy <cmd>` (which also takes a host gate slot, exports
-  `LOOP_GATE_SLOT_HELD` so nested `heavy` calls reuse it, and holds the slot until the command's process group exits via
-  `scripts/job.py`). The same host config also supports `orchestration_host = true` (makes `heavy` and `heavy --check`
-  refuse with `machine_exit` unless `--override <reason>` is passed and logged), `max_load_1m` (waits while 1-minute
-  load exceeds the ceiling), `min_available_mb` and `max_swap_used_mb` (gates a second concurrent job when another slot
-  is held, never holding back a single job on an idle host), and `load_wait_seconds` (bounds the wait, freeing the slot
-  and exiting with `machine_exit`). Without the file every step runs as before; a prefix
-  that can't run (its command not on `PATH`, or `<prefix> true` failing) prints one line and runs the step unwrapped,
-  so the gate never fails for it, and a wrapped step carries `LOOP_HEAVY_WRAPPED=1`, so a heavy call under it adds no
-  scope of its own. Limits given on the scope cap each step alone; `systemctl --user set-property loop-heavy.slice
-  CPUQuota=… MemoryMax=…` caps all of them together. A database server's backend runs in the server's own cgroup,
-  so wrapping its client caps only the client.
+  a `heavy_wrapper = <prefix>` line in `${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host`, a command prefix
+  (`systemd-run --user --scope --quiet --slice=loop-heavy.slice -p CPUQuota=400% -p MemoryMax=6G --`), and every
+  heavy step then runs under it: each gate step of `local-ci` and `land`, the `pre_land` check, `mutate.py`'s
+  test runs, and any command run as `uv run <gatekeeper>/scripts/approvals.py heavy <cmd>` (which also takes a host
+  gate slot and holds it until the command's process group exits). Without the file every step runs as before; a
+  prefix that can't run (its command not on `PATH`, or `<prefix> true` failing) prints one line and runs the step
+  unwrapped, so the gate never fails for it, and a wrapped step carries `LOOP_HEAVY_WRAPPED=1`, so a heavy call under
+  it adds no scope of its own. Limits given on the scope cap each step alone; `systemctl --user set-property
+  loop-heavy.slice CPUQuota=… MemoryMax=…` caps all of them together. A database server's backend runs in the
+  server's own cgroup, so wrapping its client caps only the client. The file's other keys (`orchestration_host`,
+  `max_load_1m`, `min_available_mb`, `max_swap_used_mb`, `load_wait_seconds`), which admit or refuse a heavy
+  step by the host's role, load and memory: the `gatekeeper` skill, Host config (its SKILL.md).
