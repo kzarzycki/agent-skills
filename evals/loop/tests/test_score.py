@@ -130,6 +130,16 @@ def test_a_code_mode_script_runs_only_its_shell_commands():
     assert score.commands(session(items=[call({"code": code}, "a")])) == ["git push -u origin fix"]
 
 
+def test_antigravity_run_command_extracts_command_line():
+    item = {
+        "type": "function_call",
+        "name": "run_command",
+        "call_id": "a",
+        "arguments": json.dumps({"CommandLine": "mise run check", "WaitMsBeforeAsync": 5000}),
+    }
+    assert score.commands(session(items=[item])) == ["mise run check"]
+
+
 def test_a_whole_suite_command_in_any_session_fails():
     pats = [r"mise run (check|test)(\s|$|;|&)"]
     ran = [session(items=[bash("mise run check")])]

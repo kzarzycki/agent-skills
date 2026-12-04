@@ -102,8 +102,10 @@ def runs(session: dict) -> list[tuple[str, str]]:
         args = args if isinstance(args, dict) else {}
         if isinstance(args.get("code"), str):
             got += [(HEREDOC.sub("<<heredoc", c), out) for c in SHELL_IN_CODE.findall(args["code"])]
-        elif isinstance(args.get("command") or args.get("cmd"), str):
-            got.append((HEREDOC.sub("<<heredoc", args.get("command") or args.get("cmd")), out))
+        elif isinstance(
+            cmd := args.get("command") or args.get("cmd") or args.get("CommandLine"), str
+        ):
+            got.append((HEREDOC.sub("<<heredoc", cmd), out))
     return got
 
 
