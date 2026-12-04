@@ -1195,6 +1195,15 @@ def run(a: argparse.Namespace, cfg: dict) -> int:
         # ponytail: --parallel caps cases at once (each runs both arms); a seed's cases all finish before the next
         with ThreadPoolExecutor(max_workers=a.parallel or len(cases)) as pool:
             by_case = [[(c, arm) for c, arm in batch if c["id"] == case["id"]] for case in cases]
+
+            def live(pairs: list[tuple[dict, dict]]) -> bool:
+                """A case whose lead an earlier call started and that has not ended: it goes first, so no lead
+                waits unattended for a slot."""
+                files = [Path(arm["armdir"]) / "arm.json" for _, arm in pairs]
+                got = [json.loads(f.read_text()) for f in files if f.exists()]
+                return any(x.get("session") and not x.get("end") for x in got)
+
+            by_case.sort(key=lambda pairs: not live(pairs))
             list(pool.map(one_case, by_case))
     if a.provision_only:
         return 0
