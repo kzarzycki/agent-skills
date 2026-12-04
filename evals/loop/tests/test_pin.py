@@ -2,9 +2,11 @@
 clear_pack_deployment clears what the pack deployed before the install."""
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -73,3 +75,28 @@ def test_the_pin_clears_what_the_pack_deployed_and_keeps_the_rest(tmp_path):
     assert not (tmp_path / ".claude/apm-hooks.json").exists()
     got = json.loads((tmp_path / ".claude/settings.json").read_text())
     assert got == {"model": "x", "hooks": {"PreToolUse": [own_hook]}}
+
+
+@pytest.mark.parametrize("codes", [(1, 0), (1, 1)])
+def test_pincheck_retries_once_and_refuses_a_persistent_failure(tmp_path, monkeypatch, codes):
+    cfg = {"runs_dir": tmp_path}
+    case = {"id": "case", "regression": "check"}
+    cache = tmp_path / "validate/case/base-regression.json"
+    cache.parent.mkdir(parents=True)
+    cache.write_text('{"exit": 0}')
+    results = iter(codes)
+
+    def sh(cmd, **kwargs):
+        if cmd == "check":
+            return subprocess.CompletedProcess(cmd, next(results), "output", "")
+        assert cmd[:3] == ["git", "clone", "-q"]
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(eval_loop, "sh", sh)
+    if codes[-1] == 0:
+        eval_loop.suite_still_green(cfg, case, "url", tmp_path)
+    else:
+        with pytest.raises(eval_loop.Fail, match="pin commit turns the project's suite red"):
+            eval_loop.suite_still_green(cfg, case, "url", tmp_path)
+    assert (tmp_path / "pincheck-1.log").read_text().startswith("exit 1\n")
+    assert (tmp_path / "pincheck-2.log").read_text().startswith(f"exit {codes[-1]}\n")

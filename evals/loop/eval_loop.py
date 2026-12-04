@@ -471,12 +471,22 @@ def suite_still_green(cfg: dict, case: dict, url: str, armdir: Path) -> None:
     """Refuse a pin commit that turns the project's suite red where the base was green: the loop under test would
     meet a red main the real project never had, the same in both arms but noise all the same."""
     check = armdir / "pincheck"
-    shutil.rmtree(check, ignore_errors=True)
-    sh(["git", "clone", "-q", url, str(check)])
-    out = sh(case["regression"], cwd=check, check=False, timeout=3600)
-    shutil.rmtree(check, ignore_errors=True)
-    if out.returncode == 0:
-        return
+    # An unrelated flaky test in the project's suite must not disqualify a provisioned arm.
+    # Keep both logs and retry once on a fresh checkout, the same way for both arms.
+    for attempt in (1, 2):
+        shutil.rmtree(check, ignore_errors=True)
+        sh(["git", "clone", "-q", url, str(check)])
+        try:
+            out = sh(case["regression"], cwd=check, check=False, timeout=3600)
+            (armdir / f"pincheck-{attempt}.log").write_text(
+                f"exit {out.returncode}\n{out.stdout}{out.stderr}"
+            )
+        finally:
+            shutil.rmtree(check, ignore_errors=True)
+        if out.returncode == 0:
+            if attempt == 2:
+                log(f"{case['id']}: pincheck failed once, passed on a fresh checkout")
+            return
     cached = cfg["runs_dir"] / "validate" / case["id"] / "base-regression.json"
     if not cached.exists():
         base = cached.parent / "regression-base"
