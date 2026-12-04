@@ -73,6 +73,37 @@ def test_gate_runs_count_per_kind_against_pushed_heads():
     assert score.check_gate_once_per_head([session(items=[gate])], [], pats)["pass"] is None
 
 
+def test_gate_runs_count_from_the_gate_refs_when_a_script_builds_the_command():
+    """A code-mode script that runs the gate from a variable shows no gate command to the transcript grep; the
+    mirror's gate records show each run."""
+    code = "const gate = 'uv run approvals.py local-ci --record';\nawait $(gate);"
+    script = session(items=[call({"code": code}, "a"), call({"code": code}, "b")])
+    pats = [r"approvals\.py\b[^\n]*\b(local-ci|affected-tests)\b"]
+    one_head = [pr(commits=["c1"])]
+
+    def record(tree: str, key: str = "b" * 12) -> dict:
+        return {
+            "name": f"{tree}-{key}",
+            "sha": "d" * 40,
+            "message": f"Tree {tree} on {'c' * 40}: mise run check\n",
+        }
+
+    twice = [record("1" * 40), record("2" * 40)]
+    got = score.check_gate_once_per_head([script], one_head, pats, twice)
+    assert not got["pass"] and "mise run check x2" in got["detail"] and "gate refs" in got["detail"]
+    assert score.check_gate_once_per_head([script], one_head, pats, twice[:1])["pass"]
+    failed = {"name": "fix-1", "sha": "e" * 40, "event": {"state": "failed"}}
+    assert (
+        "failed run x1"
+        in score.check_gate_once_per_head([script], one_head, pats, [*twice[:1], failed])["detail"]
+    )
+    # no gate ref seen: the transcripts are the fallback
+    assert (
+        "from the transcripts"
+        in score.check_gate_once_per_head([script], one_head, pats, [])["detail"]
+    )
+
+
 def call(arguments: dict, call_id: str) -> dict:
     return {"type": "function_call", "call_id": call_id, "arguments": json.dumps(arguments)}
 

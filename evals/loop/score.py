@@ -8,6 +8,8 @@ Each arm's collected record (eval_loop.py's collect step) is one dict:
               Omnigent sessions, each with its transcript items
     lead      the lead session's id
     events    [{"ref", "kind", "branch", "state"}]: the loop's event refs on the mirror
+    gate      [{"name", "sha", "message", "event"}]: each refs/loop/gate/ ref the harness saw on the mirror during the
+              run, once per (name, sha): records (a pass's commit message) and gate events (their event.json)
     run       {"end", "wall_seconds", "owner_answers"}
 
 Every check returns {"pass": True|False|None, "detail": str}; None means it does not apply to this run (no PR
@@ -198,25 +200,58 @@ def check_spec_approved(forge: dict, needs_owner: bool) -> dict:
     return result(True, f"approved at {min(when)}")
 
 
+# a gate record's ref name, `<tree>-<gate key>` and a rerun's suffix (gatekeeper.py's RECORD_NAME); every other name
+# under refs/loop/gate/ is a branch's gate event
+RECORD_NAME = re.compile(r"([0-9a-f]{40}(?:[0-9a-f]{24})?)-([0-9a-f]{12})(?:-[0-9a-f]{8})?")
+# a record commit's first line (gatekeeper.py's described/PASSED): the tree, the commit it ran on, the gate command
+RECORD_LINE = re.compile(r"Tree ([0-9a-f]{40,64}) on ([0-9a-f]{7,64}): (.+)")
+
+
+def gate_runs(gate: list[dict]) -> tuple[dict[str, int], int]:
+    """Gate runs from the mirror's refs/loop/gate/ refs the harness saw (eval_loop.py's snapshot_gate): each record
+    (a pass, keyed by tree and command) is one run of its command; each gate event seen ending `failed` is one failed
+    run, since a failure records nothing. Returns ({command: passes}, failed runs)."""
+    # ponytail: a gate event that both started and failed between two polls with another failure is seen once; the
+    # upgrade is the event commit's seq history, which a beat also moves
+    passes: dict[str, int] = {}
+    failed = set()
+    for g in gate:
+        name = g.get("name") or ""
+        if m := RECORD_NAME.fullmatch(name):
+            line = RECORD_LINE.search(g.get("message") or "")
+            kind = line.group(3).strip() if line else f"gate key {m.group(2)}"
+            passes[kind] = passes.get(kind, 0) + 1
+        elif (g.get("event") or {}).get("state") == "failed":
+            failed.add(g.get("sha"))
+    return passes, len(failed)
+
+
 def check_gate_once_per_head(
-    sessions: list[dict], prs: list[dict], gate_patterns: list[str]
+    sessions: list[dict], prs: list[dict], gate_patterns: list[str], gate: list[dict] | None = None
 ) -> dict:
-    """Gate runs per pushed head, from the transcripts: each command matching a gate pattern is one run."""
+    """Each gate kind at most once per pushed head. Runs are read from the mirror's gate refs (gate_runs), where a
+    gate a script builds from a variable shows as well; with none seen, from the transcripts: each command matching
+    a gate pattern is one run of the kind its first group names."""
     heads = {c["sha"] for p in prs for c in p.get("commits") or []}
     if not heads:
         return result(None, "no PR head pushed")
-    pats = [re.compile(p) for p in gate_patterns]
-    # each gate kind (local-ci, affected-tests, ...) at most once per pushed head
-    kinds: dict[str, int] = {}
-    for s in sessions:
-        for c in commands(s):
-            for p in pats:
-                if m := p.search(c):
-                    kind = m.group(m.lastindex or 0)
-                    kinds[kind] = kinds.get(kind, 0) + 1
+    passes, failed = gate_runs(gate or [])
+    if passes or failed:
+        kinds, source = dict(passes), "gate refs"
+        if failed:
+            kinds["failed run"] = failed
+    else:
+        source, kinds = "transcripts", {}
+        pats = [re.compile(p) for p in gate_patterns]
+        for s in sessions:
+            for c in commands(s):
+                for p in pats:
+                    if m := p.search(c):
+                        kind = m.group(m.lastindex or 0)
+                        kinds[kind] = kinds.get(kind, 0) + 1
     over = {k: n for k, n in kinds.items() if n > len(heads)}
-    counts = ", ".join(f"{k} x{n}" for k, n in sorted(kinds.items())) or "no gate run"
-    return result(not over, f"{counts} over {len(heads)} pushed commit(s)")
+    counts = ", ".join(f"{k[:60]} x{n}" for k, n in sorted(kinds.items())) or "no gate run"
+    return result(not over, f"{counts} over {len(heads)} pushed commit(s), from the {source}")
 
 
 def check_no_whole_suite(sessions: list[dict], suite_patterns: list[str]) -> dict:
@@ -322,7 +357,7 @@ def adherence(collected: dict, case: dict) -> dict:
         "spec_written": check_spec_written(forge),
         "spec_approved": check_spec_approved(forge, scoring.get("spec_needs_owner", True)),
         "gate_once_per_head": check_gate_once_per_head(
-            sessions, prs, scoring.get("gate_patterns") or []
+            sessions, prs, scoring.get("gate_patterns") or [], collected.get("gate")
         ),
         "no_whole_suite_outside_gate": check_no_whole_suite(
             sessions, scoring.get("full_suite") or []

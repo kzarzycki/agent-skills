@@ -48,7 +48,9 @@ supervisor's log, `collected.json` and the hidden-check logs, then `scorecard.md
 ## Scores
 
 - **Process adherence** (`score.py`, deterministic): a spec on the issue; approved before the first PR where the
-  project needs the owner's approval; gate runs at most once per pushed head; no whole-suite command outside the
+  project needs the owner's approval; gate runs at most once per pushed head (read from the mirror's
+  `refs/loop/gate/` records and gate events, which the harness snapshots every poll since `land` deletes them, and
+  from the transcripts only when it saw none); no whole-suite command outside the
   gate; a verifier of another family than the author; the pass cap; every merge through `land`; every lead turn
   ending valid, with a parseable `Waits:` line; no home path, email or private term on the forge.
 - **Outcome:** the hidden checks (the fix PR's own test files laid over the landed head, then the case's command);

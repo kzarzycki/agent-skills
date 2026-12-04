@@ -632,6 +632,10 @@ def run_arm(cfg: dict, case: dict, arm: dict, provision_only: bool = False) -> d
         while end is None:
             time.sleep(limits["poll_seconds"])
             try:
+                snapshot_gate(Path(arm["workspace"]), armdir)
+            except (Fail, OSError, subprocess.SubprocessError) as e:
+                log(f"{arm['key']}: gate snapshot failed: {str(e)[:200]}")
+            try:
                 end = owner_stand_in(oa, og, arm, arm["session"], state)
                 if end is None and burn(og, arm["session"], state, cfg):
                     end = "burn-stop"
@@ -754,6 +758,50 @@ def collect_events(ws: Path) -> list[dict]:
     return events
 
 
+def snapshot_gate(ws: Path, armdir: Path) -> list[dict]:
+    """Add each refs/loop/gate/ ref of the mirror not seen before (by name and sha) to the arm's gate-refs.jsonl and
+    return them all: `land` deletes the records no open head needs and clears a merged branch's events, so the
+    harness reads them while the arm runs (each poll) and once more at collect. Records and events are fetched under
+    refs/eval-gate/ in the workspace, a namespace no loop script reads."""
+    seen_file = armdir / "gate-refs.jsonl"
+    seen = [json.loads(x) for x in seen_file.read_text().splitlines()] if seen_file.exists() else []
+    keys = {(g["name"], g["sha"]) for g in seen}
+    sh(
+        [
+            "git",
+            "fetch",
+            "-q",
+            "--no-write-fetch-head",
+            "origin",
+            "+refs/loop/gate/*:refs/eval-gate/*",
+            "+refs/heads/loop-gate/*:refs/eval-gate/*",
+        ],
+        cwd=ws,
+        check=False,
+        timeout=120,
+    )
+    listed = sh(
+        ["git", "for-each-ref", "--format=%(objectname) %(refname)", "refs/eval-gate/"], cwd=ws
+    ).stdout.split("\n")
+    new = []
+    for line in filter(None, listed):
+        sha, ref = line.split(" ", 1)
+        name = ref.removeprefix("refs/eval-gate/")
+        if (name, sha) in keys:
+            continue
+        body = sh(["git", "show", f"{sha}:event.json"], cwd=ws, check=False)
+        try:
+            event = json.loads(body.stdout) if body.returncode == 0 else None
+        except ValueError:
+            event = None
+        message = sh(["git", "log", "-1", "--format=%B", sha], cwd=ws, check=False).stdout
+        new.append({"name": name, "sha": sha, "message": message, "event": event})
+    if new:
+        with seen_file.open("a") as f:
+            f.writelines(json.dumps(g) + "\n" for g in new)
+    return seen + new
+
+
 def family(model: str) -> str:
     m = model.lower()
     return "claude" if "claude" in m else "gemini" if "gemini" in m else "codex" if m else "?"
@@ -824,11 +872,13 @@ def collect(cfg: dict, arm: dict) -> dict:
         "run": {k: arm.get(k) for k in ("end", "wall_seconds", "owner_answers")},
         "forge": {"issues": [], "prs": []},
         "events": [],
+        "gate": [],
         "sessions": [],
     }
     if arm.get("mirror"):
         out["forge"] = collect_forge(arm["mirror"])
         out["events"] = collect_events(Path(arm["workspace"]))
+        out["gate"] = snapshot_gate(Path(arm["workspace"]), armdir)
     if arm.get("session"):
         og = omnigent().Omnigent()
         out["sessions"] = collect_sessions(
