@@ -100,3 +100,24 @@ def test_pincheck_retries_once_and_refuses_a_persistent_failure(tmp_path, monkey
             eval_loop.suite_still_green(cfg, case, "url", tmp_path)
     assert (tmp_path / "pincheck-1.log").read_text().startswith("exit 1\n")
     assert (tmp_path / "pincheck-2.log").read_text().startswith(f"exit {codes[-1]}\n")
+
+
+def test_a_restarted_pair_sets_both_arms_aside_and_names_a_fresh_mirror(tmp_path):
+    cfg = {"mirror_prefix": "loop-eval"}
+    case = {"id": "c-1"}
+    for arm in ("old-s1", "new-s1", "old-s2"):
+        (tmp_path / "c-1" / arm).mkdir(parents=True)
+        (tmp_path / "c-1" / arm / "arm.json").write_text(json.dumps({"key": arm, "session": "x"}))
+
+    gone = eval_loop.restart_pair(tmp_path, "c-1", 1)
+
+    assert sorted(g["key"] for g in gone) == ["new-s1", "old-s1"]
+    assert (tmp_path / "c-1/old-s1.attempt1/arm.json").exists()
+    assert (tmp_path / "c-1/old-s2/arm.json").exists()  # the other seed stays
+    armdir = tmp_path / "c-1/old-s1"
+    assert [p.name for p in eval_loop.attempts(armdir)] == ["old-s1.attempt1"]
+    assert eval_loop.mirror_name(cfg, case, "old", "full1", 1, 2) == "loop-eval-c-1-old-full1-s1-a2"
+    assert eval_loop.mirror_name(cfg, case, "old", "full1", 1) == "loop-eval-c-1-old-full1-s1"
+    armdir.mkdir()
+    eval_loop.restart_pair(tmp_path, "c-1", 1)
+    assert [p.name for p in eval_loop.attempts(armdir)] == ["old-s1.attempt1", "old-s1.attempt2"]

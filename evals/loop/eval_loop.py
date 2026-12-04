@@ -217,8 +217,29 @@ def case_add(a: argparse.Namespace) -> int:
 # --- mirrors -----------------------------------------------------------------------------------------------------
 
 
-def mirror_name(cfg: dict, case: dict, arm: str, run_id: str, seed: int) -> str:
-    return f"{cfg['mirror_prefix']}-{case['id']}-{arm}-{run_id}-s{seed}".lower()
+def mirror_name(cfg: dict, case: dict, arm: str, run_id: str, seed: int, attempt: int = 1) -> str:
+    tail = f"-a{attempt}" if attempt > 1 else ""
+    return f"{cfg['mirror_prefix']}-{case['id']}-{arm}-{run_id}-s{seed}{tail}".lower()
+
+
+def attempts(armdir: Path) -> list[Path]:
+    """The arm's earlier attempts, set aside by restart_pair as `<armdir>.attempt<N>`, oldest first."""
+    found = armdir.parent.glob(f"{armdir.name}.attempt*")
+    return sorted(found, key=lambda p: int(p.name.rsplit("attempt", 1)[1]))
+
+
+def restart_pair(rundir: Path, case_id: str, seed: int) -> list[dict]:
+    """Set both arms of one case and seed aside, to run again from a fresh mirror: each arm's folder moves to
+    `<armdir>.attempt<N>`, so the next call provisions mirror `...-s<seed>-a<N+1>` (a mirror holds its attempt's
+    issues and PRs, which a new lead must not meet). Returns the set-aside arms' records, whose leads the caller reaps.
+    Both arms go even where one ended: a pair compares arms run under the same conditions."""
+    gone = []
+    for armdir in sorted((rundir / case_id).glob(f"*-s{seed}")):
+        record = armdir / "arm.json"
+        arm = json.loads(record.read_text()) if record.exists() else {}
+        armdir.rename(armdir.parent / f"{armdir.name}.attempt{len(attempts(armdir)) + 1}")
+        gone.append(arm)
+    return gone
 
 
 def source(cfg: dict, repo: str) -> Path:
@@ -505,7 +526,7 @@ def suite_still_green(cfg: dict, case: dict, url: str, armdir: Path) -> None:
 
 def teardown(a: argparse.Namespace, cfg: dict) -> int:
     run = json.loads((cfg["runs_dir"] / a.run_id / "run.json").read_text())
-    mirrors = [x["mirror"] for x in run["arms"] if x.get("mirror")]
+    mirrors = [x["mirror"] for x in run["arms"] + run.get("set_aside", []) if x.get("mirror")]
     scopes = sh(["gh", "api", "-i", "user"]).stdout
     has = re.search(r"(?im)^x-oauth-scopes:.*\bdelete_repo\b", scopes)
     if not has or a.dry_run:
@@ -1150,6 +1171,13 @@ def run(a: argparse.Namespace, cfg: dict) -> int:
     refs = {"old": a.old, "new": a.new}
     shas = {k: ref_sha(v) for k, v in refs.items()}
     want = [x.strip() for x in a.arms.split(",")]
+    for pair in filter(None, (a.restart_pair or "").split(",")):
+        case_id, seed = pair.rsplit(":", 1)
+        for old in restart_pair(rundir, case_id, int(seed)):
+            log(
+                f"{case_id}/s{seed}: set aside {old.get('key', '?')} (lead {old.get('session')}); runs again"
+            )
+            reap({**old, "end": "restarted"})
     harness = sh(["git", "rev-parse", "--short", "HEAD"], cwd=REPO).stdout.strip()
     meta = {
         "id": run_id,
@@ -1159,6 +1187,8 @@ def run(a: argparse.Namespace, cfg: dict) -> int:
         "seeds": a.seeds,
         "harness": harness,
         "arms": [],
+        # the mirrors of arms set aside by --restart-pair, kept so teardown deletes them too
+        "set_aside": [],
     }
     for seed in range(1, a.seeds + 1):
         if blocked := quota_ok():
@@ -1169,6 +1199,13 @@ def run(a: argparse.Namespace, cfg: dict) -> int:
             order = ["old", "new"] if (i + seed) % 2 == 0 else ["new", "old"]
             for arm_name in [x for x in order if x in want]:
                 armdir = rundir / case["id"] / f"{arm_name}-s{seed}"
+                earlier = attempts(armdir)
+                for old in earlier:
+                    if (old / "arm.json").exists():
+                        mirror = json.loads((old / "arm.json").read_text()).get("mirror")
+                        meta["set_aside"].append({"armdir": str(old), "mirror": mirror})
+                attempt = len(earlier) + 1
+                name = mirror_name(cfg, case, arm_name, run_id, seed, attempt)
                 arm = {
                     "key": f"{case['id']}/{arm_name}/s{seed}",
                     "case": case["id"],
@@ -1178,7 +1215,8 @@ def run(a: argparse.Namespace, cfg: dict) -> int:
                     "sha": shas[arm_name],
                     "run_id": run_id,
                     "armdir": str(armdir),
-                    "mirror": f"{cfg['owner']}/{mirror_name(cfg, case, arm_name, run_id, seed)}",
+                    "mirror": f"{cfg['owner']}/{name}",
+                    "attempt": attempt,
                     "started_at": time.time(),
                 }
                 batch.append((case, arm))
@@ -1308,6 +1346,10 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--run-id")
     r.add_argument("--arms", default="old,new")
     r.add_argument("--no-judge", action="store_true")
+    r.add_argument(
+        "--restart-pair",
+        help="case:seed[,...]: set both arms of each aside and run them again on fresh mirrors (a lead that died)",
+    )
     r.add_argument(
         "--parallel", type=int, default=0, help="cases at once, each with both arms (default: all)"
     )
