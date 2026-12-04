@@ -4,12 +4,15 @@ A rule is marked `<!-- rule: <id> -->` where it is stated once, and `<!-- ref-ru
 for a reader that does not load the canonical file. A marker starts its line (after a list bullet or a bold lead-in), and
 the text it heads is the rest of that line: RULES names, for each id, the roles that must see it and the words every
 copy's line must hold, so deleting a rule's sentence fails here even when its marker stays. What a role sees is what its
-launch gives it: a host lead SKILL.md and lead.md, a cloud lead its brief with both inlined, a verifier verifier.md, a
-worker worker.md and its cloud brief with worker.md inlined.
+launch gives it, in each venue (`role@host`, `role@cloud`; a bare role means every venue): a host lead SKILL.md and
+lead.md, a cloud lead cloud-lead.md too, a verifier verifier.md, a worker worker.md, each with its launch preamble. A
+rule only one venue needs may be stated in that venue's preamble (omnigent_agent.py) instead of a role file: it reaches
+the venue when its words are in that preamble.
 """
 
 from __future__ import annotations
 
+import functools
 import importlib.util
 import re
 from pathlib import Path
@@ -74,7 +77,15 @@ RULES: dict[str, tuple[Any, ...]] = {
     "mutation-one-at-a-time": ({"worker", "verifier"}, ("condition, branch or value", "mutate.py")),
     "spec-deviations": ({"worker", "lead"}, ("Spec deviations:",)),
     "how-not-whether": ({"worker", "lead"}, ("never whether",)),
-    "cloud-push-own-branch": ({"worker", "lead"}, ("`claude/…`",)),
+    # A cloud worker's brief (PR_PREAMBLE) tells it the branch; a host worker never needs the line.
+    "cloud-push-own-branch": ({"worker@cloud", "lead"}, ("`claude/…`",)),
+    # A host worker's runs take its lead's lock (HOST_RUN_NOTE), so the lead's parallel workers hold one heavy slot (#497).
+    "lead-heavy-lock": (
+        {"worker@host"},
+        ("`LOOP_HEAVY_LOCK=<path>`", "approvals.py heavy", "affected-tests"),
+    ),
+    # Resolving a thread is GraphQL, which answers 403 in a cloud session (PR_PREAMBLE).
+    "cloud-thread-resolution": ({"worker@cloud"}, ("review thread", "leave it to the lead")),
     "stop-own-processes": ({"worker", "lead"}, ("top only", "started")),
     # The verifier writes its criteria from the spec before it reads the worker's report (#1157).
     "criteria-first": (
@@ -236,7 +247,7 @@ RULES: dict[str, tuple[Any, ...]] = {
     "tokens-spent": ({"lead"}, ("Tokens spent:", "usage <session>")),
     "run-notes": ({"lead"}, ("scratchpad", "session id")),
     # A detached run never wakes a claude-cloud session, so it waits in the foreground (#2593, #2611).
-    "cloud-foreground-wait": ({"lead", "worker"}, ("foreground", "detached run")),
+    "cloud-foreground-wait": ({"lead@cloud", "worker@cloud"}, ("foreground", "detached run")),
     "verifier-routes": ({"lead"}, ("references/placement.md", "Verifier routes")),
     # A verifier beats its wait ref often enough that a long run never reads as dead.
     "verifier-beat": ({"verifier"}, ("half your longest wait",)),
@@ -263,6 +274,7 @@ def files() -> dict[str, str]:
     return {p.relative_to(SKILL).as_posix(): p.read_text() for p in sorted(SKILL.rglob("*.md"))}
 
 
+@functools.cache
 def driver():
     spec = importlib.util.spec_from_file_location("omnigent_agent_registry", DRIVER)
     assert spec and spec.loader
@@ -271,18 +283,25 @@ def driver():
     return module
 
 
-def reachable(role: str) -> list[str]:
-    """Each set of files a role loads: a host lead SKILL.md and lead.md, a cloud lead cloud-lead.md too (its brief
-    inlines all three, test_a_brief_inlines_each_file_a_role_loads), a verifier verifier.md, a worker worker.md."""
-    text = files()
-    if role == "verifier":
-        return [text["verifier.md"]]
-    if role == "lead":
-        return [
-            text["SKILL.md"] + text["lead.md"],
-            text["SKILL.md"] + text["cloud-lead.md"] + text["lead.md"],
-        ]
-    return [text["worker.md"]]
+VENUES = {"lead": ("lead@host", "lead@cloud"), "worker": ("worker@host", "worker@cloud")}
+
+
+def loads(venue: str) -> tuple[str, str]:
+    """(the files, the launch preamble) a role loads in a venue: a host lead SKILL.md and lead.md, a cloud lead
+    cloud-lead.md too (its brief inlines all three, test_a_brief_inlines_each_file_a_role_loads), a worker worker.md (a
+    cloud worker reports on its PR, so its preamble is the PR one), a verifier verifier.md, which cloud_verifier.py
+    hands over with no preamble."""
+    text, oa = files(), driver()
+    if venue == "verifier":
+        return text["verifier.md"], ""
+    role, where = venue.split("@")
+    cloud = where == "cloud"
+    preamble = oa.first_message(
+        cloud, role == "lead", 12 if cloud and role == "worker" else None, "r.md", None, ""
+    )
+    if role == "worker":
+        return text["worker.md"], preamble
+    return text["SKILL.md"] + (text["cloud-lead.md"] if cloud else "") + text["lead.md"], preamble
 
 
 @pytest.mark.parametrize(
@@ -332,9 +351,10 @@ def test_each_rule_is_stated_once_and_every_copy_has_one() -> None:
     assert sorted(rid for rid in set(stated) if stated.count(rid) > 1) == []
     refs = {rid for _, _, kind, rid, _ in copies() if kind == "ref-rule"}
     assert sorted(refs - set(stated)) == []
-    assert (
-        sorted(set(stated) ^ set(RULES)) == []
-    )  # every marked rule is registered, every registered one marked
+    assert sorted(set(stated) - set(RULES)) == []  # every marked rule is registered
+    # every registered one is marked, unless only some venues need it and their preambles state it
+    unmarked = set(RULES) - set(stated)
+    assert sorted(r for r in unmarked if not all("@" in role for role in RULES[r][0])) == []
 
 
 def test_every_copy_holds_its_rule_s_words() -> None:
@@ -360,8 +380,26 @@ def test_each_file_s_words_name_a_file_holding_that_rule() -> None:
 @pytest.mark.parametrize("rule", sorted(RULES))
 def test_a_rule_reaches_every_role_that_acts_on_it(rule: str) -> None:
     for role in sorted(RULES[rule][0]):
-        for text in reachable(role):
-            assert rule in {m[2] for m in MARKER.finditer(text)}, (rule, role)
+        for venue in VENUES.get(role, (role,)):
+            text, preamble = loads(venue)
+            said = " ".join(preamble.split())
+            marked = rule in {m[2] for m in MARKER.finditer(text)}
+            assert marked or all(word in said for word in RULES[rule][1]), (rule, venue)
+
+
+def test_a_venue_only_rule_stays_out_of_the_other_venue_s_preamble() -> None:
+    """A preamble-stated rule is the venue's alone: a host worker's brief says nothing of a cloud branch or a
+    foreground wait, a cloud worker's nothing of a host lock."""
+    for venue, rules in {
+        "worker@host": (
+            "cloud-push-own-branch",
+            "cloud-foreground-wait",
+            "cloud-thread-resolution",
+        ),
+        "worker@cloud": ("lead-heavy-lock",),
+    }.items():
+        said = " ".join(loads(venue)[1].split())
+        assert [r for r in rules if RULES[r][1][0] in said] == [], venue
 
 
 def test_lead_rules_stand_in_their_step() -> None:

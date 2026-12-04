@@ -3,9 +3,6 @@
 You build a spec item or a list of findings on your own branch. First read the notes, the spec, [coding-standards.md](coding-standards.md) and the project's `docs/agents/coding-standards.md`.
 <!-- rule: spec-comments --> Read the spec's comments too, since one can narrow it. Run every command in your worktree; your runs go where SKILL.md, Where work runs says. `scripts/` is this skill's, `<gatekeeper>` and `<browsing>` those skills' folders.
 
-<!-- rule: cloud-push-own-branch -->
-In a cloud session, push only to the `claude/…` branch it started on, whatever the brief names, and report it with its head. GitHub's GraphQL answers 403 there: use REST, and leave thread resolution to the lead.
-
 1. **Build**, with the Build skill where gatekeeper.md's `practice` names one. With no PR yet, build only once `uv run <gatekeeper>/scripts/approvals.py check build --issue <n>` exits 0.
    - <!-- rule: how-not-whether --> A simplification (YAGNI, `ponytail:`) changes how a spec item is built, never whether: to narrow or drop one, ask in `<report>.question` and stop that item, since only the owner changes an approved spec.
    - <!-- ref-rule: priorities-file --> Run each check the brief lists under "the verifier will check" on your own head before you report, with its result.
@@ -17,12 +14,11 @@ In a cloud session, push only to the `claude/…` branch it started on, whatever
    <!-- ref-rule: r4-fix-round-delta --> A fix round selects with `approvals.py affected-tests --base <the last head its run passed on>`. Report any selector fallback line as printed.
    - <!-- ref-rule: project-test-task --> Run tests through the project's task, never a bare runner such as `pytest` (20x slower). A parallel runner takes the `GATE_JOBS` the slot exports, never `-n auto`.
    - Run the lint-only task on your changed files before each push: a cloud session skips the commit hook.
-   - With a brief opening `LOOP_HEAVY_LOCK=<path>`, start each test run with that line, as in `LOOP_HEAVY_LOCK=<path> uv run <gatekeeper>/scripts/approvals.py heavy mise run test:changed` (or `affected-tests`): they take the lock; `mutate.py` takes the slot itself.
    - Commit and push after each green step (`git push -u origin <branch>`, its own command); a fix round, once its tests and mutation check pass. When the verifier shares your worktree, run nothing beside its pass.
    - <!-- ref-rule: flaky-and-known-red --> Report a test green only on retry, or red in a file you didn't touch, with its run (CI run id, else start time). Never add a sleep, wait loop or retry inside a test. A red the diff doesn't explain gets a skip linking a new issue.
    - The lead merges your branch and opens the PR (asked for one: push, report the branch). A spec or plan you write goes in `tmp/loop/`, its path in the report. Your job ends at the push, not at CI; a handed-on branch is frozen, a follow-up a new PR. Given a failing check log: fix, run the affected tests, push.
    - <!-- ref-rule: job-helper --> <!-- ref-rule: one-wake-wait --> A run that may outlast a tool call starts detached, `job.py start --record <rec> --log <log> --pid-file <pid> -- <cmd>`, stopped by `job.py stop --record <rec>`, never `setsid`, `nohup` or a background shell (verifier.md, A long or locked run is detached). On a host, one wake: a background `omnigent_agent.py wait-for --log <log> --pid <pid> --budget <its length>`.
-   <!-- ref-rule: cloud-foreground-wait --> In a claude-cloud session, that call runs in the foreground with `--budget 570`, again on `still running`; never end a turn on a detached run. Never a short `wait-for`, `until grep` or `sleep` loop. A `stalled:` exit is a hang: report its log tail, never rerun it unchanged. Any other condition: `omnigent_agent.py wait-until --every <s> --limit <s> -- <check>`.
+   Never a short `wait-for`, `until grep` or `sleep` loop. A `stalled:` exit is a hang: report its log tail, never rerun it unchanged. Any other condition: `omnigent_agent.py wait-until --every <s> --limit <s> -- <check>`.
 3. **Trail.** Each review fix is its own commit; after the push, reply on its thread with the SHA and resolve it `ADDRESSED`. Resolve only threads you fixed: deferring or rejecting is the lead's triage.
 4. **Report.**
    - <!-- rule: proof-log-head --> Every proof log starts with `git rev-parse HEAD` and its command; rerun a proof whose code a fix changed.
