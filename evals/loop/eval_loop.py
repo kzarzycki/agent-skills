@@ -575,8 +575,17 @@ def start_lead(cfg: dict, arm: dict, armdir: Path) -> str:
     for flag in ("model", "effort", "permission_mode"):
         if lead.get(flag):
             cmd += [f"--{flag.replace('_', '-')}", str(lead[flag])]
-    out = sh(cmd, cwd=ws, timeout=600)
+    out = sh(cmd, cwd=ws, timeout=600, check=False)
     (armdir / "start.log").write_text(out.stdout + out.stderr)
+    # a start an earlier call of this run made and was stopped before it saved the id: that lead is this arm's
+    title = f"eval {arm['run_id']} {arm['case']} {arm['arm']} s{arm['seed']}"
+    if m := re.search(
+        r"by live session ([0-9a-f]{32}) " + re.escape(title) + r"\b", out.stdout + out.stderr
+    ):
+        log(f"{arm['key']}: adopted the lead an earlier call started, {m.group(1)}")
+        return m.group(1)
+    if out.returncode:
+        raise Fail(f"exit {out.returncode}: start\n{(out.stdout + out.stderr)[-2000:]}")
     ids = re.findall(r"\b[0-9a-f]{32}\b", out.stdout + out.stderr)
     if not ids:
         raise Fail(f"no session id in start's output:\n{(out.stdout + out.stderr)[-1500:]}")
