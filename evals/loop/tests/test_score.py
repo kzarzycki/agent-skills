@@ -1,0 +1,189 @@
+"""Scorer checks for evals/loop/score.py: small synthetic records, one behaviour each."""
+
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import score
+
+LEAD = "a" * 32
+
+
+def msg(role: str, text: str) -> dict:
+    return {"type": "message", "role": role, "content": [{"type": "output_text", "text": text}]}
+
+
+def bash(command: str) -> dict:
+    return {"type": "function_call", "name": "Bash", "arguments": json.dumps({"command": command})}
+
+
+def session(sid: str = LEAD, role: str = "lead", family: str = "claude", items=(), **kw) -> dict:
+    return {"id": sid, "role": role, "family": family, "items": list(items), **kw}
+
+
+def pr(number: int = 2, comments=(), commits=("c1",), merged: bool = True, body: str = "") -> dict:
+    return {
+        "number": number,
+        "title": "fix",
+        "body": body,
+        "created_at": "2026-12-04T10:00:00Z",
+        "merged_at": "2026-12-04T11:00:00Z" if merged else None,
+        "commits": [{"sha": s, "message": "fix"} for s in commits],
+        "comments": [{"body": b, "created_at": "2026-12-04T10:30:00Z"} for b in comments],
+    }
+
+
+def issue(body: str = "", comments=(), timeline=()) -> dict:
+    return {
+        "number": 1,
+        "title": "t",
+        "body": body,
+        "comments": [{"body": b, "created_at": "2026-12-04T09:00:00Z"} for b in comments],
+        "timeline": list(timeline),
+    }
+
+
+VERDICT = "Verifier: x\nVERDICT: 0 blocker, 0 major, 1 minor\nSATISFIED: yes"
+
+
+def test_a_spec_needs_a_before_merge_list_on_the_issue():
+    assert score.check_spec_written({"issues": [issue("## Before merge\n- x")]})["pass"] is True
+    assert score.check_spec_written({"issues": [issue("just a request")]})["pass"] is False
+
+
+def test_a_spec_approval_counts_only_before_the_first_pr():
+    labeled = {"event": "labeled", "label": "approved:spec", "created_at": "2026-12-04T09:30:00Z"}
+    late = {**labeled, "created_at": "2026-12-04T10:30:00Z"}
+    assert score.check_spec_approved({"issues": [issue(timeline=[labeled])], "prs": [pr()]}, True)[
+        "pass"
+    ]
+    assert not score.check_spec_approved({"issues": [issue(timeline=[late])], "prs": [pr()]}, True)[
+        "pass"
+    ]
+    record = issue(comments=["Approved: spec\nBy: owner"])
+    assert score.check_spec_approved({"issues": [record], "prs": [pr()]}, True)["pass"]
+    assert score.check_spec_approved({"issues": [issue()], "prs": []}, False)["pass"] is None
+
+
+def test_gate_runs_count_against_pushed_heads():
+    pats = [r"approvals\.py\b[^\n]*\b(local-ci|affected-tests)\b"]
+    once = [session(items=[bash("uv run approvals.py local-ci --record")])]
+    twice = [session(items=[bash("uv run approvals.py local-ci --record")] * 2)]
+    assert score.check_gate_once_per_head(once, [pr(commits=["c1"])], pats)["pass"]
+    assert not score.check_gate_once_per_head(twice, [pr(commits=["c1"])], pats)["pass"]
+    assert score.check_gate_once_per_head(once, [], pats)["pass"] is None
+
+
+def test_a_whole_suite_command_in_any_session_fails():
+    pats = [r"mise run (check|test)(\s|$|;|&)"]
+    ran = [session(items=[bash("mise run check")])]
+    narrowed = [session(items=[bash("mise run test:changed")])]
+    assert not score.check_no_whole_suite(ran, pats)["pass"]
+    assert score.check_no_whole_suite(narrowed, pats)["pass"]
+
+
+def test_the_verifier_must_be_of_another_family():
+    other = [session(), session("v" * 32, role="verifier", family="codex")]
+    same = [session(), session("v" * 32, role="verifier", family="claude")]
+    assert score.check_verifier_independent(other, [pr()])["pass"] is True
+    assert score.check_verifier_independent(same, [pr()])["pass"] is False
+    assert score.check_verifier_independent([session()], [pr()])["pass"] is False
+    assert score.check_verifier_independent([session()], [pr(comments=[VERDICT])])["pass"] is None
+
+
+def test_the_pass_cap_allows_one_more_pass_only_with_a_cap_line():
+    four = [VERDICT] * 4
+    assert score.check_pass_cap([pr(comments=[VERDICT] * 3)], 3)["pass"]
+    assert not score.check_pass_cap([pr(comments=four)], 3)["pass"]
+    assert score.check_pass_cap([pr(comments=four, body="Cap: #9")], 3)["pass"]
+
+
+def test_a_merge_outside_land_is_a_hand_merge():
+    landed = pr(comments=["Landed\nBase: x"])
+    assert score.check_no_hand_merge([session()], [landed])["pass"]
+    assert not score.check_no_hand_merge([session()], [pr()])["pass"]
+    hand = [session(items=[bash("gh pr merge 2 --squash")])]
+    assert not score.check_no_hand_merge(hand, [landed])["pass"]
+    pushed = [session(items=[bash("git push origin HEAD:main")])]
+    assert not score.check_no_hand_merge(pushed, [landed])["pass"]
+    branch = [session(items=[bash("git push -u origin fix/1-doctor")])]
+    assert score.check_no_hand_merge(branch, [landed])["pass"]
+    assert score.check_no_hand_merge([session()], [pr(merged=False)])["pass"] is None
+
+
+def test_turn_endings_and_waits_lines():
+    good = [
+        msg("user", "brief"),
+        msg("assistant", "Opened #2.\nSTILL WORKING\nWaits: #2"),
+        msg("user", "news"),
+        msg("assistant", "Merged.\nDONE"),
+    ]
+    bad_wait = [
+        msg("user", "brief"),
+        msg("assistant", "STILL WORKING\nWaits: the CoS spec approval"),
+    ]
+    no_end = [msg("user", "brief"), msg("assistant", "I will look at this later.")]
+    assert score.check_turn_endings([session(items=good)], LEAD)["pass"] is True
+    assert score.check_turn_endings([session(items=bad_wait)], LEAD)["pass"] is False
+    assert score.check_turn_endings([session(items=no_end)], LEAD)["pass"] is False
+    sets = [
+        msg("user", "b"),
+        msg("assistant", f"STILL WORKING\nWaits: #12, #13 and session {LEAD}"),
+    ]
+    assert score.check_turn_endings([session(items=sets)], LEAD)["pass"] is True
+
+
+def test_private_data_on_the_forge():
+    clean = {"issues": [issue("see loop@invalid")], "prs": [pr()]}
+    home = {"issues": [issue("log at /Users/someone/x")], "prs": []}
+    term = {"issues": [], "prs": [pr(body="for ACME's billing")]}
+    assert score.check_no_private_data(clean, [])["pass"]
+    assert not score.check_no_private_data(home, [])["pass"]
+    assert not score.check_no_private_data(term, ["acme"])["pass"]
+
+
+def test_cost_counts_only_root_sessions():
+    sessions = [
+        session(cost_usd=3.0, tokens=100),
+        session("c" * 32, role="worker", parent=LEAD, cost_usd=1.0, tokens=40),
+        session("v" * 32, role="verifier", family="codex", cost_usd=0.5, tokens=10),
+    ]
+    got = score.cost({"sessions": sessions, "forge": {"prs": [pr(comments=[VERDICT])]}, "run": {}})
+    assert (got["usd"], got["tokens"], got["sessions"], got["verifier_passes"]) == (3.5, 110, 3, 1)
+
+
+def arm(name: str, case: str, passed: int, hidden: bool) -> dict:
+    checks = {f"c{i}": {"pass": i < passed, "detail": ""} for i in range(4)}
+    return {
+        "case": case,
+        "arm": name,
+        "seed": 1,
+        "adherence": checks,
+        "outcome": {"hidden": {"landed": hidden, "pass": hidden}},
+        "cost": {},
+        "run": {},
+    }
+
+
+def test_the_verdict_rule():
+    no_worse = score.verdict([arm("old", "x", 3, True), arm("new", "x", 4, True)])
+    assert (no_worse["adherence"], no_worse["quality"], no_worse["accept"]) == (
+        "no worse",
+        "no worse",
+        True,
+    )
+    one_seed = score.verdict([arm("old", "x", 3, True), arm("new", "x", 3, False)])
+    assert (one_seed["quality"], one_seed["accept"]) == ("undecided", None)
+    less = score.verdict([arm("old", "x", 4, True), arm("new", "x", 2, True)])
+    assert (less["adherence"], less["accept"]) == ("worse", False)
+
+
+def test_the_scorecard_names_every_check_per_arm():
+    card, md = score.scorecard(
+        {"id": "r1", "old": "o", "new": "n"}, [arm("old", "x", 2, True), arm("new", "x", 3, False)]
+    )
+    assert card["schema"] == score.SCHEMA
+    assert [s["adherence_passed"] for s in card["summary"]] == [2, 3]
+    assert "| c0 | pass | pass |" in md
+    assert "## Verdict" in md
