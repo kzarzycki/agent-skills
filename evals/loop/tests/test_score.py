@@ -294,3 +294,32 @@ def test_the_scorecard_names_every_check_per_arm():
     assert [s["adherence_passed"] for s in card["summary"]] == [2, 3]
     assert "| c0 | pass | pass |" in md
     assert "## Verdict" in md
+
+
+def test_aggregate_counts_runs_and_gives_the_spread_over_seeds():
+    rows = [
+        {
+            "landed": True,
+            "hidden_pass": True,
+            "adherence_passed": 8,
+            "adherence_scored": 9,
+            "judge": 5,
+            "usd": 2.0,
+            "wall_min": 20,
+        },
+        {
+            "landed": True,
+            "hidden_pass": False,
+            "adherence_passed": 9,
+            "adherence_scored": 9,
+            "judge": 3,
+            "usd": 4.0,
+            "wall_min": 20,
+        },
+    ]
+    got = score.aggregate(rows)
+    assert (got["runs"], got["landed"], got["hidden"]) == (2, 2, 1)
+    assert (
+        got["judge"] == "4.00 (3-5)" and got["usd"] == "3.00 (2-4)" and got["wall_min"] == "20.00"
+    )
+    assert score.aggregate([{**rows[0], "judge": None}])["judge"] == "n/a"

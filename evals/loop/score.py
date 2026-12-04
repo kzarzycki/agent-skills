@@ -406,7 +406,33 @@ def arm_summary(arm: dict) -> dict:
         "hidden_pass": hidden.get("pass"),
         "judge": (outcome.get("judge") or {}).get("score"),
         "usd": (arm.get("cost") or {}).get("usd"),
+        "wall_min": round(((arm.get("cost") or {}).get("wall_seconds") or 0) / 60),
         "end": (arm.get("run") or {}).get("end"),
+    }
+
+
+def spread(values: list) -> str:
+    """Mean and the range over the seeds, as `mean (min-max)`; n/a when no seed has a value."""
+    got = [float(v) for v in values if isinstance(v, (int, float)) and not isinstance(v, bool)]
+    if not got:
+        return "n/a"
+    mean = sum(got) / len(got)
+    lo, hi = min(got), max(got)
+    return f"{mean:.2f}" if lo == hi else f"{mean:.2f} ({lo:g}-{hi:g})"
+
+
+def aggregate(rows: list[dict]) -> dict:
+    """One arm's seeds of one case (or of every case) summed up: counts out of the runs, means with their range."""
+    return {
+        "runs": len(rows),
+        "landed": sum(1 for r in rows if r["landed"]),
+        "hidden": sum(1 for r in rows if r["hidden_pass"]),
+        "adherence": spread(
+            [r["adherence_passed"] / r["adherence_scored"] for r in rows if r["adherence_scored"]]
+        ),
+        "judge": spread([r["judge"] for r in rows]),
+        "usd": spread([r["usd"] for r in rows]),
+        "wall_min": spread([r["wall_min"] for r in rows]),
     }
 
 
@@ -496,6 +522,23 @@ def scorecard(run: dict, arms: list[dict]) -> tuple[dict, str]:
             + " | ".join(fmt((a.get("adherence") or {}).get(n, {}).get("pass")) for a in arms)
             + " |"
         )
+    summaries = [dict(case=a["case"], arm=a["arm"], **arm_summary(a)) for a in arms]
+    md += [
+        "",
+        "## Per case and overall (mean over seeds, range in brackets)",
+        "",
+        "| case | arm | runs | landed | hidden pass | adherence | judge | $ | wall min |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    for case in [*sorted({a["case"] for a in arms}), "all"]:
+        for arm in ("old", "new"):
+            rows = [s for s in summaries if s["arm"] == arm and case in ("all", s["case"])]
+            if rows:
+                g = aggregate(rows)
+                md.append(
+                    f"| {case} | {arm} | {g['runs']} | {g['landed']} | {g['hidden']} | {g['adherence']}"
+                    f" | {g['judge']} | {g['usd']} | {g['wall_min']} |"
+                )
     v = card["verdict"]
     md += [
         "",
