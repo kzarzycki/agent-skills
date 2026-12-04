@@ -464,20 +464,7 @@ def provision(cfg: dict, case: dict, arm: dict, armdir: Path) -> dict:
     if case.get("regression"):
         suite_still_green(cfg, case, url, armdir)
     sh(["gh", "label", "clone", case["repo"], "-R", f"{owner}/{name}", "--force"], check=False)
-    issue = case["issue"]
-    made = sh(
-        [
-            "gh",
-            "issue",
-            "create",
-            "-R",
-            f"{owner}/{name}",
-            "--title",
-            issue["title"],
-            "--body",
-            issue["body"] or issue["title"],
-        ]
-    ).stdout.strip()
+    made = file_issue(f"{owner}/{name}", case["issue"])
     return {
         "mirror": f"{owner}/{name}",
         "url": url,
@@ -486,6 +473,47 @@ def provision(cfg: dict, case: dict, arm: dict, armdir: Path) -> dict:
         "issue": int(made.rstrip("/").rsplit("/", 1)[1]),
         "workspace": str(ws),
     }
+
+
+def file_issue(mirror: str, issue: dict) -> str:
+    """File the case's issue on the mirror and return its URL. A create that fails may still have filed it (gh was
+    seen killed right after the issue was made), so the mirror's issues are read first: one with the title is the
+    arm's issue, and the create is tried once more only when there is none."""
+    for attempt in range(2):
+        out = sh(
+            [
+                "gh",
+                "issue",
+                "create",
+                "-R",
+                mirror,
+                "--title",
+                issue["title"],
+                "--body",
+                issue["body"] or issue["title"],
+            ],
+            check=False,
+        )
+        if out.returncode == 0:
+            return out.stdout.strip()
+        filed = sh(
+            ["gh", "issue", "list", "-R", mirror, "--state", "all", "--json", "title,url"],
+            check=False,
+        )
+        try:
+            same = [
+                i["url"] for i in json.loads(filed.stdout or "[]") if i["title"] == issue["title"]
+            ]
+        except ValueError:
+            same = []
+        if same:
+            log(f"{mirror}: issue create exited {out.returncode} but filed {same[0]}; taken")
+            return same[0]
+        if attempt:
+            raise Fail(
+                f"exit {out.returncode}: gh issue create -R {mirror}\n{(out.stdout + out.stderr)[-1500:]}"
+            )
+    raise AssertionError("unreachable")
 
 
 def suite_still_green(cfg: dict, case: dict, url: str, armdir: Path) -> None:

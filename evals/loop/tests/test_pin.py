@@ -140,3 +140,41 @@ def test_a_restarted_pair_sets_both_arms_aside_and_names_a_fresh_mirror(tmp_path
     armdir.mkdir()
     eval_loop.restart_pair(tmp_path, "c-1", 1)
     assert [p.name for p in eval_loop.attempts(armdir)] == ["old-s1.attempt1", "old-s1.attempt2"]
+
+
+def test_an_issue_create_that_failed_after_filing_takes_the_filed_issue(monkeypatch):
+    calls = []
+
+    def fake_sh(cmd, **kw):
+        calls.append(cmd[2])
+        if cmd[2] == "create":
+            return subprocess.CompletedProcess(cmd, -15, "", "")
+        listed = [{"title": "t", "url": "https://github.com/o/m/issues/1"}]
+        return subprocess.CompletedProcess(cmd, 0, json.dumps(listed), "")
+
+    monkeypatch.setattr(eval_loop, "sh", fake_sh)
+    assert (
+        eval_loop.file_issue("o/m", {"title": "t", "body": "b"})
+        == "https://github.com/o/m/issues/1"
+    )
+    assert calls == ["create", "list"]
+
+
+def test_an_issue_create_that_filed_nothing_is_tried_once_more(monkeypatch):
+    calls = []
+
+    def fake_sh(cmd, **kw):
+        calls.append(cmd[2])
+        if cmd[2] == "create":
+            ok = calls.count("create") == 2
+            return subprocess.CompletedProcess(
+                cmd, 0 if ok else 1, "https://github.com/o/m/issues/1\n" if ok else "", ""
+            )
+        return subprocess.CompletedProcess(cmd, 0, "[]", "")
+
+    monkeypatch.setattr(eval_loop, "sh", fake_sh)
+    assert (
+        eval_loop.file_issue("o/m", {"title": "t", "body": "b"})
+        == "https://github.com/o/m/issues/1"
+    )
+    assert calls == ["create", "list", "create"]
