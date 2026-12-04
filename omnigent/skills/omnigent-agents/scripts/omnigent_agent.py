@@ -5,7 +5,7 @@
     python3 scripts/omnigent_agent.py start <claude|codex|AGENT> <title> <brief-file> <report-path> [--role FILE|lead|worker|verifier] [--effort LEVEL] [--pr N] [--host NAME|ID (claude-cloud child)] [--top-level [--host NAME|ID [--file PATH]...] [--after SESSION] [--leads FILE] [--direct]] [--workspace DIR]
     python3 scripts/omnigent_agent.py launch-dir <remote> <branch> [<env-id>] <path> [--trust] [--clone]
     python3 scripts/omnigent_agent.py claude-cloud-env <checkout>   # alias: cloud-env
-    python3 scripts/omnigent_agent.py claude-cloud-run [--checkout DIR] [--pr N] [--timeout S] -- <command...>
+    python3 scripts/omnigent_agent.py claude-cloud-run [--checkout DIR] [--pr N] [--model M] [--timeout S] -- <command...>
     python3 scripts/omnigent_agent.py ssh <host> --why <purpose> -- <command...>
     python3 scripts/omnigent_agent.py wait <session> <report-path> [--pr N] [--keep|--no-keep] [--notify]
    python3 scripts/omnigent_agent.py wait-until --every <s> --limit <s> -- <cmd>...
@@ -198,7 +198,8 @@ leave its patch applied); a running session with recent activity stays kept.
 
 ``claude-cloud-run`` runs one shell command in a Claude cloud session on the checkout's HEAD and exits with
 the command's code from its report's ``EXIT:`` line; it refuses tracked changes and an unpushed HEAD
-before any session exists, reuses ``claude-cloud-run-<branch>`` beside the worktree it serves as its launch dir,
+before any session exists, runs on ``--model`` (default: agents.yml's ``helper`` model, else the harness default,
+which a server with ``blocked_models`` refuses), reuses ``claude-cloud-run-<branch>`` beside the worktree it serves as its launch dir,
 or, on a host that runs no cloud session, starts on the host and launch dir of the project's newest cloud
 session elsewhere (``cloud_placement``, read from the server), and exits ``CLOUD_RUN_FAILED`` (125) with the host fallback when the cloud route fails.
 
@@ -6032,13 +6033,16 @@ def cloud_run(
     launch: Callable[[list[str]], int],
     server: str = "",
     pr: int = 0,
+    model: str = "",
 ) -> int:
     """Run ``command`` in a Claude cloud session on ``checkout``'s HEAD and return its exit code,
     else ``CLOUD_RUN_FAILED`` with the reason and the host fallback. ``launch`` runs the launcher's
     own ``run`` (``command``'s argv), which writes the session's report to the report path."""
     root, branch, remote, merge, head = run_head(checkout, command, pr)
     try:
-        return cloud_run_route(root, branch, remote, merge, head, command, timeout, launch, server)
+        return cloud_run_route(
+            root, branch, remote, merge, head, command, timeout, launch, server, model
+        )
     except Interrupted:
         raise  # the caller stopped it: no route failure
     except Exception as e:  # any failure of the route is the route's, never the command's
@@ -6286,6 +6290,7 @@ def cloud_run_route(
     timeout: float,
     launch: Callable[[list[str]], int],
     server: str,
+    model: str = "",
 ) -> int:
     """``cloud_run`` past its refusals: the placement, the brief, the ``run`` and the ``EXIT:`` line.
     On a host without the cloud harness the session starts on the host ``cloud_placement`` finds,
@@ -6302,7 +6307,8 @@ def cloud_run_route(
     brief = report.with_suffix(".brief.md")
     brief.parent.mkdir(parents=True, exist_ok=True)
     brief.write_text(cloud_run_brief(command, merge, head))
-    helper = resolve(agent_config(str(root)), "helper", dict)
+    # `model` over agents.yml's helper entry, as `start --model` over a role's
+    helper = resolve(agent_config(str(root)), "helper", dict, {"model": model or None})
     argv = [
         *(["--server", server] if server else []),
         "run",
@@ -6328,7 +6334,8 @@ def cloud_run_route(
     code = with_heartbeat(launch, argv)
     if code != 0:
         raise cloud_run_failed(
-            f"claude-cloud-run: the cloud session gave no result (run exited {code}; its reason is above)",
+            f"claude-cloud-run: the cloud session gave no result (run exited {code}; its reason is above;"
+            " a start refused for its model takes --model, or agents.yml's helper.model)",
             command,
         )
     exit_code = cloud_run_exit(report)
@@ -15456,6 +15463,11 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         default=0,
         help="on a detached HEAD, run on this PR's head branch (default: the one remote branch containing HEAD)",
     )
+    p.add_argument(
+        "--model",
+        default="",
+        help="the cloud session's model (default: agents.yml's helper model, else the harness default)",
+    )
     p.add_argument("run", nargs=argparse.REMAINDER, metavar="-- COMMAND")
     p = sub.add_parser(
         "claude-cloud-env",
@@ -16010,6 +16022,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 lambda argv: command(argv, {}),
                 args.server,
                 args.pr,
+                args.model,
             )
         if args.cmd == "launch-dir":
             launch_dir(args.remote, args.branch, args.env, args.path, args.trust, clone=args.clone)
