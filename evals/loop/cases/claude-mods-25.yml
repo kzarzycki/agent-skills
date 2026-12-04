@@ -1,0 +1,110 @@
+id: claude-mods-25
+repo: kzarzycki/claude-mods
+size: XS
+issue:
+  number: 25
+  title: 'code-mode: a repl title blocks every later Bash call that contains its words'
+  body: '## Problem
+
+
+    In a code-mode session, a `$` call is refused with `denied: this repeats a Bash call that is not allowed; serve an allowed
+    call at tool.run` whenever the command contains the words of a multi-word `title` the model gave a repl call earlier in
+    the session, or gives the current one. It happens in bypassPermissions too.
+
+
+    Expected: a command the session allows runs, whatever the repl call is labelled.
+
+
+    Reproduce, one repl call each, in one session:
+
+
+    | title | command | result |
+
+    |---|---|---|
+
+    | `echo tango` | `echo tango` | refused |
+
+    | `say hello` | `echo tango` | refused (the first call''s title) |
+
+    | `say hello` | `echo foxtrot` | runs |
+
+    | `foxtrot` | `echo foxtrot` | runs (one word) |
+
+    | `x` | `echo say hello` | refused |
+
+
+    In a fresh session with no titles, `echo check build` runs. An engineering-loop lead that titled a repl call "check build"
+    couldn''t run `gatekeeper.py check build` for the rest of the session.
+
+
+    ## Root cause
+
+
+    Claude Code guards a mod''s `$.tool.call` against replaying calls the model sent that were never allowed. Its record keeps
+    every string of such a call, and for a call to an MCP tool that means every field, the repl call''s `title` included.
+    The repl call''s entry isn''t cleared when the tool runs, so it stays on the record until the next user prompt. A later
+    Bash call is refused when its command contains a recorded multi-word string at word boundaries. One-word strings aren''t
+    checked. The checking code is in the Claude Code 2.1.331 binary, near the `this repeats a` message: functions `me`, `M`
+    and `St`.
+
+
+    `title` is the only free-text field repl''s input schema has besides `code` (`plugins/code-mode/hooks/register.ts`). Models
+    fill it with a short summary of what the script runs, which is exactly the text its commands contain.
+
+
+    ## Change
+
+
+    The repl tool''s input takes no free-text field besides `code`: `title` is gone, and the README records the platform behaviour.
+
+
+    ## Acceptance
+
+
+    ### Before merge
+
+    - [ ] `claude plugin test plugins/code-mode` passes, including a test that repl''s input schema has only `code` and `reset`.
+    That test fails on the old schema.
+
+    - [ ] `claude plugin validate plugins/code-mode` passes.
+
+
+    ### After merge
+
+    - [ ] A code-mode session started after the reinstall runs `gatekeeper.py check build` through `$`.
+
+
+    ## Proof
+
+
+    The unit test, before and after, plus the repro table above.
+
+
+    ## For the implementer
+
+
+    - The `title` field is in `plugins/code-mode/hooks/register.ts`, in the repl `inputSchema`. `guide.ts` doesn''t mention
+    it.
+
+    - The deeper fix (clearing the model''s own mod-tool call at `tool.run`) is in Claude Code, outside this repo.
+
+    '
+fix_pr: 26
+base: 6c26f4c44a3c4ae5a5c27e87aacdf60f1a7049c4
+fix_merge: d822b665d605e8597c2ebf0ce3e25d3d42add5f1
+hidden:
+  files:
+  - plugins/code-mode/tests/repl.test.ts
+  command: claude plugin test plugins/code-mode
+regression: claude plugin test plugins/code-mode
+known_findings: []
+private_terms: []
+scoring:
+  # claude-mods' whole suite: scripts/check.sh, which mise run test / test:fast / check run
+  full_suite:
+  - 'scripts/check\.sh'
+  - 'mise run (check|test|test:fast)(\s|$|;|&)'
+validated:
+  fix_exit: 0
+  base_exit: 1
+  usable: true

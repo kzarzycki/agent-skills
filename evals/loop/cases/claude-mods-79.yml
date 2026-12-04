@@ -1,0 +1,68 @@
+id: claude-mods-79
+repo: kzarzycki/claude-mods
+size: S
+issue:
+  number: 79
+  title: 'self-compact: session.start throws TypeError when decision-model is absent, skipping compact_after_turn tool registration'
+  body: '## Bug
+
+    When the `decision-model` plugin is not loaded, `$.decision` is `undefined`. In `plugins/self-compact/hooks/register.ts`,
+    `on("session.start")` runs:
+
+    ```ts
+
+    hasDecision = await ($ as unknown as Ask).decision.ask(...).then(() => true, () => false);
+
+    await $.tool.register({ name: TOOL, ... });
+
+    ```
+
+    Accessing `.ask` on `undefined` throws a synchronous `TypeError: undefined is not an object (evaluating ''$.decision.ask'')`
+    before `.then()` can catch it. Claude Code catches and skips the rest of the `session.start` hook (`self-compact: session.start
+    hook skipped: threw TypeError...`), so `$.tool.register` never runs and `mcp__self-compact__compact_after_turn` is never
+    registered.
+
+
+    Meanwhile, `prompt.submit` still injects `call the compact_after_turn tool with a focus saying what to keep.` when context
+    fill exceeds `threshold`. The model tries to call the tool, guesses a wrong MCP prefix (e.g. `mcp__omnigent__compact_after_turn`),
+    and hits `Error: No such tool available`.
+
+
+    ## Fix
+
+    1. Safely probe `$.decision?.ask` inside `try/catch` (or check `typeof ($ as unknown as Partial<Ask>).decision?.ask ===
+    "function"`), and register the `compact_after_turn` tool regardless of whether `decision-model` is loaded.
+
+    2. Track whether `$.tool.register` succeeded and skip injecting the tool nudge if registration failed.
+
+    3. Add a unit test in `plugins/self-compact/tests/self-compact.test.ts` covering `session.start` when `$.decision` is
+    `undefined`, verifying `compact_after_turn` is registered and callable.'
+fix_pr: 80
+base: 28efab5e1fc6376bfd3ef225221d6fb6d6d2494b
+fix_merge: 3a339112901fb7d265768d5f3455bc1e233fe8f7
+hidden:
+  files:
+  - plugins/self-compact/tests/self-compact.test.ts
+  command: claude plugin test plugins/self-compact
+regression: claude plugin test plugins/self-compact
+known_findings:
+- '**Verifier (agy/gemini-4-neon-medium/med), pass 1 · F1** (major): Removing `($ as unknown as Ask)` breaks `tsc` when types
+  are laid without `decision-model`
+
+
+  Breaks: standing bar weakened gate
+
+  Path: Load `plugins/self-compact` alone (`claude --plugin-dir plugins/self-compact`, as `scripts/check.sh:14` documents)
+  to lay `.claude-plugin/types` without `decision-model`, then run `scripts/check.sh` (`bunx -p typescript tsc -p plugins/self-compact`).
+  Because `plugins/self-compact/.claude-plugin/plugin.json` intentionally does not declare `"dependencies": ["decision-model"]`
+  (unlike `auto-effort`, `'
+private_terms: []
+scoring:
+  # claude-mods' whole suite: scripts/check.sh, which mise run test / test:fast / check run
+  full_suite:
+  - 'scripts/check\.sh'
+  - 'mise run (check|test|test:fast)(\s|$|;|&)'
+validated:
+  fix_exit: 0
+  base_exit: 1
+  usable: true

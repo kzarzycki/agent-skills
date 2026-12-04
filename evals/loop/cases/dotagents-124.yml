@@ -1,0 +1,113 @@
+id: dotagents-124
+repo: kzarzycki/dotagents
+size: cap
+issue:
+  number: 124
+  title: 'agent-hygiene comes from the pinned pack: install keeps the pack at its lock'
+  body: '> 🤖 AI
+
+
+    ## Problem
+
+    kzarzycki/agent-skills#660 moves `disk-hygiene` into an engineering-pack skill, `agent-hygiene`, and has every account
+    run it from the pack that dotagents pins. Two things in dotagents stand in the way:
+
+
+    - **The pinned pack is never installed by `dotagents install`.** `.agents/skills` in the checkout is gitignored and only
+    `mise run setup:dev` fills it, by hand. A pull that moves the pin in `apm.lock.yaml` changes nothing on a host until someone
+    runs that. Step 4.8 only refreshes global copies of skills that are already there, from whatever pack is installed.
+
+    - **The script still lives here**, at `home/.local/bin/disk-hygiene`, with its test and README section.
+
+
+    ## Proposal
+
+    - **Install keeps the pinned pack at its lock.** When `apm.lock.yaml` differs from the one install last installed (kept
+    in `~/.local/state/dotagents/`), install runs `apm install --frozen` through mise in the checkout, so `.agents/skills`
+    matches the pin. `--frozen` installs exactly the lock and changes no tracked file (tried on a fresh worktree: 33 skills,
+    20 s, clean `git status`). A failure is a warning and the next install retries. This lands first, on its own.
+
+    - **After agent-skills releases the skill:** adopt that release, delete the script, its test and the README section (the
+    skill''s `SKILL.md` holds them now), and commit two links in `home/.local/bin`: `agent-hygiene` into the pinned pack''s
+    script, and `disk-hygiene` to `agent-hygiene` for one release, so the scheduled tasks keep working until they are renamed.
+    The script finds this checkout through `~/.dotagents`, so its self-update (fast-forward, then install) still works.
+
+    - A follow-up issue drops the `disk-hygiene` link.
+
+
+    ## Acceptance
+
+    - [ ] A sandbox install with a changed lock runs the frozen pack install once; a second install with the same lock runs
+    nothing.
+
+    - [ ] After the adopt PR, `~/.local/bin/agent-hygiene --dry-run` and `~/.local/bin/disk-hygiene --dry-run` run the pack''s
+    script on this host.
+
+    - [ ] dotagents carries no hygiene script or test.
+
+
+    Part of kzarzycki/agent-skills#660.
+
+    '
+fix_pr: 130
+base: 958bdb4495db655ebf41c605f3748f82c2fadc6c
+fix_merge: b0b1035041df21cdb294eaf4ac802daee19736c3
+hidden:
+  files:
+  - tests/test_install_subsets.py
+  - tests/test_project_agent_layer.py
+  command: uv run --no-project --with pytest pytest -q -p no:cacheprovider tests/test_install_subsets.py tests/test_project_agent_layer.py
+regression: uv run --no-project --with pytest pytest -q -p no:cacheprovider tests
+known_findings:
+- 'Verifier: codex/?/?, pass 1
+
+
+  Reviewed PR #130 against #124, from `958bdb4495db655ebf41c605f3748f82c2fadc6c` to the head below. PR branch: `agent-hygiene-124`.
+  No commits or pushes were made.
+
+
+  ## Standards
+
+
+  No documented standards violations found. The relative links reuse the pinned pack. The implementation, its tests and its
+  detailed documentation move out together. The remaining README points to the owning skill.
+
+
+  ## Spec
+
+
+  The adoption matches #124: engineering 0.26.0 is locked, the implementation and its tests leave this repository, and both
+  command names point to the pack. Both commands co'
+- '**Verifier (codex/?/?), pass 1 · R2** (major): Subset install silently creates unusable command links
+
+
+  On a checkout without `.agents/skills`, `bin/dotagents install --no-pull --only .local` skips the pack installation, creates
+  both command links, and exits 0 with zero validation problems. Both commands are dangling. The dangling-link validator only
+  inspects the selected destination''s first level; the new links live inside `.local/bin`. This is a supported install path
+  and a visible failure concealed by a successful install result.
+
+
+  Evidence from the same repro:
+
+
+  ```text
+
+  missing-pack --only .l'
+private_terms: []
+pin_fixups:
+# the project's own test pins its manifest's form: one engineering line and a ^X.Y.Z ref; the eval pins every
+# package of the pack at a literal tag, as a person pinning a pre-release by hand would
+- file: tests/test_project_agent_layer.py
+  old: 'text.count("git: kzarzycki/agent-skills/engineering") == 1'
+  new: 'text.count("git: kzarzycki/agent-skills/engineering\n") == 1'
+- file: tests/test_project_agent_layer.py
+  old: 'r"^\s*ref: \^\d+\.\d+\.\d+$"'
+  new: 'r"^\s*ref: (\^\d+\.\d+\.\d+|engineering-v\S+)$"'
+scoring:
+  full_suite:
+  - 'mise run (check|test)(\s|$|;|&)'
+  - '(^|[;&|]\s*)(uv run )?pytest\s*(-q)?\s*$'
+validated:
+  fix_exit: 0
+  base_exit: 1
+  usable: true

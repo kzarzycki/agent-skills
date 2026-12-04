@@ -107,6 +107,11 @@ def omnigent():
 
 
 def load_cases(spec: str) -> list[dict]:
+    """Each comma-separated part of spec, as load_set reads it, in order."""
+    return [c for part in spec.split(",") if part.strip() for c in load_set(part.strip())]
+
+
+def load_set(spec: str) -> list[dict]:
     """A set: a name under sets/, a set file's path (its 'cases' are paths beside it), a case file, or a folder of
     case files. A private repo's cases live outside this repo and are named by path."""
     named = HERE / "sets" / f"{spec}.yml"

@@ -1,0 +1,64 @@
+id: claude-mods-75
+repo: kzarzycki/claude-mods
+size: M
+issue:
+  number: 75
+  title: 'code-mode: a session that loses its kernel never gets it back, and the error blames bun'
+  body: "## Problem\n\nA session's `repl` can lose its kernel and never get it back. Every later call returns `Error: the\
+    \ kernel is not running (is bun installed? see /repl)`, `reset: true` doesn't help, and a subagent's `repl` fails the\
+    \ same way. The message blames bun, but bun was installed and had run the kernel earlier in the same session.\n\n## Evidence\n\
+    \nAn Omnigent code-mode session (Claude Code 2.1.333, mod loaded from a stale `main` checkout, code-mode 0.2.0) lost its\
+    \ kernel mid-job. Its transcript, the temp files and the process list show:\n\n- The kernel started at session start and\
+    \ worked for 32 minutes. A two-minute `repl` call returned normally, then the next call failed:\n  - First: `code-mode\
+    \ registered the tool repl but no hook answered this call` (the mod's hooks were gone at that moment).\n  - Then, for\
+    \ every call over the next five minutes: `the kernel is not running (is bun installed? see /repl)`, including `reset:\
+    \ true` and a subagent's calls.\n- `/tmp/code-mode-<session>-<id>.sock` still exists, dated session start, so no kernel\
+    \ bound a socket after the first one. No kernel process runs for the session.\n- `/opt/homebrew/bin/bun` and `~/.bun/bin/bun`\
+    \ exist (1.3.14), so the message's cause is wrong.\n- The host was loaded: load average ~17, about 100 MB of free memory.\n\
+    \n## Causes found in the code\n\nBoth are in `plugins/code-mode/hooks/register.ts` today:\n\n1. `supervise` restarts the\
+    \ kernel at most 50 times with no delay when the kernel exits (it sleeps only when `spawn` throws). A kernel that dies\
+    \ at start (out of memory or a kill under load, a slow start) uses all 50 starts within milliseconds. After that nothing\
+    \ starts the kernel again for the rest of the session, and `reset: true` only posts `/reset` to a kernel that is not there.\n\
+    2. `runScript` gives the kernel 5 seconds to answer `/health` and then reports \"is bun installed?\", whatever the reason:\
+    \ a slow start, a spawn that keeps failing, a kernel that exited with an error, or `sock` empty (module state starts empty\
+    \ after a reload until `session.start` runs). The real reason (spawn error, exit code or signal, the kernel's last output)\
+    \ is only logged to the debug console, which no one reads.\n\nWhat isn't proven: what unloaded the module at that moment\
+    \ (the README says editing a `--plugin-dir` reloads a mod). The transcript shows the gap but no trigger. The fix below\
+    \ doesn't depend on the trigger.\n\n## Change\n\n- `supervise` backs off on quick exits (a kernel that ran under a few\
+    \ seconds doubles its delay up to a cap) and has no lifetime cap; it stops only when the kernel is stopped on purpose.\n\
+    - It records why the kernel last stopped: the spawn error, or the exit code and signal with the tail of its output.\n\
+    - A `repl` call that finds no kernel answering (no `/health` within a wait that covers a slow start) first makes sure\
+    \ a supervisor is running (start one if `sock` is empty or the supervisor ended), then fails with the recorded reason\
+    \ and the bun path in use, instead of \"is bun installed?\".\n- `reset: true` restarts a dead supervisor too, so a session\
+    \ can recover without a reload.\n- The same goes for a subagent's kernel in `own` mode.\n\n## Testing Decisions\n\nThrough\
+    \ the fake `$` of `repl.test.ts`: its `process.spawn` hook returns a kernel that ends at once (with a code and some output),\
+    \ or a socket that answers after N exits. The supervisor's delay goes through `$.clock.sleep`, which the fake makes instant.\n\
+    \n## Acceptance\n\n### Before merge\n\n- With a bun that exits at once, the call fails with its exit code and output,\
+    \ not \"is bun installed?\". Check: `repl.test.ts` › \"a kernel that exits at once fails the call with why\".\n- The supervisor\
+    \ outlives more than 50 quick exits, and a kernel that comes up after them answers the next call. Check: `repl.test.ts`\
+    \ › \"a kernel that starts after many quick exits answers\".\n- A call made while `sock` is empty starts a kernel and\
+    \ runs. Check: `repl.test.ts` › \"a call with no kernel socket starts one\".\n- `reset: true` after the supervisor gave\
+    \ up starts a working kernel. Check: `repl.test.ts` › \"reset restarts a supervisor that gave up\".\n- Existing tests\
+    \ stay green and `mise run check` passes. Check: `mise run check`.\n\n### After merge\n\nnone\n\n## Out of Scope\n\nFinding\
+    \ what unloaded the module in the lost session: the fix recovers whatever the trigger was. #30's missing-bun items stay\
+    \ there.\n"
+fix_pr: 76
+base: d69e94006522f5d81ca78cd19ba6f32e7d8319de
+fix_merge: 48d85964fe54019f24d737aae3ea99155bcbe057
+hidden:
+  files:
+  - plugins/code-mode/tests/interrupt.check.ts
+  - plugins/code-mode/tests/repl.test.ts
+  command: claude plugin test plugins/code-mode
+regression: claude plugin test plugins/code-mode
+known_findings: []
+private_terms: []
+scoring:
+  # claude-mods' whole suite: scripts/check.sh, which mise run test / test:fast / check run
+  full_suite:
+  - 'scripts/check\.sh'
+  - 'mise run (check|test|test:fast)(\s|$|;|&)'
+validated:
+  fix_exit: 0
+  base_exit: 1
+  usable: true
