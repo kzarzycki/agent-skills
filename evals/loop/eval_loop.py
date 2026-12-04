@@ -258,6 +258,58 @@ def pin_text(text: str, pack_repo: str, packages: list[str], ref: str) -> str | 
     return "\n".join(out) + "\n"
 
 
+def clear_pack_deployment(cfg: dict, ws: Path) -> None:
+    """Remove what the base's lock says the pack deployed, so the install deploys the arm's ref from scratch: a file
+    the ref moves to another package of the pack (a skill moving from engineering to omnigent, the hooks moving to
+    engineering-hooks) has no deployment baseline under its new owner, and apm refuses to overwrite it. The pack's
+    hook entries go from each agent's settings with their ledger (`apm-hooks.json`), so a merged settings file
+    keeps no hook of a package the arm no longer ships, which apm's drift check reads as a local edit."""
+    lock_file = ws / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_file.read_text()) if lock_file.exists() else {}
+    root = ws.resolve()
+    for dep in (lock or {}).get("dependencies") or []:
+        if not str(dep.get("repo_url", "")).startswith(cfg["pack_repo"]):
+            continue
+        for rel in dep.get("deployed_files") or []:
+            path = (ws / rel).resolve()
+            if path.is_relative_to(root) and path != root:
+                if path.is_dir():
+                    shutil.rmtree(path)
+                elif path.exists():
+                    path.unlink()
+    for ledger in ws.glob(".*/apm-hooks.json"):
+        try:
+            hooks = json.loads(ledger.read_text())
+        except ValueError:
+            continue
+        settings = ledger.parent / "settings.json"
+        try:
+            body = json.loads(settings.read_text()) if settings.exists() else {}
+        except ValueError:
+            body = {}
+        kept: dict = {}
+        for event, entries in (hooks or {}).items():
+            ours = [
+                e for e in entries if str(e.get("_apm_source", "")).startswith(cfg["pack_repo"])
+            ]
+            kept[event] = [e for e in entries if e not in ours]
+            plain = [{k: v for k, v in e.items() if k != "_apm_source"} for e in ours]
+            have = (body.get("hooks") or {}).get(event)
+            if isinstance(have, list):
+                body["hooks"][event] = [e for e in have if e not in plain]
+                if not body["hooks"][event]:
+                    del body["hooks"][event]
+        if isinstance(body.get("hooks"), dict) and not body["hooks"]:
+            del body["hooks"]
+        if settings.exists():
+            settings.write_text(json.dumps(body, indent=2) + "\n")
+        kept = {k: v for k, v in kept.items() if v}
+        if kept:
+            ledger.write_text(json.dumps(kept, indent=2) + "\n")
+        else:
+            ledger.unlink()
+
+
 def pin_pack(cfg: dict, case: dict, ws: Path, ref: str, sha: str) -> list[str]:
     """Pin every package of the pack at the arm's ref in the mirror's apm.yml, apply the case's pin fixups, and
     install; returns the lock's agent-skills entries that resolved to another commit (each one an arm that would
@@ -285,6 +337,7 @@ def pin_pack(cfg: dict, case: dict, ws: Path, ref: str, sha: str) -> list[str]:
         if fix["old"] not in body:
             raise Fail(f"pin fixup: {fix['file']} lacks {fix['old'][:80]!r}")
         target.write_text(body.replace(fix["old"], fix["new"]))
+    clear_pack_deployment(cfg, ws)
     sh(["mise", "trust", "--yes", str(ws)], cwd=ws, check=False)
     tasks = sh(["mise", "tasks", "ls", "--no-header"], cwd=ws, check=False).stdout
     if re.search(r"^agent-sync\b", tasks, re.MULTILINE):
@@ -326,21 +379,42 @@ def provision(cfg: dict, case: dict, arm: dict, armdir: Path) -> dict:
     owner, name = arm["mirror"].split("/")
     url = f"https://github.com/{owner}/{name}.git"
     src = source(cfg, case["repo"])
-    sh(
-        [
-            "gh",
-            "repo",
-            "create",
-            f"{owner}/{name}",
-            "--private",
-            "--disable-wiki",
-            "--description",
-            f"loop eval scratch mirror ({arm['run_id']}); delete after scoring",
-        ]
-    )
+    # a mirror an earlier call made and failed to provision is made again in place; one with an issue on it has a
+    # run's history, which a new run id keeps apart
+    if sh(["gh", "repo", "view", f"{owner}/{name}", "--json", "name"], check=False).returncode == 0:
+        if sh(
+            [
+                "gh",
+                "issue",
+                "list",
+                "-R",
+                f"{owner}/{name}",
+                "--state",
+                "all",
+                "--json",
+                "number",
+                "--jq",
+                "length",
+            ]
+        ).stdout.strip() not in ("", "0"):
+            raise Fail(f"{owner}/{name} already has issues: start a new run id")
+        shutil.rmtree(armdir / "workspace", ignore_errors=True)
+    else:
+        sh(
+            [
+                "gh",
+                "repo",
+                "create",
+                f"{owner}/{name}",
+                "--private",
+                "--disable-wiki",
+                "--description",
+                f"loop eval scratch mirror ({arm['run_id']}); delete after scoring",
+            ]
+        )
     # --no-verify: the source clone's own pre-push hook would check the whole history on a new remote
     sh(
-        ["git", "push", "-q", "--no-verify", url, f"{case['base']}:refs/heads/main"],
+        ["git", "push", "-q", "--no-verify", "--force", url, f"{case['base']}:refs/heads/main"],
         cwd=src,
         timeout=1800,
     )
@@ -588,14 +662,32 @@ def run_arm(cfg: dict, case: dict, arm: dict, provision_only: bool = False) -> d
     armdir.mkdir(parents=True, exist_ok=True)
     state = {"owner_answers": 0, "spend": [], "started": time.time()}
     done = json.loads((armdir / "arm.json").read_text()) if (armdir / "arm.json").exists() else {}
+    if (
+        done.get("end") and done["end"] != "failed"
+    ):  # a run started again keeps an ended arm as it is
+        arm.update(done)
+        log(f"{arm['key']}: ended {done['end']} in an earlier call; kept")
+        return arm
+    # a lead an earlier call of this run started and never saw end: follow it again, from its own start
+    resumed = bool(done.get("session")) and not done.get("end")
     try:
-        if done.get(
+        if resumed:
+            arm.update(done)
+            state.update(
+                owner_answers=int(done.get("owner_answers") or 0),
+                started=float(done.get("started_at") or state["started"]),
+                answered=done.get("answered"),
+            )
+            log(f"{arm['key']}: resumed lead {arm['session']}")
+        elif done.get(
             "issue"
         ):  # provisioned by an earlier call of this run (--provision-only): reuse it
             arm.update(
                 {k: done[k] for k in ("mirror", "url", "pinned", "issue_url", "issue", "workspace")}
             )
         else:
+            arm.pop("end", None)
+            arm.pop("error", None)
             arm.update(provision(cfg, case, arm, armdir))
         if provision_only:
             save(armdir / "arm.json", arm)
@@ -603,13 +695,14 @@ def run_arm(cfg: dict, case: dict, arm: dict, provision_only: bool = False) -> d
                 f"{arm['key']}: provisioned {arm['url']} at {arm['pinned'][:12]}; no lead (--provision-only)"
             )
             return arm
-        save(armdir / "arm.json", arm)
-        log(
-            f"{arm['key']}: mirror {arm['mirror']} pinned at {arm['ref']}, issue {arm['issue_url']}"
-        )
-        arm["session"] = start_lead(cfg, arm, armdir)
-        save(armdir / "arm.json", arm)
-        log(f"{arm['key']}: lead {arm['session']}")
+        if not resumed:
+            save(armdir / "arm.json", arm)
+            log(
+                f"{arm['key']}: mirror {arm['mirror']} pinned at {arm['ref']}, issue {arm['issue_url']}"
+            )
+            arm["session"] = start_lead(cfg, arm, armdir)
+            save(armdir / "arm.json", arm)
+            log(f"{arm['key']}: lead {arm['session']}")
     except Fail as e:
         arm.update(
             end="failed", error=str(e)[-3000:], wall_seconds=int(time.time() - state["started"])
@@ -651,6 +744,12 @@ def run_arm(cfg: dict, case: dict, arm: dict, provision_only: bool = False) -> d
                 end = "wall-cap"
             if end is None and state["owner_answers"] > limits["owner_answers"]:
                 end = "answers-cap"
+            if (arm.get("owner_answers"), arm.get("answered")) != (
+                state["owner_answers"],
+                state.get("answered"),
+            ):  # kept, so a resumed arm counts on from here
+                arm.update(owner_answers=state["owner_answers"], answered=state.get("answered"))
+                save(armdir / "arm.json", arm)
     finally:
         os.killpg(sup.pid, signal.SIGTERM)
     if end in ("burn-stop", "wall-cap", "answers-cap"):

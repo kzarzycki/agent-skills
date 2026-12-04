@@ -1,9 +1,14 @@
-"""eval_loop.pin_text: the arm's pin keeps the project's apm.yml as written but for the pack's entries."""
+"""eval_loop's pin: pin_text keeps the project's apm.yml as written but for the pack's entries, and
+clear_pack_deployment clears what the pack deployed before the install."""
 
+import json
 import sys
 from pathlib import Path
 
+import yaml
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import eval_loop
 from eval_loop import pin_text
 
 PROJECT = """name: p
@@ -31,3 +36,40 @@ def test_every_package_is_pinned_where_the_pack_entry_was():
 
 def test_a_manifest_without_the_pack_has_no_anchor():
     assert pin_text("name: p\n", "kzarzycki/agent-skills", ["engineering"], "x") is None
+
+
+def test_the_pin_clears_what_the_pack_deployed_and_keeps_the_rest(tmp_path):
+    """A file the arm's ref moves to another package has no deployment baseline there, and a stale pack hook in the
+    merged settings reads as drift: both go before the install; the project's own files and hooks stay."""
+    cfg = {"pack_repo": "kzarzycki/agent-skills"}
+    (tmp_path / ".agents/skills/moved").mkdir(parents=True)
+    (tmp_path / ".agents/skills/moved/SKILL.md").write_text("x")
+    (tmp_path / ".agents/skills/own").mkdir(parents=True)
+    (tmp_path / ".agents/skills/own/SKILL.md").write_text("x")
+    lock = {
+        "dependencies": [
+            {
+                "repo_url": "kzarzycki/agent-skills",
+                "deployed_files": [".agents/skills/moved", "../outside"],
+            },
+            {"repo_url": "someone/else", "deployed_files": [".agents/skills/own"]},
+        ]
+    }
+    (tmp_path / "apm.lock.yaml").write_text(yaml.safe_dump(lock))
+    pack_hook = {"matcher": "Bash", "hooks": [{"type": "command", "command": "guard.py"}]}
+    own_hook = {"matcher": "Edit", "hooks": [{"type": "command", "command": "mine.py"}]}
+    ledger = {"PreToolUse": [{**pack_hook, "_apm_source": "kzarzycki/agent-skills/engineering"}]}
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude/apm-hooks.json").write_text(json.dumps(ledger))
+    settings = {"model": "x", "hooks": {"PreToolUse": [pack_hook, own_hook]}}
+    (tmp_path / ".claude/settings.json").write_text(json.dumps(settings))
+    (tmp_path.parent / "outside").write_text("kept")
+
+    eval_loop.clear_pack_deployment(cfg, tmp_path)
+
+    assert not (tmp_path / ".agents/skills/moved").exists()
+    assert (tmp_path / ".agents/skills/own/SKILL.md").exists()
+    assert (tmp_path.parent / "outside").exists()
+    assert not (tmp_path / ".claude/apm-hooks.json").exists()
+    got = json.loads((tmp_path / ".claude/settings.json").read_text())
+    assert got == {"model": "x", "hooks": {"PreToolUse": [own_hook]}}
