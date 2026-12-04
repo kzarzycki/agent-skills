@@ -439,8 +439,10 @@ def sweep(cfg: dict) -> int:
     rows = json.loads(
         sh(["gh", "repo", "list", cfg["owner"], "-L", "1000", "--json", "name,createdAt"]).stdout
     )
+    # a mirror's name ends -<arm>-<run>-s<seed>; the private case repo shares the prefix and is never one
+    mirror = re.compile(re.escape(cfg["mirror_prefix"]) + r"-.+-(old|new)-.+-s\d+")
     for r in sorted(rows, key=lambda r: r["createdAt"]):
-        if r["name"].startswith(cfg["mirror_prefix"] + "-"):
+        if mirror.fullmatch(r["name"]):
             print(f"{r['createdAt']}  https://github.com/{cfg['owner']}/{r['name']}")
     return 0
 
@@ -1010,7 +1012,7 @@ def run(a: argparse.Namespace, cfg: dict) -> int:
                     {
                         "key": arm["key"],
                         "armdir": str(armdir),
-                        "mirror": f"{cfg['owner']}/{arm['mirror']}",
+                        "mirror": arm["mirror"],
                     }
                 )
         save(rundir / "run.json", meta)
