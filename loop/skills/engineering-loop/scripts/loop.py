@@ -70,7 +70,7 @@ def stamp(
     if not signature:
         driver = installed("omnigent-agents") / "omnigent_agent.py"
         said = subprocess.run(
-            [sys.executable, str(driver), "signature"], capture_output=True, text=True
+            [sys.executable, str(driver), "signature"], capture_output=True, text=True, check=False
         )
         if said.returncode or not (signature := said.stdout.strip()):
             raise gatekeeper.Refused(
