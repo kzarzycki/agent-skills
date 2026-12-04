@@ -92,7 +92,8 @@ Only people approve, never a bot, and no agent on its own judgment, since an age
 | [references/placement.md](references/placement.md) | a run goes to a host, a cloud launch fails, placing or starting a verifier, a route is refused, or a native backend |
 | [references/long-runs.md](references/long-runs.md) | before a test suite, gate, build or mutation run on a host |
 
-- **Lead** ([lead.md](lead.md)): takes a request to merged PRs; a session whose brief names no role is the lead.- **Worker** ([worker.md](worker.md)): builds a piece of the spec, or a list of findings, on its own branch.
+- **Lead** ([lead.md](lead.md)): takes a request to merged PRs; a session whose brief names no role is the lead.
+- **Worker** ([worker.md](worker.md)): builds a piece of the spec, or a list of findings, on its own branch.
 - **Verifier** ([verifier.md](verifier.md)): reviews the PR, drives its instance, leaves the tree as it found it.
 - **One-shot verifier** ([one-shot-verifier.md](one-shot-verifier.md)): a cheap Codex pass over one bundle (`scripts/one_shot.py`).
 - **Proof run** ([proof-run.md](proof-run.md)): a child that makes a verifier's runs its sandbox or the busy slot refused.
