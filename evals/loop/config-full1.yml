@@ -22,7 +22,9 @@ lead:
 judge:
   agent: codex
 limits:
-  wall_hours: 6
+  # 10, not 6: on a host whose own builds take the CPU, verifiers wait for it, and the 6 h cap stopped an arm still
+  # making progress (claude-mods-25 OLD, seed 1, first attempt)
+  wall_hours: 10
   poll_seconds: 60
   # the owner stand-in's answers before the arm stops as stuck
   owner_answers: 8
