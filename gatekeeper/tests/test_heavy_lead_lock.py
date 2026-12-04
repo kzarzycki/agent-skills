@@ -77,6 +77,17 @@ def test_each_heavy_step_of_one_process_takes_the_lock(lock: Path) -> None:
     stepped_while_held(lock, step)
 
 
+def test_a_lock_that_cannot_be_taken_leaves_the_variable_for_the_next_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "file").write_text("")
+    lock = tmp_path / "file" / "heavy.lock"  # its folder is a file: no lock there
+    monkeypatch.setenv("LOOP_HEAVY_LOCK", str(lock))
+    with pytest.raises(OSError), approvals.heavy_slot("test"):
+        pass
+    assert os.environ["LOOP_HEAVY_LOCK"] == str(lock)
+
+
 def test_a_wait_on_the_lead_s_lock_keeps_saying_so_and_beating(
     lock: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
