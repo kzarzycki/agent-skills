@@ -20,6 +20,7 @@ failed, 2 a usage or token problem (teardown without delete_repo).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import importlib.util
 import json
@@ -729,6 +730,42 @@ def burn(og, sid: str, state: dict, cfg: dict) -> bool:
     return since >= cfg["limits"]["burn_usd"] * cfg["limits"]["burn_stop_fraction"]
 
 
+def stop_supervisors(registry: Path, grace: float = 5.0) -> list[int]:
+    """Stop every supervisor that follows the arm's registry: the one the harness started, and any the lead or an
+    earlier call of this run started on it. `supervise` outlives SIGTERM (its loop keeps going past an error), so
+    each process group gets SIGKILL after `grace` seconds. The registry's path holds the run, case and arm, so the
+    match is this arm's alone. Returns the pids found."""
+    found = sh(["pgrep", "-f", f"supervise --registry {registry}"], check=False).stdout.split()
+    pids = [int(p) for p in found if int(p) != os.getpid()]
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for pid in pids:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                if (
+                    os.getpgid(pid) == pid
+                ):  # a group leader (start_new_session): its children go too
+                    os.killpg(pid, sig)
+                else:
+                    os.kill(pid, sig)
+        deadline = time.time() + grace
+        while sig == signal.SIGTERM and time.time() < deadline and any(alive(p) for p in pids):
+            time.sleep(0.2)
+    return pids
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    # a zombie child of this process is gone for every purpose here
+    with contextlib.suppress(ChildProcessError):
+        if os.waitpid(pid, os.WNOHANG)[0] == pid:
+            return False
+    return True
+
+
 def run_arm(cfg: dict, case: dict, arm: dict, provision_only: bool = False) -> dict:
     armdir = Path(arm["armdir"])
     armdir.mkdir(parents=True, exist_ok=True)
@@ -784,7 +821,7 @@ def run_arm(cfg: dict, case: dict, arm: dict, provision_only: bool = False) -> d
         return arm
     oa = omnigent()
     og = oa.Omnigent()
-    sup = subprocess.Popen(
+    subprocess.Popen(  # stopped by stop_supervisors, with any other supervisor of the registry
         [
             "python3",
             str(pack_script(Path(arm["workspace"]), "omnigent-agents", "omnigent_agent.py")),
@@ -823,7 +860,7 @@ def run_arm(cfg: dict, case: dict, arm: dict, provision_only: bool = False) -> d
                 arm.update(owner_answers=state["owner_answers"], answered=state.get("answered"))
                 save(armdir / "arm.json", arm)
     finally:
-        os.killpg(sup.pid, signal.SIGTERM)
+        stop_supervisors(armdir / "leads.registry")
     if end in ("burn-stop", "wall-cap", "answers-cap"):
         og.call("POST", f"/v1/sessions/{arm['session']}/events", {"type": "interrupt"})
     arm.update(

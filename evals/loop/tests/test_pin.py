@@ -4,6 +4,7 @@ clear_pack_deployment clears what the pack deployed before the install."""
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -178,3 +179,27 @@ def test_an_issue_create_that_filed_nothing_is_tried_once_more(monkeypatch):
         == "https://github.com/o/m/issues/1"
     )
     assert calls == ["create", "list", "create"]
+
+
+def test_supervisors_of_the_arm_stop_even_when_they_ignore_sigterm(tmp_path):
+    """supervise outlives SIGTERM; the arm's end must still stop every supervisor on its registry, and no other."""
+    ignore = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"
+    mine = tmp_path / "a" / "leads.registry"
+    other = tmp_path / "b" / "leads.registry"
+    procs = [
+        subprocess.Popen(
+            [sys.executable, "-c", ignore, "supervise", "--registry", str(r)],
+            start_new_session=True,
+        )
+        for r in (mine, mine, other)
+    ]
+    try:
+        time.sleep(0.5)
+        stopped = eval_loop.stop_supervisors(mine, grace=0.5)
+        assert sorted(stopped) == sorted(p.pid for p in procs[:2])
+        assert all(p.wait(timeout=5) is not None for p in procs[:2])
+        assert procs[2].poll() is None
+    finally:
+        for p in procs:
+            p.kill()
+            p.wait()
