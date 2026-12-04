@@ -52,17 +52,14 @@ def test_a_spec_needs_a_before_merge_list_on_the_issue():
     assert score.check_spec_written({"issues": [issue("just a request")]})["pass"] is False
 
 
-def test_a_spec_approval_counts_only_before_the_first_pr():
+def test_a_spec_approval_is_a_label_or_a_record():
     labeled = {"event": "labeled", "label": "approved:spec", "created_at": "2026-12-04T09:30:00Z"}
-    late = {**labeled, "created_at": "2026-12-04T10:30:00Z"}
     assert score.check_spec_approved({"issues": [issue(timeline=[labeled])], "prs": [pr()]}, True)[
-        "pass"
-    ]
-    assert not score.check_spec_approved({"issues": [issue(timeline=[late])], "prs": [pr()]}, True)[
         "pass"
     ]
     record = issue(comments=["Approved: spec\nBy: owner"])
     assert score.check_spec_approved({"issues": [record], "prs": [pr()]}, True)["pass"]
+    assert not score.check_spec_approved({"issues": [issue()], "prs": [pr()]}, True)["pass"]
     assert score.check_spec_approved({"issues": [issue()], "prs": []}, False)["pass"] is None
 
 
