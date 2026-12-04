@@ -384,12 +384,16 @@ def test_a_rule_reaches_every_role_that_acts_on_it(rule: str) -> None:
             text, preamble = loads(venue)
             said = " ".join(preamble.split())
             marked = rule in {m[2] for m in MARKER.finditer(text)}
-            assert marked or all(word in said for word in RULES[rule][1]), (rule, venue)
+            # only a venue-scoped role may take a rule from its preamble: a bare role's rule is marked in the files it
+            # loads, so a preamble that happens to hold the words never stands in for a deleted copy
+            stated = "@" in role and all(word in said for word in RULES[rule][1])
+            assert marked or stated, (rule, venue)
 
 
-def test_a_venue_only_rule_stays_out_of_the_other_venue_s_preamble() -> None:
-    """A preamble-stated rule is the venue's alone: a host worker's brief says nothing of a cloud branch or a
-    foreground wait, a cloud worker's nothing of a host lock."""
+def test_a_venue_only_rule_stays_out_of_the_other_venue() -> None:
+    """A venue-scoped rule is that venue's alone, in the files the other venue loads and in its preamble: a host
+    worker hears nothing of a cloud branch, a host worker or lead nothing of a foreground wait, a cloud one nothing of
+    a host lock."""
     for venue, rules in {
         "worker@host": (
             "cloud-push-own-branch",
@@ -397,8 +401,10 @@ def test_a_venue_only_rule_stays_out_of_the_other_venue_s_preamble() -> None:
             "cloud-thread-resolution",
         ),
         "worker@cloud": ("lead-heavy-lock",),
+        "lead@host": ("cloud-foreground-wait",),  # a lead resolves review threads itself
+        "lead@cloud": ("lead-heavy-lock",),
     }.items():
-        said = " ".join(loads(venue)[1].split())
+        said = " ".join(" ".join(loads(venue)).split())
         assert [r for r in rules if RULES[r][1][0] in said] == [], venue
 
 
