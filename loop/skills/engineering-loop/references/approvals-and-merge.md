@@ -293,6 +293,15 @@ rule: no verdict on H' until a verifier reviews it, and the go carries only on `
 changes no line the PR wrote, so only what the old pass would have read for how main's new code meets the PR's is left,
 to a merge queue's batch check where the base has one and else to the nightly (references/check-rules.md, Merge model).
 
+## PRs: concerns, stacks and takeovers
+
+- One concern per PR, so each is reviewed and reverted alone: a minor, an improvement or an adjacent bug found on the way waits for the open PR to land and starts from main, since on its branch it restarts the PR's review and CI. Chains of follow-up PRs come from PRs landing slower than they are produced; fast landing makes the wait cheap.
+- `approvals.py overlap <pr>` (or `overlap --files <path>...` for a story with no PR yet) lists the other open PRs into the same base that change a file this one does, with each side's hunk lines and whether the two heads merge cleanly (`brief` prints it on stderr), so the lead lands or orders the overlapping ones first.
+- Never push to a PR someone else owns, since that rewrites work under its owner: comment on it, or wait for it to land and start from main.
+- Search before filing an issue or starting a fix, in this repo and the repo that owns the cause, for the symptom (the test id, the error line, the file), since the board's `Build` column misses an issue filed an hour ago and agents sharing one account share an assignee. Comment your evidence on what you find, use it, and don't pause other work waiting for it; whoever filed first owns it. An issue an open PR links is taken, so the lead opens its draft PR when it cuts the branch (lead.md step 3).
+- A PR another lead opened is taken over only on the word of that lead or of whoever started the leads, recorded in the PR thread so other leads see the new owner, never because it looks idle, since an idle PR may be waiting on CI or an answer its lead still owns.
+- A stacked PR lands itself with its own `Closes` or `Implements` once moved onto main. Anything that can't stack one deep waits, or builds on main behind a seam.
+
 ## Opting out with required: false
 
 With `required: false` in gatekeeper.md, a developer may keep their own PRs out of the

@@ -85,16 +85,10 @@ def read(name: str) -> str:
 
 
 def test_loop_text_names_one_run_per_tree():
+    """The text no longer says a push reruns the checks, nor forbids the worker's one record; that R1 and the worker's
+    final-head record reach their roles is tests/test_loop_rule_registry.py's (r1-once-per-tree, no-whole-suite,
+    final-head-records)."""
     skill = " ".join(map(read, ("SKILL.md", "references/adopting.md", "references/check-rules.md")))
-    worker, verifier = read("worker.md"), read("verifier.md")
     assert "a push runs `test:changed` and `check:secrets`" not in skill
-    assert "the worker's one affected-test run" in skill
-    assert "says which record it found" in skill and "R1" in skill
-    assert "the push hook's run is the run you report" in worker
-    assert "run `approvals.py local-ci --record` once" in worker
     # the record CI reads must be one the loop lets the worker make: no older line forbids it
-    assert (
-        "no `local-ci`" not in worker
-        and "The worker's own session makes one on its final head" in skill
-    )
-    assert "whose tree is the head's tree" in verifier and "run nothing again" in verifier
+    assert "no `local-ci`" not in read("worker.md")

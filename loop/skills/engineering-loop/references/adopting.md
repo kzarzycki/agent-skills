@@ -2,6 +2,8 @@
 
 ### Adopting the loop
 
+Every agent reads `docs/agents/loop.md` on every step, like a system prompt, so it holds only what agents act on, with a reason only where it changes a decision; history and evidence go in the PR or issue that set the line.
+
 kzarzycki/project-templates holds the repo files the loop runs on, so the pack keeps no
 second copy. A new repo starts from it with Copier
 (`copier copy --trust gh:kzarzycki/project-templates <dest>`); answering yes to mise, the

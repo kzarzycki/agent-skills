@@ -203,8 +203,7 @@ def test_carry_text_says_a_clean_base_merge_or_rebase_carries_with_no_setting_29
     for text in (policy, skill):
         assert "carry_over_main" not in text
     cap = skill.split("## The cap", 1)[1].split("## ", 1)[0]
-    assert "opt-in" not in cap and "opts in" not in cap
-    assert "only takes the base in with no hand edit" in cap
+    assert "opt-in" not in cap and "opts in" not in cap  # the carry itself: the registry's carried-verdict
 
 
 def test_flake_text_names_only_the_failed_tests_the_change_did_not_select_again_2966():
@@ -212,10 +211,8 @@ def test_flake_text_names_only_the_failed_tests_the_change_did_not_select_again_
     assert "did not reselect" in doc and "flake candidates" in doc
     assert "A failed test that passes there is a flake" not in doc
     assert "only when the whole selection exits green" in doc and "red again" in doc
-    r5 = flat_text(SKILL.read_text()).split("**R5.", 1)[1].split("- **R6", 1)[0]
-    assert "A failed test that passes there is a flake" not in r5
-    assert "only a failed test the change did not select again" in r5.lower()
-    assert "only when the whole selection runs green" in r5 and "is red again" in r5
+    # R5's own wording reaching the lead is tests/test_loop_rule_registry.py's r5-rerun-once
+    assert "A failed test that passes there is a flake" not in flat_text(SKILL.read_text())
 
 
 def test_gate_record_says_it_finds_a_step_by_its_inputs_and_prints_a_missing_tree_alone():

@@ -639,7 +639,7 @@ def test_flags_and_the_variable_override_the_setting(
 
 def test_lead_md_names_no_verifier_model_and_points_to_agents_yml() -> None:
     skill = Path(__file__).parents[2] / "loop/skills/engineering-loop"
-    assert "(references/verifier-routes.md)" in (skill / "lead.md").read_text()
+    # lead.md's pointer here is tests/test_loop_rule_registry.py's verifier-routes
     para = (skill / "references/verifier-routes.md").read_text()
     assert "gemini-" not in para and "agy models" in para
     assert "agents.yml's `verifier.route`" in para and "values file" not in para

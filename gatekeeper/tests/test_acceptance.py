@@ -1,5 +1,5 @@
-"""scripts/acceptance.py: the fallback runner of a spec's acceptance checks, and the lines that tell
-the loop's roles to write, run and hand them over (#1156)."""
+"""scripts/acceptance.py: the fallback runner of a spec's acceptance checks (#1156). The role lines that write, run and
+hand them over are tests/test_loop_rule_registry.py's (acceptance-checks, final-head-records)."""
 
 from __future__ import annotations
 
@@ -343,21 +343,3 @@ def test_skill_states_the_acceptance_lines_and_names_the_runner() -> None:
     assert "`acceptance/<issue>/`" in skill
 
 
-def test_lead_spec_lines_name_their_check_and_the_proof_is_the_commands_log() -> None:
-    lead = flat("lead.md")
-    spec = lead[lead.index("2. **Spec.**") : lead.index("3. **Branch and notes.**")]
-    prove = lead[lead.index("6. **Prove**") : lead.index("7. **Verify**")]
-    assert "Before merge line ends with the check that runs it" in spec
-    assert "`Manual:`" in spec
-    assert "acceptance command's log" in prove
-    assert "`Manual:` line" in prove
-
-
-def test_worker_writes_the_checks_runs_the_command_and_reports_a_clean_tree() -> None:
-    worker = flat("worker.md")
-    build = worker[worker.index("1. **Build**") : worker.index("2. **Gates and push.**")]
-    report = worker[worker.index("4. **Report.**") :]
-    assert "scriptable Before merge line" in build
-    assert "`acceptance/<issue>/`" in build
-    assert "acceptance command" in report
-    assert "the line `git status --porcelain: empty`" in report
