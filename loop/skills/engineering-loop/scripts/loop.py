@@ -7,9 +7,11 @@
 
     uv run scripts/loop.py brief <pr> [--priorities <file>] [--proof <log>]... [--far <dir>] [--allow-conflict]  # a verifier pass's brief
     uv run scripts/loop.py release <issue>            # parked or dropped: remove the assignee the loop added
+    uv run scripts/loop.py stamp <report> --pass <n> [--signature S] [--same-family] [--qualifier Q]  # a verifier report's lines
 
-Both read the PR or the issue through the `gatekeeper` skill's gatekeeper.py and its ports, found where the host
-installed that skill (`installed` below), and exit as it does: 0 done, 1 refused with the reason.
+`brief` and `release` read the PR or the issue through the `gatekeeper` skill's gatekeeper.py and its ports, found
+where the host installed that skill (`installed` below); `stamp` reads the report and the checkout. Each exits as
+gatekeeper.py does: 0 done, 1 refused with the reason.
 """
 
 from __future__ import annotations
@@ -51,6 +53,64 @@ def release(number: int) -> int:
         else:
             print(f"#{number}: kept @{login}, whose claim it is")
     return 0
+
+
+STAMPED = re.compile(r"(Verifier|Head|VERDICT|SATISFIED):")
+NOT_RUN = re.compile(r"Not run:(?!\s*none\.?\s*$)", re.IGNORECASE)
+
+
+def stamp(
+    report: Path, number: int, signature: str = "", same_family: bool = False, qualifier: str = ""
+) -> int:
+    """Write the lines a verifier report's counts settle, replacing any the verifier wrote outside a code fence:
+    `Verifier: <signature>, pass <n>` atop it (orchestrating-agents' `omnigent_agent.py signature` unless `signature`
+    names one), and `Head:` (this checkout's HEAD), `VERDICT:` (the finding headings, counted as `verdict` counts them)
+    and `SATISFIED:` (yes exactly with no blocker, no major and no `Not run:` line) before its last `Risk:` line, else
+    at its end. Then check it as `verdict` reads it (gatekeeper.py report), which refuses what is left to fix."""
+    if not signature:
+        driver = installed("omnigent-agents") / "omnigent_agent.py"
+        said = subprocess.run(
+            [sys.executable, str(driver), "signature"], capture_output=True, text=True
+        )
+        if said.returncode or not (signature := said.stdout.strip()):
+            raise gatekeeper.Refused(
+                f"stamp: `omnigent_agent.py signature` failed ({said.stderr.strip()[-200:]}): pass --signature with"
+                " the value of the brief's AGENT_SIGNATURE= line"
+            )
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    kept: list[str] = []
+    risk, fence = None, ""
+    for line in report.read_text().splitlines():
+        bare = line.strip()
+        if fence:
+            fence = "" if bare.startswith(fence) else fence
+        elif found := re.match(r"(`{3,}|~{3,})", bare):
+            fence = found[1]
+        elif STAMPED.match(bare):
+            continue
+        elif re.match(r"Risk:[ \t]*\S", bare):
+            risk = len(kept)
+        kept.append(line)
+    tally = [
+        sum(f[1] == kind for f in gatekeeper.findings("\n".join(kept), report))
+        for kind in ("blocker", "major", "minor")
+    ]
+    held = tally[0] or tally[1] or any(NOT_RUN.match(line.strip()) for line in kept)
+    closing = [
+        f"Head: {head}",
+        f"VERDICT: {tally[0]} blocker, {tally[1]} major, {tally[2]} minor",
+        f"SATISFIED: {'no' if held else 'yes'}",
+    ]
+    if risk is None:
+        kept += ["", *closing]
+    else:
+        kept[risk:risk] = closing
+    family = f"{signature}, same-family" if same_family else signature
+    top = f"Verifier: {family}, pass {number}" + (f" {qualifier}" if qualifier else "")
+    report.write_text("\n".join([top, "", *kept]).rstrip("\n") + "\n")
+    return gatekeeper.report_check(report)
 
 
 def fenced(text: str) -> list[str]:
@@ -401,7 +461,19 @@ def main(argv: list[str]) -> int:
     briefing.add_argument("--proof", type=Path, action="append", default=[])
     releasing = commands.add_parser("release")
     releasing.add_argument("issue", type=int)
+    stamping = commands.add_parser("stamp")
+    stamping.add_argument("report", type=Path)
+    stamping.add_argument("--pass", dest="number", type=int, required=True)
+    stamping.add_argument("--signature", default="")
+    stamping.add_argument("--same-family", action="store_true")
+    stamping.add_argument("--qualifier", default="")
     args = parser.parse_args(argv)
+    if args.command == "stamp":  # a local file and the checkout: no forge
+        try:
+            return stamp(args.report, args.number, args.signature, args.same_family, args.qualifier)
+        except gatekeeper.Refused as exc:
+            print(exc)
+            return 1
     # the policy's adapters, read at the first port call, as gatekeeper.py's main does
     gatekeeper.running, gatekeeper.using = True, None
     try:

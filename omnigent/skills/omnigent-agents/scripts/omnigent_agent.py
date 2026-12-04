@@ -11642,6 +11642,31 @@ def end_line(word: str, text: str, report: str = "") -> str:
     return f"{word}: {first}." + (f" Report: {report}" if report else "")
 
 
+def handback_line(pr: str, what: list[str], ready: bool = False, head: str = "") -> str:
+    """The line a lead hands a step back to its manager with, so the supervisor's HANDBACK and HANDED_BACK_END read it:
+    ``Handback: #<n> <what>``, or with ``ready`` ``READY FOR VERIFIER: PR #<n> head <sha>`` (a cloud lead's ending, the
+    checkout's HEAD unless ``head`` names one). Refuses a PR that isn't a number, an empty ``what`` or a head that
+    isn't a commit id."""
+    number = pr.lstrip("#")
+    if not number.isdigit():
+        raise Fail(f"handback: {pr!r} is no PR number")
+    if ready:
+        head = (
+            head
+            or subprocess.run(
+                ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+            ).stdout.strip()
+        )
+        if not re.fullmatch(r"[0-9a-fA-F]{7,40}", head):
+            raise Fail(f"handback: {head!r} is no commit id")
+        return f"READY FOR VERIFIER: PR #{number} head {head.lower()}"
+    if not (text := " ".join(what).strip()):
+        raise Fail(
+            "handback: name what you hand back, as in `handback 12 READY FOR VERIFY abc1234`"
+        )
+    return f"Handback: #{number} {text}"
+
+
 def lead_event_of(og: Omnigent, info: dict) -> dict | None:
     """The ``lead`` event on the branch a lead's local workspace has checked out, with its ``question`` text for
     ``needs-owner``; ``None`` when there is none or it can't be read. A lead on another host is not looked up
@@ -15699,6 +15724,16 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
     )
     p.add_argument("--url", default="", help="the PR or issue the lead's item is (the event's url)")
     p = sub.add_parser(
+        "handback",
+        description="print the `Handback: #<n> <what>` line, or with --ready the `READY FOR VERIFIER: PR #<n> head <sha>` one",
+    )
+    p.add_argument("pr", help="the PR or issue number handed back")
+    p.add_argument("what", nargs="*", help="what is handed back, in one line")
+    p.add_argument("--ready", action="store_true", help="the PR is ready for its verifier")
+    p.add_argument(
+        "--head", default="", help="with --ready: the head (default: the checkout's HEAD)"
+    )
+    p = sub.add_parser(
         "wait-until",
         description=f"run CMD until it exits 0 (exit 0), or exit {LIMIT} once --limit passes",
     )
@@ -15906,6 +15941,9 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 record_blocker(line, args.story)
             print(line)
             lead_emit("waiting", args.branch or "", args.url)
+            return 0
+        if args.cmd == "handback":
+            print(handback_line(args.pr, args.what, args.ready, args.head))
             return 0
         if args.cmd == "end-on":
             if args.ending == "done":
