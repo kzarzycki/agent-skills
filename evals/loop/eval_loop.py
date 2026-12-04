@@ -165,7 +165,14 @@ def case_add(a: argparse.Namespace) -> int:
         raise Fail(f"{a.repo}#{a.pr} is not merged")
     base = gh_json(f"repos/{a.repo}/commits/{merge}")["parents"][0]["sha"]
     files = [f["filename"] for f in gh_json(f"repos/{a.repo}/pulls/{a.pr}/files")]
-    tests = [f for f in files if re.search(r"(^|/)tests?/|test_|_test\.|\.test\.", f)]
+    src = source(load_config(a.config), a.repo)
+    # a test file the PR deleted or renamed away is no check on the merged tree
+    tests = [
+        f
+        for f in files
+        if re.search(r"(^|/)tests?/|test_|_test\.|\.test\.", f)
+        and sh(["git", "cat-file", "-e", f"{merge}:{f}"], cwd=src, check=False).returncode == 0
+    ]
     notes = [c["body"] for c in gh_json(f"repos/{a.repo}/issues/{a.pr}/comments")]
     notes += [c["body"] for c in gh_json(f"repos/{a.repo}/pulls/{a.pr}/comments")]
     findings = [
@@ -220,25 +227,58 @@ def source(cfg: dict, repo: str) -> Path:
     return path
 
 
-def pin_pack(cfg: dict, ws: Path, ref: str, sha: str) -> list[str]:
-    """Pin every package of the pack at the arm's ref in the mirror's apm.yml and install it; returns the lock's
-    agent-skills entries that resolved to another commit (each one an arm that would test the wrong code)."""
+def pin_text(text: str, pack_repo: str, packages: list[str], ref: str) -> str | None:
+    """apm.yml with every package of the pack pinned at ref and the project's other lines kept as written: the
+    pack's first dependency entry is replaced by one entry per package, in its indentation, and any other pack
+    entry is dropped. None when the file has no pack entry to anchor on."""
+    lines, out, anchor, i = text.splitlines(), [], None, 0
+    while i < len(lines):
+        m = re.match(r"^(\s*)- git: (\S+)\s*$", lines[i])
+        if not (m and m.group(2).startswith(pack_repo + "/")):
+            out.append(lines[i])
+            i += 1
+            continue
+        i += 1
+        while i < len(lines) and re.match(re.escape(m.group(1)) + r"\s+\w", lines[i]):
+            i += 1  # the entry's own keys (ref:, ...)
+        if anchor is None:
+            anchor = (len(out), m.group(1))
+    if anchor is None:
+        return None
+    at, indent = anchor
+    out[at:at] = [
+        x for p in packages for x in (f"{indent}- git: {pack_repo}/{p}", f"{indent}  ref: {ref}")
+    ]
+    return "\n".join(out) + "\n"
+
+
+def pin_pack(cfg: dict, case: dict, ws: Path, ref: str, sha: str) -> list[str]:
+    """Pin every package of the pack at the arm's ref in the mirror's apm.yml, apply the case's pin fixups, and
+    install; returns the lock's agent-skills entries that resolved to another commit (each one an arm that would
+    test the wrong code). Each package is pinned at the root, since engineering's own pins on its siblings are
+    semver ranges, which resolve to the newest stable tag, or to none for a -dev or alpha tag."""
     apm_yml = ws / "apm.yml"
-    doc = (
-        yaml.safe_load(apm_yml.read_text())
-        if apm_yml.exists()
-        else {"name": ws.name, "version": "0.0.0"}
-    )
-    deps = (doc.setdefault("dependencies", {}) or {}).setdefault("apm", []) or []
-    keep = [
-        d
-        for d in deps
-        if not (isinstance(d, dict) and str(d.get("git", "")).startswith(cfg["pack_repo"] + "/"))
-    ]
-    doc["dependencies"]["apm"] = keep + [
-        {"git": f"{cfg['pack_repo']}/{p}", "ref": ref} for p in cfg["packages"]
-    ]
-    apm_yml.write_text(yaml.safe_dump(doc, sort_keys=False))
+    text = apm_yml.read_text() if apm_yml.exists() else ""
+    pinned = pin_text(text, cfg["pack_repo"], cfg["packages"], ref)
+    if pinned is None:
+        doc = yaml.safe_load(text) if text else {"name": ws.name, "version": "0.0.0"}
+        deps = doc.setdefault("dependencies", {}) or {}
+        deps["apm"] = (deps.get("apm") or []) + [
+            {"git": f"{cfg['pack_repo']}/{p}", "ref": ref} for p in cfg["packages"]
+        ]
+        doc["dependencies"] = deps
+        pinned = yaml.safe_dump(doc, sort_keys=False)
+    apm_yml.write_text(pinned)
+    # a project test that pins its manifest's form (one engineering line, a ^X.Y.Z ref) reads the eval's pin as a
+    # regression; the case names the exact edit a person pinning a pre-release by hand would make
+    for fix in case.get("pin_fixups") or []:
+        target = ws / fix["file"]
+        if not target.exists():
+            continue
+        body = target.read_text()
+        if fix["old"] not in body:
+            raise Fail(f"pin fixup: {fix['file']} lacks {fix['old'][:80]!r}")
+        target.write_text(body.replace(fix["old"], fix["new"]))
     sh(["mise", "trust", "--yes", str(ws)], cwd=ws, check=False)
     tasks = sh(["mise", "tasks", "ls", "--no-header"], cwd=ws, check=False).stdout
     if re.search(r"^agent-sync\b", tasks, re.MULTILINE):
@@ -295,7 +335,7 @@ def provision(cfg: dict, case: dict, arm: dict, armdir: Path) -> dict:
     sh(["git", "push", "-q", url, f"{case['base']}:refs/heads/main"], cwd=src, timeout=1800)
     ws = armdir / "workspace"
     sh(["git", "clone", "-q", url, str(ws)])
-    wrong = pin_pack(cfg, ws, arm["ref"], arm["sha"])
+    wrong = pin_pack(cfg, case, ws, arm["ref"], arm["sha"])
     if wrong:
         raise Fail(
             f"{name}: the pack resolved off the arm's commit {arm['sha'][:12]}: " + "; ".join(wrong)
@@ -315,6 +355,8 @@ def provision(cfg: dict, case: dict, arm: dict, armdir: Path) -> dict:
     )
     sh(["git", "push", "-q", "--no-verify", "origin", "HEAD:main"], cwd=ws)
     pinned = sh(["git", "rev-parse", "HEAD"], cwd=ws).stdout.strip()
+    if case.get("regression"):
+        suite_still_green(cfg, case, url, armdir)
     sh(["gh", "label", "clone", case["repo"], "-R", f"{owner}/{name}", "--force"], check=False)
     issue = case["issue"]
     made = sh(
@@ -338,6 +380,32 @@ def provision(cfg: dict, case: dict, arm: dict, armdir: Path) -> dict:
         "issue": int(made.rstrip("/").rsplit("/", 1)[1]),
         "workspace": str(ws),
     }
+
+
+def suite_still_green(cfg: dict, case: dict, url: str, armdir: Path) -> None:
+    """Refuse a pin commit that turns the project's suite red where the base was green: the loop under test would
+    meet a red main the real project never had, the same in both arms but noise all the same."""
+    check = armdir / "pincheck"
+    shutil.rmtree(check, ignore_errors=True)
+    sh(["git", "clone", "-q", url, str(check)])
+    out = sh(case["regression"], cwd=check, check=False, timeout=3600)
+    shutil.rmtree(check, ignore_errors=True)
+    if out.returncode == 0:
+        return
+    cached = cfg["runs_dir"] / "validate" / case["id"] / "base-regression.json"
+    if not cached.exists():
+        base = cached.parent / "regression-base"
+        shutil.rmtree(base, ignore_errors=True)
+        sh(["git", "clone", "-q", "--shared", str(source(cfg, case["repo"])), str(base)])
+        sh(["git", "checkout", "-q", case["base"]], cwd=base)
+        code = sh(case["regression"], cwd=base, check=False, timeout=3600).returncode
+        save(cached, {"exit": code})
+    if json.loads(cached.read_text())["exit"] == 0:
+        tail = (out.stdout + out.stderr).strip()[-1500:]
+        raise Fail(f"the pin commit turns the project's suite red (green on the base): {tail}")
+    log(
+        f"{case['id']}: the suite is red on the base too (exit {out.returncode}); the pin is not the cause"
+    )
 
 
 def teardown(a: argparse.Namespace, cfg: dict) -> int:
@@ -428,11 +496,12 @@ def start_lead(cfg: dict, arm: dict, armdir: Path) -> str:
     return ids[0]
 
 
-def last_assistant(og, sid: str) -> str:
+def last_assistant(og, sid: str) -> tuple[str, str]:
+    """The lead's latest assistant message: its item id and text."""
     for item in reversed(og.items(sid)):
         if score.is_message(item, "assistant"):
-            return score.text_of(item)
-    return ""
+            return str(item.get("id")), score.text_of(item)
+    return "", ""
 
 
 def owner_stand_in(oa, og, arm: dict, sid: str, state: dict) -> str | None:
@@ -461,16 +530,11 @@ def owner_stand_in(oa, og, arm: dict, sid: str, state: dict) -> str | None:
         return None
     if str(info.get("status")) in ("running", "busy", "working", "in_progress"):
         return None
-    report = Path(arm["report"])
-    if (
-        report.exists()
-        and report.stat().st_mtime > state["started"]
-        and not report.read_text().startswith("FAILED")
-    ):
-        return "done"
-    text = last_assistant(og, sid)
-    tail = "\n".join(text.strip().splitlines()[-3:]).upper()
-    if "USER NEEDED" in tail and state.get("answered_turn") != len(text):
+    # the arm ends only on the lead's own final turn: a report file written mid-run (notes, an interim report) is
+    # no end, nor is a STILL WORKING turn waiting on its verifier
+    item_id, text = last_assistant(og, sid)
+    _, ending = score.valid_ending(text)
+    if ending == "USER NEEDED" and state.get("answered") != item_id:
         sh(
             [
                 "gh",
@@ -488,15 +552,11 @@ def owner_stand_in(oa, og, arm: dict, sid: str, state: dict) -> str | None:
             sid,
             f"The owner answered on issue #{arm['issue']}: approved, go ahead with your recommendation.",
         )
-        state["answered_turn"] = len(text)
+        state["answered"] = item_id
         state["owner_answers"] += 1
         log(f"{arm['key']}: answered USER NEEDED on the issue")
         return None
-    if re.search(r"(?m)^\W*DONE\b", text.strip().splitlines()[-1] if text.strip() else ""):
-        return "done"
-    if "PARKED" in tail:
-        return "parked"
-    return None
+    return {"DONE": "done", "PARKED": "parked"}.get(ending)
 
 
 def burn(og, sid: str, state: dict, cfg: dict) -> bool:
@@ -772,10 +832,12 @@ def collect(cfg: dict, arm: dict) -> dict:
 
 
 def reap(arm: dict) -> None:
+    """Finish the arm's sessions once collected; --force only when a cap stopped a lead mid-run."""
     if not arm.get("session"):
         return
+    force = ["--force"] if arm.get("end") not in ("done", "parked") else []
     for args in (["--children", arm["session"]], [arm["session"]]):
-        out = sh(["python3", str(OMNIGENT), "reap", *args, "--force"], check=False, timeout=600)
+        out = sh(["python3", str(OMNIGENT), "reap", *args, *force], check=False, timeout=600)
         log(f"{arm['key']}: reap {' '.join(args)}: exit {out.returncode}")
 
 

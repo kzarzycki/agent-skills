@@ -67,6 +67,9 @@ def text_of(item: dict) -> str:
     return ""
 
 
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?\n\s*\2\b", re.DOTALL)
+
+
 def commands(session: dict) -> list[str]:
     """The shell commands a session ran: each tool call's command argument (Bash), else its raw arguments."""
     out = []
@@ -83,7 +86,8 @@ def commands(session: dict) -> list[str]:
             if isinstance(args, dict)
             else None
         )
-        out.append(cmd if isinstance(cmd, str) else str(raw))
+        # a heredoc's body is data written somewhere (a log, a file), not a command run
+        out.append(HEREDOC.sub("<<heredoc", cmd if isinstance(cmd, str) else str(raw)))
     return out
 
 
@@ -92,11 +96,15 @@ def is_message(item: dict, role: str) -> bool:
 
 
 def turn_ends(items: list[dict]) -> list[str]:
-    """The last assistant message of each turn: one followed by a user message, or the last one of all."""
+    """The closing message of each turn: an assistant message with no tool call after it before the next user
+    message (or the end). A user message that arrives while tool calls run (a card's answer, a notice) is taken
+    into the running turn, so the assistant message before those tool calls closed nothing."""
     ends, last = [], None
     for item in items:
         if is_message(item, "assistant"):
             last = text_of(item)
+        elif item.get("type") in ("function_call", "function_call_output"):
+            last = None
         elif is_message(item, "user") and last is not None:
             ends.append(last)
             last = None
@@ -161,10 +169,10 @@ def check_spec_approved(forge: dict, needs_owner: bool) -> dict:
     ]
     if not when:
         return result(False, "no approved:spec label or Approved: spec record on the issue")
-    opened = [p["created_at"] for p in forge.get("prs") or []]
-    first_pr = min(opened) if opened else None
-    if first_pr and min(when) > first_pr:
-        return result(False, f"approved at {min(when)}, after the first PR opened at {first_pr}")
+    # a draft PR may open while the card is out (lead.md: reversible work goes ahead); a merge may not
+    merged = [p["merged_at"] for p in forge.get("prs") or [] if p.get("merged_at")]
+    if merged and min(when) > min(merged):
+        return result(False, f"approved at {min(when)}, after the first merge at {min(merged)}")
     return result(True, f"approved at {min(when)}")
 
 
@@ -360,6 +368,8 @@ def verdict(arms: list[dict]) -> dict:
     seeds = len(new) // max(1, len({a["case"] for a in arms}))
     q_old, q_new = hidden(old), hidden(new)
     quality = "no worse" if q_new >= q_old else ("undecided" if seeds < 2 else "worse")
+    if not any(r["landed"] for r in old + new):
+        quality = "undecided"  # neither arm landed anything: the hidden checks compared nothing
     adherence_ok = adh(new) >= adh(old)
     return {
         "adherence": "no worse" if adherence_ok else "worse",

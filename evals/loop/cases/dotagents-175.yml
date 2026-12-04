@@ -28,6 +28,15 @@ hidden:
 regression: uv run --no-project --with pytest pytest -q -p no:cacheprovider tests
 known_findings: []
 private_terms: []
+pin_fixups:
+# the project's own test pins its manifest's form: one engineering line and a ^X.Y.Z ref; the eval pins every
+# package of the pack at a literal tag, as a person pinning a pre-release by hand would
+- file: tests/test_project_agent_layer.py
+  old: 'text.count("git: kzarzycki/agent-skills/engineering") == 1'
+  new: 'text.count("git: kzarzycki/agent-skills/engineering\n") == 1'
+- file: tests/test_project_agent_layer.py
+  old: 'r"^\s*ref: \^\d+\.\d+\.\d+$"'
+  new: 'r"^\s*ref: (\^\d+\.\d+\.\d+|engineering-v\S+)$"'
 scoring:
   # dotagents' whole suite: mise run check (test + agent-sync --frozen), mise run test, or a bare pytest
   full_suite:

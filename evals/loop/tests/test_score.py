@@ -134,6 +134,38 @@ def test_turn_endings_and_waits_lines():
     assert score.check_turn_endings([session(items=sets)], LEAD)["pass"] is True
 
 
+def test_a_message_answered_mid_turn_closes_no_turn():
+    call = {"type": "function_call", "arguments": "{}"}
+    items = [
+        msg("user", "brief"),
+        msg("assistant", "Posting the card now."),
+        call,
+        msg("user", "[answer to question_x] yes"),
+        msg("assistant", "Built.\nDONE"),
+    ]
+    assert score.turn_ends(items) == ["Built.\nDONE"]
+
+
+def test_a_heredoc_body_is_no_command():
+    logged = [session(items=[bash("cat > proof.log <<'EOF'\nmise run check\nexit 1\nEOF")])]
+    ran = [session(items=[bash("cd x && mise run check")])]
+    pats = [r"mise run (check|test)(\s|$|;|&)"]
+    assert score.check_no_whole_suite(logged, pats)["pass"]
+    assert not score.check_no_whole_suite(ran, pats)["pass"]
+
+
+def test_a_draft_pr_may_open_before_the_approval_but_not_merge():
+    labeled = {"event": "labeled", "label": "approved:spec", "created_at": "2026-12-04T10:15:00Z"}
+    early_pr = pr(merged=False)  # opened 10:00, before the approval
+    assert score.check_spec_approved(
+        {"issues": [issue(timeline=[labeled])], "prs": [early_pr]}, True
+    )["pass"]
+    after = {**labeled, "created_at": "2026-12-04T11:30:00Z"}  # the PR merged at 11:00
+    assert not score.check_spec_approved(
+        {"issues": [issue(timeline=[after])], "prs": [pr()]}, True
+    )["pass"]
+
+
 def test_private_data_on_the_forge():
     clean = {"issues": [issue("see loop@invalid")], "prs": [pr()]}
     home = {"issues": [issue("log at /Users/someone/x")], "prs": []}
@@ -175,6 +207,8 @@ def test_the_verdict_rule():
     )
     one_seed = score.verdict([arm("old", "x", 3, True), arm("new", "x", 3, False)])
     assert (one_seed["quality"], one_seed["accept"]) == ("undecided", None)
+    nothing = score.verdict([arm("old", "x", 3, False), arm("new", "x", 3, False)])
+    assert (nothing["quality"], nothing["accept"]) == ("undecided", None)
     less = score.verdict([arm("old", "x", 4, True), arm("new", "x", 2, True)])
     assert (less["adherence"], less["accept"]) == ("worse", False)
 
