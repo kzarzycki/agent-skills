@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.55 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.54 - 2026-12-05
 
 - gatekeeper: update `policy.md`'s `bot.<login>` row to document multi-pack `kzarzycki/agent-skills/<pack>` bumps (including `-dev` and legacy `-next` tags) and `exempting()`'s `pin_target` path (#3601).
