@@ -119,6 +119,18 @@ def test_push_of_a_base_merge(make_pre_merge_repo, conflict, command, refused):
     if refused:
         assert "land" in got[1] and "LOOP_MERGE_MAIN" in got[1]
         assert "reset to the commit before it" in got[1]
+        assert "text conflict" in got[1] and "failing check" in got[1]
+
+
+def test_clean_merge_with_semantic_fix_in_merge_commit_is_allowed(make_pre_merge_repo):
+    """A merge commit whose tree differs from the bare mechanical merge (fixing a check failure
+    with no text conflict) is allowed (#3660)."""
+    repo = make_pre_merge_repo(False)
+    git(repo, "merge", "-q", "--no-commit", "--no-ff", "main")
+    (repo / "mine.txt").write_text("fixed for merged tree\n")
+    git(repo, "add", "mine.txt")
+    git(repo, "commit", "-q", "-m", "merge main and adapt to base change")
+    assert ask(repo, "git push origin pr")[0] == 0
 
 
 def test_a_push_that_is_no_merge_passes(make_pre_merge_repo):
@@ -152,7 +164,25 @@ def test_the_base_is_the_branch_origin_names_over_a_stale_origin_head(stale_head
         (False, "git merge --no-edit main && git push", True),
         (False, "git -C {repo} merge origin/main && git -C {repo} push origin pr", True),
         (False, "git fetch origin main && git merge FETCH_HEAD && git push origin pr", True),
+        (False, "git fetch origin +main && git merge FETCH_HEAD && git push origin pr", True),
+        (
+            False,
+            "git fetch origin +refs/heads/main:refs/remotes/origin/main && git merge FETCH_HEAD && git push origin pr",
+            True,
+        ),
+        (
+            False,
+            "git fetch --recurse-submodules origin main && git merge FETCH_HEAD && git push origin pr",
+            True,
+        ),
         (False, "git pull origin main && git push origin pr", True),
+        (False, "git pull origin +main && git push origin pr", True),
+        (
+            False,
+            "git pull origin +refs/heads/main:refs/remotes/origin/main && git push origin pr",
+            True,
+        ),
+        (False, "git pull --recurse-submodules origin main && git push origin pr", True),
         (False, "git pull --depth 1 origin main && git push origin pr", True),
         (False, "git pull --rebase=false origin main && git push origin pr", True),
         (False, "bash -c 'git merge origin/main && git push origin pr'", True),
@@ -205,6 +235,7 @@ def test_chained_base_merge_and_push_is_refused_unless_conflicted_or_bypassed(
     if refused:
         assert "Drop the merge" in got[1]
         assert "reset to the commit before it" not in got[1]
+        assert "text conflict" in got[1] and "failing check" in got[1]
 
 
 def test_fetch_head_from_earlier_base_fetch_or_base_tracking_upstream_is_refused(
@@ -319,6 +350,11 @@ def test_chained_checkout_handles_pr_main_behind_origin_and_remote_dwim_branches
     commit(repo, "local_main.txt", "diverged\n")
     assert ask(repo, "git merge origin/main && git push origin main")[0] == 0
     assert ask(repo, "git pull origin main && git push origin main")[0] == 0
+
+    # Starting on PR branch `pr` and chaining checkout of diverged `main` pins `branch_head in base_names` (#3625)
+    git(repo, "checkout", "-q", "pr")
+    assert ask(repo, "git checkout main && git merge origin/main && git push origin main")[0] == 0
+    git(repo, "checkout", "-q", "main")
 
     # Detached HEAD behind `origin/main` is still an ancestor of the base branch (m13)
     git(repo, "checkout", "-q", "--detach", "origin/main~1")

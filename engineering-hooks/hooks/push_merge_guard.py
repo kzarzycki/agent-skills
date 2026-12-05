@@ -17,9 +17,12 @@ Code's PreToolUse contract takes it) a ``git push`` run inside a loop repo (one 
 - an earlier segment in the same command merges the base into a non-base branch of the same
   checkout or a worktree created in that command, and that merge is clean.
 
-The one bypass, for the case where ``land`` reported a conflict on that PR: prefix the push with
-``LOOP_MERGE_MAIN=<reason>``. A merge that resolved a conflict, and a push that is no merge of the
-base, pass. Anything it can't read or parse is allowed (exit 0), so a bug here never blocks work.
+The one bypass, for the case where ``land`` would fail on the merged tree (by a text conflict or
+by a failing check needing a fix on top of the merge): prefix the push with
+``LOOP_MERGE_MAIN=<reason>`` (naming which). A merge that resolved a text conflict, a merge commit
+whose tree carries edits beyond the mechanical merge (a semantic-conflict fix), and a push that is
+no merge of the base, pass. Anything it can't read or parse is allowed (exit 0), so a bug here never
+blocks work.
 """
 
 from __future__ import annotations
@@ -39,15 +42,17 @@ REFUSAL = (
     "push_merge_guard: refused, HEAD merges the base into this PR branch, and the PR merges cleanly "
     "into it. `land` merges the head onto main itself, and a merge of main changes the head, which "
     "voids the verifier's verdict and costs another pass (lead.md, step 8). Push without the merge "
-    "(reset to the commit before it). If `land` reported `Conflicts in the landing batch` on this PR, "
-    f"prefix the push with `{BYPASS}=<why>` to bypass this check."
+    "(reset to the commit before it). If `land` would fail on the merged tree — either by a text "
+    "conflict (`Conflicts in the landing batch`) or by a failing check needing a fix on top of the "
+    f"merge — prefix the push with `{BYPASS}=<why>` (naming which) to bypass this check."
 )
 CHAINED_REFUSAL = (
     "push_merge_guard: refused, this command merges the base into a PR branch that merges cleanly "
     "into it and pushes. `land` merges the head onto main itself, and a merge of main changes the "
     "head, which voids the verifier's verdict and costs another pass (lead.md, step 8). Drop the "
-    "merge from the command and push the PR branch as is. If `land` reported `Conflicts in the "
-    f"landing batch` on this PR, prefix the push with `{BYPASS}=<why>` to bypass this check."
+    "merge from the command and push the PR branch as is. If `land` would fail on the merged tree — "
+    "either by a text conflict (`Conflicts in the landing batch`) or by a failing check needing a "
+    f"fix on top of the merge — prefix the push with `{BYPASS}=<why>` (naming which) to bypass this check."
 )
 
 # Options that take the following word as their value
@@ -74,7 +79,6 @@ _FETCH_VALUED = {
     "-j",
     "--jobs",
     "--refmap",
-    "--recurse-submodules",
 }
 _PULL_VALUED = _MERGE_VALUED | _FETCH_VALUED
 
@@ -123,14 +127,21 @@ def _is_ancestor(cwd: Path, ancestor: str, descendant: str) -> bool:
 
 
 def clean_base_merge(cwd: Path) -> bool:
-    """Whether HEAD is a merge of the base into the branch that resolved no conflict."""
+    """Whether HEAD is a bare clean merge of the base into the branch (no text conflict and no
+    semantic-conflict edits beyond the mechanical merge tree)."""
     parents = git(cwd, "rev-list", "--parents", "-n", "1", "HEAD").stdout.split()[1:]
     if len(parents) != 2 or (base := base_ref(cwd)) is None:
         return False
     first, second = parents
     if not _is_ancestor(cwd, second, base) or _is_ancestor(cwd, first, base):
         return False
-    return git(cwd, "merge-tree", "--write-tree", first, second).returncode == 0
+    merged = git(cwd, "merge-tree", "--write-tree", first, second)
+    if merged.returncode != 0 or not merged.stdout.split():
+        return False
+    head_tree = git(cwd, "rev-parse", "HEAD^{tree}")
+    if head_tree.returncode != 0 or not head_tree.stdout.strip():
+        return False
+    return head_tree.stdout.strip() == merged.stdout.split()[0]
 
 
 def _git_subcommand(rest: list[str]) -> tuple[str | None, list[str], Path | None]:
@@ -285,8 +296,8 @@ def _pull_base_target(args: list[str], base: str) -> str | None:
     pos = _positional(args, _PULL_VALUED)
     if len(pos) < 2:
         return None
-    refspec = pos[1].split(":", 1)[0]
-    return base if refspec in _base_names(base) else None
+    names = _base_names(base)
+    return base if any(r.split(":", 1)[0].lstrip("+") in names for r in pos[1:]) else None
 
 
 def _fetch_kind(repo_dir: Path, args: list[str], base: str, branch_head: str) -> str:
@@ -294,7 +305,7 @@ def _fetch_kind(repo_dir: Path, args: list[str], base: str, branch_head: str) ->
     pos = _positional(args, _FETCH_VALUED)
     if len(pos) >= 2:
         names = _base_names(base)
-        return "base" if any(r.split(":", 1)[0] in names for r in pos[1:]) else "other"
+        return "base" if any(r.split(":", 1)[0].lstrip("+") in names for r in pos[1:]) else "other"
     # No explicit refspec: FETCH_HEAD holds the current branch's upstream, if any
     ref = f"{branch_head}@{{u}}" if branch_head != "HEAD" else "@{u}"
     upstream = git(repo_dir, "rev-parse", "--abbrev-ref", ref)
