@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.57 - 2026-12-05
+
+- `gatekeeper.py`: print the blocking run's arguments, pid, and `kill -- -<pid>` stop command when `local-ci` waits behind or follows a live detached run, key `--step` detached runs by `(head, steps)` so a hung step does not block other steps, and treat zombie processes as dead in `since()` (#3620).
+
 ## 0.36.56 - 2026-12-05
 
 - No changes in this package; bumped in lockstep.
