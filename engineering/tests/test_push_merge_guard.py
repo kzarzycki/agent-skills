@@ -177,6 +177,8 @@ def test_the_base_is_the_branch_origin_names_over_a_stale_origin_head(stale_head
         ),
         (False, "git pull origin main && git push origin pr", True),
         (False, "git pull origin +main && git push origin pr", True),
+        (False, "git pull origin pr2 main && git push origin pr", True),
+        (False, "git pull origin pr2 +main && git push origin pr", True),
         (
             False,
             "git pull origin +refs/heads/main:refs/remotes/origin/main && git push origin pr",
