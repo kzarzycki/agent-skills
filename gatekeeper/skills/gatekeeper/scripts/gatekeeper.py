@@ -4887,11 +4887,72 @@ def same_tree(head: str, old: str) -> str | None:
     return mine if mine is not None and mine == tree_of(old) else None
 
 
+def _clean_range_diff(old_span: str, new_span: str) -> bool:
+    """Whether `git range-diff` of `old_span` against `new_span` marks every commit `=` with none added, dropped or
+    merged (`git range-diff` leaves merge commits out, #1497)."""
+    if any(git("rev-list", "--merges", span).strip() for span in (old_span, new_span)):
+        return False
+    shown = git("range-diff", "--no-color", old_span, new_span).splitlines()
+    # one line per commit pair (`1:  abc1234 = 1:  def5678 subject`, padded with a leading space once a side has 10+
+    # commits), a changed one followed by its 4-space-indented diff; any other line is not understood: not clean
+    pair = re.compile(r"^\s*(?:\d+|-):\s+\S+\s+([=!<>])\s+(?:\d+|-):")
+    marks: list[str] = []
+    for line in shown:
+        if found := pair.match(line):
+            marks.append(found[1])
+        elif line.strip() and not line.startswith("    "):
+            return False
+    return bool(marks) and set(marks) == {"="}
+
+
+def _stack_base(old: str, first: str, second: str, count: int) -> str | None:
+    """The ancestor `S` of `old` lying `count` non-merge commits below it when `first..S` is a non-empty base
+    dependency already absorbed into `second` (`git merge-tree --write-tree --no-messages second S == second^{tree}`),
+    so `S..old` is the PR's own linear history above a dependency that squash-landed into the base (#3614)."""
+    if count < 1:
+        return None
+    cur = old
+    for _ in range(count):
+        parents = git("rev-list", "--parents", "-n", "1", cur).split()[1:]
+        if len(parents) != 1:
+            return None
+        cur = parents[0]
+    if cur == first:
+        return None
+    # `first` must be the unique merge-base of `second` and `cur` so merge-tree compares `first..cur` directly against
+    # `first..second` with no unmerged ancestry on either side
+    for ancestor, descendant in ((first, cur), (first, second)):
+        if subprocess.run(
+            ["git", "merge-base", "--is-ancestor", ancestor, descendant],
+            capture_output=True,
+            check=False,
+        ).returncode:
+            return None
+    if git("merge-base", "--all", second, cur).split() != [first]:
+        return None
+    tree_first = git("rev-parse", f"{first}^{{tree}}").strip()
+    tree_cur = git("rev-parse", f"{cur}^{{tree}}").strip()
+    tree_second = git("rev-parse", f"{second}^{{tree}}").strip()
+    if tree_cur == tree_first:
+        return None
+    clean = subprocess.run(
+        ["git", "merge-tree", "--write-tree", "--no-messages", second, cur],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if clean.returncode or clean.stdout.split()[:1] != [tree_second]:
+        return None
+    return cur
+
+
 def catch_up(pull: dict[str, Any], old: str) -> str | None:
     """What shows, mechanically, that the PR's head only takes the base in since `old` (an earlier head), with no hand
     edit, or None: the proof's words, which carried() and whose() print. Either (a rebase) `git range-diff` of
     `merge-base(old, tip)..old` against `merge-base(head, tip)..head` marks every commit `=` with none added or dropped
-    and neither range holds a merge commit, which range-diff does not show (#1497),
+    and neither range holds a merge commit, which range-diff does not show (#1497) — or, for a stacked PR whose
+    dependency landed into the base, the same clean `range-diff` above that landed stack base once `merge-tree` proves
+    every change in `first..stack_base` is already absorbed into `merge-base(head, tip)` (#3614),
     or (a merge of the base) every commit since `old` is a merge of the base (base_merges) and `git show --remerge-diff`
     of each is empty, so no conflict was resolved by hand. A verdict (carried) and a go (carried_go) on `old` carry to
     the head by this one test, which nobody asserts. Fail-closed: a git error, or a commit origin lacks, is None (#1314)."""
@@ -4919,26 +4980,20 @@ def catch_up(pull: dict[str, Any], old: str) -> str | None:
                 return f"every commit since is a merge of {base} whose `git show --remerge-diff` is empty: no conflict was resolved by hand"
             return None
         first, second = (git("merge-base", commit, tip).strip() for commit in (old, head))
-        # range-diff leaves merge commits out, so a merge whose tree adds an edit would still show every commit `=`
-        if any(
-            git("rev-list", "--merges", span).strip()
-            for span in (f"{first}..{old}", f"{second}..{head}")
-        ):
+        if git("rev-list", "--merges", f"{second}..{head}").strip():
             return None
-        shown = git("range-diff", "--no-color", f"{first}..{old}", f"{second}..{head}").splitlines()
+        if _clean_range_diff(f"{first}..{old}", f"{second}..{head}"):
+            return f"`git range-diff` against {base} shows every commit unchanged: a rebase with no added or dropped commit"
+        new_count = len(git("rev-list", f"{second}..{head}").split())
+        if (stack := _stack_base(old, first, second, new_count)) and _clean_range_diff(
+            f"{stack}..{old}", f"{second}..{head}"
+        ):
+            return (
+                f"`git range-diff` against {base} (above landed base {stack[:7]}) shows every commit unchanged: "
+                "a rebase with no added or dropped commit"
+            )
     except (subprocess.CalledProcessError, OSError):
         return None
-    # one line per commit pair (`1:  abc1234 = 1:  def5678 subject`, padded with a leading space once a side has 10+
-    # commits), a changed one followed by its 4-space-indented diff; any other line is not understood: not clean
-    pair = re.compile(r"^\s*(?:\d+|-):\s+\S+\s+([=!<>])\s+(?:\d+|-):")
-    marks: list[str] = []
-    for line in shown:
-        if found := pair.match(line):
-            marks.append(found[1])
-        elif line.strip() and not line.startswith("    "):
-            return None
-    if marks and set(marks) == {"="}:
-        return f"`git range-diff` against {base} shows every commit unchanged: a rebase with no added or dropped commit"
     return None
 
 
