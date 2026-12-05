@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.52 - 2026-12-05
+
+- `gatekeeper`: `catch_up` carries a stacked PR's verdict across a clean rebase onto the base after its dependency squash-lands (including when the dependency contained merge commits of the base), once `git merge-tree` proves the dependency's changes are already absorbed into the new base and `git range-diff` marks every PR commit above it unchanged (#3614).
+
 ## 0.36.51 - 2026-12-05
 
 - No changes in this package; bumped in lockstep.
