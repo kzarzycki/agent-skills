@@ -752,7 +752,35 @@ def owner_stand_in(oa, og, arm: dict, sid: str, state: dict) -> str | None:
         return {"DONE": "done", "PARKED": "parked"}[ending]
     if str(info.get("status")) in ("failed", "error", "errored"):
         return "failed"
+    if ending == "STILL WORKING" and dead_waits(og, text):
+        state.setdefault("dead_since", time.time())
+        if time.time() - state["dead_since"] >= DEAD_WAIT_MINUTES * 60:
+            log(
+                f"{arm['key']}: every session the lead waits on ended failed {DEAD_WAIT_MINUTES} min ago; stuck"
+            )
+            return "stuck"
+    else:
+        state.pop("dead_since", None)
     return None
+
+
+# minutes a lead may wait on nothing but failed sessions before the arm ends as stuck: a child that fails at its
+# first turn (a cloud launch's HTTP 400) sends its lead no report, and nothing else wakes it short of the wall cap
+DEAD_WAIT_MINUTES = 30
+DEAD = ("failed", "error", "errored", "archived")
+
+
+def dead_waits(og, text: str) -> list[str]:
+    """The sessions the turn's Waits: line names, when every one of them has ended failed; else []."""
+    waits = score.WAITS_LINE.findall(text)
+    sids = re.findall(r"session ([0-9a-f]{32})", waits[-1]) if waits else []
+    if not sids:
+        return []
+    try:
+        states = [str(og.info(s).get("status")) for s in sids]
+    except Exception:  # noqa: BLE001 - an unreadable session is no proof it failed
+        return []
+    return sids if all(s in DEAD for s in states) else []
 
 
 def burn(og, sid: str, state: dict, cfg: dict) -> bool:
@@ -897,7 +925,7 @@ def run_arm(cfg: dict, case: dict, arm: dict, provision_only: bool = False) -> d
                 save(armdir / "arm.json", arm)
     finally:
         stop_supervisors(armdir / "leads.registry")
-    if end in ("burn-stop", "wall-cap", "answers-cap"):
+    if end in ("burn-stop", "wall-cap", "answers-cap", "stuck"):
         og.call("POST", f"/v1/sessions/{arm['session']}/events", {"type": "interrupt"})
     arm.update(
         end=end,

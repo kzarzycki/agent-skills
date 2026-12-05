@@ -274,3 +274,21 @@ def test_a_set_aside_lead_is_archived_with_its_sub_agents_and_a_later_attempt_na
     arm = {"run_id": "full1", "case": "c", "arm": "old", "seed": 1}
     assert eval_loop.lead_title(arm) == "eval full1 c old s1"
     assert eval_loop.lead_title({**arm, "attempt": 4}) == "eval full1 c old s1 a4"
+
+
+def test_a_lead_waiting_only_on_failed_sessions_is_stuck():
+    dead, live = "d" * 32, "e" * 32
+
+    class Og:
+        def info(self, sid):
+            return {"status": "failed" if sid == dead else "running"}
+
+    turn = f"Worker started.\nWaits: session {dead}\nSTILL WORKING: waiting on worker {dead}"
+    assert eval_loop.dead_waits(Og(), turn) == [dead]
+    assert (
+        eval_loop.dead_waits(
+            Og(), turn.replace(f"Waits: session {dead}", f"Waits: session {dead}, session {live}")
+        )
+        == []
+    )
+    assert eval_loop.dead_waits(Og(), "STILL WORKING: waiting\nWaits: #2") == []
