@@ -865,6 +865,8 @@ def run_arm(cfg: dict, case: dict, arm: dict, provision_only: bool = False) -> d
         else:
             arm.pop("end", None)
             arm.pop("error", None)
+            # the arm starts now, not when run() queued it: with --parallel below the case count it waits its turn
+            arm["started_at"] = state["started"]
             arm.update(provision(cfg, case, arm, armdir))
         if provision_only:
             save(armdir / "arm.json", arm)
