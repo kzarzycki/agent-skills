@@ -394,11 +394,50 @@ TRANSIENT_HTTP = (502, 503, 504)  # a proxy or server that cannot serve right no
 APPROVAL_GATED = re.compile(r"/v1/(scheduled-tasks|policies|sessions/[^/]+/policies)(/|\?|$)")
 EMPTY_SPAN = re.compile(r"(?<!`)``(?!`)")  # a name an unquoted heredoc ran as a command
 # An RST literal (``-``): text with no space after the opening pair or before the closing one,
-# so it is not the empty pair a heredoc leaves, which is followed by the sentence's own spaces.
+# blanked first so nested literals inside a CommonMark span (` `` `x` and ``y`` and `z` `` `)
+# do not prematurely close the outer double-backtick span.
 RST_LITERAL = re.compile(r"(?<!`)``(?=[^\s`])[^`\n]*(?<=[^\s`])``(?!`)")
-# A CommonMark code span quoting backticks: pair, space, text holding a backtick, space, pair, on
-# one line. Text with no backtick is not matched, so `a `` b and c `` d` stays two lost names.
-CM_SPAN = re.compile(r"(?<!`)`` [^\n`]*`[^\n]*?\S ``(?!`)")
+
+
+def _blank_code_spans(text: str) -> str:
+    """Replace valid CommonMark inline code spans on each line with spaces of the same length,
+    preserving newlines so empty-span line numbers stay exact (#3617).
+
+    First blanks tight double-backtick literals (`RST_LITERAL`), then scans remaining backtick runs
+    left-to-right per CommonMark §6.1 (matching an opening run of length N with the next run of
+    exact length N on the same line). For N == 2, leading/trailing padding spaces are accepted only
+    when they pad an inner backtick, so lost heredoc commands (`the `` file and a `` helper`, or
+    `the `` file and ``` `` ``` `) still fail `EMPTY_SPAN`.
+    """
+    out: list[str] = []
+    for raw in text.splitlines(keepends=True):
+        line = RST_LITERAL.sub(lambda m: " " * len(m.group(0)), raw)
+        runs = [(m.start(), m.end(), m.end() - m.start()) for m in re.finditer(r"`+", line)]
+        buf = list(line)
+        i = 0
+        while i < len(runs):
+            start, after_open, length = runs[i]
+            j = next((k for k in range(i + 1, len(runs)) if runs[k][2] == length), None)
+            if j is not None:
+                close_start, close_end, _ = runs[j]
+                if length != 2:
+                    valid = True
+                else:
+                    inner = line[after_open:close_start]
+                    starts_bt = inner.lstrip(" ").startswith("`")
+                    ends_bt = inner.rstrip(" ").endswith("`")
+                    left_ok = bool(inner) and (not inner[0].isspace() or starts_bt)
+                    right_ok = bool(inner) and (not inner[-1].isspace() or ends_bt or starts_bt)
+                    valid = left_ok and right_ok and (j > i + 1 or not inner[0].isspace())
+                if valid:
+                    buf[start:close_end] = [" "] * (close_end - start)
+                    i = j + 1
+                    continue
+            i += 1
+        out.append("".join(buf))
+    return "".join(out)
+
+
 RUNNER_LOGS = Path.home() / ".omnigent" / "logs" / "runner"
 # Both nudges open with NO_REPORT, so OWN_LINES finds either however the rest is worded.
 NO_REPORT = "Your turn ended without the report."
@@ -6738,8 +6777,8 @@ def start(
             raise Fail(f"{name} over capacity for {CAPACITY_WAIT_SECONDS:.0f}s: {room[1]}")
         print(f"{name} over capacity, waiting: {room[1]}", file=sys.stderr)
         time.sleep(POLL_SECONDS * 6)
-    # a literal holds no newline, so blanking it leaves the line number below right
-    if span := EMPTY_SPAN.search(CM_SPAN.sub(" ", RST_LITERAL.sub(" ", brief))):
+    # blanking preserves newlines, so the line number below stays exact
+    if span := EMPTY_SPAN.search(_blank_code_spans(brief)):
         line = brief[: span.start()].count("\n") + 1
         raise Fail(
             f"brief line {line} has an empty `` span: a name lost in an unquoted heredoc; quote it (<<'EOF')"
