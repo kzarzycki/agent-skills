@@ -358,6 +358,9 @@ def test_parse_origin_and_source_edge_cases() -> None:
         == "review"
     )
     assert verifier_metrics.parse_source("Caught by: PROOF\nsome text") == "proof"
+    assert verifier_metrics.parse_source("Caught by: test\nsome text") == "test"
+    assert verifier_metrics.parse_source("caught by: `repro` tmp/loop/r.sh") == "repro"
+    assert "test" in verifier_metrics.SOURCES
     # Historical fallback signals for bare proof, smoke, and non-numeric acceptance paths
     assert verifier_metrics.parse_source("proof failed on staging") == "proof"
     assert verifier_metrics.parse_source("smoke test failed after deploy") == "proof"

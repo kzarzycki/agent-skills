@@ -3765,9 +3765,9 @@ def _reproduced_finding(unfenced: list[str]) -> bool:
     for line in unfenced:
         if caught := re.fullmatch(r"Caught by:[ \t]*(\S.*?)[ \t]*", line.strip(), re.IGNORECASE):
             sources = {
-                part.strip().strip("`").strip().lower()
+                tokens[0].strip("`").lower()
                 for part in re.split(r"[,/;+]+", caught[1])
-                if part.strip()
+                if (tokens := part.strip().strip("`").split())
             }
             if sources & _REPRO_SOURCES:
                 return True
