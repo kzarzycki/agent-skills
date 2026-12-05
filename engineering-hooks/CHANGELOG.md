@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.50 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.49 - 2026-12-05
 
 - `push_merge_guard`: catch chained base-merge-and-push Bash commands (`git merge origin/main && git push`, `git pull origin main && git push`, `git fetch && git merge FETCH_HEAD && git push`, `git checkout pr && git merge origin/main && git push`, and merges inside a worktree created earlier in the same command) before `PreToolUse` executes them (#3615).
