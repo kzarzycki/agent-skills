@@ -5277,6 +5277,50 @@ def test_a_commonmark_double_backtick_span_passes_but_a_lost_name_still_fails(
         omnigent_agent.start(og, "claude", "t", lost, tmp_path / "r.md", None, 0)
 
 
+@pytest.mark.parametrize(
+    "brief",
+    [
+        "use ``foo`bar`` here",
+        "use ``foo `bar` baz`` here",
+        "use `` `foo` bar`` here",
+        "use ``foo `bar` `` here",
+        "a single backtick `` ` `` in double backticks",
+        "double backticks quoting triple `` ``` `` here",
+        "two double-backtick spans quoting triple `` ``` `` and `` ``` `` here",
+        "single-backtick span quoting double `foo `` bar` here",
+        "tight double-backtick literal ``foo bar`` here",
+        "triple backticks quoting double ``` `` ``` here",
+        "triple backticks quoting prose ``` foo `` bar ``` here",
+        "quad backticks quoting triple and double ```` ``` `` ``` ```` here",
+        "`a` and ``` `` ``` and ``foo `bar` baz``",
+    ],
+)
+def test_commonmark_multi_backtick_inline_code_spans_pass_brief_check(
+    tmp_path: Path, brief: str
+) -> None:
+    og = FakeOmnigent()
+    omnigent_agent.start(og, "claude", "t", brief, tmp_path / "r.md", None, 0)
+
+
+@pytest.mark.parametrize(
+    "brief, line",
+    [
+        ("the `` file and `` `a` ``", 1),
+        ("``` `` ``` and the `` file", 1),
+        ("the `` file and ``` `` ```", 1),
+        ("first line\n``` unclosed and the `` file", 2),
+        ("line 1\nline 2\n```` ```` and the `` file", 3),
+        ("line 1\nthe `` file\nand `` helper", 2),
+    ],
+)
+def test_real_empty_spans_next_to_or_outside_commonmark_spans_still_fail_with_exact_line(
+    tmp_path: Path, brief: str, line: int
+) -> None:
+    og = FakeOmnigent()
+    with pytest.raises(omnigent_agent.Fail, match=f"line {line} has an empty `` span"):
+        omnigent_agent.start(og, "claude", "t", brief, tmp_path / "r.md", None, 0)
+
+
 def test_a_failed_session_reports_its_last_task_error_and_runner_log(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
