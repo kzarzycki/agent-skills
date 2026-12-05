@@ -253,3 +253,24 @@ def test_a_lead_stuck_on_a_startup_dialog_is_reaped_and_started_again(tmp_path, 
     other = {"status": "failed", "last_task_error": {"message": "RuntimeError: boom"}}
     infos["c" * 32] = other
     assert eval_loop.stuck_at_startup(Og(), "c" * 32) is None
+
+
+def test_a_set_aside_lead_is_archived_with_its_sub_agents_and_a_later_attempt_names_itself():
+    class Og:
+        def __init__(self):
+            self.archived, self.kids = [], {"lead": ["v1"], "v1": ["w1"]}
+
+        def children(self, sid):
+            return self.kids.get(sid, [])
+
+        def interrupt(self, sid):
+            raise RuntimeError("idle: nothing to interrupt")
+
+        def archive(self, sid):
+            self.archived.append(sid)
+
+    og = Og()
+    assert eval_loop.retire(og, "lead") == ["w1", "v1", "lead"]
+    arm = {"run_id": "full1", "case": "c", "arm": "old", "seed": 1}
+    assert eval_loop.lead_title(arm) == "eval full1 c old s1"
+    assert eval_loop.lead_title({**arm, "attempt": 4}) == "eval full1 c old s1 a4"

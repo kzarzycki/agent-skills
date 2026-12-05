@@ -620,7 +620,7 @@ def start_lead(cfg: dict, arm: dict, armdir: Path) -> str:
         str(pack_script(ws, "omnigent-agents", "omnigent_agent.py")),
         "start",
         lead["agent"],
-        f"eval {arm['run_id']} {arm['case']} {arm['arm']} s{arm['seed']}",
+        lead_title(arm),
         str(brief),
         arm["report"],
         "--top-level",
@@ -674,7 +674,7 @@ def start_once(cmd: list[str], arm: dict, armdir: Path) -> str:
     with (armdir / "start.log").open("a") as f:
         f.write(out.stdout + out.stderr)
     # a start an earlier call of this run made and was stopped before it saved the id: that lead is this arm's
-    title = f"eval {arm['run_id']} {arm['case']} {arm['arm']} s{arm['seed']}"
+    title = lead_title(arm)
     if m := re.search(
         r"by live session ([0-9a-f]{32}) " + re.escape(title) + r"\b", out.stdout + out.stderr
     ):
@@ -1138,6 +1138,34 @@ def collect(cfg: dict, arm: dict) -> dict:
     return out
 
 
+def retire(og, sid: str) -> list[str]:
+    """Stop and archive a set-aside arm's lead and its sub-agents, whatever their state: `reap --force` keeps an idle
+    lead that waits on a verifier, and a kept lead goes on working on a mirror no attempt scores (and a start of the
+    same arm would meet it in the workspace). Returns the sessions archived."""
+    tree, todo = [], [sid]
+    while todo:
+        s = todo.pop()
+        tree.append(s)
+        with contextlib.suppress(Exception):
+            todo += og.children(s)
+    done = []
+    for s in reversed(tree):  # children first, so none outlives its parent's archive
+        with contextlib.suppress(Exception):
+            og.interrupt(s)
+        try:
+            og.archive(s)
+            done.append(s)
+        except Exception as e:  # noqa: BLE001 - one session's failure must not keep the rest running
+            log(f"{s}: archive failed: {str(e)[:200]}")
+    return done
+
+
+def lead_title(arm: dict) -> str:
+    """The lead's session title: a later attempt names itself, so a start never adopts an earlier attempt's lead."""
+    tail = f" a{arm['attempt']}" if int(arm.get("attempt") or 1) > 1 else ""
+    return f"eval {arm['run_id']} {arm['case']} {arm['arm']} s{arm['seed']}{tail}"
+
+
 def reap(arm: dict) -> None:
     """Finish the arm's sessions once collected; --force only when a cap stopped a lead mid-run."""
     if not arm.get("session"):
@@ -1282,7 +1310,8 @@ def run(a: argparse.Namespace, cfg: dict) -> int:
             log(
                 f"{case_id}/s{seed}: set aside {old.get('key', '?')} (lead {old.get('session')}); runs again"
             )
-            reap({**old, "end": "restarted"})
+            if old.get("session"):
+                retire(omnigent().Omnigent(), old["session"])
     harness = sh(["git", "rev-parse", "--short", "HEAD"], cwd=REPO).stdout.strip()
     meta = {
         "id": run_id,
