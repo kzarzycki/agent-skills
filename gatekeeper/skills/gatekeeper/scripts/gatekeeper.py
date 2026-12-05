@@ -4906,28 +4906,18 @@ def _clean_range_diff(old_span: str, new_span: str) -> bool:
 
 
 def _stack_base(old: str, first: str, second: str, count: int) -> str | None:
-    """The ancestor `S` of `old` lying `count` non-merge commits below it when `first..S` is a non-empty base
-    dependency already absorbed into `second` (`git merge-tree --write-tree --no-messages second S == second^{tree}`),
-    so `S..old` is the PR's own linear history above a dependency that squash-landed into the base (#3614)."""
-    if count < 1:
-        return None
+    """The ancestor `S` of `old` lying `count` first-parent commits below it when `first..S` is a non-empty prefix
+    already absorbed into `second` (`git merge-tree --write-tree --no-messages second S == second^{tree}`), so
+    `S..old` is the remaining PR history above a dependency (or already-landed commits) absorbed into the base
+    (#3614). `_clean_range_diff` still rejects any merge commit inside `S..old` or `second..head`."""
     cur = old
     for _ in range(count):
         parents = git("rev-list", "--parents", "-n", "1", cur).split()[1:]
-        if len(parents) != 1:
+        if not parents:
             return None
         cur = parents[0]
-    if cur == first:
-        return None
-    # `first` must be the unique merge-base of `second` and `cur` so merge-tree compares `first..cur` directly against
-    # `first..second` with no unmerged ancestry on either side
-    for ancestor, descendant in ((first, cur), (first, second)):
-        if subprocess.run(
-            ["git", "merge-base", "--is-ancestor", ancestor, descendant],
-            capture_output=True,
-            check=False,
-        ).returncode:
-            return None
+    # `first` must be the unique merge-base of `second` and `cur` (which implies `first` is an ancestor of both)
+    # so merge-tree compares `first..cur` directly against `first..second` with no unmerged ancestry on either side
     if git("merge-base", "--all", second, cur).split() != [first]:
         return None
     tree_first = git("rev-parse", f"{first}^{{tree}}").strip()
@@ -4980,8 +4970,6 @@ def catch_up(pull: dict[str, Any], old: str) -> str | None:
                 return f"every commit since is a merge of {base} whose `git show --remerge-diff` is empty: no conflict was resolved by hand"
             return None
         first, second = (git("merge-base", commit, tip).strip() for commit in (old, head))
-        if git("rev-list", "--merges", f"{second}..{head}").strip():
-            return None
         if _clean_range_diff(f"{first}..{old}", f"{second}..{head}"):
             return f"`git range-diff` against {base} shows every commit unchanged: a rebase with no added or dropped commit"
         new_count = len(git("rev-list", f"{second}..{head}").split())
@@ -4989,7 +4977,7 @@ def catch_up(pull: dict[str, Any], old: str) -> str | None:
             f"{stack}..{old}", f"{second}..{head}"
         ):
             return (
-                f"`git range-diff` against {base} (above landed base {stack[:7]}) shows every commit unchanged: "
+                f"`git range-diff` against {base} (above absorbed commit {stack[:7]}) shows every commit unchanged: "
                 "a rebase with no added or dropped commit"
             )
     except (subprocess.CalledProcessError, OSError):

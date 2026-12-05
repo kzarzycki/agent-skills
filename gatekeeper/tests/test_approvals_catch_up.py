@@ -274,3 +274,81 @@ def test_a_stacked_pr_with_a_merge_inside_its_own_commits_carries_nothing(repo: 
     ).split():
         repo("cherry-pick", commit)
     assert approvals.catch_up(pr(repo, repo("rev-parse", "HEAD"), tip), old) is None
+
+
+def test_a_stacked_rebase_adding_a_commit_or_diverging_dependency_carries_nothing(
+    repo: Repo,
+) -> None:
+    """Adding a commit after a stacked rebase, squash-landing the dependency with an extra edit, or
+    reverting the landed dependency on main each prevent carry."""
+    stack_base, old = _stacked(repo, dep_merges_main=False)
+    repo("switch", "-q", "main")
+    repo("merge", "-q", "--squash", "dep")
+    repo("commit", "-qm", "squash dep (#100)")
+    tip = repo("rev-parse", "HEAD")
+
+    # added commit on stacked PR after rebase
+    repo("switch", "-q", "stacked")
+    repo("rebase", "-q", "--onto", "main", stack_base)
+    repo.write("s3.txt", "added\n", "added")  # type: ignore[attr-defined]
+    assert approvals.catch_up(pr(repo, repo("rev-parse", "HEAD"), tip), old) is None
+
+    # dependency squash reverted on main before rebase
+    repo("switch", "-q", "main")
+    repo("revert", "--no-edit", tip)
+    reverted_tip = repo("rev-parse", "HEAD")
+    repo("switch", "-qc", "rebased-after-revert", "main")
+    for commit in repo("rev-list", "--reverse", f"{stack_base}..{old}").split():
+        repo("cherry-pick", commit)
+    assert approvals.catch_up(pr(repo, repo("rev-parse", "HEAD"), reverted_tip), old) is None
+
+
+def test_a_dependency_squash_with_an_extra_edit_to_a_dependency_file_carries_nothing(
+    repo: Repo,
+) -> None:
+    """When the dependency squash on main changed a file differently from stack_base, merge-tree
+    does not match second's tree and catch_up fails closed."""
+    stack_base, old = _stacked(repo, dep_merges_main=False)
+    repo("switch", "-q", "main")
+    repo("merge", "-q", "--squash", "dep")
+    Path("dep.py").write_text("d = 2\n")
+    repo("add", "-A")
+    repo("commit", "-qm", "squash dep with a fix (#100)")
+    tip = repo("rev-parse", "HEAD")
+    repo("switch", "-q", "stacked")
+    repo("rebase", "-q", "--onto", "main", stack_base)
+    assert approvals.catch_up(pr(repo, repo("rev-parse", "HEAD"), tip), old) is None
+
+
+def test_a_clean_rebase_dropping_a_commit_already_on_main_verbatim_carries(repo: Repo) -> None:
+    """When main already holds a PR's leading commit verbatim (e.g. cherry-picked or folded into a
+    dependency squash), git rebase drops it and every remaining commit matches `=` with nothing
+    unreviewed; the proof names the absorbed commit rather than claiming a landed base (#3614)."""
+    old = feature(repo)  # commit 1 edits app.py line 10; commit 2 adds b.txt
+    first_pr_commit = repo("rev-parse", f"{old}~1")
+    tip = moved(repo, "app.py", BODY.replace("line 10\n", "line 10, feature\n"))
+    repo("switch", "-q", "feature")
+    repo("rebase", "-q", "main")
+    head = repo("rev-parse", "HEAD")
+    proof = approvals.catch_up(pr(repo, head, tip), old)
+    assert proof and f"absorbed commit {first_pr_commit[:7]}" in proof
+
+
+def test_a_stacked_rebase_dropping_a_leading_commit_folded_into_the_dependency_squash_carries(
+    repo: Repo,
+) -> None:
+    """When the dependency squash on main also includes the stacked PR's leading commit verbatim,
+    rebasing drops that commit and the remaining PR commits carry above the absorbed commit."""
+    stack_base, old = _stacked(repo, dep_merges_main=False)
+    first_stacked = repo("rev-parse", f"{old}~1")
+    repo("switch", "-q", "main")
+    repo("merge", "-q", "--squash", "dep")
+    Path("s1.txt").write_text("one\n")
+    repo("add", "-A")
+    repo("commit", "-qm", "squash dep plus s1 (#100)")
+    tip = repo("rev-parse", "HEAD")
+    repo("switch", "-q", "stacked")
+    repo("rebase", "-q", "--onto", "main", stack_base)
+    head = repo("rev-parse", "HEAD")
+    proof = approvals.catch_up(pr(repo, head, tip), old)
+    assert proof and f"absorbed commit {first_stacked[:7]}" in proof
