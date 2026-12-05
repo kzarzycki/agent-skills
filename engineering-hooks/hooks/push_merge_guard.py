@@ -32,7 +32,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from heavy_run_guard import SHELL_DEPTH, loop_repo, segments, shell_string, strip_leading
+from heavy_run_guard import SHELL_DEPTH, loop_repo, repo_root, segments, shell_string, strip_leading
 
 BYPASS = "LOOP_MERGE_MAIN"
 REFUSAL = (
@@ -42,6 +42,41 @@ REFUSAL = (
     "(reset to the commit before it). If `land` reported `Conflicts in the landing batch` on this PR, "
     f"prefix the push with `{BYPASS}=<why>` to bypass this check."
 )
+CHAINED_REFUSAL = (
+    "push_merge_guard: refused, this command merges the base into a PR branch that merges cleanly "
+    "into it and pushes. `land` merges the head onto main itself, and a merge of main changes the "
+    "head, which voids the verifier's verdict and costs another pass (lead.md, step 8). Drop the "
+    "merge from the command and push the PR branch as is. If `land` reported `Conflicts in the "
+    f"landing batch` on this PR, prefix the push with `{BYPASS}=<why>` to bypass this check."
+)
+
+# Options that take the following word as their value
+_MERGE_VALUED = {
+    "-m",
+    "-F",
+    "-s",
+    "-X",
+    "--strategy",
+    "--strategy-option",
+    "--cleanup",
+    "--into-name",
+    "--file",
+    "--message",
+}
+_FETCH_VALUED = {
+    "--depth",
+    "--shallow-since",
+    "--shallow-exclude",
+    "--negotiation-tip",
+    "--upload-pack",
+    "-o",
+    "--server-option",
+    "-j",
+    "--jobs",
+    "--refmap",
+    "--recurse-submodules",
+}
+_PULL_VALUED = _MERGE_VALUED | _FETCH_VALUED
 
 
 def git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
@@ -83,14 +118,17 @@ def base_ref(cwd: Path) -> str | None:
     )
 
 
+def _is_ancestor(cwd: Path, ancestor: str, descendant: str) -> bool:
+    return git(cwd, "merge-base", "--is-ancestor", ancestor, descendant).returncode == 0
+
+
 def clean_base_merge(cwd: Path) -> bool:
     """Whether HEAD is a merge of the base into the branch that resolved no conflict."""
     parents = git(cwd, "rev-list", "--parents", "-n", "1", "HEAD").stdout.split()[1:]
     if len(parents) != 2 or (base := base_ref(cwd)) is None:
         return False
     first, second = parents
-    in_base = lambda sha: git(cwd, "merge-base", "--is-ancestor", sha, base).returncode == 0
-    if not in_base(second) or in_base(first):
+    if not _is_ancestor(cwd, second, base) or _is_ancestor(cwd, first, base):
         return False
     return git(cwd, "merge-tree", "--write-tree", first, second).returncode == 0
 
@@ -109,12 +147,6 @@ def _git_subcommand(rest: list[str]) -> tuple[str | None, list[str], Path | None
     if i >= len(rest):
         return None, [], where
     return rest[i], rest[i + 1 :], where
-
-
-def pushing(rest: list[str]) -> tuple[bool, Path | None]:
-    """Whether ``rest`` is a ``git push`` (not a deletion), and the directory ``-C`` names."""
-    subcmd, args, where = _git_subcommand(rest)
-    return subcmd == "push" and not any(a in ("--delete", "-d") for a in args), where
 
 
 def _positional(args: list[str], valued: set[str], *, stop_at_dashdash: bool = False) -> list[str]:
@@ -143,7 +175,7 @@ def _resolve_dir(here: Path, where: Path | None) -> Path:
     return Path(os.path.normpath(raw))
 
 
-def _worktree_add(args: list[str], repo_dir: Path) -> tuple[Path, str | None] | None:
+def _worktree_add(args: list[str], run_in: Path, repo_dir: Path) -> tuple[Path, str] | None:
     """``(worktree_path, start_ref)`` for ``git worktree add``, else None."""
     if not args or args[0] != "add":
         return None
@@ -152,9 +184,9 @@ def _worktree_add(args: list[str], repo_dir: Path) -> tuple[Path, str | None] | 
     pos = _positional(args[1:], valued)
     if not pos:
         return None
-    wt_path = _resolve_dir(repo_dir, Path(pos[0]))
+    wt_path = _resolve_dir(run_in, Path(pos[0]))
     if len(pos) >= 2:
-        start_ref: str | None = pos[1]
+        start_ref = pos[1]
     elif not creates_branch:
         # `git worktree add <path>` with no branch/commit checks out a branch matching the basename if it exists
         candidate = wt_path.name
@@ -185,9 +217,15 @@ def _base_names(base: str) -> set[str]:
     return {base, short, f"refs/remotes/{base}", f"refs/heads/{short}"}
 
 
-def _rev_commit(cwd: Path, ref: str) -> str | None:
-    res = git(cwd, "rev-parse", "--verify", "-q", f"{ref}^{{commit}}")
-    return res.stdout.strip() if res.returncode == 0 and res.stdout.strip() else None
+def _rev_commit(cwd: Path, ref: str, *, dwim_origin: bool = False) -> str | None:
+    candidates = [ref]
+    if dwim_origin and "/" not in ref and ref != "HEAD":
+        candidates.append(f"origin/{ref}")
+    for candidate in candidates:
+        res = git(cwd, "rev-parse", "--verify", "-q", f"{candidate}^{{commit}}")
+        if res.returncode == 0 and res.stdout.strip():
+            return res.stdout.strip()
+    return None
 
 
 def _would_cleanly_merge_base(
@@ -196,27 +234,30 @@ def _would_cleanly_merge_base(
     branch_head: str,
     target: str,
     *,
-    fetched_base: bool,
-    fetched_any: bool,
+    fetch_kind: str | None,
 ) -> bool:
-    """Whether merging ``target`` into ``branch_head`` in ``repo_dir`` would create a clean merge of ``base``."""
+    """Whether merging ``target`` into ``branch_head`` in ``repo_dir`` would create a clean merge of ``base``.
+
+    ``fetch_kind`` is ``"base"`` when an earlier ``git fetch`` in this command fetched the base branch,
+    ``"other"`` when an earlier fetch fetched something else, or ``None`` when no fetch ran in this command.
+    """
     base_names = _base_names(base)
-    named_base = target in base_names or (target == "FETCH_HEAD" and fetched_base)
-    in_base = lambda sha: git(repo_dir, "merge-base", "--is-ancestor", sha, base).returncode == 0
-    is_anc = lambda a, b: git(repo_dir, "merge-base", "--is-ancestor", a, b).returncode == 0
+    if target == "FETCH_HEAD":
+        if fetch_kind == "other":
+            return False
+        merge_ref = base if fetch_kind == "base" else "FETCH_HEAD"
+        named_base = fetch_kind == "base"
+    else:
+        merge_ref = target
+        named_base = target in base_names
 
-    head_sha = _rev_commit(repo_dir, branch_head)
-    merge_ref = base if target == "FETCH_HEAD" else target
-    target_sha = _rev_commit(repo_dir, merge_ref) or (
-        _rev_commit(repo_dir, base) if named_base else None
-    )
-
+    head_sha = _rev_commit(repo_dir, branch_head, dwim_origin=True)
+    target_sha = _rev_commit(repo_dir, merge_ref)
     if head_sha is None or target_sha is None:
-        # A chained `git fetch` may fetch the branch or base before `merge` executes.
-        return fetched_any and named_base and branch_head not in base_names
-    if not named_base and not in_base(target_sha):
         return False
-    if in_base(head_sha) or is_anc(target_sha, head_sha):
+    if not named_base and not _is_ancestor(repo_dir, target_sha, base):
+        return False
+    if _is_ancestor(repo_dir, head_sha, base) or _is_ancestor(repo_dir, target_sha, head_sha):
         return False
     return git(repo_dir, "merge-tree", "--write-tree", head_sha, target_sha).returncode == 0
 
@@ -225,19 +266,7 @@ def _merge_targets(args: list[str]) -> list[str] | None:
     """Targets of ``git merge``, or None when flags rule out creating a merge commit."""
     if any(a in ("--abort", "--continue", "--quit", "--ff-only") for a in args):
         return None
-    valued = {
-        "-m",
-        "-F",
-        "-s",
-        "-X",
-        "--strategy",
-        "--strategy-option",
-        "--cleanup",
-        "--into-name",
-        "--file",
-        "--message",
-    }
-    return _positional(args, valued)
+    return _positional(args, _MERGE_VALUED)
 
 
 def _pull_base_target(args: list[str], base: str) -> str | None:
@@ -247,100 +276,93 @@ def _pull_base_target(args: list[str], base: str) -> str | None:
             return None
         if a.startswith("--rebase=") and a.split("=", 1)[1].lower() != "false":
             return None
-    valued = {
-        "-s",
-        "-X",
-        "--strategy",
-        "--strategy-option",
-        "--cleanup",
-        "--depth",
-        "--shallow-since",
-        "--shallow-exclude",
-        "--negotiation-tip",
-        "--upload-pack",
-        "-o",
-        "--server-option",
-        "-j",
-        "--jobs",
-        "--refmap",
-        "--recurse-submodules",
-    }
-    pos = _positional(args, valued)
+    pos = _positional(args, _PULL_VALUED)
     if len(pos) < 2:
         return None
     refspec = pos[1].split(":", 1)[0]
-    short = base.removeprefix("origin/")
-    return base if refspec in {short, f"refs/heads/{short}"} else None
+    return base if refspec in _base_names(base) else None
 
 
-def judge(command: str, cwd: Path, depth: int = 0) -> bool:
+def _fetch_kind(repo_dir: Path, args: list[str], base: str, branch_head: str = "HEAD") -> str:
+    """``"base"`` when ``git fetch`` fetches ``base``, else ``"other"``."""
+    pos = _positional(args, _FETCH_VALUED)
+    if len(pos) >= 2:
+        names = _base_names(base)
+        return "base" if any(r.split(":", 1)[0] in names for r in pos[1:]) else "other"
+    # No explicit refspec: FETCH_HEAD holds the current branch's upstream, if any
+    ref = f"{branch_head}@{{u}}" if branch_head != "HEAD" else "@{u}"
+    upstream = git(repo_dir, "rev-parse", "--abbrev-ref", ref)
+    if upstream.returncode == 0 and upstream.stdout.strip() in _base_names(base):
+        return "base"
+    return "other"
+
+
+class _State:
+    """Per-command state carried across chained segments and nested shells."""
+
+    def __init__(self) -> None:
+        self.worktrees: dict[Path, tuple[Path, str]] = {}
+        self.checked_out: dict[Path, str] = {}
+        self.fetched: dict[Path, str] = {}
+        self.pending_base_merge: set[Path] = set()
+        self.exported_bypass: bool = False
+
+    def checkout_key(self, run_in: Path) -> tuple[Path, Path, str]:
+        """``(state_key, git_repo_dir, default_head)`` for ``run_in`` (normalising subdirectories to their root)."""
+        for wt_path, (parent_repo, start_ref) in self.worktrees.items():
+            if run_in == wt_path or wt_path in run_in.parents:
+                return wt_path, parent_repo, start_ref
+        root = repo_root(run_in)
+        key = Path(os.path.normpath(root)) if root is not None else run_in
+        return key, key, "HEAD"
+
+
+def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) -> str | None:
+    """Refusal message when ``command`` pushes a clean base merge (existing or chained), else None."""
     here: Path | None = cwd
-    worktrees: dict[Path, tuple[Path, str]] = {}
-    checked_out: dict[Path, str] = {}
-    fetched_base: set[Path] = set()
-    fetched_any: set[Path] = set()
-    pending_base_merge: set[Path] = set()
-    exported_bypass = False
+    st = state if state is not None else _State()
 
     for words in segments(command):
         rest, _, here = strip_leading(words, here)
         if here is None or not rest:
             continue
         if (inner := shell_string(rest)) is not None:
-            if depth < SHELL_DEPTH and judge(inner, here, depth + 1):
-                return True
+            if depth < SHELL_DEPTH:
+                saved_bypass = st.exported_bypass
+                reason = judge(inner, here, depth + 1, st)
+                st.exported_bypass = saved_bypass
+                if reason:
+                    return reason
             continue
         if rest[0] == "export" and any(re.fullmatch(rf"{BYPASS}=.*\S.*", w) for w in rest[1:]):
-            exported_bypass = True
+            st.exported_bypass = True
             continue
-        bypass = exported_bypass or any(
+        bypass = st.exported_bypass or any(
             re.fullmatch(rf"{BYPASS}=.*\S.*", w) for w in words[: len(words) - len(rest)]
         )
         subcmd, args, where = _git_subcommand(rest)
         if subcmd is None:
             continue
         run_in = _resolve_dir(here, where)
-        repo_dir, default_head = worktrees.get(run_in, (run_in, "HEAD"))
-        branch_head = checked_out.get(run_in, default_head)
+        key, repo_dir, default_head = st.checkout_key(run_in)
+        branch_head = st.checked_out.get(key, default_head)
 
         if subcmd == "worktree":
-            if added := _worktree_add(args, repo_dir):
+            if added := _worktree_add(args, run_in, repo_dir):
                 wt_path, start_ref = added
-                worktrees[wt_path] = (repo_dir, start_ref or "HEAD")
+                st.worktrees[wt_path] = (repo_dir, start_ref)
         elif subcmd in ("checkout", "switch"):
             if target := _checkout_target(subcmd, args):
-                checked_out[run_in] = target
-                pending_base_merge.discard(run_in)
+                st.checked_out[key] = target
+                st.pending_base_merge.discard(key)
         elif subcmd == "reset":
-            pending_base_merge.discard(run_in)
+            st.pending_base_merge.discard(key)
         elif subcmd == "fetch":
-            fetched_any.add(run_in)
-            fetched_any.add(repo_dir)
             if loop_repo(repo_dir) is not None and (base := base_ref(repo_dir)) is not None:
-                pos = _positional(
-                    args,
-                    {
-                        "--depth",
-                        "--shallow-since",
-                        "--shallow-exclude",
-                        "-o",
-                        "--server-option",
-                        "-j",
-                        "--jobs",
-                        "--refmap",
-                        "--negotiation-tip",
-                        "--upload-pack",
-                    },
-                )
-                short = base.removeprefix("origin/")
-                if len(pos) <= 1 or any(
-                    r.split(":", 1)[0] in {short, f"refs/heads/{short}"} for r in pos[1:]
-                ):
-                    fetched_base.add(run_in)
-                    fetched_base.add(repo_dir)
+                st.fetched[key] = _fetch_kind(repo_dir, args, base, branch_head)
         elif subcmd == "merge":
             if "--abort" in args:
-                pending_base_merge.discard(run_in)
+                st.pending_base_merge.discard(key)
                 continue
             if bypass or (targets := _merge_targets(args)) is None:
                 continue
@@ -353,13 +375,12 @@ def judge(command: str, cwd: Path, depth: int = 0) -> bool:
                         base,
                         branch_head,
                         t,
-                        fetched_base=(run_in in fetched_base or repo_dir in fetched_base),
-                        fetched_any=(run_in in fetched_any or repo_dir in fetched_any),
+                        fetch_kind=st.fetched.get(key),
                     )
                     for t in targets
                 )
             ):
-                pending_base_merge.add(run_in)
+                st.pending_base_merge.add(key)
         elif subcmd == "pull":
             if bypass:
                 continue
@@ -372,19 +393,18 @@ def judge(command: str, cwd: Path, depth: int = 0) -> bool:
                     base,
                     branch_head,
                     target,
-                    fetched_base=True,
-                    fetched_any=True,
+                    fetch_kind="base",
                 )
             ):
-                pending_base_merge.add(run_in)
+                st.pending_base_merge.add(key)
         elif subcmd == "push":
             if bypass or any(a in ("--delete", "-d") for a in args):
                 continue
-            if run_in in pending_base_merge:
-                return True
+            if key in st.pending_base_merge:
+                return CHAINED_REFUSAL
             if loop_repo(run_in) is not None and clean_base_merge(run_in):
-                return True
-    return False
+                return REFUSAL
+    return None
 
 
 def verdict(payload: dict) -> tuple[int, str]:
@@ -394,7 +414,8 @@ def verdict(payload: dict) -> tuple[int, str]:
     if not isinstance(command, str) or "push" not in command:
         return 0, ""
     cwd = Path(payload.get("cwd") or os.getcwd())
-    return (2, REFUSAL) if judge(command, cwd) else (0, "")
+    reason = judge(command, cwd)
+    return (2, reason) if reason else (0, "")
 
 
 def main() -> int:
