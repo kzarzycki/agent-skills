@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.58 - 2026-12-05
+
+Document the `Caught by: repro|test|acceptance|proof` delta-pass exemption and `test` source in `verifier.md` (#3627).
+
 ## 0.36.57 - 2026-12-05
 
 - No changes in this package; bumped in lockstep.
