@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.51 - 2026-12-05
+
+- `omnigent-agents`: recognize CommonMark multi-backtick inline code spans (tight and one-side-padded double-backtick spans containing backticks, and `N >= 3`-backtick inline spans quoting double backticks) in `omnigent_agent.py start()` while still refusing real empty `` `` `` spans from unquoted heredocs (#3617).
+
 ## 0.36.50 - 2026-12-05
 
 - No changes in this package; bumped in lockstep.
