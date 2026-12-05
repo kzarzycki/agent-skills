@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.49 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.48 - 2026-12-03
 
 - `claim` on a closed issue writes no `Assigned:` record and says the issue is closed (#2591).
