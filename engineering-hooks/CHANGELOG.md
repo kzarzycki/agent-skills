@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.57 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.56 - 2026-12-05
 
 - `secret_env_guard.py`: widen fallback shell-option matching before `-c` from 4 to 32 options, catch `MemoryError` and `RecursionError` from `ast.parse` so parsing falls back instead of skipping later segments, and pin unclosed `run`/`spawn` timing bounds (#3642).
