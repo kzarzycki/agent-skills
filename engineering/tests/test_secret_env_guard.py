@@ -374,6 +374,98 @@ def test_script_file_with_env_dump_is_refused(tmp_path: Path) -> None:
     )
     assert code == 2
 
+    # Valued interpreter flags (`-W ignore`) do not mask the script path (F4)
+    code, _ = guard.verdict(
+        {"tool_name": "Bash", "tool_input": {"command": f"python3 -W ignore {py_dump}"}}
+    )
+    assert code == 2
+
+    # `-- <script>` still reads and checks the script path (F6)
+    code, _ = guard.verdict(
+        {"tool_name": "Bash", "tool_input": {"command": f"python3 -- {py_dump}"}}
+    )
+    assert code == 2
+
+
+def test_asyncio_create_subprocess_exec_and_not_in_environ_and_deep_concat() -> None:
+    # asyncio.create_subprocess_exec argv list is checked (F5)
+    code, _ = guard.verdict(
+        {
+            "tool_name": "Bash",
+            "tool_input": {
+                "command": (
+                    "python3 -c 'import asyncio; asyncio.run("
+                    'asyncio.create_subprocess_exec("bash", "-c", "env | grep KEY"))\''
+                )
+            },
+        }
+    )
+    assert code == 2
+
+    # `NAME not in os.environ` with a print statement stays allowed (F7)
+    code, _ = guard.verdict(
+        {
+            "tool_name": "Bash",
+            "tool_input": {
+                "command": "python3 -c 'import os\nif KEY not in os.environ:\n    print(\"missing\")'"
+            },
+        }
+    )
+    assert code == 0
+
+    # Deep string concatenation does not raise RecursionError and still catches a later dump
+    chain = " + ".join(["'a'"] * 1200)
+    code, _ = guard.verdict(
+        {
+            "tool_name": "Bash",
+            "tool_input": {
+                "command": (
+                    f"python3 -c 'import subprocess\ns = {chain}\n"
+                    'subprocess.run(["bash", "-c", "env | grep KEY"])\''
+                )
+            },
+        }
+    )
+    assert code == 2
+
+
+def test_fallback_regex_stays_fast_on_large_one_line_files(tmp_path: Path) -> None:
+    import time
+
+    # 62 KiB one-line Node file (base64/comment) stays fast and still catches a trailing dump (F1)
+    pad = "A" * 62000
+    benign_js = tmp_path / "data.js"
+    benign_js.write_text(f"const blob = '{pad}';\n")
+    t0 = time.monotonic()
+    code, _ = guard.verdict({"tool_name": "Bash", "tool_input": {"command": f"node {benign_js}"}})
+    elapsed_benign = time.monotonic() - t0
+    assert code == 0
+    assert elapsed_benign < 1.0
+
+    dump_js = tmp_path / "padded_dump.js"
+    dump_js.write_text(
+        f"// {pad}\nconst {{ spawnSync }} = require('child_process');\n"
+        "spawnSync('bash', ['-c', 'env | grep KEY']);\n"
+    )
+    t0 = time.monotonic()
+    code, _ = guard.verdict({"tool_name": "Bash", "tool_input": {"command": f"node {dump_js}"}})
+    elapsed_dump = time.monotonic() - t0
+    assert code == 2
+    assert elapsed_dump < 1.0
+
+
+def test_fifo_non_regular_file_fails_open_promptly(tmp_path: Path) -> None:
+    import os
+    import time
+
+    # A FIFO has no writer and would hang open() without the S_ISREG check (F2)
+    fifo = tmp_path / "pipe.py"
+    os.mkfifo(fifo)
+    t0 = time.monotonic()
+    code, _ = guard.verdict({"tool_name": "Bash", "tool_input": {"command": f"python3 {fifo}"}})
+    assert code == 0
+    assert time.monotonic() - t0 < 1.0
+
 
 def test_benign_missing_unreadable_and_large_script_files_pass(tmp_path: Path) -> None:
     benign = tmp_path / "ok.py"

@@ -90,21 +90,21 @@ ARGV_CALLS = frozenset(
 # quoted string literal (single, double, or JS template backticks) for non-Python fallback
 _QSTR = r"""(?:'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`)"""
 _FALLBACK_SHELL_CALL = re.compile(
-    rf"(?P<prefix>[^\n;()]*?)\b(?P<fn>execSync|exec|system|popen|getoutput|getstatusoutput|shell_exec|passthru)"
+    rf"\b(?P<fn>execSync|exec|system|popen|getoutput|getstatusoutput|shell_exec|passthru)"
     rf"\s*\(\s*(?P<cmd>{_QSTR})"
 )
 _FALLBACK_SUBPROC_SHELL = re.compile(
-    rf"\b(?:run|Popen|call|check_call|check_output)\s*\(\s*(?P<cmd>{_QSTR})[^)]*\bshell\s*=\s*True\b"
+    rf"\b(?:run|Popen|call|check_call|check_output)\s*\(\s*(?P<cmd>{_QSTR})[^)]{{0,500}}\bshell\s*=\s*True\b"
 )
 _FALLBACK_SHELL_LIST = re.compile(
-    rf"[\[(]\s*(?P<sh>{_QSTR})\s*,\s*(?:{_QSTR}\s*,\s*)*(?P<flag>{_QSTR})\s*,\s*(?P<cmd>{_QSTR})"
+    rf"[\[(]\s*(?P<sh>{_QSTR})\s*,\s*(?:{_QSTR}\s*,\s*){{0,4}}(?P<flag>{_QSTR})\s*,\s*(?P<cmd>{_QSTR})"
 )
 _FALLBACK_SPAWN_SHELL = re.compile(
     rf"\b(?:spawn\w*|execFile\w*|system)\s*\(\s*(?P<sh>{_QSTR})\s*,\s*(?:\[\s*)?"
-    rf"(?:{_QSTR}\s*,\s*)*(?P<flag>{_QSTR})\s*,\s*(?P<cmd>{_QSTR})"
+    rf"(?:{_QSTR}\s*,\s*){{0,4}}(?P<flag>{_QSTR})\s*,\s*(?P<cmd>{_QSTR})"
 )
 _FALLBACK_SPAWN_DIRECT = re.compile(
-    rf"\b(?:spawn\w*|execFile\w*)\s*\(\s*(?P<prog>{_QSTR})(?:\s*,\s*\[(?P<args>[^\]]*)\])?"
+    rf"\b(?:spawn\w*|execFile\w*)\s*\(\s*(?P<prog>{_QSTR})(?:\s*,\s*\[(?P<args>[^\]]{{0,500}})\])?"
 )
 _FALLBACK_DIRECT_PROGS = frozenset(
     {"env", "printenv", "cat", "head", "tail", "strings", "grep", "awk", "gawk"}
@@ -288,15 +288,17 @@ def _kw_truthy(call: ast.Call, name: str) -> bool:
     return isinstance(node, ast.Constant) and bool(node.value)
 
 
-def _eval_str(node: ast.AST, bindings: dict[str, object]) -> str | None:
+def _eval_str(node: ast.AST, bindings: dict[str, object], depth: int = 0) -> str | None:
+    if depth > 64:
+        return None
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     if isinstance(node, ast.Name):
         val = bindings.get(node.id)
         return val if isinstance(val, str) else None
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        left = _eval_str(node.left, bindings)
-        right = _eval_str(node.right, bindings)
+        left = _eval_str(node.left, bindings, depth + 1)
+        right = _eval_str(node.right, bindings, depth + 1)
         if left is not None and right is not None:
             return left + right
         return None
@@ -429,8 +431,10 @@ def _fallback_embedded_commands(code: str) -> list[str]:
     (Node, Ruby, Perl, PHP) or unparseable snippets."""
     out: list[str] = []
     for m in _FALLBACK_SHELL_CALL.finditer(code):
-        if m.group("fn") == "exec" and _REGEX_DOT.search(m.group("prefix")):
-            continue
+        if m.group("fn") == "exec":
+            before = code[max(0, m.start() - 200) : m.start()]
+            if _REGEX_DOT.search(before):
+                continue
         out.append(_unquote(m.group("cmd")))
     for m in _FALLBACK_SUBPROC_SHELL.finditer(code):
         out.append(_unquote(m.group("cmd")))
@@ -477,6 +481,10 @@ def read_script(path_str: str, cwd: str | None) -> str:
         return ""
 
 
+def _stdin_sources(stdin: str) -> list[str]:
+    return heredoc_bodies(stdin) or ([stdin] if stdin else [])
+
+
 def _interpreter_sources(prog: str, args: list[str], stdin: str, cwd: str | None) -> list[str]:
     """The code snippets an interpreter invocation executes (inline ``-c``/``-e``, stdin/heredoc,
     or a small readable script file)."""
@@ -494,7 +502,7 @@ def _interpreter_sources(prog: str, args: list[str], stdin: str, cwd: str | None
                 return [rest[0]]
             return [rest[0], " ".join(rest)]
         if a == "-":
-            return heredoc_bodies(stdin) or ([stdin] if stdin else [])
+            return _stdin_sources(stdin)
         if a == "-m":
             return []
         if a in INTERP_VALUED_FLAGS:
@@ -504,7 +512,7 @@ def _interpreter_sources(prog: str, args: list[str], stdin: str, cwd: str | None
             if i + 1 < len(args):
                 nxt = args[i + 1]
                 if nxt == "-":
-                    return heredoc_bodies(stdin) or ([stdin] if stdin else [])
+                    return _stdin_sources(stdin)
                 text = read_script(nxt, cwd)
                 return [text] if text else []
             return []
@@ -513,7 +521,7 @@ def _interpreter_sources(prog: str, args: list[str], stdin: str, cwd: str | None
             continue
         text = read_script(a, cwd)
         return [text] if text else []
-    return heredoc_bodies(stdin) or ([stdin] if stdin else [])
+    return _stdin_sources(stdin)
 
 
 def check_code(prog: str, code: str, depth: int, tainted: frozenset, cwd: str | None) -> str | None:
