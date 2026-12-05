@@ -768,9 +768,33 @@ AGY_SILENT_SECONDS = (
 )
 
 
+_AGY_TOKEN = re.compile(r"(?:^|[^a-z])agy(?:[^a-z]|$)")
+_OMP_TOKEN = re.compile(r"(?:^|[^a-z])omp(?:[^a-z]|$)")
+
+
+def _harness_signature_name(text: str) -> str:
+    """Short family prefix for ``signature`` (``cc``, ``codex``, ``omp``, ``agy``), else ''."""
+    lower = text.lower()
+    for key, name in (
+        ("claude", "cc"),
+        ("codex", "codex"),
+        ("antigravity", "agy"),
+    ):
+        if key in lower:
+            return name
+    if _OMP_TOKEN.search(lower):
+        return "omp"
+    if _AGY_TOKEN.search(lower):
+        return "agy"
+    return ""
+
+
 def agy_session(info: dict) -> bool:
     """Whether ``info`` is an Antigravity session (its harness or agent name says so)."""
-    return "antigravity" in f"{info.get('harness') or ''} {info.get('agent_name') or ''}".lower()
+    return any(
+        _harness_signature_name(str(info.get(field) or "")) == "agy"
+        for field in ("harness", "agent_name")
+    )
 
 
 def agy_pane(sid: str) -> str:
@@ -6455,26 +6479,16 @@ def signature(
     model: str | None,
     effort: str | None = None,
     config: tuple[dict[str, str], Path] | None = None,
+    agent_name: str = "",
 ) -> str:
-    """``<harness>/<model>/<effort>``: ``cc``, ``codex``, ``agy`` or ``omp`` by harness, the model id without its vendor
+    """``<harness>/<model>/<effort>``: ``cc``, ``codex``, ``agy`` or ``omp`` by harness (falling back
+    to ``agent_name`` when ``harness`` is a transport such as ``acp``), the model id without its vendor
     prefix and dotted (``<vendor>-<name>-5-5`` is ``<name>-5.5``, ``<vendor>-6.1-<name>`` is ``<name>-6.1``), the effort
     (``medium`` is ``med``), and ``?`` for anything unknown. A session about to start knows only what it is
     started with, as the server recorded it (``model_override``, ``reasoning_effort``); the effort it was not given
     comes from the model's name, then from the harness's own config (``config``: see ``resolve_effort``).
     ``running_signature`` reads the rest once it runs."""
-    name = next(
-        (
-            n
-            for key, n in (
-                ("claude", "cc"),
-                ("codex", "codex"),
-                ("omp", "omp"),
-                ("antigravity", "agy"),
-            )
-            if key in harness
-        ),
-        "?",
-    )
+    name = _harness_signature_name(harness) or _harness_signature_name(agent_name) or "?"
     short = re.sub(r"^(claude|gpt)-", "", model or "")
     if found := re.fullmatch(r"(\d+)[.-](\d+)-([a-z]+)", short):  # <vendor>-6.1-<name>
         short = f"{found[3]}-{found[1]}.{found[2]}"
@@ -6513,7 +6527,8 @@ def running_signature(
         return local
     env, home = os.environ if env is None else env, home or Path.home()
     effort = session.get("reasoning_effort") or None
-    sig = signature(str(session.get("harness") or ""), model, effort, (env, home))
+    agent_name = str(session.get("agent_name") or session.get("agent_id") or "")
+    sig = signature(str(session.get("harness") or ""), model, effort, (env, home), agent_name)
     return sig if not sig.endswith("/?") else sig.rsplit("/", 1)[0] + "/" + local.rsplit("/", 1)[1]
 
 
@@ -6971,7 +6986,8 @@ def start(
         # this machine's config speaks only for a harness that runs here: a cloud VM or another host has its own
         local = not cloud and (not host_id or host_id == og.host_id)
         config = (dict(os.environ), Path.home()) if local else None
-        sig = signature(harness, used, took.get("reasoning_effort"), config)
+        agent_name = str(took.get("agent_name") or agent or "")
+        sig = signature(harness, used, took.get("reasoning_effort"), config, agent_name)
         if reviews(role) and sig.endswith("/?"):
             # a verifier's report names the effort it ran at: one that can't be told is refused, never signed `?`
             looked = resolve_effort(harness, used, took.get("reasoning_effort"), config)[1]
@@ -6981,7 +6997,7 @@ def start(
                 )
             how = (
                 "Pass --model with an id that carries its effort (gemini-4-hydrogen-medium)"
-                if harness == AGY_HARNESS
+                if harness in (AGY_HARNESS, AGY_CLOUD_HARNESS)
                 else "Pass --effort"
             )
             abandon(sid)
