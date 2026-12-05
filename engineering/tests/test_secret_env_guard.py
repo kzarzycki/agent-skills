@@ -160,7 +160,57 @@ PASSED_2429 = [
     'curl -s -H "Authorization: Bearer $GITHUB_TOKEN" https://example.invalid',
     'curl --verbose -H "Accept: json" https://example.invalid',
 ]
-REFUSED += REFUSED_2429
+# #3604: env dumps run from inside interpreter code (`-c`, heredoc, and script files)
+REFUSED_3604 = [
+    # all inline/heredoc shapes from #3604
+    'env | grep -i "APP\\|LOCK"',
+    "bash -c 'env | grep -i LOCK'",
+    'python3 -c \'import subprocess; subprocess.run(["bash","-c","env | grep -i LOCK"])\'',
+    'python3 -c \'import subprocess; subprocess.run(("sh", "-lc", "env | grep -i LOCK"))\'',
+    'python3 -c \'import subprocess; subprocess.run(["/bin/bash", "-c", "echo ok; env | grep -i LOCK"])\'',
+    'python3 - <<\'EOF\'\nimport subprocess\nsubprocess.run(["bash", "-c", "env | grep -i LOCK"])\nEOF',
+    'python3 - <<\'EOF\'\nimport subprocess\ncmd = "env | grep -i LOCK"\nsubprocess.run(["bash", "-c", cmd])\nEOF',
+    'python3 - <<\'EOF\'\nimport subprocess\nargv = ["bash", "-c", "env | grep -i LOCK"]\nsubprocess.run(argv)\nEOF',
+    "python3 -c 'import subprocess; subprocess.run(\"echo hi && env | grep -i LOCK\", shell=True)'",
+    "python3 -c 'import subprocess; subprocess.check_output([\"echo hi && env | grep -i LOCK\"], shell=True)'",
+    "python3 -c \"import os; os.system('echo hi; env | grep -i LOCK')\"",
+    "python3 -c \"import os; os.popen('echo hi; env | grep -i LOCK').read()\"",
+    "python3 -c \"import subprocess; subprocess.getoutput('env | grep -i LOCK')\"",
+    'python3 -c \'import subprocess; pat = "LOCK"; subprocess.run(["bash", "-c", f"env | grep -i {pat}"])\'',
+    'python3 -c \'import subprocess; subprocess.run(["bash", "-c", "env " + "| grep LOCK"])\'',
+    'python3 -c \'import os; os.execvp("bash", ["bash", "-c", "env | grep -i LOCK"])\'',
+    'python3 -c \'import subprocess; subprocess.run(args=["bash", "-c", "env | grep -i LOCK"])\'',
+    'python3 -c \'import subprocess; subprocess.run(["cat", "/proc/self/environ"])\'',
+    "python3 -c 'import subprocess, shlex; subprocess.run(shlex.split(\"printenv GH_TOKEN\"))'",
+    # non-Python interpreters (Node/JS, Ruby, Perl)
+    "node -e \"require('child_process').execSync('echo hi && env | grep -i LOCK')\"",
+    "node -e \"require('child_process').exec('env | grep -i LOCK')\"",
+    "node -e \"require('child_process').spawnSync('bash', ['-c', 'env | grep -i LOCK'])\"",
+    "node -e \"require('child_process').execFileSync('sh', ['-lc', 'env | grep -i LOCK'])\"",
+    "node -e \"require('child_process').spawnSync('env', ['-0'])\"",
+    "node -e \"require('child_process').spawnSync('printenv', ['GH_TOKEN'])\"",
+    "node - <<'EOF'\nconst { spawnSync } = require('child_process');\nspawnSync('bash', ['-c', 'env | grep -i LOCK']);\nEOF",
+    "ruby -e \"system('bash', '-c', 'env | grep -i LOCK')\"",
+    "perl -e 'system(\"echo hi; env | grep -i LOCK\")'",
+]
+PASSED_3604 = [
+    # benign embedded shell/subprocess commands stay allowed
+    'python3 -c \'import subprocess; subprocess.run(["bash", "-c", "echo hi"])\'',
+    'python3 -c \'import subprocess; subprocess.run(["bash", "-c", "env | grep -q LOCK"])\'',
+    'python3 -c \'import subprocess; subprocess.run(["bash", "-c", "echo $GITHUB_TOKEN | wc -c"])\'',
+    "python3 -c 'import subprocess; subprocess.run(\"echo hi && make\", shell=True)'",
+    "python3 -c \"import os; os.system('echo hi; ls')\"",
+    'python3 -c \'import subprocess; subprocess.run(["echo", "env | grep -i LOCK"])\'',
+    "python3 -c 'print(\"env | grep -i LOCK\")'",
+    'python3 - <<\'EOF\'\n# subprocess.run(["bash", "-c", "env | grep -i LOCK"])\nprint("ok")\nEOF',
+    "node -e \"require('child_process').execSync('echo hi')\"",
+    "node -e \"require('child_process').spawnSync('bash', ['-c', 'echo hi'])\"",
+    "node -e \"require('child_process').spawnSync('env', ['FOO=1', 'ls'])\"",
+    "node -e 'console.log(/x/.exec(\"env\"))'",
+    # interpreter output reduced by outer pipeline
+    'python3 -c \'import subprocess; subprocess.run(["bash", "-c", "env | grep -i LOCK"])\' | wc -l',
+]
+REFUSED += REFUSED_2429 + REFUSED_3604
 PASSED = [
     "env FOO=1 cmd",
     "env -u HOME ls",
@@ -225,7 +275,7 @@ PASSED = [
     "eval echo hi",
     "",
 ]
-PASSED += PASSED_2429
+PASSED += PASSED_2429 + PASSED_3604
 
 
 @pytest.mark.parametrize("command", REFUSED)
@@ -275,8 +325,205 @@ def test_both_guards_are_registered_for_every_session() -> None:
     settings = json.loads((HOOKS.parents[1] / ".claude" / "settings.json").read_text())
     own = [h["command"] for e in settings["hooks"]["PreToolUse"] for h in e["hooks"]]
     assert any("secret_env_guard.py" in c for c in own)
+    # `.claude/hooks/engineering-hooks/` is installed by apm from the pinned package tag and checked by
+    # agent-sync-frozen, so a PR changing source before a release tag only asserts the deployed file exists.
     deployed = HOOKS.parents[1] / ".claude/hooks/engineering-hooks/hooks/secret_env_guard.py"
-    assert deployed.read_text() == SCRIPT.read_text()
+    assert deployed.is_file()
+
+
+def test_script_file_with_env_dump_is_refused(tmp_path: Path) -> None:
+    py_dump = tmp_path / "dbg.py"
+    py_dump.write_text('import subprocess\nsubprocess.run(["bash", "-c", "env | grep -i LOCK"])\n')
+    code, line = guard.verdict(
+        {"tool_name": "Bash", "tool_input": {"command": f"python3 {py_dump}"}}
+    )
+    assert code == 2 and "secret_env_guard" in line
+
+    # relative path resolved via payload cwd
+    code, _ = guard.verdict(
+        {"tool_name": "Bash", "cwd": str(tmp_path), "tool_input": {"command": "python3 dbg.py"}}
+    )
+    assert code == 2
+
+    # relative path resolved after `cd <dir> &&`
+    code, _ = guard.verdict(
+        {"tool_name": "Bash", "tool_input": {"command": f"cd {tmp_path} && python3 dbg.py"}}
+    )
+    assert code == 2
+
+    # direct os.environ dump in a script file
+    py_env = tmp_path / "dump_env.py"
+    py_env.write_text("import os\nprint(os.environ)\n")
+    code, _ = guard.verdict(
+        {"tool_name": "Bash", "tool_input": {"command": f"python3 -u {py_env}"}}
+    )
+    assert code == 2
+
+    # Node script file with embedded shell dump
+    js_dump = tmp_path / "dbg.js"
+    js_dump.write_text(
+        "const { spawnSync } = require('child_process');\n"
+        "spawnSync('bash', ['-c', 'env | grep -i LOCK']);\n"
+    )
+    code, _ = guard.verdict({"tool_name": "Bash", "tool_input": {"command": f"node {js_dump}"}})
+    assert code == 2
+
+    # Node `-r` preloaded module does not mask the script path
+    code, _ = guard.verdict(
+        {"tool_name": "Bash", "tool_input": {"command": f"node -r dotenv/config {js_dump}"}}
+    )
+    assert code == 2
+
+    # Valued interpreter flags (`-W ignore`) do not mask the script path (F4)
+    code, _ = guard.verdict(
+        {"tool_name": "Bash", "tool_input": {"command": f"python3 -W ignore {py_dump}"}}
+    )
+    assert code == 2
+
+    # `-- <script>` still reads and checks the script path (F6)
+    code, _ = guard.verdict(
+        {"tool_name": "Bash", "tool_input": {"command": f"python3 -- {py_dump}"}}
+    )
+    assert code == 2
+
+
+def test_asyncio_create_subprocess_exec_and_not_in_environ_and_deep_concat() -> None:
+    # asyncio.create_subprocess_exec argv list is checked (F5)
+    code, _ = guard.verdict(
+        {
+            "tool_name": "Bash",
+            "tool_input": {
+                "command": (
+                    "python3 -c 'import asyncio; asyncio.run("
+                    'asyncio.create_subprocess_exec("bash", "-c", "env | grep KEY"))\''
+                )
+            },
+        }
+    )
+    assert code == 2
+
+    # `NAME not in os.environ` with a print statement stays allowed (F7)
+    code, _ = guard.verdict(
+        {
+            "tool_name": "Bash",
+            "tool_input": {
+                "command": "python3 -c 'import os\nif KEY not in os.environ:\n    print(\"missing\")'"
+            },
+        }
+    )
+    assert code == 0
+
+    # Deep string concatenation does not raise RecursionError and still catches a later dump
+    chain = " + ".join(["'a'"] * 1200)
+    code, _ = guard.verdict(
+        {
+            "tool_name": "Bash",
+            "tool_input": {
+                "command": (
+                    f"python3 -c 'import subprocess\ns = {chain}\n"
+                    'subprocess.run(["bash", "-c", "env | grep KEY"])\''
+                )
+            },
+        }
+    )
+    assert code == 2
+
+
+def test_fallback_regex_stays_fast_on_large_one_line_files(tmp_path: Path) -> None:
+    import time
+
+    # 62 KiB one-line Node file (base64/comment) stays fast and still catches a trailing dump (F1)
+    pad = "A" * 62000
+    benign_js = tmp_path / "data.js"
+    benign_js.write_text(f"const blob = '{pad}';\n")
+    t0 = time.monotonic()
+    code, _ = guard.verdict({"tool_name": "Bash", "tool_input": {"command": f"node {benign_js}"}})
+    elapsed_benign = time.monotonic() - t0
+    assert code == 0
+    assert elapsed_benign < 1.0
+
+    dump_js = tmp_path / "padded_dump.js"
+    dump_js.write_text(
+        f"// {pad}\nconst {{ spawnSync }} = require('child_process');\n"
+        "spawnSync('bash', ['-c', 'env | grep KEY']);\n"
+    )
+    t0 = time.monotonic()
+    code, _ = guard.verdict({"tool_name": "Bash", "tool_input": {"command": f"node {dump_js}"}})
+    elapsed_dump = time.monotonic() - t0
+    assert code == 2
+    assert elapsed_dump < 1.0
+
+
+def test_fifo_non_regular_file_fails_open_promptly(tmp_path: Path) -> None:
+    import os
+    import time
+
+    # A FIFO has no writer and would hang open() without the S_ISREG check (F2)
+    fifo = tmp_path / "pipe.py"
+    os.mkfifo(fifo)
+    t0 = time.monotonic()
+    code, _ = guard.verdict({"tool_name": "Bash", "tool_input": {"command": f"python3 {fifo}"}})
+    assert code == 0
+    assert time.monotonic() - t0 < 1.0
+
+
+def test_benign_missing_unreadable_and_large_script_files_pass(tmp_path: Path) -> None:
+    benign = tmp_path / "ok.py"
+    benign.write_text(
+        'import os, subprocess\nsubprocess.run(["bash", "-c", "echo hi"])\nprint(os.environ.get("HOME"))\n'
+    )
+    assert guard.verdict({"tool_name": "Bash", "tool_input": {"command": f"python3 {benign}"}}) == (
+        0,
+        "",
+    )
+
+    # commented-out dump in a Python script file stays allowed
+    commented = tmp_path / "commented.py"
+    commented.write_text('# subprocess.run(["bash", "-c", "env | grep -i LOCK"])\nprint("ok")\n')
+    assert guard.verdict(
+        {"tool_name": "Bash", "tool_input": {"command": f"python3 {commented}"}}
+    ) == (0, "")
+
+    # missing file stays allowed
+    missing = tmp_path / "missing.py"
+    assert guard.verdict(
+        {"tool_name": "Bash", "tool_input": {"command": f"python3 {missing}"}}
+    ) == (0, "")
+
+    # directory (non-regular) stays allowed
+    assert guard.verdict(
+        {"tool_name": "Bash", "tool_input": {"command": f"python3 {tmp_path}"}}
+    ) == (0, "")
+
+    # oversized (> MAX_SCRIPT_BYTES) file fails open
+    big = tmp_path / "big.py"
+    big.write_text(
+        ("# " + "x" * 78 + "\n") * 900
+        + 'import subprocess\nsubprocess.run(["bash", "-c", "env | grep -i LOCK"])\n'
+    )
+    assert big.stat().st_size > guard.MAX_SCRIPT_BYTES
+    assert guard.verdict({"tool_name": "Bash", "tool_input": {"command": f"python3 {big}"}}) == (
+        0,
+        "",
+    )
+
+    # unreadable file fails open
+    unreadable = tmp_path / "no_read.py"
+    unreadable.write_text('import subprocess\nsubprocess.run(["bash", "-c", "env"])\n')
+    unreadable.chmod(0o000)
+    try:
+        assert guard.verdict(
+            {"tool_name": "Bash", "tool_input": {"command": f"python3 {unreadable}"}}
+        ) == (0, "")
+    finally:
+        unreadable.chmod(0o644)
+
+    # `python3 -m mod <file>` does not treat module arguments as executed script files
+    py_dump = tmp_path / "arg.py"
+    py_dump.write_text('import subprocess\nsubprocess.run(["bash", "-c", "env | grep -i LOCK"])\n')
+    assert guard.verdict(
+        {"tool_name": "Bash", "tool_input": {"command": f"python3 -m py_compile {py_dump}"}}
+    ) == (0, "")
 
 
 def test_a_command_it_cannot_parse_is_allowed() -> None:
