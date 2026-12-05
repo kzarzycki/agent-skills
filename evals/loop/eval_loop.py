@@ -635,8 +635,44 @@ def start_lead(cfg: dict, arm: dict, armdir: Path) -> str:
     for flag in ("model", "effort", "permission_mode"):
         if lead.get(flag):
             cmd += [f"--{flag.replace('_', '-')}", str(lead[flag])]
+    for attempt in range(1, STARTS + 1):
+        sid = start_once(cmd, arm, armdir)
+        why = stuck_at_startup(omnigent().Omnigent(), sid)
+        if not why:
+            return sid
+        log(
+            f"{arm['key']}: lead {sid} stuck at start ({why}); reaped, start {attempt + 1} of {STARTS}"
+        )
+        sh(["python3", str(OMNIGENT), "reap", sid, "--force"], check=False, timeout=600)
+    raise Fail(f"the lead stuck at start {STARTS} times: {why}")
+
+
+# starts of one arm's lead before the arm fails: a startup dialog is a race, which a fresh start clears
+STARTS = 3
+# Claude Code's startup dialogs, which no permission mode answers and nobody is at the terminal for. Omnigent seeds the
+# trust keys in ~/.claude.json before each launch, but any Claude process on the host rewrites that file lock-free,
+# so a seed can be lost (Omnigent's claude_native bridge says so), and the lead then waits on "Adding a new directory"
+STARTUP_DIALOG = re.compile(
+    r"waiting for an answer in its terminal \(((?:Adding a new directory|Do you trust the files"
+    r"|Accessing workspace)[^)]*)\)"
+)
+
+
+def stuck_at_startup(og, sid: str) -> str | None:
+    """The dialog a new lead's terminal is stuck on, from its session's failure, else None."""
+    info = og.info(sid)
+    if str(info.get("status")) != "failed":
+        return None
+    error = (info.get("last_task_error") or {}).get("message") or ""
+    m = STARTUP_DIALOG.search(error)
+    return m.group(1) if m else None
+
+
+def start_once(cmd: list[str], arm: dict, armdir: Path) -> str:
+    ws = Path(arm["workspace"])
     out = sh(cmd, cwd=ws, timeout=600, check=False)
-    (armdir / "start.log").write_text(out.stdout + out.stderr)
+    with (armdir / "start.log").open("a") as f:
+        f.write(out.stdout + out.stderr)
     # a start an earlier call of this run made and was stopped before it saved the id: that lead is this arm's
     title = f"eval {arm['run_id']} {arm['case']} {arm['arm']} s{arm['seed']}"
     if m := re.search(

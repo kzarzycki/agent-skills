@@ -203,3 +203,53 @@ def test_supervisors_of_the_arm_stop_even_when_they_ignore_sigterm(tmp_path):
         for p in procs:
             p.kill()
             p.wait()
+
+
+def test_a_lead_stuck_on_a_startup_dialog_is_reaped_and_started_again(tmp_path, monkeypatch):
+    """A lead whose terminal waits on Claude Code's add-dir trust question never gets its brief; the harness
+    reaps it and starts the arm's lead again, and a lead that failed for another reason is no startup dialog."""
+    stuck = {
+        "status": "failed",
+        "last_task_error": {
+            "message": "inner executor error: Claude Code is waiting for an answer in its terminal "
+            "(Adding a new directory:), so the message was not delivered."
+        },
+    }
+    infos = {"a" * 32: stuck, "b" * 32: {"status": "idle"}}
+
+    class Og:
+        def info(self, sid):
+            return infos[sid]
+
+    class Oa:
+        Omnigent = Og
+
+    starts, reaped = iter(["a" * 32, "b" * 32]), []
+    monkeypatch.setattr(eval_loop, "omnigent", lambda: Oa)
+    monkeypatch.setattr(eval_loop, "start_once", lambda cmd, arm, armdir: next(starts))
+    monkeypatch.setattr(eval_loop, "pack_script", lambda ws, skill, script: Path("x.py"))
+    monkeypatch.setattr(
+        eval_loop,
+        "sh",
+        lambda cmd, **kw: reaped.append(cmd) or subprocess.CompletedProcess(cmd, 0, "", ""),
+    )
+    (tmp_path / "ws").mkdir()
+    arm = {
+        "workspace": str(tmp_path / "ws"),
+        "run_id": "r",
+        "case": "c",
+        "arm": "new",
+        "seed": 1,
+        "key": "k",
+        "issue": 1,
+        "mirror": "o/m",
+        "issue_url": "u",
+    }
+    cfg = {"lead": {"agent": "claude"}}
+
+    assert eval_loop.start_lead(cfg, arm, tmp_path) == "b" * 32
+    assert [c[-2:] for c in reaped] == [["a" * 32, "--force"]]
+    assert eval_loop.stuck_at_startup(Og(), "b" * 32) is None
+    other = {"status": "failed", "last_task_error": {"message": "RuntimeError: boom"}}
+    infos["c" * 32] = other
+    assert eval_loop.stuck_at_startup(Og(), "c" * 32) is None
