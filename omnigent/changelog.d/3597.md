@@ -1,0 +1,1 @@
+- `claude-cloud-run` takes `--model`, over agents.yml's `helper` model, its default. A server whose `blocked_models` setting refuses a start on the harness default (HTTP 400, exit 125) otherwise left a host with no `helper.model` without the cloud route; the 125 message now names both ways to set one.
