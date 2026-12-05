@@ -2181,7 +2181,7 @@ def test_approve_merge_refuses_a_head_other_than_the_one_the_owner_was_shown(
     assert (github, hub) == ([], {})
     out = capsys.readouterr().out
     assert f"PR #7's head is {HEAD}, not {'c' * 40}" in out and "needs --head <sha>" in out
-    assert "belong to `approve merge`" in out
+    assert "belongs to `approve merge`" in out
 
 
 def test_withdrawing_a_go_removes_the_label_so_it_stays_withdrawn_into_a_feature_branch(

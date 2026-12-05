@@ -3073,17 +3073,27 @@ def spec_holder(issue: dict[str, Any]) -> dict[str, Any]:
     return headed(issue, "## Spec") or issue
 
 
-def parsed(body: str, point: str) -> dict[str, str] | None:
-    """An `Approved: <point>` comment's lower-cased `Key: value` lines; None for any other comment."""
+def parsed_record(body: str, kind: str, point: str) -> dict[str, str] | None:
+    """A `<kind>: <point>` comment's lower-cased `Key: value` lines; None for any other comment."""
     lines = machine(body).strip().splitlines()
     if lines and lines[0].strip() in VOICED.values():  # the plain line atop a merge record
         lines = lines[1:]
-    if not lines or lines[0].strip() != f"Approved: {point}":
+    if not lines or lines[0].strip() != f"{kind}: {point}":
         return None
     return {
         key.strip().lower(): value.strip()
         for key, _, value in (line.partition(":") for line in lines[1:])
     }
+
+
+def parsed(body: str, point: str) -> dict[str, str] | None:
+    """An `Approved: <point>` comment's lower-cased `Key: value` lines; None for any other comment."""
+    return parsed_record(body, "Approved", point)
+
+
+def parsed_withdrawn(body: str, point: str) -> dict[str, str] | None:
+    """A `Withdrawn: <point>` comment's lower-cased `Key: value` lines; None for any other comment."""
+    return parsed_record(body, "Withdrawn", point)
 
 
 def records(node: dict[str, Any], point: str) -> list[dict[str, str]]:
@@ -3097,9 +3107,39 @@ def records(node: dict[str, Any], point: str) -> list[dict[str, str]]:
     ]
 
 
+def latest_record(node: dict[str, Any], point: str, by: str) -> tuple[str, dict[str, str]] | None:
+    """The newest non-bot `Approved: <point>` or `Withdrawn: <point>` record by `by`, or None."""
+    latest: tuple[str, dict[str, str]] | None = None
+    for note in notes(node):
+        if is_bot(note.get("author")):
+            continue
+        if (found := parsed(note["body"], point)) is not None and found.get("by") == by:
+            latest = ("Approved", found)
+        elif (found := parsed_withdrawn(note["body"], point)) is not None and found.get("by") == by:
+            latest = ("Withdrawn", found)
+    return latest
+
+
 def current(node: dict[str, Any], point: str, key: str, value: str | set[str], by: str) -> bool:
-    """Whether `by` approved `point` for this spec or plan: a record whose `key` is `value`, or one of them."""
+    """Whether `by` approved `point` for this spec or plan after any `Withdrawn: <point>` record (#3639): a record
+    whose `key` is `value`, or one of them."""
     values = {value} if isinstance(value, str) else value
+    if point in POINTS:
+        active = False
+        for note in notes(node):
+            if is_bot(note.get("author")):
+                continue
+            if (found := parsed_withdrawn(note["body"], point)) is not None and found.get(
+                "by"
+            ) == by:
+                active = False
+            elif (
+                (found := parsed(note["body"], point)) is not None
+                and found.get("by") == by
+                and found.get(key) in values
+            ):
+                active = True
+        return active
     return any(
         record.get("by") == by and record.get(key) in values for record in records(node, point)
     )
@@ -3118,23 +3158,27 @@ def approvals(
     are kept for the callers that pass them."""
     found, held = [], versions(holder)
     if not current(node, point, point, held, "owner"):
-        owners = [record for record in records(node, point) if record.get("by") == "owner"]
-        edited = "lastEditedAt" not in holder and any(
-            str(record.get(point, "")).startswith(("as edited ", "as written "))
-            for record in owners
-        )
-        found.append(
-            f"{where} has no `Approved: {point}` record by an approver"
-            + (
-                f" for its current text: its record names the {point}'s last edit, which GitHub's REST API can't"
-                f" date, so an approver approves it again (`approve {point} {node['number']}`) or the"
-                " check runs where GraphQL answers"
-                if edited
-                else f" for its current {point}: an approver approves it again"
-                if owners
-                else ""
+        latest = latest_record(node, point, "owner")
+        if latest is not None and latest[0] == "Withdrawn":
+            found.append(f"{where}'s {point} approval was withdrawn: an approver approves it again")
+        else:
+            owners = [record for record in records(node, point) if record.get("by") == "owner"]
+            edited = "lastEditedAt" not in holder and any(
+                str(record.get(point, "")).startswith(("as edited ", "as written "))
+                for record in owners
             )
-        )
+            found.append(
+                f"{where} has no `Approved: {point}` record by an approver"
+                + (
+                    f" for its current text: its record names the {point}'s last edit, which GitHub's REST API can't"
+                    f" date, so an approver approves it again (`approve {point} {node['number']}`) or the"
+                    " check runs where GraphQL answers"
+                    if edited
+                    else f" for its current {point}: an approver approves it again"
+                    if owners
+                    else ""
+                )
+            )
     if f"approved:{point}" not in names(node):
         found.append(f"{where} lacks the `approved:{point}` label")
     return found
@@ -3909,7 +3953,15 @@ def closing(
     said: dict[str, str] = {}
     for issue in issues:
         holder = spec_holder(issue)
+        issue_said: dict[str, str] = {}
         for note in notes(issue):
+            if (
+                (withdrawn := parsed_withdrawn(note["body"], "spec")) is not None
+                and approver_note(note)
+                and withdrawn.get("by") == "owner"
+            ):
+                issue_said.clear()
+                continue
             record = parsed(note["body"], "spec")
             if (
                 record is None
@@ -3922,10 +3974,12 @@ def closing(
                 continue
             for found, nth, commit in closes(record):
                 if nth == number and head.startswith(commit):
-                    said.setdefault(
+                    issue_said.setdefault(
                         found,
                         f"{record['by']}'s spec approval on #{issue['number']} ({note['createdAt']})",
                     )
+        for found, by_text in issue_said.items():
+            said.setdefault(found, by_text)
     if not all(found in said for found in ids):
         return False
     for found in ids:
@@ -11546,16 +11600,53 @@ def archive_workers(number: int) -> None:
     print(f"PR #{number}: finishing its worker sessions in the background, log {log.name}")
 
 
-def approve(point: str, number: int, seen: str | None = None, closing: str | None = None) -> int:
+def approve(
+    point: str,
+    number: int,
+    seen: str | None = None,
+    closing: str | None = None,
+    withdraw: bool = False,
+) -> int:
     """Record an approver's approval of the issue's current spec or plan, on their word (`By: owner` is its wire
-    format): the record, the label, and `needs-owner` removed. Every earlier record of the point is superseded and
-    minimized. With `seen`, the version the approver's label was checked against (adopted), an edit since is refused:
-    the label never covered it. With `closing` (a spec's `--closes`), the record also names the verdict findings
-    this approval closes (`F1 of the pass-2 verdict on <sha>`), which `check merge` reads (closing) in place of a new
-    verifier pass."""
-    if closing and point != "spec":
-        raise Refused("--closes belongs to `approve spec`: a plan closes no verdict finding")
+    format): the record, the label, and `needs-owner` removed. With `withdraw`, post a `Withdrawn: <point>` record
+    that supersedes earlier approvals, remove `approved:<point>`, and restore `needs-owner` (#3639). Every earlier
+    record of the point is superseded and minimized. With `seen`, the version the approver's label was checked against
+    (adopted), an edit since is refused: the label never covered it. With `closing` (a spec's `--closes`), the record
+    also names the verdict findings this approval closes (`F1 of the pass-2 verdict on <sha>`), which `check merge`
+    reads (closing) in place of a new verifier pass."""
+    if closing and (point != "spec" or withdraw):
+        raise Refused(
+            "--closes belongs to `approve spec`: a plan or withdrawal closes no verdict finding"
+        )
     issue = issue_node(number)
+    if withdraw:
+        holder = spec_holder(issue) if point == "spec" else headed(issue, "## Plan")
+        detail = (
+            f"By: owner\n{point.capitalize()}: {texted(holder)}\n"
+            if holder is not None
+            else "By: owner\n"
+        )
+        earlier_all = [
+            note
+            for note in notes(issue)
+            if parsed(note["body"], point) is not None
+            or parsed_withdrawn(note["body"], point) is not None
+        ]
+        comment(
+            number,
+            fold(
+                f"Withdrawn: {point}",
+                f"An approver withdrew the {point} approval.",
+                detail,
+            ),
+        )
+        for note in earlier_all:
+            if not note.get("isMinimized") and note.get("viewerCanMinimize"):
+                minimize(note["id"])
+        label(number, f"approved:{point}", add=False)
+        label(number, NEEDS_OWNER, add=True)
+        print(f"#{number}: the approver's {point} approval is withdrawn")
+        return 0
     holder = spec_holder(issue) if point == "spec" else headed(issue, "## Plan")
     if holder is None:
         raise Refused(f"#{number} has no `## Plan` comment to approve")
@@ -11568,6 +11659,9 @@ def approve(point: str, number: int, seen: str | None = None, closing: str | Non
     earlier = [
         (note, found) for note in notes(issue) if (found := parsed(note["body"], point)) is not None
     ]
+    earlier_withdrawals = [
+        note for note in notes(issue) if parsed_withdrawn(note["body"], point) is not None
+    ]
     if any(
         found.get("by") == "owner" and found.get(point) not in versions(holder)
         for _, found in earlier
@@ -11577,7 +11671,7 @@ def approve(point: str, number: int, seen: str | None = None, closing: str | Non
         number,
         fold(f"Approved: {point}", f"An approver approved the {point}.", f"By: owner\n{record}"),
     )
-    for note, _ in earlier:
+    for note in [*(n for n, _ in earlier), *earlier_withdrawals]:
         if not note.get("isMinimized") and note.get("viewerCanMinimize"):
             minimize(note["id"])
     label(number, f"approved:{point}", add=True)
@@ -16464,7 +16558,7 @@ def main(argv: list[str]) -> int:
     approving = records.add_parser(
         "approval",
         help="Record a person's approval of a spec, plan, merge or breakglass (their word, whoever gives it).",
-        description="Record an approval of a spec, plan or merge. An agent never approves on its own judgment: the record is a person's word (the label is the approval). Merge approvals name the head with --head; --withdraw takes one back. `breakglass` needs --head, plus --reason unless --withdraw (see breakglass.md).",
+        description="Record an approval of a spec, plan, merge or breakglass. An agent never approves on its own judgment: the record is a person's word (the label is the approval). --withdraw takes any approval back. Merge approvals name the head with --head; `breakglass` needs --head, plus --reason unless --withdraw (see breakglass.md).",
     )
     approving.add_argument("point", choices=(*POINTS, "merge", BREAKGLASS))
     approving.add_argument("number", type=int)
@@ -16807,16 +16901,16 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
             return breakglass(
                 args.number, args.head, args.reason or "", args.expires, args.withdraw
             )
-        if args.point != "merge" and (args.head or args.withdraw):
-            raise Refused("--head and --withdraw belong to `approve merge`")
-        if args.closes and args.point != "spec":
-            raise Refused("--closes belongs to `approve spec`")
+        if args.point != "merge" and args.head:
+            raise Refused("--head belongs to `approve merge` and `approve breakglass`")
+        if args.closes and (args.point != "spec" or args.withdraw):
+            raise Refused("--closes belongs to `approve spec` (not `--withdraw`)")
         if args.point == "merge" and not args.head:
             raise Refused("approve merge needs --head <sha>: the head the approver was shown")
         return (
             go(args.number, args.head, args.withdraw)
             if args.point == "merge"
-            else approve(args.point, args.number, None, args.closes)
+            else approve(args.point, args.number, None, args.closes, withdraw=args.withdraw)
         )
     if args.command == "wait-on":
         return wait_on(args.pr, args.on, args.within, args.clear)
