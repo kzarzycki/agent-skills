@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.56 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.55 - 2026-12-05
 
 - omnigent-agents: refuse a placed remote cloud `start`/`run` whose report path lies inside the remote `--workspace` (instead of crashing on local `mkdir`) and turn report-directory `OSError` into a clean refusal before any session is created (#3605).
