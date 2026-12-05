@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.53 - 2026-12-05
+
+- `omnigent_agent.py` `signature()`, `running_signature()`, `start()`, and `agy_session()` now resolve `acp` / `acp:agy-cloud` cloud agents via their agent name (`agy`, `cc`, `codex`, `omp`) instead of `?`, preventing false same-family blocks in gatekeeper `kindred()` (#3609).
+
 ## 0.36.52 - 2026-12-05
 
 - No changes in this package; bumped in lockstep.
