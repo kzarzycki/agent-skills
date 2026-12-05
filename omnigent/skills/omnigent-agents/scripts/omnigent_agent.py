@@ -7103,7 +7103,12 @@ def start(
             # a slow server can miss the confirm window yet take the brief a moment later
             if delivered(og, sid, text, confirm_seconds) or started_late(og, sid, text):
                 if not top_level:
-                    held_of(report).parent.mkdir(parents=True, exist_ok=True)
+                    try:
+                        held_of(report).parent.mkdir(parents=True, exist_ok=True)
+                    except OSError as exc:
+                        raise Fail(
+                            f"cannot create report directory {held_of(report).parent}: {exc}"
+                        ) from exc
                     held_of(report).write_text(json.dumps({"sid": sid, "brief": digest}))
                 return sid, survivors
         except Interrupted:  # the brief may be in: archiving would lose the child's work
@@ -16590,6 +16595,11 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             and args.cmd != "send"
             and not (args.workspace and args.workspace.is_absolute() and report.is_absolute())
         ):
+            if placed:
+                raise Fail(
+                    f"--host {args.host} is another host: --workspace is an absolute path there"
+                    " (the report is written on this host)"
+                )
             raise Fail(
                 f"--host {args.host} is another host: --workspace and the report are absolute paths there"
             )
@@ -16787,7 +16797,22 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             require_budget(brief)
             refuse_stale_workspace(og, brief, workspace, remote, host, verifies)
         if here:  # a remote lead's report is written on its host, never read here
-            report.parent.mkdir(parents=True, exist_ok=True)
+            if (
+                placed
+                and remote
+                and workspace.is_absolute()
+                and not workspace.is_dir()
+                and report.is_relative_to(workspace)
+            ):
+                raise Fail(
+                    f"{report} is inside the remote --workspace {workspace}: for a cloud session on"
+                    f" --host {args.host}, the report is written on this host; pass a local path"
+                    f" (such as tmp/loop/{report.name})"
+                )
+            try:
+                report.parent.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                raise Fail(f"cannot create report directory {report.parent}: {exc}") from exc
         # what the child's tree held before it ran: wait fails only on a change it made
         baseline = tracked_changes(workspace) if not remote else None
         # A followed lead's own top-level helper (an install or a salvage on another host) is
