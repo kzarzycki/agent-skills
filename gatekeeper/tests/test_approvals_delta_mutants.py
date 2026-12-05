@@ -273,8 +273,11 @@ def test_an_unclosed_fence_hides_no_mutant_line_from_check_mutants(tmp_path: Pat
         "acceptance",
         "proof",
         "repro, mutation",
+        "repro; mutation",
         "mutation + test",
         "mutation / acceptance",
+        "repro tmp/loop/r.sh",
+        "mutation, repro tmp/loop/r.sh",
     ],
 )
 @pytest.mark.parametrize("severity", ["major", "blocker"])
@@ -367,3 +370,16 @@ def test_verdict_allows_a_reproduced_major_with_unlisted_mutant_but_still_refuse
     assert approvals.main(["verdict", "7", str(report)]) == 1
     out = capsys.readouterr().out
     assert "F2 names the mutant `another unlisted mutant`" in out and not posted
+
+
+def test_lowercase_caught_by_prefix_is_recognized_on_delta_pass(tmp_path: Path) -> None:
+    """Lowercase `caught by:` prefix is accepted by `_reproduced_finding` (#3627)."""
+    prior, report = tmp_path / "prior.md", tmp_path / "report.md"
+    prior.write_text(PRIOR)
+    finding_md = (
+        "### F1 (major) app.py:3: real functional bug\n\n"
+        "Reproduced.\ncaught by: repro tmp/loop/r.sh\n"
+        "Mutant: rename the helper\nBreaks: Acceptance line 1\nOrigin: new\n"
+    )
+    report.write_text(delta(finding_md, "0 blocker, 1 major, 0 minor"))
+    assert approvals.main(["report", str(report), "--prior", str(prior)]) == 0
