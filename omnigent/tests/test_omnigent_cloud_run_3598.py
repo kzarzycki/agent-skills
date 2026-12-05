@@ -140,6 +140,8 @@ def test_launch_dir_and_repoint_record_upstream_and_never_send_launch_ref(
     place = tmp_path / "ld-svc"
     omnigent_agent.launch_dir(f"file://{remote}", "main", None, place, here=repo)
     assert git("symbolic-ref", "--short", "HEAD", cwd=place) == "launch/ld-svc"
+    assert git("config", "--get", "branch.launch/ld-svc.remote", cwd=place) == "origin"
+    assert git("config", "--get", "branch.launch/ld-svc.merge", cwd=place) == "refs/heads/main"
     # cloud_target resolves the recorded real remote branch, never launch/*
     target = omnigent_agent.cloud_target(place)
     assert target["cloud_ref"] == "main"
@@ -150,6 +152,8 @@ def test_launch_dir_and_repoint_record_upstream_and_never_send_launch_ref(
         place, "origin", "refs/heads/feat-x", "refs/remotes/origin/feat-x", "feat-x"
     )
     assert git("symbolic-ref", "--short", "HEAD", cwd=place) == "launch/ld-svc"
+    assert git("config", "--get", "branch.launch/ld-svc.remote", cwd=place) == "origin"
+    assert git("config", "--get", "branch.launch/ld-svc.merge", cwd=place) == "refs/heads/feat-x"
     assert omnigent_agent.cloud_target(place)["cloud_ref"] == "feat-x"
 
     # Explicit --cloud-ref launch/* is refused
@@ -167,6 +171,16 @@ def test_launch_dir_and_repoint_record_upstream_and_never_send_launch_ref(
     git("config", "--unset", "branch.launch/tmp-work.merge", cwd=repo)
     _, branch2, _, merge2, _ = omnigent_agent.run_head(repo, "pytest")
     assert branch2 == "feat-x" and merge2 == "feat-x"
+
+    # When two remote branches share HEAD (e.g. a branch cut from main before its first commit),
+    # run_head uses branch.<launch>.merge rather than failing detached_branch ambiguity
+    git("checkout", "-qb", "same-tip", "origin/main", cwd=repo)
+    git("push", "-q", "-u", "origin", "same-tip", cwd=repo)
+    git("checkout", "-qb", "launch/ambig", "origin/same-tip", cwd=repo)
+    git("config", "branch.launch/ambig.remote", "origin", cwd=repo)
+    git("config", "branch.launch/ambig.merge", "refs/heads/same-tip", cwd=repo)
+    _, branch3, _, merge3, _ = omnigent_agent.run_head(repo, "pytest")
+    assert branch3 == "same-tip" and merge3 == "same-tip"
 
 
 def test_cloud_run_route_passes_loop_md_env_even_on_remote_bridge(
@@ -204,3 +218,32 @@ def test_cloud_run_route_passes_loop_md_env_even_on_remote_bridge(
     assert run[run.index("--cloud-env") + 1] == "env_custom_proj"
     assert posted[0]["cloud_environment_id"] == "env_custom_proj"
     assert not (tmp_path / "claude-cloud-run-proj-main").exists()
+
+
+def test_cloud_run_route_forwards_main_worktree_pin_on_remote_bridge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setup_helper_config(monkeypatch)
+    _, repo = make_repo(tmp_path, "remotes/wtproj.git", "wtproj", env_pin="env_main_pin")
+    wt = tmp_path / "wtproj-wt"
+    git("worktree", "add", "-q", "-b", "wt-branch", str(wt), "main", cwd=repo)
+    git("push", "-q", "-u", "origin", "wt-branch", cwd=wt)
+    assert not (wt / ".claude" / "settings.local.json").exists()
+
+    og = cloud(monkeypatch, "REPORT\nEXIT: 0")
+    bridge(og)
+    og.ready["h"] = {omnigent_agent.CLOUD_HARNESS: "binary-missing"}
+    posted: list[dict] = []
+    orig_create = og.create
+
+    def capture_create(*args: object, **kwargs: object) -> dict:
+        posted.append(dict(kwargs.get("cloud") or {}))
+        return orig_create(*args, **kwargs)
+
+    monkeypatch.setattr(og, "create", capture_create)
+    launched = launched_argv(monkeypatch)
+    assert cloud_run(wt, "pytest") == 0
+    run = launched[1]
+    assert run[run.index("--host") + 1] == "b"
+    assert run[run.index("--cloud-env") + 1] == "env_main_pin"
+    assert posted[0]["cloud_environment_id"] == "env_main_pin"

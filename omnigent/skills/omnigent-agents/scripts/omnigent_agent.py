@@ -198,7 +198,8 @@ leave its patch applied); a running session with recent activity stays kept.
 
 ``claude-cloud-run`` runs one shell command in a Claude cloud session on the checkout's HEAD and exits with
 the command's code from its report's ``EXIT:`` line; it refuses tracked changes and an unpushed HEAD
-before any session exists, reuses ``claude-cloud-run-<branch>`` beside the worktree it serves as its launch dir,
+before any session exists, reuses ``claude-cloud-run-<repo>-<branch>`` beside the worktree it serves as its launch dir
+(checked against the remote before reuse, adding a ``repo_id`` digest suffix when another repo holds the name),
 or, on a host that runs no cloud session, starts on the host and launch dir of the project's newest cloud
 session elsewhere (``cloud_placement``, read from the server), and exits ``CLOUD_RUN_FAILED`` (125) with the host fallback when the cloud route fails.
 
@@ -5671,7 +5672,7 @@ def launch_dir(
     for cmd in steps:
         done = subprocess.run(cmd, capture_output=True, text=True, check=False)
         if done.returncode:
-            what = "clone" if not source else "fetch" if cmd[3] == "fetch" else "worktree add"
+            what = "clone" if not source else "worktree add" if cmd[3] == "worktree" else cmd[3]
             raise Fail(f"git {what} {remote} ({branch}): {done.stderr.strip()[-300:]}")
     named = ""
     if not env:
