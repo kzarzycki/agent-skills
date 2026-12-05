@@ -164,3 +164,113 @@ def test_a_rebase_of_ten_or_more_commits_carries_nothing_for_a_change_among_the_
 ) -> None:
     old, head, tip = long_rebase(repo, change)
     assert approvals.catch_up(pr(repo, head, tip), old) is None
+
+
+def _stacked(repo: Repo, *, dep_merges_main: bool = False) -> tuple[str, str]:
+    """A dependency branch off main (optionally merging a later main commit), then a stacked PR of two commits above
+    it: returns `(stack_base, old_head)`."""
+    repo("switch", "-qc", "dep")
+    repo.write("dep.py", "d = 1\n", "dep one")  # type: ignore[attr-defined]
+    repo.write("app.py", BODY.replace("line 9\n", "line 9, dep\n"), "dep two")  # type: ignore[attr-defined]
+    if dep_merges_main:
+        moved(repo, "app.py", BODY.replace("line 2\n", "line 2, main\n"))
+        repo("switch", "-q", "dep")
+        repo("merge", "-q", "--no-ff", "-m", "take main into dep", "main")
+    stack_base = repo("rev-parse", "HEAD")
+    repo("switch", "-qc", "stacked")
+    repo.write("s1.txt", "one\n", "stacked one")  # type: ignore[attr-defined]
+    old = repo.write("s2.txt", "two\n", "stacked two")  # type: ignore[attr-defined]
+    return stack_base, old
+
+
+@pytest.mark.parametrize("dep_merges_main", [False, True])
+def test_a_stacked_rebase_carries_after_dependency_squash_lands(
+    repo: Repo, dep_merges_main: bool
+) -> None:
+    """A stacked PR verified above a dependency (linear or with a merge commit of main) carries its verdict once the
+    dependency squash-lands into main (even with unrelated main commits or non-overlapping later dependency commits)
+    and the stacked PR rebases cleanly onto main (#3614)."""
+    stack_base, old = _stacked(repo, dep_merges_main=dep_merges_main)
+    # dependency gains a later non-overlapping commit before squash-landing, and main also advances
+    repo("switch", "-q", "dep")
+    repo.write("dep_later.py", "later = True\n", "dep three")  # type: ignore[attr-defined]
+    moved(repo, "unrelated.txt", "other main change\n")
+    repo("merge", "-q", "--squash", "dep")
+    repo("commit", "-qm", "squash dep (#100)")
+    tip = moved(repo, "after.txt", "after dep landed\n")
+    repo("switch", "-q", "stacked")
+    repo("rebase", "-q", "--onto", "main", stack_base)
+    head = repo("rev-parse", "HEAD")
+    # main moves again after the rebase so second != tip
+    tip = moved(repo, "later_main.txt", "main moved after rebase\n")
+    proof = approvals.catch_up(pr(repo, head, tip), old)
+    assert proof and "git range-diff" in proof and stack_base[:7] in proof
+
+
+def test_a_stacked_rebase_carries_nothing_before_dependency_lands(repo: Repo) -> None:
+    """Rebasing a stacked PR onto main when its dependency has not landed drops unlanded commits and must not carry."""
+    stack_base, old = _stacked(repo, dep_merges_main=True)
+    tip = moved(repo, "unrelated.txt", "other main change\n")
+    repo("switch", "-q", "stacked")
+    repo("rebase", "-q", "--onto", "main", stack_base)
+    assert approvals.catch_up(pr(repo, repo("rev-parse", "HEAD"), tip), old) is None
+
+
+def test_a_stacked_rebase_carries_nothing_when_a_pr_commit_is_edited_or_dropped(repo: Repo) -> None:
+    stack_base, old = _stacked(repo, dep_merges_main=True)
+    repo("switch", "-q", "main")
+    repo("merge", "-q", "--squash", "dep")
+    repo("commit", "-qm", "squash dep (#100)")
+    tip = repo("rev-parse", "HEAD")
+    # edited PR commit
+    repo("switch", "-q", "stacked")
+    repo("rebase", "-q", "--onto", "main", stack_base)
+    Path("s2.txt").write_text("two, edited\n")
+    repo("commit", "-qa", "--amend", "-m", "stacked two")
+    assert approvals.catch_up(pr(repo, repo("rev-parse", "HEAD"), tip), old) is None
+    # dropped PR commit (only s2 on main, dropping s1)
+    repo("switch", "-qc", "dropped-s1", "main")
+    repo("cherry-pick", old)
+    assert approvals.catch_up(pr(repo, repo("rev-parse", "HEAD"), tip), old) is None
+
+
+def test_a_rebase_that_skips_a_conflicting_pr_commit_carries_nothing(repo: Repo) -> None:
+    """A non-stacked PR whose first commit conflicts with main and is skipped during rebase must not look like a
+    landed stack base."""
+    old = feature(repo)  # commit 1 edits app.py line 10; commit 2 adds b.txt
+    tip = moved(repo, "app.py", BODY.replace("line 10\n", "line 10, main\n"))
+    repo("switch", "-qc", "skipped", "main")
+    repo("cherry-pick", old)  # kept only commit 2, skipping conflicting commit 1
+    assert approvals.catch_up(pr(repo, repo("rev-parse", "HEAD"), tip), old) is None
+
+
+def test_a_rebase_that_drops_an_empty_first_commit_carries_nothing(repo: Repo) -> None:
+    """Dropping an empty first commit leaves tree(S) == tree(first) and must not carry as a landed stack base."""
+    repo("switch", "-qc", "feature")
+    repo("commit", "-q", "--allow-empty", "-m", "empty one")
+    old = repo.write("b.txt", "b\n", "two")  # type: ignore[attr-defined]
+    tip = moved(repo)
+    repo("switch", "-qc", "dropped-empty", "main")
+    repo("cherry-pick", old)
+    assert approvals.catch_up(pr(repo, repo("rev-parse", "HEAD"), tip), old) is None
+
+
+def test_a_stacked_pr_with_a_merge_inside_its_own_commits_carries_nothing(repo: Repo) -> None:
+    """A merge commit inside the dependency is fine once absorbed, but a merge commit inside the stacked PR's own
+    commits above the stack base is still refused (#1497)."""
+    stack_base, _ = _stacked(repo, dep_merges_main=False)
+    repo("switch", "-q", "stacked")
+    side = moved(repo, "side.txt", "side\n")
+    repo("switch", "-q", "stacked")
+    repo("merge", "-q", "--no-ff", "-m", "merge inside PR", side)
+    old = repo.write("s3.txt", "three\n", "stacked three")  # type: ignore[attr-defined]
+    repo("switch", "-q", "main")
+    repo("merge", "-q", "--squash", "dep")
+    repo("commit", "-qm", "squash dep (#100)")
+    tip = repo("rev-parse", "HEAD")
+    repo("switch", "-qc", "rebased", "main")
+    for commit in repo(
+        "rev-list", "--first-parent", "--no-merges", "--reverse", f"{stack_base}..{old}"
+    ).split():
+        repo("cherry-pick", commit)
+    assert approvals.catch_up(pr(repo, repo("rev-parse", "HEAD"), tip), old) is None
