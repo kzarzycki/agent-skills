@@ -838,7 +838,7 @@ def run_arm(cfg: dict, case: dict, arm: dict, provision_only: bool = False) -> d
     if (
         done.get("end") and done["end"] != "failed"
     ):  # a run started again keeps an ended arm as it is
-        arm.update(done)
+        arm.update(done, kept=True)
         log(f"{arm['key']}: ended {done['end']} in an earlier call; kept")
         return arm
     # a lead an earlier call of this run started and never saw end: follow it again, from its own start
@@ -1405,6 +1405,8 @@ def run(a: argparse.Namespace, cfg: dict) -> int:
             for t in threads:
                 t.join()
             for _, arm in pairs:
+                if arm.get("kept") and (Path(arm["armdir"]) / "collected.json").exists():
+                    continue  # collected and reaped by the call it ended in
                 try:
                     collect(cfg, arm)
                 except Fail as e:
