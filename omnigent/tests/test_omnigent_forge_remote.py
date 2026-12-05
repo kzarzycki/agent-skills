@@ -67,7 +67,7 @@ def test_the_launch_dir_sits_beside_the_worktree(checkout: Path, tmp_path: Path)
     git("worktree", "add", "-q", "-b", "side", str(side), cwd=checkout)
     git("push", "-q", "-u", "origin", "side", cwd=side)
     place = omnigent_agent.cloud_run_dir(side, "side", "origin", "side")
-    assert place == side.parent / "claude-cloud-run-side"
+    assert place == side.parent / "claude-cloud-run-remote-side"
     assert place.is_dir()
     assert not (checkout / ".worktrees").exists()
 
