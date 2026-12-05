@@ -5489,9 +5489,15 @@ def cloud_target(
         git_out(root, "remote", "get-url", forge_remote(root)) if root else ""
     ):
         out["remote_url"] = remote_url
+    if cloud_ref and cloud_ref.startswith("launch/"):
+        raise Fail(f"--cloud-ref {cloud_ref!r} is a local launch-dir branch, not a remote ref")
     if not cloud_ref and root:
         branch = git_out(root, "symbolic-ref", "--short", "HEAD")
-        cloud_ref = "" if branch.startswith("launch/") else branch
+        if branch.startswith("launch/"):
+            upstream = git_out(root, "config", f"branch.{branch}.merge").removeprefix("refs/heads/")
+            cloud_ref = "" if (not upstream or upstream.startswith("launch/")) else upstream
+        else:
+            cloud_ref = branch
     if cloud_ref:
         out["cloud_ref"] = cloud_ref
     if cloud_env:
@@ -5641,11 +5647,21 @@ def launch_dir(
             # the main worktree the new worktree's pin_environment will read, so the two agree
             refuse_shadowed_pin(path, env, listed_main(main))
         # the checkout's own remote, by name: its settings (a partial clone's among them) apply
+        launch_branch = f"launch/{path.name}"
         steps = [
             ["git", "-C", str(main), "fetch", "-q", name, branch],
             # a branch of its own: the one named may be checked out in the caller's checkout
             ["git", "-C", str(main), "worktree", "add", "-q", "--no-checkout"]
-            + ["-b", f"launch/{path.name}", str(path), "FETCH_HEAD"],
+            + ["-b", launch_branch, str(path), "FETCH_HEAD"],
+            ["git", "-C", str(main), "config", f"branch.{launch_branch}.remote", name],
+            [
+                "git",
+                "-C",
+                str(main),
+                "config",
+                f"branch.{launch_branch}.merge",
+                f"refs/heads/{branch}",
+            ],
         ]
     else:
         steps = [
@@ -5822,11 +5838,20 @@ def repoint(workspace: Path, remote: str, source: str, tracking: str, branch: st
             text=True,
             check=False,
         ).stdout.strip()
-    for cmd in (
+    cmds: list[list[str]] = [
         ["fetch", "-q", remote, f"+{source}:{tracking}"],
         ["update-ref", own or f"refs/heads/{branch}", tracking],
         ["symbolic-ref", "HEAD", own or f"refs/heads/{branch}"],
-    ):
+    ]
+    if own.startswith("refs/heads/launch/"):
+        short = own.removeprefix("refs/heads/")
+        cmds.extend(
+            [
+                ["config", f"branch.{short}.remote", remote],
+                ["config", f"branch.{short}.merge", f"refs/heads/{branch}"],
+            ]
+        )
+    for cmd in cmds:
         done = subprocess.run(
             ["git", "-C", str(workspace), *cmd], capture_output=True, text=True, check=False
         )
@@ -6022,18 +6047,26 @@ def run_head(checkout: Path, command: str = "", pr: int = 0) -> tuple[Path, str,
         )
     branch = git_out(path, "symbolic-ref", "--short", "HEAD")
     remote = forge_remote(path)
-    if branch:
+    if branch and not branch.startswith("launch/"):
         merge = (
             git_out(path, "config", f"branch.{branch}.merge").removeprefix("refs/heads/") or branch
         )
     else:
-        branch, merge = detached_branch(path, remote, pr)
-        if not branch:
-            raise cloud_run_failed(
-                f"claude-cloud-run: {path} has a detached HEAD that no single branch of {remote} holds:"
-                " check out a branch, `git push` it, and run it again",
-                command,
-            )
+        tracked = (
+            git_out(path, "config", f"branch.{branch}.merge").removeprefix("refs/heads/")
+            if branch
+            else ""
+        )
+        if tracked and not tracked.startswith("launch/"):
+            branch, merge = tracked, tracked
+        else:
+            branch, merge = detached_branch(path, remote, pr)
+            if not branch:
+                raise cloud_run_failed(
+                    f"claude-cloud-run: {path} has a detached HEAD that no single branch of {remote} holds:"
+                    " check out a branch, `git push` it, and run it again",
+                    command,
+                )
     head = git_out(path, "rev-parse", "HEAD")
     fetched = subprocess.run(
         ["git", "-C", root, "fetch", "-q", remote, f"refs/heads/{merge}"],
@@ -6059,15 +6092,32 @@ def run_head(checkout: Path, command: str = "", pr: int = 0) -> tuple[Path, str,
 
 
 def cloud_run_dir(root: Path, branch: str, remote: str, merge: str) -> Path:
-    """The launch dir of ``root``'s branch, ``claude-cloud-run-<branch>`` beside the worktree ``root`` it serves:
-    ``launch_dir`` makes it the first time, later runs fetch and point its HEAD at the branch."""
-    path = root.parent / f"claude-cloud-run-{re.sub(r'[^A-Za-z0-9._-]+', '-', branch)}"
+    """The launch dir of ``root``'s repository and branch, ``claude-cloud-run-<repo>-<branch>`` beside the
+    worktree ``root`` it serves (#3598): ``launch_dir`` makes it the first time, later runs verify the
+    directory belongs to the same remote repository before fetching and repointing HEAD. When another
+    repository already occupies the default name (e.g. two orgs sharing a repo basename), a short digest of
+    ``repo_id(url)`` disambiguates the path."""
+    url = git_out(root, "remote", "get-url", remote)
+    if not url:
+        raise cloud_run_failed(f"claude-cloud-run: {root} has no URL for its remote {remote}")
+    repo_slug = (
+        re.sub(
+            r"[^A-Za-z0-9._-]+", "-", url_repo_name(url) or (listed_main(root) or root).name
+        ).strip("-")
+        or "repo"
+    )
+    branch_slug = re.sub(r"[^A-Za-z0-9._-]+", "-", branch)
+    path = root.parent / f"claude-cloud-run-{repo_slug}-{branch_slug}"
+    if path.exists() and any(path.iterdir()) and same_repo_checkout(url, path) is None:
+        digest = hashlib.sha256(repo_id(url).encode()).hexdigest()[:8]
+        path = root.parent / f"claude-cloud-run-{repo_slug}-{digest}-{branch_slug}"
     if path.exists() and any(path.iterdir()):
+        if same_repo_checkout(url, path) is None:
+            raise cloud_run_failed(
+                f"claude-cloud-run: launch dir {path} belongs to another repository, not {url}"
+            )
         repoint(path, remote, f"refs/heads/{merge}", f"refs/remotes/{remote}/{merge}", merge)
     else:
-        url = git_out(root, "remote", "get-url", remote)
-        if not url:
-            raise cloud_run_failed(f"claude-cloud-run: {root} has no URL for its remote {remote}")
         launch_dir(url, merge, None, path, here=root)
     return path
 
@@ -6360,6 +6410,13 @@ def cloud_run_route(
         raise cloud_run_failed(f"claude-cloud-run: no launch dir: {e}", command) from e
     line = cloud_worker(project_loop(root))
     agent = line.agent if line else "claude-cloud"
+    if line and line.env:
+        cloud_env = resolve_environment(line.env, "")[0]
+    else:
+        main = main_worktree(root)
+        cloud_env = environment_pin(own_settings(root)) or (
+            environment_pin(own_settings(main)) if main else ""
+        )
     stamp = time.strftime("%Y%m%d-%H%M%S")
     report = (place if placed else place / "tmp" / "loop") / f"claude-cloud-run-{stamp}.md"
     brief = report.with_suffix(".brief.md")
@@ -6379,6 +6436,7 @@ def cloud_run_route(
             else ["--workspace", str(place)]
         ),
         *(["--remote-url", url] if (url := git_out(root, "remote", "get-url", remote)) else []),
+        *(["--cloud-env", cloud_env] if cloud_env else []),
         "--cloud-ref",
         merge,
         "--no-keep",
