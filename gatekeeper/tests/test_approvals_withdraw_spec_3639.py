@@ -18,6 +18,7 @@ from approvals_harness import (
 )
 
 OWNER = "worker"
+pytestmark = pytest.mark.usefixtures("writers")
 
 
 def _issue_state(
@@ -132,6 +133,12 @@ def test_approve_spec_then_withdraw_blocks_check_build(
     assert "c-2" in log["minimized"]
     assert approvals.proofs("build", pull(), [state], policy) == []
 
+    # 5. Editing the spec after re-approval reports a stale spec, not a withdrawal
+    edited = {**state, "body": "## Problem\nedited after re-approval"}
+    edited_problems = approvals.proofs("build", pull(), [edited], policy)
+    assert any("for its current spec" in p for p in edited_problems)
+    assert not any("withdrawn" in p.lower() for p in edited_problems)
+
 
 def test_approve_plan_then_withdraw_blocks_check_build(
     monkeypatch: pytest.MonkeyPatch,
@@ -170,24 +177,66 @@ def test_approve_plan_then_withdraw_blocks_check_build(
     assert any("approved:plan" in p for p in problems)
 
 
-def test_bot_withdrawn_comment_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A bot posting `Withdrawn: spec` cannot revoke an owner's approval."""
-    state = _issue_state(1, body="the spec", labels=["kind:feature", "area:web"])
+def test_bot_and_non_approver_withdrawn_comments_are_ignored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Neither a bot nor a non-approver user posting `Withdrawn: spec|plan` can revoke an approval."""
+    plan_comment = {
+        "id": "p-0",
+        "body": "## Plan\n\nStep 1: do it.",
+        "createdAt": "2026-01-01T00:00:10Z",
+        "lastEditedAt": None,
+        "author": {"login": OWNER},
+        "isMinimized": False,
+        "viewerCanMinimize": False,
+    }
+    state = _issue_state(
+        1,
+        body="the spec",
+        labels=["kind:feature", "area:web", "size:S"],
+        comments=[plan_comment],
+    )
     _wire_issue_store(monkeypatch, state)
-    policy = loop_md("")
+    policy = add(loop_md(""), "plan", "always: true\n")
 
     assert approvals.main(["approve", "spec", "1"]) == 0
-    state["comments"]["nodes"].append(
-        {
-            "id": "bot-1",
-            "body": approvals.fold("Withdrawn: spec", "bot", "By: owner\n"),
-            "createdAt": "2026-01-01T00:09:00Z",
-            "author": {"login": "some-bot", "__typename": "Bot"},
-            "isMinimized": False,
-            "viewerCanMinimize": False,
-        }
+    assert approvals.main(["approve", "plan", "1"]) == 0
+    assert approvals.proofs("build", pull(), [state], policy) == []
+
+    # Both a bot and an unprivileged human commenter ("stranger") attempt forged withdrawals
+    state["comments"]["nodes"].extend(
+        [
+            {
+                "id": "bot-spec",
+                "body": approvals.fold("Withdrawn: spec", "bot", "By: owner\n"),
+                "createdAt": "2026-01-01T00:09:00Z",
+                "author": {"login": "some-bot", "__typename": "Bot"},
+                "isMinimized": False,
+                "viewerCanMinimize": False,
+            },
+            {
+                "id": "stranger-spec",
+                "body": approvals.fold("Withdrawn: spec", "forged", "By: owner\n"),
+                "createdAt": "2026-01-01T00:10:00Z",
+                "author": {"login": "stranger", "__typename": "User"},
+                "isMinimized": False,
+                "viewerCanMinimize": False,
+            },
+            {
+                "id": "stranger-plan",
+                "body": approvals.fold("Withdrawn: plan", "forged", "By: owner\n"),
+                "createdAt": "2026-01-01T00:11:00Z",
+                "author": {"login": "stranger", "__typename": "User"},
+                "isMinimized": False,
+                "viewerCanMinimize": False,
+            },
+        ]
     )
     assert approvals.proofs("build", pull(), [state], policy) == []
+    assert approvals.current(state, "spec", "spec", approvals.versions(state), "owner") is True
+    assert (
+        approvals.current(state, "plan", "plan", approvals.versions(plan_comment), "owner") is True
+    )
 
 
 def test_approve_spec_withdraw_refuses_closes_and_head(
@@ -249,7 +298,30 @@ def test_withdrawn_spec_approval_no_longer_closes_verdict_findings(
     # Before withdrawal: finding F1 is closed by the spec approval
     assert approvals.proofs("merge", pr, [state], LOOP) == []
 
-    # After withdrawal: F1 is no longer closed
+    # Forged withdrawals by a bot or non-approver user cannot un-close F1
+    state["comments"]["nodes"].extend(
+        [
+            {
+                "id": "bot-withdraw",
+                "body": approvals.fold("Withdrawn: spec", "bot", "By: owner\n"),
+                "createdAt": "2026-01-01T01:15:00Z",
+                "author": {"login": "some-bot", "__typename": "Bot"},
+                "isMinimized": False,
+                "viewerCanMinimize": False,
+            },
+            {
+                "id": "stranger-withdraw",
+                "body": approvals.fold("Withdrawn: spec", "forged", "By: owner\n"),
+                "createdAt": "2026-01-01T01:30:00Z",
+                "author": {"login": "stranger", "__typename": "User"},
+                "isMinimized": False,
+                "viewerCanMinimize": False,
+            },
+        ]
+    )
+    assert approvals.proofs("merge", pr, [state], LOOP) == []
+
+    # After an approver's real withdrawal: F1 is no longer closed
     assert approvals.main(["approve", "spec", "1", "--withdraw"]) == 0
     state["comments"]["nodes"][-1]["createdAt"] = "2026-01-01T02:00:00Z"
     # Even if labels are restored without a fresh Approved: spec, the withdrawn approval cannot close F1

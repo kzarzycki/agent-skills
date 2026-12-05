@@ -3107,39 +3107,35 @@ def records(node: dict[str, Any], point: str) -> list[dict[str, str]]:
     ]
 
 
-def latest_record(node: dict[str, Any], point: str, by: str) -> tuple[str, dict[str, str]] | None:
-    """The newest non-bot `Approved: <point>` or `Withdrawn: <point>` record by `by`, or None."""
-    latest: tuple[str, dict[str, str]] | None = None
+def _point_status(node: dict[str, Any], point: str, key: str, values: set[str], by: str) -> str:
+    """Whether `by`'s newest `point` record on `node` leaves it `'approved'` (matching `key` in `values`),
+    `'withdrawn'` (an approver's `Withdrawn: <point>`), or `'none'` (#3639)."""
+    status = "none"
     for note in notes(node):
-        if is_bot(note.get("author")):
-            continue
-        if (found := parsed(note["body"], point)) is not None and found.get("by") == by:
-            latest = ("Approved", found)
-        elif (found := parsed_withdrawn(note["body"], point)) is not None and found.get("by") == by:
-            latest = ("Withdrawn", found)
-    return latest
+        if (
+            (found := parsed_withdrawn(note["body"], point)) is not None
+            and approver_note(note)
+            and found.get("by") == by
+        ):
+            status = "withdrawn"
+        elif (
+            not is_bot(note.get("author"))
+            and (found := parsed(note["body"], point)) is not None
+            and found.get("by") == by
+        ):
+            if found.get(key) in values:
+                status = "approved"
+            elif status == "withdrawn":
+                status = "none"
+    return status
 
 
 def current(node: dict[str, Any], point: str, key: str, value: str | set[str], by: str) -> bool:
-    """Whether `by` approved `point` for this spec or plan after any `Withdrawn: <point>` record (#3639): a record
-    whose `key` is `value`, or one of them."""
+    """Whether `by` approved `point` for this spec or plan after any approver's `Withdrawn: <point>` record (#3639):
+    a record whose `key` is `value`, or one of them."""
     values = {value} if isinstance(value, str) else value
     if point in POINTS:
-        active = False
-        for note in notes(node):
-            if is_bot(note.get("author")):
-                continue
-            if (found := parsed_withdrawn(note["body"], point)) is not None and found.get(
-                "by"
-            ) == by:
-                active = False
-            elif (
-                (found := parsed(note["body"], point)) is not None
-                and found.get("by") == by
-                and found.get(key) in values
-            ):
-                active = True
-        return active
+        return _point_status(node, point, key, values, by) == "approved"
     return any(
         record.get("by") == by and record.get(key) in values for record in records(node, point)
     )
@@ -3157,28 +3153,27 @@ def approvals(
     label. A record of its last edit where the edit time can't be read (REST) says how to renew it. `pull` and `loop`
     are kept for the callers that pass them."""
     found, held = [], versions(holder)
-    if not current(node, point, point, held, "owner"):
-        latest = latest_record(node, point, "owner")
-        if latest is not None and latest[0] == "Withdrawn":
-            found.append(f"{where}'s {point} approval was withdrawn: an approver approves it again")
-        else:
-            owners = [record for record in records(node, point) if record.get("by") == "owner"]
-            edited = "lastEditedAt" not in holder and any(
-                str(record.get(point, "")).startswith(("as edited ", "as written "))
-                for record in owners
+    status = _point_status(node, point, point, held, "owner")
+    if status == "withdrawn":
+        found.append(f"{where}'s {point} approval was withdrawn: an approver approves it again")
+    elif status != "approved":
+        owners = [record for record in records(node, point) if record.get("by") == "owner"]
+        edited = "lastEditedAt" not in holder and any(
+            str(record.get(point, "")).startswith(("as edited ", "as written "))
+            for record in owners
+        )
+        found.append(
+            f"{where} has no `Approved: {point}` record by an approver"
+            + (
+                f" for its current text: its record names the {point}'s last edit, which GitHub's REST API can't"
+                f" date, so an approver approves it again (`approve {point} {node['number']}`) or the"
+                " check runs where GraphQL answers"
+                if edited
+                else f" for its current {point}: an approver approves it again"
+                if owners
+                else ""
             )
-            found.append(
-                f"{where} has no `Approved: {point}` record by an approver"
-                + (
-                    f" for its current text: its record names the {point}'s last edit, which GitHub's REST API can't"
-                    f" date, so an approver approves it again (`approve {point} {node['number']}`) or the"
-                    " check runs where GraphQL answers"
-                    if edited
-                    else f" for its current {point}: an approver approves it again"
-                    if owners
-                    else ""
-                )
-            )
+        )
     if f"approved:{point}" not in names(node):
         found.append(f"{where} lacks the `approved:{point}` label")
     return found
@@ -16903,8 +16898,8 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
             )
         if args.point != "merge" and args.head:
             raise Refused("--head belongs to `approve merge` and `approve breakglass`")
-        if args.closes and (args.point != "spec" or args.withdraw):
-            raise Refused("--closes belongs to `approve spec` (not `--withdraw`)")
+        if args.closes and args.point != "spec":
+            raise Refused("--closes belongs to `approve spec`")
         if args.point == "merge" and not args.head:
             raise Refused("approve merge needs --head <sha>: the head the approver was shown")
         return (
