@@ -3756,14 +3756,36 @@ def mutants_listed(texts: list[str]) -> list[str]:
     ]
 
 
+# `Caught by:` sources that prove a functional bug by failing test or concrete reproduction (#3616)
+_REPRO_SOURCES = frozenset({"repro", "test", "acceptance", "proof"})
+
+
+def _reproduced_finding(unfenced: list[str]) -> bool:
+    """Whether a finding's unfenced lines declare a failing-test or reproduction `Caught by:` source."""
+    for line in unfenced:
+        if caught := re.fullmatch(r"Caught by:[ \t]*(\S.*?)[ \t]*", line.strip(), re.IGNORECASE):
+            sources = {
+                part.strip().strip("`").strip().lower()
+                for part in re.split(r"[,/;+]+", caught[1])
+                if part.strip()
+            }
+            if sources & _REPRO_SOURCES:
+                return True
+    return False
+
+
 def check_mutants(report: Path, found: list[tuple[str, ...]], prior: list[str]) -> None:
-    """On a delta pass a blocker or major's `Mutant: <name>` must be one the previous pass's findings listed for killing:
-    a survivor of a mutant it never named, one the fix round's own tests invited, is a minor. Refused, naming the fix."""
+    """On a delta pass a blocker or major's `Mutant: <name>` must be one the previous pass's findings listed for killing
+    unless the finding is proved by a failing test or concrete reproduction (`Caught by: repro|test|acceptance|proof`,
+    #3616): an un-reproduced survivor of a mutant the prior pass never named is a minor. Refused, naming the fix."""
     allowed = {_mutant(m) for m in prior}
     for name, severity, _path, _at, _title, body in found:
         if severity == "minor":
             continue
-        for line in _unfenced_lines(body):
+        unfenced = _unfenced_lines(body)
+        if _reproduced_finding(unfenced):
+            continue
+        for line in unfenced:
             if (said := re.fullmatch(r"Mutant:[ \t]*(\S.*?)[ \t]*", line.strip())) and (
                 _mutant(said[1]) not in allowed
             ):
