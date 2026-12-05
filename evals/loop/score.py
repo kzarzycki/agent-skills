@@ -23,7 +23,8 @@ import json
 import re
 from collections.abc import Iterable
 
-SCHEMA = 1
+# 2: gate runs count from the mirror's gate refs; a turn a plugin's prompt started is no turn ending
+SCHEMA = 2
 
 # the lead's turn endings (lead.md, Waiting): the last line of each turn
 ENDINGS = ("DONE", "USER NEEDED", "PARKED", "STILL WORKING")
@@ -118,20 +119,28 @@ def is_message(item: dict, role: str) -> bool:
     return item.get("type", "message") == "message" and item.get("role") == role
 
 
+# a prompt a Claude Code plugin submits between turns (the host's self-compact asking "reply only ok"): the turn it
+# starts is the host's, not the loop's, so its closing message is neither the lead's ending nor judged as one
+PLUGIN_PROMPT = re.compile(r"^\s*The [\w.-]+ plugin sent a message:")
+
+
 def turn_ends(items: list[dict]) -> list[str]:
     """The closing message of each turn: an assistant message with no tool call after it before the next user
     message (or the end). A user message that arrives while tool calls run (a card's answer, a notice) is taken
-    into the running turn, so the assistant message before those tool calls closed nothing."""
-    ends, last = [], None
+    into the running turn, so the assistant message before those tool calls closed nothing. A turn a plugin's prompt
+    started is left out (PLUGIN_PROMPT)."""
+    ends, last, plugin = [], None, False
     for item in items:
         if is_message(item, "assistant"):
             last = text_of(item)
         elif item.get("type") in ("function_call", "function_call_output"):
             last = None
         elif is_message(item, "user") and last is not None:
-            ends.append(last)
+            if not plugin:
+                ends.append(last)
             last = None
-    if last is not None:
+            plugin = bool(PLUGIN_PROMPT.match(text_of(item)))
+    if last is not None and not plugin:
         ends.append(last)
     return ends
 

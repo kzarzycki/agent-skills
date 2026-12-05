@@ -323,3 +323,23 @@ def test_aggregate_counts_runs_and_gives_the_spread_over_seeds():
         got["judge"] == "4.00 (3-5)" and got["usd"] == "3.00 (2-4)" and got["wall_min"] == "20.00"
     )
     assert score.aggregate([{**rows[0], "judge": None}])["judge"] == "n/a"
+
+
+def test_a_turn_a_plugin_prompt_started_is_no_turn_ending():
+    """The host's self-compact plugin asks for "ok" after the lead's DONE: the lead's ending stays DONE."""
+    done = "Landed.\n\nDONE: issue #1 landed in PR #2. Report: tmp/loop/eval-report.md"
+    items = [
+        msg("user", "brief"),
+        msg("assistant", done),
+        msg(
+            "user",
+            'The self-compact plugin sent a message:\nContext is 67% full... reply only "ok".',
+        ),
+        bash("compact"),
+        msg("assistant", "ok"),
+    ]
+    assert score.turn_ends(items) == [done]
+    assert score.valid_ending(score.turn_ends(items)[-1]) == (True, "DONE")
+    items.append(msg("user", "The owner answered: go ahead"))
+    items.append(msg("assistant", "STILL WORKING\nWaits: #2"))
+    assert score.turn_ends(items) == [done, "STILL WORKING\nWaits: #2"]

@@ -688,14 +688,6 @@ def start_once(cmd: list[str], arm: dict, armdir: Path) -> str:
     return ids[0]
 
 
-def last_assistant(og, sid: str) -> tuple[str, str]:
-    """The lead's latest assistant message: its item id and text."""
-    for item in reversed(og.items(sid)):
-        if score.is_message(item, "assistant"):
-            return str(item.get("id")), score.text_of(item)
-    return "", ""
-
-
 def owner_stand_in(oa, og, arm: dict, sid: str, state: dict) -> str | None:
     """One look at the lead as its owner would take it: answer an open card with its first option (the loop puts
     the recommended one first), accept a held tool call, and answer a question with no card by approving on the
@@ -724,7 +716,19 @@ def owner_stand_in(oa, og, arm: dict, sid: str, state: dict) -> str | None:
         return None
     # the arm ends only on the lead's own final turn: a report file written mid-run (notes, an interim report) is
     # no end, nor is a STILL WORKING turn waiting on its verifier
-    item_id, text = last_assistant(og, sid)
+    items = og.items(sid)
+    ends = score.turn_ends(items)
+    text = ends[-1] if ends else ""
+    # when the lead wrote its ending, so an arm's wall time stops there and not at the poll that saw it
+    state["ending_at"] = next(
+        (
+            float(i["created_at"])
+            for i in reversed(items)
+            if score.is_message(i, "assistant") and score.text_of(i) == text and i.get("created_at")
+        ),
+        None,
+    )
+    item_id = f"{len(ends)}:{hash(text)}"  # which turn ending a USER NEEDED answer went to
     _, ending = score.valid_ending(text)
     if ending == "USER NEEDED" and state.get("answered") != item_id:
         sh(
@@ -930,7 +934,10 @@ def run_arm(cfg: dict, case: dict, arm: dict, provision_only: bool = False) -> d
     arm.update(
         end=end,
         owner_answers=state["owner_answers"],
-        wall_seconds=int(time.time() - state["started"]),
+        wall_seconds=int(
+            ((end in ("done", "parked") and state.get("ending_at")) or time.time())
+            - state["started"]
+        ),
     )
     save(armdir / "arm.json", arm)
     log(f"{arm['key']}: ended {end} after {arm['wall_seconds'] // 60} min")
