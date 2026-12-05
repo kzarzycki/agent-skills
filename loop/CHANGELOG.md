@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.49 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.48 - 2026-12-03
 
 - `loop.py release` (parking an issue) also writes the `Released:` record by calling `claim --release`, so another session's `check build` is not refused by the parked issue's early claim; the other sessions' claims are left (#2591).
