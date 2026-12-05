@@ -48,13 +48,14 @@ REASON = re.compile(r"^\W*(ADDRESSED|WONT_FIX|INVALID)\b", re.IGNORECASE)
 ORIGIN = re.compile(r"^\s*Origin:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
 REPEAT = re.compile(r"^\s*Repeat count:\s*(\d+)\b", re.IGNORECASE | re.MULTILINE)
 CAUGHT_BY = re.compile(
-    r"^\s*Caught by:\s*(review|repro|mutation|acceptance|proof)\b", re.IGNORECASE | re.MULTILINE
+    r"^\s*Caught by:\s*`?(review|repro|test|mutation|acceptance|proof)\b",
+    re.IGNORECASE | re.MULTILINE,
 )
 REASONS = ("ADDRESSED", "WONT_FIX", "INVALID")
 SEVERITIES = ("blocker", "major", "minor", "unknown")
 PASS_BUCKETS = ("pass 1", "pass 2", "pass 3+")
 ORIGINS = ("missed", "regression", "repeat", "new", "unspecified")
-SOURCES = ("review", "repro", "mutation", "acceptance", "proof")
+SOURCES = ("review", "repro", "test", "mutation", "acceptance", "proof")
 NONE = "no verifier"
 
 _MUTATION_RE = re.compile(r"\b(?:mutate\.py|mutants?|mutation)\b", re.IGNORECASE)
