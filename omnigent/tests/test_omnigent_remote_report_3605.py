@@ -163,3 +163,54 @@ def test_remote_top_level_lead_still_allows_report_inside_remote_workspace(
     assert rc == 0
     assert og.hosts_of == {"s0": "far"}
     assert not Path(remote_ws).exists()
+
+
+def test_placed_cloud_start_allows_report_when_remote_workspace_also_exists_locally(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Two hosts sharing the same path layout: when the remote --workspace also exists locally,
+    putting report inside it succeeds (`rc == 0`) rather than tripping the non-local refusal (#3653)."""
+    og = cloud_far(monkeypatch, tmp_path, [row("h", 100, CLOUD), row("far", 9000, CLOUD)])
+    shared_ws = tmp_path / "shared-cloud"
+    shared_ws.mkdir()
+    og.procs["far"][f"{shared_ws}/.claude/settings.local.json"] = base.PINNED
+    report = shared_ws / "tmp" / "loop" / "x.report.md"
+
+    rc = omnigent_agent.main(
+        [
+            "start",
+            "claude-cloud",
+            "worker",
+            "do X",
+            str(report),
+            "--pr",
+            "owner/repo#42",
+            "--host",
+            "far",
+            "--workspace",
+            str(shared_ws),
+            "--confirm-seconds",
+            "0",
+        ]
+    )
+    assert rc == 0
+    assert og.hosts_of == {"s0": "far"}
+    assert report.parent.is_dir()
+
+
+def test_start_turns_held_mkdir_oserror_into_clean_fail(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`start()` directly converts an OSError from `held_of(report).parent.mkdir` into a clean Fail (#3653)."""
+    og = base.FakeOmnigent()
+    bad_report = tmp_path / "unwritable" / "x.report.md"
+    orig_mkdir = Path.mkdir
+
+    def deny_held_dir(self: Path, *args: object, **kwargs: object) -> None:
+        if self == bad_report.parent:
+            raise OSError(30, "Read-only file system", str(self))
+        orig_mkdir(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "mkdir", deny_held_dir)
+    with pytest.raises(omnigent_agent.Fail, match="cannot create report directory"):
+        omnigent_agent.start(og, "claude-cloud", "t", "do X", bad_report, None, 0)
