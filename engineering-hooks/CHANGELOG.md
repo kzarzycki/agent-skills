@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.53 - 2026-12-05
+
+- `secret_env_guard.py` now inspects embedded shell/subprocess commands inside interpreter code (`-c`/`-e`, heredocs, and small readable script files up to 64 KiB) using the same shell rules (#3604).
+
 ## 0.36.52 - 2026-12-05
 
 - No changes in this package; bumped in lockstep.
