@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.55 - 2026-12-05
+
+- omnigent-agents: refuse a placed remote cloud `start`/`run` whose report path lies inside the remote `--workspace` (instead of crashing on local `mkdir`) and turn report-directory `OSError` into a clean refusal before any session is created (#3605).
+
 ## 0.36.54 - 2026-12-05
 
 - `omnigent-agents`: scope `claude-cloud-run` launch directories by repository and verify remote identity before reuse (disambiguating same-basename repos across orgs), pass `--cloud-env` from the caller checkout to prevent cross-repo environment pin bleed, and record upstream branches for linked-worktree `launch/*` branches so `launch/*` is never sent as `cloud_ref` (#3598).
