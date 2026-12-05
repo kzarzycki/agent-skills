@@ -158,6 +158,11 @@ def test_the_base_is_the_branch_origin_names_over_a_stale_origin_head(stale_head
         (False, "bash -c 'git merge origin/main && git push origin pr'", True),
         (False, "git merge origin/main && cd docs && git push origin pr", True),
         (False, "git merge origin/main && bash -c 'git push origin pr'", True),
+        (
+            False,
+            "bash -c 'export LOOP_MERGE_MAIN=x' && git merge origin/main && git push origin pr",
+            True,
+        ),
         # Bypasses (on push, on merge, on pull, exported, exported into nested shell)
         (False, "git merge origin/main && LOOP_MERGE_MAIN=land-conflict git push origin pr", False),
         (False, "LOOP_MERGE_MAIN=land-conflict git merge origin/main && git push origin pr", False),
@@ -184,9 +189,11 @@ def test_the_base_is_the_branch_origin_names_over_a_stale_origin_head(stale_head
         (False, "git merge FETCH_HEAD && git push origin pr", False),
         (False, "git fetch origin && git merge FETCH_HEAD && git push origin pr", False),
         (False, "git merge origin/main && git push --delete origin pr", False),
+        (False, "git merge origin/main && git checkout worker && git push origin worker", False),
         (False, "git merge origin/main && git reset --hard HEAD^1 && git push origin pr", False),
         (True, "git merge origin/main && git push origin pr", False),
         (True, "git pull origin main && git push origin pr", False),
+        (True, "git fetch origin main && git merge FETCH_HEAD && git push origin pr", False),
     ],
 )
 def test_chained_base_merge_and_push_is_refused_unless_conflicted_or_bypassed(
@@ -216,6 +223,17 @@ def test_fetch_head_from_earlier_base_fetch_or_base_tracking_upstream_is_refused
     worker_sha = git(repo, "rev-parse", "worker").stdout.strip()
     (repo / ".git" / "FETCH_HEAD").write_text(f"{worker_sha}\t\tbranch 'worker' of origin\n")
     assert ask(repo, "git fetch origin && git merge FETCH_HEAD && git push origin pr")[0] == 2
+
+    # Stale FETCH_HEAD pointing at an older commit already in `pr` must still refuse after `git fetch origin main` (m17)
+    old_main_sha = git(repo, "rev-parse", "pr~1").stdout.strip()
+    (repo / ".git" / "FETCH_HEAD").write_text(f"{old_main_sha}\t\tbranch 'main' of origin\n")
+    assert ask(repo, "git fetch origin main && git merge FETCH_HEAD && git push origin pr")[0] == 2
+
+    # Stale FETCH_HEAD pointing at `origin/main` must still allow after `git fetch origin worker` (m22)
+    (repo / ".git" / "FETCH_HEAD").write_text(f"{main_sha}\t\tbranch 'main' of origin\n")
+    assert (
+        ask(repo, "git fetch origin worker && git merge FETCH_HEAD && git push origin pr")[0] == 0
+    )
 
 
 def test_chained_worktree_merge_and_push_refused_for_explicit_basename_and_branch_flags(
@@ -296,6 +314,15 @@ def test_chained_checkout_handles_pr_main_behind_origin_and_remote_dwim_branches
     git(repo, "update-ref", "refs/remotes/origin/main", "main")
     git(repo, "reset", "-q", "--hard", "HEAD^1")
     assert ask(repo, "git merge origin/main && git push origin main")[0] == 0
+
+    # Local `main` diverged from `origin/main` (unpushed commit on main) is also on the base branch
+    commit(repo, "local_main.txt", "diverged\n")
+    assert ask(repo, "git merge origin/main && git push origin main")[0] == 0
+    assert ask(repo, "git pull origin main && git push origin main")[0] == 0
+
+    # Detached HEAD behind `origin/main` is still an ancestor of the base branch (m13)
+    git(repo, "checkout", "-q", "--detach", "origin/main~1")
+    assert ask(repo, "git merge origin/main && git push origin HEAD:main")[0] == 0
 
     # Conflicted DWIM branch after a fetch is allowed
     conflict_repo = make_pre_merge_repo(True)

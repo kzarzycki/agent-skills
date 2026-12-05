@@ -242,6 +242,12 @@ def _would_cleanly_merge_base(
     ``"other"`` when an earlier fetch fetched something else, or ``None`` when no fetch ran in this command.
     """
     base_names = _base_names(base)
+    if branch_head in base_names:
+        return False
+    if branch_head == "HEAD":
+        cur = git(repo_dir, "symbolic-ref", "--short", "HEAD")
+        if cur.returncode == 0 and cur.stdout.strip() in base_names:
+            return False
     if target == "FETCH_HEAD":
         if fetch_kind == "other":
             return False
@@ -283,7 +289,7 @@ def _pull_base_target(args: list[str], base: str) -> str | None:
     return base if refspec in _base_names(base) else None
 
 
-def _fetch_kind(repo_dir: Path, args: list[str], base: str, branch_head: str = "HEAD") -> str:
+def _fetch_kind(repo_dir: Path, args: list[str], base: str, branch_head: str) -> str:
     """``"base"`` when ``git fetch`` fetches ``base``, else ``"other"``."""
     pos = _positional(args, _FETCH_VALUED)
     if len(pos) >= 2:
