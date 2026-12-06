@@ -2098,13 +2098,13 @@ def judged(pull: dict[str, Any], loop: str | None = None) -> str | None:
     reviewed head, so a verifier's risk is the highest `Risk:` of its passes since the last that reviewed the whole
     change: its first pass (by posting order, so a repeated `pass 1` later is a delta), or a later pass whose closing
     `Scope:` line is exactly `full`. A pass whose `Risk:` is any other word than `low`,
-    or has no such line, holds; a mixed PR's two verifiers each count. A head no review covers is None, since reviewed()
-    then refuses the merge, or the PR needs no review (exempt, an exact revert)."""
+    or has no such line, holds; a mixed PR's two verifiers each count. It reads the passes on every head, not only the
+    current one: a head no pass covers yet keeps the risk the passes on earlier heads give, so a commit landing after a
+    high verdict does not lower it until a pass on the head (a first pass, or `Scope: full`) says `Risk: low`. A PR
+    with no pass at all is None (reviewed() then refuses the merge, or the PR needs no review: exempt, an exact revert)."""
     found = head_passes(pull, loop)
     if isinstance(found, str):
         return f"the gate can't read the verifier's `Risk:` line: PR #{pull['number']} {found}"
-    if not found[1]:
-        return None
     families: dict[str, list[tuple[int, str, dict[str, str]]]] = {}
     for commit, number, lines in passes(pull):  # type: ignore[union-attr]
         families.setdefault(kin(lines["Family"]), []).append((number, commit, lines))
