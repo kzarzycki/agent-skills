@@ -197,9 +197,9 @@ command or a heavy-slot wait) is stuck: ``status`` and ``watch`` report it once 
 leave its patch applied); a running session with recent activity stays kept.
 
 ``claude-cloud-run`` runs one shell command in a Claude cloud session on the checkout's HEAD and exits with
-the command's code from its report's ``EXIT:`` line; it refuses tracked changes and an unpushed HEAD
-before any session exists, reuses ``claude-cloud-run-<branch>`` beside the worktree it serves as its launch dir,
-or, on a host that runs no cloud session, starts on the host and launch dir of the project's newest cloud
+its report's ``EXIT:`` code; it refuses tracked changes and an unpushed HEAD before any session exists,
+reuses ``claude-cloud-run-<repo>-<branch>`` (repo-checked, digest on collision) beside its worktree,
+or, on a host with no cloud harness, starts on the host and launch dir of the project's newest cloud
 session elsewhere (``cloud_placement``, read from the server), and exits ``CLOUD_RUN_FAILED`` (125) with the host fallback when the cloud route fails.
 
 Cloud environments (``claude_environments.py`` beside this file, on the host's Claude Code login, whose token goes
@@ -394,11 +394,60 @@ TRANSIENT_HTTP = (502, 503, 504)  # a proxy or server that cannot serve right no
 APPROVAL_GATED = re.compile(r"/v1/(scheduled-tasks|policies|sessions/[^/]+/policies)(/|\?|$)")
 EMPTY_SPAN = re.compile(r"(?<!`)``(?!`)")  # a name an unquoted heredoc ran as a command
 # An RST literal (``-``): text with no space after the opening pair or before the closing one,
-# so it is not the empty pair a heredoc leaves, which is followed by the sentence's own spaces.
+# blanked first so nested literals inside a CommonMark span (` `` `x` and ``y`` and `z` `` `)
+# do not prematurely close the outer double-backtick span.
 RST_LITERAL = re.compile(r"(?<!`)``(?=[^\s`])[^`\n]*(?<=[^\s`])``(?!`)")
-# A CommonMark code span quoting backticks: pair, space, text holding a backtick, space, pair, on
-# one line. Text with no backtick is not matched, so `a `` b and c `` d` stays two lost names.
-CM_SPAN = re.compile(r"(?<!`)`` [^\n`]*`[^\n]*?\S ``(?!`)")
+
+
+def _blank_code_spans(text: str) -> str:
+    """Replace valid CommonMark inline code spans on each line with spaces of the same length,
+    preserving newlines so empty-span line numbers stay exact (#3617).
+
+    First blanks tight double-backtick literals (`RST_LITERAL`), then scans remaining backtick runs
+    left-to-right per CommonMark §6.1 (matching an opening run of length N with the next run of
+    exact length N on the same line). For N == 2, leading/trailing padding spaces are accepted only
+    when they pad an inner backtick (with at most one balancing trailing space when only the left
+    side starts with a backtick, per CommonMark §6.1), so lost heredoc commands (`the `` file and
+    a `` helper`, `set `` `x` then ``y`` `` here`, or `the `` file and ``` `` ``` `) still fail
+    `EMPTY_SPAN`.
+    """
+    out: list[str] = []
+    for raw in text.splitlines(keepends=True):
+        line = RST_LITERAL.sub(lambda m: " " * len(m.group(0)), raw)
+        runs = [(m.start(), m.end(), m.end() - m.start()) for m in re.finditer(r"`+", line)]
+        buf = list(line)
+        i = 0
+        while i < len(runs):
+            start, after_open, length = runs[i]
+            j = next((k for k in range(i + 1, len(runs)) if runs[k][2] == length), None)
+            if j is not None:
+                close_start, close_end, _ = runs[j]
+                if length != 2:
+                    valid = True
+                else:
+                    inner = line[after_open:close_start]
+                    starts_bt = inner.lstrip(" ").startswith("`")
+                    ends_bt = inner.rstrip(" ").endswith("`")
+                    left_ok = bool(inner) and (not inner[0].isspace() or starts_bt)
+                    balanced_right = (
+                        starts_bt
+                        and inner[-1] == " "
+                        and len(inner) >= 2
+                        and not inner[-2].isspace()
+                    )
+                    right_ok = bool(inner) and (
+                        not inner[-1].isspace() or ends_bt or balanced_right
+                    )
+                    valid = left_ok and right_ok
+                if valid:
+                    buf[start:close_end] = [" "] * (close_end - start)
+                    i = j + 1
+                    continue
+            i += 1
+        out.append("".join(buf))
+    return "".join(out)
+
+
 RUNNER_LOGS = Path.home() / ".omnigent" / "logs" / "runner"
 # Both nudges open with NO_REPORT, so OWN_LINES finds either however the rest is worded.
 NO_REPORT = "Your turn ended without the report."
@@ -729,9 +778,33 @@ AGY_SILENT_SECONDS = (
 )
 
 
+_AGY_TOKEN = re.compile(r"(?:^|[^a-z])agy(?:[^a-z]|$)")
+_OMP_TOKEN = re.compile(r"(?:^|[^a-z])omp(?:[^a-z]|$)")
+
+
+def _harness_signature_name(text: str) -> str:
+    """Short family prefix for ``signature`` (``cc``, ``codex``, ``omp``, ``agy``), else ''."""
+    lower = text.lower()
+    for key, name in (
+        ("claude", "cc"),
+        ("codex", "codex"),
+        ("antigravity", "agy"),
+    ):
+        if key in lower:
+            return name
+    if _OMP_TOKEN.search(lower):
+        return "omp"
+    if _AGY_TOKEN.search(lower):
+        return "agy"
+    return ""
+
+
 def agy_session(info: dict) -> bool:
     """Whether ``info`` is an Antigravity session (its harness or agent name says so)."""
-    return "antigravity" in f"{info.get('harness') or ''} {info.get('agent_name') or ''}".lower()
+    return any(
+        _harness_signature_name(str(info.get(field) or "")) == "agy"
+        for field in ("harness", "agent_name")
+    )
 
 
 def agy_pane(sid: str) -> str:
@@ -5426,9 +5499,15 @@ def cloud_target(
         git_out(root, "remote", "get-url", forge_remote(root)) if root else ""
     ):
         out["remote_url"] = remote_url
+    if cloud_ref and cloud_ref.startswith("launch/"):
+        raise Fail(f"--cloud-ref {cloud_ref!r} is a local launch-dir branch, not a remote ref")
     if not cloud_ref and root:
         branch = git_out(root, "symbolic-ref", "--short", "HEAD")
-        cloud_ref = "" if branch.startswith("launch/") else branch
+        if branch.startswith("launch/"):
+            upstream = git_out(root, "config", f"branch.{branch}.merge").removeprefix("refs/heads/")
+            cloud_ref = "" if (not upstream or upstream.startswith("launch/")) else upstream
+        else:
+            cloud_ref = branch
     if cloud_ref:
         out["cloud_ref"] = cloud_ref
     if cloud_env:
@@ -5578,11 +5657,21 @@ def launch_dir(
             # the main worktree the new worktree's pin_environment will read, so the two agree
             refuse_shadowed_pin(path, env, listed_main(main))
         # the checkout's own remote, by name: its settings (a partial clone's among them) apply
+        launch_branch = f"launch/{path.name}"
         steps = [
             ["git", "-C", str(main), "fetch", "-q", name, branch],
             # a branch of its own: the one named may be checked out in the caller's checkout
             ["git", "-C", str(main), "worktree", "add", "-q", "--no-checkout"]
-            + ["-b", f"launch/{path.name}", str(path), "FETCH_HEAD"],
+            + ["-b", launch_branch, str(path), "FETCH_HEAD"],
+            ["git", "-C", str(main), "config", f"branch.{launch_branch}.remote", name],
+            [
+                "git",
+                "-C",
+                str(main),
+                "config",
+                f"branch.{launch_branch}.merge",
+                f"refs/heads/{branch}",
+            ],
         ]
     else:
         steps = [
@@ -5592,7 +5681,7 @@ def launch_dir(
     for cmd in steps:
         done = subprocess.run(cmd, capture_output=True, text=True, check=False)
         if done.returncode:
-            what = "clone" if not source else "fetch" if cmd[3] == "fetch" else "worktree add"
+            what = "clone" if not source else "worktree add" if cmd[3] == "worktree" else cmd[3]
             raise Fail(f"git {what} {remote} ({branch}): {done.stderr.strip()[-300:]}")
     named = ""
     if not env:
@@ -5759,11 +5848,20 @@ def repoint(workspace: Path, remote: str, source: str, tracking: str, branch: st
             text=True,
             check=False,
         ).stdout.strip()
-    for cmd in (
+    cmds: list[list[str]] = [
         ["fetch", "-q", remote, f"+{source}:{tracking}"],
         ["update-ref", own or f"refs/heads/{branch}", tracking],
         ["symbolic-ref", "HEAD", own or f"refs/heads/{branch}"],
-    ):
+    ]
+    if own.startswith("refs/heads/launch/"):
+        short = own.removeprefix("refs/heads/")
+        cmds.extend(
+            [
+                ["config", f"branch.{short}.remote", remote],
+                ["config", f"branch.{short}.merge", f"refs/heads/{branch}"],
+            ]
+        )
+    for cmd in cmds:
         done = subprocess.run(
             ["git", "-C", str(workspace), *cmd], capture_output=True, text=True, check=False
         )
@@ -5959,18 +6057,26 @@ def run_head(checkout: Path, command: str = "", pr: int = 0) -> tuple[Path, str,
         )
     branch = git_out(path, "symbolic-ref", "--short", "HEAD")
     remote = forge_remote(path)
-    if branch:
+    if branch and not branch.startswith("launch/"):
         merge = (
             git_out(path, "config", f"branch.{branch}.merge").removeprefix("refs/heads/") or branch
         )
     else:
-        branch, merge = detached_branch(path, remote, pr)
-        if not branch:
-            raise cloud_run_failed(
-                f"claude-cloud-run: {path} has a detached HEAD that no single branch of {remote} holds:"
-                " check out a branch, `git push` it, and run it again",
-                command,
-            )
+        tracked = (
+            git_out(path, "config", f"branch.{branch}.merge").removeprefix("refs/heads/")
+            if branch
+            else ""
+        )
+        if tracked and not tracked.startswith("launch/"):
+            branch, merge = tracked, tracked
+        else:
+            branch, merge = detached_branch(path, remote, pr)
+            if not branch:
+                raise cloud_run_failed(
+                    f"claude-cloud-run: {path} has a detached HEAD that no single branch of {remote} holds:"
+                    " check out a branch, `git push` it, and run it again",
+                    command,
+                )
     head = git_out(path, "rev-parse", "HEAD")
     fetched = subprocess.run(
         ["git", "-C", root, "fetch", "-q", remote, f"refs/heads/{merge}"],
@@ -5996,15 +6102,32 @@ def run_head(checkout: Path, command: str = "", pr: int = 0) -> tuple[Path, str,
 
 
 def cloud_run_dir(root: Path, branch: str, remote: str, merge: str) -> Path:
-    """The launch dir of ``root``'s branch, ``claude-cloud-run-<branch>`` beside the worktree ``root`` it serves:
-    ``launch_dir`` makes it the first time, later runs fetch and point its HEAD at the branch."""
-    path = root.parent / f"claude-cloud-run-{re.sub(r'[^A-Za-z0-9._-]+', '-', branch)}"
+    """The launch dir of ``root``'s repository and branch, ``claude-cloud-run-<repo>-<branch>`` beside the
+    worktree ``root`` it serves (#3598): ``launch_dir`` makes it the first time, later runs verify the
+    directory belongs to the same remote repository before fetching and repointing HEAD. When another
+    repository already occupies the default name (e.g. two orgs sharing a repo basename), a short digest of
+    ``repo_id(url)`` disambiguates the path."""
+    url = git_out(root, "remote", "get-url", remote)
+    if not url:
+        raise cloud_run_failed(f"claude-cloud-run: {root} has no URL for its remote {remote}")
+    repo_slug = (
+        re.sub(
+            r"[^A-Za-z0-9._-]+", "-", url_repo_name(url) or (listed_main(root) or root).name
+        ).strip("-")
+        or "repo"
+    )
+    branch_slug = re.sub(r"[^A-Za-z0-9._-]+", "-", branch)
+    path = root.parent / f"claude-cloud-run-{repo_slug}-{branch_slug}"
+    if path.exists() and any(path.iterdir()) and same_repo_checkout(url, path) is None:
+        digest = hashlib.sha256(repo_id(url).encode()).hexdigest()[:8]
+        path = root.parent / f"claude-cloud-run-{repo_slug}-{digest}-{branch_slug}"
     if path.exists() and any(path.iterdir()):
+        if same_repo_checkout(url, path) is None:
+            raise cloud_run_failed(
+                f"claude-cloud-run: launch dir {path} belongs to another repository, not {url}"
+            )
         repoint(path, remote, f"refs/heads/{merge}", f"refs/remotes/{remote}/{merge}", merge)
     else:
-        url = git_out(root, "remote", "get-url", remote)
-        if not url:
-            raise cloud_run_failed(f"claude-cloud-run: {root} has no URL for its remote {remote}")
         launch_dir(url, merge, None, path, here=root)
     return path
 
@@ -6297,6 +6420,13 @@ def cloud_run_route(
         raise cloud_run_failed(f"claude-cloud-run: no launch dir: {e}", command) from e
     line = cloud_worker(project_loop(root))
     agent = line.agent if line else "claude-cloud"
+    if line and line.env:
+        cloud_env = resolve_environment(line.env, "")[0]
+    else:
+        main = main_worktree(root)
+        cloud_env = environment_pin(own_settings(root)) or (
+            environment_pin(own_settings(main)) if main else ""
+        )
     stamp = time.strftime("%Y%m%d-%H%M%S")
     report = (place if placed else place / "tmp" / "loop") / f"claude-cloud-run-{stamp}.md"
     brief = report.with_suffix(".brief.md")
@@ -6316,6 +6446,7 @@ def cloud_run_route(
             else ["--workspace", str(place)]
         ),
         *(["--remote-url", url] if (url := git_out(root, "remote", "get-url", remote)) else []),
+        *(["--cloud-env", cloud_env] if cloud_env else []),
         "--cloud-ref",
         merge,
         "--no-keep",
@@ -6416,26 +6547,16 @@ def signature(
     model: str | None,
     effort: str | None = None,
     config: tuple[dict[str, str], Path] | None = None,
+    agent_name: str = "",
 ) -> str:
-    """``<harness>/<model>/<effort>``: ``cc``, ``codex``, ``agy`` or ``omp`` by harness, the model id without its vendor
+    """``<harness>/<model>/<effort>``: ``cc``, ``codex``, ``agy`` or ``omp`` by harness (falling back
+    to ``agent_name`` when ``harness`` is a transport such as ``acp``), the model id without its vendor
     prefix and dotted (``<vendor>-<name>-5-5`` is ``<name>-5.5``, ``<vendor>-6.1-<name>`` is ``<name>-6.1``), the effort
     (``medium`` is ``med``), and ``?`` for anything unknown. A session about to start knows only what it is
     started with, as the server recorded it (``model_override``, ``reasoning_effort``); the effort it was not given
     comes from the model's name, then from the harness's own config (``config``: see ``resolve_effort``).
     ``running_signature`` reads the rest once it runs."""
-    name = next(
-        (
-            n
-            for key, n in (
-                ("claude", "cc"),
-                ("codex", "codex"),
-                ("omp", "omp"),
-                ("antigravity", "agy"),
-            )
-            if key in harness
-        ),
-        "?",
-    )
+    name = _harness_signature_name(harness) or _harness_signature_name(agent_name) or "?"
     short = re.sub(r"^(claude|gpt)-", "", model or "")
     if found := re.fullmatch(r"(\d+)[.-](\d+)-([a-z]+)", short):  # <vendor>-6.1-<name>
         short = f"{found[3]}-{found[1]}.{found[2]}"
@@ -6474,7 +6595,8 @@ def running_signature(
         return local
     env, home = os.environ if env is None else env, home or Path.home()
     effort = session.get("reasoning_effort") or None
-    sig = signature(str(session.get("harness") or ""), model, effort, (env, home))
+    agent_name = str(session.get("agent_name") or session.get("agent_id") or "")
+    sig = signature(str(session.get("harness") or ""), model, effort, (env, home), agent_name)
     return sig if not sig.endswith("/?") else sig.rsplit("/", 1)[0] + "/" + local.rsplit("/", 1)[1]
 
 
@@ -6738,8 +6860,8 @@ def start(
             raise Fail(f"{name} over capacity for {CAPACITY_WAIT_SECONDS:.0f}s: {room[1]}")
         print(f"{name} over capacity, waiting: {room[1]}", file=sys.stderr)
         time.sleep(POLL_SECONDS * 6)
-    # a literal holds no newline, so blanking it leaves the line number below right
-    if span := EMPTY_SPAN.search(CM_SPAN.sub(" ", RST_LITERAL.sub(" ", brief))):
+    # blanking preserves newlines, so the line number below stays exact
+    if span := EMPTY_SPAN.search(_blank_code_spans(brief)):
         line = brief[: span.start()].count("\n") + 1
         raise Fail(
             f"brief line {line} has an empty `` span: a name lost in an unquoted heredoc; quote it (<<'EOF')"
@@ -6932,7 +7054,8 @@ def start(
         # this machine's config speaks only for a harness that runs here: a cloud VM or another host has its own
         local = not cloud and (not host_id or host_id == og.host_id)
         config = (dict(os.environ), Path.home()) if local else None
-        sig = signature(harness, used, took.get("reasoning_effort"), config)
+        agent_name = str(took.get("agent_name") or agent or "")
+        sig = signature(harness, used, took.get("reasoning_effort"), config, agent_name)
         if reviews(role) and sig.endswith("/?"):
             # a verifier's report names the effort it ran at: one that can't be told is refused, never signed `?`
             looked = resolve_effort(harness, used, took.get("reasoning_effort"), config)[1]
@@ -6942,7 +7065,7 @@ def start(
                 )
             how = (
                 "Pass --model with an id that carries its effort (gemini-4-hydrogen-medium)"
-                if harness == AGY_HARNESS
+                if harness in (AGY_HARNESS, AGY_CLOUD_HARNESS)
                 else "Pass --effort"
             )
             abandon(sid)
@@ -6990,7 +7113,12 @@ def start(
             # a slow server can miss the confirm window yet take the brief a moment later
             if delivered(og, sid, text, confirm_seconds) or started_late(og, sid, text):
                 if not top_level:
-                    held_of(report).parent.mkdir(parents=True, exist_ok=True)
+                    try:
+                        held_of(report).parent.mkdir(parents=True, exist_ok=True)
+                    except OSError as exc:
+                        raise Fail(
+                            f"cannot create report directory {held_of(report).parent}: {exc}"
+                        ) from exc
                     held_of(report).write_text(json.dumps({"sid": sid, "brief": digest}))
                 return sid, survivors
         except Interrupted:  # the brief may be in: archiving would lose the child's work
@@ -14119,6 +14247,32 @@ def supervise_registry(
         )
         say(line, sid, f"direct-idle:{sid}:{turn_key}", "direct-idle")
 
+    def kin_of(sid: str) -> str:
+        """One ``kin:`` line for a deadline: each live child and subscription of ``sid`` with its short
+        id, title, state and the time of its last item, so whoever reads the alarm checks them first
+        and not the forge. Empty when it has none or they are unread."""
+        try:
+            found = og.kin(sid)
+        except Exception as e:  # noqa: BLE001 - unread: the deadline reads as without it
+            log(("kin", sid), f"{sid}: children not read: {reason(e)}")
+            return ""
+        parts = []
+        for other in found:
+            try:
+                info = og.info(other)
+                items = og.items(other)
+                state = lead_status(info, items)["state"]
+            except Exception as e:  # noqa: BLE001 - this one unread: the rest still count
+                log(("kin", other), f"{other}: history not read: {reason(e)}")
+                continue
+            last = (
+                max((float(i.get("created_at") or 0) for i in items), default=0.0) or found[other]
+            )
+            at = datetime.fromtimestamp(last, timezone.utc).strftime("%H:%MZ") if last else "?"
+            title = str(info.get("title") or "").strip()[:60]
+            parts.append(f"{other[:8]}{' ' + title if title else ''}: {state}, last item {at}")
+        return f"kin: {'; '.join(parts)}" if parts else ""
+
     def overdue(sid: str, lead: dict) -> None:
         """Raise a followed lead's ``deadline`` events: ``DEADLINE_SECONDS`` with no progress, and
         for a lead whose wait is unknown and that was nudged, ``NUDGED_SECONDS`` more. A timed
@@ -14251,6 +14405,8 @@ def supervise_registry(
                     line += f"\n{other} has no runner (last activity {at})"
                 if still := [n for n in quiet_named if n not in no_runner]:
                     line += f"\nquiet: {', '.join(still)}"
+                if kin_line := kin_of(sid):
+                    line += f"\n{kin_line}"
                 # a wait that names no session is one event per wait text, not per progress chain;
                 # one that names some (a session, a group, a PR, a task) is keyed on its text and
                 # the sessions it names, so a reply that restates it starts no new chain, and it
@@ -14364,13 +14520,12 @@ def supervise_registry(
                 except Exception as e:  # noqa: BLE001 - GitHub unread: the deadline is the net
                     log(("pr", sid), f"{sid}: PR #{m[2]} not read: {reason(e)}")
                     gone = any(w in str(e) for w in ("Could not resolve", "Not Found", "HTTP 404"))
-                    if (
-                        gone and not m[1] and (own := wait_repo(sid, ""))
-                    ):  # REST says 404 where GraphQL said "resolve"
-                        try:  # told only when the lead's repo is known and has no such PR or issue
-                            gh("api", f"repos/{own}/issues/{m[2]}")
+                    if gone and (own := m[1] or wait_repo(sid, "")):
+                        # REST says 404 where GraphQL said "resolve"; told only when the repo is known
+                        try:
+                            body = gh("api", f"repos/{own}/issues/{m[2]}")
                         except Fail as no:
-                            if "404" in str(no) or "Not Found" in str(no):
+                            if not m[1] and ("404" in str(no) or "Not Found" in str(no)):
                                 say(
                                     f"{head}: no PR or issue #{m[2]} in {own}, so this wait never "
                                     f"ends; name its repo as owner/repo#{m[2]} in your Waits: line",
@@ -14378,6 +14533,22 @@ def supervise_registry(
                                     f"badref:{sid}:{m[2]}",
                                     "news",
                                 )
+                        else:
+                            try:
+                                is_pr = "pull_request" in json.loads(body or "{}")
+                            except ValueError:
+                                is_pr = True  # unreadable: not known to be an issue
+                            if (
+                                not is_pr
+                            ):  # an issue ends only with the lead's own PR: no member ends
+                                say(
+                                    f"{head}: {item} is an issue: this wait ends only when your PR "
+                                    "merges; name the PR or the session in a Waits: line",
+                                    sid,
+                                    f"badref:{sid}:{m[2]}:issue",
+                                    "news",
+                                )
+                                continue
                     pending = True
                     continue
                 log(("pr", sid), None)
@@ -16434,6 +16605,11 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             and args.cmd != "send"
             and not (args.workspace and args.workspace.is_absolute() and report.is_absolute())
         ):
+            if placed:
+                raise Fail(
+                    f"--host {args.host} is another host: --workspace is an absolute path there"
+                    " (the report is written on this host)"
+                )
             raise Fail(
                 f"--host {args.host} is another host: --workspace and the report are absolute paths there"
             )
@@ -16631,7 +16807,22 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             require_budget(brief)
             refuse_stale_workspace(og, brief, workspace, remote, host, verifies)
         if here:  # a remote lead's report is written on its host, never read here
-            report.parent.mkdir(parents=True, exist_ok=True)
+            if (
+                placed
+                and remote
+                and workspace.is_absolute()
+                and not workspace.is_dir()
+                and report.is_relative_to(workspace)
+            ):
+                raise Fail(
+                    f"{report} is inside the remote --workspace {workspace}: for a cloud session on"
+                    f" --host {args.host}, the report is written on this host; pass a local path"
+                    f" (such as tmp/loop/{report.name})"
+                )
+            try:
+                report.parent.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                raise Fail(f"cannot create report directory {report.parent}: {exc}") from exc
         # what the child's tree held before it ran: wait fails only on a change it made
         baseline = tracked_changes(workspace) if not remote else None
         # A followed lead's own top-level helper (an install or a salvage on another host) is

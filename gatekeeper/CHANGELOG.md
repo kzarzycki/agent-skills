@@ -5,6 +5,59 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.60 - 2026-12-06
+
+- `gatekeeper`: preserve existing spec approvals when trailing `Before merge:` / `After merge:` test-file checklists are appended to an approved spec, while still invalidating approval on prose edits, non-checklist additions, or edits to owner-approved checklist items (#3613).
+- `gatekeeper.py`: resolve `kin()` from the model word for multi-family harnesses such as `agy` (`agy/gemini-...` -> `gemini`, `agy/claude-...` -> `claude`, unknown or missing model -> `unknown`), so independent-family checks and route mapping treat agy-hosted models by their actual family (#3618).
+
+## 0.36.59 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.58 - 2026-12-05
+
+Harmonize `Caught by:` parsing across `_reproduced_finding` and `verifier_metrics` (`test` source, leading-token detail matching, backtick handling, and lowercase/semicolon test coverage) (#3627).
+
+## 0.36.57 - 2026-12-05
+
+- `gatekeeper.py`: print the blocking run's arguments, pid, and `kill -- -<pid>` stop command when `local-ci` waits behind or follows a live detached run, key `--step` detached runs by `(head, steps)` so a hung step does not block other steps, and treat zombie processes as dead in `since()` (#3620).
+
+## 0.36.56 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.55 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.54 - 2026-12-05
+
+- gatekeeper: update `policy.md`'s `bot.<login>` row to document multi-pack `kzarzycki/agent-skills/<pack>` bumps (including `-dev` and legacy `-next` tags) and `exempting()`'s `pin_target` path (#3601).
+
+## 0.36.53 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.52 - 2026-12-05
+
+- `gatekeeper`: `catch_up` carries a stacked PR's verdict across a clean rebase onto the base after its dependency squash-lands (including when the dependency contained merge commits of the base), once `git merge-tree` proves the dependency's changes are already absorbed into the new base and `git range-diff` marks every PR commit above it unchanged (#3614).
+
+## 0.36.51 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.50 - 2026-12-05
+
+- `gatekeeper`: allow a delta-pass `(major)` or `(blocker)` finding with an unlisted `Mutant:` line when its unfenced body declares a failing-test or concrete-reproduction `Caught by:` source (`repro`, `test`, `acceptance`, `proof`), keeping the `"a new survivor is a minor"` refusal for un-reproduced mutation survivors (#3616).
+
+## 0.36.49 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.48 - 2026-12-03
+
+- `claim` on a closed issue writes no `Assigned:` record and says the issue is closed (#2591).
+
 ## 0.36.47 - 2026-12-03
 
 - No changes in this package; bumped in lockstep.

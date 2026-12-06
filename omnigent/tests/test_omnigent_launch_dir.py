@@ -371,3 +371,39 @@ def test_launch_dir_takes_the_main_checkouts_pin_when_no_environment_is_named(
     dest = main / ".worktrees" / "claude-cloud-run-main"
     omnigent_agent.launch_dir(f"file://{bare}", "main", None, dest, here=main)
     assert omnigent_agent.environment_pin(omnigent_agent.own_settings(dest)) == "env_main"
+
+
+def test_repoint_writes_branch_remote_on_launch_branch(tmp_path: Path, bare: Path) -> None:
+    """`repoint()` restores `branch.<launch>.remote` and `.merge` when repointing a launch worktree (#3652)."""
+    main = checkout(bare, tmp_path / "main")
+    dest = tmp_path / "launch"
+    omnigent_agent.launch_dir(f"file://{bare}", "main", "env_1", dest, here=main)
+    git("config", "--unset", "branch.launch/launch.remote", cwd=dest)
+    omnigent_agent.repoint(
+        dest, "origin", "refs/heads/pr-branch", "refs/remotes/origin/pr-branch", "pr-branch"
+    )
+    assert git("config", "branch.launch/launch.remote", cwd=dest) == "origin"
+    assert git("config", "branch.launch/launch.merge", cwd=dest) == "refs/heads/pr-branch"
+
+
+def test_launch_dir_failing_git_config_reports_git_config_in_fail(
+    tmp_path: Path, bare: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failing `git config` step inside `launch_dir()` names `git config` in Fail (#3652)."""
+    main = checkout(bare, tmp_path / "main")
+    real_run = subprocess.run
+
+    def fail_config(cmd: list[str], *args: object, **kwargs: object) -> subprocess.CompletedProcess:
+        if (
+            isinstance(cmd, list)
+            and len(cmd) >= 5
+            and cmd[0] == "git"
+            and cmd[3] == "config"
+            and cmd[4].startswith("branch.launch/")
+        ):
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="config locked")
+        return real_run(cmd, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(subprocess, "run", fail_config)
+    with pytest.raises(omnigent_agent.Fail, match=r"git config .*config locked"):
+        omnigent_agent.launch_dir(f"file://{bare}", "main", "env_1", tmp_path / "launch", here=main)

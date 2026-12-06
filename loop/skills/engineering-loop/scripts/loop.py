@@ -6,7 +6,7 @@
 """The loop's own operations, which decide nothing, so they are not the gatekeeper's.
 
     uv run scripts/loop.py brief <pr> [--priorities <file>] [--proof <log>]... [--far <dir>] [--allow-conflict]  # a verifier pass's brief
-    uv run scripts/loop.py release <issue>            # parked or dropped: remove the assignee the loop added
+    uv run scripts/loop.py release <issue>            # parked or dropped: release the early claim, remove the assignee the loop added
 
 Both read the PR or the issue through the `gatekeeper` skill's gatekeeper.py and its ports, found where the host
 installed that skill (`installed` below), and exit as it does: 0 done, 1 refused with the reason.
@@ -42,8 +42,14 @@ gatekeeper = load("gatekeeper", "gatekeeper")
 
 
 def release(number: int) -> int:
-    """Parked or dropped: remove each assignee the loop added (assigned_by_loop), and keep a claim a person made."""
+    """Parked or dropped: release this session's early claim (`claim --release`), remove each assignee the loop added
+    (assigned_by_loop), and keep a claim a person made."""
     issue = gatekeeper.issue_node(number)
+    try:  # with a session to name, end this session's early claim too, so another session's `check build` is not refused by it (#2591)
+        if gatekeeper.session_link():
+            gatekeeper.claim_verb(number, release=True)
+    except gatekeeper.Refused as exc:  # another session's claim is not this one's to end
+        print(exc)
     for login in sorted(gatekeeper.assignees(issue)):
         if gatekeeper.assigned_by_loop(issue, login):
             gatekeeper.assign(number, login, add=False)
