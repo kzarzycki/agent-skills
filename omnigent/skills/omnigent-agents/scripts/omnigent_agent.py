@@ -9856,13 +9856,23 @@ def _session_active_children(og: Omnigent, sid: str) -> list[str]:
         kids = og.children(sid)
     except Exception:  # noqa: BLE001 - unreadable children: do not crash archive path
         return []
+    # A session is never its own child; a listing containing ``sid`` itself comes from a cycle or
+    # an unfiltered stub, so only entries explicitly naming ``sid`` as parent count there.
+    self_listed = sid in kids
     active: list[str] = []
     for kid in kids:
+        if kid == sid:
+            continue
         try:
             kinfo = og.info(kid)
         except Exception:  # noqa: BLE001, S112 - unreadable child: skip
             continue
         if kinfo.get("archived"):
+            continue
+        parent_id = kinfo.get("parent_session_id")
+        if parent_id and str(parent_id) != sid:
+            continue
+        if self_listed and str(parent_id or "") != sid:
             continue
         if (
             str(kinfo.get("status")) in RUNNING

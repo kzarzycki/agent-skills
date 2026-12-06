@@ -446,6 +446,38 @@ def test_sweep_keeps_lead_with_running_children_or_active_still_working() -> Non
     assert "lead_done" in og.archived
 
 
+def test_session_active_children_ignores_self_loop_and_mismatched_parent() -> None:
+    og = FullLeads()
+    og.snaps["lead"] = {"id": "lead", "status": "idle"}
+    og.snaps["other_kid"] = {
+        "id": "other_kid",
+        "status": "running",
+        "parent_session_id": "other_parent",
+    }
+    og.snaps["real_kid"] = {
+        "id": "real_kid",
+        "status": "running",
+        "parent_session_id": "lead",
+    }
+    og.snaps["sibling_card"] = {
+        "id": "sibling_card",
+        "status": "idle",
+        "pending_elicitations": [{"elicitation_id": "question_1", "params": {"message": "Go?"}}],
+    }
+
+    # Unfiltered/cyclic listing containing sid itself ignores entries without parent_session_id==sid.
+    og.children = lambda _p: ["lead", "sibling_card", "other_kid"]  # type: ignore[method-assign]
+    assert omnigent_agent._session_active_children(og, "lead") == []
+
+    # Even with a cyclic listing, an entry explicitly naming sid as parent is still detected.
+    og.children = lambda _p: ["lead", "sibling_card", "other_kid", "real_kid"]  # type: ignore[method-assign]
+    assert omnigent_agent._session_active_children(og, "lead") == ["real_kid"]
+
+    # Filtered listing without self skips entries whose parent_session_id belongs to another parent.
+    og.children = lambda _p: ["other_kid", "real_kid"]  # type: ignore[method-assign]
+    assert omnigent_agent._session_active_children(og, "lead") == ["real_kid"]
+
+
 def test_archived_parent_child_finish_emits_deterministic_recovery_event_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
