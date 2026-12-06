@@ -3007,18 +3007,135 @@ def version(holder: dict[str, Any]) -> str:
     return f"as edited {when}" if edited else f"as written {when}"
 
 
+# Trailing `Before merge` / `After merge` test-file checklist headers and items appended to an approved spec (#3613).
+_SPEC_CHECKLIST_HEAD = re.compile(
+    r"^(?:"
+    r"#{1,6}[ \t]+(?:Before|After)[ \t]+merge[ \t]*:?[ \t]*"
+    r"|\*\*[ \t]*(?:Before|After)[ \t]+merge(?::[ \t]*\*\*|\*\*[ \t]*:)(?:[ \t]*(?:none|\(none\)|n/a|`[^`\n]+`))?[ \t]*"
+    r"|(?:Before|After)[ \t]+merge[ \t]*:(?:[ \t]*(?:none|\(none\)|n/a|`[^`\n]+`))?[ \t]*"
+    r")$",
+    re.IGNORECASE,
+)
+_SPEC_CHECKLIST_BULLET = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]+\S")
+_SPEC_CHECKLIST_NONE = re.compile(r"^[ \t]*(?:none|\(none\)|n/a)[ \t]*$", re.IGNORECASE)
+_SPEC_CHECKLIST_WRAPPER = re.compile(
+    r"^#{1,6}[ \t]+(?:Acceptance(?:[ \t]+criteria)?|Checks|Verification|Proof|Testing)[ \t]*:?[ \t]*$",
+    re.IGNORECASE,
+)
+_FENCE_LINE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
+
+
+def _body_sha(text: str) -> str:
+    return f"sha256 {hashlib.sha256(text.encode()).hexdigest()}"
+
+
+def _is_checklist_body(lines: list[str]) -> bool:
+    """Whether every non-blank line inside a trailing `Before merge` / `After merge` section is a
+    checklist bullet, indented bullet continuation, or `none` placeholder (no prose or headings)."""
+    in_bullet = False
+    for line in lines:
+        if not line.strip():
+            continue
+        if _SPEC_CHECKLIST_BULLET.match(line):
+            in_bullet = True
+            continue
+        if in_bullet and line.startswith(("  ", "\t")):
+            continue
+        if not in_bullet and _SPEC_CHECKLIST_NONE.match(line):
+            continue
+        return False
+    return True
+
+
+def _spec_checklist_prefixes(body: str) -> list[str]:
+    """Prefixes of normalized spec ``body`` formed by stripping one or more trailing
+    ``Before merge`` / ``After merge`` checklist blocks (and an empty enclosing ``## Acceptance``
+    heading left behind). Walking backward preserves approval when checklists are appended after
+    owner sign-off while still voiding approval if owner-approved checklist items or prose above
+    them change (#3613)."""
+    lines = body.split("\n")
+    # Track which lines sit outside fenced code blocks so code examples are never treated as headers.
+    outside_fence: list[bool] = []
+    fence_char = ""
+    fence_len = 0
+    for line in lines:
+        m = _FENCE_LINE.match(line)
+        if not fence_char:
+            if m:
+                fence_char = m.group(1)[0]
+                fence_len = len(m.group(1))
+                outside_fence.append(False)
+            else:
+                outside_fence.append(True)
+        else:
+            outside_fence.append(False)
+            if (
+                m
+                and m.group(1)[0] == fence_char
+                and len(m.group(1)) >= fence_len
+                and not line[m.end() :].strip()
+            ):
+                fence_char = ""
+                fence_len = 0
+
+    end = len(lines)
+    while end > 0 and not lines[end - 1].strip():
+        end -= 1
+
+    prefixes: list[str] = []
+    while end > 0:
+        # Find the nearest checklist header above ``end`` whose trailing lines are all checklist items.
+        cut: int | None = None
+        for idx in range(end - 1, -1, -1):
+            if outside_fence[idx] and _SPEC_CHECKLIST_HEAD.match(lines[idx]):
+                if _is_checklist_body(lines[idx + 1 : end]):
+                    cut = idx
+                break
+        if cut is None:
+            break
+        prefix_end = cut
+        while prefix_end > 0 and not lines[prefix_end - 1].strip():
+            prefix_end -= 1
+        prefix = "\n".join(lines[:prefix_end])
+        if not prefix:
+            break
+        prefixes.append(prefix)
+        end = prefix_end
+
+    if (
+        prefixes
+        and end > 0
+        and outside_fence[end - 1]
+        and _SPEC_CHECKLIST_WRAPPER.match(lines[end - 1])
+    ):
+        wrapper_end = end - 1
+        while wrapper_end > 0 and not lines[wrapper_end - 1].strip():
+            wrapper_end -= 1
+        if wrapper_prefix := "\n".join(lines[:wrapper_end]):
+            prefixes.append(wrapper_prefix)
+
+    return prefixes
+
+
 def texted(holder: dict[str, Any]) -> str:
     """The spec or plan named by its text: `sha256 <digest>` of the body as GitHub stores it, line ends made `\\n`.
     An approval names it, so any change to the text voids it wherever the text is read, GraphQL or REST."""
     body = (holder.get("body") or "").replace("\r\n", "\n")
-    return f"sha256 {hashlib.sha256(body.encode()).hexdigest()}"
+    return _body_sha(body)
 
 
-def versions(holder: dict[str, Any]) -> set[str]:
+def versions(holder: dict[str, Any], point: str = "spec") -> set[str]:
     """The names an approval of this spec or plan may carry: its text's (texted), and, where GraphQL gave its edit
     time, its last edit's (version), which approvals recorded before texts were named carry. REST has no edit time,
-    so an approval of the edit alone is unproven there."""
-    found = {texted(holder)}
+    so an approval of the edit alone is unproven there. For a spec (`point == "spec"`), also the sha256 of prefixes
+    with trailing `Before merge` / `After merge` test-file checklists stripped, so appending checklists preserves an
+    existing approval (#3613)."""
+    body = (holder.get("body") or "").replace("\r\n", "\n")
+    found = {_body_sha(body)}
+    if point == "spec":
+        for prefix in _spec_checklist_prefixes(body):
+            found.add(_body_sha(prefix))
+            found.add(_body_sha(prefix + "\n"))
     if "lastEditedAt" in holder:
         found.add(version(holder))
     return found
@@ -3116,7 +3233,7 @@ def approvals(
     """One line per approval `point` lacks on `node`: an approver's record of this spec or plan (versions), and the
     label. A record of its last edit where the edit time can't be read (REST) says how to renew it. `pull` and `loop`
     are kept for the callers that pass them."""
-    found, held = [], versions(holder)
+    found, held = [], versions(holder, point)
     if not current(node, point, point, held, "owner"):
         owners = [record for record in records(node, point) if record.get("by") == "owner"]
         edited = "lastEditedAt" not in holder and any(
@@ -3186,7 +3303,7 @@ def stale_label(node: dict[str, Any], point: str) -> str | None:
     if (
         holder is None
         or name not in names(node)
-        or current(node, point, point, versions(holder), "owner")
+        or current(node, point, point, versions(holder, point), "owner")
     ):
         return None
     added = [
@@ -6840,7 +6957,7 @@ def adopting(issues: list[dict[str, Any]], loop: str | None, record: bool) -> li
             if holder is None or name not in names(issue):
                 continue
             value = texted(holder)
-            if current(issue, point, point, versions(holder), "owner"):
+            if current(issue, point, point, versions(holder, point), "owner"):
                 continue  # the record already stands
             added = [
                 event
@@ -11569,7 +11686,7 @@ def approve(point: str, number: int, seen: str | None = None, closing: str | Non
         (note, found) for note in notes(issue) if (found := parsed(note["body"], point)) is not None
     ]
     if any(
-        found.get("by") == "owner" and found.get(point) not in versions(holder)
+        found.get("by") == "owner" and found.get(point) not in versions(holder, point)
         for _, found in earlier
     ):
         record += CHANGED[point]
