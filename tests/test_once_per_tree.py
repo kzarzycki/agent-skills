@@ -85,7 +85,8 @@ def read(name: str) -> str:
 
 
 def test_loop_text_names_one_run_per_tree():
-    skill, worker, verifier = read("SKILL.md"), read("worker.md"), read("verifier.md")
+    skill = " ".join(map(read, ("SKILL.md", "references/adopting.md", "references/check-rules.md")))
+    worker, verifier = read("worker.md"), read("verifier.md")
     assert "a push runs `test:changed` and `check:secrets`" not in skill
     assert "the worker's one affected-test run" in skill
     assert "says which record it found" in skill and "R1" in skill
