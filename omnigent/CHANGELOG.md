@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.60 - 2026-12-06
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.59 - 2026-12-05
 
 Tighten `_blank_code_spans` right-padding and drop redundant adjacency guard (#3633); add regression tests for `repoint()`/`launch_dir()` git config handling (#3652) and placed remote cloud report paths (#3653).
