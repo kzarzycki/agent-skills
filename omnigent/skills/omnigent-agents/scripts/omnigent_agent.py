@@ -1443,6 +1443,27 @@ SUPERVISOR_WAIT = re.compile(
 )
 COS_LINE = re.compile(r"^[\s*_>-]*CoS:", re.MULTILINE | re.IGNORECASE)
 REPORT_PATH = re.compile(r"\s*\S+\.md\s*")  # a last message that is only a report's path
+# Deterministic supervisor recovery & factory guards (#3697).
+DEAD_RUNNER_BACKOFF_SECONDS = (60.0, 180.0, 600.0)
+DEAD_RUNNER_MAX_ATTEMPTS = len(DEAD_RUNNER_BACKOFF_SECONDS)
+HOST_WAIT_IDLE_SECONDS = 900.0  # 15m idle on a host run/lock wait before probing & waking
+WEDGED_TURN_SECONDS = 900.0  # 15m with pending_inputs and zero agent progress
+WEDGED_TOOL_CEILING_SECONDS = (
+    3600.0  # 1h ceiling past which an open tool call still counts as wedged
+)
+RETRY_STORM_WINDOW_SECONDS = 1800.0  # 30m window for short claude-cloud-run retries
+RETRY_STORM_MIN_COUNT = 3
+RETRY_STORM_MAX_CALLS = 10
+CONTEXT_BLOAT_TURNS = 100
+CONTEXT_BLOAT_CACHE_READ = 40_000_000
+CONTEXT_BLOAT_POLL_SECONDS = 900.0  # 15m cache for slow /v1/usage/telemetry lookups
+LOCK_FILE_PATH = re.compile(r"(/(?:[\w.@+-]+/)*[\w.@+-]+\.lock)\b")
+HOST_LOCK_WAIT = re.compile(
+    r"\b(?:host\s+(?:build|run|gate|lock)|(?:build|gate|remote|mac)\s+lock|flock\b|"
+    r"wait(?:s|ing)?\s+(?:on|for)\s+(?:the\s+)?(?:[\w.-]+\s+)?(?:build|gate|lock|host\s+run))\b",
+    re.IGNORECASE,
+)
+CLOUD_RUN_TITLE = re.compile(r"^claude-cloud-run\s+(\S+)(?:\s+([0-9a-f]{6,40}))?\b")
 STATE_SCHEMA = "cos-state/1"
 # The small model (agents.yml's `helper`) that routes what the rules can't settle, with its limits; any failure routes act.
 MODEL_HOURLY = 30  # small-model calls in a rolling hour; past it, events route act with no model
@@ -9698,6 +9719,194 @@ def cloud_child(og: Omnigent, info: dict) -> bool:
     return cloud_session(og, info)
 
 
+def _local_lock_free(path: str) -> str:
+    """Confirm whether a local lock file is absent or has a free flock without blocking (#3697).
+    Returns a human-readable reason when confirmed free, else empty string (held or unreadable)."""
+    lock = Path(path)
+    if not lock.exists():
+        return f"lock {path} absent"
+    try:
+        fd = os.open(lock, os.O_RDONLY)
+    except FileNotFoundError:
+        return f"lock {path} absent"
+    except OSError:
+        return ""
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return ""
+    except OSError:
+        return ""
+    else:
+        with contextlib.suppress(OSError):
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        return f"flock free on {path}"
+    finally:
+        os.close(fd)
+
+
+def _probe_host_wait(og: Omnigent, sid: str, info: dict, text: str) -> str:
+    """Probe whether a host run/lock wait named in ``text`` is already clear (#3697).
+    Returns a non-empty reason string when confirmed clear (free flock, absent lock, exited holder
+    pid, or zero held host gate slots), else empty string on held or uncertain state."""
+    if live_tasks(info):
+        return ""
+    if lock_m := LOCK_FILE_PATH.search(text):
+        lp = lock_m.group(1)
+        if not elsewhere(og, info):
+            return _local_lock_free(lp)
+        try:
+            body = og.read_file(sid, lp)
+        except Gone:
+            return f"lock {lp} absent on host"
+        except Fail:
+            return ""
+        pid_m = re.search(
+            r"\bpid[=:\s]+(\d+)\b|^(\d+)$", body.strip(), re.IGNORECASE | re.MULTILINE
+        )
+        pid = (pid_m.group(1) or pid_m.group(2)) if pid_m else ""
+        if pid:
+            try:
+                og.read_file(sid, f"/proc/{pid}/stat")
+            except Gone:
+                return f"lock {lp} holder pid {pid} exited"
+            except Fail:
+                return ""
+        return ""
+    host_id = str(info.get("host_id") or getattr(og, "host_id", "") or "")
+    if not host_id:
+        return ""
+    try:
+        slots = gate_slots(og, host_id)
+    except Exception:  # noqa: BLE001 - unreadable host slots: hold the wait safely
+        return ""
+    if slots is not None and slots[1] > 0 and slots[0] == 0:
+        return "zero host gate slots held"
+    return ""
+
+
+def _count_assistant_turns(items: list[dict]) -> int:
+    """Count user-delimited turns in ``items`` that produced assistant output or tool calls (#3697)."""
+    turns = 0
+    in_turn_has_agent = False
+    for item in items:
+        if item.get("type") == "message" and item.get("role") == "user":
+            if in_turn_has_agent:
+                turns += 1
+            in_turn_has_agent = False
+        elif item.get("type") == "function_call" or (
+            item.get("type") == "message" and item.get("role") == "assistant"
+        ):
+            in_turn_has_agent = True
+    if in_turn_has_agent:
+        turns += 1
+    return turns
+
+
+def _has_tool_in_flight(items: list[dict]) -> bool:
+    """Whether the newest agent item in ``items`` is an unanswered ``function_call`` (#3697)."""
+    answered = {
+        str(i.get("call_id"))
+        for i in items
+        if i.get("type") == "function_call_output" and i.get("call_id")
+    }
+    for item in reversed(items):
+        t = item.get("type")
+        if t == "function_call":
+            cid = str(item.get("call_id") or "")
+            return not cid or cid not in answered
+        if t in ("function_call_output", "error") or (
+            t == "message" and item.get("role") == "assistant"
+        ):
+            return False
+    return False
+
+
+_SUPERVISE_3697_ROUTES: dict[str, tuple[str, str]] = {
+    "dead-runner": (
+        "act",
+        "runner stayed offline after bounded auto-revive retries: inspect host/runner",
+    ),
+    "host-wait-clear": (
+        "tell",
+        "its host run or lock wait appears clear: wake lead to verify completion and resume",
+    ),
+    "archived-parent-child-done": (
+        "act",
+        "a child finished while its parent lead is archived: unarchive parent and relay result",
+    ),
+    "wedged-turn": (
+        "act",
+        "session turn is wedged with queued inputs and no activity: stop/reap and hand off",
+    ),
+    "retry-storm": (
+        "act",
+        "repeated short claude-cloud-run retries in 30m: inspect cloud setup before retrying",
+    ),
+    "context-bloat": (
+        "act",
+        "lead crossed context-bloat threshold: rotate to a fresh session between PRs",
+    ),
+}
+
+
+def _session_active_children(og: Omnigent, sid: str) -> list[str]:
+    """Unarchived direct children of ``sid`` that are still running or blocked on work (#3697)."""
+    try:
+        kids = og.children(sid)
+    except Exception:  # noqa: BLE001 - unreadable children: do not crash archive path
+        return []
+    # A session is never its own child; a listing containing ``sid`` itself comes from a cycle or
+    # an unfiltered stub, so only entries explicitly naming ``sid`` as parent count there.
+    self_listed = sid in kids
+    active: list[str] = []
+    for kid in kids:
+        if kid == sid:
+            continue
+        try:
+            kinfo = og.info(kid)
+        except Exception:  # noqa: BLE001, S112 - unreadable child: skip
+            continue
+        if kinfo.get("archived"):
+            continue
+        parent_id = kinfo.get("parent_session_id")
+        if parent_id and str(parent_id) != sid:
+            continue
+        if self_listed and str(parent_id or "") != sid:
+            continue
+        if (
+            str(kinfo.get("status")) in RUNNING
+            or live_tasks(kinfo)
+            or prompts_of(kinfo)
+            or cards_of(kinfo)
+        ):
+            active.append(kid)
+    return active
+
+
+def _active_still_working_lead(
+    og: Omnigent, sid: str, info: dict, registry: Path | None = None
+) -> bool:
+    """Whether ``sid`` is a lead (labelled ``omni.role=lead`` or followed in ``registry``) whose
+    latest assistant turn is an active ``STILL WORKING`` with no terminal ending (#3697)."""
+    labels = info.get("labels") or {}
+    is_lead = labels.get("omni.role") == "lead"
+    if not is_lead and registry is not None:
+        with contextlib.suppress(OSError, Fail):
+            owes = registered(registry)[0].get(sid)
+            is_lead = bool(owes and owes[3])
+    if not is_lead:
+        return False
+    if str(info.get("status")) in ("failed", "cancelled", "errored"):
+        return False
+    try:
+        items = og.items(sid)
+    except Exception:  # noqa: BLE001 - unreadable history: fall back to other guards
+        return False
+    st = lead_status(info, items)
+    return bool(st["still"] and not st["ending"])
+
+
 def finish_delivered(
     og: Omnigent,
     sid: str,
@@ -9778,6 +9987,13 @@ def finish_delivered(
     # an open card is the owner's question: archiving ends its way back, --force too
     if cards := cards_of(info) or [_asks(e) for e in getattr(og, "cards", {}).get(sid) or []]:
         return f"{name}: kept (card open: {'; '.join(cards)})", False
+    # Active-lead archive guard (#3697): never auto-archive a session with running children or an
+    # active STILL WORKING lead unless explicitly force-reaped by name (`reap --force <sid>`).
+    if not settled and not (force and named):
+        if active_kids := _session_active_children(og, sid):
+            return f"{name}: kept (running children: {', '.join(active_kids)})", False
+        if _active_still_working_lead(og, sid, info, registry):
+            return f"{name}: kept (active STILL WORKING lead)", False
     stuck = force and status in RUNNING and stuck_minutes(info, og.items(sid)) is not None
     if stuck or twin_stop:
         keep_archived(registry, sid)
@@ -9957,6 +10173,12 @@ def sweep(
             continue
         if why := hold_of(info):
             lines.append(f"{name}: kept ({why})")
+            continue
+        if active_kids := _session_active_children(og, sid):
+            lines.append(f"{name}: kept (running children: {', '.join(active_kids)})")
+            continue
+        if _active_still_working_lead(og, sid, info):
+            lines.append(f"{name}: kept (active STILL WORKING lead)")
             continue
         if owner_talked(og, sid, info):
             spared.add(sid)
@@ -11482,6 +11704,11 @@ def fresh_state() -> dict:
         "queue": {},  # per watched repo, its merge-queue entries and alarms (``queue_read``, ``queue_alarms``)
         "cards": {},  # each open question card's first sight by ``<session>:<card>``, None once reminded
         "approved_specs": {},  # per watched repo, approved:spec issue numbers already woken (#3195)
+        "dead_runner": {},  # per session: bounded dead-runner watchdog retry state (#3697)
+        "archived_leads": {},  # archived followed lead ids -> archived_at epoch (#3697)
+        "archived_child_told": {},  # ``<parent>:<child>`` -> child end_key already alerted (#3697)
+        "cloud_run_calls": {},  # finished claude-cloud-run sid -> tool_call count cache (#3697)
+        "retry_storms": {},  # group -> last alerted 30m window bucket (#3697)
     }
 
 
@@ -12063,6 +12290,8 @@ def route(event: dict, ask: Callable[[], tuple[str, str]]) -> tuple[str, str, st
             "act",
             "a lead no registry followed, followed now: fix what started it unwatched",
         )
+    if fixed := _SUPERVISE_3697_ROUTES.get(kind):  # deterministic #3697 supervisor events
+        return "rule", fixed[0], fixed[1]
     if kind == "archived":
         return "rule", "absorb", "archived: drop its row"
     error = event.get("line", "").partition("\n")[0]  # the status line, not the lead's own words
@@ -12399,6 +12628,7 @@ def supervise_registry(
     stall_repos: tuple[str, ...] = (),
     direct_idle_after: float = DIRECT_IDLE_SECONDS,
     queue_duty: tuple[str, ...] | None = None,
+    host_wait_probe: Callable[[Omnigent, str, dict, str], str] | None = None,
 ) -> NoReturn:
     """Run until stopped, checking each session ``registry`` lists as ``supervise`` does, re-read
     each poll. When ``script``, this file, is replaced on disk (``reloadable``: a skills sync
@@ -14306,7 +14536,10 @@ def supervise_registry(
             # One event per progress chain, which ``route`` revives.
             head = f"{sid} {lead['title']}".rstrip()
             line = f"{head}: no live runner ({lead['wait']})\nlast message: {lead['last_line']}"
-            say(line, sid, f"deadline:{sid}:offline:{lead['progress_at']:.0f}", "deadline")
+            eid = f"deadline:{sid}:offline:{lead['progress_at']:.0f}"
+            if eid not in state["settled"].get(sid, ()):
+                overdue_offline.add(sid)
+            say(line, sid, eid, "deadline")
             return
         if due is None and time.time() - lead["progress_at"] < DEADLINE_SECONDS:
             return
@@ -14768,7 +15001,410 @@ def supervise_registry(
                 "adopted",
             )
 
+    factory_swept = [0.0]  # monotonic time of last shared every_session() sweep (#3697)
+    overdue_offline: set[str] = set()  # leads overdue() revived on this poll (#3697)
+
+    def dead_runner_watchdog() -> None:
+        """Deterministically detect ``runner_online: False`` on live coordinators/PMs (``notify``,
+        followed ``leads=`` managers, or ``omni.role in MANAGER_ROLES``, even when idle/``DONE``)
+        and active non-direct leads after their initial ``overdue`` revive; auto-revive with
+        bounded exponential backoff and escalate via ``dead-runner`` if revival fails (#3697)."""
+        now = time.time()
+        dr_state = state.setdefault("dead_runner", {})
+        targets: dict[str, tuple[dict, bool]] = {}
+        if notify:
+            try:
+                ninfo = og.info(notify)
+            except Exception as e:  # noqa: BLE001 - unreadable notify: retry next poll
+                log(
+                    ("dead-runner", notify),
+                    f"{notify}: not read for dead-runner watchdog: {reason(e)}",
+                )
+            else:
+                log(("dead-runner", notify), None)
+                targets[notify] = (ninfo, True)
+        for sid, owes in owed.items():
+            if not owes[3]:
+                continue
+            lead = state["leads"].get(sid) or {}
+            info = looks.get(sid, ({}, []))[0]
+            if not info:
+                try:
+                    info = og.info(sid)
+                except Exception as e:  # noqa: BLE001 - unread: log and skip this poll
+                    log(("dead-runner", sid), f"{sid}: not read: {reason(e)}")
+                    continue
+            labels = info.get("labels") or {}
+            is_coord = bool(lead.get("leads")) or labels.get("omni.role") in MANAGER_ROLES
+            if not is_coord:
+                if lead.get("direct") or lead.get("wait") == "parked":
+                    dr_state.pop(sid, None)
+                    continue
+                if lead.get("state") in ("blocked", "failed", "archived") or (
+                    lead.get("state") == "idle" and lead.get("ending")
+                ):
+                    dr_state.pop(sid, None)
+                    continue
+                # Preserve overdue()'s first-poll offline revive (#2667); take over on subsequent
+                # polls if the runner stays offline or drops again with unchanged progress_at.
+                prog = float(lead.get("progress_at") or 0)
+                offline_eid = f"deadline:{sid}:offline:{prog:.0f}"
+                if sid in overdue_offline or (
+                    sid not in dr_state and offline_eid not in state["settled"].get(sid, ())
+                ):
+                    continue
+            if sid in overdue_offline or not info:
+                try:
+                    info = og.info(sid)
+                except Exception as e:  # noqa: BLE001 - unread: log and skip this poll
+                    log(("dead-runner", sid), f"{sid}: not read: {reason(e)}")
+                    continue
+            targets[sid] = (info, is_coord)
+        for sid, (info, _is_coord) in targets.items():
+            if info.get("archived"):
+                dr_state.pop(sid, None)
+                continue
+            if info.get("host_online") is False:
+                continue  # host itself is down: wait for host to return
+            if info.get("runner_online", True):
+                dr_state.pop(sid, None)
+                continue
+            rec_dr = dr_state.setdefault(sid, {"attempts": 0, "next_at": 0.0, "escalated": False})
+            if rec_dr.get("escalated") or now < float(rec_dr.get("next_at") or 0.0):
+                continue
+            title = str(info.get("title") or (state["leads"].get(sid) or {}).get("title") or "")
+            head = f"{sid} {title}".rstrip()
+            attempts = int(rec_dr.get("attempts") or 0)
+            if attempts >= DEAD_RUNNER_MAX_ATTEMPTS:
+                rec_dr["escalated"] = True
+                say(
+                    f"{head}: runner stayed offline after {attempts} auto-revive attempts; inspect host/runner",
+                    sid,
+                    f"dead-runner:{sid}:{int(now)}",
+                    "dead-runner",
+                )
+                continue
+            delay = DEAD_RUNNER_BACKOFF_SECONDS[min(attempts, len(DEAD_RUNNER_BACKOFF_SECONDS) - 1)]
+            rec_dr["attempts"] = attempts + 1
+            rec_dr["next_at"] = now + delay
+            err = ""
+            try:
+                reply = og.retry(sid)
+            except Exception as e:  # noqa: BLE001 - bounded backoff handles retry & escalation
+                err = reason(e)
+            else:
+                if reply.get("recovered") or reply.get("recovery") == "already_connected":
+                    print(
+                        stamp(
+                            f"{head}: dead-runner watchdog revived runner (attempt {attempts + 1}): {json.dumps(reply)}"
+                        ),
+                        flush=True,
+                    )
+                    continue
+                err = json.dumps(reply)
+            print(
+                stamp(
+                    f"{head}: dead-runner revive attempt {attempts + 1}/{DEAD_RUNNER_MAX_ATTEMPTS} failed: {err}"
+                ),
+                flush=True,
+            )
+            if rec_dr["attempts"] >= DEAD_RUNNER_MAX_ATTEMPTS:
+                rec_dr["escalated"] = True
+                say(
+                    f"{head}: runner offline after {rec_dr['attempts']} failed auto-revive attempts ({err}); inspect host/runner",
+                    sid,
+                    f"dead-runner:{sid}:{int(now)}",
+                    "dead-runner",
+                )
+
+    def host_wait_watch(sid: str, lead: dict) -> None:
+        """Detect an unwatched host/lock wait on a non-direct followed lead: idle > 15m on a
+        ``STILL WORKING`` host run or lock wait while the lock/host slots are confirmed free; wake
+        the lead deterministically via ``host-wait-clear`` (#3697)."""
+        if lead.get("direct") or lead.get("state") != "idle" or lead.get("ending"):
+            return
+        if lead.get("wait") == "parked" or str(lead.get("wait") or "").startswith("until "):
+            return
+        now = time.time()
+        progress = float(lead.get("progress_at") or 0)
+        if progress <= 0 or now - progress <= HOST_WAIT_IDLE_SECONDS:
+            return
+        text = str(lead.get("last_text") or "")
+        st_idx = still_start(text)
+        wait_para = text[st_idx:] if st_idx >= 0 else text
+        if not (LOCK_FILE_PATH.search(wait_para) or HOST_LOCK_WAIT.search(wait_para)):
+            return
+        if event_wait(sid, lead)[0] or moving(sid, lead):
+            return
+        info = looks.get(sid, ({}, []))[0]
+        probe = host_wait_probe or _probe_host_wait
+        try:
+            why_clear = probe(og, sid, info, wait_para)
+        except Exception as e:  # noqa: BLE001 - probe error holds the wait safely
+            log(("host-wait", sid), f"{sid}: host/lock wait probe failed: {reason(e)}")
+            return
+        log(("host-wait", sid), None)
+        if not why_clear:
+            return
+        idle_m = int((now - progress) // 60)
+        head = f"{sid} {lead.get('title') or ''}".rstrip()
+        line = (
+            f"{head}: host/lock wait appears clear after {idle_m}m idle ({why_clear});"
+            " verify completion and resume"
+        )
+        say(line, sid, f"host-wait-clear:{sid}:{progress:.0f}", "host-wait-clear")
+
+    def wedged_turn_watch(sid: str, lead: dict) -> None:
+        """Detect a wedged turn: ``pending_inputs`` non-empty with >= 15m zero agent progress
+        (confirmed by running status, pending input age, or continuous observation) and escalate
+        deterministically via ``wedged-turn`` (#3697)."""
+        info, items = looks.get(sid, ({}, []))
+        pending = info.get("pending_inputs") or []
+        if not pending or info.get("archived"):
+            lead.pop("pending_since", None)
+            lead.pop("pending_progress", None)
+            return
+        now = time.time()
+        last_progress = (
+            agent_progress_at(items)
+            or float(lead.get("progress_at") or 0)
+            or float(info.get("created_at") or 0)
+        )
+        if last_progress <= 0:
+            return
+        idle_s = now - last_progress
+        if (
+            str(info.get("status")) in RUNNING
+            and idle_s < WEDGED_TOOL_CEILING_SECONDS
+            and _has_tool_in_flight(items)
+        ):
+            return  # foreground tool call in flight (<1h): pending input waits for its boundary
+        if lead.get("pending_progress") != last_progress:
+            lead["pending_progress"] = last_progress
+            lead["pending_since"] = now
+        pending_since = float(lead.get("pending_since") or now)
+        p_times = [
+            float(p["created_at"]) for p in pending if isinstance(p, dict) and p.get("created_at")
+        ]
+        oldest_pending_age = (now - min(p_times)) if p_times else 0.0
+        confirmed_wait = (
+            str(info.get("status")) in RUNNING
+            or oldest_pending_age >= WEDGED_TURN_SECONDS
+            or now - pending_since >= WEDGED_TURN_SECONDS
+        )
+        if idle_s < WEDGED_TURN_SECONDS or not confirmed_wait:
+            return
+        idle_m = int(idle_s // 60)
+        head = f"{sid} {lead.get('title') or ''}".rstrip()
+        line = (
+            f"{head}: wedged turn ({len(pending)} queued input(s), no activity for {idle_m}m):"
+            f" stop/reap (`reap --force {sid}`) and hand off"
+        )
+        say(line, sid, f"wedged-turn:{sid}:{last_progress:.0f}", "wedged-turn")
+
+    bloat_telemetry: dict[str, tuple[int, int]] = {}
+    bloat_telemetry_at = 0.0
+
+    def context_bloat_watch(sid: str, lead: dict) -> None:
+        """Emit one deterministic ``context-bloat`` warning when an idle non-direct, non-coordinator
+        followed lead crosses 100 own assistant turns or 40M own cache-read tokens (#3697)."""
+        nonlocal bloat_telemetry_at
+        if lead.get("direct") or lead.get("leads") or lead.get("state") != "idle":
+            return
+        info, items = looks.get(sid, ({}, []))
+        if (info.get("labels") or {}).get("omni.role") in MANAGER_ROLES:
+            return
+        now = time.time()
+        if hasattr(og, "call") and (
+            not bloat_telemetry_at or now - bloat_telemetry_at >= CONTEXT_BLOAT_POLL_SECONDS
+        ):
+            bloat_telemetry_at = now
+            with contextlib.suppress(Exception):
+                doc = og.call("GET", "/v1/usage/telemetry")
+                if isinstance(doc, dict) and isinstance(doc.get("sessions"), list):
+                    bloat_telemetry.clear()
+                    for row in doc["sessions"]:
+                        rsid = str(row.get("id") or "")
+                        if not rsid:
+                            continue
+                        rusage = row.get("usage") if isinstance(row.get("usage"), dict) else {}
+                        bloat_telemetry[rsid] = (
+                            int(row.get("turns") or 0),
+                            int(rusage.get("cache_read_input_tokens") or 0),
+                        )
+        if sid in bloat_telemetry:
+            turns, cache_read = bloat_telemetry[sid]
+        else:
+            turns = int(info.get("turns") or 0) or _count_assistant_turns(items)
+            own_usage = info.get("usage") if isinstance(info.get("usage"), dict) else {}
+            cache_read = int(
+                own_usage.get("cache_read_input_tokens")
+                or info.get("own_cache_read_input_tokens")
+                or info.get("cache_read_input_tokens")
+                or 0
+            )
+        if turns < CONTEXT_BLOAT_TURNS and cache_read < CONTEXT_BLOAT_CACHE_READ:
+            return
+        head = f"{sid} {lead.get('title') or ''}".rstrip()
+        parts = []
+        if turns >= CONTEXT_BLOAT_TURNS:
+            parts.append(f"{turns} turns")
+        if cache_read >= CONTEXT_BLOAT_CACHE_READ:
+            parts.append(f"{tokens_text(cache_read)} cache-read tokens")
+        line = (
+            f"{head}: context bloat ({', '.join(parts)}):"
+            " recommend rotating to a fresh lead session between PRs"
+        )
+        say(line, sid, f"context-bloat:{sid}", "context-bloat")
+
+    def archived_parent_children(sessions: list[dict]) -> None:
+        """Emit deterministic ``archived-parent-child-done`` events when a child finishes while its
+        parent lead is archived, instead of silently dropping the completion (#3697)."""
+        now = time.time()
+        archived_leads = state.setdefault("archived_leads", {})
+        for pid, ts in list(archived_leads.items()):
+            if now - float(ts or 0) > 86400:
+                del archived_leads[pid]
+        told_map = state.setdefault("archived_child_told", {})
+        if len(told_map) > 500:
+            for old_k in list(told_map)[:-200]:
+                del told_map[old_k]
+        by_id = {str(s.get("id")): s for s in sessions if s.get("id")}
+        for row in sessions:
+            cid = str(row.get("id") or "")
+            pid = str(row.get("parent_session_id") or "")
+            if not cid or not pid or row.get("archived") or str(row.get("status")) in RUNNING:
+                continue
+            parent = by_id.get(pid)
+            if not parent or not parent.get("archived"):
+                continue
+            plabels = parent.get("labels") or {}
+            if (
+                plabels.get("omni.role") not in ("lead", *MANAGER_ROLES)
+                and pid not in archived_leads
+            ):
+                continue
+            try:
+                cinfo = og.info(cid)
+                citems = og.items(cid)
+            except Exception as e:  # noqa: BLE001 - unread child: log and retry next sweep
+                log(("archived-child", cid), f"{cid}: child not read: {reason(e)}")
+                continue
+            over = lead_status(cinfo, citems)
+            if over["state"] in ("running", "archived"):
+                continue
+            finished = (
+                over["state"] == "failed"
+                or bool(over["ending"])
+                or (
+                    over["state"] == "idle"
+                    and bool(over["turn"])
+                    and not over["still"]
+                    and not over["asked"]
+                )
+            )
+            if not finished:
+                continue
+            done_at = max(float(over["turn_at"] or 0), float(cinfo.get("updated_at") or 0))
+            floor_at = min(cutoff, float(archived_leads.get(pid) or cutoff))
+            parent_at = float(parent.get("updated_at") or 0)
+            if done_at > 0 and done_at < floor_at and (not parent_at or done_at < parent_at):
+                continue
+            ekey = end_of(over)
+            pair = f"{pid}:{cid}"
+            if told_map.get(pair) == ekey:
+                continue
+            told_map[pair] = ekey
+            outcome = over["ending"] or over["state"]
+            phead = f"{pid} {parent.get('title') or ''}".rstrip()
+            chead = f"{cid} {cinfo.get('title') or ''}".rstrip()
+            line = (
+                f"{phead}: child {chead} finished ({outcome}) while parent is archived;"
+                f" unarchive and relay (`relay --unarchive {pid}`)"
+            )
+            say(
+                line,
+                pid,
+                f"archived-parent-child-done:{pid}:{cid}:{ekey}",
+                "archived-parent-child-done",
+            )
+
+    def retry_storm_watch(sessions: list[dict]) -> None:
+        """Emit deterministic ``retry-storm`` warnings when a PR or branch triggers >= 3 short
+        (< 10 tool calls) finished ``claude-cloud-run`` attempts within 30 minutes (#3697)."""
+        now = time.time()
+        by_id = {str(s.get("id")): s for s in sessions if s.get("id")}
+        groups: dict[str, list[tuple[float, str]]] = {}
+        for row in sessions:
+            rsid = str(row.get("id") or "")
+            if not rsid or str(row.get("status")) in RUNNING:
+                continue
+            title = str(row.get("title") or "")
+            m = CLOUD_RUN_TITLE.match(title)
+            if not m:
+                continue
+            created = float(row.get("created_at") or row.get("updated_at") or 0)
+            if created <= 0 or now - created > RETRY_STORM_WINDOW_SECONDS:
+                continue
+            labels = row.get("labels") or {}
+            plabels = (by_id.get(str(row.get("parent_session_id") or "")) or {}).get("labels") or {}
+            group = str(labels.get(PR_LABEL) or plabels.get(PR_LABEL) or "").strip() or m.group(1)
+            groups.setdefault(group, []).append((created, rsid))
+        call_cache = state.setdefault("cloud_run_calls", {})
+        storms = state.setdefault("retry_storms", {})
+        if len(call_cache) > 500:
+            for old_k in list(call_cache)[:-200]:
+                del call_cache[old_k]
+        for group, runs in groups.items():
+            if len(runs) < RETRY_STORM_MIN_COUNT:
+                continue
+            short: list[tuple[float, str]] = []
+            for ts, rsid in sorted(runs):
+                if rsid not in call_cache:
+                    try:
+                        ritems = og.items(rsid)
+                    except Exception as e:  # noqa: BLE001 - unread: log and skip for now
+                        log(("retry-storm", rsid), f"{rsid}: items not read: {reason(e)}")
+                        continue
+                    call_cache[rsid] = sum(
+                        1 for i in ritems if str(i.get("type") or "").endswith("_call")
+                    )
+                if int(call_cache[rsid]) < RETRY_STORM_MAX_CALLS:
+                    short.append((ts, rsid))
+            if len(short) < RETRY_STORM_MIN_COUNT:
+                continue
+            bucket = int(short[0][0] // RETRY_STORM_WINDOW_SECONDS)
+            if storms.get(group) == bucket:
+                continue
+            storms[group] = bucket
+            span_m = max(1, int((short[-1][0] - short[0][0]) // 60))
+            short_ids = ", ".join(r[:8] for _, r in short[-6:])
+            line = (
+                f"retry storm on {group}: {len(short)} short claude-cloud-run attempts"
+                f" (< {RETRY_STORM_MAX_CALLS} tool calls) in {span_m}m ({short_ids});"
+                " inspect cloud setup before retrying"
+            )
+            say(line, short[-1][1], f"retry-storm:{group}:{bucket}", "retry-storm")
+
+    def factory_sweeps() -> None:
+        """Share one ``every_session()`` listing per ``CREATED_SECONDS`` across
+        ``archived_parent_children`` and ``retry_storm_watch`` (#3697)."""
+        if not console or not hasattr(og, "call"):
+            return
+        if time.monotonic() - factory_swept[0] < CREATED_SECONDS and factory_swept[0] > 0:
+            return
+        factory_swept[0] = time.monotonic()
+        try:
+            sessions = every_session()
+        except Exception:  # noqa: BLE001 - optional server listing; retried next window
+            return
+        if not sessions:
+            return
+        archived_parent_children(sessions)
+        retry_storm_watch(sessions)
+
     while True:
+        overdue_offline.clear()
         flush()
         waits = [w for w, n in (("lines to post", outbox), ("events to settle", retry)) if n]
         try:
@@ -14847,9 +15483,14 @@ def supervise_registry(
                         if console:
                             wait_news(sid, lead)
                             overdue(sid, lead)
+                            host_wait_watch(sid, lead)
+                            wedged_turn_watch(sid, lead)
+                            context_bloat_watch(sid, lead)
                             direct_idle(sid, lead)
                             due(sid, lead)
                         continue
+                    if console:
+                        state.setdefault("archived_leads", {})[sid] = time.time()
                 else:
 
                     def notice(line: str, sid: str = sid) -> None:
@@ -14893,6 +15534,18 @@ def supervise_registry(
         except Exception as e:  # noqa: BLE001 - never fatal; watched again next poll
             log("login", f"login not watched: {reason(e)}")
         if console:
+            try:
+                dead_runner_watchdog()
+            except Exception as e:  # noqa: BLE001 - never fatal; retried next poll
+                log("dead-runner", f"dead-runner watchdog failed: {reason(e)}")
+            else:
+                log("dead-runner", None)
+            try:
+                factory_sweeps()
+            except Exception as e:  # noqa: BLE001 - never fatal; retried next sweep
+                log("factory-sweeps", f"factory sweeps failed: {reason(e)}")
+            else:
+                log("factory-sweeps", None)
             if read:  # a session gone from the registry leaves the state with it
                 for part in ("leads", "settled"):
                     state[part] = {s: v for s, v in state[part].items() if s in owed}
