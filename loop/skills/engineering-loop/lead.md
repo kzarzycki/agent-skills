@@ -120,7 +120,7 @@ When loop.md has a `Standing decisions: <path>` line, `git fetch`, then read tha
    nothing reads it, so a rough number beats a careful one. The body also ends with `Impl: <the AGENT_SIGNATURE line atop
    your brief>`, its `· Session: <link>` part included, so the link is in the PR from the start. Then run `uv run <gatekeeper>/scripts/approvals.py check build <pr>`: build only once it exits 0. On
    that exit it assigns the issue's approver where no one is assigned, and the PR its
-   issue's assignee (github.md, Assignee). Keep one scratchpad markdown for the run: the work items and what
+   issue's assignee (github.md, Assignee). Keep one scratchpad markdown for the run, under the workspace's `tmp/loop/` so it survives a restart: the work items and what
    blocks what, environment facts, gates, the model and session id of each agent, and every worktree and
    branch the run creates (step 10 removes them). Agents get its path, never its content.
    The spec is the only issue for the work itself; SKILL.md, Triage places what the PR

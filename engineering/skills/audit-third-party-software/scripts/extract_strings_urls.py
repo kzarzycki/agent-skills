@@ -5,8 +5,8 @@ and classify them into benign / known-cloud-SDK / unknown buckets so
 you can focus attention on the unknowns.
 
 Usage:
-    strings -a <binary> > /tmp/strings.txt
-    python3 extract_strings_urls.py /tmp/strings.txt
+    strings -a <binary> > "$AUDIT/strings.txt"     # AUDIT: <workspace>/tmp/audit-<name>
+    python3 extract_strings_urls.py "$AUDIT/strings.txt"
 """
 
 from __future__ import annotations
