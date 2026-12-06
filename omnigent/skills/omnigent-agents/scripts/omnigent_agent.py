@@ -406,8 +406,10 @@ def _blank_code_spans(text: str) -> str:
     First blanks tight double-backtick literals (`RST_LITERAL`), then scans remaining backtick runs
     left-to-right per CommonMark §6.1 (matching an opening run of length N with the next run of
     exact length N on the same line). For N == 2, leading/trailing padding spaces are accepted only
-    when they pad an inner backtick, so lost heredoc commands (`the `` file and a `` helper`, or
-    `the `` file and ``` `` ``` `) still fail `EMPTY_SPAN`.
+    when they pad an inner backtick (with at most one balancing trailing space when only the left
+    side starts with a backtick, per CommonMark §6.1), so lost heredoc commands (`the `` file and
+    a `` helper`, `set `` `x` then ``y`` `` here`, or `the `` file and ``` `` ``` `) still fail
+    `EMPTY_SPAN`.
     """
     out: list[str] = []
     for raw in text.splitlines(keepends=True):
@@ -427,8 +429,16 @@ def _blank_code_spans(text: str) -> str:
                     starts_bt = inner.lstrip(" ").startswith("`")
                     ends_bt = inner.rstrip(" ").endswith("`")
                     left_ok = bool(inner) and (not inner[0].isspace() or starts_bt)
-                    right_ok = bool(inner) and (not inner[-1].isspace() or ends_bt or starts_bt)
-                    valid = left_ok and right_ok and (j > i + 1 or not inner[0].isspace())
+                    balanced_right = (
+                        starts_bt
+                        and inner[-1] == " "
+                        and len(inner) >= 2
+                        and not inner[-2].isspace()
+                    )
+                    right_ok = bool(inner) and (
+                        not inner[-1].isspace() or ends_bt or balanced_right
+                    )
+                    valid = left_ok and right_ok
                 if valid:
                     buf[start:close_end] = [" "] * (close_end - start)
                     i = j + 1

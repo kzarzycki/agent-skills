@@ -12,7 +12,11 @@ row = next(
 assert "kzarzycki/agent-skills/<pack>" in row, row
 assert "<pack>-v<ver>" in row, row
 assert "`-dev`" in row, row
+assert "`-next`" in row, row
+assert "one or several" in row, row
+assert "another pack's tag" in row, row
 assert "pin_target" in row, row
+assert "linked issue" in row, row
 assert "kzarzycki/agent-skills/engineering" not in row, row
 PY
 

@@ -5,6 +5,26 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.60 - 2026-12-06
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.59 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.58 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.57 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.56 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.55 - 2026-12-05
 
 - No changes in this package; bumped in lockstep.

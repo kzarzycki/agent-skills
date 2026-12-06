@@ -35,7 +35,8 @@ def gate(family: str, risk: str, monkeypatch: pytest.MonkeyPatch, policy: str = 
 
 @pytest.mark.parametrize(
     "family",
-    ["agy/gemini-4-hydrogen-medium/?", "agy", "gemini-4"],
+    # bare `agy` carries no model word and is unknown under #3618; a Gemini model through agy names its family
+    ["agy/gemini-4-hydrogen-medium/?", "agy/gemini-4", "gemini-4"],
 )
 @pytest.mark.parametrize("risk", ["low — a fixture", "high — CI permissions"])
 def test_a_satisfied_fallback_verdict_lands_at_any_risk(

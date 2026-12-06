@@ -453,6 +453,73 @@ def test_fallback_regex_stays_fast_on_large_one_line_files(tmp_path: Path) -> No
     assert code == 2
     assert elapsed_dump < 1.0
 
+    # Repeated unclosed run('x', ... and spawn('x', [ calls pin the {0,500} quantifier bounds (#3642 F10)
+    unclosed_runs = tmp_path / "unclosed_runs.js"
+    unclosed_runs.write_text("run('x', " * 4000 + "\n")
+    t0 = time.monotonic()
+    code, _ = guard.verdict(
+        {"tool_name": "Bash", "tool_input": {"command": f"node {unclosed_runs}"}}
+    )
+    assert code == 0
+    assert time.monotonic() - t0 < 1.0
+
+    unclosed_spawns = tmp_path / "unclosed_spawns.js"
+    unclosed_spawns.write_text("spawn('env', [" * 4000 + "\n")
+    t0 = time.monotonic()
+    code, _ = guard.verdict(
+        {"tool_name": "Bash", "tool_input": {"command": f"node {unclosed_spawns}"}}
+    )
+    assert code == 2
+    assert time.monotonic() - t0 < 1.0
+
+
+def test_fallback_catches_more_than_four_shell_options_before_c() -> None:
+    """_FALLBACK_SHELL_LIST and _FALLBACK_SPAWN_SHELL handle 6+ options before -c (#3642 F8)."""
+    js_spawn = (
+        "spawnSync('bash', ['--noprofile', '--norc', '-e', '-u', '-o', '-x', "
+        "'-c', 'env | grep KEY'])"
+    )
+    code, _ = guard.verdict(
+        {"tool_name": "Bash", "tool_input": {"command": f'node -e "{js_spawn}"'}}
+    )
+    assert code == 2
+
+    ruby_list = "cmd = ['bash', '--noprofile', '--norc', '-e', '-u', '-o', '-x', '-c', 'printenv SECRET_KEY']"
+    code, _ = guard.verdict(
+        {"tool_name": "Bash", "tool_input": {"command": f'ruby -e "{ruby_list}"'}}
+    )
+    assert code == 2
+
+
+@pytest.mark.parametrize("exc_cls", [MemoryError, RecursionError])
+def test_ast_parse_memory_or_recursion_error_falls_back_and_does_not_skip_segments(
+    monkeypatch: pytest.MonkeyPatch, exc_cls: type[BaseException]
+) -> None:
+    """MemoryError/RecursionError from ast.parse falls back to regex extraction without aborting
+    verdict() or skipping subsequent shell segments (#3642 F9)."""
+    import ast
+
+    def boom(_src: str) -> ast.AST:
+        raise exc_cls("parser stack overflow")
+
+    monkeypatch.setattr(ast, "parse", boom)
+    # Fallback still catches an embedded dump in the Python snippet
+    code, _ = guard.verdict(
+        {
+            "tool_name": "Bash",
+            "tool_input": {"command": "python3 -c \"subprocess.run(['bash', '-c', 'env'])\""},
+        }
+    )
+    assert code == 2
+    # And a benign Python snippet followed by a secret dump segment still refuses the later segment
+    code, _ = guard.verdict(
+        {
+            "tool_name": "Bash",
+            "tool_input": {"command": "python3 -c 'x = 1' && printenv GITHUB_TOKEN"},
+        }
+    )
+    assert code == 2
+
 
 def test_fifo_non_regular_file_fails_open_promptly(tmp_path: Path) -> None:
     import os

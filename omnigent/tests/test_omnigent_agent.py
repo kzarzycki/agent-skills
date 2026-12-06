@@ -5283,6 +5283,7 @@ def test_a_commonmark_double_backtick_span_passes_but_a_lost_name_still_fails(
         "use ``foo`bar`` here",
         "use ``foo `bar` baz`` here",
         "use `` `foo` bar`` here",
+        "use `` `foo` bar `` here",
         "use ``foo `bar` `` here",
         "a single backtick `` ` `` in double backticks",
         "double backticks quoting triple `` ``` `` here",
@@ -5306,6 +5307,7 @@ def test_commonmark_multi_backtick_inline_code_spans_pass_brief_check(
     "brief, line",
     [
         ("the `` file and `` `a` ``", 1),
+        ("set `` `x` then ``y`` `` here", 1),
         ("``` `` ``` and the `` file", 1),
         ("the `` file and ``` `` ```", 1),
         ("first line\n``` unclosed and the `` file", 2),

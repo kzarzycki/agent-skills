@@ -352,3 +352,18 @@ def test_a_stacked_rebase_dropping_a_leading_commit_folded_into_the_dependency_s
     head = repo("rev-parse", "HEAD")
     proof = approvals.catch_up(pr(repo, head, tip), old)
     assert proof and f"absorbed commit {first_stacked[:7]}" in proof
+
+
+def test_a_replayed_reverted_main_commit_via_rebase_onto_carries_nothing(repo: Repo) -> None:
+    """When a PR branched off main commit M, M is reverted on main, and the PR rebases
+    `--onto main M~1` (replaying M above its revert before the PR's own commits), `_stack_base`
+    must not step below `first` into `main` via `merge-base --all` and `catch_up` returns None (#3623)."""
+    main_commit = moved(repo, "m.txt", "from M\n")
+    old = feature(repo)
+    repo("switch", "-q", "main")
+    repo("revert", "--no-edit", main_commit)
+    tip = repo("rev-parse", "HEAD")
+    repo("switch", "-q", "feature")
+    repo("rebase", "-q", "--onto", "main", f"{main_commit}~1")
+    head = repo("rev-parse", "HEAD")
+    assert approvals.catch_up(pr(repo, head, tip), old) is None

@@ -3007,18 +3007,135 @@ def version(holder: dict[str, Any]) -> str:
     return f"as edited {when}" if edited else f"as written {when}"
 
 
+# Trailing `Before merge` / `After merge` test-file checklist headers and items appended to an approved spec (#3613).
+_SPEC_CHECKLIST_HEAD = re.compile(
+    r"^(?:"
+    r"#{1,6}[ \t]+(?:Before|After)[ \t]+merge[ \t]*:?[ \t]*"
+    r"|\*\*[ \t]*(?:Before|After)[ \t]+merge(?::[ \t]*\*\*|\*\*[ \t]*:)(?:[ \t]*(?:none|\(none\)|n/a|`[^`\n]+`))?[ \t]*"
+    r"|(?:Before|After)[ \t]+merge[ \t]*:(?:[ \t]*(?:none|\(none\)|n/a|`[^`\n]+`))?[ \t]*"
+    r")$",
+    re.IGNORECASE,
+)
+_SPEC_CHECKLIST_BULLET = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]+\S")
+_SPEC_CHECKLIST_NONE = re.compile(r"^[ \t]*(?:none|\(none\)|n/a)[ \t]*$", re.IGNORECASE)
+_SPEC_CHECKLIST_WRAPPER = re.compile(
+    r"^#{1,6}[ \t]+(?:Acceptance(?:[ \t]+criteria)?|Checks|Verification|Proof|Testing)[ \t]*:?[ \t]*$",
+    re.IGNORECASE,
+)
+_FENCE_LINE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
+
+
+def _body_sha(text: str) -> str:
+    return f"sha256 {hashlib.sha256(text.encode()).hexdigest()}"
+
+
+def _is_checklist_body(lines: list[str]) -> bool:
+    """Whether every non-blank line inside a trailing `Before merge` / `After merge` section is a
+    checklist bullet, indented bullet continuation, or `none` placeholder (no prose or headings)."""
+    in_bullet = False
+    for line in lines:
+        if not line.strip():
+            continue
+        if _SPEC_CHECKLIST_BULLET.match(line):
+            in_bullet = True
+            continue
+        if in_bullet and line.startswith(("  ", "\t")):
+            continue
+        if not in_bullet and _SPEC_CHECKLIST_NONE.match(line):
+            continue
+        return False
+    return True
+
+
+def _spec_checklist_prefixes(body: str) -> list[str]:
+    """Prefixes of normalized spec ``body`` formed by stripping one or more trailing
+    ``Before merge`` / ``After merge`` checklist blocks (and an empty enclosing ``## Acceptance``
+    heading left behind). Walking backward preserves approval when checklists are appended after
+    owner sign-off while still voiding approval if owner-approved checklist items or prose above
+    them change (#3613)."""
+    lines = body.split("\n")
+    # Track which lines sit outside fenced code blocks so code examples are never treated as headers.
+    outside_fence: list[bool] = []
+    fence_char = ""
+    fence_len = 0
+    for line in lines:
+        m = _FENCE_LINE.match(line)
+        if not fence_char:
+            if m:
+                fence_char = m.group(1)[0]
+                fence_len = len(m.group(1))
+                outside_fence.append(False)
+            else:
+                outside_fence.append(True)
+        else:
+            outside_fence.append(False)
+            if (
+                m
+                and m.group(1)[0] == fence_char
+                and len(m.group(1)) >= fence_len
+                and not line[m.end() :].strip()
+            ):
+                fence_char = ""
+                fence_len = 0
+
+    end = len(lines)
+    while end > 0 and not lines[end - 1].strip():
+        end -= 1
+
+    prefixes: list[str] = []
+    while end > 0:
+        # Find the nearest checklist header above ``end`` whose trailing lines are all checklist items.
+        cut: int | None = None
+        for idx in range(end - 1, -1, -1):
+            if outside_fence[idx] and _SPEC_CHECKLIST_HEAD.match(lines[idx]):
+                if _is_checklist_body(lines[idx + 1 : end]):
+                    cut = idx
+                break
+        if cut is None:
+            break
+        prefix_end = cut
+        while prefix_end > 0 and not lines[prefix_end - 1].strip():
+            prefix_end -= 1
+        prefix = "\n".join(lines[:prefix_end])
+        if not prefix:
+            break
+        prefixes.append(prefix)
+        end = prefix_end
+
+    if (
+        prefixes
+        and end > 0
+        and outside_fence[end - 1]
+        and _SPEC_CHECKLIST_WRAPPER.match(lines[end - 1])
+    ):
+        wrapper_end = end - 1
+        while wrapper_end > 0 and not lines[wrapper_end - 1].strip():
+            wrapper_end -= 1
+        if wrapper_prefix := "\n".join(lines[:wrapper_end]):
+            prefixes.append(wrapper_prefix)
+
+    return prefixes
+
+
 def texted(holder: dict[str, Any]) -> str:
     """The spec or plan named by its text: `sha256 <digest>` of the body as GitHub stores it, line ends made `\\n`.
     An approval names it, so any change to the text voids it wherever the text is read, GraphQL or REST."""
     body = (holder.get("body") or "").replace("\r\n", "\n")
-    return f"sha256 {hashlib.sha256(body.encode()).hexdigest()}"
+    return _body_sha(body)
 
 
-def versions(holder: dict[str, Any]) -> set[str]:
+def versions(holder: dict[str, Any], point: str = "spec") -> set[str]:
     """The names an approval of this spec or plan may carry: its text's (texted), and, where GraphQL gave its edit
     time, its last edit's (version), which approvals recorded before texts were named carry. REST has no edit time,
-    so an approval of the edit alone is unproven there."""
-    found = {texted(holder)}
+    so an approval of the edit alone is unproven there. For a spec (`point == "spec"`), also the sha256 of prefixes
+    with trailing `Before merge` / `After merge` test-file checklists stripped, so appending checklists preserves an
+    existing approval (#3613)."""
+    body = (holder.get("body") or "").replace("\r\n", "\n")
+    found = {_body_sha(body)}
+    if point == "spec":
+        for prefix in _spec_checklist_prefixes(body):
+            found.add(_body_sha(prefix))
+            found.add(_body_sha(prefix + "\n"))
     if "lastEditedAt" in holder:
         found.add(version(holder))
     return found
@@ -3152,7 +3269,7 @@ def approvals(
     """One line per approval `point` lacks on `node`: an approver's record of this spec or plan (versions), and the
     label. A record of its last edit where the edit time can't be read (REST) says how to renew it. `pull` and `loop`
     are kept for the callers that pass them."""
-    found, held = [], versions(holder)
+    found, held = [], versions(holder, point)
     status = _point_status(node, point, point, held, "owner")
     if status == "withdrawn":
         found.append(f"{where}'s {point} approval was withdrawn: an approver approves it again")
@@ -3225,7 +3342,7 @@ def stale_label(node: dict[str, Any], point: str) -> str | None:
     if (
         holder is None
         or name not in names(node)
-        or current(node, point, point, versions(holder), "owner")
+        or current(node, point, point, versions(holder, point), "owner")
     ):
         return None
     added = [
@@ -3804,9 +3921,9 @@ def _reproduced_finding(unfenced: list[str]) -> bool:
     for line in unfenced:
         if caught := re.fullmatch(r"Caught by:[ \t]*(\S.*?)[ \t]*", line.strip(), re.IGNORECASE):
             sources = {
-                part.strip().strip("`").strip().lower()
+                tokens[0].strip("`").lower()
                 for part in re.split(r"[,/;+]+", caught[1])
-                if part.strip()
+                if (tokens := part.strip().strip("`").split())
             }
             if sources & _REPRO_SOURCES:
                 return True
@@ -4011,12 +4128,47 @@ def owner_gap(same: list[dict[str, str]]) -> list[str] | None:
     return actions or None
 
 
+# Harnesses that host models from more than one family; `kin()` reads the model word instead of the harness (#3618)
+MULTI_FAMILY_HARNESSES = frozenset(
+    {"agy", "antigravity", "antigravity-native", "agy-native", "agy-cloud", "acp:agy-cloud"}
+)
+
+
+def _model_kin(model: str) -> str:
+    """The model family for a model word (`gemini-...` is `gemini`, `claude-...` is `claude`,
+    `codex-...` / `gpt-...` is `codex`), or `unknown` when the word names no known family."""
+    if not model:
+        return "unknown"
+    if model == "gemini" or model.startswith("gemini-"):
+        return "gemini"
+    if (
+        model == "claude"
+        or model.startswith(("claude-", "opus-", "sonnet-", "haiku-"))
+        or model in ("opus", "sonnet", "haiku")
+    ):
+        return "claude"
+    if model in ("codex", "gpt") or model.startswith(("codex-", "gpt-")):
+        return "codex"
+    return "unknown"
+
+
 def kin(family: str) -> str:
-    """A review heading's verifier family: its harness word (`codex/terra-6.1/med` is `codex`), with Claude Code's
-    `cc` read as `claude`, so one verifier's reviews group whatever model or qualifier each names. ponytail: two
-    verifiers of one harness in one pass count as one; key on the model too if a PR ever runs two such."""
-    word = re.match(r"[^/,\s]*", family)[0].lower()  # type: ignore[index]
-    return "claude" if word == "cc" else word
+    """A review heading's verifier family: its harness word (`codex/...` is `codex`), with Claude Code's `cc`
+    read as `claude`, and for multi-family harnesses (such as `agy`) the family of its model word (`agy/gemini-...`
+    is `gemini`, `agy/claude-...` is `claude`, unknown model stays `unknown`), so one family's reviews group
+    whatever harness or model qualifier each names (#3618)."""
+    head = re.match(r"[^,\s]*", family.lstrip())[0].lower()  # type: ignore[index]
+    parts = head.split("/")
+    word = parts[0]
+    if word in MULTI_FAMILY_HARNESSES:
+        return _model_kin(parts[1] if len(parts) > 1 else "")
+    if word in ("cc", "claude", "claude-native", "claude-cloud") or word.startswith("claude-"):
+        return "claude"
+    if word == "gemini" or word.startswith("gemini-"):
+        return "gemini"
+    if word == "codex" or word.startswith("codex-"):
+        return "codex"
+    return word
 
 
 # A PR that only bumps the engineering pack's pin (#1218): the pack's repository and release tags, the pin files apm
@@ -6889,7 +7041,7 @@ def adopting(issues: list[dict[str, Any]], loop: str | None, record: bool) -> li
             if holder is None or name not in names(issue):
                 continue
             value = texted(holder)
-            if current(issue, point, point, versions(holder), "owner"):
+            if current(issue, point, point, versions(holder, point), "owner"):
                 continue  # the record already stands
             added = [
                 event
@@ -11658,7 +11810,7 @@ def approve(
         note for note in notes(issue) if parsed_withdrawn(note["body"], point) is not None
     ]
     if any(
-        found.get("by") == "owner" and found.get(point) not in versions(holder)
+        found.get("by") == "owner" and found.get(point) not in versions(holder, point)
         for _, found in earlier
     ):
         record += CHANGED[point]
@@ -14817,7 +14969,7 @@ def run_local_ci(
     if step is not None:
         command = step["command"]
         # a failed step records nothing, so its url is the detached run's log when there is one, else empty
-        log = run_files(before[0])[0]
+        log = run_files(before[0], ASKED.get())[0]
         gate_event(branch, "failed", str(log) if log.exists() else "")
         nothing = "nothing recorded" if step["legacy"] else f"nothing recorded for `{step['name']}`"
         machine = code == settings(project()[1]).get("machine_exit")
@@ -14996,24 +15148,43 @@ def leads_its_session() -> bool:
     return os.getsid(0) == os.getpid()
 
 
-def run_files(head: str) -> tuple[Path, Path, Path]:
-    """The detached local-ci run's log, pid and exit files on `head`, beside the records: a run is keyed by the commit
-    it was started on, since its tree and env are known only once it runs."""
-    where = local_ci_dir() / head
+def run_key(head: str, steps: tuple[str, ...] = ()) -> str:
+    """State-file stem for a detached local-ci run: `head` for the whole gate, or
+    `<head>-step-<slug>-<hash>` when `--step` selects named steps so one hung step does not block
+    another (#3620). Contains no dots so `Path.with_suffix` appends cleanly."""
+    if not steps:
+        return head
+    ordered = tuple(dict.fromkeys(steps))
+    slug = "-".join(re.sub(r"[^A-Za-z0-9_]+", "_", name).strip("_") or "step" for name in ordered)
+    digest = hashlib.sha256("\0".join(ordered).encode()).hexdigest()[:8]
+    return f"{head}-step-{slug[:40]}-{digest}"
+
+
+def run_files(head: str, steps: tuple[str, ...] = ()) -> tuple[Path, Path, Path]:
+    """The detached local-ci run's log, pid and exit files on `head` (and `steps` when `--step` is given),
+    beside the records: a run is keyed by the commit (and named steps) it was started on, since its tree
+    and env are known only once it runs."""
+    where = local_ci_dir() / run_key(head, steps)
     return where.with_suffix(".log"), where.with_suffix(".pid"), where.with_suffix(".exit")
 
 
 def since(pid: int) -> str | None:
     """When process `pid` started, as ps prints it in the C locale (so the write and every check read the same
-    text), or None for no such process."""
+    text), or None for no such process or a zombie (STAT starting with Z, #3620)."""
     shown = subprocess.run(
-        ["ps", "-o", "lstart=", "-p", str(pid)],
+        ["ps", "-o", "stat=,lstart=", "-p", str(pid)],
         capture_output=True,
         text=True,
         check=False,
         env={**os.environ, "LC_ALL": "C"},
     )
-    return shown.stdout.strip() or None
+    line = shown.stdout.strip()
+    if not line:
+        return None
+    parts = line.split(None, 1)
+    if len(parts) < 2 or parts[0].startswith("Z"):
+        return None
+    return parts[1].strip() or None
 
 
 def lives(run: dict[str, Any]) -> bool:
@@ -15035,14 +15206,17 @@ def going(started: str, exit_file: Path) -> dict[str, Any] | None:
 def detach(argv: list[str]) -> int:
     """Run `local-ci` again in a session of its own, stdin from /dev/null and output to the log, and follow the log,
     exiting with its exit code, so a caller killed with its process group leaves the check to finish and record. A run
-    already going on the head is followed instead; one started with other arguments is followed to its end, then this
-    one starts."""
+    already going on the head (and named `--step`s, #3620) is followed instead, printing its arguments, pid and how to
+    stop its process group; one started with other arguments is followed to its end, then this one starts."""
     head = git("rev-parse", "HEAD").strip()
-    log, pid, exit_file = run_files(head)
+    steps = ASKED.get()
+    key = run_key(head, steps)
+    log, pid, exit_file = run_files(key)
     log.parent.mkdir(parents=True, exist_ok=True)
     # `waiting` before the run starts or any slow step, so a reader that waits once this returns never takes the previous
-    # head's end for this one's; a pass reused on this head writes `ok` over it at once
-    gate_event(gate_branch(), "waiting")
+    # head's end for this one's; a pass reused on this head writes `ok` over it at once. Named-step runs write no gate event.
+    if not steps:
+        gate_event(gate_branch(), "waiting")
     while True:
         with open(pid, "a+") as claim:
             fcntl.flock(claim, fcntl.LOCK_EX)  # two callers at once start one run
@@ -15050,7 +15224,7 @@ def detach(argv: list[str]) -> int:
             run, started = None, going(claim.read(), exit_file)
             if started is None:
                 exit_file.unlink(missing_ok=True)
-                ended_file(head).unlink(missing_ok=True)
+                ended_file(key).unlink(missing_ok=True)
                 with open(log, "wb") as out, open(os.devnull) as nothing:
                     run = subprocess.Popen(
                         [sys.executable, os.path.abspath(__file__), *argv],
@@ -15058,13 +15232,22 @@ def detach(argv: list[str]) -> int:
                         stdout=out,
                         stderr=subprocess.STDOUT,
                         start_new_session=True,
-                        env={**os.environ, DETACHED: head},
+                        env={**os.environ, DETACHED: key},
                     )
                 started = {"pid": run.pid, "since": since(run.pid), "argv": argv}
                 claim.truncate(0)
                 claim.write(json.dumps(started))
+        if run is None and started is not None:
+            old_args = shlex.join(started.get("argv") or [])
+            old_pid = started["pid"]
+            verb = "waiting behind" if started.get("argv") != argv else "following"
+            print(
+                f"local-ci: {verb} running `approvals.py {old_args}` (pid {old_pid}); "
+                f"to stop its whole process group: `kill -- -{old_pid}`",
+                flush=True,
+            )
         code = follow(log, exit_file, started, run)
-        if not ended_file(head).exists():
+        if not steps and not ended_file(key).exists():
             # the run wrote no end event (a refusal before the gate, `--record` on a changed tree, a child killed or
             # crashed): end it here, so a `wait` reports the end and `waiting` does not go silent. A step left for a
             # host writes `left` and keeps its `waiting` on purpose (run_local_ci).
@@ -15095,14 +15278,14 @@ def follow(
         return 1
 
 
-def ended_file(head: str) -> Path:
+def ended_file(head: str, steps: tuple[str, ...] = ()) -> Path:
     """Where the detached run on `head` records the end event it wrote (ENDED), beside its exit code."""
-    return run_files(head)[2].with_suffix(".event")
+    return run_files(head, steps)[2].with_suffix(".event")
 
 
-def ran_command_file(head: str) -> Path:
+def ran_command_file(head: str, steps: tuple[str, ...] = ()) -> Path:
     """Where the detached run on `head` records the gate command it ran, beside its exit code."""
-    return run_files(head)[2].with_suffix(".command")
+    return run_files(head, steps)[2].with_suffix(".command")
 
 
 def finished(head: str, code: int, command: str | None = None) -> None:
@@ -15321,12 +15504,14 @@ def gate_record(head: str, words: list[str]) -> int:
     return 1 if missing else 0
 
 
-def local_ci_status(head: str) -> int:
-    """Say whether the detached local-ci run on `head` is running (exit 3), passed (0) or failed (1), with its log;
-    passed only when a pass on `head`'s tree under this environment is recorded: with `gate_steps`, of each step the
-    run had to pass (ran_command_file), here or, for a step it reused, on origin (record_ref)."""
+def local_ci_status(head: str, steps: tuple[str, ...] = ()) -> int:
+    """Say whether the detached local-ci run on `head` (and optional `steps`) is running (exit 3), passed (0) or
+    failed (1), with its log; passed only when a pass on `head`'s tree under this environment is recorded: with
+    `gate_steps`, of each step the run had to pass (ran_command_file), here or, for a step it reused, on origin
+    (record_ref)."""
     head = git("rev-parse", "--verify", f"{head}^{{commit}}").strip()
-    log, pid, exit_file = run_files(head)
+    key = run_key(head, steps)
+    log, pid, exit_file = run_files(key)
     try:
         code = int(exit_file.read_text())
     except (OSError, ValueError):
@@ -15334,7 +15519,7 @@ def local_ci_status(head: str) -> int:
     plain = [step["command"] for step in gate_plan() if here(step)]
     try:
         # what the run ran, one command per line, else the plain gate
-        commands = ran_command_file(head).read_text().strip().splitlines() or plain
+        commands = ran_command_file(key).read_text().strip().splitlines() or plain
     except OSError:
         commands = plain
     command, held = "; ".join(commands), str(tree_of(head))
@@ -15364,7 +15549,9 @@ def local_ci_status(head: str) -> int:
         return 0 if code == 0 else 1
     started = going(pid.read_text() if pid.exists() else "", exit_file)
     if started:
-        print(f"running on {head} (pid {started['pid']}): log {log}")
+        print(
+            f"running on {head} (pid {started['pid']}, stop with `kill -- -{started['pid']}`): log {log}"
+        )
         return 3
     if log.exists():
         print(f"ended without an exit code on {head}: log {log}")
@@ -16917,7 +17104,7 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         if args.status is not None:
             if args.pr is not None or args.record:
                 raise Refused("local-ci --status takes a head alone")
-            return local_ci_status(args.status)
+            return local_ci_status(args.status, tuple(dict.fromkeys(args.step or ())))
         if args.run and args.pr is None:
             raise Refused("local-ci --run goes with a PR: --record already runs the gate")
         if (args.pr is None) != args.record:

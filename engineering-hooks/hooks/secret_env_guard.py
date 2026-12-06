@@ -97,11 +97,11 @@ _FALLBACK_SUBPROC_SHELL = re.compile(
     rf"\b(?:run|Popen|call|check_call|check_output)\s*\(\s*(?P<cmd>{_QSTR})[^)]{{0,500}}\bshell\s*=\s*True\b"
 )
 _FALLBACK_SHELL_LIST = re.compile(
-    rf"[\[(]\s*(?P<sh>{_QSTR})\s*,\s*(?:{_QSTR}\s*,\s*){{0,4}}(?P<flag>{_QSTR})\s*,\s*(?P<cmd>{_QSTR})"
+    rf"[\[(]\s*(?P<sh>{_QSTR})\s*,\s*(?:{_QSTR}\s*,\s*){{0,32}}(?P<flag>{_QSTR})\s*,\s*(?P<cmd>{_QSTR})"
 )
 _FALLBACK_SPAWN_SHELL = re.compile(
     rf"\b(?:spawn\w*|execFile\w*|system)\s*\(\s*(?P<sh>{_QSTR})\s*,\s*(?:\[\s*)?"
-    rf"(?:{_QSTR}\s*,\s*){{0,4}}(?P<flag>{_QSTR})\s*,\s*(?P<cmd>{_QSTR})"
+    rf"(?:{_QSTR}\s*,\s*){{0,32}}(?P<flag>{_QSTR})\s*,\s*(?P<cmd>{_QSTR})"
 )
 _FALLBACK_SPAWN_DIRECT = re.compile(
     rf"\b(?:spawn\w*|execFile\w*)\s*\(\s*(?P<prog>{_QSTR})(?:\s*,\s*\[(?P<args>[^\]]{{0,500}})\])?"
@@ -360,7 +360,7 @@ def _python_embedded_commands(code: str) -> list[str] | None:
     valid Python (so the caller falls back to regex extraction for other languages)."""
     try:
         tree = ast.parse(textwrap.dedent(code))
-    except (SyntaxError, ValueError):
+    except (SyntaxError, ValueError, MemoryError, RecursionError):
         return None
     bindings: dict[str, object] = {}
     for _ in range(2):
