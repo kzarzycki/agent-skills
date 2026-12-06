@@ -4079,12 +4079,47 @@ def owner_gap(same: list[dict[str, str]]) -> list[str] | None:
     return actions or None
 
 
+# Harnesses that host models from more than one family; `kin()` reads the model word instead of the harness (#3618)
+MULTI_FAMILY_HARNESSES = frozenset(
+    {"agy", "antigravity", "antigravity-native", "agy-native", "agy-cloud", "acp:agy-cloud"}
+)
+
+
+def _model_kin(model: str) -> str:
+    """The model family for a model word (`gemini-...` is `gemini`, `claude-...` is `claude`,
+    `codex-...` / `gpt-...` is `codex`), or `unknown` when the word names no known family."""
+    if not model:
+        return "unknown"
+    if model == "gemini" or model.startswith("gemini-"):
+        return "gemini"
+    if (
+        model == "claude"
+        or model.startswith(("claude-", "opus-", "sonnet-", "haiku-"))
+        or model in ("opus", "sonnet", "haiku")
+    ):
+        return "claude"
+    if model in ("codex", "gpt") or model.startswith(("codex-", "gpt-")):
+        return "codex"
+    return "unknown"
+
+
 def kin(family: str) -> str:
-    """A review heading's verifier family: its harness word (`codex/terra-6.1/med` is `codex`), with Claude Code's
-    `cc` read as `claude`, so one verifier's reviews group whatever model or qualifier each names. ponytail: two
-    verifiers of one harness in one pass count as one; key on the model too if a PR ever runs two such."""
-    word = re.match(r"[^/,\s]*", family)[0].lower()  # type: ignore[index]
-    return "claude" if word == "cc" else word
+    """A review heading's verifier family: its harness word (`codex/...` is `codex`), with Claude Code's `cc`
+    read as `claude`, and for multi-family harnesses (such as `agy`) the family of its model word (`agy/gemini-...`
+    is `gemini`, `agy/claude-...` is `claude`, unknown model stays `unknown`), so one family's reviews group
+    whatever harness or model qualifier each names (#3618)."""
+    head = re.match(r"[^,\s]*", family.lstrip())[0].lower()  # type: ignore[index]
+    parts = head.split("/")
+    word = parts[0]
+    if word in MULTI_FAMILY_HARNESSES:
+        return _model_kin(parts[1] if len(parts) > 1 else "")
+    if word in ("cc", "claude", "claude-native", "claude-cloud") or word.startswith("claude-"):
+        return "claude"
+    if word == "gemini" or word.startswith("gemini-"):
+        return "gemini"
+    if word == "codex" or word.startswith("codex-"):
+        return "codex"
+    return word
 
 
 # A PR that only bumps the engineering pack's pin (#1218): the pack's repository and release tags, the pin files apm
