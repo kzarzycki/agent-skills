@@ -1,0 +1,100 @@
+id: dotagents-248
+repo: kzarzycki/dotagents
+size: M
+issue:
+  number: 248
+  title: Refuse Swift calls nested below the command line on hosts that forbid them
+  body: '> 🤖 AI
+
+
+    ## Why
+
+
+    The host-command hook (`home/.claude/hooks/omnigent-only.py`) checks only the command an agent types. A Python test or
+    an `e2e.sh` that shells out to `swift build` or `swift test` runs Swift on a host whose `~/.agents/host-commands` forbids
+    it, and nothing stops it. That happened recently: a nested Swift build took a shared Linux host to a load of 138, and
+    ssh to it timed out.
+
+
+    ## What
+
+
+    On a host whose `~/.agents/host-commands` lists a `swift` rule, agent sessions get `swift`, `swift-build` and `swift-test`
+    shims first on `PATH`, installed by dotagents next to the hook. Each shim:
+
+
+    - refuses unless `SWIFT_ON_HOST_ALLOWED=1` is set and the 1-minute load is under 10, because the one allowed case (an
+    Android APK build for an emulator proof) is fine only on an idle host;
+
+    - names the rule it enforces and the hosts where Swift runs, read from the host''s own files, so the public repo carries
+    no host names;
+
+    - otherwise runs the real binary it shadows, found further down `PATH`.
+
+
+    A CI runner on the host is exempt, because it runs under its own environment and never gets the agent `PATH`.
+
+
+    ## Acceptance
+
+
+    - [ ] On a host with a `swift` rule, a script that calls `swift build` from inside a Python subprocess is refused with
+    the rule''s message and a non-zero exit code.
+
+    - [ ] The same call succeeds with `SWIFT_ON_HOST_ALLOWED=1` while the 1-minute load is under 10, and is refused when the
+    load is 10 or more.
+
+    - [ ] On a host with no `swift` rule, the shims aren''t installed and `swift` resolves to the real binary.
+
+    - [ ] A test covers the nested call; `mise run check` passes.
+
+    '
+fix_pr: 250
+base: 23a6ed4d770f0d7510add1b9870c74da14b2b6df
+fix_merge: 7ed498a829d140d6c9b5730ff73d2f1c88dd5a46
+hidden:
+  files:
+  - tests/test_swift_shims.py
+  command: uv run --no-project --with pytest pytest -q -p no:cacheprovider tests/test_swift_shims.py
+regression: uv run --no-project --with pytest pytest -q -p no:cacheprovider tests
+known_findings:
+- '**Verifier (codex), pass 1 · F1** (major): P1 Use the system load for the installed shim''s allow decision
+
+
+  The installed shim can take its load measurement from an environment-selected fixture. A controlled probe held the system
+  reading at 138.2 and confirmed that the fixture reading of 9.99 was used without consulting the system. The allow decision
+  therefore fails the acceptance criterion that the host''s actual 1-minute load be under 10. Keep the fixture in the test
+  harness and use the system reading in the installed shim.
+
+  Breaks: AGENTS.md (working rules, input validation at trust boundaries'
+- '**Verifier (codex), pass 1 · F3** (major): P1 Test that the refusal includes the configured Swift hosts
+
+
+  I replaced the configured host list in the diagnostic with static text. All 11 targeted tests still passed. A separate sandbox
+  probe confirmed the original prints the configured host, so the missing assertion leaves a required behavior unprotected.
+  Add a fixture with a synthetic host and assert the refusal names it.
+
+  Breaks: AGENTS.md (working rules, non-trivial logic leaves a runnable check), Spec #248 (host names come from host configuration)'
+- '> 🤖 AI Triaged as non-blocking minor finding from pass 2 on 28d9f37 (0 blocker, 0 major, 1 minor, SATISFIED: yes, Risk:
+  low); resolving to land.'
+- '> 🤖 AI
+
+
+  Triaged as a non-blocking minor finding under the satisfied pass-3 verdict on head 28d9f37dc93dd1296ad47410970e71e1d9330c7b
+  (SATISFIED: yes, 0 blocker, 0 major, 1 minor); resolving to proceed with landing.'
+private_terms: []
+pin_fixups:
+# the project's own test pins its manifest's form: one engineering line and a ^X.Y.Z ref; the eval pins every
+# package of the pack at a literal tag, as a person pinning a pre-release by hand would
+- file: tests/test_project_agent_layer.py
+  old: 'text.count("git: kzarzycki/agent-skills/engineering") == 1'
+  new: 'text.count("git: kzarzycki/agent-skills/engineering\n") == 1'
+- file: tests/test_project_agent_layer.py
+  old: 'r"^\s*ref: \^\d+\.\d+\.\d+$"'
+  new: 'r"^\s*ref: (\^\d+\.\d+\.\d+|engineering-v\S+)$"'
+scoring:
+  full_suite: []
+validated:
+  fix_exit: 0
+  base_exit: 1
+  usable: true
