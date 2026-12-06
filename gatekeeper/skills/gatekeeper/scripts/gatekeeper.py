@@ -8766,7 +8766,8 @@ def base_drift(base: str, rules: bool = True) -> list[str]:
     """The running gatekeeper.py and github_adapter.py and the three policy files (tracker, loop.md, gatekeeper.md) whose text here differs from
     `origin/<base>`'s, as repo paths, since a PR's own edit of the code or rules that judge it must not judge it. Reads
     the ref as fetched (a land has just fetched it); a script inside the checkout that the base lacks (a PR adds or moves it) differs; only one
-    installed outside the checkout, or a ref that is missing, has nothing to compare and counts as equal. A policy file
+    installed outside the checkout, one the base lacks and the checkout ignores (a consumer repo's gitignored
+    `.agents/skills` install, which no PR can carry), or a ref that is missing, has nothing to compare and counts as equal. A policy file
     is compared as this run reads it (policy_bytes): with no working tree, origin's default branch's, so a land into
     the default branch finds no drift by construction, and one into another base still compares with that base's.
     Without `rules`, the code alone: for a caller that reads every policy file from the base (project()) and writes
@@ -8783,9 +8784,20 @@ def base_drift(base: str, rules: bool = True) -> list[str]:
     # the gatekeeper and its GitHub adapter, the code that judges
     for running_file in reversed(dict.fromkeys((*RUNNING, github.__file__ or ""))):
         try:
-            paths.insert(0, Path(running_file).resolve().relative_to(root.resolve()))
+            path = Path(running_file).resolve().relative_to(root.resolve())
         except ValueError:
-            pass
+            continue
+        # `check-ignore` names no tracked file, so a copy a PR commits is still compared
+        if (
+            shown_at(root, ref, path) is None
+            and not subprocess.run(
+                ["git", "-C", str(root), "check-ignore", "-q", path.as_posix()],
+                capture_output=True,
+                check=False,
+            ).returncode
+        ):
+            continue
+        paths.insert(0, path)
     differ = []
     for path in [*paths, *((TRACKER, LOOP, POLICY) if rules else ())]:
         theirs = shown_at(root, ref, path)
