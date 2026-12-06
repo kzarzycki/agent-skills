@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.60 - 2026-12-06
+
+- `gatekeeper`: preserve existing spec approvals when trailing `Before merge:` / `After merge:` test-file checklists are appended to an approved spec, while still invalidating approval on prose edits, non-checklist additions, or edits to owner-approved checklist items (#3613).
+- `gatekeeper.py`: resolve `kin()` from the model word for multi-family harnesses such as `agy` (`agy/gemini-...` -> `gemini`, `agy/claude-...` -> `claude`, unknown or missing model -> `unknown`), so independent-family checks and route mapping treat agy-hosted models by their actual family (#3618).
+
 ## 0.36.59 - 2026-12-05
 
 - No changes in this package; bumped in lockstep.
