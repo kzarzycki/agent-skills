@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.61 - 2026-12-06
+
+- `gatekeeper.py`: support `--withdraw` on `approve spec` and `approve plan`, posting a `Withdrawn: <point>` record that supersedes earlier approvals (and closed spec-only findings), removing `approved:<point>`, and restoring `needs-owner` (#3639).
+
 ## 0.36.60 - 2026-12-06
 
 - `gatekeeper`: preserve existing spec approvals when trailing `Before merge:` / `After merge:` test-file checklists are appended to an approved spec, while still invalidating approval on prose edits, non-checklist additions, or edits to owner-approved checklist items (#3613).
