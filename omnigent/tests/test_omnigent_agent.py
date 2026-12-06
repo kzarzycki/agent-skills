@@ -16504,3 +16504,32 @@ def test_a_deadline_has_no_kin_line_without_kin_or_when_they_are_unread(
     lines = stuck_issue_wait(tmp_path, monkeypatch, kin)
     assert lines, "no deadline raised"
     assert not [x for x in lines[0].splitlines() if x.startswith("kin: ")]
+
+
+def test_a_start_no_registry_follows_subscribes_a_starter_that_is_not_the_child_s_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Omnigent tells a sub-agent's parent, the runner's primary session, of its turn ends. A start
+    from another session (a child, a terminal pane) with no registry left its report reaching no one."""
+    og = FakeOmnigent()
+    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
+    monkeypatch.chdir(tmp_path)
+    for name in (
+        "OMNIGENT_SUPERVISE_REGISTRY",
+        "OMNIGENT_TERMINAL_LAUNCH_SESSION_ID",
+        "LOOP_NOTIFY",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("OMNIGENT_RUNNER_PRIMARY_SESSION_ID", "chief")
+    monkeypatch.setenv("OMNIGENT_SESSION_ID", "worker")
+    (tmp_path / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
+    argv = ["start", "claude", "t", "b.md", "r.md", "--confirm-seconds", "0"]
+    assert omnigent_agent.main(argv) == 0
+    assert og.subscriptions == [("worker", "s0")]
+    # with a registry its supervisor follows the child, as before
+    assert omnigent_agent.main([*argv[:2], "u", *argv[3:], "--registry", "s.registry"]) == 0
+    assert og.subscriptions == [("worker", "s0")]
+    # from the primary session itself: Omnigent tells it already, as the child's parent
+    monkeypatch.delenv("OMNIGENT_SESSION_ID")
+    assert omnigent_agent.main([*argv[:2], "v", *argv[3:]]) == 0
+    assert og.subscriptions == [("worker", "s0")]
