@@ -14,6 +14,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 from collections.abc import Callable
@@ -10496,7 +10497,7 @@ def _agent_server(monkeypatch: pytest.MonkeyPatch, pages: dict[str, object]) -> 
     """``Omnigent.call`` answering from ``pages`` by path; the calls it saw are returned."""
     calls: list[tuple] = []
 
-    def call(self, method: str, path: str, body: dict | None = None) -> object:
+    def call(self, method: str, path: str, body: dict | None = None, **_: object) -> object:
         path = path.removesuffix(omnigent_agent.SLIM)
         calls.append((method, path, body))
         return pages[path]
@@ -10578,8 +10579,23 @@ def test_an_unknown_agent_fails_naming_it_before_any_session_is_created(
     assert all(path != "/v1/sessions" for _, path, _ in calls)
 
 
+def _bundle(permission_mode: str | None) -> bytes:
+    """An agent's download: a .tar.gz holding config.yaml, declaring ``permission_mode`` when given."""
+    mode = f"    permission_mode: {permission_mode}\n" if permission_mode else ""
+    text = f"name: claude-cloud\nexecutor:\n  config:\n    cwd: /w\n{mode}".encode()
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w:gz") as tar:
+        info = tarfile.TarInfo("claude-cloud/config.yaml")
+        info.size = len(text)
+        tar.addfile(info, io.BytesIO(text))
+    return out.getvalue()
+
+
 def _copies(
-    config_b: dict, listed: tuple[str, str] = ("c1", "c2"), record_b: dict | None = None
+    config_b: dict,
+    listed: tuple[str, str] = ("c1", "c2"),
+    record_b: dict | None = None,
+    mode_b: str | None = None,
 ) -> dict[str, object]:
     """Pages for user agents c1 (older) and c2 (newer), both called claude-cloud, listed in
     ``listed`` order, c2's config and record carrying ``config_b`` and ``record_b`` on top of
@@ -10596,6 +10612,8 @@ def _copies(
         "/v1/agents?scope=user": {"data": [first, second, {"name": "solo", "id": "c3"}]},
         "/v1/agents/c1/config": {"id": "c1", "version": 1, **config},
         "/v1/agents/c2/config": {"id": "c2", "version": 2, **config, **config_b},
+        "/v1/agents/c1/download": _bundle(None),
+        "/v1/agents/c2/download": _bundle(mode_b),
         "/v1/projects": {"data": []},
         "/v1/sessions": {"id": "s1"},
     }
@@ -10644,9 +10662,27 @@ def test_a_name_held_by_agents_that_differ_is_refused_with_their_ids(
         ({}, {"mcp_servers_editable": False}),  # a server flag, not bookkeeping
     ):
         calls = _agent_server(monkeypatch, _copies(config_b, record_b=record_b))
-        with pytest.raises(omnigent_agent.Fail, match="agents c1, c2 are all called claude-cloud"):
+        with pytest.raises(
+            omnigent_agent.Fail, match=r"agents c1 \(.*\), c2 \(.*\) are all called"
+        ):
             omnigent_agent.Omnigent().create("claude-cloud", "t")
         assert all(path != "/v1/sessions" for _, path, _ in calls)
+
+
+def test_copies_that_differ_only_in_permission_mode_are_refused_naming_each_one_s(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _agent_server(monkeypatch, _copies({}, mode_b="bypassPermissions"))
+    with pytest.raises(omnigent_agent.Fail) as refused:
+        omnigent_agent.Omnigent().create("claude-cloud", "t", permission_mode="bypassPermissions")
+    assert str(refused.value) == (
+        "agents c1 (version ?, permission mode none), c2 (version ?, permission mode"
+        " bypassPermissions) are all called claude-cloud: give the agent's id"
+    )
+    assert all(path != "/v1/sessions" for _, path, _ in calls)
+    calls = _agent_server(monkeypatch, _copies({}, mode_b=None))  # same mode: still the newest
+    omnigent_agent.Omnigent().create("claude-cloud", "t")
+    assert calls[-1][2]["agent_id"] == "c2"
 
 
 def test_an_alias_takes_the_server_s_native_agent_and_other_shared_names_are_refused(
