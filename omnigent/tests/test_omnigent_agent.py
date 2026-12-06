@@ -1469,7 +1469,9 @@ def test_wait_for_takes_an_exit_line_only_from_the_run_its_pid_names(
         argv[4] = str(run.pid)  # a bare pid restarted at once: no time slack lets the old line in
         assert omnigent_agent.main(argv) == 6
         assert capsys.readouterr().out == "still running\n"
-        log.write_text(f"run {run.pid}\n3 passed\nexit 0\n")  # this run's own line counts
+        log.write_text(
+            f"run {run.pid}\n3 passed\nloop-exit {run.pid} 0\n"
+        )  # this run's own line counts
         assert omnigent_agent.main(argv) == 0
         assert capsys.readouterr().out == "exit 0\n3 passed\n"
         log.write_text("run 1\nprevious run passed\nexit 0\n")
@@ -1627,7 +1629,7 @@ def test_a_detached_gate_tells_the_session_that_started_it_once(tmp_path: Path) 
     # verifier.md's detached recipe with its notify step
     wrapper = (
         f'echo $$ > {pid}; echo "run $$" > {log}; sh -c "echo 4 passed; exit 3" >> {log} 2>&1;'
-        f' echo "exit $?" >> {log}; {sys.executable} {script} wait-for --log {log} --pid $$ --notify'
+        f' printf "\\nloop-exit $$ $?\\n" >> {log}; {sys.executable} {script} wait-for --log {log} --pid $$ --notify'
     )
     env = {**os.environ, "LOOP_NOTIFY": f"{tell} session-1"}
     subprocess.run(["sh", "-c", wrapper], env=env, check=False, capture_output=True, timeout=30)
@@ -12199,9 +12201,10 @@ def test_the_role_files_detach_runs_here_and_records_its_exit_code(tmp_path: Pat
     assert json.loads(record.read_text())["status"] == "running"
     release.touch()
     deadline = time.monotonic() + 10
-    while not (log.is_file() and "exit 3\n" in log.read_text()) and time.monotonic() < deadline:
+    ended = f"loop-exit {int(pid.read_text())} 3\n"
+    while not (log.is_file() and ended in log.read_text()) and time.monotonic() < deadline:
         time.sleep(0.1)
-    assert "exit 3\n" in log.read_text()
+    assert ended in log.read_text()
     assert json.loads(record.read_text())["exit_code"] == 3
     assert int(pid.read_text()) != os.getpid()
 
