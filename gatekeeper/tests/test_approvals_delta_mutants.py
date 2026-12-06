@@ -261,3 +261,125 @@ def test_an_unclosed_fence_hides_no_mutant_line_from_check_mutants(tmp_path: Pat
         )
     assert approvals.mutants_listed(["Mutants: a\n```\nMutants: b"]) == ["a", "b"]
     assert approvals.mutants_listed(["```\nMutants: a\n```\nMutants: b"]) == ["b"]
+
+
+@pytest.mark.parametrize(
+    "caught_by",
+    [
+        "repro",
+        "REPRO",
+        "`repro`",
+        "test",
+        "acceptance",
+        "proof",
+        "repro, mutation",
+        "repro; mutation",
+        "mutation + test",
+        "mutation / acceptance",
+        "repro tmp/loop/r.sh",
+        "mutation, repro tmp/loop/r.sh",
+    ],
+)
+@pytest.mark.parametrize("severity", ["major", "blocker"])
+def test_a_reproduced_finding_with_an_unlisted_mutant_is_allowed_on_a_delta_pass(
+    tmp_path: Path, caught_by: str, severity: str
+) -> None:
+    """Real bugs proved by a failing test or reproduction are allowed as major/blocker even when
+    the finding also names a new mutant not listed on the previous pass (#3616)."""
+    prior, report = tmp_path / "prior.md", tmp_path / "report.md"
+    prior.write_text(PRIOR)
+    finding_md = (
+        f"### F1 ({severity}) app.py:3: real functional bug\n\n"
+        f"Reproduced on a failing test.\nCaught by: {caught_by}\n"
+        "Mutant: rename the helper\nBreaks: Acceptance line 1\nOrigin: new\n"
+    )
+    verdict_counts = (
+        "1 blocker, 0 major, 0 minor" if severity == "blocker" else "0 blocker, 1 major, 0 minor"
+    )
+    report.write_text(delta(finding_md, verdict_counts))
+    assert approvals.main(["report", str(report), "--prior", str(prior)]) == 0
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "",
+        "Caught by: mutation\n",
+        "Caught by: review\n",
+        "Caught by: mutation (no repro)\n",
+        "```\nCaught by: repro\n```\n",
+        "~~~\nCaught by: acceptance\n~~~\n",
+    ],
+)
+def test_an_unreproduced_finding_with_an_unlisted_mutant_is_still_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], extra: str
+) -> None:
+    """Mutation-only, review-only, parenthetical prose, fenced, or unsourced findings with an
+    unlisted Mutant: line are still refused as 'a new survivor is a minor' (#3616)."""
+    prior, report = tmp_path / "prior.md", tmp_path / "report.md"
+    prior.write_text(PRIOR)
+    finding_md = (
+        "### F1 (major) app.py:3: surviving mutant\n\n"
+        f"It survives.\n{extra}Mutant: rename the helper\nBreaks: Acceptance line 1\nOrigin: new\n"
+    )
+    report.write_text(delta(finding_md, "0 blocker, 1 major, 0 minor"))
+    assert approvals.main(["report", str(report), "--prior", str(prior)]) == 1
+    assert "a new survivor is a minor" in capsys.readouterr().out
+
+
+def test_verdict_allows_a_reproduced_major_with_unlisted_mutant_but_still_refuses_a_sibling_survivor(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Exemption is per-finding: a reproduced F1 passes `approvals.py verdict`, while an
+    un-reproduced F2 in the same report is still refused (#3616)."""
+    pr = pull(
+        body="Closes #12.\nSpec deviations: none\n",
+        reviews=(verdict_on("c" * 40, heading="Verifier (codex), pass 2"),),
+    )
+    pr["reviewThreads"] = {
+        "totalCount": 1,
+        "nodes": [
+            {
+                "isResolved": False,
+                "comments": {"nodes": [finding(2, "F1", "a gap", "Mutants: drop the guard\n")]},
+            }
+        ],
+    }
+    posted: list[Any] = []
+    monkeypatch.setattr(approvals, "pull_request", lambda _n: pr)
+    monkeypatch.setattr(approvals, "diff_lines", lambda _base, _head: {"app.py": [3]})
+    monkeypatch.setattr(approvals, "post_review", lambda n, review: posted.append(review))
+    monkeypatch.setattr(approvals, "hand_over", lambda _n: None)
+
+    reproduced_f1 = (
+        "### F1 (major) app.py:3: real bug\n\n"
+        "Fails repro.\nCaught by: repro\nMutant: brand new mutant\n"
+        "Breaks: Acceptance line 1\nOrigin: new\n"
+    )
+    survivor_f2 = (
+        "### F2 (major) app.py:3: un-reproduced survivor\n\n"
+        "Survives.\nCaught by: mutation\nMutant: another unlisted mutant\n"
+        "Breaks: Acceptance line 1\nOrigin: new\n"
+    )
+    report = tmp_path / "report.md"
+    report.write_text(delta(reproduced_f1, "0 blocker, 1 major, 0 minor"))
+    assert approvals.main(["verdict", "7", str(report)]) == 0 and len(posted) == 1
+
+    posted.clear()
+    report.write_text(delta(f"{reproduced_f1}\n{survivor_f2}", "0 blocker, 2 major, 0 minor"))
+    assert approvals.main(["verdict", "7", str(report)]) == 1
+    out = capsys.readouterr().out
+    assert "F2 names the mutant `another unlisted mutant`" in out and not posted
+
+
+def test_lowercase_caught_by_prefix_is_recognized_on_delta_pass(tmp_path: Path) -> None:
+    """Lowercase `caught by:` prefix is accepted by `_reproduced_finding` (#3627)."""
+    prior, report = tmp_path / "prior.md", tmp_path / "report.md"
+    prior.write_text(PRIOR)
+    finding_md = (
+        "### F1 (major) app.py:3: real functional bug\n\n"
+        "Reproduced.\ncaught by: repro tmp/loop/r.sh\n"
+        "Mutant: rename the helper\nBreaks: Acceptance line 1\nOrigin: new\n"
+    )
+    report.write_text(delta(finding_md, "0 blocker, 1 major, 0 minor"))
+    assert approvals.main(["report", str(report), "--prior", str(prior)]) == 0

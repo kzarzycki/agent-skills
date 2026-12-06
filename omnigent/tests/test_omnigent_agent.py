@@ -5253,6 +5253,52 @@ def test_a_commonmark_double_backtick_span_passes_but_a_lost_name_still_fails(
         omnigent_agent.start(og, "claude", "t", lost, tmp_path / "r.md", None, 0)
 
 
+@pytest.mark.parametrize(
+    "brief",
+    [
+        "use ``foo`bar`` here",
+        "use ``foo `bar` baz`` here",
+        "use `` `foo` bar`` here",
+        "use `` `foo` bar `` here",
+        "use ``foo `bar` `` here",
+        "a single backtick `` ` `` in double backticks",
+        "double backticks quoting triple `` ``` `` here",
+        "two double-backtick spans quoting triple `` ``` `` and `` ``` `` here",
+        "single-backtick span quoting double `foo `` bar` here",
+        "tight double-backtick literal ``foo bar`` here",
+        "triple backticks quoting double ``` `` ``` here",
+        "triple backticks quoting prose ``` foo `` bar ``` here",
+        "quad backticks quoting triple and double ```` ``` `` ``` ```` here",
+        "`a` and ``` `` ``` and ``foo `bar` baz``",
+    ],
+)
+def test_commonmark_multi_backtick_inline_code_spans_pass_brief_check(
+    tmp_path: Path, brief: str
+) -> None:
+    og = FakeOmnigent()
+    omnigent_agent.start(og, "claude", "t", brief, tmp_path / "r.md", None, 0)
+
+
+@pytest.mark.parametrize(
+    "brief, line",
+    [
+        ("the `` file and `` `a` ``", 1),
+        ("set `` `x` then ``y`` `` here", 1),
+        ("``` `` ``` and the `` file", 1),
+        ("the `` file and ``` `` ```", 1),
+        ("first line\n``` unclosed and the `` file", 2),
+        ("line 1\nline 2\n```` ```` and the `` file", 3),
+        ("line 1\nthe `` file\nand `` helper", 2),
+    ],
+)
+def test_real_empty_spans_next_to_or_outside_commonmark_spans_still_fail_with_exact_line(
+    tmp_path: Path, brief: str, line: int
+) -> None:
+    og = FakeOmnigent()
+    with pytest.raises(omnigent_agent.Fail, match=f"line {line} has an empty `` span"):
+        omnigent_agent.start(og, "claude", "t", brief, tmp_path / "r.md", None, 0)
+
+
 def test_a_failed_session_reports_its_last_task_error_and_runner_log(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -16343,3 +16389,107 @@ def test_a_verifier_start_with_no_positive_budget_line_is_refused_before_a_sessi
         assert omnigent_agent.main(argv) == 1
         assert "Budget: N tool calls" in capsys.readouterr().err
     assert og.sessions == {}
+
+
+def issue_ref_lead(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, issues_body: str, polls: int = 3, **snaps: dict
+) -> tuple[Leads, Path]:
+    """A lead waiting on `#12`, which GitHub has no PR for (`issues_body` is what the issues
+    endpoint answers), whose worker went idle with `DONE` after the lead's turn."""
+    gone = {"status": "idle", "updated_at": time.time() - 1300}
+    registry, og = manager(
+        tmp_path,
+        "STILL WORKING: waiting on the worker\nWaits: #12",
+        **{"m": {"status": "idle"}, WORKER: gone, **snaps},
+    )
+    og.histories[WORKER] = [ending("DONE: built. Report: w.md", 1300)]
+    in_checkout(og)
+
+    def gh(*args: str, **_: object) -> str:
+        if "/pulls/" not in args[-1]:
+            return issues_body
+        raise omnigent_agent.Fail(NO_PR)
+
+    monkeypatch.setattr(omnigent_agent, "gh", gh)
+    offset = skewed(monkeypatch)
+    supervised(
+        og,
+        registry,
+        monkeypatch,
+        polls,
+        between=lambda poll: offset.__setitem__(0, offset[0] + omnigent_agent.PR_POLL_SECONDS + 1),
+        notify=COS,
+        console=True,
+        fyi="post",
+    )
+    return og, registry
+
+
+def test_a_wait_on_an_issue_is_told_once_and_leaves_its_workers_end_as_news(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    og, _ = issue_ref_lead(tmp_path, monkeypatch, '{"number": 12}')
+    mine = [t for s, t in og.inbox if s == "m"]
+    said = [t for t in mine if "#12 is an issue" in t]
+    assert len(said) == 1 and "name the PR or the session in a Waits: line" in said[0]
+    ended = [t for t in mine if f"{WORKER} ended DONE" in t and "a session it started" in t]
+    assert len(ended) == 1
+
+
+def test_a_wait_on_a_pull_request_the_issues_endpoint_lists_is_no_issue_and_stays_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    og, _ = issue_ref_lead(tmp_path, monkeypatch, '{"number": 12, "pull_request": {}}')
+    mine = [t for s, t in og.inbox if s == "m"]
+    assert not [t for t in mine if "is an issue" in t]
+    assert not [t for t in mine if "a session it started" in t]  # pending: a child's DONE waits
+
+
+@pytest.mark.parametrize("body", ["not json", "{"])
+def test_a_wait_whose_issue_read_is_unreadable_is_not_taken_for_an_issue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str
+) -> None:
+    og, _ = issue_ref_lead(tmp_path, monkeypatch, body)
+    assert not [t for s, t in og.inbox if s == "m" and "is an issue" in t]
+
+
+def stuck_issue_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kin: list | Exception, **snaps: dict
+) -> list[str]:
+    """The deadline lines a quiet lead waiting on issue `#12` gets, its kin being `kin`."""
+    registry, og = manager(tmp_path, "STILL WORKING: waiting on #12\nWaits: #12", **snaps)
+    og.kin_of["m"] = kin
+    og.histories[WORKER] = [ending("STILL WORKING: building", 1500)]
+    in_checkout(og)
+    og.snaps["m"]["updated_at"] = time.time() - 3600
+
+    def gh(*args: str, **_: object) -> str:
+        if "/pulls/" not in args[-1]:
+            return "{}"
+        raise omnigent_agent.Fail(NO_PR)
+
+    monkeypatch.setattr(omnigent_agent, "gh", gh)
+    skewed(monkeypatch)[0] = 4000.0
+    supervised(og, registry, monkeypatch, 1, notify=COS, console=True, fyi="post")
+    return [t for s, t in og.inbox if t.startswith("Supervisor: m t-m: no progress")]
+
+
+def test_a_deadline_names_each_live_child_with_its_state_and_its_last_item(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lines = stuck_issue_wait(tmp_path, monkeypatch, [WORKER], **{WORKER: {"status": "idle"}})
+    assert lines, "no deadline raised"
+    kin = [x for x in lines[0].splitlines() if x.startswith("kin: ")]
+    assert len(kin) == 1
+    assert kin[0].startswith(f"kin: {WORKER[:8]}") and "idle" in kin[0] and "last item" in kin[0]
+
+
+@pytest.mark.parametrize(
+    "kin", [[], omnigent_agent.Fail("GET /v1/sessions/m/child_sessions: HTTP 503")]
+)
+def test_a_deadline_has_no_kin_line_without_kin_or_when_they_are_unread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kin: list | Exception
+) -> None:
+    lines = stuck_issue_wait(tmp_path, monkeypatch, kin)
+    assert lines, "no deadline raised"
+    assert not [x for x in lines[0].splitlines() if x.startswith("kin: ")]

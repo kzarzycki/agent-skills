@@ -2894,6 +2894,10 @@ def claim_verb(number: int, takeover: bool = False, release: bool = False) -> in
         )
         return 0
     issue = issue_node(number)
+    if issue.get("state") == "CLOSED" and not release:
+        # a claim on a closed issue blocks nothing (claim_holder reads none), so its record is only noise (#2591)
+        print(f"#{number}: is closed, so there is nothing to claim: nothing written")
+        return 0
     holder = claim_holder(issue)
     login = approver(issue) or viewer()
     if not login:
@@ -3003,18 +3007,135 @@ def version(holder: dict[str, Any]) -> str:
     return f"as edited {when}" if edited else f"as written {when}"
 
 
+# Trailing `Before merge` / `After merge` test-file checklist headers and items appended to an approved spec (#3613).
+_SPEC_CHECKLIST_HEAD = re.compile(
+    r"^(?:"
+    r"#{1,6}[ \t]+(?:Before|After)[ \t]+merge[ \t]*:?[ \t]*"
+    r"|\*\*[ \t]*(?:Before|After)[ \t]+merge(?::[ \t]*\*\*|\*\*[ \t]*:)(?:[ \t]*(?:none|\(none\)|n/a|`[^`\n]+`))?[ \t]*"
+    r"|(?:Before|After)[ \t]+merge[ \t]*:(?:[ \t]*(?:none|\(none\)|n/a|`[^`\n]+`))?[ \t]*"
+    r")$",
+    re.IGNORECASE,
+)
+_SPEC_CHECKLIST_BULLET = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]+\S")
+_SPEC_CHECKLIST_NONE = re.compile(r"^[ \t]*(?:none|\(none\)|n/a)[ \t]*$", re.IGNORECASE)
+_SPEC_CHECKLIST_WRAPPER = re.compile(
+    r"^#{1,6}[ \t]+(?:Acceptance(?:[ \t]+criteria)?|Checks|Verification|Proof|Testing)[ \t]*:?[ \t]*$",
+    re.IGNORECASE,
+)
+_FENCE_LINE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
+
+
+def _body_sha(text: str) -> str:
+    return f"sha256 {hashlib.sha256(text.encode()).hexdigest()}"
+
+
+def _is_checklist_body(lines: list[str]) -> bool:
+    """Whether every non-blank line inside a trailing `Before merge` / `After merge` section is a
+    checklist bullet, indented bullet continuation, or `none` placeholder (no prose or headings)."""
+    in_bullet = False
+    for line in lines:
+        if not line.strip():
+            continue
+        if _SPEC_CHECKLIST_BULLET.match(line):
+            in_bullet = True
+            continue
+        if in_bullet and line.startswith(("  ", "\t")):
+            continue
+        if not in_bullet and _SPEC_CHECKLIST_NONE.match(line):
+            continue
+        return False
+    return True
+
+
+def _spec_checklist_prefixes(body: str) -> list[str]:
+    """Prefixes of normalized spec ``body`` formed by stripping one or more trailing
+    ``Before merge`` / ``After merge`` checklist blocks (and an empty enclosing ``## Acceptance``
+    heading left behind). Walking backward preserves approval when checklists are appended after
+    owner sign-off while still voiding approval if owner-approved checklist items or prose above
+    them change (#3613)."""
+    lines = body.split("\n")
+    # Track which lines sit outside fenced code blocks so code examples are never treated as headers.
+    outside_fence: list[bool] = []
+    fence_char = ""
+    fence_len = 0
+    for line in lines:
+        m = _FENCE_LINE.match(line)
+        if not fence_char:
+            if m:
+                fence_char = m.group(1)[0]
+                fence_len = len(m.group(1))
+                outside_fence.append(False)
+            else:
+                outside_fence.append(True)
+        else:
+            outside_fence.append(False)
+            if (
+                m
+                and m.group(1)[0] == fence_char
+                and len(m.group(1)) >= fence_len
+                and not line[m.end() :].strip()
+            ):
+                fence_char = ""
+                fence_len = 0
+
+    end = len(lines)
+    while end > 0 and not lines[end - 1].strip():
+        end -= 1
+
+    prefixes: list[str] = []
+    while end > 0:
+        # Find the nearest checklist header above ``end`` whose trailing lines are all checklist items.
+        cut: int | None = None
+        for idx in range(end - 1, -1, -1):
+            if outside_fence[idx] and _SPEC_CHECKLIST_HEAD.match(lines[idx]):
+                if _is_checklist_body(lines[idx + 1 : end]):
+                    cut = idx
+                break
+        if cut is None:
+            break
+        prefix_end = cut
+        while prefix_end > 0 and not lines[prefix_end - 1].strip():
+            prefix_end -= 1
+        prefix = "\n".join(lines[:prefix_end])
+        if not prefix:
+            break
+        prefixes.append(prefix)
+        end = prefix_end
+
+    if (
+        prefixes
+        and end > 0
+        and outside_fence[end - 1]
+        and _SPEC_CHECKLIST_WRAPPER.match(lines[end - 1])
+    ):
+        wrapper_end = end - 1
+        while wrapper_end > 0 and not lines[wrapper_end - 1].strip():
+            wrapper_end -= 1
+        if wrapper_prefix := "\n".join(lines[:wrapper_end]):
+            prefixes.append(wrapper_prefix)
+
+    return prefixes
+
+
 def texted(holder: dict[str, Any]) -> str:
     """The spec or plan named by its text: `sha256 <digest>` of the body as GitHub stores it, line ends made `\\n`.
     An approval names it, so any change to the text voids it wherever the text is read, GraphQL or REST."""
     body = (holder.get("body") or "").replace("\r\n", "\n")
-    return f"sha256 {hashlib.sha256(body.encode()).hexdigest()}"
+    return _body_sha(body)
 
 
-def versions(holder: dict[str, Any]) -> set[str]:
+def versions(holder: dict[str, Any], point: str = "spec") -> set[str]:
     """The names an approval of this spec or plan may carry: its text's (texted), and, where GraphQL gave its edit
     time, its last edit's (version), which approvals recorded before texts were named carry. REST has no edit time,
-    so an approval of the edit alone is unproven there."""
-    found = {texted(holder)}
+    so an approval of the edit alone is unproven there. For a spec (`point == "spec"`), also the sha256 of prefixes
+    with trailing `Before merge` / `After merge` test-file checklists stripped, so appending checklists preserves an
+    existing approval (#3613)."""
+    body = (holder.get("body") or "").replace("\r\n", "\n")
+    found = {_body_sha(body)}
+    if point == "spec":
+        for prefix in _spec_checklist_prefixes(body):
+            found.add(_body_sha(prefix))
+            found.add(_body_sha(prefix + "\n"))
     if "lastEditedAt" in holder:
         found.add(version(holder))
     return found
@@ -3112,7 +3233,7 @@ def approvals(
     """One line per approval `point` lacks on `node`: an approver's record of this spec or plan (versions), and the
     label. A record of its last edit where the edit time can't be read (REST) says how to renew it. `pull` and `loop`
     are kept for the callers that pass them."""
-    found, held = [], versions(holder)
+    found, held = [], versions(holder, point)
     if not current(node, point, point, held, "owner"):
         owners = [record for record in records(node, point) if record.get("by") == "owner"]
         edited = "lastEditedAt" not in holder and any(
@@ -3182,7 +3303,7 @@ def stale_label(node: dict[str, Any], point: str) -> str | None:
     if (
         holder is None
         or name not in names(node)
-        or current(node, point, point, versions(holder), "owner")
+        or current(node, point, point, versions(holder, point), "owner")
     ):
         return None
     added = [
@@ -3752,14 +3873,36 @@ def mutants_listed(texts: list[str]) -> list[str]:
     ]
 
 
+# `Caught by:` sources that prove a functional bug by failing test or concrete reproduction (#3616)
+_REPRO_SOURCES = frozenset({"repro", "test", "acceptance", "proof"})
+
+
+def _reproduced_finding(unfenced: list[str]) -> bool:
+    """Whether a finding's unfenced lines declare a failing-test or reproduction `Caught by:` source."""
+    for line in unfenced:
+        if caught := re.fullmatch(r"Caught by:[ \t]*(\S.*?)[ \t]*", line.strip(), re.IGNORECASE):
+            sources = {
+                tokens[0].strip("`").lower()
+                for part in re.split(r"[,/;+]+", caught[1])
+                if (tokens := part.strip().strip("`").split())
+            }
+            if sources & _REPRO_SOURCES:
+                return True
+    return False
+
+
 def check_mutants(report: Path, found: list[tuple[str, ...]], prior: list[str]) -> None:
-    """On a delta pass a blocker or major's `Mutant: <name>` must be one the previous pass's findings listed for killing:
-    a survivor of a mutant it never named, one the fix round's own tests invited, is a minor. Refused, naming the fix."""
+    """On a delta pass a blocker or major's `Mutant: <name>` must be one the previous pass's findings listed for killing
+    unless the finding is proved by a failing test or concrete reproduction (`Caught by: repro|test|acceptance|proof`,
+    #3616): an un-reproduced survivor of a mutant the prior pass never named is a minor. Refused, naming the fix."""
     allowed = {_mutant(m) for m in prior}
     for name, severity, _path, _at, _title, body in found:
         if severity == "minor":
             continue
-        for line in _unfenced_lines(body):
+        unfenced = _unfenced_lines(body)
+        if _reproduced_finding(unfenced):
+            continue
+        for line in unfenced:
             if (said := re.fullmatch(r"Mutant:[ \t]*(\S.*?)[ \t]*", line.strip())) and (
                 _mutant(said[1]) not in allowed
             ):
@@ -3936,12 +4079,47 @@ def owner_gap(same: list[dict[str, str]]) -> list[str] | None:
     return actions or None
 
 
+# Harnesses that host models from more than one family; `kin()` reads the model word instead of the harness (#3618)
+MULTI_FAMILY_HARNESSES = frozenset(
+    {"agy", "antigravity", "antigravity-native", "agy-native", "agy-cloud", "acp:agy-cloud"}
+)
+
+
+def _model_kin(model: str) -> str:
+    """The model family for a model word (`gemini-...` is `gemini`, `claude-...` is `claude`,
+    `codex-...` / `gpt-...` is `codex`), or `unknown` when the word names no known family."""
+    if not model:
+        return "unknown"
+    if model == "gemini" or model.startswith("gemini-"):
+        return "gemini"
+    if (
+        model == "claude"
+        or model.startswith(("claude-", "opus-", "sonnet-", "haiku-"))
+        or model in ("opus", "sonnet", "haiku")
+    ):
+        return "claude"
+    if model in ("codex", "gpt") or model.startswith(("codex-", "gpt-")):
+        return "codex"
+    return "unknown"
+
+
 def kin(family: str) -> str:
-    """A review heading's verifier family: its harness word (`codex/terra-6.1/med` is `codex`), with Claude Code's
-    `cc` read as `claude`, so one verifier's reviews group whatever model or qualifier each names. ponytail: two
-    verifiers of one harness in one pass count as one; key on the model too if a PR ever runs two such."""
-    word = re.match(r"[^/,\s]*", family)[0].lower()  # type: ignore[index]
-    return "claude" if word == "cc" else word
+    """A review heading's verifier family: its harness word (`codex/...` is `codex`), with Claude Code's `cc`
+    read as `claude`, and for multi-family harnesses (such as `agy`) the family of its model word (`agy/gemini-...`
+    is `gemini`, `agy/claude-...` is `claude`, unknown model stays `unknown`), so one family's reviews group
+    whatever harness or model qualifier each names (#3618)."""
+    head = re.match(r"[^,\s]*", family.lstrip())[0].lower()  # type: ignore[index]
+    parts = head.split("/")
+    word = parts[0]
+    if word in MULTI_FAMILY_HARNESSES:
+        return _model_kin(parts[1] if len(parts) > 1 else "")
+    if word in ("cc", "claude", "claude-native", "claude-cloud") or word.startswith("claude-"):
+        return "claude"
+    if word == "gemini" or word.startswith("gemini-"):
+        return "gemini"
+    if word == "codex" or word.startswith("codex-"):
+        return "codex"
+    return word
 
 
 # A PR that only bumps the engineering pack's pin (#1218): the pack's repository and release tags, the pin files apm
@@ -4883,11 +5061,62 @@ def same_tree(head: str, old: str) -> str | None:
     return mine if mine is not None and mine == tree_of(old) else None
 
 
+def _clean_range_diff(old_span: str, new_span: str) -> bool:
+    """Whether `git range-diff` of `old_span` against `new_span` marks every commit `=` with none added, dropped or
+    merged (`git range-diff` leaves merge commits out, #1497)."""
+    if any(git("rev-list", "--merges", span).strip() for span in (old_span, new_span)):
+        return False
+    shown = git("range-diff", "--no-color", old_span, new_span).splitlines()
+    # one line per commit pair (`1:  abc1234 = 1:  def5678 subject`, padded with a leading space once a side has 10+
+    # commits), a changed one followed by its 4-space-indented diff; any other line is not understood: not clean
+    pair = re.compile(r"^\s*(?:\d+|-):\s+\S+\s+([=!<>])\s+(?:\d+|-):")
+    marks: list[str] = []
+    for line in shown:
+        if found := pair.match(line):
+            marks.append(found[1])
+        elif line.strip() and not line.startswith("    "):
+            return False
+    return bool(marks) and set(marks) == {"="}
+
+
+def _stack_base(old: str, first: str, second: str, count: int) -> str | None:
+    """The ancestor `S` of `old` lying `count` first-parent commits below it when `first..S` is a non-empty prefix
+    already absorbed into `second` (`git merge-tree --write-tree --no-messages second S == second^{tree}`), so
+    `S..old` is the remaining PR history above a dependency (or already-landed commits) absorbed into the base
+    (#3614). `_clean_range_diff` still rejects any merge commit inside `S..old` or `second..head`."""
+    cur = old
+    for _ in range(count):
+        parents = git("rev-list", "--parents", "-n", "1", cur).split()[1:]
+        if not parents:
+            return None
+        cur = parents[0]
+    # `first` must be the unique merge-base of `second` and `cur` (which implies `first` is an ancestor of both)
+    # so merge-tree compares `first..cur` directly against `first..second` with no unmerged ancestry on either side
+    if git("merge-base", "--all", second, cur).split() != [first]:
+        return None
+    tree_first = git("rev-parse", f"{first}^{{tree}}").strip()
+    tree_cur = git("rev-parse", f"{cur}^{{tree}}").strip()
+    tree_second = git("rev-parse", f"{second}^{{tree}}").strip()
+    if tree_cur == tree_first:
+        return None
+    clean = subprocess.run(
+        ["git", "merge-tree", "--write-tree", "--no-messages", second, cur],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if clean.returncode or clean.stdout.split()[:1] != [tree_second]:
+        return None
+    return cur
+
+
 def catch_up(pull: dict[str, Any], old: str) -> str | None:
     """What shows, mechanically, that the PR's head only takes the base in since `old` (an earlier head), with no hand
     edit, or None: the proof's words, which carried() and whose() print. Either (a rebase) `git range-diff` of
     `merge-base(old, tip)..old` against `merge-base(head, tip)..head` marks every commit `=` with none added or dropped
-    and neither range holds a merge commit, which range-diff does not show (#1497),
+    and neither range holds a merge commit, which range-diff does not show (#1497) — or, for a stacked PR whose
+    dependency landed into the base, the same clean `range-diff` above that landed stack base once `merge-tree` proves
+    every change in `first..stack_base` is already absorbed into `merge-base(head, tip)` (#3614),
     or (a merge of the base) every commit since `old` is a merge of the base (base_merges) and `git show --remerge-diff`
     of each is empty, so no conflict was resolved by hand. A verdict (carried) and a go (carried_go) on `old` carry to
     the head by this one test, which nobody asserts. Fail-closed: a git error, or a commit origin lacks, is None (#1314)."""
@@ -4915,26 +5144,18 @@ def catch_up(pull: dict[str, Any], old: str) -> str | None:
                 return f"every commit since is a merge of {base} whose `git show --remerge-diff` is empty: no conflict was resolved by hand"
             return None
         first, second = (git("merge-base", commit, tip).strip() for commit in (old, head))
-        # range-diff leaves merge commits out, so a merge whose tree adds an edit would still show every commit `=`
-        if any(
-            git("rev-list", "--merges", span).strip()
-            for span in (f"{first}..{old}", f"{second}..{head}")
+        if _clean_range_diff(f"{first}..{old}", f"{second}..{head}"):
+            return f"`git range-diff` against {base} shows every commit unchanged: a rebase with no added or dropped commit"
+        new_count = len(git("rev-list", f"{second}..{head}").split())
+        if (stack := _stack_base(old, first, second, new_count)) and _clean_range_diff(
+            f"{stack}..{old}", f"{second}..{head}"
         ):
-            return None
-        shown = git("range-diff", "--no-color", f"{first}..{old}", f"{second}..{head}").splitlines()
+            return (
+                f"`git range-diff` against {base} (above absorbed commit {stack[:7]}) shows every commit unchanged: "
+                "a rebase with no added or dropped commit"
+            )
     except (subprocess.CalledProcessError, OSError):
         return None
-    # one line per commit pair (`1:  abc1234 = 1:  def5678 subject`, padded with a leading space once a side has 10+
-    # commits), a changed one followed by its 4-space-indented diff; any other line is not understood: not clean
-    pair = re.compile(r"^\s*(?:\d+|-):\s+\S+\s+([=!<>])\s+(?:\d+|-):")
-    marks: list[str] = []
-    for line in shown:
-        if found := pair.match(line):
-            marks.append(found[1])
-        elif line.strip() and not line.startswith("    "):
-            return None
-    if marks and set(marks) == {"="}:
-        return f"`git range-diff` against {base} shows every commit unchanged: a rebase with no added or dropped commit"
     return None
 
 
@@ -6771,7 +6992,7 @@ def adopting(issues: list[dict[str, Any]], loop: str | None, record: bool) -> li
             if holder is None or name not in names(issue):
                 continue
             value = texted(holder)
-            if current(issue, point, point, versions(holder), "owner"):
+            if current(issue, point, point, versions(holder, point), "owner"):
                 continue  # the record already stands
             added = [
                 event
@@ -11500,7 +11721,7 @@ def approve(point: str, number: int, seen: str | None = None, closing: str | Non
         (note, found) for note in notes(issue) if (found := parsed(note["body"], point)) is not None
     ]
     if any(
-        found.get("by") == "owner" and found.get(point) not in versions(holder)
+        found.get("by") == "owner" and found.get(point) not in versions(holder, point)
         for _, found in earlier
     ):
         record += CHANGED[point]
@@ -14686,7 +14907,7 @@ def run_local_ci(
     if step is not None:
         command = step["command"]
         # a failed step records nothing, so its url is the detached run's log when there is one, else empty
-        log = run_files(before[0])[0]
+        log = run_files(before[0], ASKED.get())[0]
         gate_event(branch, "failed", str(log) if log.exists() else "")
         nothing = "nothing recorded" if step["legacy"] else f"nothing recorded for `{step['name']}`"
         machine = code == settings(project()[1]).get("machine_exit")
@@ -14865,24 +15086,43 @@ def leads_its_session() -> bool:
     return os.getsid(0) == os.getpid()
 
 
-def run_files(head: str) -> tuple[Path, Path, Path]:
-    """The detached local-ci run's log, pid and exit files on `head`, beside the records: a run is keyed by the commit
-    it was started on, since its tree and env are known only once it runs."""
-    where = local_ci_dir() / head
+def run_key(head: str, steps: tuple[str, ...] = ()) -> str:
+    """State-file stem for a detached local-ci run: `head` for the whole gate, or
+    `<head>-step-<slug>-<hash>` when `--step` selects named steps so one hung step does not block
+    another (#3620). Contains no dots so `Path.with_suffix` appends cleanly."""
+    if not steps:
+        return head
+    ordered = tuple(dict.fromkeys(steps))
+    slug = "-".join(re.sub(r"[^A-Za-z0-9_]+", "_", name).strip("_") or "step" for name in ordered)
+    digest = hashlib.sha256("\0".join(ordered).encode()).hexdigest()[:8]
+    return f"{head}-step-{slug[:40]}-{digest}"
+
+
+def run_files(head: str, steps: tuple[str, ...] = ()) -> tuple[Path, Path, Path]:
+    """The detached local-ci run's log, pid and exit files on `head` (and `steps` when `--step` is given),
+    beside the records: a run is keyed by the commit (and named steps) it was started on, since its tree
+    and env are known only once it runs."""
+    where = local_ci_dir() / run_key(head, steps)
     return where.with_suffix(".log"), where.with_suffix(".pid"), where.with_suffix(".exit")
 
 
 def since(pid: int) -> str | None:
     """When process `pid` started, as ps prints it in the C locale (so the write and every check read the same
-    text), or None for no such process."""
+    text), or None for no such process or a zombie (STAT starting with Z, #3620)."""
     shown = subprocess.run(
-        ["ps", "-o", "lstart=", "-p", str(pid)],
+        ["ps", "-o", "stat=,lstart=", "-p", str(pid)],
         capture_output=True,
         text=True,
         check=False,
         env={**os.environ, "LC_ALL": "C"},
     )
-    return shown.stdout.strip() or None
+    line = shown.stdout.strip()
+    if not line:
+        return None
+    parts = line.split(None, 1)
+    if len(parts) < 2 or parts[0].startswith("Z"):
+        return None
+    return parts[1].strip() or None
 
 
 def lives(run: dict[str, Any]) -> bool:
@@ -14904,14 +15144,17 @@ def going(started: str, exit_file: Path) -> dict[str, Any] | None:
 def detach(argv: list[str]) -> int:
     """Run `local-ci` again in a session of its own, stdin from /dev/null and output to the log, and follow the log,
     exiting with its exit code, so a caller killed with its process group leaves the check to finish and record. A run
-    already going on the head is followed instead; one started with other arguments is followed to its end, then this
-    one starts."""
+    already going on the head (and named `--step`s, #3620) is followed instead, printing its arguments, pid and how to
+    stop its process group; one started with other arguments is followed to its end, then this one starts."""
     head = git("rev-parse", "HEAD").strip()
-    log, pid, exit_file = run_files(head)
+    steps = ASKED.get()
+    key = run_key(head, steps)
+    log, pid, exit_file = run_files(key)
     log.parent.mkdir(parents=True, exist_ok=True)
     # `waiting` before the run starts or any slow step, so a reader that waits once this returns never takes the previous
-    # head's end for this one's; a pass reused on this head writes `ok` over it at once
-    gate_event(gate_branch(), "waiting")
+    # head's end for this one's; a pass reused on this head writes `ok` over it at once. Named-step runs write no gate event.
+    if not steps:
+        gate_event(gate_branch(), "waiting")
     while True:
         with open(pid, "a+") as claim:
             fcntl.flock(claim, fcntl.LOCK_EX)  # two callers at once start one run
@@ -14919,7 +15162,7 @@ def detach(argv: list[str]) -> int:
             run, started = None, going(claim.read(), exit_file)
             if started is None:
                 exit_file.unlink(missing_ok=True)
-                ended_file(head).unlink(missing_ok=True)
+                ended_file(key).unlink(missing_ok=True)
                 with open(log, "wb") as out, open(os.devnull) as nothing:
                     run = subprocess.Popen(
                         [sys.executable, os.path.abspath(__file__), *argv],
@@ -14927,13 +15170,22 @@ def detach(argv: list[str]) -> int:
                         stdout=out,
                         stderr=subprocess.STDOUT,
                         start_new_session=True,
-                        env={**os.environ, DETACHED: head},
+                        env={**os.environ, DETACHED: key},
                     )
                 started = {"pid": run.pid, "since": since(run.pid), "argv": argv}
                 claim.truncate(0)
                 claim.write(json.dumps(started))
+        if run is None and started is not None:
+            old_args = shlex.join(started.get("argv") or [])
+            old_pid = started["pid"]
+            verb = "waiting behind" if started.get("argv") != argv else "following"
+            print(
+                f"local-ci: {verb} running `approvals.py {old_args}` (pid {old_pid}); "
+                f"to stop its whole process group: `kill -- -{old_pid}`",
+                flush=True,
+            )
         code = follow(log, exit_file, started, run)
-        if not ended_file(head).exists():
+        if not steps and not ended_file(key).exists():
             # the run wrote no end event (a refusal before the gate, `--record` on a changed tree, a child killed or
             # crashed): end it here, so a `wait` reports the end and `waiting` does not go silent. A step left for a
             # host writes `left` and keeps its `waiting` on purpose (run_local_ci).
@@ -14964,14 +15216,14 @@ def follow(
         return 1
 
 
-def ended_file(head: str) -> Path:
+def ended_file(head: str, steps: tuple[str, ...] = ()) -> Path:
     """Where the detached run on `head` records the end event it wrote (ENDED), beside its exit code."""
-    return run_files(head)[2].with_suffix(".event")
+    return run_files(head, steps)[2].with_suffix(".event")
 
 
-def ran_command_file(head: str) -> Path:
+def ran_command_file(head: str, steps: tuple[str, ...] = ()) -> Path:
     """Where the detached run on `head` records the gate command it ran, beside its exit code."""
-    return run_files(head)[2].with_suffix(".command")
+    return run_files(head, steps)[2].with_suffix(".command")
 
 
 def finished(head: str, code: int, command: str | None = None) -> None:
@@ -15190,12 +15442,14 @@ def gate_record(head: str, words: list[str]) -> int:
     return 1 if missing else 0
 
 
-def local_ci_status(head: str) -> int:
-    """Say whether the detached local-ci run on `head` is running (exit 3), passed (0) or failed (1), with its log;
-    passed only when a pass on `head`'s tree under this environment is recorded: with `gate_steps`, of each step the
-    run had to pass (ran_command_file), here or, for a step it reused, on origin (record_ref)."""
+def local_ci_status(head: str, steps: tuple[str, ...] = ()) -> int:
+    """Say whether the detached local-ci run on `head` (and optional `steps`) is running (exit 3), passed (0) or
+    failed (1), with its log; passed only when a pass on `head`'s tree under this environment is recorded: with
+    `gate_steps`, of each step the run had to pass (ran_command_file), here or, for a step it reused, on origin
+    (record_ref)."""
     head = git("rev-parse", "--verify", f"{head}^{{commit}}").strip()
-    log, pid, exit_file = run_files(head)
+    key = run_key(head, steps)
+    log, pid, exit_file = run_files(key)
     try:
         code = int(exit_file.read_text())
     except (OSError, ValueError):
@@ -15203,7 +15457,7 @@ def local_ci_status(head: str) -> int:
     plain = [step["command"] for step in gate_plan() if here(step)]
     try:
         # what the run ran, one command per line, else the plain gate
-        commands = ran_command_file(head).read_text().strip().splitlines() or plain
+        commands = ran_command_file(key).read_text().strip().splitlines() or plain
     except OSError:
         commands = plain
     command, held = "; ".join(commands), str(tree_of(head))
@@ -15233,7 +15487,9 @@ def local_ci_status(head: str) -> int:
         return 0 if code == 0 else 1
     started = going(pid.read_text() if pid.exists() else "", exit_file)
     if started:
-        print(f"running on {head} (pid {started['pid']}): log {log}")
+        print(
+            f"running on {head} (pid {started['pid']}, stop with `kill -- -{started['pid']}`): log {log}"
+        )
         return 3
     if log.exists():
         print(f"ended without an exit code on {head}: log {log}")
@@ -16786,7 +17042,7 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         if args.status is not None:
             if args.pr is not None or args.record:
                 raise Refused("local-ci --status takes a head alone")
-            return local_ci_status(args.status)
+            return local_ci_status(args.status, tuple(dict.fromkeys(args.step or ())))
         if args.run and args.pr is None:
             raise Refused("local-ci --run goes with a PR: --record already runs the gate")
         if (args.pr is None) != args.record:

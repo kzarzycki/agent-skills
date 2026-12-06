@@ -112,6 +112,33 @@ def test_parking_removes_only_the_assignee_the_loop_added(
     ]
 
 
+def test_parking_releases_the_early_claim_so_another_session_can_build(
+    monkeypatch: pytest.MonkeyPatch,
+    assigned: list[tuple[Any, ...]],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`release` writes the `Released:` record, so another session's `check build` (held_claims) no longer refuses (#2591)."""
+    server, mine, theirs = "https://example.test", "lead", "other"
+    monkeypatch.setenv("RUNNER_SERVER_URL", server)
+    monkeypatch.setenv("OMNIGENT_RUNNER_PRIMARY_SESSION_ID", mine)
+    claim = note(gk.fold("Assigned: @ann", details=f"By: claim\nSession: {server}/c/{mine}"))
+    posted: list[str] = []
+    monkeypatch.setattr(gk, "comment", lambda _n, body: posted.append(body))
+    monkeypatch.setattr(gk, "issue_node", lambda n: issue(n, comments=(claim,)))
+    assert (
+        gk.held_claims([issue(1, comments=(claim,))], None) == []
+    )  # the holder itself is not refused
+    monkeypatch.setenv("OMNIGENT_RUNNER_PRIMARY_SESSION_ID", theirs)
+    assert len(gk.held_claims([issue(1, comments=(claim,))], None)) == 1  # before parking: refused
+    monkeypatch.setenv("OMNIGENT_RUNNER_PRIMARY_SESSION_ID", mine)
+    assert loop.main(["release", "1"]) == 0
+    assert [b.split("\n")[0] for b in posted] == ["Released: @loop"]
+    monkeypatch.setenv("OMNIGENT_RUNNER_PRIMARY_SESSION_ID", theirs)
+    after = issue(1, comments=(claim, note(posted[0])))
+    assert gk.held_claims([after], None) == []  # after parking: passes
+    assert "#1: released" in capsys.readouterr().out
+
+
 def test_the_loop_states_the_gatekeepers_default_cap() -> None:
     """The gatekeeper's SKILL.md holds the default; any number the loop's SKILL.md names is the same, so the two never
     disagree (the cap's rule reaching the lead is tests/test_loop_rule_registry.py's cap-line)."""

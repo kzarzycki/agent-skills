@@ -5,6 +5,58 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.60 - 2026-12-06
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.59 - 2026-12-05
+
+Tighten `_blank_code_spans` right-padding and drop redundant adjacency guard (#3633); add regression tests for `repoint()`/`launch_dir()` git config handling (#3652) and placed remote cloud report paths (#3653).
+
+## 0.36.58 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.57 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.56 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.55 - 2026-12-05
+
+- omnigent-agents: refuse a placed remote cloud `start`/`run` whose report path lies inside the remote `--workspace` (instead of crashing on local `mkdir`) and turn report-directory `OSError` into a clean refusal before any session is created (#3605).
+
+## 0.36.54 - 2026-12-05
+
+- `omnigent-agents`: scope `claude-cloud-run` launch directories by repository and verify remote identity before reuse (disambiguating same-basename repos across orgs), pass `--cloud-env` from the caller checkout to prevent cross-repo environment pin bleed, and record upstream branches for linked-worktree `launch/*` branches so `launch/*` is never sent as `cloud_ref` (#3598).
+
+## 0.36.53 - 2026-12-05
+
+- `omnigent_agent.py` `signature()`, `running_signature()`, `start()`, and `agy_session()` now resolve `acp` / `acp:agy-cloud` cloud agents via their agent name (`agy`, `cc`, `codex`, `omp`) instead of `?`, preventing false same-family blocks in gatekeeper `kindred()` (#3609).
+
+## 0.36.52 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.51 - 2026-12-05
+
+- `omnigent-agents`: recognize CommonMark multi-backtick inline code spans (tight and one-side-padded double-backtick spans containing backticks, and `N >= 3`-backtick inline spans quoting double backticks) in `omnigent_agent.py start()` while still refusing real empty `` `` `` spans from unquoted heredocs (#3617).
+
+## 0.36.50 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.49 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.48 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.47 - 2026-12-03
 
 - `supervise`: `direct-idle` now defaults to 240 minutes (was 10) and its alert says the direct session looks abandoned, so an owner back-and-forth with gaps under the threshold wakes the coordinator zero times; `approved-spec` alerts are unchanged (#3580).
