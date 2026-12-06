@@ -1448,11 +1448,15 @@ DEAD_RUNNER_BACKOFF_SECONDS = (60.0, 180.0, 600.0)
 DEAD_RUNNER_MAX_ATTEMPTS = len(DEAD_RUNNER_BACKOFF_SECONDS)
 HOST_WAIT_IDLE_SECONDS = 900.0  # 15m idle on a host run/lock wait before probing & waking
 WEDGED_TURN_SECONDS = 900.0  # 15m with pending_inputs and zero agent progress
+WEDGED_TOOL_CEILING_SECONDS = (
+    3600.0  # 1h ceiling past which an open tool call still counts as wedged
+)
 RETRY_STORM_WINDOW_SECONDS = 1800.0  # 30m window for short claude-cloud-run retries
 RETRY_STORM_MIN_COUNT = 3
 RETRY_STORM_MAX_CALLS = 10
 CONTEXT_BLOAT_TURNS = 100
 CONTEXT_BLOAT_CACHE_READ = 40_000_000
+CONTEXT_BLOAT_POLL_SECONDS = 900.0  # 15m cache for slow /v1/usage/telemetry lookups
 LOCK_FILE_PATH = re.compile(r"(/(?:[\w.@+-]+/)*[\w.@+-]+\.lock)\b")
 HOST_LOCK_WAIT = re.compile(
     r"\b(?:host\s+(?:build|run|gate|lock)|(?:build|gate|remote|mac)\s+lock|flock\b|"
@@ -15150,8 +15154,6 @@ def supervise_registry(
             lead.pop("pending_since", None)
             lead.pop("pending_progress", None)
             return
-        if str(info.get("status")) in RUNNING and _has_tool_in_flight(items):
-            return  # foreground tool call in flight: pending input legitimately waits for its boundary
         now = time.time()
         last_progress = (
             agent_progress_at(items)
@@ -15161,6 +15163,12 @@ def supervise_registry(
         if last_progress <= 0:
             return
         idle_s = now - last_progress
+        if (
+            str(info.get("status")) in RUNNING
+            and idle_s < WEDGED_TOOL_CEILING_SECONDS
+            and _has_tool_in_flight(items)
+        ):
+            return  # foreground tool call in flight (<1h): pending input waits for its boundary
         if lead.get("pending_progress") != last_progress:
             lead["pending_progress"] = last_progress
             lead["pending_since"] = now
@@ -15198,11 +15206,11 @@ def supervise_registry(
             return
         now = time.time()
         if hasattr(og, "call") and (
-            not bloat_telemetry_at or now - bloat_telemetry_at >= PR_POLL_SECONDS
+            not bloat_telemetry_at or now - bloat_telemetry_at >= CONTEXT_BLOAT_POLL_SECONDS
         ):
             bloat_telemetry_at = now
             with contextlib.suppress(Exception):
-                doc = og.call("GET", "/v1/usage/telemetry?days=7")
+                doc = og.call("GET", "/v1/usage/telemetry")
                 if isinstance(doc, dict) and isinstance(doc.get("sessions"), list):
                     bloat_telemetry.clear()
                     for row in doc["sessions"]:

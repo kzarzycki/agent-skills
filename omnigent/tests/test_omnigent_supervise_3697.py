@@ -24,6 +24,7 @@ class FullLeads(base.Leads):
         self.archived: list[str] = []
         self.usage_by_sid: dict[str, dict] = {}
         self.telemetry_rows: list[dict] = []
+        self.telemetry_calls = 0
         self.files: dict[tuple[str, str], str] = {}
         self.host_id = "local-host"
 
@@ -47,6 +48,7 @@ class FullLeads(base.Leads):
         if method == "GET" and path.startswith("/v1/sessions?"):
             return {"data": list(self.sessions_rows), "has_more": False}
         if method == "GET" and path.startswith("/v1/usage/telemetry"):
+            self.telemetry_calls += 1
             return {"sessions": list(self.telemetry_rows)}
         if method == "GET" and "?include_usage=true" in path:
             sid = path.split("/v1/sessions/", 1)[1].split("?", 1)[0]
@@ -201,6 +203,22 @@ def test_dead_runner_watchdog_takes_over_active_lead_after_overdue_first_revive(
     assert len(attempts) == 4
     posts = [p for p in base.posted(og) if "runner offline" in p]
     assert len(posts) == 1 and "lead1" in posts[0]
+
+
+def test_dead_runner_watchdog_rereads_coordinator_after_overdue_revive_no_double_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    leads_reg = tmp_path / "app-leads.registry"
+    leads_reg.write_text("")
+    registry = tmp_path / "registry"
+    registry.write_text(f"pm={tmp_path / 'pm.md'}\tfollow\tleads={leads_reg}\n")
+    # Active (non-DONE) coordinator offline: overdue() revives it in poll 1; watchdog must re-read
+    # fresh og.info() rather than stale looks[] and avoid calling retry() a second time.
+    og = FullLeads(pm=[base.told("brief", 300), base.ending("STILL WORKING: waiting on lead", 100)])
+    og.offline.add("pm")
+
+    base.supervised(og, registry, monkeypatch, 1, notify="cos", console=True)
+    assert og.retried == ["pm"]
 
 
 # --- 2. Unwatched host/lock wait detection -----------------------------------------------------
@@ -412,6 +430,13 @@ def test_sweep_keeps_lead_with_running_children_or_active_still_working() -> Non
         og.snaps["lead_done"],
     ]
 
+    dry_lines, _dry_talked, dry_failed = omnigent_agent.sweep(og, idle_seconds=3600, dry_run=True)
+    assert not dry_failed
+    assert any("lead_kids" in ln and "kept (running children: kid_run)" in ln for ln in dry_lines)
+    assert any("lead_still" in ln and "kept (active STILL WORKING lead)" in ln for ln in dry_lines)
+    assert any("lead_done" in ln and "would archive" in ln for ln in dry_lines)
+    assert og.archived == []
+
     lines, _talked, failed = omnigent_agent.sweep(og, idle_seconds=3600)
     assert not failed
     assert any("lead_kids" in ln and "kept (running children: kid_run)" in ln for ln in lines)
@@ -582,6 +607,53 @@ def test_wedged_turn_skips_in_flight_foreground_tool_call_and_detects_continuous
     posts = [p for p in base.posted(og2) if "wedged turn" in p]
     assert len(posts) == 1 and "idle_w" in posts[0]
 
+    # 3. Running session whose newest function_call ALREADY has its function_call_output (>= 15m
+    # ago) is NOT in flight -> MUST escalate wedged-turn.
+    sub3 = tmp_path / "answered"
+    sub3.mkdir()
+    reg3 = base.follows(sub3, "ans_w")
+    call_done = {
+        "type": "function_call",
+        "name": "Bash",
+        "arguments": "{}",
+        "call_id": "c2",
+        "created_at": clock[0] - 1200,
+    }
+    call_out = {
+        "type": "function_call_output",
+        "call_id": "c2",
+        "output": "ok",
+        "created_at": clock[0] - 1100,
+    }
+    og3 = FullLeads(ans_w=[base.told("brief", 2000), call_done, call_out])
+    og3.snaps["ans_w"] = {
+        "status": "running",
+        "pending_inputs": [{"created_at": clock[0] - 1000, "content": [{"text": "next?"}]}],
+    }
+    base.supervised(og3, reg3, monkeypatch, 2, notify="cos", console=True)
+    posts3 = [p for p in base.posted(og3) if "wedged turn" in p]
+    assert len(posts3) == 1 and "ans_w" in posts3[0]
+
+    # 4. Open tool call hung past the 1h ceiling -> MUST still escalate wedged-turn.
+    sub4 = tmp_path / "hung"
+    sub4.mkdir()
+    reg4 = base.follows(sub4, "hung_w")
+    hung_call = {
+        "type": "function_call",
+        "name": "Bash",
+        "arguments": "{}",
+        "call_id": "c3",
+        "created_at": clock[0] - 7200,
+    }
+    og4 = FullLeads(hung_w=[base.told("brief", 8000), hung_call])
+    og4.snaps["hung_w"] = {
+        "status": "running",
+        "pending_inputs": [{"created_at": clock[0] - 3600, "content": [{"text": "still there?"}]}],
+    }
+    base.supervised(og4, reg4, monkeypatch, 2, notify="cos", console=True)
+    posts4 = [p for p in base.posted(og4) if "wedged turn" in p]
+    assert len(posts4) == 1 and "hung_w" in posts4[0]
+
 
 # --- 5. Retry-storm & context-bloat deterministic warnings -------------------------------------
 
@@ -696,6 +768,7 @@ def test_context_bloat_warns_once_when_lead_crosses_turns_or_cache_read_threshol
     assert "light" not in combined
     assert "direct_l" not in combined
     assert "mgr_l" not in combined
+    assert og.telemetry_calls == 1
 
     # Does not repeat on subsequent polls.
     og.inbox.clear()
