@@ -54,9 +54,9 @@ read as approved.
   are the approval and the label means nothing).
 - **Risk**, `risk:high` on an issue or PR: the rating, saying its consequences are high (money,
   data, security, another team's contract); what a high change needs at merge, by default the
-  owner's go, is gatekeeper.md's `levels` (SKILL.md, Approvals and proof). A person sets it, or the lead at
-  triage, and `approvals.py` adds it to a PR when gatekeeper.md's `risk` rule matches, a path
-  `risk.critical_paths` names is touched, or the cap was reached with a core finding open. It names consequences, not urgency: how soon a
+  owner's go, is gatekeeper.md's `levels` (references/approvals-and-merge.md, Policy keys and levels). A person sets it, or the lead at
+  triage, and `approvals.py` adds it to a PR when gatekeeper.md's `risk` rule matches
+  or a path `risk.critical_paths` names is touched. It names consequences, not urgency: how soon a
   thing matters is the tracker's priority (its realization file says where it lives), which the
   gate never reads.
 - **Queue**, `loop:queued` on a PR: `land` added it when it put the PR in GitHub's merge queue, and
@@ -119,6 +119,14 @@ keyword, so `Part of #<epic>` alone leaves the epic and the PR unlinked, and `ch
 Two levels only: a sub-issue never has sub-issues of its own, since the
 board's Parent issue field names only the direct parent and a grandchild would not show
 under its epic.
+
+## Placing what a PR leaves unfixed
+
+The test is whether closing the spec's issue without it would be dishonest.
+
+- **Within the issue's own acceptance:** the issue stays open, the PR says `Part of #n` and closes a new sub-issue of #n that holds the part done (`check build` refuses a PR with no `Closes`), and a comment on the issue names what remains (a comment, since an edit to the spec needs approving again).
+- **Outside it** (a ledger entry, or a bug, a flaky test or a problem only the owner can fix, `needs-owner`, found outside the spec's diff): a new issue stating problem, cause, fix, acceptance and a `Found while #n …` line. It is a native sub-issue of the originating issue's epic, or of the originating issue itself when that issue's own goal contains it and it has no parent, which makes it an epic (Epics): the PR then says `Closes #<that issue>`, since an epic stays open until its sub-issues are done. Otherwise it stands alone. Attached, it counts toward the epic's progress instead of starting a flat chain of follow-ups.
+- **Its cause is in another repo** (a shared skill, a tool, a project template): two issues. In the repo that owns the cause, a generic one: problem, cause, fix and acceptance, the case described so it holds anywhere; when that repo is more public than this one, it names none of this project's names, products, customers, tickets or links. Here, one for this project's side: what happened, the plan (adopting the fix, a workaround meanwhile), and a link to the generic issue. Links point from the less public repo to the more public one, never back.
 
 ## Board
 

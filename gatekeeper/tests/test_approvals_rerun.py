@@ -647,11 +647,7 @@ def flat(path: str) -> str:
 
 
 def test_the_skills_state_the_option_its_defaults_and_the_report_line() -> None:
-    loop_skill = flat("loop/skills/engineering-loop/SKILL.md")
-    assert (
-        "gatekeeper.md `levels.<level>.rerun` is on (off by default at every level)" in loop_skill
-    )
-    assert "(the gatekeeper skill's policy.md, Independent rerun)" in loop_skill
+    # the loop's line reaching the lead is tests/test_loop_rule_registry.py's independent-rerun
     policy_md = (SKILLS / "gatekeeper/skills/gatekeeper/policy.md").read_text()
     assert policy_md.count("    rerun: false") == 3 and "    rerun: true" not in policy_md
     assert "`rerun` false at every level" in policy_md
