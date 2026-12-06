@@ -1112,8 +1112,9 @@ def test_time_to_first_code_and_chronological_session_summary_table() -> None:
     items_early = [
         {"type": "message", "role": "user", "created_at": base},
         *_call_pair("r1", "Read", {"file_path": "/repo/src/a.py"}, base + 10, base + 20),
-        # First coding.edit at +120s
+        # First coding.edit at +120s, followed by a later coding.edit at +420s (TTFC must stay +120s)
         *_call_pair("e1", "Edit", {"file_path": "/repo/src/a.py"}, base + 120, base + 160),
+        *_call_pair("e1b", "Edit", {"file_path": "/repo/src/a.py"}, base + 420, base + 440),
     ]
     s_mid = _session(
         "sess-mid",
@@ -1127,8 +1128,9 @@ def test_time_to_first_code_and_chronological_session_summary_table() -> None:
         {"type": "message", "role": "user", "created_at": base + 400},
         # Docs edit does NOT count as coding.edit
         *_call_pair("d1", "Edit", {"file_path": "/repo/README.md"}, base + 450, base + 460),
-        # First coding.edit at +600s after s_mid created_at
+        # First coding.edit at +600s after s_mid created_at, plus a later edit at +680s
         *_call_pair("e2", "Edit", {"file_path": "/repo/src/b.py"}, base + 1000, base + 1050),
+        *_call_pair("e2b", "Edit", {"file_path": "/repo/src/b.py"}, base + 1080, base + 1090),
     ]
 
     rep = activity.analyze_activities(
@@ -1466,3 +1468,137 @@ def test_infer_wait_kind_distinguishes_all_idle_causes_and_cli_bucket_flag(
     assert rc == 0
     rep = json.loads(capsys.readouterr().out)
     assert rep["activities"]["timeline"]["bucket_seconds"] == 1800
+
+
+def test_idle_gap_exact_900s_boundary_and_intra_turn_unknown_classification() -> None:
+    base = 1_800_000_000.0
+    s1 = _session("gap-edge", title="worker #99", role="worker", cost_usd=1.0, created_at=base)
+    items = [
+        {"type": "message", "role": "user", "created_at": base, "content": "start"},
+        {"type": "message", "role": "assistant", "created_at": base + 10, "content": "ok"},
+        # 899s between-turn gap: just below 900s threshold -> NOT recorded
+        {"type": "message", "role": "user", "created_at": base + 909, "content": "next step"},
+        {"type": "message", "role": "assistant", "created_at": base + 920, "content": "working"},
+        # Exact 900s between-turn gap woken by plain user message -> recorded as user_or_pm
+        {
+            "type": "message",
+            "role": "user",
+            "created_at": base + 1820,
+            "content": "please continue",
+        },
+        *_call_pair("r1", "Read", {"file_path": "/repo/a.py"}, base + 1825, base + 1830),
+        # Intra-turn 1200s gap between two agent tool calls -> must be unknown, NOT user_or_pm
+        *_call_pair("r2", "Read", {"file_path": "/repo/b.py"}, base + 3030, base + 3035),
+    ]
+    rep = activity.analyze_activities([s1], {"gap-edge": items})
+    gaps = rep["idle_gaps"]
+    assert len(gaps) == 2
+    assert gaps[0]["kind"] == "between_turns"
+    assert gaps[0]["duration_seconds"] == pytest.approx(900.0)
+    assert gaps[0]["wait_kind"] == "user_or_pm"
+    assert gaps[1]["kind"] == "intra_turn"
+    assert gaps[1]["duration_seconds"] == pytest.approx(1200.0)
+    assert gaps[1]["wait_kind"] == "unknown"
+
+
+def test_per_turn_token_only_and_partial_snapshots_conserve_session_cost() -> None:
+    base = 1_800_000_000.0
+    # 1. Token-only snapshots (no cost_usd field): must allocate session cost by token share
+    s_tok = _session(
+        "tok-only",
+        title="build #70",
+        role="worker",
+        cost_usd=10.0,
+        input_tokens=10_000,
+        output_tokens=0,
+        cache_read_input_tokens=90_000,
+        created_at=base,
+        updated_at=base + 100,
+    )
+    items_tok = [
+        {"type": "message", "role": "user", "created_at": base},
+        *_call_pair("t1", "Read", {"file_path": "/repo/src/a.py"}, base, base + 10),
+        {
+            "type": "message",
+            "role": "assistant",
+            "created_at": base + 10,
+            "usage": {"input_tokens": 2_000, "output_tokens": 0, "cache_read_input_tokens": 18_000},
+        },
+        {"type": "message", "role": "user", "created_at": base + 20},
+        *_call_pair("t2", "Edit", {"file_path": "/repo/src/a.py"}, base + 20, base + 30),
+        {
+            "type": "message",
+            "role": "assistant",
+            "created_at": base + 30,
+            "usage": {"input_tokens": 8_000, "output_tokens": 0, "cache_read_input_tokens": 72_000},
+        },
+    ]
+    rep_tok = activity.analyze_activities([s_tok], {"tok-only": items_tok})
+    cats_tok = {c["category"]: c for c in rep_tok["categories"]}
+    assert sum(c["cost_usd"] for c in rep_tok["categories"]) == pytest.approx(10.0, abs=1e-4)
+    assert sum(b["cost_usd"] for b in rep_tok["timeline"]["buckets"]) == pytest.approx(
+        10.0, abs=1e-4
+    )
+    assert cats_tok["exploring"]["cost_usd"] == pytest.approx(2.0, abs=1e-4)
+    assert cats_tok["coding"]["cost_usd"] == pytest.approx(8.0, abs=1e-4)
+
+    # 2. Partial snapshots: turn 1 has explicit cost_usd=$2, turn 2 has no snapshot -> $8 remainder
+    s_part = _session(
+        "partial-snap",
+        title="build #71",
+        role="worker",
+        cost_usd=10.0,
+        input_tokens=50_000,
+        output_tokens=10_000,
+        cache_read_input_tokens=100_000,
+        created_at=base + 200,
+        updated_at=base + 300,
+    )
+    items_part = [
+        {"type": "message", "role": "user", "created_at": base + 200},
+        *_call_pair("p1", "Read", {"file_path": "/repo/src/a.py"}, base + 200, base + 210),
+        {
+            "type": "message",
+            "role": "assistant",
+            "created_at": base + 210,
+            "usage": {
+                "input_tokens": 10_000,
+                "output_tokens": 2_000,
+                "cache_read_input_tokens": 20_000,
+                "cost_usd": 2.0,
+            },
+        },
+        {"type": "message", "role": "user", "created_at": base + 220},
+        *_call_pair("p2", "Edit", {"file_path": "/repo/src/a.py"}, base + 220, base + 230),
+    ]
+    rep_part = activity.analyze_activities([s_part], {"partial-snap": items_part})
+    cats_part = {c["category"]: c for c in rep_part["categories"]}
+    assert sum(c["cost_usd"] for c in rep_part["categories"]) == pytest.approx(10.0, abs=1e-4)
+    assert cats_part["exploring"]["cost_usd"] == pytest.approx(2.0, abs=1e-4)
+    assert cats_part["coding"]["cost_usd"] == pytest.approx(8.0, abs=1e-4)
+
+
+def test_choose_bucket_seconds_tiers_and_positional_usage_timeline_alignment() -> None:
+    # All auto-bucket width tiers from 15m up to 24h
+    assert activity._choose_bucket_seconds(3600) == 900  # <= 2h -> 15m
+    assert activity._choose_bucket_seconds(2 * 3600) == 900
+    assert activity._choose_bucket_seconds(3 * 3600) == 1800  # <= 6h -> 30m
+    assert activity._choose_bucket_seconds(12 * 3600) == 3600  # <= 18h -> 1h
+    assert activity._choose_bucket_seconds(36 * 3600) == 7200  # <= 48h -> 2h
+    assert activity._choose_bucket_seconds(72 * 3600) == 14400  # <= 96h -> 4h
+    assert activity._choose_bucket_seconds(5 * 86400) == 21600  # <= 7d -> 6h
+    assert activity._choose_bucket_seconds(10 * 86400) == 86400  # > 7d -> 24h
+
+    # Positional fallback when usage_timeline rows omit turn_index / turn
+    turns: list[dict] = [{"usage_snapshot": None}, {"usage_snapshot": None}]
+    activity._align_usage_timeline(
+        turns,
+        [
+            {"input_tokens": 100, "output_tokens": 50, "cost_usd": 0.25},
+            {"input_tokens": 200, "output_tokens": 100, "cost_usd": 0.75},
+        ],
+    )
+    assert turns[0]["usage_snapshot"] is not None
+    assert turns[0]["usage_snapshot"]["cost_usd"] == pytest.approx(0.25)
+    assert turns[1]["usage_snapshot"] is not None
+    assert turns[1]["usage_snapshot"]["cost_usd"] == pytest.approx(0.75)

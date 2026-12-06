@@ -1771,7 +1771,13 @@ def _extract_structured_wait(
     return wait_kind, wait_target, wake_trigger
 
 
-def _infer_wait_kind(preceding_text: str, wake_text: str) -> str:
+def _infer_wait_kind(
+    preceding_text: str,
+    wake_text: str,
+    *,
+    gap_kind: str = "between_turns",
+    wake_is_user: bool | None = None,
+) -> str:
     """Deterministically infer an idle gap's cause when structured ``wait_kind`` is absent."""
     pre = (preceding_text or "").lower()
     wake = (wake_text or "").lower()
@@ -1848,6 +1854,7 @@ def _infer_wait_kind(preceding_text: str, wake_text: str) -> str:
         )
     ):
         return "silent_stall"
+    is_user_wake = wake_is_user if wake_is_user is not None else (gap_kind == "between_turns")
     if (
         any(
             tok in wake
@@ -1859,13 +1866,37 @@ def _infer_wait_kind(preceding_text: str, wake_text: str) -> str:
             )
         )
         or any(tok in pre for tok in ("user needed", "done:", "parked:", "sys_ask_user"))
-        or bool(wake.strip())
+        or (is_user_wake and bool(wake.strip()))
     ):
         return "user_or_pm"
     return "unknown"
 
 
-def _extract_usage_dict(obj: Any) -> dict[str, float] | None:
+def _make_usage_snapshot(
+    inp: float,
+    out: float,
+    cache: float,
+    cost_val: float,
+    ctx: float,
+    *,
+    has_cost: bool,
+    has_uncached: bool,
+    has_cache: bool,
+) -> dict[str, Any]:
+    return {
+        "input_tokens": inp,
+        "output_tokens": out,
+        "uncached_tokens": inp + out,
+        "cache_read_tokens": cache,
+        "cost_usd": cost_val,
+        "context_tokens": ctx,
+        "has_cost": has_cost,
+        "has_uncached": has_uncached,
+        "has_cache": has_cache,
+    }
+
+
+def _extract_usage_dict(obj: Any) -> dict[str, Any] | None:
     """Normalize a per-turn usage snapshot dict if it contains at least one token/cost metric."""
     if not isinstance(obj, dict):
         return None
@@ -1882,28 +1913,34 @@ def _extract_usage_dict(obj: Any) -> dict[str, float] | None:
     )
     if not has_any:
         return None
+    has_uncached = obj.get("input_tokens") is not None or obj.get("output_tokens") is not None
     inp = float(obj.get("input_tokens") or 0.0)
     out = float(obj.get("output_tokens") or 0.0)
     cache_raw = obj.get("cache_read_input_tokens")
     if cache_raw is None:
         cache_raw = obj.get("cache_read_tokens")
+    has_cache = cache_raw is not None
     cache = float(cache_raw or 0.0)
+    has_cost = obj.get("cost_usd") is not None
     cost_val = float(obj.get("cost_usd") or 0.0)
     ctx_raw = obj.get("context_tokens")
     ctx = float(ctx_raw) if ctx_raw is not None else (inp + cache)
-    return {
-        "input_tokens": inp,
-        "output_tokens": out,
-        "uncached_tokens": inp + out,
-        "cache_read_tokens": cache,
-        "cost_usd": cost_val,
-        "context_tokens": ctx,
-    }
+    return _make_usage_snapshot(
+        inp,
+        out,
+        cache,
+        cost_val,
+        ctx,
+        has_cost=has_cost,
+        has_uncached=has_uncached,
+        has_cache=has_cache,
+    )
 
 
-def _extract_turn_usage_from_items(t_items: list[dict[str, Any]]) -> dict[str, float] | None:
+def _extract_turn_usage_from_items(t_items: list[dict[str, Any]]) -> dict[str, Any] | None:
     """Aggregate per-turn usage snapshots embedded on items within one turn."""
     found = False
+    has_cost = has_uncached = has_cache = False
     inp = out = cache = cost_val = ctx = 0.0
     for it in t_items:
         u = _extract_usage_dict(it.get("usage"))
@@ -1912,6 +1949,9 @@ def _extract_turn_usage_from_items(t_items: list[dict[str, Any]]) -> dict[str, f
         if u is None:
             continue
         found = True
+        has_cost = has_cost or bool(u["has_cost"])
+        has_uncached = has_uncached or bool(u["has_uncached"])
+        has_cache = has_cache or bool(u["has_cache"])
         inp += u["input_tokens"]
         out += u["output_tokens"]
         cache += u["cache_read_tokens"]
@@ -1919,14 +1959,103 @@ def _extract_turn_usage_from_items(t_items: list[dict[str, Any]]) -> dict[str, f
         ctx = max(ctx, u["context_tokens"])
     if not found:
         return None
-    return {
-        "input_tokens": inp,
-        "output_tokens": out,
-        "uncached_tokens": inp + out,
-        "cache_read_tokens": cache,
-        "cost_usd": cost_val,
-        "context_tokens": ctx,
-    }
+    return _make_usage_snapshot(
+        inp,
+        out,
+        cache,
+        cost_val,
+        ctx,
+        has_cost=has_cost,
+        has_uncached=has_uncached,
+        has_cache=has_cache,
+    )
+
+
+def _allocate_turn_metric(
+    active_turns: list[dict[str, Any]],
+    sess_total: float,
+    *,
+    snap_key: str,
+    has_key: str,
+    use_token_weights: bool = False,
+) -> list[float]:
+    """Allocate a session metric across active turns, honoring snapshots and conserving total."""
+    known_flags = [
+        tr["usage_snapshot"] is not None and bool(tr["usage_snapshot"].get(has_key))
+        for tr in active_turns
+    ]
+    if not any(known_flags):
+        if use_token_weights:
+            tok_weights = [
+                float(
+                    tr["usage_snapshot"]["uncached_tokens"]
+                    + tr["usage_snapshot"]["cache_read_tokens"]
+                )
+                if tr["usage_snapshot"] is not None
+                else 0.0
+                for tr in active_turns
+            ]
+            w_tok = sum(tok_weights)
+            if w_tok > 0:
+                return [sess_total * (wt / w_tok) for wt in tok_weights]
+        sum_active = sum(tr["active_s"] for tr in active_turns)
+        if sum_active > 0:
+            weights = [tr["active_s"] for tr in active_turns]
+        else:
+            weights = [
+                float(sum(tr["cmd_calls"].values()) or len(tr["buckets_s"])) for tr in active_turns
+            ]
+        w_sum = sum(weights)
+        return [sess_total * (wt / w_sum) if w_sum > 0 else 0.0 for wt in weights]
+
+    used = sum(
+        float(tr["usage_snapshot"][snap_key])
+        for tr, is_known in zip(active_turns, known_flags)
+        if is_known
+    )
+    rem = max(0.0, sess_total - used)
+    missing_idx = [i for i, is_known in enumerate(known_flags) if not is_known]
+    if not missing_idx:
+        if rem > 0.0 and used > 0.0:
+            return [
+                float(tr["usage_snapshot"][snap_key]) * (1.0 + rem / used) for tr in active_turns
+            ]
+        return [float(tr["usage_snapshot"][snap_key]) for tr in active_turns]
+
+    m_weights: dict[int, float] = {}
+    if use_token_weights:
+        cand = {
+            i: float(
+                active_turns[i]["usage_snapshot"]["uncached_tokens"]
+                + active_turns[i]["usage_snapshot"]["cache_read_tokens"]
+            )
+            if active_turns[i]["usage_snapshot"] is not None
+            else 0.0
+            for i in missing_idx
+        }
+        if sum(cand.values()) > 0.0:
+            m_weights = cand
+    if not m_weights:
+        m_active = sum(active_turns[i]["active_s"] for i in missing_idx)
+        if m_active > 0:
+            m_weights = {i: active_turns[i]["active_s"] for i in missing_idx}
+        else:
+            m_weights = {
+                i: float(
+                    sum(active_turns[i]["cmd_calls"].values()) or len(active_turns[i]["buckets_s"])
+                )
+                for i in missing_idx
+            }
+    m_wsum = sum(m_weights.values())
+    out: list[float] = []
+    for i, (tr, is_known) in enumerate(zip(active_turns, known_flags)):
+        if is_known:
+            out.append(float(tr["usage_snapshot"][snap_key]))
+        elif m_wsum > 0:
+            out.append(rem * (m_weights[i] / m_wsum))
+        else:
+            out.append(0.0)
+    return out
 
 
 def _align_usage_timeline(
@@ -2231,7 +2360,17 @@ def analyze_activities(
                 wk = struct_kind
                 wk_src = "structured"
             else:
-                wk = _infer_wait_kind(pre_text, wake_text)
+                wake_is_user = bool(
+                    isinstance(wake_item, dict)
+                    and wake_item.get("type") == "message"
+                    and wake_item.get("role") == "user"
+                )
+                wk = _infer_wait_kind(
+                    pre_text,
+                    wake_text,
+                    gap_kind=kind,
+                    wake_is_user=wake_is_user,
+                )
                 wk_src = "inferred"
             gap_entry: dict[str, Any] = {
                 "session_id": _sid,
@@ -2522,68 +2661,26 @@ def analyze_activities(
 
         active_turns = [tr for tr in turn_records if tr["buckets_s"]]
         if active_turns:
-            has_turn_snaps = any(tr["usage_snapshot"] is not None for tr in active_turns)
-            if has_turn_snaps:
-                # Use exact per-turn usage snapshots where present; prorate any positive remainder
-                # across unsnapshotted active turns only.
-                unsnapped = [tr for tr in active_turns if tr["usage_snapshot"] is None]
-                used_cost = sum(
-                    tr["usage_snapshot"]["cost_usd"]
-                    for tr in active_turns
-                    if tr["usage_snapshot"] is not None
-                )
-                used_unc = sum(
-                    tr["usage_snapshot"]["uncached_tokens"]
-                    for tr in active_turns
-                    if tr["usage_snapshot"] is not None
-                )
-                used_cache = sum(
-                    tr["usage_snapshot"]["cache_read_tokens"]
-                    for tr in active_turns
-                    if tr["usage_snapshot"] is not None
-                )
-                rem_cost = max(0.0, sess_cost - used_cost)
-                rem_unc = max(0.0, float(sess_uncached) - used_unc)
-                rem_cache = max(0.0, float(sess_cache_read) - used_cache)
-                unsnap_active = sum(tr["active_s"] for tr in unsnapped)
-                if unsnap_active > 0:
-                    unsnap_weights = {id(tr): tr["active_s"] for tr in unsnapped}
-                else:
-                    unsnap_weights = {
-                        id(tr): float(sum(tr["cmd_calls"].values()) or len(tr["buckets_s"]))
-                        for tr in unsnapped
-                    }
-                unsnap_wsum = sum(unsnap_weights.values())
-                turn_allocs: list[tuple[float, float, float]] = []
-                for tr in active_turns:
-                    snap = tr["usage_snapshot"]
-                    if snap is not None:
-                        turn_allocs.append(
-                            (snap["cost_usd"], snap["uncached_tokens"], snap["cache_read_tokens"])
-                        )
-                    elif unsnap_wsum > 0:
-                        wf = unsnap_weights[id(tr)] / unsnap_wsum
-                        turn_allocs.append((rem_cost * wf, rem_unc * wf, rem_cache * wf))
-                    else:
-                        turn_allocs.append((0.0, 0.0, 0.0))
-            else:
-                sum_active = sum(tr["active_s"] for tr in active_turns)
-                if sum_active > 0:
-                    weights = [tr["active_s"] for tr in active_turns]
-                else:
-                    weights = [
-                        float(sum(tr["cmd_calls"].values()) or len(tr["buckets_s"]))
-                        for tr in active_turns
-                    ]
-                w_sum = sum(weights)
-                turn_allocs = [
-                    (
-                        sess_cost * (wt / w_sum) if w_sum > 0 else 0.0,
-                        sess_uncached * (wt / w_sum) if w_sum > 0 else 0.0,
-                        sess_cache_read * (wt / w_sum) if w_sum > 0 else 0.0,
-                    )
-                    for wt in weights
-                ]
+            turn_costs = _allocate_turn_metric(
+                active_turns,
+                sess_cost,
+                snap_key="cost_usd",
+                has_key="has_cost",
+                use_token_weights=True,
+            )
+            turn_uncs = _allocate_turn_metric(
+                active_turns,
+                float(sess_uncached),
+                snap_key="uncached_tokens",
+                has_key="has_uncached",
+            )
+            turn_caches = _allocate_turn_metric(
+                active_turns,
+                float(sess_cache_read),
+                snap_key="cache_read_tokens",
+                has_key="has_cache",
+            )
+            turn_allocs = list(zip(turn_costs, turn_uncs, turn_caches))
 
             for tr, (t_cost, t_unc, t_cache) in zip(active_turns, turn_allocs):
                 tot_b = sum(tr["buckets_s"].values())
