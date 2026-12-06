@@ -9718,8 +9718,6 @@ def cloud_child(og: Omnigent, info: dict) -> bool:
 def _local_lock_free(path: str) -> str:
     """Confirm whether a local lock file is absent or has a free flock without blocking (#3697).
     Returns a human-readable reason when confirmed free, else empty string (held or unreadable)."""
-    import fcntl
-
     lock = Path(path)
     if not lock.exists():
         return f"lock {path} absent"
@@ -9781,6 +9779,71 @@ def _probe_host_wait(og: Omnigent, sid: str, info: dict, text: str) -> str:
     if slots is not None and slots[1] > 0 and slots[0] == 0:
         return "zero host gate slots held"
     return ""
+
+
+def _count_assistant_turns(items: list[dict]) -> int:
+    """Count user-delimited turns in ``items`` that produced assistant output or tool calls (#3697)."""
+    turns = 0
+    in_turn_has_agent = False
+    for item in items:
+        if item.get("type") == "message" and item.get("role") == "user":
+            if in_turn_has_agent:
+                turns += 1
+            in_turn_has_agent = False
+        elif item.get("type") == "function_call" or (
+            item.get("type") == "message" and item.get("role") == "assistant"
+        ):
+            in_turn_has_agent = True
+    if in_turn_has_agent:
+        turns += 1
+    return turns
+
+
+def _has_tool_in_flight(items: list[dict]) -> bool:
+    """Whether the newest agent item in ``items`` is an unanswered ``function_call`` (#3697)."""
+    answered = {
+        str(i.get("call_id"))
+        for i in items
+        if i.get("type") == "function_call_output" and i.get("call_id")
+    }
+    for item in reversed(items):
+        t = item.get("type")
+        if t == "function_call":
+            cid = str(item.get("call_id") or "")
+            return not cid or cid not in answered
+        if t in ("function_call_output", "error") or (
+            t == "message" and item.get("role") == "assistant"
+        ):
+            return False
+    return False
+
+
+_SUPERVISE_3697_ROUTES: dict[str, tuple[str, str]] = {
+    "dead-runner": (
+        "act",
+        "runner stayed offline after bounded auto-revive retries: inspect host/runner",
+    ),
+    "host-wait-clear": (
+        "tell",
+        "its host run or lock wait appears clear: wake lead to verify completion and resume",
+    ),
+    "archived-parent-child-done": (
+        "act",
+        "a child finished while its parent lead is archived: unarchive parent and relay result",
+    ),
+    "wedged-turn": (
+        "act",
+        "session turn is wedged with queued inputs and no activity: stop/reap and hand off",
+    ),
+    "retry-storm": (
+        "act",
+        "repeated short claude-cloud-run retries in 30m: inspect cloud setup before retrying",
+    ),
+    "context-bloat": (
+        "act",
+        "lead crossed context-bloat threshold: rotate to a fresh session between PRs",
+    ),
+}
 
 
 def _session_active_children(og: Omnigent, sid: str) -> list[str]:
@@ -12213,42 +12276,8 @@ def route(event: dict, ask: Callable[[], tuple[str, str]]) -> tuple[str, str, st
             "act",
             "a lead no registry followed, followed now: fix what started it unwatched",
         )
-    if kind == "dead-runner":  # runner stayed offline past bounded auto-revive retries (#3697)
-        return (
-            "rule",
-            "act",
-            "runner stayed offline after bounded auto-revive retries: inspect host/runner",
-        )
-    if kind == "host-wait-clear":  # host lock/run wait confirmed free past 15m idle (#3697)
-        return (
-            "rule",
-            "tell",
-            "its host run or lock wait appears clear: wake lead to verify completion and resume",
-        )
-    if kind == "archived-parent-child-done":  # child ended under an archived parent lead (#3697)
-        return (
-            "rule",
-            "act",
-            "a child finished while its parent lead is archived: unarchive parent and relay result",
-        )
-    if kind == "wedged-turn":  # queued inputs with >= 15m zero agent progress (#3697)
-        return (
-            "rule",
-            "act",
-            "session turn is wedged with queued inputs and no activity: stop/reap and hand off",
-        )
-    if kind == "retry-storm":  # >= 3 short claude-cloud-run retries in 30m (#3697)
-        return (
-            "rule",
-            "act",
-            "repeated short claude-cloud-run retries in 30m: inspect cloud setup before retrying",
-        )
-    if kind == "context-bloat":  # lead crossed 100 turns or 40M cache-read tokens (#3697)
-        return (
-            "rule",
-            "act",
-            "lead crossed context-bloat threshold: rotate to a fresh session between PRs",
-        )
+    if fixed := _SUPERVISE_3697_ROUTES.get(kind):  # deterministic #3697 supervisor events
+        return "rule", fixed[0], fixed[1]
     if kind == "archived":
         return "rule", "absorb", "archived: drop its row"
     error = event.get("line", "").partition("\n")[0]  # the status line, not the lead's own words
@@ -14493,8 +14522,10 @@ def supervise_registry(
             # One event per progress chain, which ``route`` revives.
             head = f"{sid} {lead['title']}".rstrip()
             line = f"{head}: no live runner ({lead['wait']})\nlast message: {lead['last_line']}"
-            overdue_offline.add(sid)
-            say(line, sid, f"deadline:{sid}:offline:{lead['progress_at']:.0f}", "deadline")
+            eid = f"deadline:{sid}:offline:{lead['progress_at']:.0f}"
+            if eid not in state["settled"].get(sid, ()):
+                overdue_offline.add(sid)
+            say(line, sid, eid, "deadline")
             return
         if due is None and time.time() - lead["progress_at"] < DEADLINE_SECONDS:
             return
@@ -15008,11 +15039,12 @@ def supervise_registry(
                     sid not in dr_state and offline_eid not in state["settled"].get(sid, ())
                 ):
                     continue
-            try:
-                info = og.info(sid)
-            except Exception as e:  # noqa: BLE001 - unread: log and skip this poll
-                log(("dead-runner", sid), f"{sid}: not read: {reason(e)}")
-                continue
+            if sid in overdue_offline or not info:
+                try:
+                    info = og.info(sid)
+                except Exception as e:  # noqa: BLE001 - unread: log and skip this poll
+                    log(("dead-runner", sid), f"{sid}: not read: {reason(e)}")
+                    continue
             targets[sid] = (info, is_coord)
         for sid, (info, _is_coord) in targets.items():
             if info.get("archived"):
@@ -15118,6 +15150,8 @@ def supervise_registry(
             lead.pop("pending_since", None)
             lead.pop("pending_progress", None)
             return
+        if str(info.get("status")) in RUNNING and _has_tool_in_flight(items):
+            return  # foreground tool call in flight: pending input legitimately waits for its boundary
         now = time.time()
         last_progress = (
             agent_progress_at(items)
@@ -15150,41 +15184,47 @@ def supervise_registry(
         )
         say(line, sid, f"wedged-turn:{sid}:{last_progress:.0f}", "wedged-turn")
 
+    bloat_telemetry: dict[str, tuple[int, int]] = {}
+    bloat_telemetry_at = 0.0
+
     def context_bloat_watch(sid: str, lead: dict) -> None:
         """Emit one deterministic ``context-bloat`` warning when an idle non-direct, non-coordinator
-        followed lead crosses 100 assistant turns or 40M cache-read tokens (#3697)."""
+        followed lead crosses 100 own assistant turns or 40M own cache-read tokens (#3697)."""
+        nonlocal bloat_telemetry_at
         if lead.get("direct") or lead.get("leads") or lead.get("state") != "idle":
             return
         info, items = looks.get(sid, ({}, []))
         if (info.get("labels") or {}).get("omni.role") in MANAGER_ROLES:
             return
-        turns = int(info.get("turn_count") or 0) or sum(
-            1 for i in items if i.get("type") == "message" and i.get("role") == "assistant"
-        )
-        usage_map = info.get("usage_by_model")
-        cache_read = (
-            sum(int(m.get("cache_read_input_tokens") or 0) for m in usage_map.values())
-            if isinstance(usage_map, dict)
-            else int(info.get("cache_read_input_tokens") or 0)
-        )
         now = time.time()
-        if (
-            not cache_read
-            and turns >= 20
-            and now - float(lead.get("usage_checked_at") or 0) >= PR_POLL_SECONDS
-            and hasattr(og, "call")
+        if hasattr(og, "call") and (
+            not bloat_telemetry_at or now - bloat_telemetry_at >= PR_POLL_SECONDS
         ):
-            lead["usage_checked_at"] = now
+            bloat_telemetry_at = now
             with contextlib.suppress(Exception):
-                uinfo = og.call("GET", f"/v1/sessions/{sid}?include_usage=true")
-                if isinstance(uinfo, dict):
-                    umap = uinfo.get("usage_by_model")
-                    if isinstance(umap, dict):
-                        cache_read = sum(
-                            int(m.get("cache_read_input_tokens") or 0) for m in umap.values()
+                doc = og.call("GET", "/v1/usage/telemetry?days=7")
+                if isinstance(doc, dict) and isinstance(doc.get("sessions"), list):
+                    bloat_telemetry.clear()
+                    for row in doc["sessions"]:
+                        rsid = str(row.get("id") or "")
+                        if not rsid:
+                            continue
+                        rusage = row.get("usage") if isinstance(row.get("usage"), dict) else {}
+                        bloat_telemetry[rsid] = (
+                            int(row.get("turns") or 0),
+                            int(rusage.get("cache_read_input_tokens") or 0),
                         )
-                    else:
-                        cache_read = int(uinfo.get("cache_read_input_tokens") or 0)
+        if sid in bloat_telemetry:
+            turns, cache_read = bloat_telemetry[sid]
+        else:
+            turns = int(info.get("turns") or 0) or _count_assistant_turns(items)
+            own_usage = info.get("usage") if isinstance(info.get("usage"), dict) else {}
+            cache_read = int(
+                own_usage.get("cache_read_input_tokens")
+                or info.get("own_cache_read_input_tokens")
+                or info.get("cache_read_input_tokens")
+                or 0
+            )
         if turns < CONTEXT_BLOAT_TURNS and cache_read < CONTEXT_BLOAT_CACHE_READ:
             return
         head = f"{sid} {lead.get('title') or ''}".rstrip()

@@ -23,10 +23,21 @@ class FullLeads(base.Leads):
         self.children_map: dict[str, list[str]] = {}
         self.archived: list[str] = []
         self.usage_by_sid: dict[str, dict] = {}
+        self.telemetry_rows: list[dict] = []
+        self.files: dict[tuple[str, str], str] = {}
         self.host_id = "local-host"
 
     def children(self, sid: str) -> list[str]:
         return list(self.children_map.get(sid, []))
+
+    def listing(self, *, archived: bool = False) -> list[dict]:
+        return [r for r in self.sessions_rows if archived or not r.get("archived")]
+
+    def read_file(self, sid: str, path: str) -> str:
+        key = (sid, path)
+        if key not in self.files:
+            raise omnigent_agent.Gone(f"{path} not found")
+        return self.files[key]
 
     def archive(self, sid: str) -> None:
         self.archived.append(sid)
@@ -35,6 +46,8 @@ class FullLeads(base.Leads):
     def call(self, method: str, path: str, body: dict | None = None) -> dict:
         if method == "GET" and path.startswith("/v1/sessions?"):
             return {"data": list(self.sessions_rows), "has_more": False}
+        if method == "GET" and path.startswith("/v1/usage/telemetry"):
+            return {"sessions": list(self.telemetry_rows)}
         if method == "GET" and "?include_usage=true" in path:
             sid = path.split("/v1/sessions/", 1)[1].split("?", 1)[0]
             return {**self.info(sid), **self.usage_by_sid.get(sid, {})}
@@ -146,6 +159,50 @@ def test_dead_runner_watchdog_skips_when_host_is_offline(
     assert og.retried == []
 
 
+def test_dead_runner_watchdog_takes_over_active_lead_after_overdue_first_revive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(omnigent_agent, "POST_SECONDS", 0.0)
+    monkeypatch.setattr(omnigent_agent, "DEAD_RUNNER_BACKOFF_SECONDS", (10.0, 20.0, 30.0))
+    registry = base.follows(tmp_path, "lead1")
+    clock = [1_700_000_000.0]
+    monkeypatch.setattr(omnigent_agent.time, "time", lambda: clock[0])
+
+    og = FullLeads(
+        lead1=[base.told("brief", 300), base.ending("STILL WORKING: waiting on CI", 100)]
+    )
+    og.offline.add("lead1")
+    attempts: list[str] = []
+
+    def fail_retry(sid: str) -> dict:
+        attempts.append(sid)
+        return {"recovered": False, "recovery": "runner_dead"}
+
+    monkeypatch.setattr(og, "retry", fail_retry)
+
+    # Poll 1: overdue() handles the single first offline revive; watchdog must NOT double-retry.
+    base.supervised(og, registry, monkeypatch, 1, notify="cos", console=True)
+    assert attempts == ["lead1"]
+    assert [p for p in base.posted(og) if "runner offline" in p] == []
+
+    # Poll 2: runner still offline -> watchdog takes over (attempt 1 of 3).
+    clock[0] += 5.0
+    base.supervised(og, registry, monkeypatch, 1, notify="cos", console=True)
+    assert len(attempts) == 2
+
+    # Poll 3 (+11s past 10s backoff): watchdog attempt 2 of 3.
+    clock[0] += 11.0
+    base.supervised(og, registry, monkeypatch, 1, notify="cos", console=True)
+    assert len(attempts) == 3
+
+    # Poll 4 (+21s past 20s backoff): watchdog attempt 3 of 3 fails -> escalates dead-runner.
+    clock[0] += 21.0
+    base.supervised(og, registry, monkeypatch, 2, notify="cos", console=True)
+    assert len(attempts) == 4
+    posts = [p for p in base.posted(og) if "runner offline" in p]
+    assert len(posts) == 1 and "lead1" in posts[0]
+
+
 # --- 2. Unwatched host/lock wait detection -----------------------------------------------------
 
 
@@ -237,6 +294,35 @@ def test_host_wait_supports_custom_probe_for_remote_host_builds(
     assert len(sent) == 1 and "zero matching build processes" in sent[0]
 
 
+def test_probe_host_wait_far_host_exited_holder_pid_and_absent_lock() -> None:
+    og = FullLeads()
+    og.host_id = "local-host"
+    remote_info = {"host_id": "remote-box"}
+    og.files[("a", "/tmp/remote-build.lock")] = "pid=4321\n"
+    why = omnigent_agent._probe_host_wait(
+        og, "a", remote_info, "STILL WORKING: waiting on /tmp/remote-build.lock"
+    )
+    assert why == "lock /tmp/remote-build.lock holder pid 4321 exited"
+
+    # When holder /proc/<pid>/stat still exists, lock is held -> empty string.
+    og.files[("a", "/proc/4321/stat")] = "4321 (build) R 1"
+    assert (
+        omnigent_agent._probe_host_wait(
+            og, "a", remote_info, "STILL WORKING: waiting on /tmp/remote-build.lock"
+        )
+        == ""
+    )
+
+    # Absent remote lock file -> confirmed clear.
+    og.files.clear()
+    assert (
+        omnigent_agent._probe_host_wait(
+            og, "a", remote_info, "STILL WORKING: waiting on /tmp/remote-build.lock"
+        )
+        == "lock /tmp/remote-build.lock absent on host"
+    )
+
+
 # --- 3. Active-lead archive guard & wake-on-child-finish ---------------------------------------
 
 
@@ -279,6 +365,62 @@ def test_finish_delivered_and_sweep_refuse_archiving_lead_with_running_children_
     assert "lead_still" in og.archived
 
 
+def test_sweep_keeps_lead_with_running_children_or_active_still_working() -> None:
+    now = time.time()
+    og = FullLeads(
+        lead_kids=[base.told("brief", 7200), base.ending("DONE: waiting", 7000)],
+        kid_run=[base.told("verify", 100)],
+        lead_still=[
+            base.told("brief", 7200),
+            base.ending("STILL WORKING: waiting on merge queue", 7000),
+        ],
+        lead_done=[base.told("brief", 7200), base.ending("DONE: PR #9 merged", 7000)],
+    )
+    og.snaps["lead_kids"] = {
+        "id": "lead_kids",
+        "title": "lead with kid",
+        "status": "idle",
+        "updated_at": now - 7200,
+        "labels": {"omni.role": "lead"},
+    }
+    og.snaps["kid_run"] = {
+        "id": "kid_run",
+        "title": "verifier",
+        "status": "running",
+        "updated_at": now - 10,
+        "labels": {"omni.role": "verifier"},
+    }
+    og.children_map["lead_kids"] = ["kid_run"]
+    og.snaps["lead_still"] = {
+        "id": "lead_still",
+        "title": "active lead",
+        "status": "idle",
+        "updated_at": now - 7200,
+        "labels": {"omni.role": "lead"},
+    }
+    og.snaps["lead_done"] = {
+        "id": "lead_done",
+        "title": "done lead",
+        "status": "idle",
+        "updated_at": now - 7200,
+        "labels": {"omni.role": "lead"},
+    }
+    og.sessions_rows = [
+        og.snaps["lead_kids"],
+        og.snaps["kid_run"],
+        og.snaps["lead_still"],
+        og.snaps["lead_done"],
+    ]
+
+    lines, _talked, failed = omnigent_agent.sweep(og, idle_seconds=3600)
+    assert not failed
+    assert any("lead_kids" in ln and "kept (running children: kid_run)" in ln for ln in lines)
+    assert any("lead_still" in ln and "kept (active STILL WORKING lead)" in ln for ln in lines)
+    assert "lead_kids" not in og.archived
+    assert "lead_still" not in og.archived
+    assert "lead_done" in og.archived
+
+
 def test_archived_parent_child_finish_emits_deterministic_recovery_event_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -316,6 +458,38 @@ def test_archived_parent_child_finish_emits_deterministic_recovery_event_once(
 
     # Restarting does not duplicate the recovery event for the same child end.
     og.inbox.clear()
+    base.supervised(og, registry, monkeypatch, 2, notify="cos", console=True)
+    assert [p for p in base.posted(og) if "while parent is archived" in p] == []
+
+
+def test_archived_parent_child_finish_ignores_child_finished_before_parent_archived(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(omnigent_agent, "POST_SECONDS", 0.0)
+    registry = base.follows(tmp_path, "other")
+    now = time.time()
+    og = FullLeads(
+        other=[base.told("brief", 60), base.ending("STILL WORKING: waiting on CI", 30)],
+        old_child=[base.told("verify PR", 7200), base.ending("DONE: SATISFIED yes", 3600)],
+    )
+    og.snaps["parent_old"] = {
+        "id": "parent_old",
+        "title": "Old PR lead",
+        "status": "idle",
+        "archived": True,
+        "updated_at": now - 600,
+        "labels": {"omni.role": "lead"},
+    }
+    og.snaps["old_child"] = {
+        "id": "old_child",
+        "title": "old-verifier",
+        "status": "idle",
+        "archived": False,
+        "parent_session_id": "parent_old",
+        "updated_at": now - 3600,
+    }
+    og.sessions_rows = [og.snaps["parent_old"], og.snaps["old_child"]]
+
     base.supervised(og, registry, monkeypatch, 2, notify="cos", console=True)
     assert [p for p in base.posted(og) if "while parent is archived" in p] == []
 
@@ -360,6 +534,53 @@ def test_wedged_turn_detector_stays_quiet_for_fresh_pending_input_on_idle_sessio
 
     base.supervised(og, registry, monkeypatch, 2, notify="cos", console=True)
     assert [p for p in base.posted(og) if "wedged turn" in p] == []
+
+
+def test_wedged_turn_skips_in_flight_foreground_tool_call_and_detects_continuous_idle_wedge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(omnigent_agent, "POST_SECONDS", 0.0)
+    clock = [1_700_000_000.0]
+    monkeypatch.setattr(omnigent_agent.time, "time", lambda: clock[0])
+
+    # 1. Running session 20m into an unanswered foreground function_call -> NOT wedged.
+    registry = base.follows(tmp_path, "toolrun")
+    call = {
+        "type": "function_call",
+        "name": "Bash",
+        "arguments": "{}",
+        "call_id": "c1",
+        "created_at": clock[0] - 1200,
+    }
+    og = FullLeads(
+        toolrun=[base.told("brief", 2000), base.ending("Running acceptance", 1210), call]
+    )
+    og.snaps["toolrun"] = {
+        "status": "running",
+        "pending_inputs": [{"created_at": clock[0] - 60, "content": [{"text": "status?"}]}],
+    }
+    base.supervised(og, registry, monkeypatch, 2, notify="cos", console=True)
+    assert [p for p in base.posted(og) if "wedged turn" in p] == []
+
+    # 2. Idle session with pending_inputs lacking created_at: quiet at first, escalates once
+    # continuously observed >= 15m with unchanged progress.
+    sub = tmp_path / "cont"
+    sub.mkdir()
+    reg2 = base.follows(sub, "idle_w")
+    og2 = FullLeads(
+        idle_w=[base.told("brief", 2000), base.ending("STILL WORKING: waiting on CI", 1800)]
+    )
+    og2.snaps["idle_w"] = {
+        "status": "idle",
+        "pending_inputs": [{"content": [{"text": "queued without timestamp"}]}],
+    }
+    base.supervised(og2, reg2, monkeypatch, 1, notify="cos", console=True)
+    assert [p for p in base.posted(og2) if "wedged turn" in p] == []
+
+    clock[0] += 950.0
+    base.supervised(og2, reg2, monkeypatch, 2, notify="cos", console=True)
+    posts = [p for p in base.posted(og2) if "wedged turn" in p]
+    assert len(posts) == 1 and "idle_w" in posts[0]
 
 
 # --- 5. Retry-storm & context-bloat deterministic warnings -------------------------------------
@@ -443,28 +664,67 @@ def test_context_bloat_warns_once_when_lead_crosses_turns_or_cache_read_threshol
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(omnigent_agent, "POST_SECONDS", 0.0)
-    registry = base.follows(tmp_path, "heavy", "light")
+    registry = base.follows(tmp_path, "heavy", "cache_only", "light", "direct_l", "mgr_l")
+    # Mark direct_l as direct in the registry so context_bloat_watch must skip it.
+    reg_lines = registry.read_text().splitlines()
+    reg_lines = [f"{ln}\tdirect" if ln.startswith("direct_l=") else ln for ln in reg_lines]
+    registry.write_text("\n".join(reg_lines) + "\n")
+
     og = FullLeads(
         heavy=[base.told("brief", 600), base.ending("STILL WORKING: waiting on CI", 300)],
+        cache_only=[base.told("brief", 600), base.ending("STILL WORKING: waiting on CI", 300)],
         light=[base.told("brief", 600), base.ending("STILL WORKING: waiting on CI", 300)],
+        direct_l=[base.told("brief", 600), base.ending("STILL WORKING: waiting on CI", 300)],
+        mgr_l=[base.told("brief", 600), base.ending("STILL WORKING: waiting on CI", 300)],
     )
-    og.snaps["heavy"] = {
-        "turn_count": 115,
-        "usage_by_model": {"m": {"cache_read_input_tokens": 45_000_000}},
-    }
-    og.snaps["light"] = {
-        "turn_count": 25,
-        "usage_by_model": {"m": {"cache_read_input_tokens": 5_000_000}},
-    }
+    og.snaps["mgr_l"] = {"labels": {"omni.role": "pm"}}
+    og.telemetry_rows = [
+        {"id": "heavy", "turns": 115, "usage": {"cache_read_input_tokens": 45_000_000}},
+        # Below 100 turns, but crosses 40M own cache-read tokens alone -> must warn.
+        {"id": "cache_only", "turns": 12, "usage": {"cache_read_input_tokens": 42_000_000}},
+        {"id": "light", "turns": 25, "usage": {"cache_read_input_tokens": 5_000_000}},
+        {"id": "direct_l", "turns": 150, "usage": {"cache_read_input_tokens": 60_000_000}},
+        {"id": "mgr_l", "turns": 150, "usage": {"cache_read_input_tokens": 60_000_000}},
+    ]
 
     base.supervised(og, registry, monkeypatch, 2, notify="cos", console=True)
     posts = [p for p in base.posted(og) if "context bloat" in p]
-    assert len(posts) == 1
-    assert "heavy" in posts[0] and "115 turns" in posts[0] and "45.0M cache-read tokens" in posts[0]
-    assert "light" not in posts[0]
+    assert posts
+    combined = "\n".join(posts)
+    assert "heavy" in combined and "115 turns" in combined and "45.0M cache-read tokens" in combined
+    assert "cache_only" in combined and "42.0M cache-read tokens" in combined
+    assert "light" not in combined
+    assert "direct_l" not in combined
+    assert "mgr_l" not in combined
 
     # Does not repeat on subsequent polls.
     og.inbox.clear()
+    base.supervised(og, registry, monkeypatch, 2, notify="cos", console=True)
+    assert [p for p in base.posted(og) if "context bloat" in p] == []
+
+
+def test_context_bloat_ignores_single_turn_with_100_messages_and_spawn_tree_usage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(omnigent_agent, "POST_SECONDS", 0.0)
+    registry = base.follows(tmp_path, "one_turn", "tree_heavy")
+    many_msgs = [base.ending(f"step {i}", 600 - i * 0.01) for i in range(99)]
+    og = FullLeads(
+        one_turn=[
+            base.told("brief", 900),
+            *many_msgs,
+            base.ending("STILL WORKING: waiting on CI", 300),
+        ],
+        tree_heavy=[
+            base.told("brief", 900),
+            *many_msgs[:24],
+            base.ending("STILL WORKING: waiting on CI", 300),
+        ],
+    )
+    # Whole spawn-tree usage_by_model includes children's 45M reads; own session is small.
+    og.usage_by_sid["tree_heavy"] = {
+        "usage_by_model": {"m": {"cache_read_input_tokens": 45_000_000}}
+    }
     base.supervised(og, registry, monkeypatch, 2, notify="cos", console=True)
     assert [p for p in base.posted(og) if "context bloat" in p] == []
 
