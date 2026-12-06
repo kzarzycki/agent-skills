@@ -6,5 +6,5 @@ targets:
 dependencies:
   apm:
   - git: kzarzycki/agent-skills/engineering
-    ref: ^0.36.61
+    ref: ^0.36.62
   mcp: []

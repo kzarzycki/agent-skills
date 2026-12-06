@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.62 - 2026-12-06
+
+- omnigent-telemetry: add chronological auto-bucketed activity timeline (`--timeline-bucket-minutes`), `time_to_first_code` & chronological per-session summary table, `>= 15m` idle-gap breakdown (consuming structured `wait_kind` when present with deterministic fallback inference), per-turn usage/context-growth consumption, and fix `infer_role()` precedence so lead/lane titles mentioning `pass N` are not misclassified as `verifier` (#3696).
+
 ## 0.36.61 - 2026-12-06
 
 - No changes in this package; bumped in lockstep.
