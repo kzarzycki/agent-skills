@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.68 - 2026-12-07
+
+- gatekeeper: `verdict` stays strict on a delta pass's new mutant, and its refusal now names the field to write (`Caught by: repro|test|acceptance|proof`, or the mutant as a path or name alone on the previous pass's `Mutants:` line) so the verifier rewrites its own report (#3725)
+
 ## 0.36.67 - 2026-12-07
 
 - No changes in this package; bumped in lockstep.

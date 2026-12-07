@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.68 - 2026-12-07
+
+- engineering-loop: verifier.md has the verifier always write `Caught by:` on a delta-pass major and a `Mutant:` line of the path or name alone, and run `approvals.py report <report> --prior <previous report>` before it finishes (#3725)
+
 ## 0.36.67 - 2026-12-07
 
 - No changes in this package; bumped in lockstep.
