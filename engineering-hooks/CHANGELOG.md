@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.67 - 2026-12-07
+
+- The hook commands are a `[ -f script ] || exit 0` test and a plain `python3 script` again, with no brace group or variable. apm 0.39.3 refused the previous shape (#2773) as unverifiable and deployed no hook at all, so a consumer on it had no Bash guard and no install error. A missing script still exits 0 (without the stderr line), and the script's own exit code still passes through (#3395).
+
 ## 0.36.66 - 2026-12-07
 
 - No changes in this package; bumped in lockstep.
