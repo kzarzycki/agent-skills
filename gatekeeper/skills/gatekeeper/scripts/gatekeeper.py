@@ -432,8 +432,9 @@ SCHEMA: dict[str, dict[str, Any]] = {
             where=Choice(STEP_PLACES),
             paths=list,
             on_demand=bool,
+            select=str,
             unique=("name", "command"),
-            optional=("paths", "on_demand"),
+            optional=("paths", "on_demand", "select"),
         ),
         "machine_exit": int,
         "forge_remote": str,
@@ -12322,6 +12323,7 @@ def gate_plan(
                 "setting": None,
                 "unkeyed": bool({command, loop.get("gate")} & unkeyed),
                 "on_demand": False,
+                "select": None,
             }
         ]
     if loop.get("gate"):
@@ -12344,8 +12346,13 @@ def gate_plan(
                 "setting": written,
                 "unkeyed": bool({step["name"], step["command"], command} & unkeyed),
                 "on_demand": bool(step.get("on_demand")),
+                "select": step.get("select"),
             }
         )
+        if step.get("select"):
+            command_line(
+                step["select"], f"gate_steps.{step['name']}.select"
+            )  # a shell operator is refused here
     if all(step["on_demand"] for step in plan):
         raise Refused(
             f"{source(project()[1])}: every `gate_steps` step sets `on_demand: true`, so the gate would have no step"
@@ -15033,13 +15040,21 @@ def run_steps(
             say(skipped(step))  # neither run nor left: the gate's pass does not need it
             continue
         if (found := step_pass(commit, tree, step)) is not None:
-            if found["tree"] == tree:
+            if found.get("skipped"):
+                say(
+                    f"{step['name']}: not selected against {found['skipped'][:12]} before, skip record reused from"
+                    f" {origin_of(found)}"
+                )
+            elif found["tree"] == tree:
                 say(f"{step['name']}: passed on tree {tree} before, reused from {origin_of(found)}")
             else:
                 say(
                     f"{step['name']}: reused, inputs unchanged since {found['tree']} (from {origin_of(found)})"
                 )
             done["records"].append(found)
+            continue
+        if (skip := skipped_record(commit, tree, step)) is not None:
+            done["records"].append(skip)  # a skip is no run: neither `ran` nor `left`
             continue
         if not here(step):
             say(
@@ -15449,7 +15464,8 @@ def write_pending() -> int:
 def gate_record(head: str, words: list[str]) -> int:
     """`gate-record <head> [-- <command>]`: whether origin holds a pass record (record_ref) of the gate, each step of
     `gate_steps` (gate_plan), or of `<command>`, on `head`'s tree, so the verifier reads it instead of running the
-    same tests again. Exit 0 names each record branch; exit 1 names each command with
+    same tests again. A step its `select` did not pick for the head counts by its skip record (origin_skip, #3745).
+    Exit 0 names each record branch; exit 1 names each command with
     no record and why, which the verifier then runs. A record is keyed by the tree and the command's digest
     (record_name), so another tree, another command or another test list in it is another record and never reused;
     a step whose `paths` key it by its inputs (inputs_key) is found by that key on any tree instead, naming the tree
@@ -15475,6 +15491,8 @@ def gate_record(head: str, words: list[str]) -> int:
         step = steps.get(command)
         if step is not None and (key := inputs_key(held, step)) is not None:
             record = origin_input_pass(key, step, why)
+            if record is None and origin_skip(head, held, step):
+                continue
             if record is None:
                 missing += 1
                 reason = (
@@ -15492,6 +15510,8 @@ def gate_record(head: str, words: list[str]) -> int:
             continue
         written = command[: -len(NARROWED)] if narrowed_base(command) is not None else command
         record = record_ref(held, command, command_line(written, "gate")[2], why)
+        if record is None and step is not None and origin_skip(head, held, step):
+            continue
         if record is None:
             missing += 1
             reason = (
@@ -15504,6 +15524,21 @@ def gate_record(head: str, words: list[str]) -> int:
                 f"recorded: {described(held, record['head'], command)}, as {record['ref']} at {record['time']}"
             )
     return 1 if missing else 0
+
+
+def origin_skip(head: str, held: str, step: dict[str, Any]) -> bool:
+    """gate_record's read of a skip record (#3745): whether origin holds one for gate step `step` on tree `held`, keyed
+    as skip_pass keys it (the tree, `head`'s skip base and the setting), said in one line when it does."""
+    if not step.get("select") or (base := skip_base(head)) is None:
+        return False
+    skip = record_ref(held, skip_command(step, base), step["sets"])
+    if skip is None:
+        return False
+    print(
+        f"not selected: `{step['command']}` by its `select` against {base}, skip record {skip['ref']} at"
+        f" {skip['time']}, on tree {held}"
+    )
+    return True
 
 
 def local_ci_status(head: str, steps: tuple[str, ...] = ()) -> int:
@@ -15530,7 +15565,7 @@ def local_ci_status(head: str, steps: tuple[str, ...] = ()) -> int:
     keyed = {
         step["command"]: step
         for step in gate_plan(every=True)
-        if inputs_key(held, step) is not None
+        if inputs_key(held, step) is not None or step.get("select")
     }
     if code == 0 and not all(
         recorded(held, one).exists()
@@ -15611,9 +15646,18 @@ def step_pass(
     `paths` give it an inputs key on `held` (inputs_key) is found by that key alone (input_pass), on any tree. A step
     `select.unkeyed` lists has none: it reads what no key covers (a live service, a rotating credential, the host), so
     the same tree can give another result, and every run decision (run_steps, reusable) runs it again. Nor does any
-    step under FRESH (`local-ci --record --rerun`), which runs every step afresh."""
+    step under FRESH (`local-ci --record --rerun`), which runs every step afresh. With no pass of a run, a step whose
+    `select` did not pick it for the head is found by its skip record (skip_pass, #3745)."""
     if step.get("unkeyed") or FRESH.get():
         return None
+    found = ran_pass(head, held, step, why, show)
+    return found if found is not None else skip_pass(head, held, step, why)
+
+
+def ran_pass(
+    head: str, held: str, step: dict[str, Any], why: list[str] | None = None, show: bool = True
+) -> dict[str, Any] | None:
+    """step_pass's pass of a run of the step, never a skip record (skip_pass)."""
     if (key := inputs_key(held, step)) is not None:
         return input_pass(head, key, step, why, show)
     command, env = step["command"], step["sets"]
@@ -15633,6 +15677,130 @@ def step_pass(
         published(head, held, command, env, why) if show else record_ref(held, command, env, why)
     )
     return found | step_field(step) if found is not None else None
+
+
+# gate_steps' `select` (#3745): the exit by which a step's selector says the head needs no run of the step; any other
+# exit but 0 (it picks the step) is a selector that could not tell, so the step runs
+SELECT_SKIP_EXIT = 10
+# how long a selector may take before it counts as one that could not tell
+SELECT_SECONDS = 600
+# a skip record's command: the step's, then what keys the skip beside the tree, so a record name never meets a pass's
+SKIPPED_BY = " (not selected vs {base}, setting {setting})"
+# each (base branch, head) skip_base already asked git about in this run
+SKIP_BASES: dict[tuple[str, str], str | None] = {}
+
+
+def skip_base(head: str) -> str | None:
+    """The commit a step's `select` judges `head` against, and its skip record is keyed by: the merge base of `head`
+    with the policy's base branch (policy_from, else the default branch), so a base that moves on leaves it as it
+    was, while a merge of the base into the PR, which changes the tree, gives another. None where git can't answer."""
+    branch = POLICY_BASE.get() or base_branch(None)
+    if branch is None:
+        return None
+    if (branch, head) not in SKIP_BASES:
+        SKIP_BASES[(branch, head)] = merge_base_of(branch, head)
+    return SKIP_BASES[(branch, head)]
+
+
+def skip_command(step: dict[str, Any], base: str) -> str:
+    """The command a skip record of `step` is recorded and published under (record_name): the step's command, the base
+    its selector judged against and a digest of the `gate_steps` setting (which holds every step's command and
+    `select`), so a skip counts only for that tree, that base and that setting, never as a pass of a run."""
+    setting = hashlib.sha256(json.dumps(step["setting"], sort_keys=True).encode()).hexdigest()[:12]
+    return step["command"] + SKIPPED_BY.format(base=base, setting=setting)
+
+
+def skip_pass(
+    head: str, held: str, step: dict[str, Any], why: list[str] | None = None
+) -> dict[str, Any] | None:
+    """A skip record of gate step `step` on tree `held` (`head`'s) whose key still matches (skip_command: the tree,
+    `head`'s skip base and the setting), or None: this clone's, else origin's record branch, read as record_ref reads
+    a pass. Only a step with `select` has one; its `skipped` field is the base it was judged against."""
+    if not step.get("select") or FRESH.get() or (base := skip_base(head)) is None:
+        return None
+    command, env = skip_command(step, base), step["sets"]
+    try:
+        record = json.loads(recorded(held, command).read_text())
+    except (OSError, ValueError):
+        record = None
+    if not (
+        isinstance(record, dict)
+        and all(isinstance(record.get(key), str) for key in ("head", "time"))
+        and (record.get("tree"), record.get("command"), record.get("exit"), record.get("env"))
+        == (held, command, 0, env)
+    ):
+        record = record_ref(held, command, env, why)
+    return None if record is None else record | step_field(step) | {"skipped": base}
+
+
+def select_picks(commit: str, base: str, step: dict[str, Any]) -> tuple[bool, str]:
+    """Whether gate step `step`'s `select` picks `commit` against `base`, and the line that says why. The selector
+    runs from a detached worktree of `base`, never from the head, so a PR can't pick its own judge, with no shell,
+    `GATE_BASE`, `GATE_HEAD` and `GATE_STEP` set; exit 0 picks the step, SELECT_SKIP_EXIT does not, and anything
+    else (another exit, no worktree, no start, over SELECT_SECONDS) picks it, since the step's inputs may have
+    changed."""
+    name = step["name"]
+    _, words, sets = command_line(step["select"], f"gate_steps.{name}.select")
+    with tempfile.TemporaryDirectory(prefix="gate-select-") as scratch:
+        where = Path(scratch) / "base"
+        try:
+            git("worktree", "add", "-q", "--detach", str(where), base)
+        except (subprocess.CalledProcessError, OSError) as exc:
+            cause = " ".join((getattr(exc, "stderr", None) or str(exc)).split())
+            return (
+                True,
+                f"{name}: its `select` could not run from the base {base[:12]} ({cause}), so the step runs",
+            )
+        try:
+            ran = subprocess.run(
+                words,
+                cwd=where,
+                env=os.environ | sets | {"GATE_BASE": base, "GATE_HEAD": commit, "GATE_STEP": name},
+                capture_output=True,
+                text=True,
+                timeout=SELECT_SECONDS,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return True, f"{name}: its `select` did not answer ({exc}), so the step runs"
+        finally:
+            with contextlib.suppress(subprocess.CalledProcessError, OSError):
+                git("worktree", "remove", "--force", str(where))
+    said = " ".join((ran.stdout + ran.stderr).split())[:300]
+    said = f": {said}" if said else ""
+    if ran.returncode == SELECT_SKIP_EXIT:
+        return False, f"{name}: not selected for {commit[:12]} against {base[:12]}{said}"
+    if ran.returncode == 0:
+        return True, f"{name}: selected for {commit[:12]} against {base[:12]}{said}"
+    return True, f"{name}: its `select` exited {ran.returncode}{said}, so the step runs"
+
+
+def skipped_record(commit: str, tree: str, step: dict[str, Any]) -> dict[str, Any] | None:
+    """run_steps' skip record of `step` on `commit`'s `tree` when its `select` does not pick it (select_picks), said in one
+    line either way, or None: a step with no `select`, a run under FRESH, no skip base, or a selector that picks it.
+    Stored here; published as any step's pass is, under its own command (skip_command)."""
+    if not step.get("select") or FRESH.get():
+        return None
+    if (base := skip_base(commit)) is None:
+        print(f"{step['name']}: no merge base to judge its `select` against, so the step runs")
+        return None
+    picked, line = select_picks(commit, base, step)
+    print(line)
+    if picked:
+        return None
+    record = {
+        "head": commit,
+        "tree": tree,
+        "command": skip_command(step, base),
+        "exit": 0,
+        "env": step["sets"],
+        "time": now(),
+        "host": socket.gethostname(),
+        "seconds": 0,
+        "slot_wait_seconds": 0,
+    } | step_field(step)
+    stored(record)
+    return record | {"skipped": base}
 
 
 def input_pass(

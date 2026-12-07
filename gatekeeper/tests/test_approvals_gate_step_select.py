@@ -1,0 +1,240 @@
+"""approvals.py: a `gate_steps` step whose `select` does not pick the head gets a skip record, keyed by the head's
+tree, its merge base and the setting, which `local-ci`, `gate-record` and `land` count as the step's pass (#3745)."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+from approvals_harness import approvals, committed, gatekeeper_md, git_in, pull
+
+STEP = """import pathlib, sys
+name, runs = sys.argv[1], pathlib.Path(sys.argv[2])
+runs.open("a").write(name + "\\n")
+"""
+# the selector, committed in the repo: picks the step (exit 0) when the head changes a file under app/ against
+# GATE_BASE, else exits 10; it logs what it was asked and where it ran
+SELECT = """import os, pathlib, subprocess, sys
+base, head = os.environ["GATE_BASE"], os.environ["GATE_HEAD"]
+pathlib.Path(sys.argv[1]).open("a").write(f"{base} {head} {os.getcwd()} {os.environ['GATE_STEP']}\\n")
+changed = subprocess.run(["git", "diff", "--name-only", base, head], capture_output=True, text=True).stdout.split()
+print("app changed" if any(path.startswith("app/") for path in changed) else "no app change")
+sys.exit(0 if any(path.startswith("app/") for path in changed) else 10)
+"""
+POLICY = "docs/agents/gatekeeper.md"
+# the real read: conftest.py's autouse `_land_heads_recorded` stubs approvals.head_recorded to True, so the name is
+# taken here, at import, before the fixture replaces it
+HEAD_RECORDED = approvals.head_recorded
+
+
+def policy(commands: dict[str, str], select: str, where: str = "any") -> str:
+    """`lint` runs on every head; `build` runs only where its `select` picks the head."""
+    return gatekeeper_md(
+        "loop:\n  gate_steps:\n"
+        f"    - name: lint\n      command: {commands['lint']}\n      where: any\n"
+        f"    - name: build\n      command: {commands['build']}\n      where: {where}\n"
+        f"      select: {select}\n"
+    )
+
+
+@pytest.fixture
+def picked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refs: dict[str, dict[str, Any]]
+) -> dict[str, Any]:
+    """A clean checkout whose first commit, the base every head is judged against (skip_base), holds the policy and
+    the selector `tools/select.py`; `commit(files)` commits on top and returns the new head."""
+    repo, runs, asked, script = (
+        tmp_path / "repo",
+        tmp_path / "runs.log",
+        tmp_path / "asked.log",
+        tmp_path / "step.py",
+    )
+    script.write_text(STEP)
+    committed(repo)
+    commands = {name: f"{sys.executable} {script} {name} {runs}" for name in ("lint", "build")}
+    select = f"{sys.executable} tools/select.py {asked}"
+
+    def commit(files: dict[str, str]) -> str:
+        for name, text in files.items():
+            (repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (repo / name).write_text(text)
+        git_in(repo, "add", "-A")
+        git_in(repo, "commit", "-qm", "change")
+        return git_in(repo, "rev-parse", "HEAD").strip()
+
+    monkeypatch.setattr(
+        approvals, "project", lambda: (None, approvals.Policy((repo / POLICY).read_text()))
+    )
+    monkeypatch.setattr(approvals, "one_repo", lambda: None)
+    monkeypatch.chdir(repo)
+    base = commit(
+        {
+            "app/main.py": "value = 1\n",
+            "docs/readme.md": "# app\n",
+            "tools/select.py": SELECT,
+            POLICY: policy(commands, select),
+        }
+    )
+    bases = {"base": base}
+    monkeypatch.setattr(approvals, "skip_base", lambda _head: bases["base"])
+    return {
+        "repo": repo,
+        "base": base,
+        "bases": bases,
+        "commands": commands,
+        "select": select,
+        "commit": commit,
+        "head": lambda: git_in(repo, "rev-parse", "HEAD").strip(),
+        "tree": lambda: git_in(repo, "rev-parse", "HEAD^{tree}").strip(),
+        "ran": lambda: runs.read_text().split() if runs.exists() else [],
+        "asked": lambda: (
+            [line.split() for line in asked.read_text().splitlines()] if asked.exists() else []
+        ),
+    }
+
+
+def build_step() -> dict[str, Any]:
+    return next(one for one in approvals.gate_plan(every=True) if one["name"] == "build")
+
+
+def test_a_step_its_select_does_not_pick_gets_a_skip_record_that_land_counts(
+    picked: dict[str, Any], refs: dict[str, dict[str, Any]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    head = picked["commit"]({"docs/readme.md": "# app, reworded\n"})
+    assert approvals.main(["local-ci", "--record"]) == 0
+    assert picked["ran"]() == ["lint"]  # build never ran
+    out = capsys.readouterr().out
+    assert (
+        f"build: not selected for {head[:12]} against {picked['base'][:12]}: no app change" in out
+    )
+    assert "Local check passed on" in out and "no pass on the whole gate" not in out
+    skip = approvals.skip_command(build_step(), picked["base"])
+    assert {one["command"] for one in refs.values()} == {picked["commands"]["lint"], skip}
+    [record] = [one for one in refs.values() if one["command"] == skip]
+    assert (record["tree"], record["head"], record["step"]) == (picked["tree"](), head, "build")
+    # every reader counts it as the step's pass: reusable, gate-record and land's head_recorded
+    whole = approvals.reusable(head)
+    assert whole is not None and [one["step"] for one in whole["steps"]] == ["lint", "build"]
+    assert whole["steps"][1]["skipped"] == picked["base"]
+    capsys.readouterr()
+    assert approvals.main(["gate-record", head]) == 0
+    assert f"not selected: `{picked['commands']['build']}`" in capsys.readouterr().out
+    assert HEAD_RECORDED({**pull(), "number": 7, "headRefOid": head})
+    # the selector ran from the base, with the base, head and step named
+    [[base, asked_head, cwd, step]] = picked["asked"]()
+    assert (base, asked_head, step) == (picked["base"], head, "build")
+    assert Path(cwd) != picked["repo"]
+
+
+def test_a_second_run_reuses_the_skip_record_without_asking_the_selector_again(
+    picked: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    picked["commit"]({"docs/readme.md": "# again\n"})
+    assert approvals.main(["local-ci", "--record", "--step", "build"]) == 0
+    assert picked["ran"]() == [] and len(picked["asked"]()) == 1
+    capsys.readouterr()
+    assert approvals.main(["local-ci", "--record", "--step", "build"]) == 0
+    assert len(picked["asked"]()) == 1 and picked["ran"]() == []
+    assert "build: not selected against" in capsys.readouterr().out
+
+
+def test_a_head_that_changes_what_the_step_covers_runs_it(
+    picked: dict[str, Any], refs: dict[str, dict[str, Any]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    head = picked["commit"]({"app/main.py": "value = 2\n"})
+    assert approvals.main(["local-ci", "--record"]) == 0
+    assert picked["ran"]() == ["lint", "build"]
+    assert f"build: selected for {head[:12]}" in capsys.readouterr().out
+    assert {one["command"] for one in refs.values()} == set(picked["commands"].values())
+
+
+def test_a_skip_record_counts_only_while_its_key_matches(
+    picked: dict[str, Any], refs: dict[str, dict[str, Any]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    head = picked["commit"]({"docs/readme.md": "# skip me\n"})
+    assert approvals.main(["local-ci", "--record", "--step", "build"]) == 0
+    assert approvals.main(["gate-record", head, "--", *picked["commands"]["build"].split()]) == 0
+    # another base (the PR merged its base in, or was rebased): the skip no longer counts
+    picked["bases"]["base"] = head
+    capsys.readouterr()
+    assert approvals.main(["gate-record", head]) == 1
+    assert f"no record of `{picked['commands']['build']}`" in capsys.readouterr().out
+    assert not HEAD_RECORDED({**pull(), "number": 7, "headRefOid": head})
+    picked["bases"]["base"] = picked["base"]
+    # another setting (here a new `select`): its key changes, so the skip no longer counts
+    text = policy(picked["commands"], picked["select"] + " --again")
+    (picked["repo"] / POLICY).write_text(text)
+    assert approvals.main(["gate-record", head, "--", *picked["commands"]["build"].split()]) == 1
+    # another tree: no skip record of it
+    (picked["repo"] / POLICY).write_text(policy(picked["commands"], picked["select"]))
+    other = picked["commit"]({"docs/readme.md": "# skip me too\n"})
+    assert approvals.main(["gate-record", other, "--", *picked["commands"]["build"].split()]) == 1
+
+
+def test_the_selector_runs_from_the_base_never_the_head(
+    picked: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A head that rewrites its selector to skip everything, and changes app/, still runs the step: the base's runs."""
+    picked["commit"](
+        {"tools/select.py": "import sys\nsys.exit(10)\n", "app/main.py": "value = 3\n"}
+    )
+    assert approvals.main(["local-ci", "--record", "--step", "build"]) == 0
+    assert picked["ran"]() == ["build"]
+    assert "build: selected for" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("select", "said"),
+    [
+        ("tools/missing.py", "its `select` did not answer"),
+        ("{python} -c 'import sys; sys.exit(3)'", "its `select` exited 3"),
+    ],
+)
+def test_a_selector_that_cannot_tell_runs_the_step(
+    picked: dict[str, Any], capsys: pytest.CaptureFixture[str], select: str, said: str
+) -> None:
+    text = policy(picked["commands"], select.format(python=sys.executable))
+    picked["base"] = picked["bases"]["base"] = picked["commit"]({POLICY: text})
+    picked["commit"]({"docs/readme.md": "# new\n"})
+    assert approvals.main(["local-ci", "--record", "--step", "build"]) == 0
+    assert picked["ran"]() == ["build"]
+    assert said in capsys.readouterr().out
+
+
+def test_a_host_step_not_selected_is_skipped_in_a_cloud_session(
+    picked: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The point of #3745: a docs-only head needs no host build, so a cloud session's run passes the whole gate."""
+    text = policy(picked["commands"], picked["select"], where="host")
+    picked["base"] = picked["bases"]["base"] = picked["commit"]({POLICY: text})
+    monkeypatch.setattr(approvals, "in_cloud", lambda: True)
+    head = picked["commit"]({"docs/readme.md": "# docs only\n"})
+    assert approvals.main(["local-ci", "--record"]) == 0
+    assert picked["ran"]() == ["lint"]
+    out = capsys.readouterr().out
+    assert "no pass on the whole gate" not in out and "Local check passed on" in out
+    assert approvals.main(["gate-record", head]) == 0
+    # a head that changes app/ leaves it for a host, as before
+    picked["commit"]({"app/main.py": "value = 4\n"})
+    capsys.readouterr()
+    assert approvals.main(["local-ci", "--record"]) == 0
+    assert "no pass on the whole gate yet" in capsys.readouterr().out
+
+
+def test_a_rerun_never_skips(picked: dict[str, Any]) -> None:
+    picked["commit"]({"docs/readme.md": "# rerun\n"})
+    approvals.FRESH.set(True)
+    try:
+        assert approvals.skipped_record(picked["head"](), picked["tree"](), build_step()) is None
+        assert approvals.skip_pass(picked["head"](), picked["tree"](), build_step()) is None
+    finally:
+        approvals.FRESH.set(False)
+    assert picked["asked"]() == []
+
+
+def test_a_select_with_a_shell_operator_is_refused(picked: dict[str, Any]) -> None:
+    (picked["repo"] / POLICY).write_text(policy(picked["commands"], "true && true"))
+    with pytest.raises(approvals.Refused, match="gate_steps.build.select"):
+        approvals.gate_plan()
