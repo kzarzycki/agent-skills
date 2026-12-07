@@ -7558,12 +7558,32 @@ def checked(point: str, pull: dict[str, Any]) -> int:
     red: list[str] = []
     if point == "merge":
         said, red = red_base(pull["baseRefName"], loop)
-        advice += said
+        advice += said + gate_step_records(pull, loop)
     for line in (
         missing_holds(holds(pull, issues, loop)) + found + waiting + after + used + advice + red
     ):
         print(line)
     return 1 if found or red else WAITING if waiting else 0
+
+
+def gate_step_records(pull: dict[str, Any], loop: str | None) -> list[str]:
+    """`check merge`'s advice for a policy with `gate_steps` (#3745): one line per step `land`'s record check
+    (head_recorded) will need on the PR's head, saying whether origin holds its pass, holds a skip record its
+    `select` wrote (not selected), or holds neither, read by gate_record, the same read `land` makes, so the two never
+    disagree and a PR learns which record is missing before `land` refuses it. No `gate_steps`: nothing."""
+    if not settings(loop).get("gate_steps"):
+        return []
+    said = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(said):
+            gate_record(pull["headRefOid"], [])
+    except Exception as exc:  # noqa: BLE001
+        return [f"PR #{pull['number']}: land's gate step records could not be read: {exc}"]
+    return [
+        f"PR #{pull['number']}: land's gate steps: {line}"
+        for line in said.getvalue().splitlines()
+        if line
+    ]
 
 
 def unopened() -> dict[str, Any]:
@@ -15529,7 +15549,7 @@ def gate_record(head: str, words: list[str]) -> int:
 def origin_skip(head: str, held: str, step: dict[str, Any]) -> bool:
     """gate_record's read of a skip record (#3745): whether origin holds one for gate step `step` on tree `held`, keyed
     as skip_pass keys it (the tree, `head`'s skip base and the setting), said in one line when it does."""
-    if not step.get("select") or (base := skip_base(head)) is None:
+    if not step.get("select") or step.get("unkeyed") or (base := skip_base(head)) is None:
         return False
     skip = record_ref(held, skip_command(step, base), step["sets"])
     if skip is None:
@@ -15698,7 +15718,10 @@ def skip_base(head: str) -> str | None:
     if branch is None:
         return None
     if (branch, head) not in SKIP_BASES:
-        SKIP_BASES[(branch, head)] = merge_base_of(branch, head)
+        # a None (a head not fetched yet) is asked again, so a long `land --wait` never keeps a miss
+        if (found := merge_base_of(branch, head)) is None:
+            return None
+        SKIP_BASES[(branch, head)] = found
     return SKIP_BASES[(branch, head)]
 
 
@@ -15715,8 +15738,14 @@ def skip_pass(
 ) -> dict[str, Any] | None:
     """A skip record of gate step `step` on tree `held` (`head`'s) whose key still matches (skip_command: the tree,
     `head`'s skip base and the setting), or None: this clone's, else origin's record branch, read as record_ref reads
-    a pass. Only a step with `select` has one; its `skipped` field is the base it was judged against."""
-    if not step.get("select") or FRESH.get() or (base := skip_base(head)) is None:
+    a pass. Only a step with `select` has one, never one `select.unkeyed` lists (whose every run decision runs it) or
+    under FRESH; its `skipped` field is the base it was judged against."""
+    if (
+        not step.get("select")
+        or step.get("unkeyed")
+        or FRESH.get()
+        or (base := skip_base(head)) is None
+    ):
         return None
     command, env = skip_command(step, base), step["sets"]
     try:
@@ -15741,7 +15770,14 @@ def select_picks(commit: str, base: str, step: dict[str, Any]) -> tuple[bool, st
     changed."""
     name = step["name"]
     _, words, sets = command_line(step["select"], f"gate_steps.{name}.select")
-    with tempfile.TemporaryDirectory(prefix="gate-select-") as scratch:
+    # under the git common dir, as batch_tree's, so a tool that trusts the clone's path (mise) trusts it too
+    root = (
+        Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+        / "approvals"
+        / "select"
+    )
+    root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="gate-select-", dir=root) as scratch:
         where = Path(scratch) / "base"
         try:
             git("worktree", "add", "-q", "--detach", str(where), base)
@@ -15766,6 +15802,8 @@ def select_picks(commit: str, base: str, step: dict[str, Any]) -> tuple[bool, st
         finally:
             with contextlib.suppress(subprocess.CalledProcessError, OSError):
                 git("worktree", "remove", "--force", str(where))
+            with contextlib.suppress(subprocess.CalledProcessError, OSError):
+                git("worktree", "prune")
     said = " ".join((ran.stdout + ran.stderr).split())[:300]
     said = f": {said}" if said else ""
     if ran.returncode == SELECT_SKIP_EXIT:
@@ -15779,7 +15817,7 @@ def skipped_record(commit: str, tree: str, step: dict[str, Any]) -> dict[str, An
     """run_steps' skip record of `step` on `commit`'s `tree` when its `select` does not pick it (select_picks), said in one
     line either way, or None: a step with no `select`, a run under FRESH, no skip base, or a selector that picks it.
     Stored here; published as any step's pass is, under its own command (skip_command)."""
-    if not step.get("select") or FRESH.get():
+    if not step.get("select") or step.get("unkeyed") or FRESH.get():
         return None
     if (base := skip_base(commit)) is None:
         print(f"{step['name']}: no merge base to judge its `select` against, so the step runs")
@@ -16444,6 +16482,8 @@ def no_pass(head: str, why: list[str] | tuple[str, ...] = ()) -> str:
                     f" looked in this clone's records and origin's record branches of {command}"
                 )
             continue
+        if skip_pass(head, held, step) is not None:
+            continue  # its `select` did not pick the head, and its skip record still holds (#3745)
         ref = RECORD_REF.format(record_name(held, command))
         found = []
         try:

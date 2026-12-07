@@ -125,7 +125,10 @@ of the `gate_steps` setting; any other exit, or a selector that can't start, run
 `local-ci` count a skip record as the step's pass only while its key holds: the same tree, the same merge base and the
 same setting, so a head that changes what the step covers, a merge of the base or an edit of the selector's setting
 needs the step's real record again. A `host` step not picked is skipped in a cloud session too, so a docs-only head
-gets a pass on the whole gate there; `select.unkeyed` steps and `--rerun` never skip.
+gets a pass on the whole gate there; `select.unkeyed` steps and `--rerun` never skip. `check merge`, for a policy
+with `gate_steps`, lists each step `land` will need on the head and whether origin holds its pass, a skip record, or
+neither, read as `land` reads them (`gate-record`), so a missing record shows before `land` refuses; the lines are
+advice and change no exit code.
 
 ## Specs
 

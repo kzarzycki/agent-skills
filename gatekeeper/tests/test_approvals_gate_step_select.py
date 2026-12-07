@@ -29,13 +29,13 @@ POLICY = "docs/agents/gatekeeper.md"
 HEAD_RECORDED = approvals.head_recorded
 
 
-def policy(commands: dict[str, str], select: str, where: str = "any") -> str:
+def policy(commands: dict[str, str], select: str, where: str = "any", extra: str = "") -> str:
     """`lint` runs on every head; `build` runs only where its `select` picks the head."""
     return gatekeeper_md(
         "loop:\n  gate_steps:\n"
         f"    - name: lint\n      command: {commands['lint']}\n      where: any\n"
         f"    - name: build\n      command: {commands['build']}\n      where: {where}\n"
-        f"      select: {select}\n"
+        f"      select: {select}\n{extra}"
     )
 
 
@@ -238,3 +238,98 @@ def test_a_select_with_a_shell_operator_is_refused(picked: dict[str, Any]) -> No
     (picked["repo"] / POLICY).write_text(policy(picked["commands"], "true && true"))
     with pytest.raises(approvals.Refused, match="gate_steps.build.select"):
         approvals.gate_plan()
+
+
+def test_an_unkeyed_step_never_skips_and_a_skip_record_for_it_never_counts(
+    picked: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`select.unkeyed` steps run every time (SKILL.md): no selector run, no skip written, none read."""
+    head = picked["commit"]({"docs/readme.md": "# unkeyed\n"})
+    assert (
+        approvals.main(["local-ci", "--record", "--step", "build"]) == 0
+    )  # a skip record, while keyed
+    assert picked["ran"]() == []
+    text = policy(picked["commands"], picked["select"], extra='select:\n  unkeyed: ["build"]\n')
+    (picked["repo"] / POLICY).write_text(text)
+    step = build_step()
+    assert step["unkeyed"]
+    assert approvals.skip_pass(head, picked["tree"](), step) is None
+    capsys.readouterr()
+    assert approvals.main(["gate-record", head]) == 1
+    assert "not selected" not in capsys.readouterr().out
+    assert approvals.skipped_record(head, picked["tree"](), step) is None
+    assert len(picked["asked"]()) == 1  # the selector was not asked again
+
+
+def test_a_step_with_paths_and_select_is_skipped_by_its_record_until_its_inputs_change(
+    picked: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = policy(picked["commands"], picked["select"]).replace(
+        "      select:", "      paths: [app/**]\n      select:"
+    )
+    picked["base"] = picked["bases"]["base"] = picked["commit"]({POLICY: text})
+    assert build_step()["paths"] == ["app/**"]
+    head = picked["commit"]({"docs/readme.md": "# paths\n"})
+    assert approvals.main(["local-ci", "--record", "--step", "build"]) == 0
+    assert picked["ran"]() == []
+    capsys.readouterr()
+    command = picked["commands"]["build"].split()
+    assert approvals.main(["gate-record", head, "--", *command]) == 0
+    assert "not selected:" in capsys.readouterr().out
+    # a change under its `paths` is another tree, which no skip covers: gate-record finds nothing
+    other = picked["commit"]({"app/main.py": "value = 9\n"})
+    assert approvals.main(["gate-record", other, "--", *command]) == 1
+
+
+def test_status_passes_a_run_whose_step_was_skipped(picked: dict[str, Any]) -> None:
+    picked["commit"]({"docs/readme.md": "# status\n"})
+    assert approvals.main(["local-ci", "--record"]) == 0
+    head = picked["head"]()
+    approvals.run_files(head)[2].parent.mkdir(parents=True, exist_ok=True)
+    approvals.run_files(head)[2].write_text("0\n")
+    approvals.ran_command_file(head).write_text(approvals.RAN["command"] + "\n")
+    assert approvals.local_ci_status(head) == 0
+
+
+def test_a_rerun_reads_no_skip_record_that_exists(picked: dict[str, Any]) -> None:
+    picked["commit"]({"docs/readme.md": "# fresh\n"})
+    assert approvals.main(["local-ci", "--record", "--step", "build"]) == 0
+    head, tree = picked["head"](), picked["tree"]()
+    assert approvals.skip_pass(head, tree, build_step()) is not None
+    token = approvals.FRESH.set(True)
+    try:
+        assert approvals.skip_pass(head, tree, build_step()) is None
+    finally:
+        approvals.FRESH.reset(token)
+
+
+def test_no_pass_names_only_the_steps_with_neither_a_pass_nor_a_skip(
+    picked: dict[str, Any],
+) -> None:
+    head = picked["commit"]({"docs/readme.md": "# no pass\n"})
+    assert approvals.main(["local-ci", "--record", "--step", "build"]) == 0
+    said = approvals.no_pass(head)
+    assert "step `lint`" in said and "step `build`" not in said
+
+
+def test_check_merge_lists_each_step_land_needs_and_which_has_no_record(
+    picked: dict[str, Any],
+) -> None:
+    """#3745's second ask (#3750): check merge reads the steps as land does (gate_record) and says each one."""
+    head = picked["commit"]({"docs/readme.md": "# merge\n"})
+    pr = {**pull(), "number": 7, "headRefOid": head}
+    loop = approvals.project()[1]
+    assert approvals.main(["local-ci", "--record", "--step", "build"]) == 0
+    lines = approvals.gate_step_records(pr, loop)
+    assert len(lines) == 2 and all(line.startswith("PR #7: land's gate steps: ") for line in lines)
+    assert f"no record of `{picked['commands']['lint']}`" in lines[0]
+    assert "not selected:" in lines[1]
+    assert approvals.main(["local-ci", "--record", "--step", "lint"]) == 0
+    lines = approvals.gate_step_records(pr, loop)
+    assert "recorded:" in lines[0] and "not selected:" in lines[1]
+    assert HEAD_RECORDED(pr)
+    # a policy with no `gate_steps` says nothing
+    assert (
+        approvals.gate_step_records(pr, approvals.Policy(gatekeeper_md("loop:\n  gate: echo ok\n")))
+        == []
+    )
