@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.65 - 2026-12-07
+
+- omnigent-agents: a session the owner drives (`direct`, or one the owner's newest message still drives) that sits idle past `direct_idle_minutes` now goes to its manager as an `act` event that quotes its last turn's ending and says to push it forward, instead of offering to archive it (#3719)
+
 ## 0.36.64 - 2026-12-07
 
 - omnigent-agents: the supervisor wakes a lead whose own `Waits: until` time has passed even after the owner has messaged its session (a card answer no longer counts as the owner driving it, and the owner's message mutes only the turn that answers it) (#3716)
