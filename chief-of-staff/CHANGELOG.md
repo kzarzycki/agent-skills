@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.67 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.66 - 2026-12-07
 
 - `cos_values.py`: add `verifier_host`, `verifier_checkout` and `verifier_local_checkout` (strings, default none) for the supervisor-started verifier, so the values check accepts them (#3721).
