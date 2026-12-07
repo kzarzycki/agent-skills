@@ -12960,7 +12960,9 @@ def supervise_registry(
             lead.get("follow")
             and user_msgs
             and owner_message(user_msgs[-1])
-            and not CARD_ANSWER.match(text_of(user_msgs[-1]).lstrip())  # a card answer drives nothing
+            and not CARD_ANSWER.match(
+                text_of(user_msgs[-1]).lstrip()
+            )  # a card answer drives nothing
             # only the turn that answers the message is the owner's: once a turn end settled on it, spent
             and float(user_msgs[-1].get("created_at") or 0) > float(lead.get("owner_spent_at") or 0)
         )
@@ -13046,7 +13048,9 @@ def supervise_registry(
             why = f"{routed}; {why}" if not head else routed
         if lead:
             lead["last_event"] = key
-            if event["owner_turn"] and kind in ("ended", UNASKED, "terminal") and user_msgs:  # that turn is read: spent (#3716)
+            if (
+                event["owner_turn"] and kind in ("ended", UNASKED, "terminal") and user_msgs
+            ):  # that turn is read: spent (#3716)
                 lead["owner_spent_at"] = float(user_msgs[-1].get("created_at") or 0)
         kept = state["settled"].setdefault(sid, [])
         kept.append(eid)

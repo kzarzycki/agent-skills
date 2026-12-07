@@ -56,7 +56,7 @@ def test_a_due_deadline_wakes_a_direct_lead_too(
 
 
 def test_an_owner_turn_lead_quiet_after_its_wake_reaches_its_manager() -> None:
-    route = lambda **e: omnigent_agent.route(  # noqa: E731
+    route = lambda **e: omnigent_agent.route(
         {"kind": "deadline", "wait": "CI", "owner_turn": True, **e}, lambda: pytest.fail("no model")
     )[1]
     assert route(due=True, wait="until 2026-12-07T11:29Z") == "wake"
