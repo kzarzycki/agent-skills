@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a Codex verifier inside a Claude cloud session's VM, on a login the host seeds once (SKILL.md, Cloud worker).
+"""Run a Codex verifier inside a Claude cloud session's VM, on a login the host seeds once (references/cloud-worker.md).
 
 On the host that starts cloud sessions:
 
@@ -32,7 +32,7 @@ secret's characters as `[secret]`. A refused seed is described by length, hash a
 `seed` stores a copy of a Codex login in the cloud environment, as the variable CODEX_AUTH_JSON (base64). It takes
 the host's own login (`$CODEX_HOME`, else `~/.codex/auth.json`) when that is a ChatGPT login whose access token has
 at least `--host-min-days` (default 1) left. When it has under `--host-refresh-days` left (default 3), it is first
-refreshed in place, the way the Codex CLI does it, and written back to the host's `auth.json` in one atomic replace:
+refreshed in place, as the Codex CLI does, and written back to the host's `auth.json` in one atomic replace:
 Codex processes on the host re-read that file before their own refresh and after a 401, and the CLI refreshes only
 within 5 minutes of expiry, so a refresh days earlier never races one. A refused refresh exits 2, naming the host
 login and `codex login` to run. Otherwise the host file is only read. Without a host login to use it uses the seed home's login and,

@@ -6,9 +6,9 @@ Read the notes, the spec, [coding-standards.md](coding-standards.md) and the pro
 `docs/agents/coding-standards.md` first. Run every command in your worktree, never in the
 main checkout. A lead that builds an item itself follows this file on its own PR
 branch: it pushes that branch, merges nothing, and writes the report into its notes.
-A worker in a cloud session pushes to the `claude/…` branch its session started on, not to a `<branch>` a brief names, and reports that branch and its head SHA (SKILL.md, Cloud worker).
+A worker in a cloud session pushes to the `claude/…` branch its session started on, not to a `<branch>` a brief names, and reports that branch and its head SHA (references/cloud-worker.md, Cloud worker).
 Where your build, test and proof runs go is SKILL.md, Where work runs; a worker in a
-cloud session (the default unless loop.md's `Cloud worker:` line says `none`) follows SKILL.md, Cloud worker.
+cloud session (the default unless loop.md's `Cloud worker:` line says `none`) follows references/cloud-worker.md, Cloud worker.
 
 1. **Build**, with the Build skill when gatekeeper.md's `practice` names one, under these rules.
    On a branch with no PR yet, run `approvals.py check build --issue <n>` first (the
@@ -25,7 +25,7 @@ cloud session (the default unless loop.md's `Cloud worker:` line says `none`) fo
    report, since a check left to the verifier costs a fix round and another pass.
    For each scriptable Before merge line of the spec, write the check it names and commit it
    in the PR: in the project's suite where loop.md's `Acceptance tests:` line is set, else as
-   an executable file in `acceptance/<issue>/` (SKILL.md, Acceptance checks), so the example
+   an executable file in `acceptance/<issue>/` (references/check-rules.md, Acceptance checks), so the example
    reruns after the merge; a `Manual:` line gets the evidence it names instead.
    Fixtures are synthetic: nothing in `docs/agents/issue-tracker.md` § Never on GitHub
    goes into code, tests or commits. A changed rule gets its line
@@ -41,7 +41,7 @@ cloud session (the default unless loop.md's `Cloud worker:` line says `none`) fo
    `Gate base:` names (else `GATE_BASE`), under the host gate slot; without the line, `mise run test:changed`. A
    selector that can't tell exactly which tests a change touches runs the narrowest set it can still name (SKILL.md,
    A check runs only if it can fail because of the change): report its line as it is. You run no full `mise run
-   check`, and no gate of record but the one `local-ci --record` on your final head (Report): no other gate runs on the PR before it merges, and the nightly runs the full suite (SKILL.md, Merge model). Lint
+   check`, and no gate of record but the one `local-ci --record` on your final head (Report): no other gate runs on the PR before it merges, and the nightly runs the full suite (references/check-rules.md, Merge model). Lint
    runs at commit, in the hook's `lint:` tasks on the staged files, which a cloud session skips: run the project's lint-only task on your changed files before you push, since the PR's CI lints every push (SKILL.md, R1) and a failure there costs a round.
    Write the e2e tests that prove the change works, in the PR, and name them in the report: the verifier proves
    the change with those tests and runs no suite of its own, so a behaviour no e2e test of yours reaches is one
@@ -51,7 +51,7 @@ cloud session (the default unless loop.md's `Cloud worker:` line says `none`) fo
    the run it came from (a CI run's id, else the time the run started), since that run and
    the head are what make it one occurrence.
    When your brief opens with a `LOOP_HEAVY_LOCK=<path>` line, run each test run
-   under that lock, around the host's heavy wrapper (SKILL.md, One heavy gate per host slot; `affected-tests` takes the slot itself, so the lock is for `mise run test:changed` and other bare commands), since your lead may run another
+   under that lock, around the host's heavy wrapper (references/long-runs.md, One heavy gate per host slot; `affected-tests` takes the slot itself, so the lock is for `mise run test:changed` and other bare commands), since your lead may run another
    worker beside you and the host's slot counts every caller: `perl -MFcntl=:flock -e '$^F =
    1023; open(F, ">>", shift) or die "$!\n"; flock(F, LOCK_EX) or die "$!\n"; exec @ARGV'
    <path> uv run <gatekeeper>/scripts/approvals.py heavy mise run test:changed`, or, with an `Affected tests:` line, `<path> uv run <gatekeeper>/scripts/approvals.py affected-tests` (perl, since macOS has no `flock`).
@@ -97,7 +97,7 @@ cloud session (the default unless loop.md's `Cloud worker:` line says `none`) fo
    check runs only if it can fail because of the change, R1). Your affected-test run on that final head is
    `approvals.py affected-tests --record`, your one recorded test run: it pushes its pass the same way, keyed by the
    tree and the narrowed command, which the merge queue's batch floor reads to leave this PR's own tests out (R6,
-   #2178); a run that fails records nothing, nor does a run with no `Affected tests:` line, the opt-out `Gate: full`'s full check or a gate with `gate_steps`; a base git can't resolve records against the merge base. Run the acceptance command on the head (SKILL.md,
+   #2178); a run that fails records nothing, nor does a run with no `Affected tests:` line, the opt-out `Gate: full`'s full check or a gate with `gate_steps`; a base git can't resolve records against the merge base. Run the acceptance command on the head (references/check-rules.md,
    Acceptance checks) once, into a log stamped that way, and hand it over as the spec's proof. Just before the report, run `git status
    --porcelain` and commit or remove what it lists, and the report carries the line `git status
    --porcelain: empty`, since the verifier may review in that tree and an uncommitted check
@@ -120,7 +120,7 @@ cloud session (the default unless loop.md's `Cloud worker:` line says `none`) fo
    committed with its tests first, since mutate.py refuses a tree with uncommitted changes, and
    run with `uv run <this skill's folder>/scripts/mutate.py --test '<tests>' --log <log>
    <patch>…`, which queues on the host gate slot itself (the short lane when the tests pass on the head within
-   `short_seconds`: SKILL.md, One heavy gate per host slot), so the test command takes no lock of its own. A survivor
+   `short_seconds`: references/long-runs.md, One heavy gate per host slot), so the test command takes no lock of its own. A survivor
    gets a test before the report, which lists the log of the run with none left, since the
    verifier runs the same tool and a survivor there costs a pass.
    Clean up what you started (servers, temporary files), and only that: stop a process by

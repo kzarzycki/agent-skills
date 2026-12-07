@@ -19,7 +19,7 @@ def paragraph(text: str, marker: str) -> str:
 
 
 def test_the_queue_paragraphs_name_the_whole_rerun_as_a_gap_against_r5():
-    skill = (SKILL / "SKILL.md").read_text()
+    skill = (SKILL / "references" / "approvals-and-merge.md").read_text()
     github_queue = paragraph(skill, "a second red on the same head turns it back to draft")
     assert "R5 rules out" in github_queue and RULE in github_queue
     assert all(issue in github_queue for issue in GAP)
@@ -44,7 +44,8 @@ def test_r5_states_both_reruns_and_the_verb_that_makes_them():
 
 
 def test_no_line_reruns_the_failed_tests_alone():
-    for name in ("SKILL.md", "lead.md", "worker.md", "verifier.md"):
+    references = (f"references/{p.name}" for p in (SKILL / "references").glob("*.md"))
+    for name in ("SKILL.md", "lead.md", "worker.md", "verifier.md", *references):
         text = (SKILL / name).read_text()
         assert "failed tests only" not in text and "rerun only the failed tests" not in text, name
     skill = (SKILL / "SKILL.md").read_text()

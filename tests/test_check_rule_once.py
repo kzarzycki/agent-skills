@@ -43,8 +43,13 @@ def test_skill_states_rule_exceptions_and_rules_once():
 
 def test_rule_precedes_and_replaces_the_merge_model_opening():
     skill = text("SKILL.md")
-    assert skill.index(f"#### {HEADING}") < skill.index("**Merge model.**")
-    assert "A PR's tests run once per tree, by the role that needs them" not in skill
+    assert "**Merge model.**" not in skill
+    assert "**Merge model.**" in text("references/check-rules.md")
+    for name in (
+        "SKILL.md",
+        *(f"references/{p.name}" for p in (SKILL / "references").glob("*.md")),
+    ):
+        assert "A PR's tests run once per tree, by the role that needs them" not in text(name), name
 
 
 def test_role_files_point_to_the_section_and_restate_no_rule():
@@ -64,7 +69,9 @@ def test_flaky_tests_point_to_the_rule():
 
 def test_rule_names_no_language_or_runner():
     skill = text("SKILL.md")
-    section = skill[skill.index(f"#### {HEADING}") : skill.index("**Merge model.**")]
+    section = skill[
+        skill.index(f"#### {HEADING}") : skill.index("### Supporting files and scripts")
+    ]
     found = re.findall(
         r"\b(?:pytest|python|npm|cargo|gradle|maven|jest|go test|mise)\b", section, re.IGNORECASE
     )
