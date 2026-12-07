@@ -21,10 +21,11 @@ Electron and Node runtimes and worth noting in a CLI. Libraries beyond `libSyste
 ## Runtime
 
 ```bash
-strings -a <binary> > /tmp/strings.txt
-grep -m1 "bun-v" /tmp/strings.txt                        # Bun
-grep -iE "^(NODE_SEA|nexe|pkg/[0-9])" /tmp/strings.txt   # Node SEA, pkg, nexe
-grep -m1 "go1\." /tmp/strings.txt                        # Go
+AUDIT=<workspace>/tmp/audit-<name>                       # the audit's folder (SKILL.md, Rules)
+strings -a <binary> > "$AUDIT/strings.txt"
+grep -m1 "bun-v" "$AUDIT/strings.txt"                        # Bun
+grep -iE "^(NODE_SEA|nexe|pkg/[0-9])" "$AUDIT/strings.txt"   # Node SEA, pkg, nexe
+grep -m1 "go1\." "$AUDIT/strings.txt"                        # Go
 nm <binary> 2>/dev/null | grep -m1 _ZN4core              # Rust
 ```
 
@@ -34,7 +35,7 @@ Rust give back far less.
 ## Endpoints
 
 ```bash
-python3 scripts/extract_strings_urls.py /tmp/strings.txt   # path relative to the skill directory
+python3 scripts/extract_strings_urls.py "$AUDIT/strings.txt"   # path relative to the skill directory
 ```
 
 The script dedupes URLs and hostnames and sets known-benign patterns aside. Triage the
@@ -54,17 +55,17 @@ In embedded JavaScript, especially in AI-adjacent tools:
 - `subject: {...}` in session responses: hints at what user data was sent.
 
 When one appears, look for an opt-out:
-`grep -iE "(DISABLE|OFFLINE|NO_TELEMETRY|LOCAL_ONLY)" /tmp/strings.txt`. No opt-out means
+`grep -iE "(DISABLE|OFFLINE|NO_TELEMETRY|LOCAL_ONLY)" "$AUDIT/strings.txt"`. No opt-out means
 mandatory phone-home, a critical finding.
 
 ## Credentials and runtime behaviour
 
 ```bash
-grep -oE "\"\\.(ssh|aws|gcp|azure|git-credentials|netrc|pgpass|docker)[^\"]*\"" /tmp/strings.txt | sort -u
-grep -iE "keychain|CredentialStore|DPAPI|safeStorage" /tmp/strings.txt | head -20
-grep -cE "\beval\s*\(|new Function\s*\(" /tmp/strings.txt
-grep -cE "Buffer\.from\([^)]*,\s*['\"]base64" /tmp/strings.txt
-grep -iE "VMWare|VirtualBox|QEMU|isDebuggerPresent" /tmp/strings.txt | head
+grep -oE "\"\\.(ssh|aws|gcp|azure|git-credentials|netrc|pgpass|docker)[^\"]*\"" "$AUDIT/strings.txt" | sort -u
+grep -iE "keychain|CredentialStore|DPAPI|safeStorage" "$AUDIT/strings.txt" | head -20
+grep -cE "\beval\s*\(|new Function\s*\(" "$AUDIT/strings.txt"
+grep -cE "Buffer\.from\([^)]*,\s*['\"]base64" "$AUDIT/strings.txt"
+grep -iE "VMWare|VirtualBox|QEMU|isDebuggerPresent" "$AUDIT/strings.txt" | head
 ```
 
 A dotfile read the tool has no reason for is a finding; keychain use is usually a good

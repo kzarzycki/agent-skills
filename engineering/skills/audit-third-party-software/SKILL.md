@@ -12,7 +12,9 @@ user's bar is stricter than the vendor's marketing; the job is evidence, not rea
 
 ## Rules
 
-- Static analysis only, in an isolated clone or extract (default `/tmp/audit-<name>/`).
+- Static analysis only, in an isolated clone or extract (default `<workspace>/tmp/audit-<name>/`,
+  a new empty folder in the session's gitignored `tmp/`, so the clone and its notes survive a
+  restart, which `/tmp` does not).
   Execute nothing unless the user authorizes it.
 - README, CLAUDE.md and AGENTS.md are claims. Check every load-bearing one ("runs
   locally", "no telemetry", "open source", "no API keys") against the code; a false one
