@@ -67,7 +67,7 @@ yourself, keeping standards and spec as separate axes.
   with no axis subagents (code-review, step 4), not the whole change again. Rerun the acceptance checks and repros the round's diff reaches, plus every repro still
   `NOT FIXED` (SKILL.md, A check runs only if it can fail because of the change, R4); your own new repros
   are never skipped. A delta pass mutates the production change for each prior finding it closes (the brief's `Mutants to kill:` list, the `Mutants:` line of each finding) and the lines the round changed, never the tests it added;
-  a survivor of another mutant is a minor (unless proved by a failing test or repro: give the repro's command alone on a `Repro:` line, with a flag, a path, a test id or an environment assignment and none of `not`, `none`, `skipped` outside quotes (a sentence about a command, or a bare command word, is no `Repro:`; declare `Caught by: repro` for those), or declare `Caught by: repro|test|acceptance|proof`), and a finding names its mutant on a `Mutant:` line holding the patch path or name alone, with any remark on its own line, since `verdict` compares the line with the previous pass's `Mutants:`. Run them from one script that prints each one's command, result and exit code, rather than
+  a survivor of another mutant is a minor unless the finding declares `Caught by: repro|test|acceptance|proof` (a `Repro:` or `Evidence:` line alone is not read as one), and a finding names its mutant on a `Mutant:` line holding the patch path or name alone, with any remark on its own line. Run them from one script that prints each one's command, result and exit code, rather than
   one call per repro, and mark each FIXED, NOT FIXED or ACCEPTED, with the evidence line. A pass past the cap that the lead runs after a
   core finding stayed open reviews only the fix of those items; a pass on a merge of main
   reviews the merge, whatever its number. Judge an ACCEPTED item by whether its recorded reasoning holds. A pass
@@ -248,8 +248,8 @@ gate reads):
   output) up to the next heading outside a code fence. A blocker or major also has a `Breaks: Acceptance <line>|repro
   <command>|standing bar <kind>` line, a standing bar a `Path: <input, steps, impact>` line, and from pass 2 every finding
   `Origin: prior F<n> not fixed|regression of <commit>|present at <head>|new` (`present at` is a minor unless it breaks an
-  Acceptance line); `verdict` refuses a major without them. Optionally include `Caught by: review|repro|test|mutation|acceptance|proof`
-  so `verifier_metrics.py --breakdown` records the exact detection source without keyword inference. `new` covers any finding first seen at the head under review;
+  Acceptance line); `verdict` refuses a major without them. Include `Caught by: review|repro|test|mutation|acceptance|proof`
+  so `verifier_metrics.py --breakdown` records the exact detection source without keyword inference; on a delta pass a major whose mutant the previous pass did not list needs `Caught by: repro|test|acceptance|proof` or `verdict` refuses the report. Before you finish, run `approvals.py report <report> --prior <the previous report>`: it refuses with the missing field, and you rewrite your own report. `new` covers any finding first seen at the head under review;
   `present at <head>` names an earlier head where the finding already existed, never the current one. Any other `### ` heading is a
   sub-heading and posts nothing. `verdict` refuses a `### ` heading with a `(<severity>)`
   it can't read, and finding headings that don't add up to the `VERDICT:` counts, rather

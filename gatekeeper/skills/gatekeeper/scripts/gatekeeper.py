@@ -3893,9 +3893,8 @@ def _unfenced_lines(text: str) -> list[str]:
 
 
 def _mutant(text: str) -> str:
-    """Normalise a mutant name from `Mutants:` or `Mutant:`: drop a trailing parenthetical remark (``name (why)``, #3725),
-    strip one pair of wrapping backticks, then whitespace."""
-    name = re.sub(r"\s+\([^()]*\)$", "", text.strip())
+    """Normalise a mutant name from `Mutants:` or `Mutant:`: strip one pair of wrapping backticks, then whitespace."""
+    name = text.strip()
     if len(name) >= 2 and name[0] == "`" and name[-1] == "`" and "`" not in name[1:-1]:
         name = name[1:-1].strip()
     return name
@@ -3917,53 +3916,9 @@ def mutants_listed(texts: list[str]) -> list[str]:
 _REPRO_SOURCES = frozenset({"repro", "test", "acceptance", "proof"})
 
 
-# words that make a `Repro:` value a report that nothing ran, not a command (#3725)
-_NEGATIVE_WORDS = frozenset(
-    {
-        "none",
-        "n/a",
-        "na",
-        "no",
-        "not",
-        "never",
-        "without",
-        "skipped",
-        "unable",
-        "cannot",
-        "didn't",
-        "couldn't",
-        "can't",
-    }
-)
-# a flag, a test id, a path or an environment assignment: what a command has and a sentence about one lacks
-_COMMAND_PART = re.compile(
-    r"(?:^|\s)(?:--?[A-Za-z]|[A-Za-z_][A-Za-z0-9_]*=|\S*::|\S*\.(?:py|sh)\b|\.?/\S|\S+/\S)"
-)
-
-
-def _is_command(text: str) -> bool:
-    """Whether a `Repro:` value is a command to run, not prose about one (#3725), judged by its form alone, since no
-    runner list covers every command: it reports no negative (``not``, ``none``, ``skipped``, ...) outside quotes,
-    and it carries a flag, a test id, a path or an environment assignment. ``n/a``, an empty value and a bare
-    word or sentence are no command. The `Caught by:` alternative stays for a finding with no command."""
-    value = text.strip().strip("`").strip()
-    unquoted = re.sub(r"\"[^\"]*\"|'[^']*'|`[^`]*`", " ", value)
-    words = [w.strip(".,;:()").lower() for w in unquoted.split()]
-    if not value or any(w in _NEGATIVE_WORDS for w in words) or value.lower() == "n/a":
-        return False
-    return bool(_COMMAND_PART.search(value))
-
-
 def _reproduced_finding(unfenced: list[str]) -> bool:
-    """Whether a finding's unfenced lines declare a failing-test or reproduction `Caught by:` source, or give a
-    `Repro:` command (#3725): a reproduction the finding names reproduces it, whether or not it also says `Caught by:`."""
+    """Whether a finding's unfenced lines declare a failing-test or reproduction `Caught by:` source."""
     for line in unfenced:
-        if (
-            given := re.fullmatch(
-                r"Repro(?:duction)?:[ \t]*(.*?)[ \t]*", line.strip(), re.IGNORECASE
-            )
-        ) and _is_command(given[1]):
-            return True
         if caught := re.fullmatch(r"Caught by:[ \t]*(\S.*?)[ \t]*", line.strip(), re.IGNORECASE):
             sources = {
                 tokens[0].strip("`").lower()
@@ -3992,9 +3947,9 @@ def check_mutants(report: Path, found: list[tuple[str, ...]], prior: list[str]) 
             ):
                 raise Refused(
                     f"{report}: {name} names the mutant `{said[1]}`, which the previous pass's `Mutants:` lines don't "
-                    f"list ({'; '.join(prior) or 'none'}): a new survivor is a minor unless the finding is reproduced: add a `Repro:` "
-                    "line with its command or `Caught by: repro|test|acceptance|proof`, or list the mutant on the previous pass's "
-                    "`Mutants:` line"
+                    f"list ({'; '.join(prior) or 'none'}): a new survivor is a minor unless the finding is reproduced. Rewrite it with "
+                    "`Caught by: repro|test|acceptance|proof` (the failing test or command in its `Repro:` or `Evidence:` line), "
+                    "or put the mutant, as its path or name alone, on the previous pass's `Mutants:` line"
                 )
 
 
