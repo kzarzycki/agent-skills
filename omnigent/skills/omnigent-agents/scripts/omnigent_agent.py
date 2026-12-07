@@ -10727,7 +10727,9 @@ def brief_facts(text: str, plan: dict) -> tuple[str, str]:
     writes where the supervisor reads (a delta pass has its own, ``pr<n>-v<pass>.md``)."""
     found, where = BRIEF_HEAD.search(text), BRIEF_REPORT.search(text)
     if not found or not where:
-        raise Fail(f"the brief for PR #{plan['pr']} names no {'head' if not found else 'report path'}")
+        raise Fail(
+            f"the brief for PR #{plan['pr']} names no {'head' if not found else 'report path'}"
+        )
     head, wanted = found[1].lower(), plan["head"].lower()
     if not (head.startswith(wanted) or wanted.startswith(head)):
         raise HeadChanged(
@@ -12325,7 +12327,9 @@ def verdict_message(plan: dict, report: str) -> str:
     )
 
 
-PENDING_START_SECONDS = 3600  # a ``pending`` verifier start older than this is handed back, not retried
+PENDING_START_SECONDS = (
+    3600  # a ``pending`` verifier start older than this is handed back, not retried
+)
 REPORT_TRIES = 3  # reads of an ended verifier's report before its lead is told there is none
 
 
@@ -12842,7 +12846,9 @@ def supervise_registry(
     unchecked = [i["id"] for i in state["intents"] if i.get("status") == "open"]
     # events whose settling a failed state write undid, settled again at the next poll
     retry: list[tuple[str, str, str, str, tuple[str, Path, float] | None]] = []
-    reconciled: list[bool] = []  # set once the pending verifier starts of a restart are settled (#3721)
+    reconciled: list[
+        bool
+    ] = []  # set once the pending verifier starts of a restart are settled (#3721)
     # ponytail: in memory, so a restart asks the model again for an event a failed write undid
     answers: dict[str, tuple[str, str]] = {}  # the small model's answer per event id, kept for it
     looks: dict[str, tuple[dict, list[dict]]] = {}  # what each session's look this poll read
@@ -13092,7 +13098,9 @@ def supervise_registry(
                 repo_name, _, number = ref.rpartition("#")
                 plan = {"repo": repo_name, "pr": int(number), "head": sha}
                 try:
-                    text = og.read_file(entry["verifier"], entry["report"]) if entry["report"] else ""
+                    text = (
+                        og.read_file(entry["verifier"], entry["report"]) if entry["report"] else ""
+                    )
                     if not text.strip():
                         raise Fail("it is empty" if entry["report"] else "no report path is known")
                     message = verdict_message(plan, text)
@@ -13367,7 +13375,11 @@ def supervise_registry(
         # a verifier the supervisor started ended: its lead gets the report's text, once (#3721)
         if ending_of(parsed or "") == "DONE":
             for entry in verifier_entries():
-                if entry.get("verifier") == sid and not entry.get("told") and not entry.get("ended"):
+                if (
+                    entry.get("verifier") == sid
+                    and not entry.get("told")
+                    and not entry.get("ended")
+                ):
                     entry.update(ended=parsed or "DONE", event=eid, tries=0)
             deliver_verdicts()
         logged_line = {"at": int(time.time()), "id": eid, "session": sid, "kind": kind}

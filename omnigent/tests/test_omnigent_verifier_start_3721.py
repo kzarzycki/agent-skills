@@ -178,7 +178,9 @@ def test_lead_text_and_the_cloud_brief_say_the_supervisor_starts_it() -> None:
 # ---- the real start_verifier, with only the subprocess boundary faked (the brief and start command lines) ----
 
 
-def brief_text(head: str = SHA, pr: int = 12, number: int = 1, checkout: str = "/srv/checkouts/r") -> str:
+def brief_text(
+    head: str = SHA, pr: int = 12, number: int = 1, checkout: str = "/srv/checkouts/r"
+) -> str:
     """The lines of ``loop.py brief <pr> --far <checkout>`` start_verifier reads, as loop.py prints them."""
     loop_dir = f"{checkout}/tmp/loop"
     lines = [
@@ -187,7 +189,9 @@ def brief_text(head: str = SHA, pr: int = 12, number: int = 1, checkout: str = "
         f"- Report: {loop_dir}/pr{pr}-v{number}.md",
     ]
     if number > 1:
-        lines.append(f"- Previous report: {loop_dir}/pr{pr}-v{number - 1}.md, on {OTHER}: review the diff")
+        lines.append(
+            f"- Previous report: {loop_dir}/pr{pr}-v{number - 1}.md, on {OTHER}: review the diff"
+        )
     return "\n".join(lines) + "\n"
 
 
@@ -371,7 +375,9 @@ def test_a_restart_after_registration_adopts_the_registered_session(tmp_path, mo
     run_supervisor(tmp_path, monkeypatch, og, registry, polls=2)
     assert boundary.of("start") == []  # no second verifier
     entry = json.loads(path.read_text())["verifier_starts"]["o/r#12"][SHA]
-    assert entry["state"] == "started" and entry["verifier"] == "v7" and entry["report"] == str(report)
+    assert (
+        entry["state"] == "started" and entry["verifier"] == "v7" and entry["report"] == str(report)
+    )
 
 
 def test_an_old_pending_start_is_handed_back_not_suppressed(tmp_path, monkeypatch) -> None:
