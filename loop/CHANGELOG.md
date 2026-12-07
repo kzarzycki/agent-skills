@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.66 - 2026-12-07
+
+- engineering-loop: a cloud lead's verifier is started by the supervisor that follows it, which sends back the report text; the manager runs it only where no verifier host is configured (#3721).
+
 ## 0.36.65 - 2026-12-07
 
 - No changes in this package; bumped in lockstep.
