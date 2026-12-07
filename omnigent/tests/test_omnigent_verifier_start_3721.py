@@ -198,17 +198,25 @@ def brief_text(
 class Boundary:
     """A fake ``subprocess.run``: answers the brief and the start command lines, and keeps each call."""
 
-    def __init__(self, brief: str = "", fail_start: bool = False) -> None:
+    def __init__(
+        self, brief: str = "", fail_start: bool = False, origin: str = "git@host:o/r.git"
+    ) -> None:
         self.brief, self.fail_start, self.calls = brief or brief_text(), fail_start, []
+        self.origin = origin  # the checkout's `origin` remote, "" for none
 
     def __call__(self, cmd, **kw):
         self.calls.append((cmd, kw))
+        if cmd[0] == "git":  # the checkout's remote: which repository it is a clone of
+            code = 0 if self.origin else 2
+            return type(
+                "Done", (), {"returncode": code, "stdout": self.origin + "\n", "stderr": ""}
+            )()
         out = self.brief if "brief" in cmd else "v1\n"
         code = 1 if self.fail_start and "start" in cmd else 0
         return type("Done", (), {"returncode": code, "stdout": out, "stderr": ""})()
 
     def of(self, word: str) -> list:
-        return [(c, kw) for c, kw in self.calls if word in c]
+        return [(c, kw) for c, kw in self.calls if word in c and c[0] != "git"]
 
 
 PLAN = {"pr": 12, "head": SHA, "repo": "o/r", "host": "host-1", "checkout": "/srv/checkouts/r"}
@@ -235,10 +243,44 @@ def test_a_delta_pass_uses_its_own_report_path(tmp_path) -> None:
 
 
 def test_the_brief_is_scoped_to_the_leads_repository(tmp_path) -> None:
-    boundary = Boundary(brief_text(pr=7))
+    boundary = Boundary(brief_text(pr=7), origin="https://github.com/x/y.git")
     other = {**PLAN, "pr": 7, "repo": "x/y"}
     launch(tmp_path, boundary, other)
     assert boundary.of("brief")[0][1]["env"]["GH_REPO"] == "x/y"
+
+
+def test_the_brief_runs_in_the_configured_checkout_of_the_leads_repository(tmp_path) -> None:
+    """The brief reads local Git (policy, the PR ref, the diff): its cwd is the checkout, with GH_REPO kept."""
+    boundary = Boundary()
+    launch(tmp_path, boundary)
+    _, kw = boundary.of("brief")[0]
+    assert kw["cwd"] == "/srv/checkouts/r" and kw["env"]["GH_REPO"] == "o/r"
+    # the repo of the READY is the checkout's: asked of its own origin remote
+    assert boundary.calls[0][0][:3] == ["git", "-C", "/srv/checkouts/r"]
+
+
+def test_a_ready_of_another_repo_than_the_checkouts_starts_nothing(tmp_path) -> None:
+    boundary = Boundary(brief_text(pr=7))
+    other = {**PLAN, "pr": 7, "repo": "x/y"}
+    with pytest.raises(omnigent_agent.Fail, match="not a clone of x/y"):
+        launch(tmp_path, boundary, other)
+    assert boundary.of("brief") == [] and boundary.of("start") == []
+
+
+def test_a_checkout_with_no_origin_starts_nothing(tmp_path) -> None:
+    boundary = Boundary(origin="")
+    with pytest.raises(omnigent_agent.Fail, match="no origin remote"):
+        launch(tmp_path, boundary)
+    assert boundary.of("brief") == []
+
+
+def test_a_ready_of_another_repo_hands_back_to_the_manager(tmp_path, monkeypatch) -> None:
+    registry, og = cloud_lead(tmp_path, ending(READY, 100))
+    boundary = Boundary(origin="https://github.com/x/y")
+    real_start(monkeypatch, boundary)
+    run_supervisor(tmp_path, monkeypatch, og, registry)
+    assert [t for t in base.posted(og) if "its verifier did not start" in t and "not a clone" in t]
+    assert boundary.of("brief") == [] and boundary.of("start") == []
 
 
 def test_a_changed_head_starts_nothing(tmp_path) -> None:
@@ -391,3 +433,53 @@ def test_an_old_pending_start_is_handed_back_not_suppressed(tmp_path, monkeypatc
     assert boundary.of("start") == []
     assert [t for t in base.posted(og) if "restart left its start unsettled" in t]
     assert json.loads(path.read_text())["verifier_starts"].get("o/r#12", {}) == {}
+
+
+# ---- a verifier's own DONE is consumed by its delivery to the lead (F4) ----
+
+
+def manager_events(og) -> list[str]:
+    """What the manager (the notify target) was told about the verifier."""
+    return [t for t in base.posted(og) if "v1" in t and "turn ended" in t]
+
+
+def ended_verifier(tmp_path, monkeypatch, report_text: str | None):
+    registry, og = cloud_lead(tmp_path, ending(READY, 100))
+    real_start(monkeypatch, Boundary())
+    run_supervisor(tmp_path, monkeypatch, og, registry)
+    path = "/srv/checkouts/r/tmp/loop/pr12-v1.md"
+    if report_text is not None:
+        og.files[path] = report_text
+    og.histories["v1"] = [base.told("brief", 900), ending("DONE: report " + path, 400)]
+    with registry.open("a") as f:
+        f.write(f"v1={tmp_path / 'v1.md'}\t{tmp_path / 'v1.md.brief'}\tfollow\n")
+    return registry, og
+
+
+def test_a_successful_verifier_done_reaches_the_lead_not_the_manager(tmp_path, monkeypatch) -> None:
+    registry, og = ended_verifier(tmp_path, monkeypatch, f"Head: {SHA}\nVERDICT: pass\nthe text")
+    run_supervisor(tmp_path, monkeypatch, og, registry)
+    assert len([t for s, t in og.inbox if s == "a" and "the text" in t]) == 1
+    assert manager_events(og) == []
+    assert not [t for t in base.posted(og) if "v1" in t and "DONE" in t]
+
+
+def test_an_empty_report_still_reaches_the_manager(tmp_path, monkeypatch) -> None:
+    registry, og = ended_verifier(tmp_path, monkeypatch, None)
+    run_supervisor(tmp_path, monkeypatch, og, registry, polls=omnigent_agent.REPORT_TRIES + 1)
+    assert [t for t in base.posted(og) if "v1" in t]  # unread: the manager hears of the end
+
+
+def test_a_failed_delivery_still_reaches_the_manager(tmp_path, monkeypatch) -> None:
+    registry, og = ended_verifier(tmp_path, monkeypatch, f"Head: {SHA}\nVERDICT: pass\nthe text")
+    real_send = og.send if hasattr(og, "send") else None
+    assert real_send, "the fake has a send to break"
+
+    def refuse(sid, *a, **k):
+        if sid == "a":
+            raise omnigent_agent.Fail("no route to the lead")
+        return real_send(sid, *a, **k)
+
+    og.send = refuse
+    run_supervisor(tmp_path, monkeypatch, og, registry)
+    assert [t for t in base.posted(og) if "not delivered" in t or "v1" in t]

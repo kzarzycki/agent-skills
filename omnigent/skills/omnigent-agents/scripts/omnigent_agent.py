@@ -1754,8 +1754,9 @@ CLOUD_LEAD_VERIFIER = (
     "The supervisor that follows you starts your verifier: you cannot start one from this VM. When a PR"
     " is ready for review, end your turn with one line `READY FOR VERIFIER: PR #<n> head <sha>`; the supervisor"
     " starts the verifier on its host and sends you the report text, which you post with `approvals.py verdict`"
-    " (where no verifier host is configured, or the PR's head is no longer the one you named, it hands the line to"
-    " your manager instead; a changed head is a new READY, so end a new turn on it)."
+    " (where no verifier host is configured, or its checkout is not a clone of your PR's repository, or the PR's head"
+    " is no longer the one you named, it hands the line to your manager instead; a changed head is a new READY, so"
+    " end a new turn on it)."
     " Ignore any brief line that tells you to start the verifier yourself.\n"
 )
 # Every acp:claude-cloud session's preamble: the owner's GitHub quota is one bucket every VM and host spends, so each
@@ -10744,7 +10745,8 @@ def start_verifier(
 ) -> tuple[str, str]:
     """Start the verifier a cloud lead's ``READY FOR VERIFIER`` asked for (``verifier_plan``), through the machinery
     a lead on a host uses (the lead role's verifier on another host): ``loop.py brief <pr> --far <checkout>`` run
-    for the lead's repository (``GH_REPO``, so a supervisor in another repo's folder reads the right PR), its head
+    for the lead's repository (``GH_REPO`` and the configured checkout as cwd, which must be a clone of that repository,
+    so a supervisor in another repo's folder reads the right PR, policy and diff), its head
     checked against the READY head (``HeadChanged``) and its report path taken from the brief, then
     ``start --role verifier --author claude --top-level --host <host> --workspace <checkout> --pr <n>`` registered in
     ``registry``, so the supervisor follows it. Returns the verifier's session and its report path on that host."""
@@ -10752,10 +10754,22 @@ def start_verifier(
     if folder is None:
         raise Fail("the engineering-loop skill is not installed beside this one")
     checkout = plan["checkout"]
+    # the brief reads local Git too (policy, the PR ref, the diff): run it in the lead's repository's checkout, which
+    # the one configured ``verifier_checkout`` is for, so a READY of another repo is refused, never briefed from it
+    origin = run(
+        ["git", "-C", checkout, "remote", "get-url", "origin"],
+        capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60, check=False,
+    )  # fmt: skip
+    url = origin.stdout.strip().removesuffix(".git").replace(":", "/")
+    if origin.returncode or url.lower().split("/")[-2:] != plan["repo"].lower().split("/")[-2:]:
+        raise Fail(
+            f"the configured verifier_checkout {checkout} is not a clone of {plan['repo']}"
+            f" ({url or 'no origin remote'}): no verifier for it"
+        )
     brief = run(
         ["uv", "run", "-q", "--script", str(folder / "loop.py"), "brief", str(plan["pr"]), "--far", checkout],
         capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300, check=False,
-        env={**os.environ, "GH_REPO": plan["repo"]},
+        cwd=checkout, env={**os.environ, "GH_REPO": plan["repo"]},
     )  # fmt: skip
     if brief.returncode:
         tail = (brief.stdout + brief.stderr).strip().splitlines()
@@ -13104,6 +13118,7 @@ def supervise_registry(
                     if not text.strip():
                         raise Fail("it is empty" if entry["report"] else "no report path is known")
                     message = verdict_message(plan, text)
+                    entry["clean"] = True  # the report's text itself is sent
                 except Exception as e:  # noqa: BLE001 - kept pending, read again
                     entry["tries"] = entry.get("tries", 0) + 1
                     entry["why"] = reason(e)
@@ -13305,6 +13320,24 @@ def supervise_registry(
         kept.append(eid)
         del kept[:-SETTLED_KEPT]
         head = f"{sid} {lead.get('title') or ''}".rstrip()
+        # a verifier the supervisor started ended: its lead gets the report's text, once, and that delivery
+        # consumes the completion, so the manager is not told of it too (#3721). A report that could not be read,
+        # a failed send or an ending that is no DONE still reaches the manager through the branches below.
+        consumed = False
+        if ending_of(parsed or "") == "DONE":
+            mine = [
+                entry
+                for entry in verifier_entries()
+                if entry.get("verifier") == sid and not entry.get("told") and not entry.get("ended")
+            ]
+            for entry in mine:
+                entry.update(ended=parsed or "DONE", event=eid, tries=0)
+            deliver_verdicts()
+            consumed = (
+                action == "done"
+                and bool(mine)
+                and all(e.get("told") and e.get("clean") for e in mine)
+            )
         if action == "absorb":
             state["leads"].pop(sid, None)
         elif action in ("nudge", "wake"):  # one of either per progress chain
@@ -13345,6 +13378,7 @@ def supervise_registry(
             act_on(eid, [(sid, "dequeued", f"Supervisor: {line}")])
         elif action in ("act", "owner") or (
             action == "done"
+            and not consumed
             and not event["direct"]
             and not event["owner_turn"]
             and not event["relayed"]
@@ -13372,16 +13406,6 @@ def supervise_registry(
             # a followed lead is taken once its follower is told
             if waiters and not event["direct"] and not event["owner_turn"] and not quiet:
                 finish_relayed(sid)
-        # a verifier the supervisor started ended: its lead gets the report's text, once (#3721)
-        if ending_of(parsed or "") == "DONE":
-            for entry in verifier_entries():
-                if (
-                    entry.get("verifier") == sid
-                    and not entry.get("told")
-                    and not entry.get("ended")
-                ):
-                    entry.update(ended=parsed or "DONE", event=eid, tries=0)
-            deliver_verdicts()
         logged_line = {"at": int(time.time()), "id": eid, "session": sid, "kind": kind}
         logged_line.update(line=line, settled=by, action=action, why=why)
         try:
