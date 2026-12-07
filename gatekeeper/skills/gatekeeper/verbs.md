@@ -405,7 +405,11 @@ commit each reused one passed on. A step may also name `paths`, a list of globs 
 it reads (#963): its pass is then found by its command and its inputs key, a digest of the `gate_steps` setting as
 read and the mode, object id and path of each file under its paths in the tree, held as the record's `inputs` and its
 record branch's `Inputs: <key>` line, so any tree with the same key reuses it, from this clone's records or from
-origin's record branches of that command, and the step's line says `<step>: reused, inputs unchanged since <tree>`. A
+origin's record branches of that command, and the step's line says `<step>: reused, inputs unchanged since <tree>`.
+The reused pass is published as a record of the head's own tree and commit (#3749), its `Inputs:` line kept and a
+`Reused from: tree <tree> on <commit>` line naming where it ran, so a host whose pushes reach origin only as the head
+tree's records leaves one `land` counts, whether `local-ci` runs the steps or reuses the whole pass; where origin
+already holds a pass on the head's tree, that one is its record and nothing is pushed over it. A
 found record counts only when today's `paths` give its own tree the same key, so one whose tree holds other inputs
 counts for nothing. A step without `paths`, with an empty list, or whose paths match no file in the tree is keyed by
 the tree, as above; a change to `gate_steps` changes every keyed step's key. A step may set `on_demand: true` (#2295),
