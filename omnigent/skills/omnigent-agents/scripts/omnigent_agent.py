@@ -4392,6 +4392,11 @@ def agent_posted(text: str) -> bool:
     return text.startswith(POSTED) or bool(BRIEF.fullmatch(first) or PLUGIN_NOTICE.fullmatch(first))
 
 
+# A question card's answer, as the server posts it into the asker's session: the owner's click, not the owner
+# driving the session (#3716).
+CARD_ANSWER = re.compile(r"\[answer to [\w-]+\]")
+
+
 def owner_message(item: dict) -> bool:
     """Whether a session item counts as the owner's own message: a ``role: user`` message with a ``created_by``, not
     ``is_meta``, with no ``sender_session_id`` and opening as no agent's post (``agent_posted``). The one rule
@@ -12300,8 +12305,15 @@ def route(event: dict, ask: Callable[[], tuple[str, str]]) -> tuple[str, str, st
         kind == "loop-owner"
     ):  # a step's needs-owner event: its question is the owner's, whoever drives the lead
         return "rule", "owner", "a loop step needs the owner's answer"
+    # A deadline is the lead's own wait running out (#3716): a due one wakes it whoever drives the session,
+    # and the owner having talked to it (``owner_turn``) mutes none; only an explicit ``direct`` records
+    # the rest, since the owner reads that session themselves.
+    deadline_open = kind == "deadline" and (event.get("due") or not event.get("direct"))
     if (
-        (event.get("direct") or event.get("owner_turn")) and kind != "ended" and not lost
+        (event.get("direct") or event.get("owner_turn"))
+        and kind != "ended"
+        and not lost
+        and not deadline_open
     ):  # its turn end: below, read first
         return "rule", "record", "the owner drives it directly: they see it in its session"
     if kind == "blocked":
@@ -12944,7 +12956,14 @@ def supervise_registry(
         limit = bool(USAGE_LIMIT.search(error) or (resets and LIMITED.search(error)))
         resets = resets if limit else None
         user_msgs = [i for i in items if from_user(i)]
-        owner_turn = bool(lead.get("follow") and user_msgs and owner_message(user_msgs[-1]))
+        owner_turn = bool(
+            lead.get("follow")
+            and user_msgs
+            and owner_message(user_msgs[-1])
+            and not CARD_ANSWER.match(text_of(user_msgs[-1]).lstrip())  # a card answer drives nothing
+            # only the turn that answers the message is the owner's: once a turn end settled on it, spent
+            and float(user_msgs[-1].get("created_at") or 0) > float(lead.get("owner_spent_at") or 0)
+        )
         event = {
             "kind": kind,
             "line": line,
@@ -13027,6 +13046,8 @@ def supervise_registry(
             why = f"{routed}; {why}" if not head else routed
         if lead:
             lead["last_event"] = key
+            if event["owner_turn"] and kind in ("ended", UNASKED, "terminal") and user_msgs:  # that turn is read: spent (#3716)
+                lead["owner_spent_at"] = float(user_msgs[-1].get("created_at") or 0)
         kept = state["settled"].setdefault(sid, [])
         kept.append(eid)
         del kept[:-SETTLED_KEPT]
@@ -14514,8 +14535,8 @@ def supervise_registry(
         it), and None while every session its wait names shows life
         (``moving``), since it is waiting, not stalled. A wait on a question card that is still open
         marks its event ``:card``, which ``route`` records."""
-        if lead.get("direct"):
-            return  # the owner drives it in its own session: they are its follower
+        if lead.get("direct") and not lead["wait"].startswith("until "):
+            return  # the owner drives it in its own session: they are its follower; a time it set is its own (#3716)
         if lead["wait"] == "parked":
             return  # it waits on capacity, also while its lost turn end reads running
         due = None
@@ -14621,7 +14642,9 @@ def supervise_registry(
             # quiet since its time: at once (the wake), then once woken DEADLINE_SECONDS after it
             steps = [(0.0, ":due")] + [
                 (due - lead["progress_at"] + DEADLINE_SECONDS, ":nudged")
-            ] * spent
+            ] * (spent and not lead.get("direct"))
+        elif lead.get("direct"):
+            return  # only its own time, once passed, is raised for a session the owner drives
         else:
             steps = [(DEADLINE_SECONDS, "")]
             # one nudge or wake per progress chain: the chain it was spent on waits longer
