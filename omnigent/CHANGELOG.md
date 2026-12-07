@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.64 - 2026-12-07
+
+- omnigent-agents: the supervisor wakes a lead whose own `Waits: until` time has passed even after the owner has messaged its session (a card answer no longer counts as the owner driving it, and the owner's message mutes only the turn that answers it) (#3716)
+
 ## 0.36.63 - 2026-12-06
 
 - Add deterministic supervisor recovery and alerts for dead coordinator/lead runners, free host/lock waits, active-lead archive guards with archived-parent child-finish wakes, wedged queued-input turns, cloud-run retry storms, and lead context bloat (#3697).
