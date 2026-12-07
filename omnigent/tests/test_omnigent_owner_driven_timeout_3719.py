@@ -86,3 +86,72 @@ def test_a_quiet_session_is_raised_once_per_stretch_and_again_after_a_new_turn(
 def test_the_event_routes_act_to_the_manager() -> None:
     event = {"kind": "direct-idle", "owner_turn": True, "session": "a", "last": "", "line": "x"}
     assert omnigent_agent.route(event, lambda: pytest.fail("no model"))[:2] == ("rule", "act")
+
+
+PROMPT = {"elicitation_id": "e1", "params": {"message": "Claude wants to call **Bash**"}}
+
+
+@pytest.mark.parametrize("direct", [True, False], ids=["direct", "owner turn"])
+@pytest.mark.parametrize(
+    ("snap", "state"),
+    [
+        ({"status": "failed", "last_task_error": {"message": "HTTP 502"}}, "failed"),
+        ({"status": "idle", "pending_elicitations": [PROMPT]}, "blocked"),
+    ],
+    ids=["failed", "blocked"],
+)
+def test_a_failed_or_blocked_session_the_owner_left_reaches_its_manager(
+    snap: dict, state: str, direct: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    turns = [base.told("brief", 8 * HOUR), base.ending("working on it", 7 * HOUR)]
+    if not direct:
+        turns.append({**typed("go on", 1), "created_at": base.time.time() - 6 * HOUR})
+    og = base.Leads(d1=turns)
+    og.snaps["d1"] = snap
+    run(tmp_path, monkeypatch, og, direct=direct)
+    [event] = [p for p in base.posted(og) if f"session {state}" in p]
+    assert "working on it" in event and "push forward" in event.lower()
+
+
+def test_an_answered_owner_turn_whose_end_was_only_recorded_reaches_its_manager(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # the lead ends USER NEEDED with no card; the owner's turn records it, then spends the owner's message
+    monkeypatch.setattr(omnigent_agent, "POST_SECONDS", 0.0)
+    registry = base.follows(tmp_path, "d1")
+    og = base.Leads(
+        d1=[
+            base.told("brief", 8 * HOUR),
+            {**typed("design it", 1), "created_at": base.time.time() - 7 * HOUR},
+            base.ending("USER NEEDED: choose A or B", 6 * HOUR),
+        ]
+    )
+    base.supervised(
+        og, registry, monkeypatch, 4, notify="cos", console=True, direct_idle_after=4 * HOUR
+    )
+    [event] = idle_events(og)
+    assert "choose A or B" in event and "owner-driven session idle" in event
+
+
+def test_a_later_turn_ends_the_recorded_turns_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    og = base.Leads(
+        d1=[
+            base.told("brief", 8 * HOUR),
+            {**typed("design it", 1), "created_at": base.time.time() - 7 * HOUR},
+            base.ending("USER NEEDED: choose A or B", 6 * HOUR),
+        ]
+    )
+    registry = base.follows(tmp_path, "d1")
+    monkeypatch.setattr(omnigent_agent, "POST_SECONDS", 0.0)
+    base.supervised(
+        og, registry, monkeypatch, 3, notify="cos", console=True, direct_idle_after=9 * HOUR
+    )
+    og.histories["d1"].append(
+        base.ending("Done: chose A", HOUR)
+    )  # a turn the manager already reads
+    base.supervised(
+        og, registry, monkeypatch, 3, notify="cos", console=True, direct_idle_after=HOUR // 2
+    )
+    assert idle_events(og) == []

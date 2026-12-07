@@ -12270,7 +12270,7 @@ def route(event: dict, ask: Callable[[], tuple[str, str]]) -> tuple[str, str, st
         )
     if (
         kind == "direct-idle"
-    ):  # a direct session idle past direct_idle_minutes: wake once per idle stretch (#3195)
+    ):  # a session the owner drives (direct, or muted for them) idle, failed or blocked past direct_idle_minutes: once per stretch (#3195, #3719)
         return (
             "rule",
             "act",
@@ -13064,6 +13064,10 @@ def supervise_registry(
                 and items.index(said[-1]) > items.index(user_msgs[-1])
             ):  # the turn that answered the owner is read: spent (#3716)
                 lead["owner_spent_at"] = float(user_msgs[-1].get("created_at") or 0)
+                # its end was recorded, not told: the idle timeout still covers it until another turn comes
+                lead["owner_muted_turn"] = str(
+                    said[-1].get("id") or said[-1].get("created_at") or ""
+                )
         kept = state["settled"].setdefault(sid, [])
         kept.append(eid)
         del kept[:-SETTLED_KEPT]
@@ -14479,19 +14483,20 @@ def supervise_registry(
 
     def direct_idle(sid: str, lead: dict) -> None:
         """Tell the manager once per idle stretch when a session the supervisor leaves to the owner (``direct``,
-        or an unspent ``owner_turn``) has had no turn and no owner message for ``direct_idle_after`` seconds
+        an unspent ``owner_turn``, or one whose last turn end was recorded for the owner) has had no turn and no owner message for ``direct_idle_after`` seconds
         (#3195, #3580: a threshold of hours). The event quotes the last turn's ending and says to push the
         session forward, never to close it by default (#3719). Quiet during owner back-and-forth (gaps under the
         threshold); resets only when a new turn happens."""
         items = looks.get(sid, ({}, []))[1]
         driven = "direct" if lead.get("direct") else "owner-driven"
-        if not direct_idle_after or not (lead.get("direct") or owner_driving(lead, items)):
+        muted = bool(lead.get("owner_muted_turn")) and lead["owner_muted_turn"] == lead.get("turn")
+        if not direct_idle_after or not (lead.get("direct") or muted or owner_driving(lead, items)):
             return
         if lead.get("state") == "running":
             lead.pop("direct_idle_told", None)
             return
-        if lead.get("state") != "idle":
-            return
+        if lead.get("state") not in ("idle", "failed", "blocked"):
+            return  # a failure or an approval prompt the owner left is recorded too: the manager hears of it
         msg_at = max(
             (float(i.get("created_at") or 0) for i in items if i.get("type") == "message"),
             default=0.0,
@@ -14517,7 +14522,8 @@ def supervise_registry(
         )
         # one line: a post carries an event's first line only
         line = (
-            f"{head}: {driven} session idle {span}, no new turn since; its last turn ended:"
+            f"{head}: {driven} session {'idle' if lead['state'] == 'idle' else lead['state']} {span},"
+            f" no new turn since; its last turn ended:"
             f" {ending[:300] or '(no assistant turn)'} | The owner left it, so it is yours to push forward:"
             " read its last turn, then nudge the lead with the next step; ask the owner on a card"
             " (sys_ask_user_question) only when the next step is theirs. Archive or Snooze it only when"
