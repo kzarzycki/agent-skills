@@ -1900,6 +1900,31 @@ def role_line(role: str | None, inline: bool) -> str:
     )
 
 
+def _worker_demo_pointer(pr: int | None, role: str | None) -> str:
+    """Config-gated 1-line demo pointer for a worker brief (#3710): returns ``""`` (0 extra tokens and
+    0 GitHub calls) unless ``pr`` is set, ``role`` is ``worker``, and the policy's ``demo.required_paths``
+    or ``demo.required_labels`` matches the PR."""
+    if pr is None or not role or Path(role).stem != "worker":
+        return ""
+    gk = _load_gatekeeper()
+    if gk is None:
+        return ""
+    try:
+        _, policy = gk.project()
+        demo_cfg = gk.settings(policy).get("demo", {})
+        if not demo_cfg.get("required_paths") and not demo_cfg.get("required_labels"):
+            return ""
+        pull = gk.pull_request(pr)
+        with gk.policy_from(pull["baseRefName"]):
+            _, base_policy = gk.project()
+            issues = gk.adopted(gk.closing_issues(pull), base_policy)
+            return (
+                gk.demo_worker_pointer(pull, issues, base_policy, skill_path="demo/SKILL.md") or ""
+            )
+    except Exception:  # noqa: BLE001 - fail open on brief assembly; check ready/merge enforces
+        return ""
+
+
 def first_message(
     cloud: bool,
     top_level: bool,
@@ -1919,8 +1944,10 @@ def first_message(
     elif not top_level:
         preamble = preamble.removesuffix("\n") + HOST_RUN_NOTE + "\n"
     role_inline = cloud if inline_role is None else inline_role
+    demo_ptr = _worker_demo_pointer(pr, role)
     return (
         preamble.format(report=report, pr=pr, unposted=UNPOSTED, role=role_line(role, role_inline))
+        + (f"{demo_ptr}\n\n" if demo_ptr else "")
         + brief
     )
 

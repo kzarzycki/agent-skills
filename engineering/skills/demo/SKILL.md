@@ -2,7 +2,7 @@
 name: demo
 description: Record a short video or take a screenshot of a change running and post it to its PR, so a reviewer judges a visible change without checking out the branch. Use when a PR changes what a user sees (a command and its output, a page, a screen, a speed-up), on "record a demo", or when the project's instructions or spec ask for one.
 metadata:
-  requires: "gh>=2.99.0 vhs ttyd ffmpeg"
+  requires: "gh>=2.99.0 vhs ttyd ffmpeg python3"
 ---
 
 # Demo
@@ -14,14 +14,19 @@ when to record one (A project's task and rule). Without such a rule, record only
 
 ## Record and post
 
+The worker (or host-proof worker) that builds or proves the change owns capturing and posting
+the demo before review, on the exact PR head SHA from the PR's real UI test or reproducible
+demo script (no throwaway unreviewed edits) — never the coordinator or lead.
+
 ```sh
 scripts/demo.sh [--pr <number>] [--caption "<what it shows>"] <recording>...
+scripts/demo.sh [--pr <number>] --not-demoable "<one-line reason>"
 ```
 
 `scripts/` is relative to this skill's folder. One command records and posts: a `.tape` is
 rendered with VHS, a `.webm` or `.mov` is converted to H.264 MP4 with ffmpeg, and an `.mp4`
-is posted as it is, and a `.png` or `.jpg` screenshot is posted as it is. All of them go into one `## Demo` comment naming the head commit, each
-attached with `gh pr comment --attach` (gh 2.99.0 or later), so it plays inline. Your
+is posted as it is, and a `.png` or `.jpg` screenshot is posted as it is. All of them go into one `## Demo` comment naming the head commit (`Head: <full-sha>`), each
+attached with `gh pr comment --attach` (gh 2.99.0 or later), so it plays inline. For an internal or refactor change that touches UI paths with nothing user-visible to record, `--not-demoable "<one-line reason>"` posts the structured escape valve (`Head: <full-sha>`, `Demo: not-demoable`, `Reason: <reason>`) after the same clean-checkout and head checks. Your
 earlier `## Demo` comments are minimized as outdated, so only the current one is open;
 other people's are left alone. Where GitHub's GraphQL is refused (a claude-cloud session's proxy
 allows REST only) the script posts over REST instead, with `--pr` required: each recording becomes a
@@ -53,12 +58,29 @@ A change that spans surfaces gets one short recording per surface, posted togeth
 
 - Record the real build at the PR's head, so the video proves the change rather than a
   mock.
+- Capture only the app's own window or viewport where possible (e.g., an app-window
+  screenshot or browser viewport capture rather than the full desktop), so OS overlays,
+  notifications, or unrelated crash dialogs do not pollute the demo.
 - Drive it from a script (a tape, a test, a command list) next to the e2e scenario it
   shows, so a re-recording after a fix is one command and shows a path the tests check.
 - Keep secrets off screen (tokens, passwords, `env` output, customer data): anyone who
   can read the PR can watch the video, and secret scanning does not read video.
 - Write recordings to a temporary folder, never into the repo, since every recording
   would grow every clone. The script renders and converts into one of its own.
+
+## Inspect
+
+When a reviewer needs to visually inspect a PR's demo or audit a `Demo: not-demoable` claim,
+read [verify.md](verify.md) and run:
+
+```sh
+python3 scripts/demo_inspect.py <pr> [--mode both|native|keyframes] [--max-frames <N>] [--out <dir>] [--json]
+```
+
+It reads the newest trusted `## Demo` comment, checks that `Head:` matches the PR head SHA,
+downloads `user-attachments` media with GitHub auth into a local directory, and prints a compact
+manifest with native video paths (for video-capable models; `--mode native` skips `ffmpeg`) and
+capped keyframe PNGs (start/mid/end plus scene changes, for image-only models).
 
 ## A project's task and rule
 

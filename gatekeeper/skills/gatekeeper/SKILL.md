@@ -159,7 +159,8 @@ shape (anything else in it is prose the review carries):
   carries;
 - where the verifier start wrote `<report>.routes` beside the report, `record
   verdict` carries that route record into the review's closing lines for `verifier.same_family: when_unavailable`
-  ([policy.md](policy.md)).
+  ([policy.md](policy.md));
+- where `demo.verify: true` and the PR has a `## Demo` comment, a closing line `Demo: verified` (or `Demo: verified — <summary>`) after `Head:`, which `record verdict` carries into the review's closing lines and `check merge` requires.
 
 It refuses a report without the `Head:`, `Verifier:` or `Risk:` line, a `Rerun:` line naming no full commit, a `### ` heading with a
 `(<severity>)` it can't read, and finding headings that don't add up to the `VERDICT:`
