@@ -377,3 +377,18 @@ def test_owner_requested_except_check_cli(tmp_path):
         check=False,
     )
     assert r.returncode == 1 and "hosts.owner_requested_except.a" in (r.stdout + r.stderr)
+
+
+def test_verifier_keys_schema(tmp_path, monkeypatch):
+    monkeypatch.delenv(cv.ENV_VAR, raising=False)
+    for key in ("verifier_host", "verifier_checkout", "verifier_local_checkout"):
+        assert cv.load(home=tmp_path).get(key) is None
+    _write(
+        tmp_path,
+        "verifier_host: host-1\nverifier_checkout: /srv/r\nverifier_local_checkout: /home/me/r\n",
+    )
+    assert cv.load(home=tmp_path).get("verifier_local_checkout") == "/home/me/r"
+    _write(tmp_path, "verifier_local_checkout: 5\n")
+    with pytest.raises(cv.ValuesError) as e:
+        cv.load(home=tmp_path)
+    assert set(e.value.keys) == {"verifier_local_checkout"}

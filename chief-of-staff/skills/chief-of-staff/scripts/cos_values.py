@@ -241,6 +241,27 @@ def _keys() -> dict[str, Key]:
             (),
         ),
         Key(
+            "verifier_host",
+            "str",
+            None,
+            "Host a followed cloud lead's verifier runs on; None: the READY line is handed back to the manager (with verifier_checkout)",
+            (),
+        ),
+        Key(
+            "verifier_checkout",
+            "str",
+            None,
+            "Absolute path of a clone of the repo on the verifier host (what the verifier's --far and --workspace take); None: no supervisor-started verifier",
+            (),
+        ),
+        Key(
+            "verifier_local_checkout",
+            "str",
+            None,
+            "Absolute path of a clone of the repo on the supervisor's own machine, for the origin probe and the brief's cwd; None: verifier_checkout (host and supervisor share it)",
+            (),
+        ),
+        Key(
             "queue_duty",
             "strs",
             None,
