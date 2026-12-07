@@ -1751,9 +1751,13 @@ CLOUD_NOTE = (
 )
 # A cloud lead's preamble only (#2610): the VM has no Omnigent client config, so the lead cannot start a verifier.
 CLOUD_LEAD_VERIFIER = (
-    "Your manager, the session that started you, runs your verifier: you cannot start one from this VM. When a PR"
-    " is ready for review, end your turn with one line `READY FOR VERIFIER: PR #<n> head <sha>`; the manager runs the"
-    " verifier and sends back its verdict. Ignore any brief line that tells you to start the verifier yourself.\n"
+    "The supervisor that follows you starts your verifier: you cannot start one from this VM. When a PR"
+    " is ready for review, end your turn with one line `READY FOR VERIFIER: PR #<n> head <sha>`; the supervisor"
+    " starts the verifier on its host and sends you the report text, which you post with `approvals.py verdict`"
+    " (where no verifier host is configured, or its checkout is unusable or not a clone of your PR's repository (the supervisor needs a local clone of it: `verifier_local_checkout`, else the same path as `verifier_checkout`), or the PR's head"
+    " is no longer the one you named, it hands the line to your manager instead; a changed head is a new READY, so"
+    " end a new turn on it)."
+    " Ignore any brief line that tells you to start the verifier yourself.\n"
 )
 # Every acp:claude-cloud session's preamble: the owner's GitHub quota is one bucket every VM and host spends, so each
 # cloud session logs its own gh calls with gh-quota's shim and posts the tally, which no host can read in the VM.
@@ -10730,6 +10734,85 @@ def record_collected(og: Omnigent, sid: str, report: Path, pr: int, far: bool) -
     record_verdict(pr, local)
 
 
+BRIEF_HEAD = re.compile(r"^- Reviewed head: ([0-9a-fA-F]{7,64})\s*$", re.MULTILINE)
+BRIEF_REPORT = re.compile(r"^- Report: (/\S.*?)\s*$", re.MULTILINE)
+
+
+class HeadChanged(Fail):
+    """The PR's head is no longer the one a lead's ``READY FOR VERIFIER`` named: a new head is a new READY (#3721)."""
+
+
+def brief_facts(text: str, plan: dict) -> tuple[str, str]:
+    """``(head, report)`` the verifier's ``loop.py brief`` names: the head it reviews, which must be the READY head
+    (``HeadChanged`` otherwise), and the report path it asks for, which is the one the launcher passes, so the verifier
+    writes where the supervisor reads (a delta pass has its own, ``pr<n>-v<pass>.md``)."""
+    found, where = BRIEF_HEAD.search(text), BRIEF_REPORT.search(text)
+    if not found or not where:
+        raise Fail(
+            f"the brief for PR #{plan['pr']} names no {'head' if not found else 'report path'}"
+        )
+    head, wanted = found[1].lower(), plan["head"].lower()
+    if not (head.startswith(wanted) or wanted.startswith(head)):
+        raise HeadChanged(
+            f"PR #{plan['pr']} of {plan['repo']} is at {head[:12]}, not the head {wanted[:12]} the lead named:"
+            " a changed head is a new READY"
+        )
+    return head, where[1]
+
+
+def start_verifier(
+    plan: dict, registry: Path, run: Callable[..., Any] = subprocess.run
+) -> tuple[str, str]:
+    """Start the verifier a cloud lead's ``READY FOR VERIFIER`` asked for (``verifier_plan``), through the machinery
+    a lead on a host uses (the lead role's verifier on another host): ``loop.py brief <pr> --far <checkout>`` run
+    for the lead's repository (``GH_REPO`` and the configured checkout as cwd, which must be a clone of that repository,
+    so a supervisor in another repo's folder reads the right PR, policy and diff), its head
+    checked against the READY head (``HeadChanged``) and its report path taken from the brief, then
+    ``start --role verifier --author claude --top-level --host <host> --workspace <checkout> --pr <n>`` registered in
+    ``registry``, so the supervisor follows it. Returns the verifier's session and its report path on that host."""
+    folder = installed("engineering-loop")
+    if folder is None:
+        raise Fail("the engineering-loop skill is not installed beside this one")
+    checkout = plan["checkout"]  # on the verifier host: what the brief names and the start passes
+    local = plan.get("local") or checkout  # on this machine: the probe's and the brief's folder
+    # the brief reads local Git too (policy, the PR ref, the diff): run it in the supervisor's own clone of the lead's
+    # repository, so a READY of another repo is refused, never briefed from it, and a verifier-host-only clone is no
+    # clone here
+    origin = run(
+        ["git", "-C", local, "remote", "get-url", "origin"],
+        capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60, check=False,
+    )  # fmt: skip
+    url = origin.stdout.strip().removesuffix(".git").replace(":", "/")
+    if origin.returncode or url.lower().split("/")[-2:] != plan["repo"].lower().split("/")[-2:]:
+        raise Fail(
+            f"the supervisor's local checkout {local} (verifier_local_checkout, else verifier_checkout) is not a"
+            f" clone of {plan['repo']} here ({url or 'absent, or no origin remote'}): no verifier for it"
+        )
+    brief = run(
+        ["uv", "run", "-q", "--script", str(folder / "loop.py"), "brief", str(plan["pr"]), "--far", checkout],
+        capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300, check=False,
+        cwd=local, env={**os.environ, "GH_REPO": plan["repo"]},
+    )  # fmt: skip
+    if brief.returncode:
+        tail = (brief.stdout + brief.stderr).strip().splitlines()
+        raise Fail(f"loop.py brief exit {brief.returncode}: {tail[-1] if tail else 'no output'}")
+    _, report = brief_facts(brief.stdout, plan)
+    stem = f"verify-pr{plan['pr']}-{plan['head'][:12]}"
+    file = registry.parent / f"{stem}.brief.md"
+    file.write_text(brief.stdout)
+    started = run(
+        [sys.executable, str(Path(__file__).resolve()), "start", f"{stem} verifier", str(file), report,
+         "--role", "verifier", "--author", "claude", "--top-level", "--host", plan["host"],
+         "--workspace", checkout, "--pr", str(plan["pr"])],
+        capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=900, check=False,
+        env={**os.environ, "OMNIGENT_SUPERVISE_REGISTRY": str(registry)},
+    )  # fmt: skip
+    if started.returncode or not started.stdout.strip():
+        tail = (started.stdout + started.stderr).strip().splitlines()
+        raise Fail(f"start exit {started.returncode}: {tail[-1] if tail else 'no output'}")
+    return started.stdout.strip().splitlines()[-1], report
+
+
 def orchestration_host() -> str | None:
     """The setup's orchestration host, `hosts.orchestration` in its values file (`$COS_VALUES`, else
     `cos-values.yml` in the current folder): None when absent or unset; a `$COS_VALUES` that names a
@@ -11729,6 +11812,7 @@ def fresh_state() -> dict:
         "archived_child_told": {},  # ``<parent>:<child>`` -> child end_key already alerted (#3697)
         "cloud_run_calls": {},  # finished claude-cloud-run sid -> tool_call count cache (#3697)
         "retry_storms": {},  # group -> last alerted 30m window bucket (#3697)
+        "verifier_starts": {},  # ``<repo>#<pr>`` -> head -> the verifier the supervisor started for it (#3721)
     }
 
 
@@ -12216,6 +12300,105 @@ def handback_of(text: str) -> str:
     return ""
 
 
+READY_LINE = re.compile(
+    r"READY FOR VERIFIER:?\s+PR\s*#(\d+)\s+head\s+([0-9a-f]{7,40})\b", re.IGNORECASE
+)
+
+
+def ready_of(text: str) -> tuple[int, str] | None:
+    """``(pr, head)`` of a turn whose last line is ``READY FOR VERIFIER: PR #<n> head <sha>`` (a cloud lead's
+    end, the lead role's cloud-lead section), else None: a quoted or mid-text line is no end."""
+    last = next((x for x in reversed(text.strip().splitlines()) if x.strip()), "")
+    found = HANDED_BACK_END.match(last) and READY_LINE.search(last)
+    return (int(found[1]), found[2].lower()) if found else None
+
+
+def verifier_values(read: Callable[[str], str | None]) -> tuple[str, str, str] | None:
+    """The setup's verifier ``(host, checkout, local)`` from its values file, as ``read`` returns each key:
+    ``verifier_host`` (a host name), ``verifier_checkout`` (an absolute path ON THE VERIFIER HOST holding a clone of
+    the repo: what ``--far`` and ``--workspace`` take) and the optional ``verifier_local_checkout`` (an absolute
+    path on the supervisor's own machine holding a clone of the repo: the origin probe and the brief's cwd; the
+    same path as ``verifier_checkout`` when absent, a verifier host that is the supervisor's). None unless host and
+    checkout are set and every path is absolute, which leaves the hand-back to the manager as before."""
+    host, checkout, local = (
+        read("verifier_host"),
+        read("verifier_checkout"),
+        read("verifier_local_checkout"),
+    )
+    if not host or not checkout or not checkout.startswith("/"):
+        return None
+    if local and not local.startswith("/"):
+        return None
+    return host, checkout, local or checkout
+
+
+def values_scalar(key: str) -> str | None:
+    """A top-level scalar of the setup's values file (``$COS_VALUES``, else ``cos-values.yml`` here): None when
+    the file or key is absent or empty; a ``$COS_VALUES`` that can't be read is refused."""
+    named = os.environ.get(VALUES_ENV)
+    path = Path(named).expanduser() if named else Path(VALUES_FILE)
+    try:
+        lines = path.read_text().splitlines()
+    except OSError as e:
+        if named:
+            raise Fail(f"${VALUES_ENV} names {path}, which can't be read: {e.strerror or e}") from e
+        return None
+    for raw in lines:
+        if raw.startswith((" ", "\t", "#")):
+            continue
+        name, sep, rest = raw.split(" #")[0].partition(":")
+        if sep and name.strip() == key:
+            return rest.strip().strip("'\"") or None
+    return None
+
+
+def verifier_plan(
+    text: str, repo: str, setting: tuple[str, str, str] | None, ledger: dict
+) -> tuple[dict | None, bool]:
+    """What a cloud lead's turn end asks the supervisor to start: ``(plan, started)``. ``plan`` is the verifier's
+    ``pr``, ``head``, ``repo``, ``host``, ``checkout`` (on the verifier host) and ``local`` (the supervisor's
+    clone), None for no ``READY FOR VERIFIER`` line, no repo or no ``setting`` (the hand-back route then); ``started`` is whether ``ledger`` already holds this head of this PR."""
+    ready = ready_of(text)
+    if not ready or not repo or not setting:
+        return None, False
+    pr, head = ready
+    plan = {
+        "pr": pr,
+        "head": head,
+        "repo": repo,
+        "host": setting[0],
+        "checkout": setting[1],
+        "local": setting[2],
+    }
+    return plan, head in ledger.get(f"{repo}#{pr}", {})
+
+
+def verdict_message(plan: dict, report: str) -> str:
+    """What the lead is sent when its verifier ends: the report's text (a cloud lead can't read a host path)."""
+    return (
+        f"Supervisor: your verifier for PR #{plan['pr']} head {plan['head']} ended. Its report follows; post it with"
+        f" `approvals.py verdict` (the lead role's record step).\n\n{report.strip()}"
+    )
+
+
+PENDING_START_SECONDS = (
+    3600  # a ``pending`` verifier start older than this is handed back, not retried
+)
+OFFLINE_TRIES = 3  # polls a send to an offline lead is made again before the manager is told
+REPORT_TRIES = 3  # reads of an ended verifier's report before its lead is told there is none
+
+
+def unread_message(plan: dict, entry: dict) -> str:
+    """What the lead is sent when its verifier ended and its report can't be read after ``REPORT_TRIES`` reads: no
+    verdict, and where the report is, since the verifier's ending line is no verdict (#3721)."""
+    return (
+        f"Supervisor: your verifier for PR #{plan['pr']} head {plan['head']} ended, but its report"
+        f" {entry.get('report') or '(no path known)'} could not be read ({entry.get('why')}) after"
+        f" {REPORT_TRIES} tries. There is no verdict text: do not treat the verifier as passed. Hand the PR back to"
+        " your manager to read the report on the verifier's host, or ask for a new verifier."
+    )
+
+
 def waits(wait: str) -> str:
     """A named wait as words: ``waits until <time>`` or ``waits on <wait>``."""
     return f"waits {wait}" if wait.startswith("until ") else f"waits on {wait}"
@@ -12238,7 +12421,7 @@ def route(event: dict, ask: Callable[[], tuple[str, str]]) -> tuple[str, str, st
 
     Actions: ``absorb`` (drop the lead), ``record`` (no post), ``nudge``, ``wake`` (a timed
     wait's time passed), ``revive``, ``retry`` (a revive after a backoff), ``park`` (a usage limit:
-    join the parked sessions, which one probe at a time revives), ``done``
+    join the parked sessions, which one probe at a time revives), ``verify`` (start a cloud lead's verifier, ``verifier_plan``), ``done``
     (act, and tell each lead waiting on it; for a ``direct`` lead only the telling), ``act`` (to the chief of staff), ``owner`` (queued
     for the owner) and ``read-report`` (read ``head``, then route again). Nothing approves: a
     prompt is the owner's."""
@@ -12415,6 +12598,12 @@ def route(event: dict, ask: Callable[[], tuple[str, str]]) -> tuple[str, str, st
             return "rule", "done", "done, driven by the owner: told only to the leads waiting on it"
         return "rule", "record", "the owner drives it directly: they read its turn there"
     still = ending not in ("DONE", "USER NEEDED", "PARKED")  # those route below, as they say
+    if still and event.get("verifier_started"):  # once per head, across a restart
+        return "rule", "record", "its verifier for this head is already started"
+    if still and event.get(
+        "verifier_start"
+    ):  # a cloud lead's READY FOR VERIFIER: the supervisor runs it
+        return "rule", "verify", "a cloud lead ready for its verifier: the supervisor starts it"
     if still and (handback := handback_of(text)):  # the manager's to act on, whatever it waits on
         if event.get("repeat"):
             return "rule", "record", "an exact repeat of its hand-back"
@@ -12719,6 +12908,9 @@ def supervise_registry(
     unchecked = [i["id"] for i in state["intents"] if i.get("status") == "open"]
     # events whose settling a failed state write undid, settled again at the next poll
     retry: list[tuple[str, str, str, str, tuple[str, Path, float] | None]] = []
+    reconciled: list[
+        bool
+    ] = []  # set once the pending verifier starts of a restart are settled (#3721)
     # ponytail: in memory, so a restart asks the model again for an event a failed write undid
     answers: dict[str, tuple[str, str]] = {}  # the small model's answer per event id, kept for it
     looks: dict[str, tuple[dict, list[dict]]] = {}  # what each session's look this poll read
@@ -12840,18 +13032,20 @@ def supervise_registry(
             {"id": eid, "session": sid, "route": to, "line": line, "why": why, "at": at}
         )
 
-    def act_on(eid: str, sends: list[tuple[str, str, str]]) -> None:
+    def act_on(eid: str, sends: list[tuple[str, str, str]]) -> list[str]:
         """Relay each ``(session, action, text)`` of ``sends`` as an intent: all of them in the
         state before the first send (the caller has counted their budgets), so a crash between
         two sends leaves each unsent one for ``recover``; each marked done after its send. Once a
-        send fails, the chief of staff is told, and nothing sends it again."""
+        send fails, the chief of staff is told, and nothing sends it again. Returns each intent's
+        status after its send: ``done`` (accepted), ``offline`` (not made: nothing queued, nobody
+        told) or ``failed`` (the chief of staff was told)."""
         intents = []
         for sid, action, text in sends:
             intent = {"id": f"{action}:{sid}:{eid}", "session": sid, "action": action}
             intent.update(text=text, event=eid, at=time.time(), status="open")
             intents.append(intent)
         if not intents:
-            return
+            return []
         state["intents"] += intents
         save()
         for intent in intents:
@@ -12881,6 +13075,134 @@ def supervise_registry(
         state["intents"] = [
             i for n, i in enumerate(kept) if i["status"] == "open" or len(kept) - n <= 50
         ]
+        return [i["status"] for i in intents]
+
+    def verifier_entries() -> list[dict]:
+        return [e for heads in state["verifier_starts"].values() for e in heads.values()]
+
+    def handback(eid: str, sid: str, head: str, parsed: str, e: Exception) -> None:
+        queue(
+            eid,
+            sid,
+            "act",
+            f"{head}: {handback_of(parsed)} (its verifier did not start: {reason(e)})",
+            "the supervisor could not start the verifier: hands back to its manager",
+        )
+
+    def begin_verifier(eid: str, sid: str, plan: dict, head: str, parsed: str) -> None:
+        """Start the verifier ``plan`` names. Its ledger entry is ``pending`` (and saved) before the start, so a
+        restart finds the head taken but not started (``reconcile_verifiers``); ``started`` once its session and
+        report path are saved. A start that fails, a changed head included, drops the entry and hands back to the
+        manager with the reason, since a new head is a new READY."""
+        ref = state["verifier_starts"].setdefault(f"{plan['repo']}#{plan['pr']}", {})
+        entry = {"lead": sid, "verifier": "", "report": "", "told": False}
+        entry.update(state="pending", at=time.time(), plan=plan, head=head)
+        ref[plan["head"]] = entry
+        save()  # before the start: a restart sees the head taken and settles it, never starts it twice
+        try:
+            entry["verifier"], entry["report"] = start_verifier(plan, registry)
+        except Exception as e:  # noqa: BLE001 - never fatal: today's hand-back reaches the manager
+            ref.pop(plan["head"], None)
+            handback(eid, sid, head, parsed, e)
+        else:
+            entry["state"] = "started"
+        save(strict=False)
+
+    def reconcile_verifiers() -> None:
+        """Once per supervisor run: settle each ``pending`` start a restart left (#3721). A verifier session
+        registered for the PR and head (the registry names its report) is adopted; none, and the start is retried;
+        one older than ``PENDING_START_SECONDS`` is dropped and handed back to the manager, so a restart never
+        suppresses the verifier for good."""
+        pending = [
+            (ref, sha, entry)
+            for ref, heads in state["verifier_starts"].items()
+            for sha, entry in heads.items()
+            if entry.get("state") == "pending"
+        ]
+        if not pending:
+            return
+        owed = registered(registry)[0]
+        rows = every_session()
+        for ref, sha, entry in pending:
+            plan, lead = entry.get("plan") or {}, entry["lead"]
+            stem = f"verify-pr{ref.rpartition('#')[2]}-{sha[:12]}"
+            named = next(
+                (
+                    str(r["id"])
+                    for r in rows
+                    if (r.get("labels") or {}).get("omni.pr") == ref
+                    and (r.get("labels") or {}).get("omni.role") == "verifier"
+                    and str(r.get("title") or "").startswith(stem)
+                    and not r.get("archived")
+                    and str(r["id"]) in owed
+                ),
+                "",
+            )
+            eid = f"verify-reconcile:{ref}:{sha[:12]}"
+            if named:
+                entry.update(verifier=named, report=str(owed[named][0]), state="started")
+                print(stamp(f"{eid}: adopted verifier {named}"), flush=True)
+            elif not plan or time.time() - float(entry.get("at") or 0) > PENDING_START_SECONDS:
+                state["verifier_starts"][ref].pop(sha, None)
+                head = f"{lead} {state['leads'].get(lead, {}).get('title') or ''}".rstrip()
+                handback(eid, lead, head, "", Fail("a restart left its start unsettled"))
+            else:
+                state["verifier_starts"][ref].pop(sha, None)
+                head = f"{lead} {state['leads'].get(lead, {}).get('title') or ''}".rstrip()
+                begin_verifier(eid, lead, plan, head, "")
+            save(strict=False)
+
+    def deliver_verdicts() -> None:
+        """Send each ended verifier's lead its report's text, once. Three states stay apart: the report read, the
+        send accepted, the send not made. A report that can't be read (or is empty) is tried again at each poll,
+        ``REPORT_TRIES`` in all, and stays untold meanwhile; then the lead is told honestly that there is no report
+        text, never its ending line as a verdict. ``told`` (and ``clean``, for the report's own text) is set only
+        once a send is accepted: an offline lead keeps the entry pending, sent again at each poll, and after
+        ``OFFLINE_TRIES`` the manager is told, so a transient outage loses no verdict (#3721)."""
+        for ref, heads in state["verifier_starts"].items():
+            for sha, entry in heads.items():
+                if not entry.get("ended") or entry.get("told") or not entry.get("verifier"):
+                    continue
+                repo_name, _, number = ref.rpartition("#")
+                plan = {"repo": repo_name, "pr": int(number), "head": sha}
+                has_text = False
+                try:
+                    text = (
+                        og.read_file(entry["verifier"], entry["report"]) if entry["report"] else ""
+                    )
+                    if not text.strip():
+                        raise Fail("it is empty" if entry["report"] else "no report path is known")
+                    message, has_text = verdict_message(plan, text), True
+                except Exception as e:  # noqa: BLE001 - kept pending, read again
+                    entry["tries"] = entry.get("tries", 0) + 1
+                    entry["why"] = reason(e)
+                    if entry["tries"] < REPORT_TRIES:
+                        save(strict=False)
+                        continue
+                    message = unread_message(plan, entry)
+                got = act_on(str(entry.get("event") or sha), [(entry["lead"], "tell", message)])
+                if got and got[0] == "offline":  # the send was not made: pending, never consumed
+                    entry["offline"] = entry.get("offline", 0) + 1
+                    if entry["offline"] >= OFFLINE_TRIES:
+                        entry["told"], entry["escalated"] = True, True
+                        title = state["leads"].get(entry["lead"], {}).get("title") or ""
+                        head = f"{entry['lead']} {title}".rstrip()
+                        line = (
+                            f"{head}: its verifier for PR #{plan['pr']} head {sha} ended, but its lead was"
+                            f" offline for {OFFLINE_TRIES} polls and the report could not be sent"
+                            f" (report {entry.get('report') or 'unknown'} on the verifier's host)"
+                        )
+                        queue(
+                            f"verify-offline:{ref}:{sha[:12]}",
+                            entry["lead"],
+                            "act",
+                            line,
+                            "a verifier's report could not reach its lead",
+                        )
+                else:  # accepted, or failed (act_on told the chief of staff, and nothing sends it again)
+                    entry["told"] = True
+                    entry["clean"] = has_text and bool(got) and got[0] == "done"
+                save(strict=False)
 
     def recover() -> None:
         """Settle each intent a crash left open: done when its text is in its lead's history,
@@ -13025,6 +13347,21 @@ def supervise_registry(
         if event["wait"] == "verifier" and not event["repeat"]:
             event["no_verifier"] = no_verifier(sid, parsed or "")
 
+        # a followed cloud lead's READY FOR VERIFIER: the supervisor starts its verifier, once per head (#3721)
+        if ready_of(parsed or "") and cloud_session(og, info):
+            try:
+                setting = verifier_values(values_scalar)
+            except Fail as e:
+                log(
+                    ("values", sid),
+                    f"{sid}: verifier values not read, hand-back route: {reason(e)}",
+                )
+                setting = None
+            plan, started = verifier_plan(
+                parsed or "", wait_repo(sid, ""), setting, state["verifier_starts"]
+            )
+            event["verifier_start"], event["verifier_started"] = plan, started
+
         # a coordinator's turn with nothing on its DONE line (#2309): its notified session is not woken for it
         quiet = bool(
             event["coordinator"]
@@ -13072,6 +13409,30 @@ def supervise_registry(
         kept.append(eid)
         del kept[:-SETTLED_KEPT]
         head = f"{sid} {lead.get('title') or ''}".rstrip()
+        # a verifier the supervisor started ended: its lead gets the report's text, once, and that delivery
+        # consumes the completion, so the manager is not told of it too (#3721). A report that could not be read,
+        # a failed send or an ending that is no DONE still reaches the manager through the branches below.
+        consumed = False
+        if ending_of(parsed or "") == "DONE":
+            mine = [
+                entry
+                for entry in verifier_entries()
+                if entry.get("verifier") == sid and not entry.get("told") and not entry.get("ended")
+            ]
+            for entry in mine:
+                entry.update(ended=parsed or "DONE", event=eid, tries=0)
+            deliver_verdicts()
+            # delivered (``clean``), held for another send (offline: not yet ``told``), or escalated to the manager
+            # by its own item: never a bare DONE ahead of the lead's report
+            consumed = (
+                action == "done"
+                and bool(mine)
+                and all(
+                    (e.get("told") and (e.get("clean") or e.get("escalated")))
+                    or (not e.get("told") and e.get("offline"))
+                    for e in mine
+                )
+            )
         if action == "absorb":
             state["leads"].pop(sid, None)
         elif action in ("nudge", "wake"):  # one of either per progress chain
@@ -13104,12 +13465,15 @@ def supervise_registry(
                 "resets": resets,
                 "told": retrying.get("told", False),
             }
+        elif action == "verify":
+            begin_verifier(eid, sid, event["verifier_start"], head, parsed or "")
         elif action == "tell":
             act_on(eid, [(sid, "tell", f"Supervisor: {line}")])
         elif action == "relay":  # a dequeue to its PR's lead, which ``relay`` unarchives first
             act_on(eid, [(sid, "dequeued", f"Supervisor: {line}")])
         elif action in ("act", "owner") or (
             action == "done"
+            and not consumed
             and not event["direct"]
             and not event["owner_turn"]
             and not event["relayed"]
@@ -15484,6 +15848,21 @@ def supervise_registry(
         refresh_events()
         if console:
             recover()
+            if not reconciled:
+                reconciled.append(True)
+                try:
+                    reconcile_verifiers()
+                except Exception as e:  # noqa: BLE001 - never fatal; tried again at the next start
+                    reconciled.clear()
+                    log("verifiers", f"pending verifier starts not settled: {reason(e)}")
+                else:
+                    log("verifiers", None)
+            try:
+                deliver_verdicts()
+            except Exception as e:  # noqa: BLE001 - never fatal; read again next poll
+                log("verdicts", f"verifier reports not delivered: {reason(e)}")
+            else:
+                log("verdicts", None)
             for again in retry[:]:
                 retry.remove(again)
                 say(*again)
