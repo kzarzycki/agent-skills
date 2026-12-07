@@ -1751,9 +1751,11 @@ CLOUD_NOTE = (
 )
 # A cloud lead's preamble only (#2610): the VM has no Omnigent client config, so the lead cannot start a verifier.
 CLOUD_LEAD_VERIFIER = (
-    "Your manager, the session that started you, runs your verifier: you cannot start one from this VM. When a PR"
-    " is ready for review, end your turn with one line `READY FOR VERIFIER: PR #<n> head <sha>`; the manager runs the"
-    " verifier and sends back its verdict. Ignore any brief line that tells you to start the verifier yourself.\n"
+    "The supervisor that follows you starts your verifier: you cannot start one from this VM. When a PR"
+    " is ready for review, end your turn with one line `READY FOR VERIFIER: PR #<n> head <sha>`; the supervisor"
+    " starts the verifier on its host and sends you the report text, which you post with `approvals.py verdict`"
+    " (where no verifier host is configured it hands the line to your manager instead)."
+    " Ignore any brief line that tells you to start the verifier yourself.\n"
 )
 # Every acp:claude-cloud session's preamble: the owner's GitHub quota is one bucket every VM and host spends, so each
 # cloud session logs its own gh calls with gh-quota's shim and posts the tally, which no host can read in the VM.
@@ -10710,6 +10712,42 @@ def record_collected(og: Omnigent, sid: str, report: Path, pr: int, far: bool) -
     record_verdict(pr, local)
 
 
+def start_verifier(
+    plan: dict, registry: Path, run: Callable[..., Any] = subprocess.run
+) -> tuple[str, str]:
+    """Start the verifier a cloud lead's ``READY FOR VERIFIER`` asked for (``verifier_plan``), through the machinery
+    a lead on a host uses (the lead role's verifier on another host): ``loop.py brief <pr> --far <checkout>`` (the
+    brief reads the PR, its linked issue as the spec, and a delta pass from the last verdict's head), then
+    ``start --role verifier --author claude --top-level --host <host> --workspace <checkout> --pr <n>`` registered in
+    ``registry``, so the supervisor follows it. Returns the verifier's session and its report path on that host."""
+    folder = installed("engineering-loop")
+    if folder is None:
+        raise Fail("the engineering-loop skill is not installed beside this one")
+    checkout = plan["checkout"]
+    brief = run(
+        ["uv", "run", "-q", "--script", str(folder / "loop.py"), "brief", str(plan["pr"]), "--far", checkout],
+        capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300, check=False,
+    )  # fmt: skip
+    if brief.returncode:
+        tail = (brief.stdout + brief.stderr).strip().splitlines()
+        raise Fail(f"loop.py brief exit {brief.returncode}: {tail[-1] if tail else 'no output'}")
+    stem = f"verify-pr{plan['pr']}-{plan['head'][:12]}"
+    file = registry.parent / f"{stem}.brief.md"
+    file.write_text(brief.stdout)
+    report = f"{checkout.rstrip('/')}/tmp/loop/{stem}.md"
+    started = run(
+        [sys.executable, str(Path(__file__).resolve()), "start", f"{stem} verifier", str(file), report,
+         "--role", "verifier", "--author", "claude", "--top-level", "--host", plan["host"],
+         "--workspace", checkout, "--pr", str(plan["pr"])],
+        capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=900, check=False,
+        env={**os.environ, "OMNIGENT_SUPERVISE_REGISTRY": str(registry)},
+    )  # fmt: skip
+    if started.returncode or not started.stdout.strip():
+        tail = (started.stdout + started.stderr).strip().splitlines()
+        raise Fail(f"start exit {started.returncode}: {tail[-1] if tail else 'no output'}")
+    return started.stdout.strip().splitlines()[-1], report
+
+
 def orchestration_host() -> str | None:
     """The setup's orchestration host, `hosts.orchestration` in its values file (`$COS_VALUES`, else
     `cos-values.yml` in the current folder): None when absent or unset; a `$COS_VALUES` that names a
@@ -11709,6 +11747,7 @@ def fresh_state() -> dict:
         "archived_child_told": {},  # ``<parent>:<child>`` -> child end_key already alerted (#3697)
         "cloud_run_calls": {},  # finished claude-cloud-run sid -> tool_call count cache (#3697)
         "retry_storms": {},  # group -> last alerted 30m window bucket (#3697)
+        "verifier_starts": {},  # ``<repo>#<pr>`` -> head -> the verifier the supervisor started for it (#3721)
     }
 
 
@@ -12196,6 +12235,69 @@ def handback_of(text: str) -> str:
     return ""
 
 
+READY_LINE = re.compile(
+    r"READY FOR VERIFIER:?\s+PR\s*#(\d+)\s+head\s+([0-9a-f]{7,40})\b", re.IGNORECASE
+)
+
+
+def ready_of(text: str) -> tuple[int, str] | None:
+    """``(pr, head)`` of a turn whose last line is ``READY FOR VERIFIER: PR #<n> head <sha>`` (a cloud lead's
+    end, the lead role's cloud-lead section), else None: a quoted or mid-text line is no end."""
+    last = next((x for x in reversed(text.strip().splitlines()) if x.strip()), "")
+    found = HANDED_BACK_END.match(last) and READY_LINE.search(last)
+    return (int(found[1]), found[2].lower()) if found else None
+
+
+def verifier_values(read: Callable[[str], str | None]) -> tuple[str, str] | None:
+    """The setup's verifier ``(host, checkout)``: ``verifier_host`` (a host name) and ``verifier_checkout`` (an
+    absolute path there holding a clone of the repo) in its values file, as ``read`` returns each; None unless
+    both are set, which leaves the hand-back to the manager as before."""
+    host, checkout = read("verifier_host"), read("verifier_checkout")
+    return (host, checkout) if host and checkout and checkout.startswith("/") else None
+
+
+def values_scalar(key: str) -> str | None:
+    """A top-level scalar of the setup's values file (``$COS_VALUES``, else ``cos-values.yml`` here): None when
+    the file or key is absent or empty; a ``$COS_VALUES`` that can't be read is refused."""
+    named = os.environ.get(VALUES_ENV)
+    path = Path(named).expanduser() if named else Path(VALUES_FILE)
+    try:
+        lines = path.read_text().splitlines()
+    except OSError as e:
+        if named:
+            raise Fail(f"${VALUES_ENV} names {path}, which can't be read: {e.strerror or e}") from e
+        return None
+    for raw in lines:
+        if raw.startswith((" ", "\t", "#")):
+            continue
+        name, sep, rest = raw.split(" #")[0].partition(":")
+        if sep and name.strip() == key:
+            return rest.strip().strip("'\"") or None
+    return None
+
+
+def verifier_plan(
+    text: str, repo: str, setting: tuple[str, str] | None, ledger: dict
+) -> tuple[dict | None, bool]:
+    """What a cloud lead's turn end asks the supervisor to start: ``(plan, started)``. ``plan`` is the verifier's
+    ``pr``, ``head``, ``repo``, ``host`` and ``checkout``, None for no ``READY FOR VERIFIER`` line, no repo or no
+    ``setting`` (the hand-back route then); ``started`` is whether ``ledger`` already holds this head of this PR."""
+    ready = ready_of(text)
+    if not ready or not repo or not setting:
+        return None, False
+    pr, head = ready
+    plan = {"pr": pr, "head": head, "repo": repo, "host": setting[0], "checkout": setting[1]}
+    return plan, head in ledger.get(f"{repo}#{pr}", {})
+
+
+def verdict_message(plan: dict, report: str) -> str:
+    """What the lead is sent when its verifier ends: the report's text (a cloud lead can't read a host path)."""
+    return (
+        f"Supervisor: your verifier for PR #{plan['pr']} head {plan['head']} ended. Its report follows; post it with"
+        f" `approvals.py verdict` (the lead role's record step).\n\n{report.strip()}"
+    )
+
+
 def waits(wait: str) -> str:
     """A named wait as words: ``waits until <time>`` or ``waits on <wait>``."""
     return f"waits {wait}" if wait.startswith("until ") else f"waits on {wait}"
@@ -12218,7 +12320,7 @@ def route(event: dict, ask: Callable[[], tuple[str, str]]) -> tuple[str, str, st
 
     Actions: ``absorb`` (drop the lead), ``record`` (no post), ``nudge``, ``wake`` (a timed
     wait's time passed), ``revive``, ``retry`` (a revive after a backoff), ``park`` (a usage limit:
-    join the parked sessions, which one probe at a time revives), ``done``
+    join the parked sessions, which one probe at a time revives), ``verify`` (start a cloud lead's verifier, ``verifier_plan``), ``done``
     (act, and tell each lead waiting on it; for a ``direct`` lead only the telling), ``act`` (to the chief of staff), ``owner`` (queued
     for the owner) and ``read-report`` (read ``head``, then route again). Nothing approves: a
     prompt is the owner's."""
@@ -12388,6 +12490,12 @@ def route(event: dict, ask: Callable[[], tuple[str, str]]) -> tuple[str, str, st
             return "rule", "done", "done, driven by the owner: told only to the leads waiting on it"
         return "rule", "record", "the owner drives it directly: they read its turn there"
     still = ending not in ("DONE", "USER NEEDED", "PARKED")  # those route below, as they say
+    if still and event.get("verifier_started"):  # once per head, across a restart
+        return "rule", "record", "its verifier for this head is already started"
+    if still and event.get(
+        "verifier_start"
+    ):  # a cloud lead's READY FOR VERIFIER: the supervisor runs it
+        return "rule", "verify", "a cloud lead ready for its verifier: the supervisor starts it"
     if still and (handback := handback_of(text)):  # the manager's to act on, whatever it waits on
         if event.get("repeat"):
             return "rule", "record", "an exact repeat of its hand-back"
@@ -12995,6 +13103,21 @@ def supervise_registry(
         if event["wait"] == "verifier" and not event["repeat"]:
             event["no_verifier"] = no_verifier(sid, parsed or "")
 
+        # a followed cloud lead's READY FOR VERIFIER: the supervisor starts its verifier, once per head (#3721)
+        if ready_of(parsed or "") and cloud_session(og, info):
+            try:
+                setting = verifier_values(values_scalar)
+            except Fail as e:
+                log(
+                    ("values", sid),
+                    f"{sid}: verifier values not read, hand-back route: {reason(e)}",
+                )
+                setting = None
+            plan, started = verifier_plan(
+                parsed or "", wait_repo(sid, ""), setting, state["verifier_starts"]
+            )
+            event["verifier_start"], event["verifier_started"] = plan, started
+
         # a coordinator's turn with nothing on its DONE line (#2309): its notified session is not woken for it
         quiet = bool(
             event["coordinator"]
@@ -13063,6 +13186,23 @@ def supervise_registry(
                 "resets": resets,
                 "told": retrying.get("told", False),
             }
+        elif action == "verify":
+            plan = event["verifier_start"]
+            ref = state["verifier_starts"].setdefault(f"{plan['repo']}#{plan['pr']}", {})
+            ref[plan["head"]] = entry = {"lead": sid, "verifier": "", "report": "", "told": False}
+            save()  # before the start: a restart sees the head taken and starts nothing twice
+            try:
+                entry["verifier"], entry["report"] = start_verifier(plan, registry)
+            except Exception as e:  # noqa: BLE001 - never fatal: today's hand-back reaches the manager
+                ref.pop(plan["head"], None)
+                queue(
+                    eid,
+                    sid,
+                    "act",
+                    f"{head}: {handback_of(parsed or '')} (its verifier did not start: {reason(e)})",
+                    "the supervisor could not start the verifier: hands back to its manager",
+                )
+            save(strict=False)
         elif action == "tell":
             act_on(eid, [(sid, "tell", f"Supervisor: {line}")])
         elif action == "relay":  # a dequeue to its PR's lead, which ``relay`` unarchives first
@@ -13096,6 +13236,20 @@ def supervise_registry(
             # a followed lead is taken once its follower is told
             if waiters and not event["direct"] and not event["owner_turn"] and not quiet:
                 finish_relayed(sid)
+        # a verifier the supervisor started ended: its lead gets the report's text, once (#3721)
+        if ending_of(parsed or "") == "DONE":
+            for ref, heads in state["verifier_starts"].items():
+                for sha, entry in heads.items():
+                    if entry.get("verifier") != sid or entry.get("told"):
+                        continue
+                    try:
+                        text = og.read_file(sid, entry["report"])
+                    except Exception:  # noqa: BLE001 - its last message stands in for the file
+                        text = parsed or ""
+                    repo_name, _, number = ref.rpartition("#")
+                    plan = {"repo": repo_name, "pr": int(number), "head": sha}
+                    entry["told"] = True
+                    act_on(eid, [(entry["lead"], "tell", verdict_message(plan, text))])
         logged_line = {"at": int(time.time()), "id": eid, "session": sid, "kind": kind}
         logged_line.update(line=line, settled=by, action=action, why=why)
         try:
