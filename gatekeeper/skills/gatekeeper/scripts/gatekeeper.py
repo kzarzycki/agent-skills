@@ -15015,7 +15015,7 @@ def run_steps(
     in order, each under the host gate slot (ran_step), and record each that passes as run on `commit`, with the
     seconds it ran and the seconds it waited for the slot (stored). A step with a pass is reused and a `host` step in a
     cloud session left, each said on one line naming where the reused pass was recorded, so the log says which steps
-    ran. It stops at the first step that fails or changes the checkout (`changes`: what changed, empty when nothing
+    ran; one reused by its inputs from another tree is recorded as `tree`'s on `commit` (rehomed). It stops at the first step that fails or changes the checkout (`changes`: what changed, empty when nothing
     did), recording nothing for it. Returns `code` (that step's exit, else 0), `step` (that step, else None),
     `changed`, `records` (each passed step's record, in order), `ran` and `left` (step names)."""
     done: dict[str, Any] = {
@@ -15039,6 +15039,7 @@ def run_steps(
                 say(
                     f"{step['name']}: reused, inputs unchanged since {found['tree']} (from {origin_of(found)})"
                 )
+                found = rehomed(found, commit, tree)
             done["records"].append(found)
             continue
         if not here(step):
@@ -15076,6 +15077,20 @@ def run_steps(
         )
         done["records"].append(record)
     return done
+
+
+def rehomed(found: dict[str, Any], commit: str, tree: str) -> dict[str, Any]:
+    """A pass reused by its inputs (input_pass) from another tree, as the record of `tree` on `commit` that publish
+    pushes (#3749): under the old tree's name it reaches origin only where this clone pushes there itself, so a host
+    whose pushes are brought back as the head tree's records left `land` none. Its inputs key, time and seconds are
+    kept, `reused_from` names the tree and commit it ran on (record_message's `Reused from:` line), and it is no
+    longer the old record branch, so publish pushes it whether or not that one is in origin."""
+    kept = {key: value for key, value in found.items() if key not in ("published", "ref")}
+    return kept | {
+        "head": commit,
+        "tree": tree,
+        "reused_from": f"tree {found['tree']} on {found['head']}",
+    }
 
 
 def head_moved(commit: str, tree: str, now: str, now_tree: str) -> str:
@@ -15758,6 +15773,8 @@ TIMED = {"seconds": "Seconds: ", "slot_wait_seconds": "Slot wait seconds: "}
 # its inputs key (inputs_key)
 LOADED = {"load_1m": "Load 1m: ", "swap_used_mb": "Swap used MB: "}
 INPUTS = "Inputs: "
+# a pushed record's line for the tree and commit a pass reused by its inputs ran on (rehomed)
+REUSED_FROM = "Reused from: "
 
 
 def record_message(record: dict[str, Any]) -> str:
@@ -15773,9 +15790,10 @@ def record_message(record: dict[str, Any]) -> str:
         if type(record.get(key)) in (int, float)
     )
     inputs = f"{INPUTS}{record['inputs']}\n" if record.get("inputs") else ""
+    source = f"{REUSED_FROM}{record['reused_from']}\n" if record.get("reused_from") else ""
     return (
         f"{described(record['tree'], record['head'], record['command'])}\n\n"
-        f"Env: {json.dumps(env, sort_keys=True)}\n{timed}{loaded}{inputs}"
+        f"Env: {json.dumps(env, sort_keys=True)}\n{timed}{loaded}{inputs}{source}"
     )
 
 
