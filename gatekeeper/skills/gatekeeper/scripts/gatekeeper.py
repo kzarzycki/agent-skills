@@ -15080,17 +15080,34 @@ def run_steps(
 
 
 def rehomed(found: dict[str, Any], commit: str, tree: str) -> dict[str, Any]:
-    """A pass reused by its inputs (input_pass) from another tree, as the record of `tree` on `commit` that publish
-    pushes (#3749): under the old tree's name it reaches origin only where this clone pushes there itself, so a host
-    whose pushes are brought back as the head tree's records left `land` none. Its inputs key, time and seconds are
-    kept, `reused_from` names the tree and commit it ran on (record_message's `Reused from:` line), and it is no
-    longer the old record branch, so publish pushes it whether or not that one is in origin."""
+    """A pass `found` of a step on `tree` at `commit`, as the record publish pushes (#3749): one reused by its inputs
+    (input_pass) from another tree becomes `tree`'s on `commit`, since under the old tree's name it reaches origin
+    only where this clone pushes there itself, so a host whose pushes are brought back as the head tree's records left
+    `land` none. Its inputs key, time and seconds are kept, `reused_from` names the tree and commit it ran on
+    (record_message's `Reused from:` line), and it is no longer the old record branch, so publish pushes it whether or
+    not that one is in origin. Where origin already holds a pass on `tree` (record_ref), that one is the record, so no
+    second commit is pushed over it. A pass on `tree` itself is `found` as it is."""
+    if found["tree"] == tree:
+        return found
+    held = record_ref(tree, found["command"], found["env"])
+    if held is not None:
+        return held | {key: found[key] for key in ("step",) if key in found}
     kept = {key: value for key, value in found.items() if key not in ("published", "ref")}
     return kept | {
         "head": commit,
         "tree": tree,
         "reused_from": f"tree {found['tree']} on {found['head']}",
     }
+
+
+def rehomed_pass(record: dict[str, Any], commit: str) -> dict[str, Any]:
+    """The gate's pass `record` (whole) on `commit`, each step reused by its inputs from another tree made the record
+    of the pass's tree on `commit` (rehomed), so `local-ci` reusing a whole pass (reusable) publishes what
+    `local-ci --record` running the steps would; `published` holds again only when every step's record is in origin."""
+    if "steps" not in record:
+        return record
+    steps = [rehomed(one, commit, record["tree"]) for one in record["steps"]]
+    return record | {"steps": steps, "published": all(one.get("published") for one in steps)}
 
 
 def head_moved(commit: str, tree: str, now: str, now_tree: str) -> str:
@@ -16459,6 +16476,7 @@ def local_ci(
         # a run of named steps goes through run_steps, which says by each step whether it reused a pass and from where
         if not ASKED.get() and (record := reusable(head, passed)):
             print(f"{said} on {head}: {reused(record)}")
+            record = rehomed_pass(record, head)
             gate_event(gate_branch(), "ok", lambda: gate_url(record))
         else:
             record = run_local_ci(None, None, passed)
@@ -16509,6 +16527,7 @@ def pr_local_ci(pr: int, run: bool, want: str | None = None) -> int:
     passed = gate_tier(pr, loop)
     if record := reusable(head, passed, why=why):
         source = f"{reused(record)}\n"
+        record = rehomed_pass(record, head)
         gate_event(gate_branch(), "ok", lambda: gate_url(record))
     elif run:
         record = run_local_ci(pr, head, passed)
