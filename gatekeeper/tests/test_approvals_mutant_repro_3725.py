@@ -42,10 +42,38 @@ def test_a_major_with_a_new_mutant_and_no_repro_is_still_refused(
     assert "Caught by: repro" in out and "Repro:" in out  # the refusal says what to add
 
 
-@pytest.mark.parametrize("repro", ["none", "n/a", "-", ""])
-def test_a_repro_line_that_reproduces_nothing_does_not_count(tmp_path: Path, repro: str) -> None:
+@pytest.mark.parametrize(
+    "repro",
+    [
+        "none",
+        "n/a",
+        "-",
+        "",
+        "reproduction was not run on the field",
+        "Not run: no failing test exists for it",
+        "I did not run uv run pytest tests/test_x.py",
+        "see the report above",
+        "`none`",
+    ],
+)
+def test_a_repro_line_that_is_not_a_command_does_not_count(tmp_path: Path, repro: str) -> None:
     finding = survivor("rename the helper") + f"Repro: {repro}\n"
     assert report_status(tmp_path, delta(finding, "0 blocker, 1 major, 0 minor"), PRIOR) == 1
+
+
+@pytest.mark.parametrize(
+    "repro",
+    [
+        "LOOP_HOST_RUN=placed PYTHONPATH=omnigent/tests uv run pytest -q -n 0 tmp/loop/repro.py -k cloud",
+        "uv run pytest -q tests/test_x.py::test_y",
+        "`pytest tests/test_x.py -k y`",
+        "tmp/loop/verify-3733-repro.py",
+        "python3 -I probe.py",
+    ],
+)
+def test_a_repro_line_that_opens_as_a_command_counts(tmp_path: Path, repro: str) -> None:
+    finding = survivor("rename the helper") + f"Repro: {repro}\n"
+    assert report_status(tmp_path, delta(finding, "0 blocker, 1 major, 0 minor"), PRIOR) == 0
 
 
 def test_a_mutant_with_a_trailing_parenthetical_matches_the_listed_one(tmp_path: Path) -> None:

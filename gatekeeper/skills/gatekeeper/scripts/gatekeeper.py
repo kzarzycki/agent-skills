@@ -3917,7 +3917,40 @@ def mutants_listed(texts: list[str]) -> list[str]:
 _REPRO_SOURCES = frozenset({"repro", "test", "acceptance", "proof"})
 
 
-_NO_REPRO = frozenset({"", "none", "n/a", "na", "-", "no", "not run"})
+_RUNNERS = frozenset(
+    {
+        "uv",
+        "pytest",
+        "python",
+        "python3",
+        "bash",
+        "sh",
+        "make",
+        "mise",
+        "npm",
+        "npx",
+        "node",
+        "cargo",
+        "go",
+        "gh",
+        "git",
+    }
+)
+
+
+def _is_command(text: str) -> bool:
+    """Whether a `Repro:` value opens as a command to run, not as prose about one (#3725): its first word is an
+    environment assignment, a known runner, or a path or test id (``a/b.py``, ``a.py::t``). A sentence saying no
+    reproduction ran starts with a word of its own, however many commands it names after that."""
+    words = text.strip().lstrip("`").split()
+    first = words[0].rstrip("`") if words else ""
+    return bool(
+        re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=\S*", first)
+        or first in _RUNNERS
+        or ("/" in first and first.lower() != "n/a")
+        or "::" in first
+        or re.search(r"\.(py|sh)\b", first)
+    )
 
 
 def _reproduced_finding(unfenced: list[str]) -> bool:
@@ -3928,7 +3961,7 @@ def _reproduced_finding(unfenced: list[str]) -> bool:
             given := re.fullmatch(
                 r"Repro(?:duction)?:[ \t]*(.*?)[ \t]*", line.strip(), re.IGNORECASE
             )
-        ) and (given[1].strip("`. ").lower() not in _NO_REPRO):
+        ) and _is_command(given[1]):
             return True
         if caught := re.fullmatch(r"Caught by:[ \t]*(\S.*?)[ \t]*", line.strip(), re.IGNORECASE):
             sources = {
