@@ -4410,6 +4410,21 @@ def owner_message(item: dict) -> bool:
     )
 
 
+def owner_driving(lead: dict, items: list[dict]) -> bool:
+    """Whether the supervisor leaves a followed ``lead`` to the owner for now (``owner_turn``): the newest user
+    message is the owner's own, not a card answer (#3716), and no turn end has settled on it yet. ``direct`` is
+    separate and explicit (#3175)."""
+    user_msgs = [i for i in items if from_user(i)]
+    return bool(
+        lead.get("follow")
+        and user_msgs
+        and owner_message(user_msgs[-1])
+        and not CARD_ANSWER.match(text_of(user_msgs[-1]).lstrip())  # a card answer drives nothing
+        # only the turn that answers the message is the owner's: once a turn end settled on it, spent
+        and float(user_msgs[-1].get("created_at") or 0) > float(lead.get("owner_spent_at") or 0)
+    )
+
+
 def steward_on(decisions: str) -> bool:
     """Whether steward mode is on in the standing ``decisions`` text: a bullet opening ``- **Steward mode`` that holds
     ``**ON`` (#2824). The chief of staff then answers approvals and cards in the owner's name."""
@@ -12259,7 +12274,7 @@ def route(event: dict, ask: Callable[[], tuple[str, str]]) -> tuple[str, str, st
         return (
             "rule",
             "act",
-            "direct session looks abandoned (no owner turn for hours): check for a finished handoff, else one Archive/Snooze/Keep-open Inbox card",
+            "a session the owner drives sat idle past the timeout: push it forward, as its line says",
         )
     if kind == "login":  # read from the host and the CLI, never from a lead's words
         return "rule", "owner", "the Omnigent login ends or is rejected: only the owner logs in"
@@ -12956,16 +12971,7 @@ def supervise_registry(
         limit = bool(USAGE_LIMIT.search(error) or (resets and LIMITED.search(error)))
         resets = resets if limit else None
         user_msgs = [i for i in items if from_user(i)]
-        owner_turn = bool(
-            lead.get("follow")
-            and user_msgs
-            and owner_message(user_msgs[-1])
-            and not CARD_ANSWER.match(
-                text_of(user_msgs[-1]).lstrip()
-            )  # a card answer drives nothing
-            # only the turn that answers the message is the owner's: once a turn end settled on it, spent
-            and float(user_msgs[-1].get("created_at") or 0) > float(lead.get("owner_spent_at") or 0)
-        )
+        owner_turn = owner_driving(lead, items)
         event = {
             "kind": kind,
             "line": line,
@@ -13049,8 +13055,11 @@ def supervise_registry(
         if lead:
             lead["last_event"] = key
             if (
-                event["owner_turn"] and kind in ("ended", UNASKED, "terminal") and user_msgs
-            ):  # that turn is read: spent (#3716)
+                event["owner_turn"]
+                and kind in ("ended", UNASKED, "terminal")
+                and said
+                and items.index(said[-1]) > items.index(user_msgs[-1])
+            ):  # the turn that answered the owner is read: spent (#3716)
                 lead["owner_spent_at"] = float(user_msgs[-1].get("created_at") or 0)
         kept = state["settled"].setdefault(sid, [])
         kept.append(eid)
@@ -14466,18 +14475,20 @@ def supervise_registry(
             n["pending"] = False
 
     def direct_idle(sid: str, lead: dict) -> None:
-        """Wake the coordinator once per idle stretch when a ``direct`` session has had no turn and no
-        owner message for ``direct_idle_after`` seconds (#3195, #3580: a threshold of hours, so it
-        means "looks abandoned"). Quiet during owner back-and-forth (gaps under the threshold);
-        resets only when a new turn happens."""
-        if not direct_idle_after or not lead.get("direct"):
+        """Tell the manager once per idle stretch when a session the supervisor leaves to the owner (``direct``,
+        or an unspent ``owner_turn``) has had no turn and no owner message for ``direct_idle_after`` seconds
+        (#3195, #3580: a threshold of hours). The event quotes the last turn's ending and says to push the
+        session forward, never to close it by default (#3719). Quiet during owner back-and-forth (gaps under the
+        threshold); resets only when a new turn happens."""
+        items = looks.get(sid, ({}, []))[1]
+        driven = "direct" if lead.get("direct") else "owner-driven"
+        if not direct_idle_after or not (lead.get("direct") or owner_driving(lead, items)):
             return
         if lead.get("state") == "running":
             lead.pop("direct_idle_told", None)
             return
         if lead.get("state") != "idle":
             return
-        items = looks.get(sid, ({}, []))[1]
         msg_at = max(
             (float(i.get("created_at") or 0) for i in items if i.get("type") == "message"),
             default=0.0,
@@ -14495,10 +14506,19 @@ def supervise_registry(
         head = f"{sid} {lead.get('title') or ''}".rstrip()
         hours, mins = divmod(int(idle_s // 60), 60)
         span = f"{hours}h{mins:02d}m" if hours else f"{mins}m"
+        said = [i for i in items if i.get("type") == "message" and i.get("role") == "assistant"]
+        ending = (
+            next((ln.strip() for ln in reversed(text_of(said[-1]).splitlines()) if ln.strip()), "")
+            if said
+            else ""
+        )
+        # one line: a post carries an event's first line only
         line = (
-            f"{head}: direct session idle {span}, no owner turn since: it looks abandoned."
-            " Check for a finished handoff; if none, post one Archive / Snooze / Keep open"
-            " Inbox card (an owner-driven thread under the threshold is never carded)"
+            f"{head}: {driven} session idle {span}, no new turn since; its last turn ended:"
+            f" {ending[:300] or '(no assistant turn)'} | The owner left it, so it is yours to push forward:"
+            " read its last turn, then nudge the lead with the next step; ask the owner on a card"
+            " (sys_ask_user_question) only when the next step is theirs. Archive or Snooze it only when"
+            " its work is finished"
         )
         say(line, sid, f"direct-idle:{sid}:{turn_key}", "direct-idle")
 

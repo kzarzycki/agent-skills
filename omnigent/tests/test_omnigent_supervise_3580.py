@@ -87,7 +87,7 @@ def test_no_owner_turn_past_default_threshold_sends_exactly_one_alert(
     wakes = _idle_wakes(og)
     assert len(wakes) == 1
     assert "d1" in wakes[0]
-    assert "abandoned" in wakes[0]
+    assert "push forward" in wakes[0]
     assert "5h30m" in wakes[0]
     assert "10m" not in wakes[0]
 
