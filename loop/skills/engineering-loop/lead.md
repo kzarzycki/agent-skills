@@ -12,7 +12,7 @@ refusal from the heavy-run hook names that call, and `LOOP_HOST_RUN=<reason>` is
 `claude-cloud-run` could not make or one that needs this host.
 Inside a claude-cloud session, a helper for its own work (a check, a gate, a test run) is a native subagent in the VM, never a session made with `sys_session_create`: a created child lands on the bridge host, which runs no loop work. A worker or verifier the brief asks for is a separate agent, not a helper, and starts as `brief` describes.
 A lead that runs as a `claude-cloud` session reads *Cloud lead* below first: it replaces the host rules here.
-A cloud lead starts its worker through the Omnigent session tools the bridge serves in the VM: `sys_session_create` (*Cloud lead*, point 2, names its arguments), `sys_session_get_history` for a child's reply and `sys_session_update(archived: true)` to end it. It starts no verifier: it ends its turn with `READY FOR VERIFIER: PR #<n> head <sha>`, and the manager that started it runs the verifier and sends back the verdict, which the lead posts (step 7). `omnigent_agent.py start` needs a server URL and a login the VM lacks, so a cloud lead never calls it.
+A cloud lead starts its worker through the Omnigent session tools the bridge serves in the VM: `sys_session_create` (*Cloud lead*, point 2, names its arguments), `sys_session_get_history` for a child's reply and `sys_session_update(archived: true)` to end it. It starts no verifier: it ends its turn with `READY FOR VERIFIER: PR #<n> head <sha>`, and the supervisor that follows it starts the verifier on the setup's verifier host and sends back the report text, which the lead posts (step 7); only where the setup configures no verifier host does the manager that started the lead run it. `omnigent_agent.py start` needs a server URL and a login the VM lacks, so a cloud lead never calls it.
 
 Each piece of work is done by you or by a worker, never both. Builds, gates, log forensics,
 edits and commits of a size M or larger change go to a worker (an XS or S change stays with you, step 4): your context is re-read on every call (about 150k
@@ -614,14 +614,18 @@ on (SKILL.md, The cap).
    pushes to its own session branch, never one you name, so take the branch and head from its
    report and open or retarget the PR from there.
 3. **The verifier.** You start none: when the PR is ready for review you end the turn with
-   `READY FOR VERIFIER: PR #<n> head <sha>`, and the manager that started you runs it and sends
-   the verdict back, which you post (step 7). It runs in the kept worker's VM (SKILL.md,
-   *Verifier in the worker's VM*): the manager sends the worker the `loop.py brief` text
-   with `sys_session_message`, asking it to run `cloud_verifier.py verify` detached and end with
-   the comment URL. `seed` and the Codex Cloud thread route are host-only. With no usable Codex
-   login in the VM (exit 2) the pass runs as `verify --harness claude`, and the verdict says it
-   is same-family, so the owner can weigh it; where Codex has no quota, step 7's Gemini route
-   (`--harness gemini`, on agy) comes first.
+   `READY FOR VERIFIER: PR #<n> head <sha>`, and the supervisor that follows you starts it, once
+   per head: a worktree at that head on the setup's verifier host, a `loop.py brief` read from the PR
+   (its linked issue is the spec; a delta pass from the last verdict's head when one exists), a verifier
+   of the other family. When it ends the supervisor sends you the report's text, since the VM can't
+   read a host path, and you post it with `approvals.py verdict` (step 7); the manager is not in
+   that path. Where the setup configures no verifier host, the supervisor hands the line back to the
+   manager instead, which runs it in the kept worker's VM (SKILL.md, *Verifier in the worker's
+   VM*): it sends the worker the `loop.py brief` text with `sys_session_message`, asking it to run
+   `cloud_verifier.py verify` detached and end with the comment URL. `seed` and the Codex Cloud
+   thread route are host-only. With no usable Codex login in the VM (exit 2) that pass runs as
+   `verify --harness claude`, and the verdict says it is same-family, so the owner can weigh it;
+   where Codex has no quota, step 7's Gemini route (`--harness gemini`, on agy) comes first.
 4. **Waiting.** After you start or send to a child, end the turn with `STILL WORKING` and a
    `Waits: session <id>` or `Waits: #<pr>` line, which the supervisor reads. Resume on the
    supervisor's news of the session or PR that line names, or a sub-agent's `finished` notice:
