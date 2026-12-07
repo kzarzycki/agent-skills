@@ -3893,8 +3893,9 @@ def _unfenced_lines(text: str) -> list[str]:
 
 
 def _mutant(text: str) -> str:
-    """Normalise a mutant name from `Mutants:` or `Mutant:`: strip one pair of wrapping backticks, then whitespace."""
-    name = text.strip()
+    """Normalise a mutant name from `Mutants:` or `Mutant:`: drop a trailing parenthetical remark (``name (why)``, #3725),
+    strip one pair of wrapping backticks, then whitespace."""
+    name = re.sub(r"\s+\([^()]*\)$", "", text.strip())
     if len(name) >= 2 and name[0] == "`" and name[-1] == "`" and "`" not in name[1:-1]:
         name = name[1:-1].strip()
     return name
@@ -3916,9 +3917,19 @@ def mutants_listed(texts: list[str]) -> list[str]:
 _REPRO_SOURCES = frozenset({"repro", "test", "acceptance", "proof"})
 
 
+_NO_REPRO = frozenset({"", "none", "n/a", "na", "-", "no", "not run"})
+
+
 def _reproduced_finding(unfenced: list[str]) -> bool:
-    """Whether a finding's unfenced lines declare a failing-test or reproduction `Caught by:` source."""
+    """Whether a finding's unfenced lines declare a failing-test or reproduction `Caught by:` source, or give a
+    `Repro:` command (#3725): a reproduction the finding names reproduces it, whether or not it also says `Caught by:`."""
     for line in unfenced:
+        if (
+            given := re.fullmatch(
+                r"Repro(?:duction)?:[ \t]*(.*?)[ \t]*", line.strip(), re.IGNORECASE
+            )
+        ) and (given[1].strip("`. ").lower() not in _NO_REPRO):
+            return True
         if caught := re.fullmatch(r"Caught by:[ \t]*(\S.*?)[ \t]*", line.strip(), re.IGNORECASE):
             sources = {
                 tokens[0].strip("`").lower()
@@ -3947,7 +3958,9 @@ def check_mutants(report: Path, found: list[tuple[str, ...]], prior: list[str]) 
             ):
                 raise Refused(
                     f"{report}: {name} names the mutant `{said[1]}`, which the previous pass's `Mutants:` lines don't "
-                    f"list ({'; '.join(prior) or 'none'}): a new survivor is a minor"
+                    f"list ({'; '.join(prior) or 'none'}): a new survivor is a minor unless the finding is reproduced: add a `Repro:` "
+                    "line with its command or `Caught by: repro|test|acceptance|proof`, or list the mutant on the previous pass's "
+                    "`Mutants:` line"
                 )
 
 
