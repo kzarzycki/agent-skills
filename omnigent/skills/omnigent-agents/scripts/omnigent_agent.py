@@ -1754,7 +1754,8 @@ CLOUD_LEAD_VERIFIER = (
     "The supervisor that follows you starts your verifier: you cannot start one from this VM. When a PR"
     " is ready for review, end your turn with one line `READY FOR VERIFIER: PR #<n> head <sha>`; the supervisor"
     " starts the verifier on its host and sends you the report text, which you post with `approvals.py verdict`"
-    " (where no verifier host is configured it hands the line to your manager instead)."
+    " (where no verifier host is configured, or the PR's head is no longer the one you named, it hands the line to"
+    " your manager instead; a changed head is a new READY, so end a new turn on it)."
     " Ignore any brief line that tells you to start the verifier yourself.\n"
 )
 # Every acp:claude-cloud session's preamble: the owner's GitHub quota is one bucket every VM and host spends, so each
@@ -10712,12 +10713,37 @@ def record_collected(og: Omnigent, sid: str, report: Path, pr: int, far: bool) -
     record_verdict(pr, local)
 
 
+BRIEF_HEAD = re.compile(r"^- Reviewed head: ([0-9a-fA-F]{7,64})\s*$", re.MULTILINE)
+BRIEF_REPORT = re.compile(r"^- Report: (/\S.*?)\s*$", re.MULTILINE)
+
+
+class HeadChanged(Fail):
+    """The PR's head is no longer the one a lead's ``READY FOR VERIFIER`` named: a new head is a new READY (#3721)."""
+
+
+def brief_facts(text: str, plan: dict) -> tuple[str, str]:
+    """``(head, report)`` the verifier's ``loop.py brief`` names: the head it reviews, which must be the READY head
+    (``HeadChanged`` otherwise), and the report path it asks for, which is the one the launcher passes, so the verifier
+    writes where the supervisor reads (a delta pass has its own, ``pr<n>-v<pass>.md``)."""
+    found, where = BRIEF_HEAD.search(text), BRIEF_REPORT.search(text)
+    if not found or not where:
+        raise Fail(f"the brief for PR #{plan['pr']} names no {'head' if not found else 'report path'}")
+    head, wanted = found[1].lower(), plan["head"].lower()
+    if not (head.startswith(wanted) or wanted.startswith(head)):
+        raise HeadChanged(
+            f"PR #{plan['pr']} of {plan['repo']} is at {head[:12]}, not the head {wanted[:12]} the lead named:"
+            " a changed head is a new READY"
+        )
+    return head, where[1]
+
+
 def start_verifier(
     plan: dict, registry: Path, run: Callable[..., Any] = subprocess.run
 ) -> tuple[str, str]:
     """Start the verifier a cloud lead's ``READY FOR VERIFIER`` asked for (``verifier_plan``), through the machinery
-    a lead on a host uses (the lead role's verifier on another host): ``loop.py brief <pr> --far <checkout>`` (the
-    brief reads the PR, its linked issue as the spec, and a delta pass from the last verdict's head), then
+    a lead on a host uses (the lead role's verifier on another host): ``loop.py brief <pr> --far <checkout>`` run
+    for the lead's repository (``GH_REPO``, so a supervisor in another repo's folder reads the right PR), its head
+    checked against the READY head (``HeadChanged``) and its report path taken from the brief, then
     ``start --role verifier --author claude --top-level --host <host> --workspace <checkout> --pr <n>`` registered in
     ``registry``, so the supervisor follows it. Returns the verifier's session and its report path on that host."""
     folder = installed("engineering-loop")
@@ -10727,14 +10753,15 @@ def start_verifier(
     brief = run(
         ["uv", "run", "-q", "--script", str(folder / "loop.py"), "brief", str(plan["pr"]), "--far", checkout],
         capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300, check=False,
+        env={**os.environ, "GH_REPO": plan["repo"]},
     )  # fmt: skip
     if brief.returncode:
         tail = (brief.stdout + brief.stderr).strip().splitlines()
         raise Fail(f"loop.py brief exit {brief.returncode}: {tail[-1] if tail else 'no output'}")
+    _, report = brief_facts(brief.stdout, plan)
     stem = f"verify-pr{plan['pr']}-{plan['head'][:12]}"
     file = registry.parent / f"{stem}.brief.md"
     file.write_text(brief.stdout)
-    report = f"{checkout.rstrip('/')}/tmp/loop/{stem}.md"
     started = run(
         [sys.executable, str(Path(__file__).resolve()), "start", f"{stem} verifier", str(file), report,
          "--role", "verifier", "--author", "claude", "--top-level", "--host", plan["host"],
@@ -12298,6 +12325,21 @@ def verdict_message(plan: dict, report: str) -> str:
     )
 
 
+PENDING_START_SECONDS = 3600  # a ``pending`` verifier start older than this is handed back, not retried
+REPORT_TRIES = 3  # reads of an ended verifier's report before its lead is told there is none
+
+
+def unread_message(plan: dict, entry: dict) -> str:
+    """What the lead is sent when its verifier ended and its report can't be read after ``REPORT_TRIES`` reads: no
+    verdict, and where the report is, since the verifier's ending line is no verdict (#3721)."""
+    return (
+        f"Supervisor: your verifier for PR #{plan['pr']} head {plan['head']} ended, but its report"
+        f" {entry.get('report') or '(no path known)'} could not be read ({entry.get('why')}) after"
+        f" {REPORT_TRIES} tries. There is no verdict text: do not treat the verifier as passed. Hand the PR back to"
+        " your manager to read the report on the verifier's host, or ask for a new verifier."
+    )
+
+
 def waits(wait: str) -> str:
     """A named wait as words: ``waits until <time>`` or ``waits on <wait>``."""
     return f"waits {wait}" if wait.startswith("until ") else f"waits on {wait}"
@@ -12800,6 +12842,7 @@ def supervise_registry(
     unchecked = [i["id"] for i in state["intents"] if i.get("status") == "open"]
     # events whose settling a failed state write undid, settled again at the next poll
     retry: list[tuple[str, str, str, str, tuple[str, Path, float] | None]] = []
+    reconciled: list[bool] = []  # set once the pending verifier starts of a restart are settled (#3721)
     # ponytail: in memory, so a restart asks the model again for an event a failed write undid
     answers: dict[str, tuple[str, str]] = {}  # the small model's answer per event id, kept for it
     looks: dict[str, tuple[dict, list[dict]]] = {}  # what each session's look this poll read
@@ -12962,6 +13005,106 @@ def supervise_registry(
         state["intents"] = [
             i for n, i in enumerate(kept) if i["status"] == "open" or len(kept) - n <= 50
         ]
+
+    def verifier_entries() -> list[dict]:
+        return [e for heads in state["verifier_starts"].values() for e in heads.values()]
+
+    def handback(eid: str, sid: str, head: str, parsed: str, e: Exception) -> None:
+        queue(
+            eid,
+            sid,
+            "act",
+            f"{head}: {handback_of(parsed)} (its verifier did not start: {reason(e)})",
+            "the supervisor could not start the verifier: hands back to its manager",
+        )
+
+    def begin_verifier(eid: str, sid: str, plan: dict, head: str, parsed: str) -> None:
+        """Start the verifier ``plan`` names. Its ledger entry is ``pending`` (and saved) before the start, so a
+        restart finds the head taken but not started (``reconcile_verifiers``); ``started`` once its session and
+        report path are saved. A start that fails, a changed head included, drops the entry and hands back to the
+        manager with the reason, since a new head is a new READY."""
+        ref = state["verifier_starts"].setdefault(f"{plan['repo']}#{plan['pr']}", {})
+        entry = {"lead": sid, "verifier": "", "report": "", "told": False}
+        entry.update(state="pending", at=time.time(), plan=plan, head=head)
+        ref[plan["head"]] = entry
+        save()  # before the start: a restart sees the head taken and settles it, never starts it twice
+        try:
+            entry["verifier"], entry["report"] = start_verifier(plan, registry)
+        except Exception as e:  # noqa: BLE001 - never fatal: today's hand-back reaches the manager
+            ref.pop(plan["head"], None)
+            handback(eid, sid, head, parsed, e)
+        else:
+            entry["state"] = "started"
+        save(strict=False)
+
+    def reconcile_verifiers() -> None:
+        """Once per supervisor run: settle each ``pending`` start a restart left (#3721). A verifier session
+        registered for the PR and head (the registry names its report) is adopted; none, and the start is retried;
+        one older than ``PENDING_START_SECONDS`` is dropped and handed back to the manager, so a restart never
+        suppresses the verifier for good."""
+        pending = [
+            (ref, sha, entry)
+            for ref, heads in state["verifier_starts"].items()
+            for sha, entry in heads.items()
+            if entry.get("state") == "pending"
+        ]
+        if not pending:
+            return
+        owed = registered(registry)[0]
+        rows = every_session()
+        for ref, sha, entry in pending:
+            plan, lead = entry.get("plan") or {}, entry["lead"]
+            stem = f"verify-pr{ref.rpartition('#')[2]}-{sha[:12]}"
+            named = next(
+                (
+                    str(r["id"])
+                    for r in rows
+                    if (r.get("labels") or {}).get("omni.pr") == ref
+                    and (r.get("labels") or {}).get("omni.role") == "verifier"
+                    and str(r.get("title") or "").startswith(stem)
+                    and not r.get("archived")
+                    and str(r["id"]) in owed
+                ),
+                "",
+            )
+            eid = f"verify-reconcile:{ref}:{sha[:12]}"
+            if named:
+                entry.update(verifier=named, report=str(owed[named][0]), state="started")
+                print(stamp(f"{eid}: adopted verifier {named}"), flush=True)
+            elif not plan or time.time() - float(entry.get("at") or 0) > PENDING_START_SECONDS:
+                state["verifier_starts"][ref].pop(sha, None)
+                head = f"{lead} {state['leads'].get(lead, {}).get('title') or ''}".rstrip()
+                handback(eid, lead, head, "", Fail("a restart left its start unsettled"))
+            else:
+                state["verifier_starts"][ref].pop(sha, None)
+                head = f"{lead} {state['leads'].get(lead, {}).get('title') or ''}".rstrip()
+                begin_verifier(eid, lead, plan, head, "")
+            save(strict=False)
+
+    def deliver_verdicts() -> None:
+        """Send each ended verifier's lead its report's text, once. A report that can't be read (or is empty) is
+        tried again at each poll, ``REPORT_TRIES`` in all, and stays untold meanwhile; then the lead is told
+        honestly that there is no report text, never its ending line as a verdict (#3721)."""
+        for ref, heads in state["verifier_starts"].items():
+            for sha, entry in heads.items():
+                if not entry.get("ended") or entry.get("told") or not entry.get("verifier"):
+                    continue
+                repo_name, _, number = ref.rpartition("#")
+                plan = {"repo": repo_name, "pr": int(number), "head": sha}
+                try:
+                    text = og.read_file(entry["verifier"], entry["report"]) if entry["report"] else ""
+                    if not text.strip():
+                        raise Fail("it is empty" if entry["report"] else "no report path is known")
+                    message = verdict_message(plan, text)
+                except Exception as e:  # noqa: BLE001 - kept pending, read again
+                    entry["tries"] = entry.get("tries", 0) + 1
+                    entry["why"] = reason(e)
+                    if entry["tries"] < REPORT_TRIES:
+                        save(strict=False)
+                        continue
+                    message = unread_message(plan, entry)
+                entry["told"] = True
+                act_on(str(entry.get("event") or sha), [(entry["lead"], "tell", message)])
 
     def recover() -> None:
         """Settle each intent a crash left open: done when its text is in its lead's history,
@@ -13187,22 +13330,7 @@ def supervise_registry(
                 "told": retrying.get("told", False),
             }
         elif action == "verify":
-            plan = event["verifier_start"]
-            ref = state["verifier_starts"].setdefault(f"{plan['repo']}#{plan['pr']}", {})
-            ref[plan["head"]] = entry = {"lead": sid, "verifier": "", "report": "", "told": False}
-            save()  # before the start: a restart sees the head taken and starts nothing twice
-            try:
-                entry["verifier"], entry["report"] = start_verifier(plan, registry)
-            except Exception as e:  # noqa: BLE001 - never fatal: today's hand-back reaches the manager
-                ref.pop(plan["head"], None)
-                queue(
-                    eid,
-                    sid,
-                    "act",
-                    f"{head}: {handback_of(parsed or '')} (its verifier did not start: {reason(e)})",
-                    "the supervisor could not start the verifier: hands back to its manager",
-                )
-            save(strict=False)
+            begin_verifier(eid, sid, event["verifier_start"], head, parsed or "")
         elif action == "tell":
             act_on(eid, [(sid, "tell", f"Supervisor: {line}")])
         elif action == "relay":  # a dequeue to its PR's lead, which ``relay`` unarchives first
@@ -13238,18 +13366,10 @@ def supervise_registry(
                 finish_relayed(sid)
         # a verifier the supervisor started ended: its lead gets the report's text, once (#3721)
         if ending_of(parsed or "") == "DONE":
-            for ref, heads in state["verifier_starts"].items():
-                for sha, entry in heads.items():
-                    if entry.get("verifier") != sid or entry.get("told"):
-                        continue
-                    try:
-                        text = og.read_file(sid, entry["report"])
-                    except Exception:  # noqa: BLE001 - its last message stands in for the file
-                        text = parsed or ""
-                    repo_name, _, number = ref.rpartition("#")
-                    plan = {"repo": repo_name, "pr": int(number), "head": sha}
-                    entry["told"] = True
-                    act_on(eid, [(entry["lead"], "tell", verdict_message(plan, text))])
+            for entry in verifier_entries():
+                if entry.get("verifier") == sid and not entry.get("told") and not entry.get("ended"):
+                    entry.update(ended=parsed or "DONE", event=eid, tries=0)
+            deliver_verdicts()
         logged_line = {"at": int(time.time()), "id": eid, "session": sid, "kind": kind}
         logged_line.update(line=line, settled=by, action=action, why=why)
         try:
@@ -15582,6 +15702,21 @@ def supervise_registry(
         refresh_events()
         if console:
             recover()
+            if not reconciled:
+                reconciled.append(True)
+                try:
+                    reconcile_verifiers()
+                except Exception as e:  # noqa: BLE001 - never fatal; tried again at the next start
+                    reconciled.clear()
+                    log("verifiers", f"pending verifier starts not settled: {reason(e)}")
+                else:
+                    log("verifiers", None)
+            try:
+                deliver_verdicts()
+            except Exception as e:  # noqa: BLE001 - never fatal; read again next poll
+                log("verdicts", f"verifier reports not delivered: {reason(e)}")
+            else:
+                log("verdicts", None)
             for again in retry[:]:
                 retry.remove(again)
                 say(*again)

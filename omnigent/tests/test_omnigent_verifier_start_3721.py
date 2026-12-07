@@ -1,8 +1,11 @@
 """#3721: a followed cloud lead's `READY FOR VERIFIER: PR #<n> head <sha>` makes the supervisor start the
 verifier itself (once per head, on the setup's verifier host), and send the lead the report's text."""
 
+import json
+import time
 from pathlib import Path
 
+import pytest
 import test_omnigent_agent as base
 from test_omnigent_agent import ending, no_model, no_sleep  # noqa: F401
 from test_omnigent_queue_rejects import omnigent_agent
@@ -170,3 +173,215 @@ def test_lead_text_and_the_cloud_brief_say_the_supervisor_starts_it() -> None:
     assert "the manager that started it runs the verifier" not in lead
     assert "supervisor" in brief and "report text" in brief
     assert "the supervisor that follows you starts it" in lead
+
+
+# ---- the real start_verifier, with only the subprocess boundary faked (the brief and start command lines) ----
+
+
+def brief_text(head: str = SHA, pr: int = 12, number: int = 1, checkout: str = "/srv/checkouts/r") -> str:
+    """The lines of ``loop.py brief <pr> --far <checkout>`` start_verifier reads, as loop.py prints them."""
+    loop_dir = f"{checkout}/tmp/loop"
+    lines = [
+        f"Review PR #{pr} as the verifier, pass {number}, following {checkout}/verifier.md.",
+        f"- Reviewed head: {head}",
+        f"- Report: {loop_dir}/pr{pr}-v{number}.md",
+    ]
+    if number > 1:
+        lines.append(f"- Previous report: {loop_dir}/pr{pr}-v{number - 1}.md, on {OTHER}: review the diff")
+    return "\n".join(lines) + "\n"
+
+
+class Boundary:
+    """A fake ``subprocess.run``: answers the brief and the start command lines, and keeps each call."""
+
+    def __init__(self, brief: str = "", fail_start: bool = False) -> None:
+        self.brief, self.fail_start, self.calls = brief or brief_text(), fail_start, []
+
+    def __call__(self, cmd, **kw):
+        self.calls.append((cmd, kw))
+        out = self.brief if "brief" in cmd else "v1\n"
+        code = 1 if self.fail_start and "start" in cmd else 0
+        return type("Done", (), {"returncode": code, "stdout": out, "stderr": ""})()
+
+    def of(self, word: str) -> list:
+        return [(c, kw) for c, kw in self.calls if word in c]
+
+
+PLAN = {"pr": 12, "head": SHA, "repo": "o/r", "host": "host-1", "checkout": "/srv/checkouts/r"}
+
+
+def launch(tmp_path, boundary, plan=PLAN):
+    registry = tmp_path / "registry"
+    return omnigent_agent.start_verifier(plan, registry, run=boundary)
+
+
+def test_the_launcher_passes_the_report_path_the_brief_names(tmp_path) -> None:
+    boundary = Boundary()
+    sid, report = launch(tmp_path, boundary)
+    assert (sid, report) == ("v1", "/srv/checkouts/r/tmp/loop/pr12-v1.md")
+    start, _ = boundary.of("start")[0]
+    assert report in start  # the verifier writes where the supervisor reads
+    assert "verify-pr12-" not in report
+
+
+def test_a_delta_pass_uses_its_own_report_path(tmp_path) -> None:
+    boundary = Boundary(brief_text(number=3))
+    _, report = launch(tmp_path, boundary)
+    assert report == "/srv/checkouts/r/tmp/loop/pr12-v3.md" and report in boundary.of("start")[0][0]
+
+
+def test_the_brief_is_scoped_to_the_leads_repository(tmp_path) -> None:
+    boundary = Boundary(brief_text(pr=7))
+    other = {**PLAN, "pr": 7, "repo": "x/y"}
+    launch(tmp_path, boundary, other)
+    assert boundary.of("brief")[0][1]["env"]["GH_REPO"] == "x/y"
+
+
+def test_a_changed_head_starts_nothing(tmp_path) -> None:
+    boundary = Boundary(brief_text(head=OTHER))
+    with pytest.raises(omnigent_agent.HeadChanged, match="new READY"):
+        launch(tmp_path, boundary)
+    assert boundary.of("start") == []
+
+
+def test_a_brief_with_no_report_path_starts_nothing(tmp_path) -> None:
+    boundary = Boundary("Review PR #12\n- Reviewed head: " + SHA + "\n")
+    with pytest.raises(omnigent_agent.Fail, match="report path"):
+        launch(tmp_path, boundary)
+    assert boundary.of("start") == []
+
+
+REAL_START = omnigent_agent.start_verifier
+
+
+def real_start(monkeypatch, boundary) -> None:
+    real = REAL_START
+    monkeypatch.setattr(
+        omnigent_agent, "start_verifier", lambda plan, reg: real(plan, reg, run=boundary)
+    )
+
+
+def run_supervisor(tmp_path, monkeypatch, og, registry, polls=2, between=None) -> None:
+    values = tmp_path / "values.yml"
+    values.write_text("verifier_host: host-1\nverifier_checkout: /srv/checkouts/r\n")
+    monkeypatch.setenv(omnigent_agent.VALUES_ENV, str(values))
+    if not hasattr(og, "offset"):
+        og.offset = base.skewed(monkeypatch)
+    offset = og.offset
+
+    def step(p: int) -> None:
+        offset.__setitem__(0, offset[0] + 301.0)
+        if between:
+            between(p)
+
+    base.supervised(og, registry, monkeypatch, polls, step, notify="cos", console=True)
+
+
+def test_a_head_that_changed_hands_back_and_drops_the_reservation(tmp_path, monkeypatch) -> None:
+    registry, og = cloud_lead(tmp_path, ending(READY, 100))
+    boundary = Boundary(brief_text(head=OTHER))
+    real_start(monkeypatch, boundary)
+    run_supervisor(tmp_path, monkeypatch, og, registry)
+    assert [t for t in base.posted(og) if "its verifier did not start" in t and "new READY" in t]
+    assert boundary.of("start") == []
+    state = json.loads(next(tmp_path.glob("*.state.json")).read_text())
+    assert state["verifier_starts"].get("o/r#12", {}) == {}  # a new READY may start again
+
+
+def test_an_unreadable_report_is_not_told_as_a_verdict(tmp_path, monkeypatch) -> None:
+    registry, og = cloud_lead(tmp_path, ending(READY, 100))
+    real_start(monkeypatch, Boundary())
+    run_supervisor(tmp_path, monkeypatch, og, registry)
+    og.histories["v1"] = [base.told("brief", 900), ending("DONE: report /x/pr12-v1.md", 400)]
+    with registry.open("a") as f:
+        f.write(f"v1={tmp_path / 'v1.md'}\t{tmp_path / 'v1.md.brief'}\tfollow\n")
+    run_supervisor(tmp_path, monkeypatch, og, registry, polls=2)  # one read: pending, nobody told
+    assert not [t for s, t in og.inbox if s == "a" and "ended" in t]
+    run_supervisor(tmp_path, monkeypatch, og, registry, polls=omnigent_agent.REPORT_TRIES + 1)
+    got = [t for s, t in og.inbox if s == "a" and "your verifier for PR #12" in t]
+    assert len(got) == 1 and "no verdict text" in got[0] and "pr12-v1.md" in got[0]
+    assert "DONE" not in got[0]  # the ending line is no verdict
+
+
+def test_the_report_at_the_brief_path_reaches_the_lead(tmp_path, monkeypatch) -> None:
+    registry, og = cloud_lead(tmp_path, ending(READY, 100))
+    real_start(monkeypatch, Boundary())
+    run_supervisor(tmp_path, monkeypatch, og, registry)
+    path = "/srv/checkouts/r/tmp/loop/pr12-v1.md"
+    og.files[path] = f"Head: {SHA}\nVERDICT: pass\nreal finding"
+    og.histories["v1"] = [base.told("brief", 900), ending("DONE: report " + path, 400)]
+    with registry.open("a") as f:
+        f.write(f"v1={tmp_path / 'v1.md'}\t{tmp_path / 'v1.md.brief'}\tfollow\n")
+    run_supervisor(tmp_path, monkeypatch, og, registry)
+    assert len([t for s, t in og.inbox if s == "a" and "real finding" in t]) == 1
+
+
+# ---- a restart during launch ----
+
+
+def pending_state(tmp_path, og, registry, monkeypatch, at=None) -> Path:
+    """A state a crash left: the reservation saved (pending, no session) before the subprocess ended."""
+    real_start(monkeypatch, Boundary())
+    run_supervisor(tmp_path, monkeypatch, og, registry)
+    path = next(tmp_path.glob("*.state.json"))
+    state = json.loads(path.read_text())
+    entry = state["verifier_starts"]["o/r#12"][SHA]
+    entry.update(state="pending", verifier="", report="")
+    if at is not None:
+        entry["at"] = at
+    path.write_text(json.dumps(state))
+    return path
+
+
+def rows_of(og, rows) -> None:
+    og.call = lambda method, path, body=None: {"data": rows}
+
+
+def test_a_restart_before_a_session_existed_retries_the_start(tmp_path, monkeypatch) -> None:
+    registry, og = cloud_lead(tmp_path, ending(READY, 100))
+    path = pending_state(tmp_path, og, registry, monkeypatch)
+    rows_of(og, [])
+    boundary = Boundary()
+    real_start(monkeypatch, boundary)
+    run_supervisor(tmp_path, monkeypatch, og, registry, polls=2)
+    assert len(boundary.of("start")) == 1
+    entry = json.loads(path.read_text())["verifier_starts"]["o/r#12"][SHA]
+    assert entry["state"] == "started" and entry["verifier"] == "v1"
+
+
+def test_a_restart_after_registration_adopts_the_registered_session(tmp_path, monkeypatch) -> None:
+    registry, og = cloud_lead(tmp_path, ending(READY, 100))
+    path = pending_state(tmp_path, og, registry, monkeypatch)
+    report = tmp_path / "pr12-v1.md"
+    with registry.open("a") as f:
+        f.write(f"v7={report}\t{tmp_path / 'v7.brief'}\tfollow\n")
+    rows_of(
+        og,
+        [
+            {
+                "id": "v7",
+                "title": f"verify-pr12-{SHA[:12]} verifier",
+                "labels": {"omni.pr": "o/r#12", "omni.role": "verifier"},
+            }
+        ],
+    )
+    og.histories["v7"] = [base.told("brief", 900)]
+    boundary = Boundary()
+    real_start(monkeypatch, boundary)
+    run_supervisor(tmp_path, monkeypatch, og, registry, polls=2)
+    assert boundary.of("start") == []  # no second verifier
+    entry = json.loads(path.read_text())["verifier_starts"]["o/r#12"][SHA]
+    assert entry["state"] == "started" and entry["verifier"] == "v7" and entry["report"] == str(report)
+
+
+def test_an_old_pending_start_is_handed_back_not_suppressed(tmp_path, monkeypatch) -> None:
+    registry, og = cloud_lead(tmp_path, ending(READY, 100))
+    old = time.time() - omnigent_agent.PENDING_START_SECONDS - 600
+    path = pending_state(tmp_path, og, registry, monkeypatch, at=old)
+    rows_of(og, [])
+    boundary = Boundary()
+    real_start(monkeypatch, boundary)
+    run_supervisor(tmp_path, monkeypatch, og, registry, polls=2)
+    assert boundary.of("start") == []
+    assert [t for t in base.posted(og) if "restart left its start unsettled" in t]
+    assert json.loads(path.read_text())["verifier_starts"].get("o/r#12", {}) == {}

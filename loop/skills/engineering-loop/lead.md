@@ -619,7 +619,11 @@ on (SKILL.md, The cap).
    (its linked issue is the spec; a delta pass from the last verdict's head when one exists), a verifier
    of the other family. When it ends the supervisor sends you the report's text, since the VM can't
    read a host path, and you post it with `approvals.py verdict` (step 7); the manager is not in
-   that path. Where the setup configures no verifier host, the supervisor hands the line back to the
+   that path. The brief is read for your PR's repository and must name the head you gave: a PR
+   that moved on since is a new `READY`, so the supervisor starts nothing and hands the line back
+   to the manager with the reason, and you end a new turn on the new head. A report it cannot
+   read is read again, and a lead whose verifier left none is told so, never given its ending line
+   as a verdict. Where the setup configures no verifier host, the supervisor hands the line back to the
    manager instead, which runs it in the kept worker's VM (SKILL.md, *Verifier in the worker's
    VM*): it sends the worker the `loop.py brief` text with `sys_session_message`, asking it to run
    `cloud_verifier.py verify` detached and end with the comment URL. `seed` and the Codex Cloud
