@@ -3947,7 +3947,9 @@ def check_mutants(report: Path, found: list[tuple[str, ...]], prior: list[str]) 
             ):
                 raise Refused(
                     f"{report}: {name} names the mutant `{said[1]}`, which the previous pass's `Mutants:` lines don't "
-                    f"list ({'; '.join(prior) or 'none'}): a new survivor is a minor"
+                    f"list ({'; '.join(prior) or 'none'}): a new survivor is a minor unless the finding is reproduced. Rewrite it with "
+                    "`Caught by: repro|test|acceptance|proof` (the failing test or command in its `Repro:` or `Evidence:` line), "
+                    "or put the mutant, as its path or name alone, on the previous pass's `Mutants:` line"
                 )
 
 
