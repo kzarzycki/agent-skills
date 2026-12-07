@@ -12305,10 +12305,10 @@ def route(event: dict, ask: Callable[[], tuple[str, str]]) -> tuple[str, str, st
         kind == "loop-owner"
     ):  # a step's needs-owner event: its question is the owner's, whoever drives the lead
         return "rule", "owner", "a loop step needs the owner's answer"
-    # A deadline is the lead's own wait running out (#3716): a due one wakes it whoever drives the session,
-    # and the owner having talked to it (``owner_turn``) mutes none; only an explicit ``direct`` records
-    # the rest, since the owner reads that session themselves.
-    deadline_open = kind == "deadline" and (event.get("due") or not event.get("direct"))
+    # A timed wait running out is the lead's own deadline (#3716): its wake, its offline revive and its follow-up
+    # reach the manager whoever drives the session, since a nudge costs one turn and a miss costs hours. Any other
+    # deadline stays the owner's to read while they drive the lead.
+    deadline_open = kind == "deadline" and wait.startswith("until ")
     if (
         (event.get("direct") or event.get("owner_turn"))
         and kind != "ended"

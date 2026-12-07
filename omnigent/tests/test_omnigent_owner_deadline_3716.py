@@ -57,9 +57,10 @@ def test_a_due_deadline_wakes_a_direct_lead_too(
 
 def test_an_owner_turn_lead_quiet_after_its_wake_reaches_its_manager() -> None:
     route = lambda **e: omnigent_agent.route(
-        {"kind": "deadline", "wait": "CI", "owner_turn": True, **e}, lambda: pytest.fail("no model")
+        {"kind": "deadline", "wait": "until 2026-12-07T11:29Z", "owner_turn": True, **e},
+        lambda: pytest.fail("no model"),
     )[1]
-    assert route(due=True, wait="until 2026-12-07T11:29Z") == "wake"
+    assert route(due=True) == "wake"
     assert route() == "act"  # the wake's follow-up: no progress, the manager is told
 
 
@@ -86,3 +87,24 @@ def test_a_card_answer_is_not_the_owner_driving_the_session(
     og.histories["a"].append(base.ending("USER NEEDED: confirm C", 0))
     base.supervised(og, base.following(tmp_path), monkeypatch, 3, notify="cos", console=True)
     assert any("turn ended USER NEEDED" in p for p in base.posted(og))
+
+
+def test_an_owner_driven_lead_with_an_ordinary_deadline_is_still_recorded() -> None:
+    # only a timed wait's own time is the lead's to be woken for; the owner reads the rest
+    event = {"kind": "deadline", "owner_turn": True, "wait": "unknown", "nudged": False}
+    assert omnigent_agent.route(event, lambda: pytest.fail("model"))[1] == "record"
+    event = {"kind": "deadline", "direct": True, "wait": "CI"}
+    assert omnigent_agent.route(event, lambda: pytest.fail("model"))[1] == "record"
+
+
+def test_a_direct_lead_with_a_due_timed_wait_and_no_runner_is_revived(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = base.direct_lead(tmp_path)
+    due = due_in_past()
+    og = base.Lead(
+        base.told("brief", 4000), base.ending(f"STILL WORKING: waiting on until {due}", 3600)
+    )
+    og.offline.add("a")
+    base.supervised(og, registry, monkeypatch, 3, notify="cos", console=True)
+    assert og.retried == ["a"]
