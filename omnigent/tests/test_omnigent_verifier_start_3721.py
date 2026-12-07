@@ -13,7 +13,7 @@ from test_omnigent_queue_rejects import omnigent_agent
 SHA = "a" * 40
 OTHER = "b" * 40
 READY = f"READY FOR VERIFIER: PR #12 head {SHA}"
-SETTING = ("host-1", "/srv/checkouts/r")
+SETTING = ("host-1", "/srv/checkouts/r", "/srv/checkouts/r")
 
 
 def route(text: str, **event: object) -> tuple[str, str, str]:
@@ -66,7 +66,15 @@ def test_the_host_and_checkout_come_from_the_values_file(tmp_path, monkeypatch) 
     values = tmp_path / "v.yml"
     values.write_text("verifier_host: host-9  # the box\nverifier_checkout: '/srv/x'\nother: 1\n")
     monkeypatch.setenv(omnigent_agent.VALUES_ENV, str(values))
-    assert omnigent_agent.verifier_values(omnigent_agent.values_scalar) == ("host-9", "/srv/x")
+    assert omnigent_agent.verifier_values(omnigent_agent.values_scalar) == (
+        "host-9",
+        "/srv/x",
+        "/srv/x",
+    )
+    values.write_text(
+        "verifier_host: h\nverifier_checkout: /srv/x\nverifier_local_checkout: /me/x\n"
+    )
+    assert omnigent_agent.verifier_values(omnigent_agent.values_scalar) == ("h", "/srv/x", "/me/x")
     values.write_text("verifier_host: host-9\n")  # no checkout: no start
     assert omnigent_agent.verifier_values(omnigent_agent.values_scalar) is None
 
@@ -199,15 +207,22 @@ class Boundary:
     """A fake ``subprocess.run``: answers the brief and the start command lines, and keeps each call."""
 
     def __init__(
-        self, brief: str = "", fail_start: bool = False, origin: str = "git@host:o/r.git"
+        self,
+        brief: str = "",
+        fail_start: bool = False,
+        origin: str = "git@host:o/r.git",
+        only: str = "",
     ) -> None:
         self.brief, self.fail_start, self.calls = brief or brief_text(), fail_start, []
         self.origin = origin  # the checkout's `origin` remote, "" for none
+        self.only = (
+            only  # the one folder here that is a clone: git -C anywhere else fails, "" for all
+        )
 
     def __call__(self, cmd, **kw):
         self.calls.append((cmd, kw))
         if cmd[0] == "git":  # the checkout's remote: which repository it is a clone of
-            code = 0 if self.origin else 2
+            code = 0 if self.origin and (not self.only or cmd[2] == self.only) else 2
             return type(
                 "Done", (), {"returncode": code, "stdout": self.origin + "\n", "stderr": ""}
             )()
@@ -483,3 +498,118 @@ def test_a_failed_delivery_still_reaches_the_manager(tmp_path, monkeypatch) -> N
     og.send = refuse
     run_supervisor(tmp_path, monkeypatch, og, registry)
     assert [t for t in base.posted(og) if "not delivered" in t or "v1" in t]
+
+
+# ---- the verifier host's clone and the supervisor's own clone are two paths (F1) ----
+
+SEPARATE = {**PLAN, "local": "/home/me/r"}
+
+
+def test_a_separate_local_checkout_is_the_probe_and_cwd_the_far_paths_stay_the_hosts(
+    tmp_path,
+) -> None:
+    boundary = Boundary(brief_text(), only="/home/me/r")
+    launch(tmp_path, boundary, SEPARATE)
+    assert boundary.calls[0][0][:3] == ["git", "-C", "/home/me/r"]
+    brief, kw = boundary.of("brief")[0]
+    assert kw["cwd"] == "/home/me/r" and brief[brief.index("--far") + 1] == "/srv/checkouts/r"
+    start, _ = boundary.of("start")[0]
+    assert start[start.index("--workspace") + 1] == "/srv/checkouts/r"
+    assert "/home/me/r" not in start
+
+
+def test_a_clone_only_on_the_verifier_host_hands_back_instead_of_starting(tmp_path) -> None:
+    boundary = Boundary(only="/somewhere/else")  # nothing at the supervisor's path
+    with pytest.raises(omnigent_agent.Fail, match="local checkout /home/me/r"):
+        launch(tmp_path, boundary, SEPARATE)
+    assert boundary.of("brief") == [] and boundary.of("start") == []
+
+
+def test_a_separate_local_clone_of_another_repo_starts_nothing(tmp_path) -> None:
+    boundary = Boundary(origin="https://github.com/x/y.git", only="/home/me/r")
+    with pytest.raises(omnigent_agent.Fail, match="not a clone of o/r"):
+        launch(tmp_path, boundary, SEPARATE)
+    assert boundary.of("brief") == []
+
+
+def test_a_separate_local_clone_with_a_changed_head_starts_nothing(tmp_path) -> None:
+    boundary = Boundary(brief_text(head=OTHER), only="/home/me/r")
+    with pytest.raises(omnigent_agent.HeadChanged):
+        launch(tmp_path, boundary, SEPARATE)
+    assert boundary.of("start") == []
+
+
+def test_the_local_checkout_defaults_to_the_verifier_checkout_and_is_validated() -> None:
+    values = {"verifier_host": "h", "verifier_checkout": "/srv/x"}
+    assert omnigent_agent.verifier_values(values.get) == ("h", "/srv/x", "/srv/x")
+    assert omnigent_agent.verifier_values(
+        {**values, "verifier_local_checkout": "/home/me/x"}.get
+    ) == (
+        "h",
+        "/srv/x",
+        "/home/me/x",
+    )
+    assert omnigent_agent.verifier_values({**values, "verifier_local_checkout": "rel"}.get) is None
+    plan, _ = omnigent_agent.verifier_plan(READY, "o/r", ("h", "/srv/x", "/home/me/x"), {})
+    assert plan and plan["checkout"] == "/srv/x" and plan["local"] == "/home/me/x"
+
+
+# ---- a lead that is offline when its verifier's report is ready (F4) ----
+
+
+def lead_verifier_ended(tmp_path, monkeypatch):
+    registry, og = cloud_lead(tmp_path, ending(READY, 100))
+    real_start(monkeypatch, Boundary())
+    run_supervisor(tmp_path, monkeypatch, og, registry)
+    path = "/srv/checkouts/r/tmp/loop/pr12-v1.md"
+    og.files[path] = f"Head: {SHA}\nVERDICT: pass\nreal finding"
+    og.histories["v1"] = [base.told("brief", 900), ending("DONE: report " + path, 400)]
+    with registry.open("a") as f:
+        f.write(f"v1={tmp_path / 'v1.md'}\t{tmp_path / 'v1.md.brief'}\tfollow\n")
+    return registry, og
+
+
+def lead_offline(og, down: list) -> None:
+    was = og.info
+    og.info = lambda sid: (
+        {**was(sid), "host_online": False, "host_resumable": False}
+        if sid == "a" and down[0]
+        else was(sid)
+    )
+
+
+def entry_of(tmp_path) -> dict:
+    state = json.loads(next(tmp_path.glob("*.state.json")).read_text())
+    return state["verifier_starts"]["o/r#12"][SHA]
+
+
+def test_an_offline_lead_is_sent_the_report_at_a_later_poll(tmp_path, monkeypatch) -> None:
+    registry, og = lead_verifier_ended(tmp_path, monkeypatch)
+    down = [True]
+    lead_offline(og, down)
+    run_supervisor(tmp_path, monkeypatch, og, registry, polls=1)
+    assert not [t for s, t in og.inbox if s == "a" and "real finding" in t]
+    entry = entry_of(tmp_path)
+    assert not entry.get("told") and not entry.get("clean")  # pending, not consumed
+    assert not [t for t in base.posted(og) if "v1" in t and "DONE" in t]  # no early manager DONE
+    down[0] = False
+    run_supervisor(tmp_path, monkeypatch, og, registry, polls=1)
+    assert len([t for s, t in og.inbox if s == "a" and "real finding" in t]) == 1
+    entry = entry_of(tmp_path)
+    assert entry["told"] and entry["clean"]
+
+
+def test_a_lead_offline_throughout_is_escalated_to_the_manager_not_lost(
+    tmp_path, monkeypatch
+) -> None:
+    registry, og = lead_verifier_ended(tmp_path, monkeypatch)
+    lead_offline(og, [True])
+    run_supervisor(tmp_path, monkeypatch, og, registry, polls=omnigent_agent.OFFLINE_TRIES - 1)
+    assert not [t for t in base.posted(og) if "could not be sent" in t]
+    assert not entry_of(tmp_path).get("told")
+    run_supervisor(tmp_path, monkeypatch, og, registry, polls=2)
+    got = [t for t in base.posted(og) if "could not be sent" in t and "PR #12" in t]
+    assert len(got) == 1 and "pr12-v1.md" in got[0]
+    entry = entry_of(tmp_path)
+    assert entry["told"] and entry["escalated"] and not entry.get("clean")
+    assert not [s for s, t in og.inbox if s == "a" and "real finding" in t]

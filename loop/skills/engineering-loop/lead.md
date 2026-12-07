@@ -12,7 +12,7 @@ refusal from the heavy-run hook names that call, and `LOOP_HOST_RUN=<reason>` is
 `claude-cloud-run` could not make or one that needs this host.
 Inside a claude-cloud session, a helper for its own work (a check, a gate, a test run) is a native subagent in the VM, never a session made with `sys_session_create`: a created child lands on the bridge host, which runs no loop work. A worker or verifier the brief asks for is a separate agent, not a helper, and starts as `brief` describes.
 A lead that runs as a `claude-cloud` session reads *Cloud lead* below first: it replaces the host rules here.
-A cloud lead starts its worker through the Omnigent session tools the bridge serves in the VM: `sys_session_create` (*Cloud lead*, point 2, names its arguments), `sys_session_get_history` for a child's reply and `sys_session_update(archived: true)` to end it. It starts no verifier: it ends its turn with `READY FOR VERIFIER: PR #<n> head <sha>`, and the supervisor that follows it starts the verifier on the setup's verifier host and sends back the report text, which the lead posts (step 7); the manager that started the lead runs it only where the setup configures no verifier host, or no usable checkout of the PR's repository, or the PR's head moved on since the line (a new `READY`, which hands back with the reason). `omnigent_agent.py start` needs a server URL and a login the VM lacks, so a cloud lead never calls it.
+A cloud lead starts its worker through the Omnigent session tools the bridge serves in the VM: `sys_session_create` (*Cloud lead*, point 2, names its arguments), `sys_session_get_history` for a child's reply and `sys_session_update(archived: true)` to end it. It starts no verifier: it ends its turn with `READY FOR VERIFIER: PR #<n> head <sha>`, and the supervisor that follows it starts the verifier on the setup's verifier host and sends back the report text, which the lead posts (step 7); the manager that started the lead runs it only where the setup configures no verifier host, or its checkout is unusable or not a clone of the PR's repository (the supervisor needs a local clone of the repo: `verifier_local_checkout`, else the same path as `verifier_checkout`), or the PR's head moved on since the line (a new `READY`); each hands back with the reason. `omnigent_agent.py start` needs a server URL and a login the VM lacks, so a cloud lead never calls it.
 
 Each piece of work is done by you or by a worker, never both. Builds, gates, log forensics,
 edits and commits of a size M or larger change go to a worker (an XS or S change stays with you, step 4): your context is re-read on every call (about 150k
@@ -621,7 +621,10 @@ on (SKILL.md, The cap).
    read a host path, and you post it with `approvals.py verdict` (step 7); the manager is not in
    that path. The brief is read for your PR's repository and must name the head you gave: a PR
    that moved on since is a new `READY`, so the supervisor starts nothing and hands the line back
-   to the manager with the reason, and you end a new turn on the new head. A report it cannot
+   to the manager with the reason, and you end a new turn on the new head. The same hand-back, with
+   its reason, follows a checkout that is unusable or not a clone of the PR's repository: the
+   supervisor needs a local clone of the repo (`verifier_local_checkout`, else the same path as
+   `verifier_checkout`). A report it cannot
    read is read again, and a lead whose verifier left none is told so, never given its ending line
    as a verdict. Where the setup configures no verifier host, the supervisor hands the line back to the
    manager instead, which runs it in the kept worker's VM (SKILL.md, *Verifier in the worker's
