@@ -107,6 +107,11 @@ RERUN_LINE = "Rerun"
 # the route record the launcher writes at verifier start (`<report>.routes`), carried into the verdict (`Routes: ...`)
 # so `verifier.same_family: when_unavailable` checks which other-family routes were off or unavailable (#3132)
 ROUTES_LINE = "Routes"
+# the closing verifier attestation line when `demo.verify: true` and the PR has a `## Demo` comment (#3710)
+DEMO_LINE = "Demo"
+DEMO_HEAD = re.compile(r"^Head:[ \t]*([0-9a-fA-F]{40})[ \t]*$")
+DEMO_NOT_DEMOABLE = re.compile(r"^Demo:[ \t]*not-demoable[ \t]*$", re.IGNORECASE)
+DEMO_REASON = re.compile(r"^Reason:[ \t]*(\S.*)$", re.IGNORECASE)
 VERIFIER_ROUTES = ("codex", "gemini", "claude")
 # the account whose push of a rerun record counts as the CI run's (rerun_gap), unless `loop.rerun_pusher` names another:
 # GitHub Actions' workflow token
@@ -460,6 +465,13 @@ SCHEMA: dict[str, dict[str, Any]] = {
     },
     # which verifier family may land a PR (#609, #3132): see same_family()
     "verifier": {"same_family": Choice(SAME_FAMILY_LIMITS)},
+    # independent demo requirement and verifier inspection knobs (#3710): off by default
+    "demo": Table(
+        required_paths=list,
+        required_labels=list,
+        verify=bool,
+        optional=("required_paths", "required_labels", "verify"),
+    ),
     "levels": {
         level: {
             "spec": removing(Choice(SPEC_ACTIONS), owner=("approval", 3181, OWNER_RENAMED)),
@@ -3701,23 +3713,188 @@ def no_evidence(pull: dict[str, Any]) -> list[str]:
     return [f"PR #{pull['number']}: its body has no `## Evidence` section with content"]
 
 
-def demo_form(pull: dict[str, Any]) -> list[str]:
-    """A line when the PR's newest `## Demo` comment by a trusted author, not minimized as outdated, links a video or
-    screenshot (a release asset, any URL but a user-attachments one) instead of embedding it, or embeds none; a PR
-    with no demo has none. A stranger's demo neither holds nor clears the merge."""
+def demo_comment(pull: dict[str, Any]) -> dict[str, Any] | None:
+    """The PR's newest `## Demo` comment by a trusted author, not minimized as outdated, or None."""
     shown = lambda note: not note.get("isMinimized") and trusted(pull, note)
-    demo = headed(pull, "## Demo", shown) if "comments" in pull else None
+    return headed(pull, "## Demo", shown) if "comments" in pull else None
+
+
+def _unquoted_lines(body: str) -> list[str]:
+    """The stripped lines of `body` outside fenced code blocks."""
+    lines = body.splitlines()
+    return [line.strip() for line, fenced in zip(lines, _fenced(lines)) if not fenced]
+
+
+def demo_head(body: str) -> str | None:
+    """The full commit SHA named by a `Head: <40-hex>` line in a `## Demo` comment, or None."""
+    found = [m[1].lower() for line in _unquoted_lines(body) if (m := DEMO_HEAD.fullmatch(line))]
+    return found[-1] if found else None
+
+
+def demo_not_demoable(body: str) -> tuple[bool, str | None]:
+    """Whether a `## Demo` comment claims the `Demo: not-demoable` escape valve, and its 1-line `Reason:` if present."""
+    lines = _unquoted_lines(body)
+    if not any(DEMO_NOT_DEMOABLE.fullmatch(line) for line in lines):
+        return False, None
+    reasons = [m[1].strip() for line in lines if (m := DEMO_REASON.fullmatch(line))]
+    return True, reasons[-1] if reasons else None
+
+
+def demo_rule(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) -> str | None:
+    """Why gatekeeper.md's `demo` section requires a demo on `pull` (`required_labels` or `required_paths`), or None.
+    Fails closed when `required_paths` is set and the PR's full file list cannot be read (`touched(pull) is None`)."""
+    policy = settings(loop).get("demo", {})
+    terms = {
+        "labels": policy.get("required_labels", []),
+        "paths": policy.get("required_paths", []),
+    }
+    if not terms["labels"] and not terms["paths"]:
+        return None
+    labels = names(pull) | {label for issue in issues for label in names(issue)}
+    hit = matches(terms, labels, touched(pull))
+    if hit:
+        return str(hit)
+    if hit is None:
+        return "the gate can't read every file the PR changes, so `demo.required_paths` holds"
+    return None
+
+
+def demo_verify_enabled(loop: str | None) -> bool:
+    """Whether gatekeeper.md sets `demo.verify: true` (independent of `required_paths` / `required_labels`)."""
+    return settings(loop).get("demo", {}).get("verify") is True
+
+
+def demo_verify_needed(pull: dict[str, Any], loop: str | None) -> bool:
+    """Whether the verifier must inspect the PR's demo and include a closing `Demo:` attestation."""
+    return demo_verify_enabled(loop) and demo_comment(pull) is not None
+
+
+def demo_worker_pointer(
+    pull: dict[str, Any],
+    issues: list[dict[str, Any]],
+    loop: str | None,
+    skill_path: str = "demo/SKILL.md",
+) -> str | None:
+    """One-line worker brief pointer when `demo` policy requires a demo on `pull` (and not waived by `incubating`),
+    else None (0 extra tokens when demo is off or the PR does not match)."""
+    if "evidence" in incubation(pull, issues, loop)[0]:
+        return None
+    hit = demo_rule(pull, issues, loop)
+    if not hit:
+        return None
+    return (
+        f"- Demo required ({hit}): before verification, record and post a `## Demo` at the PR head following"
+        f" {skill_path} (or post `## Demo` with `Head: <sha>`, `Demo: not-demoable`, and a 1-line `Reason:` if internal/non-visible)"
+    )
+
+
+def demo_verifier_pointer(
+    pull: dict[str, Any],
+    loop: str | None,
+    inspect_cmd: str,
+    verify_doc: str,
+) -> str | None:
+    """One-line verifier brief pointer when `demo.verify: true` and `pull` has a trusted `## Demo` comment,
+    else None (0 extra tokens when demo.verify is off or the PR has no demo)."""
+    if not demo_verify_needed(pull, loop):
+        return None
+    return (
+        f"- Demo: inspect PR #{pull['number']}'s `## Demo` with `{inspect_cmd} {pull['number']}`"
+        f" following {verify_doc} and include a closing `Demo:` line"
+    )
+
+
+def demo_form(pull: dict[str, Any], *, require_head: bool = False) -> list[str]:
+    """A line when the PR's newest `## Demo` comment by a trusted author, not minimized as outdated, links a video or
+    screenshot (a release asset, any URL but a user-attachments one) instead of embedding it, embeds none (without a
+    valid `Demo: not-demoable` + `Reason:` escape valve), or has a missing/mismatched `Head:` SHA when required;
+    a PR with no demo has none. A stranger's demo neither holds nor clears the merge."""
+    demo = demo_comment(pull)
     if demo is None:
         return []
-    urls = URL.findall(demo["body"])
-    linked = [url for url in urls if not url.startswith(ATTACHMENT)]
-    if not linked and urls:
+    problems_found: list[str] = []
+    not_demoable, reason = demo_not_demoable(demo["body"])
+    if not_demoable:
+        if not reason:
+            problems_found.append(
+                f"PR #{pull['number']}: its `## Demo` comment claims `Demo: not-demoable` without a"
+                " 1-line `Reason: <why>` line"
+            )
+    else:
+        urls = URL.findall(demo["body"])
+        linked = [url for url in urls if not url.startswith(ATTACHMENT)]
+        if linked or not urls:
+            what = f"links {linked[0]}" if linked else "embeds no video or screenshot"
+            problems_found.append(
+                f"PR #{pull['number']}: its `## Demo` comment {what}: post the demo with the demo skill's"
+                " `scripts/demo.sh`, which embeds each video or screenshot as an attachment that plays inline"
+            )
+    expected = (pull.get("headRefOid") or "").lower()
+    recorded = demo_head(demo["body"])
+    if expected and require_head:
+        if recorded is None:
+            problems_found.append(
+                f"PR #{pull['number']}: its `## Demo` comment has no `Head: {expected}` line matching the PR head:"
+                " re-record with the demo skill's `scripts/demo.sh` or include `Head: <sha>`"
+            )
+        elif recorded != expected:
+            problems_found.append(
+                f"PR #{pull['number']}: its `## Demo` comment is for {recorded}, not the PR head {expected}:"
+                " re-record at the current head with the demo skill's `scripts/demo.sh`"
+            )
+    return problems_found
+
+
+def demo_gap(
+    pull: dict[str, Any],
+    issues: list[dict[str, Any]],
+    loop: str | None,
+    *,
+    require_present: bool = True,
+) -> list[str]:
+    """Demo requirement and form check for `check ready` and `check merge` (and form-only at `check build`).
+    When `demo.required_paths` or `demo.required_labels` matches and `require_present` is True, requires a trusted
+    non-minimized `## Demo` comment for the current PR `Head:` SHA containing inline `user-attachments` media or
+    `Demo: not-demoable` + `Reason:`."""
+    hit = demo_rule(pull, issues, loop) if loop is not None else None
+    verify = demo_verify_enabled(loop) if loop is not None else False
+    demo = demo_comment(pull)
+    if demo is None:
+        if require_present and hit:
+            head = (pull.get("headRefOid") or "<sha>").lower()
+            return [
+                (
+                    f"PR #{pull['number']}: a `## Demo` comment for head {head} is required ({hit}):"
+                    " post inline media with the demo skill's `scripts/demo.sh`, or post `## Demo` with"
+                    f" `Head: {head}`, `Demo: not-demoable`, and a 1-line `Reason:`"
+                )
+            ]
         return []
-    what = f"links {linked[0]}" if linked else "embeds no video or screenshot"
+    return demo_form(pull, require_head=bool(require_present and (hit or verify)))
+
+
+def demo_verified_gap(
+    where: str,
+    pull: dict[str, Any],
+    loop: str | None,
+    verdicts: list[tuple[str, int, dict[str, str]]] | str,
+) -> list[str]:
+    """When `demo.verify: true` and `pull` has a trusted `## Demo` comment, require a closing `Demo: verified`
+    attestation on every newest verifier review on the reviewed head."""
+    if not demo_verify_needed(pull, loop) or isinstance(verdicts, str) or not verdicts:
+        return []
+    head = verdicts[-1][0]
+    on_head = [(number, lines) for commit, number, lines in verdicts if commit == head]
+    if not on_head:
+        return []
+    last = max(number for number, _ in on_head)
+    same = [lines for number, lines in on_head if number == last]
+    if all(re.match(r"verified\b", lines.get(DEMO_LINE, ""), re.IGNORECASE) for lines in same):
+        return []
     return [
         (
-            f"PR #{pull['number']}: its `## Demo` comment {what}: post the demo with the demo skill's"
-            " `scripts/demo.sh`, which embeds each video or screenshot as an attachment that plays inline"
+            f"{where}: `demo.verify` is enabled and the PR has a `## Demo` comment, but the verifier review on {head}"
+            " has no closing `Demo: verified` attestation"
         )
     ]
 
@@ -3796,7 +3973,10 @@ def proofs(
     if point == "merge":
         found += graduation(pull, issues)
     if "evidence" not in waived:
-        found += demo_form(pull)
+        require_demo = (
+            point == "merge" and revert is None and not (loop is not None and exempt(pull, loop))
+        )
+        found += demo_gap(pull, issues, loop, require_present=require_demo)
     if point != "merge":
         return found
     where = f"PR #{pull['number']}"
@@ -3809,6 +3989,8 @@ def proofs(
         found += (unreviewed := reviewed(where, pull, loop, verdicts, issues))
         if not unreviewed and (why := same_family(pull, issues, loop, verdicts)):
             found.append(f"{where}: {why}")
+        if not unreviewed:
+            found += demo_verified_gap(where, pull, loop, verdicts)
         # only on a verdict that would land, since the verifier's pass is one of the two proofs it reads
         if not unreviewed and (line := rerun_gap(pull, issues, loop)):
             found.append(line)
@@ -3996,7 +4178,7 @@ def passes(pull: dict[str, Any]) -> list[tuple[str, int, dict[str, str]]] | str:
                             r"\r?\n\r?\n", folding.visible(review["body"]).rstrip()
                         )[-1].splitlines()
                     )
-                    if key.strip() in ("Scope", ROUTES_LINE)
+                    if key.strip() in ("Scope", ROUTES_LINE, DEMO_LINE)
                 },
             },
         )
@@ -7505,8 +7687,13 @@ def checked(point: str, pull: dict[str, Any]) -> int:
     if (
         point == "ready"
     ):  # the PR body alone: the author's step before the verifier, when no verdict or gate exists yet
-        waived = incubation(pull, adopted(closing_issues(pull), loop), loop)[0]
-        found = [] if "evidence" in waived else no_evidence(pull) + demo_form(pull)
+        issues = adopted(closing_issues(pull), loop)
+        waived = incubation(pull, issues, loop)[0]
+        found = (
+            []
+            if "evidence" in waived
+            else no_evidence(pull) + demo_gap(pull, issues, loop, require_present=True)
+        )
         print(
             "\n".join(found)
             if found
@@ -12109,6 +12296,7 @@ def parse_report(
         i for i, line in enumerate(lines) if re.fullmatch(r"Head:[ \t]*[0-9a-fA-F]{40}", line)
     )
     scope = [line for line in lines[last_head:] if re.match(r"Scope:[ \t]*\S", line)]
+    demo_att = [line for line in lines[last_head:] if re.match(rf"{DEMO_LINE}:[ \t]*\S", line)]
     # the rerun a fresh session the verifier started pushed, which the gate reads from the posted review (passes)
     reruns_named = [line for line in lines[last_head:] if line.startswith(f"{RERUN_LINE}:")]
     if reruns_named and not re.fullmatch(
@@ -12135,6 +12323,7 @@ def parse_report(
         judgments[-1],
         *logic[-1:],
         *scope[-1:],
+        *demo_att[-1:],
         *reruns_named[-1:],
         *routes_named[-1:],
         # every step not run, so the gate can tell a pass held only by the owner's own steps (owner_gap)
@@ -12173,6 +12362,9 @@ def report_facts(report: Path) -> dict[str, Any]:
     routes = [
         line.partition(":")[2].strip() for line in closing[3:] if line.startswith(f"{ROUTES_LINE}:")
     ]
+    demo_att = [
+        line.partition(":")[2].strip() for line in closing[3:] if line.startswith(f"{DEMO_LINE}:")
+    ]
     text = read(report)
     return {
         "criteria": criteria(text),
@@ -12190,6 +12382,7 @@ def report_facts(report: Path) -> dict[str, Any]:
         "logic_change": logic[0] if logic else None,
         "scope": scope[0] if scope else None,
         "rerun": rerun[0] if rerun else None,
+        **({"demo": demo_att[0]} if demo_att else {}),
         **({"routes": routes[0]} if routes else {}),
         "findings": [
             dict(zip(("id", "severity", "path", "line", "title", "body"), finding, strict=True))

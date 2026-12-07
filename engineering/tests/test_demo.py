@@ -270,3 +270,45 @@ def test_an_mp4_is_attached_as_it_is_on_the_graphql_route(tmp_path: Path) -> Non
     result, calls = run(tmp_path, recording(tmp_path, "a.mp4"))
     assert result.returncode == 0, result.stderr
     assert not any(c.startswith("ffmpeg") for c in calls)
+    comment = next(c for c in calls if c.startswith("gh pr comment"))
+    assert f"Head: {HEAD}" in comment
+
+
+def test_not_demoable_posts_structured_escape_valve_and_skips_recorders(tmp_path: Path) -> None:
+    result, calls = run(tmp_path, "--not-demoable", "internal type refactor, no visible UI change")
+    assert result.returncode == 0, result.stderr
+    comment = next(c for c in calls if c.startswith("gh pr comment 7"))
+    assert f"Head: {HEAD}" in comment
+    assert "Demo: not-demoable" in comment
+    assert "Reason: internal type refactor, no visible UI change" in comment
+    assert "--attach" not in comment
+    assert not any(c.startswith(("vhs ", "ffmpeg ")) for c in calls)
+
+
+def test_not_demoable_works_over_rest_and_refuses_bad_arguments(tmp_path: Path) -> None:
+    result, calls = run(
+        tmp_path, "--pr", "7", "--not-demoable", "internal refactor", graphql_refused=True
+    )
+    assert result.returncode == 0, result.stderr
+    log = "\n".join(calls)
+    assert (
+        f"Head: {HEAD}" in log
+        and "Demo: not-demoable" in log
+        and "Reason: internal refactor" in log
+    )
+    assert "api -X PATCH repos/{owner}/{repo}/issues/comments/42" in log
+
+    rec = recording(tmp_path, "a.png")
+    for idx, bad in enumerate(
+        (
+            ("--not-demoable", ""),
+            ("--not-demoable", "   "),
+            ("--not-demoable", "line1\nline2"),
+            ("--not-demoable", "reason", rec),
+            ("--caption", "cap", "--not-demoable", "reason"),
+        )
+    ):
+        case_dir = tmp_path / f"bad-{idx}"
+        case_dir.mkdir()
+        res, bad_calls = run(case_dir, *bad)
+        assert res.returncode == 2 and bad_calls == []

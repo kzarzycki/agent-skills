@@ -8,21 +8,32 @@
 # REST: each recording becomes a GIF pushed to the media-only branch `claude/ready-demo-<pr>`, linked
 # `?raw=true` from the comment, since an MP4 linked that way is only a link; `--pr` is then required.
 # Usage: demo.sh [--pr <number>] [--caption "<what it shows>"] <recording>...
+#        demo.sh [--pr <number>] --not-demoable "<one-line reason>"
 set -euo pipefail
 
-usage() { echo 'usage: demo.sh [--pr <number>] [--caption "<what it shows>"] <recording>...' >&2; exit 2; }
+usage() {
+  echo 'usage: demo.sh [--pr <number>] [--caption "<what it shows>"] <recording>...' >&2
+  echo '       demo.sh [--pr <number>] --not-demoable "<one-line reason>"' >&2
+  exit 2
+}
 
-pr="" caption=""
+pr="" caption="" not_demoable=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --pr) [ $# -ge 2 ] && [[ $2 =~ ^[0-9]+$ ]] || usage; pr="$2"; shift 2 ;;
     --caption) [ $# -ge 2 ] && [ -n "$2" ] || usage; caption="$2"; shift 2 ;;
+    --not-demoable) [ $# -ge 2 ] && [ -n "${2//[[:space:]]/}" ] || usage; not_demoable="$2"; shift 2 ;;
     --) shift; break ;;
     -*) usage ;;
     *) break ;;
   esac
 done
-[ $# -ge 1 ] || usage
+if [ -n "$not_demoable" ]; then
+  [ $# -eq 0 ] && [ -z "$caption" ] || usage
+  case "$not_demoable" in *$'\n'*) echo "demo: --not-demoable reason must be one line" >&2; exit 2 ;; esac
+else
+  [ $# -ge 1 ] || usage
+fi
 
 tapes=0
 for recording in "$@"; do
@@ -53,15 +64,17 @@ if [ "$rest" = 1 ] && [ -z "$pr" ]; then
 fi
 
 # --attach arrived in gh 2.99.0; an older gh would fail only after the recording.
-version="$(gh --version | sed -nE '1s/^gh version ([0-9]+)\.([0-9]+).*/\1 \2/p')"
-read -r major minor <<<"${version:-0 0}"
-if [ "$rest" = 0 ] && { [ "$major" -lt 2 ] || { [ "$major" -eq 2 ] && [ "$minor" -lt 99 ]; }; }; then
-  echo "demo: gh $major.$minor cannot attach a video to a comment; upgrade gh to 2.99.0 or later, else stop and report: a video posted another way (a release asset, a link) downloads instead of playing, and check merge refuses it" >&2
-  exit 1
-fi
-if [ "$tapes" = 1 ] && ! command -v ttyd >/dev/null; then
-  echo "demo: VHS needs ttyd on PATH to render a tape; install it" >&2
-  exit 1
+if [ -z "$not_demoable" ]; then
+  version="$(gh --version | sed -nE '1s/^gh version ([0-9]+)\.([0-9]+).*/\1 \2/p')"
+  read -r major minor <<<"${version:-0 0}"
+  if [ "$rest" = 0 ] && { [ "$major" -lt 2 ] || { [ "$major" -eq 2 ] && [ "$minor" -lt 99 ]; }; }; then
+    echo "demo: gh $major.$minor cannot attach a video to a comment; upgrade gh to 2.99.0 or later, else stop and report: a video posted another way (a release asset, a link) downloads instead of playing, and check merge refuses it" >&2
+    exit 1
+  fi
+  if [ "$tapes" = 1 ] && ! command -v ttyd >/dev/null; then
+    echo "demo: VHS needs ttyd on PATH to render a tape; install it" >&2
+    exit 1
+  fi
 fi
 
 pr="${pr:-$(gh pr view --json number --jq .number)}"
@@ -80,6 +93,36 @@ fi
 if [ -n "$(git status --porcelain --untracked-files=all)" ]; then
   echo "demo: this checkout has uncommitted or untracked files, so the video may not show PR #$pr's head; commit and push them, or remove them" >&2
   exit 3
+fi
+
+me="$(gh api user --jq .login)"
+
+if [ -n "$not_demoable" ]; then
+  body="## Demo
+
+Head: ${head}
+Demo: not-demoable
+Reason: ${not_demoable}"
+  if [ "$rest" = 1 ]; then
+    old="$(gh api "repos/{owner}/{repo}/issues/$pr/comments" --paginate \
+      --jq ".[] | select(.user.login == \"$me\" and (.body | startswith(\"## Demo\"))) | .id")"
+    gh api "repos/{owner}/{repo}/issues/$pr/comments" -f body="$body" --jq .html_url
+    for id in $old; do
+      gh api -X PATCH "repos/{owner}/{repo}/issues/comments/$id" \
+        -f body="$(gh api "repos/{owner}/{repo}/issues/comments/$id" --jq '"Outdated, superseded by a later demo.\n\n" + (.body | sub("^## Demo"; "Demo"))')" >/dev/null ||
+        echo "demo: posted, but could not mark $id outdated" >&2
+    done
+  else
+    old="$(gh api "repos/{owner}/{repo}/issues/$pr/comments" --paginate \
+      --jq ".[] | select(.user.login == \"$me\" and (.body | startswith(\"## Demo\"))) | .node_id")"
+    gh pr comment "$pr" --body "$body"
+    for id in $old; do
+      # shellcheck disable=SC2016  # $id is a GraphQL variable, not a shell one.
+      gh api graphql -f query='mutation($id: ID!) { minimizeComment(input: {subjectId: $id, classifier: OUTDATED}) { clientMutationId } }' \
+        -f id="$id" >/dev/null || echo "demo: posted, but could not minimize $id" >&2
+    done
+  fi
+  exit 0
 fi
 
 staging="$(mktemp -d)"
@@ -105,8 +148,6 @@ for recording in "$@"; do
   files+=("$video")
   names+="${names:+, }$(basename "$recording")"
 done
-
-me="$(gh api user --jq .login)"
 
 if [ "$rest" = 1 ]; then
   # The media goes to the one branch a cloud session may push for it, on top of what is there (it can't
@@ -136,6 +177,7 @@ if [ "$rest" = 1 ]; then
   gh api "repos/{owner}/{repo}/issues/$pr/comments" -f body="## Demo
 
 ${caption:-$names}, on ${head:0:7}.
+Head: ${head}
 
 $links" --jq .html_url
   for id in $old; do
@@ -154,7 +196,8 @@ old="$(gh api "repos/{owner}/{repo}/issues/$pr/comments" --paginate \
 
 gh pr comment "$pr" --body "## Demo
 
-${caption:-$names}, on ${head:0:7}." "${attach[@]}"
+${caption:-$names}, on ${head:0:7}.
+Head: ${head}" "${attach[@]}"
 
 for id in $old; do
   # shellcheck disable=SC2016  # $id is a GraphQL variable, not a shell one.

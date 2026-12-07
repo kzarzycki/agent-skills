@@ -217,6 +217,21 @@ def reviewed_path(path: Path, top: Path, root: Path | None = None) -> Path:
     return mapped if root is not None or mapped.is_file() else path
 
 
+def _demo_paths(top: Path, far: Path | None, tree: Path) -> tuple[str, str]:
+    """Paths for `demo`'s `demo_inspect.py` and `demo/verify.md` in the reviewed tree (local or `--far`)."""
+    try:
+        demo_scripts = installed("demo")
+    except SystemExit:
+        return "python3 demo/scripts/demo_inspect.py", "demo/verify.md"
+    inspect_path = reviewed_path(demo_scripts / "demo_inspect.py", top, tree if far else None)
+    verify_path = reviewed_path(
+        demo_scripts.parents[1] / "demo/verify.md", top, tree if far else None
+    )
+    if far:
+        return f"python3 {inspect_path}", str(verify_path)
+    return f"python3 {os.path.relpath(inspect_path)}", os.path.relpath(verify_path)
+
+
 def brief(
     pr: int,
     priorities: Path | None,
@@ -364,6 +379,10 @@ def brief(
         f"- Proof log: {loop_dir / log.name if far else log} (its first line is the head)"
         for log in proofs
     ]
+    if getattr(gatekeeper, "demo_verify_needed", lambda *_: False)(pull, policy):
+        inspect_cmd, verify_doc = _demo_paths(top, far, tree)
+        if demo_line := gatekeeper.demo_verifier_pointer(pull, policy, inspect_cmd, verify_doc):
+            lines.append(demo_line)
     if line := gatekeeper.unforced(pull):
         lines.append(f"- Note: {line}")
     if labels := [label["name"] for label in pull["labels"]["nodes"]]:
