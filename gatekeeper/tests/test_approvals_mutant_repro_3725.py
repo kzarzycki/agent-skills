@@ -53,6 +53,10 @@ def test_a_major_with_a_new_mutant_and_no_repro_is_still_refused(
         "Not run: no failing test exists for it",
         "I did not run uv run pytest tests/test_x.py",
         "see the report above",
+        "pytest was not run",
+        "pytest tests/test_x.py was skipped",
+        "uv was unavailable so tests/test_x.py could not run; not run",
+        "make test",
         "`none`",
     ],
 )
@@ -69,6 +73,10 @@ def test_a_repro_line_that_is_not_a_command_does_not_count(tmp_path: Path, repro
         "`pytest tests/test_x.py -k y`",
         "tmp/loop/verify-3733-repro.py",
         "python3 -I probe.py",
+        "env FOO=1 pytest tests",
+        "timeout 60 cargo test -p parser",
+        'uv run pytest -q tests -k "not slow"',
+        "hyperfine --runs 3 'sleep 1'",
     ],
 )
 def test_a_repro_line_that_opens_as_a_command_counts(tmp_path: Path, repro: str) -> None:

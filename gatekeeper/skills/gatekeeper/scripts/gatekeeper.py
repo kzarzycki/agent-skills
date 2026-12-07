@@ -3917,40 +3917,41 @@ def mutants_listed(texts: list[str]) -> list[str]:
 _REPRO_SOURCES = frozenset({"repro", "test", "acceptance", "proof"})
 
 
-_RUNNERS = frozenset(
+# words that make a `Repro:` value a report that nothing ran, not a command (#3725)
+_NEGATIVE_WORDS = frozenset(
     {
-        "uv",
-        "pytest",
-        "python",
-        "python3",
-        "bash",
-        "sh",
-        "make",
-        "mise",
-        "npm",
-        "npx",
-        "node",
-        "cargo",
-        "go",
-        "gh",
-        "git",
+        "none",
+        "n/a",
+        "na",
+        "no",
+        "not",
+        "never",
+        "without",
+        "skipped",
+        "unable",
+        "cannot",
+        "didn't",
+        "couldn't",
+        "can't",
     }
+)
+# a flag, a test id, a path or an environment assignment: what a command has and a sentence about one lacks
+_COMMAND_PART = re.compile(
+    r"(?:^|\s)(?:--?[A-Za-z]|[A-Za-z_][A-Za-z0-9_]*=|\S*::|\S*\.(?:py|sh)\b|\.?/\S|\S+/\S)"
 )
 
 
 def _is_command(text: str) -> bool:
-    """Whether a `Repro:` value opens as a command to run, not as prose about one (#3725): its first word is an
-    environment assignment, a known runner, or a path or test id (``a/b.py``, ``a.py::t``). A sentence saying no
-    reproduction ran starts with a word of its own, however many commands it names after that."""
-    words = text.strip().lstrip("`").split()
-    first = words[0].rstrip("`") if words else ""
-    return bool(
-        re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=\S*", first)
-        or first in _RUNNERS
-        or ("/" in first and first.lower() != "n/a")
-        or "::" in first
-        or re.search(r"\.(py|sh)\b", first)
-    )
+    """Whether a `Repro:` value is a command to run, not prose about one (#3725), judged by its form alone, since no
+    runner list covers every command: it reports no negative (``not``, ``none``, ``skipped``, ...) outside quotes,
+    and it carries a flag, a test id, a path or an environment assignment. ``n/a``, an empty value and a bare
+    word or sentence are no command. The `Caught by:` alternative stays for a finding with no command."""
+    value = text.strip().strip("`").strip()
+    unquoted = re.sub(r"\"[^\"]*\"|'[^']*'|`[^`]*`", " ", value)
+    words = [w.strip(".,;:()").lower() for w in unquoted.split()]
+    if not value or any(w in _NEGATIVE_WORDS for w in words) or value.lower() == "n/a":
+        return False
+    return bool(_COMMAND_PART.search(value))
 
 
 def _reproduced_finding(unfenced: list[str]) -> bool:
