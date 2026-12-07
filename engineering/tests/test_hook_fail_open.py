@@ -42,6 +42,15 @@ def test_the_pack_ships_four_hook_commands() -> None:
 
 
 @pytest.mark.parametrize("command", COMMANDS)
+def test_a_command_has_no_construct_apm_cannot_verify_a_script_path_in(command: str) -> None:
+    """apm 0.39.3 drops a hook entry whose command has a brace group, an assignment or a subshell (#3395)."""
+    plain = command.replace("${CLAUDE_PLUGIN_ROOT}", "ROOT")  # the one expansion apm rewrites
+    for segment in plain.replace("||", ";").replace("&&", ";").split(";"):
+        assert "=" not in segment.split()[0], f"assignment in {segment!r}"
+    assert not any(token in plain for token in ("{", "}", "(", ")", "`", "$"))
+
+
+@pytest.mark.parametrize("command", COMMANDS)
 def test_a_command_whose_script_is_missing_exits_zero_silently(
     command: str, tmp_path: Path
 ) -> None:
