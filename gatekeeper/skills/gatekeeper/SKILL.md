@@ -116,6 +116,20 @@ its pass is keyed by its `paths`, recorded, published and reused like any step's
 its pass on the head's inputs key, and an unchanged input never runs it again. A `gate_steps` whose every step is
 on demand is refused, since its gate would have no step and pass every head with no run.
 
+A `gate_steps` step may name `select`, the project's selector for it (#3745): a step it doesn't pick for a head needs
+no run. `local-ci --record` (and `--step <name>`), finding no pass, runs the selector from a detached worktree of the
+head's merge base with the base branch, never from the head, so a PR can't pick its own judge, with `GATE_BASE` (that
+merge base), `GATE_HEAD` and `GATE_STEP` set. Exit 0 picks the step, which runs as before; exit 10 doesn't, and the
+run writes and publishes a skip record instead, said on one line, under the step's command plus that base and a digest
+of the `gate_steps` setting; any other exit, or a selector that can't start, runs the step. `land`, `gate-record` and
+`local-ci` count a skip record as the step's pass only while its key holds: the same tree, the same merge base and the
+same setting, so a head that changes what the step covers, a merge of the base or an edit of the selector's setting
+needs the step's real record again. A `host` step not picked is skipped in a cloud session too, so a docs-only head
+gets a pass on the whole gate there; `select.unkeyed` steps and `--rerun` never skip. `check merge`, for a policy
+with `gate_steps`, lists each step `land` will need on the head and whether origin holds its pass, a skip record, or
+neither, read as `land` reads them (`gate-record`), so a missing record shows before `land` refuses; the lines are
+advice and change no exit code.
+
 ## Specs
 
 An issue's spec needs the owner's `Approved: spec` record and the `approved:spec` label, unless the policy's
