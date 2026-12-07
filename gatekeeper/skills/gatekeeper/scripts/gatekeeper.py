@@ -3806,8 +3806,8 @@ def demo_verifier_pointer(
 def demo_form(pull: dict[str, Any], *, require_head: bool = False) -> list[str]:
     """A line when the PR's newest `## Demo` comment by a trusted author, not minimized as outdated, links a video or
     screenshot (a release asset, any URL but a user-attachments one) instead of embedding it, embeds none (without a
-    valid `Demo: not-demoable` + `Reason:` escape valve), or has a missing/mismatched `Head:` SHA when required or
-    present; a PR with no demo has none. A stranger's demo neither holds nor clears the merge."""
+    valid `Demo: not-demoable` + `Reason:` escape valve), or has a missing/mismatched `Head:` SHA when required;
+    a PR with no demo has none. A stranger's demo neither holds nor clears the merge."""
     demo = demo_comment(pull)
     if demo is None:
         return []
@@ -3830,13 +3830,13 @@ def demo_form(pull: dict[str, Any], *, require_head: bool = False) -> list[str]:
             )
     expected = (pull.get("headRefOid") or "").lower()
     recorded = demo_head(demo["body"])
-    if expected:
-        if recorded is None and require_head:
+    if expected and require_head:
+        if recorded is None:
             problems_found.append(
                 f"PR #{pull['number']}: its `## Demo` comment has no `Head: {expected}` line matching the PR head:"
                 " re-record with the demo skill's `scripts/demo.sh` or include `Head: <sha>`"
             )
-        elif recorded is not None and recorded != expected:
+        elif recorded != expected:
             problems_found.append(
                 f"PR #{pull['number']}: its `## Demo` comment is for {recorded}, not the PR head {expected}:"
                 " re-record at the current head with the demo skill's `scripts/demo.sh`"
@@ -3869,7 +3869,7 @@ def demo_gap(
                 )
             ]
         return []
-    return demo_form(pull, require_head=bool(hit or verify))
+    return demo_form(pull, require_head=bool(require_present and (hit or verify)))
 
 
 def demo_verified_gap(

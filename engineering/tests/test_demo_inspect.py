@@ -246,6 +246,12 @@ def test_inspect_pr_verifies_head_handles_not_demoable_and_extracts_capped_keyfr
     manifest_text = demo_inspect.format_manifest(both)
     assert "media-1.mp4" in manifest_text and "keyframes (4):" in manifest_text
 
+    # max_frames < 3 caps anchor frames (start/mid/end) as well.
+    capped_two = demo_inspect.inspect_pr(7, out_dir=tmp_path / "cap2", mode="both", max_frames=2)
+    assert [Path(f).name for f in capped_two["media"][0]["keyframes"]] == ["start.png", "mid.png"]
+    capped_one = demo_inspect.inspect_pr(7, out_dir=tmp_path / "cap1", mode="both", max_frames=1)
+    assert [Path(f).name for f in capped_one["media"][0]["keyframes"]] == ["start.png"]
+
 
 def test_cli_json_output_and_rest_fallback_via_fake_gh(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"

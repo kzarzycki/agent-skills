@@ -266,3 +266,35 @@ def test_demo_brief_pointers_are_none_when_disabled_or_unmatched() -> None:
         ui_with_demo, on_verify, "python3 demo/scripts/demo_inspect.py", "demo/verify.md"
     )
     assert vptr is not None and "demo_inspect.py 7" in vptr and "demo/verify.md" in vptr
+
+
+def test_stale_demo_head_does_not_hold_when_demo_off_or_at_check_build(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(approvals, "writer", lambda login: login == "loop")
+    issues = [approved(1, "area:web")]
+    stale_demo = f"## Demo\n\nHead: {'b' * 40}\n{ATTACHMENT_URL}\n"
+    pr = pull(
+        body="## Evidence\n\nran\n",
+        files=("src/ui/Button.tsx",),
+        comments=(stale_demo,),
+        reviews=(VERDICT,),
+    )
+
+    # 1. With no `demo:` policy (default off), a stale Head: does not hold build, ready, or merge.
+    off = demo_policy("")
+    assert approvals.proofs("build", pr, issues, off) == []
+    assert _ready(monkeypatch, capsys, pr, off, issues)[0] == 0
+    assert approvals.proofs("merge", pr, issues, off) == []
+
+    # 2. With demo.required_paths matched, check build does not refuse a stale demo (ready/merge do).
+    req = demo_policy("demo:\n  required_paths:\n    - 'src/ui/**'\n")
+    assert approvals.proofs("build", pr, issues, req) == []
+    assert _ready(monkeypatch, capsys, pr, req, issues)[0] == 1
+    assert any("not the PR head" in g for g in approvals.proofs("merge", pr, issues, req))
+
+    # 3. With demo.verify: true, check build does not refuse a stale demo (ready/merge do).
+    ver = demo_policy("demo:\n  verify: true\n")
+    assert approvals.proofs("build", pr, issues, ver) == []
+    assert _ready(monkeypatch, capsys, pr, ver, issues)[0] == 1
+    assert any("not the PR head" in g for g in approvals.proofs("merge", pr, issues, ver))
