@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.67 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.66 - 2026-12-07
 
 - omnigent-agents: the supervisor starts a followed cloud lead's verifier itself when its turn ends `READY FOR VERIFIER: PR #<n> head <sha>`, once per head, on the host and checkout the setup's values file names (`verifier_host`, `verifier_checkout` on that host, and optionally `verifier_local_checkout`, the supervisor's own clone used for the origin probe and the brief, else the same path), and sends the lead the report text; with neither set the line is handed back to the manager as before. The cloud lead's brief and the lead role say so (#3721). A report an offline lead could not take is sent again at each poll and, after three, handed to the manager, never dropped.

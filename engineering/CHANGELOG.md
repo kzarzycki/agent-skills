@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.67 - 2026-12-07
+
+- The `engineering-hooks` commands work on apm 0.39.3 again: its install check refused the fail-open shape from #2773, and the two install tests (`test_two_target_install.py`, `test_hook_move_upgrade.py`) failed on `latest` (#3395).
+
 ## 0.36.66 - 2026-12-07
 
 - No changes in this package; bumped in lockstep.
