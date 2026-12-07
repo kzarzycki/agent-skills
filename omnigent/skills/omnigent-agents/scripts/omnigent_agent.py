@@ -12974,6 +12974,9 @@ def supervise_registry(
             if lead.get("wait") not in ("parked", None)
             and last
             and own_run_only(last)
+            and not any(
+                form == "until" for form, _ in trailer_items(last)
+            )  # its own timer wakes it (#3716)
             and cloud_session(og, info)
             else lead.get("wait"),
             "repeat": key == lead.get("last_event"),

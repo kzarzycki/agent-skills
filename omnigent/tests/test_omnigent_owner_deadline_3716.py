@@ -108,3 +108,16 @@ def test_a_direct_lead_with_a_due_timed_wait_and_no_runner_is_revived(
     og.offline.add("a")
     base.supervised(og, registry, monkeypatch, 3, notify="cos", console=True)
     assert og.retried == ["a"]
+
+
+def test_a_cloud_lead_s_explicit_timed_wait_is_not_erased_before_routing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # the build is its own run, which wakes no cloud session; the `Waits: until` trailer is its timer, which does
+    registry = base.direct_lead(tmp_path)
+    due = due_in_past()
+    text = f"STILL WORKING: waiting on the build.\n\n{omnigent_agent.wait_line(['until', due])}"
+    og = base.Lead(base.told("brief", 4000), base.ending(text, 3600))
+    og.snap = dict(base.CLOUD_RECORD)
+    base.supervised(og, registry, monkeypatch, 3, notify="cos", console=True)
+    assert woken(og, due)
