@@ -54,6 +54,9 @@ def lint(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     )
     monkeypatch.setattr(approvals, "one_repo", lambda: None)
     monkeypatch.setattr(approvals, "issue_node", lambda n: state["node"])
+    monkeypatch.setattr(
+        approvals, "repo_settings", lambda: {"allow_auto_merge": None, "private": True}
+    )
 
     def post(n: int, body: str) -> None:
         state["posted"].append((n, body))
@@ -164,6 +167,27 @@ def test_the_policy_reaches_the_rules(lint, tmp_path, capsys) -> None:
     lint["policy"] = "issue_lint:\n  exempt_kinds:\n    - bug\n"
     assert lint_file(tmp_path, text, "--labels", LABELS) == 0
     assert "exempt (kind:bug)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "private, setting, flagged",
+    [
+        (False, "", True),
+        (True, "", False),
+        (False, "issue_lint:\n  public_repo_hygiene: false\n", False),
+        (True, "issue_lint:\n  public_repo_hygiene: true\n", True),
+    ],
+)
+def test_hygiene_holds_a_public_repos_issue_unless_the_policy_says(
+    lint, monkeypatch, capsys, private, setting, flagged
+) -> None:
+    monkeypatch.setattr(
+        approvals, "repo_settings", lambda: {"allow_auto_merge": None, "private": private}
+    )
+    lint["policy"] = setting
+    lint["node"]["body"] += "\nLogs: /home/alice/run.log\n"
+    assert approvals.main(["lint-issue", "9"]) == (1 if flagged else 0)
+    assert ("HYG-002" in capsys.readouterr().out) is flagged
 
 
 def test_since_leaves_an_older_issue_unlinted(lint, capsys) -> None:

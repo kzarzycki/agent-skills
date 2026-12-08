@@ -1649,10 +1649,11 @@ def default_branch() -> str:
 
 
 def repo_settings() -> dict[str, Any]:
-    """The repository's settings `check setup` reads: `allow_auto_merge`, True or False, or None where GitHub shows the
-    caller none (it leaves the key out for an account without write access)."""
+    """The repository's settings `check setup` and `lint-issue` read: `allow_auto_merge`, True or False, or None where
+    GitHub shows the caller none (it leaves the key out for an account without write access); `private`, True or
+    False, None where unread."""
     found = rest("repos/{owner}/{repo}")
-    return {"allow_auto_merge": found.get("allow_auto_merge")}
+    return {"allow_auto_merge": found.get("allow_auto_merge"), "private": found.get("private")}
 
 
 def ready(number: int, undo: bool = False) -> None:

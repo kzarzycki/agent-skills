@@ -2995,7 +2995,8 @@ ISSUE_LINT_DEFAULTS: dict[str, Any] = {
     "exempt_labels": [],
     "require_after_merge": True,
     "require_before_merge_checks": True,
-    "public_repo_hygiene": False,
+    # None: on for an issue of a repo the forge says is public, off for a text linted from a file
+    "public_repo_hygiene": None,
     "since": None,
 }
 
@@ -3055,6 +3056,10 @@ def lint_issue(args: argparse.Namespace) -> int:
                 f"lint-issue #{args.number}: created before issue_lint.since ({since}): not linted"
             )
             return 0
+        if policy["public_repo_hygiene"] is None:  # unset: HYG-002 holds a public repo's issue
+            options["policy"] = policy | {
+                "public_repo_hygiene": repo_settings().get("private") is False
+            }
         title = args.title if args.title is not None else str(node.get("title") or "")
         labels = names(node) if given is None else given
         result = issue_lint.lint(
@@ -6712,7 +6717,7 @@ PORTS = {
         "required_checks",  # (base) -> the checks the base requires, `queue` the merge method of a merge queue its
         # rules require (None, or no such attribute, without one)
         "default_branch",  # () -> the repository's default branch
-        "repo_settings",  # () -> the repository's settings as the forge reads them (`allow_auto_merge`: True, False, or None when unread)
+        "repo_settings",  # () -> the repository's settings as the forge reads them (`allow_auto_merge`, `private`: True, False, or None when unread)
         "viewer",  # () -> the account running this, or None when the forge won't say
         "writer",  # (login) -> whether the account can write to the repo
         "github_repo",  # (remote URL) -> the `owner/repo` it names on this forge, lowercased, or None
