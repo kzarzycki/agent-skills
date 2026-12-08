@@ -391,3 +391,16 @@ def test_the_guards_resolve_a_new_branch_push_with_no_to_ref(where):
     code, err = run_hook(MERGE, where, "", env=env)
     assert code == 1 and "push_merge_guard: refused" in err
     assert run_hook(MERGE, where, "", env={**env, "PRE_COMMIT_LOCAL_BRANCH": ""})[0] == 0
+
+
+def test_hold_guard_resolves_a_pre_commit_push_with_no_to_ref(held):
+    held.set_state({"7": ["loop:hold"]})
+    env = {"PRE_COMMIT": "1", "PRE_COMMIT_LOCAL_BRANCH": "refs/heads/pr"}
+    assert held("", **env)[0] == 1
+    assert held("", **{**env, "PRE_COMMIT_LOCAL_BRANCH": ""})[0] == 0
+
+
+def test_a_deletion_under_pre_commit_is_skipped_even_with_a_to_ref(where, pre_commit_env):
+    pre_commit_env.setenv("PRE_COMMIT_LOCAL_BRANCH", "")
+    pre_commit_env.setenv("PRE_COMMIT_TO_REF", "a" * 40)
+    assert refs(cwd=where) == []
