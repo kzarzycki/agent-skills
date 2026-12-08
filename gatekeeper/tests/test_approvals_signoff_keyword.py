@@ -45,7 +45,10 @@ def test_land_of_a_pr_closing_a_signoff_issue_prints_the_line_and_exits_1(
     (lands["work"] / "docs" / "agents" / "loop.md").write_text(add(GITHUB_RULE, "signoff", RULE))
     lands["open"](5, {"5.txt": "5\n"}, body="Closes #105\n\n## Evidence\n\nlog line\n")
     code, lines = lands["land"]("5")
-    assert (code, lines) == (1, [CLOSED])
+    assert (code, lines) == (
+        1,
+        [f"PR #5: {CLOSED}"],
+    )  # land names the PR each line is about (#3834)
     assert lands["merged"]() == []
 
 
