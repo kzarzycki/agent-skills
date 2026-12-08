@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.16 - 2026-12-08
+
+- engineering: `apm.yml` lists `antigravity` in `targets:`, so a project that targets only Antigravity gets the skill inventory in `.agents/skills/`; the e2e install test asserts it for an Antigravity-only install and for all three targets, and `test_live_agy.py` joins the Claude Code and Codex live tests, each of which also checks that the harness loads `engineering-loop` by the `AGENTS.md` loop line and not with `Engineering loop: off` in its local file; the live tests run on the logins the machine already has, needing no API key, and fail saying to log in when one is missing, and set a per-test timeout above the repo-wide one (#3764)
+
 ## 0.37.15 - 2026-12-08
 
 - No changes in this package; bumped in lockstep.
