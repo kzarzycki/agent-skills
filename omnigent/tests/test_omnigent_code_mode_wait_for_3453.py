@@ -1,6 +1,7 @@
 """omnigent_agent.py wait-for: a code-mode session, like a claude-cloud one, is not re-invoked when a
 background run ends after its turn, so the end tells it through $LOOP_NOTIFY even with no --notify (#3453)."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -71,13 +72,22 @@ def test_notify_tells_a_code_mode_session_once(
     assert calls.read_text().count("exit 0") == 1  # one call, its outcome two lines
 
 
-def test_a_code_mode_session_with_no_loop_notify_is_warned(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_a_code_mode_session_with_no_loop_notify_tells_itself(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """With no $LOOP_NOTIFY the outcome is relayed to the session the run is in (#3872)."""
     monkeypatch.delenv("LOOP_NOTIFY", raising=False)
     inside(monkeypatch, "code-mode")
+    ran: list[list[str]] = []
+    monkeypatch.setattr(
+        omnigent_agent.subprocess,
+        "run",
+        lambda cmd, check: ran.append(cmd) or type("R", (), {"returncode": 0})(),
+    )
     assert omnigent_agent.main(["wait-for", "--log", str(done_log(tmp_path))]) == 0
-    assert "only through --notify" in capsys.readouterr().err
+    assert [cmd[2:6] for cmd in ran] == [
+        ["relay", "--from", "gate", os.environ["OMNIGENT_SESSION_ID"]]
+    ]
 
 
 def test_no_session_or_no_server_changes_nothing(
