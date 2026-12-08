@@ -5,6 +5,14 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.4 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.3 - 2026-12-08
+
+- `omnigent_agent.py signature`: an agy (`antigravity-native`) session, whose Omnigent record holds `model` but no `llm_model` or `model_options`, now signs `agy/<model>/<effort>` instead of `?/?/?` (#3784)
+
 ## 0.37.2 - 2026-12-08
 
 - No changes in this package; bumped in lockstep.
