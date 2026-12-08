@@ -238,7 +238,15 @@ def test_agy_relative_path_reads_count(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "case",
-    ["active-only", "list-dir", "failed-read", "other-repository", "home-copy", "prose"],
+    [
+        "active-only",
+        "list-dir",
+        "search-tool",
+        "failed-read",
+        "other-repository",
+        "home-copy",
+        "prose",
+    ],
 )
 def test_agy_trace_counts_no_load_but_a_finished_read_of_the_fixture_skill(
     case: str, tmp_path: Path
@@ -252,6 +260,7 @@ def test_agy_trace_counts_no_load_but_a_finished_read_of_the_fixture_skill(
             init,
             _tool_step("DONE", "list_dir", str(repo / ".agents/skills/engineering-loop")),
         ],
+        "search-tool": [_tool_step("DONE", "grep_search", str(repo / SKILL))],
         "failed-read": [
             _tool_step("DONE", "read_file", str(repo / SKILL), error="permission denied")
         ],
