@@ -1454,6 +1454,10 @@ WEDGED_TOOL_CEILING_SECONDS = (
 RETRY_STORM_WINDOW_SECONDS = 1800.0  # 30m window for short claude-cloud-run retries
 RETRY_STORM_MIN_COUNT = 3
 RETRY_STORM_MAX_CALLS = 10
+# Omnigent's ``last_task_error`` codes for a session whose terminal never started (#3805)
+START_FAILURE_CODES = frozenset({"native_terminal_start_failed", "native_terminal_ensure_failed"})
+START_FAILURE_WINDOW_SECONDS = 900.0  # failures this close together, on one host, are one outage
+START_FAILURE_MIN_SESSIONS = 2  # one failed session is that session's problem, two are the host's
 CONTEXT_BLOAT_TURNS = 100
 CONTEXT_BLOAT_CACHE_READ = 40_000_000
 CONTEXT_BLOAT_POLL_SECONDS = 900.0  # 15m cache for slow /v1/usage/telemetry lookups
@@ -9963,6 +9967,10 @@ _SUPERVISE_3697_ROUTES: dict[str, tuple[str, str]] = {
         "act",
         "lead crossed context-bloat threshold: rotate to a fresh session between PRs",
     ),
+    "start-failure": (
+        "act",
+        "sessions on one host keep failing to start: tell the owner and find the host's cause",
+    ),
 }
 
 
@@ -11904,6 +11912,7 @@ def fresh_state() -> dict:
         "archived_child_told": {},  # ``<parent>:<child>`` -> child end_key already alerted (#3697)
         "cloud_run_calls": {},  # finished claude-cloud-run sid -> tool_call count cache (#3697)
         "retry_storms": {},  # group -> last alerted 30m window bucket (#3697)
+        "start_failures": {},  # host_id -> newest start failure an alarm already covers (#3805)
         "verifier_starts": {},  # ``<repo>#<pr>`` -> head -> the verifier the supervisor started for it (#3721)
     }
 
@@ -15924,9 +15933,59 @@ def supervise_registry(
             )
             say(line, short[-1][1], f"retry-storm:{group}:{bucket}", "retry-storm")
 
+    def start_failure_watch(sessions: list[dict]) -> None:
+        """Raise one ``start-failure`` event when ``START_FAILURE_MIN_SESSIONS`` or more sessions on one host
+        failed to start within ``START_FAILURE_WINDOW_SECONDS`` (#3805): Omnigent leaves a start failure on the
+        session row as its ``omnigent.last_task_error_code`` label, and ``updated_at`` is when it happened. An
+        outage alarms once: a burst whose oldest failure is within the window of the newest failure the last alarm
+        covered is the same outage, so it only moves that time on; a burst after a quiet window alarms again."""
+        nonlocal hosts
+        now = time.time()
+        bursts: dict[str, list[tuple[float, str, str]]] = {}
+        for row in sessions:
+            labels = row.get("labels") or {}
+            if labels.get("omnigent.last_task_error_code") not in START_FAILURE_CODES:
+                continue
+            at = float(row.get("updated_at") or row.get("created_at") or 0)
+            if at <= 0 or now - at > START_FAILURE_WINDOW_SECONDS:
+                continue
+            message = str(labels.get("omnigent.last_task_error_message") or "")
+            bursts.setdefault(str(row.get("host_id") or "?"), []).append(
+                (at, str(row.get("id") or ""), message)
+            )
+        covered = state.setdefault("start_failures", {})
+        for host_id, failures in bursts.items():
+            newest_per_session = {
+                f[1]: f for f in sorted(failures)
+            }  # a session counts once, by its newest failure
+            failures = sorted(newest_per_session.values())
+            if len(failures) < START_FAILURE_MIN_SESSIONS:
+                continue
+            first, newest = failures[0][0], failures[-1][0]
+            same_outage = first - float(covered.get(host_id) or 0) <= START_FAILURE_WINDOW_SECONDS
+            covered[host_id] = max(newest, float(covered.get(host_id) or 0))
+            if same_outage:
+                continue
+            if hosts is None:
+                try:
+                    hosts = og.hosts()
+                except Exception as e:  # noqa: BLE001 - a host shows as its id meanwhile
+                    log("hosts", f"hosts: {reason(e)}")
+            name = (hosts or {}).get(host_id, host_id)
+            ids = ", ".join(sid for _, sid, _ in failures[-6:]) + (
+                f" and {len(failures) - 6} more" if len(failures) > 6 else ""
+            )
+            error = next((ln.strip() for ln in failures[-1][2].splitlines() if ln.strip()), "")
+            span_m = max(1, int((newest - first) // 60))
+            line = (
+                f"start failures on {name}: {len(failures)} sessions failed to start in {span_m}m"
+                f" ({ids}): {error[:300] or '(no error message)'}; new sessions on this host cannot start"
+            )
+            say(line, failures[-1][1], f"start-failure:{host_id}:{first:.0f}", "start-failure")
+
     def factory_sweeps() -> None:
         """Share one ``every_session()`` listing per ``CREATED_SECONDS`` across
-        ``archived_parent_children`` and ``retry_storm_watch`` (#3697)."""
+        ``archived_parent_children``, ``retry_storm_watch`` (#3697) and ``start_failure_watch`` (#3805)."""
         if not console or not hasattr(og, "call"):
             return
         if time.monotonic() - factory_swept[0] < CREATED_SECONDS and factory_swept[0] > 0:
@@ -15940,6 +15999,7 @@ def supervise_registry(
             return
         archived_parent_children(sessions)
         retry_storm_watch(sessions)
+        start_failure_watch(sessions)
 
     while True:
         overdue_offline.clear()
