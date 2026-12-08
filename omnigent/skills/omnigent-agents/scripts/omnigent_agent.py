@@ -208,10 +208,8 @@ into a request header only, never an argument list, a log or the output). The pr
 policy's gate, and ``Cloud worker: none`` means host workers (``cloud_worker``). A cloud ``start`` sends the
 environment the line's ``env`` names, resolved to its id on this login (``GET /v1/environment_providers``), as
 ``cloud_environment_id``, so loop.md holds no account-specific id; with no ``env`` it sends the pin of the workspace's
-``.claude/settings.local.json`` (else its main checkout's); a checkout that pins none is refused before any session
-exists (``refuse_unpinned``, #3751), and only a folder outside any checkout or ``--cloud-env`` sends none; a
-``launch-dir`` given no id pins the environment the line names, else the main checkout's pin, else the one named after
-the repository, never the account's ``Default``. A name the login has no environment for is refused, naming
+``.claude/settings.local.json`` (else its main checkout's), and refuses a checkout that pins none (#3751); a
+``launch-dir`` given no id pins the environment the line names, else the one named after the repository. A name the login has no environment for is refused, naming
 ``claude-cloud-env`` (``cloud-env`` still works). ``claude-cloud-env <checkout>`` makes that environment (the line's
 ``env``, else the repository's name) from the checkout's committed ``.claude/claude-cloud-setup.sh`` (the older
 ``.claude/cloud-setup.sh`` is still read) and ``.claude/claude-cloud-environment.json``, or brings the one already
