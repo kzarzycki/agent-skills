@@ -5,6 +5,42 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.69 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.68 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.67 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.66 - 2026-12-07
+
+- omnigent-agents: the supervisor starts a followed cloud lead's verifier itself when its turn ends `READY FOR VERIFIER: PR #<n> head <sha>`, once per head, on the host and checkout the setup's values file names (`verifier_host`, `verifier_checkout` on that host, and optionally `verifier_local_checkout`, the supervisor's own clone used for the origin probe and the brief, else the same path), and sends the lead the report text; with neither set the line is handed back to the manager as before. The cloud lead's brief and the lead role say so (#3721). A report an offline lead could not take is sent again at each poll and, after three, handed to the manager, never dropped.
+
+## 0.36.65 - 2026-12-07
+
+- omnigent-agents: a session the owner drives (`direct`, or one the owner's newest message still drives) that sits idle past `direct_idle_minutes` now goes to its manager as an `act` event that quotes its last turn's ending and says to push it forward, instead of offering to archive it (#3719)
+
+## 0.36.64 - 2026-12-07
+
+- omnigent-agents: the supervisor wakes a lead whose own `Waits: until` time has passed even after the owner has messaged its session (a card answer no longer counts as the owner driving it, and the owner's message mutes only the turn that answers it) (#3716)
+
+## 0.36.63 - 2026-12-06
+
+- Add deterministic supervisor recovery and alerts for dead coordinator/lead runners, free host/lock waits, active-lead archive guards with archived-parent child-finish wakes, wedged queued-input turns, cloud-run retry storms, and lead context bloat (#3697).
+
+## 0.36.62 - 2026-12-06
+
+- omnigent-telemetry: add chronological auto-bucketed activity timeline (`--timeline-bucket-minutes`), `time_to_first_code` & chronological per-session summary table, `>= 15m` idle-gap breakdown (consuming structured `wait_kind` when present with deterministic fallback inference), per-turn usage/context-growth consumption, and fix `infer_role()` precedence so lead/lane titles mentioning `pass N` are not misclassified as `verifier` (#3696).
+
+## 0.36.61 - 2026-12-06
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.60 - 2026-12-06
 
 - No changes in this package; bumped in lockstep.

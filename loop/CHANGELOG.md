@@ -5,6 +5,42 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.69 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.68 - 2026-12-07
+
+- engineering-loop: verifier.md has the verifier always write `Caught by:` on a delta-pass major and a `Mutant:` line of the path or name alone, and run `approvals.py report <report> --prior <previous report>` before it finishes (#3725)
+
+## 0.36.67 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.66 - 2026-12-07
+
+- engineering-loop: a cloud lead's verifier is started by the supervisor that follows it, which sends back the report text; the manager runs it only where no verifier host is configured (#3721).
+
+## 0.36.65 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.64 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.63 - 2026-12-06
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.62 - 2026-12-06
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.61 - 2026-12-06
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.60 - 2026-12-06
 
 - No changes in this package; bumped in lockstep.

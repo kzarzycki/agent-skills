@@ -1443,6 +1443,27 @@ SUPERVISOR_WAIT = re.compile(
 )
 COS_LINE = re.compile(r"^[\s*_>-]*CoS:", re.MULTILINE | re.IGNORECASE)
 REPORT_PATH = re.compile(r"\s*\S+\.md\s*")  # a last message that is only a report's path
+# Deterministic supervisor recovery & factory guards (#3697).
+DEAD_RUNNER_BACKOFF_SECONDS = (60.0, 180.0, 600.0)
+DEAD_RUNNER_MAX_ATTEMPTS = len(DEAD_RUNNER_BACKOFF_SECONDS)
+HOST_WAIT_IDLE_SECONDS = 900.0  # 15m idle on a host run/lock wait before probing & waking
+WEDGED_TURN_SECONDS = 900.0  # 15m with pending_inputs and zero agent progress
+WEDGED_TOOL_CEILING_SECONDS = (
+    3600.0  # 1h ceiling past which an open tool call still counts as wedged
+)
+RETRY_STORM_WINDOW_SECONDS = 1800.0  # 30m window for short claude-cloud-run retries
+RETRY_STORM_MIN_COUNT = 3
+RETRY_STORM_MAX_CALLS = 10
+CONTEXT_BLOAT_TURNS = 100
+CONTEXT_BLOAT_CACHE_READ = 40_000_000
+CONTEXT_BLOAT_POLL_SECONDS = 900.0  # 15m cache for slow /v1/usage/telemetry lookups
+LOCK_FILE_PATH = re.compile(r"(/(?:[\w.@+-]+/)*[\w.@+-]+\.lock)\b")
+HOST_LOCK_WAIT = re.compile(
+    r"\b(?:host\s+(?:build|run|gate|lock)|(?:build|gate|remote|mac)\s+lock|flock\b|"
+    r"wait(?:s|ing)?\s+(?:on|for)\s+(?:the\s+)?(?:[\w.-]+\s+)?(?:build|gate|lock|host\s+run))\b",
+    re.IGNORECASE,
+)
+CLOUD_RUN_TITLE = re.compile(r"^claude-cloud-run\s+(\S+)(?:\s+([0-9a-f]{6,40}))?\b")
 STATE_SCHEMA = "cos-state/1"
 # The small model (agents.yml's `helper`) that routes what the rules can't settle, with its limits; any failure routes act.
 MODEL_HOURLY = 30  # small-model calls in a rolling hour; past it, events route act with no model
@@ -1727,9 +1748,13 @@ CLOUD_NOTE = (
 )
 # A cloud lead's preamble only (#2610): the VM has no Omnigent client config, so the lead cannot start a verifier.
 CLOUD_LEAD_VERIFIER = (
-    "Your manager, the session that started you, runs your verifier: you cannot start one from this VM. When a PR"
-    " is ready for review, end your turn with one line `READY FOR VERIFIER: PR #<n> head <sha>`; the manager runs the"
-    " verifier and sends back its verdict. Ignore any brief line that tells you to start the verifier yourself.\n"
+    "The supervisor that follows you starts your verifier: you cannot start one from this VM. When a PR"
+    " is ready for review, end your turn with one line `READY FOR VERIFIER: PR #<n> head <sha>`; the supervisor"
+    " starts the verifier on its host and sends you the report text, which you post with `approvals.py verdict`"
+    " (where no verifier host is configured, or its checkout is unusable or not a clone of your PR's repository (the supervisor needs a local clone of it: `verifier_local_checkout`, else the same path as `verifier_checkout`), or the PR's head"
+    " is no longer the one you named, it hands the line to your manager instead; a changed head is a new READY, so"
+    " end a new turn on it)."
+    " Ignore any brief line that tells you to start the verifier yourself.\n"
 )
 # Every acp:claude-cloud session's preamble: the owner's GitHub quota is one bucket every VM and host spends, so each
 # cloud session logs its own gh calls with gh-quota's shim and posts the tally, which no host can read in the VM.
@@ -4403,6 +4428,11 @@ def agent_posted(text: str) -> bool:
     return text.startswith(POSTED) or bool(BRIEF.fullmatch(first) or PLUGIN_NOTICE.fullmatch(first))
 
 
+# A question card's answer, as the server posts it into the asker's session: the owner's click, not the owner
+# driving the session (#3716).
+CARD_ANSWER = re.compile(r"\[answer to [\w-]+\]")
+
+
 def owner_message(item: dict) -> bool:
     """Whether a session item counts as the owner's own message: a ``role: user`` message with a ``created_by``, not
     ``is_meta``, with no ``sender_session_id`` and opening as no agent's post (``agent_posted``). The one rule
@@ -4413,6 +4443,21 @@ def owner_message(item: dict) -> bool:
         and not item.get("is_meta")
         and not item.get("sender_session_id")
         and not agent_posted(text_of(item))
+    )
+
+
+def owner_driving(lead: dict, items: list[dict]) -> bool:
+    """Whether the supervisor leaves a followed ``lead`` to the owner for now (``owner_turn``): the newest user
+    message is the owner's own, not a card answer (#3716), and no turn end has settled on it yet. ``direct`` is
+    separate and explicit (#3175)."""
+    user_msgs = [i for i in items if from_user(i)]
+    return bool(
+        lead.get("follow")
+        and user_msgs
+        and owner_message(user_msgs[-1])
+        and not CARD_ANSWER.match(text_of(user_msgs[-1]).lstrip())  # a card answer drives nothing
+        # only the turn that answers the message is the owner's: once a turn end settled on it, spent
+        and float(user_msgs[-1].get("created_at") or 0) > float(lead.get("owner_spent_at") or 0)
     )
 
 
@@ -9730,6 +9775,194 @@ def cloud_child(og: Omnigent, info: dict) -> bool:
     return cloud_session(og, info)
 
 
+def _local_lock_free(path: str) -> str:
+    """Confirm whether a local lock file is absent or has a free flock without blocking (#3697).
+    Returns a human-readable reason when confirmed free, else empty string (held or unreadable)."""
+    lock = Path(path)
+    if not lock.exists():
+        return f"lock {path} absent"
+    try:
+        fd = os.open(lock, os.O_RDONLY)
+    except FileNotFoundError:
+        return f"lock {path} absent"
+    except OSError:
+        return ""
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return ""
+    except OSError:
+        return ""
+    else:
+        with contextlib.suppress(OSError):
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        return f"flock free on {path}"
+    finally:
+        os.close(fd)
+
+
+def _probe_host_wait(og: Omnigent, sid: str, info: dict, text: str) -> str:
+    """Probe whether a host run/lock wait named in ``text`` is already clear (#3697).
+    Returns a non-empty reason string when confirmed clear (free flock, absent lock, exited holder
+    pid, or zero held host gate slots), else empty string on held or uncertain state."""
+    if live_tasks(info):
+        return ""
+    if lock_m := LOCK_FILE_PATH.search(text):
+        lp = lock_m.group(1)
+        if not elsewhere(og, info):
+            return _local_lock_free(lp)
+        try:
+            body = og.read_file(sid, lp)
+        except Gone:
+            return f"lock {lp} absent on host"
+        except Fail:
+            return ""
+        pid_m = re.search(
+            r"\bpid[=:\s]+(\d+)\b|^(\d+)$", body.strip(), re.IGNORECASE | re.MULTILINE
+        )
+        pid = (pid_m.group(1) or pid_m.group(2)) if pid_m else ""
+        if pid:
+            try:
+                og.read_file(sid, f"/proc/{pid}/stat")
+            except Gone:
+                return f"lock {lp} holder pid {pid} exited"
+            except Fail:
+                return ""
+        return ""
+    host_id = str(info.get("host_id") or getattr(og, "host_id", "") or "")
+    if not host_id:
+        return ""
+    try:
+        slots = gate_slots(og, host_id)
+    except Exception:  # noqa: BLE001 - unreadable host slots: hold the wait safely
+        return ""
+    if slots is not None and slots[1] > 0 and slots[0] == 0:
+        return "zero host gate slots held"
+    return ""
+
+
+def _count_assistant_turns(items: list[dict]) -> int:
+    """Count user-delimited turns in ``items`` that produced assistant output or tool calls (#3697)."""
+    turns = 0
+    in_turn_has_agent = False
+    for item in items:
+        if item.get("type") == "message" and item.get("role") == "user":
+            if in_turn_has_agent:
+                turns += 1
+            in_turn_has_agent = False
+        elif item.get("type") == "function_call" or (
+            item.get("type") == "message" and item.get("role") == "assistant"
+        ):
+            in_turn_has_agent = True
+    if in_turn_has_agent:
+        turns += 1
+    return turns
+
+
+def _has_tool_in_flight(items: list[dict]) -> bool:
+    """Whether the newest agent item in ``items`` is an unanswered ``function_call`` (#3697)."""
+    answered = {
+        str(i.get("call_id"))
+        for i in items
+        if i.get("type") == "function_call_output" and i.get("call_id")
+    }
+    for item in reversed(items):
+        t = item.get("type")
+        if t == "function_call":
+            cid = str(item.get("call_id") or "")
+            return not cid or cid not in answered
+        if t in ("function_call_output", "error") or (
+            t == "message" and item.get("role") == "assistant"
+        ):
+            return False
+    return False
+
+
+_SUPERVISE_3697_ROUTES: dict[str, tuple[str, str]] = {
+    "dead-runner": (
+        "act",
+        "runner stayed offline after bounded auto-revive retries: inspect host/runner",
+    ),
+    "host-wait-clear": (
+        "tell",
+        "its host run or lock wait appears clear: wake lead to verify completion and resume",
+    ),
+    "archived-parent-child-done": (
+        "act",
+        "a child finished while its parent lead is archived: unarchive parent and relay result",
+    ),
+    "wedged-turn": (
+        "act",
+        "session turn is wedged with queued inputs and no activity: stop/reap and hand off",
+    ),
+    "retry-storm": (
+        "act",
+        "repeated short claude-cloud-run retries in 30m: inspect cloud setup before retrying",
+    ),
+    "context-bloat": (
+        "act",
+        "lead crossed context-bloat threshold: rotate to a fresh session between PRs",
+    ),
+}
+
+
+def _session_active_children(og: Omnigent, sid: str) -> list[str]:
+    """Unarchived direct children of ``sid`` that are still running or blocked on work (#3697)."""
+    try:
+        kids = og.children(sid)
+    except Exception:  # noqa: BLE001 - unreadable children: do not crash archive path
+        return []
+    # A session is never its own child; a listing containing ``sid`` itself comes from a cycle or
+    # an unfiltered stub, so only entries explicitly naming ``sid`` as parent count there.
+    self_listed = sid in kids
+    active: list[str] = []
+    for kid in kids:
+        if kid == sid:
+            continue
+        try:
+            kinfo = og.info(kid)
+        except Exception:  # noqa: BLE001, S112 - unreadable child: skip
+            continue
+        if kinfo.get("archived"):
+            continue
+        parent_id = kinfo.get("parent_session_id")
+        if parent_id and str(parent_id) != sid:
+            continue
+        if self_listed and str(parent_id or "") != sid:
+            continue
+        if (
+            str(kinfo.get("status")) in RUNNING
+            or live_tasks(kinfo)
+            or prompts_of(kinfo)
+            or cards_of(kinfo)
+        ):
+            active.append(kid)
+    return active
+
+
+def _active_still_working_lead(
+    og: Omnigent, sid: str, info: dict, registry: Path | None = None
+) -> bool:
+    """Whether ``sid`` is a lead (labelled ``omni.role=lead`` or followed in ``registry``) whose
+    latest assistant turn is an active ``STILL WORKING`` with no terminal ending (#3697)."""
+    labels = info.get("labels") or {}
+    is_lead = labels.get("omni.role") == "lead"
+    if not is_lead and registry is not None:
+        with contextlib.suppress(OSError, Fail):
+            owes = registered(registry)[0].get(sid)
+            is_lead = bool(owes and owes[3])
+    if not is_lead:
+        return False
+    if str(info.get("status")) in ("failed", "cancelled", "errored"):
+        return False
+    try:
+        items = og.items(sid)
+    except Exception:  # noqa: BLE001 - unreadable history: fall back to other guards
+        return False
+    st = lead_status(info, items)
+    return bool(st["still"] and not st["ending"])
+
+
 def finish_delivered(
     og: Omnigent,
     sid: str,
@@ -9810,6 +10043,13 @@ def finish_delivered(
     # an open card is the owner's question: archiving ends its way back, --force too
     if cards := cards_of(info) or [_asks(e) for e in getattr(og, "cards", {}).get(sid) or []]:
         return f"{name}: kept (card open: {'; '.join(cards)})", False
+    # Active-lead archive guard (#3697): never auto-archive a session with running children or an
+    # active STILL WORKING lead unless explicitly force-reaped by name (`reap --force <sid>`).
+    if not settled and not (force and named):
+        if active_kids := _session_active_children(og, sid):
+            return f"{name}: kept (running children: {', '.join(active_kids)})", False
+        if _active_still_working_lead(og, sid, info, registry):
+            return f"{name}: kept (active STILL WORKING lead)", False
     stuck = force and status in RUNNING and stuck_minutes(info, og.items(sid)) is not None
     if stuck or twin_stop:
         keep_archived(registry, sid)
@@ -9989,6 +10229,12 @@ def sweep(
             continue
         if why := hold_of(info):
             lines.append(f"{name}: kept ({why})")
+            continue
+        if active_kids := _session_active_children(og, sid):
+            lines.append(f"{name}: kept (running children: {', '.join(active_kids)})")
+            continue
+        if _active_still_working_lead(og, sid, info):
+            lines.append(f"{name}: kept (active STILL WORKING lead)")
             continue
         if owner_talked(og, sid, info):
             spared.add(sid)
@@ -10518,6 +10764,85 @@ def record_collected(og: Omnigent, sid: str, report: Path, pr: int, far: bool) -
     if far:
         copy_session_routes(sid, local)
     record_verdict(pr, local)
+
+
+BRIEF_HEAD = re.compile(r"^- Reviewed head: ([0-9a-fA-F]{7,64})\s*$", re.MULTILINE)
+BRIEF_REPORT = re.compile(r"^- Report: (/\S.*?)\s*$", re.MULTILINE)
+
+
+class HeadChanged(Fail):
+    """The PR's head is no longer the one a lead's ``READY FOR VERIFIER`` named: a new head is a new READY (#3721)."""
+
+
+def brief_facts(text: str, plan: dict) -> tuple[str, str]:
+    """``(head, report)`` the verifier's ``loop.py brief`` names: the head it reviews, which must be the READY head
+    (``HeadChanged`` otherwise), and the report path it asks for, which is the one the launcher passes, so the verifier
+    writes where the supervisor reads (a delta pass has its own, ``pr<n>-v<pass>.md``)."""
+    found, where = BRIEF_HEAD.search(text), BRIEF_REPORT.search(text)
+    if not found or not where:
+        raise Fail(
+            f"the brief for PR #{plan['pr']} names no {'head' if not found else 'report path'}"
+        )
+    head, wanted = found[1].lower(), plan["head"].lower()
+    if not (head.startswith(wanted) or wanted.startswith(head)):
+        raise HeadChanged(
+            f"PR #{plan['pr']} of {plan['repo']} is at {head[:12]}, not the head {wanted[:12]} the lead named:"
+            " a changed head is a new READY"
+        )
+    return head, where[1]
+
+
+def start_verifier(
+    plan: dict, registry: Path, run: Callable[..., Any] = subprocess.run
+) -> tuple[str, str]:
+    """Start the verifier a cloud lead's ``READY FOR VERIFIER`` asked for (``verifier_plan``), through the machinery
+    a lead on a host uses (the lead role's verifier on another host): ``loop.py brief <pr> --far <checkout>`` run
+    for the lead's repository (``GH_REPO`` and the configured checkout as cwd, which must be a clone of that repository,
+    so a supervisor in another repo's folder reads the right PR, policy and diff), its head
+    checked against the READY head (``HeadChanged``) and its report path taken from the brief, then
+    ``start --role verifier --author claude --top-level --host <host> --workspace <checkout> --pr <n>`` registered in
+    ``registry``, so the supervisor follows it. Returns the verifier's session and its report path on that host."""
+    folder = installed("engineering-loop")
+    if folder is None:
+        raise Fail("the engineering-loop skill is not installed beside this one")
+    checkout = plan["checkout"]  # on the verifier host: what the brief names and the start passes
+    local = plan.get("local") or checkout  # on this machine: the probe's and the brief's folder
+    # the brief reads local Git too (policy, the PR ref, the diff): run it in the supervisor's own clone of the lead's
+    # repository, so a READY of another repo is refused, never briefed from it, and a verifier-host-only clone is no
+    # clone here
+    origin = run(
+        ["git", "-C", local, "remote", "get-url", "origin"],
+        capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60, check=False,
+    )  # fmt: skip
+    url = origin.stdout.strip().removesuffix(".git").replace(":", "/")
+    if origin.returncode or url.lower().split("/")[-2:] != plan["repo"].lower().split("/")[-2:]:
+        raise Fail(
+            f"the supervisor's local checkout {local} (verifier_local_checkout, else verifier_checkout) is not a"
+            f" clone of {plan['repo']} here ({url or 'absent, or no origin remote'}): no verifier for it"
+        )
+    brief = run(
+        ["uv", "run", "-q", "--script", str(folder / "loop.py"), "brief", str(plan["pr"]), "--far", checkout],
+        capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300, check=False,
+        cwd=local, env={**os.environ, "GH_REPO": plan["repo"]},
+    )  # fmt: skip
+    if brief.returncode:
+        tail = (brief.stdout + brief.stderr).strip().splitlines()
+        raise Fail(f"loop.py brief exit {brief.returncode}: {tail[-1] if tail else 'no output'}")
+    _, report = brief_facts(brief.stdout, plan)
+    stem = f"verify-pr{plan['pr']}-{plan['head'][:12]}"
+    file = registry.parent / f"{stem}.brief.md"
+    file.write_text(brief.stdout)
+    started = run(
+        [sys.executable, str(Path(__file__).resolve()), "start", f"{stem} verifier", str(file), report,
+         "--role", "verifier", "--author", "claude", "--top-level", "--host", plan["host"],
+         "--workspace", checkout, "--pr", str(plan["pr"])],
+        capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=900, check=False,
+        env={**os.environ, "OMNIGENT_SUPERVISE_REGISTRY": str(registry)},
+    )  # fmt: skip
+    if started.returncode or not started.stdout.strip():
+        tail = (started.stdout + started.stderr).strip().splitlines()
+        raise Fail(f"start exit {started.returncode}: {tail[-1] if tail else 'no output'}")
+    return started.stdout.strip().splitlines()[-1], report
 
 
 def orchestration_host() -> str | None:
@@ -11514,6 +11839,12 @@ def fresh_state() -> dict:
         "queue": {},  # per watched repo, its merge-queue entries and alarms (``queue_read``, ``queue_alarms``)
         "cards": {},  # each open question card's first sight by ``<session>:<card>``, None once reminded
         "approved_specs": {},  # per watched repo, approved:spec issue numbers already woken (#3195)
+        "dead_runner": {},  # per session: bounded dead-runner watchdog retry state (#3697)
+        "archived_leads": {},  # archived followed lead ids -> archived_at epoch (#3697)
+        "archived_child_told": {},  # ``<parent>:<child>`` -> child end_key already alerted (#3697)
+        "cloud_run_calls": {},  # finished claude-cloud-run sid -> tool_call count cache (#3697)
+        "retry_storms": {},  # group -> last alerted 30m window bucket (#3697)
+        "verifier_starts": {},  # ``<repo>#<pr>`` -> head -> the verifier the supervisor started for it (#3721)
     }
 
 
@@ -12027,6 +12358,105 @@ def handback_of(text: str) -> str:
     return ""
 
 
+READY_LINE = re.compile(
+    r"READY FOR VERIFIER:?\s+PR\s*#(\d+)\s+head\s+([0-9a-f]{7,40})\b", re.IGNORECASE
+)
+
+
+def ready_of(text: str) -> tuple[int, str] | None:
+    """``(pr, head)`` of a turn whose last line is ``READY FOR VERIFIER: PR #<n> head <sha>`` (a cloud lead's
+    end, the lead role's cloud-lead section), else None: a quoted or mid-text line is no end."""
+    last = next((x for x in reversed(text.strip().splitlines()) if x.strip()), "")
+    found = HANDED_BACK_END.match(last) and READY_LINE.search(last)
+    return (int(found[1]), found[2].lower()) if found else None
+
+
+def verifier_values(read: Callable[[str], str | None]) -> tuple[str, str, str] | None:
+    """The setup's verifier ``(host, checkout, local)`` from its values file, as ``read`` returns each key:
+    ``verifier_host`` (a host name), ``verifier_checkout`` (an absolute path ON THE VERIFIER HOST holding a clone of
+    the repo: what ``--far`` and ``--workspace`` take) and the optional ``verifier_local_checkout`` (an absolute
+    path on the supervisor's own machine holding a clone of the repo: the origin probe and the brief's cwd; the
+    same path as ``verifier_checkout`` when absent, a verifier host that is the supervisor's). None unless host and
+    checkout are set and every path is absolute, which leaves the hand-back to the manager as before."""
+    host, checkout, local = (
+        read("verifier_host"),
+        read("verifier_checkout"),
+        read("verifier_local_checkout"),
+    )
+    if not host or not checkout or not checkout.startswith("/"):
+        return None
+    if local and not local.startswith("/"):
+        return None
+    return host, checkout, local or checkout
+
+
+def values_scalar(key: str) -> str | None:
+    """A top-level scalar of the setup's values file (``$COS_VALUES``, else ``cos-values.yml`` here): None when
+    the file or key is absent or empty; a ``$COS_VALUES`` that can't be read is refused."""
+    named = os.environ.get(VALUES_ENV)
+    path = Path(named).expanduser() if named else Path(VALUES_FILE)
+    try:
+        lines = path.read_text().splitlines()
+    except OSError as e:
+        if named:
+            raise Fail(f"${VALUES_ENV} names {path}, which can't be read: {e.strerror or e}") from e
+        return None
+    for raw in lines:
+        if raw.startswith((" ", "\t", "#")):
+            continue
+        name, sep, rest = raw.split(" #")[0].partition(":")
+        if sep and name.strip() == key:
+            return rest.strip().strip("'\"") or None
+    return None
+
+
+def verifier_plan(
+    text: str, repo: str, setting: tuple[str, str, str] | None, ledger: dict
+) -> tuple[dict | None, bool]:
+    """What a cloud lead's turn end asks the supervisor to start: ``(plan, started)``. ``plan`` is the verifier's
+    ``pr``, ``head``, ``repo``, ``host``, ``checkout`` (on the verifier host) and ``local`` (the supervisor's
+    clone), None for no ``READY FOR VERIFIER`` line, no repo or no ``setting`` (the hand-back route then); ``started`` is whether ``ledger`` already holds this head of this PR."""
+    ready = ready_of(text)
+    if not ready or not repo or not setting:
+        return None, False
+    pr, head = ready
+    plan = {
+        "pr": pr,
+        "head": head,
+        "repo": repo,
+        "host": setting[0],
+        "checkout": setting[1],
+        "local": setting[2],
+    }
+    return plan, head in ledger.get(f"{repo}#{pr}", {})
+
+
+def verdict_message(plan: dict, report: str) -> str:
+    """What the lead is sent when its verifier ends: the report's text (a cloud lead can't read a host path)."""
+    return (
+        f"Supervisor: your verifier for PR #{plan['pr']} head {plan['head']} ended. Its report follows; post it with"
+        f" `approvals.py verdict` (the lead role's record step).\n\n{report.strip()}"
+    )
+
+
+PENDING_START_SECONDS = (
+    3600  # a ``pending`` verifier start older than this is handed back, not retried
+)
+OFFLINE_TRIES = 3  # polls a send to an offline lead is made again before the manager is told
+REPORT_TRIES = 3  # reads of an ended verifier's report before its lead is told there is none
+
+
+def unread_message(plan: dict, entry: dict) -> str:
+    """What the lead is sent when its verifier ended and its report can't be read after ``REPORT_TRIES`` reads: no
+    verdict, and where the report is, since the verifier's ending line is no verdict (#3721)."""
+    return (
+        f"Supervisor: your verifier for PR #{plan['pr']} head {plan['head']} ended, but its report"
+        f" {entry.get('report') or '(no path known)'} could not be read ({entry.get('why')}) after"
+        f" {REPORT_TRIES} tries. There is no verdict text: do not treat the verifier as passed. Hand the PR back to"
+        " your manager to read the report on the verifier's host, or ask for a new verifier."
+    )
+
+
 def waits(wait: str) -> str:
     """A named wait as words: ``waits until <time>`` or ``waits on <wait>``."""
     return f"waits {wait}" if wait.startswith("until ") else f"waits on {wait}"
@@ -12049,7 +12479,7 @@ def route(event: dict, ask: Callable[[], tuple[str, str]]) -> tuple[str, str, st
 
     Actions: ``absorb`` (drop the lead), ``record`` (no post), ``nudge``, ``wake`` (a timed
     wait's time passed), ``revive``, ``retry`` (a revive after a backoff), ``park`` (a usage limit:
-    join the parked sessions, which one probe at a time revives), ``done``
+    join the parked sessions, which one probe at a time revives), ``verify`` (start a cloud lead's verifier, ``verifier_plan``), ``done``
     (act, and tell each lead waiting on it; for a ``direct`` lead only the telling), ``act`` (to the chief of staff), ``owner`` (queued
     for the owner) and ``read-report`` (read ``head``, then route again). Nothing approves: a
     prompt is the owner's."""
@@ -12081,11 +12511,11 @@ def route(event: dict, ask: Callable[[], tuple[str, str]]) -> tuple[str, str, st
         )
     if (
         kind == "direct-idle"
-    ):  # a direct session idle past direct_idle_minutes: wake once per idle stretch (#3195)
+    ):  # a session the owner drives (direct, or muted for them) idle, failed or blocked past direct_idle_minutes: once per stretch (#3195, #3719)
         return (
             "rule",
             "act",
-            "direct session looks abandoned (no owner turn for hours): check for a finished handoff, else one Archive/Snooze/Keep-open Inbox card",
+            "a session the owner drives sat idle past the timeout: push it forward, as its line says",
         )
     if kind == "login":  # read from the host and the CLI, never from a lead's words
         return "rule", "owner", "the Omnigent login ends or is rejected: only the owner logs in"
@@ -12121,6 +12551,8 @@ def route(event: dict, ask: Callable[[], tuple[str, str]]) -> tuple[str, str, st
             "act",
             "a lead no registry followed, followed now: fix what started it unwatched",
         )
+    if fixed := _SUPERVISE_3697_ROUTES.get(kind):  # deterministic #3697 supervisor events
+        return "rule", fixed[0], fixed[1]
     if kind == "archived":
         return "rule", "absorb", "archived: drop its row"
     error = event.get("line", "").partition("\n")[0]  # the status line, not the lead's own words
@@ -12129,8 +12561,15 @@ def route(event: dict, ask: Callable[[], tuple[str, str]]) -> tuple[str, str, st
         kind == "loop-owner"
     ):  # a step's needs-owner event: its question is the owner's, whoever drives the lead
         return "rule", "owner", "a loop step needs the owner's answer"
+    # A timed wait running out is the lead's own deadline (#3716): its wake, its offline revive and its follow-up
+    # reach the manager whoever drives the session, since a nudge costs one turn and a miss costs hours. Any other
+    # deadline stays the owner's to read while they drive the lead.
+    deadline_open = kind == "deadline" and wait.startswith("until ")
     if (
-        (event.get("direct") or event.get("owner_turn")) and kind != "ended" and not lost
+        (event.get("direct") or event.get("owner_turn"))
+        and kind != "ended"
+        and not lost
+        and not deadline_open
     ):  # its turn end: below, read first
         return "rule", "record", "the owner drives it directly: they see it in its session"
     if kind == "blocked":
@@ -12217,6 +12656,12 @@ def route(event: dict, ask: Callable[[], tuple[str, str]]) -> tuple[str, str, st
             return "rule", "done", "done, driven by the owner: told only to the leads waiting on it"
         return "rule", "record", "the owner drives it directly: they read its turn there"
     still = ending not in ("DONE", "USER NEEDED", "PARKED")  # those route below, as they say
+    if still and event.get("verifier_started"):  # once per head, across a restart
+        return "rule", "record", "its verifier for this head is already started"
+    if still and event.get(
+        "verifier_start"
+    ):  # a cloud lead's READY FOR VERIFIER: the supervisor runs it
+        return "rule", "verify", "a cloud lead ready for its verifier: the supervisor starts it"
     if still and (handback := handback_of(text)):  # the manager's to act on, whatever it waits on
         if event.get("repeat"):
             return "rule", "record", "an exact repeat of its hand-back"
@@ -12457,6 +12902,7 @@ def supervise_registry(
     stall_repos: tuple[str, ...] = (),
     direct_idle_after: float = DIRECT_IDLE_SECONDS,
     queue_duty: tuple[str, ...] | None = None,
+    host_wait_probe: Callable[[Omnigent, str, dict, str], str] | None = None,
 ) -> NoReturn:
     """Run until stopped, checking each session ``registry`` lists as ``supervise`` does, re-read
     each poll. When ``script``, this file, is replaced on disk (``reloadable``: a skills sync
@@ -12520,6 +12966,9 @@ def supervise_registry(
     unchecked = [i["id"] for i in state["intents"] if i.get("status") == "open"]
     # events whose settling a failed state write undid, settled again at the next poll
     retry: list[tuple[str, str, str, str, tuple[str, Path, float] | None]] = []
+    reconciled: list[
+        bool
+    ] = []  # set once the pending verifier starts of a restart are settled (#3721)
     # ponytail: in memory, so a restart asks the model again for an event a failed write undid
     answers: dict[str, tuple[str, str]] = {}  # the small model's answer per event id, kept for it
     looks: dict[str, tuple[dict, list[dict]]] = {}  # what each session's look this poll read
@@ -12641,18 +13090,20 @@ def supervise_registry(
             {"id": eid, "session": sid, "route": to, "line": line, "why": why, "at": at}
         )
 
-    def act_on(eid: str, sends: list[tuple[str, str, str]]) -> None:
+    def act_on(eid: str, sends: list[tuple[str, str, str]]) -> list[str]:
         """Relay each ``(session, action, text)`` of ``sends`` as an intent: all of them in the
         state before the first send (the caller has counted their budgets), so a crash between
         two sends leaves each unsent one for ``recover``; each marked done after its send. Once a
-        send fails, the chief of staff is told, and nothing sends it again."""
+        send fails, the chief of staff is told, and nothing sends it again. Returns each intent's
+        status after its send: ``done`` (accepted), ``offline`` (not made: nothing queued, nobody
+        told) or ``failed`` (the chief of staff was told)."""
         intents = []
         for sid, action, text in sends:
             intent = {"id": f"{action}:{sid}:{eid}", "session": sid, "action": action}
             intent.update(text=text, event=eid, at=time.time(), status="open")
             intents.append(intent)
         if not intents:
-            return
+            return []
         state["intents"] += intents
         save()
         for intent in intents:
@@ -12682,6 +13133,134 @@ def supervise_registry(
         state["intents"] = [
             i for n, i in enumerate(kept) if i["status"] == "open" or len(kept) - n <= 50
         ]
+        return [i["status"] for i in intents]
+
+    def verifier_entries() -> list[dict]:
+        return [e for heads in state["verifier_starts"].values() for e in heads.values()]
+
+    def handback(eid: str, sid: str, head: str, parsed: str, e: Exception) -> None:
+        queue(
+            eid,
+            sid,
+            "act",
+            f"{head}: {handback_of(parsed)} (its verifier did not start: {reason(e)})",
+            "the supervisor could not start the verifier: hands back to its manager",
+        )
+
+    def begin_verifier(eid: str, sid: str, plan: dict, head: str, parsed: str) -> None:
+        """Start the verifier ``plan`` names. Its ledger entry is ``pending`` (and saved) before the start, so a
+        restart finds the head taken but not started (``reconcile_verifiers``); ``started`` once its session and
+        report path are saved. A start that fails, a changed head included, drops the entry and hands back to the
+        manager with the reason, since a new head is a new READY."""
+        ref = state["verifier_starts"].setdefault(f"{plan['repo']}#{plan['pr']}", {})
+        entry = {"lead": sid, "verifier": "", "report": "", "told": False}
+        entry.update(state="pending", at=time.time(), plan=plan, head=head)
+        ref[plan["head"]] = entry
+        save()  # before the start: a restart sees the head taken and settles it, never starts it twice
+        try:
+            entry["verifier"], entry["report"] = start_verifier(plan, registry)
+        except Exception as e:  # noqa: BLE001 - never fatal: today's hand-back reaches the manager
+            ref.pop(plan["head"], None)
+            handback(eid, sid, head, parsed, e)
+        else:
+            entry["state"] = "started"
+        save(strict=False)
+
+    def reconcile_verifiers() -> None:
+        """Once per supervisor run: settle each ``pending`` start a restart left (#3721). A verifier session
+        registered for the PR and head (the registry names its report) is adopted; none, and the start is retried;
+        one older than ``PENDING_START_SECONDS`` is dropped and handed back to the manager, so a restart never
+        suppresses the verifier for good."""
+        pending = [
+            (ref, sha, entry)
+            for ref, heads in state["verifier_starts"].items()
+            for sha, entry in heads.items()
+            if entry.get("state") == "pending"
+        ]
+        if not pending:
+            return
+        owed = registered(registry)[0]
+        rows = every_session()
+        for ref, sha, entry in pending:
+            plan, lead = entry.get("plan") or {}, entry["lead"]
+            stem = f"verify-pr{ref.rpartition('#')[2]}-{sha[:12]}"
+            named = next(
+                (
+                    str(r["id"])
+                    for r in rows
+                    if (r.get("labels") or {}).get("omni.pr") == ref
+                    and (r.get("labels") or {}).get("omni.role") == "verifier"
+                    and str(r.get("title") or "").startswith(stem)
+                    and not r.get("archived")
+                    and str(r["id"]) in owed
+                ),
+                "",
+            )
+            eid = f"verify-reconcile:{ref}:{sha[:12]}"
+            if named:
+                entry.update(verifier=named, report=str(owed[named][0]), state="started")
+                print(stamp(f"{eid}: adopted verifier {named}"), flush=True)
+            elif not plan or time.time() - float(entry.get("at") or 0) > PENDING_START_SECONDS:
+                state["verifier_starts"][ref].pop(sha, None)
+                head = f"{lead} {state['leads'].get(lead, {}).get('title') or ''}".rstrip()
+                handback(eid, lead, head, "", Fail("a restart left its start unsettled"))
+            else:
+                state["verifier_starts"][ref].pop(sha, None)
+                head = f"{lead} {state['leads'].get(lead, {}).get('title') or ''}".rstrip()
+                begin_verifier(eid, lead, plan, head, "")
+            save(strict=False)
+
+    def deliver_verdicts() -> None:
+        """Send each ended verifier's lead its report's text, once. Three states stay apart: the report read, the
+        send accepted, the send not made. A report that can't be read (or is empty) is tried again at each poll,
+        ``REPORT_TRIES`` in all, and stays untold meanwhile; then the lead is told honestly that there is no report
+        text, never its ending line as a verdict. ``told`` (and ``clean``, for the report's own text) is set only
+        once a send is accepted: an offline lead keeps the entry pending, sent again at each poll, and after
+        ``OFFLINE_TRIES`` the manager is told, so a transient outage loses no verdict (#3721)."""
+        for ref, heads in state["verifier_starts"].items():
+            for sha, entry in heads.items():
+                if not entry.get("ended") or entry.get("told") or not entry.get("verifier"):
+                    continue
+                repo_name, _, number = ref.rpartition("#")
+                plan = {"repo": repo_name, "pr": int(number), "head": sha}
+                has_text = False
+                try:
+                    text = (
+                        og.read_file(entry["verifier"], entry["report"]) if entry["report"] else ""
+                    )
+                    if not text.strip():
+                        raise Fail("it is empty" if entry["report"] else "no report path is known")
+                    message, has_text = verdict_message(plan, text), True
+                except Exception as e:  # noqa: BLE001 - kept pending, read again
+                    entry["tries"] = entry.get("tries", 0) + 1
+                    entry["why"] = reason(e)
+                    if entry["tries"] < REPORT_TRIES:
+                        save(strict=False)
+                        continue
+                    message = unread_message(plan, entry)
+                got = act_on(str(entry.get("event") or sha), [(entry["lead"], "tell", message)])
+                if got and got[0] == "offline":  # the send was not made: pending, never consumed
+                    entry["offline"] = entry.get("offline", 0) + 1
+                    if entry["offline"] >= OFFLINE_TRIES:
+                        entry["told"], entry["escalated"] = True, True
+                        title = state["leads"].get(entry["lead"], {}).get("title") or ""
+                        head = f"{entry['lead']} {title}".rstrip()
+                        line = (
+                            f"{head}: its verifier for PR #{plan['pr']} head {sha} ended, but its lead was"
+                            f" offline for {OFFLINE_TRIES} polls and the report could not be sent"
+                            f" (report {entry.get('report') or 'unknown'} on the verifier's host)"
+                        )
+                        queue(
+                            f"verify-offline:{ref}:{sha[:12]}",
+                            entry["lead"],
+                            "act",
+                            line,
+                            "a verifier's report could not reach its lead",
+                        )
+                else:  # accepted, or failed (act_on told the chief of staff, and nothing sends it again)
+                    entry["told"] = True
+                    entry["clean"] = has_text and bool(got) and got[0] == "done"
+                save(strict=False)
 
     def recover() -> None:
         """Settle each intent a crash left open: done when its text is in its lead's history,
@@ -12772,7 +13351,7 @@ def supervise_registry(
         limit = bool(USAGE_LIMIT.search(error) or (resets and LIMITED.search(error)))
         resets = resets if limit else None
         user_msgs = [i for i in items if from_user(i)]
-        owner_turn = bool(lead.get("follow") and user_msgs and owner_message(user_msgs[-1]))
+        owner_turn = owner_driving(lead, items)
         event = {
             "kind": kind,
             "line": line,
@@ -12781,6 +13360,9 @@ def supervise_registry(
             if lead.get("wait") not in ("parked", None)
             and last
             and own_run_only(last)
+            and not any(
+                form == "until" for form, _ in trailer_items(last)
+            )  # its own timer wakes it (#3716)
             and cloud_session(og, info)
             else lead.get("wait"),
             "repeat": key == lead.get("last_event"),
@@ -12823,6 +13405,21 @@ def supervise_registry(
         if event["wait"] == "verifier" and not event["repeat"]:
             event["no_verifier"] = no_verifier(sid, parsed or "")
 
+        # a followed cloud lead's READY FOR VERIFIER: the supervisor starts its verifier, once per head (#3721)
+        if ready_of(parsed or "") and cloud_session(og, info):
+            try:
+                setting = verifier_values(values_scalar)
+            except Fail as e:
+                log(
+                    ("values", sid),
+                    f"{sid}: verifier values not read, hand-back route: {reason(e)}",
+                )
+                setting = None
+            plan, started = verifier_plan(
+                parsed or "", wait_repo(sid, ""), setting, state["verifier_starts"]
+            )
+            event["verifier_start"], event["verifier_started"] = plan, started
+
         # a coordinator's turn with nothing on its DONE line (#2309): its notified session is not woken for it
         quiet = bool(
             event["coordinator"]
@@ -12855,10 +13452,45 @@ def supervise_registry(
             why = f"{routed}; {why}" if not head else routed
         if lead:
             lead["last_event"] = key
+            if (
+                event["owner_turn"]
+                and kind in ("ended", UNASKED, "terminal")
+                and said
+                and items.index(said[-1]) > items.index(user_msgs[-1])
+            ):  # the turn that answered the owner is read: spent (#3716)
+                lead["owner_spent_at"] = float(user_msgs[-1].get("created_at") or 0)
+                # its end was recorded, not told: the idle timeout still covers it until another turn comes
+                lead["owner_muted_turn"] = str(
+                    said[-1].get("id") or said[-1].get("created_at") or ""
+                )
         kept = state["settled"].setdefault(sid, [])
         kept.append(eid)
         del kept[:-SETTLED_KEPT]
         head = f"{sid} {lead.get('title') or ''}".rstrip()
+        # a verifier the supervisor started ended: its lead gets the report's text, once, and that delivery
+        # consumes the completion, so the manager is not told of it too (#3721). A report that could not be read,
+        # a failed send or an ending that is no DONE still reaches the manager through the branches below.
+        consumed = False
+        if ending_of(parsed or "") == "DONE":
+            mine = [
+                entry
+                for entry in verifier_entries()
+                if entry.get("verifier") == sid and not entry.get("told") and not entry.get("ended")
+            ]
+            for entry in mine:
+                entry.update(ended=parsed or "DONE", event=eid, tries=0)
+            deliver_verdicts()
+            # delivered (``clean``), held for another send (offline: not yet ``told``), or escalated to the manager
+            # by its own item: never a bare DONE ahead of the lead's report
+            consumed = (
+                action == "done"
+                and bool(mine)
+                and all(
+                    (e.get("told") and (e.get("clean") or e.get("escalated")))
+                    or (not e.get("told") and e.get("offline"))
+                    for e in mine
+                )
+            )
         if action == "absorb":
             state["leads"].pop(sid, None)
         elif action in ("nudge", "wake"):  # one of either per progress chain
@@ -12891,12 +13523,15 @@ def supervise_registry(
                 "resets": resets,
                 "told": retrying.get("told", False),
             }
+        elif action == "verify":
+            begin_verifier(eid, sid, event["verifier_start"], head, parsed or "")
         elif action == "tell":
             act_on(eid, [(sid, "tell", f"Supervisor: {line}")])
         elif action == "relay":  # a dequeue to its PR's lead, which ``relay`` unarchives first
             act_on(eid, [(sid, "dequeued", f"Supervisor: {line}")])
         elif action in ("act", "owner") or (
             action == "done"
+            and not consumed
             and not event["direct"]
             and not event["owner_turn"]
             and not event["relayed"]
@@ -14269,18 +14904,21 @@ def supervise_registry(
             n["pending"] = False
 
     def direct_idle(sid: str, lead: dict) -> None:
-        """Wake the coordinator once per idle stretch when a ``direct`` session has had no turn and no
-        owner message for ``direct_idle_after`` seconds (#3195, #3580: a threshold of hours, so it
-        means "looks abandoned"). Quiet during owner back-and-forth (gaps under the threshold);
-        resets only when a new turn happens."""
-        if not direct_idle_after or not lead.get("direct"):
+        """Tell the manager once per idle stretch when a session the supervisor leaves to the owner (``direct``,
+        an unspent ``owner_turn``, or one whose last turn end was recorded for the owner) has had no turn and no owner message for ``direct_idle_after`` seconds
+        (#3195, #3580: a threshold of hours). The event quotes the last turn's ending and says to push the
+        session forward, never to close it by default (#3719). Quiet during owner back-and-forth (gaps under the
+        threshold); resets only when a new turn happens."""
+        items = looks.get(sid, ({}, []))[1]
+        driven = "direct" if lead.get("direct") else "owner-driven"
+        muted = bool(lead.get("owner_muted_turn")) and lead["owner_muted_turn"] == lead.get("turn")
+        if not direct_idle_after or not (lead.get("direct") or muted or owner_driving(lead, items)):
             return
         if lead.get("state") == "running":
             lead.pop("direct_idle_told", None)
             return
-        if lead.get("state") != "idle":
-            return
-        items = looks.get(sid, ({}, []))[1]
+        if lead.get("state") not in ("idle", "failed", "blocked"):
+            return  # a failure or an approval prompt the owner left is recorded too: the manager hears of it
         msg_at = max(
             (float(i.get("created_at") or 0) for i in items if i.get("type") == "message"),
             default=0.0,
@@ -14298,10 +14936,20 @@ def supervise_registry(
         head = f"{sid} {lead.get('title') or ''}".rstrip()
         hours, mins = divmod(int(idle_s // 60), 60)
         span = f"{hours}h{mins:02d}m" if hours else f"{mins}m"
+        said = [i for i in items if i.get("type") == "message" and i.get("role") == "assistant"]
+        ending = (
+            next((ln.strip() for ln in reversed(text_of(said[-1]).splitlines()) if ln.strip()), "")
+            if said
+            else ""
+        )
+        # one line: a post carries an event's first line only
         line = (
-            f"{head}: direct session idle {span}, no owner turn since: it looks abandoned."
-            " Check for a finished handoff; if none, post one Archive / Snooze / Keep open"
-            " Inbox card (an owner-driven thread under the threshold is never carded)"
+            f"{head}: {driven} session {'idle' if lead['state'] == 'idle' else lead['state']} {span},"
+            f" no new turn since; its last turn ended:"
+            f" {ending[:300] or '(no assistant turn)'} | The owner left it, so it is yours to push forward:"
+            " read its last turn, then nudge the lead with the next step; ask the owner on a card"
+            " (sys_ask_user_question) only when the next step is theirs. Archive or Snooze it only when"
+            " its work is finished"
         )
         say(line, sid, f"direct-idle:{sid}:{turn_key}", "direct-idle")
 
@@ -14342,8 +14990,8 @@ def supervise_registry(
         it), and None while every session its wait names shows life
         (``moving``), since it is waiting, not stalled. A wait on a question card that is still open
         marks its event ``:card``, which ``route`` records."""
-        if lead.get("direct"):
-            return  # the owner drives it in its own session: they are its follower
+        if lead.get("direct") and not lead["wait"].startswith("until "):
+            return  # the owner drives it in its own session: they are its follower; a time it set is its own (#3716)
         if lead["wait"] == "parked":
             return  # it waits on capacity, also while its lost turn end reads running
         due = None
@@ -14364,7 +15012,10 @@ def supervise_registry(
             # One event per progress chain, which ``route`` revives.
             head = f"{sid} {lead['title']}".rstrip()
             line = f"{head}: no live runner ({lead['wait']})\nlast message: {lead['last_line']}"
-            say(line, sid, f"deadline:{sid}:offline:{lead['progress_at']:.0f}", "deadline")
+            eid = f"deadline:{sid}:offline:{lead['progress_at']:.0f}"
+            if eid not in state["settled"].get(sid, ()):
+                overdue_offline.add(sid)
+            say(line, sid, eid, "deadline")
             return
         if due is None and time.time() - lead["progress_at"] < DEADLINE_SECONDS:
             return
@@ -14446,7 +15097,9 @@ def supervise_registry(
             # quiet since its time: at once (the wake), then once woken DEADLINE_SECONDS after it
             steps = [(0.0, ":due")] + [
                 (due - lead["progress_at"] + DEADLINE_SECONDS, ":nudged")
-            ] * spent
+            ] * (spent and not lead.get("direct"))
+        elif lead.get("direct"):
+            return  # only its own time, once passed, is raised for a session the owner drives
         else:
             steps = [(DEADLINE_SECONDS, "")]
             # one nudge or wake per progress chain: the chain it was spent on waits longer
@@ -14826,7 +15479,410 @@ def supervise_registry(
                 "adopted",
             )
 
+    factory_swept = [0.0]  # monotonic time of last shared every_session() sweep (#3697)
+    overdue_offline: set[str] = set()  # leads overdue() revived on this poll (#3697)
+
+    def dead_runner_watchdog() -> None:
+        """Deterministically detect ``runner_online: False`` on live coordinators/PMs (``notify``,
+        followed ``leads=`` managers, or ``omni.role in MANAGER_ROLES``, even when idle/``DONE``)
+        and active non-direct leads after their initial ``overdue`` revive; auto-revive with
+        bounded exponential backoff and escalate via ``dead-runner`` if revival fails (#3697)."""
+        now = time.time()
+        dr_state = state.setdefault("dead_runner", {})
+        targets: dict[str, tuple[dict, bool]] = {}
+        if notify:
+            try:
+                ninfo = og.info(notify)
+            except Exception as e:  # noqa: BLE001 - unreadable notify: retry next poll
+                log(
+                    ("dead-runner", notify),
+                    f"{notify}: not read for dead-runner watchdog: {reason(e)}",
+                )
+            else:
+                log(("dead-runner", notify), None)
+                targets[notify] = (ninfo, True)
+        for sid, owes in owed.items():
+            if not owes[3]:
+                continue
+            lead = state["leads"].get(sid) or {}
+            info = looks.get(sid, ({}, []))[0]
+            if not info:
+                try:
+                    info = og.info(sid)
+                except Exception as e:  # noqa: BLE001 - unread: log and skip this poll
+                    log(("dead-runner", sid), f"{sid}: not read: {reason(e)}")
+                    continue
+            labels = info.get("labels") or {}
+            is_coord = bool(lead.get("leads")) or labels.get("omni.role") in MANAGER_ROLES
+            if not is_coord:
+                if lead.get("direct") or lead.get("wait") == "parked":
+                    dr_state.pop(sid, None)
+                    continue
+                if lead.get("state") in ("blocked", "failed", "archived") or (
+                    lead.get("state") == "idle" and lead.get("ending")
+                ):
+                    dr_state.pop(sid, None)
+                    continue
+                # Preserve overdue()'s first-poll offline revive (#2667); take over on subsequent
+                # polls if the runner stays offline or drops again with unchanged progress_at.
+                prog = float(lead.get("progress_at") or 0)
+                offline_eid = f"deadline:{sid}:offline:{prog:.0f}"
+                if sid in overdue_offline or (
+                    sid not in dr_state and offline_eid not in state["settled"].get(sid, ())
+                ):
+                    continue
+            if sid in overdue_offline or not info:
+                try:
+                    info = og.info(sid)
+                except Exception as e:  # noqa: BLE001 - unread: log and skip this poll
+                    log(("dead-runner", sid), f"{sid}: not read: {reason(e)}")
+                    continue
+            targets[sid] = (info, is_coord)
+        for sid, (info, _is_coord) in targets.items():
+            if info.get("archived"):
+                dr_state.pop(sid, None)
+                continue
+            if info.get("host_online") is False:
+                continue  # host itself is down: wait for host to return
+            if info.get("runner_online", True):
+                dr_state.pop(sid, None)
+                continue
+            rec_dr = dr_state.setdefault(sid, {"attempts": 0, "next_at": 0.0, "escalated": False})
+            if rec_dr.get("escalated") or now < float(rec_dr.get("next_at") or 0.0):
+                continue
+            title = str(info.get("title") or (state["leads"].get(sid) or {}).get("title") or "")
+            head = f"{sid} {title}".rstrip()
+            attempts = int(rec_dr.get("attempts") or 0)
+            if attempts >= DEAD_RUNNER_MAX_ATTEMPTS:
+                rec_dr["escalated"] = True
+                say(
+                    f"{head}: runner stayed offline after {attempts} auto-revive attempts; inspect host/runner",
+                    sid,
+                    f"dead-runner:{sid}:{int(now)}",
+                    "dead-runner",
+                )
+                continue
+            delay = DEAD_RUNNER_BACKOFF_SECONDS[min(attempts, len(DEAD_RUNNER_BACKOFF_SECONDS) - 1)]
+            rec_dr["attempts"] = attempts + 1
+            rec_dr["next_at"] = now + delay
+            err = ""
+            try:
+                reply = og.retry(sid)
+            except Exception as e:  # noqa: BLE001 - bounded backoff handles retry & escalation
+                err = reason(e)
+            else:
+                if reply.get("recovered") or reply.get("recovery") == "already_connected":
+                    print(
+                        stamp(
+                            f"{head}: dead-runner watchdog revived runner (attempt {attempts + 1}): {json.dumps(reply)}"
+                        ),
+                        flush=True,
+                    )
+                    continue
+                err = json.dumps(reply)
+            print(
+                stamp(
+                    f"{head}: dead-runner revive attempt {attempts + 1}/{DEAD_RUNNER_MAX_ATTEMPTS} failed: {err}"
+                ),
+                flush=True,
+            )
+            if rec_dr["attempts"] >= DEAD_RUNNER_MAX_ATTEMPTS:
+                rec_dr["escalated"] = True
+                say(
+                    f"{head}: runner offline after {rec_dr['attempts']} failed auto-revive attempts ({err}); inspect host/runner",
+                    sid,
+                    f"dead-runner:{sid}:{int(now)}",
+                    "dead-runner",
+                )
+
+    def host_wait_watch(sid: str, lead: dict) -> None:
+        """Detect an unwatched host/lock wait on a non-direct followed lead: idle > 15m on a
+        ``STILL WORKING`` host run or lock wait while the lock/host slots are confirmed free; wake
+        the lead deterministically via ``host-wait-clear`` (#3697)."""
+        if lead.get("direct") or lead.get("state") != "idle" or lead.get("ending"):
+            return
+        if lead.get("wait") == "parked" or str(lead.get("wait") or "").startswith("until "):
+            return
+        now = time.time()
+        progress = float(lead.get("progress_at") or 0)
+        if progress <= 0 or now - progress <= HOST_WAIT_IDLE_SECONDS:
+            return
+        text = str(lead.get("last_text") or "")
+        st_idx = still_start(text)
+        wait_para = text[st_idx:] if st_idx >= 0 else text
+        if not (LOCK_FILE_PATH.search(wait_para) or HOST_LOCK_WAIT.search(wait_para)):
+            return
+        if event_wait(sid, lead)[0] or moving(sid, lead):
+            return
+        info = looks.get(sid, ({}, []))[0]
+        probe = host_wait_probe or _probe_host_wait
+        try:
+            why_clear = probe(og, sid, info, wait_para)
+        except Exception as e:  # noqa: BLE001 - probe error holds the wait safely
+            log(("host-wait", sid), f"{sid}: host/lock wait probe failed: {reason(e)}")
+            return
+        log(("host-wait", sid), None)
+        if not why_clear:
+            return
+        idle_m = int((now - progress) // 60)
+        head = f"{sid} {lead.get('title') or ''}".rstrip()
+        line = (
+            f"{head}: host/lock wait appears clear after {idle_m}m idle ({why_clear});"
+            " verify completion and resume"
+        )
+        say(line, sid, f"host-wait-clear:{sid}:{progress:.0f}", "host-wait-clear")
+
+    def wedged_turn_watch(sid: str, lead: dict) -> None:
+        """Detect a wedged turn: ``pending_inputs`` non-empty with >= 15m zero agent progress
+        (confirmed by running status, pending input age, or continuous observation) and escalate
+        deterministically via ``wedged-turn`` (#3697)."""
+        info, items = looks.get(sid, ({}, []))
+        pending = info.get("pending_inputs") or []
+        if not pending or info.get("archived"):
+            lead.pop("pending_since", None)
+            lead.pop("pending_progress", None)
+            return
+        now = time.time()
+        last_progress = (
+            agent_progress_at(items)
+            or float(lead.get("progress_at") or 0)
+            or float(info.get("created_at") or 0)
+        )
+        if last_progress <= 0:
+            return
+        idle_s = now - last_progress
+        if (
+            str(info.get("status")) in RUNNING
+            and idle_s < WEDGED_TOOL_CEILING_SECONDS
+            and _has_tool_in_flight(items)
+        ):
+            return  # foreground tool call in flight (<1h): pending input waits for its boundary
+        if lead.get("pending_progress") != last_progress:
+            lead["pending_progress"] = last_progress
+            lead["pending_since"] = now
+        pending_since = float(lead.get("pending_since") or now)
+        p_times = [
+            float(p["created_at"]) for p in pending if isinstance(p, dict) and p.get("created_at")
+        ]
+        oldest_pending_age = (now - min(p_times)) if p_times else 0.0
+        confirmed_wait = (
+            str(info.get("status")) in RUNNING
+            or oldest_pending_age >= WEDGED_TURN_SECONDS
+            or now - pending_since >= WEDGED_TURN_SECONDS
+        )
+        if idle_s < WEDGED_TURN_SECONDS or not confirmed_wait:
+            return
+        idle_m = int(idle_s // 60)
+        head = f"{sid} {lead.get('title') or ''}".rstrip()
+        line = (
+            f"{head}: wedged turn ({len(pending)} queued input(s), no activity for {idle_m}m):"
+            f" stop/reap (`reap --force {sid}`) and hand off"
+        )
+        say(line, sid, f"wedged-turn:{sid}:{last_progress:.0f}", "wedged-turn")
+
+    bloat_telemetry: dict[str, tuple[int, int]] = {}
+    bloat_telemetry_at = 0.0
+
+    def context_bloat_watch(sid: str, lead: dict) -> None:
+        """Emit one deterministic ``context-bloat`` warning when an idle non-direct, non-coordinator
+        followed lead crosses 100 own assistant turns or 40M own cache-read tokens (#3697)."""
+        nonlocal bloat_telemetry_at
+        if lead.get("direct") or lead.get("leads") or lead.get("state") != "idle":
+            return
+        info, items = looks.get(sid, ({}, []))
+        if (info.get("labels") or {}).get("omni.role") in MANAGER_ROLES:
+            return
+        now = time.time()
+        if hasattr(og, "call") and (
+            not bloat_telemetry_at or now - bloat_telemetry_at >= CONTEXT_BLOAT_POLL_SECONDS
+        ):
+            bloat_telemetry_at = now
+            with contextlib.suppress(Exception):
+                doc = og.call("GET", "/v1/usage/telemetry")
+                if isinstance(doc, dict) and isinstance(doc.get("sessions"), list):
+                    bloat_telemetry.clear()
+                    for row in doc["sessions"]:
+                        rsid = str(row.get("id") or "")
+                        if not rsid:
+                            continue
+                        rusage = row.get("usage") if isinstance(row.get("usage"), dict) else {}
+                        bloat_telemetry[rsid] = (
+                            int(row.get("turns") or 0),
+                            int(rusage.get("cache_read_input_tokens") or 0),
+                        )
+        if sid in bloat_telemetry:
+            turns, cache_read = bloat_telemetry[sid]
+        else:
+            turns = int(info.get("turns") or 0) or _count_assistant_turns(items)
+            own_usage = info.get("usage") if isinstance(info.get("usage"), dict) else {}
+            cache_read = int(
+                own_usage.get("cache_read_input_tokens")
+                or info.get("own_cache_read_input_tokens")
+                or info.get("cache_read_input_tokens")
+                or 0
+            )
+        if turns < CONTEXT_BLOAT_TURNS and cache_read < CONTEXT_BLOAT_CACHE_READ:
+            return
+        head = f"{sid} {lead.get('title') or ''}".rstrip()
+        parts = []
+        if turns >= CONTEXT_BLOAT_TURNS:
+            parts.append(f"{turns} turns")
+        if cache_read >= CONTEXT_BLOAT_CACHE_READ:
+            parts.append(f"{tokens_text(cache_read)} cache-read tokens")
+        line = (
+            f"{head}: context bloat ({', '.join(parts)}):"
+            " recommend rotating to a fresh lead session between PRs"
+        )
+        say(line, sid, f"context-bloat:{sid}", "context-bloat")
+
+    def archived_parent_children(sessions: list[dict]) -> None:
+        """Emit deterministic ``archived-parent-child-done`` events when a child finishes while its
+        parent lead is archived, instead of silently dropping the completion (#3697)."""
+        now = time.time()
+        archived_leads = state.setdefault("archived_leads", {})
+        for pid, ts in list(archived_leads.items()):
+            if now - float(ts or 0) > 86400:
+                del archived_leads[pid]
+        told_map = state.setdefault("archived_child_told", {})
+        if len(told_map) > 500:
+            for old_k in list(told_map)[:-200]:
+                del told_map[old_k]
+        by_id = {str(s.get("id")): s for s in sessions if s.get("id")}
+        for row in sessions:
+            cid = str(row.get("id") or "")
+            pid = str(row.get("parent_session_id") or "")
+            if not cid or not pid or row.get("archived") or str(row.get("status")) in RUNNING:
+                continue
+            parent = by_id.get(pid)
+            if not parent or not parent.get("archived"):
+                continue
+            plabels = parent.get("labels") or {}
+            if (
+                plabels.get("omni.role") not in ("lead", *MANAGER_ROLES)
+                and pid not in archived_leads
+            ):
+                continue
+            try:
+                cinfo = og.info(cid)
+                citems = og.items(cid)
+            except Exception as e:  # noqa: BLE001 - unread child: log and retry next sweep
+                log(("archived-child", cid), f"{cid}: child not read: {reason(e)}")
+                continue
+            over = lead_status(cinfo, citems)
+            if over["state"] in ("running", "archived"):
+                continue
+            finished = (
+                over["state"] == "failed"
+                or bool(over["ending"])
+                or (
+                    over["state"] == "idle"
+                    and bool(over["turn"])
+                    and not over["still"]
+                    and not over["asked"]
+                )
+            )
+            if not finished:
+                continue
+            done_at = max(float(over["turn_at"] or 0), float(cinfo.get("updated_at") or 0))
+            floor_at = min(cutoff, float(archived_leads.get(pid) or cutoff))
+            parent_at = float(parent.get("updated_at") or 0)
+            if done_at > 0 and done_at < floor_at and (not parent_at or done_at < parent_at):
+                continue
+            ekey = end_of(over)
+            pair = f"{pid}:{cid}"
+            if told_map.get(pair) == ekey:
+                continue
+            told_map[pair] = ekey
+            outcome = over["ending"] or over["state"]
+            phead = f"{pid} {parent.get('title') or ''}".rstrip()
+            chead = f"{cid} {cinfo.get('title') or ''}".rstrip()
+            line = (
+                f"{phead}: child {chead} finished ({outcome}) while parent is archived;"
+                f" unarchive and relay (`relay --unarchive {pid}`)"
+            )
+            say(
+                line,
+                pid,
+                f"archived-parent-child-done:{pid}:{cid}:{ekey}",
+                "archived-parent-child-done",
+            )
+
+    def retry_storm_watch(sessions: list[dict]) -> None:
+        """Emit deterministic ``retry-storm`` warnings when a PR or branch triggers >= 3 short
+        (< 10 tool calls) finished ``claude-cloud-run`` attempts within 30 minutes (#3697)."""
+        now = time.time()
+        by_id = {str(s.get("id")): s for s in sessions if s.get("id")}
+        groups: dict[str, list[tuple[float, str]]] = {}
+        for row in sessions:
+            rsid = str(row.get("id") or "")
+            if not rsid or str(row.get("status")) in RUNNING:
+                continue
+            title = str(row.get("title") or "")
+            m = CLOUD_RUN_TITLE.match(title)
+            if not m:
+                continue
+            created = float(row.get("created_at") or row.get("updated_at") or 0)
+            if created <= 0 or now - created > RETRY_STORM_WINDOW_SECONDS:
+                continue
+            labels = row.get("labels") or {}
+            plabels = (by_id.get(str(row.get("parent_session_id") or "")) or {}).get("labels") or {}
+            group = str(labels.get(PR_LABEL) or plabels.get(PR_LABEL) or "").strip() or m.group(1)
+            groups.setdefault(group, []).append((created, rsid))
+        call_cache = state.setdefault("cloud_run_calls", {})
+        storms = state.setdefault("retry_storms", {})
+        if len(call_cache) > 500:
+            for old_k in list(call_cache)[:-200]:
+                del call_cache[old_k]
+        for group, runs in groups.items():
+            if len(runs) < RETRY_STORM_MIN_COUNT:
+                continue
+            short: list[tuple[float, str]] = []
+            for ts, rsid in sorted(runs):
+                if rsid not in call_cache:
+                    try:
+                        ritems = og.items(rsid)
+                    except Exception as e:  # noqa: BLE001 - unread: log and skip for now
+                        log(("retry-storm", rsid), f"{rsid}: items not read: {reason(e)}")
+                        continue
+                    call_cache[rsid] = sum(
+                        1 for i in ritems if str(i.get("type") or "").endswith("_call")
+                    )
+                if int(call_cache[rsid]) < RETRY_STORM_MAX_CALLS:
+                    short.append((ts, rsid))
+            if len(short) < RETRY_STORM_MIN_COUNT:
+                continue
+            bucket = int(short[0][0] // RETRY_STORM_WINDOW_SECONDS)
+            if storms.get(group) == bucket:
+                continue
+            storms[group] = bucket
+            span_m = max(1, int((short[-1][0] - short[0][0]) // 60))
+            short_ids = ", ".join(r[:8] for _, r in short[-6:])
+            line = (
+                f"retry storm on {group}: {len(short)} short claude-cloud-run attempts"
+                f" (< {RETRY_STORM_MAX_CALLS} tool calls) in {span_m}m ({short_ids});"
+                " inspect cloud setup before retrying"
+            )
+            say(line, short[-1][1], f"retry-storm:{group}:{bucket}", "retry-storm")
+
+    def factory_sweeps() -> None:
+        """Share one ``every_session()`` listing per ``CREATED_SECONDS`` across
+        ``archived_parent_children`` and ``retry_storm_watch`` (#3697)."""
+        if not console or not hasattr(og, "call"):
+            return
+        if time.monotonic() - factory_swept[0] < CREATED_SECONDS and factory_swept[0] > 0:
+            return
+        factory_swept[0] = time.monotonic()
+        try:
+            sessions = every_session()
+        except Exception:  # noqa: BLE001 - optional server listing; retried next window
+            return
+        if not sessions:
+            return
+        archived_parent_children(sessions)
+        retry_storm_watch(sessions)
+
     while True:
+        overdue_offline.clear()
         flush()
         waits = [w for w, n in (("lines to post", outbox), ("events to settle", retry)) if n]
         try:
@@ -14850,6 +15906,21 @@ def supervise_registry(
         refresh_events()
         if console:
             recover()
+            if not reconciled:
+                reconciled.append(True)
+                try:
+                    reconcile_verifiers()
+                except Exception as e:  # noqa: BLE001 - never fatal; tried again at the next start
+                    reconciled.clear()
+                    log("verifiers", f"pending verifier starts not settled: {reason(e)}")
+                else:
+                    log("verifiers", None)
+            try:
+                deliver_verdicts()
+            except Exception as e:  # noqa: BLE001 - never fatal; read again next poll
+                log("verdicts", f"verifier reports not delivered: {reason(e)}")
+            else:
+                log("verdicts", None)
             for again in retry[:]:
                 retry.remove(again)
                 say(*again)
@@ -14905,9 +15976,14 @@ def supervise_registry(
                         if console:
                             wait_news(sid, lead)
                             overdue(sid, lead)
+                            host_wait_watch(sid, lead)
+                            wedged_turn_watch(sid, lead)
+                            context_bloat_watch(sid, lead)
                             direct_idle(sid, lead)
                             due(sid, lead)
                         continue
+                    if console:
+                        state.setdefault("archived_leads", {})[sid] = time.time()
                 else:
 
                     def notice(line: str, sid: str = sid) -> None:
@@ -14951,6 +16027,18 @@ def supervise_registry(
         except Exception as e:  # noqa: BLE001 - never fatal; watched again next poll
             log("login", f"login not watched: {reason(e)}")
         if console:
+            try:
+                dead_runner_watchdog()
+            except Exception as e:  # noqa: BLE001 - never fatal; retried next poll
+                log("dead-runner", f"dead-runner watchdog failed: {reason(e)}")
+            else:
+                log("dead-runner", None)
+            try:
+                factory_sweeps()
+            except Exception as e:  # noqa: BLE001 - never fatal; retried next sweep
+                log("factory-sweeps", f"factory sweeps failed: {reason(e)}")
+            else:
+                log("factory-sweeps", None)
             if read:  # a session gone from the registry leaves the state with it
                 for part in ("leads", "settled"):
                     state[part] = {s: v for s, v in state[part].items() if s in owed}

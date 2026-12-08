@@ -5,6 +5,42 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.69 - 2026-12-07
+
+- gatekeeper: a `gate_steps` step may name `select`, a selector run from the head's merge base; a step it doesn't pick gets a skip record, keyed by the tree, that base and the setting, which `land` counts as the step's pass, so a docs-only head needs no build of a step that doesn't read docs; `check merge` lists each step `land` needs and which has no record (#3745)
+
+## 0.36.68 - 2026-12-07
+
+- gatekeeper: `verdict` stays strict on a delta pass's new mutant, and its refusal now names the field to write (`Caught by: repro|test|acceptance|proof`, or the mutant as a path or name alone on the previous pass's `Mutants:` line) so the verifier rewrites its own report (#3725)
+
+## 0.36.67 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.66 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.65 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.64 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.63 - 2026-12-06
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.62 - 2026-12-06
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.61 - 2026-12-06
+
+- `gatekeeper.py`: support `--withdraw` on `approve spec` and `approve plan`, posting a `Withdrawn: <point>` record that supersedes earlier approvals (and closed spec-only findings), removing `approved:<point>`, and restoring `needs-owner` (#3639).
+
 ## 0.36.60 - 2026-12-06
 
 - `gatekeeper`: preserve existing spec approvals when trailing `Before merge:` / `After merge:` test-file checklists are appended to an approved spec, while still invalidating approval on prose edits, non-checklist additions, or edits to owner-approved checklist items (#3613).

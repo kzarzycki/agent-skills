@@ -274,15 +274,16 @@ def test_the_pack_registers_the_hook_on_bash_for_claude() -> None:
     hook, secrets, pushes, holds = group[
         "hooks"
     ]  # the secret-env (#2359) and push-merge (#2602) guards ride beside it
-    # each command skips a missing script and runs the script otherwise (#2773; test_hook_fail_open.py runs them)
+    # each command skips a missing script and runs the script otherwise (#2773; test_hook_fail_open.py runs them), in the
+    # shape apm 0.39.3 still deploys: a brace group or an assignment is refused as unverifiable (#3395)
     for entry, name in (
         (hook, "heavy_run_guard.py"),
         (secrets, "secret_env_guard.py"),
         (pushes, "push_merge_guard.py"),
         (holds, "hold_guard.py"),
     ):
-        assert f'f="${{CLAUDE_PLUGIN_ROOT}}/hooks/{name}"' in entry["command"]
-        assert entry["command"].endswith('exec python3 "$f"')
+        script = f'"${{CLAUDE_PLUGIN_ROOT}}/hooks/{name}"'
+        assert entry["command"] == f"[ -f {script} ] || exit 0; python3 {script}"
     # no plugin.json "hooks" field: APM would then deploy the hook to every target, Codex too
     plugin = json.loads(
         (HOOKS.parents[1] / "engineering" / ".claude-plugin" / "plugin.json").read_text()

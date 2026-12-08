@@ -6,7 +6,7 @@ description: Report Omnigent spend, tokens by model, session trees, scheduled-ta
 # Omnigent telemetry
 
 ```sh
-python3 scripts/omnigent_telemetry.py [--days N] [--server URL] [--max-sessions N] [--json] [--html PATH] [--split-tool NAME | --split-label KEY] [--values FILE] [--activities [--max-activity-sessions N] [--no-activity-cache] [--loop-only] [--role ROLE] [--pr-num N] [--workspace TEXT]]
+python3 scripts/omnigent_telemetry.py [--days N] [--server URL] [--max-sessions N] [--json] [--html PATH] [--split-tool NAME | --split-label KEY] [--values FILE] [--activities [--max-activity-sessions N] [--no-activity-cache] [--loop-only] [--role ROLE] [--pr-num N] [--workspace TEXT] [--timeline-bucket-minutes N]]
 ```
 
 `scripts/omnigent_telemetry.py` is relative to this skill's folder; `scripts/activity_telemetry.py`
@@ -102,6 +102,22 @@ hierarchical `role x category.sub + command` taxonomy:
   idle** (inter-turn/user gaps over 300 s), and **Calendar span** (`updated_at - created_at`,
   reference only). Where a session's call/output timestamps record real tool execution durations,
   exact **LLM vs. Tool** time is reported alongside exact-pair coverage.
+- **Chronological timeline, per-session summary & `time_to_first_code`:** Auto-scales UTC time
+  buckets (`15m`–`24h`, or `--timeline-bucket-minutes N`) to show how active time, blocking wait,
+  weighted calls, cost, and category mix shift across stages (rendered as text tables and zero-JS
+  stacked CSS bars in `--html`). Emits chronological per-session rows with `created -> updated`,
+  `time_to_first_code` (`created_at -> first coding.edit`), active/wait/idle/span, turns, cost,
+  uncached/cache-read tokens, and pass/retry counts. Role inference prefers explicit `omni.role`
+  and lead/lane/coordinator markers over `"pass N"` / `"review"` substrings.
+- **Idle-gap breakdown (`>= 15m`):** Lists every inter-turn or intra-turn gap of 15 minutes or
+  more with duration, `wait_kind` (consuming structured server `wait_kind` / `wait_target` /
+  `wake_trigger` fields when present, otherwise deterministically inferring `quota_wall`,
+  `runner_offline`, `host_lock`, `ci_queue`, `child_session`, `silent_stall`, `user_or_pm`, or
+  `unknown`), preceding state, wake trigger, and a cause rollup.
+- **Per-turn usage & context growth:** Consumes per-turn `usage` snapshots on items (or optional
+  `usage_timeline` / `GET /v1/sessions/{id}/usage-timeline` when advertised by the server) to
+  attribute actual per-turn cost/tokens and plot context-window growth across turns, falling back
+  to active-time proration when absent and reporting per-turn coverage explicitly.
 - **Caching and scope:** Items are cached under `${XDG_CACHE_HOME:-~/.cache}/omnigent-telemetry/items/`
   keyed by `(session_id, updated_at)`; repeat runs skip unchanged sessions (`--no-activity-cache`
   bypasses the cache). `--max-activity-sessions N` (default 100 highest-cost sessions; `0` = all)

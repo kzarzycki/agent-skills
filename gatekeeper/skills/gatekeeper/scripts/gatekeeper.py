@@ -432,8 +432,9 @@ SCHEMA: dict[str, dict[str, Any]] = {
             where=Choice(STEP_PLACES),
             paths=list,
             on_demand=bool,
+            select=str,
             unique=("name", "command"),
-            optional=("paths", "on_demand"),
+            optional=("paths", "on_demand", "select"),
         ),
         "machine_exit": int,
         "forge_remote": str,
@@ -3190,17 +3191,27 @@ def spec_holder(issue: dict[str, Any]) -> dict[str, Any]:
     return headed(issue, "## Spec") or issue
 
 
-def parsed(body: str, point: str) -> dict[str, str] | None:
-    """An `Approved: <point>` comment's lower-cased `Key: value` lines; None for any other comment."""
+def parsed_record(body: str, kind: str, point: str) -> dict[str, str] | None:
+    """A `<kind>: <point>` comment's lower-cased `Key: value` lines; None for any other comment."""
     lines = machine(body).strip().splitlines()
     if lines and lines[0].strip() in VOICED.values():  # the plain line atop a merge record
         lines = lines[1:]
-    if not lines or lines[0].strip() != f"Approved: {point}":
+    if not lines or lines[0].strip() != f"{kind}: {point}":
         return None
     return {
         key.strip().lower(): value.strip()
         for key, _, value in (line.partition(":") for line in lines[1:])
     }
+
+
+def parsed(body: str, point: str) -> dict[str, str] | None:
+    """An `Approved: <point>` comment's lower-cased `Key: value` lines; None for any other comment."""
+    return parsed_record(body, "Approved", point)
+
+
+def parsed_withdrawn(body: str, point: str) -> dict[str, str] | None:
+    """A `Withdrawn: <point>` comment's lower-cased `Key: value` lines; None for any other comment."""
+    return parsed_record(body, "Withdrawn", point)
 
 
 def records(node: dict[str, Any], point: str) -> list[dict[str, str]]:
@@ -3214,9 +3225,35 @@ def records(node: dict[str, Any], point: str) -> list[dict[str, str]]:
     ]
 
 
+def _point_status(node: dict[str, Any], point: str, key: str, values: set[str], by: str) -> str:
+    """Whether `by`'s newest `point` record on `node` leaves it `'approved'` (matching `key` in `values`),
+    `'withdrawn'` (an approver's `Withdrawn: <point>`), or `'none'` (#3639)."""
+    status = "none"
+    for note in notes(node):
+        if (
+            (found := parsed_withdrawn(note["body"], point)) is not None
+            and approver_note(note)
+            and found.get("by") == by
+        ):
+            status = "withdrawn"
+        elif (
+            not is_bot(note.get("author"))
+            and (found := parsed(note["body"], point)) is not None
+            and found.get("by") == by
+        ):
+            if found.get(key) in values:
+                status = "approved"
+            elif status == "withdrawn":
+                status = "none"
+    return status
+
+
 def current(node: dict[str, Any], point: str, key: str, value: str | set[str], by: str) -> bool:
-    """Whether `by` approved `point` for this spec or plan: a record whose `key` is `value`, or one of them."""
+    """Whether `by` approved `point` for this spec or plan after any approver's `Withdrawn: <point>` record (#3639):
+    a record whose `key` is `value`, or one of them."""
     values = {value} if isinstance(value, str) else value
+    if point in POINTS:
+        return _point_status(node, point, key, values, by) == "approved"
     return any(
         record.get("by") == by and record.get(key) in values for record in records(node, point)
     )
@@ -3234,7 +3271,10 @@ def approvals(
     label. A record of its last edit where the edit time can't be read (REST) says how to renew it. `pull` and `loop`
     are kept for the callers that pass them."""
     found, held = [], versions(holder, point)
-    if not current(node, point, point, held, "owner"):
+    status = _point_status(node, point, point, held, "owner")
+    if status == "withdrawn":
+        found.append(f"{where}'s {point} approval was withdrawn: an approver approves it again")
+    elif status != "approved":
         owners = [record for record in records(node, point) if record.get("by") == "owner"]
         edited = "lastEditedAt" not in holder and any(
             str(record.get(point, "")).startswith(("as edited ", "as written "))
@@ -3908,7 +3948,9 @@ def check_mutants(report: Path, found: list[tuple[str, ...]], prior: list[str]) 
             ):
                 raise Refused(
                     f"{report}: {name} names the mutant `{said[1]}`, which the previous pass's `Mutants:` lines don't "
-                    f"list ({'; '.join(prior) or 'none'}): a new survivor is a minor"
+                    f"list ({'; '.join(prior) or 'none'}): a new survivor is a minor unless the finding is reproduced. Rewrite it with "
+                    "`Caught by: repro|test|acceptance|proof` (the failing test or command in its `Repro:` or `Evidence:` line), "
+                    "or put the mutant, as its path or name alone, on the previous pass's `Mutants:` line"
                 )
 
 
@@ -4026,7 +4068,15 @@ def closing(
     said: dict[str, str] = {}
     for issue in issues:
         holder = spec_holder(issue)
+        issue_said: dict[str, str] = {}
         for note in notes(issue):
+            if (
+                (withdrawn := parsed_withdrawn(note["body"], "spec")) is not None
+                and approver_note(note)
+                and withdrawn.get("by") == "owner"
+            ):
+                issue_said.clear()
+                continue
             record = parsed(note["body"], "spec")
             if (
                 record is None
@@ -4039,10 +4089,12 @@ def closing(
                 continue
             for found, nth, commit in closes(record):
                 if nth == number and head.startswith(commit):
-                    said.setdefault(
+                    issue_said.setdefault(
                         found,
                         f"{record['by']}'s spec approval on #{issue['number']} ({note['createdAt']})",
                     )
+        for found, by_text in issue_said.items():
+            said.setdefault(found, by_text)
     if not all(found in said for found in ids):
         return False
     for found in ids:
@@ -7506,12 +7558,32 @@ def checked(point: str, pull: dict[str, Any]) -> int:
     red: list[str] = []
     if point == "merge":
         said, red = red_base(pull["baseRefName"], loop)
-        advice += said
+        advice += said + gate_step_records(pull, loop)
     for line in (
         missing_holds(holds(pull, issues, loop)) + found + waiting + after + used + advice + red
     ):
         print(line)
     return 1 if found or red else WAITING if waiting else 0
+
+
+def gate_step_records(pull: dict[str, Any], loop: str | None) -> list[str]:
+    """`check merge`'s advice for a policy with `gate_steps` (#3745): one line per step `land`'s record check
+    (head_recorded) will need on the PR's head, saying whether origin holds its pass, holds a skip record its
+    `select` wrote (not selected), or holds neither, read by gate_record, the same read `land` makes, so the two never
+    disagree and a PR learns which record is missing before `land` refuses it. No `gate_steps`: nothing."""
+    if not settings(loop).get("gate_steps"):
+        return []
+    said = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(said):
+            gate_record(pull["headRefOid"], [])
+    except Exception as exc:  # noqa: BLE001
+        return [f"PR #{pull['number']}: land's gate step records could not be read: {exc}"]
+    return [
+        f"PR #{pull['number']}: land's gate steps: {line}"
+        for line in said.getvalue().splitlines()
+        if line
+    ]
 
 
 def unopened() -> dict[str, Any]:
@@ -11698,16 +11770,53 @@ def archive_workers(number: int) -> None:
     print(f"PR #{number}: finishing its worker sessions in the background, log {log.name}")
 
 
-def approve(point: str, number: int, seen: str | None = None, closing: str | None = None) -> int:
+def approve(
+    point: str,
+    number: int,
+    seen: str | None = None,
+    closing: str | None = None,
+    withdraw: bool = False,
+) -> int:
     """Record an approver's approval of the issue's current spec or plan, on their word (`By: owner` is its wire
-    format): the record, the label, and `needs-owner` removed. Every earlier record of the point is superseded and
-    minimized. With `seen`, the version the approver's label was checked against (adopted), an edit since is refused:
-    the label never covered it. With `closing` (a spec's `--closes`), the record also names the verdict findings
-    this approval closes (`F1 of the pass-2 verdict on <sha>`), which `check merge` reads (closing) in place of a new
-    verifier pass."""
-    if closing and point != "spec":
-        raise Refused("--closes belongs to `approve spec`: a plan closes no verdict finding")
+    format): the record, the label, and `needs-owner` removed. With `withdraw`, post a `Withdrawn: <point>` record
+    that supersedes earlier approvals, remove `approved:<point>`, and restore `needs-owner` (#3639). Every earlier
+    record of the point is superseded and minimized. With `seen`, the version the approver's label was checked against
+    (adopted), an edit since is refused: the label never covered it. With `closing` (a spec's `--closes`), the record
+    also names the verdict findings this approval closes (`F1 of the pass-2 verdict on <sha>`), which `check merge`
+    reads (closing) in place of a new verifier pass."""
+    if closing and (point != "spec" or withdraw):
+        raise Refused(
+            "--closes belongs to `approve spec`: a plan or withdrawal closes no verdict finding"
+        )
     issue = issue_node(number)
+    if withdraw:
+        holder = spec_holder(issue) if point == "spec" else headed(issue, "## Plan")
+        detail = (
+            f"By: owner\n{point.capitalize()}: {texted(holder)}\n"
+            if holder is not None
+            else "By: owner\n"
+        )
+        earlier_all = [
+            note
+            for note in notes(issue)
+            if parsed(note["body"], point) is not None
+            or parsed_withdrawn(note["body"], point) is not None
+        ]
+        comment(
+            number,
+            fold(
+                f"Withdrawn: {point}",
+                f"An approver withdrew the {point} approval.",
+                detail,
+            ),
+        )
+        for note in earlier_all:
+            if not note.get("isMinimized") and note.get("viewerCanMinimize"):
+                minimize(note["id"])
+        label(number, f"approved:{point}", add=False)
+        label(number, NEEDS_OWNER, add=True)
+        print(f"#{number}: the approver's {point} approval is withdrawn")
+        return 0
     holder = spec_holder(issue) if point == "spec" else headed(issue, "## Plan")
     if holder is None:
         raise Refused(f"#{number} has no `## Plan` comment to approve")
@@ -11720,6 +11829,9 @@ def approve(point: str, number: int, seen: str | None = None, closing: str | Non
     earlier = [
         (note, found) for note in notes(issue) if (found := parsed(note["body"], point)) is not None
     ]
+    earlier_withdrawals = [
+        note for note in notes(issue) if parsed_withdrawn(note["body"], point) is not None
+    ]
     if any(
         found.get("by") == "owner" and found.get(point) not in versions(holder, point)
         for _, found in earlier
@@ -11729,7 +11841,7 @@ def approve(point: str, number: int, seen: str | None = None, closing: str | Non
         number,
         fold(f"Approved: {point}", f"An approver approved the {point}.", f"By: owner\n{record}"),
     )
-    for note, _ in earlier:
+    for note in [*(n for n, _ in earlier), *earlier_withdrawals]:
         if not note.get("isMinimized") and note.get("viewerCanMinimize"):
             minimize(note["id"])
     label(number, f"approved:{point}", add=True)
@@ -12231,6 +12343,7 @@ def gate_plan(
                 "setting": None,
                 "unkeyed": bool({command, loop.get("gate")} & unkeyed),
                 "on_demand": False,
+                "select": None,
             }
         ]
     if loop.get("gate"):
@@ -12253,8 +12366,13 @@ def gate_plan(
                 "setting": written,
                 "unkeyed": bool({step["name"], step["command"], command} & unkeyed),
                 "on_demand": bool(step.get("on_demand")),
+                "select": step.get("select"),
             }
         )
+        if step.get("select"):
+            command_line(
+                step["select"], f"gate_steps.{step['name']}.select"
+            )  # a shell operator is refused here
     if all(step["on_demand"] for step in plan):
         raise Refused(
             f"{source(project()[1])}: every `gate_steps` step sets `on_demand: true`, so the gate would have no step"
@@ -14951,7 +15069,7 @@ def run_steps(
     in order, each under the host gate slot (ran_step), and record each that passes as run on `commit`, with the
     seconds it ran and the seconds it waited for the slot (stored). A step with a pass is reused and a `host` step in a
     cloud session left, each said on one line naming where the reused pass was recorded, so the log says which steps
-    ran. It stops at the first step that fails or changes the checkout (`changes`: what changed, empty when nothing
+    ran; one reused by its inputs from another tree is recorded as `tree`'s on `commit` (rehomed). It stops at the first step that fails or changes the checkout (`changes`: what changed, empty when nothing
     did), recording nothing for it. Returns `code` (that step's exit, else 0), `step` (that step, else None),
     `changed`, `records` (each passed step's record, in order), `ran` and `left` (step names)."""
     done: dict[str, Any] = {
@@ -14969,13 +15087,22 @@ def run_steps(
             say(skipped(step))  # neither run nor left: the gate's pass does not need it
             continue
         if (found := step_pass(commit, tree, step)) is not None:
-            if found["tree"] == tree:
+            if found.get("skipped"):
+                say(
+                    f"{step['name']}: not selected against {found['skipped'][:12]} before, skip record reused from"
+                    f" {origin_of(found)}"
+                )
+            elif found["tree"] == tree:
                 say(f"{step['name']}: passed on tree {tree} before, reused from {origin_of(found)}")
             else:
                 say(
                     f"{step['name']}: reused, inputs unchanged since {found['tree']} (from {origin_of(found)})"
                 )
+                found = rehomed(found, commit, tree)
             done["records"].append(found)
+            continue
+        if (skip := skipped_record(commit, tree, step)) is not None:
+            done["records"].append(skip)  # a skip is no run: neither `ran` nor `left`
             continue
         if not here(step):
             say(
@@ -15012,6 +15139,37 @@ def run_steps(
         )
         done["records"].append(record)
     return done
+
+
+def rehomed(found: dict[str, Any], commit: str, tree: str) -> dict[str, Any]:
+    """A pass `found` of a step on `tree` at `commit`, as the record publish pushes (#3749): one reused by its inputs
+    (input_pass) from another tree becomes `tree`'s on `commit`, since under the old tree's name it reaches origin
+    only where this clone pushes there itself, so a host whose pushes are brought back as the head tree's records left
+    `land` none. Its inputs key, time and seconds are kept, `reused_from` names the tree and commit it ran on
+    (record_message's `Reused from:` line), and it is no longer the old record branch, so publish pushes it whether or
+    not that one is in origin. Where origin already holds a pass on `tree` (record_ref), that one is the record, so no
+    second commit is pushed over it. A pass on `tree` itself is `found` as it is."""
+    if found["tree"] == tree:
+        return found
+    held = record_ref(tree, found["command"], found["env"])
+    if held is not None:
+        return held | {key: found[key] for key in ("step",) if key in found}
+    kept = {key: value for key, value in found.items() if key not in ("published", "ref")}
+    return kept | {
+        "head": commit,
+        "tree": tree,
+        "reused_from": f"tree {found['tree']} on {found['head']}",
+    }
+
+
+def rehomed_pass(record: dict[str, Any], commit: str) -> dict[str, Any]:
+    """The gate's pass `record` (whole) on `commit`, each step reused by its inputs from another tree made the record
+    of the pass's tree on `commit` (rehomed), so `local-ci` reusing a whole pass (reusable) publishes what
+    `local-ci --record` running the steps would; `published` holds again only when every step's record is in origin."""
+    if "steps" not in record:
+        return record
+    steps = [rehomed(one, commit, record["tree"]) for one in record["steps"]]
+    return record | {"steps": steps, "published": all(one.get("published") for one in steps)}
 
 
 def head_moved(commit: str, tree: str, now: str, now_tree: str) -> str:
@@ -15385,7 +15543,8 @@ def write_pending() -> int:
 def gate_record(head: str, words: list[str]) -> int:
     """`gate-record <head> [-- <command>]`: whether origin holds a pass record (record_ref) of the gate, each step of
     `gate_steps` (gate_plan), or of `<command>`, on `head`'s tree, so the verifier reads it instead of running the
-    same tests again. Exit 0 names each record branch; exit 1 names each command with
+    same tests again. A step its `select` did not pick for the head counts by its skip record (origin_skip, #3745).
+    Exit 0 names each record branch; exit 1 names each command with
     no record and why, which the verifier then runs. A record is keyed by the tree and the command's digest
     (record_name), so another tree, another command or another test list in it is another record and never reused;
     a step whose `paths` key it by its inputs (inputs_key) is found by that key on any tree instead, naming the tree
@@ -15411,6 +15570,8 @@ def gate_record(head: str, words: list[str]) -> int:
         step = steps.get(command)
         if step is not None and (key := inputs_key(held, step)) is not None:
             record = origin_input_pass(key, step, why)
+            if record is None and origin_skip(head, held, step):
+                continue
             if record is None:
                 missing += 1
                 reason = (
@@ -15428,6 +15589,8 @@ def gate_record(head: str, words: list[str]) -> int:
             continue
         written = command[: -len(NARROWED)] if narrowed_base(command) is not None else command
         record = record_ref(held, command, command_line(written, "gate")[2], why)
+        if record is None and step is not None and origin_skip(head, held, step):
+            continue
         if record is None:
             missing += 1
             reason = (
@@ -15440,6 +15603,21 @@ def gate_record(head: str, words: list[str]) -> int:
                 f"recorded: {described(held, record['head'], command)}, as {record['ref']} at {record['time']}"
             )
     return 1 if missing else 0
+
+
+def origin_skip(head: str, held: str, step: dict[str, Any]) -> bool:
+    """gate_record's read of a skip record (#3745): whether origin holds one for gate step `step` on tree `held`, keyed
+    as skip_pass keys it (the tree, `head`'s skip base and the setting), said in one line when it does."""
+    if not step.get("select") or step.get("unkeyed") or (base := skip_base(head)) is None:
+        return False
+    skip = record_ref(held, skip_command(step, base), step["sets"])
+    if skip is None:
+        return False
+    print(
+        f"not selected: `{step['command']}` by its `select` against {base}, skip record {skip['ref']} at"
+        f" {skip['time']}, on tree {held}"
+    )
+    return True
 
 
 def local_ci_status(head: str, steps: tuple[str, ...] = ()) -> int:
@@ -15466,7 +15644,7 @@ def local_ci_status(head: str, steps: tuple[str, ...] = ()) -> int:
     keyed = {
         step["command"]: step
         for step in gate_plan(every=True)
-        if inputs_key(held, step) is not None
+        if inputs_key(held, step) is not None or step.get("select")
     }
     if code == 0 and not all(
         recorded(held, one).exists()
@@ -15547,9 +15725,18 @@ def step_pass(
     `paths` give it an inputs key on `held` (inputs_key) is found by that key alone (input_pass), on any tree. A step
     `select.unkeyed` lists has none: it reads what no key covers (a live service, a rotating credential, the host), so
     the same tree can give another result, and every run decision (run_steps, reusable) runs it again. Nor does any
-    step under FRESH (`local-ci --record --rerun`), which runs every step afresh."""
+    step under FRESH (`local-ci --record --rerun`), which runs every step afresh. With no pass of a run, a step whose
+    `select` did not pick it for the head is found by its skip record (skip_pass, #3745)."""
     if step.get("unkeyed") or FRESH.get():
         return None
+    found = ran_pass(head, held, step, why, show)
+    return found if found is not None else skip_pass(head, held, step, why)
+
+
+def ran_pass(
+    head: str, held: str, step: dict[str, Any], why: list[str] | None = None, show: bool = True
+) -> dict[str, Any] | None:
+    """step_pass's pass of a run of the step, never a skip record (skip_pass)."""
     if (key := inputs_key(held, step)) is not None:
         return input_pass(head, key, step, why, show)
     command, env = step["command"], step["sets"]
@@ -15569,6 +15756,148 @@ def step_pass(
         published(head, held, command, env, why) if show else record_ref(held, command, env, why)
     )
     return found | step_field(step) if found is not None else None
+
+
+# gate_steps' `select` (#3745): the exit by which a step's selector says the head needs no run of the step; any other
+# exit but 0 (it picks the step) is a selector that could not tell, so the step runs
+SELECT_SKIP_EXIT = 10
+# how long a selector may take before it counts as one that could not tell
+SELECT_SECONDS = 600
+# a skip record's command: the step's, then what keys the skip beside the tree, so a record name never meets a pass's
+SKIPPED_BY = " (not selected vs {base}, setting {setting})"
+# each (base branch, head) skip_base already asked git about in this run
+SKIP_BASES: dict[tuple[str, str], str | None] = {}
+
+
+def skip_base(head: str) -> str | None:
+    """The commit a step's `select` judges `head` against, and its skip record is keyed by: the merge base of `head`
+    with the policy's base branch (policy_from, else the default branch), so a base that moves on leaves it as it
+    was, while a merge of the base into the PR, which changes the tree, gives another. None where git can't answer."""
+    branch = POLICY_BASE.get() or base_branch(None)
+    if branch is None:
+        return None
+    if (branch, head) not in SKIP_BASES:
+        # a None (a head not fetched yet) is asked again, so a long `land --wait` never keeps a miss
+        if (found := merge_base_of(branch, head)) is None:
+            return None
+        SKIP_BASES[(branch, head)] = found
+    return SKIP_BASES[(branch, head)]
+
+
+def skip_command(step: dict[str, Any], base: str) -> str:
+    """The command a skip record of `step` is recorded and published under (record_name): the step's command, the base
+    its selector judged against and a digest of the `gate_steps` setting (which holds every step's command and
+    `select`), so a skip counts only for that tree, that base and that setting, never as a pass of a run."""
+    setting = hashlib.sha256(json.dumps(step["setting"], sort_keys=True).encode()).hexdigest()[:12]
+    return step["command"] + SKIPPED_BY.format(base=base, setting=setting)
+
+
+def skip_pass(
+    head: str, held: str, step: dict[str, Any], why: list[str] | None = None
+) -> dict[str, Any] | None:
+    """A skip record of gate step `step` on tree `held` (`head`'s) whose key still matches (skip_command: the tree,
+    `head`'s skip base and the setting), or None: this clone's, else origin's record branch, read as record_ref reads
+    a pass. Only a step with `select` has one, never one `select.unkeyed` lists (whose every run decision runs it) or
+    under FRESH; its `skipped` field is the base it was judged against."""
+    if (
+        not step.get("select")
+        or step.get("unkeyed")
+        or FRESH.get()
+        or (base := skip_base(head)) is None
+    ):
+        return None
+    command, env = skip_command(step, base), step["sets"]
+    try:
+        record = json.loads(recorded(held, command).read_text())
+    except (OSError, ValueError):
+        record = None
+    if not (
+        isinstance(record, dict)
+        and all(isinstance(record.get(key), str) for key in ("head", "time"))
+        and (record.get("tree"), record.get("command"), record.get("exit"), record.get("env"))
+        == (held, command, 0, env)
+    ):
+        record = record_ref(held, command, env, why)
+    return None if record is None else record | step_field(step) | {"skipped": base}
+
+
+def select_picks(commit: str, base: str, step: dict[str, Any]) -> tuple[bool, str]:
+    """Whether gate step `step`'s `select` picks `commit` against `base`, and the line that says why. The selector
+    runs from a detached worktree of `base`, never from the head, so a PR can't pick its own judge, with no shell,
+    `GATE_BASE`, `GATE_HEAD` and `GATE_STEP` set; exit 0 picks the step, SELECT_SKIP_EXIT does not, and anything
+    else (another exit, no worktree, no start, over SELECT_SECONDS) picks it, since the step's inputs may have
+    changed."""
+    name = step["name"]
+    _, words, sets = command_line(step["select"], f"gate_steps.{name}.select")
+    # under the git common dir, as batch_tree's, so a tool that trusts the clone's path (mise) trusts it too
+    root = (
+        Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+        / "approvals"
+        / "select"
+    )
+    root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="gate-select-", dir=root) as scratch:
+        where = Path(scratch) / "base"
+        try:
+            git("worktree", "add", "-q", "--detach", str(where), base)
+        except (subprocess.CalledProcessError, OSError) as exc:
+            cause = " ".join((getattr(exc, "stderr", None) or str(exc)).split())
+            return (
+                True,
+                f"{name}: its `select` could not run from the base {base[:12]} ({cause}), so the step runs",
+            )
+        try:
+            ran = subprocess.run(
+                words,
+                cwd=where,
+                env=os.environ | sets | {"GATE_BASE": base, "GATE_HEAD": commit, "GATE_STEP": name},
+                capture_output=True,
+                text=True,
+                timeout=SELECT_SECONDS,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return True, f"{name}: its `select` did not answer ({exc}), so the step runs"
+        finally:
+            with contextlib.suppress(subprocess.CalledProcessError, OSError):
+                git("worktree", "remove", "--force", str(where))
+            with contextlib.suppress(subprocess.CalledProcessError, OSError):
+                git("worktree", "prune")
+    said = " ".join((ran.stdout + ran.stderr).split())[:300]
+    said = f": {said}" if said else ""
+    if ran.returncode == SELECT_SKIP_EXIT:
+        return False, f"{name}: not selected for {commit[:12]} against {base[:12]}{said}"
+    if ran.returncode == 0:
+        return True, f"{name}: selected for {commit[:12]} against {base[:12]}{said}"
+    return True, f"{name}: its `select` exited {ran.returncode}{said}, so the step runs"
+
+
+def skipped_record(commit: str, tree: str, step: dict[str, Any]) -> dict[str, Any] | None:
+    """run_steps' skip record of `step` on `commit`'s `tree` when its `select` does not pick it (select_picks), said in one
+    line either way, or None: a step with no `select`, a run under FRESH, no skip base, or a selector that picks it.
+    Stored here; published as any step's pass is, under its own command (skip_command)."""
+    if not step.get("select") or step.get("unkeyed") or FRESH.get():
+        return None
+    if (base := skip_base(commit)) is None:
+        print(f"{step['name']}: no merge base to judge its `select` against, so the step runs")
+        return None
+    picked, line = select_picks(commit, base, step)
+    print(line)
+    if picked:
+        return None
+    record = {
+        "head": commit,
+        "tree": tree,
+        "command": skip_command(step, base),
+        "exit": 0,
+        "env": step["sets"],
+        "time": now(),
+        "host": socket.gethostname(),
+        "seconds": 0,
+        "slot_wait_seconds": 0,
+    } | step_field(step)
+    stored(record)
+    return record | {"skipped": base}
 
 
 def input_pass(
@@ -15694,6 +16023,8 @@ TIMED = {"seconds": "Seconds: ", "slot_wait_seconds": "Slot wait seconds: "}
 # its inputs key (inputs_key)
 LOADED = {"load_1m": "Load 1m: ", "swap_used_mb": "Swap used MB: "}
 INPUTS = "Inputs: "
+# a pushed record's line for the tree and commit a pass reused by its inputs ran on (rehomed)
+REUSED_FROM = "Reused from: "
 
 
 def record_message(record: dict[str, Any]) -> str:
@@ -15709,9 +16040,10 @@ def record_message(record: dict[str, Any]) -> str:
         if type(record.get(key)) in (int, float)
     )
     inputs = f"{INPUTS}{record['inputs']}\n" if record.get("inputs") else ""
+    source = f"{REUSED_FROM}{record['reused_from']}\n" if record.get("reused_from") else ""
     return (
         f"{described(record['tree'], record['head'], record['command'])}\n\n"
-        f"Env: {json.dumps(env, sort_keys=True)}\n{timed}{loaded}{inputs}"
+        f"Env: {json.dumps(env, sort_keys=True)}\n{timed}{loaded}{inputs}{source}"
     )
 
 
@@ -16212,6 +16544,8 @@ def no_pass(head: str, why: list[str] | tuple[str, ...] = ()) -> str:
                     f" looked in this clone's records and origin's record branches of {command}"
                 )
             continue
+        if skip_pass(head, held, step) is not None:
+            continue  # its `select` did not pick the head, and its skip record still holds (#3745)
         ref = RECORD_REF.format(record_name(held, command))
         found = []
         try:
@@ -16377,6 +16711,7 @@ def local_ci(
         # a run of named steps goes through run_steps, which says by each step whether it reused a pass and from where
         if not ASKED.get() and (record := reusable(head, passed)):
             print(f"{said} on {head}: {reused(record)}")
+            record = rehomed_pass(record, head)
             gate_event(gate_branch(), "ok", lambda: gate_url(record))
         else:
             record = run_local_ci(None, None, passed)
@@ -16427,6 +16762,7 @@ def pr_local_ci(pr: int, run: bool, want: str | None = None) -> int:
     passed = gate_tier(pr, loop)
     if record := reusable(head, passed, why=why):
         source = f"{reused(record)}\n"
+        record = rehomed_pass(record, head)
         gate_event(gate_branch(), "ok", lambda: gate_url(record))
     elif run:
         record = run_local_ci(pr, head, passed)
@@ -16678,7 +17014,7 @@ def main(argv: list[str]) -> int:
     approving = records.add_parser(
         "approval",
         help="Record a person's approval of a spec, plan, merge or breakglass (their word, whoever gives it).",
-        description="Record an approval of a spec, plan or merge. An agent never approves on its own judgment: the record is a person's word (the label is the approval). Merge approvals name the head with --head; --withdraw takes one back. `breakglass` needs --head, plus --reason unless --withdraw (see breakglass.md).",
+        description="Record an approval of a spec, plan, merge or breakglass. An agent never approves on its own judgment: the record is a person's word (the label is the approval). --withdraw takes any approval back. Merge approvals name the head with --head; `breakglass` needs --head, plus --reason unless --withdraw (see breakglass.md).",
     )
     approving.add_argument("point", choices=(*POINTS, "merge", BREAKGLASS))
     approving.add_argument("number", type=int)
@@ -17021,8 +17357,8 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
             return breakglass(
                 args.number, args.head, args.reason or "", args.expires, args.withdraw
             )
-        if args.point != "merge" and (args.head or args.withdraw):
-            raise Refused("--head and --withdraw belong to `approve merge`")
+        if args.point != "merge" and args.head:
+            raise Refused("--head belongs to `approve merge` and `approve breakglass`")
         if args.closes and args.point != "spec":
             raise Refused("--closes belongs to `approve spec`")
         if args.point == "merge" and not args.head:
@@ -17030,7 +17366,7 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         return (
             go(args.number, args.head, args.withdraw)
             if args.point == "merge"
-            else approve(args.point, args.number, None, args.closes)
+            else approve(args.point, args.number, None, args.closes, withdraw=args.withdraw)
         )
     if args.command == "wait-on":
         return wait_on(args.pr, args.on, args.within, args.clear)
