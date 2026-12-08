@@ -24,9 +24,12 @@ class Hub:
         self, monkeypatch: pytest.MonkeyPatch, heads: dict[int, str], left: int = 4000
     ) -> None:
         self.heads, self.left, self.calls = heads, left, []
+        self.real = oa.subprocess.run
         monkeypatch.setattr(oa.subprocess, "run", self.run)
 
     def run(self, cmd: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+        if cmd[0] != "gh":
+            return self.real(cmd, **kw)  # git reads of the test's own checkout
         assert cmd[:4] == ["gh", "api", "-i", "graphql"], cmd
         asked = [int(n) for n in re.findall(r"pullRequest\(number:(\d+)\)", cmd[5])]
         self.calls.append(set(asked))
@@ -51,9 +54,8 @@ class Hub:
                 }
                 for n in missing
             ]
-        out = f"HTTP/2.0 200 OK\r\n{QUOTA.format(left=self.left)}\r\n{json.dumps(body)}".replace(
-            "\n", "\r\n"
-        )
+        head = f"HTTP/2.0 200 OK\n{QUOTA.format(left=self.left)}\n".replace("\n", "\r\n")
+        out = head + json.dumps(body)  # gh -i prints CRLF headers, a blank line, then the body
         if missing:
             raise subprocess.CalledProcessError(
                 1, cmd, output=out, stderr=body["errors"][0]["message"]

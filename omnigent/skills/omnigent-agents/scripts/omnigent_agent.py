@@ -8060,7 +8060,9 @@ def pr_infos(prs: Iterable[int], repo: str = "") -> dict[int, dict]:
         out = gh(*args)
     except Fail as e:  # a number that is no PR fails the call, but the answers of the others are still printed
         out, failed = getattr(e.__cause__, "stdout", "") or "", e
-    head, _, body = out.replace("\r\n", "\n").partition("\n\n")
+    head, _, body = out.replace("\r\n", "\n").partition(
+        "\n\n"
+    )  # gh -i: headers, a blank line, the body
     for key in GRAPHQL_QUOTA:
         if found := re.search(rf"(?im)^x-ratelimit-{key}:[ \t]*(\d+)", head):
             GRAPHQL_QUOTA[key] = int(found[1])
@@ -15038,7 +15040,7 @@ def supervise_registry(
     prs: dict[
         tuple[str, int], tuple[float, dict | None]
     ] = {}  # PR -> (read at, pr_infos' answer), one read a minute
-    asked: dict[tuple[str, int], float] = {}  # PR -> when a wait last asked for it
+    waited: dict[tuple[str, int], float] = {}  # PR -> when a wait last asked for it
     ev: dict[str, float] = {}  # when each repository's events were last read (monotonic)
     roots: dict[Path, str] = {}  # a workspace's git common dir, read once
 
@@ -15047,7 +15049,7 @@ def supervise_registry(
         that long). A read reads, in the same call, every PR of ``repo`` asked for within the last two polls, so one
         sweep's PR reads cost one call per repository."""
         now = time.time()
-        asked[(repo, pr)] = now
+        waited[(repo, pr)] = now
         got = prs.get((repo, pr))
         if got and now - got[0] < pr_poll_seconds():
             return got[1]
@@ -15059,9 +15061,9 @@ def supervise_registry(
                 "sha": data.get("headRefOid") or "",
                 "base": data.get("baseRefName") or "",
             }
-        for key in [k for k, at in asked.items() if now - at >= 2 * pr_poll_seconds()]:
-            del asked[key]  # a PR no wait names any more leaves the batch
-        batch = {n for r, n in asked if r == repo}
+        for key in [k for k, at in waited.items() if now - at >= 2 * pr_poll_seconds()]:
+            del waited[key]  # a PR no wait names any more leaves the batch
+        batch = {n for r, n in waited if r == repo}
         try:
             found = pr_infos(batch, repo)
         except Exception as e:  # noqa: BLE001 - unread: no branch, no event for this wait
