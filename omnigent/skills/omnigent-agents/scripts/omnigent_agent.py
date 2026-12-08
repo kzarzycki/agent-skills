@@ -6871,26 +6871,19 @@ def start(
         )
 
     if cloud and not permission_mode and (named := os.environ.get("OMNIGENT_PERMISSION_MODE")):
-        # the variable is often set for a host's native children: a cloud start takes its mode from the flag only
+        # the variable is often set for a host's native children: a cloud start takes its mode from the flag or its starter
         print(
             f"OMNIGENT_PERMISSION_MODE={named} is not applied to a {harness} start;"
             f" pass --permission-mode {' or '.join(CLOUD_MODES)} to set its mode",
             file=sys.stderr,
         )
-    if agent == "claude" and not permission_mode and not os.environ.get("OMNIGENT_PERMISSION_MODE"):
-        # Neither flag nor variable: a Claude child takes its Claude starter's own mode, and only
-        # a Claude child, since another harness keeps its own explicit opt-in (the agy --role guard).
-        inherited, from_sid = starter_mode(og)
-        if inherited:
-            print(
-                f"permission mode {inherited} inherited from this session ({from_sid})",
-                file=sys.stderr,
-            )
-            permission_mode = inherited
-    if cloud and not permission_mode:
-        # A cloud child runs in its own throwaway VM: it takes its starter's mode, so a lead that
-        # skips prompts starts no child that stops on one (#3812).
-        inherited, from_sid = starter_mode(og, cloud=True)
+    # Neither flag nor variable: a Claude child takes its Claude starter's own mode. Neither flag: a cloud
+    # child (its own throwaway VM) takes any starter's, mapped to a cloud mode, so a lead that skips prompts
+    # starts no child that stops on one (#3812). Any other harness keeps its own explicit opt-in (the agy
+    # --role guard).
+    claude_child = agent == "claude" and not os.environ.get("OMNIGENT_PERMISSION_MODE")
+    if not permission_mode and (claude_child or cloud):
+        inherited, from_sid = starter_mode(og, cloud=cloud)
         if inherited:
             print(
                 f"permission mode {inherited} inherited from this session ({from_sid})",
@@ -6909,7 +6902,7 @@ def start(
             f" so a --role child blocks unattended; pass --permission-mode {BYPASS} to allow that"
         )
     # The flag was refused above, so a mode not applied here came from the environment (an inherited
-    # one is a Claude child's, always applied): the session starts in its harness's default stance,
+    # one is a Claude or cloud child's, always applied): the session starts in its harness's default stance,
     # which a run counting on the mode is told (#987). Codex is left out: it starts in no-approvals
     # whatever the variable says, so there is nothing to tell.
     mode = permission_mode or (None if cloud else os.environ.get("OMNIGENT_PERMISSION_MODE"))
