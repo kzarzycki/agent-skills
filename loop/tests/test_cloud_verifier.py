@@ -7,6 +7,7 @@ import base64
 import importlib.util
 import io
 import json
+import os
 import re
 import subprocess
 import time
@@ -26,6 +27,8 @@ SPEC = importlib.util.spec_from_file_location("cloud_verifier", SCRIPT)
 assert SPEC and SPEC.loader
 cv = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(cv)
+
+API_KEY_LOGIN = {"OPENAI_API_KEY": "sk-x"}  # pragma: allowlist secret: a fake key
 
 
 def jwt(expires_in_days: float) -> str:
@@ -314,7 +317,7 @@ def test_seed_with_neither_login_usable_exits_2_and_names_both(seeded, host, cap
 
 def test_seed_with_a_host_api_key_login_uses_the_seed_home(seeded, host) -> None:
     path, calls = seeded
-    host.write_text(json.dumps({"OPENAI_API_KEY": "sk-x", "tokens": None}))
+    host.write_text(json.dumps({**API_KEY_LOGIN, "tokens": None}))
     path.write_text(json.dumps({**login(9), "last_refresh": "seed"}))
     assert cv.seed(["env_1"], min_days=5) == 0
     assert stored(calls)[1]["last_refresh"] == "seed"
@@ -339,7 +342,7 @@ def test_a_seed_home_that_is_the_host_home_is_never_refreshed(
 
 
 def test_exit_2_labels_an_unusable_host_login_as_the_host_login(seeded, host, capsys) -> None:
-    host.write_text(json.dumps({"OPENAI_API_KEY": "sk-x", "tokens": None}))
+    host.write_text(json.dumps({**API_KEY_LOGIN, "tokens": None}))
     assert cv.main(["seed", "--env", "env_1"]) == 2
     err = capsys.readouterr().err
     assert "the host login at" in err and "not a ChatGPT login" in err and "no seed login" in err
@@ -779,6 +782,19 @@ class FakeCloud:
             + data
         )
 
+    def checkout(self, cmd: str) -> dict:
+        """The detached checkout (#3962): the start answers at once; a poll answers 124 with no output, as an exec
+        past its limit does, for `pending` polls, then the done file's exit code and the log (`checkout`)."""
+        self.polls = getattr(self, "polls", 0) + ("nohup" not in cmd and cmd.startswith("test -s"))
+        code, log = self.quirks.get("checkout", (0, "/work/pr1"))
+        if "nohup" in cmd:
+            return {"exitCode": 0, "stdout": "", "stderr": ""}
+        if cmd.startswith("tail -c 300"):
+            return {"exitCode": 0, "stdout": "Cloning into 'pr1'...\n", "stderr": ""}
+        if self.polls <= self.quirks.get("pending", 0):
+            return {"exitCode": 124, "stdout": "", "stderr": ""}
+        return {"exitCode": 0, "stdout": f"{code}\n{log}\n", "stderr": ""}
+
     def read(self, conn: socket.socket, buf: bytearray) -> dict:
         def need(n: int) -> bytes:
             while len(buf) < n:
@@ -856,6 +872,9 @@ class FakeCloud:
                         )
                     )
                     continue
+                if "nohup" in cmd or cmd.startswith(("test -s", "tail -c 300")):
+                    conn.sendall(self.frame({"id": msg["id"], "result": self.checkout(cmd)}))
+                    continue
                 result = {
                     "exitCode": 0,
                     "stdout": (self.question if cmd.endswith(".question") else self.report)
@@ -904,6 +923,7 @@ def route_1b(tmp_path, monkeypatch):
     )
     monkeypatch.setenv("CODEX_HOME", str(home))
     monkeypatch.setattr(cv, "USAGE_URL", "http://127.0.0.1:9/")
+    monkeypatch.setattr(cv, "CHECKOUT_POLL", 0)
     monkeypatch.setattr(
         cv, "EVENTS", None
     )  # the event is test_cloud_verifier_events.py's: no ref in this clone
@@ -952,7 +972,7 @@ def test_a_thread_pass_writes_the_report_read_from_the_vm_and_no_token_is_printe
     assert (
         token in fake.proto and token not in shown.out + shown.err
     )  # the login goes to the endpoint only
-    assert fake.seen.count("command/exec") == 3 and "turn/addUserMessage" in fake.seen
+    assert fake.seen.count("command/exec") == 4 and "turn/addUserMessage" in fake.seen
 
 
 def test_a_thread_pass_without_a_satisfied_line_writes_no_report(route_1b, monkeypatch) -> None:
@@ -1046,6 +1066,76 @@ def test_a_report_that_cannot_be_cleared_stops_the_pass_before_the_turn(
     monkeypatch.setattr(cv, "WS_URL", fake.url)
     assert cv.main(["thread", "--pr", "1", "--brief", str(brief)]) == 2
     assert "turn/addUserMessage" not in fake.seen and not out.exists()
+
+
+def test_a_checkout_that_outlasts_the_exec_limit_is_polled_until_it_is_done(
+    route_1b, monkeypatch
+) -> None:
+    _, brief, out = route_1b
+    fake = FakeCloud("Head: abc123\nSATISFIED: yes\n", pending=3)
+    monkeypatch.setattr(cv, "WS_URL", fake.url)
+    assert cv.main(["thread", "--pr", "1", "--brief", str(brief)]) == 0
+    assert fake.polls == 4 and "SATISFIED: yes" in out.read_text()
+
+
+def test_a_failed_checkout_says_its_exit_and_log_and_runs_no_turn(
+    route_1b, monkeypatch, capsys
+) -> None:
+    _, brief, out = route_1b
+    fake = FakeCloud("SATISFIED: yes", checkout=(128, "fatal: could not read from remote"))
+    monkeypatch.setattr(cv, "WS_URL", fake.url)
+    assert cv.main(["thread", "--pr", "1", "--brief", str(brief)]) == 2
+    err = capsys.readouterr().err
+    assert "exit 128" in err and "could not read from remote" in err
+    assert "turn/addUserMessage" not in fake.seen and not out.exists()
+
+
+def test_a_checkout_that_never_finishes_stops_at_the_limit_with_its_log(
+    route_1b, monkeypatch, capsys
+) -> None:
+    _, brief, out = route_1b
+    monkeypatch.setattr(cv, "CHECKOUT_SECONDS", 0)
+    fake = FakeCloud("SATISFIED: yes", pending=10**6)
+    monkeypatch.setattr(cv, "WS_URL", fake.url)
+    assert cv.main(["thread", "--pr", "1", "--brief", str(brief)]) == 2
+    err = capsys.readouterr().err
+    assert "did not finish in 0 s" in err and "Cloning into" in err
+    assert "turn/addUserMessage" not in fake.seen and not out.exists()
+
+
+def test_the_checkout_command_reclones_an_empty_folder_and_reuses_a_clone(tmp_path) -> None:
+    src = tmp_path / "src"
+    subprocess.run(["git", "init", "-q", str(src)], check=True)
+    git = ["git", "-C", str(src), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "c"], check=True)
+    sha = subprocess.run(
+        [*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    home, bin_ = tmp_path / "home", tmp_path / "bin"
+    (home / "pr7").mkdir(parents=True)  # what a clone the exec killed leaves
+    bin_.mkdir()
+    (bin_ / "gh").write_text(
+        f'#!/bin/sh\necho clone >> "{tmp_path}/calls"\ngit clone -q "{src}" "$4"\n'
+    )
+    (bin_ / "gh").chmod(0o755)
+    env = os.environ | {"HOME": str(home), "PATH": f"{bin_}:{os.environ['PATH']}"}
+    for _ in range(2):
+        subprocess.run(["bash", "-c", cv.checkout_start(7, sha, "o/r")], env=env, check=True)
+        done = home / ".pr7-checkout.done"
+        deadline = time.monotonic() + 30
+        while not (done.exists() and done.read_text().strip()) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert done.read_text().strip() == "0"
+        log = (home / ".pr7-checkout.log").read_text().strip().splitlines()
+        assert log[-1] == str((home / "pr7").resolve()) or log[-1] == str(home / "pr7")
+    head = subprocess.run(
+        ["git", "-C", str(home / "pr7"), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert head.stdout.strip() == sha
+    assert (tmp_path / "calls").read_text().count("clone") == 1  # the second run reused the clone
 
 
 ANSWERED_BRIEF = "Review PR #7.\n- Budget: 40 tool calls\n- Report: tmp/loop/pr7-v1.md\n\nPriorities:\n## Answer to your question\nlogs: tmp/loop/a.log\n"

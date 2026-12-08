@@ -1590,6 +1590,54 @@ def thread_exec(rpc: Rpc, thread: str, env: str, command: str) -> tuple[int, str
     return int(got.get("exitCode", 1)), (got.get("stdout") or "") + (got.get("stderr") or "")
 
 
+# command/exec ends a command at about 10 s (exit 124, no output) and a clone outlasts that, so the checkout runs
+# detached and short execs poll its done file (#3962)
+CHECKOUT_SECONDS = 600
+CHECKOUT_POLL = 5
+
+
+def checkout_start(pr: int, sha: str, repo: str) -> str:
+    """The command that starts the checkout of `sha` in `~/pr<pr>` detached from the exec, writing its output to
+    `~/.pr<pr>-checkout.log` and its exit code to `.done` beside it. A folder with no resolvable HEAD (a clone the
+    exec killed) is cloned again, never reused."""
+    log = f"$HOME/.pr{pr}-checkout"
+    script = (
+        f"cd ~ && {{ test -d pr{pr}/.git && git -C pr{pr} rev-parse -q --verify HEAD >/dev/null || "
+        f"{{ rm -rf pr{pr} && gh repo clone {repo} pr{pr} -- -q; }}; }} && cd pr{pr} "
+        f"&& git fetch -q origin {sha} && git checkout -q --detach {sha} && mkdir -p tmp/loop && pwd"
+    )
+    run_it = shlex.quote(f'{script}; echo $? > "{log}.done"')
+    return f'rm -f "{log}.done"; $(command -v setsid) nohup bash -c {run_it} > "{log}.log" 2>&1 < /dev/null &'
+
+
+def thread_checkout(rpc: Rpc, thread: str, env: str, pr: int, sha: str, repo: str) -> str:
+    """Check out `sha` in the thread's VM (checkout_start) and return the checkout's path, polling its done file with
+    short execs for up to CHECKOUT_SECONDS; a failed or unfinished checkout raises Unusable with its log's tail."""
+    code, said = thread_exec(rpc, thread, env, checkout_start(pr, sha, repo))
+    if code:
+        raise Unusable(f"the checkout of {sha} in the thread's VM did not start: {said[-300:]}")
+    log = f"$HOME/.pr{pr}-checkout"
+    poll = f'test -s "{log}.done" && cat "{log}.done" && tail -c 600 "{log}.log"'
+    deadline = time.monotonic() + CHECKOUT_SECONDS
+    while True:
+        code, said = thread_exec(rpc, thread, env, poll)
+        lines = said.strip().splitlines()
+        if not code and lines and lines[0].strip().isdigit():
+            break
+        if time.monotonic() >= deadline:
+            _, tail = thread_exec(rpc, thread, env, f'tail -c 300 "{log}.log"')
+            raise Unusable(
+                f"the checkout of {sha} in the thread's VM did not finish in {CHECKOUT_SECONDS} s: {tail[-300:]}"
+            )
+        time.sleep(CHECKOUT_POLL)
+    if int(lines[0]) or len(lines) < 2:
+        raise Unusable(
+            f"the checkout of {sha} in the thread's VM failed (exit {lines[0].strip()}): "
+            f"{chr(10).join(lines[1:])[-300:]}"
+        )
+    return lines[-1].strip()
+
+
 def thread_turn(
     rpc: Rpc, thread: str, text: str, model: str | None, effort: str | None, timeout: float
 ) -> str:
@@ -1681,16 +1729,7 @@ def thread_review(
         thread, env = thread_start(rpc, model, effort)
         print(f"thread {thread} env {env}")
     event.start(head[2])
-    code, said = thread_exec(
-        rpc,
-        thread,
-        env,
-        f"cd ~ && (test -d pr{pr} || gh repo clone {head[1]} pr{pr} -- -q) && cd pr{pr} "
-        f"&& git fetch -q origin {head[0]} && git checkout -q --detach {head[0]} && mkdir -p tmp/loop && pwd",
-    )
-    if code:
-        raise Unusable(f"the checkout of {head[0]} in the thread's VM failed: {said[-300:]}")
-    checkout = said.strip().splitlines()[-1]
+    checkout = thread_checkout(rpc, thread, env, pr, head[0], head[1])
     if out:  # an earlier pass's report in a reused checkout is never this pass's
         stale = shlex.quote(f"{checkout}/{out}")
         code, said = thread_exec(rpc, thread, env, f"rm -f {stale} {stale}.question")
