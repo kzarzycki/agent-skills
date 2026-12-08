@@ -3,6 +3,7 @@ checkout and a linked worktree; the PreToolUse JSON mode stays as it was (#3849)
 
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -28,6 +29,13 @@ else:
     n = path.rsplit("/", 1)[-1]
     print(json.dumps({"labels": [{"name": x} for x in state["labels"].get(n, [])]}))
 """
+
+
+@pytest.fixture(autouse=True)
+def isolated_git(monkeypatch):
+    """No global git config (an `init.templateDir` would install hooks into the temp repos)."""
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
 
 
 def git(repo, *args):
@@ -232,3 +240,144 @@ def test_hold_guard_pre_tool_use_json_mode_is_unchanged(held):
         check=False,
     )
     assert done.returncode == 2 and "loop:hold" in done.stderr
+
+
+# --- through the `pre-commit` framework (stages: [pre-push]), which eats git's stdin and exports
+# PRE_COMMIT_LOCAL_BRANCH / PRE_COMMIT_REMOTE_BRANCH / PRE_COMMIT_TO_REF instead (#3880) ---
+
+PRE_COMMIT = [shutil.which("pre-commit")] if shutil.which("pre-commit") else ["uvx", "pre-commit"]
+
+
+def hook_entry(script):
+    return (
+        "bash -c 'unset $(git rev-parse --local-env-vars); "
+        f"exec {sys.executable} {script} --git-pre-push'"
+    )
+
+
+@pytest.fixture
+def pc(where, tmp_path):
+    """A real `pre-commit install -t pre-push` in `where` whose `origin` is a local bare repo standing in for GitHub."""
+    bare = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
+    git(where, "config", "remote.origin.pushurl", str(bare))  # origin's URL stays GitHub's
+    git(where, "push", "-q", "origin", "main")  # the default branch origin names
+    git(where, "update-ref", "refs/remotes/origin/main", "main")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text(FAKE_GH)
+    gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
+    state = tmp_path / "state.json"
+    state.write_text(json.dumps({"labels": {}, "pulls": [{"number": 7, "body": "Closes #5"}]}))
+    hooks = "".join(
+        f"      - id: {name}\n        name: {name}\n        entry: {hook_entry(script)}\n"
+        "        language: system\n        stages: [pre-push]\n        always_run: true\n"
+        "        pass_filenames: false\n"
+        for name, script in (("push-merge", MERGE), ("hold", HOLD))
+    )
+    (where / ".pre-commit-config.yaml").write_text(
+        f"repos:\n  - repo: local\n    hooks:\n{hooks}"
+    )
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "FAKE_GH_STATE": str(state),
+        "PRE_COMMIT_HOME": str(tmp_path / "pc-home"),
+    }
+    for name in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "LOOP_MERGE_MAIN"):
+        env.pop(name, None)
+    subprocess.run(
+        [*PRE_COMMIT, "install", "-t", "pre-push"], cwd=where, env=env, check=True, capture_output=True
+    )
+
+    def push(branch="pr", **extra):
+        done = subprocess.run(
+            ["git", "-C", str(where), "push", "origin", f"{branch}:{branch}"],
+            capture_output=True,
+            text=True,
+            env={**env, **extra},
+            check=False,
+        )
+        return done.returncode, done.stdout + done.stderr
+
+    push.where = where
+    push.state = state
+    return push
+
+
+def test_pre_commit_refuses_a_clean_base_merge_on_a_new_branch_push(pc):
+    merge_main(pc.where)
+    code, out = pc()
+    assert code != 0 and "push_merge_guard: refused" in out
+
+
+def test_pre_commit_refuses_a_clean_base_merge_on_an_update_push(pc):
+    assert pc()[0] == 0  # the new branch, no merge
+    merge_main(pc.where)
+    code, out = pc()
+    assert code != 0 and "push_merge_guard: refused" in out
+
+
+def test_pre_commit_allows_a_plain_push_and_the_bypass(pc):
+    assert pc()[0] == 0
+    commit(pc.where, "more.txt", "more\n")
+    assert pc()[0] == 0  # update
+    merge_main(pc.where)
+    assert pc(LOOP_MERGE_MAIN="land-conflict")[0] == 0
+
+
+def test_pre_commit_refuses_a_held_branch(pc):
+    pc.state.write_text(
+        json.dumps({"labels": {"7": ["loop:hold"]}, "pulls": [{"number": 7, "body": "Closes #5"}]})
+    )
+    code, out = pc()
+    assert code != 0 and "loop:hold" in out
+    pc.state.write_text(json.dumps({"labels": {}, "pulls": []}))
+    assert pc()[0] == 0
+
+
+@pytest.fixture
+def pre_commit_env(monkeypatch):
+    for name in ("PRE_COMMIT_LOCAL_BRANCH", "PRE_COMMIT_REMOTE_BRANCH", "PRE_COMMIT_TO_REF"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("PRE_COMMIT", "1")
+    return monkeypatch
+
+
+def refs(text="", cwd=None):
+    sys.path.insert(0, str(HOOKS))
+    try:
+        from push_merge_guard import pushed_refs
+    finally:
+        sys.path.remove(str(HOOKS))
+    return pushed_refs(text, cwd)
+
+
+def test_pushed_refs_reads_the_pre_commit_environment(where, pre_commit_env):
+    oid = git(where, "rev-parse", "HEAD")
+    pre_commit_env.setenv("PRE_COMMIT_LOCAL_BRANCH", "refs/heads/pr")
+    pre_commit_env.setenv("PRE_COMMIT_REMOTE_BRANCH", "refs/heads/dest")
+    assert refs(cwd=where) == [("refs/heads/pr", oid, "refs/heads/dest")]  # resolved, no TO_REF
+    pre_commit_env.setenv("PRE_COMMIT_TO_REF", "a" * 40)
+    assert refs(cwd=where) == [("refs/heads/pr", "a" * 40, "refs/heads/dest")]
+    pre_commit_env.delenv("PRE_COMMIT_REMOTE_BRANCH")
+    assert refs(cwd=where)[0][2] == "refs/heads/pr"
+    assert refs(f"refs/heads/x {oid} refs/heads/x {ZERO}\n", where) == [
+        ("refs/heads/x", oid, "refs/heads/x")
+    ]  # stdin rows win
+
+
+def test_pushed_refs_skips_deletions_and_the_unresolvable(where, pre_commit_env):
+    pre_commit_env.setenv("PRE_COMMIT_LOCAL_BRANCH", "refs/heads/pr")
+    pre_commit_env.setenv("PRE_COMMIT_TO_REF", ZERO)
+    assert refs(cwd=where) == []
+    pre_commit_env.delenv("PRE_COMMIT_TO_REF")
+    assert refs() == []  # no cwd to resolve in
+    pre_commit_env.setenv("PRE_COMMIT_LOCAL_BRANCH", "refs/heads/nope")
+    assert refs(cwd=where) == []
+    pre_commit_env.setenv("PRE_COMMIT_LOCAL_BRANCH", "")
+    assert refs(cwd=where) == []
+    pre_commit_env.delenv("PRE_COMMIT")
+    pre_commit_env.setenv("PRE_COMMIT_LOCAL_BRANCH", "refs/heads/pr")
+    assert refs(cwd=where) == []  # not under pre-commit
