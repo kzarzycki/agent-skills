@@ -1,0 +1,118 @@
+"""#3970: the approved:spec watch leaves an issue to the registered lead whose session, or one in its tree, recorded
+its spec approval or holds its claim (the record's `Session:` line), and one the lead's report names. Logins and
+session ids are fake."""
+
+import re
+from pathlib import Path
+
+import pytest
+from test_omnigent_agent import ending, no_model, no_sleep, told  # noqa: F401
+from test_omnigent_queue_rejects import Fleet, acts, run
+from test_omnigent_supervise_3195 import RepoGitHub, _issue
+
+SPEC = ("approved:spec",)
+LEAD, WORKER, OUTSIDER = "a" * 32, "b" * 32, "c" * 32
+QUIET = [told("brief", 9000), ending("STILL WORKING: waiting on CI\nWaits: CI", 8000)]
+
+
+def record(first: str, session: str = "", *details: str) -> dict:
+    """A gatekeeper record as its comment carries it: the heading, then the folded details."""
+    lines = [*details, *([f"Session: https://omnigent.example/c/{session}"] if session else [])]
+    body = (
+        f"{first}\nA record.\n\n<details><summary>Details</summary>\n\n"
+        + "\n".join(lines)
+        + "\n\n</details>\n"
+    )
+    return {"body": body}
+
+
+def approved(session: str = "") -> dict:
+    return record("Approved: spec", session, "By: owner", "Spec: sha256 0123")
+
+
+def fleet(tmp_path: Path) -> tuple[Path, Fleet]:
+    """Lead ``LEAD`` followed in the registry, ``WORKER`` its child, ``OUTSIDER`` in no lead's tree."""
+    registry = tmp_path / "registry"
+    registry.write_text(f"{LEAD}={tmp_path / 'lead.md'}\tfollow\n")
+    og = Fleet(**{LEAD: list(QUIET), WORKER: list(QUIET), OUTSIDER: list(QUIET)})
+    og.snaps[WORKER] = {"parent_session_id": LEAD}
+    og.snaps[OUTSIDER] = {"parent_session_id": "d" * 32}
+    return registry, og
+
+
+def raised(og: Fleet) -> list[int]:
+    return [int(n) for t in acts(og, "approved:spec") for n in re.findall(r"issue #(\d+) has", t)]
+
+
+def test_an_issue_a_lead_or_its_child_approved_is_left_to_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry, og = fleet(tmp_path)
+    gh = RepoGitHub(monkeypatch)
+    gh.issues = [_issue(n, labels=SPEC) for n in (1, 2, 3, 4)]
+    gh.pr_comments = {
+        1: [approved(LEAD)],
+        2: [approved(WORKER)],
+        3: [approved(OUTSIDER)],
+        4: [approved()],
+    }
+    run(og, registry, monkeypatch, 2)
+    assert raised(og) == [3, 4]
+
+
+def test_the_newest_approval_decides(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A spec edited and approved again by someone outside the lead's tree is no longer the lead's."""
+    registry, og = fleet(tmp_path)
+    gh = RepoGitHub(monkeypatch)
+    gh.issues = [_issue(5, labels=SPEC), _issue(6, labels=SPEC)]
+    gh.pr_comments = {
+        5: [approved(LEAD), approved(OUTSIDER)],
+        6: [approved(OUTSIDER), approved(LEAD)],
+    }
+    run(og, registry, monkeypatch, 2)
+    assert raised(og) == [5]
+
+
+def test_a_lead_held_claim_is_left_to_it_until_released(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry, og = fleet(tmp_path)
+    gh = RepoGitHub(monkeypatch)
+    gh.issues = [_issue(7, labels=SPEC), _issue(8, labels=SPEC), _issue(9, labels=SPEC)]
+    gh.pr_comments = {
+        7: [approved(OUTSIDER), record("Assigned: @loop-bot", WORKER, "By: claim")],
+        8: [
+            record("Assigned: @loop-bot", OUTSIDER, "By: claim"),
+            record("Handover: @loop-bot", LEAD, "By: claim"),
+        ],
+        9: [
+            record("Assigned: @loop-bot", LEAD, "By: claim"),
+            record("Released: @loop-bot", "", "By: claim"),
+        ],
+    }
+    run(og, registry, monkeypatch, 2)
+    assert raised(og) == [9]
+
+
+def test_an_issue_the_leads_report_names_is_left_to_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry, og = fleet(tmp_path)
+    (tmp_path / "lead.md").write_text("## Queue\n\n1. #11: build next.\n")
+    gh = RepoGitHub(monkeypatch)
+    gh.issues = [_issue(11, labels=SPEC), _issue(12, labels=SPEC)]
+    run(og, registry, monkeypatch, 2)
+    assert raised(og) == [12]
+
+
+def test_an_archived_leads_approval_marks_no_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lead archived since it approved builds nothing more, so its issue is raised for dispatch."""
+    registry, og = fleet(tmp_path)
+    og.snaps[LEAD] = {"archived": True}
+    gh = RepoGitHub(monkeypatch)
+    gh.issues = [_issue(13, labels=SPEC)]
+    gh.pr_comments = {13: [approved(LEAD)]}
+    run(og, registry, monkeypatch, 2)
+    assert raised(og) == [13]

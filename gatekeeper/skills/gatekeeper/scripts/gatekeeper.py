@@ -12217,6 +12217,8 @@ def approve(
         for _, found in earlier
     ):
         record += CHANGED[point]
+    if link := session_link():  # the session that recorded it, the build watch's owner mark (#3970)
+        record += f"Session: {link}\n"
     comment(
         number,
         fold(f"Approved: {point}", f"An approver approved the {point}.", f"By: owner\n{record}"),
