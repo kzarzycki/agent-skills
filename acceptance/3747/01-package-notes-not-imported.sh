@@ -38,6 +38,18 @@ dependencies:
   - $work/pkgs/loop
   mcp: []
 YML
+# A consumer's own instruction, as every real one has: with none, apm writes no CLAUDE.md to check.
+mkdir -p "$work/proj/.apm/instructions"
+cat > "$work/proj/.apm/instructions/project.instructions.md" <<'MD'
+---
+description: The scratch project's own rule
+applyTo: "**"
+---
+
+# Scratch project
+
+Run the project's tests before a commit.
+MD
 cd "$work/proj"
 git init -q
 "$apm" install >"$work/install.log" 2>&1 || { cat "$work/install.log"; echo "FAIL: apm install"; exit 1; }
