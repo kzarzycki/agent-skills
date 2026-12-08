@@ -261,13 +261,18 @@ def test_the_queue_only_variant_keeps_an_ungated_lint_job() -> None:
 
 
 def test_the_pack_ci_lints_every_pr_push_and_the_lint_task_runs_no_test() -> None:
-    """#2687: engineering-ci.yml follows the same rule: a `lint` job with no record read, on pull requests."""
+    """#2687: engineering-ci.yml follows the same rule: a `lint` job on pull requests that skips lint-changed only on a gate record (#2422)."""
     workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "engineering-ci.yml").read_text())
     job = workflow["jobs"]["lint"]
     assert job["if"] == "github.event_name == 'pull_request'"
     assert [step["run"] for step in job["steps"] if "lint" in step.get("run", "")] == [
         "mise run lint-changed"
     ]
-    assert all("pr_head_record" not in step.get("run", "") for step in job["steps"])
+    recorded = [step for step in job["steps"] if "pr_head_record" in step.get("run", "")]
+    assert len(recorded) == 1 and recorded[0]["id"] == "record"
+    changed = next(step for step in job["steps"] if step.get("run") == "mise run lint-changed")
+    assert (
+        changed["if"] == "steps.record.outputs.recorded != 'true'"
+    )  # fail-closed: unrecorded runs it
     task = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]["lint-changed"]["run"]
     assert "ruff check" in task and "pytest" not in task and "build" not in task
