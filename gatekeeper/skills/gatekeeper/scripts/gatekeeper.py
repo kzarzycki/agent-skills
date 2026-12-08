@@ -6628,6 +6628,8 @@ def sibling(name: str) -> ModuleType:
     return module
 
 
+# importing approvals.py would cache its bytecode in the installed skill folder, an untracked change there
+sys.dont_write_bytecode = True
 github = sibling("github_adapter")
 # every comment the loop writes: a heading, a short summary and the rest folded (folding.py)
 folding = sibling("folding")

@@ -9,14 +9,19 @@ dependencies:
   apm:
   - git: kzarzycki/agent-skills/gatekeeper
     ref: ^0.37.8
+    skills: [gatekeeper]
   - git: kzarzycki/agent-skills/loop
     ref: ^0.37.8
+    skills: [engineering-loop]
   - git: kzarzycki/agent-skills/github
     ref: ^0.37.8
+    skills: [gh-quota, github-tracker]
   - git: kzarzycki/agent-skills/chief-of-staff
     ref: ^0.37.8
+    skills: [chief-of-staff]
   - git: kzarzycki/agent-skills/omnigent
     ref: ^0.37.8
+    skills: [omnigent-agents, omnigent-telemetry, operating-omnigent]
   - git: kzarzycki/agent-skills/engineering-hooks
     ref: ^0.37.8
   mcp: []

@@ -9,8 +9,10 @@ dependencies:
   apm:
   - git: kzarzycki/agent-skills/loop
     ref: ^0.37.8
+    skills: [engineering-loop]
   - git: kzarzycki/agent-skills/omnigent
     ref: ^0.37.8
+    skills: [omnigent-agents, omnigent-telemetry, operating-omnigent]
   mcp: []
 includes: auto
 scripts: {}

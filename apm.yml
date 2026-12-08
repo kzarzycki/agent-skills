@@ -11,6 +11,7 @@ dependencies:
     ref: engineering-v0.36.30-dev
   - git: kzarzycki/agent-skills/gatekeeper
     ref: gatekeeper-v0.36.30-dev
+    skills: [gatekeeper]
   - git: kzarzycki/agent-skills/loop
     ref: loop-v0.36.30-dev
   - git: kzarzycki/agent-skills/github

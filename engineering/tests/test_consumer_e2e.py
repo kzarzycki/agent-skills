@@ -138,16 +138,13 @@ def _file_manifest(root: Path) -> dict[str, str]:
 
 
 def _no_bytecode(directory: str, names: list[str]) -> set[str]:
-    """Bytecode a local run left in the package; a `__pycache__` file, which stops it, is kept."""
-    return {
-        name
-        for name in names
-        if name.endswith(".pyc") or (name == "__pycache__" and Path(directory, name).is_dir())
-    }
+    """Bytecode a local run left in the package."""
+    return {name for name in names if name.endswith(".pyc") or name == "__pycache__"}
 
 
-def test_every_scripts_folder_with_python_has_a_pycache_file() -> None:
-    """Without the file an importer writes bytecode there, which an installed skill's lock counts (#428)."""
+def test_every_scripts_folder_with_python_ignores_its_bytecode() -> None:
+    """An importer writes bytecode into an installed skill's `scripts/`; the folder's `.gitignore` keeps it out of
+    the consumer's git (#428, #3786)."""
     folders = {
         path.parent
         for path in (PACKAGE / "skills").rglob("*.py")
@@ -156,7 +153,10 @@ def test_every_scripts_folder_with_python_has_a_pycache_file() -> None:
     assert folders
     assert (
         sorted(
-            f.relative_to(PACKAGE).as_posix() for f in folders if not (f / "__pycache__").is_file()
+            f.relative_to(PACKAGE).as_posix()
+            for f in folders
+            if not (f / ".gitignore").is_file()
+            or (f / ".gitignore").read_text() != "__pycache__/\n"
         )
         == []
     )
@@ -252,7 +252,11 @@ def test_virtual_subdirectory_release_installs_and_replays_frozen(tmp_path: Path
     _run(["apm", "install"], cwd=consumer, env=env)
     _run(["apm", "compile", "--validate"], cwd=consumer, env=env)
     lock = (consumer / "apm.lock.yaml").read_text()
-    # A script run, or an agent importing a sibling module, writes no bytecode into the installed skills (#428).
+    _run(["git", "init", "-q"], cwd=consumer, env=env)
+    _run(["git", "add", "."], cwd=consumer, env=env)
+    _run(["git", "commit", "-q", "-m", "installed"], cwd=consumer, env=env)
+    # A script run, or an agent importing a sibling module, leaves no bytecode in the consumer's git (#428): apm 0.39
+    # deploys no `__pycache__` into a skill, so the import writes it, and each `scripts/.gitignore` hides it (#3786).
     scripts = consumer / ".agents" / "skills"
     _run(
         [sys.executable, "-c", "import approvals, board, labels, loop, omnigent_agent"],
@@ -265,7 +269,8 @@ def test_virtual_subdirectory_release_installs_and_replays_frozen(tmp_path: Path
             ),
         },
     )
-    assert not [path for path in consumer.rglob("*.pyc")]
+    status = ["git", "status", "--porcelain", "--untracked-files=all"]
+    assert _run(status, cwd=consumer, env=env).stdout == ""
     _run(["apm", "audit", "--ci", "--no-policy"], cwd=consumer, env=env)
     _run(["apm", "install", "--frozen"], cwd=consumer, env=env)
     assert (consumer / "apm.lock.yaml").read_text() == lock
@@ -276,12 +281,9 @@ def test_virtual_subdirectory_release_installs_and_replays_frozen(tmp_path: Path
     assert f"^{version}" in serialized_lock
     assert tag in serialized_lock
 
-    # The markers reach a fresh clone when the consumer ignores only cache folders, as `__pycache__/` does (#428).
-    gitignore = consumer / ".gitignore"
-    gitignore.write_text((gitignore.read_text() if gitignore.exists() else "") + "__pycache__/\n")
-    _run(["git", "init", "-q"], cwd=consumer, env=env)
+    # A fresh clone of the consumer replays the install with no change, its `scripts/.gitignore` files included
     _run(["git", "add", "."], cwd=consumer, env=env)
-    _run(["git", "commit", "-q", "-m", "consumer"], cwd=consumer, env=env)
+    _run(["git", "commit", "-q", "--allow-empty", "-m", "consumer"], cwd=consumer, env=env)
     clone = tmp_path / "git-consumer-clone"
     _run(["git", "clone", "-q", str(consumer), str(clone)], cwd=tmp_path, env=env)
     _run(["apm", "install", "--frozen"], cwd=clone, env=env)
