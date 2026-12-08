@@ -2,8 +2,9 @@
 
 `engineering/` is an independently versioned capability pack for coding
 agents. APM is its project installation contract. The current target adapters
-are Claude Code and Codex; keep package names and documentation usable by
-future coding-agent adapters.
+are Claude Code, Codex and Antigravity (APM's `antigravity`; it rejects `agy`), and
+every package that ships skills lists all three in its `targets:`; keep package
+names and documentation usable by future coding-agent adapters.
 
 ## Source ownership
 

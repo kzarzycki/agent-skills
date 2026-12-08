@@ -233,7 +233,7 @@ def test_live_prompts_do_not_contain_result_oracles(agent: str) -> None:
 @pytest.mark.parametrize(
     ("agent", "flag", "credential"),
     [
-        ("claude", "CLAUDE_CODE_E2E", "ANTHROPIC_API_KEY"),
+        # Claude Code's login can sit in the keychain, so only Codex's is checked before a run (#3764)
         ("codex", "CODEX_E2E", "OPENAI_API_KEY"),
     ],
 )
@@ -241,10 +241,13 @@ def test_explicit_live_request_fails_without_credentials(
     agent: str,
     flag: str,
     credential: str,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv(flag, "1")
     monkeypatch.delenv(credential, raising=False)
+    # Codex's other source, its login file
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-login"))
     monkeypatch.setattr("shutil.which", lambda _: f"/usr/bin/{agent}")
 
     with pytest.raises(BaseException) as raised:
