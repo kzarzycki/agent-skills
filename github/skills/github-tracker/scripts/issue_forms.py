@@ -174,11 +174,10 @@ def flow_end(lines: list[str], at: int) -> int | None:
             char = text[position]
             if quote == '"' and char == "\\":
                 position += 1
-            elif quote and char == quote:
-                if quote == "'" and text[position + 1 : position + 2] == "'":
-                    position += 1  # '' is a quote inside a single-quoted scalar
-                else:
-                    quote = ""
+            elif (
+                quote and char == quote
+            ):  # a single-quoted '' closes and reopens: the same for brackets
+                quote = ""
             elif quote:
                 pass
             elif char in "\"'":

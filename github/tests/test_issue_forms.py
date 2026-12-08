@@ -228,7 +228,7 @@ def test_a_rewrite_that_does_not_read_back_is_not_written(root: Path, monkeypatc
 def test_a_flow_list_over_several_lines_becomes_a_block_list(root: Path) -> None:
     form = (
         "name: Task\ndescription: A task\nbody:\n  - type: dropdown\n    id: component\n    attributes:\n"
-        "      label: Area\n      options: [\n        \"area:old\",  # a ] in a comment\n        'it''s ]',\n"
+        '      label: Area\n      options: [\n        "area:old",  # a ] in a comment\n        \'it\'\'s ]\',\n        "a \\"]\\" b",\n'
         "        {area: api}\n      ]\n    validations:\n      required: true\n"
     )
     path = root / ".github" / "ISSUE_TEMPLATE" / "task.yml"
@@ -274,6 +274,13 @@ def test_an_option_that_reads_as_a_mapping_or_list_is_drift_and_is_replaced(
     assert options(root)["component"] == WANT["component"]
     assert "        # the oldest component\n        - area:api" in path.read_text()
     assert run(root, "--check") == 0
+
+
+def test_a_form_with_one_field_refused_is_not_written_at_all(root: Path, capsys) -> None:
+    (root / "docs" / "agents" / "issue-tracker.md").write_text(tracker([], ["security"]))
+    assert run(root, "--sync") == 1
+    assert "component dropdown has nothing to list" in capsys.readouterr().out
+    assert (root / ".github" / "ISSUE_TEMPLATE" / "bug.yml").read_text() == BUG_FORM
 
 
 def test_a_category_only_form_without_a_tracker_file_is_refused(root: Path, capsys) -> None:
