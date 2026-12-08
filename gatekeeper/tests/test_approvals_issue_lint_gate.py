@@ -5,7 +5,6 @@ check. The linter's own rules are test_issue_lint.py's; lint-issue's CLI is test
 
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +14,7 @@ from approvals_harness import (
     approvals,
     committed,
     gatekeeper_md,
+    git_in,
     issue,
     note,
     pull,
@@ -104,7 +104,7 @@ def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return state
 
 
-def approve(state: dict[str, Any], capsys: pytest.CaptureFixture[str]) -> tuple[int, str, str]:
+def approve(capsys: pytest.CaptureFixture[str]) -> tuple[int, str, str]:
     code = approvals.main(["approve", "spec", "1"])
     out = capsys.readouterr()
     return code, out.out, out.err
@@ -125,7 +125,7 @@ def lint_lines(err: str) -> list[str]:
 
 def test_approve_spec_under_mode_off_lints_nothing(checkout, capsys) -> None:
     checkout["issue"] = spec_issue(BAD)
-    code, _out, err = approve(checkout, capsys)
+    code, _out, err = approve(capsys)
     assert code == 0 and lint_lines(err) == []
     assert ("label", 1, "approved:spec", True) in checkout["writes"]
 
@@ -133,7 +133,7 @@ def test_approve_spec_under_mode_off_lints_nothing(checkout, capsys) -> None:
 def test_approve_spec_under_warn_prints_each_finding_and_approves(checkout, capsys) -> None:
     checkout["write"](policy(mode="warn"))
     checkout["issue"] = spec_issue(BAD)
-    code, _out, err = approve(checkout, capsys)
+    code, _out, err = approve(capsys)
     assert code == 0 and lint_lines(err) == [MISSING]
     assert [w[0] for w in checkout["writes"]] == ["comment", "label", "label"]
 
@@ -143,7 +143,7 @@ def test_approve_spec_under_enforce_refuses_naming_each_rule_and_posts_nothing(
 ) -> None:
     checkout["write"](policy(mode="enforce"))
     checkout["issue"] = spec_issue(BAD.replace("## Solution", "## Fix"))
-    code, out, err = approve(checkout, capsys)
+    code, out, err = approve(capsys)
     assert code == 1 and checkout["writes"] == []
     said = out + err
     assert "approve spec #1: issue_lint refuses the spec, so nothing is posted" in said
@@ -153,7 +153,7 @@ def test_approve_spec_under_enforce_refuses_naming_each_rule_and_posts_nothing(
 
 def test_approve_spec_under_enforce_approves_a_clean_spec(checkout, capsys) -> None:
     checkout["write"](policy(mode="enforce"))
-    code, _out, err = approve(checkout, capsys)
+    code, _out, err = approve(capsys)
     assert code == 0 and lint_lines(err) == []
     assert ("label", 1, "approved:spec", True) in checkout["writes"]
 
@@ -163,7 +163,7 @@ def test_approve_spec_under_enforce_prints_a_warning_and_approves(checkout, caps
     one = "- Rows survive an import. Check: `uv run pytest tests/test_import.py`"
     same = "- One holds. Check: `mise run check-fast`\n- Two holds. Check: `mise run check-fast`"
     checkout["issue"] = spec_issue(GOOD.replace(one, same))
-    code, _out, err = approve(checkout, capsys)
+    code, _out, err = approve(capsys)
     assert code == 0 and [line.split(":")[1] for line in lint_lines(err)] == [
         " issue_lint warning SPEC-006"
     ]
@@ -190,7 +190,7 @@ def test_approve_spec_grandfathers_an_issue_created_before_since(
             raise AssertionError("repo_settings")
 
         monkeypatch.setattr(approvals, "repo_settings", unasked)
-    code, out, err = approve(checkout, capsys)
+    code, out, err = approve(capsys)
     if grandfathered:
         assert code == 0 and lint_lines(err) == [
             f"#1: issue_lint grandfathers it: created {created}, before `issue_lint.since` 2026-12-01"
@@ -211,7 +211,7 @@ def test_approve_spec_grandfathers_an_issue_created_before_since(
 def test_approve_spec_lints_no_exempt_issue(checkout, capsys, lint: dict[str, str], labels) -> None:
     checkout["write"](policy(mode="enforce", **lint))
     checkout["issue"] = spec_issue(BAD, *labels)
-    code, _out, err = approve(checkout, capsys)
+    code, _out, err = approve(capsys)
     assert code == 0 and lint_lines(err) == []
 
 
@@ -220,9 +220,9 @@ def test_approve_spec_holds_an_epic_to_its_own_profile(checkout, capsys) -> None
     epic = "## Problem\n\nRows drop.\n\n## Outcome\n\nThey stay.\n"
     found = issue(1, "kind:enhancement", "area:web", "epic", body=epic)
     checkout["issue"] = found | {"title": "Keep imported rows", "createdAt": "2026-12-01T00:00:00Z"}
-    assert approve(checkout, capsys)[0] == 0
+    assert approve(capsys)[0] == 0
     checkout["issue"]["body"] = "## Outcome\n\nThey stay.\n"
-    code, out, err = approve(checkout, capsys)
+    code, out, err = approve(capsys)
     assert (
         code == 1
         and "#1: issue_lint error SPEC-001: an epic needs a `## Problem` section" in out + err
@@ -232,7 +232,7 @@ def test_approve_spec_holds_an_epic_to_its_own_profile(checkout, capsys) -> None
 def test_approve_spec_checks_labels_against_the_trackers(checkout, capsys) -> None:
     checkout["write"](policy(mode="enforce"))
     checkout["issue"] = spec_issue(GOOD, "area:nowhere")
-    code, out, err = approve(checkout, capsys)
+    code, out, err = approve(capsys)
     assert code == 1 and "#1: issue_lint error LBL-001" in out + err
 
 
@@ -339,10 +339,7 @@ def test_check_build_lints_a_spec_once_when_it_adopts_the_owners_label(checkout,
     assert lint_lines(err) == [MISSING]
 
 
-def git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
-
-
+@pytest.mark.slow  # a real git repo: init, commit and a remote-tracking ref
 def test_check_build_reads_issue_lint_from_the_bases_policy(
     checkout, capsys, tmp_path, monkeypatch
 ) -> None:
@@ -353,9 +350,9 @@ def test_check_build_reads_issue_lint_from_the_bases_policy(
     agents.mkdir(parents=True)
     (agents / "issue-tracker.md").write_text(TRACKER)
     (agents / "gatekeeper.md").write_text(gatekeeper_md(policy(mode="enforce")))
-    git(repo, "add", "-A")
-    git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "policy")
-    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git_in(repo, "add", "-A")
+    git_in(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "policy")
+    git_in(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
     (agents / "gatekeeper.md").write_text(gatekeeper_md(policy(mode="off")))
     monkeypatch.chdir(repo)
     monkeypatch.delenv(approvals.WORKING_TREE_POLICY)
@@ -432,6 +429,7 @@ def test_setup_refuses_an_issue_lint_mode_off_its_schema(setup_repo, capsys) -> 
     assert code == 1 and "issue_lint.mode" in out
 
 
+@pytest.mark.slow  # spawns a Python for the stub issue_forms.py
 def test_setup_runs_issue_forms_check_at_the_root_and_passes_in_sync(
     setup_repo, capsys, monkeypatch
 ) -> None:
@@ -447,6 +445,7 @@ def test_setup_runs_issue_forms_check_at_the_root_and_passes_in_sync(
     assert args == "--check" and Path(cwd).resolve() == root.resolve()
 
 
+@pytest.mark.slow  # spawns a Python for the stub issue_forms.py
 def test_setup_reports_issue_forms_drift_as_a_gap(setup_repo, capsys) -> None:
     forms(setup_repo, 1, "bug.yml: the area dropdown lacks area:web")
     code, out = setup(capsys)
