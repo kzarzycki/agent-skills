@@ -44,6 +44,7 @@ def unreferenced(skill: Path) -> list[str]:
         if path.is_file()
         and path.parts[len(skill.parts)] not in UNREAD_DIRECTORIES
         and path.name not in UNREAD_NAMES
+        and "__pycache__" not in path.parts  # the bytecode a local run caches, git-ignored
     }
     reached = {Path("SKILL.md")}
     frontier = [Path("SKILL.md")]
