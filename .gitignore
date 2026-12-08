@@ -1,13 +1,15 @@
 .work/
 # The loop's scratch (reports, briefs, repros): never committed, and a fresh clone (a cloud
 # session's) has no .git/info/exclude to keep it out of git status (#706)
+tmp/
 tmp/loop/
 .worktrees/
 .claude/settings.local.json
 .pi/
 __pycache__/
-*.pyc
+*.py[cod]
 .venv/
+venv/
 .archive/
 node_modules/
 .vite/
@@ -20,8 +22,15 @@ engineering/engineering
 experimental/experimental
 research/research
 
-# APM dependencies
+# Secrets / local env (from project-templates)
+.env
+.env.*
+!.env.example
+
+# APM dependencies & coding-agent generated/cache state
 apm_modules/
+.agent-intake/
+fnox.local.toml
 
 # Upstream deltas the capability-pack CLI saves when a port is required (never committed)
 artifacts/engineering-deltas/
@@ -30,3 +39,21 @@ artifacts/engineering-deltas/
 
 # the JUnit report test-batch writes (loop.md, Test report:), which an untracked file would make a checkout with changes
 .qualify/
+
+# OS / editor
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# Python tooling caches
+.pytest_cache/
+.testmondata
+.ruff_cache/
+.mypy_cache/
+dist/
+build/
+*.egg-info/
+.coverage
+coverage.xml
+htmlcov/
