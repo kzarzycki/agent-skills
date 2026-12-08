@@ -1445,6 +1445,23 @@ def viewer() -> str | None:
     return whoami()[0]
 
 
+# per login (None: the viewer), gh's rate-limit line when that viewer or writer read last went unanswered for a
+# rate limit, so a refusal names the limit rather than a "can't write" or "names none" it never established
+# (#3953); an answer drops it
+throttled_reads: dict[str | None, str] = {}
+
+
+def throttle(login: str | None = None) -> str | None:
+    """gh's rate-limit line, with its reset time, when GitHub rate-limited the last writer read of `login` (the
+    viewer's read for None), else None."""
+    return throttled_reads.get(login)
+
+
+def unanswered(login: str | None, exc: subprocess.CalledProcessError) -> None:
+    if throttled(exc.stderr):
+        throttled_reads[login] = (exc.stderr or "").strip().splitlines()[-1]
+
+
 def whoami() -> tuple[str | None, bool]:
     """viewer's login, and whether GitHub answered. Either answer is read once per process: a login, or a refusal
     (definite: no rate limit), which is the token's, and a process never changes its token (#2101: a token whose
@@ -1455,7 +1472,9 @@ def whoami() -> tuple[str | None, bool]:
         return login or None, True
     try:
         login = viewer_login["login"] = gh("api", "user", "--jq", ".login").strip()
+        throttled_reads.pop(None, None)
     except subprocess.CalledProcessError as exc:
+        unanswered(None, exc)
         if refused(exc.stderr) and not throttled(exc.stderr):
             viewer_login["login"] = ""  # refused: no login, for the process
             return None, True
@@ -1490,7 +1509,9 @@ def read_writer(login: str) -> tuple[bool, bool]:
             "--jq",
             ".permission",
         )
+        throttled_reads.pop(login, None)
     except subprocess.CalledProcessError as exc:
+        unanswered(login, exc)
         # a cloud session's proxy refuses this path; the repo's own permissions answer it for the account running this
         # alone, and anyone else still can't, so a stranger never counts as a writer
         if not refused(exc.stderr) or throttled(exc.stderr):
@@ -2041,6 +2062,7 @@ forge = Port(
     "repo_settings",
     "viewer",
     "writer",
+    "throttle",
     "github_repo",
     "one_repo",
     "ready",

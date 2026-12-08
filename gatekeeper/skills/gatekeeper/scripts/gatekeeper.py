@@ -3448,7 +3448,7 @@ def parent_gaps(
         return found
     login = (issue.get("author") or {}).get("login")
     if not (login and writer(login)):
-        return [f"its author {f'@{login}' if login else '(no account)'} can't write to the repo"]
+        return [cannot_write(login)]
     return []
 
 
@@ -3569,6 +3569,14 @@ def spec_owned(pull: dict[str, Any], issue: dict[str, Any], loop: str | None) ->
     return None if raised else "nothing rates it above low, and `levels.low.spec` is `approval`"
 
 
+def cannot_write(login: str | None) -> str:
+    """Why the issue's author doesn't count as a writer: the forge's rate limit when that read went unanswered, so
+    the refusal stands but sends no one chasing a permission that may be fine (#3953)."""
+    if login and (why := throttle(login)):
+        return f"the forge could not say whether its author @{login} can write to the repo: {why}"
+    return f"its author {f'@{login}' if login else '(no account)'} can't write to the repo"
+
+
 def spec_hold(pull: dict[str, Any], issue: dict[str, Any], loop: str | None) -> str | None:
     """Why `spec.auto: true` leaves the issue's spec to the owner, or None when the policy approves it: its rating
     (spec_owned), by default a risk rule on the labels of the issue and the PR and the files pushed so far; or an
@@ -3577,7 +3585,7 @@ def spec_hold(pull: dict[str, Any], issue: dict[str, Any], loop: str | None) -> 
         return why
     login = (issue.get("author") or {}).get("login")
     if not (login and writer(login)):
-        return f"its author {f'@{login}' if login else '(no account)'} can't write to the repo"
+        return cannot_write(login)
     return None
 
 
@@ -3603,7 +3611,7 @@ def scoped(pull: dict[str, Any], issue: dict[str, Any], loop: str | None) -> str
         return why
     login = (issue.get("author") or {}).get("login")
     if not (login and writer(login)):
-        return f"its author {f'@{login}' if login else '(no account)'} can't write to the repo"
+        return cannot_write(login)
     if files is None:
         return "GitHub can't give every file the PR changes, an old name of a moved file included"
     outside = [path for path in files if not any(fnmatch.fnmatch(path, glob) for glob in globs)]
@@ -3703,7 +3711,7 @@ def others(issue: dict[str, Any]) -> str | None:
     running = (
         f"@{login}, the account running the loop, alone"
         if login
-        else "the account running the loop (the forge names none)"
+        else f"the account running the loop (the forge {f'could not say: {why}' if (why := throttle()) else 'names none'})"
     )
     return f"#{issue['number']} is assigned to {who}, not to {running}: someone else's issue is theirs, so the loop leaves it"
 
@@ -6712,6 +6720,8 @@ PORTS = {
         "repo_settings",  # () -> the repository's settings as the forge reads them (`allow_auto_merge`, `private`: True, False, or None when unread)
         "viewer",  # () -> the account running this, or None when the forge won't say
         "writer",  # (login) -> whether the account can write to the repo
+        "throttle",  # (login=None) -> why the last writer read of login (None: viewer's) went unanswered when the
+        # forge rate-limited it, else None
         "github_repo",  # (remote URL) -> the `owner/repo` it names on this forge, lowercased, or None
         "one_repo",  # () -> Refused when the checkout can't tell which repo its calls reach
         "ready",  # (pr, undo=False) -> marks a draft ready, or a ready PR a draft
@@ -6842,6 +6852,7 @@ required_checks, default_branch = (
 )
 repo_settings = through("forge", "repo_settings")
 viewer, writer = through("forge", "viewer"), through("forge", "writer")
+throttle = through("forge", "throttle")
 github_repo, one_repo = through("forge", "github_repo"), through("forge", "one_repo")
 open_heads, open_pull_files = through("forge", "open_heads"), through("forge", "open_pull_files")
 enqueue_pull, dequeue_pull = through("forge", "enqueue_pull"), through("forge", "dequeue_pull")
