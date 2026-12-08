@@ -32,6 +32,9 @@ def harness_config_home(
     Claude Code settings at high (a verifier start is refused without a resolvable effort), and the effort variables are unset."""
     for var in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_EFFORT", "CLAUDE_CODE_EFFORT_LEVEL"):
         monkeypatch.delenv(var, raising=False)
+    # nor message the session the suite runs in: `--notify` with no $LOOP_NOTIFY relays to it (#3872)
+    for var in ("LOOP_NOTIFY", "OMNIGENT_SESSION_ID", "OMNIGENT_TERMINAL_LAUNCH_SESSION_ID"):
+        monkeypatch.delenv(var, raising=False)
     home = tmp_path_factory.mktemp("home")
     (home / ".codex").mkdir()
     (home / ".codex/config.toml").write_text('model_reasoning_effort = "medium"\n')

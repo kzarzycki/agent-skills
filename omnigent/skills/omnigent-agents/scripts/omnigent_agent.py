@@ -9262,13 +9262,30 @@ def wait_for(
         time.sleep(min(every, left))
 
 
+def notify_command() -> list[str]:
+    """The command ``notify`` runs: ``$LOOP_NOTIFY``, else a relay to the session this runs in, as
+    Omnigent names it to its own shells (a detached run's on-exit hook inherits it), since nothing
+    sets ``$LOOP_NOTIFY`` in a session ``start`` launches and a silent ``--notify`` left a verifier
+    unwoken (#3872); ``[]`` outside a session, never the primary, which did not start the run."""
+    if command := os.environ.get("LOOP_NOTIFY"):
+        return shlex.split(command)
+    sid = os.environ.get("OMNIGENT_SESSION_ID") or os.environ.get(
+        "OMNIGENT_TERMINAL_LAUNCH_SESSION_ID"
+    )
+    return (
+        [sys.executable, str(Path(__file__).resolve()), "relay", "--from", "gate", sid]
+        if sid
+        else []
+    )
+
+
 def notify(text: str) -> None:
-    """Tell the session that started a run its outcome through ``$LOOP_NOTIFY``, run as ``<command>
-    <text>``, as a merge queue tells a lane; unset, the outcome is only printed."""
-    command = os.environ.get("LOOP_NOTIFY")
+    """Tell the session that started a run its outcome through ``notify_command``, run as
+    ``<command> <text>``, as a merge queue tells a lane; with none, the outcome is only printed."""
+    command = notify_command()
     if not command:
         return
-    code = subprocess.run([*shlex.split(command), text], check=False).returncode
+    code = subprocess.run([*command, text], check=False).returncode
     if code:
         print(f"warning: LOOP_NOTIFY exited {code}", file=sys.stderr)
 
@@ -17463,7 +17480,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 notify(outcome)
             elif own_notify_only(args.server):
                 # #3453: nothing re-invokes this session for a background run that ends after its turn
-                if os.environ.get("LOOP_NOTIFY"):
+                if notify_command():
                     notify(outcome)
                 else:
                     print(

@@ -363,11 +363,13 @@ It needs no session, so it serves every backend. Its `--notify` runs `$LOOP_NOTI
 once the run ends, as a merge queue tells a lane, so a detached run's wrapper ends with
 `omnigent_agent.py wait-for --log <log> --notify` and the session that set `LOOP_NOTIFY="python3
 <this skill>/scripts/omnigent_agent.py relay --from gate <its session id>"` gets one message
-when it ends; unset, nothing is sent. `run`, `send` and `wait`, which can wait hours on a child,
+when it ends; unset, the line goes to the session the command runs in (`OMNIGENT_SESSION_ID`, or
+`OMNIGENT_TERMINAL_LAUNCH_SESSION_ID` in a Claude pane), which a detached run's on-exit hook inherits, and
+outside a session nothing is sent (#3872). `run`, `send` and `wait`, which can wait hours on a child,
 take the same `--notify`: once they end, however they end, `$LOOP_NOTIFY` gets one line, `exit <code>:`
 and the report path, or the failure's first line.
 
-In a `code-mode` session, as in a claude-cloud one, a finished background shell does not re-invoke the session, so `wait-for` tells `$LOOP_NOTIFY` at its end even without `--notify`, and warns on stderr with it unset (#3453).
+In a `code-mode` session, as in a claude-cloud one, a finished background shell does not re-invoke the session, so `wait-for` tells `$LOOP_NOTIFY` (or, unset, the session itself) at its end even without `--notify` (#3453).
 
 **One wake per child.** Omnigent wakes a session when a child's turn ends in two cases: the child is
 a sub-agent of that session (always, and no field turns it off), or that session subscribes to it
