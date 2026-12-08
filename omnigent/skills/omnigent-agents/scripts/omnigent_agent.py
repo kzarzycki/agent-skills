@@ -4434,13 +4434,18 @@ POSTED = (
 BRIEF = re.compile(r"Work on .+(\. Your brief:|: read .+ and do what it says\.)")
 # The first line of a notice a Claude Code plugin posts into the session as a user message (#3338).
 PLUGIN_NOTICE = re.compile(r"The [\w.:-]+ plugin sent a message:")
+# The header a session's own reminder opens with, as the server delivers it to that session as a user message: the
+# agent's note to itself, never the owner driving it (#3883).
+REMINDER = re.compile(r"\[Reminder set for \d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})? UTC\]")
 
 
 def agent_posted(text: str) -> bool:
     # no unwrapped() pass: a `[Message from …]` first line opens with FROM_OPEN, already in POSTED
     text = text.strip()
     first = text.split("\n", 1)[0]
-    return text.startswith(POSTED) or bool(BRIEF.fullmatch(first) or PLUGIN_NOTICE.fullmatch(first))
+    return text.startswith(POSTED) or bool(
+        BRIEF.fullmatch(first) or PLUGIN_NOTICE.fullmatch(first) or REMINDER.match(first)
+    )
 
 
 # A question card's answer, as the server posts it into the asker's session: the owner's click, not the owner
@@ -12450,6 +12455,26 @@ def waits_on(text: str, lead: dict, notify: str | None, event: bool = False) -> 
     return start >= 0 and bool(SUPERVISOR_WAIT.search(text[start:]) or COS_LINE.search(text))
 
 
+def session_waits_on(og: Omnigent, waiter: str, sid: str) -> bool:
+    """Whether session ``waiter``'s newest turn end waits on session ``sid``: its ``Waits:`` line names it, or its
+    ``STILL WORKING`` names its id (in full or by its first 8 characters). True when ``waiter`` can't be read, since a
+    DONE it misses leaves it idle, while one more line costs nothing (#3883)."""
+    try:
+        said = [
+            i
+            for i in og.items(waiter)
+            if i.get("type") == "message" and i.get("role") == "assistant"
+        ]
+    except Exception:  # noqa: BLE001 - told rather than left waiting
+        return True
+    text = text_of(said[-1]) if said else ""
+    # every item of the set: a lead named after CI is still waited on
+    if items := trailer_items(text):
+        return ("session", sid) in items
+    start = still_start(text)
+    return start >= 0 and bool(re.search(rf"\b{re.escape(sid[:8])}", text[start:]))
+
+
 def untracked_wait(text: str, cloud: bool = False) -> bool:
     """Whether a lead's ``STILL WORKING`` waits on something that does not wake it when it ends
     (#1753), read from ``STILL WORKING`` on: a process the harness does not track (a wait word and
@@ -13709,7 +13734,15 @@ def supervise_registry(
         ):  # ``quiet``: only its waiters are told, and it is no end of a followed session
             result = LEAD_TOLD.format(lead=head, line=lead.get("last_line") or "")
             waiters = [other for other, owes in owed.items() if owes[4] == sid]
-            act_on(eid, [(other, "tell", result) for other in waiters])
+            told = list(waiters)
+            if (
+                (event["direct"] or event["owner_turn"])
+                and notify
+                and notify not in (sid, *told)
+                and session_waits_on(og, notify, sid)
+            ):  # no act item goes to the manager for it, and its own turn waits on it: told here (#3883)
+                told.append(notify)
+            act_on(eid, [(other, "tell", result) for other in told])
             # a followed lead is taken once its follower is told
             if waiters and not event["direct"] and not event["owner_turn"] and not quiet:
                 finish_relayed(sid)
