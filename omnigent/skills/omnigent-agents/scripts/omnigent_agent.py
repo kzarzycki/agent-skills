@@ -12887,18 +12887,27 @@ def compiles(script: Path) -> None:
     compile(script.read_bytes(), str(script), "exec")
 
 
-def values_load(path: Path) -> None:
-    """Raise ``Fail`` when a supervisor started now would refuse the values file's start-time settings."""
-    direct_idle_setting()
-    queue_duty_setting()
+def supervise_settings(
+    direct_idle_minutes: float | None = None, queue_duty: list[str] | None = None
+) -> tuple[float, tuple[str, ...] | None]:
+    """The supervisor's start-time settings, as ``supervise`` reads them: each flag given, else its setting in the
+    values file. A setting the start would refuse is a ``Fail``, so a changed values file is checked with the
+    flags the running supervisor was started with (#3844)."""
+    direct_idle = direct_idle_minutes if direct_idle_minutes is not None else direct_idle_setting()
+    if direct_idle is None:
+        direct_idle = DIRECT_IDLE_MINUTES
+    if direct_idle < 0:
+        raise Fail("--direct-idle-minutes must be non-negative")
+    return direct_idle, tuple(queue_duty) if queue_duty is not None else queue_duty_setting()
 
 
 def reloadable(script: Path, seen: dict[str, int], load: Callable[[Path], None] = compiles) -> bool:
     """Whether ``script`` was replaced on disk and is ready to run: changed since ``seen["ran"]``
     (the version this process runs), unchanged for one look (``seen["last"]``), so a file still
-    being written is not taken, and it loads (``load``: by default, it compiles; for the values file, ``values_load``,
-    #3844). One that does not load is logged once and becomes the version run, so the running copy carries on until
-    the file changes again. A file missing for a moment (an install replacing it) is no change."""
+    being written is not taken, and it loads (``load``: by default, it compiles; for the values file, the start-time
+    settings read, #3844). One that does not load is logged once, marked ``refused`` and becomes the version run, so
+    the running copy carries on until the file changes again. A file missing for a moment (an install replacing it)
+    is no change."""
     try:
         now = script.stat().st_mtime_ns
     except OSError:
@@ -12911,7 +12920,7 @@ def reloadable(script: Path, seen: dict[str, int], load: Callable[[Path], None] 
     try:
         load(script)
     except (OSError, SyntaxError, ValueError, Fail) as e:
-        seen["ran"] = now
+        seen["ran"], seen["refused"] = now, 1
         print(
             f"{script} changed but does not load ({reason(e)}); keeping the running one",
             file=sys.stderr,
@@ -12976,11 +12985,14 @@ def supervise_registry(
     direct_idle_after: float = DIRECT_IDLE_SECONDS,
     queue_duty: tuple[str, ...] | None = None,
     host_wait_probe: Callable[[Omnigent, str, dict, str], str] | None = None,
+    settings: Callable[[], object] = supervise_settings,
 ) -> NoReturn:
     """Run until stopped, checking each session ``registry`` lists as ``supervise`` does, re-read
     each poll. When ``script``, this file, is replaced on disk (``reloadable``: a skills sync
-    installed a new one), or the values file changes (``values_path``, so a setting takes effect, #3844), it re-executes itself in place with the same arguments at the top of a
-    poll with nothing waiting to be posted, its state written first, so nobody restarts it; while
+    installed a new one), or the values file changes (``values_path``, so a setting takes effect, #3844), it
+    re-executes itself in place with the same arguments at the top of a poll with nothing waiting to be posted and
+    every watched file loading as the new process would read it (``settings``: the start-time settings, with the
+    flags it was started with), so one ready file never restarts it into a refused or half-written other, its state written first, so nobody restarts it; while
     something waits, it logs once that the restart waits and for what. Every line goes to stdout with the local time and, with ``notify``, into that
     session as ``Supervisor: <line>``. A line marked ``follow`` is a lead followed, not owed a
     report: ``follow`` says when it is news, and only ``archived`` drops its line. Lines wait in order until posted, and each poll posts them
@@ -13081,8 +13093,12 @@ def supervise_registry(
     # the script and the values file, each with the version this process runs (``reloadable``)
     watched = {
         p: (load, {"ran": mtime(p), "last": mtime(p)})
-        for p, load in ((script, compiles), (values, values_load))
+        for p, load in ((script, compiles), (values, lambda _: settings()))
     }
+
+    def starts_from(path: Path, seen: dict[str, int], ready: list[Path]) -> bool:
+        """Whether the next process would start from ``path`` as it is: ready, or the version run and not refused."""
+        return path in ready or (mtime(path) == seen["ran"] and not seen.get("refused"))
 
     def stamp(line: str) -> str:
         return f"{time.strftime('%Y-%m-%d %H:%M:%S')} {line}"
@@ -16065,7 +16081,7 @@ def supervise_registry(
         ready = (
             [] if waits else [p for p, (load, seen) in watched.items() if reloadable(p, seen, load)]
         )
-        if ready:
+        if ready and all(starts_from(p, seen, ready) for p, (_, seen) in watched.items()):
             try:
                 if console:
                     save()  # an unsaved state would be lost: keep running, try next poll
@@ -17677,18 +17693,8 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     arm(args.registry, s, r)
                 # the registry holds them now: a restart that armed them again would repost a dropped one
                 sys.argv = [a for a in sys.argv if a not in args.owed]
-                direct_idle = (
-                    args.direct_idle_minutes
-                    if args.direct_idle_minutes is not None
-                    else direct_idle_setting()
-                )
-                if direct_idle is None:
-                    direct_idle = DIRECT_IDLE_MINUTES
-                if direct_idle < 0:
-                    raise Fail("--direct-idle-minutes must be non-negative")
-                queue_duty = (
-                    tuple(args.queue_duty) if args.queue_duty is not None else queue_duty_setting()
-                )
+                settings = lambda: supervise_settings(args.direct_idle_minutes, args.queue_duty)
+                direct_idle, queue_duty = settings()
                 supervise_registry(
                     og,
                     args.registry,
@@ -17702,6 +17708,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     stall_repos=tuple(args.stall_repo),
                     direct_idle_after=direct_idle * 60,
                     queue_duty=queue_duty,
+                    settings=settings,
                 )
             supervise(og, owed, args.silent_seconds, args.timeout)  # it prints each line
             return 0
