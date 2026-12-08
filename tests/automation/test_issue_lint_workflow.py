@@ -73,6 +73,11 @@ LINTED = "lint-issue #7 (spec): 2 error(s), 0 warning(s)\nlint-issue #7: sticky 
             False,
         ),
         (LINTED, 2, False),
+        (
+            "lint-issue #7: sticky comment updated\n",
+            1,
+            False,
+        ),  # a comment line alone is no lint run
     ],
 )
 def test_only_a_lint_that_ran_and_posted_its_findings_stays_green(
@@ -89,4 +94,5 @@ def test_only_a_lint_that_ran_and_posted_its_findings_stays_green(
     )
 
     assert (run.returncode == 0) is passes, run.stdout
+    assert ("::error" in run.stdout) is not passes
     assert printed.splitlines()[0] in run.stdout
