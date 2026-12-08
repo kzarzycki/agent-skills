@@ -205,6 +205,9 @@ def _command(
         "--ephemeral",
         "--ignore-user-config",
         "--ignore-rules",
+        # The fixture is a fresh temp dir, no git checkout, and codex refuses an untrusted one without this flag. It
+        # still sends the dir's AGENTS.md and lists its .agents/skills/ (codex-cli 0.174, checked against a stub API).
+        "--skip-git-repo-check",
         "--sandbox",
         "workspace-write",
         "--cd",

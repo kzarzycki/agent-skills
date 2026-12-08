@@ -259,3 +259,12 @@ def test_a_discovery_probe_without_a_login_fails_saying_to_log_in(
         pytest.fail.Exception, match="claude is not logged in: run `claude` and log in"
     ):
         live_contract.exercise_live_agent("claude")
+
+
+def test_codex_runs_in_the_fixture_though_it_is_no_git_checkout(tmp_path: Path) -> None:
+    """codex exits 1 in a fresh non-git dir ("Not inside a trusted directory") without --skip-git-repo-check; with it,
+    it still sends the dir's AGENTS.md, which is what the loop-line probe proves."""
+    command = _command("codex", "p", tmp_path)
+
+    assert "--skip-git-repo-check" in command
+    assert command[command.index("--cd") + 1] == str(tmp_path)
