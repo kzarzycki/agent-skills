@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.6 - 2026-12-08
+
+- A `claude-cloud` child started with no `--permission-mode` takes its starter's mode: `bypassPermissions` stays, any other named mode gives `auto`, none named sends none. A lead in bypass no longer starts a cloud child that stops on a permission prompt (#3812).
+
 ## 0.37.5 - 2026-12-08
 
 - `supervise --registry --console` raises one `start-failure` alarm to the chief of staff when two or more sessions on one host fail to start (`native_terminal_start_failed` or `native_terminal_ensure_failed`) within 15 minutes, naming the host, the sessions and the newest error line; an outage alarms once, and a new burst after a quiet window alarms again (#3805).
