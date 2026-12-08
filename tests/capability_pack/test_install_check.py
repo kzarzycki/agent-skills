@@ -94,7 +94,8 @@ def test_the_pin_reads_a_version_string_or_a_tables_version_and_refuses_none(
 def test_release_check_runs_the_install_unless_told_not_to(monkeypatch, capsys) -> None:
     installs = []
     monkeypatch.setattr(cli, "validate_release_candidate", lambda *_a: None)
-    monkeypatch.setattr(cli, "_repository_root", lambda _package: ROOT)  # no git: the tests don't check it
+    # no git: the tests don't check it
+    monkeypatch.setattr(cli, "_repository_root", lambda _package: ROOT)
     monkeypatch.setattr(
         cli,
         "check_installs_alone",
@@ -111,7 +112,8 @@ def test_release_check_runs_the_install_unless_told_not_to(monkeypatch, capsys) 
 
 def test_release_check_fails_when_the_package_does_not_install(monkeypatch, capsys) -> None:
     monkeypatch.setattr(cli, "validate_release_candidate", lambda *_a: None)
-    monkeypatch.setattr(cli, "_repository_root", lambda _package: ROOT)  # no git: the tests don't check it
+    # no git: the tests don't check it
+    monkeypatch.setattr(cli, "_repository_root", lambda _package: ROOT)
 
     def refuse(package: str, tag: str, *, pinned: str) -> str:
         raise QualificationError(f"{package} at {tag} does not install alone")
