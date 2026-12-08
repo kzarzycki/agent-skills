@@ -1600,18 +1600,23 @@ def thread_checkout(rpc: Rpc, thread: str, env: str, pr: int, repo: str, sha: st
     """Check out `sha` at ~/pr<pr> in the thread's VM and return the checkout's path. A folder whose HEAD doesn't
     resolve, a clone an earlier exec's limit killed, is cloned again."""
     d = f"pr{pr}"
-    log, done = f"~/.{d}.checkout.log", f"~/.{d}.checkout.done"
+    # each attempt's own log and done file, so an earlier attempt that finishes late never answers for this one; the
+    # earlier one is stopped first (its group, by the pid its start wrote), so two never write the checkout at once
+    own, pid = f"~/.{d}.checkout.{uuid.uuid4().hex[:8]}", f"~/.{d}.checkout.pid"
+    log, done = f"{own}.log", f"{own}.done"
     script = (
         f"cd ~ && (git -C {d} rev-parse -q --verify HEAD >/dev/null 2>&1 && test -e {d}/.git "
         f"|| {{ rm -rf {d} && gh repo clone {repo} {d} -- -q; }}) && cd {d} "
         f"&& git fetch -q origin {sha} && git checkout -q --detach {sha} && mkdir -p tmp/loop && pwd"
     )
-    run = shlex.quote(f"{{ {script}; }} >{log} 2>&1; echo $? >{done}")
+    # the code is written aside and renamed, so a read never sees a done file without it
+    run = shlex.quote(f"{{ {script}; }} >{log} 2>&1; echo $? >{own}.tmp && mv {own}.tmp {done}")
     code, said = thread_exec(
         rpc,
         thread,
         env,
-        f"rm -f {done} && (setsid nohup bash -c {run} </dev/null >/dev/null 2>&1 &)",
+        f'test -f {pid} && {{ kill -- -"$(cat {pid})" || kill "$(cat {pid})"; }} 2>/dev/null; rm -f ~/.{d}.checkout.*; '
+        f"(setsid nohup bash -c {run} </dev/null >/dev/null 2>&1 & echo $! >{pid})",
     )
     if code:
         raise Unusable(f"could not start the checkout of {sha} in the thread's VM: {said[-300:]}")
@@ -1621,7 +1626,8 @@ def thread_checkout(rpc: Rpc, thread: str, env: str, pr: int, repo: str, sha: st
             rpc,
             thread,
             env,
-            f"if test -f {done}; then tail -n 20 {log}; exit $(cat {done}); fi; echo running",
+            f"if test -f {done}; then c=$(cat {done}); tail -n 20 {log}; "
+            f"case $c in ''|*[!0-9]*) exit 1;; esac; exit $c; fi; echo running",
         )
         if said.strip() != "running":
             break

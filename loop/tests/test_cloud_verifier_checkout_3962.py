@@ -1,23 +1,21 @@
 """A thread's checkout outlives the exec limit: the clone runs detached and short execs read its done file, so a clone
-longer than one exec still completes; a left-over folder with no commit is cloned again (#3962)."""
+longer than one exec still completes and the turn is sent; a left-over folder with no commit is cloned again; a
+failed clone sends no turn; an earlier attempt never answers for a later one (#3962)."""
 
 from __future__ import annotations
 
-import importlib.util
 import os
+import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
+from test_cloud_verifier import FakeCloud, cv, route_1b  # noqa: F401 - `route_1b` is a fixture
 
-SCRIPT = Path(__file__).resolve().parents[1] / "skills/engineering-loop/scripts/cloud_verifier.py"
-SPEC = importlib.util.spec_from_file_location("cloud_verifier_3962", SCRIPT)
-assert SPEC and SPEC.loader
-cv = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(cv)
-
-LIMIT = 1.0  # the fake exec's limit, as the VM's 10 s
+LIMIT = 0.3  # the fake exec's limit, as the VM's 10 s
+CLONE = 0.8  # the stub clone's time, longer than one exec
 
 
 class Vm:
@@ -45,64 +43,58 @@ class Vm:
         return {"exitCode": done.returncode, "stdout": done.stdout, "stderr": done.stderr}
 
 
-@pytest.fixture
-def vm(tmp_path, monkeypatch):
-    origin = tmp_path / "origin"
-    origin.mkdir()
-    git = ["git", "-C", str(origin), "-c", "user.name=t", "-c", "user.email=t@t"]
-    subprocess.run(["git", "init", "-q", str(origin)], check=True)
-    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "head"], check=True)
-    sha = subprocess.run(
-        [*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+def head(path: str | Path) -> str:
+    return subprocess.run(
+        ["git", "-C", str(path), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
     ).stdout.strip()
+
+
+@pytest.fixture(scope="module")
+def origin(tmp_path_factory) -> tuple[Path, list[str]]:
+    """A repo of two commits, built once: the clones only read it."""
+    repo = tmp_path_factory.mktemp("origin")
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    shas = []
+    for n in ("old", "new"):
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", n], check=True)
+        shas.append(head(repo))
+    return repo, shas
+
+
+@pytest.fixture
+def vm(tmp_path, monkeypatch, origin):
+    repo, shas = origin
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    gh = bin_dir / "gh"  # `gh repo clone <repo> <dir> -- -q`, slower than one exec
-    gh.write_text(
-        f'#!/bin/bash\nsleep 2\n[ "$3" = fails ] && {{ echo "clone: no such repo" >&2; exit 1; }}\n'
-        f'exec git clone -q {origin} "$4"\n'
+    (bin_dir / "gh").write_text(  # `gh repo clone <repo> <dir> -- -q`
+        f'#!/bin/bash\nsleep {CLONE}\n[ "$3" = fails ] && {{ echo "clone: no such repo" >&2; exit 1; }}\n'
+        f'exec git clone -q {repo} "$4"\n'
     )
     if not shutil.which("setsid"):  # macOS has none; the VM's Linux does
-        (bin_dir / "setsid").write_text('#!/bin/bash\nexec "$@"\n')
+        (bin_dir / "setsid").write_text(
+            "#!/usr/bin/env python3\nimport os, sys\nos.setsid()\nos.execvp(sys.argv[1], sys.argv[1:])\n"
+        )
     for f in bin_dir.iterdir():
         f.chmod(0o755)
     home = tmp_path / "home"
     home.mkdir()
-    monkeypatch.setattr(cv, "CHECKOUT_POLL", 0.2)
-    return Vm(home, bin_dir), sha
+    monkeypatch.setattr(cv, "CHECKOUT_POLL", 0.1)
+    return Vm(home, bin_dir), shas[-1]
 
 
 def test_a_clone_longer_than_one_exec_completes_through_the_detached_start(vm) -> None:
     rpc, sha = vm
     checkout = cv.thread_checkout(rpc, "t1", "e1", 7, "o/r", sha)
-    assert Path(checkout) == (rpc.home / "pr7").resolve()
-    assert (
-        subprocess.run(
-            ["git", "-C", checkout, "rev-parse", "HEAD"], capture_output=True, text=True, check=True
-        ).stdout.strip()
-        == sha
-    )
+    assert Path(checkout) == (rpc.home / "pr7").resolve() and head(checkout) == sha
     assert len(rpc.execs) > 2  # one start, then several reads
 
 
 def test_a_left_over_folder_with_no_commit_is_cloned_again(vm) -> None:
     rpc, sha = vm
-    subprocess.run(
-        ["git", "init", "-q", str(rpc.home / "pr7")], check=True
-    )  # what a killed clone leaves
-    checkout = cv.thread_checkout(rpc, "t1", "e1", 7, "o/r", sha)
-    assert (
-        subprocess.run(
-            ["git", "-C", checkout, "rev-parse", "HEAD"], capture_output=True, text=True, check=True
-        ).stdout.strip()
-        == sha
-    )
-
-
-def test_a_failed_clone_reports_its_log(vm) -> None:
-    rpc, sha = vm
-    with pytest.raises(cv.Unusable, match="checkout of .* failed: .*clone: no such repo"):
-        cv.thread_checkout(rpc, "t1", "e1", 7, "fails", sha)
+    # what a killed clone leaves
+    subprocess.run(["git", "init", "-q", str(rpc.home / "pr7")], check=True)
+    assert head(cv.thread_checkout(rpc, "t1", "e1", 7, "o/r", sha)) == sha
 
 
 def test_a_checkout_past_its_limit_names_the_limit(vm, monkeypatch) -> None:
@@ -110,3 +102,72 @@ def test_a_checkout_past_its_limit_names_the_limit(vm, monkeypatch) -> None:
     monkeypatch.setattr(cv, "CHECKOUT_LIMIT", 0)
     with pytest.raises(cv.Unusable, match="did not finish in 0 s"):
         cv.thread_checkout(rpc, "t1", "e1", 7, "o/r", sha)
+
+
+def test_an_earlier_attempt_that_finishes_late_never_answers_for_the_retry(
+    vm, monkeypatch, origin
+) -> None:
+    rpc, new = vm
+    old = origin[1][0]
+    monkeypatch.setattr(cv, "CHECKOUT_LIMIT", 0)
+    with pytest.raises(cv.Unusable):  # gives up while its clone runs on
+        cv.thread_checkout(rpc, "t1", "e1", 7, "o/r", old)
+    monkeypatch.setattr(cv, "CHECKOUT_LIMIT", 30)
+    assert head(cv.thread_checkout(rpc, "t1", "e1", 7, "o/r", new)) == new
+    time.sleep(CLONE)  # the earlier attempt, had it lived, would have finished by now
+    # it was stopped: only the retry's done file is there
+    assert len(list(rpc.home.glob(".pr7.checkout.*.done"))) == 1
+
+
+def test_a_done_file_with_no_code_yet_is_never_a_checkout(vm) -> None:
+    """A read between a done file's creation and its code: the log's last line is no checkout path."""
+    rpc, sha = vm
+    real = rpc.call
+
+    def half_written(method: str, params: dict) -> dict:
+        cmd = params["command"][-1]
+        if "setsid" in cmd:
+            own = re.search(r"~/(\.pr7\.checkout\.\w+)\.done", cmd)[1]
+            (rpc.home / f"{own}.done").write_text("")
+            (rpc.home / f"{own}.log").write_text("clone: no such repo\n")
+            return {"exitCode": 0, "stdout": "", "stderr": ""}
+        return real(method, params)
+
+    rpc.call = half_written
+    with pytest.raises(cv.Unusable, match="failed: clone: no such repo"):
+        cv.thread_checkout(rpc, "t1", "e1", 7, "o/r", sha)
+
+
+@pytest.mark.parametrize("repo", ["o/r", "fails"])
+def test_a_thread_pass_sends_its_turn_only_after_the_slow_clone_completes(
+    repo,
+    vm,
+    route_1b,  # noqa: F811 - the fixture imported above
+    monkeypatch,
+    capsys,
+) -> None:
+    rpc, sha = vm
+    _, brief, out = route_1b
+    real_run, real_exec = cv.run, cv.thread_exec
+    monkeypatch.setattr(
+        cv,
+        "run",
+        lambda *a, **k: (
+            subprocess.CompletedProcess(a, 0, f"{sha} {repo} feat/pr\n", "")
+            if a[:3] == ("gh", "pr", "view")
+            else real_run(*a, **k)
+        ),
+    )
+    monkeypatch.setattr(  # the checkout runs in the VM's bash; the rest is the fake endpoint's
+        cv,
+        "thread_exec",
+        lambda r, t, e, cmd: real_exec(rpc if ".checkout." in cmd else r, t, e, cmd),
+    )
+    fake = FakeCloud("Head: abc123\nVERDICT: 0 blocker\nSATISFIED: yes\n")
+    monkeypatch.setattr(cv, "WS_URL", fake.url)
+    code = cv.main(["thread", "--pr", "1", "--brief", str(brief)])
+    if repo == "fails":
+        assert code != 0 and "turn/addUserMessage" not in fake.seen and not out.exists()
+        assert "clone: no such repo" in capsys.readouterr().err
+    else:
+        assert code == 0 and "turn/addUserMessage" in fake.seen and head(rpc.home / "pr1") == sha
