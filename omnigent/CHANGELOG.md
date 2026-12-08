@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.25 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.24 - 2026-12-08
 
 - omnigent-agents: `supervise` reads every PR its leads' waits name in a repository in one GraphQL call a poll, where it spent a REST call per PR a minute; an empty bucket is read once until its reset, and PR reads slow to one per 5 minutes while under 10% of the GraphQL bucket is left (#3939)
