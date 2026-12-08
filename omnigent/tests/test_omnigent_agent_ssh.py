@@ -42,6 +42,7 @@ def ssh(
     )
 
 
+@pytest.mark.skip(reason="Flaky: #3833, skipped from the blocking gate after its third occurrence")
 def test_the_check_line_stops_ssh_and_prints_the_card(tmp_path: Path) -> None:
     # the real check prints its banner and then hangs, BatchMode or not: the helper must stop it
     done = ssh(

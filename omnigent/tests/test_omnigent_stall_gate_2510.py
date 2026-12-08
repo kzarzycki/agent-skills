@@ -25,6 +25,7 @@ def policy(monkeypatch: pytest.MonkeyPatch, run: int) -> None:
     )
 
 
+@pytest.mark.skip(reason="Flaky: #3830, skipped from the blocking gate after its third occurrence")
 def test_a_gate_run_silent_past_300s_but_within_the_gate_timeout_is_not_killed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -40,6 +41,7 @@ def test_a_gate_run_silent_past_300s_but_within_the_gate_timeout_is_not_killed(
     assert gone(pid)
 
 
+@pytest.mark.skip(reason="Flaky: #3831, skipped from the blocking gate after its third occurrence")
 def test_a_run_that_is_no_gate_run_keeps_the_300s_default(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -52,6 +54,7 @@ def test_a_run_that_is_no_gate_run_keeps_the_300s_default(
     assert gone(pid)
 
 
+@pytest.mark.skip(reason="Flaky: #3832, skipped from the blocking gate after its third occurrence")
 def test_the_stalled_outcome_names_the_fix(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

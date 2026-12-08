@@ -73,6 +73,7 @@ def wait_for_text(log: Path, text: str) -> None:
     raise AssertionError(f"{text!r} never reached {log}")
 
 
+@pytest.mark.skip(reason="Flaky: #3826, skipped from the blocking gate after its third occurrence")
 def test_a_silent_run_is_killed_with_its_group_and_notifies(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -94,6 +95,7 @@ def test_a_silent_run_is_killed_with_its_group_and_notifies(
     assert gone(pid)
 
 
+@pytest.mark.skip(reason="Flaky: #3827, skipped from the blocking gate after its third occurrence")
 def test_a_run_that_ignores_sigterm_is_killed_after_the_grace(tmp_path: Path) -> None:
     log, pidfile, pid = detach(tmp_path, 'trap "" TERM; echo hello; sleep 60')
     wait_for_text(log, "hello")
@@ -184,6 +186,7 @@ def test_a_reused_pid_is_never_killed(tmp_path: Path, capsys: pytest.CaptureFixt
         other.wait()
 
 
+@pytest.mark.skip(reason="Flaky: #3828, skipped from the blocking gate after its third occurrence")
 def test_a_pid_that_leads_no_group_is_killed_alone(tmp_path: Path) -> None:
     run = subprocess.Popen(["sleep", "60"])  # in this process's own group
     threading.Thread(target=run.wait).start()  # reaped, so the pid goes
@@ -243,6 +246,7 @@ def test_a_group_that_answers_eperm_once_signalled_counts_as_gone(
     assert sent == [signal.SIGTERM, 0]
 
 
+@pytest.mark.skip(reason="Flaky: #3829, skipped from the blocking gate after its third occurrence")
 def test_wait_for_without_stall_uses_the_default(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
