@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.26 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.25 - 2026-12-08
 
 - `check build` names the GitHub rate limit, with its reset time, when the read of an issue author's write permission or of the account running the loop went unanswered for it, instead of saying the author "can't write to the repo" or "the forge names none"; it still refuses. The forge port gains `throttle(login=None)` (#3953).
