@@ -2527,9 +2527,12 @@ class Omnigent:
         that differ are refused, listing their ids, rather than picked by order, and so is a
         server agent sharing its name with a user agent, since only a user agent has a config
         (the server's answers 404)."""
-        alias = name in AGENTS
-        name = AGENTS.get(name, name)
+        alias = (
+            name.lower() in AGENTS
+        )  # any case, since the role files write `Codex` in prose (#3837)
+        name = AGENTS.get(name.lower(), name)
         named: dict[str, dict] = {}
+        seen: set[str] = set()
         on_server: set[str] = set()
         for path in ("/v1/agents", "/v1/agents?scope=user"):
             if path.endswith("scope=user"):
@@ -2544,6 +2547,7 @@ class Omnigent:
                 for a in agents:
                     if a.get("id") == name:
                         return a
+                    seen.add(str(a.get("name")))
                     if a.get("name") == name:
                         named[str(a.get("id"))] = a
                 last = page.get("last_id") if isinstance(page, dict) else None
@@ -2551,7 +2555,8 @@ class Omnigent:
                     break
                 after = str(last)
         if not named:
-            raise Fail(f"agent {name} not registered")
+            known = ", ".join([*AGENTS, *sorted(seen - set(AGENTS.values()))])
+            raise Fail(f"agent {name} not registered; known: {known}")
         if len(named) > 1 and on_server:
             raise Fail(f"agents {', '.join(named)} are all called {name}: give the agent's id")
         if len(named) > 1:
