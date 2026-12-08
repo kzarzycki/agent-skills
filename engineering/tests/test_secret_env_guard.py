@@ -323,6 +323,8 @@ def test_both_guards_are_registered_for_every_session() -> None:
     manifest = json.loads((HOOKS / "hooks-claude.json").read_text())
     commands = [h["command"] for e in manifest["hooks"]["PreToolUse"] for h in e["hooks"]]
     assert any("secret_env_guard.py" in c for c in commands)
+    if os.environ.get("CAPABILITY_PACK_QUALIFICATION_STAGE_ROOT") is not None:
+        pytest.skip("the repo's own .claude/ is outside the package stage")
     settings = json.loads((HOOKS.parents[1] / ".claude" / "settings.json").read_text())
     own = [h["command"] for e in settings["hooks"]["PreToolUse"] for h in e["hooks"]]
     assert any("secret_env_guard.py" in c for c in own)
