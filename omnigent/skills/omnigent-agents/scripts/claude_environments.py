@@ -28,7 +28,6 @@ from pathlib import Path
 
 PAGE = 100  # environments asked for per page; the listing follows `has_more` and `last_id`
 PAGES = 20
-DEFAULT = "Default"  # the environment Claude Code makes for an account's first cloud session
 
 
 class Refused(Exception):
@@ -145,8 +144,8 @@ def named(envs: list[dict], name: str) -> dict | None:
 
 def pick(envs: list[dict], env: str, repo: str) -> dict:
     """The environment a cloud session of ``repo`` runs in: the one called ``env`` when it is given, else the one
-    named after the repository, else the account's ``Default``. A name that isn't there is refused, naming
-    ``cloud-env``, which makes it."""
+    named after the repository. A name that isn't there is refused, naming ``cloud-env``, which makes it; the
+    account's ``Default`` is never a fallback, since it holds none of the project's tools (#3751)."""
     make = (
         "create it with `claude_cloud.py setup` (a project's `mise run claude-cloud:setup`), or"
         " `omnigent_agent.py claude-cloud-env <checkout>` (from the checkout's .claude/claude-cloud-setup.sh)"
@@ -155,11 +154,11 @@ def pick(envs: list[dict], env: str, repo: str) -> dict:
         if hit := named(envs, env):
             return hit
         raise Refused(f"no cloud environment named {env!r} on this host's claude login: {make}")
-    for name in (repo, DEFAULT):
-        if name and (hit := named(envs, name)):
-            return hit
+    if repo and (hit := named(envs, repo)):
+        return hit
     raise Refused(
-        f"no cloud environment named {repo!r} or {DEFAULT!r} on this host's claude login: {make}"
+        f"no cloud environment named {repo!r} on this host's claude login, and none is pinned: {make},"
+        " or pin one by its id"
     )
 
 

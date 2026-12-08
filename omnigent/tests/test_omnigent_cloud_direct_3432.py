@@ -154,7 +154,7 @@ def test_a_start_from_an_untrusted_checkout_with_no_claude_config_posts_the_targ
 
 
 def test_a_launch_dirs_synthetic_branch_is_no_cloud_ref(tmp_path: Path) -> None:
-    root = checkout(tmp_path)
+    root = checkout(tmp_path, pin="env_pin")
     git("checkout", "-q", "-b", "launch/ld1", cwd=root)
     assert "cloud_ref" not in omnigent_agent.cloud_target(root)
     assert omnigent_agent.cloud_target(root, cloud_ref="main")["cloud_ref"] == "main"
@@ -167,7 +167,7 @@ def test_a_pr_start_sends_the_prs_branch_not_the_head_before_the_move(
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda *a: og)
     monkeypatch.setattr(omnigent_agent, "host_capacity", lambda *_a, **_k: (True, "ok"))
     monkeypatch.setattr(omnigent_agent, "pr_repo", lambda *_a, **_k: "acme/widget")
-    root = checkout(tmp_path)
+    root = checkout(tmp_path, pin="env_pin")
     (root / "tmp" / "loop").mkdir(parents=True)
     (root / "brief.md").write_text("do the task\n")
     monkeypatch.chdir(root)

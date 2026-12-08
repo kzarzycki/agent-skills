@@ -10,7 +10,7 @@
     uv run scripts/acceptance.py <issue> --live
 
 The fallback for a project whose `docs/agents/loop.md` has no `Acceptance tests: <command>` line
-(SKILL.md, Acceptance checks). It runs the checks in `acceptance/<issue>/` at the repo root (the top
+(references/check-rules.md, Acceptance checks). It runs the checks in `acceptance/<issue>/` at the repo root (the top
 of the git checkout it is run in, else the current directory), in name order, each from the repo
 root with no input: a shell script, a SQL client call, an HTTP call, any language, since the runner
 reads only each file's exit code. A `*.py` check runs as `uv run python <check>`, executable or not,

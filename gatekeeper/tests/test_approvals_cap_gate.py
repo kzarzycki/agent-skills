@@ -118,5 +118,6 @@ def test_verifier_md_carries_the_edge_input_checklist_line_and_the_sibling_rule(
     role = (
         Path(__file__).resolve().parents[2] / "loop/skills/engineering-loop/verifier.md"
     ).read_text()
-    assert "edge inputs" in role and "parser or settings loader" in role
+    # the edge-input line reaching the verifier is tests/test_loop_rule_registry.py's edge-inputs; the Sibling line is
+    # the format the report parser reads
     assert "Sibling: <case>: failing (evidence)|fine|not run" in role

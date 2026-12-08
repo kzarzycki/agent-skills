@@ -246,10 +246,8 @@ def test_workflow_reads_the_forge_and_skips_with_step_level_ifs_only():
 
 
 def test_skill_text_points_to_the_rule_and_names_the_forge_read():
-    lead = (SKILL / "lead.md").read_text()
-    step9 = lead[lead.index("9. **Accept.**") :][:900]
-    assert "tested" in step9 and f"SKILL.md, {HEADING}" in step9
-    skill = (SKILL / "SKILL.md").read_text()
+    # lead.md step 9's read of main's push run: tests/test_loop_rule_registry.py, r7-after-merge-untested
+    skill = (SKILL / "references" / "check-rules.md").read_text()
     nightly = skill[skill.index("**Nightly.**") :][:1800]
     assert "last green" in nightly and "moved since" in nightly and HEADING in nightly
 
