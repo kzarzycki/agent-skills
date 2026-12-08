@@ -178,7 +178,7 @@ owned_overlays:
   sha256: 5856f3ae8aec742f1499c640aecdd5f1d6af5fa210a7c6ec794de8263a6f733f
   mode: '100644'
 - path: overlays/skills/to-spec/SKILL.md
-  sha256: 050683d8ca34d5fa80411682d3215c460efa266cf6c00a00bcbee08bf2b4cd0b
+  sha256: 4278d36a3b5961b2d293964fbae63efb435cd57d34b4a87f4bfe93bef0415bcc
   mode: '100644'
 - path: overlays/skills/to-spec/agents/openai.yaml
   sha256: 1c5b4d1e3d8e52287ef19cc2742fdbbfae1914ac75d33af3e4c8174f08cc55bb
@@ -685,7 +685,7 @@ output_files:
   sha256: 5856f3ae8aec742f1499c640aecdd5f1d6af5fa210a7c6ec794de8263a6f733f
   mode: '100644'
 - path: skills/to-spec/SKILL.md
-  sha256: 050683d8ca34d5fa80411682d3215c460efa266cf6c00a00bcbee08bf2b4cd0b
+  sha256: 4278d36a3b5961b2d293964fbae63efb435cd57d34b4a87f4bfe93bef0415bcc
   mode: '100644'
 - path: skills/to-spec/agents/openai.yaml
   sha256: 1c5b4d1e3d8e52287ef19cc2742fdbbfae1914ac75d33af3e4c8174f08cc55bb
