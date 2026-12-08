@@ -569,3 +569,25 @@ def test_bsd_process_start_id_fallback_uses_ps_lstart(monkeypatch: pytest.Monkey
         ),
     )
     assert job.process_start_id(12345) == "lstart:Sat Nov 28 22:52:28 2026"
+
+
+def test_the_job_gets_sigterm_at_its_default(tmp_path: Path) -> None:
+    """The guardian shrugs off SIGTERM while the job runs, but the job itself must not inherit that:
+    an ignored signal survives exec, and a job ignoring SIGTERM outlives every terminate (#3867)."""
+    empty_host = tmp_path / "host.md"
+    empty_host.write_text("", encoding="utf-8")
+    seen = tmp_path / "term"
+    script = f"import signal; open({str(seen)!r}, 'w').write(str(signal.getsignal(signal.SIGTERM)))"
+    started = run_job(
+        "start",
+        "--record",
+        str(tmp_path / "job.json"),
+        "--host-md",
+        str(empty_host),
+        "--",
+        sys.executable,
+        "-c",
+        script,
+    )
+    assert started.returncode == 0, started.stderr
+    assert wait_for_file(seen) == str(signal.SIG_DFL)
