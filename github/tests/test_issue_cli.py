@@ -4,6 +4,7 @@ write, and an edit or spec is linted as the issue will stand."""
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -141,14 +142,23 @@ def test_a_deny_list_hit_is_refused_under_dry_run_too(repo, denied, capsys) -> N
     assert "would run" not in capsys.readouterr().out
 
 
-def test_a_deny_list_hit_in_an_edit_reads_the_issue_but_writes_nothing(repo, denied) -> None:
-    assert issue.main(["edit", "7", "--body", "now naming acme-secret"]) == 1
-    assert repo.writes == []
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["edit", "7", "--body", "now naming acme-secret"],
+        ["edit", "7", "--title", "about acme-secret here"],
+        ["edit", "7", "--add-label", "acme-secret"],
+        ["spec", "8", "--body", GOOD_SPEC + "\nacme-secret\n"],
+    ],
+)
+def test_a_deny_list_hit_in_an_edit_or_spec_calls_no_gh_not_even_a_read(repo, denied, argv) -> None:
+    assert issue.main(argv) == 1
+    assert repo.calls == []
 
 
-def test_a_deny_list_hit_in_a_spec_comment_writes_nothing(repo, denied) -> None:
+def test_a_deny_list_hit_in_a_spec_comment_calls_no_gh(repo, denied) -> None:
     assert issue.main(["spec", "8", "--comment", "--body", GOOD_SPEC + "\nacme-secret\n"]) == 1
-    assert repo.writes == []
+    assert repo.calls == []
 
 
 def test_lint_findings_are_a_nudge_and_the_issue_is_still_created(repo, capsys) -> None:
@@ -283,6 +293,20 @@ def test_spec_comment_posts_a_spec_heading_comment(repo, capsys) -> None:
     assert f"body=## Spec\n\n{GOOD_SPEC}" in call
 
 
+def test_a_spec_comment_already_headed_gets_no_second_heading(repo) -> None:
+    headed = f"## Spec\n\n{GOOD_SPEC}"
+    assert issue.main(["spec", "8", "--comment", "--body", headed]) == 0
+    (call,) = repo.writes
+    assert f"body={headed}" in call
+
+
+def test_a_soft_nudge_edit_prints_its_findings_and_still_edits(repo, capsys) -> None:
+    assert issue.main(["edit", "7", "--remove-label", "area:api"]) == 0
+    err = capsys.readouterr().err
+    assert "warning LBL-001" in err and "posting anyway" in err
+    assert len(repo.writes) == 1
+
+
 def test_a_spec_missing_its_sections_is_refused_under_strict(repo, capsys) -> None:
     assert issue.main(["spec", "8", "--body", "## Problem\n\nsomething", "--strict"]) == 1
     assert "error SPEC-001" in capsys.readouterr().err
@@ -330,6 +354,35 @@ def test_a_private_repo_is_not_held_to_hygiene(repo, capsys) -> None:
     assert "HYG-002" not in capsys.readouterr().err
 
 
+def test_a_repo_gh_cannot_read_counts_as_public(repo, monkeypatch, capsys) -> None:
+    def unreadable(*args: str) -> str:
+        if args == ("api", "repos/{owner}/{repo}", "--jq", ".private"):
+            raise subprocess.CalledProcessError(1, ["gh", *args], stderr="HTTP 403")
+        return repo.gh(*args)
+
+    monkeypatch.setattr(issue, "gh", unreadable)
+    assert (
+        issue.main(
+            [
+                "create",
+                *LABELS,
+                "--title",
+                "Lint issues before posting",
+                "--body",
+                "see /home/alice/x",
+            ]
+        )
+        == 0
+    )
+    assert "HYG-002" in capsys.readouterr().err
+
+
+def test_body_file_dash_reads_standard_input(repo, monkeypatch) -> None:
+    monkeypatch.setattr(sys, "stdin", io.StringIO("Agents post issues unchecked."))
+    assert issue.main(["create", "--title", GOOD[1], "--body-file", "-", *LABELS]) == 0
+    assert "body=Agents post issues unchecked." in repo.writes[0]
+
+
 def test_a_body_file_is_read(repo, tmp_path) -> None:
     body = tmp_path / "body.md"
     body.write_text("Agents post issues unchecked.")
@@ -350,7 +403,17 @@ FAKE_GH = """#!/usr/bin/env python3
 import json, os, sys
 with open(os.environ["FAKE_GH_LOG"], "a") as log:
     log.write(json.dumps(sys.argv[1:]) + "\\n")
-print("false" if sys.argv[1:3] == ["api", "repos/{owner}/{repo}"] else "https://github.com/o/r/issues/1")
+args = sys.argv[1:]
+if args[1:3] == ["repos/{owner}/{repo}", "--jq"]:
+    print("false")
+elif args == ["api", "repos/{owner}/{repo}/issues/7"]:
+    labels = [{"name": name} for name in ("kind:enhancement", "area:api", "size:S")]
+    print(json.dumps({"title": "Lint issues before they are posted", "body": "Agents post unchecked.",
+                      "labels": labels, "created_at": "2026-12-01T00:00:00Z"}))
+elif "--paginate" in args:
+    pass
+else:
+    print("https://github.com/o/r/issues/7")
 """
 
 
@@ -392,6 +455,21 @@ def test_the_script_posts_through_gh_and_refuses_a_deny_list_hit_end_to_end(tmp_
     )
     assert posted.returncode == 0, posted.stderr
     assert "warning LBL-001" in posted.stderr
-    assert "https://github.com/o/r/issues/1" in posted.stdout
-    calls = [json.loads(line) for line in log.read_text().splitlines()]
-    assert calls[-1][:4] == ["api", "-X", "POST", "repos/{owner}/{repo}/issues"]
+    assert "https://github.com/o/r/issues/7" in posted.stdout
+
+    def writes() -> list[list[str]]:
+        return [call for call in map(json.loads, log.read_text().splitlines()) if "-X" in call]
+
+    assert writes()[-1][:4] == ["api", "-X", "POST", "repos/{owner}/{repo}/issues"]
+    edited = run("edit", "7", "--title", "Lint every issue before posting")
+    assert edited.returncode == 0, edited.stderr
+    assert writes()[-1][:4] == ["api", "-X", "PATCH", "repos/{owner}/{repo}/issues/7"]
+    specced = run("spec", "7", "--comment", "--body", GOOD_SPEC)
+    assert specced.returncode == 0 and "issue.py:" not in specced.stderr, specced.stderr
+    assert writes()[-1][:4] == ["api", "-X", "POST", "repos/{owner}/{repo}/issues/7/comments"]
+    before = len(writes())
+    strict = run("create", "--title", "short", "--body", "x", "--strict")
+    assert strict.returncode == 1 and "error INT-001" in strict.stderr
+    dry = run("edit", "7", "--title", "Lint every issue before posting", "--dry-run")
+    assert dry.returncode == 0 and "would run: gh api -X PATCH" in dry.stdout
+    assert len(writes()) == before

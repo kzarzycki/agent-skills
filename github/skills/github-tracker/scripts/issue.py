@@ -10,8 +10,8 @@
                                      [--remove-label <l>...] [--stage S] [--strict] [--dry-run]
     uv run scripts/issue.py spec <n> (--body <b> | --body-file <f>) [--comment] [--strict] [--dry-run]
 
-Run in the project's checkout. Before any write it checks every text it would post (title, body, labels, comment)
-against the deny list (gatekeeper's denylist.py, HYG-001): a hit exits 1 with nothing posted, whatever the flags,
+Run in the project's checkout. Before any gh call, a read too, it checks every text it was given to post (title,
+body, labels) against the deny list (gatekeeper's denylist.py, HYG-001): a hit exits 1 with nothing posted, whatever the flags,
 since a public repo keeps an issue's first text in its edit history for good. Then it lints the issue as it will
 stand after the write (gatekeeper's issue_lint.py, with docs/agents/issue-tracker.md's labels and
 docs/agents/gatekeeper.md's issue_lint settings, read as lint-issue reads them): an edit or spec reads the issue's
@@ -101,12 +101,11 @@ def spec_comment(text: str) -> str:
     return text if issue_lint.first_line(text) == SPEC_HEADING else f"{SPEC_HEADING}\n\n{text}"
 
 
-Plan = tuple[dict[str, Any], list[list[str]], list[str]]
+Plan = tuple[dict[str, Any], list[list[str]]]
 
 
-def plan(args: argparse.Namespace) -> Plan:
-    """The issue as it will stand, the gh writes that make it so, and every text they post."""
-    body = body_of(args)
+def plan(args: argparse.Namespace, body: str | None) -> Plan:
+    """The issue as it will stand, and the gh writes that make it so."""
     if args.command == "create":
         labels = sorted(set(args.label or []))
         item = {
@@ -127,7 +126,7 @@ def plan(args: argparse.Namespace) -> Plan:
             f"body={body or ''}",
         ]
         call += [arg for label in labels for arg in ("-f", f"labels[]={label}")]
-        return item, [[*call, "--jq", ".html_url"]], [args.title, body or "", *labels]
+        return item, [[*call, "--jq", ".html_url"]]
     item = current(args.number)
     path = f"{REPO}/issues/{args.number}"
     if args.command == "spec":
@@ -144,24 +143,20 @@ def plan(args: argparse.Namespace) -> Plan:
                 "--jq",
                 ".html_url",
             ]
-            return item, [call], [posted]
+            return item, [call]
         item["body"] = body or ""
         return (
             item,
             [["api", "-X", "PATCH", path, "-f", f"body={item['body']}", "--jq", ".html_url"]],
-            [item["body"]],
         )
     fields: list[str] = []
-    texts: list[str] = []
     calls: list[list[str]] = []
     if args.title is not None:
         item["title"] = args.title
         fields += ["-f", f"title={args.title}"]
-        texts.append(args.title)
     if body is not None:
         item["body"] = body
         fields += ["-f", f"body={body}"]
-        texts.append(body)
     if fields:
         calls.append(["api", "-X", "PATCH", path, *fields, "--jq", ".html_url"])
     added = sorted({label for label in args.add_label or [] if label not in item["labels"]})
@@ -169,13 +164,12 @@ def plan(args: argparse.Namespace) -> Plan:
     if added:
         pairs = [arg for label in added for arg in ("-f", f"labels[]={label}")]
         calls.append(["api", "-X", "POST", f"{path}/labels", *pairs, "--silent"])
-        texts += added
     calls += [
         ["api", "-X", "DELETE", f"{path}/labels/{quote(label, safe='')}", "--silent"]
         for label in removed
     ]
     item["labels"] = sorted((set(item["labels"]) | set(added)) - set(removed))
-    return item, calls, texts
+    return item, calls
 
 
 def linted(args: argparse.Namespace, item: dict[str, Any]) -> issue_lint.Result:
@@ -202,16 +196,21 @@ def linted(args: argparse.Namespace, item: dict[str, Any]) -> issue_lint.Result:
 
 
 def run(args: argparse.Namespace) -> int:
-    item, calls, texts = plan(args)
-    if not calls:
-        print("issue.py: nothing to change", file=sys.stderr)
-        return 0
+    body = body_of(args)
+    # every text this run can post comes from its arguments, so the deny list runs before any gh call, a read too
+    given = [getattr(args, "title", None), body, *(getattr(args, "label", None) or [])]
+    given += getattr(args, "add_label", None) or []
     try:
-        for text in texts:
-            denylist.check(text)
+        for text in given:
+            if text is not None:
+                denylist.check(text)
     except denylist.Denied as exc:
         print(f"issue.py: HYG-001 {exc}", file=sys.stderr)
         return 1
+    item, calls = plan(args, body)
+    if not calls:
+        print("issue.py: nothing to change", file=sys.stderr)
+        return 0
     result = linted(args, item)
     for line in issue_lint.report_lines(result):
         print(f"issue.py: {line}", file=sys.stderr)
