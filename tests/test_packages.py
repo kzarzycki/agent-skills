@@ -141,14 +141,21 @@ def test_the_marketplace_lists_the_package(name: str) -> None:
 
 
 @pytest.mark.parametrize("name", PACKAGES)
-def test_every_scripts_folder_with_python_has_a_pycache_file(name: str) -> None:
-    """Without the file an importer writes bytecode there, which an installed skill's lock counts (#428)."""
+def test_every_scripts_folder_with_python_ignores_its_bytecode(name: str) -> None:
+    """An importer writes bytecode into an installed skill's `scripts/`; its `.gitignore` keeps that out of the
+    consumer's git (#428, #3786). No skill ships a `__pycache__` of its own, which apm 0.39 would drop anyway."""
     package = REPOSITORY / name
     folders = {path.parent for path in package.glob("skills/**/*.py")}
     assert (
-        sorted(str(f.relative_to(package)) for f in folders if not (f / "__pycache__").is_file())
+        sorted(
+            str(f.relative_to(package))
+            for f in folders
+            if not (f / ".gitignore").is_file()
+            or (f / ".gitignore").read_text() != "__pycache__/\n"
+        )
         == []
     )
+    assert [p for p in package.glob("skills/**/__pycache__") if p.is_file()] == []
 
 
 def resolver(path: Path) -> str:

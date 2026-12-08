@@ -168,8 +168,7 @@ def test_a_run_writes_no_bytecode_beside_mutate_py(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """mutate.py imports the gatekeeper skill's approvals.py, found as a sibling skill folder; scripts folders
-    without the `__pycache__` file that stops Python writing there, as a fresh copy may be, still get no bytecode from
-    these tests (#1022)."""
+    still get no bytecode from these tests (#1022), so a test run leaves the checkout's own skills clean."""
     skills = tmp_path / "skills"
     gatekeeper = Path(__file__).resolve().parents[2] / "gatekeeper" / "skills" / "gatekeeper"
     shutil.copytree(gatekeeper, skills / "gatekeeper", ignore=shutil.ignore_patterns("__pycache__"))

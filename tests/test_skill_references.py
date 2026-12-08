@@ -14,8 +14,8 @@ SKILLS = sorted(
 )
 # Harness metadata, attribution and the skill's own tests are not read by the model.
 UNREAD_DIRECTORIES = {"agents", "test", "tests"}
-# A `__pycache__` file only stops Python writing bytecode into an installed skill (#428).
-UNREAD_NAMES = {"CREDITS.md", "LICENSE", "LICENSE.md", "LICENSE.txt", "__pycache__"}
+# A `scripts/.gitignore` only keeps the bytecode an import writes out of a consumer's git (#428, #3786).
+UNREAD_NAMES = {"CREDITS.md", "LICENSE", "LICENSE.md", "LICENSE.txt", ".gitignore"}
 
 
 # A name counts only as a whole path token: `data.md` is not named by `metadata.md`,
