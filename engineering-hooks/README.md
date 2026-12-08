@@ -16,6 +16,42 @@ native plugin, which would skip `.claude/settings.json`, where these hooks belon
 
 The hook scripts run on the consumer's own `python3` (macOS ships 3.9).
 
+## As a git `pre-push` hook
+
+`push_merge_guard.py` and `hold_guard.py` also run as git's own `pre-push` hook, for an agent with no Claude Bash
+hook (Codex, a plain shell). Pass `--git-pre-push`: the script reads git's ref rows on stdin
+(`<local ref> <local oid> <remote ref> <remote oid>`), skips a deletion (all-zero local oid) and empty input, runs
+the same check as the PreToolUse mode (the `LOOP_MERGE_MAIN=<reason>` bypass and the skip outside a loop repo,
+one without `docs/agents/loop.md`, included), prints the refusal on stderr and exits 1 to stop the push. Anything it
+can't read, and an offline run (`gh` missing or unreachable), exits 0. It clears git's repository-local variables
+first, so it works in a linked worktree.
+
+```yaml
+# .pre-commit-config.yaml
+repos:
+  - repo: local
+    hooks:
+      - id: push-merge-guard
+        name: push_merge_guard
+        entry: python3 engineering-hooks/hooks/push_merge_guard.py --git-pre-push
+        language: system
+        stages: [pre-push]
+        pass_filenames: false
+        always_run: true
+      - id: hold-guard
+        name: hold_guard
+        entry: python3 engineering-hooks/hooks/hold_guard.py --git-pre-push
+        language: system
+        stages: [pre-push]
+        pass_filenames: false
+        always_run: true
+```
+
+Install it with `pre-commit install --hook-type pre-push`. Where a pre-commit release does not hand the ref rows to
+the hook's stdin, the guard sees no rows and allows; a plain `.git/hooks/pre-push` that runs
+`exec python3 engineering-hooks/hooks/push_merge_guard.py --git-pre-push` gets them from git directly. The Claude PreToolUse mode (JSON on stdin, exit 2) is
+unchanged.
+
 ## A missing script does not block Bash
 
 Each command in `hooks/hooks-claude.json` checks that its script exists and, when it does not, exits 0; when it

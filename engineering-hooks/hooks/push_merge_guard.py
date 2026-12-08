@@ -126,10 +126,10 @@ def _is_ancestor(cwd: Path, ancestor: str, descendant: str) -> bool:
     return git(cwd, "merge-base", "--is-ancestor", ancestor, descendant).returncode == 0
 
 
-def clean_base_merge(cwd: Path) -> bool:
-    """Whether HEAD is a bare clean merge of the base into the branch (no text conflict and no
-    semantic-conflict edits beyond the mechanical merge tree)."""
-    parents = git(cwd, "rev-list", "--parents", "-n", "1", "HEAD").stdout.split()[1:]
+def clean_base_merge(cwd: Path, rev: str = "HEAD") -> bool:
+    """Whether ``rev`` (HEAD by default) is a bare clean merge of the base into the branch (no text conflict
+    and no semantic-conflict edits beyond the mechanical merge tree)."""
+    parents = git(cwd, "rev-list", "--parents", "-n", "1", rev).stdout.split()[1:]
     if len(parents) != 2 or (base := base_ref(cwd)) is None:
         return False
     first, second = parents
@@ -138,7 +138,7 @@ def clean_base_merge(cwd: Path) -> bool:
     merged = git(cwd, "merge-tree", "--write-tree", first, second)
     if merged.returncode != 0 or not merged.stdout.split():
         return False
-    head_tree = git(cwd, "rev-parse", "HEAD^{tree}")
+    head_tree = git(cwd, "rev-parse", f"{rev}^{{tree}}")
     if head_tree.returncode != 0 or not head_tree.stdout.strip():
         return False
     return head_tree.stdout.strip() == merged.stdout.split()[0]
@@ -435,7 +435,60 @@ def verdict(payload: dict) -> tuple[int, str]:
     return (2, reason) if reason else (0, "")
 
 
+ZERO_OID = "0" * 40
+
+
+def pushed_refs(text: str) -> list[tuple[str, str, str]]:
+    """``(local ref, local oid, remote ref)`` for each row git's ``pre-push`` hook feeds on stdin
+    (``<local ref> <local oid> <remote ref> <remote oid>``), skipping deletions (an all-zero local oid) and
+    anything malformed."""
+    rows = []
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) == 4 and set(parts[1]) != {"0"}:
+            rows.append((parts[0], parts[1], parts[2]))
+    return rows
+
+
+def clear_git_env() -> None:
+    """Drop the repository-local variables git exports to a hook (``GIT_DIR``, ``GIT_INDEX_FILE``, ...), so
+    a linked worktree's hook run neither corrupts nor misreads the main checkout."""
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "--local-env-vars"],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            check=False,
+        )
+        names = out.stdout.split() if out.returncode == 0 else []
+    except (OSError, subprocess.TimeoutExpired):
+        names = []
+    for name in names or ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"):
+        os.environ.pop(name, None)
+
+
+def git_pre_push(text: str, cwd: Path) -> str:
+    """Refusal message for git's ``pre-push`` hook (``--git-pre-push``) when a pushed branch tip is a clean merge of
+    the base, by the same check as the PreToolUse mode; "" when allowed."""
+    if os.environ.get(BYPASS, "").strip() or loop_repo(cwd) is None:
+        return ""
+    for _local_ref, oid, remote_ref in pushed_refs(text):
+        if remote_ref.startswith("refs/heads/") and clean_base_merge(cwd, oid):
+            return REFUSAL
+    return ""
+
+
 def main() -> int:
+    if "--git-pre-push" in sys.argv[1:]:
+        try:
+            clear_git_env()
+            line = git_pre_push(sys.stdin.read(), Path.cwd())
+        except Exception:  # noqa: BLE001  (a bug or an unreadable input must never block a push)
+            return 0
+        if line:
+            print(line, file=sys.stderr)
+        return 1 if line else 0
     try:
         payload = json.load(sys.stdin)
         code, line = verdict(payload) if isinstance(payload, dict) else (0, "")
