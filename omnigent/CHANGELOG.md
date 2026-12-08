@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.15 - 2026-12-08
+
+- A failing run of the `match_hosts` launcher test now shows the gatekeeper's stderr, so an intermittent exit 2 says why (#3887).
+
 ## 0.37.14 - 2026-12-08
 
 - No changes in this package; bumped in lockstep.

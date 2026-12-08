@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.15 - 2026-12-08
+
+- A spec can reuse an acceptance check another issue owns through a symlink in its own `acceptance/<issue>/` folder, now documented in check-rules.md and covered by a test (#3836).
+
 ## 0.37.14 - 2026-12-08
 
 - No changes in this package; bumped in lockstep.
