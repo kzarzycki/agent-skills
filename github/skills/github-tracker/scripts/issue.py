@@ -223,12 +223,12 @@ def run(args: argparse.Namespace) -> int:
         )
     elif result.violations and not args.dry_run:
         print("issue.py: posting anyway; fix the lines above, or --strict refuses", file=sys.stderr)
+    if refused:
+        return 1
     if args.dry_run:
         for call in calls:
             print("would run: " + shlex.join(["gh", *call]))
-        return 1 if refused else 0
-    if refused:
-        return 1
+        return 0
     for call in calls:
         if out := gh(*call).strip():
             print(out)

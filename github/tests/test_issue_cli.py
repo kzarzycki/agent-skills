@@ -192,9 +192,10 @@ def test_dry_run_prints_the_call_and_writes_nothing(repo, capsys) -> None:
     assert repo.writes == []
 
 
-def test_dry_run_with_strict_exits_1_on_a_lint_error(repo) -> None:
+def test_dry_run_with_strict_exits_1_on_a_lint_error_and_prints_no_call(repo, capsys) -> None:
     assert issue.main(["create", "--title", "short", "--body", "x", "--strict", "--dry-run"]) == 1
     assert repo.writes == []
+    assert "would run" not in capsys.readouterr().out
 
 
 def test_creating_with_approved_spec_is_flagged_lbl_003(repo, capsys) -> None:
