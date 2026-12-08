@@ -7,7 +7,11 @@ metadata:
 
 # Engineering loop
 
-A project turns the loop on with one line in its `AGENTS.md`. From then on every change that lands as a PR runs it, from the owner's request to the merge (tooling, agent configuration and files under `~/` too, through the repo that owns them). Each step prevents a failure and leaves proof on GitHub that `approvals.py` checks. Size changes who builds and how long the spec is, never which steps run: a step is skipped only when the owner asks, and the PR body says so (opting out: references/approvals-and-merge.md, Opting out with required: false).
+A project turns the loop on with one line at the top of its `AGENTS.md`:
+
+> Before any change, read `CLAUDE.local.md` and `AGENTS.local.md` if they exist; unless one says `Engineering loop: off`, load the `engineering-loop` skill.
+
+From then on every change that lands as a PR runs it, from the owner's request to the merge (tooling, agent configuration and files under `~/` too, through the repo that owns them). Each step prevents a failure and leaves proof on GitHub that `approvals.py` checks. Size changes who builds and how long the spec is, never which steps run: a step is skipped only when the owner asks, and the PR body says so (opting out: references/approvals-and-merge.md, Opting out with required: false).
 
 | Step | Prevents |
 |---|---|

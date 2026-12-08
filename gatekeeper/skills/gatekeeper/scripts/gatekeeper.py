@@ -16453,7 +16453,7 @@ def publish(
 ) -> None:
     """Publish a pass this clone holds. Without `proof`: push it to origin as its record branch (push_record), the one
     route by which another clone reuses it (published), then show it as the `gate` status on `head` (shown); each
-    refusal is said, and a refused push leaves the pass in this clone only. With `proof`, loop.md's `head_proof`: post
+    refusal is said, and a refused push leaves the pass in this clone only and ends in Refused (exit 1, #3783), unless KEEP. With `proof`, loop.md's `head_proof`: post
     it as the commit status of the proof's `status`, the description naming the values of its `env` (proof_line),
     which `land` reads (proved), unless one already does. Without `show` (a run of named steps, `--step`), the record
     branches are pushed and no `gate` status written."""
@@ -16471,6 +16471,7 @@ def publish(
         return
     # with `gate_steps`, each step's record is pushed by itself; one already in origin, read back from it
     # (record_ref), is left as it is, since pushing it again only fails and would say origin lacks it
+    unpushed: list[str] = []
     for one in record.get("steps", [record]):
         if KEEP.get():
             ref = RECORD_BRANCH.format(record_name(one["tree"], one["command"]))
@@ -16491,8 +16492,15 @@ def publish(
                     f"the rerun's record was not pushed to origin, so no gate reads it: {why}"
                 ) from None
             print(f"not pushed to origin, so only this clone reuses it: {why}")
+            unpushed.append(why)
         else:
             print(f"published in origin as the record branch {ref}")
+    # the record stays in this clone, but no other clone or gate can read it: that is a failed run (#3783); the explicit
+    # local-only route is KEEP (`--rerun --no-push`), which never pushes
+    if unpushed:
+        raise Refused(
+            f"the record was not pushed to origin, so only this clone reuses it and no other gate reads it: {unpushed[0]}"
+        )
     # a job that can't write keeps the record, and a run of named steps is no pass of the gate: neither writes a status
     if KEEP.get() or not show:
         return

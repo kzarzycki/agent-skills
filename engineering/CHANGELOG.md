@@ -5,6 +5,30 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.6 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.5 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.4 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.3 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.2 - 2026-12-08
+
+- engineering: the package's maintainer notes are `engineering/AGENTS.md`, not `engineering/CLAUDE.md`, so APM's compile no longer imports them into a consumer's `CLAUDE.md`; a re-compile against this release drops the import (#3747)
+
+## 0.37.1 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.0 - 2026-12-08
 
 - No changes in this package; bumped in lockstep.

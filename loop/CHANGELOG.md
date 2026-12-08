@@ -5,6 +5,30 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.6 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.5 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.4 - 2026-12-08
+
+- The loop line makes reading `CLAUDE.local.md` and `AGENTS.local.md` a step, so the `Engineering loop: off` opt-out works in Codex and agy too, not only in Claude Code (#3791).
+
+## 0.37.3 - 2026-12-08
+
+- `loop.py stamp` refuses a signature with a `?` part, naming `--signature` and the brief's `AGENT_SIGNATURE=` line, instead of stamping `Verifier: ?/?/?` the gate rejects (#3784)
+
+## 0.37.2 - 2026-12-08
+
+- loop: the package's maintainer notes are `loop/AGENTS.md`, not `loop/CLAUDE.md`, so APM's compile no longer imports them into a consumer's `CLAUDE.md`; a re-compile against this release drops the import (#3747)
+
+## 0.37.1 - 2026-12-08
+
+- `engineering-loop`'s SKILL.md quotes the line a project puts at the top of its `AGENTS.md` to turn the loop on, and names `CLAUDE.local.md` and `AGENTS.local.md` as the files for `Engineering loop: off`; this repo's `AGENTS.md` starts with that line, and `tests/test_loop_line.py` keeps the two equal (#3746).
+
 ## 0.37.0 - 2026-12-08
 
 - engineering-loop: the Cloud worker reference (`references/cloud-worker.md`) no longer says a start with no `env` falls back to the account's `Default` environment: a `start` refuses a checkout that pins none, and `launch-dir` pins the environment named after the repository, never `Default` (#3751).

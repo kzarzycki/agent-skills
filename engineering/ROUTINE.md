@@ -2,7 +2,7 @@
 
 Unattended, on a schedule: bring upstream `mattpocock/skills` changes into the
 tuned package, release them as `engineering-vX.Y.Z`, and land everything without
-a human. The tuning contract is in [CLAUDE.md](CLAUDE.md); read it first.
+a human. The tuning contract is in [AGENTS.md](AGENTS.md); read it first.
 
 Setup: `git fetch origin --tags`, then `uv sync --frozen`. The tools in `mise.toml`
 must be on `PATH` at their pinned versions; run `mise install` only for those missing
@@ -81,7 +81,7 @@ separate session) gets:
   `engineering/provenance.yml` on main and on the branch, and `source_path` from its
   `source_mappings`;
 - `git diff origin/main...HEAD -- engineering/`;
-- CLAUDE.md.
+- `engineering/AGENTS.md`.
 
 It checks each delta: its intent is carried, or the decline is sound. No load-bearing
 rule is lost from any changed skill, and the ledger rows match. It answers PASS or

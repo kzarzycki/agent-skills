@@ -5,6 +5,30 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.6 - 2026-12-08
+
+- A `claude-cloud` child started with no `--permission-mode` takes its starter's mode: `bypassPermissions` stays, any other named mode gives `auto`, none named sends none. A lead in bypass no longer starts a cloud child that stops on a permission prompt (#3812).
+
+## 0.37.5 - 2026-12-08
+
+- `supervise --registry --console` raises one `start-failure` alarm to the chief of staff when two or more sessions on one host fail to start (`native_terminal_start_failed` or `native_terminal_ensure_failed`) within 15 minutes, naming the host, the sessions and the newest error line; an outage alarms once, and a new burst after a quiet window alarms again (#3805).
+
+## 0.37.4 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.3 - 2026-12-08
+
+- `omnigent_agent.py signature`: an agy (`antigravity-native`) session, whose Omnigent record holds `model` but no `llm_model` or `model_options`, now signs `agy/<model>/<effort>` instead of `?/?/?` (#3784)
+
+## 0.37.2 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.1 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.0 - 2026-12-08
 
 - omnigent-agents: a `claude-cloud` start from a checkout that pins no environment (its own `.claude/settings.local.json`, its main checkout's, the loop.md `Cloud worker:` line's `env`, or `--cloud-env`) now refuses before any session exists or its head moves, naming `--workspace <launch dir>`, `launch-dir` and a pin written by hand, instead of landing in the account's `Default` environment; no environment lookup (`launch-dir`, `claude_cloud.py start`) falls back to `Default` any more (#3751).
