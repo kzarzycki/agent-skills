@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.0 - 2026-12-08
+
+- engineering-loop: the Cloud worker reference (`references/cloud-worker.md`) no longer says a start with no `env` falls back to the account's `Default` environment: a `start` refuses a checkout that pins none, and `launch-dir` pins the environment named after the repository, never `Default` (#3751).
+
 ## 0.36.70 - 2026-12-08
 
 - `engineering-loop`: detail moved from SKILL.md and lead.md into `references/` (adopting, check-rules, incubating, approvals-and-merge, cloud-worker, long-runs, verifier-routes), so a role loads it only when it needs it; each pointer says when to read its file, and lead.md keeps its Cloud lead section, since a cloud lead's brief inlines only lead.md. New tests check that every "<file>, <Section>" citation of the skill resolves, across the skills' scripts, `docs/agents` and the CI workflows, and cap the files' sizes. Stale statements now match the code (the cap adds no `risk:high`, `verifier.same_family` is a hard gate, a clean catch-up carries the verdict and the go, among others), and the skill declares `metadata.requires: "gh>=2.99.0 uv"`.
