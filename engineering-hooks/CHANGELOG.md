@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.9 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.8 - 2026-12-08
 
 - `push_merge_guard.py` and `hold_guard.py` take `--git-pre-push`: git's `pre-push` hook runs the same checks for an agent with no Claude Bash hook, in a checkout or a linked worktree (#3849).
