@@ -8,13 +8,24 @@ import test_omnigent_agent as base
 from test_omnigent_agent import no_model, no_sleep  # noqa: F401
 from test_omnigent_queue_rejects import GitHub, acts, fleet, omnigent_agent, run
 
+LOOP_LOGIN = "loop-bot"  # the account the faked gatekeeper says runs the loop
+
+
+def loop_account(monkeypatch: pytest.MonkeyPatch, login: str | None = LOOP_LOGIN) -> object:
+    """The real gatekeeper module, as the supervisor loads it, with ``viewer`` (the account running the loop) faked,
+    so its `check build` rule (``others``) runs unchanged (#3824)."""
+    gk = omnigent_agent.gatekeeper_module("the test")
+    monkeypatch.setattr(gk, "viewer", lambda: login)
+    return gk
+
 
 class RepoGitHub(GitHub):
-    """``GitHub`` that also serves repo o/r's open issues and open PRs."""
+    """``GitHub`` that also serves repo o/r's open issues and open PRs, with the loop running as ``LOOP_LOGIN``."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         super().__init__(monkeypatch)
         self.issues: list[dict] = []
+        loop_account(monkeypatch)
 
     def gh(self, *args: str, timeout: float = 0) -> str:
         path = next((a for a in args if a.startswith("repos/")), "")
@@ -25,11 +36,20 @@ class RepoGitHub(GitHub):
         return super().gh(*args, timeout=timeout)
 
 
-def _issue(number: int, title: str = "Spec", labels: tuple[str, ...] = ()) -> dict:
+def _issue(
+    number: int,
+    title: str = "Spec",
+    labels: tuple[str, ...] = (),
+    author: str = LOOP_LOGIN,
+    assignees: tuple[str, ...] = (),
+) -> dict:
+    """An open issue's REST row: opened by the loop's account and unassigned unless told otherwise."""
     return {
         "number": number,
         "title": title,
         "labels": [{"name": name} for name in labels],
+        "user": {"login": author},
+        "assignees": [{"login": login} for login in assignees],
     }
 
 
