@@ -6702,12 +6702,20 @@ def running_signature(
     local = harness_signature(env, home)
     rows = (session or {}).get("model_options") or []
     listed = {i for r in rows if isinstance(r, dict) for i in (r.get("id"), r.get("model")) if i}
-    if (model := (session or {}).get("llm_model")) not in listed:
-        return local
+    model = (session or {}).get("llm_model")
+    if model not in listed:
+        # an agy (`antigravity-native`) record has no llm_model or model_options, only `model` (#3784)
+        model = (session or {}).get("model")
+        if not (
+            isinstance(model, str) and model and not rows and not (session or {}).get("llm_model")
+        ):
+            return local
     env, home = os.environ if env is None else env, home or Path.home()
     effort = session.get("reasoning_effort") or None
     agent_name = str(session.get("agent_name") or session.get("agent_id") or "")
     sig = signature(str(session.get("harness") or ""), model, effort, (env, home), agent_name)
+    if sig.startswith("?/"):  # no family named: the harness files decide
+        return local
     return sig if not sig.endswith("/?") else sig.rsplit("/", 1)[0] + "/" + local.rsplit("/", 1)[1]
 
 

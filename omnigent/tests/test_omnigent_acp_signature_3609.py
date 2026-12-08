@@ -185,3 +185,10 @@ def test_start_agy_cloud_verifier_missing_effort_hints_model_id(
             0,
             model="gemini-4-plain",
         )
+
+
+def test_running_signature_reads_an_agy_record_with_only_model_3784(tmp_path: Path) -> None:
+    agy_session = {"harness": "antigravity-native", "model": "gemini-4-neon-medium"}
+    sig = omnigent_agent.running_signature({}, tmp_path, agy_session)
+    assert sig == "agy/gemini-4-neon-medium/med"
+    assert "?" not in sig
