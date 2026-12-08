@@ -250,6 +250,23 @@ def test_a_rerun_runs_again_whatever_is_recorded_and_records_apart(
     assert len(repo["ran"]()) == 3
 
 
+def test_a_rerun_with_no_push_succeeds_where_a_push_would_fail(
+    repo: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#3783: the explicit local-only route never pushes, so an origin that refuses every push is no failure."""
+
+    def refused(_record: dict[str, Any]) -> str:
+        raise AssertionError("--no-push must not push")
+
+    monkeypatch.delenv(approvals.RERUN_VAR, raising=False)
+    monkeypatch.setattr(approvals, "push_record", refused)
+    repo["loop"]("# Loop\n\nAffected tests: SELECTOR\n")
+    assert approvals.main(["local-ci", "--record", "--rerun", "--no-push"]) == 0
+    assert approvals.KEPT in capsys.readouterr().out
+
+
 def test_a_rerun_whose_record_cannot_reach_origin_fails(
     repo: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,

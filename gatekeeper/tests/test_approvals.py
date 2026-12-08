@@ -6923,7 +6923,7 @@ def test_without_github_or_origin_the_pass_is_recorded_here_and_says_what_was_no
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """A refused status is said and is no error, since the record branch is the pass; a refused push leaves the pass
-    in this clone, which still reuses it."""
+    in this clone, which still reuses it, and exits 1, since no other gate reads it (#3783)."""
 
     def offline(*_args: Any) -> Any:
         raise subprocess.CalledProcessError(1, "gh", stderr="error connecting to api.github.com")
@@ -6945,11 +6945,13 @@ def test_without_github_or_origin_the_pass_is_recorded_here_and_says_what_was_no
         )
 
     monkeypatch.setattr(approvals, "push_record", no_origin)
-    assert approvals.main(["local-ci", "--record"]) == 0
+    assert approvals.main(["local-ci", "--record"]) == 1
+    out = capsys.readouterr().out
     assert (
         "not pushed to origin, so only this clone reuses it: could not read from remote repository"
-        in capsys.readouterr().out
+        in out
     )
+    assert "the record was not pushed to origin" in out
     assert record_at().exists()
     assert approvals.reusable(HEAD)["head"] == HEAD
 
@@ -6962,6 +6964,10 @@ def gate_faked(
     gives up after 60 s, so a red test leaves no process looping), prints, counts its runs, exits."""
     repo = tmp_path / "repo"
     head = committed(repo)
+    # an origin to push the record to: with none the push fails and the run exits 1 (#3783)
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", str(origin)], check=True)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     fake = bin_dir / "mise"
@@ -9864,6 +9870,10 @@ def gate_sees(tmp_path: Path, launcher: list[str], env: dict[str, str]) -> dict[
             check=True,
             capture_output=True,
         )
+    # a record is pushed there; with no origin the run exits 1 (#3783)
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", str(origin)], check=True)
     script = SCRIPTS / "approvals.py"
     run = subprocess.run(
         [*launcher, str(script), "local-ci", "--record"],
