@@ -187,9 +187,9 @@ def _command(
             prompt,
         ]
     if agent == "agy":
-        # agy keeps the user's HOME for its login (AgentHarness.create), so it runs confined instead: plan mode makes
-        # no edit and runs no workflow, and the sandbox keeps its commands off the host. On agy 1.5.26 this mode
-        # reads the fixture's skill file and answers with no prompt.
+        # agy keeps the user's HOME for its login (AgentHarness.create), so the sandbox keeps its commands off the
+        # host. Auto mode, not plan: on agy 1.5.26 plan mode denied the probe's first `ls` and ended the turn before
+        # it read the local files, while auto mode works in the fixture with no prompt.
         return [
             "agy",
             "-p",
@@ -197,7 +197,7 @@ def _command(
             "--output-format",
             "stream-json",
             "--mode",
-            "plan",
+            "auto",
             "--sandbox",
         ]
     return [

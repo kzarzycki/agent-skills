@@ -233,7 +233,7 @@ def test_agy_command_is_headless_and_confined(tmp_path: Path) -> None:
 
     assert command[:3] == ["agy", "-p", "fixture prompt"]
     assert command[command.index("--output-format") + 1] == "stream-json"
-    assert command[command.index("--mode") + 1] == "plan"
+    assert command[command.index("--mode") + 1] == "auto"
     assert "--sandbox" in command
     assert "--dangerously-skip-permissions" not in command
 
