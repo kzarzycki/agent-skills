@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.22 - 2026-12-08
+
+- omnigent-agents: `--notify` with `$LOOP_NOTIFY` unset tells the session the command runs in (`OMNIGENT_SESSION_ID`, or `OMNIGENT_TERMINAL_LAUNCH_SESSION_ID` in a Claude pane) instead of doing nothing, so the detached-run recipe in the verifier role really wakes a verifier when its run ends; outside a session nothing is sent (#3872).
+- `supervise` reads a session's own reminder (a user message opening `[Reminder set for <date> <time> UTC]`) as an agent's post, never the owner's, so a lead woken by its reminder is not taken for one the owner drives and its DONE reaches the manager. A DONE the owner drives also reaches the `--notify` session when that session's own last turn waits on the lead (#3883).
+
 ## 0.37.21 - 2026-12-08
 
 - No changes in this package; bumped in lockstep.
