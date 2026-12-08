@@ -327,6 +327,14 @@ COLD_START_SECONDS = 20.0  # how long ``start`` waits for a first turn to time (
 LOOP_FILE = Path("docs") / "agents" / "loop.md"
 COMPACT_ENV = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"  # outranks Claude Code's --autocompact flag
 AGENTS = {"claude": "claude-native-ui", "codex": "codex-native-ui"}
+
+
+def alias(name: str) -> str:
+    """An alias in any case as its AGENTS key, since the role files write `Codex` in prose (#3837); any other
+    name exactly as given, since a registered agent's name is case-sensitive."""
+    return name.lower() if name.lower() in AGENTS else name
+
+
 # an agent record and config field that names or dates one agent, not what it does
 IDENTITY = ("id", "version", "created_at", "updated_at", "object")
 CONFIG = Path.home() / ".omnigent" / "config.yaml"
@@ -2527,13 +2535,15 @@ class Omnigent:
         that differ are refused, listing their ids, rather than picked by order, and so is a
         server agent sharing its name with a user agent, since only a user agent has a config
         (the server's answers 404)."""
-        alias = name in AGENTS
+        name = alias(name)
+        aliased = name in AGENTS
         name = AGENTS.get(name, name)
         named: dict[str, dict] = {}
+        seen: set[str] = set()
         on_server: set[str] = set()
         for path in ("/v1/agents", "/v1/agents?scope=user"):
             if path.endswith("scope=user"):
-                if named and alias:
+                if named and aliased:
                     break
                 on_server = set(named)
             after = ""
@@ -2544,6 +2554,7 @@ class Omnigent:
                 for a in agents:
                     if a.get("id") == name:
                         return a
+                    seen.add(str(a.get("name")))
                     if a.get("name") == name:
                         named[str(a.get("id"))] = a
                 last = page.get("last_id") if isinstance(page, dict) else None
@@ -2551,7 +2562,8 @@ class Omnigent:
                     break
                 after = str(last)
         if not named:
-            raise Fail(f"agent {name} not registered")
+            known = ", ".join([*AGENTS, *sorted(seen - set(AGENTS.values()))])
+            raise Fail(f"agent {name} not registered; known: {known}")
         if len(named) > 1 and on_server:
             raise Fail(f"agents {', '.join(named)} are all called {name}: give the agent's id")
         if len(named) > 1:
@@ -6889,6 +6901,7 @@ def start(
     when it is abandoned: the caller's registry line is there the whole time the brief is confirmed, which can
     outlast the supervisor's ``ADOPT_GRACE_SECONDS`` (#2319). A Claude session denies instead of prompting unless
     ``direct``, a lead the owner drives in person (``Omnigent.create``)."""
+    agent = alias(agent)
     harness = agent if agent in AGENTS else og.harness(agent)
     agy = harness == AGY_HARNESS
     cloud = harness in CLOUD_HARNESSES
@@ -17433,6 +17446,8 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 " session's line to (default: $OMNIGENT_SUPERVISE_REGISTRY)",
             )
     args = ap.parse_args(argv)
+    if isinstance(getattr(args, "agent", None), str):
+        args.agent = alias(args.agent)  # once, so every comparison below sees the AGENTS key
     if stale := pack_behind(__file__):
         print(stale, file=sys.stderr)  # only a warning: the refusal setting is approvals.py's
     if getattr(args, "notify", False) and args.cmd in ("run", "send", "wait"):
