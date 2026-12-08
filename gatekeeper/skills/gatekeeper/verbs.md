@@ -560,7 +560,7 @@ base's policy (policy.md), the labels checked against issue-tracker.md's as `lin
 the default, runs nothing. `warn` prints each finding on stderr, `#<n>: issue_lint <severity> <rule>: <message>`, and
 changes no exit code. `enforce` makes each error a refusal on stdout in the same words, then one line naming
 `lint-issue <n>` to recheck: `approve spec` exits 1 posting nothing and adding no label, `check build` exits 1 among
-its other refusals and claims nothing; a warning still goes to stderr. An issue created before `issue_lint.since` gets
+its other refusals and claims nothing; a warning still goes to stderr. An issue created before `issue_lint.since` (both read as instants in UTC, an offset honoured) gets
 one stderr line, `#<n>: issue_lint grandfathers it: …`, and passes; one with no creation date is linted. An exempt
 issue (`wayfinder:*`, `exempt_kinds`, `exempt_labels`) passes silently, and an epic is held to its own profile. An
 approval adopted from the owner's label at `check build` and an `approve spec --withdraw` lint nothing: the first was

@@ -3067,6 +3067,33 @@ def lint_issue(args: argparse.Namespace) -> int:
     return 1 if result.errors or (args.strict and result.warnings) else 0
 
 
+# a basic ISO 8601 date, `20261201`, which datetime.fromisoformat reads only from Python 3.11
+BASIC_DATE = re.compile(r"(\d{4})(\d{2})(\d{2})")
+
+
+def parse_iso_utc(value: Any) -> datetime | None:
+    """An ISO 8601 date or date-time as an instant in UTC: a trailing `Z` or an offset (`+02:00`) honoured, a space or
+    `T` between date and time, a date alone (`2026-12-01`, `20261201`) its midnight UTC, a time with no offset read as
+    UTC; None for an empty or unreadable value. `issue_lint.since` and an issue's `createdAt` are compared by it
+    (lint_node), and `check setup` refuses a `since` it can't read (issue_lint_gaps)."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if basic := BASIC_DATE.fullmatch(text):
+        text = "-".join(basic.groups())
+    if text[-1] in "Zz":
+        text = text[:-1] + "+00:00"
+    try:
+        found = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return (
+        found.replace(tzinfo=timezone.utc)
+        if found.tzinfo is None
+        else found.astimezone(timezone.utc)
+    )
+
+
 def lint_node(
     node: dict[str, Any],
     title: str | None = None,
@@ -3079,9 +3106,10 @@ def lint_node(
     `labels` replace the read ones), for lint-issue <n> and the spec gate (spec_gate) alike. One created before a
     non-empty `issue_lint.since` is exempt (`since:<date>`), one with no `createdAt` is linted; an unset
     `public_repo_hygiene` holds HYG-002 on a repo the forge says is public."""
-    created = str(node.get("createdAt") or "")
-    if (since := policy["since"]) and created and created < since:  # no date: linted
-        options["exempt"] = f"since:{since}"
+    created, since = parse_iso_utc(node.get("createdAt")), parse_iso_utc(policy["since"])
+    # compared as instants: no date, or a `since` that is no date (check setup refuses it), grandfathers nothing
+    if created is not None and since is not None and created < since:
+        options["exempt"] = f"since:{policy['since']}"
     elif policy["public_repo_hygiene"] is None:  # unset: HYG-002 holds a public repo's issue
         policy = policy | {"public_repo_hygiene": repo_settings().get("private") is False}
     return issue_lint.lint(
@@ -7560,9 +7588,7 @@ def issue_lint_gaps(loop: str | None) -> list[str]:
     since = issue_lint_settings(loop)["since"]
     if since is None:
         return []
-    try:
-        datetime.fromisoformat(since.replace("Z", "+00:00"))
-    except ValueError:
+    if parse_iso_utc(since) is None:
         said = (
             f"`issue_lint.since` is {since!r}, no ISO 8601 date, so no issue is grandfathered by it: write it"
             ' quoted, `since: "2026-12-01"` or `since: "2026-12-01T00:00:00Z"`'

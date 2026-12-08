@@ -200,6 +200,52 @@ def test_approve_spec_grandfathers_an_issue_created_before_since(
 
 
 @pytest.mark.parametrize(
+    ("value", "instant"),
+    [
+        ("2026-12-01", "2026-12-01T00:00:00+00:00"),
+        ("20261201", "2026-12-01T00:00:00+00:00"),
+        ("2026-12-01T00:00:00Z", "2026-12-01T00:00:00+00:00"),
+        ("2026-12-01T02:00:00+02:00", "2026-12-01T00:00:00+00:00"),
+        ("2026-11-30T19:00:00-05:00", "2026-12-01T00:00:00+00:00"),
+        ("2026-12-01 12:00:00Z", "2026-12-01T12:00:00+00:00"),
+        ("2026-12-01T12:00:00", "2026-12-01T12:00:00+00:00"),  # no offset: UTC
+        ("yesterday", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_an_iso_date_or_time_is_read_as_an_instant_in_utc(value, instant) -> None:
+    found = approvals.parse_iso_utc(value)
+    assert (found.isoformat() if found else None) == instant
+
+
+@pytest.mark.parametrize(
+    ("since", "created", "grandfathered"),
+    [
+        # each pair compares the other way as text, so only the instants decide
+        ("2026-12-01T02:00:00+02:00", "2026-12-01T01:00:00Z", False),
+        ("2026-11-30T19:00:00-05:00", "2026-11-30T23:00:00Z", True),
+        ("2026-12-01 12:00:00Z", "2026-12-01T11:00:00Z", True),
+        ("20261201", "2026-12-08T00:00:00Z", False),
+        ("yesterday", "2026-12-08T00:00:00Z", False),  # no date: grandfathers nothing
+    ],
+    ids=["offset-after", "offset-before", "space", "basic-date", "not-a-date"],
+)
+def test_since_grandfathers_by_instant_never_by_text(
+    checkout, capsys, since: str, created: str, grandfathered: bool
+) -> None:
+    checkout["write"](policy(mode="enforce", since=f'"{since}"'))
+    checkout["issue"] = spec_issue(BAD, created=created)
+    code, out, err = approve(capsys)
+    if grandfathered:
+        assert code == 0 and lint_lines(err) == [
+            f"#1: issue_lint grandfathers it: created {created}, before `issue_lint.since` {since}"
+        ]
+    else:
+        assert code == 1 and MISSING in out + err and checkout["writes"] == []
+
+
+@pytest.mark.parametrize(
     ("lint", "labels"),
     [
         ({}, ("wayfinder:decision",)),
