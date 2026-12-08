@@ -8267,13 +8267,18 @@ def pr_rest_view(pr: int, until: str, timeout: float, repo: str = "") -> dict:
     head = pull["head"]["sha"]
     runs = rest_if_changed(f"repos/{slug}/commits/{head}/check-runs?per_page=100", timeout)[1]
     status = rest_if_changed(f"repos/{slug}/commits/{head}/status", timeout)[1]
+    newest: dict[
+        Any, dict
+    ] = {}  # a re-run or a newer run leaves the old runs on the commit: only the newest counts (#3956)
+    for r in sorted(runs.get("check_runs") or [], key=lambda r: r.get("id") or 0):
+        newest[r.get("name")] = r
     data["statusCheckRollup"] = [
         {
             "name": r.get("name"),
             "status": str(r.get("status") or "").upper(),
             "conclusion": str(r.get("conclusion") or "").upper(),
         }
-        for r in runs.get("check_runs") or []
+        for r in newest.values()
     ] + [
         {"context": c.get("context"), "state": str(c.get("state") or "").upper()}
         for c in status.get("statuses") or []
