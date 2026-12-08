@@ -5,6 +5,14 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.2 - 2026-12-08
+
+- loop: the package's maintainer notes are `loop/AGENTS.md`, not `loop/CLAUDE.md`, so APM's compile no longer imports them into a consumer's `CLAUDE.md`; a re-compile against this release drops the import (#3747)
+
+## 0.37.1 - 2026-12-08
+
+- `engineering-loop`'s SKILL.md quotes the line a project puts at the top of its `AGENTS.md` to turn the loop on, and names `CLAUDE.local.md` and `AGENTS.local.md` as the files for `Engineering loop: off`; this repo's `AGENTS.md` starts with that line, and `tests/test_loop_line.py` keeps the two equal (#3746).
+
 ## 0.37.0 - 2026-12-08
 
 - engineering-loop: the Cloud worker reference (`references/cloud-worker.md`) no longer says a start with no `env` falls back to the account's `Default` environment: a `start` refuses a checkout that pins none, and `launch-dir` pins the environment named after the repository, never `Default` (#3751).

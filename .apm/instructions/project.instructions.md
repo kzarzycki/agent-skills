@@ -3,6 +3,8 @@ description: Instructions for maintaining the agent-skills repository
 applyTo: "**"
 ---
 
+> Load the `engineering-loop` skill for every change, unless `CLAUDE.local.md` or `AGENTS.local.md` says `Engineering loop: off`.
+
 # kzarzycki-agent-skills
 
 A marketplace of Claude Code plugins. Each local plugin is a top-level directory with a `.claude-plugin/plugin.json`; every plugin, local or upstream-sourced, is registered in `.claude-plugin/marketplace.json`.
@@ -11,12 +13,12 @@ A marketplace of Claude Code plugins. Each local plugin is a top-level directory
 
 - **Local plugins** — `research`, `engineering`, `gatekeeper`, `loop`, `github`, `chief-of-staff`, `omnigent`, `content`, `playwright`, `experimental`, `utilities`. Each holds `skills/`; `docs/layers.md` maps the engineering packages and their layers. `cos-console` (under `chief-of-staff/`) is a mod (a hooks module, no skills): see its README.
 - **Upstream plugins** — tracked from GitHub with no local copy, registered in `marketplace.json` via a `source` ref: `google-workspace`, `dagu`, `goal-creator`, `project-templates`.
-- **Imported engineering skills** — generated leaves under `engineering/skills/`, declared by `engineering/vendir.yml` and reproduced from the lock, the overlays in `engineering/overlays/skills/` and `engineering/provenance.yml`. Edit a tuned skill at its overlay and run `mise run vendor-engineering`; never edit a generated leaf. `engineering/CLAUDE.md` has the package rules.
+- **Imported engineering skills** — generated leaves under `engineering/skills/`, declared by `engineering/vendir.yml` and reproduced from the lock, the overlays in `engineering/overlays/skills/` and `engineering/provenance.yml`. Edit a tuned skill at its overlay and run `mise run vendor-engineering`; never edit a generated leaf. `engineering/AGENTS.md` has the package rules.
 - `docs/` — design notes.
 
 ## Conventions
 
-- A plugin's own `CLAUDE.md` (e.g. `engineering/CLAUDE.md`) is authoritative for that plugin — read it before working there.
+- A plugin's own `AGENTS.md` (e.g. `engineering/AGENTS.md`) is authoritative for that plugin — read it before working there. A package folder (one with an `apm.yml`) has no root `CLAUDE.md`: APM imports a dependency's root `CLAUDE.md` into every consumer's `CLAUDE.md`, so a package's maintainer notes are its `AGENTS.md`, imported below for this repo's sessions. `tests/test_package_notes.py` enforces this.
 - Marketplace descriptions stay plugin-level; individual skills self-describe once a plugin is installed.
 - This repo is public. Issues, PRs, commits and docs name no private or internal project, product or customer, nor its tickets or links: describe the case generically ("a project whose main uses a merge queue"). How the loop works is not secret; whose project it ran on is.
 - Every file in a skill folder, apart from `agents/`, tests and credits, is named in `SKILL.md` or in a file it points to, with when to read it: harnesses load only `SKILL.md`, so an unnamed file is never read. `tests/test_skill_references.py` enforces this.
@@ -33,3 +35,8 @@ A marketplace of Claude Code plugins. Each local plugin is a top-level directory
   - Config names concrete ids. Code doesn't map tier words to models.
   - Code keeps only the mechanism: one resolver, printing where each value came from, and refusing an invalid or stale value.
   - No literal model id in skill code. A test enforces it.
+
+## Package notes
+
+@engineering/AGENTS.md
+@loop/AGENTS.md

@@ -5,6 +5,14 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.2 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.1 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.0 - 2026-12-08
 
 - omnigent-agents: a `claude-cloud` start from a checkout that pins no environment (its own `.claude/settings.local.json`, its main checkout's, the loop.md `Cloud worker:` line's `env`, or `--cloud-env`) now refuses before any session exists or its head moves, naming `--workspace <launch dir>`, `launch-dir` and a pin written by hand, instead of landing in the account's `Default` environment; no environment lookup (`launch-dir`, `claude_cloud.py start`) falls back to `Default` any more (#3751).
