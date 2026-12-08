@@ -1,0 +1,2 @@
+Give `Subscription.cancel` in `src/domain.py` a one-line docstring saying that it
+returns an inactive copy of the subscription.
