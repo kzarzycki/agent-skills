@@ -9466,6 +9466,17 @@ def asks_owner(pull: dict[str, Any], lines: list[str], named: bool) -> None:
         land_event(pull, "needs-owner", question="\n".join(lines) + "\n")
 
 
+def naming(pull: dict[str, Any], line: str) -> str:
+    """`line` naming its PR, since land judges every open PR into the base and another's gap must not read as the
+    named one's (#3834); a line that already starts with the PR (`PR #7 ...`, `#7 waits ...`) is kept as it is."""
+    where = f"PR #{pull['number']}"
+    return (
+        line
+        if line.startswith((f"{where} ", f"{where}:", f"#{pull['number']} "))
+        else f"{where}: {line}"
+    )
+
+
 def landable(
     pull: dict[str, Any],
     tracker: str | None,
@@ -9483,13 +9494,7 @@ def landable(
     where = f"PR #{pull['number']}"
 
     def say(line: str) -> None:
-        # each line names its PR, since land judges every open PR into the base and another's gap must not read as the
-        # named one's (#3834); a line that already starts with the PR (`PR #7 ...`, `#7 waits ...`) is said as it is
-        print(
-            line
-            if line.startswith((f"{where} ", f"{where}:", f"#{pull['number']} "))
-            else f"{where}: {line}"
-        )
+        print(naming(pull, line))
 
     lines, issues = proof_gaps(pull, tracker, loop)
     if lines:
@@ -9587,7 +9592,7 @@ def breakglass_held(
             head, LAND, "Not landed: the owner merges a break-glass PR in the GitHub UI", "error"
         )
     for line in covered.said:
-        print(line)
+        print(naming(pull, line))
     stand = standing(pull, loop)
     proof_url = (stand.proof or {}).get("url") or pull.get("url", "")
     heading = f"{VERIFIED_COMMENT}"
