@@ -12,6 +12,10 @@ PACKAGE = REPOSITORY / "engineering"
 QUALIFICATION_STAGE_ROOT = "CAPABILITY_PACK_QUALIFICATION_STAGE_ROOT"
 
 
+def _skills(package: Path) -> list[str]:
+    return sorted(path.parent.name for path in package.glob("skills/*/SKILL.md"))
+
+
 def test_apm_and_claude_metadata_publish_the_same_independent_package() -> None:
     apm_manifest = yaml.safe_load((PACKAGE / "apm.yml").read_text())
     plugin_manifest = json.loads((PACKAGE / ".claude-plugin" / "plugin.json").read_text())
@@ -21,10 +25,15 @@ def test_apm_and_claude_metadata_publish_the_same_independent_package() -> None:
     assert apm_manifest["targets"] == ["claude", "codex"]
     # for one release line engineering pulls in the packages split out of it, so a project pinned to it keeps working
     pulled = ["gatekeeper", "loop", "github", "chief-of-staff", "omnigent"]
+    # each pulled package's skills, by name, so apm deploys them loose (#3786); the hooks are APM only (#2683)
     assert apm_manifest["dependencies"] == {
         "apm": [
-            {"git": f"kzarzycki/agent-skills/{name}", "ref": f"^{apm_manifest['version']}"}
-            for name in (*pulled, "engineering-hooks")  # the hooks are APM only (#2683)
+            {
+                "git": f"kzarzycki/agent-skills/{name}",
+                "ref": f"^{apm_manifest['version']}",
+                **({"skills": skills} if (skills := _skills(REPOSITORY / name)) else {}),
+            }
+            for name in (*pulled, "engineering-hooks")
         ],
         "mcp": [],
     }
