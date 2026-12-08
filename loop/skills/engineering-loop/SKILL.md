@@ -5,14 +5,18 @@ description: The engineering loop, run for every change that will land as a PR, 
 
 # Engineering loop
 
-A project turns the loop on with one line in its `AGENTS.md`. From then on every change
+A project turns the loop on with one line at the top of its `AGENTS.md`:
+
+> Load the `engineering-loop` skill for every change, unless `CLAUDE.local.md` or `AGENTS.local.md` says `Engineering loop: off`.
+
+From then on every change
 that lands as a PR runs it, from the owner's request to the merge: tooling, agent
 configuration and files under `~/` too, through the repo that owns them. Each step
 prevents a failure, and leaves proof on GitHub that `approvals.py` checks. Size changes who
 builds and how long the spec is, never which steps run: a step is skipped only when the
 owner asks for that change, and the PR body says so. Where gatekeeper.md sets `loop.required: false`, a
-developer whose personal instructions hold the line `Engineering loop: off` works outside
-it (the `gatekeeper` skill's policy.md, `required`); no step runs for their changes.
+developer whose personal instructions (their own `CLAUDE.local.md` or `AGENTS.local.md` at the repo
+root) hold the line `Engineering loop: off` works outside it (the `gatekeeper` skill's policy.md, `required`); no step runs for their changes.
 
 | Step | Prevents |
 |---|---|
