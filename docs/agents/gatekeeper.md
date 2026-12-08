@@ -97,6 +97,11 @@ risk:
 
 verifier:
   same_family: when_unavailable
+
+issue_lint:
+  # soft rollout (#3931): `approve spec` and `check build` print each finding and pass; issue-lint.yml keeps one sticky
+  # comment per issue. `enforce` follows after a week or two of real traffic.
+  mode: warn
 ```
 
 ## A spec-only finding
