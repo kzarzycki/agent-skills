@@ -126,7 +126,7 @@ TAG = re.compile(r"^</?[a-zA-Z][\w-]*(?:\s+[\w-]+=\S+)*\s*/?>$")
 
 # SPEC-002: a check target a Before merge bullet ends with
 TARGET = re.compile(
-    r"Check:\s*`[^`\n]+`"
+    r"\**Check:\**\s*`[^`\n]+`"
     r"|acceptance/\d+/[\w./-]*"
     r"|[\w./-]*\btest_\w+(?:\.py)?(?:::[\w\[\]-]+)*"
     r"|[\w./-]+(?:_test|\.test|\.spec)\.\w+(?:::[\w\[\]-]+)*"
@@ -149,6 +149,12 @@ class Violation:
     severity: str
     message: str
     section: str | None = None
+    # the message as a public comment may say it: no deny-list term, path, host or quoted text of the item (`shown`)
+    public: str | None = None
+
+    @property
+    def shown(self) -> str:
+        return self.public if self.public is not None else self.message
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -188,9 +194,14 @@ class Result:
         return sha256(self.spec_text)
 
     def add(
-        self, rule: str, message: str, severity: str = ERROR, section: str | None = None
+        self,
+        rule: str,
+        message: str,
+        severity: str = ERROR,
+        section: str | None = None,
+        public: str | None = None,
     ) -> None:
-        self.violations.append(Violation(rule, severity, message, section))
+        self.violations.append(Violation(rule, severity, message, section, public))
 
 
 def sha256(text: str) -> str:
@@ -198,11 +209,14 @@ def sha256(text: str) -> str:
 
 
 def strip_banner(text: str) -> str:
-    """The text without a leading `> 🤖 AI` line (github-tracker's marker of an agent's text)."""
+    """The text with line ends made `\\n` and without a leading `> 🤖 AI` line, trailing words included
+    (github-tracker's marker of an agent's text). gatekeeper.py's headed() reads a comment's heading through
+    first_line(), so the two never pick different `## Spec` comments."""
     return BANNER.sub("", text.replace("\r\n", "\n"), count=1)
 
 
 def first_line(text: str) -> str:
+    """A comment's first line as its heading: after any AI banner, CRLF read as LF."""
     return strip_banner(text).strip().split("\n", 1)[0].rstrip()
 
 
@@ -313,10 +327,12 @@ def lint(
     creating: bool = False,
     tracker_labels: Mapping[str, set[str]] | None = None,
     policy: Mapping[str, Any] | None = None,
+    exempt: str | None = None,
 ) -> Result:
     """Lint an item: its title, body, labels and comment bodies (oldest first). `tracker_labels` is gatekeeper.py's
     label_names(tracker), None without an issue-tracker.md; `policy` holds the issue_lint settings (exempt_kinds,
-    exempt_labels, require_after_merge, require_before_merge_checks, public_repo_hygiene) and require_signoff."""
+    exempt_labels, require_after_merge, require_before_merge_checks, public_repo_hygiene) and require_signoff. `exempt`,
+    a caller's reason (lint-issue's `since:<date>`), returns the parsed item with no rule run."""
     if stage not in STAGES:
         raise ValueError(f"stage must be one of {', '.join(STAGES)}, not {stage!r}")
     policy = dict(policy or {})
@@ -338,6 +354,9 @@ def lint(
         sections=parse_sections(spec_body),
         signoff=signed[1].lower() if signed else None,
     )
+    if exempt is not None:
+        result.exempt = exempt
+        return result
     if wayfinder := next((name for name in names if name.startswith("wayfinder:")), None):
         result.exempt = wayfinder
         return result
@@ -366,6 +385,7 @@ def lint(
         result.add(
             "SPEC-005",
             f"the row line `{opening.strip()[:80]}` must read `Part of #<parent> (row <name>)`",
+            public="the body's row line must read `Part of #<parent> (row <name>)`",
         )
     if stage == "spec":
         (epic_profile if EPIC in names else spec_rules)(result, policy)
@@ -379,10 +399,16 @@ def hygiene(
     texts = [("title", title), ("body", body)] + (
         [("spec comment", found)] if found is not None else []
     )
-    try:
-        denylist.check("\n".join(text for _, text in texts))
-    except denylist.Denied as exc:
-        result.add("HYG-001", str(exc).replace("refused to post: ", "", 1))
+    for where, text in texts:
+        try:
+            denylist.check(text)
+        except denylist.Denied as exc:
+            said = str(exc).replace("refused to post: ", "", 1).replace("; nothing posted", "")
+            result.add(
+                "HYG-001",
+                f"the {where}: {said}",
+                public=f"the {where} names a term from the deny list (redacted)",
+            )
     if policy.get("public_repo_hygiene"):
         for where, text in texts:
             for number, line in enumerate(unfenced(text), 1):
@@ -393,13 +419,19 @@ def hygiene(
                             "HYG-002",
                             f"the {where}'s line {number} names {kind} (`{hit[0]}`): anonymize it, or fence it as"
                             " an example",
+                            public=f"the {where}'s line {number} names {kind} (redacted): anonymize it, or fence"
+                            " it as an example",
                         )
     linted = result.spec_text if result.stage == "spec" else body
     for number, line in enumerate(unfenced(COMMENT.sub("", linted)), 1):
         item = BULLET.match(line)
         said = (item[2] if item else line).strip()
         if said and PLACEHOLDER.search(said) and not TAG.match(said):
-            result.add("HYG-003", f"line {number} is an unedited placeholder: `{said[:60]}`")
+            result.add(
+                "HYG-003",
+                f"line {number} is an unedited placeholder: `{said[:60]}`",
+                public=f"line {number} is an unedited placeholder",
+            )
 
 
 def labels_rule(result: Result, known: Mapping[str, set[str]] | None, strict: bool) -> None:
@@ -425,7 +457,7 @@ def labels_rule(result: Result, known: Mapping[str, set[str]] | None, strict: bo
         result.add("LBL-001", f"issue-tracker.md knows no label {', '.join(unknown)}", severity)
 
 
-def empty(result: Result, names: Iterable[str]) -> None:
+def flag_empty_sections(result: Result, names: Iterable[str]) -> None:
     """HYG-003 for each present section that is empty or holds only an HTML comment."""
     for name in names:
         if name in result.sections and not meaningful(result.sections[name]):
@@ -440,7 +472,7 @@ def epic_profile(result: Result, _policy: Mapping[str, Any]) -> None:
         result.add(
             "SPEC-001", "an epic needs a `## Solution` or `## Outcome` section", section="Solution"
         )
-    empty(result, ("Problem", "Solution", "Outcome"))
+    flag_empty_sections(result, ("Problem", "Solution", "Outcome"))
 
 
 def spec_rules(result: Result, policy: Mapping[str, Any]) -> None:
@@ -464,7 +496,8 @@ def spec_rules(result: Result, policy: Mapping[str, Any]) -> None:
             result.add(
                 "SPEC-001", f"the spec lacks `### {name}` under `## Acceptance`", section=name
             )
-    empty(result, required)
+    # Before merge too, whether or not SPEC-002 is waived (documentation, require_before_merge_checks: false)
+    flag_empty_sections(result, [*required, "Before merge"])
 
     docs = DOCS in labels
     before = bullets(sections.get("Before merge", ""))
@@ -487,6 +520,8 @@ def spec_rules(result: Result, policy: Mapping[str, Any]) -> None:
                     f"Before merge bullet {number} ends with no check (a `Check:` command, a test, or"
                     f" `acceptance/<n>/...`): `{item[:60]}`",
                     section="Before merge",
+                    public=f"Before merge bullet {number} ends with no check (a `Check:` command, a test, or"
+                    " `acceptance/<n>/...`)",
                 )
     if after_required and "After merge" in sections:
         after = meaningful(sections["After merge"])
@@ -513,6 +548,7 @@ def spec_rules(result: Result, policy: Mapping[str, Any]) -> None:
             f"every Before merge bullet cites the same check `{targets[0]}`, which proves no behaviour of the change",
             WARNING,
             "Before merge",
+            "every Before merge bullet cites the same meta or lint check, which proves no behaviour of the change",
         )
 
 
@@ -543,9 +579,12 @@ def payload(result: Result, item: Any = None, spec_sha256: str | None = None) ->
     }
 
 
-def report_lines(result: Result) -> list[str]:
-    """One line per violation, errors first."""
-    return [f"{v.severity} {v.rule}: {v.message}" for v in result.errors + result.warnings]
+def report_lines(result: Result, public: bool = False) -> list[str]:
+    """One line per violation, errors first; `public`, each as a public comment may say it (Violation.shown)."""
+    return [
+        f"{v.severity} {v.rule}: {v.shown if public else v.message}"
+        for v in result.errors + result.warnings
+    ]
 
 
 def format_comment(result: Result, spec_sha256: str | None = None) -> str:
@@ -557,12 +596,15 @@ def format_comment(result: Result, spec_sha256: str | None = None) -> str:
     else:
         heading = f"Issue lint ({result.stage}): passed"
         summary = "No violations." if result.exempt is None else f"Exempt: `{result.exempt}`."
-    details = "\n".join(
-        [
-            f"Spec: sha256 {spec_sha256 or result.spec_sha256}",
-            *(f"- {line}" for line in report_lines(result)),
-        ]
-    )
+    digest = f"Spec: sha256 {spec_sha256 or result.spec_sha256}"
+    details = "\n".join([digest, *(f"- {line}" for line in report_lines(result, public=True))])
+    try:  # a public message never names a listed term; a label or a reason might, so the rule ids alone then
+        denylist.check(heading + "\n" + summary + "\n" + details)
+    except denylist.Denied:
+        summary = "A label or an exemption names a term of the deny list: run lint-issue locally for the details."
+        details = "\n".join(
+            [digest, *(f"- {v.severity} {v.rule}" for v in result.errors + result.warnings)]
+        )
     return folding.fold(f"{STICKY}\n{heading}", summary, details)
 
 

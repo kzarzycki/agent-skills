@@ -13,7 +13,6 @@ from typing import Any
 import pytest
 from approvals_harness import SCRIPTS, TRACKER, approvals, gatekeeper_md, issue, note
 
-BACKTICK = chr(96)
 GOOD = """# Keep imported rows
 
 ## Problem
@@ -37,7 +36,7 @@ none
 ## Out of Scope
 
 - The exporter.
-""".replace("`", BACKTICK)
+"""
 LABELS = "kind:bug,area:web,size:S"
 
 
@@ -58,11 +57,16 @@ def lint(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         approvals, "repo_settings", lambda: {"allow_auto_merge": None, "private": True}
     )
 
+    # as the GitHub adapter posts: refused on a deny-list term, home and temp paths masked
     def post(n: int, body: str) -> None:
+        approvals.denied(body)
+        body = approvals.public(body)
         state["posted"].append((n, body))
         state["node"]["comments"]["nodes"].append(note(body))
 
     def edit(n: int, comment_id: str, body: str) -> None:
+        approvals.denied(body)
+        body = approvals.public(body)
         state["edited"].append((n, comment_id, body))
         for found in state["node"]["comments"]["nodes"]:
             if found["id"] == comment_id:
@@ -84,7 +88,7 @@ def test_a_file_is_linted_with_its_heading_as_the_title(lint, tmp_path, capsys) 
     assert capsys.readouterr().out.strip().endswith("(spec): 0 error(s), 0 warning(s)")
     assert lint_file(tmp_path, GOOD.replace("## Out of Scope", "## Later"), "--labels", LABELS) == 1
     out = capsys.readouterr().out
-    assert "error SPEC-001: the spec lacks `## Out of Scope`".replace("`", BACKTICK) in out
+    assert "error SPEC-001: the spec lacks `## Out of Scope`" in out
     assert lint_file(tmp_path, GOOD, "--labels", "kind:bug,area:nowhere,size:S") == 1
     assert "LBL-001" in capsys.readouterr().out
 
@@ -102,7 +106,7 @@ def test_stdin_with_json_gives_the_stage_2_payload(lint, monkeypatch, capsys) ->
 def test_strict_fails_on_a_warning(lint, tmp_path, capsys) -> None:
     one = "- Rows survive an import. Check: `uv run pytest tests/test_import.py`"
     two = "- One holds. Check: `mise run check-fast`\n- Two holds. Check: `mise run check-fast`"
-    same = GOOD.replace(one.replace("`", BACKTICK), two.replace("`", BACKTICK))
+    same = GOOD.replace(one, two)
     assert lint_file(tmp_path, same, "--labels", LABELS) == 0
     assert lint_file(tmp_path, same, "--labels", LABELS, "--strict") == 1
     assert "warning SPEC-006" in capsys.readouterr().out
@@ -194,7 +198,7 @@ def test_since_leaves_an_older_issue_unlinted(lint, capsys) -> None:
     lint["policy"] = "issue_lint:\n  since: '2026-12-02'\n"
     lint["node"]["body"] = "TODO"
     assert approvals.main(["lint-issue", "9"]) == 0
-    assert "created before issue_lint.since" in capsys.readouterr().out
+    assert "(spec): exempt (since:2026-12-02)" in capsys.readouterr().out
     lint["policy"] = "issue_lint:\n  since: '2026-11-30'\n"
     assert approvals.main(["lint-issue", "9"]) == 1
 
@@ -274,6 +278,7 @@ def test_the_github_adapter_edits_a_comment_by_graphql_else_rest(monkeypatch) ->
         github.edit_comment(9, "IC_z", "x")
 
 
+@pytest.mark.slow  # spawns a Python that loads the gatekeeper uncached, outside any checkout
 def test_approvals_py_runs_lint_issue_outside_a_checkout(tmp_path) -> None:
     path = tmp_path / "issue.md"
     path.write_text(GOOD)
@@ -294,3 +299,96 @@ def test_approvals_py_runs_lint_issue_outside_a_checkout(tmp_path) -> None:
     )
     assert ran.returncode == 0, ran.stdout + ran.stderr
     assert "(spec): 0 error(s), 0 warning(s)" in ran.stdout
+
+
+# ---- fix round 1
+
+
+def test_a_grandfathered_issue_gives_the_json_payload(lint, capsys) -> None:
+    lint["policy"] = "issue_lint:\n  since: '2026-12-02'\n"
+    lint["node"]["body"] = "TODO"
+    assert approvals.main(["lint-issue", "9", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["schema_version"] == 1 and data["item"] == 9 and data["ok"] is True
+    assert data["exempt"] == "since:2026-12-02" and data["violations"] == []
+    assert "sha256 " + data["spec_sha256"] == approvals.texted(approvals.spec_holder(lint["node"]))
+    assert data["labels"] == ["area:web", "kind:bug", "size:S"] and data["stage"] == "spec"
+    assert data["spec_source"] == "body" and "sections" in data and "signoff" in data
+
+
+def test_an_issue_with_no_creation_date_is_linted_whatever_since_says(lint, capsys) -> None:
+    lint["policy"] = "issue_lint:\n  since: '2026-12-02'\n"
+    lint["node"]["body"] = "TODO"
+    del lint["node"]["createdAt"]
+    assert approvals.main(["lint-issue", "9"]) == 1
+    assert "HYG-003" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("where", ["title", "body", "spec comment"])
+def test_post_comment_survives_a_deny_list_term_and_never_repeats_it(
+    lint, tmp_path, monkeypatch, capsys, where: str
+) -> None:
+    listed = tmp_path / "deny"
+    listed.write_text("acme-internal\n")
+    monkeypatch.setenv("LOOP_DENY_LIST", str(listed))
+    node = lint["node"]
+    if where == "title":
+        node["title"] = "Keep acme-internal rows"
+    elif where == "body":
+        node["body"] += "\nSee acme-internal.\n"
+    else:
+        node["comments"]["nodes"].append(
+            note("## Spec\n\n" + node["body"] + "\nSee acme-internal.\n")
+        )
+    assert approvals.main(["lint-issue", "9", "--post-comment"]) == 1
+    assert "sticky comment posted" in capsys.readouterr().out
+    posted = lint["posted"][0][1]
+    assert (
+        "acme-internal" not in posted and f"the {where} names a term from the deny list" in posted
+    )
+
+
+def test_post_comment_never_echoes_a_home_path_and_stays_idempotent(
+    lint, monkeypatch, capsys
+) -> None:
+    monkeypatch.setattr(
+        approvals, "repo_settings", lambda: {"allow_auto_merge": None, "private": False}
+    )
+    home = str(approvals.Path.home())
+    lint["node"]["body"] += f"\nLogs: {home}/run.log and /home/alice/x, box.tail1.ts.net\n"
+    assert approvals.main(["lint-issue", "9", "--post-comment"]) == 1
+    posted = lint["posted"][0][1]
+    assert home not in posted and "/home/alice" not in posted and "ts.net" not in posted
+    assert "(redacted)" in posted and "sticky comment posted" in capsys.readouterr().out
+    assert approvals.main(["lint-issue", "9", "--post-comment"]) == 1
+    assert lint["edited"] == [] and "sticky comment unchanged" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("stored", ["crlf", "banner"])
+def test_a_sticky_comment_stored_with_crlf_or_a_banner_is_unchanged(
+    lint, capsys, stored: str
+) -> None:
+    lint["node"]["body"] = lint["node"]["body"].replace("## Out of Scope", "## Later")
+    assert approvals.main(["lint-issue", "9", "--post-comment"]) == 1
+    kept = lint["node"]["comments"]["nodes"][-1]
+    kept["body"] = (
+        kept["body"].replace("\n", "\r\n") if stored == "crlf" else "> 🤖 AI\n\n" + kept["body"]
+    )
+    capsys.readouterr()
+    assert approvals.main(["lint-issue", "9", "--post-comment"]) == 1
+    assert lint["edited"] == [] and "sticky comment unchanged" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("banner", ["> 🤖 AI\r\n## Spec\r\n\r\n", "> 🤖 AI (agent)\n## Spec\n\n"])
+def test_a_crlf_or_extended_banner_spec_comment_names_the_spec_approve_spec_names(
+    lint, capsys, banner: str
+) -> None:
+    body = GOOD.split("\n", 2)[2]
+    spec = banner + (body.replace("\n", "\r\n") if "\r" in banner else body)
+    lint["node"]["body"] = "Tool-owned body."
+    lint["node"]["comments"]["nodes"].append(note(spec))
+    assert approvals.main(["lint-issue", "9", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["spec_source"] == "comment"
+    assert data["spec_sha256"] == approvals.issue_lint.sha256(spec)
+    assert "sha256 " + data["spec_sha256"] == approvals.texted(approvals.spec_holder(lint["node"]))

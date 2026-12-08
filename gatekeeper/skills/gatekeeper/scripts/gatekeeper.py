@@ -118,9 +118,6 @@ LABELLED = f"from their `{MERGE_LABEL}` label"
 RISK_LABEL = "risk:high"
 # a follow-up an agent raised: the agent puts this line on every issue it files (policy.md, Rules, `spec.auto`)
 FOUND_WHILE = re.compile(r"^[ \t>*-]*Found while[ \t]+#\d+", re.MULTILINE | re.IGNORECASE)
-# a migration row's claim, the line its sub-issue's body opens with: `Part of #<parent> (row <name>)`, a row of the
-# parent's approved table, which then covers its spec (row_gap)
-ROW = re.compile(r"\A\s*Part of #(\d+) \(row ([^)\n]+)\)", re.IGNORECASE)
 # check merge's exit while it waits for `check` or the owner; argparse's usage error is 2
 WAITING = 3
 # check merge's exit for a PR outside the loop (outside) that no risk rule holds (outside_holds): a team's status maps
@@ -150,10 +147,6 @@ CLOSING = re.compile(
 )
 # a link's kind, in the order one wins when a body names an issue twice: GitHub closes on any closing keyword
 CLOSES, IMPLEMENTS, PART = "closes", "implements", "part of"
-# the spec's sign-off record, as a line of its own: `Sign-off: owner` or `Sign-off: none`
-SIGNOFF = re.compile(
-    r"^[ \t>*-]*\**Sign-off\**:?\**[ \t]*`?(owner|none)\b", re.MULTILINE | re.IGNORECASE
-)
 # code (a ``` or ~~~ block, a code span) and comments: an example, not a closing line. A block closes on a line of
 # its fence character at least as long as its opening, CRLF included; an unclosed one quotes nothing, since what
 # Markdown closes it on (the end of a quote or list) is beyond a regex. A ``` opening with a later backtick is a span.
@@ -3051,11 +3044,9 @@ def lint_issue(args: argparse.Namespace) -> int:
     else:
         one_repo()
         node = issue_node(args.number)
-        if (since := policy["since"]) and str(node.get("createdAt") or "") < since:
-            print(
-                f"lint-issue #{args.number}: created before issue_lint.since ({since}): not linted"
-            )
-            return 0
+        created = str(node.get("createdAt") or "")
+        if (since := policy["since"]) and created and created < since:  # no date: linted
+            options["exempt"] = f"since:{since}"
         if policy["public_repo_hygiene"] is None:  # unset: HYG-002 holds a public repo's issue
             options["policy"] = policy | {
                 "public_repo_hygiene": repo_settings().get("private") is False
@@ -3094,7 +3085,8 @@ def lint_sticky(number: int, node: dict[str, Any], result: Any, digest: str) -> 
     body = issue_lint.format_comment(result, digest)
     found = [note for note in notes(node) if issue_lint.is_sticky(note.get("body") or "")]
     if found:
-        if (found[-1].get("body") or "").strip() == body.strip():
+        # as stored: CRLF, a banner a tool added, or public()'s masking changes no text this would post
+        if issue_lint.strip_banner(found[-1].get("body") or "").strip() == public(body).strip():
             return "unchanged"
         edit_comment(number, found[-1]["id"], body)
         return "updated"
@@ -3301,13 +3293,13 @@ def headed(
     node: dict[str, Any], heading: str, keep: Callable[[dict[str, Any]], bool] = lambda _note: True
 ) -> dict[str, Any] | None:
     """The last comment whose first line is `heading`, among those `keep` takes: `## Specification notes` is no
-    `## Spec`. A leading `> 🤖 AI` line (`github-tracker`'s github.md) is skipped, so an agent's marked comment is still found."""
+    `## Spec`. A leading `> 🤖 AI` line (`github-tracker`'s github.md), words after it included, is skipped and CRLF
+    read as LF (issue_lint.first_line, which lint-issue reads a spec comment by too), so an agent's marked comment is
+    still found."""
     found = [
         note
         for note in notes(node)
-        if re.sub(r"\A\s*> 🤖 AI[ \t]*\n\s*", "", note["body"]).strip().split("\n", 1)[0].rstrip()
-        == heading
-        and keep(note)
+        if issue_lint.first_line(note["body"]) == heading and keep(note)
     ]
     return found[-1] if found else None
 
@@ -6772,6 +6764,10 @@ denylist = sibling("denylist")
 job_helper = sibling("job")
 # the issue and spec linter, tracker-agnostic: lint-issue hands it an item's text (lint_issue)
 issue_lint = sibling("issue_lint")
+# owned by issue_lint.py, so the linter and the gate read a spec alike: a migration row's claim, the line its
+# sub-issue's body opens with, `Part of #<parent> (row <name>)`, a row of the parent's approved table, which then
+# covers its spec (row_gap); the spec's sign-off record, a line of its own, `Sign-off: owner` or `Sign-off: none`
+ROW, SIGNOFF = issue_lint.ROW, issue_lint.SIGNOFF
 fold, machine = folding.fold, folding.machine
 # the adapters a policy's `adapters` section may name, by name; another agent tree's adapter is added here
 ADAPTERS: dict[str, Any] = {"github": github}

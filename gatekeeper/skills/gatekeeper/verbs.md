@@ -545,7 +545,12 @@ labels, sections, signoff, ok, exempt, violations}`: for an issue `spec_sha256` 
 its `Spec: sha256 <64 hex>` line) is void once the spec changes; for a text, the digest of the body it lints.
 `--post-comment` (an issue only) keeps one comment whose first line is `<!-- issue-lint -->`: posted when there is none
 and the lint found something, edited in place through the tracker port when its text changed (to a pass once the
-violations clear), left alone when it says the same.
+violations clear), left alone when it says the same (CRLF, a leading AI banner or the home path's masking aside). It
+never repeats what it flags: a deny-list term (HYG-001) or a path, host or address (HYG-002) is named by its kind
+and line, `(redacted)`, and no line quotes the item's text; a label naming a deny-list term leaves it the rule ids.
+An issue created before `issue_lint.since` is reported exempt, `since:<date>`, in the text and the JSON alike.
+A `## Spec` comment is found as the gate finds it (`issue_lint.first_line`: a leading `> 🤖 AI` line with any
+words after it skipped, CRLF read as LF), so `spec_sha256` and `approve spec` always name the same text.
 
 ## Reverts, approvals and the spec's identity
 

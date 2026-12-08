@@ -25,7 +25,6 @@ KNOWN = {
     "component": {"area:gatekeeper", "area:web"},
     "size": set(lint_mod.SIZES),
 }
-CHECK = "Check: `uv run pytest gatekeeper/tests/test_issue_lint.py`".replace("`", "`"[0])
 SECTIONS = {
     "Problem": "The gate reads no spec's shape.",
     "Solution": "Lint it.",
@@ -59,7 +58,7 @@ def spec(
                 parts += ["### After merge", after]
         else:
             parts.append(replace.get(name.replace(" ", "_").lower(), text))
-    return ("\n\n".join(parts) + extra + "\n").replace("`", chr(96))
+    return "\n\n".join(parts) + extra + "\n"
 
 
 def run(body: str, labels=LABELS, title: str = TITLE, **options):
@@ -232,7 +231,7 @@ def test_issue_form_h3_headings_and_flat_merge_headings_are_normalized() -> None
     form = (
         "### Problem\n\nRows drop.\n\n### Solution\n\nKeep them.\n\n### Out of Scope\n\nnone\n\n"
         f"### Before merge\n\n{BEFORE}\n\n### After merge\n\nnone\n"
-    ).replace("`", chr(96))
+    )
     flat = form.replace("### Before merge", "## Before merge").replace(
         "### After merge", "## After merge"
     )
@@ -246,7 +245,6 @@ def test_issue_form_h3_headings_and_flat_merge_headings_are_normalized() -> None
 
 @pytest.mark.parametrize("fence", ["```", "~~~"])
 def test_headings_inside_a_fenced_block_are_no_sections(fence: str) -> None:
-    fence = fence.replace("`", chr(96))
     body = f"Context.\n\n{fence}md\n## Acceptance\n### Before merge\n{fence}\n"
     assert lint_mod.parse_sections(body) == {}
     assert run(body, labels=()).stage == "intent"
@@ -287,7 +285,7 @@ def test_a_spec_comment_is_the_spec_linted_and_its_digest() -> None:
     ],
 )
 def test_spec_002_accepts_a_bullet_ending_with_a_check_or_a_manual_with_evidence(line: str) -> None:
-    assert "SPEC-002" not in rules(run(spec(before=line.replace("`", chr(96)))))
+    assert "SPEC-002" not in rules(run(spec(before=line)))
 
 
 @pytest.mark.parametrize(
@@ -299,7 +297,7 @@ def test_spec_002_accepts_a_bullet_ending_with_a_check_or_a_manual_with_evidence
     ],
 )
 def test_spec_002_refuses_a_bullet_without_a_trailing_check_or_evidence(line: str) -> None:
-    assert "SPEC-002" in rules(run(spec(before=line.replace("`", chr(96)))))
+    assert "SPEC-002" in rules(run(spec(before=line)))
 
 
 def test_spec_002_needs_one_bullet_unless_documentation_and_can_be_switched_off() -> None:
@@ -337,9 +335,7 @@ def test_spec_005_a_row_line_must_match_the_gatekeepers_row_format() -> None:
 
 
 def test_spec_006_warns_when_every_bullet_cites_one_meta_check() -> None:
-    same = "\n".join(f"- Part {n} holds. Check: `mise run check-fast`" for n in (1, 2)).replace(
-        "`", chr(96)
-    )
+    same = "\n".join(f"- Part {n} holds. Check: `mise run check-fast`" for n in (1, 2))
     found = run(spec(before=same))
     assert found.ok and [v.severity for v in found.violations if v.rule == "SPEC-006"] == [
         "warning"
@@ -445,6 +441,11 @@ def test_the_sticky_comment_carries_its_marker_and_every_violation_folded() -> N
 def test_row_and_signoff_patterns_are_the_gatekeepers() -> None:
     from test_approvals import approvals
 
+    # the gatekeeper reads the linter's own (one owner, so they never drift)
+    assert (
+        approvals.ROW is approvals.issue_lint.ROW
+        and approvals.SIGNOFF is approvals.issue_lint.SIGNOFF
+    )
     assert lint_mod.ROW.pattern == approvals.ROW.pattern
     assert lint_mod.SIGNOFF.pattern == approvals.SIGNOFF.pattern
 
@@ -465,3 +466,109 @@ def test_the_module_imports_no_tracker() -> None:
         "typing",
     }
     assert sorted(re.findall(r'_sibling\("(\w+)"\)', source)) == ["denylist", "folding"]
+
+
+# ---- fix round 1
+
+
+def test_lbl_001_refuses_a_kind_the_tracker_does_not_know() -> None:
+    found = run(spec(), labels=("kind:unknown", "area:web", "size:S"), tracker_labels=KNOWN)
+    assert [v.message for v in found.violations if v.rule == "LBL-001"] == [
+        "issue-tracker.md knows no label kind:unknown"
+    ]
+
+
+@pytest.mark.parametrize(
+    "labels, policy",
+    [
+        (("kind:documentation", "area:web", "size:S"), {}),
+        (LABELS, {"require_before_merge_checks": False}),
+    ],
+)
+@pytest.mark.parametrize("before", ["", "<!-- the checks -->"])
+def test_hyg_003_flags_an_empty_before_merge_even_where_spec_002_is_waived(
+    labels, policy, before: str
+) -> None:
+    found = run(spec(before=before), labels=labels, policy=policy)
+    assert "SPEC-002" not in rules(found)
+    assert [v.section for v in found.violations if v.rule == "HYG-003"] == ["Before merge"]
+
+
+def test_an_epic_with_an_empty_before_merge_stays_on_its_profile() -> None:
+    epic = "## Problem\n\nRows drop.\n\n## Outcome\n\nThey stay.\n\n### Before merge\n\n"
+    assert run(epic, labels=("epic", "kind:enhancement", "area:web"), stage="spec").ok
+
+
+def test_spec_002_reads_a_bolded_check() -> None:
+    found = run(spec(before="- Rows survive. **Check:** `mise run check-fast`"))
+    assert "SPEC-002" not in rules(found)
+
+
+def test_the_sticky_comment_never_names_a_deny_list_term(tmp_path, monkeypatch) -> None:
+    listed = tmp_path / "deny"
+    listed.write_text("acme-internal\n")
+    monkeypatch.setenv("LOOP_DENY_LIST", str(listed))
+    spec_note = "## Spec\n\n" + spec(extra="\n\nSee acme-internal.")
+    found = run(
+        "acme-internal rows drop.",
+        title="Fix the acme-internal importer",
+        comments=[spec_note],
+    )
+    assert [v.message.split(":")[0] for v in found.violations if v.rule == "HYG-001"] == [
+        "the title",
+        "the body",
+        "the spec comment",
+    ]
+    assert any("acme-internal" in line for line in lint_mod.report_lines(found))
+    body = lint_mod.format_comment(found)
+    lint_mod.denylist.check(body)
+    assert "acme-internal" not in body and "deny list (redacted)" in body
+
+
+@pytest.mark.parametrize(
+    "secret",
+    [
+        "/home/alice/run.log",
+        "build-01.tail1234.ts.net",
+        "office.local",
+        "100.101.5.7",
+        r"C:\Users\carol\x",
+    ],
+)
+def test_the_sticky_comment_never_echoes_a_private_path_or_host(secret: str) -> None:
+    found = run(
+        spec(extra=f"\n\nSee {secret} now.", before=f"- Rows survive near {secret}."),
+        policy={"public_repo_hygiene": True},
+    )
+    assert "HYG-002" in rules(found) and any(
+        secret in line for line in lint_mod.report_lines(found)
+    )
+    body = lint_mod.format_comment(found)
+    assert secret not in body and "(redacted)" in body
+
+
+def test_a_label_naming_a_listed_term_leaves_the_comment_its_rule_ids(
+    tmp_path, monkeypatch
+) -> None:
+    listed = tmp_path / "deny"
+    listed.write_text("acme\n")
+    monkeypatch.setenv("LOOP_DENY_LIST", str(listed))
+    found = run(spec(), labels=("kind:bug", "area:acme"), tracker_labels=KNOWN)
+    body = lint_mod.format_comment(found)
+    lint_mod.denylist.check(body)
+    assert "- error LBL-001" in body
+
+
+@pytest.mark.parametrize(
+    "comment",
+    ["> 🤖 AI\r\n## Spec\r\n\r\n", "> 🤖 AI (agent)\n## Spec\n\n", "## Spec\r\n\r\n"],
+)
+def test_a_crlf_or_extended_banner_spec_comment_is_the_one_spec_holder_reads(comment: str) -> None:
+    from test_approvals import approvals, issue
+
+    text = comment + spec().replace("\n", "\r\n" if "\r" in comment else "\n")
+    found = run("Tool-owned body.", comments=["aside", text])
+    assert found.spec_source == "comment" and found.ok, found.violations
+    holder = approvals.spec_holder(issue(9, body="Tool-owned body.", comments=("aside", text)))
+    assert holder["body"] == text
+    assert "sha256 " + found.spec_sha256 == approvals.texted(holder)
