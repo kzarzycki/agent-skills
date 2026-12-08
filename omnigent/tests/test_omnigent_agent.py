@@ -14376,7 +14376,9 @@ def test_a_claude_or_cloud_child_inherits_its_starter_s_permission_mode(
     mode, err = child("claude-cloud", bypass)
     assert mode == "bypassPermissions" and "bypassPermissions inherited" in err
     mode, err = child("claude-cloud", ["--permission-mode", "plan"])
-    assert mode == "auto" and "auto inherited from this session (starter, which runs in plan)" in err
+    assert (
+        mode == "auto" and "auto inherited from this session (starter, which runs in plan)" in err
+    )
     assert child("claude-cloud", []) == (None, "")
     mode, err = child("claude-cloud", bypass, permission_mode="auto")  # the flag wins
     assert mode == "auto" and "inherited" not in err
