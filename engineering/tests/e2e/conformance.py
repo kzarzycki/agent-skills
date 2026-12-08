@@ -37,6 +37,9 @@ class TargetAdapter:
 
 CLAUDE = TargetAdapter("claude", Path(".claude/skills"), ".agents/plugins/*/skills")
 CODEX = TargetAdapter("codex", Path(".agents/skills"))
+# Antigravity reads `.agents/skills/` as Codex does (#3764); APM names the target `antigravity` and rejects `agy`.
+ANTIGRAVITY = TargetAdapter("antigravity", Path(".agents/skills"))
+ALL_TARGETS = ("claude", "codex", "antigravity")
 
 
 def file_manifest(root: Path) -> dict[str, str]:
@@ -143,16 +146,18 @@ def pack_catalog(tmp_path: Path) -> Path:
     return manifests[0].parent
 
 
-def install_fixture(tmp_path: Path) -> InstalledFixture:
+def install_fixture(tmp_path: Path, targets: tuple[str, ...] = ALL_TARGETS) -> InstalledFixture:
+    """Installs the engineering package into a copy of the fixture repository for exactly `targets`: the consumer's
+    manifest and `--target` both name them, so a target a package leaves out of its own `targets:` gets nothing."""
     global_catalogs_before = _global_catalogs()
     env = _isolated_env(tmp_path)
     package_copy = _copy_package(tmp_path / "source")
     _publish(tmp_path, env, tmp_path / "source")
     consumer = tmp_path / "consumer"
     shutil.copytree(FIXTURE_REPOSITORY, consumer)
-    _write_manifest(consumer / "apm.yml", {"path": str(package_copy)})
+    _write_manifest(consumer / "apm.yml", {"path": str(package_copy)}, targets)
 
-    _run(["apm", "install"], cwd=consumer, env=env)
+    _run(["apm", "install", "--target", ",".join(targets)], cwd=consumer, env=env)
     _run(["apm", "compile", "--validate"], cwd=consumer, env=env)
 
     return InstalledFixture(

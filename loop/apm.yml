@@ -5,6 +5,7 @@ author: Krzysztof Zarzycki
 targets:
 - claude
 - codex
+- antigravity
 dependencies:
   apm:
   - git: kzarzycki/agent-skills/gatekeeper

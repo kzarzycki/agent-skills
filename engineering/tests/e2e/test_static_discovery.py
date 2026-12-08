@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from engineering.tests.e2e.conformance import (
+    ANTIGRAVITY,
     CLAUDE,
     CODEX,
     PACKAGE,
@@ -34,12 +35,22 @@ def test_apm_targets_receive_complete_canonical_inventory(tmp_path: Path) -> Non
     fixture = install_fixture(tmp_path)
     source = source_manifest()
 
-    assert_catalog_matches(source, fixture.catalog(CLAUDE))
-    assert_catalog_matches(source, fixture.catalog(CODEX))
-    assert fixture.catalog(CLAUDE).skill_names == fixture.expected_skills
-    assert fixture.catalog(CODEX).skill_names == fixture.expected_skills
-    assert WAYFINDER_SUPPORT <= fixture.catalog(CLAUDE).skill_names
-    assert WAYFINDER_SUPPORT <= fixture.catalog(CODEX).skill_names
+    for adapter in (CLAUDE, CODEX, ANTIGRAVITY):
+        assert_catalog_matches(source, fixture.catalog(adapter))
+        assert fixture.catalog(adapter).skill_names == fixture.expected_skills
+        assert WAYFINDER_SUPPORT <= fixture.catalog(adapter).skill_names
+
+
+@pytest.mark.needs_tool("apm")
+def test_antigravity_target_alone_receives_complete_inventory(tmp_path: Path) -> None:
+    """Codex and Antigravity share `.agents/skills/`, so only an install for Antigravity alone proves the packages
+    target it: one whose `targets:` lack `antigravity` is skipped and deploys nothing (#3764)."""
+    fixture = install_fixture(tmp_path, ("antigravity",))
+    source = source_manifest()
+
+    assert not (fixture.consumer / ".claude").exists()
+    assert_catalog_matches(source, fixture.catalog(ANTIGRAVITY))
+    assert fixture.catalog(ANTIGRAVITY).skill_names == fixture.expected_skills
 
 
 @pytest.mark.needs_tool("apm")

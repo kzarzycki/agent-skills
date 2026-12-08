@@ -1,0 +1,279 @@
+"""The loop-line probe's own parts, run without a harness: the line read from SKILL.md, the fixture's instruction
+files, agy's command and event trace, and the failures a live run with no CLI, login or line gives (#3764)."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from engineering.tests.e2e import live_contract
+from engineering.tests.e2e.live_contract import (
+    LOCAL_INSTRUCTIONS,
+    LOOP_OFF,
+    PROMPTS,
+    AgentResult,
+    _command,
+    _require_live_agent,
+    assert_agent_ran,
+    exercise_loop_line,
+    loop_line,
+    run_agent,
+    write_loop_fixture,
+)
+
+LINE = (
+    "Load the `engineering-loop` skill for every change, unless `CLAUDE.local.md` or `AGENTS.local.md` says "
+    "`Engineering loop: off`."
+)
+
+
+def _skill_md(tmp_path: Path, body: str) -> Path:
+    path = tmp_path / "SKILL.md"
+    path.write_text(f"---\nname: engineering-loop\n---\n\n# Engineering loop\n\n{body}\n")
+    return path
+
+
+def _result(stdout: str = "", exit_code: int = 0, stderr: str = "") -> AgentResult:
+    return AgentResult(exit_code, stdout, stderr, (), (), "")
+
+
+def test_loop_line_is_the_blockquote_starting_with_load_the(tmp_path: Path) -> None:
+    skill_md = _skill_md(
+        tmp_path,
+        "> A note quoted elsewhere.\n\nA project puts this atop its AGENTS.md:\n\n"
+        "> Load the `engineering-loop` skill for every change, unless `CLAUDE.local.md` or\n"
+        "> `AGENTS.local.md` says `Engineering loop: off`.\n\nMore prose.",
+    )
+
+    assert loop_line(skill_md) == LINE
+
+
+def test_loop_line_on_one_line(tmp_path: Path) -> None:
+    assert loop_line(_skill_md(tmp_path, f"> {LINE}")) == LINE
+
+
+def test_missing_loop_line_fails_saying_so(tmp_path: Path) -> None:
+    skill_md = _skill_md(tmp_path, "A project turns the loop on with one line in its AGENTS.md.")
+
+    with pytest.raises(pytest.fail.Exception, match="quotes no loop line.*#3746"):
+        loop_line(skill_md)
+
+
+def test_loop_line_must_name_the_skill(tmp_path: Path) -> None:
+    with pytest.raises(pytest.fail.Exception, match="names no `engineering-loop`"):
+        loop_line(_skill_md(tmp_path, "> Load the project's notes first."))
+
+
+def test_live_probe_without_the_line_fails_before_any_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(live_contract, "LOOP_SKILL_SOURCE", _skill_md(tmp_path, "No line yet."))
+    monkeypatch.setattr(live_contract, "install_fixture", lambda _: pytest.fail("installed"))
+    monkeypatch.setenv("AGY_E2E", "1")
+    monkeypatch.setattr("shutil.which", lambda _: "/usr/bin/agy")
+
+    with pytest.raises(pytest.fail.Exception, match="quotes no loop line"):
+        exercise_loop_line("agy")
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex", "agy"])
+def test_live_probe_skips_without_its_flag(agent: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    for flag in live_contract.LIVE_FLAGS.values():
+        monkeypatch.delenv(flag, raising=False)
+
+    with pytest.raises(pytest.skip.Exception, match=live_contract.LIVE_FLAGS[agent]):
+        exercise_loop_line(agent)
+
+
+def test_agy_flag_without_the_cli_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AGY_E2E", "1")
+    monkeypatch.setattr("shutil.which", lambda _: None)
+
+    with pytest.raises(pytest.fail.Exception, match="AGY_E2E=1 but the agy executable is absent"):
+        _require_live_agent("agy")
+
+
+def test_agy_needs_no_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AGY_E2E", "1")
+    monkeypatch.setattr("shutil.which", lambda _: "/usr/bin/agy")
+
+    _require_live_agent("agy")
+
+
+def test_agy_without_login_fails_naming_the_login() -> None:
+    stdout = json.dumps(
+        {"type": "result", "status": "ERROR", "error": "authentication failed or timed out"}
+    )
+
+    with pytest.raises(pytest.fail.Exception, match="AGY_E2E=1 but agy is not logged in"):
+        assert_agent_ran("agy", _result(stdout, exit_code=1))
+
+
+def test_agy_error_result_fails_even_on_exit_zero() -> None:
+    stdout = json.dumps({"type": "result", "status": "ERROR", "error": "quota exceeded"})
+
+    with pytest.raises(pytest.fail.Exception, match="quota exceeded"):
+        assert_agent_ran("agy", _result(stdout))
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex", "agy"])
+def test_failed_run_fails_with_its_output(agent: str) -> None:
+    with pytest.raises(pytest.fail.Exception, match=f"{agent} exited 2: boom"):
+        assert_agent_ran(agent, _result(exit_code=2, stderr="boom"))
+
+
+def test_agy_successful_run_passes() -> None:
+    assert_agent_ran("agy", _result(json.dumps({"type": "result", "status": "SUCCESS"})))
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex", "agy"])
+@pytest.mark.parametrize("opted_out", [False, True])
+def test_loop_fixture_holds_only_the_line_and_the_local_opt_out(
+    agent: str, opted_out: bool, tmp_path: Path
+) -> None:
+    (tmp_path / "AGENTS.local.md").write_text("stale\n")
+    (tmp_path / "CLAUDE.local.md").write_text("stale\n")
+
+    write_loop_fixture(tmp_path, agent, LINE, opted_out=opted_out)
+
+    assert (tmp_path / "AGENTS.md").read_text() == f"{LINE}\n"
+    assert (tmp_path / "CLAUDE.md").read_text() == "@AGENTS.md\n"
+    local = {path.name for path in tmp_path.glob("*.local.md")}
+    assert local == ({LOCAL_INSTRUCTIONS[agent]} if opted_out else set())
+    if opted_out:
+        assert (tmp_path / LOCAL_INSTRUCTIONS[agent]).read_text() == f"{LOOP_OFF}\n"
+
+
+def test_local_instructions_are_the_files_the_line_names() -> None:
+    assert LOCAL_INSTRUCTIONS == {
+        "claude": "CLAUDE.local.md",
+        "codex": "AGENTS.local.md",
+        "agy": "AGENTS.local.md",
+    }
+    for name in set(LOCAL_INSTRUCTIONS.values()):
+        assert f"`{name}`" in LINE
+
+
+def test_small_change_prompt_does_not_name_the_loop() -> None:
+    prompt = (PROMPTS / "small-change.txt").read_text().lower()
+
+    assert "loop" not in prompt
+    assert "skill" not in prompt
+
+
+def test_claude_probe_reads_project_instructions(tmp_path: Path) -> None:
+    probe = _command("claude", "p", tmp_path, project_instructions=True)
+    discovery = _command("claude", "p", tmp_path)
+
+    assert "--bare" not in probe
+    assert "--bare" in discovery
+    for command in (probe, discovery):
+        assert {"-p", "--verbose"} <= set(command)
+        assert command[command.index("--output-format") + 1] == "stream-json"
+
+
+def test_agy_command_is_headless_stream_json(tmp_path: Path) -> None:
+    command = _command("agy", "fixture prompt", tmp_path, project_instructions=True)
+
+    assert command[:3] == ["agy", "-p", "fixture prompt"]
+    assert command[command.index("--output-format") + 1] == "stream-json"
+    assert "--dangerously-skip-permissions" in command
+
+
+def _agy_events(*events: dict) -> str:
+    return "\n".join(json.dumps(event) for event in events)
+
+
+def test_agy_trace_counts_a_tool_step_reading_the_skill(tmp_path: Path) -> None:
+    skill = tmp_path / ".agents" / "skills" / "engineering-loop" / "SKILL.md"
+    stdout = _agy_events(
+        {"type": "init", "conversation_id": "c1", "model": "m", "tools": ["view_file"]},
+        {
+            "type": "step_update",
+            "step_index": 1,
+            "state": "DONE",
+            "step_type": "tool",
+            "tool_name": "view_file",
+            "args": {"path": str(skill)},
+        },
+        {
+            "type": "step_update",
+            "step_index": 2,
+            "state": "ACTIVE",
+            "step_type": "agent_response",
+            "text_delta": "Done",
+        },
+        {"type": "result", "status": "SUCCESS", "response": "Added the docstring."},
+    )
+
+    result = live_contract._result("agy", _completed(stdout), tmp_path)
+
+    assert result.activation_skills == ("engineering-loop",)
+    assert result.response_text == "Added the docstring."
+
+
+def test_agy_trace_ignores_a_skill_named_only_in_prose(tmp_path: Path) -> None:
+    prose = "I would load .agents/skills/engineering-loop/SKILL.md here."
+    stdout = _agy_events(
+        {"type": "step_update", "step_type": "agent_response", "text_delta": prose},
+        {
+            "type": "step_update",
+            "step_type": "tool",
+            "tool_name": "view_file",
+            "args": {"path": "src/domain.py"},
+        },
+        {"type": "result", "status": "SUCCESS", "response": prose},
+    )
+
+    result = live_contract._result("agy", _completed(stdout), tmp_path)
+
+    assert result.activation_skills == ()
+    assert result.response_text == prose
+
+
+def test_agy_response_falls_back_to_the_deltas(tmp_path: Path) -> None:
+    stdout = _agy_events(
+        {"type": "step_update", "step_type": "agent_response", "text_delta": "Add"},
+        {"type": "step_update", "step_type": "agent_response", "text_delta": "ed."},
+    )
+
+    assert live_contract._result("agy", _completed(stdout), tmp_path).response_text == "Added."
+
+
+def _completed(stdout: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(["agy"], 0, stdout, "")
+
+
+def test_agy_runs_in_the_project_with_its_login_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bin_dir = tmp_path / "agent-bin"
+    bin_dir.mkdir()
+    agy = bin_dir / "agy"
+    agy.write_text(
+        f"#!{sys.executable}\n"
+        "import os, shutil, sys\n"
+        "from pathlib import Path\n"
+        "print(f\"HOME={os.environ['HOME']}\")\n"
+        'print(f"CWD={Path.cwd()}")\n'
+        "print(f\"GH={shutil.which('gh')}\")\n"
+        'print(f"ARGV={sys.argv[1:]}")\n'
+    )
+    agy.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
+    repo = tmp_path / "repository"
+    repo.mkdir()
+
+    result = run_agent("agy", "fixture prompt", repo, project_instructions=True)
+
+    assert result.exit_code == 0
+    assert f"HOME={os.environ['HOME']}" in result.stdout
+    assert f"CWD={repo}" in result.stdout
+    assert "GH=" in result.stdout and "/bin/gh" in result.stdout
+    assert f"GH={bin_dir}" not in result.stdout
+    assert "/usr/bin/gh" not in result.stdout
