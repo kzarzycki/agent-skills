@@ -3044,18 +3044,7 @@ def lint_issue(args: argparse.Namespace) -> int:
     else:
         one_repo()
         node = issue_node(args.number)
-        created = str(node.get("createdAt") or "")
-        if (since := policy["since"]) and created and created < since:  # no date: linted
-            options["exempt"] = f"since:{since}"
-        if policy["public_repo_hygiene"] is None:  # unset: HYG-002 holds a public repo's issue
-            options["policy"] = policy | {
-                "public_repo_hygiene": repo_settings().get("private") is False
-            }
-        title = args.title if args.title is not None else str(node.get("title") or "")
-        labels = names(node) if given is None else given
-        result = issue_lint.lint(
-            title, node.get("body") or "", labels, comments=bodies(node), **options
-        )
+        result = lint_node(node, args.title, given, **options)
         item, digest = args.number, texted(spec_holder(node)).removeprefix("sha256 ")
     said = f"#{item}" if node is not None else str(item)
     if args.json:
@@ -3076,6 +3065,69 @@ def lint_issue(args: argparse.Namespace) -> int:
             file=sys.stderr if args.json else sys.stdout,
         )
     return 1 if result.errors or (args.strict and result.warnings) else 0
+
+
+def lint_node(
+    node: dict[str, Any],
+    title: str | None = None,
+    labels: list[str] | None = None,
+    *,
+    policy: dict[str, Any],
+    **options: Any,
+) -> Any:
+    """issue_lint.lint on an issue as the tracker port reads it (its title, body, labels and comments; `title` and
+    `labels` replace the read ones), for lint-issue <n> and the spec gate (spec_gate) alike. One created before a
+    non-empty `issue_lint.since` is exempt (`since:<date>`), one with no `createdAt` is linted; an unset
+    `public_repo_hygiene` holds HYG-002 on a repo the forge says is public."""
+    created = str(node.get("createdAt") or "")
+    if (since := policy["since"]) and created and created < since:  # no date: linted
+        options["exempt"] = f"since:{since}"
+    elif policy["public_repo_hygiene"] is None:  # unset: HYG-002 holds a public repo's issue
+        policy = policy | {"public_repo_hygiene": repo_settings().get("private") is False}
+    return issue_lint.lint(
+        str(node.get("title") or "") if title is None else title,
+        node.get("body") or "",
+        names(node) if labels is None else labels,
+        comments=bodies(node),
+        policy=policy,
+        **options,
+    )
+
+
+def spec_gate(issues: list[dict[str, Any]], tracker: str | None, loop: str | None) -> list[str]:
+    """`issue_lint` at a transition (`approve spec`, `check build`): each issue linted at the `spec` stage under the
+    policy's `issue_lint.mode` (policy.md, `issue_lint`). `off` runs nothing; `warn` prints each finding on stderr
+    and returns nothing; `enforce` returns one refusal per error, naming its rule and fix, and one line saying how to
+    recheck, its warnings on stderr. An issue created before `issue_lint.since` gets a one-line stderr notice instead;
+    an exempt one (`wayfinder:*`, `exempt_kinds`, `exempt_labels`) nothing, and an epic is held to its own profile."""
+    policy = issue_lint_settings(loop)
+    if policy["mode"] == "off":
+        return []
+    known = label_names(tracker) if tracker is not None else None
+    found: list[str] = []
+    for issue in issues:
+        where = f"#{issue['number']}"
+        result = lint_node(issue, policy=policy, stage="spec", tracker_labels=known)
+        if (result.exempt or "").startswith("since:"):
+            print(
+                f"{where}: issue_lint grandfathers it: created {issue.get('createdAt')}, before"
+                f" `issue_lint.since` {policy['since']}",
+                file=sys.stderr,
+            )
+            continue
+        refused = []
+        for line in issue_lint.report_lines(result):
+            if policy["mode"] == "enforce" and line.startswith(f"{issue_lint.ERROR} "):
+                refused.append(f"{where}: issue_lint {line}")
+            else:
+                print(f"{where}: issue_lint {line}", file=sys.stderr)
+        if refused:
+            recheck = (
+                f"{where}: fix each issue_lint error in its spec, then `gatekeeper.py lint-issue {issue['number']}`"
+                " rechecks it (`issue_lint.mode: enforce`)"
+            )
+            found += [*refused, recheck]
+    return found
 
 
 def lint_sticky(number: int, node: dict[str, Any], result: Any, digest: str) -> str:
@@ -7502,6 +7554,60 @@ def setup_problems(root: Path) -> list[str]:
     return found
 
 
+def issue_lint_gaps(loop: str | None) -> list[str]:
+    """`check setup`'s read of the `issue_lint` section past its schema (settings() refuses a key, type or mode off it):
+    a `since` that is no ISO 8601 date, which every issue's `createdAt` would be compared with as text."""
+    since = issue_lint_settings(loop)["since"]
+    if since is None:
+        return []
+    try:
+        datetime.fromisoformat(since.replace("Z", "+00:00"))
+    except ValueError:
+        said = (
+            f"`issue_lint.since` is {since!r}, no ISO 8601 date, so no issue is grandfathered by it: write it"
+            ' quoted, `since: "2026-12-01"` or `since: "2026-12-01T00:00:00Z"`'
+        )
+        return [said]
+    return []
+
+
+# github-tracker's Issue Forms generator, whose `--check` exits non-zero when .github/ISSUE_TEMPLATE/ drifted from the policy
+ISSUE_FORMS = "issue_forms.py"
+
+
+def issue_forms_drift(root: Path, loop: str | None) -> str | None:
+    """`check setup`'s Issue Forms drift check: with the `github` tracker adapter, a `.github/ISSUE_TEMPLATE/` folder
+    and `github-tracker`'s issue_forms.py installed, that script's `--check` run at the repo's root; its output as
+    one problem when it exits non-zero. Nothing when any of the three is absent: the forms are optional."""
+    if settings(loop).get("adapters", {}).get("tracker", "github") != "github":
+        return None
+    if not (root / ".github" / "ISSUE_TEMPLATE").is_dir():
+        return None
+    folder = installed_scripts("github-tracker")
+    if folder is None or not (script := folder / ISSUE_FORMS).is_file():
+        return None
+    try:
+        done = subprocess.run(
+            [sys.executable, str(script), "--check"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"github-tracker's `{ISSUE_FORMS} --check` could not run: {exc}"
+    if done.returncode == 0:
+        return None
+    said = "; ".join(
+        line.strip() for line in (done.stdout + done.stderr).splitlines() if line.strip()
+    )
+    return (
+        f".github/ISSUE_TEMPLATE/ drifted from the policy (github-tracker's `{ISSUE_FORMS} --check` exited"
+        f" {done.returncode}{': ' + said if said else ''}): run `{ISSUE_FORMS}` to regenerate the forms"
+    )
+
+
 # `check setup`'s two groups of findings, and policy.md's section "Where each setting lives" lists the same two: a setting
 # the repo's GitHub holds, and one docs/agents/gatekeeper.md holds. Their names and the allow_auto_merge line are the
 # one text both read (tests/test_approvals_setup_groups.py compares them with policy.md).
@@ -7533,6 +7639,13 @@ def setup() -> int:
         problems.append(refusal)
         policy_lines.append(refusal)
     others = setup_problems(root)
+    with contextlib.suppress(Refused):  # the policy's own refusal is already listed above
+        loop = project()[1]
+        for line in issue_lint_gaps(loop):
+            problems.append(line)
+            policy_lines.append(line)
+        if drift := issue_forms_drift(root, loop):
+            others.append(drift)
     problems += others
     try:
         if drift := mergify_drift(root, tree_policy(root), whole=False):
@@ -7705,6 +7818,7 @@ def checked(point: str, pull: dict[str, Any]) -> int:
         if not found:  # land's last gaps, read once every proof holds (proof_gaps, #3014)
             found += late_gaps(pull, loop)
     if point == "build":
+        found += spec_gate(issues, tracker, loop)
         found += held_claims(
             issues, loop
         )  # before claim(): another session's claim is not overwritten
@@ -7784,7 +7898,8 @@ def unbuilt(number: int, tracker: str | None, loop: str | None) -> int:
     the assignee."""
     issues, pull = adopted([issue_node(number)], loop), unopened()
     found = problems(issues, None if tracker is None else label_names(tracker))
-    found += proofs("build", pull, issues, loop) + held_claims(issues, loop)
+    found += proofs("build", pull, issues, loop) + spec_gate(issues, tracker, loop)
+    found += held_claims(issues, loop)
     for line in missing_holds(holds(pull, issues, loop)) + found:
         print(line)
     if not found:
@@ -12002,6 +12117,21 @@ def approve(
             "--closes belongs to `approve spec`: a plan or withdrawal closes no verdict finding"
         )
     issue = issue_node(number)
+    # the approver's own verb: an approval adopted from their label (seen) was given on the tracker, not here
+    if (
+        point == "spec"
+        and seen is None
+        and not withdraw
+        and (refused := spec_gate([issue], *project()))
+    ):
+        raise Refused(
+            "\n".join(
+                [
+                    f"approve spec #{number}: issue_lint refuses the spec, so nothing is posted",
+                    *refused,
+                ]
+            )
+        )
     if withdraw:
         holder = spec_holder(issue) if point == "spec" else headed(issue, "## Plan")
         detail = (

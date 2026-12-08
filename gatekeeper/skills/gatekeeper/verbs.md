@@ -13,7 +13,7 @@ the code and its tests decide, and the difference is a bug to fix in the text.
 uv run scripts/approvals.py check <build|merge> [pr]  # one line per missing proof, exit 1; waiting: exit 3; merge on a PR outside the loop no risk rule holds: exit 4
     uv run scripts/approvals.py check build --issue <n>   # before the PR exists: the issue's build proofs; exit 0 or 1
     uv run scripts/approvals.py check build <n>           # <n> no PR has: the same as --issue <n>
-    uv run --python '>=3.11' scripts/approvals.py check setup               # a pack upgrade's gate: the repo's policy parses and its mise tasks and workflows run the scripts with uv; exit 0 or 1
+    uv run --python '>=3.11' scripts/approvals.py check setup               # a pack upgrade's gate: the repo's policy parses (an `issue_lint.since` included), its mise tasks and workflows run the scripts with uv, and its Issue Forms match the policy (github-tracker's issue_forms.py --check, where installed); exit 0 or 1
     uv run scripts/approvals.py check ready <pr>                # the author's step before the verifier: the PR body's `## Evidence` (and demo form) alone, the check merge runs; exit 0 or 1
     uv run scripts/approvals.py check session <pr>              # the PR body's `Impl:` line must carry `Session: <server>/c/<id>` (check merge runs it too); a body with no `Impl:` line passes; exit 0 or 1
     uv run scripts/approvals.py check stalled              # every open PR land would take that its queue does not hold, or verified (a satisfied verdict on the head, or an unsatisfied one at the cap) and idle past loop.stalled_after_hours with no go or record: one line each, exit 1; one not judged here: its line, which changes no exit
@@ -95,7 +95,7 @@ keyword is fixed before the PR reaches the landing queue. `check build` also ref
 an assignee says whose the issue is; and, with a
 PR, an issue another open PR closes too (a closing keyword, or `Implements` under a `signoff` rule), naming that PR
 and its branch, since each build runs its own verifier, gate and queue. When every build proof holds, it assigns each issue no one holds to its approver, comments a record that the loop did, and gives
-the PR its issues' assignees, reporting a refusal and carrying on. A flow that releases the claim (the loop's `release`) removes an assignee that record names,
+the PR its issues' assignees, reporting a refusal and carrying on. Under `issue_lint.mode` `warn` or `enforce` it also lints each issue's spec (`issue_lint` at the gate, below), so a `spec.auto` spec and one edited since its approval meet the same bar. A flow that releases the claim (the loop's `release`) removes an assignee that record names,
 unless someone assigned them again after it, and keeps every other: a claim a person made stays.
 Under Omnigent (the lead's own `OMNIGENT_SESSION_LINK`, else `OMNIGENT_RUNNER_PRIMARY_SESSION_ID` and `RUNNER_SERVER_URL` set) the record's details add `Session:
 <server>/c/<lead's session id>`, which names the lead from inside its workers and verifiers too, and the issue's `Session`
@@ -552,6 +552,25 @@ An issue created before `issue_lint.since` is reported exempt, `since:<date>`, i
 A `## Spec` comment is found as the gate finds it (`issue_lint.first_line`: a leading `> 🤖 AI` line with any
 words after it skipped, CRLF read as LF), so `spec_sha256` and `approve spec` always name the same text.
 
+### `issue_lint` at the gate
+
+`approve spec <n>` (before it posts `Approved: spec` or adds the label) and `check build` (on every issue the PR
+closes, or the one `--issue <n>` names) lint each spec at the `spec` stage under the `issue_lint` section of the
+base's policy (policy.md), the labels checked against issue-tracker.md's as `lint-issue <n>` checks them. `mode: off`,
+the default, runs nothing. `warn` prints each finding on stderr, `#<n>: issue_lint <severity> <rule>: <message>`, and
+changes no exit code. `enforce` makes each error a refusal on stdout in the same words, then one line naming
+`lint-issue <n>` to recheck: `approve spec` exits 1 posting nothing and adding no label, `check build` exits 1 among
+its other refusals and claims nothing; a warning still goes to stderr. An issue created before `issue_lint.since` gets
+one stderr line, `#<n>: issue_lint grandfathers it: …`, and passes; one with no creation date is linted. An exempt
+issue (`wayfinder:*`, `exempt_kinds`, `exempt_labels`) passes silently, and an epic is held to its own profile. An
+approval adopted from the owner's label at `check build` and an `approve spec --withdraw` lint nothing: the first was
+given on the tracker, and `check build` lints that spec itself.
+
+`check setup` refuses an `issue_lint.since` that is no ISO 8601 date, under the policy group. Where the tracker
+adapter is `github` (the default), the repo has `.github/ISSUE_TEMPLATE/` and github-tracker's `issue_forms.py` is
+installed, it runs `issue_forms.py --check` at the repo's root and reports a non-zero exit, with the script's output, as
+a problem (exit 1); any of the three absent, it runs nothing and fails nothing.
+
 ## Reverts, approvals and the spec's identity
 
 An exact revert skips the spec and the verdict: a PR whose body has a line `Reverts #<n>` (GitHub's Revert button writes
@@ -567,7 +586,7 @@ A `Reverts #<n>` PR that is not exact gets a line saying why, then every proof o
 
 A spec or plan approval is a person's: a comment `approve` writes on the owner's word, which the gate
 reads, plus the `approved:<point>` label for the board. No agent writes one, since an agent approving its own work
-is no approval. A person's own `approved:<point>` label, added after the spec's or plan's last edit, is recorded as their approval too (`check build` adopts it); a bot's label is not, since an automation token never approves its own work. `approve` of any kind (`spec`, `plan`, `merge`, `breakglass`) refuses when `AGENT_ROLE` is `land`, `worker` or `verifier`, naming the role, so those sessions never record approvals; unset or any other value behaves as above. The owner's record:
+is no approval. A person's own `approved:<point>` label, added after the spec's or plan's last edit, is recorded as their approval too (`check build` adopts it); a bot's label is not, since an automation token never approves its own work. `approve` of any kind (`spec`, `plan`, `merge`, `breakglass`) refuses when `AGENT_ROLE` is `land`, `worker` or `verifier`, naming the role, so those sessions never record approvals; unset or any other value behaves as above. `approve spec` first lints the spec under `issue_lint.mode` (`issue_lint` at the gate, under `lint-issue`), and under `enforce` refuses a spec with an error, posting nothing. The owner's record:
 
 ```
 Approved: spec
