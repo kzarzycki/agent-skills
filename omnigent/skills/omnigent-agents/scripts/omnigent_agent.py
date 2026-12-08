@@ -3657,16 +3657,22 @@ def own_id() -> str:
     )
 
 
-def starter_mode(og: Omnigent) -> tuple[str, str]:
-    """The ``--permission-mode`` the session this runs in was launched with, and its id: the
-    fallback of a Claude child's start. ``("", "")`` outside Omnigent, for a starter that is not a
-    Claude session, or one launched with no mode."""
+def starter_mode(og: Omnigent, cloud: bool = False) -> tuple[str, str]:
+    """The ``--permission-mode`` the session this runs in was launched with, and where it came
+    from: the fallback of a Claude child's start. ``("", "")`` outside Omnigent, for a starter that
+    is not a Claude session, or one launched with no mode. With ``cloud`` it is a cloud child's
+    fallback: any starter's granted mode, mapped to what a cloud create takes, bypass to bypass and
+    any other named mode to auto, so the child never gets more than its starter has."""
     if not (sid := own_id()):
         return "", ""
     try:
         info = og.info(sid)
     except Fail:
         return "", ""
+    if cloud:
+        if (named := granted_mode(info)) == UNNAMED_MODE:
+            return "", ""
+        return (BYPASS, sid) if named == BYPASS else ("auto", f"{sid}, which runs in {named}")
     args = [str(a) for a in info.get("terminal_launch_args") or []]
     if "claude" not in str(info.get("harness") or ""):
         return "", ""
@@ -6795,7 +6801,10 @@ def granted_mode(info: dict) -> str:
         return named
     if CODEX_BYPASS in args or AGY_BYPASS in args:  # codex's and antigravity's own bypass flags
         return BYPASS
-    return "not named in the session record (the harness default)"
+    return UNNAMED_MODE
+
+
+UNNAMED_MODE = "not named in the session record (the harness default)"
 
 
 def flag_value(args: list[str], flag: str) -> str:
@@ -6872,6 +6881,16 @@ def start(
         # Neither flag nor variable: a Claude child takes its Claude starter's own mode, and only
         # a Claude child, since another harness keeps its own explicit opt-in (the agy --role guard).
         inherited, from_sid = starter_mode(og)
+        if inherited:
+            print(
+                f"permission mode {inherited} inherited from this session ({from_sid})",
+                file=sys.stderr,
+            )
+            permission_mode = inherited
+    if cloud and not permission_mode:
+        # A cloud child runs in its own throwaway VM: it takes its starter's mode, so a lead that
+        # skips prompts starts no child that stops on one (#3812).
+        inherited, from_sid = starter_mode(og, cloud=True)
         if inherited:
             print(
                 f"permission mode {inherited} inherited from this session ({from_sid})",
@@ -16564,8 +16583,9 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         p.add_argument(
             "--permission-mode",
             help="a claude session's mode, as claude --permission-mode takes it (default: $OMNIGENT_PERMISSION_MODE,"
-            " else the harness default); claude-cloud takes auto or bypassPermissions from this flag only (with none,"
-            " the host's agent default applies, whatever the variable says), codex takes bypassPermissions (its default) or"
+            " else the harness default); claude-cloud takes auto or bypassPermissions from this flag, else from"
+            " its starter (bypassPermissions stays, any other named mode gives auto; none named: the host's agent"
+            " default), never from the variable, codex takes bypassPermissions (its default) or"
             " default (codex's own stance)",
         )
         p.add_argument(
