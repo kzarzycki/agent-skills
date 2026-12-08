@@ -50,8 +50,10 @@ def clone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     branches = {12: "feat", 13: "feat2"}
     monkeypatch.setattr(
         omnigent_agent,
-        "pr_info",
-        lambda pr, repo="": {"state": "open", "branch": branches[pr], "sha": "s1", "base": "main"},
+        "pr_infos",
+        lambda prs, repo="": {
+            n: {"state": "open", "branch": branches[n], "sha": "s1", "base": "main"} for n in prs
+        },
     )
     monkeypatch.setattr(omnigent_agent, "pr_settled", lambda pr, repo="": GREEN)
     monkeypatch.setattr(omnigent_agent, "required_pending", lambda info, repo="": False)
@@ -243,12 +245,12 @@ def lead_repo_only(monkeypatch: pytest.MonkeyPatch) -> None:
     """The lead's repository is o/r (the supervisor's directory's too); PR 12 is read only through that repository."""
     monkeypatch.setattr(omnigent_agent, "workspace_repo", lambda og, sid: "o/r")
 
-    def pr_info(pr: int, repo: str = "") -> dict:
+    def pr_infos(prs: set[int], repo: str = "") -> dict:
         if repo != "o/r":
-            raise omnigent_agent.Fail(f"HTTP 404: no PR {pr} in the supervisor's own repository")
-        return {"state": "open", "branch": "feat", "sha": "s1", "base": "main"}
+            raise omnigent_agent.Fail(f"HTTP 404: no PR {prs} in the supervisor's own repository")
+        return {n: {"state": "open", "branch": "feat", "sha": "s1", "base": "main"} for n in prs}
 
-    monkeypatch.setattr(omnigent_agent, "pr_info", pr_info)
+    monkeypatch.setattr(omnigent_agent, "pr_infos", pr_infos)
 
 
 def test_a_bare_pr_wait_is_read_in_the_leads_repository(

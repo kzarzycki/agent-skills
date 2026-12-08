@@ -8026,20 +8026,71 @@ def read_loop_events(cwd: Path | None = None) -> list[dict] | None:
         return None
 
 
-def pr_info(pr: int, repo: str = "") -> dict:
-    """PR ``pr``'s ``state``, head ``branch`` and ``sha`` and ``base`` branch, through an ETag read (``rest_if_changed``):
-    the supervisor reads each PR a wait names once a minute, and an unchanged PR's 304 costs no quota."""
-    out = rest_if_changed(f"repos/{repo or '{owner}/{repo}'}/pulls/{pr}")[1]
+# GitHub's GraphQL bucket as the last pr_infos answer gave it: calls left, the bucket's size
+GRAPHQL_QUOTA = {"remaining": 0, "limit": 0}
+# under this share of the bucket left, the supervisor's PR watches read each repository's PRs less often
+QUOTA_LOW = 0.1
+LOW_QUOTA_POLL = 5  # times PR_POLL_SECONDS between reads of one PR while the bucket is low
+PRS_QUERY = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){%s}}"
+PR_NODE = "n%d:pullRequest(number:%d){state headRefName headRefOid baseRefName}"
+
+
+def pr_infos(prs: Iterable[int], repo: str = "") -> dict[int, dict]:
+    """The ``state``, head ``branch`` and ``sha`` and ``base`` branch of each PR in ``prs`` of ``repo`` (the
+    checkout's when empty), in one GraphQL call. The supervisor reads every PR its leads' waits name each minute: a
+    REST read of each spent a call each, and an ETag saves none, since a PR's REST body embeds its repository, which
+    changes with every push to it (#3939). A number that is no PR is left out; the others still answer. The answer's
+    rate-limit headers go to ``GRAPHQL_QUOTA``."""
+    numbers = sorted(set(prs))
+    owner, _, name = (repo or "{owner}/{repo}").partition("/")
+    query = PRS_QUERY % " ".join(PR_NODE % (n, n) for n in numbers)
+    args = [
+        "api",
+        "-i",
+        "graphql",
+        "-f",
+        f"query={query}",
+        "-F",
+        f"owner={owner}",
+        "-F",
+        f"name={name}",
+    ]
+    failed: Fail | None = None
+    try:
+        out = gh(*args)
+    except Fail as e:  # a number that is no PR fails the call, but the answers of the others are still printed
+        out, failed = getattr(e.__cause__, "stdout", "") or "", e
+    head, _, body = out.replace("\r\n", "\n").partition("\n\n")
+    for key in GRAPHQL_QUOTA:
+        if found := re.search(rf"(?im)^x-ratelimit-{key}:[ \t]*(\d+)", head):
+            GRAPHQL_QUOTA[key] = int(found[1])
+    try:
+        nodes = json.loads(body)["data"]["repository"] or {}
+    except (ValueError, KeyError, TypeError):
+        if failed:
+            raise failed from None
+        raise
     return {
-        "state": out["state"],
-        "branch": out["head"]["ref"],
-        "sha": out["head"]["sha"],
-        "base": out["base"]["ref"],
+        n: {
+            "state": str(node["state"]).lower(),
+            "branch": node["headRefName"],
+            "sha": node["headRefOid"],
+            "base": node["baseRefName"],
+        }
+        for n in numbers
+        if (node := nodes.get(f"n{n}"))
     }
 
 
+def pr_poll_seconds() -> float:
+    """How long the supervisor keeps a PR's read: ``PR_POLL_SECONDS``, ``LOW_QUOTA_POLL`` times that while the last
+    ``pr_infos`` answer left under ``QUOTA_LOW`` of the GraphQL bucket (an unknown bucket is not low)."""
+    low = GRAPHQL_QUOTA["remaining"] < GRAPHQL_QUOTA["limit"] * QUOTA_LOW
+    return PR_POLL_SECONDS * (LOW_QUOTA_POLL if low else 1)
+
+
 def required_pending(info: dict, repo: str = "") -> bool:
-    """Whether a check the base branch requires is queued or running on the PR's head (``info`` from ``pr_info``).
+    """Whether a check the base branch requires is queued or running on the PR's head (``info`` from ``pr_infos``).
     A required check no run has registered is not pending, so a check that never starts cannot hold a wait live for
     good. Needs no producer."""
     # ETag reads (rest_if_changed): an unchanged rule set or run list answers 304, which costs no quota (#1984)
@@ -8186,42 +8237,19 @@ ETAGS_KEPT = 256  # the most paths ETAGS keeps; the oldest read goes first
 NOT_MODIFIED = re.compile(r"\bHTTP(?:/[\d.]+)? 304\b")
 
 
-# the REST bucket as GitHub's last answer to rest_if_changed gave it (a 304 too): calls left, the bucket's size
-REST_QUOTA = {"remaining": 0, "limit": 0}
-# under this share of the bucket left, the supervisor's PR watches read each PR less often
-QUOTA_LOW = 0.1
-LOW_QUOTA_POLL = 5  # times PR_POLL_SECONDS between reads of one PR while the bucket is low
-
-
-def note_quota(head: str) -> None:
-    """Keep the ``X-RateLimit-Remaining`` and ``-Limit`` headers of a REST answer's ``head`` in ``REST_QUOTA``."""
-    for key in REST_QUOTA:
-        if found := re.search(rf"(?im)^x-ratelimit-{key}:[ \t]*(\d+)", head):
-            REST_QUOTA[key] = int(found[1])
-
-
-def pr_poll_seconds() -> float:
-    """How long the supervisor keeps a PR's read: ``PR_POLL_SECONDS``, ``LOW_QUOTA_POLL`` times that while GitHub's
-    last REST answer left under ``QUOTA_LOW`` of the bucket (an unknown bucket is not low)."""
-    low = REST_QUOTA["remaining"] < REST_QUOTA["limit"] * QUOTA_LOW
-    return PR_POLL_SECONDS * (LOW_QUOTA_POLL if low else 1)
-
-
 def rest_if_changed(path: str, timeout: float = HTTP_SECONDS) -> tuple[bool, Any]:
     """REST ``path`` (``repos/...``) read with the ETag of its last read (``If-None-Match``): (False, the kept answer) on
     GitHub's 304, which costs no quota, else (True, the answer), keeping its ETag (#1984). The first read of a path is a
-    plain one. Each answer's rate-limit headers go to ``REST_QUOTA``."""
+    plain one."""
     known = ETAGS.get(path)
     args = ["api", "-i", *(["-H", f"If-None-Match: {known[0]}"] if known else []), path]
     try:
         out = gh(*args, timeout=timeout)
     except Fail as e:
-        note_quota(said := f"{getattr(e.__cause__, 'stdout', '') or ''}".replace("\r\n", "\n"))
-        if known and NOT_MODIFIED.search(f"{said}\n{e}"):
+        if known and NOT_MODIFIED.search(f"{getattr(e.__cause__, 'stdout', '') or ''}\n{e}"):
             return False, known[1]
         raise
     out = out.replace("\r\n", "\n")
-    note_quota(out.partition("\n\n")[0])
     if not out.startswith(
         "HTTP/"
     ):  # no status line (a gh that prints no headers): the body alone, no ETag kept
@@ -15009,16 +15037,21 @@ def supervise_registry(
 
     prs: dict[
         tuple[str, int], tuple[float, dict | None]
-    ] = {}  # PR -> (read at, pr_info), one read a minute
+    ] = {}  # PR -> (read at, pr_infos' answer), one read a minute
+    asked: dict[tuple[str, int], float] = {}  # PR -> when a wait last asked for it
     ev: dict[str, float] = {}  # when each repository's events were last read (monotonic)
     roots: dict[Path, str] = {}  # a workspace's git common dir, read once
 
     def pr_data(pr: int, repo: str = "") -> dict | None:
-        """``pr_info`` read at most once per ``pr_poll_seconds()``; None when unread (the failure kept for that long)."""
+        """PR ``pr`` of ``repo`` read at most once per ``pr_poll_seconds()``; None when unread (the failure kept for
+        that long). A read reads, in the same call, every PR of ``repo`` asked for within the last two polls, so one
+        sweep's PR reads cost one call per repository."""
+        now = time.time()
+        asked[(repo, pr)] = now
         got = prs.get((repo, pr))
-        if got and time.time() - got[0] < pr_poll_seconds():
+        if got and now - got[0] < pr_poll_seconds():
             return got[1]
-        if (view := PR_VIEWS.get((repo, pr))) and time.time() - view[0] < PR_POLL_SECONDS:
+        if (view := PR_VIEWS.get((repo, pr))) and now - view[0] < PR_POLL_SECONDS:
             data = view[1]  # the wait's own read, which the PR poll already made
             return {
                 "state": str(data.get("state", "")).lower(),
@@ -15026,15 +15059,24 @@ def supervise_registry(
                 "sha": data.get("headRefOid") or "",
                 "base": data.get("baseRefName") or "",
             }
+        for key in [k for k, at in asked.items() if now - at >= 2 * pr_poll_seconds()]:
+            del asked[key]  # a PR no wait names any more leaves the batch
+        batch = {n for r, n in asked if r == repo}
         try:
-            info: dict | None = pr_info(pr, repo)
+            found = pr_infos(batch, repo)
         except Exception as e:  # noqa: BLE001 - unread: no branch, no event for this wait
             log(("prinfo", repo, pr), f"PR #{pr} not read: {reason(e)}")
-            info = None
-        else:
-            log(("prinfo", repo, pr), None)
-        prs[(repo, pr)] = (time.time(), info)
-        return info
+            prs[(repo, pr)] = (now, None)
+            return None
+        for n in batch:
+            log(
+                ("prinfo", repo, n),
+                None
+                if n in found
+                else f"PR #{n} not read: no PR {n} in {repo or 'this repository'}",
+            )
+            prs[(repo, n)] = (now, found.get(n))
+        return found.get(pr)
 
     def here_repo() -> str:
         """``owner/name`` of the supervisor's own directory's origin, empty when it has none (read once)."""
