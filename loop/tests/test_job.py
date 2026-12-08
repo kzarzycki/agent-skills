@@ -29,6 +29,9 @@ def load_job_module() -> Any:
     return mod
 
 
+JOB = load_job_module()
+
+
 def run_job(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, str(JOB_SCRIPT), *args],
@@ -51,13 +54,8 @@ def wait_for_file(path: Path, timeout: float = 5.0) -> str:
 
 
 def pid_exists(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
+    """Whether pid runs: a zombie the guardian has not reaped yet has ended (#3867)."""
+    return any(p.pid == pid for p in JOB.list_processes())
 
 
 def is_locked(lock_path: Path) -> bool:
