@@ -8655,9 +8655,6 @@ def pr_stalls(
 
 NIGHTLY_RED = "Nightly red since "  # the title `nightly.py red` gives the issue it opens (engineering-loop's references/check-rules.md, Nightly)
 APPROVED_SPEC_LABEL = "approved:spec"
-# ponytail: the newest raise counts kept per repo; an issue dropped from them and raised again reuses an id long since
-# out of SETTLED_KEPT's window, so a repo needs this many raises between the two before it matters
-APPROVED_SPEC_COUNTS_KEPT = 500
 DIRECT_IDLE_MINUTES = (
     240.0  # hours, not minutes: the alert means "looks abandoned", not "paused" (#3580)
 )
@@ -8725,7 +8722,8 @@ def approved_specs(
     (``builds``, given the issue's REST row) with no open PR that closes or names it and no active lead on it, once
     per issue (#3195, #3824). ``memo['told']`` keeps the issue numbers already raised while they stay open, approved and
     unworked; an issue that closes, loses the label or goes in progress leaves it, so it is raised again only once its
-    state changes. ``memo['others']`` is the approved issues ``builds`` refused, for the caller's digest line. The line
+    state changes. ``memo['others']`` is the approved issues ``builds`` refused, for the caller's digest line, and ``memo['raises']``
+    counts the repo's raises, for fresh event ids. The line
     names the number only, never the issue's own text."""
     rows = rest_pages(f"repos/{repo}/issues?state=open") if issues is None else issues
     approved = [
@@ -8735,12 +8733,6 @@ def approved_specs(
     ]
     mine = sorted(row["number"] for row in approved if builds(row))
     memo["others"] = sorted({row["number"] for row in approved} - set(mine))
-    # how often each issue was raised: a raise after its state changed (a build stopped, a label put back, a close and
-    # reopen) needs an event id no earlier raise settled, so a closed issue keeps its count; one told before counts
-    # were kept, once
-    times = memo["times"] = dict(memo.get("times") or {})
-    for n in memo.get("told") or ():
-        times.setdefault(str(n), 1)
     told = {n for n in (memo.get("told") or []) if n in mine and n not in active_issues}
     memo["told"] = sorted(told)
     if not any(n not in active_issues for n in mine):
@@ -8760,17 +8752,16 @@ def approved_specs(
         if n in told or n in linked or n in active_issues:
             continue
         told.add(n)
-        times[str(n)] = times.pop(str(n), 0) + 1  # newest last, for the trim below
-        again = f":{times[str(n)]}" if times[str(n)] > 1 else ""
+        # a raise after the issue's state changed (a build stopped, a label put back, a close and reopen) needs an id no
+        # earlier raise settled: the repo's raise count never repeats, and ids from before it carry no count
+        memo["raises"] = raises = int(memo.get("raises") or 0) + 1
         events.append(
             (
-                f"approved-spec:{repo}#{n}{again}",
+                f"approved-spec:{repo}#{n}:{raises}",
                 f"{repo}: issue #{n} has `{APPROVED_SPEC_LABEL}` with no open PR or active lead: dispatch its build",
             )
         )
     memo["told"] = sorted(told)
-    for k in list(times)[:-APPROVED_SPEC_COUNTS_KEPT]:
-        del times[k]
     return events
 
 

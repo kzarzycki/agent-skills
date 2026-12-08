@@ -102,12 +102,12 @@ def test_approved_spec_raised_once_across_restart_and_again_after_progress(
     run(og, registry, monkeypatch, 2)
     assert raised(og) == [41]
     memo = json.loads(registry.with_suffix(".state.json").read_text())["approved_specs"]["o/r"]
-    assert memo["told"] == [41] and memo["times"] == {"41": 2}
+    assert memo["told"] == [41] and memo["raises"] == 2
 
 
 def test_approved_spec_counts_an_issue_told_before_counts_were_kept() -> None:
-    """A memo written before ``times`` existed: an issue it told that goes in progress and stops gets a fresh event id,
-    since the first raise's id is already settled."""
+    """A memo written before ``raises`` existed: an issue it told under an id with no count that goes in progress and
+    stops gets an id with one."""
     memo = {"told": [51]}
     row = _issue(51, labels=SPEC)
     assert (
@@ -115,7 +115,7 @@ def test_approved_spec_counts_an_issue_told_before_counts_were_kept() -> None:
         == []
     )
     again = omnigent_agent.approved_specs("o/r", memo, issues=[row], open_prs=[])
-    assert [eid for eid, _ in again] == ["approved-spec:o/r#51:2"]
+    assert [eid for eid, _ in again] == ["approved-spec:o/r#51:1"]
 
 
 def test_approved_spec_reopened_gets_a_fresh_event_id() -> None:
@@ -125,16 +125,27 @@ def test_approved_spec_reopened_gets_a_fresh_event_id() -> None:
     first = omnigent_agent.approved_specs("o/r", memo, issues=[row], open_prs=[])
     assert omnigent_agent.approved_specs("o/r", memo, issues=[], open_prs=[]) == []  # closed
     again = omnigent_agent.approved_specs("o/r", memo, issues=[row], open_prs=[])  # reopened
-    assert [eid for eid, _ in first] == ["approved-spec:o/r#71"]
+    assert [eid for eid, _ in first] == ["approved-spec:o/r#71:1"]
     assert [eid for eid, _ in again] == ["approved-spec:o/r#71:2"]
 
 
-def test_approved_spec_counts_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(omnigent_agent, "APPROVED_SPEC_COUNTS_KEPT", 2)
+def test_approved_spec_ids_never_repeat() -> None:
+    """Every raise in a repo gets an id no earlier raise had, whatever happened to the issue in between."""
     memo: dict = {}
-    for n in (1, 2, 3):
-        omnigent_agent.approved_specs("o/r", memo, issues=[_issue(n, labels=SPEC)], open_prs=[])
-    assert list(memo["times"]) == ["2", "3"]
+    ids = []
+    for n, active in [(1, set()), (1, {1}), (1, set()), (2, set()), (1, {1}), (1, set())]:
+        ids += [
+            eid
+            for eid, _ in omnigent_agent.approved_specs(
+                "o/r", memo, issues=[_issue(n, labels=SPEC)], open_prs=[], active_issues=active
+            )
+        ]
+    assert ids == [
+        "approved-spec:o/r#1:1",
+        "approved-spec:o/r#1:2",
+        "approved-spec:o/r#2:3",
+        "approved-spec:o/r#1:4",
+    ]
 
 
 @pytest.mark.parametrize("missing", ["module", "account"])
