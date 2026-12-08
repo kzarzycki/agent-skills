@@ -8091,6 +8091,27 @@ def pr_poll_seconds() -> float:
     return PR_POLL_SECONDS * (LOW_QUOTA_POLL if low else 1)
 
 
+def pr_batch(
+    waited: dict[tuple[str, int], float],
+    read: dict[tuple[str, int], tuple[float, dict | None]],
+    repo: str,
+    pr: int,
+    now: float,
+    every: float,
+) -> set[int]:
+    """The PRs of ``repo`` to read in ``pr``'s call: ``pr`` and each other PR a wait asked for (``waited``: PR -> when)
+    whose last read (``read``: PR -> (when, answer)) is ``every`` seconds old or older. A PR read more recently stays
+    out, so a new wait never rereads it early and the low-quota back-off holds. A PR no wait asked for within two
+    ``every`` leaves ``waited``."""
+    for key in [k for k, at in waited.items() if now - at >= 2 * every]:
+        del waited[key]
+    return {pr} | {
+        n
+        for r, n in waited
+        if r == repo and not ((got := read.get((r, n))) and now - got[0] < every)
+    }
+
+
 def required_pending(info: dict, repo: str = "") -> bool:
     """Whether a check the base branch requires is queued or running on the PR's head (``info`` from ``pr_infos``).
     A required check no run has registered is not pending, so a check that never starts cannot hold a wait live for
@@ -15046,12 +15067,12 @@ def supervise_registry(
 
     def pr_data(pr: int, repo: str = "") -> dict | None:
         """PR ``pr`` of ``repo`` read at most once per ``pr_poll_seconds()``; None when unread (the failure kept for
-        that long). A read reads, in the same call, every PR of ``repo`` asked for within the last two polls, so one
+        that long). A read reads, in the same call, the other PRs of ``repo`` that are due (``pr_batch``), so one
         sweep's PR reads cost one call per repository."""
-        now = time.time()
+        now, every = time.time(), pr_poll_seconds()
         waited[(repo, pr)] = now
         got = prs.get((repo, pr))
-        if got and now - got[0] < pr_poll_seconds():
+        if got and now - got[0] < every:
             return got[1]
         if (view := PR_VIEWS.get((repo, pr))) and now - view[0] < PR_POLL_SECONDS:
             data = view[1]  # the wait's own read, which the PR poll already made
@@ -15061,9 +15082,7 @@ def supervise_registry(
                 "sha": data.get("headRefOid") or "",
                 "base": data.get("baseRefName") or "",
             }
-        for key in [k for k, at in waited.items() if now - at >= 2 * pr_poll_seconds()]:
-            del waited[key]  # a PR no wait names any more leaves the batch
-        batch = {n for r, n in waited if r == repo}
+        batch = pr_batch(waited, prs, repo, pr, now, every)
         try:
             found = pr_infos(batch, repo)
         except Exception as e:  # noqa: BLE001 - unread: no branch, no event for this wait
