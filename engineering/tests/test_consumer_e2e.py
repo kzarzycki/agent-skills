@@ -142,11 +142,6 @@ def _no_bytecode(directory: str, names: list[str]) -> set[str]:
     return {name for name in names if name.endswith(".pyc") or name == "__pycache__"}
 
 
-def _bytecode(status: str) -> list[str]:
-    """The `git status --porcelain` lines that name Python bytecode."""
-    return [line for line in status.splitlines() if "__pycache__" in line or line.endswith(".pyc")]
-
-
 def test_every_scripts_folder_with_python_ignores_its_bytecode() -> None:
     """An importer writes bytecode into an installed skill's `scripts/`; the folder's `.gitignore` keeps it out of
     the consumer's git (#428, #3786)."""
@@ -275,7 +270,7 @@ def test_virtual_subdirectory_release_installs_and_replays_frozen(tmp_path: Path
         },
     )
     status = ["git", "status", "--porcelain", "--untracked-files=all"]
-    assert _bytecode(_run(status, cwd=consumer, env=env).stdout) == []
+    assert _run(status, cwd=consumer, env=env).stdout == ""
     _run(["apm", "audit", "--ci", "--no-policy"], cwd=consumer, env=env)
     _run(["apm", "install", "--frozen"], cwd=consumer, env=env)
     assert (consumer / "apm.lock.yaml").read_text() == lock
