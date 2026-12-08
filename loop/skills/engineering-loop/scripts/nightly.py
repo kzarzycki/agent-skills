@@ -8,7 +8,7 @@
 
     uv run scripts/nightly.py red --last-green <sha> --red <sha> --run <url> [--repo <owner/name>] [--dry-run]
 
-A project's nightly calls it when it ends red (SKILL.md, Nightly), from a checkout of the default branch holding the
+A project's nightly calls it when it ends red (references/check-rules.md, Nightly), from a checkout of the default branch holding the
 history between the two commits (a shallow checkout fetches it first, such as `fetch-depth: 0`): `--last-green` is
 the newest default-branch commit a nightly passed on, `--red` the one this run failed on, `--run` the run's link.
 
