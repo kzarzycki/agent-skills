@@ -1,5 +1,5 @@
-"""scripts/acceptance.py: the fallback runner of a spec's acceptance checks, and the lines that tell
-the loop's roles to write, run and hand them over (#1156)."""
+"""scripts/acceptance.py: the fallback runner of a spec's acceptance checks (#1156). The role lines that write, run and
+hand them over are tests/test_loop_rule_registry.py's (acceptance-checks, final-head-records)."""
 
 from __future__ import annotations
 
@@ -196,7 +196,26 @@ def test_all_skips_a_live_check_and_a_named_issue_runs_it(repo: Path) -> None:
     assert everything.returncode == 0, everything.stdout + everything.stderr
     assert "SKIP acceptance/6/live.sh" in everything.stdout
     assert verdicts(everything.stdout) == ["PASS acceptance/5/01-ok.sh"]
-    assert acceptance(repo, "6").returncode == 1
+    assert acceptance(repo, "6", "--live").returncode == 1
+
+
+def test_a_named_issue_skips_a_live_check_unless_asked_with_live(repo: Path) -> None:
+    """#3397: a run by issue number skips a `# acceptance: live` check as `--all` does, so a spec's run before its
+    change merges is not red for a check that needs the merged change; `--live` runs it."""
+    check(repo, "acceptance/6/01-ok.sh", PASSING)
+    check(repo, "acceptance/6/02-live.sh", "#!/bin/sh\n# acceptance: live\nexit 3\n")
+
+    plain = acceptance(repo, "6")
+    assert plain.returncode == 0, plain.stdout + plain.stderr
+    assert "SKIP acceptance/6/02-live.sh (needs a live environment" in plain.stdout
+    assert verdicts(plain.stdout) == ["PASS acceptance/6/01-ok.sh"]
+    assert "TOTAL 2 checks, 1 passed, 1 skipped, 0 failed" in plain.stdout
+
+    live = acceptance(repo, "6", "--live")
+    assert live.returncode == 1, live.stdout + live.stderr
+    assert verdicts(live.stdout) == ["PASS acceptance/6/01-ok.sh", "FAIL acceptance/6/02-live.sh"]
+
+    assert "SKIP acceptance/6/02-live.sh" not in acceptance(repo, "--all", "--live").stdout
 
 
 def test_all_skips_a_known_red_check_naming_its_issue_and_a_named_issue_runs_it(repo: Path) -> None:
@@ -317,28 +336,8 @@ def flat(name: str) -> str:
 
 
 def test_skill_states_the_acceptance_lines_and_names_the_runner() -> None:
-    skill = flat("SKILL.md")
+    skill = flat("references/check-rules.md")
     assert "`Acceptance tests: <command>`" in skill
     assert "`Acceptance budget: <spec minutes>, <nightly minutes>`" in skill
     assert "`uv run <gatekeeper>/scripts/acceptance.py <issue>`" in skill
     assert "`acceptance/<issue>/`" in skill
-
-
-def test_lead_spec_lines_name_their_check_and_the_proof_is_the_commands_log() -> None:
-    lead = flat("lead.md")
-    spec = lead[lead.index("2. **Spec.**") : lead.index("3. **Branch and notes.**")]
-    prove = lead[lead.index("6. **Prove**") : lead.index("7. **Verify**")]
-    assert "Before merge line ends with the check that runs it" in spec
-    assert "`Manual:`" in spec
-    assert "acceptance command's log" in prove
-    assert "`Manual:` line" in prove
-
-
-def test_worker_writes_the_checks_runs_the_command_and_reports_a_clean_tree() -> None:
-    worker = flat("worker.md")
-    build = worker[worker.index("1. **Build**") : worker.index("2. **Gates and push.**")]
-    report = worker[worker.index("4. **Report.**") :]
-    assert "scriptable Before merge line" in build
-    assert "`acceptance/<issue>/`" in build
-    assert "acceptance command" in report
-    assert "the line `git status --porcelain: empty`" in report

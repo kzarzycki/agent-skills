@@ -616,3 +616,142 @@ def test_a_non_product_file_a_test_names_by_its_file_name_runs_that_test(
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(a, "CHEAP", [])
     assert a.targets([".claude/settings.json"]) == ["tests/test_settings.py"]
+
+
+def test_an_empty_map_says_so_instead_of_naming_its_commit(mapped, capsys) -> None:
+    """A map that holds no measured file decides nothing: the run says "map is empty", not "map of <sha>" (#1400)."""
+    for stale in a.MAP.glob("coverage*"):
+        stale.unlink()
+    CoverageData(basename=str(a.MAP / "coverage")).write()
+    picked = a.targets(mapped("return 2", "return 22"))
+    said = capsys.readouterr().err
+    assert "affected-tests: map is empty" in said
+    assert "affected-tests: map of " not in said
+    assert (
+        "tests/test_both.py" in picked and "tests/test_one.py" in picked
+    )  # the name match, as for no map
+
+
+def test_a_script_the_map_does_not_hold_says_the_map_has_no_entry_for_it(mapped, capsys) -> None:
+    Path("pkg/other.py").write_text("def two():\n    return 2\n")
+    git("add", ".")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "other")
+    Path("pkg/other.py").write_text("def two():\n    return 3\n")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "edit")
+    a.targets(["pkg/other.py"])
+    assert "map has no entry for pkg/other.py" in capsys.readouterr().err
+
+
+def test_the_fallback_base_is_the_merge_base_with_the_branch_origin_names(
+    stale_head, monkeypatch
+) -> None:
+    """A stale origin/HEAD (main) would select trunk's own changes too; origin says trunk is the default (#3197)."""
+    repo = stale_head.repo
+    stale_head.git(repo, "switch", "-qc", "work", "origin/trunk")
+    stale_head.git(repo, "commit", "--allow-empty", "-qm", "work")
+    monkeypatch.chdir(repo)
+    assert a.default_base() == stale_head.git(repo, "rev-parse", "origin/trunk").strip()
+
+
+def test_a_test_that_reaches_a_changed_module_through_other_imports_is_selected(
+    tmp_path, monkeypatch
+) -> None:
+    """#3262: a drift test builds an app that mounts the routes, so a route or schema change breaks it though it names
+    neither: the selector follows the imports, through a package and a relative import."""
+    files = {
+        "app/__init__.py": "",
+        "app/main.py": "from . import routes\n\ndef build(): return routes\n",
+        "app/routes.py": "from app.schemas import Item\n",
+        "app/schemas.py": "class Item: ...\n",
+        "app/unrelated.py": "x = 1\n",
+        "tests/test_drift.py": "from app.main import build\n\ndef test_drift(): build()\n",
+        "tests/test_other.py": "from app import unrelated\n\ndef test_other(): pass\n",
+    }
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    monkeypatch.chdir(tmp_path)
+    for changed in ("app/routes.py", "app/schemas.py", "app/main.py"):
+        picked = a.targets([changed])
+        assert "tests/test_drift.py" in picked, changed
+        assert "tests/test_other.py" not in picked, changed
+    assert "tests/test_drift.py" not in a.targets(["app/unrelated.py"])
+
+
+def test_a_script_beside_its_importer_is_found_by_its_bare_name(tmp_path, monkeypatch) -> None:
+    for name, text in {
+        "pkg/scripts/gen.py": "import helper\n",
+        "pkg/scripts/helper.py": "v = 1\n",
+        "tests/test_gen.py": "import sys\nsys.path.insert(0, 'pkg/scripts')\nimport gen\n",
+    }.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    monkeypatch.chdir(tmp_path)
+    assert "tests/test_gen.py" in a.targets(["pkg/scripts/helper.py"])
+
+
+def test_a_script_a_test_scans_as_text_selects_that_test_though_nothing_names_it(
+    tmp_path, monkeypatch
+) -> None:
+    """#3027: tests/test_env_reads.py reads `tools/` and each skill's `scripts/` as text, so a script that starts
+    reading an environment variable is imported by no test. Another test names each script here, as it did in #3027,
+    so the home-tests fallback (which selects every test) never decides."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_env_reads.py").write_text("def test_x(): pass\n")
+    (tmp_path / "tests/test_other.py").write_text("# helper run run_helper\ndef test_y(): pass\n")
+    monkeypatch.chdir(tmp_path)
+    for scanned in ("tools/helper.py", "tools/sub/helper.py", "pack/skills/s/scripts/run.py"):
+        assert "tests/test_env_reads.py" in a.targets([scanned]), scanned
+    for unscanned in ("pack/skills/s/SKILL.md", "pack/skills/s/scripts/tests/run_helper.py"):
+        assert "tests/test_env_reads.py" not in a.targets([unscanned]), unscanned
+
+
+def test_a_scanned_script_under_a_non_product_path_still_selects_the_test(
+    tmp_path, monkeypatch
+) -> None:
+    """A pack bump adds scripts under `.agents/` and `.claude/`, which the scan reads and no test names."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_env_reads.py").write_text("def test_x(): pass\n")
+    monkeypatch.chdir(tmp_path)
+    for f in (
+        ".agents/skills/foo/scripts/new_script.py",
+        ".claude/skills/foo/scripts/new_script.py",
+    ):
+        assert "tests/test_env_reads.py" in a.targets([f]), f
+
+
+def test_a_changed_test_file_selects_the_tests_that_scan_every_test_file(
+    tmp_path, monkeypatch
+) -> None:
+    """#2552: an unlinked skip added to one test file fails the repo-wide skip check, which no name or import finds."""
+    scanners = ("tests/test_skips_link_issue.py", "tests/test_session_checks.py")
+    assert a.TEST_SCANNERS == scanners
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tools").mkdir()
+    for scanner in scanners:
+        (tmp_path / scanner).write_text("def test_x(): pass\n")
+    monkeypatch.chdir(tmp_path)
+    for name in ("tests/test_new.py", "tools/test_plugin.py"):  # also one outside the suite roots
+        (tmp_path / name).write_text("def test_n(): pass\n")
+        assert set(scanners) <= set(a.targets([name])), name
+    assert not set(scanners) & set(a.targets(["tools/helper.md"]))
+
+
+def test_a_script_the_repo_wide_script_scans_read_selects_those_tests(
+    tmp_path, monkeypatch
+) -> None:
+    """#2552: three more tests read every skill script as text; one reads shell and JavaScript too."""
+    names = (
+        "gatekeeper/tests/test_approvals_no_bypass.py",
+        "loop/tests/test_one_shot.py",
+        "omnigent/tests/test_omnigent_agents_yml_2979.py",
+    )
+    for name in names:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("def test_x(): pass\n")
+    monkeypatch.chdir(tmp_path)
+    assert set(names) <= set(a.targets(["pack/skills/s/scripts/run.py"]))
+    picked = a.targets(["pack/skills/s/scripts/run.sh"])
+    assert names[0] in picked
+    assert not set(names[1:]) & set(picked)
+    assert not set(names) & set(a.targets(["pack/skills/s/SKILL.md"]))

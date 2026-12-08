@@ -284,6 +284,33 @@ def test_rerun_goes_with_record_alone(
     assert "--rerun goes with --record alone" in capsys.readouterr().out
 
 
+def test_two_reruns_on_one_tree_both_publish_and_are_listed(
+    repo: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#3256: a second rerun of one tree and command pushes under its own name, and reruns() lists both."""
+    monkeypatch.setattr(approvals, "push_record", REAL_PUSH)
+    repo["loop"]("# Loop\n")
+    head = repo["head"]()
+    held = git_in(repo["work"], "rev-parse", "HEAD^{tree}").strip()
+    rerun = {
+        "head": head,
+        "tree": held,
+        "command": f"{approvals.RERUN_VAR}=1 mise run check",
+        "env": {approvals.RERUN_VAR: "1"},
+        "time": "2026-01-01T00:00:00Z",
+    }
+    first, second = approvals.push_record(rerun), approvals.push_record(rerun)
+    assert first != second
+    for ref in (first, second):
+        assert approvals.RECORD_NAME.fullmatch(ref.rsplit("/", 1)[1])
+    listed = {ref for ref, _ in approvals.reruns(held)}
+    assert listed == {first, second}
+    # a worker's record keeps its one deterministic name
+    worker = rerun | {"command": "mise run check", "env": {}}
+    assert approvals.push_record(worker) == approvals.push_record(worker)
+
+
 def test_reruns_lists_only_the_rerun_records_on_origin(
     repo: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
@@ -374,7 +401,9 @@ def brief(
 ) -> list[str]:
     """`brief 7`'s `- Rerun:` lines under a loop.md with `settings`."""
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(approvals, "pull_request", lambda _n: pull(body="Closes #12.\n"))
+    monkeypatch.setattr(
+        approvals, "pull_request", lambda _n: pull(body="Closes #12.\nSpec deviations: none\n")
+    )
     monkeypatch.setattr(approvals, "merge_base", lambda base, head: "b" * 40)
     monkeypatch.setattr(approvals, "project", lambda: (None, loop_md(settings)))
     assert approvals.main(["brief", "7"]) == 0
@@ -618,11 +647,7 @@ def flat(path: str) -> str:
 
 
 def test_the_skills_state_the_option_its_defaults_and_the_report_line() -> None:
-    loop_skill = flat("loop/skills/engineering-loop/SKILL.md")
-    assert (
-        "gatekeeper.md `levels.<level>.rerun` is on (off by default at every level)" in loop_skill
-    )
-    assert "(the gatekeeper skill's policy.md, Independent rerun)" in loop_skill
+    # the loop's line reaching the lead is tests/test_loop_rule_registry.py's independent-rerun
     policy_md = (SKILLS / "gatekeeper/skills/gatekeeper/policy.md").read_text()
     assert policy_md.count("    rerun: false") == 3 and "    rerun: true" not in policy_md
     assert "`rerun` false at every level" in policy_md

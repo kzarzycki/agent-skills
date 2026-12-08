@@ -262,6 +262,25 @@ def test_board_standing_decisions_that_restate_nothing_are_not_reported(home, tm
     assert code == 0 and rep["restate"] == []
 
 
+def test_manager_node_file_copying_a_role_file_sentence_is_reported(home, tmp_path):
+    """#2701: a role file's sentence copied into a manager node's AGENTS.md is reported."""
+    pack = tmp_path / "pack"
+    (pack / "plug" / "skills" / "loop-skill" / "roles").mkdir(parents=True)
+    (pack / "plug" / "skills" / "loop-skill" / "roles" / "pm.md").write_text(f"# PM\n\n{RULE}\n")
+    node = home / "projects" / "repo-a"
+    node.mkdir(parents=True)
+    (node / "AGENTS.md").write_text(f"- {RULE.lower()}\n")
+    (node / "board.md").write_text("# Board\n")
+    values(
+        home,
+        "managers:\n  - {scope: [repo-a], registry: r.registry, board: ../../projects/repo-a/board.md}\n",
+    )
+    code, rep = scan(home, "--pack", str(pack))
+    assert code == 1
+    assert len(rep["restate"]) == 1
+    assert "manager node repo-a: AGENTS.md restates the loop-skill skill" in rep["restate"][0]
+
+
 def test_values_with_no_hosts_reach_nothing_and_exit_zero(home):
     values(home, "hygiene:\n  repos: []\n")
     r = run(home)

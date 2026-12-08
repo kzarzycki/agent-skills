@@ -5,6 +5,187 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.69 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.68 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.67 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.66 - 2026-12-07
+
+- omnigent-agents: the supervisor starts a followed cloud lead's verifier itself when its turn ends `READY FOR VERIFIER: PR #<n> head <sha>`, once per head, on the host and checkout the setup's values file names (`verifier_host`, `verifier_checkout` on that host, and optionally `verifier_local_checkout`, the supervisor's own clone used for the origin probe and the brief, else the same path), and sends the lead the report text; with neither set the line is handed back to the manager as before. The cloud lead's brief and the lead role say so (#3721). A report an offline lead could not take is sent again at each poll and, after three, handed to the manager, never dropped.
+
+## 0.36.65 - 2026-12-07
+
+- omnigent-agents: a session the owner drives (`direct`, or one the owner's newest message still drives) that sits idle past `direct_idle_minutes` now goes to its manager as an `act` event that quotes its last turn's ending and says to push it forward, instead of offering to archive it (#3719)
+
+## 0.36.64 - 2026-12-07
+
+- omnigent-agents: the supervisor wakes a lead whose own `Waits: until` time has passed even after the owner has messaged its session (a card answer no longer counts as the owner driving it, and the owner's message mutes only the turn that answers it) (#3716)
+
+## 0.36.63 - 2026-12-06
+
+- Add deterministic supervisor recovery and alerts for dead coordinator/lead runners, free host/lock waits, active-lead archive guards with archived-parent child-finish wakes, wedged queued-input turns, cloud-run retry storms, and lead context bloat (#3697).
+
+## 0.36.62 - 2026-12-06
+
+- omnigent-telemetry: add chronological auto-bucketed activity timeline (`--timeline-bucket-minutes`), `time_to_first_code` & chronological per-session summary table, `>= 15m` idle-gap breakdown (consuming structured `wait_kind` when present with deterministic fallback inference), per-turn usage/context-growth consumption, and fix `infer_role()` precedence so lead/lane titles mentioning `pass N` are not misclassified as `verifier` (#3696).
+
+## 0.36.61 - 2026-12-06
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.60 - 2026-12-06
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.59 - 2026-12-05
+
+Tighten `_blank_code_spans` right-padding and drop redundant adjacency guard (#3633); add regression tests for `repoint()`/`launch_dir()` git config handling (#3652) and placed remote cloud report paths (#3653).
+
+## 0.36.58 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.57 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.56 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.55 - 2026-12-05
+
+- omnigent-agents: refuse a placed remote cloud `start`/`run` whose report path lies inside the remote `--workspace` (instead of crashing on local `mkdir`) and turn report-directory `OSError` into a clean refusal before any session is created (#3605).
+
+## 0.36.54 - 2026-12-05
+
+- `omnigent-agents`: scope `claude-cloud-run` launch directories by repository and verify remote identity before reuse (disambiguating same-basename repos across orgs), pass `--cloud-env` from the caller checkout to prevent cross-repo environment pin bleed, and record upstream branches for linked-worktree `launch/*` branches so `launch/*` is never sent as `cloud_ref` (#3598).
+
+## 0.36.53 - 2026-12-05
+
+- `omnigent_agent.py` `signature()`, `running_signature()`, `start()`, and `agy_session()` now resolve `acp` / `acp:agy-cloud` cloud agents via their agent name (`agy`, `cc`, `codex`, `omp`) instead of `?`, preventing false same-family blocks in gatekeeper `kindred()` (#3609).
+
+## 0.36.52 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.51 - 2026-12-05
+
+- `omnigent-agents`: recognize CommonMark multi-backtick inline code spans (tight and one-side-padded double-backtick spans containing backticks, and `N >= 3`-backtick inline spans quoting double backticks) in `omnigent_agent.py start()` while still refusing real empty `` `` `` spans from unquoted heredocs (#3617).
+
+## 0.36.50 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.49 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.48 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.47 - 2026-12-03
+
+- `supervise`: `direct-idle` now defaults to 240 minutes (was 10) and its alert says the direct session looks abandoned, so an owner back-and-forth with gaps under the threshold wakes the coordinator zero times; `approved-spec` alerts are unchanged (#3580).
+
+## 0.36.46 - 2026-12-03
+
+- omnigent-agents: the cloud-session section now says a lead needs its target repo attached with push access, and that the proxy refuses commit-status and `check-runs` writes on every repo, so gate state goes in a PR comment or pushed ref (#2935).
+
+## 0.36.45 - 2026-12-03
+
+- omnigent-agents: `start` refuses a Codex verifier on a PR head that an earlier verifier session (running, finished or archived) already took, linking the first session; a verifier session now carries the head it was started on as an `omni.head` label, and a new head still starts (#2987).
+
+## 0.36.44 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.43 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.42 - 2026-12-03
+
+- omnigent-agents: a report at an absolute path inside the session workspace that answers 404 relative now retries the absolute path with `base=host` before reporting it not found (#2786).
+
+## 0.36.41 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.40 - 2026-12-03
+
+- Fix shell wrapper compound splitting when `bash -c` is followed by outer commands and support wrapped or comment-stripped detached test-poll probes (#3523).
+
+## 0.36.39 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.38 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.37 - 2026-12-03
+
+- omnigent-telemetry: add opt-in `--activities` breakdown (`scripts/activity_telemetry.py`) with hierarchical `role x category.sub + command` classification, compound shell and REPL dominance weighting, local read-through item cache, active vs. blocking-wait vs. idle vs. calendar-span time metrics, exact LLM/Tool split where timestamps support it, distinct uncached vs. cache-read token attribution, top command sinks, activity flags, and zero-JS offline HTML bars and drill-down (#3514).
+
+## 0.36.36 - 2026-12-03
+
+- omnigent-telemetry: report uncached (`input_tokens + output_tokens`) and cache-read (`cache_read_input_tokens`) tokens separately in split tables and tree JSON, list any unpriced session with recorded tokens regardless of harness/agent under "Tokens with no price", and remove the stale Claude-tokens note from `SKILL.md` (#3512).
+
+## 0.36.35 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.34 - 2026-12-03
+
+- omnigent-agents: `wait-for` run in a `code-mode` session (as in a claude-cloud one) tells `$LOOP_NOTIFY` how the run ended even without `--notify`, since a finished background shell does not re-invoke either; with `LOOP_NOTIFY` unset it warns on stderr. The supervisor's nudge for an unwakeable wait names code-mode too (#3453).
+
+## 0.36.33 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.32 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.31 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.30 - 2026-12-02
+
+- `gate-host` names where a gate goes among loop.md's `Placement: hosts:`: the host with a free gate slot and the lowest load, judged by the same `host_capacity` a `start` uses, with the policy's excluded hosts never chosen; `gate-run --host` runs a command there (#1139).
+- `omnigent_agent.py` reads the placement, lead autocompact, role tools and cloud worker from loop.md's `## Loop settings` block through the gatekeeper package's loader (a block with that package or PyYAML absent fails the start, naming why), and from the old lines as before where there is no block (#2830). In a `tools` block only the scalar `full` means every tool; a list names additions to the lean set, as the old comma list does, so an MCP server named `full` is forwarded by `[full, WebFetch]` as by `Worker tools: full, WebFetch` (#2830).
+- omnigent-agents: the idle sweep's `owner_talked` no longer counts a scheduled run or an agent-started session as one the owner talked to (#3338). A stored message carries no origin mark, so the session's own marks decide: in a session with a `parent_session_id` or an `omnigent.scheduled_task_origin` or `omnigent.created_by_session_id` label, its opening user message (the run's prompt or the starter's brief) and every repeat of it are left out, and anything the owner typed after still counts. A Claude Code plugin's notice ("The … plugin sent a message:") is an agent's post (`agent_posted`) everywhere that rule is read.
+- `omnigent_agent.py start` and `run` launch every Claude session they create with Claude Code's `denyInsteadOfPrompting`, except a `--direct` lead, so a check that would open a dialog nobody watches (such as the built-in `dangerousRemoval` check in auto mode) denies the call instead of putting a prompt in front of the owner. The permission mode is unchanged. `run`'s wait declines a prompt that still arrives, with a reason the child reads, and keeps waiting instead of failing the run (#3358).
+- omnigent-agents and orchestrating-agents: a dead child is resumed in place, not replaced (#3360). `run` and `wait` resume a child that crashed (its terminal exited, `required_terminal_exited`, or its runner went away) once in place, with a revive (`retry_session`) and one continue message, as they continue a stalled cloud child once; a failed revive or a second crash fails the run. Every line that finds a dead or archived child (the archived-session note, a failed run's line, a message that did not land) names `relay --unarchive <sid> <message>` with the session's real id first, and a fresh run only once that resume fails; a setup failure before the first turn still goes to a fresh session, since it holds nothing to resume. A failed revive in `send` and `relay` says a fresh run is now the way. omnigent-agents' SKILL.md and orchestrating-agents' rules say a dead child is resumed and a follow-up pass with a new brief is a fresh run.
+- No changes in this package; bumped in lockstep.
+
+## 0.36.29 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.28 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.27 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.26 - 2026-12-02
+
+- A loop session is labelled `omni.phase` (`lead`, `build` or `verify`, by its role file) beside `omni.role` and `omni.pr`, so per-PR spend groups by phase (#945).
+
 ## 0.36.25 - 2026-12-02
 
 - No changes in this package; bumped in lockstep.

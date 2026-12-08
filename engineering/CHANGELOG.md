@@ -5,6 +5,184 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.69 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.68 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.67 - 2026-12-07
+
+- The `engineering-hooks` commands work on apm 0.39.3 again: its install check refused the fail-open shape from #2773, and the two install tests (`test_two_target_install.py`, `test_hook_move_upgrade.py`) failed on `latest` (#3395).
+
+## 0.36.66 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.65 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.64 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.63 - 2026-12-06
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.62 - 2026-12-06
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.61 - 2026-12-06
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.60 - 2026-12-06
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.59 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.58 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.57 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.56 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.55 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.54 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.53 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.52 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.51 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.50 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.49 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.48 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.47 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.46 - 2026-12-03
+
+- orchestrating-agents: a cloud lead needs its target repo attached with push access, and commit-status and `check-runs` writes are refused by the proxy on every repo, so report gate state in a PR comment or pushed ref (#2935).
+
+## 0.36.45 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.44 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.43 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.42 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.41 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.40 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.39 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.38 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.37 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.36 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.35 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.34 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.33 - 2026-12-03
+
+- `agent-hygiene`'s refresh pulls the branch origin says is its default now, and the clone's recorded `origin/HEAD` only when origin can't be reached, since `git fetch` never moves the recorded one (#3197).
+
+## 0.36.32 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.31 - 2026-12-02
+
+- orchestrating-agents: a rule, A dead child is resumed, not replaced: a child that died before its report is resumed in place where the backend keeps its session (Omnigent: `relay --unarchive <session> <message>`), and a fresh child starts only once that resume fails or where nothing is left to resume; a follow-up pass with a new brief is a fresh child (#3360).
+
+## 0.36.30 - 2026-12-02
+
+- release-check no longer runs or requires the private-repository smoke run, and `--skip-smoke` is gone (the tag check and the release workflow no longer pass it or run the smoke). The smoke run stays available on demand as `cli smoke-run <commit>`, which dispatches the workflow named by `RELEASE_SMOKE_REPOSITORY` and `RELEASE_SMOKE_WORKFLOW`, prints the run URL and result, and gates nothing (#1454).
+- The pack's dev release line is tagged `<package>-vX.Y.Z-dev` from this release on, replacing `-next`; the Renovate preset is `renovate/dev`, and `renovate/next` extends it. Every reader (the tag check, release-check, consumer sync, the pull bump, the promotion) accepts both suffixes, so existing `-next` pins keep moving (#3334).
+- agent-hygiene's temp sweep removes a test run's scratch under `$TMPDIR` (`agent-task-bin-`, `project-template-test-`, `gate-slot-test-`, `agent-sync-home-`, `engineering-fixture-`, `code-mode-check-`, `playwright-artifacts-`, `cloud-verifier-`, `terraform-task-bin-`, `tmp.`, `TemporaryDirectory.`) after 24 hours instead of 3 days, still keeping a directory a process has open, and skips macOS's `com.apple.*` folders without a FAIL line (#3418).
+
+## 0.36.29 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.28 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.27 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.26 - 2026-12-02
+
+- A `changelog.d/` entry may end with an `adopt:` part (what a consumer changes, with the file and the exact edit); `cut-release` folds those into an `### Adopt in projects` list in the release's CHANGELOG section, and `--dry-run` prints the folded section (#1631).
+
 ## 0.36.25 - 2026-12-02
 
 - No changes in this package; bumped in lockstep.

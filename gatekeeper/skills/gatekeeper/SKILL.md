@@ -23,6 +23,7 @@ it exits with one line saying so. It needs Python 3.9 or later and `gh`, logged 
 | `land [--wait]` | every merge proof, then marks the PR ready and merges it, pinned to the head |
 | `report [--json]` | reads a verifier report as the gatekeeper does; `--json` prints its facts |
 | `claim <issue> [--takeover\|--release]` | an early claim as a record on the issue naming this session (none for a run with no session), `check build` exits 1 naming the holder when another session holds it, `--takeover` writes a `Handover:` record, `--release` a `Released:` one |
+| `durations --record <log> --out <file> [--tests-out <file>]\|--check <file> [--tests <file>]` | the nightly's per-file (and per-test) durations; `--check` lists the slowest and exits 1 naming each file or test over `timeouts.file_budget` or `timeouts.test_budget` |
 | `timeouts [--json\|--mergify\|--check]` | every time limit the policy's `timeouts` derive; `--mergify` renders `.mergify.yml`, `--check` exits 1 where it is out of step |
 | `heavy [--override <reason>] <command>` | run a heavy command under a host gate slot and heavy wrapper until its process group exits; `--plan` prints the slot plan; `--check` preflights the host (exits `machine_exit` on an orchestration host) |
 
@@ -62,6 +63,7 @@ Planning > Issue fields > New field, name `Session`, type Text), and exits as it
   events.md has the kinds, states, beat intervals and `event.json` fields; read it to write or
   read an event.
 - `scripts/loop_metrics.py`: `loop-metrics <owner/repo>... --since <date>` prints one read-only line per repo for the week: merged PRs, median ready->merged time, runner-minutes per merged PR, reverts and red nights, with the week before beside them (`merged with no record N of M` reads each merged PR's `land` status, which `land` writes before it deletes the record, #2310). Run it for the weekly numbers; its docstring holds the quota it spends.
+- `scripts/verifier_metrics.py`: `verifier-metrics <owner/repo>... --since <date> [--days N] [--breakdown] [--json]` prints one read-only table per repo of how good the verifier's review was, a row per verifier family and tier: findings by resolution (`ADDRESSED`, `WONT_FIX`, `INVALID`, read from the word each thread's last reply starts with), the `INVALID` share (the verifier's noise), reverts of PRs whose final head had a satisfied verdict (its misses) and verifier passes per landed PR (#1252). Pass `--breakdown` to append ROI (verified PRs with an addressed blocker/major), severity, pass-by-pass, pass-2+ `Origin:` (`missed`/`regression`/`repeat`/`new`) and detection-source (`review`/`repro`/`mutation`/`acceptance`/`proof`) tables with zero extra API calls, or `--json` for machine-readable output (#3521). Run it to judge a change to `verifier.md`, its model tier or its family; its docstring holds the quota it spends and what it does not cover.
 - `scripts/acceptance.py`: runs one spec's acceptance checks from its `acceptance/<issue>/` folder, and
   the gatekeeper's `check` reads the evidence it leaves.
 - `scripts/job.py`: starts, inspects, and stops long-lived jobs in their own session and process
@@ -113,6 +115,20 @@ then cost hours or go red without its credential. It runs only when named, `loca
 its pass is keyed by its `paths`, recorded, published and reused like any step's, so a spec that needs it asks for
 its pass on the head's inputs key, and an unchanged input never runs it again. A `gate_steps` whose every step is
 on demand is refused, since its gate would have no step and pass every head with no run.
+
+A `gate_steps` step may name `select`, the project's selector for it (#3745): a step it doesn't pick for a head needs
+no run. `local-ci --record` (and `--step <name>`), finding no pass, runs the selector from a detached worktree of the
+head's merge base with the base branch, never from the head, so a PR can't pick its own judge, with `GATE_BASE` (that
+merge base), `GATE_HEAD` and `GATE_STEP` set. Exit 0 picks the step, which runs as before; exit 10 doesn't, and the
+run writes and publishes a skip record instead, said on one line, under the step's command plus that base and a digest
+of the `gate_steps` setting; any other exit, or a selector that can't start, runs the step. `land`, `gate-record` and
+`local-ci` count a skip record as the step's pass only while its key holds: the same tree, the same merge base and the
+same setting, so a head that changes what the step covers, a merge of the base or an edit of the selector's setting
+needs the step's real record again. A `host` step not picked is skipped in a cloud session too, so a docs-only head
+gets a pass on the whole gate there; `select.unkeyed` steps and `--rerun` never skip. `check merge`, for a policy
+with `gate_steps`, lists each step `land` will need on the head and whether origin holds its pass, a skip record, or
+neither, read as `land` reads them (`gate-record`), so a missing record shows before `land` refuses; the lines are
+advice and change no exit code.
 
 ## Specs
 

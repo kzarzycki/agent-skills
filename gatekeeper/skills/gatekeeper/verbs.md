@@ -18,7 +18,7 @@ uv run scripts/approvals.py check <build|merge> [pr]  # one line per missing pro
     uv run scripts/approvals.py check session <pr>              # the PR body's `Impl:` line must carry `Session: <server>/c/<id>` (check merge runs it too); a body with no `Impl:` line passes; exit 0 or 1
     uv run scripts/approvals.py check stalled              # every open PR land would take that its queue does not hold, or verified (a satisfied verdict on the head, or an unsatisfied one at the cap) and idle past loop.stalled_after_hours with no go or record: one line each, exit 1; one not judged here: its line, which changes no exit
     uv run scripts/approvals.py land [<pr>... [--only]] [--wait] [--json]  # land every landable PR through the base's merge queue; exit 0, 1 or 3
-    uv run scripts/approvals.py approve <spec|plan> <issue>   # on a person's word
+    uv run scripts/approvals.py approve <spec|plan> <issue> [--withdraw]  # on a person's word; --withdraw supersedes the approval, removes approved:<point> and restores needs-owner
     uv run scripts/approvals.py approve merge <pr> --head <sha> [--withdraw]  # an approver's go on that head
     uv run scripts/approvals.py approve breakglass <pr> --head <sha> (--reason <why> [--expires <iso>] | --withdraw)  # an approver's word: --head applies to a withdrawal too (breakglass.md)
     uv run scripts/approvals.py verdict <pr> <report>      # post a verifier report as a PR review
@@ -26,6 +26,7 @@ uv run scripts/approvals.py check <build|merge> [pr]  # one line per missing pro
     uv run scripts/approvals.py overlap <pr>|--files <path>... [--base <b>]  # other open PRs changing the same files: hunks, and whether the heads merge
     uv run scripts/approvals.py local-ci <pr> [--head <sha>] [--run]  # --head: the commit just pushed, refused if GitHub's head stays another; --run runs `mise run check:all` here then
     uv run scripts/approvals.py local-ci --record [--base <rev>]  # the same on HEAD, the gate before each push; reused by tree; narrowed with --base (Narrowed mode)
+    uv run scripts/approvals.py local-ci --record --place   # --place: run the gate on the loop.md `Placement: hosts:` host with a free slot and the lowest load (`loop.gate_exclude_hosts` never chosen); one line says where, or why it stays here
     uv run scripts/approvals.py local-ci --status <head>   # the detached run on a head: running (exit 3), passed, failed
     uv run scripts/approvals.py local-ci --record --head-proof  # the same under the caller's env values: loop.md's head proof
     uv run scripts/approvals.py local-ci --record --rerun [--base <rev>] [--no-push]  # an independent rerun of HEAD's selection: nothing reused, its record keyed apart (levels' `rerun`); --no-push keeps the record commit as a local branch and names it, for a CI job without a write token
@@ -234,7 +235,7 @@ from origin's default branch (policy_ref), step 3 makes no worktree: the heads m
 base's tip, once nothing else holds the merge, so it never calls clear a PR `land` would leave out: a refusal prints
 `PR #<n>: `<cmd>` refuses it against <base> at <tip>, exiting <code>: land leaves it out` with its output's last
 lines and exits WAITING, not 1, since land keeps the PR ready; it posts no comment. While something else holds the
-merge it prints `PR #<n>: pre_land not run: `<cmd>` (land runs it once nothing else holds the merge)`, and from a
+merge it prints `PR #<n>: pre_land not run: `<cmd>`; land will still run it once nothing else holds the merge, and may refuse the PR then`, and from a
 clone with no working tree, where land refuses a `pre_land`, a `pre_land not run` line saying so, exiting WAITING.
 4. It merges each PR through GitHub in that order, pinned to its head (`gh pr merge --squash
 --match-head-commit`), with the body the repo's squash default writes. A merge GitHub refuses, or leaves unmerged
@@ -292,12 +293,10 @@ head, from the `Timed out in the merge queue` records land comments (#2308). Eit
 head, a ready-again (as its reds' count does) or a changed `timeouts.run`, which the `Timed out twice in the merge
 queue` record each leaves at the head names (`Run:`). Mergify records its first timeout too, so a budget raised between
 the two makes the next a fresh first; the GitHub queue records only its stop, so both timeouts count. The count lives in GitHub's timeline, so any land applies it and `land` keeps no
-state. A PR enqueued or already queued exits 0, naming its queue position and head, and `land` ends. `land <pr> --wait`
-waits on instead until the queue merges it (exit 0, after its `Landed` comment) or takes it out, whose removal the
-next round reads as above (#2101): between rounds it reads, each QUEUE_WATCH seconds (60), only the PR's state, head and
-queue entry, one GraphQL call (two ETag reads on REST, a 304 costing no quota), so a lead need not poll the PR itself;
-the same holds under `land.queue: mergify`, where a merge, Mergify's dequeued label or a push ends that read. A later
-`land <pr>` reads a removed entry's state once (above). Exit 3 stays for a PR whose conflict GitHub is still
+state. A PR enqueued or already queued exits 0, naming its queue position and head, and `land` ends: `--wait` on a GitHub-queue base
+is the same as no flag (#1287), so it sleeps and reads nothing after the enqueue, whatever the queue takes (the entry's
+removal is read by the next `land <pr>`, above). Under `land.queue: mergify` `land <pr> --wait` still waits on until
+Mergify merges it or dequeues it (#2101), reading between rounds, each QUEUE_WATCH seconds (60), only the PR's state and labels. Exit 3 stays for a PR whose conflict GitHub is still
 working out, or a base still running its checks: nothing was enqueued yet. Without `--wait`, who tells the lead of a merge or a removal
 is the project's watcher, not `land`.
 `land --json` prints, after the usual output, one JSON line per PR the land judged (every candidate, for a bare `land`):
@@ -406,7 +405,11 @@ commit each reused one passed on. A step may also name `paths`, a list of globs 
 it reads (#963): its pass is then found by its command and its inputs key, a digest of the `gate_steps` setting as
 read and the mode, object id and path of each file under its paths in the tree, held as the record's `inputs` and its
 record branch's `Inputs: <key>` line, so any tree with the same key reuses it, from this clone's records or from
-origin's record branches of that command, and the step's line says `<step>: reused, inputs unchanged since <tree>`. A
+origin's record branches of that command, and the step's line says `<step>: reused, inputs unchanged since <tree>`.
+The reused pass is published as a record of the head's own tree and commit (#3749), its `Inputs:` line kept and a
+`Reused from: tree <tree> on <commit>` line naming where it ran, so a host whose pushes reach origin only as the head
+tree's records leaves one `land` counts, whether `local-ci` runs the steps or reuses the whole pass; where origin
+already holds a pass on the head's tree, that one is its record and nothing is pushed over it. A
 found record counts only when today's `paths` give its own tree the same key, so one whose tree holds other inputs
 counts for nothing. A step without `paths`, with an empty list, or whose paths match no file in the tree is keyed by
 the tree, as above; a change to `gate_steps` changes every keyed step's key. A step may set `on_demand: true` (#2295),
@@ -416,7 +419,10 @@ the gate's pass never needs it, since a
 gate step runs on every PR whose tree has no pass of it. `local-ci --record --step <name>` (repeatable, with
 `--record` alone; a name `gate_steps` lacks is refused) runs those steps alone and records, publishes and reuses each
 pass as any step's, by its inputs key, so an unchanged input never runs it again; it writes no `gate` status or event,
-since it is no pass of the gate, and `gate-record <head> -- <its command>` reads its pass. A cloud session runs no `host` step: `local-ci --record` there runs the rest, says
+since it is no pass of the gate, and `gate-record <head> -- <its command>` reads its pass. A step that names `select`
+(#3745) runs that selector from a worktree of the head's merge base first; exit 10 records and publishes a skip record
+in place of a run (`<step>: not selected for <head> against <base>`), keyed by the tree, that base and the setting,
+which `gate-record`, `local-ci` and `land` count as the step's pass while the key holds. A cloud session runs no `host` step: `local-ci --record` there runs the rest, says
 which step it left and exits 0, with no head proof and no pass on the whole gate, which `local-ci <pr>` needs
 and refuses there. Each step that runs, or the one gate, holds the host gate slot (an exclusive flock on
 `${XDG_CACHE_HOME:-~/.cache}/engineering-loop/gate.<n>.lock`, n up to the host's slot count) for its run only, with `LOOP_GATE_SLOT_HELD` set to that

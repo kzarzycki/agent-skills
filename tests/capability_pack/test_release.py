@@ -168,7 +168,7 @@ def test_cut_release_honors_unified_baseline_ahead_of_last_tag(tmp_path: Path) -
     tags = release_tags(repo)
     assert tags == ["alpha-v0.36.0", "beta-v0.36.0"]
     for tag in tags:
-        _git(repo, "tag", f"{tag}-next")
+        _git(repo, "tag", f"{tag}-dev")
     assert latest_released_version(repo) == "0.36.0"
 
     (repo / "beta" / "changelog.d" / "3200.md").write_text("- beta: next (#3200)\n")
@@ -206,23 +206,33 @@ def test_verify_accepts_the_fold_and_its_tags_pass_release_check(tmp_path: Path)
         validate_release_candidate(repo / tag.split("-v")[0], tag)
 
 
-def test_a_commit_tagged_only_next_passes_the_tag_check_and_counts_as_the_last_release(
+def test_a_commit_tagged_only_dev_passes_the_tag_check_and_counts_as_the_last_release(
     tmp_path: Path,
 ) -> None:
-    """#2678: `-next` tags are releases: the tag check accepts them, and the next version moves past them."""
+    """#2678: `-dev` tags are releases: the tag check accepts them, and the next version moves past them."""
     repo = _repository(tmp_path)
     _cut_and_commit(repo, "minor")
-    _git(repo, "tag", "alpha-v1.1.0-next")
+    _git(repo, "tag", "alpha-v1.1.0-dev")
     with pytest.raises(ConfigurationError, match="beta-v1.1.0 is not tagged"):
-        validate_release_candidate(repo / "alpha", "alpha-v1.1.0-next")
-    _git(repo, "tag", "beta-v1.1.0-next")
-    _git(repo, "tag", "gamma-v1.1.0-next")
-    validate_release_candidate(repo / "alpha", "alpha-v1.1.0-next")
-    validate_release_candidate(repo / "beta", "beta-v1.1.0-next")
-    validate_release_candidate(repo / "gamma", "gamma-v1.1.0-next")
+        validate_release_candidate(repo / "alpha", "alpha-v1.1.0-dev")
+    _git(repo, "tag", "beta-v1.1.0-dev")
+    _git(repo, "tag", "gamma-v1.1.0-dev")
+    validate_release_candidate(repo / "alpha", "alpha-v1.1.0-dev")
+    validate_release_candidate(repo / "beta", "beta-v1.1.0-dev")
+    validate_release_candidate(repo / "gamma", "gamma-v1.1.0-dev")
     assert latest_released_version(repo) == "1.1.0"
     with pytest.raises(ConfigurationError, match="must match"):
         validate_release_candidate(repo / "alpha", "alpha-v1.1.0-rc")
+
+
+def test_a_commit_tagged_with_old_next_tags_still_passes_the_tag_check(tmp_path: Path) -> None:
+    """#3334: the `-next` tags cut before `-dev` replaced them stay releases, so a rerun of the check on one passes."""
+    repo = _repository(tmp_path)
+    _cut_and_commit(repo, "minor")
+    for package in ("alpha", "beta", "gamma"):
+        _git(repo, "tag", f"{package}-v1.1.0-next")
+    validate_release_candidate(repo / "alpha", "alpha-v1.1.0-next")
+    assert latest_released_version(repo) == "1.1.0"
 
 
 @pytest.mark.parametrize(
@@ -268,6 +278,74 @@ def test_verify_and_release_tags_refuse_a_release_that_leaves_a_package_out(tmp_
         verify_release(repo, base)
     with pytest.raises(ConfigurationError, match="disagree"):
         release_tags(repo)
+
+
+def _adopt_repository(tmp_path: Path, with_adopt: bool) -> Path:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    entry = "- alpha: new key (#5)"
+    if with_adopt:
+        entry += "\nadopt: In docs/agents/gatekeeper.md add `select:`.\n  Then run `mise run sync`."
+    _package(repo, "alpha", "0.1.0", {"5": entry})
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "initial")
+    _git(repo, "tag", "alpha-v0.1.0")
+    return repo
+
+
+def test_cut_release_dry_run_prints_the_section_and_writes_nothing(tmp_path: Path, capsys) -> None:
+    repo = _adopt_repository(tmp_path, with_adopt=False)
+    assert cli.main(["cut-release", "--root", str(repo), "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "alpha 0.1.1 (5)" in out and "- alpha: new key (#5)" in out
+    assert _git(repo, "status", "--porcelain") == ""
+
+
+def test_an_adopt_part_becomes_an_adopt_in_projects_section(tmp_path: Path, capsys) -> None:
+    repo = _adopt_repository(tmp_path, with_adopt=True)
+    assert cli.main(["cut-release", "--root", str(repo), "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert (
+        "- alpha: new key (#5)\n\n### Adopt in projects\n\n"
+        "- In docs/agents/gatekeeper.md add `select:`.\n  Then run `mise run sync`."
+    ) in out
+    assert "adopt:" not in out
+    assert _git(repo, "status", "--porcelain") == ""
+    cut_release(repo, today=TODAY)
+    assert "### Adopt in projects" in (repo / "alpha" / "CHANGELOG.md").read_text()
+
+
+def test_adopt_indentation_survives_the_fold(tmp_path: Path, capsys) -> None:
+    repo = _adopt_repository(tmp_path, with_adopt=False)
+    (repo / "alpha" / "changelog.d" / "5.md").write_text(
+        "- alpha: new key (#5)\nadopt: Add this to docs/agents/gatekeeper.md.\n"
+        "  ```yaml\n  select:\n    build_inputs:\n      - src/**\n  ```\n"
+    )
+    assert cli.main(["cut-release", "--root", str(repo), "--dry-run"]) == 0
+    assert (
+        "  ```yaml\n  select:\n    build_inputs:\n      - src/**\n  ```" in capsys.readouterr().out
+    )
+
+
+def test_a_plain_bullet_added_to_a_version_with_an_adopt_list_stays_above_it(
+    tmp_path: Path,
+) -> None:
+    repo = _adopt_repository(tmp_path, with_adopt=True)
+    cut_release(repo, today=TODAY)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "cut")  # 0.1.1 is cut but not tagged
+    (repo / "alpha" / "changelog.d" / "6.md").write_text("- Fix a typo (#6)\n")
+    cut_release(repo, today=TODAY)
+    text = (repo / "alpha" / "CHANGELOG.md").read_text()
+    assert text.index("Fix a typo") < text.index("### Adopt in projects")
+    assert text.count("### Adopt in projects") == 1
+
+
+def test_no_adopt_part_means_no_adopt_section(tmp_path: Path, capsys) -> None:
+    repo = _adopt_repository(tmp_path, with_adopt=False)
+    cut_release(repo, today=TODAY)
+    assert "Adopt in projects" not in (repo / "alpha" / "CHANGELOG.md").read_text()
 
 
 def test_cli_cut_and_verify(tmp_path: Path, capsys) -> None:

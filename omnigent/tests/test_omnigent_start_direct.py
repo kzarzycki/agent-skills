@@ -19,6 +19,7 @@ def test_a_direct_top_level_start_writes_follow_and_direct_and_a_re_arm_keeps_it
     brief.write_text("discuss X")
     args = ["start", "claude", "t", str(brief), str(tmp_path / "a.md"), "--top-level"]
     assert omnigent_agent.main([*args, "--registry", str(registry), "--direct"]) == 0
+    assert og.directs == {"s0": True}  # reaches the create, which keeps its dialogs (#3358)
     line = registry.read_text().strip()
     assert line.endswith("\tfollow\tdirect")
     sid, report, briefs, verdict, followed, after, direct, leads = omnigent_agent.entry(line)
@@ -41,3 +42,4 @@ def test_a_top_level_start_without_direct_writes_no_mark(
     args = ["start", "claude", "t", str(brief), str(tmp_path / "a.md"), "--top-level"]
     assert omnigent_agent.main([*args, "--registry", str(registry)]) == 0
     assert omnigent_agent.entry(registry.read_text().strip())[6] is False
+    assert og.directs == {"s0": False}  # a lead nobody drives denies instead of prompting (#3358)

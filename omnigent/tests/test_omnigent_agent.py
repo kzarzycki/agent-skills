@@ -63,6 +63,7 @@ class FakeOmnigent:
         self.base = "https://omnigent.test"
         self.sessions: dict[str, list[dict]] = {}
         self.archived: list[str] = []
+        self.clouds: list[dict[str, str] | None] = []
         self.kids: list[str] = []  # sub-agents children() lists
         self.tasks: list[dict] = []  # background tasks info() reports
         self.interrupted: list[str] = []
@@ -76,6 +77,7 @@ class FakeOmnigent:
         self.top_level: list[bool] = []  # per create, and per lookup after a failed one
         self.roles: list[str | None] = []  # per create
         self.prs: list[str] = []
+        self.heads: list[str] = []
         self.workspaces: list[str | None] = []
         self.hosts_of: dict[str, str] = {}  # each created session's host
         self.others: list[dict] = []  # sessions this script did not create, as the list shows them
@@ -100,6 +102,7 @@ class FakeOmnigent:
         self.overrides: dict[str, str | None] = {}  # the model_override each session took
         self.efforts: dict[str, str | None] = {}  # the reasoning_effort each session took
         self.modes: dict[str, str | None] = {}  # the permission_mode each session was created with
+        self.directs: dict[str, bool] = {}  # whether each was created as a --direct lead
         # the levels a Codex model lists, by model (None: the default one); unlisted: none named
         self.levels: dict[str | None, list[str]] = {}
         self.mcp_registry_services: dict[str, list[str]] = {}
@@ -200,7 +203,12 @@ class FakeOmnigent:
         effort: str | None = None,
         pr: str = "",
         mcp_registry_services: object = None,
+        direct: bool = False,
+        cloud: dict[str, str] | None = None,
+        head: str = "",
     ) -> str:
+        self.clouds.append(cloud)
+        self.heads.append(head)
         if title in self.taken:
             error = HTTPError("http://x/v1/sessions", 409, "Conflict", Message(), None)
             raise omnigent_agent.Fail("POST /v1/sessions: HTTP 409 Conflict") from error
@@ -211,6 +219,7 @@ class FakeOmnigent:
         self.prs.append(pr)
         self.efforts[sid] = effort
         self.modes[sid] = permission_mode
+        self.directs[sid] = direct
         if resolved := omnigent_agent.mcp_registry_services_for(mcp_registry_services):
             self.mcp_registry_services[sid] = resolved
         self.workspaces.append(workspace)
@@ -708,7 +717,7 @@ def test_a_brief_landing_late_exits_0_through_main_with_one_session(
     og = LateBrief(3, True)
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "brief.md").write_text("do X")
+    (tmp_path / "brief.md").write_text("do X\n- Budget: 40 tool calls\n")
     argv = ["start", "claude", "t", "brief.md", "r.md", "--confirm-seconds", "0"]
     assert omnigent_agent.main(argv) == 0
     assert list(og.sessions) == ["s0"] and og.archived == []
@@ -728,7 +737,7 @@ def test_a_brief_that_never_arrives_waits_the_grace_then_exits_1_through_main(
     og = FakeOmnigent(deaf={0, 1})  # nothing pending, history empty
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "brief.md").write_text("do X")
+    (tmp_path / "brief.md").write_text("do X\n- Budget: 40 tool calls\n")
     argv = ["start", "claude", "t", "brief.md", "r.md", "--confirm-seconds", "0"]
     began = time.monotonic()
     assert omnigent_agent.main(argv) == 1
@@ -742,7 +751,7 @@ def test_a_brief_landing_in_the_grace_with_nothing_pending_at_the_deadline_is_ke
     og = LateBrief(6, False)  # empty history and nothing pending until it lands
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "brief.md").write_text("do X")
+    (tmp_path / "brief.md").write_text("do X\n- Budget: 40 tool calls\n")
     argv = ["start", "claude", "t", "brief.md", "r.md", "--confirm-seconds", "0"]
     assert omnigent_agent.main(argv) == 0
     assert list(og.sessions) == ["s0"] and og.archived == []
@@ -758,7 +767,7 @@ def test_a_host_over_capacity_past_the_wait_exits_1_through_main_and_makes_no_se
     monkeypatch.setattr(omnigent_agent, "capacity", lambda **_: (False, "cpu 2% idle"))
     monkeypatch.setattr(omnigent_agent, "CAPACITY_WAIT_SECONDS", 0.05)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "brief.md").write_text("do X")
+    (tmp_path / "brief.md").write_text("do X\n- Budget: 40 tool calls\n")
     argv = ["start", "claude", "t", "brief.md", "r.md", "--confirm-seconds", "0"]
     assert omnigent_agent.main(argv) == 1
     assert "over capacity for 0s: cpu 2% idle" in capsys.readouterr().err
@@ -773,7 +782,7 @@ def test_a_runner_launch_error_is_no_start_and_is_abandoned_after_the_grace(
     monkeypatch.setattr(og, "items", lambda sid: [*real_items(sid), {"type": "error"}])
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "brief.md").write_text("do X")
+    (tmp_path / "brief.md").write_text("do X\n- Budget: 40 tool calls\n")
     argv = ["start", "claude", "t", "brief.md", "r.md", "--confirm-seconds", "0"]
     assert omnigent_agent.main(argv) == 1
     assert og.archived == ["s0", "s1"]
@@ -805,7 +814,7 @@ def test_a_brief_pending_past_the_grace_then_landing_is_kept_through_main(
     og = LateBrief(200, True)  # pending ~2 s, four graces, then an item
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "brief.md").write_text("do X")
+    (tmp_path / "brief.md").write_text("do X\n- Budget: 40 tool calls\n")
     argv = ["start", "claude", "t", "brief.md", "r.md", "--confirm-seconds", "0"]
     assert omnigent_agent.main(argv) == 0
     assert list(og.sessions) == ["s0"] and og.archived == []
@@ -825,7 +834,7 @@ def test_start_confirms_for_300_seconds_unless_the_flag_overrides_it(
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.setattr(omnigent_agent, "delivered", delivered)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "brief.md").write_text("do X")
+    (tmp_path / "brief.md").write_text("do X\n- Budget: 40 tool calls\n")
     assert omnigent_agent.main(["start", "claude", "t", "brief.md", "r.md", *flags]) == 0
     assert waits[-1] == seconds
 
@@ -836,7 +845,7 @@ def test_a_failed_start_with_no_attempt_started_exits_non_zero_through_main(
     og = FakeOmnigent(deaf={0, 1})
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "brief.md").write_text("do X")
+    (tmp_path / "brief.md").write_text("do X\n- Budget: 40 tool calls\n")
     argv = ["start", "claude", "t", "brief.md", "r.md", "--confirm-seconds", "0"]
     assert omnigent_agent.main(argv) == 1
     assert og.archived == ["s0", "s1"]
@@ -915,7 +924,7 @@ def test_run_fails_only_on_a_tracked_change_the_child_made(
 ) -> None:
     repo = git_checkout(tmp_path / "w")
     (repo / "a.txt").write_text("the lead's own edit\n")
-    (repo / "b.md").write_text("do X")
+    (repo / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
     og = FakeOmnigent(reply="done")
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(repo)
@@ -1121,7 +1130,7 @@ def test_run_notify_tells_loop_notify_once_the_report_is_in(
 ) -> None:
     calls = notify_stub(tmp_path, monkeypatch)
     repo = git_checkout(tmp_path / "w")
-    (repo / "b.md").write_text("do X")
+    (repo / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
     og = FakeOmnigent(reply="done")
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(repo)
@@ -1182,7 +1191,7 @@ def lead_run(
     monkeypatch.delenv("OMNIGENT_SESSION_ID", raising=False)
     monkeypatch.delenv("OMNIGENT_TERMINAL_LAUNCH_SESSION_ID", raising=False)
     repo = git_checkout(tmp_path / "w")
-    (repo / "b.md").write_text("do X")
+    (repo / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(repo)
     info = og.info
@@ -1754,17 +1763,93 @@ def test_wait_fails_on_failed_session_before_reply(tmp_path: Path) -> None:
         omnigent_agent.wait(og, sid, tmp_path / "r.md")
 
 
-def test_wait_fails_at_once_on_pending_prompt(tmp_path: Path) -> None:
-    og = FakeOmnigent(status="running")
-    sid, _ = omnigent_agent.start(og, "claude", "t", "do X", tmp_path / "r.md", None, 0)
-    og.prompts = [
-        {
-            "type": "response.elicitation_request",
-            "params": {"message": "Allow Bash: rm -rf x?"},
-        }
+def test_wait_declines_a_prompt_and_keeps_waiting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Nobody answers an unattended child's prompt: the wait declines it with a reason the child reads and takes the
+    report the child goes on to write; a decline the server refuses still fails, naming the prompt (#3358)."""
+    monkeypatch.setattr(omnigent_agent, "POLL_SECONDS", 0)
+    report = tmp_path / "r.md"
+    og = FakeOmnigent(reply="done")
+    sid, _ = omnigent_agent.start(og, "claude", "t", "do X", report, None, 0)
+    prompt = {
+        "elicitation_id": "elicit_claude_1",
+        "params": {"message": "Allow Bash: rm -rf $M/x?"},
+    }
+    og.prompts = [prompt]
+    resolve = og.resolve
+
+    def answered(*a: object) -> None:  # the denied child changes its approach and reports
+        resolve(*a)
+        report.write_text("DONE: done another way")
+
+    og.resolve = answered
+    assert omnigent_agent.wait(og, sid, report) == str(report)
+    assert og.resolved == [
+        (sid, "elicit_claude_1", "decline", {"feedback": omnigent_agent.NO_ONE_ANSWERS})
     ]
-    with pytest.raises(omnigent_agent.Fail, match="blocked on a prompt: Allow Bash: rm -rf x"):
-        omnigent_agent.wait(og, sid, tmp_path / "r.md")
+    assert (
+        f"session {sid}: declined elicit_claude_1: Allow Bash: rm -rf $M/x?"
+        in capsys.readouterr().err
+    )
+    report.unlink()
+    card = {"elicitation_id": "question_1", "params": {"policy_name": "sys_ask_user_question"}}
+    og.prompts, og.resolved = [card, {**prompt, "elicitation_id": "elicit_claude_2"}], []
+    assert omnigent_agent.wait(og, sid, report) == str(report)  # the card is its user's, left open
+    assert [r[1] for r in og.resolved] == ["elicit_claude_2"] and og.prompts == [card]
+    report.unlink()
+    og.prompts, og.resolve = [prompt], lambda *a: None  # accepted, yet the server keeps it
+    with pytest.raises(
+        omnigent_agent.Fail, match="blocked on a prompt it was declined: elicit_claude_1"
+    ):
+        omnigent_agent.wait(og, sid, report)
+    # past the deadline no prompt is declined, so a child raising one after another can't hold the wait open
+    og.resolve, og.resolved = resolve, []
+    og.prompts, og.final = [{**prompt, "elicitation_id": "elicit_claude_3"}], "running"
+    with pytest.raises(omnigent_agent.Fail, match="gave no report after 0s"):
+        omnigent_agent.wait(og, sid, report, timeout=0)
+    assert og.resolved == []
+    og.resolve = answered
+    report.unlink(missing_ok=True)
+    og.prompts, og.fail = [prompt], {"elicit_claude_1"}
+    with pytest.raises(
+        omnigent_agent.Fail, match=r"blocked on a prompt: elicit_claude_1: .*\(declining it failed"
+    ):
+        omnigent_agent.wait(og, sid, report)
+
+
+def test_wait_keeps_waiting_a_poll_after_a_decline_before_the_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The denied child's turn takes another poll before its report lands: the wait goes on past the decline and
+    does not nudge a child that is still working (#3392)."""
+    monkeypatch.setattr(omnigent_agent, "POLL_SECONDS", 0)
+    report = tmp_path / "r.md"
+    og = FakeOmnigent(reply="done")  # idle with an assistant message last: a turn that looks ended
+    sid, _ = omnigent_agent.start(og, "claude", "t", "do X", report, None, 0)
+    og.prompts = [{"elicitation_id": "elicit_claude_1", "params": {"message": "Allow Bash: rm?"}}]
+    info, polls, resolve = og.info, [], og.resolve
+
+    def declined(*a: object) -> None:
+        # the denied child's turn resumes, but only after this poll's idle
+        resolve(*a)
+        og.statuses[sid] = "running"
+
+    def later(s: str) -> dict:
+        got = info(s)
+        if og.resolved:  # polls after the decline: the report lands on the second
+            polls.append(s)
+            if len(polls) == 2:
+                report.write_text("DONE: done another way")
+                og.statuses[sid] = "idle"  # the turn ends with it
+        return got
+
+    og.resolve = declined
+
+    og.info = later
+    posts = og.posts
+    assert omnigent_agent.wait(og, sid, report) == str(report)
+    assert len(polls) >= 2 and og.posts == posts  # it waited, and sent no nudge
 
 
 def test_wait_times_out_with_last_message(tmp_path: Path) -> None:
@@ -1947,7 +2032,7 @@ def test_main_exits_nonzero_when_abandoned_session_survives(
     og.fail.add("archive")
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("do X")
+    (tmp_path / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
     assert (
         omnigent_agent.main(
             [
@@ -2274,7 +2359,10 @@ def test_create_labels_the_session_with_its_loop_role_from_the_role_file(
     og = omnigent_agent.Omnigent()
     for role in ("lead", "worker", "verifier"):
         og.create("codex", "t", role=f"/x/engineering-loop/{role}.md")
-        assert bodies[-1]["labels"] == {"omni.role": role}
+        assert bodies[-1]["labels"] == {
+            "omni.role": role,
+            "omni.phase": {"worker": "build", "verifier": "verify"}.get(role, role),
+        }
     for role in (None, "/x/reviewer.md"):
         og.create("codex", "t", role=role)
         assert "labels" not in bodies[-1]
@@ -2348,12 +2436,22 @@ def test_create_sets_a_claude_session_s_permission_mode_from_the_flag_or_the_env
     monkeypatch.delenv("OMNIGENT_PERMISSION_MODE", raising=False)
     og = omnigent_agent.Omnigent()
     og.create("claude", "t")
-    assert "terminal_launch_args" not in bodies[-1]  # the harness default
+    assert (
+        bodies[-1]["terminal_launch_args"] == omnigent_agent.NO_PROMPTS
+    )  # the harness default's mode
     og.create("claude", "t", permission_mode="plan")
-    assert bodies[-1]["terminal_launch_args"] == ["--permission-mode", "plan"]
+    assert bodies[-1]["terminal_launch_args"] == [
+        "--permission-mode",
+        "plan",
+        *omnigent_agent.NO_PROMPTS,
+    ]
     monkeypatch.setenv("OMNIGENT_PERMISSION_MODE", "acceptEdits")
     og.create("claude", "t")
-    assert bodies[-1]["terminal_launch_args"] == ["--permission-mode", "acceptEdits"]
+    assert bodies[-1]["terminal_launch_args"] == [
+        "--permission-mode",
+        "acceptEdits",
+        *omnigent_agent.NO_PROMPTS,
+    ]
     # codex-native hands launch args to the codex CLI: Claude's word would fail it, so the default is
     # codex's own no-approvals, full-access flag whatever the variable says
     og.create("codex", "t")
@@ -2534,7 +2632,7 @@ def test_the_cli_passes_effort_over_the_file_and_refuses_one_with_no_session(
     og.harnesses["agy"] = "antigravity-native"
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "brief.md").write_text("do X")
+    (tmp_path / "brief.md").write_text("do X\n- Budget: 40 tool calls\n")
 
     def start(agent: str, report: str, *flags: str) -> int:
         return omnigent_agent.main(
@@ -2549,6 +2647,43 @@ def test_the_cli_passes_effort_over_the_file_and_refuses_one_with_no_session(
     sessions = dict(og.sessions)
     assert start("agy", "c.md", "--effort", "max") != 0
     assert og.sessions == sessions and "applies no effort" in capsys.readouterr().err
+
+
+def test_a_started_claude_session_denies_instead_of_prompting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every Claude session ``start`` creates launches with Claude Code's ``denyInsteadOfPrompting``, its mode kept, so a
+    check that would open a dialog nobody watches denies instead; a ``--direct`` lead, which the owner drives in person,
+    keeps its dialogs; a codex session takes none of Claude's flags (#3358)."""
+    bodies: list[dict] = []
+
+    def call(self, method: str, path: str, body: dict | None = None) -> object:
+        bodies.append(body or {})
+        agents = [{"name": n, "id": a} for a, n in omnigent_agent.AGENTS.items()]
+        return {
+            "/v1/agents": agents,
+            "/v1/agents?scope=user": [],
+            "/v1/projects": {"data": []},
+            "/v1/sessions": {"id": "s1"},
+        }[path]
+
+    monkeypatch.setattr(omnigent_agent.Omnigent, "call", call)
+    monkeypatch.setattr(
+        omnigent_agent.Omnigent, "__init__", lambda self: setattr(self, "host_id", "h")
+    )
+    monkeypatch.delenv("OMNIGENT_PERMISSION_MODE", raising=False)
+    monkeypatch.setattr(omnigent_agent, "autocompact_args", lambda *a: [])
+    no_prompts = ["--settings", '{"permissions": {"denyInsteadOfPrompting": true}}']
+    assert omnigent_agent.NO_PROMPTS == no_prompts
+    og = omnigent_agent.Omnigent()
+    og.create("claude", "t", permission_mode="auto")
+    assert bodies[-1]["terminal_launch_args"] == ["--permission-mode", "auto", *no_prompts]
+    og.create("claude", "t", top_level=True)
+    assert bodies[-1]["terminal_launch_args"] == no_prompts
+    og.create("claude", "t", top_level=True, permission_mode="auto", direct=True)
+    assert bodies[-1]["terminal_launch_args"] == ["--permission-mode", "auto"]
+    og.create("codex", "t")
+    assert bodies[-1]["terminal_launch_args"] == ["--dangerously-bypass-approvals-and-sandbox"]
 
 
 def test_create_starts_a_claude_worker_or_verifier_lean_with_what_the_project_names_beyond(
@@ -2581,18 +2716,23 @@ def test_create_starts_a_claude_worker_or_verifier_lean_with_what_the_project_na
     og = omnigent_agent.Omnigent()
     for role in ("worker", "verifier"):
         og.create("claude", "t", workspace=ws, role=f"/x/engineering-loop/{role}.md")
-        assert bodies[-1]["terminal_launch_args"] == lean
+        assert bodies[-1]["terminal_launch_args"] == [*lean, *omnigent_agent.NO_PROMPTS]
     og.create("claude", "t", workspace=ws, role="/x/worker.md", permission_mode="plan")
-    assert bodies[-1]["terminal_launch_args"] == ["--permission-mode", "plan", *lean]
+    assert bodies[-1]["terminal_launch_args"] == [
+        "--permission-mode",
+        "plan",
+        *lean,
+        *omnigent_agent.NO_PROMPTS,
+    ]
     for role in ("/x/lead.md", None):  # a lead and a plain child start as before
         og.create("claude", "t", workspace=ws, role=role)
-        assert "terminal_launch_args" not in bodies[-1]
+        assert bodies[-1]["terminal_launch_args"] == omnigent_agent.NO_PROMPTS
     og.create(
         "codex", "t", workspace=ws, role="/x/worker.md"
     )  # codex's own flag, not claude's lean ones
     assert bodies[-1]["terminal_launch_args"] == ["--dangerously-bypass-approvals-and-sandbox"]
     og.create("claude", "t", workspace=str(tmp_path), role="/x/worker.md")  # outside a checkout
-    assert bodies[-1]["terminal_launch_args"] == lean
+    assert bodies[-1]["terminal_launch_args"] == [*lean, *omnigent_agent.NO_PROMPTS]
     (repo / "docs" / "agents").mkdir(parents=True)
     (repo / "docs" / "agents" / "loop.md").write_text(
         "# Loop\n\nVerifier tools: full\nWorker tools: NotebookEdit, docs, mail, tracker\n"
@@ -2609,7 +2749,9 @@ def test_create_starts_a_claude_worker_or_verifier_lean_with_what_the_project_na
         )
     )
     og.create("claude", "t", workspace=ws, role="/x/verifier.md")
-    assert "terminal_launch_args" not in bodies[-1]  # the role keeps every tool and server
+    assert (
+        bodies[-1]["terminal_launch_args"] == omnigent_agent.NO_PROMPTS
+    )  # the role keeps every tool and server
     og.create("claude", "t", workspace=ws, role="/x/worker.md")
     assert bodies[-1]["terminal_launch_args"] == [
         "--strict-mcp-config",
@@ -2617,6 +2759,7 @@ def test_create_starts_a_claude_worker_or_verifier_lean_with_what_the_project_na
         tools + ",NotebookEdit",
         "--mcp-config",
         json.dumps({"mcpServers": {"docs": docs, "mail": {"url": "u"}, "tracker": {"url": "t"}}}),
+        *omnigent_agent.NO_PROMPTS,
     ]
 
 
@@ -2648,12 +2791,18 @@ def test_create_starts_a_claude_lead_with_the_project_s_autocompact_window(
     ws = str(repo)
     og = omnigent_agent.Omnigent()
     og.create("claude", "t", workspace=ws, top_level=True)
-    assert "terminal_launch_args" not in bodies[-1]  # no line: the lead starts as before
+    assert (
+        bodies[-1]["terminal_launch_args"] == omnigent_agent.NO_PROMPTS
+    )  # no line: the lead starts as before
     (repo / "docs" / "agents").mkdir(parents=True)
     loop = repo / "docs" / "agents" / "loop.md"
     loop.write_text("# Loop\n\nLead autocompact: 150k\n")
     og.create("claude", "t", workspace=ws, top_level=True)
-    assert bodies[-1]["terminal_launch_args"] == ["--autocompact", "150k"]
+    assert bodies[-1]["terminal_launch_args"] == [
+        "--autocompact",
+        "150k",
+        *omnigent_agent.NO_PROMPTS,
+    ]
     assert "outranks" not in capsys.readouterr().err
     og.create("claude", "t", workspace=ws, top_level=True, permission_mode="plan")
     assert bodies[-1]["terminal_launch_args"] == [
@@ -2661,9 +2810,10 @@ def test_create_starts_a_claude_lead_with_the_project_s_autocompact_window(
         "plan",
         "--autocompact",
         "150k",
+        *omnigent_agent.NO_PROMPTS,
     ]
     og.create("claude", "t", workspace=ws)  # a child keeps the user's window
-    assert "terminal_launch_args" not in bodies[-1]
+    assert bodies[-1]["terminal_launch_args"] == omnigent_agent.NO_PROMPTS
     og.create("codex", "t", workspace=ws, top_level=True)  # codex's own flag, not claude's
     assert bodies[-1]["terminal_launch_args"] == ["--dangerously-bypass-approvals-and-sandbox"]
     (tmp_path / "home" / ".claude").mkdir(parents=True)
@@ -2671,13 +2821,21 @@ def test_create_starts_a_claude_lead_with_the_project_s_autocompact_window(
         json.dumps({"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "330000"}})
     )
     og.create("claude", "t", workspace=ws, top_level=True)
-    assert bodies[-1]["terminal_launch_args"] == ["--autocompact", "150k"]
+    assert bodies[-1]["terminal_launch_args"] == [
+        "--autocompact",
+        "150k",
+        *omnigent_agent.NO_PROMPTS,
+    ]
     assert "CLAUDE_CODE_AUTO_COMPACT_WINDOW=330000 outranks" in capsys.readouterr().err
     (tmp_path / "home" / ".claude" / "settings.json").write_text("{}")
     # the caller's env never reaches the lead, which gets the runner's
     monkeypatch.setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "250000")
     og.create("claude", "t", workspace=ws, top_level=True)
-    assert bodies[-1]["terminal_launch_args"] == ["--autocompact", "150k"]
+    assert bodies[-1]["terminal_launch_args"] == [
+        "--autocompact",
+        "150k",
+        *omnigent_agent.NO_PROMPTS,
+    ]
     assert "outranks" not in capsys.readouterr().err
     for size, ok in (
         ("150000", True),
@@ -2693,7 +2851,11 @@ def test_create_starts_a_claude_lead_with_the_project_s_autocompact_window(
         loop.write_text(f"Lead autocompact: {size}\n")
         if ok:
             og.create("claude", "t", workspace=ws, top_level=True)
-            assert bodies[-1]["terminal_launch_args"] == ["--autocompact", size]
+            assert bodies[-1]["terminal_launch_args"] == [
+                "--autocompact",
+                size,
+                *omnigent_agent.NO_PROMPTS,
+            ]
         else:
             with pytest.raises(omnigent_agent.Fail, match="not a size from 100k to 1M"):
                 og.create("claude", "t", workspace=ws, top_level=True)
@@ -2872,7 +3034,10 @@ def test_send_exits_gone_naming_the_reply_when_the_revive_fails(tmp_path: Path) 
     og = FakeOmnigent()
     sid = og.create("claude", "t")
     reaped(og, {"queued": False, "recovered": False, "recovery": "no_runner"})
-    with pytest.raises(omnigent_agent.Gone, match='revive failed: .*"no_runner"'):
+    with pytest.raises(
+        omnigent_agent.Gone,
+        match='revive failed: .*"no_runner".*the resume in place failed, so start a fresh run',
+    ):
         omnigent_agent.send(og, sid, "use main", tmp_path / "r.md", 0)
     assert og.sessions[sid] == [{"type": "resource_event"}]
 
@@ -3069,7 +3234,7 @@ def test_same_family_verifier_needs_break_glass(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     brief = tmp_path / "b.md"
-    brief.write_text("review")
+    brief.write_text("review\n- Budget: 40 tool calls\n")
     argv = [
         "run",
         "claude",
@@ -3091,7 +3256,7 @@ def test_same_family_verifier_needs_break_glass(
     assert omnigent_agent.main(["start", *argv[1:], "--same-family"]) == 0
     brief = (tmp_path / "r.md.brief").read_text()
     assert (
-        brief.endswith("\n\nreview") and "same-family" not in brief.lower()
+        brief.rstrip().endswith("\n\nreview\n" + BUDGET) and "same-family" not in brief.lower()
     )  # who wrote it, and why, stay out
 
 
@@ -3102,7 +3267,7 @@ def test_report_outside_the_workspace_is_refused_before_a_session_exists(
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     (tmp_path / "work").mkdir()
     monkeypatch.chdir(tmp_path / "work")
-    (tmp_path / "b.md").write_text("do X")
+    (tmp_path / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
     argv = ["run", "claude", "t", str(tmp_path / "b.md"), str(tmp_path / "r.md")]
     assert omnigent_agent.main(argv) == 1
     assert "outside the child's workspace" in capsys.readouterr().err
@@ -3119,7 +3284,7 @@ def test_workspace_names_the_child_s_directory_and_bounds_its_report(
     (tmp_path / "a" / "tmp").mkdir(parents=True)
     (tmp_path / "b").mkdir()
     monkeypatch.chdir(tmp_path / "a")
-    (tmp_path / "brief.md").write_text("do X")
+    (tmp_path / "brief.md").write_text("do X\n- Budget: 40 tool calls\n")
     argv = ["start", "claude", "t", str(tmp_path / "brief.md"), "tmp/lead.md", "--top-level"]
     assert omnigent_agent.main([*argv, "--workspace", ".."]) == 0
     assert og.workspaces == [str(tmp_path.resolve())]
@@ -3637,6 +3802,7 @@ def test_without_top_level_the_create_body_and_brief_are_unchanged(
             "workspace": os.getcwd(),
             "project_id": "p1",
             "parent_session_id": "coord",
+            "terminal_launch_args": omnigent_agent.NO_PROMPTS,
             "created_by_session_id": "coord",
         }
     ]
@@ -3689,30 +3855,6 @@ def test_children_of_one_lead_share_one_heavy_lock_and_another_lead_s_get_their_
     monkeypatch.setenv("OMNIGENT_SESSION_ID", "worker1")
     monkeypatch.setenv("OMNIGENT_RUNNER_PRIMARY_SESSION_ID", "lead1")
     assert lock_line("w5") == first
-
-
-@pytest.mark.needs_tool("perl")
-def test_worker_md_s_heavy_lock_command_waits_for_the_lock_and_passes_the_exit_through(
-    tmp_path: Path,
-) -> None:
-    import fcntl
-
-    text = (
-        Path(__file__).resolve().parents[2] / "loop/skills/engineering-loop/worker.md"
-    ).read_text()
-    command = re.search(
-        r"`(perl -MFcntl=:flock .*?)\s+<path> uv run <gatekeeper>/scripts/approvals\.py heavy\s+mise run test:changed`",
-        text,
-        re.DOTALL,
-    )
-    assert command, "worker.md's gate step names the lock command"
-    lock = tmp_path / "heavy.lock"
-    argv = ["sh", "-c", command.group(1) + ' "$0" sh -c "exit 7"', str(lock)]
-    with lock.open("a") as held:
-        fcntl.flock(held, fcntl.LOCK_EX)
-        with pytest.raises(subprocess.TimeoutExpired):
-            subprocess.run(argv, timeout=1, check=False)
-    assert subprocess.run(argv, timeout=10, check=False).returncode == 7
 
 
 def test_a_top_level_start_has_no_parent_and_the_lead_preamble(
@@ -3806,7 +3948,7 @@ def test_run_refuses_top_level_before_a_session_exists(
     og = FakeOmnigent()
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("do X")
+    (tmp_path / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
     argv = ["run", "claude", "t", str(tmp_path / "b.md"), str(tmp_path / "r.md"), "--top-level"]
     assert omnigent_agent.main(argv) == 1
     assert not og.sessions and "use start --top-level" in capsys.readouterr().err
@@ -3892,7 +4034,7 @@ def test_wait_from_a_checkout_of_another_repo_reads_the_pr_of_the_session_s_work
 
     def gh(*args: str) -> str:
         calls.append(args)
-        if args[:2] == ("repo", "view"):  # gh in the current directory, as pr_slug read it
+        if args[:2] == ("repo", "view"):  # gh in the current directory, as repo_slug reads it
             return slugs[Path.cwd()] + "\n"
         if args[1] == "repos/o/r/issues/7/comments":  # the unposted report, posted from here
             return "https://github.com/o/r/pull/7#issuecomment-43\n"
@@ -3934,7 +4076,7 @@ def test_a_cloud_worker_s_report_is_the_pr_comment_its_last_message_links(
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     calls = fake_gh(monkeypatch, {"42": on_pr(7, "Head: abc\nGates: 0\n")})
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("do X")
+    (tmp_path / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
     argv = ["run", "claude-cloud", "t", "b.md", "r.md", "--pr", "7", "--confirm-seconds", "0"]
     assert omnigent_agent.main(argv) == 0
     assert capsys.readouterr().out.splitlines()[-1] == str(tmp_path / "r.md")
@@ -3967,7 +4109,7 @@ def test_a_pr_cloud_start_with_a_registry_is_followed_not_owed_a_host_report_271
     calls = fake_gh(monkeypatch, {})
     del calls
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("do X")
+    (tmp_path / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
     argv = ["start", "claude-cloud", "t", "b.md", "r.md", "--pr", "7", "--confirm-seconds", "0"]
     assert omnigent_agent.main(argv) == 0
     # a followed line with no brief file: the supervisor reads the last message, never r.md
@@ -3999,7 +4141,7 @@ def checkout_with_worktree(tmp_path: Path, pin: dict | None) -> tuple[Path, Path
 def start_cloud(
     og: FakeOmnigent, workspace: Path, agent: str = "claude-cloud", title: str = "t"
 ) -> int:
-    (workspace / "b.md").write_text("do X")
+    (workspace / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
     argv = ["start", agent, title, "b.md", f"tmp/{title}.md", "--confirm-seconds", "0"]
     return omnigent_agent.main([*argv, "--workspace", str(workspace)])
 
@@ -4016,7 +4158,7 @@ def test_pr_is_refused_to_an_agent_that_is_not_a_cloud_agent(
         '{"remote": {"defaultEnvironmentId": "env_a"}}'
     )
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("do X")
+    (tmp_path / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
     for cmd in ("start", "run"):
         argv = [cmd, "claude", "t", "b.md", "r.md", "--pr", "1", "--confirm-seconds", "0"]
         assert omnigent_agent.main(argv) == 1
@@ -4039,7 +4181,7 @@ def test_the_pr_refusal_names_the_verifier_route_for_a_codex_harness_only(
     }
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("do X")
+    (tmp_path / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
     base = ["t", "b.md", "r.md", "--pr", "1", "--confirm-seconds", "0"]
     for cmd in ("start", "run"):
         for agent in ("codex", "release-verifier"):
@@ -4050,7 +4192,7 @@ def test_the_pr_refusal_names_the_verifier_route_for_a_codex_harness_only(
             assert "`verify --pr 1` in the worker's VM" in err  # where verify runs
             assert "or `thread` from a host" in err  # where thread runs
             assert "per loop.md's Placement: line" in err
-            assert "SKILL.md, Cloud worker, Starting a PR's cloud worker" in err
+            assert "references/cloud-worker.md, Cloud worker" in err
             assert err.count("\n") == 1 and og.sessions == {}  # one line, nothing started
         for agent in ("claude", "codex-review-coordinator"):  # the message it had
             assert omnigent_agent.main([cmd, agent, *base]) == 1
@@ -4059,59 +4201,38 @@ def test_the_pr_refusal_names_the_verifier_route_for_a_codex_harness_only(
             assert err.endswith("or drop --pr for one on this host\n")
 
 
-def test_a_cloud_start_from_a_worktree_takes_its_main_checkout_s_environment_pin(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    og = FakeOmnigent()
-    og.harnesses = {"claude-cloud": "acp:claude-cloud"}
-    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
-    _, tree = checkout_with_worktree(tmp_path, {"remote": {"defaultEnvironmentId": "env_a"}})
-    monkeypatch.chdir(tree)
-    assert start_cloud(og, tree) == 0
-    settings = tree / ".claude" / "settings.local.json"
-    assert json.loads(settings.read_text()) == {"remote": {"defaultEnvironmentId": "env_a"}}
-    assert "env_a" in capsys.readouterr().err and len(og.sessions) == 1
-    # a worktree pinned to another environment is refused: its main checkout's pin would apply
-    settings.write_text(json.dumps({"remote": {"defaultEnvironmentId": "env_b"}}))
-    assert start_cloud(og, tree, title="t2") == 1
-    err = capsys.readouterr().err
-    assert "env_b" in err and "env_a" in err and len(og.sessions) == 1
-
-
-def test_a_worktree_s_other_settings_stay_when_it_gains_the_pin(
+def test_a_cloud_start_from_a_worktree_sends_its_own_pin_else_its_main_checkouts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     og = FakeOmnigent()
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     _, tree = checkout_with_worktree(tmp_path, {"remote": {"defaultEnvironmentId": "env_a"}})
-    (tree / ".claude").mkdir()
-    settings = tree / ".claude" / "settings.local.json"
-    settings.write_text(json.dumps({"permissions": {"allow": ["Bash(ls)"]}, "remote": {"x": 1}}))
     monkeypatch.chdir(tree)
     assert start_cloud(og, tree) == 0
-    assert json.loads(settings.read_text()) == {
-        "permissions": {"allow": ["Bash(ls)"]},
-        "remote": {"x": 1, "defaultEnvironmentId": "env_a"},
-    }
+    assert (og.clouds[-1] or {})["cloud_environment_id"] == "env_a"
+    assert not (tree / ".claude" / "settings.local.json").exists()  # nothing is written
+    (tree / ".claude").mkdir()
+    (tree / ".claude" / "settings.local.json").write_text(
+        json.dumps({"remote": {"defaultEnvironmentId": "env_b"}})
+    )
+    assert start_cloud(og, tree, title="t2") == 0
+    assert (og.clouds[-1] or {})["cloud_environment_id"] == "env_b"
 
 
-def test_a_cloud_start_with_no_environment_pin_is_refused_before_a_session_exists(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+def test_a_cloud_start_with_no_environment_pin_leaves_the_environment_to_the_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     og = FakeOmnigent()
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
-    # the login holds no environment named after the repository, nor Default
     monkeypatch.setattr(omnigent_agent, "cloud_environments", list)
     main, tree = checkout_with_worktree(tmp_path, None)
-    for workspace in (tree, main):  # a worktree, then a checkout that is no worktree
+    for workspace in (tree, main):
         monkeypatch.chdir(workspace)
-        assert start_cloud(og, workspace) == 1
-        err = capsys.readouterr().err
-        assert "defaultEnvironmentId" in err and "'Default'" in err and "cloud-env" in err
+        assert start_cloud(og, workspace, title=f"t-{workspace.name}") == 0
+        assert "cloud_environment_id" not in (og.clouds[-1] or {})
         assert not (workspace / ".claude" / "settings.local.json").exists()
-    assert og.sessions == {}
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
@@ -4125,7 +4246,7 @@ def test_a_local_agent_is_refused_in_the_main_checkout_cloud_sessions_launch_fro
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     main, tree = checkout_with_worktree(tmp_path, {"remote": {"defaultEnvironmentId": "env_a"}})
     monkeypatch.chdir(main)
-    (main / "b.md").write_text("do X")
+    (main / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
     (main / "sub").mkdir()
     for cmd, ws in (("start", "."), ("run", "."), ("start", "sub")):  # a folder in it is it
         argv = [cmd, agent, "t", "b.md", f"{ws}/t.md", "--confirm-seconds", "0", "--workspace", ws]
@@ -4139,7 +4260,7 @@ def test_a_local_agent_is_refused_in_the_main_checkout_cloud_sessions_launch_fro
         ["git", "init", "-q", "--separate-git-dir", str(tmp_path / "gd"), str(apart)], check=True
     )
     shutil.copytree(main / ".claude", apart / ".claude")
-    (apart / "b.md").write_text("do X")
+    (apart / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
     monkeypatch.chdir(apart)
     argv = ["start", agent, "t", "b.md", "t.md", "--confirm-seconds", "0", "--workspace", "."]
     assert omnigent_agent.main(argv) == 1 and len(og.sessions) == 1
@@ -4366,7 +4487,7 @@ def test_a_top_level_cloud_worker_on_another_host_gets_the_pr_preamble_and_repor
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     fake_gh(monkeypatch, {"42": on_pr(7, "Branch: claude/x at abc\n")})
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("do X")
+    (tmp_path / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
     report = str(tmp_path / "there" / "r.md")  # a path on box, never made here
     argv = ["start", "claude-cloud", "t", "b.md", report, "--top-level", "--host", "box"]
     argv += ["--workspace", "/there/repo", "--pr", "o/r#7", "--confirm-seconds", "0"]
@@ -4429,7 +4550,7 @@ def test_run_keep_leaves_a_delivered_worker_open_for_a_relay(
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     fake_gh(monkeypatch, {"42": on_pr(7, "done")})
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("do X")
+    (tmp_path / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
     for title, keep, archived in (("t0", [], []), ("t1", ["--no-keep"], ["s1"])):
         argv = ["run", "claude-cloud", title, "b.md", f"{title}.md", "--pr", "7", *keep]
         assert omnigent_agent.main([*argv, "--confirm-seconds", "0"]) == 0
@@ -4526,7 +4647,7 @@ def far_host(
     og.procs = {"far": {f"/proc/{k}": v for k, v in proc.items()}}
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("do X")
+    (tmp_path / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
     return og
 
 
@@ -4905,7 +5026,7 @@ def test_run_takes_a_report_written_within_a_clock_tick_of_the_launch(
     og = FakeOmnigent(reply="done")
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("do X")
+    (tmp_path / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
     info = og.info
     og.info = lambda s: ((tmp_path / "r.md").write_text("ok"), info(s))[1]  # type: ignore[method-assign]
     argv = ["run", "claude", "t", "b.md", "r.md", "--confirm-seconds", "0"]
@@ -4931,7 +5052,7 @@ def test_a_child_killed_mid_run_leaves_a_failed_line_at_the_report_within_one_po
     og = FakeOmnigent(status="running")
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("do X")
+    (tmp_path / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
     polls: list[float] = []  # the poll sleeps after the kill
     error = {"code": "runner_disconnected", "message": "runner lost"}
     info = og.info
@@ -4942,10 +5063,17 @@ def test_a_child_killed_mid_run_leaves_a_failed_line_at_the_report_within_one_po
         monkeypatch.setattr(omnigent_agent.time, "sleep", polls.append)
 
     killed_mid_run(og, 4, kill)
+    # a lost runner is a crash, resumed in place once (#3360): here that revive fails
+    og.retry = lambda s: {"recovered": False, "recovery": "no_runner"}  # type: ignore[attr-defined]
     argv = ["run", "claude", "t", "b.md", "r.md", "--confirm-seconds", "0"]
     assert omnigent_agent.main(argv) == 1
-    assert (tmp_path / "r.md").read_text() == (
-        "FAILED: failed/runner_disconnected: session s0 ended (failed): runner lost\n"
+    assert (
+        (tmp_path / "r.md")
+        .read_text()
+        .startswith(
+            "FAILED: failed/runner_disconnected: session s0 crashed (runner lost) and its resume in"
+            " place failed: "
+        )
     )
     assert len(polls) <= 1
 
@@ -4956,7 +5084,7 @@ def test_a_run_stopped_by_a_signal_writes_its_failed_line_and_restores_the_handl
     og = FakeOmnigent(status="running")
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("do X")
+    (tmp_path / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
     before = signal.getsignal(signal.SIGTERM)
     killed_mid_run(og, 4, lambda: os.kill(os.getpid(), signal.SIGTERM))
     argv = ["run", "claude", "t", "b.md", "r.md", "--confirm-seconds", "0"]
@@ -4970,7 +5098,7 @@ def test_a_run_process_killed_mid_wait_leaves_its_failed_line_within_one_poll(
     tmp_path: Path,
 ) -> None:
     # a real run client, its child a session that never reports, stopped as a harness stops it
-    (tmp_path / "b.md").write_text("do X")
+    (tmp_path / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
     driver = (
         f"import sys; sys.path.insert(0, {str(Path(__file__).parent)!r})\n"
         "import test_omnigent_agent as t\n"
@@ -4997,7 +5125,7 @@ def test_a_start_that_fails_and_a_rerun_after_a_failure_each_write_their_own_fai
     og = FakeOmnigent(deaf={0, 1})  # the brief never lands: the launch fails
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("do X")
+    (tmp_path / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
     report = tmp_path / "r.md"
     assert omnigent_agent.main(["start", "claude", "t", "b.md", "r.md", "--confirm-seconds", "0"])
     first = report.read_text()
@@ -5015,7 +5143,7 @@ def test_a_failed_run_never_overwrites_a_report_its_child_wrote(
     og = FakeOmnigent(reply="done")
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("verify X")
+    (tmp_path / "b.md").write_text("verify X\n" + BUDGET + "\n")
     report = tmp_path / "r.md"
     killed_mid_run(og, 2, lambda: report.write_text("C1: findings, gate still running\n"))
     argv = [
@@ -5067,7 +5195,7 @@ def test_a_failed_line_is_no_report_to_the_supervisor_a_start_a_follow_up_or_a_r
     fake = FakeOmnigent(reply="done")
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: fake)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("do X")
+    (tmp_path / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
     assert omnigent_agent.main(["start", "claude", "t", "b.md", "r.md"]) == 0
     # stamped later than the next write: what the kernel's coarse clock can do within one tick
     os.utime(report, (2**31, 2**31))
@@ -5108,6 +5236,69 @@ def test_a_double_backtick_literal_passes_but_a_real_empty_span_still_fails(
         omnigent_agent.start(
             og, "claude", "t", "the `` file and a `` helper", tmp_path / "r.md", None, 0
         )
+
+
+def test_a_commonmark_double_backtick_span_passes_but_a_lost_name_still_fails(
+    tmp_path: Path,
+) -> None:
+    og = FakeOmnigent()
+    repro = "   - `docs/agents/loop.md:6`: `` `.apm/x.md` (compiled into `CLAUDE.md`) ``"
+    assert omnigent_agent.EMPTY_SPAN.search(repro)  # the span alone looks empty, so it is blanked
+    omnigent_agent.start(og, "claude", "t", repro, tmp_path / "r.md", None, 0)
+    nested = "a `` `x` and ``y`` and `z` `` then `` `q` `` end"
+    omnigent_agent.start(og, "claude", "t", nested, tmp_path / "r.md", None, 0)
+    with pytest.raises(omnigent_agent.Fail, match="line 2 has an empty `` span"):
+        omnigent_agent.start(og, "claude", "t", "a\nrun `` now", tmp_path / "r.md", None, 0)
+    # a lost name after a CommonMark span on the same line is still refused
+    lost = "`` `a` `` and the `` file"
+    with pytest.raises(omnigent_agent.Fail, match="line 1 has an empty `` span"):
+        omnigent_agent.start(og, "claude", "t", lost, tmp_path / "r.md", None, 0)
+
+
+@pytest.mark.parametrize(
+    "brief",
+    [
+        "use ``foo`bar`` here",
+        "use ``foo `bar` baz`` here",
+        "use `` `foo` bar`` here",
+        "use `` `foo` bar `` here",
+        "use ``foo `bar` `` here",
+        "a single backtick `` ` `` in double backticks",
+        "double backticks quoting triple `` ``` `` here",
+        "two double-backtick spans quoting triple `` ``` `` and `` ``` `` here",
+        "single-backtick span quoting double `foo `` bar` here",
+        "tight double-backtick literal ``foo bar`` here",
+        "triple backticks quoting double ``` `` ``` here",
+        "triple backticks quoting prose ``` foo `` bar ``` here",
+        "quad backticks quoting triple and double ```` ``` `` ``` ```` here",
+        "`a` and ``` `` ``` and ``foo `bar` baz``",
+    ],
+)
+def test_commonmark_multi_backtick_inline_code_spans_pass_brief_check(
+    tmp_path: Path, brief: str
+) -> None:
+    og = FakeOmnigent()
+    omnigent_agent.start(og, "claude", "t", brief, tmp_path / "r.md", None, 0)
+
+
+@pytest.mark.parametrize(
+    "brief, line",
+    [
+        ("the `` file and `` `a` ``", 1),
+        ("set `` `x` then ``y`` `` here", 1),
+        ("``` `` ``` and the `` file", 1),
+        ("the `` file and ``` `` ```", 1),
+        ("first line\n``` unclosed and the `` file", 2),
+        ("line 1\nline 2\n```` ```` and the `` file", 3),
+        ("line 1\nthe `` file\nand `` helper", 2),
+    ],
+)
+def test_real_empty_spans_next_to_or_outside_commonmark_spans_still_fail_with_exact_line(
+    tmp_path: Path, brief: str, line: int
+) -> None:
+    og = FakeOmnigent()
+    with pytest.raises(omnigent_agent.Fail, match=f"line {line} has an empty `` span"):
+        omnigent_agent.start(og, "claude", "t", brief, tmp_path / "r.md", None, 0)
 
 
 def test_a_failed_session_reports_its_last_task_error_and_runner_log(
@@ -5177,7 +5368,7 @@ def test_run_retries_a_setup_failure_once_in_a_fresh_session_with_the_same_brief
     og = FakeOmnigent()
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("do X")
+    (tmp_path / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
     failing(og, {"s0": [SETUP_ERROR]})
     look = og.info
     og.info = lambda s: ((tmp_path / "r.md").write_text("ok") if s == "s1" else None, look(s))[1]  # type: ignore[method-assign]
@@ -5200,7 +5391,7 @@ def test_run_fails_on_a_second_setup_failure_naming_both(
     og = FakeOmnigent()
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("do X")
+    (tmp_path / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
     failing(og, {"s0": [SETUP_ERROR], "s1": [SETUP_ERROR]})
     argv = ["run", "claude", "t", "b.md", "r.md", "--confirm-seconds", "0"]
     assert omnigent_agent.main(argv) == 1
@@ -5249,6 +5440,134 @@ def test_wait_continues_a_stalled_child_once(
         omnigent_agent.wait(og, sid, tmp_path / "u.md")
 
 
+CRASH_CODE = "required_terminal_exited"
+
+
+def crashing(og: FakeOmnigent, looks: list[str], reply: dict | None = None) -> list[str]:
+    """``failing``, each ``crash`` look a failure with the terminal-exited code and no telling
+    message, and a ``retry_session`` answering ``reply`` (a revive); returns the revived ids."""
+    failing(og, {s: [] for s in og.sessions})
+    info, retried = og.info, []
+
+    def look(s: str) -> dict:
+        snap = info(s)
+        error = looks.pop(0) if len(looks) > 1 else looks[0]
+        if error == "running":
+            return {**snap, "status": "running"}
+        if error == "crash":
+            return {
+                **snap,
+                "status": "failed",
+                "last_task_error": {"code": CRASH_CODE, "message": "the session ended"},
+            }
+        return (
+            {**snap, "status": "failed", "last_task_error": {"message": error}} if error else snap
+        )
+
+    og.info = look  # type: ignore[method-assign]
+    og.retry = lambda s: (retried.append(s), reply or {"recovered": True})[1]  # type: ignore[attr-defined]
+    return retried
+
+
+def test_wait_resumes_a_crashed_child_in_place_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(omnigent_agent, "POLL_SECONDS", 0)
+    og = FakeOmnigent(reply="done")
+    sid, _ = omnigent_agent.start(og, "claude", "t", "do X", tmp_path / "r.md", None, 0)
+    # the crash, the revive's look, and after the continue one look still at the crash's end (no
+    # second crash: its new turn is to come), then the new turn's report
+    looks = ["crash", "crash", "crash", ""]
+    retried = crashing(og, looks)
+    look = og.info
+    og.info = lambda s: (  # type: ignore[method-assign]
+        (tmp_path / "r.md").write_text("ok") if looks == [""] else None,
+        look(s),
+    )[1]
+    assert omnigent_agent.wait(og, sid, tmp_path / "r.md") == str(tmp_path / "r.md")
+    assert retried == [sid]  # revived in place, the same session: no fresh one
+    assert len(og.sessions) == 1
+    assert og.posts == 2  # the brief and one continue
+    assert omnigent_agent.text_of(og.items(sid)[-2]) == omnigent_agent.CRASHED
+    assert f"session {sid} crashed (the session ended); resumed it in place" in (
+        capsys.readouterr().err
+    )
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "the agent's terminal exited (code 137)",
+        "runner went away",
+        "runner lost: heartbeat timed out",
+    ],
+)
+def test_a_crash_is_known_by_its_message_too(error: str) -> None:
+    assert omnigent_agent.recovery(error, []) == "crash"
+    assert omnigent_agent.recovery("the session ended", [], CRASH_CODE) == "crash"
+    assert omnigent_agent.recovery("claude exited: boom", []) is None
+
+
+def test_every_crash_code_is_a_crash_and_an_unknown_code_is_not() -> None:
+    assert set(omnigent_agent.CRASH_CODES) == {"required_terminal_exited", "runner_disconnected"}
+    for code in omnigent_agent.CRASH_CODES:
+        assert omnigent_agent.recovery("the session ended", [], code) == "crash"
+    assert omnigent_agent.recovery("the session ended", [], "runner_unknown") is None
+
+
+def test_a_second_crash_fails_naming_the_resume_before_a_fresh_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(omnigent_agent, "POLL_SECONDS", 0)
+    og = FakeOmnigent(reply="done")
+    sid, _ = omnigent_agent.start(og, "claude", "t", "do X", tmp_path / "r.md", None, 0)
+    # the revive reads the crash once more; it crashes again once its new turn ran
+    retried = crashing(og, ["crash", "crash", "running", "crash"])
+    capped(og, 2)
+    with pytest.raises(omnigent_agent.Fail) as failed:
+        omnigent_agent.wait(og, sid, tmp_path / "r.md")
+    said = str(failed.value)
+    assert re.search(f"(?s)session {sid} crashed .*session {sid} ended \\(failed\\)", said)
+    resume = f"relay --unarchive {sid} <message>"
+    assert resume in said and said.index(resume) < said.index("fresh run")
+    assert retried == [sid] and og.posts == 2
+
+
+def test_a_failed_revive_of_a_crashed_child_fails_naming_the_resume_and_the_fresh_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(omnigent_agent, "POLL_SECONDS", 0)
+    og = FakeOmnigent(reply="done")
+    sid, _ = omnigent_agent.start(og, "claude", "t", "do X", tmp_path / "r.md", None, 0)
+    retried = crashing(og, ["crash"], {"recovered": False, "recovery": "no_runner"})
+    capped(og, 1)  # no continue goes to a session that did not come back
+    with pytest.raises(omnigent_agent.Fail) as failed:
+        omnigent_agent.wait(og, sid, tmp_path / "r.md")
+    said = str(failed.value)
+    assert f"session {sid} crashed (the session ended) and its resume in place failed" in said
+    assert '"no_runner"' in said
+    assert "the resume in place failed, so start a fresh run" in said
+    assert "only if that resume fails" not in said and "host is back" not in said
+    assert retried == [sid] and og.posts == 1
+
+
+def test_any_other_failure_names_the_resume_and_a_setup_failure_a_fresh_run(
+    tmp_path: Path,
+) -> None:
+    og = FakeOmnigent()
+    sid, _ = omnigent_agent.start(og, "claude", "t", "do X", tmp_path / "r.md", None, 0)
+    failing(og, {sid: ["claude exited: boom"]})
+    with pytest.raises(omnigent_agent.Fail, match=f"relay --unarchive {sid} <message>"):
+        omnigent_agent.wait(og, sid, tmp_path / "r.md")
+    og = FakeOmnigent()
+    sid, _ = omnigent_agent.start(og, "claude", "t", "do X", tmp_path / "s.md", None, 0)
+    failing(og, {sid: [SETUP_ERROR]})  # no relaunch: a setup failure fails at once
+    with pytest.raises(omnigent_agent.Fail) as failed:
+        omnigent_agent.wait(og, sid, tmp_path / "s.md")
+    assert "before its first turn, so it holds nothing to resume: a fresh run" in str(failed.value)
+    assert "relay --unarchive" not in str(failed.value)
+
+
 def test_wait_neither_retries_nor_continues_a_failure_after_the_first_turn_or_any_other(
     tmp_path: Path,
 ) -> None:
@@ -5279,7 +5598,7 @@ def test_a_codex_verifier_takes_the_models_agents_yml_names_unless_one_is_flagge
     )[1]  # type: ignore[method-assign]
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("verify")
+    (tmp_path / "b.md").write_text("verify\n" + BUDGET + "\n")
     base = ["start", "codex", "t", "b.md", "r.md", "--confirm-seconds", "0"]
     omnigent_agent.main([*base, "--role", role_file("verifier.md")])
     omnigent_agent.main([*base[:2], "t2", *base[3:]])
@@ -5603,7 +5922,7 @@ def test_run_archives_on_its_report_but_not_on_a_question(
     og = FakeOmnigent(reply="done")
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("do X")
+    (tmp_path / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
     info = og.info
     og.info = lambda s: ((tmp_path / "r.md").write_text("ok"), info(s))[1]  # type: ignore[method-assign]
     assert (
@@ -7232,7 +7551,7 @@ def test_a_top_level_start_with_a_registry_arms_a_follow_line_and_does_not_subsc
     monkeypatch.setattr(omnigent_agent, "own_id", lambda: "chief")
     monkeypatch.chdir(tmp_path)
     registry, brief = tmp_path / "registry", tmp_path / "b.md"
-    brief.write_text("do X")
+    brief.write_text("do X\n- Budget: 40 tool calls\n")
     args = ["start", "claude", "t", str(brief), str(tmp_path / "a.md"), "--top-level"]
     assert omnigent_agent.main([*args, "--registry", str(registry)]) == 0
     assert registry.read_text() == f"s0={tmp_path / 'a.md'}\t{tmp_path / 'a.md.brief'}\tfollow\n"
@@ -7358,7 +7677,7 @@ def test_one_shot_supervise_names_the_brief_start_wrote_in_the_revive_line(
 ) -> None:
     report = tmp_path / "r.md"
     if brief:
-        (tmp_path / "r.md.brief").write_text("do X")
+        (tmp_path / "r.md.brief").write_text("do X\n- Budget: 40 tool calls\n")
     og = Owing([told("brief", 60)], {"runner_online": False}, {"runner_online": True}, {})
     og.infos.append({"status": "failed", "last_task_error": {"message": "later"}})
     omnigent_agent.supervise(og, {"a": report}, timeout=5)
@@ -7417,7 +7736,7 @@ def test_start_and_run_arm_the_registry_with_their_brief_file_and_run_disarms_it
     tmp_path: Path, role_file: Callable[[str], str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("do X")
+    (tmp_path / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
     og = FakeOmnigent(reply="done")
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     argv = ["start", "claude", "t", "b.md", "r.md", "--confirm-seconds", "0"]
@@ -7635,11 +7954,31 @@ def test_relay_to_an_archived_session_names_its_state_and_where_its_work_continu
     assert relay(og, sid, tmp_path, monkeypatch) == omnigent_agent.GONE
     err = capsys.readouterr().err
     assert f"session {sid} is archived (title '?', status idle; 1 background task(s)" in err
-    assert "its work continues in sub-agents s9: relay there" in err
+    assert "its work also continues in sub-agents s9: relay there" in err
     og.kids = []
     relay(og, sid, tmp_path, monkeypatch)
     assert "no sub-agent or successor session is recorded" in capsys.readouterr().err
     assert og.posts == 0
+
+
+def test_archived_note_names_the_resume_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    og = FakeOmnigent()
+    sid = og.create("claude", "worker")
+    og.archive(sid)
+    for kids in ([], ["s9"]):
+        og.kids = kids
+        note = omnigent_agent.archived_note(og, sid, og.info(sid))
+        resume = f"resume it in place with its history: `omnigent_agent.py relay --unarchive {sid} <message>`"
+        assert resume in note
+        assert note.index(resume) < note.index("relay there" if kids else "fresh run")
+    og.kids = []
+    assert relay(og, sid, tmp_path, monkeypatch) == omnigent_agent.GONE
+    err = capsys.readouterr().err
+    assert err.index(f"relay --unarchive {sid} <message>") < err.index(
+        "only if that resume fails, start a fresh run"
+    )
 
 
 def test_relay_unarchive_brings_an_archived_session_back_then_delivers(
@@ -8175,7 +8514,11 @@ def test_broadcast_relays_concurrently_one_line_each_and_exits_1_on_a_failure(
     ids = [a for s in [lost, *slow] for a in ("--include", s)]
     assert broadcast(og, tmp_path, monkeypatch, *ids, "--confirm-seconds", "0") == 1
     lines = {line.split()[0]: line for line in capsys.readouterr().out.splitlines()}
-    assert lines[lost].endswith("neither pending nor in history for 0s; start a fresh run instead")
+    assert lines[lost].endswith(
+        f"neither pending nor in history for 0s; send it again (`omnigent_agent.py relay --unarchive"
+        f" {lost} <message>` finds a copy before it posts, and resumes the session in place with"
+        " its history); start a fresh run only if that resume fails too"
+    )
     assert ": failed: session " in lines[lost]
     assert all(lines[s].endswith(": delivered") for s in slow)
 
@@ -8284,7 +8627,7 @@ def test_host_needs_top_level_and_another_host_needs_a_workspace(
         omnigent_agent.Omnigent, "__init__", lambda self: setattr(self, "host_id", "h")
     )
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("do X")
+    (tmp_path / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
     argv = ["start", "claude", "t", "b.md", "r.md", "--host", "mac"]
     assert omnigent_agent.main(argv) == 1
     assert "--host needs --top-level" in capsys.readouterr().err
@@ -8308,7 +8651,7 @@ def test_a_remote_start_neither_resolves_nor_checks_its_paths_here(
         ),
     )
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("do X")
+    (tmp_path / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
     (tmp_path / "w").symlink_to(tmp_path)  # a link here must not rewrite the path there
     (tmp_path / "w" / "r.md").write_text("an unrelated file here")
     w = tmp_path / "w"
@@ -8417,6 +8760,30 @@ def test_report_reads_an_absolute_path_inside_the_workspace_relative_to_it(
         omnigent_agent.main(["report", "s9", "/Users/k/wsx/r.md"]) == 4
     )  # a sibling stays absolute
     assert seen[-1] == f"{FS}/Users/k/wsx/r.md?limit=1000&base=host"
+
+
+def test_report_retries_the_absolute_path_when_the_relative_root_differs_from_workspace(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # the server's relative root is not the reported workspace: the relative read is 404
+    files = {
+        "/v1/sessions/s9": {"workspace": "/Users/k/ws"},
+        f"{FS}/Users/k/ws/tmp/r.md?limit=1000&base=host": {"content": "ok"},
+    }
+    seen = serve_files(monkeypatch, files)
+    assert omnigent_agent.main(["report", "s9", "/Users/k/ws/tmp/r.md"]) == 0
+    assert seen[-2:] == [
+        f"{FS}/tmp/r.md?limit=1000",
+        f"{FS}/Users/k/ws/tmp/r.md?limit=1000&base=host",
+    ]
+    assert capsys.readouterr().out == "ok\n"
+
+
+def test_report_missing_in_both_roots_is_still_not_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    serve_files(monkeypatch, {"/v1/sessions/s9": {"workspace": "/Users/k/ws"}})
+    assert omnigent_agent.main(["report", "s9", "/Users/k/ws/tmp/r.md"]) == 4
 
 
 def test_report_lists_a_directory_one_entry_per_line(
@@ -9718,7 +10085,7 @@ def test_a_top_level_start_after_another_lead_writes_the_after_field(
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
     registry, brief = tmp_path / "registry", tmp_path / "b.md"
-    brief.write_text("do X")
+    brief.write_text("do X\n- Budget: 40 tool calls\n")
     args = ["start", "claude", "t", str(brief), str(tmp_path / "a.md"), "--top-level"]
     assert omnigent_agent.main([*args, "--registry", str(registry), "--after", "s9"]) == 0
     line = registry.read_text().strip()
@@ -9740,7 +10107,7 @@ def test_a_top_level_start_of_a_manager_writes_its_leads_registry_and_a_re_arm_k
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
     registry, brief = tmp_path / "registry", tmp_path / "b.md"
-    brief.write_text("do X")
+    brief.write_text("do X\n- Budget: 40 tool calls\n")
     args = ["start", "claude", "t", str(brief), str(tmp_path / "a.md"), "--top-level"]
     leads = tmp_path / "app-leads.registry"
     assert omnigent_agent.main([*args, "--registry", str(registry), "--leads", leads.name]) == 0
@@ -11047,7 +11414,7 @@ def test_a_top_level_start_from_a_followed_lead_subscribes_that_lead_and_arms_no
     monkeypatch.chdir(tmp_path)
     registry, brief = tmp_path / "registry", tmp_path / "b.md"
     registry.write_text(f"lead={tmp_path / 'l.md'}\tfollow\n")
-    brief.write_text("do X")
+    brief.write_text("do X\n- Budget: 40 tool calls\n")
     args = ["start", "claude", "t", str(brief), str(tmp_path / "a.md"), "--top-level"]
     assert omnigent_agent.main([*args, "--registry", str(registry)]) == 0
     assert registry.read_text() == f"lead={tmp_path / 'l.md'}\tfollow\n"
@@ -11071,7 +11438,7 @@ def test_a_helper_started_from_a_followed_leads_child_subscribes_the_lead_not_th
     monkeypatch.chdir(tmp_path)
     registry, brief = tmp_path / "registry", tmp_path / "b.md"
     registry.write_text(f"lead={tmp_path / 'l.md'}\tfollow\n")
-    brief.write_text("do X")
+    brief.write_text("do X\n- Budget: 40 tool calls\n")
     args = ["start", "claude", "t", str(brief), str(tmp_path / "a.md"), "--top-level"]
     assert omnigent_agent.main([*args, "--registry", str(registry)]) == 0
     assert og.subscriptions == [("lead", "s0")]
@@ -11333,7 +11700,7 @@ def test_every_brief_points_to_the_role_file_s_long_run_rule_and_carries_no_copy
     # the rule the pointer names is there, with both variant conditions
     rule = long_run_rule()
     assert "`scripts/job.py` runs on Linux and macOS with no `setsid` command" in rule
-    assert "is not woken by a finished background task" in rule
+    assert "is not woken when a detached run ends" in rule  # #2611: a tracked task has woken one
     assert "wait in the same turn with" in " ".join(rule.split())
     assert "10-minute tool limit" in rule
     assert (
@@ -11777,13 +12144,13 @@ def test_the_role_files_detach_runs_here_and_records_its_exit_code(tmp_path: Pat
     )
     assert "starts detached (in its own session and process group) through `scripts/job.py`" in flat
     assert (
-        "A claude-cloud session (Claude Code in a hosted VM) is not woken by a finished background task"
+        "A claude-cloud session (Claude Code in a hosted VM) is not woken when a detached run ends (#2611)"
         in flat
     )
     assert "a gate your role file says to run bare" in flat
     job_script = VERIFIER_MD.parent / "scripts" / "job.py"
     record, pid, log = tmp_path / "job.json", tmp_path / "pid", tmp_path / "log"
-    began = time.monotonic()
+    release = tmp_path / "release"
     subprocess.run(
         [
             sys.executable,
@@ -11798,13 +12165,17 @@ def test_the_role_files_detach_runs_here_and_records_its_exit_code(tmp_path: Pat
             "--",
             "sh",
             "-c",
-            "sleep 2; exit 3",
+            # the child holds until the test releases it, so no clock decides the order
+            f'i=0; while [ ! -e "{release}" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done; exit 3',
         ],
         check=True,
         timeout=10,
         env={**os.environ, "AGENT_SKILLS_CHECKOUT": "1"},
     )
-    assert time.monotonic() - began < 1.5  # the caller's shell is gone before the run ends
+    # start returned while the child is still held: the caller's shell is gone before the run ends
+    assert not release.exists()
+    assert json.loads(record.read_text())["status"] == "running"
+    release.touch()
     deadline = time.monotonic() + 10
     ended = f"loop-exit {int(pid.read_text())} 3\n"
     while not (log.is_file() and ended in log.read_text()) and time.monotonic() < deadline:
@@ -12946,7 +13317,7 @@ def far_verifier(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hosts: str) ->
     (tmp_path / "docs" / "agents").mkdir(parents=True)
     (tmp_path / "docs/agents/loop.md").write_text(f"# Loop\n\n{hosts}")
     (tmp_path / "b.md").write_text(
-        f"Review PR #7 as the verifier; first `git worktree add --detach tree {PR7_HEAD}`"
+        f"Review PR #7 as the verifier; first `git worktree add --detach tree {PR7_HEAD}`\n{BUDGET}\n"
     )
     gh = tmp_path.parent / f"{tmp_path.name}-ghbin"
     gh.mkdir()
@@ -12957,6 +13328,7 @@ def far_verifier(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hosts: str) ->
     return og
 
 
+BUDGET = "- Budget: 40 tool calls"
 VERIFY_FAR = ["start", "claude", "v", "b.md", "/there/repo/tmp/loop/pr7-v1.md", "--top-level"]
 VERIFY_FAR += ["--host", "mac", "--pr", "7", "--role", str(VERIFIER_MD)]
 VERIFY_FAR += ["--workspace", "/there/repo", "--confirm-seconds", "0"]
@@ -12987,6 +13359,7 @@ def test_a_cloud_pr_start_on_another_host_says_its_launch_dir_head_is_not_moved(
     assert omnigent_agent.main(argv) == 0
     err = capsys.readouterr().err
     assert "launch dir is on another host" in err and "HEAD is not moved" in err
+    assert og.clouds[-1] is None or og.clouds[-1] == {}  # nothing is known of that host's checkout
 
 
 def test_a_verifier_starts_on_a_host_loop_md_lists_with_its_files_there_and_reports_home(
@@ -13669,10 +14042,12 @@ def test_a_verifier_on_another_host_for_a_pr_needs_a_brief_that_pins_the_prs_hea
     """Nothing here runs git on that host, so a brief that names no checkout of the head is refused
     before any session exists; one that names it starts."""
     og = far_verifier(tmp_path, monkeypatch, "")
-    (tmp_path / "b.md").write_text("Review PR #7 as the verifier")
+    (tmp_path / "b.md").write_text("Review PR #7 as the verifier\n" + BUDGET + "\n")
     assert omnigent_agent.main([*VERIFY_FAR]) == 1
     assert PR7_HEAD[:12] in capsys.readouterr().err and og.sessions == {}
-    (tmp_path / "b.md").write_text(f"Review PR #7: `git worktree add --detach tree {PR7_HEAD}`")
+    (tmp_path / "b.md").write_text(
+        f"Review PR #7: `git worktree add --detach tree {PR7_HEAD}`\n{BUDGET}\n"
+    )
     assert omnigent_agent.main([*VERIFY_FAR]) == 0 and len(og.sessions) == 1
 
 
@@ -14084,8 +14459,6 @@ def test_a_named_repository_reaches_the_launch_dir_head_move(
 ) -> None:
     og = far_verifier(tmp_path, monkeypatch, "")
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
-    for name in ("pin_environment", "refuse_untrusted_launch_dir"):
-        monkeypatch.setattr(omnigent_agent, name, lambda *a: None)
     seen: list[tuple[object, ...]] = []
     monkeypatch.setattr(omnigent_agent, "move_head", lambda *a: seen.append(a))
     argv = ["start", "claude-cloud", "w", "do X", str(tmp_path / "tmp" / "r.md"), "--pr", "a/b#7"]
@@ -14885,7 +15258,7 @@ def test_start_cli_passes_allow_older_model(
     og.listed = ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"]
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "brief.md").write_text("do X")
+    (tmp_path / "brief.md").write_text("do X\n- Budget: 40 tool calls\n")
     argv = ["start", "codex", "t", "brief.md", "r.md", "--confirm-seconds", "0"]
     assert omnigent_agent.main([*argv, "--model", "gpt-6.1-terra", *flags]) == code
     if code:
@@ -14928,7 +15301,7 @@ def test_a_cloud_child_gets_its_role_file_s_text_and_a_host_child_its_path(
     )
     text = omnigent_agent.text_of(cloud.sessions[sid][1])
     assert "<role-file>\n# Worker\nRULE-X\n</role-file>" in text and "Your role file is" not in text
-    assert "other files it names may not be in this checkout" in text
+    assert "other files named may not be in this checkout" in text
     host = FakeOmnigent()
     omnigent_agent.start(host, "claude", "h", "do X", tmp_path / "h.md", str(role), 0)
     brief = omnigent_agent.brief_of(tmp_path / "h.md").read_text()
@@ -14994,12 +15367,10 @@ def test_brief_prints_the_body_the_start_command_sends_with_pr(
     neither command tells it to report on that PR; a cloud child's --pr is its report channel (#1509)."""
     monkeypatch.delenv("LOOP_DENY_LIST", raising=False)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("review\n")
+    (tmp_path / "b.md").write_text("review\n" + BUDGET + "\n")
     cloud = agent == "claude-cloud"
     og = CloudFake() if cloud else FakeOmnigent()
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda *a: og)
-    for name in ("pin_environment", "refuse_untrusted_launch_dir"):  # this host's Claude setup
-        monkeypatch.setattr(omnigent_agent, name, lambda *a: None)
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(tmp_path)]
     subprocess.run([*git, "init", "-q"], check=True)
     subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "pr 7"], check=True)
@@ -15175,6 +15546,19 @@ def test_role_line_inlines_when_inline_true_and_names_path_when_false(tmp_path: 
     assert "<role-file>" not in by_path
 
 
+def test_a_lead_gets_the_skill_file_its_role_file_is_half_of(tmp_path: Path) -> None:
+    """A cloud lead loads what a host lead loads: lead.md with engineering-loop's SKILL.md, whose rules it leaves out."""
+    (tmp_path / "lead.md").write_text("LEAD-HALF\n")
+    (tmp_path / "SKILL.md").write_text("SHARED-RULES\n")
+    inlined = omnigent_agent.role_line(str(tmp_path / "lead.md"), True)
+    assert inlined.index("<skill-file>\nSHARED-RULES") < inlined.index("<role-file>\nLEAD-HALF")
+    assert f"read it and {tmp_path / 'SKILL.md'} first" in omnigent_agent.role_line(
+        str(tmp_path / "lead.md"), False
+    )
+    (tmp_path / "worker.md").write_text("W\n")
+    assert "<skill-file>" not in omnigent_agent.role_line(str(tmp_path / "worker.md"), True)
+
+
 def test_a_report_on_another_host_is_its_path_there_with_or_without_pr(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -15205,7 +15589,7 @@ def test_role_name_resolves_to_the_pack_role_file_with_no_file_in_the_launch_dir
         found.is_file() and found.name == f"{role}.md" and found.parent.name == "engineering-loop"
     )
     assert omnigent_agent.main(["brief", "do X", "r.md", "--cloud", "--role", role]) == 0
-    assert f"<role-file>\n{found.read_text().rstrip()}" in capsys.readouterr().out
+    assert f"<role-file>\n{omnigent_agent.bare(found.read_text())}" in capsys.readouterr().out
     # a path, or a name that is no role, is left as given
     assert omnigent_agent.resolve_role("x/verifier.md") == "x/verifier.md"
     assert omnigent_agent.resolve_role("other") == "other"
@@ -15820,9 +16204,7 @@ def test_supervise_install_from_a_developer_checkout_refuses_and_names_the_insta
     assert _service_script_of(installed_script, monkeypatch, tmp_path) == installed_script.resolve()
 
 
-def test_parallel_registry_writers_keep_every_entry_in_a_file_that_parses_2406(
-    tmp_path: Path,
-) -> None:
+def _run_parallel_registry_writers(tmp_path: Path, n: int = 8) -> Path:
     registry = tmp_path / "registry"
     go = tmp_path / "go"
     # every worker imports, says it is ready, then waits for `go`, so their writes really overlap
@@ -15835,12 +16217,12 @@ def test_parallel_registry_writers_keep_every_entry_in_a_file_that_parses_2406(
         "[m.arm(Path(sys.argv[1]),f's{sys.argv[2]}_{k}',Path(f'r{sys.argv[2]}_{k}.md'))"
         " for k in range(8)]"
     )
-    n = 8
-    procs = [
-        subprocess.Popen([sys.executable, "-c", code, str(registry), str(i), str(go)])
-        for i in range(n)
-    ]
-    try:
+    procs: list[subprocess.Popen] = []
+    try:  # start inside the cleanup block: a later Popen that raises must not strand the earlier workers
+        for i in range(n):
+            procs.append(
+                subprocess.Popen([sys.executable, "-c", code, str(registry), str(i), str(go)])
+            )
         deadline = time.time() + 60
         while len(list(tmp_path.glob("go.ready*"))) < n and time.time() < deadline:
             time.sleep(0.01)
@@ -15852,9 +16234,37 @@ def test_parallel_registry_writers_keep_every_entry_in_a_file_that_parses_2406(
             if p.poll() is None:
                 p.kill()
             p.wait()
+    return registry
+
+
+def test_parallel_registry_writers_keep_every_entry_in_a_file_that_parses_2406(
+    tmp_path: Path,
+) -> None:
+    n = 8
+    registry = _run_parallel_registry_writers(tmp_path, n)
     owed, bad = omnigent_agent.registered(registry)
     assert bad == []
     assert sorted(owed) == sorted(f"s{i}_{k}" for i in range(n) for k in range(8))
+
+
+def test_parallel_registry_workers_are_reaped_when_a_later_one_fails_to_start_2924(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started: list[subprocess.Popen] = []
+    real_popen = subprocess.Popen
+
+    def flaky_popen(*args: object, **kwargs: object) -> subprocess.Popen:
+        if len(started) == 1:
+            raise OSError("cannot start the second worker")
+        proc = real_popen(*args, **kwargs)
+        started.append(proc)
+        return proc
+
+    monkeypatch.setattr(subprocess, "Popen", flaky_popen)
+    with pytest.raises(OSError, match="second worker"):
+        _run_parallel_registry_writers(tmp_path)
+    assert len(started) == 1
+    assert [p.poll() is not None for p in started] == [True]  # killed and reaped, not left polling
 
 
 def test_a_registry_writer_waits_on_the_sidecar_lock_before_it_reads_and_edits_2406(
@@ -15952,3 +16362,137 @@ def test_a_registry_write_that_fails_midway_leaves_the_old_file_whole_2406(
     assert done.returncode != 0  # the write failed
     assert registry.read_text() == before
     assert not list(tmp_path.glob("*.tmp"))
+
+
+@pytest.mark.parametrize("line", ["", "- Budget: 0 tool calls\n"])
+def test_a_verifier_start_with_no_positive_budget_line_is_refused_before_a_session_exists(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    role_file: Callable[[str], str],
+    line: str,
+) -> None:
+    """`start` and `run` with the verifier role refuse a brief with no `- Budget: N tool calls` line, N above 0 (#2989)."""
+    og = FakeOmnigent()
+    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "b.md").write_text("review\n" + line)
+    for cmd in ("start", "run"):
+        argv = [
+            cmd,
+            "claude",
+            "t",
+            "b.md",
+            "r.md",
+            "--role",
+            role_file("verifier.md"),
+            "--author",
+            "codex",
+        ]
+        assert omnigent_agent.main(argv) == 1
+        assert "Budget: N tool calls" in capsys.readouterr().err
+    assert og.sessions == {}
+
+
+def issue_ref_lead(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, issues_body: str, polls: int = 3, **snaps: dict
+) -> tuple[Leads, Path]:
+    """A lead waiting on `#12`, which GitHub has no PR for (`issues_body` is what the issues
+    endpoint answers), whose worker went idle with `DONE` after the lead's turn."""
+    gone = {"status": "idle", "updated_at": time.time() - 1300}
+    registry, og = manager(
+        tmp_path,
+        "STILL WORKING: waiting on the worker\nWaits: #12",
+        **{"m": {"status": "idle"}, WORKER: gone, **snaps},
+    )
+    og.histories[WORKER] = [ending("DONE: built. Report: w.md", 1300)]
+    in_checkout(og)
+
+    def gh(*args: str, **_: object) -> str:
+        if "/pulls/" not in args[-1]:
+            return issues_body
+        raise omnigent_agent.Fail(NO_PR)
+
+    monkeypatch.setattr(omnigent_agent, "gh", gh)
+    offset = skewed(monkeypatch)
+    supervised(
+        og,
+        registry,
+        monkeypatch,
+        polls,
+        between=lambda poll: offset.__setitem__(0, offset[0] + omnigent_agent.PR_POLL_SECONDS + 1),
+        notify=COS,
+        console=True,
+        fyi="post",
+    )
+    return og, registry
+
+
+def test_a_wait_on_an_issue_is_told_once_and_leaves_its_workers_end_as_news(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    og, _ = issue_ref_lead(tmp_path, monkeypatch, '{"number": 12}')
+    mine = [t for s, t in og.inbox if s == "m"]
+    said = [t for t in mine if "#12 is an issue" in t]
+    assert len(said) == 1 and "name the PR or the session in a Waits: line" in said[0]
+    ended = [t for t in mine if f"{WORKER} ended DONE" in t and "a session it started" in t]
+    assert len(ended) == 1
+
+
+def test_a_wait_on_a_pull_request_the_issues_endpoint_lists_is_no_issue_and_stays_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    og, _ = issue_ref_lead(tmp_path, monkeypatch, '{"number": 12, "pull_request": {}}')
+    mine = [t for s, t in og.inbox if s == "m"]
+    assert not [t for t in mine if "is an issue" in t]
+    assert not [t for t in mine if "a session it started" in t]  # pending: a child's DONE waits
+
+
+@pytest.mark.parametrize("body", ["not json", "{"])
+def test_a_wait_whose_issue_read_is_unreadable_is_not_taken_for_an_issue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str
+) -> None:
+    og, _ = issue_ref_lead(tmp_path, monkeypatch, body)
+    assert not [t for s, t in og.inbox if s == "m" and "is an issue" in t]
+
+
+def stuck_issue_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kin: list | Exception, **snaps: dict
+) -> list[str]:
+    """The deadline lines a quiet lead waiting on issue `#12` gets, its kin being `kin`."""
+    registry, og = manager(tmp_path, "STILL WORKING: waiting on #12\nWaits: #12", **snaps)
+    og.kin_of["m"] = kin
+    og.histories[WORKER] = [ending("STILL WORKING: building", 1500)]
+    in_checkout(og)
+    og.snaps["m"]["updated_at"] = time.time() - 3600
+
+    def gh(*args: str, **_: object) -> str:
+        if "/pulls/" not in args[-1]:
+            return "{}"
+        raise omnigent_agent.Fail(NO_PR)
+
+    monkeypatch.setattr(omnigent_agent, "gh", gh)
+    skewed(monkeypatch)[0] = 4000.0
+    supervised(og, registry, monkeypatch, 1, notify=COS, console=True, fyi="post")
+    return [t for s, t in og.inbox if t.startswith("Supervisor: m t-m: no progress")]
+
+
+def test_a_deadline_names_each_live_child_with_its_state_and_its_last_item(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lines = stuck_issue_wait(tmp_path, monkeypatch, [WORKER], **{WORKER: {"status": "idle"}})
+    assert lines, "no deadline raised"
+    kin = [x for x in lines[0].splitlines() if x.startswith("kin: ")]
+    assert len(kin) == 1
+    assert kin[0].startswith(f"kin: {WORKER[:8]}") and "idle" in kin[0] and "last item" in kin[0]
+
+
+@pytest.mark.parametrize(
+    "kin", [[], omnigent_agent.Fail("GET /v1/sessions/m/child_sessions: HTTP 503")]
+)
+def test_a_deadline_has_no_kin_line_without_kin_or_when_they_are_unread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kin: list | Exception
+) -> None:
+    lines = stuck_issue_wait(tmp_path, monkeypatch, kin)
+    assert lines, "no deadline raised"
+    assert not [x for x in lines[0].splitlines() if x.startswith("kin: ")]

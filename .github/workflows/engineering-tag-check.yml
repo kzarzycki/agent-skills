@@ -4,7 +4,9 @@ on:
   push:
     tags:
       - engineering-v*
-      - "!engineering-v*-next" # the tag check runs on a stable promotion (#2678), not on every next cut
+      # the tag check runs on a stable promotion (#2678), not on every dev cut; `-next` is the old name of `-dev`
+      - "!engineering-v*-dev"
+      - "!engineering-v*-next"
 
 permissions:
   contents: read
@@ -51,7 +53,7 @@ jobs:
           install: false
       - run: mise install
       - run: uv sync --frozen
-      - run: uv run python -m tools.capability_pack.cli release-check engineering "$GITHUB_REF_NAME" --skip-smoke
+      - run: uv run python -m tools.capability_pack.cli release-check engineering "$GITHUB_REF_NAME"
   consumer-sync:
     needs: release-check
     uses: ./.github/workflows/engineering-consumer-sync.yml

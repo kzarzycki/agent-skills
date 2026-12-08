@@ -256,7 +256,7 @@ def test_without_an_omnigent_server_a_heavy_run_stays_here_with_one_notice_line(
     """Plain Claude Code (no RUNNER_SERVER_URL) can't take the cloud route, so nothing is blocked."""
     code, line = guard.verdict(call(command, repo), {})
     assert code == 0 and line == guard.NOTICE and "\n" not in line
-    assert "stayed on this machine" in line and "SKILL.md, Cloud worker" in line
+    assert "stayed on this machine" in line and "references/cloud-worker.md, Cloud worker" in line
     assert guard.verdict(call(command, repo), {"RUNNER_SERVER_URL": ""})[0] == 0  # empty: unset
     done = run_hook(json.dumps(call(command, repo)), repo)  # the hook's own environment
     assert done.returncode == 0 and done.stderr == guard.NOTICE + "\n"
@@ -274,15 +274,16 @@ def test_the_pack_registers_the_hook_on_bash_for_claude() -> None:
     hook, secrets, pushes, holds = group[
         "hooks"
     ]  # the secret-env (#2359) and push-merge (#2602) guards ride beside it
-    # each command skips a missing script and runs the script otherwise (#2773; test_hook_fail_open.py runs them)
+    # each command skips a missing script and runs the script otherwise (#2773; test_hook_fail_open.py runs them), in the
+    # shape apm 0.39.3 still deploys: a brace group or an assignment is refused as unverifiable (#3395)
     for entry, name in (
         (hook, "heavy_run_guard.py"),
         (secrets, "secret_env_guard.py"),
         (pushes, "push_merge_guard.py"),
         (holds, "hold_guard.py"),
     ):
-        assert f'f="${{CLAUDE_PLUGIN_ROOT}}/hooks/{name}"' in entry["command"]
-        assert entry["command"].endswith('exec python3 "$f"')
+        script = f'"${{CLAUDE_PLUGIN_ROOT}}/hooks/{name}"'
+        assert entry["command"] == f"[ -f {script} ] || exit 0; python3 {script}"
     # no plugin.json "hooks" field: APM would then deploy the hook to every target, Codex too
     plugin = json.loads(
         (HOOKS.parents[1] / "engineering" / ".claude-plugin" / "plugin.json").read_text()
@@ -443,3 +444,32 @@ def test_a_suggested_call_never_names_a_host_directory(
         return
     checkout, cloud = suggested(reason)
     assert checkout == str(repo) and cloud == run and str(repo) not in cloud
+
+
+def test_the_refusal_names_the_omnigent_agents_launcher_not_the_deprecated_forwarder(
+    repo: Path,
+) -> None:
+    """#3280: the named path exists and runs without the forwarder's deprecation notice."""
+    pack = HOOKS.parents[1]
+    reason = refused("pytest", pack)  # the pack checkout holds the skill, so the path resolves
+    assert reason is not None
+    call_line = next(x for x in reason.splitlines() if "claude-cloud-run --checkout" in x)
+    script = Path(shlex.split(call_line)[1])
+    assert script.parts[-4:] == ("skills", "omnigent-agents", "scripts", "omnigent_agent.py")
+    assert script.is_file()
+    assert "orchestrating-agents" not in reason
+    done = subprocess.run(
+        [sys.executable, str(script), "--help"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert "deprecated" not in done.stdout + done.stderr
+
+
+def test_the_refusal_placeholder_names_the_omnigent_agents_skill(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(guard, "__file__", str(repo / "x" / "hooks" / "heavy_run_guard.py"))
+    assert guard.launcher(repo) == "<omnigent-agents>/scripts/omnigent_agent.py"

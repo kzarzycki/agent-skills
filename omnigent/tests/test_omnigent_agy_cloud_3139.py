@@ -54,11 +54,9 @@ def test_start_agy_cloud_works_from_pinned_and_plain_checkouts(
     monkeypatch.setattr(omnigent_agent, "host_capacity", lambda *_a, **_k: (True, "ok"))
 
     def forbid(*_a: object, **_k: object) -> None:
-        raise AssertionError("Claude-specific launch-dir check should not run for agy-cloud")
+        raise AssertionError("Claude-specific cloud target should not run for agy-cloud")
 
-    monkeypatch.setattr(omnigent_agent, "pin_environment", forbid)
-    monkeypatch.setattr(omnigent_agent, "refuse_alternates", forbid)
-    monkeypatch.setattr(omnigent_agent, "refuse_untrusted_launch_dir", forbid)
+    monkeypatch.setattr(omnigent_agent, "cloud_target", forbid)
     monkeypatch.chdir(repo)
 
     rc = omnigent_agent.main(

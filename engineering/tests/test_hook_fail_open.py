@@ -3,8 +3,9 @@
 A PreToolUse hook that exits 2 blocks the call (Claude Code's hooks reference: "Exit code 2 ... blocking
 error"), and `python3 <missing file>` exits 2. A consumer that upgrades across a hook move gets, from one `apm
 install`, the new entries and the old ones, whose files the same install deleted; so every Bash call was refused.
-The pack's commands skip a missing script with a one-line warning and exit 0, and pass the script's own exit code
-through when it is there.
+The pack's commands skip a missing script and exit 0, and pass the script's own exit code through when it is there.
+They are a test and a plain `python3 <script>`, since apm 0.39.3 drops a hook command it cannot verify (a brace
+group, an assignment: #3395).
 """
 
 from __future__ import annotations
@@ -41,13 +42,21 @@ def test_the_pack_ships_four_hook_commands() -> None:
 
 
 @pytest.mark.parametrize("command", COMMANDS)
-def test_a_command_whose_script_is_missing_exits_zero_with_one_warning(
+def test_a_command_has_no_construct_apm_cannot_verify_a_script_path_in(command: str) -> None:
+    """apm 0.39.3 drops a hook entry whose command has a brace group, an assignment or a subshell (#3395)."""
+    plain = command.replace("${CLAUDE_PLUGIN_ROOT}", "ROOT")  # the one expansion apm rewrites
+    for segment in plain.replace("||", ";").replace("&&", ";").split(";"):
+        assert "=" not in segment.split()[0], f"assignment in {segment!r}"
+    assert not any(token in plain for token in ("{", "}", "(", ")", "`", "$"))
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+def test_a_command_whose_script_is_missing_exits_zero_silently(
     command: str, tmp_path: Path
 ) -> None:
     result = _run(command, tmp_path)
     assert result.returncode == 0, result.stderr
-    assert len(result.stderr.strip().splitlines()) == 1
-    assert "missing" in result.stderr
+    assert result.stderr == ""
 
 
 @pytest.mark.parametrize("command", COMMANDS)

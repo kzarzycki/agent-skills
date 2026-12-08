@@ -5,6 +5,184 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.69 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.68 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.67 - 2026-12-07
+
+- The hook commands are a `[ -f script ] || exit 0` test and a plain `python3 script` again, with no brace group or variable. apm 0.39.3 refused the previous shape (#2773) as unverifiable and deployed no hook at all, so a consumer on it had no Bash guard and no install error. A missing script still exits 0 (without the stderr line), and the script's own exit code still passes through (#3395).
+
+## 0.36.66 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.65 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.64 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.63 - 2026-12-06
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.62 - 2026-12-06
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.61 - 2026-12-06
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.60 - 2026-12-06
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.59 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.58 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.57 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.56 - 2026-12-05
+
+- `secret_env_guard.py`: widen fallback shell-option matching before `-c` from 4 to 32 options, catch `MemoryError` and `RecursionError` from `ast.parse` so parsing falls back instead of skipping later segments, and pin unclosed `run`/`spawn` timing bounds (#3642).
+- `push_merge_guard.py`: document both text-conflict and failing-check bypass cases in refusals, allow merge commits carrying semantic-conflict edits beyond the mechanical merge tree (#3660), handle forced `+` base refspecs, and drop `--recurse-submodules` from valued fetch/pull flags (#3625).
+
+## 0.36.55 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.54 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.53 - 2026-12-05
+
+- `secret_env_guard.py` now inspects embedded shell/subprocess commands inside interpreter code (`-c`/`-e`, heredocs, and small readable script files up to 64 KiB) using the same shell rules (#3604).
+
+## 0.36.52 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.51 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.50 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.49 - 2026-12-05
+
+- `push_merge_guard`: catch chained base-merge-and-push Bash commands (`git merge origin/main && git push`, `git pull origin main && git push`, `git fetch && git merge FETCH_HEAD && git push`, `git checkout pr && git merge origin/main && git push`, and merges inside a worktree created earlier in the same command) before `PreToolUse` executes them (#3615).
+
+## 0.36.48 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.47 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.46 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.45 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.44 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.43 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.42 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.41 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.40 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.39 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.38 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.37 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.36 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.35 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.34 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.33 - 2026-12-03
+
+- `push_merge_guard` and `hold_guard` take the base from what origin says its HEAD is now, and from the clone's recorded `origin/HEAD` only when origin can't be reached, since `git fetch` never moves the recorded one: a clone made while the default was another branch judged a push against that branch (#3197).
+
+## 0.36.32 - 2026-12-02
+
+- `heavy_run_guard.py`'s refusal names the `omnigent-agents` skill's `scripts/omnigent_agent.py` (the deployed `.claude`/`.agents` copy, else the pack's own), not the deprecated `orchestrating-agents` forwarder that prints a deprecation notice first (#3280).
+
+## 0.36.31 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.30 - 2026-12-02
+
+- `heavy_run_guard.py` reads `cloud_worker: none` of loop.md's `## Loop settings` block as it reads `Cloud worker: none`, so a project that migrated its lines keeps its workers on hosts (#2830); with a block the hook asks gatekeeper.py's loader for `cloud_worker` instead of parsing the block itself, and a loader that cannot be loaded keeps the run cloud-routed.
+- No changes in this package; bumped in lockstep.
+
+## 0.36.29 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.28 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.27 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.26 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.25 - 2026-12-02
 
 - No changes in this package; bumped in lockstep.

@@ -115,8 +115,8 @@ def test_explicit_direct_still_silences_subsequent_non_owner_turns(
 
 def test_owner_talked_does_not_count_a_tool_message_from_a_session() -> None:
     og = base.Fleet(a=[typed("[Message from session abc]\nstatus?", 1)], b=[typed("status?", 1)])
-    assert not omnigent_agent.owner_talked(og, "a")
-    assert omnigent_agent.owner_talked(og, "b")
+    assert not omnigent_agent.owner_talked(og, "a", {})
+    assert omnigent_agent.owner_talked(og, "b", {})
 
 
 STEWARD = "- **Steward mode**: **ON**, the chief of staff answers in the owner's name"

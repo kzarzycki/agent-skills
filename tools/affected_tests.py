@@ -33,6 +33,7 @@ map without one, every such file that can skip. A line no test ran selects nothi
 
 from __future__ import annotations
 
+import ast
 import fnmatch
 import importlib.metadata
 import os
@@ -79,6 +80,24 @@ SKIPS = re.compile(r"needs_tool|skipif|pytest\.skip|importorskip")
 # change (#2372). test_one_package_per_skill_name.py rejects a file a batch adds to a skill folder.
 SWEEPS = ("tests/test_one_package_per_skill_name.py",)
 CHEAP = sorted([*(str(p) for p in Path("tests").glob("test_skill_*.py")), *SWEEPS])
+# tests that read code as text, never import or run it, so neither the map nor the name match finds them: a change to
+# a file under one of their globs runs them (#3027; fnmatch: `*` crosses `/`; a path with a `tests` part is not scanned)
+SCRIPTS = "*/skills/*/scripts/*.py"
+SCANNERS = {
+    "tests/test_env_reads.py": ("tools/*.py", SCRIPTS),
+    # every script of the repo, whatever the language: the bypass flag (#2552)
+    "gatekeeper/tests/test_approvals_no_bypass.py": tuple(
+        f"*{s}" for s in (".py", ".sh", ".bash", ".zsh", ".js", ".mjs", ".ts", ".rb")
+    ),
+    "loop/tests/test_one_shot.py": (
+        SCRIPTS,
+    ),  # a script that imports the gatekeeper declares pyyaml
+    "omnigent/tests/test_omnigent_agents_yml_2979.py": (
+        SCRIPTS,
+    ),  # no literal model id in a script
+}
+# the same for tests that read every other test file as text: a changed test file runs itself, and these too (#2552)
+TEST_SCANNERS = ("tests/test_skips_link_issue.py", "tests/test_session_checks.py")
 # docs a test holds byte for byte against a copy, which no name match finds: a change to one runs that test
 DOC_TESTS = {
     "loop/skills/engineering-loop/": "tests/test_old_paths.py",
@@ -156,14 +175,14 @@ def lock_floor(base: str | None, tests: list[Path], sources: dict[Path, str]) ->
 
 
 def default_base() -> str | None:
-    """The merge base of HEAD with origin's default branch (origin/HEAD, else origin/main), None when git has none."""
-    head = subprocess.run(
-        ["git", "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
-        capture_output=True,
-        text=True,
-        check=False,
+    """The merge base of HEAD with origin's default branch (the gatekeeper's events.default_branch: what origin says
+    now, else the clone's recorded origin/HEAD), else with origin/main; None when git has none."""
+    sys.path.insert(
+        0, str(Path(__file__).resolve().parents[1] / "gatekeeper/skills/gatekeeper/scripts")
     )
-    branch = head.stdout.strip() if head.returncode == 0 and head.stdout.strip() else "origin/main"
+    import events
+
+    branch = f"origin/{events.default_branch(None) or 'main'}"
     done = subprocess.run(
         ["git", "merge-base", branch, "HEAD"], capture_output=True, text=True, check=False
     )
@@ -209,6 +228,85 @@ def home_tests(path: str, tests: list[Path]) -> tuple[str, list[str]]:
             if under and (found := [str(t) for t in tests if t.as_posix().startswith(f"{root}/")]):
                 return root, found
     return "", []
+
+
+SKIP_DIRS = {"node_modules", "venv", "site-packages", "__pycache__", "build", "dist"}
+
+
+def python_files() -> list[Path]:
+    """Every `.py` file under the working directory outside hidden and vendored directories."""
+    return [
+        p
+        for p in Path().rglob("*.py")
+        if not any(part.startswith(".") or part in SKIP_DIRS for part in p.parts)
+    ]
+
+
+def module_names(path: Path) -> set[str]:
+    """The dotted names `path` is imported by: from the root of its package (its topmost directory chain holding an
+    `__init__.py`), from the repo root, from the directory after a `src` or `scripts` folder, and its bare stem, which
+    a file beside it imports it by (a script's directory is on the path)."""
+    parts = list(path.with_suffix("").parts)
+    if parts[-1] == "__init__":
+        parts.pop()
+    if not parts:
+        return set()
+    starts = {0} | {i + 1 for i, part in enumerate(parts[:-1]) if part in ("src", "scripts")}
+    top, here = len(path.parts) - 1, path.parent
+    while top > 0 and (here / "__init__.py").exists():
+        top, here = top - 1, here.parent
+    starts.add(top)
+    return {".".join(parts[i:]) for i in starts if i < len(parts)} | {parts[-1]}
+
+
+def imports_of(path: Path) -> set[str]:
+    """The dotted names `path` imports (`import a.b`, `from a import b` as `a` and `a.b`), relative ones resolved
+    against its package; empty for source that does not parse."""
+    try:
+        tree = ast.parse(path.read_text(errors="ignore"))
+    except SyntaxError, ValueError:
+        return set()
+    here = list(path.parent.parts)
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = here[: len(here) - node.level + 1] if node.level else []
+            module = ".".join([*base, *([node.module] if node.module else [])])
+            found.add(module)
+            found.update(f"{module}.{alias.name}".strip(".") for alias in node.names)
+    found.discard("")
+    return found
+
+
+def importers(changed_files: list[str], tests: list[Path]) -> dict[str, set[str]]:
+    """For each changed `.py` file, the test files that import it, directly or through other files of the repo: a test
+    that builds an app from its routes, or a generator from a schema, fails when they change though it names neither
+    (#3262). Over-selects where a bare name matches several files; never misses an import the AST can see."""
+    wanted = [Path(f) for f in changed_files if f.endswith(".py") and Path(f).exists()]
+    if not wanted:
+        return {}
+    files = python_files()
+    by_name: dict[str, set[Path]] = {}
+    for f in files:
+        for name in module_names(f):
+            by_name.setdefault(name, set()).add(f)
+    edges = {f: {t for name in imports_of(f) for t in by_name.get(name, ())} - {f} for f in files}
+    out: dict[str, set[str]] = {}
+    for target in wanted:
+        hit: set[str] = set()
+        for t in tests:
+            seen, todo = set(), [t]
+            while todo:
+                for nxt in edges.get(todo.pop(), ()):
+                    if nxt not in seen:
+                        seen.add(nxt)
+                        todo.append(nxt)
+            if target in seen:
+                hit.add(str(t))
+        out[str(target)] = hit
+    return out
 
 
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? [^\n]*\n((?:[-+ \\][^\n]*\n?)*)", re.MULTILINE)
@@ -269,7 +367,8 @@ def executed_by(path: str, sha: str, data) -> set[str] | None:
 
 
 def load_map():
-    """The map's commit and coverage data, or None when there is none or its commit is gone."""
+    """The map's commit and coverage data, or None when there is none or its commit is gone (the data is None for a map
+    that measures no file)."""
     try:
         from coverage import CoverageData
         from coverage.exceptions import CoverageException
@@ -282,10 +381,22 @@ def load_map():
         )
         data = CoverageData(basename=str(MAP / "coverage"))
         data.read()
-        data.measured_files()  # opens the data now: a truncated file raises here, not mid-selection
-        return (sha, data) if known.returncode == 0 else None
+        measured = (
+            data.measured_files()
+        )  # opens the data now: a truncated file raises here, not mid-selection
+        # a map that measures no file is (sha, None): targets() says it is empty, which no map at all is not (#1400)
+        return (sha, data if measured else None) if known.returncode == 0 else None
     except OSError, CoverageException:
         return None
+
+
+def failed() -> set[str]:
+    """The node ids the map's run failed (`failed` beside it, from tools/test_map_plugin.py): tools/test_map_check.py dropped
+    their contexts from the map, so the map cannot say what they ran and the name match must (#1400)."""
+    try:
+        return set((MAP / "failed").read_text().split("\n")) - {""}
+    except OSError:
+        return set()
 
 
 def skipped() -> set[str] | None:
@@ -373,11 +484,19 @@ def targets(
     picked: set[str] = set()
     product = False  # a changed path some test can fail on: only a change with none selects zero
     mapped = load_map()
-    say(
-        f"map of {mapped[0][:12]}"
-        if mapped
-        else f"no map at {MAP}: a script runs every test that names it"
-    )
+    if (
+        mapped and mapped[1] is None
+    ):  # a map that holds nothing decides nothing: say so, once (#1400)
+        say(
+            f"map is empty (map of {mapped[0][:12]} measures no file): a script runs every test that names it"
+        )
+        mapped = None
+    else:
+        say(
+            f"map of {mapped[0][:12]}"
+            if mapped
+            else f"no map at {MAP}: a script runs every test that names it"
+        )
     if inputs:
         product = True
         if lock_moved:
@@ -388,12 +507,29 @@ def targets(
     ran: set[str] = set()
     moved = moved_since(mapped[0], base) if mapped else set()
     skips = skipped() if mapped else None
+    red = failed() if mapped else set()
+    imported = importers(files, tests)  # one pass over the repo's imports for every changed script
     for f in files:
         path = Path(f)
         if by_path := {str(t) for t, text in sources.items() if reads(f, text)}:
             say(f"{f}: {len(by_path)} test files read it by path")
             picked |= by_path
             product = True
+        scanned = False
+        for scanner, globs in SCANNERS.items():
+            if (
+                "tests" not in path.parts
+                and any(fnmatch.fnmatch(f, g) for g in globs)
+                and Path(scanner).exists()
+            ):
+                say(f"{f}: {scanner} scans it as text")
+                picked.add(scanner)
+                scanned = product = True
+        if path.name.startswith("test_") and path.suffix == ".py" and path.exists():
+            for scanner in TEST_SCANNERS:  # any test file, also one outside the suite roots
+                if Path(scanner).exists() and scanner not in picked:
+                    say(f"{f}: {scanner} scans every test file as text")
+                    picked.add(scanner)
         if (
             path.name.startswith("test_")
             and path.suffix == ".py"
@@ -417,7 +553,7 @@ def targets(
             )
             picked |= named
             product = product or bool(named)
-            if not (named or by_path):
+            if not (named or by_path or scanned):
                 say(f"{f}: non-product, and no test reads it")
         elif path.suffix == ".md":
             product = True
@@ -442,6 +578,13 @@ def targets(
                     if str(t) in moved or (skips is None and SKIPS.search(text))
                 }
                 picked.update(floor)
+                named_files = {str(t) for t in named}
+                blind = {n for n in red if n.split("::")[0] in named_files}
+                if blind:
+                    say(
+                        f"{f}: {len(blind)} tests failed in the map's run, so it holds no lines of theirs: by name"
+                    )
+                    ran |= blind
                 skipped_here = set()
                 if skips is not None:  # the tests of these files the map's run skipped, by node id
                     skipped_here = {n for n in skips if n.split("::")[0] in {str(t) for t in named}}
@@ -450,6 +593,7 @@ def targets(
                     not by_run
                     and not floor
                     and not skipped_here
+                    and not blind
                     and (pkg := package_tests(f, tests))
                 ):
                     say(f"{f}: no test ran it: the package's {len(pkg)} test files")
@@ -459,13 +603,21 @@ def targets(
                 why = (
                     "changed on main since the map"
                     if f in moved
-                    else "not in the map, or an import ran its change"
+                    else "an import ran its change"
+                    if f in mapped[1].measured_files()
+                    else f"map has no entry for {f}"
                 )
                 say(f"{f}: {len(named)} test files name it ({why})")
             else:
                 say(f"{f}: {len(named)} test files name it")
             picked.update(str(t) for t in named)
-            if not named and not by_path:
+            # where the name match decides (no map, or a line an import ran), the imports decide beside it: a test
+            # that builds the app from a changed route module names neither the module nor its file (#3262)
+            by_import = imported.get(f, set())
+            if by_import:
+                say(f"{f}: {len(by_import)} test files import it, directly or through other files")
+                picked |= by_import
+            if not named and not by_path and not by_import:
                 home, found = home_tests(f, tests)
                 say(f"{f}: no test names it: the {len(found)} test files under {home or 'nothing'}")
                 picked.update(found)

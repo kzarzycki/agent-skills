@@ -2,8 +2,8 @@
 python = "3.14.6"
 node = "24.18.0"
 uv = "0.11.8"
-"github:microsoft/apm" = "0.30.0"
-"ubi:carvel-dev/vendir" = "0.46.0"
+"github:microsoft/apm" = "0.39.2"
+"github:carvel-dev/vendir" = "0.46.0"
 
 [tasks.agent-sync]
 description = "Converge project-owned coding agent configuration."

@@ -100,8 +100,14 @@ def test_a_lead_on_another_host_gets_the_autocompact_its_loop_md_there_names() -
     og = Server({**CHECKOUT, LOOP: "# Loop\n\nLead autocompact: 150k\nWorker tools: full\n"})
     og.create("claude", "t", top_level=True, workspace=REPO, host_id=OTHER)
     og.create("claude", "t", workspace=REPO, host_id=OTHER, role="/x/worker.md")
-    assert og.bodies[0]["terminal_launch_args"] == ["--autocompact", "150k"]
-    assert "terminal_launch_args" not in og.bodies[1]  # `Worker tools: full`, read from there too
+    assert og.bodies[0]["terminal_launch_args"] == [
+        "--autocompact",
+        "150k",
+        *omnigent_agent.NO_PROMPTS,
+    ]
+    assert (
+        og.bodies[1]["terminal_launch_args"] == omnigent_agent.NO_PROMPTS
+    )  # `Worker tools: full`: no lean flags
     assert [c for c in og.calls if c[0] == "READ"] == [("READ", LOOP)]  # one read, not one per key
 
 
@@ -117,7 +123,7 @@ def test_a_lead_on_another_host_gets_the_autocompact_its_loop_md_there_names() -
 def test_a_remote_checkout_with_no_loop_md_reads_as_no_line(files: dict[str, str | None]) -> None:
     og = Server(files)
     og.create("claude", "t", top_level=True, workspace=REPO, host_id=OTHER)
-    assert "terminal_launch_args" not in og.bodies[0]
+    assert og.bodies[0]["terminal_launch_args"] == omnigent_agent.NO_PROMPTS
 
 
 def test_a_workspace_absent_on_the_host_fails_the_start_naming_both() -> None:
@@ -197,5 +203,9 @@ def test_a_local_workspace_reads_loop_md_from_disk_as_before(tmp_path: Path) -> 
     og = Server({})
     for host in (None, "h"):  # no --host, and this machine named
         og.create("claude", "t", top_level=True, workspace=str(repo), host_id=host)
-        assert og.bodies[-1]["terminal_launch_args"] == ["--autocompact", "200k"]
+        assert og.bodies[-1]["terminal_launch_args"] == [
+            "--autocompact",
+            "200k",
+            *omnigent_agent.NO_PROMPTS,
+        ]
     assert og.calls == [("POST", "/v1/sessions")] * 2  # no host listing, no session read

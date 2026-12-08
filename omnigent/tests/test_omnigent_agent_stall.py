@@ -254,3 +254,22 @@ def test_wait_for_without_stall_uses_the_default(
     assert omnigent_agent.main(argv) == 1
     assert capsys.readouterr().out.startswith(f"stalled: no output in {log} for ")
     assert gone(pid)
+
+
+def test_a_gate_run_keeps_timeouts_run_on_a_policy_with_a_removed_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#3428: a removed key in the policy is dropped with an `ignored:` line, not a refusal the stall limit reads as no
+    policy, so a gate run keeps `timeouts.run` rather than the 300 s default."""
+    root = tmp_path / "proj"
+    (root / "docs" / "agents").mkdir(parents=True)
+    monkeypatch.setattr(
+        omnigent_agent, "checkout_root", lambda _cwd: str(root)
+    )  # no git: the read is the point
+    (root / "docs" / "agents" / "gatekeeper.md").write_text(
+        "# Gatekeeper\n\n## Policy\n\n```yaml\nloop:\n  delegate: all\ntimeouts:\n  test: 60s\n  run: 90m\n```\n"
+    )
+    monkeypatch.chdir(root)
+    log = tmp_path / "gate.log"
+    log.write_text("lock /x\nlocked\nbuilding\n")
+    assert omnigent_agent.gate_stall(log, None) == 5400.0

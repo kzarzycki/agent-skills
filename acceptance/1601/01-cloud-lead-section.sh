@@ -1,20 +1,23 @@
 #!/usr/bin/env bash
-# #1601 Acceptance line 1: lead.md has one Cloud lead section of seven points, each holding its own load-bearing terms, and its opening paragraph points to it.
-# Usage: 01-cloud-lead-section.sh [lead.md]   (default: the real file)
+# #1601 Acceptance line 1: cloud-lead.md holds the Cloud lead section of seven points, each holding its own load-bearing terms;
+# lead.md's opening points to it, and a cloud lead's brief inlines it while a host lead's does not.
+# Usage: 01-cloud-lead-section.sh [cloud-lead.md] [lead.md]   (default: the real files)
 set -euo pipefail
-f=${1:-loop/skills/engineering-loop/lead.md}
+f=${1:-loop/skills/engineering-loop/cloud-lead.md}
+lead=${2:-loop/skills/engineering-loop/lead.md}
 fail=0
 miss() { echo "$1" >&2; fail=1; }
 
-n=$(grep -c -x -F '## Cloud lead' "$f" || true)
-[ "$n" = 1 ] || miss "'## Cloud lead' must appear exactly once (found $n)"
+n=$(grep -c -x -F '# Cloud lead' "$f" || true)
+[ "$n" = 1 ] || miss "'# Cloud lead' must appear exactly once (found $n)"
 
-head -n 20 "$f" | grep -q -F 'reads *Cloud lead* below first' || miss "opening paragraph: pointer to *Cloud lead* is missing"
+head -n 20 "$lead" | grep -q -F '[cloud-lead.md](cloud-lead.md)' || miss "lead.md's opening: pointer to cloud-lead.md is missing"
+grep -q -x -F '## Cloud lead' "$lead" && miss "lead.md still holds the Cloud lead section a host lead never acts on"
 
 # Each point on one line, newlines turned into spaces: a point starts at "<k>. **" in column 0 and
 # runs to the next such line or the section's end (the next "**Waiting.**" or heading).
 mapfile -t points < <(awk '
-  /^## Cloud lead$/ { on = 1; next }
+  /^# Cloud lead$/ { on = 1; next }
   !on { next }
   /^\*\*Waiting\.\*\*/ || /^## / { exit }
   /^[0-9]+\. \*\*/ { if (cur != "") print cur; cur = $0; next }
@@ -34,7 +37,7 @@ check() { # <point number> <term>...
 }
 
 check 1 'claude-cloud' '/root/.ccr/README.md'
-check 2 'placement: same_host' 'permission_mode: auto' 'sys_session_update(archived: true)' '8,000'
+check 2 'placement: child' 'permission_mode: auto' 'sys_session_update(archived: true)' '8,000'
 check 3 'sys_session_message' 'cloud_verifier.py verify' '--harness claude'
 check 4 'Waits:' 'wait-for --pr' 'supervisor' 'finished' 'sub-agent'
 check 5 '## Lead state' 'created_by_session_id' 'Never write a session id' 'git fetch' "turn's start"
@@ -54,19 +57,25 @@ printf '%s\n' "$p3" | grep -q -F 'loop.py brief' || miss "point 3: 'loop.py brie
 if printf '%s\n' "$p3" | grep -q -F 'approvals.py brief'; then miss "point 3: names approvals.py brief, which no longer exists"; fi
 
 # The opening paragraph must not tell a cloud lead to end a sibling worker with sys_session_close
-# (point 2: it refuses a sibling); it may name it only with that refusal.
+# (point 2: it works on a child); the opening paragraph need not name it.
 if head -n 20 "$f" | grep -F 'sys_session_close' | grep -q -v -F 'refuses'; then
   miss "opening paragraph: sys_session_close named without saying it refuses a sibling"
 fi
 head -n 20 "$f" | grep -q -F 'sys_session_update(archived: true)' || miss "opening paragraph: the archive instruction 'sys_session_update(archived: true)' is missing"
 
-# "replaces *Waiting* <above|below>" must point the way the **Waiting.** paragraph really lies.
-wl=$(grep -n -m1 '^\*\*Waiting\.\*\*' "$f" | cut -d: -f1 || true)
-sl=$(grep -n -x -F '## Cloud lead' "$f" | cut -d: -f1 || true)
-if [ -z "$wl" ]; then
-  miss "point 4 points to the **Waiting.** paragraph, which is missing"
-elif [ -n "$sl" ]; then
-  want=below; [ "$wl" -lt "$sl" ] && want=above
-  printf '%s\n' "${points[3]:-}" | grep -q -F "*Waiting* $want" || miss "point 4: must say '*Waiting* $want' (the **Waiting.** paragraph is $want the section)"
+# Point 4 replaces lead.md's **Waiting.** paragraph, which must exist there.
+grep -q '^\*\*Waiting\.\*\*' "$lead" || miss "point 4 points to lead.md's **Waiting.** paragraph, which is missing"
+printf '%s\n' "${points[3]:-}" | grep -q -F "lead.md's *Waiting*" || miss "point 4: must name lead.md's *Waiting*"
+
+# A cloud lead's brief inlines the section; a host lead's never carries it (omnigent_agent.role_line).
+if [ -z "${1:-}" ]; then
+  python3 - "$lead" <<'PY' || miss "role_line: a cloud lead's brief must inline cloud-lead.md and a host lead's must not"
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("oa", "omnigent/skills/omnigent-agents/scripts/omnigent_agent.py")
+oa = importlib.util.module_from_spec(spec); spec.loader.exec_module(oa)
+lead = sys.argv[1]
+assert "# Cloud lead" in oa.role_line(lead, True, cloud=True)
+assert "# Cloud lead" not in oa.role_line(lead, True) and "# Cloud lead" not in oa.role_line(lead, False)
+PY
 fi
 exit "$fail"

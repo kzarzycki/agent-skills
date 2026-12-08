@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib.util
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -111,12 +112,38 @@ def test_parking_removes_only_the_assignee_the_loop_added(
     ]
 
 
+def test_parking_releases_the_early_claim_so_another_session_can_build(
+    monkeypatch: pytest.MonkeyPatch,
+    assigned: list[tuple[Any, ...]],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`release` writes the `Released:` record, so another session's `check build` (held_claims) no longer refuses (#2591)."""
+    server, mine, theirs = "https://example.test", "lead", "other"
+    monkeypatch.setenv("RUNNER_SERVER_URL", server)
+    monkeypatch.setenv("OMNIGENT_RUNNER_PRIMARY_SESSION_ID", mine)
+    claim = note(gk.fold("Assigned: @ann", details=f"By: claim\nSession: {server}/c/{mine}"))
+    posted: list[str] = []
+    monkeypatch.setattr(gk, "comment", lambda _n, body: posted.append(body))
+    monkeypatch.setattr(gk, "issue_node", lambda n: issue(n, comments=(claim,)))
+    assert (
+        gk.held_claims([issue(1, comments=(claim,))], None) == []
+    )  # the holder itself is not refused
+    monkeypatch.setenv("OMNIGENT_RUNNER_PRIMARY_SESSION_ID", theirs)
+    assert len(gk.held_claims([issue(1, comments=(claim,))], None)) == 1  # before parking: refused
+    monkeypatch.setenv("OMNIGENT_RUNNER_PRIMARY_SESSION_ID", mine)
+    assert loop.main(["release", "1"]) == 0
+    assert [b.split("\n")[0] for b in posted] == ["Released: @loop"]
+    monkeypatch.setenv("OMNIGENT_RUNNER_PRIMARY_SESSION_ID", theirs)
+    after = issue(1, comments=(claim, note(posted[0])))
+    assert gk.held_claims([after], None) == []  # after parking: passes
+    assert "#1: released" in capsys.readouterr().out
+
+
 def test_the_loop_states_the_gatekeepers_default_cap() -> None:
-    """The gatekeeper's SKILL.md holds the default; the loop's names the same number, so the two never disagree."""
-    skill = (Path(loop.__file__).resolve().parents[1] / "SKILL.md").read_text()
-    assert f"The cap is the gatekeeper's: {gk.cap(None)} passes by default" in skill.replace(
-        "\n", " "
-    )
+    """The gatekeeper's SKILL.md holds the default; any number the loop's SKILL.md names is the same, so the two never
+    disagree (the cap's rule reaching the lead is tests/test_loop_rule_registry.py's cap-line)."""
+    skill = " ".join((Path(loop.__file__).resolve().parents[1] / "SKILL.md").read_text().split())
+    assert set(re.findall(r"(\d+) passes by default", skill)) == {str(gk.cap(None))}
 
 
 def test_brief_reads_the_cap_from_the_gatekeeper_policy_not_loop_md(
@@ -125,7 +152,7 @@ def test_brief_reads_the_cap_from_the_gatekeeper_policy_not_loop_md(
     """When gatekeeper.md sets `loop.cap`, `brief` passes that Policy to `over_cap` even after replacing `loop` with loop.md."""
     monkeypatch.chdir(tmp_path)
     reviews = tuple(verdict_on("c" * 40, heading=f"Verifier (codex), pass {n}") for n in (1, 2))
-    pr = pull(body="Closes #12.\n", reviews=reviews)
+    pr = pull(body="Closes #12.\nSpec deviations: none\n", reviews=reviews)
     policy = gk.Policy(gatekeeper_md("loop:\n  cap: 1\n"))
     monkeypatch.setattr(gk, "pull_request", lambda _n: pr)
     monkeypatch.setattr(gk, "policy_from", lambda _ref: contextlib.nullcontext())
@@ -138,7 +165,7 @@ def test_brief_reads_the_cap_from_the_gatekeeper_policy_not_loop_md(
 
 def test_repeat_counts_matches_origin_case_insensitively() -> None:
     """`repeat_counts()` matches `Origin: prior F<n> not fixed` case-insensitively, as `gatekeeper.ORIGIN` does."""
-    pr = pull(body="Closes #12.\n")
+    pr = pull(body="Closes #12.\nSpec deviations: none\n")
     pr["reviewThreads"] = {
         "totalCount": 1,
         "nodes": [
@@ -161,3 +188,26 @@ def test_repeat_counts_matches_origin_case_insensitively() -> None:
         ],
     }
     assert loop.repeat_counts(pr, 2) == {"F1": 2, "F2": 2}
+
+
+def test_repeat_counts_origin_id_must_end_at_a_word_boundary() -> None:
+    """`Origin: prior F1 not fixedish` is not `prior F1 not fixed`: the trailing \\b keeps it from linking."""
+    pr = pull(body="Closes #12.\nSpec deviations: none\n")
+    pr["reviewThreads"] = {
+        "totalCount": 1,
+        "nodes": [
+            {
+                "isResolved": False,
+                "comments": {
+                    "nodes": [
+                        {"body": "**Verifier (codex), pass 1 · F1** (major): a gap\n\nit fails"},
+                        {
+                            "body": "**Verifier (codex), pass 2 · F1** (major): reworded\n\n"
+                            "Origin: prior F1 not fixedish\n"
+                        },
+                    ]
+                },
+            }
+        ],
+    }
+    assert loop.repeat_counts(pr, 2) == {"F1": 1}

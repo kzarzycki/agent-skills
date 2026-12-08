@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a Codex verifier inside a Claude cloud session's VM, on a login the host seeds once (SKILL.md, Cloud worker).
+"""Run a Codex verifier inside a Claude cloud session's VM, on a login the host seeds once (references/cloud-worker.md).
 
 On the host that starts cloud sessions:
 
@@ -32,7 +32,7 @@ secret's characters as `[secret]`. A refused seed is described by length, hash a
 `seed` stores a copy of a Codex login in the cloud environment, as the variable CODEX_AUTH_JSON (base64). It takes
 the host's own login (`$CODEX_HOME`, else `~/.codex/auth.json`) when that is a ChatGPT login whose access token has
 at least `--host-min-days` (default 1) left. When it has under `--host-refresh-days` left (default 3), it is first
-refreshed in place, the way the Codex CLI does it, and written back to the host's `auth.json` in one atomic replace:
+refreshed in place, as the Codex CLI does, and written back to the host's `auth.json` in one atomic replace:
 Codex processes on the host re-read that file before their own refresh and after a 401, and the CLI refreshes only
 within 5 minutes of expiry, so a refresh days earlier never races one. A refused refresh exits 2, naming the host
 login and `codex login` to run. Otherwise the host file is only read. Without a host login to use it uses the seed home's login and,
@@ -124,6 +124,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _installed import installed
 
 sys.path.insert(0, str(installed("gatekeeper")))
+import events
 import verifier_pass
 from folding import fold
 
@@ -497,6 +498,111 @@ def store(env: str, auth: dict, headers: dict) -> None:
     )
 
 
+SETUP_SCRIPTS = (".claude/claude-cloud-setup.sh", ".claude/cloud-setup.sh")
+# loop.md's one line naming a setup script kept elsewhere; gatekeeper.py reads the same line
+CLOUD_SETUP = re.compile(r"^Cloud setup script:[ \t]*(.+?)[ \t]*$", re.MULTILINE)
+LOOP_MD = "docs/agents/loop.md"
+
+
+def base_ref(base: str | None = None) -> str | None:
+    """The base branch's ref in this checkout: `base` when given, else origin's default branch (gatekeeper's
+    events.default_branch: what origin says now, else the clone's recorded HEAD), else origin/main, else main; None
+    when none exists (an explicit `base` that does not exist is refused)."""
+    if base:
+        if run("git", "rev-parse", "--verify", "-q", base, check=False).returncode:
+            raise Refused(f"no base branch {base} in this checkout")
+        return base
+    default = events.default_branch(None)
+    for ref in (f"origin/{default}" if default else "", "origin/main", "main"):
+        if ref and run("git", "rev-parse", "--verify", "-q", ref, check=False).returncode == 0:
+            return ref
+    return None
+
+
+def setup_script(script: str | None, base: str | None = None) -> tuple[str, str]:
+    """The setup script's path and its text on the base branch: --script, else loop.md's `Cloud setup script:` line
+    on the base, else the first of SETUP_SCRIPTS the base has. Only a checkout with no base branch at all reads the
+    working file; a script the base lacks is refused, never read from the working tree."""
+    ref = base_ref(base)
+
+    def blob(path: str) -> str | None:
+        if ref is None:
+            file = Path(run("git", "rev-parse", "--show-toplevel").stdout.strip()) / path
+            return file.read_text() if file.is_file() else None
+        shown = run("git", "show", f"{ref}:{path}", check=False)
+        return shown.stdout if shown.returncode == 0 else None
+
+    if script is None and (loop := blob(LOOP_MD)) and (found := CLOUD_SETUP.search(loop)):
+        script = found[1].strip("`")
+    for path in [script] if script else SETUP_SCRIPTS:
+        if (text := blob(path)) is not None:
+            return path, text
+    where = f"base branch {ref}" if ref else "this checkout"
+    raise Refused(f"no setup script: {script or ' or '.join(SETUP_SCRIPTS)} is not on the {where}")
+
+
+def same_script(a: str, b: str) -> bool:
+    """Equal but for the trailing newlines a store may add or drop: every other byte counts, a space included."""
+    return a.rstrip("\n") == b.rstrip("\n")
+
+
+def env_sync(env: str | None, script: str | None, apply: bool, base: str | None = None) -> int:
+    """Compare the environment's `init_script` with the base branch's setup script; 0 in sync (or applied), 1 stale
+    (or an apply that did not read back), the Refused of a missing environment, login or script is exit 2.
+
+    The base is `base`, else origin's HEAD, origin/main or main (the working file only in a checkout with none of
+    them). The script is `script`, else loop.md's `Cloud setup script:` line on the base, else the first of
+    SETUP_SCRIPTS the base has; one the base lacks is refused. `apply` posts the base's file as `init_script` with
+    every other config key as it was (as `store` does), reads it back and confirms. `land` runs this after a
+    landing whose diff touches the script and never fails the landing on it. Only trailing newlines are ignored."""
+    path, wanted = setup_script(script, base)
+    env = env or pinned_environment()
+    headers = claude_headers()
+    url = f"{environments_client().base()}/v1/environment_providers/{env}"
+    current = post_json(url, None, headers)
+    config = current["config"]
+    if same_script(config.get("init_script") or "", wanted):
+        print(f"in sync: {current['name']} ({env}) runs {path} as the base branch has it")
+        return 0
+    command = shlex.join(
+        [
+            "python3",
+            str(Path(__file__).resolve()),
+            "env-sync",
+            "--env",
+            env,
+            "--script",
+            path,
+            *(["--base", base] if base else []),
+            "--apply",
+        ]
+    )
+    if not apply:
+        print(
+            f"environment setup is stale: {current['name']} ({env}) runs another {path} than the base branch's;"
+            f" apply it with: {command}"
+        )
+        return 1
+    post_json(
+        url,
+        {
+            "name": current["name"],
+            "description": current.get("description", ""),
+            "config": {**config, "init_script": wanted},
+        },
+        headers,
+    )
+    back = post_json(url, None, headers)
+    if not same_script(back["config"].get("init_script") or "", wanted):
+        print(
+            f"cloud_verifier: {env} did not keep the posted {path}: read back another",
+            file=sys.stderr,
+        )
+        return 1
+    print(f"applied: {current['name']} ({env}) now runs {path} as the base branch has it")
+    return 0
+
+
 # ── VM: verify ───────────────────────────────────────────────────────────────────────────────────────────────────
 
 
@@ -653,6 +759,18 @@ def pass_logins(pr: int) -> set[str]:
         except (Refused, ValueError, KeyError, TypeError):
             pass
     return found
+
+
+BUDGET_LINE = re.compile(r"^- Budget: [1-9]\d* tool calls", re.MULTILINE)
+
+
+def require_budget(brief: str) -> None:
+    """Refuse a verifier brief with no `- Budget: N tool calls` line, which `loop.py brief` writes: without it a pass
+    explores the tree and runs past the median several times over (#2989)."""
+    if not BUDGET_LINE.search(brief):
+        raise Refused(
+            "the brief has no `- Budget: N tool calls` line: build it with `loop.py brief`, which adds one, or add the line"
+        )
 
 
 def refuse_repeat_codex_pass(pr: int, head: str) -> None:
@@ -989,6 +1107,14 @@ def publish(pr: int, body: str, phases: dict[str, int | None]) -> str:
     return url
 
 
+def show(pr: int, body: str, phases: dict[str, int | None]) -> str:
+    """`verify --no-post`: print the report as it would have been posted, then the pass's JSON line, and post nothing,
+    so a proof run of the verifier leaves no verdict-like comment on a PR. No URL exists: the empty string."""
+    print(REDACT(body.rstrip("\n")))
+    print(pass_line(pr, phases))
+    return ""
+
+
 HEAD = [""]  # the head the running pass reviews, for its JSON line
 
 
@@ -1055,6 +1181,10 @@ class PassEvent:
         self.write(self.state, self.url, self.question)
 
 
+# scratch folders a pass made under the temp folder, removed when `verify` ends
+SCRATCH: list[Path] = []
+
+
 def verify(
     pr: int,
     brief_file: Path,
@@ -1062,13 +1192,17 @@ def verify(
     effort: str | None,
     harness: str = "codex",
     requested: float | None = None,
+    post: bool = True,
 ) -> int:
-    """One pass (`review`) that writes its `verifier` event: an exception leaves the event `failed`, the default."""
+    """One pass (`review`) that writes its `verifier` event: an exception leaves the event `failed`, the default.
+    With post=False (`--no-post`) the report is printed and no comment is posted."""
     event = PassEvent()
     try:
-        return review(pr, brief_file, model, effort, harness, requested, event)
+        return review(pr, brief_file, model, effort, harness, requested, event, post)
     finally:
         event.finish()
+        while SCRATCH:  # the final-message folder `review` made: nothing reads it after the pass
+            shutil.rmtree(SCRATCH.pop(), ignore_errors=True)
 
 
 def review(
@@ -1079,7 +1213,9 @@ def review(
     harness: str,
     requested: float | None,
     event: PassEvent,
+    post: bool = True,
 ) -> int:
+    send = publish if post else show
     began = time.time()
     if harness == "claude" and effort:
         raise Refused("`--effort` is not Claude's: the claude CLI has no effort flag, so pass none")
@@ -1090,6 +1226,7 @@ def review(
                 print(why, file=sys.stderr)
             return 5
     brief = brief_file.read_text()
+    require_budget(brief)
     if not brief.startswith("AGENT_SIGNATURE="):
         brief = f"AGENT_SIGNATURE={signature(model, effort, harness)}\n{brief}"
     os.chdir(run("git", "rev-parse", "--show-toplevel").stdout.strip())
@@ -1099,7 +1236,8 @@ def review(
         ensure_gemini()
     report = report_path(brief)
     question = report.with_name(report.name + ".question") if report else None
-    final = Path(tempfile.mkdtemp(prefix="cloud-verifier-")) / "final.md"
+    SCRATCH.append(Path(tempfile.mkdtemp(prefix="cloud-verifier-")))
+    final = SCRATCH[-1] / "final.md"
     if dirty := uncommitted(report):
         raise Refused(
             f"the tree has uncommitted changes, and a verifier reviews a pushed head only:\n{dirty[:600]}"
@@ -1109,7 +1247,8 @@ def review(
     HEAD[0] = head
     if harness == "codex":
         refuse_repeat_codex_pass(pr, head)
-    event.start(ref)
+    if post:  # a proof run emits no loop event, which a lead waiting on this branch would take for a verdict
+        event.start(ref)
     was = (
         run("git", "symbolic-ref", "-q", "--short", "HEAD", check=False).stdout.strip()
         or run("git", "rev-parse", "HEAD").stdout.strip()
@@ -1215,7 +1354,7 @@ def review(
             return 4 if stuck else 1
         if not code and ask.strip():
             # verifier.md: a verifier that needs something from the lead writes <report>.question and stops
-            event.url = publish(
+            event.url = send(
                 pr, fold("## Verifier question", ask.strip().splitlines()[0], ask), phases
             )
             event.state, event.question = "needs-owner", ask
@@ -1226,7 +1365,7 @@ def review(
             )
             print(pass_line(pr, phases))
             return 4 if stuck else 1
-        event.url = publish(pr, folded_report(body), phases)
+        event.url = send(pr, folded_report(body), phases)
         event.ended(body)
     except (Refused, OSError, ValueError) as e:  # not posted, so a failed pass
         print(f"cloud_verifier: {e}", file=sys.stderr)
@@ -1523,6 +1662,7 @@ def thread_review(
     """One pass on a Codex Cloud thread: clone the PR head (a later pass reuses the thread's checkout), run the brief,
     read the report back from the thread's checkout, else take its final message, and write it at the brief's path."""
     brief = brief_file.read_text()
+    require_budget(brief)
     out = report_path(brief)
     token = host_token()
     print(f"quota before: {quota(token)}")
@@ -1709,6 +1849,21 @@ def command(argv: list[str] | None) -> int:
         default=3,
         help="refresh the host's own login in place when its access token has fewer days left",
     )
+    y = sub.add_parser(
+        "env-sync",
+        help="is the cloud environment's setup script the base branch's? --apply posts it (host)",
+    )
+    y.add_argument("--env", help="environment id; default: the checkout's pinned one")
+    y.add_argument(
+        "--script", help=f"the setup script's path; default: {' or '.join(SETUP_SCRIPTS)}"
+    )
+    y.add_argument(
+        "--base",
+        help="the base branch's ref to read the script from; default: origin's HEAD, else origin/main",
+    )
+    y.add_argument(
+        "--apply", action="store_true", help="post the base branch's file, then read it back"
+    )
     v = sub.add_parser(
         "verify", help="run a Codex or Claude verifier pass on the PR and post its report (VM)"
     )
@@ -1730,6 +1885,11 @@ def command(argv: list[str] | None) -> int:
         "--requested",
         type=float,
         help="unix seconds the lead asked for the pass, for the footer's `Seconds: start`; unknown without it",
+    )
+    v.add_argument(
+        "--no-post",
+        action="store_true",
+        help="a proof run: print the report and post no PR comment, so no verdict-like comment is left on the PR",
     )
     t = sub.add_parser(
         "thread",
@@ -1760,6 +1920,8 @@ def command(argv: list[str] | None) -> int:
             return login()
         if args.command == "seed":
             return seed(args.env, args.min_days, args.host_min_days, args.host_refresh_days)
+        if args.command == "env-sync":
+            return env_sync(args.env, args.script, args.apply, args.base)
         if args.command == "thread-exec":
             code, said = thread_exec(
                 Rpc(host_token()),
@@ -1774,7 +1936,15 @@ def command(argv: list[str] | None) -> int:
             return thread_verify(
                 args.pr, args.brief, args.model, args.effort, args.thread, args.env, args.head
             )
-        return verify(args.pr, args.brief, args.model, args.effort, args.harness, args.requested)
+        return verify(
+            args.pr,
+            args.brief,
+            args.model,
+            args.effort,
+            args.harness,
+            args.requested,
+            not args.no_post,
+        )
     except (Refused, OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         if not args.command.startswith("thread") and not isinstance(e, Refused):
             raise

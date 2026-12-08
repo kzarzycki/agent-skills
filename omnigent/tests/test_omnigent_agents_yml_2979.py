@@ -232,7 +232,7 @@ def test_a_model_the_file_names_for_one_route_is_not_sent_to_another(
 ) -> None:
     agents_yml("verifier:\n  route: codex\n  model: gpt-6.1-sol\n")
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "b.md").write_text("review")
+    (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     og = FakeOmnigent()
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     base = [

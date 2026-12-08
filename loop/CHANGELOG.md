@@ -5,6 +5,187 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.69 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.68 - 2026-12-07
+
+- engineering-loop: verifier.md has the verifier always write `Caught by:` on a delta-pass major and a `Mutant:` line of the path or name alone, and run `approvals.py report <report> --prior <previous report>` before it finishes (#3725)
+
+## 0.36.67 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.66 - 2026-12-07
+
+- engineering-loop: a cloud lead's verifier is started by the supervisor that follows it, which sends back the report text; the manager runs it only where no verifier host is configured (#3721).
+
+## 0.36.65 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.64 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.63 - 2026-12-06
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.62 - 2026-12-06
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.61 - 2026-12-06
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.60 - 2026-12-06
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.59 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.58 - 2026-12-05
+
+Document the `Caught by: repro|test|acceptance|proof` delta-pass exemption and `test` source in `verifier.md` (#3627).
+
+## 0.36.57 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.56 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.55 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.54 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.53 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.52 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.51 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.50 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.49 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.48 - 2026-12-03
+
+- `loop.py release` (parking an issue) also writes the `Released:` record by calling `claim --release`, so another session's `check build` is not refused by the parked issue's early claim; the other sessions' claims are left (#2591).
+
+## 0.36.47 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.46 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.45 - 2026-12-03
+
+- engineering-loop: SKILL.md says a removed policy key is refused only by `check setup` on the working tree, and dropped with an `ignored:` line wherever a step reads the base (#3428).
+
+## 0.36.44 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.43 - 2026-12-03
+
+- `cloud_verifier.py verify` and `thread` refuse a verifier brief with no `- Budget: N tool calls` line, which `loop.py brief` writes, so a pass never starts without its tool-call budget (#2989).
+
+## 0.36.42 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.41 - 2026-12-03
+
+- Document optional `Caught by: review|repro|mutation|acceptance|proof` field in `verifier.md` for exact detection-source metrics (#3521).
+
+## 0.36.40 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.39 - 2026-12-03
+
+- `one_shot.py` runs under `uv run` on a host without PyYAML (inline metadata), finds the gatekeeper skill at `AGENT_SKILLS_GATEKEEPER_DIR` when it is not installed beside it, and a missing gatekeeper names where it looked and how to provide it (#3019).
+
+## 0.36.38 - 2026-12-03
+
+- `cloud_verifier.py verify --no-post` prints the report and the pass's JSON line and posts no PR comment, for a proof run of the verifier itself, so a smoke run leaves no verdict-like comment (#3067).
+
+## 0.36.37 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.36 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.35 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.34 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.33 - 2026-12-03
+
+- `cloud_verifier.py` reads the setup script from the branch origin says is its default now (gatekeeper's `events.default_branch`), not the clone's recorded `origin/HEAD`, which `git fetch` never moves (#3197).
+
+## 0.36.32 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.31 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.30 - 2026-12-02
+
+- `scripts/cloud-setup-lib.sh` is the one sourced shell library a project's cloud setup script uses (`step`, `fetch`, `setup_mise`, `setup_requires`, `setup_pins`): mise comes from npm, each installed skill's `metadata.requires` tool is installed with mise when missing or too old and logged with its seconds, and uv is brought to its `uv.toml` `required-version` by a checksummed release download; `loop.py brief` lists a spec's `Host:` Before merge lines under their own heading, so a cloud verifier leaves them to the lead (#962, #2270).
+- `cloud_verifier.py env-sync [--env ID] [--script PATH] [--apply]` compares the cloud environment's `init_script` with the base branch's setup script, prints `in sync` or `environment setup is stale` with the apply command (exit 1), and `--apply` posts it, keeping every other config key, and reads it back (#989).
+- `coding-standards.md` § Tests names the speed rules: a fixture repo built once and copied, `git` stubbed where a test does not check it, no sleeps, and the per-test and per-file budgets in `timeouts` (#1400).
+- engineering-loop's SKILL.md loop.md row points to the `## Loop settings` block's schema (the gatekeeper's policy.md) instead of listing the lines scripts read, and `loop.py brief` reads `Acceptance tests:` through the gatekeeper's loader, so it reads `acceptance.tests` of the block too (#2830).
+- A pack bump may pin a pack's `-dev` tag, the dev line's new name for `-next` (#3334).
+- `cloud_verifier.py` removes its `cloud-verifier-` scratch folder when a pass ends, and the setup library's `fetch` removes its download folder, so neither leaves a directory under `$TMPDIR` (#3418).
+
+## 0.36.29 - 2026-12-02
+
+- Roles as agent files: `loop/agents/{lead,worker,verifier}.md` in the Claude Code subagent format, each pointing at its role prose in the `engineering-loop` skill (#1067).
+
+## 0.36.28 - 2026-12-02
+
+- engineering-loop: `loop.py brief` refuses a PR whose body has no `Spec deviations:` line (`none`, or each deviation with a link to the owner's decision), takes the base from the PR's own base branch so a stacked PR gets its real base, and prints a `- Gates:` line saying whether the head's tree has a recorded gate pass, so the verifier reruns the gate only when it has none (#629, #630).
+
+## 0.36.27 - 2026-12-02
+
+- lead.md: on GitHub's merge queue `land <pr> --wait` returns once the PR is enqueued, like `land <pr>`; only the Mergify wait still waits on the queue (#1287).
+
+## 0.36.26 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.25 - 2026-12-02
 
 - issues.md, Assignee, and lead.md say the loop leaves an issue assigned to anyone but the account running it, whoever approved the spec, matching `check build` (#3282).

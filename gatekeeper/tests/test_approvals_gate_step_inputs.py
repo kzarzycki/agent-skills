@@ -464,6 +464,84 @@ def test_a_step_local_ci_reuses_by_its_inputs_is_one_gate_record_and_the_land_re
     assert approvals.reusable(head) is not None
 
 
+@pytest.mark.parametrize(
+    "argv", [["local-ci", "--record"], ["local-ci", "--record", "--step", "lint"]]
+)
+def test_a_pass_reused_by_its_inputs_is_published_as_a_record_of_the_heads_tree(
+    inputs: dict[str, Any], refs: dict[str, dict[str, Any]], argv: list[str]
+) -> None:
+    """#3749: a step reused by its inputs from another tree is pushed under the head's own tree, on the head, keeping
+    its inputs key and naming where it ran, so a host whose pushes reach origin only as the head tree's records (shipped
+    back by bundle) still leaves a record `gate-record` and `land` count, read by tree or by inputs key."""
+    assert approvals.main(["local-ci", "--record"]) == 0
+    first_head = inputs["head"]()
+    second = inputs["commit"]({"docs/readme.md": "# docs only\n"})
+    head, lint = inputs["head"](), inputs["commands"]["lint"]
+    assert approvals.main(argv) == 0
+    pushed = refs[approvals.record_name(second, lint)]
+    assert (pushed["tree"], pushed["head"]) == (second, head)
+    assert pushed["inputs"] == approvals.inputs_key(second, step("lint"))
+    assert pushed["reused_from"] == f"tree {inputs['first']} on {first_head}"
+    assert f"Reused from: tree {inputs['first']} on {first_head}" in approvals.record_message(
+        pushed
+    )
+    # origin holds only what reached it as the head tree's records: the first tree's are gone
+    for name in [name for name, found in refs.items() if found["tree"] != second]:
+        del refs[name]
+    for path in approvals.local_ci_dir().glob("*.json"):
+        path.unlink()
+    assert approvals.record_ref(second, lint, pushed["env"]) is not None
+    assert approvals.main(["gate-record", head, "--", *lint.split()]) == 0
+
+
+@pytest.mark.parametrize("drop_local", [False, True])
+def test_local_ci_reusing_the_whole_pass_by_inputs_publishes_each_step_under_the_heads_tree(
+    inputs: dict[str, Any], refs: dict[str, dict[str, Any]], drop_local: bool
+) -> None:
+    """#3749: with every step keyed by its inputs, a docs-only commit's `local-ci --record` reuses the whole pass
+    (reusable) and runs no step, and still pushes each step's record under the head's tree, from this clone's records
+    or, with them gone, from origin's alone (each `published` under the old tree's name)."""
+    inputs["set_paths"]({"lint": ["app.py"], "unit": ["app.py"], "apple": ["ios/**"]})
+    first, first_head = inputs["tree"](), inputs["head"]()
+    assert approvals.main(["local-ci", "--record"]) == 0
+    ran = len(inputs["ran"]())
+    second = inputs["commit"]({"docs/readme.md": "# docs only\n"})
+    head = inputs["head"]()
+    if drop_local:
+        for path in approvals.local_ci_dir().glob("*.json"):
+            path.unlink()
+    assert approvals.main(["local-ci", "--record"]) == 0
+    assert len(inputs["ran"]()) == ran
+    for name, command in inputs["commands"].items():
+        pushed = refs[approvals.record_name(second, command)]
+        assert (pushed["tree"], pushed["head"]) == (second, head), name
+        assert pushed["reused_from"] == f"tree {first} on {first_head}", name
+    for name in [name for name, found in refs.items() if found["tree"] != second]:
+        del refs[name]
+    for path in approvals.local_ci_dir().glob("*.json"):
+        path.unlink()
+    assert approvals.main(["gate-record", head]) == 0
+
+
+def test_a_reused_pass_is_not_pushed_over_the_heads_own_record_on_origin(
+    inputs: dict[str, Any], refs: dict[str, dict[str, Any]]
+) -> None:
+    """#3749: where origin already holds a pass of the step on the head's tree (another host's run), the pass reused
+    by its inputs from another tree is not pushed over it: that record is the head's, left as it is."""
+    assert approvals.main(["local-ci", "--record"]) == 0
+    second = inputs["commit"]({"docs/readme.md": "# docs only\n"})
+    lint = inputs["commands"]["lint"]
+    name = approvals.record_name(second, lint)
+    own = refs[approvals.record_name(inputs["first"], lint)] | {
+        "tree": second,
+        "head": inputs["head"](),
+        "time": "2026-01-01T00:00:00Z",
+    }
+    refs[name] = dict(own)
+    assert approvals.main(["local-ci", "--record", "--step", "lint"]) == 0
+    assert refs[name] == own
+
+
 def test_a_change_to_a_steps_inputs_ends_its_reuse_in_local_ci_gate_record_and_land(
     inputs: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:

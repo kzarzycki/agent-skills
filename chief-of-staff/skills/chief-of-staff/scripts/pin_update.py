@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["pyyaml"]
+# ///
 """The pin updater: moves a consumer repo's pack pin to the newest release tag, safely.
 
 A consumer repo pins the pack in its ``apm.yml`` (``ref: <tag_prefix>X.Y.Z``) and deploys it with
 ``apm install``. This script finds the newest tag with the prefix, and when it is newer than the
-pin, rewrites the pin (a `-next` pin follows `-next` tags only, a stable pin stable tags only, and no pin moves
-down; every other dependency pinned to a tag of the same repo moves by its own package prefix, #2772), installs, then runs ``apm update`` so the sibling packages the lock holds (transitive ones
+pin, rewrites the pin (a `-dev` pin, or one on a `-next` tag, the old name of `-dev`, follows those tags only, a stable
+pin stable tags only, and no pin moves down; every other dependency pinned to a tag of the same repo moves by its own package prefix, #2772), installs, then runs ``apm update`` so the sibling packages the lock holds (transitive ones
 too, which ``apm install`` keeps at their locked refs) move to their newest release, and ``apm audit --ci
 --no-policy`` so a committed local edit to an installed skill fails the run. A clean run is committed, the
 message listing a compare link for each pin that moved, the direct one and every lock entry the update moved.
@@ -70,10 +74,10 @@ def git(repo: Path, *args: str, check: bool = True) -> str:
 
 
 def version_key(tag: str, prefix: str) -> tuple[tuple[int, ...], int] | None:
-    """Sort key of `<prefix>X.Y.Z[-next]`: the numbers, then 0 for a -next tag, which is a
-    prerelease of the same version (below the stable tag), else 1."""
+    """Sort key of `<prefix>X.Y.Z[-dev]`: the numbers, then 0 for a -dev tag, which is a
+    prerelease of the same version (below the stable tag), else 1. `-next`, the old name of `-dev`, sorts the same."""
     m = (
-        re.fullmatch(r"(\d+(?:\.\d+)*)(-next)?", tag[len(prefix) :])
+        re.fullmatch(r"(\d+(?:\.\d+)*)(-dev|-next)?", tag[len(prefix) :])
         if tag.startswith(prefix)
         else None
     )
@@ -81,13 +85,14 @@ def version_key(tag: str, prefix: str) -> tuple[tuple[int, ...], int] | None:
 
 
 def tag_prefix(ref: str) -> str | None:
-    """The package prefix of a release tag (`engineering-v` of `engineering-v0.35.13-next`)."""
-    m = re.fullmatch(r"(.+-v)\d+(?:\.\d+)*(?:-next)?", ref)
+    """The package prefix of a release tag (`engineering-v` of `engineering-v0.35.13-dev`)."""
+    m = re.fullmatch(r"(.+-v)\d+(?:\.\d+)*(?:-dev|-next)?", ref)
     return m.group(1) if m else None
 
 
-def newest_tag(remote: str, prefix: str, next_line: bool = False) -> str | None:
-    """The newest tag with the prefix: `-next` tags only for a `-next` pin, stable only otherwise."""
+def newest_tag(remote: str, prefix: str, dev_line: bool = False) -> str | None:
+    """The newest tag with the prefix: `-dev` (and old `-next`) tags only for a `-dev` or `-next` pin, stable only
+    otherwise."""
     r = subprocess.run(
         ["git", "ls-remote", "--tags", "--refs", remote],
         capture_output=True,
@@ -99,7 +104,7 @@ def newest_tag(remote: str, prefix: str, next_line: bool = False) -> str | None:
         raise PinError(f"cannot list tags of {remote}: {r.stderr.strip()}")
     tags = [ln.split("refs/tags/", 1)[1] for ln in r.stdout.splitlines() if "refs/tags/" in ln]
     keyed = [
-        (k, t) for t in tags if (k := version_key(t, prefix)) and k[1] == (0 if next_line else 1)
+        (k, t) for t in tags if (k := version_key(t, prefix)) and k[1] == (0 if dev_line else 1)
     ]
     return max(keyed)[1] if keyed else None
 
@@ -252,7 +257,7 @@ def run(args: argparse.Namespace) -> int:
         prefix = tag_prefix(old) or prefix
         remote = args.remote or "https://github.com/" + "/".join(git_path.split("/")[:2])
         old_key = version_key(old, prefix) or ((), 0)
-        new = newest_tag(remote, prefix, next_line=old.endswith("-next"))
+        new = newest_tag(remote, prefix, dev_line=old.endswith(("-dev", "-next")))
         moved = not (new is None or version_key(new, prefix) <= old_key)
         if not moved:
             # A sibling package can release on its own: `apm update` still runs.

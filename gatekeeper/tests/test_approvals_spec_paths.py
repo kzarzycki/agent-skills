@@ -91,7 +91,11 @@ def test_check_build_passes_a_spec_paths_issue_with_no_owner_record(
     def git(*args: str) -> str:
         if args[0] == "diff":
             return "".join(f"{path}\0" for path in changed[0].split())
-        return "origin/main\n" if args[-1] == "origin/HEAD" else "loop/1-fix\n"
+        return (
+            "ref: refs/heads/main\tHEAD\n"
+            if args[:2] == ("ls-remote", "--symref")
+            else "loop/1-fix\n"
+        )
 
     monkeypatch.setattr(approvals, "project", lambda: (TRACKER, SCOPED))
     monkeypatch.setattr(approvals, "one_repo", lambda: None)

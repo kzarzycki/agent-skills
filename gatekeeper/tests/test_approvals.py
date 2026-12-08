@@ -413,7 +413,9 @@ def test_check_build_before_the_pr_judges_the_issue(
             if changed[0] is None:
                 raise subprocess.CalledProcessError(128, ["git", *args])
             return "".join(f"{path}\0" for path in changed[0].split())
-        return ("origin/main" if args[-1] == "origin/HEAD" else branch[0]) + "\n"
+        if args[:2] == ("ls-remote", "--symref"):
+            return "ref: refs/heads/main\tHEAD\n"
+        return branch[0] + "\n"
 
     monkeypatch.setattr(approvals, "git", git)
 
@@ -2179,7 +2181,7 @@ def test_approve_merge_refuses_a_head_other_than_the_one_the_owner_was_shown(
     assert (github, hub) == ([], {})
     out = capsys.readouterr().out
     assert f"PR #7's head is {HEAD}, not {'c' * 40}" in out and "needs --head <sha>" in out
-    assert "belong to `approve merge`" in out
+    assert "belongs to `approve merge`" in out
 
 
 def test_withdrawing_a_go_removes_the_label_so_it_stays_withdrawn_into_a_feature_branch(
@@ -2360,7 +2362,7 @@ def test_brief_embeds_the_prs_text_labels_and_a_body_fence_stays_inside_its_own(
     """A verifier with no GitHub access reads the title, body and labels from the brief; a body holding a fence is
     wrapped in a longer one, so it cannot close the brief's fence early."""
     monkeypatch.chdir(tmp_path)
-    body = "Closes #12.\n\n```sh\nrm -rf x\n```\n\n````\nnested\n````\n"
+    body = "Closes #12.\nSpec deviations: none\n\n```sh\nrm -rf x\n```\n\n````\nnested\n````\n"
     pr = pull(body=body)
     pr["title"] = "fix: a `quoted` title"
     pr["labels"] = {"nodes": [{"name": "kind:bug"}, {"name": "risk:low"}]}
@@ -2387,7 +2389,7 @@ def test_brief_fills_the_facts_from_the_pr_and_refuses_a_stale_proof(
         verdict_on(earlier, heading="Verifier (codex), pass 1"),
         verdict_on(earlier, heading="Verifier (codex), pass 2"),
     )
-    pr = pull(body="Closes #12.\n\n## Evidence\n\nlog\n", reviews=reviews)
+    pr = pull(body="Closes #12.\nSpec deviations: none\n\n## Evidence\n\nlog\n", reviews=reviews)
     asked: list[tuple[str, str]] = []
     monkeypatch.setattr(approvals, "pull_request", lambda _n: pr)
     monkeypatch.setattr(
@@ -2415,6 +2417,7 @@ def test_brief_fills_the_facts_from_the_pr_and_refuses_a_stale_proof(
         f"- Base: {BASE}",
         f"- Reviewed head: {HEAD}",
         "- Spec: #12",
+        "- Gates: no recorded pass on the head: run `approvals.py gate-record <head>` and run the gate only if it names a missing record",
         f"- Acceptance tests: uv run {os.path.relpath(SCRIPTS / 'acceptance.py')} 12",
         "- Diff: not available here; run `git diff --stat <base> <head>`",
         (
@@ -2433,6 +2436,7 @@ def test_brief_fills_the_facts_from_the_pr_and_refuses_a_stale_proof(
         "PR body:",
         "```",
         "Closes #12.",
+        "Spec deviations: none",
         "",
         "## Evidence",
         "",
@@ -2508,7 +2512,8 @@ def test_a_far_brief_names_the_verifier_host_s_paths_and_the_worktree_it_makes(
     monkeypatch.chdir(tmp_path)
     earlier = "c" * 40
     pr = pull(
-        body="Closes #12.\n", reviews=(verdict_on(earlier, heading="Verifier (codex), pass 1"),)
+        body="Closes #12.\nSpec deviations: none\n",
+        reviews=(verdict_on(earlier, heading="Verifier (codex), pass 1"),),
     )
     monkeypatch.setattr(approvals, "pull_request", lambda _n: pr)
     monkeypatch.setattr(approvals, "merge_base", lambda base, head: BASE)
@@ -2524,6 +2529,7 @@ def test_a_far_brief_names_the_verifier_host_s_paths_and_the_worktree_it_makes(
         f"- Base: {BASE}",
         f"- Reviewed head: {HEAD}",
         "- Spec: #12",
+        "- Gates: no recorded pass on the head: run `approvals.py gate-record <head>` and run the gate only if it names a missing record",
         f"- Acceptance tests: uv run {tree}/gatekeeper/skills/gatekeeper/scripts/acceptance.py 12",
         (
             f"- Worktree: first, in /there/repo, run `git fetch origin pull/7/head` and"
@@ -2549,6 +2555,7 @@ def test_a_far_brief_names_the_verifier_host_s_paths_and_the_worktree_it_makes(
         "PR body:",
         "```",
         "Closes #12.",
+        "Spec deviations: none",
         "```",
     ]
     # the previous pass saved its repros beside its report in the clone's tmp/loop/: named there by path
@@ -3918,10 +3925,116 @@ def test_check_merge_says_pre_land_has_not_run_while_something_else_holds(
     assert approvals.main(["check", "merge", "8"]) == 1
     lines = capsys.readouterr().out.splitlines()
     assert (
-        f"PR #8: pre_land not run: `{command}` (land runs it once nothing else holds the merge)"
+        f"PR #8: pre_land not run: `{command}`; land will still run it once nothing else holds the merge, and may refuse the PR then"
         in lines
     )
     assert not runs.exists()
+
+
+def refuse_cross_repository(lands: dict[str, Any], mp: pytest.MonkeyPatch) -> str:
+    lands["pulls"][7]["isCrossRepository"] = True
+    return "PR #7 comes from another repository: land merges only branches of this one"
+
+
+def refuse_merge_method(lands: dict[str, Any], mp: pytest.MonkeyPatch) -> str:
+    def refused(_pull: dict[str, Any], _loop: str | None) -> str:
+        raise approvals.Refused("PR #7: merge method refused")
+
+    mp.setattr(approvals, "merge_method", refused)
+    return "PR #7: merge method refused"
+
+
+def refuse_session(lands: dict[str, Any], mp: pytest.MonkeyPatch) -> str:
+    said = "PR #7: its `Impl:` line has no session part"
+    mp.setattr(approvals, "session_gap", lambda _pull: [said])
+    return said
+
+
+def refuse_head_proof(lands: dict[str, Any], mp: pytest.MonkeyPatch) -> str:
+    mp.setattr(approvals, "head_proof", lambda _loop: {"status": "local-ci", "env": []})
+    mp.setattr(approvals, "proved", lambda _head, _status: False)
+    return "has no green `local-ci` status for its tree"
+
+
+def refuse_unsignable(lands: dict[str, Any], mp: pytest.MonkeyPatch) -> str:
+    said = "PR #7: cannot sign the squash"
+    mp.setattr(approvals, "signed", lambda _loop: ("main", Path("signers")))
+    mp.setattr(approvals, "unsignable", lambda _pull, _branch, _signers: said)
+    return said
+
+
+def refuse_inexact_revert(lands: dict[str, Any], mp: pytest.MonkeyPatch) -> str:
+    # the PR keeps its review and every other proof: the claim alone is what refuses it
+    said = "PR #7 is not an exact revert of #1: it changes `7.txt`, which #1 did not. It needs every proof of any PR"
+    mp.setattr(approvals, "reverts", lambda _pull: (None, [said]))
+    return said
+
+
+@pytest.mark.parametrize(
+    "refuse",
+    [
+        refuse_cross_repository,
+        refuse_merge_method,
+        refuse_session,
+        refuse_head_proof,
+        refuse_unsignable,
+        refuse_inexact_revert,
+    ],
+)
+def test_check_merge_and_land_agree_on_a_head_and_land_says_why(
+    lands: dict[str, Any],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    refuse: Callable[[dict[str, Any], pytest.MonkeyPatch], str],
+) -> None:
+    """#3014: both run the same proof_gaps rules on a head: whatever refuses it in one refuses it in the other with the
+    same line, so `land` never refuses what `check merge` called clear, and the refusal says why."""
+    lands["open"](7, {"7.txt": "7\n"})
+    said = refuse(lands, monkeypatch)
+    assert approvals.main(["check", "merge", "7"]) == 1
+    checked_lines = capsys.readouterr().out.splitlines()
+    code, landed_lines = lands["land"]("7")
+    assert code == 1
+    assert any(said in line for line in checked_lines), checked_lines
+    assert any(said in line for line in landed_lines), landed_lines
+    assert lands["merged"]() == []
+
+
+def test_check_merge_and_land_both_pass_a_head_with_every_proof(
+    lands: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    lands["open"](7, {"7.txt": "7\n"})
+    assert approvals.main(["check", "merge", "7"]) == 0
+    capsys.readouterr()
+    assert lands["land"]("7")[0] == 0
+    assert lands["merged"]() == ["7"]
+
+
+def test_a_land_refusal_that_prints_nothing_still_says_why(
+    lands: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#3014: whichever step refuses, `land` exiting 1 never exits silent: it names the PR and its recorded cause."""
+    lands["open"](7, {"7.txt": "7\n"})
+    silent = approvals.Verdict((1, False), outcome=("refused", "proof"))
+    monkeypatch.setattr(approvals, "landable", lambda *_a, **_k: silent)
+    code, lines = lands["land"]("7")
+    assert code == 1
+    assert any(
+        line.startswith("PR #7: land refused it (refused: proof) and no step printed why")
+        for line in lines
+    ), lines
+
+
+def test_a_named_pr_left_out_with_no_line_still_gets_a_reason(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#3014: `outcome` is the last place a refusal is made; a named PR it finds neither exiting nor marked says why."""
+    approvals.OUTCOMES.clear()
+    named = [{"number": 9, "headRefOid": "a" * 40, "url": ""}]
+    assert approvals.outcome(named, {}, 0, set()) == (1, False)
+    out = capsys.readouterr().out
+    assert "PR #9: left out of this land, and no step said why: run `check merge 9`" in out
+    approvals.OUTCOMES.clear()
 
 
 def test_check_merge_without_a_working_tree_says_pre_land_is_not_run(
@@ -4657,21 +4770,53 @@ def test_the_gate_keys_are_ignored_with_one_line_each(capsys: pytest.CaptureFixt
     ],
     ids=["carry_over_main", "ci", "batch_queue"],
 )
-def test_a_policy_naming_a_removed_setting_is_refused_naming_it(
+def test_a_policy_naming_a_removed_setting_is_refused_naming_it_in_a_strict_read(
     section: str, setting: str, gone: str
 ) -> None:
-    """#654: the settings of the retired landing paths are refused, not read or ignored, so a project that still sets
-    one learns it is gone."""
-    with pytest.raises(approvals.Refused, match=f"loop.md's `{gone}` is gone \\(#654\\)"):
-        approvals.settings(add(LOOP, section, setting))
+    """#654: the settings of the retired landing paths are refused by `check setup`'s strict read of the working
+    tree, so a project that still sets one learns it is gone (#3428)."""
+    with pytest.raises(approvals.Gone, match=f"loop.md's `{gone}` is gone \\(#654\\)"):
+        approvals.settings(add(LOOP, section, setting), strict=True)
 
 
-def test_a_policy_with_opt_out_is_refused_naming_required() -> None:
-    """#3183: `loop.opt_out` is renamed `loop.required`, inverted, with no deprecation period."""
+@pytest.mark.parametrize(
+    ("section", "setting", "gone"),
+    [
+        ("carry_over_main", "except:\n  - mise.toml\n", "carry_over_main"),
+        ("loop", "ci: false\n", "loop.ci"),
+        ("loop", "batch_queue: true\n", "loop.batch_queue"),
+    ],
+    ids=["carry_over_main", "ci", "batch_queue"],
+)
+def test_a_policy_naming_a_removed_setting_reads_without_it_saying_so_once(
+    section: str,
+    setting: str,
+    gone: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#3428: the default read, every loop step's of the base, drops a removed key or skips a removed section with one
+    `ignored:` line per run, so a PR that deletes it runs under the meaning it lands with."""
+    monkeypatch.setattr(approvals, "DEPRECATED", set())
+    loop = add(LOOP, section, setting)
+    assert approvals.settings(loop) == approvals.settings(LOOP)
+    approvals.settings(loop)
+    err = capsys.readouterr().err.splitlines()
+    assert len(err) == 1 and err[0].startswith(f"ignored: loop.md's `{gone}` is gone (#654): "), err
+
+
+def test_a_policy_with_opt_out_is_refused_naming_required_in_a_strict_read(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#3183: `loop.opt_out` is renamed `loop.required`, inverted, with no deprecation period: `check setup` refuses
+    it in the working tree, and the base's copy reads as without it, the default `required: true` (#3428)."""
     with pytest.raises(
-        approvals.Refused, match=r"`loop.opt_out` is gone \(#3183\).*`required: false`"
+        approvals.Gone, match=r"`loop.opt_out` is gone \(#3183\).*`required: false`"
     ):
-        approvals.settings(add(LOOP, "loop", "opt_out: true\n"))
+        approvals.settings(add(LOOP, "loop", "opt_out: true\n"), strict=True)
+    monkeypatch.setattr(approvals, "DEPRECATED", set())
+    assert approvals.opted_out(add(LOOP, "loop", "opt_out: true\n")) is False
+    assert "ignored: loop.md's `loop.opt_out` is gone (#3183)" in capsys.readouterr().err
     assert approvals.opted_out(add(LOOP, "loop", "required: false\n")) is True
     assert approvals.opted_out(add(LOOP, "loop", "required: true\n")) is False
     assert approvals.opted_out(LOOP) is False  # the default holds a PR with no loop trail
@@ -4748,13 +4893,18 @@ def test_a_pr_commit_between_two_clean_merges_carries_nothing(
     )
 
 
-def test_a_policy_with_a_removed_setting_stops_affected_tests(
-    monkeypatch: pytest.MonkeyPatch,
+def test_a_policy_with_a_removed_setting_keeps_its_run_budget(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The unreadable-policy fallback of the run's budget never reads past a removed setting."""
-    monkeypatch.setattr(approvals, "project", lambda: (None, add(LOOP, "loop", "ci: false\n")))
-    with pytest.raises(approvals.Refused, match="is gone"):
-        approvals.run_budget()
+    """#3428: the run's budget reads past a removed setting, as every policy read does, so the policy's own
+    `timeouts.run` holds rather than the unreadable-policy default."""
+    monkeypatch.setattr(approvals, "DEPRECATED", set())
+    loop = add(add(LOOP, "loop", "ci: false\n"), "timeouts", "test: 60s\nrun: 90m\n")
+    monkeypatch.setattr(approvals, "project", lambda: (None, loop))
+    assert approvals.run_budget() == 5400
+    err = capsys.readouterr().err
+    assert "ignored: loop.md's `loop.ci` is gone (#654)" in err
+    assert "can't be read" not in err
 
 
 def test_the_engineering_loop_skill_names_no_retired_landing_path() -> None:
@@ -7241,7 +7391,11 @@ def test_check_build_before_the_pr_judges_the_files_the_branch_changed(
             if changed[0] is None:
                 raise subprocess.CalledProcessError(128, ["git", *args])
             return "".join(f"{path}\0" for path in changed[0].split())
-        return "origin/main\n" if args[-1] == "origin/HEAD" else "loop/1-fix\n"
+        return (
+            "ref: refs/heads/main\tHEAD\n"
+            if args[:2] == ("ls-remote", "--symref")
+            else "loop/1-fix\n"
+        )
 
     monkeypatch.setattr(approvals, "project", lambda: (TRACKER, AUTO))
     monkeypatch.setattr(approvals, "one_repo", lambda: None)
@@ -9739,8 +9893,27 @@ def caller_venv(tmp_path: Path) -> Path:
     return venv
 
 
-UV = [shutil.which("uv") or "uv", "run", "-q", "--script"]
+# --offline: uv otherwise revalidates the script's dependencies against the index on every run, a network round trip
+# whose time is the host's load, not the behaviour under test (#3272); warm_uv_cache fills a cold cache once
+UV = [shutil.which("uv") or "uv", "run", "-q", "--offline", "--script"]
 needs_uv = pytest.mark.skipif(shutil.which("uv") is None, reason="uv is not installed")
+
+
+def warm_uv_cache(env: dict[str, str]) -> None:
+    """Make the script's dependencies resolvable offline under `env` (its PATH picks the interpreter, so the wheel):
+    a warm cache costs nothing, a cold one is filled here, online, once."""
+    script = str(SCRIPTS / "approvals.py")
+    for flags in (["--offline"], []):
+        run = subprocess.run(
+            [*UV[:3], *flags, "--script", script, "--help"],
+            env=os.environ | env,
+            capture_output=True,
+            timeout=300,
+            check=False,
+        )
+        if run.returncode == 0:
+            return
+    pytest.skip("uv could not resolve the script's dependencies, online or from its cache")
 
 
 def test_the_gate_started_in_the_scripts_own_environment_does_not_see_it(tmp_path: Path) -> None:
@@ -9784,9 +9957,9 @@ def test_under_uv_run_the_gate_gets_no_virtual_env_and_the_callers_path(
     """The gate gets no VIRTUAL_ENV, never a guessed one, and the caller's PATH without the script's own bin."""
     virtual_env, entries = CALLERS[case](caller_venv(tmp_path))
     path = os.pathsep.join(entries)
-    seen = gate_sees(
-        tmp_path, UV, {"PATH": path} | ({"VIRTUAL_ENV": virtual_env} if virtual_env else {})
-    )
+    env = {"PATH": path} | ({"VIRTUAL_ENV": virtual_env} if virtual_env else {})
+    warm_uv_cache(env)
+    seen = gate_sees(tmp_path, UV, env)
     assert seen["VIRTUAL_ENV"] is None
     assert seen["PATH"] == path
 

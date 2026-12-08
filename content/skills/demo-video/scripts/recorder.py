@@ -464,7 +464,12 @@ class Recorder:
 
     def api(self, path):
         r = self.ctx.request.get(self.url(path))
-        return r.json() if r.ok else {}
+        if not r.ok:
+            return {}
+        try:
+            return r.json()
+        except ValueError:  # a 200 that is not JSON, e.g. an app's index.html for an unknown path
+            return {}
 
     def close(self):
         self.ff.stdin.close()

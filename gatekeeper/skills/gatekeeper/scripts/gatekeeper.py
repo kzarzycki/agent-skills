@@ -18,6 +18,7 @@ Run `uv run scripts/gatekeeper.py <verb> --help` for one verb; the verbs, in one
     affected-tests       the tests a head affects; queue-select, rerun-tests, shards, gate-record, durations
     match-hosts          the configured environments that offer what `land.needs` (or --needs) asks; read-only
     queue-config, timeouts, prune-records, heavy: the merge queue's config, derived limits, gate records, heavy runs
+    loop-migrate         loop.md's old script-read lines as a `## Loop settings` block
 
 Exit codes: 0 holds, 1 refused (a line per missing proof), 3 waiting, 4 `check merge` on a PR outside the loop no risk rule holds (OUTSIDE) (`check rerun` exits 0 once it has printed a state; a missing PR or an unloadable policy exits 1). `approvals.py` is this script's name before #614.
 
@@ -43,8 +44,10 @@ import importlib.util
 import io
 import itertools
 import json
+import math
 import os
 import re
+import secrets
 import shlex
 import shutil
 import signal
@@ -179,7 +182,7 @@ RECORD_BRANCH = "refs/heads/loop-gate/{}"
 # first, then the branch, and `drop_records` sweeps both.
 RECORD_REF = "refs/loop/gate/{}"
 # a record's name, `<tree>-<gate key>`: refs/loop/gate/ also holds the gate's loop events, named by their branch
-RECORD_NAME = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?-[0-9a-f]{12}")
+RECORD_NAME = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?-[0-9a-f]{12}(?:-[0-9a-f]{8})?")
 # how old a record branch whose tree is no open PR's head must be before land deletes it: a record may be pushed
 # before its PR is opened
 RECORD_AGE = 24 * 60 * 60
@@ -240,9 +243,9 @@ watched: dict[str, Any] = {
     "deferred": False,
     "queued": {},
 }
-# a wait on named PRs a merge queue holds (GitHub's or Mergify's: `watched["queued"]`, PR -> which) reads only what ends
-# it (#2101): each QUEUE_WATCH seconds one queue_watch call, the PRs' state, head, queue entry and labels, and runs the
-# round once one merged, closed, left the queue or was pushed to. A queue merges in minutes, and a round re-reads the
+# a wait on named PRs Mergify's queue holds (`watched["queued"]`, PR -> which; GitHub's queue is never waited on, #1287)
+# reads only what ends it (#2101): each QUEUE_WATCH seconds one queue_watch call, the PRs' state, head and labels, and
+# runs the round once one merged, closed, left the queue or was pushed to. A queue merges in minutes, and a round re-reads the
 # rules, the permissions and the merged high-risk PRs, none of which moves while a PR waits in it
 QUEUE_WATCH = 60
 # the poll while the account's remaining quota is under LOW_QUOTA of its limit: waiting lands then ask GitHub less often
@@ -357,13 +360,34 @@ class Choice(tuple):
     name, mapped to the name it stands for)."""
 
     aliases: dict[str, str]  # set where a setting has some; read through getattr
-    removed: dict[str, str]  # a name that is gone, with what to write instead; read through getattr
+    # a name that is gone, with the name it reads as, the issue that removed it and what to write instead; read
+    # through getattr
+    removed: dict[str, tuple[str, int, str]]
 
 
-def removing(kind: Choice, **gone_names: str) -> Choice:
-    """`kind` refusing each of `gone_names` with the text it maps to, instead of the plain list of what is allowed."""
+def removing(kind: Choice, **gone_names: tuple[str, int, str]) -> Choice:
+    """`kind` reading each of `gone_names` as the name it maps to, with one `ignored:` line naming the issue and saying
+    the text beside it (typed), and refused with them by `check setup` (removals), instead of the plain list of what
+    is allowed."""
     kind.removed = gone_names
     return kind
+
+
+class Number:
+    """A setting that is a whole or a decimal number, such as loop.md's `gate_cost.cores`."""
+
+
+class Either(tuple):
+    """A setting that is any one of these kinds; `says` words them for the refusal."""
+
+    says = ""
+
+
+def either(says: str, *kinds: Any) -> Either:
+    """An Either of `kinds`, worded `says` in a refusal."""
+    found = Either(kinds)
+    found.says = says
+    return found
 
 
 class Rows(Table):
@@ -400,6 +424,7 @@ SCHEMA: dict[str, dict[str, Any]] = {
         "cap": int,
         "required": bool,
         "local_ci_env": list,
+        "gate_exclude_hosts": list,
         "gate": str,
         "gate_steps": Rows(
             name=str,
@@ -407,8 +432,9 @@ SCHEMA: dict[str, dict[str, Any]] = {
             where=Choice(STEP_PLACES),
             paths=list,
             on_demand=bool,
+            select=str,
             unique=("name", "command"),
-            optional=("paths", "on_demand"),
+            optional=("paths", "on_demand", "select"),
         ),
         "machine_exit": int,
         "forge_remote": str,
@@ -436,8 +462,8 @@ SCHEMA: dict[str, dict[str, Any]] = {
     "verifier": {"same_family": Choice(SAME_FAMILY_LIMITS)},
     "levels": {
         level: {
-            "spec": removing(Choice(SPEC_ACTIONS), owner=OWNER_RENAMED),
-            "merge": removing(Choice(MERGE_ACTIONS), owner=OWNER_RENAMED),
+            "spec": removing(Choice(SPEC_ACTIONS), owner=("approval", 3181, OWNER_RENAMED)),
+            "merge": removing(Choice(MERGE_ACTIONS), owner=("approval", 3181, OWNER_RENAMED)),
             "rerun": bool,
         }
         for level in LEVELS
@@ -499,7 +525,14 @@ SCHEMA: dict[str, dict[str, Any]] = {
         ),
     ),
     # every time limit of a run (timeouts): one test, and one selection run, the queue's check included (#2228)
-    "timeouts": Table(test=str, run=str, optional=("test", "run")),
+    # `file_budget` and `test_budget` (#1400): what the nightly's durations may take per test file and per test (`durations --check`)
+    "timeouts": Table(
+        test=str,
+        run=str,
+        file_budget=str,
+        test_budget=str,
+        optional=("test", "run", "file_budget", "test_budget"),
+    ),
     # the break-glass land's proof windows (breakglass_settings); every key is optional
     "breakglass": Table(
         max_age=str,
@@ -534,12 +567,14 @@ def source(policy: str | None) -> str:
     return "gatekeeper.md" if isinstance(policy, Policy) else "loop.md"
 
 
-def block(text: str, file: str, heading: str = "Settings") -> dict[str, Any]:
+def block(
+    text: str, file: str, heading: str = "Settings", body: str | None = None
+) -> dict[str, Any]:
     """The file's settings block, parsed as YAML; refused without one under `## <heading>`, since a file still on the
     line form would otherwise lose its settings unnoticed, or when it is no YAML mapping. Only that section is
     searched, so a YAML example elsewhere in the prose is never read as the settings. A key set twice is refused,
     since YAML would keep the last one silently."""
-    found = SETTINGS.search(section(text, heading))
+    found = SETTINGS.search(section(text, heading) if body is None else body)
     if found is None:
         raise Refused(
             f"{file} has no ```yaml settings block under ## {heading}: the bullet form is no longer read. Write the "
@@ -624,9 +659,12 @@ def typed(section: dict[str, Any], schema: Any, name: str, file: str = "loop.md"
     """A section's values checked against its schema (a map of keys, or one type for any key), refusing one that
     doesn't match it and naming the key, so a mistyped setting is never read as a rule nobody wrote. Types match
     exactly, which also refuses what YAML 1.1 reads as another type where a name was meant (`no` as false, `1.10` as
-    a float), naming the key, since such a value is never the name written."""
+    a float), naming the key, since such a value is never the name written. A removed value (`removing`) reads as its
+    replacement with one `ignored:` line per run; only `check setup` refuses it, in the working tree (removals,
+    #3428)."""
     for key, value in list(section.items()):
-        where = f"`{name}.{key}`"
+        path = f"{name}.{key}" if name else key
+        where = f"`{path}`"
         if not isinstance(
             key, str
         ):  # `on:`, `no:` or `1.10:` as a name is read as a boolean or a number
@@ -644,7 +682,7 @@ def typed(section: dict[str, Any], schema: Any, name: str, file: str = "loop.md"
                     f"{file}'s {where} must be a list of sections each holding `{'`, `'.join(kind)}`"
                 )
             for row in value:
-                typed(row, kind, f"{name}.{key}", file)
+                typed(row, kind, path, file)
             for unique in kind.unique:
                 seen = [row[unique] for row in value]
                 if twice := sorted({v for v in seen if seen.count(v) > 1}):
@@ -652,12 +690,23 @@ def typed(section: dict[str, Any], schema: Any, name: str, file: str = "loop.md"
         elif isinstance(kind, dict):  # a section within the section, such as `loop.head_proof`
             if not isinstance(value, dict):
                 raise Refused(f"{file}'s {where} must be a section holding `{'`, `'.join(kind)}`")
-            typed(value, kind, f"{name}.{key}", file)
+            typed(value, kind, path, file)
+        elif isinstance(kind, Either):  # one of several kinds, such as `loop settings`' `placement`
+            for alternative in kind:
+                try:
+                    typed({key: value}, {key: alternative}, name, file)
+                    break
+                except Refused:
+                    continue
+            else:
+                raise Refused(f"{file}'s {where} must be {kind.says}, not {value!r}")
         elif isinstance(kind, Choice):
             if isinstance(value, str) and value in getattr(kind, "removed", {}):
-                raise Refused(
-                    f"{file}'s {where} is `{value}`, which is gone (#3181): {kind.removed[value]}"
-                )
+                instead, said = kind.removed[value][0], gone_value(file, where, value, kind)
+                if (marker := f"gone {file} {path}={value}") not in DEPRECATED:
+                    DEPRECATED.add(marker)
+                    print(f"ignored: {said}; read as `{instead}`", file=sys.stderr)
+                section[key] = value = instead
             if not (
                 isinstance(value, str) and (value in kind or value in getattr(kind, "aliases", {}))
             ):
@@ -684,6 +733,11 @@ def typed(section: dict[str, Any], schema: Any, name: str, file: str = "loop.md"
                 raise Refused(
                     f"{file}'s {where} must be true, false or a list of {', '.join(kind)}, not {value!r}"
                 )
+        elif kind is Number:  # a whole or a decimal number, never a bool (an int to Python)
+            if type(value) not in (int, float) or not math.isfinite(
+                value
+            ):  # .inf and .nan are YAML floats
+                raise Refused(f"{file}'s {where} must be a number, not {value!r}")
         # bool is an int to Python, so a type is matched exactly
         elif type(value) is not kind or (
             kind is list and not all(isinstance(item, str) for item in value)
@@ -712,18 +766,65 @@ def typed(section: dict[str, Any], schema: Any, name: str, file: str = "loop.md"
     return section
 
 
-def settings(loop: str | None) -> dict[str, Any]:
+def gone_value(file: str, where: str, value: str, kind: Choice) -> str:
+    """The text naming a removed value of `kind` (`removing`), its issue and what to write instead."""
+    _, issue, why = kind.removed[value]
+    return f"{file}'s {where} is `{value}`, which is gone (#{issue}): {why}"
+
+
+def removals(loop: str | None) -> list[str]:
+    """Every removed key, section (GONE) and value (`removing`) the policy's block sets, in its order, each named as
+    `check setup` refuses it: read from the parsed block apart from its schema, so a setting off its schema before
+    one never hides it (#3428). Refused only where there is no block to read (block)."""
+    if loop is None:
+        return []
+    file = source(loop)
+    parsed = block(loop, file, "Policy" if isinstance(loop, Policy) else "Settings")
+    found: list[str] = []
+
+    def values(section: Any, schema: Any, name: str) -> None:
+        for key, value in section.items() if isinstance(section, dict) else ():
+            kind = schema.get(key) if isinstance(schema, dict) else schema
+            path = f"{name}.{key}"
+            if (
+                isinstance(kind, Choice)
+                and isinstance(value, str)
+                and value in getattr(kind, "removed", {})
+            ):
+                found.append(gone_value(file, f"`{path}`", value, kind))
+            elif isinstance(kind, dict):
+                values(value, kind, path)
+
+    for name, section in parsed.items():
+        for key, why in GONE.get(name, {}).items():
+            if key == "" or (isinstance(section, dict) and key in section):
+                said = f"{name}{'.' + key if key else ''}"
+                found.append(
+                    f"{file}'s `{said}` is gone (#{GONE_ISSUES.get((name, key), 654)}): {why}"
+                )
+        if name in SCHEMA:
+            values(section, SCHEMA[name], name)
+    return found
+
+
+def settings(loop: str | None, *, strict: bool = False) -> dict[str, Any]:
     """The policy's block (gatekeeper.md's `## Policy`, a Policy, else loop.md's `## Settings`), checked against
     SCHEMA: `loop`'s keys at the top level, every other section under its name and `bot` a list of `{login, paths}`;
     {} without either file, which has no rules. A file without the block is refused rather than read as one without
-    rules, since a project still on the line form would otherwise lose its risk rules unnoticed."""
+    rules, since a project still on the line form would otherwise lose its risk rules unnoticed. A removed key or
+    section (GONE) or value (`removing`) is dropped or read as its replacement, with one `ignored:` line per run,
+    since every loop step reads the base's copy, which a PR that bumps the pack and deletes the key can't yet change;
+    a `strict` read refuses the first one (Gone), naming it, before any other check (removals, #3428)."""
     if loop is None:
         return {}
+    if strict and (found := removals(loop)):
+        raise Gone(found[0])
     file = source(loop)
     data: dict[str, Any] = {}
     parsed = block(loop, file, "Policy" if isinstance(loop, Policy) else "Settings")
     for name, section in sections(parsed, file).items():
-        gone(section, name, file)
+        if (section := gone(section, name, file)) is None:
+            continue  # a whole section that is gone, such as `carry_over_main`
         if name == "bot":
             for login, bot in section.items():
                 where = f"bot.{login}"
@@ -795,7 +896,9 @@ IGNORED = {
 }
 
 
-# settings and sections a policy may no longer set (#654): refused, each naming the key and saying it is gone, since a
+# settings and sections a policy may no longer set (#654): each named once per run on stderr as gone, with what replaced
+# it, and dropped, since every loop step reads the base's policy, which a PR that bumps the pack and deletes the key
+# can't yet change (#3428); `check setup` refuses one in the working tree's policy, the copy a change writes, since a
 # policy that still names one expects a path (a project's own queue, a verdict carried by a glob list, a repo with no
 # CI) the pack no longer has
 APPROVERS_WHY = (
@@ -836,12 +939,22 @@ GONE_ISSUES = {
 }
 
 
-def gone(section: Any, name: str, file: str) -> None:
-    """Refuse a section or key of GONE, naming it and saying what replaced it."""
+def gone(section: Any, name: str, file: str) -> Any:
+    """`section` without the keys of GONE, each said in one `ignored:` line on stderr once per run, naming it and
+    what replaced it; None for a section that is gone whole, which the caller skips. `check setup` refuses them in
+    the working tree instead (removals)."""
     for key, why in GONE.get(name, {}).items():
         if key == "" or (isinstance(section, dict) and key in section):
             issue = GONE_ISSUES.get((name, key), 654)
-            raise Gone(f"{file}'s `{name}{'.' + key if key else ''}` is gone (#{issue}): {why}")
+            said = f"{name}{'.' + key if key else ''}"
+            text = f"{file}'s `{said}` is gone (#{issue}): {why}"
+            if (marker := f"gone {file} {said}") not in DEPRECATED:
+                DEPRECATED.add(marker)
+                print(f"ignored: {text}", file=sys.stderr)
+            if key == "":
+                return None
+            section = {k: v for k, v in section.items() if k != key}
+    return section
 
 
 def ignored(section: dict[str, Any], name: str, file: str) -> dict[str, Any]:
@@ -862,6 +975,398 @@ def deprecated(name: str, instead: str = "land batches every landable PR (#650)"
     if name not in DEPRECATED:
         DEPRECATED.add(name)
         print(f"deprecated: {name} goes in the next release; {instead}", file=sys.stderr)
+
+
+# ---- loop.md's `## Loop settings` block: every value a script reads, in one fenced `yaml` block read by one loader
+# (policy.md § Loop settings has its keys). The block sits under its own heading, never `## Settings`, the deprecated
+# policy location chosen() looks for. Without the block the lines it replaces keep their meaning (LOOP_LINES); a key set in
+# the block and as its line is refused, naming the key.
+LOOP_HEADING = "Loop settings"
+LOOP_HEAD = re.compile(r"^## Loop settings[ \t]*$", re.MULTILINE)
+FENCE_MARK = re.compile(r"[ \t]*(`{3,}|~{3,})(.*)$")
+
+
+def loop_heads(text: str) -> list[tuple[int, int]]:
+    """The (start, end) offsets of each real `## Loop settings` heading line of `text`: the lines outside fenced code
+    blocks, so an example of the heading inside a fence (under `## Examples`, say) is no section."""
+    heads: list[tuple[int, int]] = []
+    fence: str | None = None
+    pos = 0
+    for line in text.split("\n"):
+        mark = FENCE_MARK.match(line)
+        if fence is not None:
+            if (
+                mark
+                and mark[1][0] == fence[0]
+                and len(mark[1]) >= len(fence)
+                and not mark[2].strip()
+            ):
+                fence = None
+        elif mark:
+            fence = mark[1]
+        elif LOOP_HEAD.fullmatch(line):
+            heads.append((pos, pos + len(line) + 1))
+        pos += len(line) + 1
+    return heads
+
+
+BACKENDS = ("native", "omnigent", "herdr-link")
+LOOP_TOOLS = either("`full` or a list of tools and servers", Choice(("full",)), list)
+LOOP_KEYS: dict[str, Any] = {
+    "affected_tests": str,
+    "test_report": str,
+    "gate": Choice(("full",)),
+    "gate_base": str,
+    "gate_cost": Table(cores=Number, gb=Number, reserve_gb=Number, optional=("reserve_gb",)),
+    "wall_clock_variable": str,
+    "acceptance": Table(
+        tests=str, budget=Table(spec=Number, nightly=Number), optional=("tests", "budget")
+    ),
+    "cloud_worker": either(
+        "`none` or a section of agent, gate and env",
+        Choice(("none",)),
+        Table(agent=str, gate=str, env=str, optional=("agent", "gate", "env")),
+    ),
+    "placement": either(
+        "`same machine`, `CI` or a section holding hosts",
+        Choice(("same machine", "CI")),
+        Table(hosts=list),
+    ),
+    "lead_autocompact": either("a size such as `200k`", str, int),
+    "tools": Table(worker=LOOP_TOOLS, verifier=LOOP_TOOLS, optional=("worker", "verifier")),
+    "verifier_session": Choice(("reuse", "fresh")),
+    "orchestration_backend": Choice(BACKENDS),
+}
+LOOP_SCHEMA = Table(optional=tuple(LOOP_KEYS), **LOOP_KEYS)
+# each key as the line it replaces is labelled (a key read from either place is set in only one: loop_block)
+LOOP_LABELS = {
+    "affected_tests": ("Affected tests",),
+    "test_report": ("Test report",),
+    "gate": ("Gate",),
+    "gate_base": ("Gate base",),
+    "gate_cost": ("Gate cost",),
+    "wall_clock_variable": ("Wall-clock variable",),
+    "acceptance.tests": ("Acceptance tests",),
+    "acceptance.budget": ("Acceptance budget",),
+    "cloud_worker": ("Cloud worker",),
+    "placement": ("Placement", "Verifier hosts"),
+    "lead_autocompact": ("Lead autocompact",),
+    "tools.worker": ("Worker tools",),
+    "tools.verifier": ("Verifier tools",),
+    "verifier_session": ("Verifier session",),
+    "orchestration_backend": ("Orchestration backend",),
+}
+VARIABLE = re.compile(r"[A-Za-z_]\w*")
+# the lines the keys replace, read as they always were: the narrowed mode's command (engineering-loop's references/adopting.md, Adopting the loop), where
+# it writes its JUnit XML report (rerun-tests counts the tests it ran), the opt-out `Gate: full`, the variable a
+# project's affected-tests wall-clock limit is set in (seconds), what one heavy gate run costs (engineering-loop's
+# references/long-runs.md, One heavy gate per host slot: `Gate cost: <cores> cores, <GB> GB`, optionally `, reserve <GB> GB`) and the acceptance budget
+AFFECTED = re.compile(r"^Affected tests:[ \t]*(.+?)[ \t]*$", re.MULTILINE)
+TEST_REPORT = re.compile(r"^Test report:[ \t]*`?(.+?)`?[ \t]*$", re.MULTILINE)
+FULL_GATE = re.compile(r"^Gate:[ \t]*`?full`?[ \t]*$", re.MULTILINE)
+WALL_CLOCK = re.compile(r"^Wall-clock variable:[ \t]*`?([A-Za-z_]\w*)", re.MULTILINE)
+GATE_COST = re.compile(
+    r"^Gate cost:[ \t]*`?(?P<cores>\d+(?:\.\d+)?) cores?,[ \t]*(?P<gb>\d+(?:\.\d+)?) GB"
+    r"(?:,[ \t]*reserve (?P<reserve>\d+(?:\.\d+)?) GB)?`?[ \t]*$"
+)
+BUDGET_LINE = re.compile(r"^\W*Acceptance budget:\s*(.*?)\W*$", re.MULTILINE)
+BUDGET_VALUE = re.compile(r"^(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)$")
+
+
+def strict(data: dict[str, Any], schema: Any, name: str, file: str) -> None:
+    """Refuse a key the schema does not name, at any depth, naming it (and the key it probably meant): a settings
+    block that dropped a misspelt key would read as no setting, so the default would apply unnoticed."""
+    for key, value in data.items():
+        where = f"{name}.{key}" if name else str(key)
+        if key not in schema:
+            near = difflib.get_close_matches(str(key), list(schema), n=1, cutoff=0.6)
+            hint = f": did you mean `{near[0]}`?" if near else ""
+            raise Refused(
+                f"{file} has an unknown setting `{where}` in its ## {LOOP_HEADING} block{hint}"
+            )
+        kind = schema[key]
+        for alternative in kind if isinstance(kind, Either) else (kind,):
+            if isinstance(alternative, dict) and isinstance(value, dict):
+                strict(value, alternative, where, file)
+
+
+def loop_lines(text: str, label: str) -> str | None:
+    """The value of loop.md's line `<label>: <value>`, None without one or with no value."""
+    found = re.search(rf"^{re.escape(label)}:[ \t]*(\S.*?)[ \t]*$", text, re.MULTILINE)
+    return found.group(1) if found else None
+
+
+def comma_list(value: str) -> list[str]:
+    return [item for item in (part.strip() for part in value.split(",")) if item]
+
+
+def legacy_cost(text: str) -> dict[str, Fraction | None] | None:
+    for line in text.splitlines():
+        if not line.startswith("Gate cost:"):
+            continue
+        found = GATE_COST.match(line.rstrip())
+        if found is None or not Fraction(found["cores"]) or not Fraction(found["gb"]):
+            raise Refused(
+                f"loop.md's {line.strip()!r} is not `Gate cost: <cores> cores, <GB> GB`"
+                " (optional `, reserve <GB> GB`), each cost above 0"
+            )
+        reserve = found["reserve"]
+        return {
+            "cores": Fraction(found["cores"]),
+            "gb": Fraction(found["gb"]),
+            "reserve_gb": None if reserve is None else Fraction(reserve),
+        }
+    return None
+
+
+def legacy_budget(text: str) -> tuple[float, float] | None:
+    found = BUDGET_LINE.search(text)
+    if not found:
+        return None
+    value = BUDGET_VALUE.match(found.group(1).strip("` "))
+    if not value:
+        raise Refused(
+            f"`Acceptance budget: {found.group(1)}` is not `<spec minutes>, <nightly minutes>`"
+        )
+    return float(value.group(1)), float(value.group(2))
+
+
+def legacy_cloud(text: str) -> Any:
+    found = re.search(r"^Cloud worker:[ \t]*(.*?)[ \t]*$", text, re.MULTILINE)
+    if not found:
+        return None
+    if re.match(r"none\b", found.group(1), re.IGNORECASE):
+        return "none"
+    agent, *clauses = [c.strip() for c in found.group(1).split(",")]
+    said = dict(c.split(None, 1) for c in clauses if len(c.split(None, 1)) == 2)
+    return {
+        "agent": agent or "claude-cloud",
+        "gate": said.get("gate", ""),
+        "env": said.get("env", ""),
+    }
+
+
+def legacy_placement(text: str) -> Any:
+    if new := loop_lines(text, "Placement"):
+        if new.lower().startswith("hosts:"):
+            return {"hosts": comma_list(new[len("hosts:") :])}
+        return {"ci": "CI", "same machine": "same machine"}.get(new.lower(), new)
+    old = loop_lines(text, "Verifier hosts")
+    return {"hosts": comma_list(old)} if old else None
+
+
+def legacy_tools(label: str) -> Callable[[str], Any]:
+    def read(text: str) -> Any:
+        named = loop_lines(text, label)
+        return None if named is None else "full" if named == "full" else comma_list(named)
+
+    return read
+
+
+def legacy_text(label: str) -> Callable[[str], Any]:
+    return lambda text: loop_lines(text, label)
+
+
+def legacy_regex(pattern: re.Pattern[str], strip: str = "") -> Callable[[str], Any]:
+    def read(text: str) -> Any:
+        found = pattern.search(text)
+        return found.group(1).strip().strip(strip) if found else None
+
+    return read
+
+
+def legacy_tests(text: str) -> str | None:
+    found = loop_lines(text, "Acceptance tests")
+    return found.strip("`").strip() or None if found else None
+
+
+# the old line of each key, read as it always was: the value the key holds, None where there is no line
+LOOP_LINES: dict[str, Callable[[str], Any]] = {
+    "affected_tests": legacy_regex(AFFECTED, "`"),
+    "test_report": legacy_regex(TEST_REPORT),
+    "gate": lambda text: "full" if FULL_GATE.search(text) else None,
+    "gate_base": legacy_regex(re.compile(r"^Gate base:[ \t]*`?([^\s`]+)", re.MULTILINE)),
+    "gate_cost": legacy_cost,
+    "wall_clock_variable": legacy_regex(WALL_CLOCK),
+    "acceptance.tests": legacy_tests,
+    "acceptance.budget": legacy_budget,
+    "cloud_worker": legacy_cloud,
+    "placement": legacy_placement,
+    "lead_autocompact": legacy_text("Lead autocompact"),
+    "tools.worker": legacy_tools("Worker tools"),
+    "tools.verifier": legacy_tools("Verifier tools"),
+    "verifier_session": legacy_text("Verifier session"),
+    "orchestration_backend": legacy_text("Orchestration backend"),
+}
+
+
+def loop_flat(data: dict[str, Any], file: str = "loop.md") -> dict[str, Any]:
+    """The block's checked values as loop_setting returns them, one entry per dotted key."""
+    flat: dict[str, Any] = {}
+    for key, value in data.items():
+        if key == "gate_cost":
+            flat[key] = {
+                "cores": Fraction(str(value["cores"])),
+                "gb": Fraction(str(value["gb"])),
+                "reserve_gb": (
+                    Fraction(str(value["reserve_gb"])) if "reserve_gb" in value else None
+                ),
+            }
+            if (
+                not flat[key]["cores"]
+                or not flat[key]["gb"]
+                or (flat[key]["cores"] < 0 or flat[key]["gb"] < 0)
+            ):
+                raise Refused(f"{file}'s `gate_cost` needs a `cores` and a `gb` above 0")
+            if flat[key]["reserve_gb"] is not None and flat[key]["reserve_gb"] < 0:
+                raise Refused(f"{file}'s `gate_cost.reserve_gb` must be 0 or more")
+        elif key == "acceptance":
+            if "tests" in value:
+                flat["acceptance.tests"] = value["tests"].strip("`").strip()
+            if "budget" in value:
+                spec, nightly = float(value["budget"]["spec"]), float(value["budget"]["nightly"])
+                if spec < 0 or nightly < 0:
+                    raise Refused(f"{file}'s `acceptance.budget` minutes must be 0 or more")
+                flat["acceptance.budget"] = (spec, nightly)
+        elif key == "tools":
+            flat.update({f"tools.{role}": item for role, item in value.items()})
+        elif key == "cloud_worker":
+            flat[key] = (
+                value
+                if value == "none"
+                else {
+                    "agent": value.get("agent", "claude-cloud"),
+                    "gate": value.get("gate", ""),
+                    "env": value.get("env", ""),
+                }
+            )
+        elif key == "lead_autocompact":
+            flat[key] = str(value)
+        elif key == "placement" and isinstance(value, dict):
+            flat[key] = {"hosts": list(value["hosts"])}
+        else:
+            if key in ("gate_base", "wall_clock_variable") and not VARIABLE.fullmatch(value):
+                raise Refused(f"{file}'s `{key}` names {value!r}, which is no variable name")
+            flat[key] = value
+    return flat
+
+
+@functools.cache
+def loop_block(text: str) -> dict[str, Any]:
+    """The values of loop.md's `## Loop settings` block, checked against LOOP_SCHEMA, one entry per dotted key; {}
+    where `text` has no such heading. Refused, naming the key, for an unknown key, a wrong type, a key set twice, or
+    a key the block sets that its old line sets too. The heading twice is refused, naming it. A heading with no `yaml` block under it is refused."""
+    heads = loop_heads(text)
+    if not heads:
+        return {}
+    file = "loop.md"
+    # the section is read from the first heading, so a second one would hide a block unread
+    if len(heads) > 1:
+        raise Refused(
+            f"{file} has the ## {LOOP_HEADING} heading more than once: keep one heading holding one ```yaml block"
+        )
+    body = re.match(r"(.*?)(?=^## |\Z)", text[heads[0][1] :], re.DOTALL | re.MULTILINE)
+    body = body[1] if body else ""
+    if SETTINGS.search(body) is None:
+        raise Refused(f"{file} has a ## {LOOP_HEADING} heading but no ```yaml block under it")
+    if len(blocks := SETTINGS.findall(body)) > 1:
+        extra = blocks[1].strip().splitlines()[0] if blocks[1].strip() else "an empty block"
+        raise Refused(
+            f"{file}'s ## {LOOP_HEADING} holds a second ```yaml block (it starts `{extra}`): keep one, as only the first is read"
+        )
+    data = block(text, file, LOOP_HEADING, body)
+    strict(data, LOOP_SCHEMA, "", file)
+    typed(data, LOOP_SCHEMA, "", file)
+    flat = loop_flat(data, file)
+    for key in flat:
+        for label in LOOP_LABELS[key]:
+            if re.search(rf"^[^\w\n]*{re.escape(label)}:", text, re.MULTILINE):
+                raise Refused(
+                    f"{file} sets `{key}` twice: in its ## {LOOP_HEADING} block and as the line `{label}:`: keep one"
+                )
+    return flat
+
+
+def loop_setting(text: str, key: str) -> Any:
+    """The value of one dotted key (LOOP_LABELS) of loop.md's `text`: from its `## Loop settings` block, else from
+    the line that key replaces (LOOP_LINES), as that line was always read; None where neither sets it. The one reader of
+    these values, so a script never reads a line of its own."""
+    held = loop_block(text)
+    return held[key] if key in held else LOOP_LINES[key](text)
+
+
+def loop_dump(values: dict[str, Any]) -> str:
+    """The `## Loop settings` section holding `values` (loop_setting's, by dotted key), in the schema's order."""
+    data: dict[str, Any] = {}
+
+    def number(item: Fraction | float) -> int | float:
+        return int(item) if item == int(item) else float(item)
+
+    for key, value in values.items():
+        if key == "gate_cost":
+            data[key] = {"cores": number(value["cores"]), "gb": number(value["gb"])} | (
+                {} if value["reserve_gb"] is None else {"reserve_gb": number(value["reserve_gb"])}
+            )
+        elif key == "acceptance.budget":
+            data.setdefault("acceptance", {})["budget"] = {
+                "spec": number(value[0]),
+                "nightly": number(value[1]),
+            }
+        elif key == "acceptance.tests":
+            data.setdefault("acceptance", {})["tests"] = value
+        elif "." in key:
+            group, name = key.split(".")
+            data.setdefault(group, {})[name] = value
+        elif key == "cloud_worker" and value != "none":
+            data[key] = {name: item for name, item in value.items() if item}
+        else:
+            data[key] = value
+    ordered = {key: data[key] for key in LOOP_KEYS if key in data}
+    body = yaml.safe_dump(ordered, sort_keys=False, default_flow_style=False, width=1000)
+    return f"## {LOOP_HEADING}\n\n```yaml\n{body}```\n"
+
+
+def loop_migrate(text: str) -> str:
+    """`text` with its script-read lines (LOOP_LABELS) replaced by a `## Loop settings` block holding the same values,
+    inserted before the first `## ` heading (else at the end). Prose lines stay. A `Cloud worker: none` reason is kept
+    as a comment on the block's line. Refused where the text has the heading already, or where a line's value does not
+    fit the block's schema, naming the key; the result is read back and refused unless every key reads the same."""
+    if loop_heads(text):
+        raise Refused(f"loop.md has a ## {LOOP_HEADING} block already: nothing to migrate")
+    values = {key: value for key in LOOP_LABELS if (value := LOOP_LINES[key](text)) is not None}
+    if not values:
+        return text
+    lines = text.splitlines(keepends=True)
+    kept: list[str] = []
+    for at, line in enumerate(lines):
+        if any(
+            re.match(rf"^[^\w\n]*{re.escape(label)}:", line)
+            for key in values
+            for label in LOOP_LABELS[key]
+        ):
+            if kept and not kept[-1].strip() and at + 1 < len(lines) and not lines[at + 1].strip():
+                lines[at + 1] = ""  # the blank line after it goes too: no gap is left behind
+            continue
+        if line or at:
+            kept.append(line)
+    rest = "".join(kept)
+    dump = loop_dump(values)
+    reason = re.search(
+        r"^Cloud worker:[ \t]*none\b[ \t,:.-]*(.*?)[ \t]*$", text, re.MULTILINE | re.IGNORECASE
+    )
+    if reason and reason[1] and values.get("cloud_worker") == "none":
+        dump = dump.replace("cloud_worker: none", f"cloud_worker: none  # {reason[1]}")
+    head = re.search(r"^## ", rest, re.MULTILINE)
+    cut = head.start() if head else len(rest)
+    before, after = rest[:cut].rstrip("\n"), rest[cut:]
+    migrated = f"{before}\n\n{dump}" + (f"\n{after}" if after else "")
+    loop_block.cache_clear()
+    for key, value in values.items():
+        if loop_setting(migrated, key) != value:
+            raise Refused(
+                f"loop-migrate: `{key}` does not read back the same from the block it wrote"
+            )
+    return migrated
 
 
 def tracker_settings(tracker: str) -> dict[str, dict[str, str]]:
@@ -931,7 +1436,7 @@ def matches(terms: dict[str, Any], labels: set[str], paths: list[str] | None) ->
     return None if paths is None and terms.get("paths") else False
 
 
-# an incubating feature's PR and its tracking epic carry this label (SKILL.md § Incubating)
+# an incubating feature's PR and its tracking epic carry this label (engineering-loop's references/incubating.md § Incubating)
 INCUBATING = "incubating"
 # the body line naming the epic that tracks the feature an incubating PR belongs to
 INCUBATES = re.compile(r"^[ \t>*-]*Incubates:[ \t]+#(\d+)\b", re.MULTILINE | re.IGNORECASE)
@@ -1158,9 +1663,9 @@ PACK_NAME_RE = r"[a-z0-9][a-z0-9_-]*"
 
 def release_pattern(pack: str) -> str:
     """The `ref:` values a bump may give the pack `pack`: a version or a range of one (`^0.36.0`, `0.36.0`), or the
-    pack's own tag, stable (`engineering-v0.36.0`) or its `-next` line (`omnigent-v0.1.34-next`); never a branch or a
-    commit, which no release review saw, nor another pack's tag."""
-    tag = re.escape(pack) + r"-v\d+\.\d+\.\d+(?:-next)?"
+    pack's own tag, stable (`engineering-v0.36.0`) or its `-dev` line (`omnigent-v0.1.34-dev`, `-next` before #3334); never a
+    branch or a commit, which no release review saw, nor another pack's tag."""
+    tag = re.escape(pack) + r"-v\d+\.\d+\.\d+(?:-dev|-next)?"
     return r"(?:(?:\^|~|>=|=)?v?\d+\.\d+\.\d+|" + tag + ")"
 
 
@@ -1185,7 +1690,7 @@ def mechanical(pull: dict[str, Any], loop: str | None) -> str | None:
     """Why the PR is no mechanical pack bump, whose spec then needs no approval, or None when it is one: a `branch`
     section of `bot` exempts it (exempting); it changes the root `apm.yml`, so it moves a pack; and every `apm.yml`
     it changes changes only `ref:` lines of dependencies on this repository's packs (PACK_PREFIX), one or several,
-    each to a release of its own pack, stable or `-next` (ref_only), so the rest of the diff is the lock and
+    each to a release of its own pack, stable or `-dev` (ref_only), so the rest of the diff is the lock and
     generated files the section's `paths` cover. The releases such a bump pins were reviewed and tagged already.
     A PR that leaves `apm.yml` alone (an updater's lock-only PR, a hand edit of a generated file), any other
     `apm.yml` change, a login section's PR, or a patch GitHub can't give keeps the spec gate."""
@@ -2390,6 +2895,10 @@ def claim_verb(number: int, takeover: bool = False, release: bool = False) -> in
         )
         return 0
     issue = issue_node(number)
+    if issue.get("state") == "CLOSED" and not release:
+        # a claim on a closed issue blocks nothing (claim_holder reads none), so its record is only noise (#2591)
+        print(f"#{number}: is closed, so there is nothing to claim: nothing written")
+        return 0
     holder = claim_holder(issue)
     login = approver(issue) or viewer()
     if not login:
@@ -2499,18 +3008,135 @@ def version(holder: dict[str, Any]) -> str:
     return f"as edited {when}" if edited else f"as written {when}"
 
 
+# Trailing `Before merge` / `After merge` test-file checklist headers and items appended to an approved spec (#3613).
+_SPEC_CHECKLIST_HEAD = re.compile(
+    r"^(?:"
+    r"#{1,6}[ \t]+(?:Before|After)[ \t]+merge[ \t]*:?[ \t]*"
+    r"|\*\*[ \t]*(?:Before|After)[ \t]+merge(?::[ \t]*\*\*|\*\*[ \t]*:)(?:[ \t]*(?:none|\(none\)|n/a|`[^`\n]+`))?[ \t]*"
+    r"|(?:Before|After)[ \t]+merge[ \t]*:(?:[ \t]*(?:none|\(none\)|n/a|`[^`\n]+`))?[ \t]*"
+    r")$",
+    re.IGNORECASE,
+)
+_SPEC_CHECKLIST_BULLET = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]+\S")
+_SPEC_CHECKLIST_NONE = re.compile(r"^[ \t]*(?:none|\(none\)|n/a)[ \t]*$", re.IGNORECASE)
+_SPEC_CHECKLIST_WRAPPER = re.compile(
+    r"^#{1,6}[ \t]+(?:Acceptance(?:[ \t]+criteria)?|Checks|Verification|Proof|Testing)[ \t]*:?[ \t]*$",
+    re.IGNORECASE,
+)
+_FENCE_LINE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
+
+
+def _body_sha(text: str) -> str:
+    return f"sha256 {hashlib.sha256(text.encode()).hexdigest()}"
+
+
+def _is_checklist_body(lines: list[str]) -> bool:
+    """Whether every non-blank line inside a trailing `Before merge` / `After merge` section is a
+    checklist bullet, indented bullet continuation, or `none` placeholder (no prose or headings)."""
+    in_bullet = False
+    for line in lines:
+        if not line.strip():
+            continue
+        if _SPEC_CHECKLIST_BULLET.match(line):
+            in_bullet = True
+            continue
+        if in_bullet and line.startswith(("  ", "\t")):
+            continue
+        if not in_bullet and _SPEC_CHECKLIST_NONE.match(line):
+            continue
+        return False
+    return True
+
+
+def _spec_checklist_prefixes(body: str) -> list[str]:
+    """Prefixes of normalized spec ``body`` formed by stripping one or more trailing
+    ``Before merge`` / ``After merge`` checklist blocks (and an empty enclosing ``## Acceptance``
+    heading left behind). Walking backward preserves approval when checklists are appended after
+    owner sign-off while still voiding approval if owner-approved checklist items or prose above
+    them change (#3613)."""
+    lines = body.split("\n")
+    # Track which lines sit outside fenced code blocks so code examples are never treated as headers.
+    outside_fence: list[bool] = []
+    fence_char = ""
+    fence_len = 0
+    for line in lines:
+        m = _FENCE_LINE.match(line)
+        if not fence_char:
+            if m:
+                fence_char = m.group(1)[0]
+                fence_len = len(m.group(1))
+                outside_fence.append(False)
+            else:
+                outside_fence.append(True)
+        else:
+            outside_fence.append(False)
+            if (
+                m
+                and m.group(1)[0] == fence_char
+                and len(m.group(1)) >= fence_len
+                and not line[m.end() :].strip()
+            ):
+                fence_char = ""
+                fence_len = 0
+
+    end = len(lines)
+    while end > 0 and not lines[end - 1].strip():
+        end -= 1
+
+    prefixes: list[str] = []
+    while end > 0:
+        # Find the nearest checklist header above ``end`` whose trailing lines are all checklist items.
+        cut: int | None = None
+        for idx in range(end - 1, -1, -1):
+            if outside_fence[idx] and _SPEC_CHECKLIST_HEAD.match(lines[idx]):
+                if _is_checklist_body(lines[idx + 1 : end]):
+                    cut = idx
+                break
+        if cut is None:
+            break
+        prefix_end = cut
+        while prefix_end > 0 and not lines[prefix_end - 1].strip():
+            prefix_end -= 1
+        prefix = "\n".join(lines[:prefix_end])
+        if not prefix:
+            break
+        prefixes.append(prefix)
+        end = prefix_end
+
+    if (
+        prefixes
+        and end > 0
+        and outside_fence[end - 1]
+        and _SPEC_CHECKLIST_WRAPPER.match(lines[end - 1])
+    ):
+        wrapper_end = end - 1
+        while wrapper_end > 0 and not lines[wrapper_end - 1].strip():
+            wrapper_end -= 1
+        if wrapper_prefix := "\n".join(lines[:wrapper_end]):
+            prefixes.append(wrapper_prefix)
+
+    return prefixes
+
+
 def texted(holder: dict[str, Any]) -> str:
     """The spec or plan named by its text: `sha256 <digest>` of the body as GitHub stores it, line ends made `\\n`.
     An approval names it, so any change to the text voids it wherever the text is read, GraphQL or REST."""
     body = (holder.get("body") or "").replace("\r\n", "\n")
-    return f"sha256 {hashlib.sha256(body.encode()).hexdigest()}"
+    return _body_sha(body)
 
 
-def versions(holder: dict[str, Any]) -> set[str]:
+def versions(holder: dict[str, Any], point: str = "spec") -> set[str]:
     """The names an approval of this spec or plan may carry: its text's (texted), and, where GraphQL gave its edit
     time, its last edit's (version), which approvals recorded before texts were named carry. REST has no edit time,
-    so an approval of the edit alone is unproven there."""
-    found = {texted(holder)}
+    so an approval of the edit alone is unproven there. For a spec (`point == "spec"`), also the sha256 of prefixes
+    with trailing `Before merge` / `After merge` test-file checklists stripped, so appending checklists preserves an
+    existing approval (#3613)."""
+    body = (holder.get("body") or "").replace("\r\n", "\n")
+    found = {_body_sha(body)}
+    if point == "spec":
+        for prefix in _spec_checklist_prefixes(body):
+            found.add(_body_sha(prefix))
+            found.add(_body_sha(prefix + "\n"))
     if "lastEditedAt" in holder:
         found.add(version(holder))
     return found
@@ -2565,17 +3191,27 @@ def spec_holder(issue: dict[str, Any]) -> dict[str, Any]:
     return headed(issue, "## Spec") or issue
 
 
-def parsed(body: str, point: str) -> dict[str, str] | None:
-    """An `Approved: <point>` comment's lower-cased `Key: value` lines; None for any other comment."""
+def parsed_record(body: str, kind: str, point: str) -> dict[str, str] | None:
+    """A `<kind>: <point>` comment's lower-cased `Key: value` lines; None for any other comment."""
     lines = machine(body).strip().splitlines()
     if lines and lines[0].strip() in VOICED.values():  # the plain line atop a merge record
         lines = lines[1:]
-    if not lines or lines[0].strip() != f"Approved: {point}":
+    if not lines or lines[0].strip() != f"{kind}: {point}":
         return None
     return {
         key.strip().lower(): value.strip()
         for key, _, value in (line.partition(":") for line in lines[1:])
     }
+
+
+def parsed(body: str, point: str) -> dict[str, str] | None:
+    """An `Approved: <point>` comment's lower-cased `Key: value` lines; None for any other comment."""
+    return parsed_record(body, "Approved", point)
+
+
+def parsed_withdrawn(body: str, point: str) -> dict[str, str] | None:
+    """A `Withdrawn: <point>` comment's lower-cased `Key: value` lines; None for any other comment."""
+    return parsed_record(body, "Withdrawn", point)
 
 
 def records(node: dict[str, Any], point: str) -> list[dict[str, str]]:
@@ -2589,9 +3225,35 @@ def records(node: dict[str, Any], point: str) -> list[dict[str, str]]:
     ]
 
 
+def _point_status(node: dict[str, Any], point: str, key: str, values: set[str], by: str) -> str:
+    """Whether `by`'s newest `point` record on `node` leaves it `'approved'` (matching `key` in `values`),
+    `'withdrawn'` (an approver's `Withdrawn: <point>`), or `'none'` (#3639)."""
+    status = "none"
+    for note in notes(node):
+        if (
+            (found := parsed_withdrawn(note["body"], point)) is not None
+            and approver_note(note)
+            and found.get("by") == by
+        ):
+            status = "withdrawn"
+        elif (
+            not is_bot(note.get("author"))
+            and (found := parsed(note["body"], point)) is not None
+            and found.get("by") == by
+        ):
+            if found.get(key) in values:
+                status = "approved"
+            elif status == "withdrawn":
+                status = "none"
+    return status
+
+
 def current(node: dict[str, Any], point: str, key: str, value: str | set[str], by: str) -> bool:
-    """Whether `by` approved `point` for this spec or plan: a record whose `key` is `value`, or one of them."""
+    """Whether `by` approved `point` for this spec or plan after any approver's `Withdrawn: <point>` record (#3639):
+    a record whose `key` is `value`, or one of them."""
     values = {value} if isinstance(value, str) else value
+    if point in POINTS:
+        return _point_status(node, point, key, values, by) == "approved"
     return any(
         record.get("by") == by and record.get(key) in values for record in records(node, point)
     )
@@ -2608,8 +3270,11 @@ def approvals(
     """One line per approval `point` lacks on `node`: an approver's record of this spec or plan (versions), and the
     label. A record of its last edit where the edit time can't be read (REST) says how to renew it. `pull` and `loop`
     are kept for the callers that pass them."""
-    found, held = [], versions(holder)
-    if not current(node, point, point, held, "owner"):
+    found, held = [], versions(holder, point)
+    status = _point_status(node, point, point, held, "owner")
+    if status == "withdrawn":
+        found.append(f"{where}'s {point} approval was withdrawn: an approver approves it again")
+    elif status != "approved":
         owners = [record for record in records(node, point) if record.get("by") == "owner"]
         edited = "lastEditedAt" not in holder and any(
             str(record.get(point, "")).startswith(("as edited ", "as written "))
@@ -2678,7 +3343,7 @@ def stale_label(node: dict[str, Any], point: str) -> str | None:
     if (
         holder is None
         or name not in names(node)
-        or current(node, point, point, versions(holder), "owner")
+        or current(node, point, point, versions(holder, point), "owner")
     ):
         return None
     added = [
@@ -3178,16 +3843,9 @@ def previous_findings(pull: dict[str, Any], number: int) -> list[str]:
     ]
     for review in (pull.get("reviews") or {}).get("nodes") or []:
         current: list[str] | None = None
-        fence: str | None = None
-        for line in (review.get("body") or "").splitlines():
-            if fence is not None:
-                if current is not None:
-                    current.append(line)
-                if re.match(rf"^[ \t>]*{re.escape(fence[0])}{{{len(fence)},}}[ \t]*$", line):
-                    fence = None
-                continue
-            if opened := re.match(r"^[ \t>]*(`{3,}(?![^\n]*`)|~{3,})", line):
-                fence = opened[1]
+        lines = (review.get("body") or "").splitlines()
+        for line, fenced in zip(lines, _fenced(lines)):
+            if fenced:
                 if current is not None:
                     current.append(line)
                 continue
@@ -3211,20 +3869,28 @@ def previous_findings(pull: dict[str, Any], number: int) -> list[str]:
 MUTANTS = re.compile(r"^Mutants:[ \t]*(\S.*?)[ \t]*$", re.MULTILINE)
 
 
-def _unfenced_lines(text: str) -> list[str]:
-    """Lines of `text` outside fenced code blocks (``` or ~~~)."""
-    lines: list[str] = []
-    fence: str | None = None
-    for line in text.splitlines():
-        if fence is not None:
-            if re.match(rf"^[ \t>]*{re.escape(fence[0])}{{{len(fence)},}}[ \t]*$", line):
-                fence = None
-            continue
-        if opened := re.match(r"^[ \t>]*(`{3,}(?![^\n]*`)|~{3,})", line):
+def _fenced(lines: list[str]) -> list[bool]:
+    """Which of `lines` sit in a closed fenced code block (``` or ~~~), its fence lines included. A fence nothing closes
+    quotes nothing, as `QUOTED` has it: its opening line and what follows read as plain text."""
+    fenced = [False] * len(lines)
+    start = 0
+    while start < len(lines):
+        opened = re.match(r"^[ \t>]*(`{3,}(?![^\n]*`)|~{3,})", lines[start])
+        if opened:
             fence = opened[1]
-            continue
-        lines.append(line)
-    return lines
+            closer = re.compile(rf"^[ \t>]*{re.escape(fence[0])}{{{len(fence)},}}[ \t]*$")
+            end = next((i for i in range(start + 1, len(lines)) if closer.match(lines[i])), None)
+            if end is not None:
+                fenced[start : end + 1] = [True] * (end + 1 - start)
+                start = end
+        start += 1
+    return fenced
+
+
+def _unfenced_lines(text: str) -> list[str]:
+    """Lines of `text` outside closed fenced code blocks (``` or ~~~)."""
+    lines = text.splitlines()
+    return [line for line, fenced in zip(lines, _fenced(lines)) if not fenced]
 
 
 def _mutant(text: str) -> str:
@@ -3247,20 +3913,44 @@ def mutants_listed(texts: list[str]) -> list[str]:
     ]
 
 
+# `Caught by:` sources that prove a functional bug by failing test or concrete reproduction (#3616)
+_REPRO_SOURCES = frozenset({"repro", "test", "acceptance", "proof"})
+
+
+def _reproduced_finding(unfenced: list[str]) -> bool:
+    """Whether a finding's unfenced lines declare a failing-test or reproduction `Caught by:` source."""
+    for line in unfenced:
+        if caught := re.fullmatch(r"Caught by:[ \t]*(\S.*?)[ \t]*", line.strip(), re.IGNORECASE):
+            sources = {
+                tokens[0].strip("`").lower()
+                for part in re.split(r"[,/;+]+", caught[1])
+                if (tokens := part.strip().strip("`").split())
+            }
+            if sources & _REPRO_SOURCES:
+                return True
+    return False
+
+
 def check_mutants(report: Path, found: list[tuple[str, ...]], prior: list[str]) -> None:
-    """On a delta pass a blocker or major's `Mutant: <name>` must be one the previous pass's findings listed for killing:
-    a survivor of a mutant it never named, one the fix round's own tests invited, is a minor. Refused, naming the fix."""
+    """On a delta pass a blocker or major's `Mutant: <name>` must be one the previous pass's findings listed for killing
+    unless the finding is proved by a failing test or concrete reproduction (`Caught by: repro|test|acceptance|proof`,
+    #3616): an un-reproduced survivor of a mutant the prior pass never named is a minor. Refused, naming the fix."""
     allowed = {_mutant(m) for m in prior}
     for name, severity, _path, _at, _title, body in found:
         if severity == "minor":
             continue
-        for line in _unfenced_lines(body):
+        unfenced = _unfenced_lines(body)
+        if _reproduced_finding(unfenced):
+            continue
+        for line in unfenced:
             if (said := re.fullmatch(r"Mutant:[ \t]*(\S.*?)[ \t]*", line.strip())) and (
                 _mutant(said[1]) not in allowed
             ):
                 raise Refused(
                     f"{report}: {name} names the mutant `{said[1]}`, which the previous pass's `Mutants:` lines don't "
-                    f"list ({'; '.join(prior) or 'none'}): a new survivor is a minor"
+                    f"list ({'; '.join(prior) or 'none'}): a new survivor is a minor unless the finding is reproduced. Rewrite it with "
+                    "`Caught by: repro|test|acceptance|proof` (the failing test or command in its `Repro:` or `Evidence:` line), "
+                    "or put the mutant, as its path or name alone, on the previous pass's `Mutants:` line"
                 )
 
 
@@ -3378,7 +4068,15 @@ def closing(
     said: dict[str, str] = {}
     for issue in issues:
         holder = spec_holder(issue)
+        issue_said: dict[str, str] = {}
         for note in notes(issue):
+            if (
+                (withdrawn := parsed_withdrawn(note["body"], "spec")) is not None
+                and approver_note(note)
+                and withdrawn.get("by") == "owner"
+            ):
+                issue_said.clear()
+                continue
             record = parsed(note["body"], "spec")
             if (
                 record is None
@@ -3391,10 +4089,12 @@ def closing(
                 continue
             for found, nth, commit in closes(record):
                 if nth == number and head.startswith(commit):
-                    said.setdefault(
+                    issue_said.setdefault(
                         found,
                         f"{record['by']}'s spec approval on #{issue['number']} ({note['createdAt']})",
                     )
+        for found, by_text in issue_said.items():
+            said.setdefault(found, by_text)
     if not all(found in said for found in ids):
         return False
     for found in ids:
@@ -3431,12 +4131,47 @@ def owner_gap(same: list[dict[str, str]]) -> list[str] | None:
     return actions or None
 
 
+# Harnesses that host models from more than one family; `kin()` reads the model word instead of the harness (#3618)
+MULTI_FAMILY_HARNESSES = frozenset(
+    {"agy", "antigravity", "antigravity-native", "agy-native", "agy-cloud", "acp:agy-cloud"}
+)
+
+
+def _model_kin(model: str) -> str:
+    """The model family for a model word (`gemini-...` is `gemini`, `claude-...` is `claude`,
+    `codex-...` / `gpt-...` is `codex`), or `unknown` when the word names no known family."""
+    if not model:
+        return "unknown"
+    if model == "gemini" or model.startswith("gemini-"):
+        return "gemini"
+    if (
+        model == "claude"
+        or model.startswith(("claude-", "opus-", "sonnet-", "haiku-"))
+        or model in ("opus", "sonnet", "haiku")
+    ):
+        return "claude"
+    if model in ("codex", "gpt") or model.startswith(("codex-", "gpt-")):
+        return "codex"
+    return "unknown"
+
+
 def kin(family: str) -> str:
-    """A review heading's verifier family: its harness word (`codex/terra-6.1/med` is `codex`), with Claude Code's
-    `cc` read as `claude`, so one verifier's reviews group whatever model or qualifier each names. ponytail: two
-    verifiers of one harness in one pass count as one; key on the model too if a PR ever runs two such."""
-    word = re.match(r"[^/,\s]*", family)[0].lower()  # type: ignore[index]
-    return "claude" if word == "cc" else word
+    """A review heading's verifier family: its harness word (`codex/...` is `codex`), with Claude Code's `cc`
+    read as `claude`, and for multi-family harnesses (such as `agy`) the family of its model word (`agy/gemini-...`
+    is `gemini`, `agy/claude-...` is `claude`, unknown model stays `unknown`), so one family's reviews group
+    whatever harness or model qualifier each names (#3618)."""
+    head = re.match(r"[^,\s]*", family.lstrip())[0].lower()  # type: ignore[index]
+    parts = head.split("/")
+    word = parts[0]
+    if word in MULTI_FAMILY_HARNESSES:
+        return _model_kin(parts[1] if len(parts) > 1 else "")
+    if word in ("cc", "claude", "claude-native", "claude-cloud") or word.startswith("claude-"):
+        return "claude"
+    if word == "gemini" or word.startswith("gemini-"):
+        return "gemini"
+    if word == "codex" or word.startswith("codex-"):
+        return "codex"
+    return word
 
 
 # A PR that only bumps the engineering pack's pin (#1218): the pack's repository and release tags, the pin files apm
@@ -3858,8 +4593,10 @@ def over_cap(pull: dict[str, Any], number: int, loop: str | None) -> str | None:
     )
 
 
-# a blocker or major's sibling the verifier didn't run (the verifier role, Siblings): `Sibling: <case>: not run`
-UNRUN_SIBLING = re.compile(r"^Siblings?:(?:.*:)?\s*[`*_]*not run\b[^:]*$", re.IGNORECASE)
+# a blocker or major's sibling the verifier didn't run (the verifier role, Siblings): `Sibling: <case>: not run`, optionally `: <reason>`
+UNRUN_SIBLING = re.compile(
+    r"^Siblings?:(?:.*:)?\s*[`*_]*not run(?![-\w])(?::?[^:]*)$", re.IGNORECASE
+)
 
 
 def check_siblings(report: Path, found: list[tuple[str, ...]], lines: list[str]) -> None:
@@ -4376,11 +5113,62 @@ def same_tree(head: str, old: str) -> str | None:
     return mine if mine is not None and mine == tree_of(old) else None
 
 
+def _clean_range_diff(old_span: str, new_span: str) -> bool:
+    """Whether `git range-diff` of `old_span` against `new_span` marks every commit `=` with none added, dropped or
+    merged (`git range-diff` leaves merge commits out, #1497)."""
+    if any(git("rev-list", "--merges", span).strip() for span in (old_span, new_span)):
+        return False
+    shown = git("range-diff", "--no-color", old_span, new_span).splitlines()
+    # one line per commit pair (`1:  abc1234 = 1:  def5678 subject`, padded with a leading space once a side has 10+
+    # commits), a changed one followed by its 4-space-indented diff; any other line is not understood: not clean
+    pair = re.compile(r"^\s*(?:\d+|-):\s+\S+\s+([=!<>])\s+(?:\d+|-):")
+    marks: list[str] = []
+    for line in shown:
+        if found := pair.match(line):
+            marks.append(found[1])
+        elif line.strip() and not line.startswith("    "):
+            return False
+    return bool(marks) and set(marks) == {"="}
+
+
+def _stack_base(old: str, first: str, second: str, count: int) -> str | None:
+    """The ancestor `S` of `old` lying `count` first-parent commits below it when `first..S` is a non-empty prefix
+    already absorbed into `second` (`git merge-tree --write-tree --no-messages second S == second^{tree}`), so
+    `S..old` is the remaining PR history above a dependency (or already-landed commits) absorbed into the base
+    (#3614). `_clean_range_diff` still rejects any merge commit inside `S..old` or `second..head`."""
+    cur = old
+    for _ in range(count):
+        parents = git("rev-list", "--parents", "-n", "1", cur).split()[1:]
+        if not parents:
+            return None
+        cur = parents[0]
+    # `first` must be the unique merge-base of `second` and `cur` (which implies `first` is an ancestor of both)
+    # so merge-tree compares `first..cur` directly against `first..second` with no unmerged ancestry on either side
+    if git("merge-base", "--all", second, cur).split() != [first]:
+        return None
+    tree_first = git("rev-parse", f"{first}^{{tree}}").strip()
+    tree_cur = git("rev-parse", f"{cur}^{{tree}}").strip()
+    tree_second = git("rev-parse", f"{second}^{{tree}}").strip()
+    if tree_cur == tree_first:
+        return None
+    clean = subprocess.run(
+        ["git", "merge-tree", "--write-tree", "--no-messages", second, cur],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if clean.returncode or clean.stdout.split()[:1] != [tree_second]:
+        return None
+    return cur
+
+
 def catch_up(pull: dict[str, Any], old: str) -> str | None:
     """What shows, mechanically, that the PR's head only takes the base in since `old` (an earlier head), with no hand
     edit, or None: the proof's words, which carried() and whose() print. Either (a rebase) `git range-diff` of
     `merge-base(old, tip)..old` against `merge-base(head, tip)..head` marks every commit `=` with none added or dropped
-    and neither range holds a merge commit, which range-diff does not show (#1497),
+    and neither range holds a merge commit, which range-diff does not show (#1497) — or, for a stacked PR whose
+    dependency landed into the base, the same clean `range-diff` above that landed stack base once `merge-tree` proves
+    every change in `first..stack_base` is already absorbed into `merge-base(head, tip)` (#3614),
     or (a merge of the base) every commit since `old` is a merge of the base (base_merges) and `git show --remerge-diff`
     of each is empty, so no conflict was resolved by hand. A verdict (carried) and a go (carried_go) on `old` carry to
     the head by this one test, which nobody asserts. Fail-closed: a git error, or a commit origin lacks, is None (#1314)."""
@@ -4408,26 +5196,18 @@ def catch_up(pull: dict[str, Any], old: str) -> str | None:
                 return f"every commit since is a merge of {base} whose `git show --remerge-diff` is empty: no conflict was resolved by hand"
             return None
         first, second = (git("merge-base", commit, tip).strip() for commit in (old, head))
-        # range-diff leaves merge commits out, so a merge whose tree adds an edit would still show every commit `=`
-        if any(
-            git("rev-list", "--merges", span).strip()
-            for span in (f"{first}..{old}", f"{second}..{head}")
+        if _clean_range_diff(f"{first}..{old}", f"{second}..{head}"):
+            return f"`git range-diff` against {base} shows every commit unchanged: a rebase with no added or dropped commit"
+        new_count = len(git("rev-list", f"{second}..{head}").split())
+        if (stack := _stack_base(old, first, second, new_count)) and _clean_range_diff(
+            f"{stack}..{old}", f"{second}..{head}"
         ):
-            return None
-        shown = git("range-diff", "--no-color", f"{first}..{old}", f"{second}..{head}").splitlines()
+            return (
+                f"`git range-diff` against {base} (above absorbed commit {stack[:7]}) shows every commit unchanged: "
+                "a rebase with no added or dropped commit"
+            )
     except (subprocess.CalledProcessError, OSError):
         return None
-    # one line per commit pair (`1:  abc1234 = 1:  def5678 subject`, padded with a leading space once a side has 10+
-    # commits), a changed one followed by its 4-space-indented diff; any other line is not understood: not clean
-    pair = re.compile(r"^\s*(?:\d+|-):\s+\S+\s+([=!<>])\s+(?:\d+|-):")
-    marks: list[str] = []
-    for line in shown:
-        if found := pair.match(line):
-            marks.append(found[1])
-        elif line.strip() and not line.startswith("    "):
-            return None
-    if marks and set(marks) == {"="}:
-        return f"`git range-diff` against {base} shows every commit unchanged: a rebase with no added or dropped commit"
     return None
 
 
@@ -5761,7 +6541,8 @@ class MachineFault(Refused):
 
 
 class Gone(Refused):
-    """A policy names a setting the pack no longer has: no fallback reads past it."""
+    """A strict read of a policy (`check setup`'s of the working tree) names a setting the pack no longer has; every
+    other read drops it with an `ignored:` line (settings)."""
 
 
 class Drifted(Refused):
@@ -6010,16 +6791,7 @@ def policy_ref(root: Path) -> str | None:
             ["git", "-C", str(root), *args], capture_output=True, text=True, check=False
         )
 
-    # origin/HEAD as the clone recorded it, else as origin says now
-    name = run("symbolic-ref", "-q", "--short", f"refs/remotes/{forge(root)}/HEAD").stdout.strip()
-    name = name.removeprefix(f"{forge(root)}/") or "".join(
-        re.findall(
-            r"^ref: refs/heads/(\S+)\tHEAD$",
-            run("ls-remote", "--symref", forge(root), "HEAD").stdout,
-            re.MULTILINE,
-        )[:1]
-    )
-    if not name:
+    if not (name := default_base(str(root))):
         raise Refused(
             f"{root} has no working tree and origin names no default branch, so there is no policy to read:"
             " run where the files are checked out"
@@ -6167,26 +6939,10 @@ def policy_base(root: str, base: str | None = None) -> tuple[str, str] | None:
     return (f"{forge(root)}/{base}", tip) if tip else None
 
 
-@functools.cache
 def default_base(root: str) -> str | None:
-    """The default branch of the checkout at `root`, as base_branch finds it (origin/HEAD, else what `origin` says its
-    HEAD is), None when neither answers. Once per run, since project() is read many times and asking origin is a
-    network call."""
-
-    def ask(*args: str) -> str:
-        done = subprocess.run(
-            ["git", "-C", root, *args], capture_output=True, text=True, check=False
-        )
-        return done.stdout.strip() if done.returncode == 0 else ""
-
-    if base := ask("symbolic-ref", "--short", f"refs/remotes/{forge(root)}/HEAD").removeprefix(
-        f"{forge(root)}/"
-    ):
-        return base
-    for line in ask("ls-remote", "--symref", forge(root), "HEAD").splitlines():
-        if line.startswith("ref: refs/heads/"):
-            return line.split("\t")[0].removeprefix("ref: refs/heads/")
-    return None
+    """The default branch of the checkout at `root`, as its forge's remote names it now, else as the clone recorded it
+    (loop_events.default_branch, which asks once per run); None when neither answers."""
+    return loop_events.default_branch(root, forge(root))
 
 
 @functools.cache
@@ -6288,7 +7044,7 @@ def adopting(issues: list[dict[str, Any]], loop: str | None, record: bool) -> li
             if holder is None or name not in names(issue):
                 continue
             value = texted(holder)
-            if current(issue, point, point, versions(holder), "owner"):
+            if current(issue, point, point, versions(holder, point), "owner"):
                 continue  # the record already stands
             added = [
                 event
@@ -6623,8 +7379,11 @@ AUTO_MERGE_OFF = (
 
 def setup() -> int:
     """`check setup`, the gate a consumer runs on a pack upgrade: reads the policy as the loop steps do
-    (project(): refused when it is the bullet form or off its schema), then the repo's own invocations
-    (setup_problems). Exit 0 when every loop step would start, else 1 with one line per problem."""
+    (project(): refused when it is the bullet form or off its schema; a removed key there is only an `ignored:` line),
+    then the working tree's own policy strictly, refusing a removed key or value there, since that is the copy a pack
+    bump edits and CI lints, whatever the base still sets (#3428), then the repo's own invocations (setup_problems).
+    Exit 0 when every loop step would start and the tree's policy sets nothing removed, else 1 with one line per
+    problem."""
     root = toplevel()
     problems: list[str] = []
     policy_lines: list[str] = []
@@ -6633,6 +7392,10 @@ def setup() -> int:
     except Refused as refusal:
         problems.append(str(refusal))
         policy_lines.append(str(refusal))
+    # a tree only off its schema adds nothing, since the steps read the base's
+    for refusal in tree_removals(root):
+        problems.append(refusal)
+        policy_lines.append(refusal)
     others = setup_problems(root)
     problems += others
     try:
@@ -6719,10 +7482,10 @@ def full_check_line() -> None:
     project running the full check at every gate sees why; nothing with the opt-out `Gate: full`, which chose it."""
     with contextlib.suppress(Refused, OSError, subprocess.CalledProcessError):
         text = loop_md()
-        if not AFFECTED.search(text) and not FULL_GATE.search(text):
+        if loop_setting(text, "affected_tests") is None and loop_setting(text, "gate") is None:
             print(
                 "loop.md has no `Affected tests:` line, so every gate runs the full check: name the project's"
-                " selector there (SKILL.md, Adopting the loop)",
+                " selector there (engineering-loop's references/adopting.md, Adopting the loop)",
                 file=sys.stderr,
             )
 
@@ -6750,6 +7513,9 @@ def checked(point: str, pull: dict[str, Any]) -> int:
             else f"PR #{pull['number']}: its body holds the evidence proof"
         )
         return 1 if found else 0
+    if point == "merge" and (early := early_gaps(pull, loop)):
+        print("\n".join(early))  # land refuses it on the same rule (proof_gaps, #3014)
+        return 1
     if point == "merge" and (why := outside(pull, loop)):
         # land refuses this PR on the same rule (proof_gaps), so the check never exits 0 (#2576); a risk rule holds it
         # until a person's `approved:merge` (1), else it exits OUTSIDE, which a team's status maps to success (#3218)
@@ -6762,6 +7528,8 @@ def checked(point: str, pull: dict[str, Any]) -> int:
     found, issues = gated(point, pull, tracker, loop)
     if point == "merge":
         found += session_gap(pull)
+        if not found:  # land's last gaps, read once every proof holds (proof_gaps, #3014)
+            found += late_gaps(pull, loop)
     if point == "build":
         found += held_claims(
             issues, loop
@@ -6790,7 +7558,7 @@ def checked(point: str, pull: dict[str, Any]) -> int:
     red: list[str] = []
     if point == "merge":
         said, red = red_base(pull["baseRefName"], loop)
-        advice += said
+        advice += said + gate_step_records(pull, loop)
     for line in (
         missing_holds(holds(pull, issues, loop)) + found + waiting + after + used + advice + red
     ):
@@ -6798,12 +7566,36 @@ def checked(point: str, pull: dict[str, Any]) -> int:
     return 1 if found or red else WAITING if waiting else 0
 
 
+def gate_step_records(pull: dict[str, Any], loop: str | None) -> list[str]:
+    """`check merge`'s advice for a policy with `gate_steps` (#3745): one line per step `land`'s record check
+    (head_recorded) will need on the PR's head, saying whether origin holds its pass, holds a skip record its
+    `select` wrote (not selected), or holds neither, read by gate_record, the same read `land` makes, so the two never
+    disagree and a PR learns which record is missing before `land` refuses it. No `gate_steps`: nothing."""
+    if not settings(loop).get("gate_steps"):
+        return []
+    said = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(said):
+            gate_record(pull["headRefOid"], [])
+    except Exception as exc:  # noqa: BLE001
+        return [f"PR #{pull['number']}: land's gate step records could not be read: {exc}"]
+    return [
+        f"PR #{pull['number']}: land's gate steps: {line}"
+        for line in said.getvalue().splitlines()
+        if line
+    ]
+
+
 def unopened() -> dict[str, Any]:
     """The PR `check build` judges an issue's spec beside before it exists: no labels, and the files the branch has
     changed since it left origin's default branch, as a PR's would be at `check build`; when git can't tell, more files
     than it lists (paths() None), so a `paths` risk rule holds rather than reading as unmatched."""
     try:
-        base = git("rev-parse", "--abbrev-ref", f"{forge()}/HEAD").strip()
+        if not (name := loop_events.default_branch(None, forge(), git)):
+            raise subprocess.CalledProcessError(
+                1, ["git", "ls-remote", "--symref", forge(), "HEAD"]
+            )
+        base = f"{forge()}/{name}"
         # NUL-separated, since git quotes a non-ASCII name and a name may hold spaces
         # --no-renames: a moved file lists its old name too, since moving it out of a ruled path changes it
         found = git("diff", "--name-only", "--no-renames", "-z", f"{base}...HEAD").split("\0")[:-1]
@@ -6983,6 +7775,7 @@ def land_ended(pull: dict[str, Any]) -> None:
         return
     landed_ok.add(branch)
     land_event(pull, "ok")
+    setup_env_check(pull)
     try:
         script = Path(loop_events.__file__).resolve()
         common = git("rev-parse", "--path-format=absolute", "--git-common-dir").strip()
@@ -7009,6 +7802,86 @@ def land_ended(pull: dict[str, Any]) -> None:
     except Exception as exc:  # noqa: BLE001 -- the PR has landed: the refs stay until a `clear` of the branch is run
         print(
             f"PR #{pull.get('number')}: land event refs not cleared: {stderr_of(exc)}",
+            file=sys.stderr,
+        )
+
+
+# loop.md's one line naming the cloud environment's setup script, when it is not one of SETUP_SCRIPTS
+CLOUD_SETUP = re.compile(r"^Cloud setup script:[ \t]*(.+?)[ \t]*$", re.MULTILINE)
+SETUP_SCRIPTS = (".claude/claude-cloud-setup.sh", ".claude/cloud-setup.sh")
+
+
+def active_setup_script(base_ref: str) -> str:
+    """The setup script the environment runs: loop.md's `Cloud setup script:` line, else the first of SETUP_SCRIPTS
+    that `base_ref` has (the first when it has none), the choice cloud_verifier.py env-sync makes too."""
+    found = CLOUD_SETUP.search(loop_md())
+    if found:
+        return found[1].strip("`")
+    for path in SETUP_SCRIPTS:
+        if (
+            subprocess.run(
+                ["git", "cat-file", "-e", f"{base_ref}:{path}"], capture_output=True, check=False
+            ).returncode
+            == 0
+        ):
+            return path
+    return SETUP_SCRIPTS[0]
+
+
+def setup_env_check(pull: dict[str, Any]) -> None:
+    """After a landing whose diff touches the cloud environment's setup script, run the engineering-loop's
+    `cloud_verifier.py env-sync` against the base the PR merged into, freshly fetched, and print what it says, the
+    stale line and its apply command included. The script is the active one only (active_setup_script), a diff the
+    forge could not list in full counts as touching it, and a diff that leaves it alone makes no environment call.
+    Never fatal: the merge has happened, and the environment keeps its own copy of the script until someone applies
+    the new one (#989)."""
+    try:
+        base = pull.get("baseRefName") or default_branch()
+        fetch = subprocess.run(
+            ["git", "fetch", "-q", forge(), f"+refs/heads/{base}:refs/remotes/{forge()}/{base}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        ref = f"{forge()}/{base}"
+        script = active_setup_script(ref)
+        files = pull.get("files") or {}
+        listed = {each["path"] for each in files.get("nodes") or []}
+        if script not in listed and (files.get("totalCount") or 0) <= len(listed):
+            return
+        if fetch.returncode:
+            print(
+                f"PR #{pull['number']} changed {script}: {base} could not be fetched, so the environment's copy was not checked"
+            )
+            return
+        folder = installed_scripts("engineering-loop")
+        if folder is None or not (folder / "cloud_verifier.py").is_file():
+            print(
+                f"PR #{pull['number']} changed {script}: the engineering-loop skill is not installed, so the environment's copy was not checked"
+            )
+            return
+        done = subprocess.run(
+            [
+                sys.executable,
+                str(folder / "cloud_verifier.py"),
+                "env-sync",
+                "--script",
+                script,
+                "--base",
+                ref,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+        said = " ".join((done.stdout or done.stderr).split())
+        print(
+            f"PR #{pull['number']} changed {script}: {said or f'env-sync exited {done.returncode}'}"
+        )
+    except Exception as exc:  # noqa: BLE001 -- the PR has landed: a failed check only says so
+        print(
+            f"PR #{pull.get('number')}: setup-script check failed: {stderr_of(exc)}",
             file=sys.stderr,
         )
 
@@ -7079,7 +7952,8 @@ def land_wait() -> int:
 def timeouts(loop: str | None) -> dict[str, int]:
     """The policy's `timeouts` in seconds, each key's default (TIMEOUTS, today's values) where it sets none: `test`,
     one test's limit, which a project maps onto its runner's own per-test option in its `Affected tests:` command, and
-    `run`, one selection run's, the queue's check included."""
+    `run`, one selection run's, the queue's check included. `file_budget` and `test_budget`, the time one test file and
+    one test may take in the nightly's durations (`durations --check`), are there only when the policy sets them."""
     given = {**TIMEOUTS, **settings(loop).get("timeouts", {})}
     return {key: int(span(text).total_seconds()) for key, text in given.items()}  # type: ignore[union-attr]
 
@@ -7150,6 +8024,18 @@ def tree_policy(root: Path) -> str | None:
     return chosen(*found)
 
 
+def tree_removals(root: Path) -> list[str]:
+    """Every removed key, section and value the working tree's policy sets (removals), from the file chosen() would
+    read (gatekeeper.md, else loop.md), whatever else is off its schema there; none where it has no block to read."""
+    loop, policy = (
+        read(root / path) if (root / path).exists() else None for path in (LOOP, POLICY)
+    )
+    try:
+        return removals(Policy(policy) if policy is not None else loop)
+    except Refused:
+        return []  # no block, or no YAML: the loop steps read the base's, whose refusal setup lists
+
+
 WORKFLOWS = Path(".github/workflows")
 # a job's `timeout-minutes` that follows `timeouts.run`, marked so the check knows which job is the selection's (#2445)
 JOB_MINUTES = re.compile(
@@ -7157,8 +8043,6 @@ JOB_MINUTES = re.compile(
 )
 # the workflow that is the project's nightly: one comment line says so, and its push paths must be `select.build_inputs`
 NIGHTLY_MARK = re.compile(r"^#[ \t]*timeouts:[ \t]*nightly\b", re.MULTILINE)
-# loop.md's line naming the variable a project's affected-tests wall-clock limit is set in, in seconds
-WALL_CLOCK = re.compile(r"^Wall-clock variable:[ \t]*`?([A-Za-z_]\w*)", re.MULTILINE)
 
 
 def push_paths(text: str) -> list[str]:
@@ -7191,9 +8075,9 @@ def limit_drift(root: Path, loop: str | None) -> list[str]:
     budget, minutes = timeouts(loop)["run"], job_minutes(loop)
     flows = sorted((root / WORKFLOWS).glob("*.y*ml")) if (root / WORKFLOWS).is_dir() else []
     loop_file = root / LOOP
-    named = WALL_CLOCK.search(read(loop_file)) if loop_file.exists() else None
+    named = loop_setting(read(loop_file), "wall_clock_variable") if loop_file.exists() else None
     select = settings(loop).get("select", {})
-    setting = re.compile(rf"\b{named[1]}\b[\"']?[ \t]*[:=][ \t]*[\"']?(\d+)") if named else None
+    setting = re.compile(rf"\b{named}\b[\"']?[ \t]*[:=][ \t]*[\"']?(\d+)") if named else None
     files = [(f"{WORKFLOWS}/{flow.name}", read(flow)) for flow in flows]
     if setting and (root / "mise.toml").exists():
         files.append(("mise.toml", read(root / "mise.toml")))
@@ -7205,7 +8089,7 @@ def limit_drift(root: Path, loop: str | None) -> list[str]:
         ]
         if setting and (limit := setting.search(text)) and int(limit[1]) != budget:
             out.append(
-                f"{where}: `{named[1]}` is {limit[1]} seconds but `timeouts.run` makes it {budget}"  # type: ignore[index]
+                f"{where}: `{named}` is {limit[1]} seconds but `timeouts.run` makes it {budget}"  # type: ignore[index]
             )
         if (
             NIGHTLY_MARK.search(text)
@@ -7256,6 +8140,9 @@ def timeouts_verb(render: bool, check_only: bool, as_json: bool) -> int:
     print(
         f"timeouts.run: {said_span(limits['run'])} (one selection run, the queue's check included)"
     )
+    for key in ("file_budget", "test_budget"):
+        if key in limits:
+            print(f"timeouts.{key}: {said_span(limits[key])} (`durations --check`)")
     print(f"queue checks_timeout: {derived['checks_timeout']}")
     print(f"job timeout-minutes: {derived['job_timeout_minutes']}")
     overridden = "wait" in settings(loop).get("land", {})
@@ -7289,7 +8176,7 @@ def wait_loop(pr: int | Sequence[int] | None, only: bool) -> int:
         atexit.register(reap, earlier)
     said, spoke, heard = "", 0.0, ""
     # rounds in a row whose state did not change: the poll backs off with each (poll_seconds)
-    quiet = 0
+    quiet, rounds = 0, 0
     github.wait_until = deadline  # a GitHub rate limit waits, inside the ceiling
     missed = 0  # network failures in a row, of landing() and of the lock poll
     while True:
@@ -7321,7 +8208,9 @@ def wait_loop(pr: int | Sequence[int] | None, only: bool) -> int:
             # a background command's log: each state once, not every 30 seconds, a held lock's age being no new
             # state; again every SLOT_SAY_SECONDS, so wait-for's stall check never reads a long wait as a hang
             state = re.sub(r"\d+ minutes? ago", "", out.getvalue())
+            fresh = rounds == 0 or state != said
             quiet = quiet + 1 if state == said else 0
+            rounds += 1
             if state != said or time.monotonic() - spoke >= SLOT_SAY_SECONDS:
                 print(out.getvalue(), end="", flush=True)
                 spoke = time.monotonic()
@@ -7358,7 +8247,7 @@ def wait_loop(pr: int | Sequence[int] | None, only: bool) -> int:
         # land is never asked of GitHub; a CI state that moved runs the round again after `nap`, and nothing moving
         # runs it again only after FULL. A land that names no PR
         # and holds no lock has nothing to probe, so its round runs again after `nap`
-        probe, asleep, beaten = Probe(), 0.0, 0.0
+        probe, asleep, beaten = Probe(fresh=fresh), 0.0, 0.0
         while time.monotonic() + POLL <= deadline:
             time.sleep(POLL)
             github.read_afresh()  # the next read is GitHub's, not this run's memory (#2016)
@@ -7411,7 +8300,7 @@ class Probe:
     starts from what the round read (the base's tip and each head as the PRs gave them, each head's checks read at
     once), so a move between the round and the first poll is still a move."""
 
-    def __init__(self) -> None:
+    def __init__(self, fresh: bool = True) -> None:
         self.lock = held_tip
         self.since = time.monotonic()  # when the held lock last moved
         self.base, self.required = watched["base"], set(watched["required"])
@@ -7431,12 +8320,20 @@ class Probe:
         self.watched_at = time.monotonic()
         self.idle = not self.lock and not self.heads
         self.stirred = False
+        self.ready = False
         if not self.lock and not self.queued:
             for head in filter(None, self.heads.values()):
                 try:
                     self.checks[head] = ci_state(head, self.required)
                 except subprocess.CalledProcessError:
                     pass  # the first poll reads it
+            self.ready = fresh and not self.deferred and self._all_green()
+
+    def _all_green(self) -> bool:
+        heads = [head for head in self.heads.values() if head]
+        return bool(heads) and all(
+            head in self.checks and ci_green(self.checks[head]) for head in heads
+        )
 
     def beat(self) -> None:
         """This land's place in the waiting order and each named PR's `waiting` event, as a round writes them, so a
@@ -7456,19 +8353,26 @@ class Probe:
     def moved(self) -> bool:
         """Whether landing() should run again now: the held lock moved past a heartbeat, or has not moved for STALE
         seconds; a PR a merge queue holds merged, closed, left the queue or was pushed to (queue_moved); for a wait on
-        CI, never: it sets `stirred` instead, which runs the round after its poll."""
+        CI, only when every watched head's required checks were already green when the wait began and stayed green on
+        the first poll (so a readied PR whose checks already passed does not wait for a change that never comes);
+        otherwise it sets `stirred`, which runs the round after its poll."""
         if self.lock:
             return self.lock_moved()
         if self.queued:
             return self.queue_moved()
-        self.stirred = self.ci_moved()
-        return False
+        if self.ci_moved():
+            if self.ready and self._all_green():
+                return True
+            self.stirred = True
+            return False
+        return self.ready
 
     def queue_moved(self) -> bool:
         """At most once per QUEUE_WATCH seconds, one queue_watch read of the PRs a merge queue holds (#2101): True once
-        one is no longer open (merged, closed), is no longer in GitHub's queue, carries Mergify's DEQUEUED or lost
-        QUEUED, or has a head other than the round's (a push, which takes it out of either queue). A red check takes a
-        PR out of the queue, so it is seen as a removal; the round then reads what happened."""
+        one is no longer open (merged, closed), carries Mergify's DEQUEUED or lost QUEUED, or has a head other than the
+        round's (a push, which takes it out of the queue). Only Mergify's queue is waited on: land never loops on
+        GitHub's (#1287). A red check takes a PR out of the queue, so it is seen as a removal; the round then reads
+        what happened."""
         if time.monotonic() - self.watched_at < QUEUE_WATCH:
             return False
         self.watched_at = time.monotonic()
@@ -7476,8 +8380,6 @@ class Probe:
         for number, which in self.queued.items():
             now, head = found[number], self.heads.get(f"refs/pull/{number}/head")
             if now["state"] != "OPEN" or (head and now["headRefOid"] != head):
-                return True
-            if which == GITHUB and not now["isInMergeQueue"]:
                 return True
             if which == MERGIFY and (DEQUEUED in now["labels"] or QUEUED not in now["labels"]):
                 return True
@@ -7522,7 +8424,12 @@ class Probe:
             if not now:
                 continue
             state = ci_state(now, self.required)
-            if self.checks.setdefault(now, state) != state:
+            prev = self.checks.get(now)
+            self.checks[now] = state
+            if prev is None:
+                if not self.deferred and ci_green(state):
+                    return True
+            elif prev != state:
                 return True
         return False
 
@@ -7541,6 +8448,11 @@ def lock_free(ref: str, tip: str) -> bool:
     name = ref.removeprefix("refs/heads/")
     git("fetch", "-q", forge(), f"+{ref}:refs/remotes/{forge()}/{name}")
     return git("log", "-1", "--format=%s", tip).strip().startswith(FREE)
+
+
+def ci_green(state: tuple[tuple[str, str], ...]) -> bool:
+    """Whether every check in a ci_state() snapshot is green (not missing, pending, red, or a draft's skip)."""
+    return bool(state) and all(status.upper() in {"SUCCESS", "NEUTRAL"} for _, status in state)
 
 
 def ci_state(head: str, required: set[str]) -> tuple[tuple[str, str], ...]:
@@ -7740,10 +8652,19 @@ def landing_run(pr: int | Sequence[int] | None, only: bool = False) -> tuple[int
         rules = required_checks(base)
         watched["required"] = (set(rules) - OWN) | listed_checks(loop)
         # Mergify, like GitHub's queue, merges and signs each PR itself, so a cloud land needs no key for it
-        with placed(loop, held_by(loop, rules) != "land"):
+        with placed(loop, held_by(loop, rules) != "land"), printing() as printed:
             code, again = landing_here(
                 named, base, worst, tracker, loop, only, not fetch.returncode, rules
             )
+        if code == 1 and not printed[0]:
+            # every refusal says why; an exit 1 that printed nothing names what each named PR's outcome recorded (#3014)
+            for pull in named:
+                seen = OUTCOMES.get(pull["number"], {})
+                print(
+                    f"PR #{pull['number']}: land refused it ({seen.get('state', 'refused')}"
+                    f"{': ' + seen['cause'] if seen.get('cause') else ''}) and no step printed why: run"
+                    f" `check merge {pull['number']}` for the gaps it finds"
+                )
         if (
             waiting and again
         ):  # the beat of a wait that goes on: each poll rewrites it, but never an end of this round
@@ -7751,6 +8672,32 @@ def landing_run(pr: int | Sequence[int] | None, only: bool = False) -> tuple[int
                 if pull["headRefName"] not in ended:
                     land_event(pull, "waiting")
         return code, again
+
+
+class Counting:
+    """A stdout that counts what is written to it and passes everything on to the stream it stands in for."""
+
+    def __init__(self, stream: Any, printed: list[int]) -> None:
+        self.stream, self.printed = stream, printed
+
+    def write(self, text: str) -> int:
+        self.printed[0] += len(text.strip())
+        return self.stream.write(text)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.stream, name)
+
+
+@contextlib.contextmanager
+def printing() -> Iterator[list[int]]:
+    """How many non-blank characters the block prints to stdout, in a one-item list read after it."""
+    printed = [0]
+    stream = sys.stdout
+    sys.stdout = Counting(stream, printed)  # type: ignore[assignment]
+    try:
+        yield printed
+    finally:
+        sys.stdout = stream
 
 
 def land_base(
@@ -7988,7 +8935,8 @@ def judge_with_base(base: str, fetch: bool = False, rules: bool = True) -> None:
     if differ := base_drift(base, rules):
         raise Drifted(
             f"{', '.join(differ)} differ{'s' * (len(differ) == 1)} from {forge()}/{base}'s: a PR's own copy would judge it;"
-            f" run from the base's code (a checkout of {forge()}/{base})",
+            f" run from a clean checkout of {forge()}/{base}, not the PR's own:"
+            f" `git fetch -q {forge()} && git checkout -q --detach {forge()}/{base}`",
             base,
         )
 
@@ -8373,31 +9321,46 @@ def proof_gaps(
 ) -> tuple[list[str], Any]:
     """What keeps the PR from landing before CI is asked about, as lines to print (none: it holds every proof, and a
     draft may be marked ready, since ready starts CI), with the issues its spec links."""
-    where, local = f"PR #{pull['number']}", signed(loop)
-    try:
-        merge_method(pull, loop)
-    except Refused as exc:
-        return [str(exc)], None
-    if pull["isCrossRepository"]:
-        return [
-            f"{where} comes from another repository: land merges only branches of this one"
-        ], None
+    if early := early_gaps(pull, loop):
+        return early, None
     if why := outside(pull, loop):
         # land is the loop's merge: a PR no verifier saw merges its author's way
         return [why], None
     found, issues = gated("merge", pull, tracker, loop)
+    found += session_gap(pull)  # check merge reads it too (#3014)
     if found:
         return missing_holds(holds(pull, issues, loop)) + found, issues
+    return late_gaps(pull, loop), issues
+
+
+def early_gaps(pull: dict[str, Any], loop: str | None) -> list[str]:
+    """The merge gaps read before any proof: a merge method the policy refuses, a PR from another repository. Shared by
+    proof_gaps (land) and check merge, so the two agree on a head (#3014)."""
+    try:
+        merge_method(pull, loop)
+    except Refused as exc:
+        return [str(exc)]
+    if pull["isCrossRepository"]:
+        return [
+            f"PR #{pull['number']} comes from another repository: land merges only branches of this one"
+        ]
+    return []
+
+
+def late_gaps(pull: dict[str, Any], loop: str | None) -> list[str]:
+    """The merge gaps read once every proof holds: the head's `head_proof` status, a squash that can be signed. Shared
+    by proof_gaps (land) and check merge (#3014)."""
+    where, local = f"PR #{pull['number']}", signed(loop)
     if (proof := head_proof(loop)) and not proved(pull["headRefOid"], proof["status"]):
         names = f", with the tier set in {', '.join(proof['env'])}" if proof["env"] else ""
         gone = (
             f"{where}: its head {pull['headRefOid']} has no green `{proof['status']}` status for its tree (loop.md"
             f" `head_proof`): run `approvals.py local-ci --record --head-proof` on a clean checkout of it{names}"
         )
-        return [gone], issues
+        return [gone]
     if local and (why := unsignable(pull, *local)):
-        return [why], issues
-    return [], issues
+        return [why]
+    return []
 
 
 def mark_ready(pull: dict[str, Any], required: set[str]) -> tuple[int, bool] | None:
@@ -8741,7 +9704,12 @@ def outcome(
     over 0; with none 1 when one `failed`, else 3 while a wait would clear one of `exits`, else 0."""
     for pull in named:
         if pull["number"] not in exits and pull["number"] not in OUTCOMES:
-            mark(pull, "refused", "github")  # left out of the batch by a refusal that said why
+            mark(pull, "refused", "github")
+            # every refusal says why; one that reached here without a line must not leave land exiting 1 in silence (#3014)
+            print(
+                f"PR #{pull['number']}: left out of this land, and no step said why: run `check merge {pull['number']}`"
+                " for the gaps it finds"
+            )
     if named:
         found = [exits.get(pull["number"], (1, False)) for pull in named]
         code = max((c for c, _ in found), key=lambda c: {1: 2, WAITING: 1}.get(c, 0), default=0)
@@ -9187,7 +10155,7 @@ def pre_land_holds(pull: dict[str, Any], loop: str | None, rest_holds: bool) -> 
     command = command_line(written, "pre_land")[0]
     if rest_holds:
         return [
-            f"{where}: pre_land not run: `{command}` (land runs it once nothing else holds the merge)"
+            f"{where}: pre_land not run: `{command}`; land will still run it once nothing else holds the merge, and may refuse the PR then"
         ]
     if policy_ref(toplevel()) is not None:
         return [
@@ -9264,8 +10232,8 @@ def github_queue(
     """The GitHub merge queue, which `base`'s rules require (merging with `method`): no landing lock, local batch or
     local gate, since GitHub's queue orders the entries, gates each group with its `merge_group` CI run and isolates a
     red one. Every candidate (candidates_of), oldest PR first, goes in pinned to its head (queue_step). A PR in
-    the queue is done (exit 0), and land exits; `--wait` waits on a named one until the queue merges it (exit 0) or
-    takes it out (the round then reads the removal), reading only its queue state each QUEUE_WATCH (#2101). Exit 3
+    the queue is done (exit 0), and land exits, `--wait` or not (#1287): it never loops on the queue, and a later
+    `land <pr>` reads a removal. Exit 3
     stays for a PR GitHub is still working out a conflict of, or a base still running its checks, which a later `land`
     reads again."""
     if signed(loop):
@@ -9280,7 +10248,7 @@ def github_queue(
     numbers, failed = {pull["number"] for pull in named}, set()
     for pull in candidates:
         try:
-            code, queued = queue_step(pull, base, method, loop, required)
+            code, _ = queue_step(pull, base, method, loop, required)
         except Refused:
             mark_base_red(
                 named, base
@@ -9288,12 +10256,9 @@ def github_queue(
             raise
         if code == 1:
             failed.add(pull["number"])
-        if waiting and code == 0 and queued and pull["number"] in numbers:
-            # land --wait waits on until the queue merges it or takes it out (#2101), reading only its queue state
-            watched["queued"][pull["number"]] = GITHUB
-            exits[pull["number"]] = (WAITING, True)
-        elif pull["number"] in numbers or code != WAITING:
-            # what candidates_of waits on (a check, an owner's go) keeps its own wait
+        if pull["number"] in numbers or code != WAITING:
+            # a PR the queue holds is done (exit 0), `--wait` or not: land never loops on the queue (#1287); what
+            # candidates_of waits on (a check, an owner's go) keeps its own wait
             exits[pull["number"]] = (code, False)
     if not named:
         queue_trail(base)
@@ -9594,7 +10559,7 @@ def whole_suite(pull: dict[str, Any]) -> str | None:
     gatekeeper.md's `select.build_inputs_in_queue: full`. Only the project's settings decide, never a path or name
     the pack knows."""
     text = loop_md()
-    if FULL_GATE.search(text):
+    if loop_setting(text, "gate"):
         return "loop.md's `Gate: full`"
     if narrowing(text) is None:
         return "loop.md names no `Affected tests:` selector"
@@ -10123,7 +11088,7 @@ def queue_step(
     pull: dict[str, Any], base: str, method: str, loop: str | None, required: set[str]
 ) -> tuple[int, bool]:
     """One candidate in the GitHub merge queue: the exit it means for a named PR, and with exit 0 whether the queue
-    holds it after the step (a wait goes on from that), with exit 3 whether a wait would clear it. In the queue: left
+    holds it after the step (nothing waits on it: #1287), with exit 3 whether a wait would clear it. In the queue: left
     alone, or,
     stuck (stuck), dequeued and enqueued again. Out of it, by the queue's last removal of its head (queue_removals):
     merged, done (exit 0); a conflict GitHub still reports (or one it reports with no removal), commented once per head and
@@ -10805,16 +11770,53 @@ def archive_workers(number: int) -> None:
     print(f"PR #{number}: finishing its worker sessions in the background, log {log.name}")
 
 
-def approve(point: str, number: int, seen: str | None = None, closing: str | None = None) -> int:
+def approve(
+    point: str,
+    number: int,
+    seen: str | None = None,
+    closing: str | None = None,
+    withdraw: bool = False,
+) -> int:
     """Record an approver's approval of the issue's current spec or plan, on their word (`By: owner` is its wire
-    format): the record, the label, and `needs-owner` removed. Every earlier record of the point is superseded and
-    minimized. With `seen`, the version the approver's label was checked against (adopted), an edit since is refused:
-    the label never covered it. With `closing` (a spec's `--closes`), the record also names the verdict findings
-    this approval closes (`F1 of the pass-2 verdict on <sha>`), which `check merge` reads (closing) in place of a new
-    verifier pass."""
-    if closing and point != "spec":
-        raise Refused("--closes belongs to `approve spec`: a plan closes no verdict finding")
+    format): the record, the label, and `needs-owner` removed. With `withdraw`, post a `Withdrawn: <point>` record
+    that supersedes earlier approvals, remove `approved:<point>`, and restore `needs-owner` (#3639). Every earlier
+    record of the point is superseded and minimized. With `seen`, the version the approver's label was checked against
+    (adopted), an edit since is refused: the label never covered it. With `closing` (a spec's `--closes`), the record
+    also names the verdict findings this approval closes (`F1 of the pass-2 verdict on <sha>`), which `check merge`
+    reads (closing) in place of a new verifier pass."""
+    if closing and (point != "spec" or withdraw):
+        raise Refused(
+            "--closes belongs to `approve spec`: a plan or withdrawal closes no verdict finding"
+        )
     issue = issue_node(number)
+    if withdraw:
+        holder = spec_holder(issue) if point == "spec" else headed(issue, "## Plan")
+        detail = (
+            f"By: owner\n{point.capitalize()}: {texted(holder)}\n"
+            if holder is not None
+            else "By: owner\n"
+        )
+        earlier_all = [
+            note
+            for note in notes(issue)
+            if parsed(note["body"], point) is not None
+            or parsed_withdrawn(note["body"], point) is not None
+        ]
+        comment(
+            number,
+            fold(
+                f"Withdrawn: {point}",
+                f"An approver withdrew the {point} approval.",
+                detail,
+            ),
+        )
+        for note in earlier_all:
+            if not note.get("isMinimized") and note.get("viewerCanMinimize"):
+                minimize(note["id"])
+        label(number, f"approved:{point}", add=False)
+        label(number, NEEDS_OWNER, add=True)
+        print(f"#{number}: the approver's {point} approval is withdrawn")
+        return 0
     holder = spec_holder(issue) if point == "spec" else headed(issue, "## Plan")
     if holder is None:
         raise Refused(f"#{number} has no `## Plan` comment to approve")
@@ -10827,8 +11829,11 @@ def approve(point: str, number: int, seen: str | None = None, closing: str | Non
     earlier = [
         (note, found) for note in notes(issue) if (found := parsed(note["body"], point)) is not None
     ]
+    earlier_withdrawals = [
+        note for note in notes(issue) if parsed_withdrawn(note["body"], point) is not None
+    ]
     if any(
-        found.get("by") == "owner" and found.get(point) not in versions(holder)
+        found.get("by") == "owner" and found.get(point) not in versions(holder, point)
         for _, found in earlier
     ):
         record += CHANGED[point]
@@ -10836,7 +11841,7 @@ def approve(point: str, number: int, seen: str | None = None, closing: str | Non
         number,
         fold(f"Approved: {point}", f"An approver approved the {point}.", f"By: owner\n{record}"),
     )
-    for note, _ in earlier:
+    for note in [*(n for n, _ in earlier), *earlier_withdrawals]:
         if not note.get("isMinimized") and note.get("viewerCanMinimize"):
             minimize(note["id"])
     label(number, f"approved:{point}", add=True)
@@ -11338,6 +12343,7 @@ def gate_plan(
                 "setting": None,
                 "unkeyed": bool({command, loop.get("gate")} & unkeyed),
                 "on_demand": False,
+                "select": None,
             }
         ]
     if loop.get("gate"):
@@ -11360,8 +12366,13 @@ def gate_plan(
                 "setting": written,
                 "unkeyed": bool({step["name"], step["command"], command} & unkeyed),
                 "on_demand": bool(step.get("on_demand")),
+                "select": step.get("select"),
             }
         )
+        if step.get("select"):
+            command_line(
+                step["select"], f"gate_steps.{step['name']}.select"
+            )  # a shell operator is refused here
     if all(step["on_demand"] for step in plan):
         raise Refused(
             f"{source(project()[1])}: every `gate_steps` step sets `on_demand: true`, so the gate would have no step"
@@ -11569,19 +12580,14 @@ def gate_base_variable(text: str | None = None) -> str:
     """The variable loop.md's line `Gate base:` names (of `text`, else the policy's loop.md), else `GATE_BASE`; refused
     when it is no variable name."""
     text = (policy_file(toplevel(), LOOP, POLICY_BASE.get()) or "") if text is None else text
-    named = re.search(r"^Gate base:[ \t]*`?([^\s`]+)", text, re.MULTILINE)
-    variable = named.group(1) if named else "GATE_BASE"
-    if not re.fullmatch(r"[A-Za-z_]\w*", variable):
+    variable = loop_setting(text, "gate_base") or "GATE_BASE"
+    if not VARIABLE.fullmatch(variable):
         raise Refused(f"loop.md's `Gate base:` names {variable!r}, which is no variable name")
     return variable
 
 
-# loop.md's narrowed mode (SKILL.md, Adopting the loop): its `Affected tests:` command is the whole narrowed check, and
+# loop.md's narrowed mode (engineering-loop's references/adopting.md, Adopting the loop): its `Affected tests:` command is the whole narrowed check, and
 # the line `Gate: full` opts the project out, so every gate runs the full check as it does without the selector
-AFFECTED = re.compile(r"^Affected tests:[ \t]*(.+?)[ \t]*$", re.MULTILINE)
-# where the `Affected tests:` command writes its JUnit XML report, which rerun-tests reads to count the tests it ran
-TEST_REPORT = re.compile(r"^Test report:[ \t]*`?(.+?)`?[ \t]*$", re.MULTILINE)
-FULL_GATE = re.compile(r"^Gate:[ \t]*`?full`?[ \t]*$", re.MULTILINE)
 # the end of a narrowed gate's command (narrowed_gate): `(` is a shell operator command_line refuses, and the command it
 # returns is shlex-quoted, so no full gate's command, record or key can ever equal a narrowed one
 NARROWED = " (narrowed)"
@@ -11619,10 +12625,10 @@ def loop_md() -> str:
 def narrowing(text: str | None = None) -> str | None:
     """loop.md's `Affected tests:` command (of `text`, else loop_md), or None: no line, or the opt-out `Gate: full`."""
     text = loop_md() if text is None else text
-    found = AFFECTED.search(text)
-    if found is None or FULL_GATE.search(text):
+    found = loop_setting(text, "affected_tests")
+    if found is None or loop_setting(text, "gate"):
         return None
-    return found.group(1).strip().strip("`")
+    return found
 
 
 @contextlib.contextmanager
@@ -11893,7 +12899,7 @@ def affected_tests(given: str | None = None, record: bool = False, text: str | N
     variable = gate_base_variable(text)
     env = {name: value for name, value in os.environ.items() if name != variable}
     words, sets = [*LOCAL_CI[:-1], "check"], {}
-    if not FULL_GATE.search(text):
+    if not loop_setting(text, "gate"):
         if (base := selection_base(given)) is None:
             print(
                 f"affected-tests: the base {given} is no commit here: it selects against the merge base",
@@ -11929,7 +12935,7 @@ def affected_tests(given: str | None = None, record: bool = False, text: str | N
     # ponytail: the pack sees the selection only where it makes it (the whole suite): a project's `Affected tests:`
     # command picks its tests internally, so no list-only mode yet (#2445's open question) and no estimate for it
     estimate: float | None = None
-    if written is None or FULL_GATE.search(text):
+    if written is None or loop_setting(text, "gate"):
         try:
             shards = shard_count()
         except Refused:
@@ -11937,7 +12943,7 @@ def affected_tests(given: str | None = None, record: bool = False, text: str | N
         estimate, why = read_estimate(root, shards)
         cause = (
             "`Gate: full` selects the whole suite"
-            if FULL_GATE.search(text)
+            if loop_setting(text, "gate")
             else "loop.md names no `Affected tests:` selector, so the whole suite"
         )
     else:
@@ -11971,7 +12977,7 @@ def affected_tests(given: str | None = None, record: bool = False, text: str | N
     if estimate is not None:  # no estimate, nothing to compare, and no file to dirty a checkout
         note_run(root, estimate, time.monotonic() - started, code)
     if spent is SPENT:
-        whole = "`Gate: full`" if FULL_GATE.search(text) else "no `Affected tests:` line"
+        whole = "`Gate: full`" if loop_setting(text, "gate") else "no `Affected tests:` line"
         print(
             over_budget(budget, root, base if written is not None else None, whole), file=sys.stderr
         )
@@ -11988,6 +12994,9 @@ FAIL_FAST_SHARE = (
 )
 DRIFT_SHARE = 0.25  # how far the actual time may be from its estimate before the nightly report flags it (a start)
 DURATION_LINE = re.compile(r"^\s*([\d.]+)s\s+(?:setup|call|teardown)\s+(\S+)", re.MULTILINE)
+# a line of the nightly's own durations log (tools/test_map_plugin.py): the node id is the rest of the line, spaces included
+TEST_LINE = re.compile(r"^\s*([\d.]+)s\s+(?:setup|call|teardown)\s+(.+?)\s*$", re.MULTILINE)
+SLOWEST = 10  # the files and tests `durations --check` lists as the slowest
 
 
 def durations_path(root: Path) -> Path:
@@ -12017,6 +13026,83 @@ def parse_durations(text: str) -> dict[str, float]:
                 continue
             found[file] = found.get(file, 0.0) + float(seconds)
     return {file: round(seconds, 3) for file, seconds in found.items()}
+
+
+def parse_test_durations(text: str) -> dict[str, float]:
+    """Seconds per test node id (its setup, call and teardown together) from `pytest --durations=0` lines or a JUnit XML:
+    `durations --record --tests-out` writes it beside the per-file file, which `durations --check` reads (#1400)."""
+    found: dict[str, float] = {}
+    if text.lstrip().startswith("<"):
+        for case in ET.fromstring(text).iter("testcase"):
+            file = case.get("file") or "/".join((case.get("classname") or "").split(".")) + ".py"
+            node = f"{file}::{case.get('name')}"
+            found[node] = found.get(node, 0.0) + float(case.get("time") or 0)
+    else:
+        for seconds, node in TEST_LINE.findall(text):
+            if node.split("::")[0] and "::" in node:
+                found[node] = found.get(node, 0.0) + float(seconds)
+    return {node: round(seconds, 3) for node, seconds in found.items()}
+
+
+def budget_problems(
+    files: dict[str, float],
+    tests: dict[str, float],
+    file_budget: int | None,
+    test_budget: int | None,
+) -> list[str]:
+    """One line for each test file whose total time is over `file_budget` and each test over `test_budget` (seconds; None:
+    no budget set), naming the file, the test, its time and the budget; the slowest first."""
+    out = []
+    if file_budget is not None:
+        for file, seconds in sorted(files.items(), key=lambda kv: -kv[1]):
+            if seconds > file_budget:
+                out.append(
+                    f"durations: file {file} took {seconds:.1f}s, over its budget of {file_budget}s"
+                    f" (`timeouts.file_budget`)"
+                )
+    if test_budget is not None:
+        for node, seconds in sorted(tests.items(), key=lambda kv: -kv[1]):
+            if seconds > test_budget:
+                out.append(
+                    f"durations: test {node} (file {node.split('::')[0]}) took {seconds:.1f}s, over its budget of"
+                    f" {test_budget}s (`timeouts.test_budget`)"
+                )
+    return out
+
+
+def durations_check(root: Path, files_path: str, tests_path: str | None) -> int:
+    """`durations --check <durations.json> [--tests <durations-tests.json>]`: print the slowest files and tests, then fail
+    (exit 1) with one line for each file or test over the policy's `timeouts.file_budget` or `timeouts.test_budget`."""
+    try:
+        files = {k: float(v) for k, v in json.loads(Path(files_path).read_text()).items()}
+        tests = (
+            {k: float(v) for k, v in json.loads(Path(tests_path).read_text()).items()}
+            if tests_path
+            else {}
+        )
+    except (OSError, ValueError, AttributeError, TypeError) as error:
+        print(f"durations: can't read the durations: {error}", file=sys.stderr)
+        return 1
+    limits = timeouts(tree_policy(root))
+    print(f"durations: the {SLOWEST} slowest of {len(files)} test files:")
+    for file, seconds in sorted(files.items(), key=lambda kv: -kv[1])[:SLOWEST]:
+        print(f"  {seconds:8.1f}s  {file}")
+    if tests:
+        print(f"durations: the {SLOWEST} slowest of {len(tests)} tests:")
+        for node, seconds in sorted(tests.items(), key=lambda kv: -kv[1])[:SLOWEST]:
+            print(f"  {seconds:8.1f}s  {node}")
+    budgets = (limits.get("file_budget"), limits.get("test_budget"))
+    if budgets == (None, None):
+        print(
+            "durations: no `timeouts.file_budget` or `timeouts.test_budget` is set: nothing to check"
+        )
+        return 0
+    found = budget_problems(files, tests, *budgets)
+    if found:
+        print("\n".join(found))
+        return 1
+    print("durations: every file and test is within its budget")
+    return 0
 
 
 def estimate_seconds(
@@ -12094,11 +13180,22 @@ def drift_lines(root: Path, share: float = DRIFT_SHARE) -> list[str]:
     ]
 
 
-def durations_verb(record: str | None, out: str | None, setup: float | None, report: bool) -> int:
+def durations_verb(
+    record: str | None,
+    out: str | None,
+    setup: float | None,
+    report: bool,
+    check: str | None = None,
+    tests: str | None = None,
+    tests_out: str | None = None,
+) -> int:
     """`durations --record <junit.xml | durations.txt> [--out <file>] [--setup <seconds>]` turns one run's JUnit XML or
     `--durations=0` output into the durations file `shards --durations` and `affected-tests` read; `--report` prints a
-    line for each recorded gate run whose time is far from its estimate (the nightly report)."""
+    line for each recorded gate run whose time is far from its estimate (the nightly report). `--tests-out <file>` also
+    writes each test's time (parse_test_durations); `--check <durations.json> [--tests <file>]` is durations_check (#1400)."""
     root = toplevel()
+    if check:
+        return durations_check(root, check, tests)
     if record:
         found = parse_durations(Path(record).read_text())
         if not found:
@@ -12107,6 +13204,10 @@ def durations_verb(record: str | None, out: str | None, setup: float | None, rep
         target = Path(out) if out else durations_path(root)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(json.dumps(found, indent=1, sort_keys=True) + "\n")
+        if tests_out:
+            per_test = parse_test_durations(Path(record).read_text())
+            Path(tests_out).parent.mkdir(parents=True, exist_ok=True)
+            Path(tests_out).write_text(json.dumps(per_test, indent=1, sort_keys=True) + "\n")
         if setup is not None:
             (root / SETUP_FILE).parent.mkdir(parents=True, exist_ok=True)
             (root / SETUP_FILE).write_text(f"{setup}\n")
@@ -12126,8 +13227,6 @@ def run_budget() -> int:
     so, since `affected-tests` ran before it read any policy and a project without the block must keep running it."""
     try:
         return timeouts(project()[1])["run"]
-    except Gone:
-        raise
     except Refused as refusal:
         fallback = timeouts(None)["run"]
         print(
@@ -12605,8 +13704,8 @@ def rerun(red: str, base: str | None, text: str, red_ran: bool) -> int | None:
     that is red again, as any red rerun is."""
     if base is None:
         return did_not_run("no base to select against")
-    found = TEST_REPORT.search(text)
-    report = toplevel() / found.group(1) if found else None
+    found = loop_setting(text, "test_report")
+    report = toplevel() / found if found else None
     if report:
         report.unlink(missing_ok=True)
     try:
@@ -12649,7 +13748,7 @@ def rerun_tests(path: str, red: str, given: str | None) -> int:
         raise Refused(f"rerun-tests: no commit {red} here: fetch the red run's head") from None
     base = selection_base(given)
     text = (shown_at(toplevel(), red, LOOP) or b"").decode()
-    if narrowing(text) is None and not FULL_GATE.search(text):
+    if narrowing(text) is None and not loop_setting(text, "gate"):
         did_not_run(f"{red}'s loop.md names no `Affected tests:` selector")
         return DID_NOT_RUN
     fixed, candidates = rerun_plan(failed, fix_since(red, base))
@@ -12780,19 +13879,23 @@ def gate_env(step: dict[str, Any]) -> dict[str, str]:
     them from this process's (gate): a caller's base never narrows a plain pass."""
     # the tier's names too (tier): a shell's own `GATE_INCUBATING` would run a reduced gate whose pass is keyed as a full one
     cleared = set(local_ci_env()) | {"GATE_BASE", *INCUBATING_ENV}
+    text = ""
     with contextlib.suppress(Refused, OSError):  # the working tree's loop.md, read with no git call
         held = toplevel() / LOOP
-        named = (
-            re.search(r"^Gate base:[ \t]*`?([A-Za-z_]\w*)\b", held.read_text(), re.MULTILINE)
-            if held.exists()
-            else None
-        )
-        cleared |= {named.group(1)} if named else set()
+        text = held.read_text() if held.exists() else ""
+    # a block the loader refuses is not swallowed, which would leave a foreign base set: the gate stops on it
+    named = loop_block(text).get("gate_base")
+    if (
+        named is None
+    ):  # the old line, read as it always was: the name, without the punctuation after it
+        line = re.search(r"^Gate base:[ \t]*`?([A-Za-z_]\w*)\b", text, re.MULTILINE)
+        named = line.group(1) if line else None
+    cleared |= {named} if named else set()
     return {name: value for name, value in os.environ.items() if name not in cleared} | step["sets"]
 
 
-# the variable naming the host gate slot a run holds, so a gate wrapper under it takes no lock of its own (SKILL.md, One
-# heavy gate per host slot; mutate.py sets it the same way)
+# the variable naming the host gate slot a run holds, so a gate wrapper under it takes no lock of its own (engineering-loop's
+# references/long-runs.md, One heavy gate per host slot; mutate.py sets it the same way)
 SLOT_HELD = "LOOP_GATE_SLOT_HELD"
 
 
@@ -12802,12 +13905,8 @@ def slot_file(name: str) -> str:
     return os.path.join(cache, "engineering-loop", name)
 
 
-# loop.md's line stating what one heavy gate run costs, measured on the project's heaviest gate (SKILL.md, One heavy
+# loop.md's line stating what one heavy gate run costs, measured on the project's heaviest gate (engineering-loop's references/long-runs.md, One heavy
 # gate per host slot): `Gate cost: <cores> cores, <GB> GB`, optionally `, reserve <GB> GB`
-GATE_COST = re.compile(
-    r"^Gate cost:[ \t]*`?(?P<cores>\d+(?:\.\d+)?) cores?,[ \t]*(?P<gb>\d+(?:\.\d+)?) GB"
-    r"(?:,[ \t]*reserve (?P<reserve>\d+(?:\.\d+)?) GB)?`?[ \t]*$"
-)
 GIB = 1 << 30
 
 
@@ -12854,8 +13953,8 @@ def total_memory() -> Fraction | None:
 
 
 def gate_cost() -> tuple[tuple[Fraction, Fraction] | None, Fraction | None]:
-    """loop.md's `Gate cost:` line (GATE_COST) in the checkout this runs in, as read from its root as the template's
-    `gate-slot` greps it: ((cores, GB), reserve or None), or (None, None) outside a repo or without the line. The root
+    """loop.md's `gate_cost` (loop_setting; the old `Gate cost:` line) in the checkout this runs in, as read from its root
+    as the template's `gate-slot` greps it: ((cores, GB), reserve or None), or (None, None) outside a repo or without the line. The root
     is the nearest directory up from here holding `.git`, found without running git, since a heavy step's caller may
     run anywhere and this is read on every slot it takes. A line off its form, or a cost of 0, is refused, naming the
     line, since a stated cost ignored would oversubscribe the host."""
@@ -12863,19 +13962,8 @@ def gate_cost() -> tuple[tuple[Fraction, Fraction] | None, Fraction | None]:
     top = next((d for d in (here, *here.parents) if (d / ".git").exists()), None)
     with contextlib.suppress(OSError):
         text = "" if top is None else (top / LOOP).read_text(encoding="utf-8", errors="replace")
-        for line in text.splitlines():
-            if not line.startswith("Gate cost:"):
-                continue
-            found = GATE_COST.match(line.rstrip())
-            if found is None or not Fraction(found["cores"]) or not Fraction(found["gb"]):
-                raise Refused(
-                    f"loop.md's {line.strip()!r} is not `Gate cost: <cores> cores, <GB> GB`"
-                    " (optional `, reserve <GB> GB`), each cost above 0"
-                )
-            reserve = found["reserve"]
-            return (Fraction(found["cores"]), Fraction(found["gb"])), (
-                None if reserve is None else Fraction(reserve)
-            )
+        if (cost := loop_setting(text, "gate_cost")) is not None:
+            return (cost["cores"], cost["gb"]), cost["reserve_gb"]
     return None, None
 
 
@@ -13127,11 +14215,13 @@ def take_slot(
     finally:
         if mark is not None:
             os.close(mark)
+    # the holder's pid in the file is how another host reads the slot as held (omnigent_agent.py's far_gate_slots)
+    _write_slot_state(acquired_fd, f"{os.getpid()}\n")
     _wait_for_host_admission(acquired_fd, acquired_slot, count)
     return acquired_fd, acquired_path
 
 
-# the heavy wrapper (SKILL.md, One heavy gate per host slot): a command prefix a host sets in a file outside every repo,
+# the heavy wrapper (engineering-loop's references/long-runs.md, One heavy gate per host slot): a command prefix a host sets in a file outside every repo,
 # which every heavy step runs under; a wrapped step carries the variable, so a heavy call under it adds no second one
 HEAVY_WRAPPED = "LOOP_HEAVY_WRAPPED"
 # how long `<prefix> true` may take before the wrapper counts as unavailable
@@ -13575,6 +14665,9 @@ def run_heavy(
     prefix = heavy_prefix(env)
     job_id = job_helper.make_job_id()
     run_env = {**(os.environ if env is None else env), job_helper.JOB_ID_ENV: job_id}
+    # held by heavy_slot, which drops it from os.environ: a step nested in it must not wait on its parent's lock
+    if LEAD_LOCK not in os.environ:
+        run_env.pop(LEAD_LOCK, None)
     if prefix:
         run_env[HEAVY_WRAPPED] = "1"
     argv = [*prefix, *words]
@@ -13615,6 +14708,9 @@ def run_heavy(
             raise
     return step.returncode, output
 
+
+# a host child's lead lock (heavy_slot): one heavy step at a time across a lead's parallel workers
+LEAD_LOCK = "LOOP_HEAVY_LOCK"
 
 # how often a run queued on a host gate slot says it still waits: wait-for kills a run whose log is silent for 300 s
 SLOT_SAY_SECONDS = 60.0
@@ -13681,16 +14777,37 @@ def heavy_slot(
         if beat:
             beat()
 
-    token = SLOT_SAY.set(say_reason)
+    # A host child's brief opens LOOP_HEAVY_LOCK=<path>, one lock per lead, so the lead's parallel workers run one heavy
+    # step at a time: taken before the slot, saying its wait as the slot's does, and dropped from the environment while
+    # held, so a nested heavy step can't wait on it (run_heavy drops it from a passed env too); restored after, so this
+    # process's next heavy step takes it again.
+    lead = None
+    if lock := os.environ.pop(LEAD_LOCK, ""):
+        try:
+            Path(lock).parent.mkdir(parents=True, exist_ok=True)
+            lead = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+            flock_saying(lead, lambda: say_reason(f"waiting for the lead's heavy lock {lock}"))
+        except BaseException:
+            if lead is not None:
+                os.close(lead)
+            os.environ[LEAD_LOCK] = lock
+            raise
     try:
-        fd, path = take_slot(say, land)
+        token = SLOT_SAY.set(say_reason)
+        try:
+            fd, path = take_slot(say, land)
+        finally:
+            SLOT_SAY.reset(token)
+        try:
+            yield path, 0 if fd is None else round(time.monotonic() - began)
+        finally:
+            if fd is not None:
+                os.close(fd)
     finally:
-        SLOT_SAY.reset(token)
-    try:
-        yield path, 0 if fd is None else round(time.monotonic() - began)
-    finally:
-        if fd is not None:
-            os.close(fd)
+        if lead is not None:
+            os.close(lead)
+        if lock:
+            os.environ[LEAD_LOCK] = lock
 
 
 def local_ci_dir() -> Path:
@@ -13776,21 +14893,11 @@ def checkout_state() -> tuple[str, str]:
 
 
 def base_branch(pr: int | None) -> str | None:
-    """The branch `local-ci` diffs against: PR `pr`'s base, else the default branch (`origin/HEAD`, else what `origin`
-    says its HEAD is); None when neither answers."""
+    """The branch `local-ci` diffs against: PR `pr`'s base, else the default branch (loop_events.default_branch: what
+    the forge's remote says now, else the clone's recorded HEAD); None when neither answers."""
     if pr is not None:
         return str(pull_status(pr)["baseRefName"])
-    with contextlib.suppress(subprocess.CalledProcessError):
-        return (
-            git("symbolic-ref", "--short", f"refs/remotes/{forge()}/HEAD")
-            .strip()
-            .removeprefix(f"{forge()}/")
-        )
-    with contextlib.suppress(subprocess.CalledProcessError):
-        for line in git("ls-remote", "--symref", forge(), "HEAD").splitlines():
-            if line.startswith("ref: refs/heads/"):
-                return line.split("\t")[0].removeprefix("ref: refs/heads/")
-    return None
+    return loop_events.default_branch(None, forge(), git)
 
 
 DEEPEN_STEPS = 3
@@ -13918,7 +15025,7 @@ def run_local_ci(
     if step is not None:
         command = step["command"]
         # a failed step records nothing, so its url is the detached run's log when there is one, else empty
-        log = run_files(before[0])[0]
+        log = run_files(before[0], ASKED.get())[0]
         gate_event(branch, "failed", str(log) if log.exists() else "")
         nothing = "nothing recorded" if step["legacy"] else f"nothing recorded for `{step['name']}`"
         machine = code == settings(project()[1]).get("machine_exit")
@@ -13962,7 +15069,7 @@ def run_steps(
     in order, each under the host gate slot (ran_step), and record each that passes as run on `commit`, with the
     seconds it ran and the seconds it waited for the slot (stored). A step with a pass is reused and a `host` step in a
     cloud session left, each said on one line naming where the reused pass was recorded, so the log says which steps
-    ran. It stops at the first step that fails or changes the checkout (`changes`: what changed, empty when nothing
+    ran; one reused by its inputs from another tree is recorded as `tree`'s on `commit` (rehomed). It stops at the first step that fails or changes the checkout (`changes`: what changed, empty when nothing
     did), recording nothing for it. Returns `code` (that step's exit, else 0), `step` (that step, else None),
     `changed`, `records` (each passed step's record, in order), `ran` and `left` (step names)."""
     done: dict[str, Any] = {
@@ -13980,13 +15087,22 @@ def run_steps(
             say(skipped(step))  # neither run nor left: the gate's pass does not need it
             continue
         if (found := step_pass(commit, tree, step)) is not None:
-            if found["tree"] == tree:
+            if found.get("skipped"):
+                say(
+                    f"{step['name']}: not selected against {found['skipped'][:12]} before, skip record reused from"
+                    f" {origin_of(found)}"
+                )
+            elif found["tree"] == tree:
                 say(f"{step['name']}: passed on tree {tree} before, reused from {origin_of(found)}")
             else:
                 say(
                     f"{step['name']}: reused, inputs unchanged since {found['tree']} (from {origin_of(found)})"
                 )
+                found = rehomed(found, commit, tree)
             done["records"].append(found)
+            continue
+        if (skip := skipped_record(commit, tree, step)) is not None:
+            done["records"].append(skip)  # a skip is no run: neither `ran` nor `left`
             continue
         if not here(step):
             say(
@@ -14023,6 +15139,37 @@ def run_steps(
         )
         done["records"].append(record)
     return done
+
+
+def rehomed(found: dict[str, Any], commit: str, tree: str) -> dict[str, Any]:
+    """A pass `found` of a step on `tree` at `commit`, as the record publish pushes (#3749): one reused by its inputs
+    (input_pass) from another tree becomes `tree`'s on `commit`, since under the old tree's name it reaches origin
+    only where this clone pushes there itself, so a host whose pushes are brought back as the head tree's records left
+    `land` none. Its inputs key, time and seconds are kept, `reused_from` names the tree and commit it ran on
+    (record_message's `Reused from:` line), and it is no longer the old record branch, so publish pushes it whether or
+    not that one is in origin. Where origin already holds a pass on `tree` (record_ref), that one is the record, so no
+    second commit is pushed over it. A pass on `tree` itself is `found` as it is."""
+    if found["tree"] == tree:
+        return found
+    held = record_ref(tree, found["command"], found["env"])
+    if held is not None:
+        return held | {key: found[key] for key in ("step",) if key in found}
+    kept = {key: value for key, value in found.items() if key not in ("published", "ref")}
+    return kept | {
+        "head": commit,
+        "tree": tree,
+        "reused_from": f"tree {found['tree']} on {found['head']}",
+    }
+
+
+def rehomed_pass(record: dict[str, Any], commit: str) -> dict[str, Any]:
+    """The gate's pass `record` (whole) on `commit`, each step reused by its inputs from another tree made the record
+    of the pass's tree on `commit` (rehomed), so `local-ci` reusing a whole pass (reusable) publishes what
+    `local-ci --record` running the steps would; `published` holds again only when every step's record is in origin."""
+    if "steps" not in record:
+        return record
+    steps = [rehomed(one, commit, record["tree"]) for one in record["steps"]]
+    return record | {"steps": steps, "published": all(one.get("published") for one in steps)}
 
 
 def head_moved(commit: str, tree: str, now: str, now_tree: str) -> str:
@@ -14097,24 +15244,43 @@ def leads_its_session() -> bool:
     return os.getsid(0) == os.getpid()
 
 
-def run_files(head: str) -> tuple[Path, Path, Path]:
-    """The detached local-ci run's log, pid and exit files on `head`, beside the records: a run is keyed by the commit
-    it was started on, since its tree and env are known only once it runs."""
-    where = local_ci_dir() / head
+def run_key(head: str, steps: tuple[str, ...] = ()) -> str:
+    """State-file stem for a detached local-ci run: `head` for the whole gate, or
+    `<head>-step-<slug>-<hash>` when `--step` selects named steps so one hung step does not block
+    another (#3620). Contains no dots so `Path.with_suffix` appends cleanly."""
+    if not steps:
+        return head
+    ordered = tuple(dict.fromkeys(steps))
+    slug = "-".join(re.sub(r"[^A-Za-z0-9_]+", "_", name).strip("_") or "step" for name in ordered)
+    digest = hashlib.sha256("\0".join(ordered).encode()).hexdigest()[:8]
+    return f"{head}-step-{slug[:40]}-{digest}"
+
+
+def run_files(head: str, steps: tuple[str, ...] = ()) -> tuple[Path, Path, Path]:
+    """The detached local-ci run's log, pid and exit files on `head` (and `steps` when `--step` is given),
+    beside the records: a run is keyed by the commit (and named steps) it was started on, since its tree
+    and env are known only once it runs."""
+    where = local_ci_dir() / run_key(head, steps)
     return where.with_suffix(".log"), where.with_suffix(".pid"), where.with_suffix(".exit")
 
 
 def since(pid: int) -> str | None:
     """When process `pid` started, as ps prints it in the C locale (so the write and every check read the same
-    text), or None for no such process."""
+    text), or None for no such process or a zombie (STAT starting with Z, #3620)."""
     shown = subprocess.run(
-        ["ps", "-o", "lstart=", "-p", str(pid)],
+        ["ps", "-o", "stat=,lstart=", "-p", str(pid)],
         capture_output=True,
         text=True,
         check=False,
         env={**os.environ, "LC_ALL": "C"},
     )
-    return shown.stdout.strip() or None
+    line = shown.stdout.strip()
+    if not line:
+        return None
+    parts = line.split(None, 1)
+    if len(parts) < 2 or parts[0].startswith("Z"):
+        return None
+    return parts[1].strip() or None
 
 
 def lives(run: dict[str, Any]) -> bool:
@@ -14136,14 +15302,17 @@ def going(started: str, exit_file: Path) -> dict[str, Any] | None:
 def detach(argv: list[str]) -> int:
     """Run `local-ci` again in a session of its own, stdin from /dev/null and output to the log, and follow the log,
     exiting with its exit code, so a caller killed with its process group leaves the check to finish and record. A run
-    already going on the head is followed instead; one started with other arguments is followed to its end, then this
-    one starts."""
+    already going on the head (and named `--step`s, #3620) is followed instead, printing its arguments, pid and how to
+    stop its process group; one started with other arguments is followed to its end, then this one starts."""
     head = git("rev-parse", "HEAD").strip()
-    log, pid, exit_file = run_files(head)
+    steps = ASKED.get()
+    key = run_key(head, steps)
+    log, pid, exit_file = run_files(key)
     log.parent.mkdir(parents=True, exist_ok=True)
     # `waiting` before the run starts or any slow step, so a reader that waits once this returns never takes the previous
-    # head's end for this one's; a pass reused on this head writes `ok` over it at once
-    gate_event(gate_branch(), "waiting")
+    # head's end for this one's; a pass reused on this head writes `ok` over it at once. Named-step runs write no gate event.
+    if not steps:
+        gate_event(gate_branch(), "waiting")
     while True:
         with open(pid, "a+") as claim:
             fcntl.flock(claim, fcntl.LOCK_EX)  # two callers at once start one run
@@ -14151,7 +15320,7 @@ def detach(argv: list[str]) -> int:
             run, started = None, going(claim.read(), exit_file)
             if started is None:
                 exit_file.unlink(missing_ok=True)
-                ended_file(head).unlink(missing_ok=True)
+                ended_file(key).unlink(missing_ok=True)
                 with open(log, "wb") as out, open(os.devnull) as nothing:
                     run = subprocess.Popen(
                         [sys.executable, os.path.abspath(__file__), *argv],
@@ -14159,13 +15328,22 @@ def detach(argv: list[str]) -> int:
                         stdout=out,
                         stderr=subprocess.STDOUT,
                         start_new_session=True,
-                        env={**os.environ, DETACHED: head},
+                        env={**os.environ, DETACHED: key},
                     )
                 started = {"pid": run.pid, "since": since(run.pid), "argv": argv}
                 claim.truncate(0)
                 claim.write(json.dumps(started))
+        if run is None and started is not None:
+            old_args = shlex.join(started.get("argv") or [])
+            old_pid = started["pid"]
+            verb = "waiting behind" if started.get("argv") != argv else "following"
+            print(
+                f"local-ci: {verb} running `approvals.py {old_args}` (pid {old_pid}); "
+                f"to stop its whole process group: `kill -- -{old_pid}`",
+                flush=True,
+            )
         code = follow(log, exit_file, started, run)
-        if not ended_file(head).exists():
+        if not steps and not ended_file(key).exists():
             # the run wrote no end event (a refusal before the gate, `--record` on a changed tree, a child killed or
             # crashed): end it here, so a `wait` reports the end and `waiting` does not go silent. A step left for a
             # host writes `left` and keeps its `waiting` on purpose (run_local_ci).
@@ -14196,14 +15374,14 @@ def follow(
         return 1
 
 
-def ended_file(head: str) -> Path:
+def ended_file(head: str, steps: tuple[str, ...] = ()) -> Path:
     """Where the detached run on `head` records the end event it wrote (ENDED), beside its exit code."""
-    return run_files(head)[2].with_suffix(".event")
+    return run_files(head, steps)[2].with_suffix(".event")
 
 
-def ran_command_file(head: str) -> Path:
+def ran_command_file(head: str, steps: tuple[str, ...] = ()) -> Path:
     """Where the detached run on `head` records the gate command it ran, beside its exit code."""
-    return run_files(head)[2].with_suffix(".command")
+    return run_files(head, steps)[2].with_suffix(".command")
 
 
 def finished(head: str, code: int, command: str | None = None) -> None:
@@ -14365,7 +15543,8 @@ def write_pending() -> int:
 def gate_record(head: str, words: list[str]) -> int:
     """`gate-record <head> [-- <command>]`: whether origin holds a pass record (record_ref) of the gate, each step of
     `gate_steps` (gate_plan), or of `<command>`, on `head`'s tree, so the verifier reads it instead of running the
-    same tests again. Exit 0 names each record branch; exit 1 names each command with
+    same tests again. A step its `select` did not pick for the head counts by its skip record (origin_skip, #3745).
+    Exit 0 names each record branch; exit 1 names each command with
     no record and why, which the verifier then runs. A record is keyed by the tree and the command's digest
     (record_name), so another tree, another command or another test list in it is another record and never reused;
     a step whose `paths` key it by its inputs (inputs_key) is found by that key on any tree instead, naming the tree
@@ -14391,6 +15570,8 @@ def gate_record(head: str, words: list[str]) -> int:
         step = steps.get(command)
         if step is not None and (key := inputs_key(held, step)) is not None:
             record = origin_input_pass(key, step, why)
+            if record is None and origin_skip(head, held, step):
+                continue
             if record is None:
                 missing += 1
                 reason = (
@@ -14408,6 +15589,8 @@ def gate_record(head: str, words: list[str]) -> int:
             continue
         written = command[: -len(NARROWED)] if narrowed_base(command) is not None else command
         record = record_ref(held, command, command_line(written, "gate")[2], why)
+        if record is None and step is not None and origin_skip(head, held, step):
+            continue
         if record is None:
             missing += 1
             reason = (
@@ -14422,12 +15605,29 @@ def gate_record(head: str, words: list[str]) -> int:
     return 1 if missing else 0
 
 
-def local_ci_status(head: str) -> int:
-    """Say whether the detached local-ci run on `head` is running (exit 3), passed (0) or failed (1), with its log;
-    passed only when a pass on `head`'s tree under this environment is recorded: with `gate_steps`, of each step the
-    run had to pass (ran_command_file), here or, for a step it reused, on origin (record_ref)."""
+def origin_skip(head: str, held: str, step: dict[str, Any]) -> bool:
+    """gate_record's read of a skip record (#3745): whether origin holds one for gate step `step` on tree `held`, keyed
+    as skip_pass keys it (the tree, `head`'s skip base and the setting), said in one line when it does."""
+    if not step.get("select") or step.get("unkeyed") or (base := skip_base(head)) is None:
+        return False
+    skip = record_ref(held, skip_command(step, base), step["sets"])
+    if skip is None:
+        return False
+    print(
+        f"not selected: `{step['command']}` by its `select` against {base}, skip record {skip['ref']} at"
+        f" {skip['time']}, on tree {held}"
+    )
+    return True
+
+
+def local_ci_status(head: str, steps: tuple[str, ...] = ()) -> int:
+    """Say whether the detached local-ci run on `head` (and optional `steps`) is running (exit 3), passed (0) or
+    failed (1), with its log; passed only when a pass on `head`'s tree under this environment is recorded: with
+    `gate_steps`, of each step the run had to pass (ran_command_file), here or, for a step it reused, on origin
+    (record_ref)."""
     head = git("rev-parse", "--verify", f"{head}^{{commit}}").strip()
-    log, pid, exit_file = run_files(head)
+    key = run_key(head, steps)
+    log, pid, exit_file = run_files(key)
     try:
         code = int(exit_file.read_text())
     except (OSError, ValueError):
@@ -14435,7 +15635,7 @@ def local_ci_status(head: str) -> int:
     plain = [step["command"] for step in gate_plan() if here(step)]
     try:
         # what the run ran, one command per line, else the plain gate
-        commands = ran_command_file(head).read_text().strip().splitlines() or plain
+        commands = ran_command_file(key).read_text().strip().splitlines() or plain
     except OSError:
         commands = plain
     command, held = "; ".join(commands), str(tree_of(head))
@@ -14444,7 +15644,7 @@ def local_ci_status(head: str) -> int:
     keyed = {
         step["command"]: step
         for step in gate_plan(every=True)
-        if inputs_key(held, step) is not None
+        if inputs_key(held, step) is not None or step.get("select")
     }
     if code == 0 and not all(
         recorded(held, one).exists()
@@ -14465,7 +15665,9 @@ def local_ci_status(head: str) -> int:
         return 0 if code == 0 else 1
     started = going(pid.read_text() if pid.exists() else "", exit_file)
     if started:
-        print(f"running on {head} (pid {started['pid']}): log {log}")
+        print(
+            f"running on {head} (pid {started['pid']}, stop with `kill -- -{started['pid']}`): log {log}"
+        )
         return 3
     if log.exists():
         print(f"ended without an exit code on {head}: log {log}")
@@ -14523,9 +15725,18 @@ def step_pass(
     `paths` give it an inputs key on `held` (inputs_key) is found by that key alone (input_pass), on any tree. A step
     `select.unkeyed` lists has none: it reads what no key covers (a live service, a rotating credential, the host), so
     the same tree can give another result, and every run decision (run_steps, reusable) runs it again. Nor does any
-    step under FRESH (`local-ci --record --rerun`), which runs every step afresh."""
+    step under FRESH (`local-ci --record --rerun`), which runs every step afresh. With no pass of a run, a step whose
+    `select` did not pick it for the head is found by its skip record (skip_pass, #3745)."""
     if step.get("unkeyed") or FRESH.get():
         return None
+    found = ran_pass(head, held, step, why, show)
+    return found if found is not None else skip_pass(head, held, step, why)
+
+
+def ran_pass(
+    head: str, held: str, step: dict[str, Any], why: list[str] | None = None, show: bool = True
+) -> dict[str, Any] | None:
+    """step_pass's pass of a run of the step, never a skip record (skip_pass)."""
     if (key := inputs_key(held, step)) is not None:
         return input_pass(head, key, step, why, show)
     command, env = step["command"], step["sets"]
@@ -14545,6 +15756,148 @@ def step_pass(
         published(head, held, command, env, why) if show else record_ref(held, command, env, why)
     )
     return found | step_field(step) if found is not None else None
+
+
+# gate_steps' `select` (#3745): the exit by which a step's selector says the head needs no run of the step; any other
+# exit but 0 (it picks the step) is a selector that could not tell, so the step runs
+SELECT_SKIP_EXIT = 10
+# how long a selector may take before it counts as one that could not tell
+SELECT_SECONDS = 600
+# a skip record's command: the step's, then what keys the skip beside the tree, so a record name never meets a pass's
+SKIPPED_BY = " (not selected vs {base}, setting {setting})"
+# each (base branch, head) skip_base already asked git about in this run
+SKIP_BASES: dict[tuple[str, str], str | None] = {}
+
+
+def skip_base(head: str) -> str | None:
+    """The commit a step's `select` judges `head` against, and its skip record is keyed by: the merge base of `head`
+    with the policy's base branch (policy_from, else the default branch), so a base that moves on leaves it as it
+    was, while a merge of the base into the PR, which changes the tree, gives another. None where git can't answer."""
+    branch = POLICY_BASE.get() or base_branch(None)
+    if branch is None:
+        return None
+    if (branch, head) not in SKIP_BASES:
+        # a None (a head not fetched yet) is asked again, so a long `land --wait` never keeps a miss
+        if (found := merge_base_of(branch, head)) is None:
+            return None
+        SKIP_BASES[(branch, head)] = found
+    return SKIP_BASES[(branch, head)]
+
+
+def skip_command(step: dict[str, Any], base: str) -> str:
+    """The command a skip record of `step` is recorded and published under (record_name): the step's command, the base
+    its selector judged against and a digest of the `gate_steps` setting (which holds every step's command and
+    `select`), so a skip counts only for that tree, that base and that setting, never as a pass of a run."""
+    setting = hashlib.sha256(json.dumps(step["setting"], sort_keys=True).encode()).hexdigest()[:12]
+    return step["command"] + SKIPPED_BY.format(base=base, setting=setting)
+
+
+def skip_pass(
+    head: str, held: str, step: dict[str, Any], why: list[str] | None = None
+) -> dict[str, Any] | None:
+    """A skip record of gate step `step` on tree `held` (`head`'s) whose key still matches (skip_command: the tree,
+    `head`'s skip base and the setting), or None: this clone's, else origin's record branch, read as record_ref reads
+    a pass. Only a step with `select` has one, never one `select.unkeyed` lists (whose every run decision runs it) or
+    under FRESH; its `skipped` field is the base it was judged against."""
+    if (
+        not step.get("select")
+        or step.get("unkeyed")
+        or FRESH.get()
+        or (base := skip_base(head)) is None
+    ):
+        return None
+    command, env = skip_command(step, base), step["sets"]
+    try:
+        record = json.loads(recorded(held, command).read_text())
+    except (OSError, ValueError):
+        record = None
+    if not (
+        isinstance(record, dict)
+        and all(isinstance(record.get(key), str) for key in ("head", "time"))
+        and (record.get("tree"), record.get("command"), record.get("exit"), record.get("env"))
+        == (held, command, 0, env)
+    ):
+        record = record_ref(held, command, env, why)
+    return None if record is None else record | step_field(step) | {"skipped": base}
+
+
+def select_picks(commit: str, base: str, step: dict[str, Any]) -> tuple[bool, str]:
+    """Whether gate step `step`'s `select` picks `commit` against `base`, and the line that says why. The selector
+    runs from a detached worktree of `base`, never from the head, so a PR can't pick its own judge, with no shell,
+    `GATE_BASE`, `GATE_HEAD` and `GATE_STEP` set; exit 0 picks the step, SELECT_SKIP_EXIT does not, and anything
+    else (another exit, no worktree, no start, over SELECT_SECONDS) picks it, since the step's inputs may have
+    changed."""
+    name = step["name"]
+    _, words, sets = command_line(step["select"], f"gate_steps.{name}.select")
+    # under the git common dir, as batch_tree's, so a tool that trusts the clone's path (mise) trusts it too
+    root = (
+        Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+        / "approvals"
+        / "select"
+    )
+    root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="gate-select-", dir=root) as scratch:
+        where = Path(scratch) / "base"
+        try:
+            git("worktree", "add", "-q", "--detach", str(where), base)
+        except (subprocess.CalledProcessError, OSError) as exc:
+            cause = " ".join((getattr(exc, "stderr", None) or str(exc)).split())
+            return (
+                True,
+                f"{name}: its `select` could not run from the base {base[:12]} ({cause}), so the step runs",
+            )
+        try:
+            ran = subprocess.run(
+                words,
+                cwd=where,
+                env=os.environ | sets | {"GATE_BASE": base, "GATE_HEAD": commit, "GATE_STEP": name},
+                capture_output=True,
+                text=True,
+                timeout=SELECT_SECONDS,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return True, f"{name}: its `select` did not answer ({exc}), so the step runs"
+        finally:
+            with contextlib.suppress(subprocess.CalledProcessError, OSError):
+                git("worktree", "remove", "--force", str(where))
+            with contextlib.suppress(subprocess.CalledProcessError, OSError):
+                git("worktree", "prune")
+    said = " ".join((ran.stdout + ran.stderr).split())[:300]
+    said = f": {said}" if said else ""
+    if ran.returncode == SELECT_SKIP_EXIT:
+        return False, f"{name}: not selected for {commit[:12]} against {base[:12]}{said}"
+    if ran.returncode == 0:
+        return True, f"{name}: selected for {commit[:12]} against {base[:12]}{said}"
+    return True, f"{name}: its `select` exited {ran.returncode}{said}, so the step runs"
+
+
+def skipped_record(commit: str, tree: str, step: dict[str, Any]) -> dict[str, Any] | None:
+    """run_steps' skip record of `step` on `commit`'s `tree` when its `select` does not pick it (select_picks), said in one
+    line either way, or None: a step with no `select`, a run under FRESH, no skip base, or a selector that picks it.
+    Stored here; published as any step's pass is, under its own command (skip_command)."""
+    if not step.get("select") or step.get("unkeyed") or FRESH.get():
+        return None
+    if (base := skip_base(commit)) is None:
+        print(f"{step['name']}: no merge base to judge its `select` against, so the step runs")
+        return None
+    picked, line = select_picks(commit, base, step)
+    print(line)
+    if picked:
+        return None
+    record = {
+        "head": commit,
+        "tree": tree,
+        "command": skip_command(step, base),
+        "exit": 0,
+        "env": step["sets"],
+        "time": now(),
+        "host": socket.gethostname(),
+        "seconds": 0,
+        "slot_wait_seconds": 0,
+    } | step_field(step)
+    stored(record)
+    return record | {"skipped": base}
 
 
 def input_pass(
@@ -14670,6 +16023,8 @@ TIMED = {"seconds": "Seconds: ", "slot_wait_seconds": "Slot wait seconds: "}
 # its inputs key (inputs_key)
 LOADED = {"load_1m": "Load 1m: ", "swap_used_mb": "Swap used MB: "}
 INPUTS = "Inputs: "
+# a pushed record's line for the tree and commit a pass reused by its inputs ran on (rehomed)
+REUSED_FROM = "Reused from: "
 
 
 def record_message(record: dict[str, Any]) -> str:
@@ -14685,9 +16040,10 @@ def record_message(record: dict[str, Any]) -> str:
         if type(record.get(key)) in (int, float)
     )
     inputs = f"{INPUTS}{record['inputs']}\n" if record.get("inputs") else ""
+    source = f"{REUSED_FROM}{record['reused_from']}\n" if record.get("reused_from") else ""
     return (
         f"{described(record['tree'], record['head'], record['command'])}\n\n"
-        f"Env: {json.dumps(env, sort_keys=True)}\n{timed}{loaded}{inputs}"
+        f"Env: {json.dumps(env, sort_keys=True)}\n{timed}{loaded}{inputs}{source}"
     )
 
 
@@ -14778,6 +16134,10 @@ def push_record(record: dict[str, Any]) -> str:
     it ran on, its message the status description and env (record_message), and return the ref. The commit's author,
     committer and dates are fixed, so pushing a pass again pushes the same commit. Refused: CalledProcessError."""
     name = record_name(record["tree"], record["command"])
+    if RERUN_VAR in (
+        record.get("env") or {}
+    ):  # a rerun's name ends in a run id, so reruns of a tree pile up (#3256)
+        name = f"{name}-{secrets.token_hex(4)}"
     commit = record_commit(record)
     ref = RECORD_REF.format(name)
     try:
@@ -15184,6 +16544,8 @@ def no_pass(head: str, why: list[str] | tuple[str, ...] = ()) -> str:
                     f" looked in this clone's records and origin's record branches of {command}"
                 )
             continue
+        if skip_pass(head, held, step) is not None:
+            continue  # its `select` did not pick the head, and its skip record still holds (#3745)
         ref = RECORD_REF.format(record_name(held, command))
         found = []
         try:
@@ -15243,6 +16605,61 @@ def settled_head(pr: int, want: str | None) -> str:
     )
 
 
+CLOUD_RUN_FAILED = (
+    125  # omnigent_agent.py's own exit when a placed run gave no result (its CLOUD_RUN_FAILED)
+)
+
+
+def placed_gate(argv: list[str]) -> int | None:
+    """`local-ci --place`: where the gate goes among loop.md's `Placement: hosts:`, asked of the omnigent-agents
+    skill's `omnigent_agent.py gate-host` (the chooser `start` uses: `host_capacity`, with the slot state of each
+    host), run as a command since skills install separately and neither may import the other. The policy's
+    `loop.gate_exclude_hosts` are never chosen. Another host's pick runs this command there (`gate-run`, with no
+    `--place`), which reads and writes its record as a local run does, and its exit code is returned; None runs the gate
+    here, saying why (no host readable, the chooser missing, the dispatch failing) in one line."""
+    script = agent_script()
+    stay = "local-ci: gate stays here"
+    if not script.is_file():
+        print(f"{stay}: no omnigent-agents skill to choose a host", file=sys.stderr)
+        return None
+    excluded = settings(project()[1]).get("gate_exclude_hosts") or []
+    chooser = [sys.executable, str(script), "gate-host", *(f"--exclude={h}" for h in excluded)]
+    try:
+        out = subprocess.run(chooser, capture_output=True, text=True, check=True, timeout=120)
+        line = (out.stdout.strip().splitlines() or [""])[0]
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"{stay}: the host chooser failed: {e}", file=sys.stderr)
+        return None
+    found = re.fullmatch(r"PICK (\S+) (here|far)", line)
+    if not found:
+        print(f"{stay}: {line.removeprefix('STAY ') or 'no host chosen'}", file=sys.stderr)
+        return None
+    if found[2] == "here":
+        print(f"local-ci: gate placed on {found[1]}, this host", file=sys.stderr)
+        return None
+    print(f"local-ci: gate placed on {found[1]}", file=sys.stderr)
+    root = toplevel()
+    entry = Path(sys.argv[0]).resolve()
+    where = str(entry.relative_to(root)) if entry.is_relative_to(root) else str(entry)
+    words = ["uv", "run", where, *(w for w in argv if w != "--place")]
+    run = [
+        sys.executable,
+        str(script),
+        "gate-run",
+        "--host",
+        found[1],
+        "--checkout",
+        str(root),
+        "--",
+        *words,
+    ]
+    code = subprocess.run(run, cwd=root, check=False).returncode
+    if code == CLOUD_RUN_FAILED:
+        print(f"{stay}: the run on {found[1]} gave no result", file=sys.stderr)
+        return None
+    return code
+
+
 def local_ci(
     pr: int | None,
     proof: dict[str, Any] | None = None,
@@ -15294,6 +16711,7 @@ def local_ci(
         # a run of named steps goes through run_steps, which says by each step whether it reused a pass and from where
         if not ASKED.get() and (record := reusable(head, passed)):
             print(f"{said} on {head}: {reused(record)}")
+            record = rehomed_pass(record, head)
             gate_event(gate_branch(), "ok", lambda: gate_url(record))
         else:
             record = run_local_ci(None, None, passed)
@@ -15344,6 +16762,7 @@ def pr_local_ci(pr: int, run: bool, want: str | None = None) -> int:
     passed = gate_tier(pr, loop)
     if record := reusable(head, passed, why=why):
         source = f"{reused(record)}\n"
+        record = rehomed_pass(record, head)
         gate_event(gate_branch(), "ok", lambda: gate_url(record))
     elif run:
         record = run_local_ci(pr, head, passed)
@@ -15595,7 +17014,7 @@ def main(argv: list[str]) -> int:
     approving = records.add_parser(
         "approval",
         help="Record a person's approval of a spec, plan, merge or breakglass (their word, whoever gives it).",
-        description="Record an approval of a spec, plan or merge. An agent never approves on its own judgment: the record is a person's word (the label is the approval). Merge approvals name the head with --head; --withdraw takes one back. `breakglass` needs --head, plus --reason unless --withdraw (see breakglass.md).",
+        description="Record an approval of a spec, plan, merge or breakglass. An agent never approves on its own judgment: the record is a person's word (the label is the approval). --withdraw takes any approval back. Merge approvals name the head with --head; `breakglass` needs --head, plus --reason unless --withdraw (see breakglass.md).",
     )
     approving.add_argument("point", choices=(*POINTS, "merge", BREAKGLASS))
     approving.add_argument("number", type=int)
@@ -15668,6 +17087,8 @@ def main(argv: list[str]) -> int:
     recording.add_argument("--rerun", action="store_true")
     # --no-push: with --rerun, keep the record as a local branch and name it (KEPT), for a CI job without a write token
     recording.add_argument("--no-push", action="store_true")
+    # --place: run the gate on the Placement host with a free slot and the lowest load (placed_gate)
+    recording.add_argument("--place", action="store_true")
     recording.add_argument("--head", metavar="SHA")
     # --base: in narrowed mode, the commit `--record` selects against (land's cloud gate passes its batch's base tip)
     recording.add_argument("--base", metavar="REV")
@@ -15715,6 +17136,14 @@ def main(argv: list[str]) -> int:
         help="Print the Mergify config `.mergify.yml` should hold.",
         description="Print the Mergify config: the pack's mergify.yml with gatekeeper.md's `land` batch_size and batch_wait_seconds.",
     )
+    # the `## Loop settings` block written from loop.md's old lines (loop_migrate)
+    migrating = commands.add_parser(
+        "loop-migrate",
+        help="Write loop.md's `## Loop settings` block from its old lines.",
+        description="Print loop.md with its old script-read lines (`Affected tests:`, `Gate cost:`, `Placement:` ...) as a `## Loop settings` yaml block, or rewrite it with --write; refused where a line does not fit the schema or the block is there already.",
+    )
+    migrating.add_argument("path", nargs="?", default=str(LOOP))
+    migrating.add_argument("--write", action="store_true")
     # the batch's base: the queue's target branch tip the batch merges onto
     queueing = commands.add_parser(
         "queue-select",
@@ -15771,6 +17200,9 @@ def main(argv: list[str]) -> int:
     recording.add_argument("--out", metavar="FILE")
     recording.add_argument("--setup", type=float, metavar="SECONDS")
     recording.add_argument("--report", action="store_true")
+    recording.add_argument("--check", metavar="DURATIONS_JSON")
+    recording.add_argument("--tests", metavar="FILE")
+    recording.add_argument("--tests-out", metavar="FILE")
     timing = commands.add_parser(
         "timeouts",
         help="Print or check every limit the policy's `timeouts` derive.",
@@ -15846,6 +17278,14 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
     ):  # the checkout's own policy, so a PR's change to `land` renders with it
         print(queue_config(), end="")
         return 0
+    if args.command == "loop-migrate":  # a file's text only: no forge, no remote
+        target = Path(args.path)
+        migrated = loop_migrate(target.read_text())
+        if args.write:
+            target.write_text(migrated)
+        else:
+            print(migrated, end="")
+        return 0
     if args.command == "prune-records":
         drop_records(args.head)
         upgrade_sweep(force=True)
@@ -15853,7 +17293,9 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
     if args.command == "rerun-tests":
         return rerun_tests(args.failed, args.red, args.base)
     if args.command == "durations":
-        return durations_verb(args.record, args.out, args.setup, args.report)
+        return durations_verb(
+            args.record, args.out, args.setup, args.report, args.check, args.tests, args.tests_out
+        )
     if args.command == "timeouts":  # the working tree's files only: no forge, no remote
         return timeouts_verb(args.mergify, args.check, args.json)
     if args.command == "queue-select":
@@ -15915,8 +17357,8 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
             return breakglass(
                 args.number, args.head, args.reason or "", args.expires, args.withdraw
             )
-        if args.point != "merge" and (args.head or args.withdraw):
-            raise Refused("--head and --withdraw belong to `approve merge`")
+        if args.point != "merge" and args.head:
+            raise Refused("--head belongs to `approve merge` and `approve breakglass`")
         if args.closes and args.point != "spec":
             raise Refused("--closes belongs to `approve spec`")
         if args.point == "merge" and not args.head:
@@ -15924,7 +17366,7 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         return (
             go(args.number, args.head, args.withdraw)
             if args.point == "merge"
-            else approve(args.point, args.number, None, args.closes)
+            else approve(args.point, args.number, None, args.closes, withdraw=args.withdraw)
         )
     if args.command == "wait-on":
         return wait_on(args.pr, args.on, args.within, args.clear)
@@ -15936,7 +17378,7 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         if args.status is not None:
             if args.pr is not None or args.record:
                 raise Refused("local-ci --status takes a head alone")
-            return local_ci_status(args.status)
+            return local_ci_status(args.status, tuple(dict.fromkeys(args.step or ())))
         if args.run and args.pr is None:
             raise Refused("local-ci --run goes with a PR: --record already runs the gate")
         if (args.pr is None) != args.record:
@@ -15964,6 +17406,13 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
             )
         if args.record:
             refuse_changes()  # before the detach, a step name's plan or a narrowed base is read (#3006)
+        if (
+            args.place
+            and (args.record or args.run)
+            and not os.environ.get(DETACHED)
+            and (code := placed_gate(argv)) is not None
+        ):
+            return code
         KEEP.set(args.no_push)
         if args.step:
             asked_steps(args)

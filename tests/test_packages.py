@@ -229,10 +229,16 @@ def test_a_project_pinned_to_engineering_keeps_the_old_script_paths(tmp_path: Pa
             check=False,
         )
 
+    def deployed(skills: Path, relative: str) -> Path:
+        """Claude gets gatekeeper from its native plugin under apm 0.38.1+ (#2284), and no loose copy."""
+        loose = skills / relative
+        plugin = next((consumer / ".agents/plugins").glob(f"*/skills/{relative}"), None)
+        return plugin if plugin and not loose.exists() else loose
+
     for target in (".claude", ".agents"):
         skills = consumer / target / "skills"
         for old, args, new in FORWARDED:
-            was, now = run(skills / old, args), run(skills / new, args)
+            was, now = run(skills / old, args), run(deployed(skills, new), args)
             deprecation = f"{old} is deprecated: run the `{new.split('/')[0]}` skill's {new.split('/', 1)[1]}\n"
             assert (was.returncode, was.stdout, was.stderr) == (
                 now.returncode,
@@ -261,8 +267,10 @@ def test_the_package_packs_and_installs_for_claude_and_codex(name: str, tmp_path
     _write_manifest(consumer / "apm.yml", {"git": f"{SLUG}/{name}", "ref": f"^{version}"})
     _run(["apm", "install"], cwd=consumer, env=env)
     expected = skills(package).union(*(skills(dep) for dep in _dependencies(package)))
-    for target in (".claude", ".agents"):
-        assert skills(consumer / target) == expected
+    # apm 0.38.1+ installs a package it reads as a whole Claude plugin into .agents/plugins/<name>/ for Claude (#2284)
+    plugins = (consumer / ".agents/plugins").glob("*")
+    assert skills(consumer / ".claude").union(*map(skills, plugins)) == expected
+    assert skills(consumer / ".agents") == expected
     lock = (consumer / "apm.lock.yaml").read_text()
     _run(["apm", "install", "--frozen"], cwd=consumer, env=env)
     assert (consumer / "apm.lock.yaml").read_text() == lock
@@ -370,3 +378,41 @@ def test_every_forwarder_drops_its_resolver_before_running_its_target(package: s
         assert (
             0 <= text.find('sys.modules.pop("_installed", None)') < text.find("runpy.run_path(")
         ), path.name
+
+
+def measured_without(source: list[str]) -> set[str]:
+    """The packages of this repo (a top-level folder with `tests/`, `tools` and the top-level `tests`) a coverage `source` list
+    leaves out: the nightly's test map would hold none of their scripts (#1400)."""
+    packages = {p.name for p in REPOSITORY.iterdir() if (p / "tests").is_dir()} | {"tools", "tests"}
+    return packages - set(source)
+
+
+def coverage_source() -> list[str]:
+    import tomllib
+
+    return tomllib.loads((REPOSITORY / "pyproject.toml").read_text())["tool"]["coverage"]["run"][
+        "source"
+    ]
+
+
+def test_the_coverage_list_measures_every_package() -> None:
+    assert measured_without(coverage_source()) == set()
+
+
+def test_a_coverage_list_missing_a_package_fails_the_layout_check() -> None:
+    assert measured_without([p for p in coverage_source() if p != "gatekeeper"]) == {"gatekeeper"}
+
+
+def test_the_nightly_measures_the_one_list_with_a_bare_cov() -> None:
+    """A `--cov=<package>` of its own would be a second list that can fall behind (#1400)."""
+    workflow = yaml.safe_load((REPOSITORY / ".github/workflows/engineering-ci.yml").read_text())
+    measured = [
+        step["env"]["PYTEST_ADDOPTS"]
+        for job in workflow["jobs"].values()
+        for step in job["steps"]
+        if "--cov-context=test" in step.get("env", {}).get("PYTEST_ADDOPTS", "")
+    ]
+    assert measured
+    for options in measured:
+        words = options.split("#")[0].split()
+        assert "--cov" in words and not [w for w in words if w.startswith("--cov=")]

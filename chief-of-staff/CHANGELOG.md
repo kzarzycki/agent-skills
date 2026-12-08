@@ -5,6 +5,184 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.69 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.68 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.67 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.66 - 2026-12-07
+
+- `cos_values.py`: add `verifier_host`, `verifier_checkout` and `verifier_local_checkout` (strings, default none) for the supervisor-started verifier, so the values check accepts them (#3721).
+
+## 0.36.65 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.64 - 2026-12-07
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.63 - 2026-12-06
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.62 - 2026-12-06
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.61 - 2026-12-06
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.60 - 2026-12-06
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.59 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.58 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.57 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.56 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.55 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.54 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.53 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.52 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.51 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.50 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.49 - 2026-12-05
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.48 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.47 - 2026-12-03
+
+- `hosts.owner_requested_except` (repo -> hosts) in `cos-values.yml` lets a setup say a host in `hosts.owner_requested_only` needs no per-start owner ask for one repo (a standing owner rule); `start_gate.py` honours it and `cos_values.py check` refuses an entry whose host is not in `owner_requested_only` or not in the repo's `hosts.table` row (#2699).
+- `cos_values.py`: `direct_idle_minutes` now defaults to `240` (was `10`) so the direct-idle wakeup means a direct thread looks abandoned (#3580).
+
+## 0.36.46 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.45 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.44 - 2026-12-03
+
+- The hygiene scan's `restate` check now reads every Markdown file of a skill (role files such as `roles/pm.md` included, not only `SKILL.md`) and scans the `AGENTS.md` and `CLAUDE.md` in each `managers` entry's board folder, so a manager node file that copies a role sentence is reported (#2701).
+
+## 0.36.43 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.42 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.41 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.40 - 2026-12-03
+
+- The scripts that import `cos_values` (`cos_values.py`, `start_gate.py`, `decisions.py`, `hygiene.py`, `pin_update.py`) now carry a PEP 723 block naming PyYAML, so the `uv run <script>` the loader's error message tells people to run installs it (#2698).
+
+## 0.36.39 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.38 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.37 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.36 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.35 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.34 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.33 - 2026-12-03
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.32 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.31 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.30 - 2026-12-02
+
+- The pin updater moves a pin on a `-dev` tag, or on an old `-next` tag, to the newest tag of either suffix, so a `-next` pin follows the `-dev` tags that replace it (#3334).
+- No changes in this package; bumped in lockstep.
+
+## 0.36.29 - 2026-12-02
+
+- Role as an agent file: `chief-of-staff/agents/chief-of-staff.md` in the Claude Code subagent format, pointing at the `chief-of-staff` skill (#1067).
+
+## 0.36.28 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.27 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.26 - 2026-12-02
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.36.25 - 2026-12-02
 
 - No changes in this package; bumped in lockstep.

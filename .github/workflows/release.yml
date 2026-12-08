@@ -1,18 +1,17 @@
 # One run releases every package in lockstep on one unified version whenever any package has pending `changelog.d/`
 # entries, with no agent (#1861, #3156), on two lines (#2678):
-# - `next`: `gate` accepts a green push run of the CI workflow on main whose tree a merge-queue batch tested (`nightly.py
+# - `dev`: `gate` accepts a green push run of the CI workflow on main whose tree a merge-queue batch tested (`nightly.py
 #   moved push`) while no release PR is open; `cut` bumps every package to the unified version, and `tag` pushes
-#   `<pkg>-vX.Y.Z-next` for every package in one push.
+#   `<pkg>-vX.Y.Z-dev` for every package in one push (`-next` until #3334; those tags stay).
 # - `stable`: `promote` accepts a green scheduled run of the CI workflow that ran the full suite, and tags
-#   `<pkg>-vX.Y.Z` for every package on the newest covered `-next` commit, the same sha. `workflow_dispatch` stays for
+#   `<pkg>-vX.Y.Z` for every package on the newest covered `-dev` commit, the same sha. `workflow_dispatch` stays for
 #   a minor bump or a rerun.
 # - `cut` runs `cli cut-release`, the fold a person and the gate run too, commits its tree on a
 #   `release/` branch and opens the PR with `loop:queued` and the `land` status, so Mergify queues it. Its `qualify`
 #   runs `cli release-verify`, which fails the PR unless its tree is exactly the fold of its branch point, so the PR is
 #   risk low with no verifier (docs/agents/gatekeeper.md's `bot.release`).
 # - `tag` (the squash commit on main) pushes every package's tag on that commit, in one push, so `release-check` finds
-#   every package at the unified version and tagged on it. Before an engineering tag it runs the pre-tag smoke run when
-#   RELEASE_SMOKE_REPOSITORY is set (engineering/RELEASING.md).
+#   every package at the unified version and tagged on it. No smoke run gates a tag: it is on demand (engineering/RELEASING.md).
 # Both push with RELEASE_TOKEN, a token that can write contents and pull requests here: a push or PR made with
 # `github.token` starts no workflow, so neither the release PR's `qualify` nor the tag check (and its consumer-sync PR)
 # would run.
@@ -39,7 +38,7 @@ permissions:
   contents: read
 
 jobs:
-  # `next`: is there a tested merge to release, and no release PR already open?
+  # `dev`: is there a tested merge to release, and no release PR already open?
   gate:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
@@ -79,7 +78,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$EVENT" = workflow_run ]; then
-            uv run python -m tools.capability_pack.release_lines gate next --tested "$TESTED"
+            uv run python -m tools.capability_pack.release_lines gate dev --tested "$TESTED"
           else
             echo "go=true" >> "$GITHUB_OUTPUT"; echo "sha=main" >> "$GITHUB_OUTPUT"
           fi
@@ -211,42 +210,6 @@ jobs:
           tags=$(uv run python -m tools.capability_pack.cli release-tags | tr '\n' ' ')
           echo "tags: $tags"
           echo "tags=$tags" >> "$GITHUB_OUTPUT"
-      # The pre-tag smoke run engineering/RELEASING.md requires: its repository is a private organization repository
-      # the releaser configures, so it comes from secrets, never from this repository's text.
-      - name: Smoke-run the gatekeeper before an engineering tag
-        if: contains(steps.tags.outputs.tags, 'engineering-v')
-        env:
-          GH_TOKEN: ${{ secrets.RELEASE_SMOKE_TOKEN }}
-          RELEASE_SMOKE_REPOSITORY: ${{ secrets.RELEASE_SMOKE_REPOSITORY }}
-          RELEASE_SMOKE_WORKFLOW: ${{ secrets.RELEASE_SMOKE_WORKFLOW }}
-          RELEASE_SMOKE_PR: ${{ secrets.RELEASE_SMOKE_PR }}
-          SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          # off until a private organization repository hosts the smoke workflow, as release-check is (#1855)
-          if [ -z "$RELEASE_SMOKE_REPOSITORY" ]; then
-            echo "smoke run: off (RELEASE_SMOKE_REPOSITORY unset)"; exit 0
-          fi
-          missing=""
-          for name in RELEASE_SMOKE_TOKEN:GH_TOKEN RELEASE_SMOKE_WORKFLOW RELEASE_SMOKE_PR; do
-            secret=${name%%:*}; variable=${name##*:}
-            [ -n "${!variable:-}" ] || missing="$missing $secret"
-          done
-          if [ -n "$missing" ]; then
-            echo "::error::set the secret(s)$missing: an engineering tag waits on the pre-tag smoke run (engineering/RELEASING.md)"
-            exit 1
-          fi
-          gh workflow run "$RELEASE_SMOKE_WORKFLOW" --repo "$RELEASE_SMOKE_REPOSITORY" -f ref="$SHA" -f pr="$RELEASE_SMOKE_PR"
-          id=""
-          for _ in $(seq 60); do
-            id=$(gh run list --repo "$RELEASE_SMOKE_REPOSITORY" --workflow "$RELEASE_SMOKE_WORKFLOW" --event workflow_dispatch \
-              --limit 20 --json databaseId,displayTitle --jq "map(select(.displayTitle | contains(\"$SHA\")))[0].databaseId // empty")
-            [ -n "$id" ] && break
-            sleep 10
-          done
-          [ -n "$id" ] || { echo "::error::the smoke run for $SHA never started"; exit 1; }
-          gh run watch "$id" --repo "$RELEASE_SMOKE_REPOSITORY" --exit-status > /dev/null
-          echo "smoke run passed for $SHA"
       - name: Tag every released package on the commit, in one push
         if: steps.tags.outputs.tags != ''
         env:
@@ -256,21 +219,20 @@ jobs:
           set -euo pipefail
           git config user.name "Release workflow"
           git config user.email "release-workflow@users.noreply.invalid"
-          # the `next` line: a stable tag is a later nightly's promotion of this same commit (#2678)
-          nexts=""
-          for tag in $TAGS; do nexts="$nexts $tag-next"; done
-          TAGS=${nexts# }
+          # the `dev` line: a stable tag is a later nightly's promotion of this same commit (#2678)
+          devs=""
+          for tag in $TAGS; do devs="$devs $tag-dev"; done
+          TAGS=${devs# }
           for tag in $TAGS; do git tag -a "$tag" -m "$tag" "$SHA"; done
-          # every manifest the commit changes is tagged on it now, which each check requires; the step above
-          # was engineering's smoke run
+          # every manifest the commit changes is tagged on it now, which each check requires
           for tag in $TAGS; do
-            uv run python -m tools.capability_pack.cli release-check "${tag%-v*}" "$tag" --skip-smoke
+            uv run python -m tools.capability_pack.cli release-check "${tag%-v*}" "$tag"
           done
           # one push: each tag check starts with every tag of the commit already in place
           git push origin $TAGS
           printf 'tagged %s: %s\n' "$SHA" "$TAGS" | tee -a "$GITHUB_STEP_SUMMARY"
 
-  # `stable`: a green nightly that ran the full suite promotes the newest `next` commit it covered, with no rebuild
+  # `stable`: a green nightly that ran the full suite promotes the newest `dev` commit it covered, with no rebuild
   promote:
     if: github.event_name == 'workflow_run' && github.event.workflow_run.event == 'schedule'
     runs-on: ubuntu-latest
@@ -315,13 +277,13 @@ jobs:
           [ "$(grep '^go=' "$GITHUB_OUTPUT" | tail -1)" = go=true ] || exit 0
           plan=$(uv run python -m tools.capability_pack.release_lines promote --head "$RUN_SHA")
           if [ -z "$plan" ]; then
-            echo "nothing to promote: no unpromoted next tag on a commit this nightly covered" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0
+            echo "nothing to promote: no unpromoted dev tag on a commit this nightly covered" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0
           fi
           git config user.name "Release workflow"
           git config user.email "release-workflow@users.noreply.invalid"
           tags=""
           while read -r tag commit; do
-            git tag -a "$tag" -m "$tag" "$commit"   # the next tag's own commit: stable ships exactly the tested tree
+            git tag -a "$tag" -m "$tag" "$commit"   # the dev tag's own commit: stable ships exactly the tested tree
             tags="$tags $tag"
           done <<< "$plan"
           git push origin $tags

@@ -1,7 +1,5 @@
 """omnigent_agent.py ``usage``: a lead's session tree's tokens and cost for its PR body (#1127)."""
 
-from pathlib import Path
-
 import pytest
 import test_omnigent_agent as base  # the module under test, its fixtures
 from test_omnigent_agent import no_model, no_sleep  # noqa: F401  (the fixtures apply here by name)
@@ -68,6 +66,36 @@ def test_a_session_not_read_is_uncounted_naming_why() -> None:
     ]
 
 
+@pytest.mark.parametrize("status", [502, 503, 504])
+def test_a_server_outage_fails_usage_naming_the_status_not_0k(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], status: int
+) -> None:
+    """#3254: a gateway 5xx must not read as an idle session."""
+
+    class Down(Records):
+        def info(self, sid: str, usage: bool = False) -> dict:
+            failure = omnigent_agent.Fail(f"GET /v1/sessions/{sid}: HTTP {status} Bad Gateway")
+            failure.status = status
+            raise failure
+
+    og = Down({})
+    with pytest.raises(omnigent_agent.Fail, match=str(status)):
+        omnigent_agent.usage_lines(og, ["lead"])
+    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda *a: og)
+    monkeypatch.setenv("OMNIGENT_SESSION_ID", "lead")
+    assert omnigent_agent.main(["usage"]) != 0
+    assert "0k" not in capsys.readouterr().out
+
+
+def test_an_unreachable_server_fails_usage() -> None:
+    class Unreachable(Records):
+        def info(self, sid: str, usage: bool = False) -> dict:
+            raise omnigent_agent.Fail("GET x: refused") from ConnectionRefusedError("refused")
+
+    with pytest.raises(omnigent_agent.Fail):
+        omnigent_agent.usage_lines(Unreachable({}), ["lead"])
+
+
 def test_the_command_adds_the_session_it_runs_in(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -76,19 +104,6 @@ def test_the_command_adds_the_session_it_runs_in(
     monkeypatch.setenv("OMNIGENT_SESSION_ID", "lead")
     assert omnigent_agent.main(["usage", "far"]) == 0
     assert capsys.readouterr().out.splitlines()[-1] == "Tokens spent: 2.8M, $2.50 (2 session trees)"
-
-
-def test_the_lead_writes_its_estimate_on_the_draft_pr_and_the_actual_at_landing() -> None:
-    lead = (
-        Path(__file__).parents[2] / "loop" / "skills" / "engineering-loop" / "lead.md"
-    ).read_text()
-    lead = " ".join(lead.split())
-    build, land = lead.index("3. **Branch and notes.**"), lead.index("8. **Land**")
-    assert build < lead.index("`Token estimate: ~<N> (<basis>)`") < lead.index("4. **Build.**")
-    spent = lead.index("`Tokens spent:` line")
-    assert land < spent < lead.index("9. **Accept.**")
-    assert "omnigent_agent.py usage <session>..." in lead[spent:]
-    assert "model and session id of each agent" in lead
 
 
 def test_a_poll_reads_the_slim_record_and_usage_the_full_one(monkeypatch) -> None:

@@ -51,7 +51,7 @@ CLOUD = "CLAUDE_CODE_REMOTE"
 # cloud VM found the proxy accepts; `read`, `wait` and `clear` take both, so a `claude/loop-event/` branch counts too
 BRANCH_PREFIXES = ("loop-event", "claude/loop-event")
 # a gate record's name under refs/loop/gate/, `<tree>-<gate key>`, which no event's branch is
-RECORD_NAME = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?-[0-9a-f]{12}")
+RECORD_NAME = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?-[0-9a-f]{12}(?:-[0-9a-f]{8})?")
 # the seen-sha file `read` keeps, in the git dir: {ref: {"sha": ..., "changed": <epoch seconds>}}
 SEEN = "loop-events-seen.json"
 # seconds one git call that reaches origin may take before it counts as a failed push or read
@@ -134,6 +134,41 @@ def local_sha(cwd: Path | str | None, ref: str) -> str | None:
 
 
 FORGE_SETTING = re.compile(r"^\s*forge_remote:\s*[\"']?([\w.-]+)", re.MULTILINE)
+# each (checkout, remote)'s default branch as default_branch found it, so a run asks the remote once: the policy, the
+# forge's remote and the gate's base are read many times, and each ask is a network call
+DEFAULT_BRANCHES: dict[tuple[str, str], str | None] = {}
+
+
+def default_branch(
+    cwd: Path | str | None, remote: str = "origin", git: Callable[..., str] | None = None
+) -> str | None:
+    """`remote`'s default branch for the checkout at `cwd`: what `remote` says its HEAD is now (`git ls-remote
+    --symref`), else, when it can't be reached or names none, `refs/remotes/<remote>/HEAD` as the clone recorded it;
+    None when neither answers. The remote comes first, since `git fetch` never moves the recorded one: a clone made
+    while the default was another branch keeps naming that branch (#3197). Once per run and checkout. `git` runs one
+    git call in `cwd` and returns its output, raising when git fails (default: `run`, under NETWORK)."""
+    key = (str(Path(cwd or ".").resolve()), remote)
+    if key in DEFAULT_BRANCHES:
+        return DEFAULT_BRANCHES[key]
+    ask = git or (lambda *args: run(cwd, *args, timeout=NETWORK))
+    name = None
+    with contextlib.suppress(*UNREACHABLE):
+        said = re.search(
+            r"^ref: refs/heads/(\S+)\tHEAD$",
+            ask("ls-remote", "--symref", remote, "HEAD"),
+            re.MULTILINE,
+        )
+        name = said and said[1]
+    if not name:
+        with contextlib.suppress(*UNREACHABLE):
+            name = (
+                ask("symbolic-ref", "-q", "--short", f"refs/remotes/{remote}/HEAD")
+                .strip()
+                .removeprefix(f"{remote}/")
+                or None
+            )
+    DEFAULT_BRANCHES[key] = name
+    return name
 
 
 def forge_remote(cwd: Path | str | None = None, git: Callable[..., str] | None = None) -> str:
@@ -147,6 +182,9 @@ def forge_remote(cwd: Path | str | None = None, git: Callable[..., str] | None =
     try:
         remotes = ask("remote").split()
     except (OSError, subprocess.SubprocessError):
+        return "origin"
+    # the one remote there is, or none: every rule below ends in `origin`, so skip its git calls (#1400)
+    if set(remotes) <= {"origin"}:
         return "origin"
     try:
         upstream = ask("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}").strip()
@@ -164,7 +202,8 @@ def forge_remote(cwd: Path | str | None = None, git: Callable[..., str] | None =
     # the setting is read from origin's default branch, which a PR cannot edit: a PR's own working-tree copy would let it
     # choose the remote its base and policy are judged against
     found = None
-    for ref in ("refs/remotes/origin/HEAD", "refs/remotes/origin/main"):
+    default = default_branch(cwd, "origin", ask)
+    for ref in dict.fromkeys(f"refs/remotes/origin/{name}" for name in (default, "main") if name):
         try:
             found = FORGE_SETTING.search(ask("show", f"{ref}:docs/agents/gatekeeper.md"))
         except (OSError, subprocess.SubprocessError):
@@ -218,6 +257,27 @@ def warn(what: str, exc: Exception) -> None:
     reason = " ".join((getattr(exc, "stderr", None) or str(exc)).split())[:300]
     hint = "; the host's `approvals.py write-pending` pushes it" if "403" in reason else ""
     print(f"events: {what}: {reason}{hint}", file=sys.stderr)
+
+
+LOCAL_ONLY_WARNED: set[str] = set()
+
+
+def remotes_of(cwd: Path | str | None) -> list[str]:
+    """The checkout's remote names (empty for a local-only repo); `["origin"]` when git can't say, so a failed
+    `git remote` reads as an unreachable origin, not a local-only repo."""
+    try:
+        return run(cwd, "remote").split()
+    except UNREACHABLE:
+        return ["origin"]
+
+
+def warn_once_local_only(cwd: Path | str | None, exc: Exception) -> None:
+    """A repo without its forge remote has nothing to read: say so once per process and checkout, so a supervisor that
+    polls twice a minute does not fill its log (#3160)."""
+    key = str(Path(cwd or ".").resolve())
+    if key not in LOCAL_ONLY_WARNED:
+        LOCAL_ONLY_WARNED.add(key)
+        warn("no remote configured, showing the local refs", exc)
 
 
 def push(cwd: Path | str | None, *refspecs: str, lease: str | None = None) -> None:
@@ -358,7 +418,10 @@ def read(kind: str | None = None, *, cwd: Path | str | None = None) -> list[dict
         )
         remote = True
     except UNREACHABLE as exc:
-        warn("origin not read, showing the local refs", exc)
+        if forge_remote(cwd) not in remotes_of(cwd):
+            warn_once_local_only(cwd, exc)
+        else:
+            warn("origin not read, showing the local refs", exc)
         shas = local_refs(cwd, prefix)
         remote = False
     sources: dict[

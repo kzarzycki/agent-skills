@@ -30,9 +30,14 @@ def test_a_pass_5_start_is_refused_with_no_cap_line_and_allowed_with_one(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert CAP == 3
-    assert briefing(monkeypatch, tmp_path, CAP + 1, "Closes #12.\n")[0] == 1
+    assert briefing(monkeypatch, tmp_path, CAP + 1, "Closes #12.\nSpec deviations: none\n")[0] == 1
     assert "pass 5 is past the cap (3)" in capsys.readouterr().out
-    assert briefing(monkeypatch, tmp_path, CAP + 1, "Closes #12.\n\nCap: #99\n")[0] == 0
+    assert (
+        briefing(
+            monkeypatch, tmp_path, CAP + 1, "Closes #12.\nSpec deviations: none\n\nCap: #99\n"
+        )[0]
+        == 0
+    )
     assert "Review PR #7 as the verifier, pass 5" in capsys.readouterr().out
 
 
@@ -40,13 +45,18 @@ def test_a_pass_5_start_is_refused_with_no_cap_line_and_allowed_with_one(
 def test_the_passes_up_to_the_one_past_the_cap_start_with_no_cap_line(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, last: int
 ) -> None:
-    assert briefing(monkeypatch, tmp_path, last, "Closes #12.\n")[0] == 0
+    assert briefing(monkeypatch, tmp_path, last, "Closes #12.\nSpec deviations: none\n")[0] == 0
 
 
 def test_a_quoted_cap_line_is_an_example_and_decides_nothing(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    assert briefing(monkeypatch, tmp_path, CAP + 1, "Closes #12.\n\n> Cap: #99\n")[0] == 1
+    assert (
+        briefing(
+            monkeypatch, tmp_path, CAP + 1, "Closes #12.\nSpec deviations: none\n\n> Cap: #99\n"
+        )[0]
+        == 1
+    )
 
 
 CRITERIA = "- A retry never double-charges: Before merge line 1, its check."
@@ -70,6 +80,11 @@ def report(sibling: str, extra: str = "") -> str:
         ("Sibling: x: not run (no time)", "", True),
         ("Sibling: x: not run — why", "", True),
         ("Sibling: x: **not run**", "", True),
+        ("Sibling: x: not run: waiting on CI", "", True),
+        ("Siblings: not run: waiting on CI", "", True),
+        ("Siblings: not run-time errors handled", "", False),
+        ("Sibling: x: not running", "", False),
+        ("Sibling: x: not run_time", "", False),
         ("Sibling: the empty input: not run", "Budget: stopped at 60 tool calls\n", False),
         ("Sibling: the empty input: fine", "", False),
         ("Sibling: Not run: none line: fine", "", False),
@@ -103,5 +118,6 @@ def test_verifier_md_carries_the_edge_input_checklist_line_and_the_sibling_rule(
     role = (
         Path(__file__).resolve().parents[2] / "loop/skills/engineering-loop/verifier.md"
     ).read_text()
-    assert "edge inputs" in role and "parser or settings loader" in role
+    # the edge-input line reaching the verifier is tests/test_loop_rule_registry.py's edge-inputs; the Sibling line is
+    # the format the report parser reads
     assert "Sibling: <case>: failing (evidence)|fine|not run" in role

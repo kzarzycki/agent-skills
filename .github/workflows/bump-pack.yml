@@ -14,7 +14,7 @@ on:
   workflow_call:
     inputs:
       stream:
-        description: "dev follows every engineering release tag, -next included; stable only engineering-vX.Y.Z"
+        description: "dev follows every engineering release tag, -dev (and its old name -next) included; stable only engineering-vX.Y.Z"
         required: true
         type: string
     secrets:
@@ -58,11 +58,11 @@ jobs:
           import os, re
 
           def key(tag):
-              found = re.fullmatch(r"engineering-v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-next)?", tag)
+              found = re.fullmatch(r"engineering-v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-dev|-next)?", tag)
               if not found:
                   return None
               major, minor, patch, pre = found.groups()
-              return int(major), int(minor), int(patch), 0 if pre else 1  # X.Y.Z-next sorts before X.Y.Z
+              return int(major), int(minor), int(patch), 0 if pre else 1  # X.Y.Z-dev sorts before X.Y.Z
 
           dev = os.environ["STREAM"] == "dev"
           dependency = re.search(
@@ -70,7 +70,7 @@ jobs:
           )
           pin = dependency.group(1) if dependency else ""
           tags = [line.split("refs/tags/", 1)[1] for line in os.environ["TAGS"].splitlines() if "refs/tags/" in line]
-          best = max(((key(t), t) for t in tags if key(t) and (dev or not t.endswith("-next"))), default=None)
+          best = max(((key(t), t) for t in tags if key(t) and (dev or key(t)[3])), default=None)
           newer = best is not None and key(pin) is not None and best[0] > key(pin)
           print(f"pin={pin}")
           print(f"newest={best[1] if newer else ''}")

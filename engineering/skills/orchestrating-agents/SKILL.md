@@ -56,6 +56,13 @@ service that restarts it and survives a reboot (`supervise --registry <file> --i
 - **Whoever starts a child collects it.** Keep a wait or a watch on each child you start,
   read its report before you report yourself, and close it once its report is in; never
   end your own work while one is still out, since its report then reaches nobody.
+- **A dead child is resumed, not replaced.** A child that died before its report (a crash, a
+  closed terminal, a lost runner) still holds its context and half-done work, the cheapest way
+  to finish: resume it in place where the backend keeps its session (Omnigent: `relay
+  --unarchive <session> <message>`, the command its failure line names with the session's id),
+  and start a fresh child only once that resume fails, or where the backend keeps nothing to
+  resume (a herdr-link peer gone from its list). A follow-up pass with a new brief (a fix round,
+  a merge of the base) is a fresh child, since its brief changed, not a dead one.
 - **A taken result archives its session, at one point.** `run`, `wait`, the supervisor's relay of a
   child's `DONE` report or failure, a followed lead's `DONE` once a lead waiting on it (`--after`) is told, and `reap` all
   finish a session through the script's `finish_delivered`, so none has its own rule. A session stays
@@ -65,4 +72,5 @@ service that restarts it and survives a reboot (`supervise --registry <file> --i
   A run that ended failed, cancelled or errored counts as finished too; an `omnigent.keep` label holds
   nothing, since only an open card keeps a session; and archiving a parent finishes its children, bar one
   that is running, holds a card or is kept.
+- **Cloud GitHub writes.** A cloud lead needs the target repo attached to its session with push access (a call to any other repo answers 403 "not enabled for this session"), and the proxy refuses commit-status and `check-runs` writes on every repo: report a gate result in a PR comment or a pushed ref, never a status.
 - **Host work.** Builds, tests, gates, lands and `git push` for another host run in a session there or in a cloud session, never over `ssh`.

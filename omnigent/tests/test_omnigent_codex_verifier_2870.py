@@ -14,7 +14,7 @@ from test_omnigent_agent import FakeOmnigent, omnigent_agent
 
 
 def start(tmp_path: Path, role_file: Callable[[str], str], *more: str) -> list[str]:
-    (tmp_path / "b.md").write_text("review")
+    (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     argv = [
         "start",
         "codex",

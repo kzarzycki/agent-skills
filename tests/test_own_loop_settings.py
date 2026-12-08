@@ -1,6 +1,6 @@
-"""This repo's own docs/agents/ files parse with the approvals.py it ships and with the copy installed under
-.claude/skills, which is what lands this repo's PRs, so a settings change either copy can't read fails here instead
-of refusing every land in this repo (#548, #613)."""
+"""This repo's own docs/agents/ files parse with the approvals.py it ships and with the copy apm installed
+(.agents/plugins or .claude/skills), which is what lands this repo's PRs, so a settings change either copy can't read
+fails here instead of refusing every land in this repo (#548, #613)."""
 
 from __future__ import annotations
 
@@ -12,16 +12,19 @@ import pytest
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 # The shipped gatekeeper is its own package's; a release before the package split installed it in engineering-loop.
+# apm 0.39 installs the gatekeeper package as a native Claude plugin under .agents/plugins/, where engineering-loop's
+# gatekeeper.py is only a shim that runs it, so the plugin is looked at first.
 COPIES = {
     copy: next(
         path
+        for root in roots
         for folder in ("gatekeeper", "engineering-loop")
         for name in ("gatekeeper.py", "approvals.py")
         if (path := root / "skills" / folder / "scripts" / name).exists()
     )
-    for copy, root in (
-        ("shipped", REPOSITORY / "gatekeeper"),
-        ("installed", REPOSITORY / ".claude"),
+    for copy, roots in (
+        ("shipped", (REPOSITORY / "gatekeeper",)),
+        ("installed", (REPOSITORY / ".agents/plugins/gatekeeper", REPOSITORY / ".claude")),
     )
 }
 
@@ -55,7 +58,7 @@ def test_this_repos_policy_and_tracker_settings_parse(copy: str, monkeypatch) ->
 def test_hook_script_the_settings_name_is_tracked() -> None:
     """A fresh checkout must hold the script settings.json runs, or every Bash call fails (#1432)."""
     root = Path(__file__).resolve().parents[1]
-    script = ".claude/hooks/engineering/hooks/heavy_run_guard.py"
+    script = ".claude/hooks/engineering-hooks/hooks/heavy_run_guard.py"
     tracked = subprocess.run(
         ["git", "ls-files", script], cwd=root, capture_output=True, text=True, check=True
     )

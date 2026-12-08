@@ -96,7 +96,7 @@ def test_a_thread_pass_on_an_unchanged_head_is_refused_before_a_thread_is_made(
 
     monkeypatch.setattr(cv, "thread_start", no_thread)
     brief = tmp_path / "brief.md"
-    brief.write_text("Review.\n")
+    brief.write_text("Review.\n- Budget: 40 tool calls\n")
     with pytest.raises(cv.Refused, match=r"codex/terra-6.1/med, pass 1"):
         cv.thread_verify(7, brief, None, None, None, "env")
     assert head  # a later head is another pass: see earlier_codex_pass's test
@@ -169,3 +169,14 @@ def test_the_guard_uses_the_shared_predicate_3003(checkout, monkeypatch) -> None
     with pytest.raises(cv.Refused, match=r"codex/shared, pass 9"):
         cv.refuse_repeat_codex_pass(7, head)
     assert seen == [head]
+
+
+def test_a_start_with_a_brief_that_has_no_budget_line_is_refused(checkout) -> None:  # noqa: F811
+    """`verify` and `thread` both refuse a brief without `- Budget: N tool calls` before any run (#2989)."""
+    _, _, brief, _, seen = checkout
+    brief.write_text("Review.\n- Report: tmp/loop/pr7-v1.md\n")
+    with pytest.raises(cv.Refused, match="Budget: N tool calls"):
+        cv.verify(7, brief, None, None)
+    assert "cmd" not in seen
+    with pytest.raises(cv.Refused, match="Budget: N tool calls"):
+        cv.thread_verify(7, brief, None, None, None, "env")
