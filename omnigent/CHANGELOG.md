@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.5 - 2026-12-08
+
+- `supervise --registry --console` raises one `start-failure` alarm to the chief of staff when two or more sessions on one host fail to start (`native_terminal_start_failed` or `native_terminal_ensure_failed`) within 15 minutes, naming the host, the sessions and the newest error line; an outage alarms once, and a new burst after a quiet window alarms again (#3805).
+
 ## 0.37.4 - 2026-12-08
 
 - No changes in this package; bumped in lockstep.
