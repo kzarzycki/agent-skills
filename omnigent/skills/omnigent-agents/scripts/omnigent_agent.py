@@ -7803,13 +7803,29 @@ def pid_of(pid: str) -> int | None:
     return int(text) if age is not None and age + PID_SLACK >= written else None
 
 
-def alive(pid: int) -> bool:
+PROC = Path("/proc")  # Linux's process table, read for a process's state; absent on macOS
+
+
+def alive(pid: int, group: bool = False) -> bool:
+    """Whether ``pid`` still runs, or with ``group`` any member of the process group it leads. A
+    zombie does not: a PID 1 that never reaps (a container's) keeps one for good, and signal 0 still
+    answers for it (#3867). Linux reads each state from ``/proc``; elsewhere signal 0 decides, EPERM
+    meaning another user's live pid, but for a group what macOS answers once only zombies are left."""
+    if (PROC / "self/stat").exists():
+        for stat in PROC.glob("[0-9]*/stat") if group else [PROC / str(pid) / "stat"]:
+            try:  # after the name in brackets, which may hold any byte: state, ppid, pgrp
+                state, _, pgrp = stat.read_bytes().rsplit(b")", 1)[1].split()[:3]
+            except (OSError, IndexError, ValueError):  # ended meanwhile
+                continue
+            if state not in (b"Z", b"X") and (not group or int(pgrp) == pid):
+                return True
+        return False
     try:
-        os.kill(pid, 0)
+        (os.killpg if group else os.kill)(pid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:
-        return True
+        return not group
     return True
 
 
@@ -8136,12 +8152,12 @@ def kill_group(pid: int) -> None:
         send(signal.SIGTERM)
     except ProcessLookupError:
         return
-    # once signalled, macOS answers EPERM, not ESRCH, for a group left with only zombies: it is gone
-    with contextlib.suppress(ProcessLookupError, PermissionError):
-        deadline = time.monotonic() + KILL_GRACE
-        while time.monotonic() < deadline:
-            time.sleep(0.1)
-            send(0)
+    deadline = time.monotonic() + KILL_GRACE
+    while time.monotonic() < deadline:
+        time.sleep(0.1)
+        if not alive(pid, group=not lone):  # not lone: pid leads the group
+            return
+    with contextlib.suppress(ProcessLookupError, PermissionError):  # zombies only: nothing to kill
         send(signal.SIGKILL)
 
 
@@ -8537,6 +8553,18 @@ def stalled_gone(repo: str, number: str, head: str) -> str | None:
     return "held by the queue" if queue_holds(pull, checks, statuses) else None
 
 
+def pr_clean(repo: str, number: int) -> bool:
+    """Whether GitHub reads PR ``number``'s head as mergeable now, for a PR the PR-stall sweep does not read (#3868).
+    An unread PR reads as not clean, so its conflict dequeue is raised as before."""
+    try:
+        pull = rest_if_changed(f"repos/{repo}/pulls/{number}")[1]
+    except RateLimited:
+        raise
+    except Fail:
+        return False
+    return pull.get("mergeable") is True and pull.get("mergeable_state") != "dirty"
+
+
 def pr_facts(repo: str, pr: dict, bases: dict, refs: dict) -> dict:
     """What ``pr_stall`` judges open PR ``pr`` (a row of the repo's pulls listing) by, read from GitHub: its pull (for
     ``mergeable``), timeline, head statuses and check runs, its base's required checks (read once per sweep into
@@ -8597,7 +8625,7 @@ def pr_stalls(
     memo: dict,
     now: float | None = None,
     carded: Callable[[str, int], list[str]] | None = None,
-    only: Callable[[int], bool] | None = None,
+    only: Callable[[dict], bool] | None = None,
 ) -> list[tuple[str, str]]:
     """``(id, line)`` for each open, non-draft PR of GitHub repo ``repo`` newly stalled (``pr_stall``): no move toward
     landing for ``threshold`` seconds. ``memo`` is all it keeps between sweeps: per PR, its head and ``updated_at``
@@ -8607,8 +8635,9 @@ def pr_stalls(
     since a plain push has no time on GitHub); when it last swept; and the event commits ``loop_cards`` read.
     ``carded(repo, number)`` is what the open question cards of the followed sessions that name a PR ask
     (``cards_naming_pr``): a PR with one open waits on its owner's answer, so it is no stall until the card closes (#2954).
-    ``only(number)`` limits the sweep to the PRs it accepts (a repo this setup has no queue duty for: its own PRs, #3180);
-    a PR it refuses is neither read nor kept."""
+    ``only(row)`` limits the sweep to the PRs it accepts, given the listing's row: the loop's own (#3180, #3868). A PR it
+    refuses is not read and never stalls; it keeps only its head, ``updated_at`` and first-seen time, marked ``other``,
+    for ``queue_round``, and ``memo["others"]`` lists the open, non-draft ones it refused this sweep."""
     now = time.time() if now is None else now
     listed = rest_pages(f"repos/{repo}/pulls?state=open&per_page=100")
     prs = memo.setdefault("prs", {})
@@ -8619,6 +8648,7 @@ def pr_stalls(
     refs: dict | None = None
     last = memo.get("swept", 0.0)  # the sweep before this one: a head new since was pushed after it
     said = []
+    others = []
     memo["held"] = sorted(  # ``queue_round`` tells no dequeue of these
         p["number"]
         for p in listed
@@ -8628,10 +8658,19 @@ def pr_stalls(
         if row.get("draft"):
             continue  # its lead is still building it: the lead's own deadline watches that
         key = str(row["number"])
-        if only and not only(row["number"]):
-            prs.pop(key, None)
-            continue
         seen = prs.get(key) or {}
+        if only and not only(row):
+            # not the loop's: no read and no stall, but the queue watch still compares a dequeue with its head (#3868)
+            others.append(row["number"])
+            prs[key] = {
+                "head": row["head"]["sha"],
+                "updated": row.get("updated_at"),
+                "seen_at": seen.get("seen_at", 0.0)
+                if seen.get("head") == row["head"]["sha"]
+                else last,
+                "other": True,
+            }
+            continue
         if row["number"] in memo["held"] or (carded and carded(repo, row["number"])):
             # no read while held or while a card names it, but its head stays first-seen and it is due at once: it stalls as before when released
             prs[key] = {
@@ -8675,6 +8714,7 @@ def pr_stalls(
                 said.append((f"pr-stall:{repo}#{key}:{stall}", f"{repo}: {line}"))
         prs[key] = entry
     memo["swept"] = now
+    memo["others"] = others
     return said
 
 
@@ -9267,13 +9307,30 @@ def wait_for(
         time.sleep(min(every, left))
 
 
+def notify_command() -> list[str]:
+    """The command ``notify`` runs: ``$LOOP_NOTIFY``, else a relay to the session this runs in, as
+    Omnigent names it to its own shells (a detached run's on-exit hook inherits it), since nothing
+    sets ``$LOOP_NOTIFY`` in a session ``start`` launches and a silent ``--notify`` left a verifier
+    unwoken (#3872); ``[]`` outside a session, never the primary, which did not start the run."""
+    if command := os.environ.get("LOOP_NOTIFY"):
+        return shlex.split(command)
+    sid = os.environ.get("OMNIGENT_SESSION_ID") or os.environ.get(
+        "OMNIGENT_TERMINAL_LAUNCH_SESSION_ID"
+    )
+    return (
+        [sys.executable, str(Path(__file__).resolve()), "relay", "--from", "gate", sid]
+        if sid
+        else []
+    )
+
+
 def notify(text: str) -> None:
-    """Tell the session that started a run its outcome through ``$LOOP_NOTIFY``, run as ``<command>
-    <text>``, as a merge queue tells a lane; unset, the outcome is only printed."""
-    command = os.environ.get("LOOP_NOTIFY")
+    """Tell the session that started a run its outcome through ``notify_command``, run as
+    ``<command> <text>``, as a merge queue tells a lane; with none, the outcome is only printed."""
+    command = notify_command()
     if not command:
         return
-    code = subprocess.run([*shlex.split(command), text], check=False).returncode
+    code = subprocess.run([*command, text], check=False).returncode
     if code:
         print(f"warning: LOOP_NOTIFY exited {code}", file=sys.stderr)
 
@@ -14294,12 +14351,16 @@ def supervise_registry(
                     if any(at.cards.values())
                     else {}
                 )
+                try:
+                    only, why = loop_prs(repo), ""
+                except Fail as e:  # no PR is the loop's, but the queue watch still reads each one's head (#3868)
+                    only, why = (lambda row: False), reason(e)
                 found = pr_stalls(
                     repo,
                     stall_after,
                     state["pr_stalls"].setdefault(repo, {}),
                     **look,
-                    **({"only": own} if (own := own_prs(repo)) else {}),
+                    only=only,
                 )
             except RateLimited as e:
                 limited[0] = time.monotonic() + e.jittered()
@@ -14309,10 +14370,17 @@ def supervise_registry(
             except Exception as e:  # noqa: BLE001 - read again at the next PR_STALL_POLL
                 log(("pr-stall", repo), f"{repo}: open PRs not read: {reason(e)}")
             else:
-                log(("pr-stall", repo), None)
+                log(("pr-stall", repo), f"{repo}: no PR raised: {why}" if why else None)
                 etags_save(etags_path)
                 for eid, line in found:
                     say(line, sid, eid, "pr-stall")
+                others = state["pr_stalls"][repo].get("others") or []
+                log(  # one line while the set holds: a teammate's PR is theirs, never driven (#3868)
+                    ("pr-stall-others", repo),
+                    f"{repo}: {len(others)} open PR(s) skipped, not the loop's: {', '.join(f'#{n}' for n in others)}"
+                    if others and has_duty(repo) and not why
+                    else None,
+                )
             open_issues: list[dict] | None = None
             try:
                 if has_duty(repo):  # red nightlies and approved specs are repo-wide watches (#3180)
@@ -14368,19 +14436,25 @@ def supervise_registry(
                     etags_save(etags_path)
             queue_round(repo, sid)
 
+    def loop_account(watch: str) -> tuple[Any, str]:
+        """The gatekeeper module and the login of the account running the loop, the one `check build` trusts. A
+        `Fail` naming ``watch`` without either, so the watch raises nothing for want of an owner."""
+        gk = gatekeeper_module(
+            f"the {watch} watch reads the loop's account from the gatekeeper package"
+        )
+        login = gk.viewer()
+        if not login:
+            raise Fail(
+                f"the {watch} watch can't tell which account runs the loop: `gh api user` names none"
+            )
+        return gk, login
+
     def loop_builds() -> Callable[[dict], bool]:
         """Whether the loop may build an issue, given its REST row: `check build`'s own rule (gatekeeper's ``others``:
         assigned to no one but the account running the loop), and, when unassigned, opened by that account, since an
         unassigned spec a teammate opened is theirs too (#3824). A `Fail` without the gatekeeper or the account, so no
         issue is raised for want of the rule."""
-        gk = gatekeeper_module(
-            "the approved:spec watch reads `check build`'s assignee rule from the gatekeeper package"
-        )
-        login = gk.viewer()
-        if not login:
-            raise Fail(
-                "the approved:spec watch can't tell which account runs the loop: `gh api user` names none"
-            )
+        gk, login = loop_account("approved:spec")
 
         def builds(row: dict) -> bool:
             held = [a for a in row.get("assignees") or () if isinstance(a, dict)]
@@ -14504,7 +14578,18 @@ def supervise_registry(
                     flush=True,
                 )
                 continue
-            if "CONFLICT" in str(entry.get("code")) and pushed.get("clean"):
+            try:
+                clean = "CONFLICT" in str(entry.get("code")) and (
+                    pr_clean(repo, entry["pr"]) if pushed.get("other") else pushed.get("clean")
+                )
+            except RateLimited as e:
+                limited[0] = time.monotonic() + e.jittered()
+                log(
+                    ("queue", repo),
+                    f"GitHub rate limit: {repo}#{entry['pr']}'s mergeable state not read",
+                )
+                return
+            if clean:
                 # a conflict dequeue, and the PR now reads mergeable: the base was merged in, nothing is left to act on
                 entry["told"] = True
                 print(
@@ -14675,11 +14760,9 @@ def supervise_registry(
         """Whether ``repo`` is watched repo-wide: always when ``queue_duty`` is unset (#3180)."""
         return queue_duty is None or repo.lower() in duty_repos
 
-    def own_prs(repo: str) -> Callable[[int], bool] | None:
-        """None for a repo with duty, else whether a PR number of ``repo`` is one a lead of this setup owns
-        (``pr_lead``). The session list is read at the first question and kept for this call's."""
-        if has_duty(repo):
-            return None
+    def led_prs(repo: str) -> Callable[[int], bool]:
+        """Whether a PR number of ``repo`` is one a lead or worker of this setup owns (``pr_lead``). The session list
+        is read at the first question and kept for this call's."""
         box: list[list[dict]] = []
 
         def owned(pr: int) -> bool:
@@ -14688,6 +14771,20 @@ def supervise_registry(
             return bool(pr_lead(repo, pr, box[0]))
 
         return owned
+
+    def own_prs(repo: str) -> Callable[[int], bool] | None:
+        """None for a repo with duty, else ``led_prs``: only the PRs a lead of this setup owns (#3180)."""
+        return None if has_duty(repo) else led_prs(repo)
+
+    def loop_prs(repo: str) -> Callable[[dict], bool]:
+        """Which open PRs of ``repo`` the PR-stall watch raises, given the listing's row. A repo without duty: the PRs
+        a lead of this setup owns (#3180). A repo with duty: those, and the PRs the account running the loop opened,
+        since a teammate's PR is theirs to drive (#3868). A `Fail` without that account, so no PR is raised."""
+        led = led_prs(repo)
+        if not has_duty(repo):
+            return lambda row: led(row["number"])
+        login = loop_account("PR-stall")[1]
+        return lambda row: (row.get("user") or {}).get("login") == login or led(row["number"])
 
     def alive(other: str, info: dict) -> bool:
         """Whether session ``other`` (its ``info``) shows life: not archived or failed, no
@@ -17468,7 +17565,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 notify(outcome)
             elif own_notify_only(args.server):
                 # #3453: nothing re-invokes this session for a background run that ends after its turn
-                if os.environ.get("LOOP_NOTIFY"):
+                if notify_command():
                     notify(outcome)
                 else:
                     print(

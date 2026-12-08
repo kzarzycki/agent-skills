@@ -5,6 +5,38 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.20 - 2026-12-08
+
+- omnigent-agents: `wait-for` counts a zombie run as ended and `kill_group` stops at a group of zombies instead of escalating to SIGKILL, so a container whose PID 1 never reaps no longer looks like a run that will not die (#3867)
+
+## 0.37.19 - 2026-12-08
+
+- Pins each sibling package at the same release's tag (`ref: <sibling>-vX.Y.Z-dev`) instead of a `^X.Y.Z` range, so a project that pins `omnigent` alone installs (#2767).
+
+## 0.37.18 - 2026-12-08
+
+- `supervise`'s PR-stall watch raises, in a repo with queue duty, only a PR the loop owns: opened by the account running the loop (the login `check build` trusts), or owned by a lead or worker of this setup. A teammate's PR is skipped, with one log line while the skipped set holds. Without the gatekeeper package or a `gh` login it raises no PR and logs why (#3868).
+
+## 0.37.17 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.16 - 2026-12-08
+
+- omnigent: `apm.yml` lists `antigravity` in `targets:`, so a project that targets only Antigravity gets its skills in `.agents/skills/` (#3764)
+
+## 0.37.15 - 2026-12-08
+
+- A failing run of the `match_hosts` launcher test now shows the gatekeeper's stderr, so an intermittent exit 2 says why (#3887).
+
+## 0.37.14 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.13 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.12 - 2026-12-08
 
 - No changes in this package; bumped in lockstep.

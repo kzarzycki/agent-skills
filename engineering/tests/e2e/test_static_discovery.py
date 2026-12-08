@@ -6,6 +6,8 @@ from pathlib import Path
 import pytest
 
 from engineering.tests.e2e.conformance import (
+    ALL_TARGETS,
+    ANTIGRAVITY,
     CLAUDE,
     CODEX,
     PACKAGE,
@@ -34,12 +36,30 @@ def test_apm_targets_receive_complete_canonical_inventory(tmp_path: Path) -> Non
     fixture = install_fixture(tmp_path)
     source = source_manifest()
 
-    assert_catalog_matches(source, fixture.catalog(CLAUDE))
-    assert_catalog_matches(source, fixture.catalog(CODEX))
-    assert fixture.catalog(CLAUDE).skill_names == fixture.expected_skills
-    assert fixture.catalog(CODEX).skill_names == fixture.expected_skills
-    assert WAYFINDER_SUPPORT <= fixture.catalog(CLAUDE).skill_names
-    assert WAYFINDER_SUPPORT <= fixture.catalog(CODEX).skill_names
+    for adapter in (CLAUDE, CODEX, ANTIGRAVITY):
+        assert_catalog_matches(source, fixture.catalog(adapter))
+        assert fixture.catalog(adapter).skill_names == fixture.expected_skills
+        assert WAYFINDER_SUPPORT <= fixture.catalog(adapter).skill_names
+    consumer_targets, package_targets = fixture.lock_targets()
+    assert consumer_targets == sorted(ALL_TARGETS)
+    assert package_targets and all(
+        targets == sorted(ALL_TARGETS) for targets in package_targets.values()
+    ), package_targets
+
+
+@pytest.mark.needs_tool("apm")
+def test_antigravity_target_alone_receives_complete_inventory(tmp_path: Path) -> None:
+    """Codex and Antigravity share `.agents/skills/`, so only an install for Antigravity alone proves the packages
+    target it: one whose `targets:` lack `antigravity` is skipped and deploys nothing (#3764)."""
+    fixture = install_fixture(tmp_path, ("antigravity",))
+    source = source_manifest()
+
+    assert not (fixture.consumer / ".claude").exists()
+    consumer_targets, package_targets = fixture.lock_targets()
+    assert consumer_targets == ["antigravity"]
+    assert package_targets and all("antigravity" in targets for targets in package_targets.values())
+    assert_catalog_matches(source, fixture.catalog(ANTIGRAVITY))
+    assert fixture.catalog(ANTIGRAVITY).skill_names == fixture.expected_skills
 
 
 @pytest.mark.needs_tool("apm")
@@ -119,9 +139,12 @@ def test_installation_does_not_leak_global_catalog_content(tmp_path: Path) -> No
     assert fixture.global_catalogs_before == fixture.global_catalogs_after
 
 
-@pytest.mark.parametrize("agent", ["claude", "codex"])
+# Codex runs in an isolated home; Claude Code keeps the user's, where its login lives (the keychain on macOS), and
+# cuts their settings with --setting-sources instead (#3764).
+@pytest.mark.parametrize(("agent", "isolated"), [("claude", False), ("codex", True)])
 def test_run_agent_uses_isolated_config_without_stderr_assumptions(
     agent: str,
+    isolated: bool,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -133,12 +156,13 @@ def test_run_agent_uses_isolated_config_without_stderr_assumptions(
         "import os\n"
         "from pathlib import Path\n"
         "print(f\"HOME={os.environ['HOME']}\")\n"
-        "print(f\"CLAUDE_CONFIG_DIR={os.environ['CLAUDE_CONFIG_DIR']}\")\n"
+        "print(f\"CLAUDE_CONFIG_DIR={os.environ.get('CLAUDE_CONFIG_DIR')}\")\n"
         "print(f\"CODEX_HOME={os.environ['CODEX_HOME']}\")\n"
         'print(f"CWD={Path.cwd()}")\n'
     )
     executable.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}:{Path('/usr/bin')}:{Path('/bin')}")
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     repo = tmp_path / "repository"
     repo.mkdir()
 
@@ -148,4 +172,5 @@ def test_run_agent_uses_isolated_config_without_stderr_assumptions(
     assert result.activation_skills == ()
     assert result.evidence_paths == ()
     assert f"CWD={repo}" in result.stdout
-    assert f"HOME={Path.home()}" not in result.stdout
+    assert (f"HOME={Path.home()}\n" not in result.stdout) is isolated
+    assert ("CLAUDE_CONFIG_DIR=None" in result.stdout) is not isolated

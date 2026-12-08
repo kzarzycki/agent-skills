@@ -5,6 +5,39 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.20 - 2026-12-08
+
+- gatekeeper: every line `land` prints about a candidate PR names that PR (`PR #8: the PR names no issue …`), since `land` judges every open PR into the base and another PR's gap read as one on the PR being landed (#3834).
+- gatekeeper: `job.py`'s guardian no longer leaves SIGTERM ignored in the job it starts: an ignored signal survives exec, so every job, and every test it ran, ignored SIGTERM, and a terminate never stopped it (#3867)
+
+## 0.37.19 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.18 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.17 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.16 - 2026-12-08
+
+- gatekeeper: `apm.yml` lists `antigravity` in `targets:`, so a project that targets only Antigravity gets its skills in `.agents/skills/` (#3764)
+
+## 0.37.15 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.14 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.13 - 2026-12-08
+
+- `land --wait` runs its next round at the poll that sees every watched head's required checks turn green, instead of after the 5–9 minute nap, and at the first poll when they turned green while the round ran; a line it says again between rounds is stamped `[as read at HH:MM:SSZ]`, so a repeat no longer reads as a fresh read (#3839).
+
 ## 0.37.12 - 2026-12-08
 
 - `check build` installs the git hooks a checkout lacks (or warns naming the install command), and `check-fast` now covers the changelog and whitespace checks of `lint-changed`.

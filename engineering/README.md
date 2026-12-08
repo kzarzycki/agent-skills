@@ -2,7 +2,7 @@
 
 Project-scoped engineering workflows for coding agents. The package combines
 reviewed upstream skills with repository-owned skills and ships the same
-skill inventory to Claude Code and Codex.
+skill inventory to Claude Code, Codex and Antigravity (APM's target `antigravity`).
 
 ## Install with APM
 
@@ -12,7 +12,7 @@ APM is the project installer. Add one dependency to the consuming repository:
 dependencies:
   apm:
     - git: kzarzycki/agent-skills/engineering
-      ref: ^0.37.12
+      ref: ^0.37.20
 ```
 
 Then run:

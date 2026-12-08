@@ -5,6 +5,38 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.20 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.19 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.18 - 2026-12-08
+
+- A hook command whose guard script is missing prints `engineering-hooks: hooks/<script> is missing, so its guard is off` on stderr again, and still exits 0 so Bash is never blocked. The shape stays one apm 0.39.3 verifies: a separate `[ -f script ] || echo ... >&2` statement before the existing test, with no brace group (#3885).
+
+## 0.37.17 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.16 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.15 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.14 - 2026-12-08
+
+- `push_merge_guard.py` and `hold_guard.py` in `--git-pre-push` mode read the pushed ref from `PRE_COMMIT_LOCAL_BRANCH`, `PRE_COMMIT_REMOTE_BRANCH` and `PRE_COMMIT_TO_REF` when run through the `pre-commit` framework, which consumes git's pre-push stdin; before, they saw no refs and allowed every push (#3880).
+
+## 0.37.13 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.12 - 2026-12-08
 
 - No changes in this package; bumped in lockstep.

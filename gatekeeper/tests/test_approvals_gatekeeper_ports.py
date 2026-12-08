@@ -62,6 +62,7 @@ class Memory:
             "label": lambda n, name, add: self.labels.append((n, name, add)),
             "assign": lambda n, login, add: None,
             "close_issue": lambda n: None,
+            "edit_comment": lambda n, comment_id, body: None,
             "pull_request": lambda n: self.pulls[n],
             "pull_status": lambda n: self.pulls[n],
             "queue_watch": lambda numbers: {n: self.pulls[n] for n in numbers},

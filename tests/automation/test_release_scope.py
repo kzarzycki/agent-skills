@@ -187,6 +187,7 @@ def test_release_check_passes_with_neither_smoke_variable_set(monkeypatch, capsy
     from tools.capability_pack import cli
 
     monkeypatch.setattr(cli, "validate_release_candidate", lambda *_a: None)
+    monkeypatch.setattr(cli, "check_installs_alone", lambda *_a, **_k: "installs alone")
     for name in SMOKE:
         monkeypatch.delenv(name, raising=False)
     assert cli.main(["release-check", "engineering", "engineering-v0.0.0"]) == 0
@@ -200,6 +201,7 @@ def test_release_check_does_not_consult_the_smoke_run_even_when_configured(monke
     from tools.capability_pack import cli
 
     monkeypatch.setattr(cli, "validate_release_candidate", lambda *_a: None)
+    monkeypatch.setattr(cli, "check_installs_alone", lambda *_a, **_k: "installs alone")
     monkeypatch.setattr(
         cli, "run_smoke", lambda *_a, **_k: pytest.fail("release-check must not run the smoke")
     )

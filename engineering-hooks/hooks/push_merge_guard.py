@@ -438,16 +438,29 @@ def verdict(payload: dict) -> tuple[int, str]:
 ZERO_OID = "0" * 40
 
 
-def pushed_refs(text: str) -> list[tuple[str, str, str]]:
+def pushed_refs(text: str, cwd: Path | None = None) -> list[tuple[str, str, str]]:
     """``(local ref, local oid, remote ref)`` for each row git's ``pre-push`` hook feeds on stdin
     (``<local ref> <local oid> <remote ref> <remote oid>``), skipping deletions (an all-zero local oid) and
-    anything malformed."""
+    anything malformed. Run through the ``pre-commit`` framework, which eats that stdin and exports
+    ``PRE_COMMIT_LOCAL_BRANCH``, ``PRE_COMMIT_REMOTE_BRANCH`` and (not on a new-branch push)
+    ``PRE_COMMIT_TO_REF`` instead, the one pushed ref comes from those (#3880)."""
     rows = []
     for line in text.splitlines():
         parts = line.split()
         if len(parts) == 4 and set(parts[1]) != {"0"}:
             rows.append((parts[0], parts[1], parts[2]))
-    return rows
+    if rows or not os.environ.get("PRE_COMMIT"):
+        return rows
+    local_ref = os.environ.get("PRE_COMMIT_LOCAL_BRANCH", "").strip()
+    remote_ref = os.environ.get("PRE_COMMIT_REMOTE_BRANCH", "").strip()
+    oid = os.environ.get("PRE_COMMIT_TO_REF", "").strip()
+    if not local_ref:
+        return []
+    if not oid and cwd is not None:
+        oid = git(cwd, "rev-parse", "--verify", "-q", f"{local_ref}^{{commit}}").stdout.strip()
+    if not oid or set(oid) == {"0"}:
+        return []
+    return [(local_ref, oid, remote_ref or local_ref)]
 
 
 def clear_git_env() -> None:
@@ -473,7 +486,7 @@ def git_pre_push(text: str, cwd: Path) -> str:
     the base, by the same check as the PreToolUse mode; "" when allowed."""
     if os.environ.get(BYPASS, "").strip() or loop_repo(cwd) is None:
         return ""
-    for _local_ref, oid, remote_ref in pushed_refs(text):
+    for _local_ref, oid, remote_ref in pushed_refs(text, cwd):
         if remote_ref.startswith("refs/heads/") and clean_base_merge(cwd, oid):
             return REFUSAL
     return ""

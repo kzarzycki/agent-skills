@@ -5,6 +5,38 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.20 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.19 - 2026-12-08
+
+- Pins each sibling package at the same release's tag (`ref: <sibling>-vX.Y.Z-dev`) instead of a `^X.Y.Z` range, so a project that pins `github` alone installs (#2767).
+
+## 0.37.18 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.17 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.16 - 2026-12-08
+
+- github: `apm.yml` lists `antigravity` in `targets:`, so a project that targets only Antigravity gets its skills in `.agents/skills/` (#3764)
+
+## 0.37.15 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.14 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.13 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.12 - 2026-12-08
 
 - No changes in this package; bumped in lockstep.

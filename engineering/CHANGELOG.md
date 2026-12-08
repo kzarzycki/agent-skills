@@ -5,6 +5,42 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.20 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.19 - 2026-12-08
+
+- A release pins each sibling package at the same release's tag (`ref: <sibling>-vX.Y.Z-dev`) instead of a `^X.Y.Z` range, which apm matches to no prerelease tag, so a project that pins `engineering` alone installs again; `release-check` installs each tagged package alone with the pinned apm and fails when one doesn't install (#2767).
+
+### Adopt in projects
+
+- `apm.yml` — a project that pins every pack package at the top level only so that `engineering` installs can drop the sibling entries once it pins this release or later; earlier `-dev` and `-next` tags keep their `^` sibling refs, so a project on one keeps pinning every sibling.
+
+## 0.37.18 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.17 - 2026-12-08
+
+- engineering, upgrade note: the next minor release removes the old-path forwarders that `engineering` kept when its skills moved to their own packages (#3910). They are the scripts under `engineering/skills/engineering-loop/scripts/`, `chief-of-staff/scripts/` and `omnigent-telemetry/scripts/`, and the forwarding `omnigent_agent.py`, `claude_cloud.py` and `claude_environments.py` under `orchestrating-agents/scripts/`. Before that release, run each from its owning package's skill: every forwarder's deprecation line on stderr names the new path (#3911).
+
+## 0.37.16 - 2026-12-08
+
+- engineering: `apm.yml` lists `antigravity` in `targets:`, so a project that targets only Antigravity gets the skill inventory in `.agents/skills/`; the e2e install test asserts it for an Antigravity-only install and for all three targets, and `test_live_agy.py` joins the Claude Code and Codex live tests, each of which also checks that the harness loads `engineering-loop` by the `AGENTS.md` loop line and not with `Engineering loop: off` in its local file; the live tests run on the logins the machine already has, needing no API key, and fail saying to log in when one is missing, and set a per-test timeout above the repo-wide one (#3764)
+
+## 0.37.15 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.14 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.13 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.12 - 2026-12-08
 
 - No changes in this package; bumped in lockstep.

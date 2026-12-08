@@ -5,6 +5,39 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.20 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.19 - 2026-12-08
+
+- Pins each sibling package at the same release's tag (`ref: <sibling>-vX.Y.Z-dev`) instead of a `^X.Y.Z` range, so a project that pins `loop` alone installs (#2767).
+
+## 0.37.18 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.17 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.16 - 2026-12-08
+
+- loop: `apm.yml` lists `antigravity` in `targets:`, so a project that targets only Antigravity gets its skills in `.agents/skills/` (#3764)
+- lead.md runs `approvals.py claim` only when the project's gatekeeper lists it, so a project pinned to an older gatekeeper is not told to run a command it lacks (#3838).
+
+## 0.37.15 - 2026-12-08
+
+- A spec can reuse an acceptance check another issue owns through a symlink in its own `acceptance/<issue>/` folder, now documented in check-rules.md and covered by a test (#3836).
+
+## 0.37.14 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.13 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.12 - 2026-12-08
 
 - The engineering-loop docs no longer assume a commit hook ran lint and state the five-tier gate contract.

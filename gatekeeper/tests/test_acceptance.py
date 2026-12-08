@@ -88,6 +88,18 @@ def test_a_check_runs_from_the_repo_root_even_from_a_subfolder(repo: Path) -> No
     assert verdicts(result.stdout) == ["PASS acceptance/7/root.sh"]
 
 
+def test_a_check_another_issue_owns_runs_through_a_symlink(repo: Path) -> None:
+    """An issue reuses a slow check another issue owns by linking it into its own folder (#3836)."""
+    check(repo, "acceptance/186/01-shared.sh", PASSING)
+    (repo / "acceptance" / "197").mkdir()
+    (repo / "acceptance" / "197" / "01-shared.sh").symlink_to("../186/01-shared.sh")
+
+    result = acceptance(repo, "197")
+
+    assert result.returncode == 0, result
+    assert verdicts(result.stdout) == ["PASS acceptance/197/01-shared.sh"]
+
+
 def test_a_missing_folder_exits_2(repo: Path) -> None:
     check(repo, "acceptance/8/ok.sh", PASSING)
 

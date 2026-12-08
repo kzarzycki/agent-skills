@@ -109,20 +109,42 @@ def test_both_formats_publish_the_same_package(name: str) -> None:
     assert apm["version"] == plugin["version"]
     assert re.fullmatch(r"\d+\.\d+\.\d+", apm["version"])
     assert apm["description"] == plugin["description"]
-    assert apm["targets"] == ["claude", "codex"]
+    assert apm["targets"] == ["claude", "codex", "antigravity"]
     assert skills(REPOSITORY / name)
     assert list((REPOSITORY / name / "changelog.d").glob("*.md")), (
         "each package keeps its own changelog.d"
     )
 
 
+SKILL_PACKAGES = sorted(
+    path.parent.name
+    for path in REPOSITORY.glob("*/apm.yml")
+    if any(path.parent.glob("skills/*/SKILL.md"))
+)
+
+
+@pytest.mark.parametrize("name", SKILL_PACKAGES)
+def test_every_skill_package_installs_for_antigravity(name: str) -> None:
+    """APM skips a package whose `targets:` miss every target a consumer authorizes, so a project that targets only
+    Antigravity got no skill while the list was `[claude, codex]` (#3764). APM names the target `antigravity`: its help
+    lists `agy`, which `apm install --target agy` rejects."""
+    targets = yaml.safe_load((REPOSITORY / name / "apm.yml").read_text())["targets"]
+    assert "antigravity" in targets
+    assert "agy" not in targets
+
+
+def test_skill_packages_include_every_package_that_ships_skills() -> None:
+    assert {*PACKAGES, "engineering"} <= set(SKILL_PACKAGES)
+
+
 @pytest.mark.parametrize("name", (*PACKAGES, "engineering"))
 def test_apm_and_claude_code_declare_the_same_dependencies(name: str) -> None:
-    """APM names a sibling by its subdirectory of this repo and a range of its own `<name>-v` tags; Claude Code by its
-    plugin name, resolved in the same marketplace."""
+    """APM names a sibling by its subdirectory of this repo and the same release's `<name>-vX.Y.Z-dev` tag (#2767);
+    Claude Code by its plugin name, resolved in the same marketplace."""
     apm, plugin = manifests(name)
     assert all(
-        item["git"].startswith(f"{SLUG}/") and item["ref"].startswith("^")
+        item["git"].startswith(f"{SLUG}/")
+        and item["ref"] == f"{item['git'].removeprefix(f'{SLUG}/')}-v{apm['version']}-dev"
         for item in apm["dependencies"]["apm"]
     )
     assert [
