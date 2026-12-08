@@ -321,8 +321,10 @@ def test_the_real_match_hosts_verb_answers_the_launcher(
     config = tmp_path / "engineering-loop" / "host"
     config.parent.mkdir()
     config.write_text("host.mac-1.offers = os:macos, env:loop-work\n")
-    code, data, _ = omnigent_agent.match_hosts(tmp_path, ["env:loop-work"])
-    assert code == 0 and data
+    code, data, error = omnigent_agent.match_hosts(tmp_path, ["env:loop-work"])
+    assert code == 0 and data, (
+        error
+    )  # the gatekeeper's stderr says why, since a full run once got exit 2 here (#3887)
     assert [m["name"] for m in data["matches"]] == ["mac-1", "claude-cloud"]
     code, data, error = omnigent_agent.match_hosts(tmp_path, ["device:phone"])
     assert code == 1 and data and data["matches"] == [] and "device:phone" in error
