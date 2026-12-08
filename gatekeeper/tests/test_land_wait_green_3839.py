@@ -68,3 +68,73 @@ def test_a_line_said_again_between_rounds_names_when_it_was_read(
     assert re.search(
         r"^#7: no `check` on the head commit yet$", out, re.MULTILINE
     )  # a fresh read says it plain
+
+
+def test_every_line_said_again_names_when_it_was_read(
+    wait: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wait["held"] = False
+    landing = approvals.landing
+
+    def saying(pr: Any, only: bool = False) -> tuple[int, bool]:
+        print("#7: waiting\n#8: waiting")
+        return landing(pr, only)
+
+    monkeypatch.setattr(approvals, "landing", saying)
+    approvals.land(7, wait=True)
+    out = capsys.readouterr().out
+    assert re.search(
+        r"^\[as read at \d\d:\d\d:\d\dZ\] #7: waiting\n\[as read at \d\d:\d\d:\d\dZ\] #8: waiting$",
+        out,
+        re.MULTILINE,
+    )
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "deferred", "wakes"),
+    [
+        (
+            ["pending", "pending"],
+            ["success", "success"],
+            False,
+            True,
+        ),  # both green between two polls
+        (
+            ["pending", "success"],
+            ["success", "failure"],
+            False,
+            False,
+        ),  # one green, the other red: no green round
+        (["success", "pending"], ["success", "success"], False, True),
+        (
+            ["pending", "success"],
+            ["success", "success"],
+            True,
+            False,
+        ),  # a wait deferred to an older waiter naps
+    ],
+)
+def test_a_probe_reads_every_watched_head_before_judging_them_green(
+    monkeypatch: pytest.MonkeyPatch,
+    before: list[str],
+    after: list[str],
+    deferred: bool,
+    wakes: bool,
+) -> None:
+    heads = ["a" * 40, "b" * 40]
+    states = {h: (("check", s),) for h, s in zip(heads, before)}
+    pulls = [
+        {"number": 7 + n, "headRefOid": h, "baseRefOid": "c" * 40} for n, h in enumerate(heads)
+    ]
+    monkeypatch.setattr(approvals, "held_tip", None)
+    monkeypatch.setitem(approvals.watched, "base", "main")
+    monkeypatch.setitem(approvals.watched, "pulls", pulls)
+    monkeypatch.setitem(approvals.watched, "required", {"check"})
+    monkeypatch.setitem(approvals.watched, "deferred", deferred)
+    monkeypatch.setitem(approvals.watched, "queued", {})
+    monkeypatch.setattr(approvals, "ci_state", lambda head, _required: states[head])
+    monkeypatch.setattr(approvals, "git", lambda *_a, **_k: "c" * 40 + "\trefs/heads/main\n")
+    probe = approvals.Probe()
+    states.update({h: (("check", s),) for h, s in zip(heads, after)})
+    assert probe.moved() is wakes
+    assert probe.stirred is not wakes

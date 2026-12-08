@@ -8262,7 +8262,11 @@ def wait_loop(pr: int | Sequence[int] | None, only: bool) -> int:
             if (
                 heard and time.monotonic() - spoke >= SLOT_SAY_SECONDS
             ):  # wait-for's stall check reads silence as a hang; stamped, so a repeat never reads as a fresh read
-                print(f"[as read at {heard_at}] {heard}", end="", flush=True)
+                print(
+                    "".join(f"[as read at {heard_at}] {line}" for line in heard.splitlines(True)),
+                    end="",
+                    flush=True,
+                )
                 spoke = time.monotonic()
             if (asleep >= FULL and not probe.lock) or (
                 (probe.idle or probe.stirred) and asleep >= nap
@@ -8438,22 +8442,22 @@ class Probe:
         if tip and self.lock_tip is not None and tip != self.lock_tip and lock_free(lock, tip):
             return True
         self.lock_tip = tip or ""
+        # every watched head is read before saying so, since moved() judges whether all of them are green (#3839)
+        stirred = False
         for ref, head in list(self.heads.items()):
             now = listed.get(ref) or head
-            if head and now != head:
-                return True
+            pushed = bool(head) and now != head
             self.heads[ref] = now
             if not now:
                 continue
             state = ci_state(now, self.required)
             prev = self.checks.get(now)
             self.checks[now] = state
-            if prev is None:
-                if not self.deferred and ci_green(state):
-                    return True
-            elif prev != state:
-                return True
-        return False
+            if pushed or (
+                prev != state if prev is not None else not self.deferred and ci_green(state)
+            ):
+                stirred = True
+        return stirred
 
 
 def restamped(ref: str, tip: str, old: str) -> bool:
