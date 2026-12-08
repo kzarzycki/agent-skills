@@ -12,7 +12,7 @@ and every role file reads as written. A project that has the line keeps its mean
 line (`Cloud worker: <agent>, gate <task>, env <name>`) names the project's cloud environment, the one
 whose setup installs its tools: `start` and `launch-dir` resolve the name on the host's claude
 login to that environment's id and pin it, so loop.md holds no id of one account; with no `env`,
-the environment named after the repository is used, else the account's `Default`. orchestrating-agents'
+a `start` uses the workspace's pin (else its main checkout's) and refuses a checkout that pins none, and `launch-dir` pins the environment named after the repository, never the account's `Default` (#3751). orchestrating-agents'
 `omnigent_agent.py cloud-env <checkout>` (also `claude-cloud-env`) creates the environment, or updates it,
 from the checkout's committed `.claude/claude-cloud-setup.sh` (the older `.claude/cloud-setup.sh` is still read) and `.claude/claude-cloud-environment.json`, with no secrets; a colleague without Omnigent runs `claude_cloud.py setup` (a project's `mise run claude-cloud:setup`), which adds the private registries' network secrets and a proof run. The split takes coding,
 compiling and unit tests off the host. What stays there is what the VM can't do: every
