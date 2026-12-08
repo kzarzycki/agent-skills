@@ -9,10 +9,10 @@ targets:
 dependencies:
   apm:
   - git: kzarzycki/agent-skills/gatekeeper
-    ref: ^0.37.18
+    ref: gatekeeper-v0.37.18-dev
     skills: [gatekeeper]
   - git: kzarzycki/agent-skills/github
-    ref: ^0.37.18
+    ref: github-v0.37.18-dev
     skills: [gh-quota, github-tracker]
   mcp: []
 includes: auto

@@ -30,16 +30,19 @@ SCRIPTS = ("heavy_run_guard.py", "secret_env_guard.py")
 
 
 def _tag_new(source: Path, env: dict[str, str]) -> None:
+    """Tag each package's version not tagged yet as a release does: `-dev`, which a sibling ref names (#2767), and
+    its stable promotion."""
     for manifest in source.glob("*/apm.yml"):
-        tag = f"{manifest.parent.name}-v{yaml.safe_load(manifest.read_text())['version']}"
-        known = subprocess.run(
-            ["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag}"],
-            cwd=source,
-            env=env,
-            check=False,
-        )
-        if known.returncode:
-            _run(["git", "tag", tag], cwd=source, env=env)
+        release = f"{manifest.parent.name}-v{yaml.safe_load(manifest.read_text())['version']}"
+        for tag in (f"{release}-dev", release):
+            known = subprocess.run(
+                ["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag}"],
+                cwd=source,
+                env=env,
+                check=False,
+            )
+            if known.returncode:
+                _run(["git", "tag", tag], cwd=source, env=env)
 
 
 def _set_version(manifest: Path, version: str, *, drop: str | None = None) -> None:

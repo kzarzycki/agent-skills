@@ -93,15 +93,19 @@ def _copy_package(root: Path) -> Path:
     return root / PACKAGE.name
 
 
-def _publish(tmp_path: Path, env: dict[str, str], source: Path) -> Path:
-    """Commit source as this repo, tag each package's release `<name>-v<version>` and serve it as the GitHub repo
-    through git's insteadOf, so a package's git dependencies on its siblings resolve offline. Returns the origin."""
+def _publish(tmp_path: Path, env: dict[str, str], source: Path, *, stable: bool = True) -> Path:
+    """Commit source as this repo, tag each package's release as a release does, `<name>-v<version>-dev` and its
+    stable promotion `<name>-v<version>` on the same commit (or the `-dev` tag alone with `stable=False`), and serve
+    it as the GitHub repo through git's insteadOf, so a package's git dependencies on its siblings, pinned at their
+    `-dev` tags (#2767), resolve offline. Returns the origin."""
     _run(["git", "init", "-q"], cwd=source, env=env)
     _run(["git", "add", "."], cwd=source, env=env)
     _run(["git", "commit", "-q", "-m", "fixture"], cwd=source, env=env)
     for manifest in source.glob("*/apm.yml"):
         version = yaml.safe_load(manifest.read_text())["version"]
-        _run(["git", "tag", f"{manifest.parent.name}-v{version}"], cwd=source, env=env)
+        tag = f"{manifest.parent.name}-v{version}"
+        for name in (f"{tag}-dev", tag) if stable else (f"{tag}-dev",):
+            _run(["git", "tag", name], cwd=source, env=env)
     origin = tmp_path / "agent-skills.git"
     _run(["git", "clone", "-q", "--bare", str(source), str(origin)], cwd=tmp_path, env=env)
     _run(
