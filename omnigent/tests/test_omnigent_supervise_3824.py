@@ -3,6 +3,7 @@ and for an unassigned issue its author), treats an issue a PR or a lead's brief 
 issue once until its state changes. Logins are fake: ``loop-bot`` runs the loop, ``teammate`` is anyone else."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -15,7 +16,9 @@ SPEC = ("approved:spec",)
 
 def raised(og) -> list[int]:
     """The issue numbers the manager was told to dispatch, in order."""
-    return [int(text.split("issue #", 1)[1].split()[0]) for text in acts(og, "approved:spec")]
+    return [
+        int(n) for text in acts(og, "approved:spec") for n in re.findall(r"issue #(\d+) has", text)
+    ]
 
 
 def test_approved_spec_raises_only_what_the_loop_builds(
@@ -78,6 +81,9 @@ def test_approved_spec_lead_brief_is_in_progress(
 def test_approved_spec_raised_once_across_restart_and_again_after_progress(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(
+        omnigent_agent, "POST_SECONDS", 0.0
+    )  # each segment's acts go out in its own post
     registry, og = fleet(tmp_path)
     gh = RepoGitHub(monkeypatch)
     gh.issues = [_issue(41, labels=SPEC)]
