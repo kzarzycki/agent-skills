@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.36.71 - 2026-12-08
+
+- omnigent-agents: a `claude-cloud` start from a checkout that pins no environment (its own `.claude/settings.local.json`, its main checkout's, the loop.md `Cloud worker:` line's `env`, or `--cloud-env`) now refuses before any session exists or its head moves, naming `--workspace <launch dir>`, `launch-dir` and a pin written by hand, instead of landing in the account's `Default` environment; no environment lookup (`launch-dir`, `claude_cloud.py start`) falls back to `Default` any more (#3751).
+
 ## 0.36.70 - 2026-12-08
 
 - `omnigent-agents`: a cloud brief's pack line says where engineering-loop's `references/` files are (`$HOME/pack/loop/skills/engineering-loop/references/`), since an inlined role file cites them and the checkout may not hold them. Citations of engineering-loop sections that moved into `references/` now name their file.
