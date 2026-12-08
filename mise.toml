@@ -139,6 +139,11 @@ files=$(git diff --name-only --diff-filter=d "$base"...HEAD -- '*.py')
 printf '%s\\n' $files | xargs uv run ruff check --force-exclude
 printf '%s\\n' $files | xargs uv run ruff format --check --force-exclude"""
 
+[tasks."check:agents"]
+description = "AGENTS.md is compiled from .apm/instructions, never edited by hand: recompile it with apm and fail on any difference"
+run = """apm compile --target codex >/dev/null
+git diff --exit-code -- AGENTS.md || { echo 'error: AGENTS.md differs from what apm compiles from .apm/instructions: edit the source, then run `apm compile --target codex`' >&2; exit 1; }"""
+
 [tasks.check-fast]
 description = "The PR head's check (`qualify`): vendor check, the whole-repo lint (the `lint` task; a PR push's own lint-only run is `lint-changed`) and the Mergify config drift check (the pack template rendered with gatekeeper.md's `land` and `timeouts`), no tests. The tests run once per tree, on the batch (test-batch)."
 run = """mise run vendor-engineering-check
