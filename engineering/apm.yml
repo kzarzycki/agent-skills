@@ -9,22 +9,22 @@ targets:
 dependencies:
   apm:
   - git: kzarzycki/agent-skills/gatekeeper
-    ref: ^0.37.18
+    ref: gatekeeper-v0.37.18-dev
     skills: [gatekeeper]
   - git: kzarzycki/agent-skills/loop
-    ref: ^0.37.18
+    ref: loop-v0.37.18-dev
     skills: [engineering-loop]
   - git: kzarzycki/agent-skills/github
-    ref: ^0.37.18
+    ref: github-v0.37.18-dev
     skills: [gh-quota, github-tracker]
   - git: kzarzycki/agent-skills/chief-of-staff
-    ref: ^0.37.18
+    ref: chief-of-staff-v0.37.18-dev
     skills: [chief-of-staff]
   - git: kzarzycki/agent-skills/omnigent
-    ref: ^0.37.18
+    ref: omnigent-v0.37.18-dev
     skills: [omnigent-agents, omnigent-telemetry, operating-omnigent]
   - git: kzarzycki/agent-skills/engineering-hooks
-    ref: ^0.37.18
+    ref: engineering-hooks-v0.37.18-dev
   mcp: []
 includes: auto
 scripts: {}

@@ -30,7 +30,8 @@ def test_apm_and_claude_metadata_publish_the_same_independent_package() -> None:
         "apm": [
             {
                 "git": f"kzarzycki/agent-skills/{name}",
-                "ref": f"^{apm_manifest['version']}",
+                # the same release's tag of each, never a range apm can't match to a prerelease tag (#2767)
+                "ref": f"{name}-v{apm_manifest['version']}-dev",
                 **({"skills": skills} if (skills := _skills(REPOSITORY / name)) else {}),
             }
             for name in (*pulled, "engineering-hooks")

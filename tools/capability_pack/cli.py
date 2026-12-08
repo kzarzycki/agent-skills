@@ -9,6 +9,7 @@ from pathlib import Path
 
 from tools.capability_pack.consumer import assert_codex_inventory, prepare_consumer
 from tools.capability_pack.github import GitHubError, reconcile_draft_pr, reconcile_pr
+from tools.capability_pack.install_check import check_installs_alone, pinned_apm
 from tools.capability_pack.qualify import (
     BreakingDriftError,
     ConfigurationError,
@@ -57,6 +58,10 @@ def write_deltas(directory: Path, error: PortRequiredError) -> list[dict]:
     return diagnostics
 
 
+def _repository_root(package: Path) -> Path:
+    return Path(_git_output(["rev-parse", "--show-toplevel"], cwd=package.resolve()))
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="capability-pack")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -67,6 +72,11 @@ def _parser() -> argparse.ArgumentParser:
     release = subparsers.add_parser("release-check")
     release.add_argument("package", type=Path)
     release.add_argument("tag")
+    release.add_argument(
+        "--no-install",
+        action="store_true",
+        help="check the tag's metadata only: before its tags are pushed, apm can't fetch the release (#2767)",
+    )
     smoke = subparsers.add_parser(
         "smoke-run",
         help="on demand, never a release gate: run the private-repository smoke workflow for a commit",
@@ -187,6 +197,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         if args.command == "release-check":
             validate_release_candidate(args.package, args.tag)
+            if not args.no_install:
+                print(
+                    check_installs_alone(
+                        args.package.resolve().name,
+                        args.tag,
+                        pinned=pinned_apm(_repository_root(args.package) / "mise.toml"),
+                    )
+                )
             return 0
         if args.command == "smoke-run":
             commit = args.commit

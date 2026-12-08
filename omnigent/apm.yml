@@ -9,7 +9,7 @@ targets:
 dependencies:
   apm:
   - git: kzarzycki/agent-skills/gatekeeper
-    ref: ^0.37.18
+    ref: gatekeeper-v0.37.18-dev
     skills: [gatekeeper]
   mcp: []
 includes: auto
