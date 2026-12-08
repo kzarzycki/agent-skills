@@ -272,6 +272,7 @@ def test_an_option_that_reads_as_a_mapping_or_list_is_drift_and_is_replaced(
     assert "unlisted" in capsys.readouterr().out
     assert run(root, "--sync") == 0
     assert options(root)["component"] == WANT["component"]
+    assert "        # the oldest component\n        - area:api" in path.read_text()
     assert run(root, "--check") == 0
 
 
