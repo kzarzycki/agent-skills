@@ -118,6 +118,25 @@ def test_approved_spec_counts_an_issue_told_before_counts_were_kept() -> None:
     assert [eid for eid, _ in again] == ["approved-spec:o/r#51:2"]
 
 
+def test_approved_spec_reopened_gets_a_fresh_event_id() -> None:
+    """An issue raised, closed and reopened still approved is raised under an id its first raise didn't settle."""
+    memo: dict = {}
+    row = _issue(71, labels=SPEC)
+    first = omnigent_agent.approved_specs("o/r", memo, issues=[row], open_prs=[])
+    assert omnigent_agent.approved_specs("o/r", memo, issues=[], open_prs=[]) == []  # closed
+    again = omnigent_agent.approved_specs("o/r", memo, issues=[row], open_prs=[])  # reopened
+    assert [eid for eid, _ in first] == ["approved-spec:o/r#71"]
+    assert [eid for eid, _ in again] == ["approved-spec:o/r#71:2"]
+
+
+def test_approved_spec_counts_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(omnigent_agent, "APPROVED_SPEC_COUNTS_KEPT", 2)
+    memo: dict = {}
+    for n in (1, 2, 3):
+        omnigent_agent.approved_specs("o/r", memo, issues=[_issue(n, labels=SPEC)], open_prs=[])
+    assert list(memo["times"]) == ["2", "3"]
+
+
 @pytest.mark.parametrize("missing", ["module", "account"])
 def test_approved_spec_without_gatekeeper_raises_nothing(
     tmp_path: Path,
