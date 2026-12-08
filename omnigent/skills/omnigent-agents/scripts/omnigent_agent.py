@@ -3085,19 +3085,24 @@ LOOP_KEYS = {
 _LOOP_READERS: dict[Any, Any] = {}
 
 
-def loop_reader() -> Any:
-    """The gatekeeper module whose `loop_setting` reads loop.md's `## Loop settings` block, the one parser of it (this
-    script holds none): found as `_load_gatekeeper` finds it, once per run. A `Fail` where this skill is installed
-    without the gatekeeper package or PyYAML, since a block read as no line would apply every default unnoticed."""
+def gatekeeper_module(need: str) -> Any:
+    """The gatekeeper module, found as `_load_gatekeeper` finds it, once per run (keyed by the loader, so a test that
+    replaces it gets its own). A `Fail` naming `need`, what reads it, where this skill is installed without the
+    gatekeeper package or PyYAML."""
     key = _load_gatekeeper
     if key not in _LOOP_READERS:
         _LOOP_READERS[key] = key()
     if _LOOP_READERS[key] is None:
-        raise Fail(
-            f"{LOOP_FILE} has a `## Loop settings` block, which the gatekeeper package's loader reads: install that package (and PyYAML)"
-            " beside this one"
-        )
+        raise Fail(f"{need}: install that package (and PyYAML) beside this one")
     return _LOOP_READERS[key]
+
+
+def loop_reader() -> Any:
+    """The gatekeeper module whose `loop_setting` reads loop.md's `## Loop settings` block, the one parser of it (this
+    script holds none). A `Fail` without it, since a block read as no line would apply every default unnoticed."""
+    return gatekeeper_module(
+        f"{LOOP_FILE} has a `## Loop settings` block, which the gatekeeper package's loader reads"
+    )
 
 
 def loop_setting(text: str, key: str) -> Any:
@@ -4251,13 +4256,13 @@ FAMILY_NODE = (
 )
 
 
-def issue_refs(text: str, repo: str) -> set[int]:
+def issue_refs(text: str, repo: str, allow_bare: bool = True) -> set[int]:
     """The issue and PR numbers ``text`` names in ``repo``: ``#N``, ``repo#N`` or a GitHub URL;
-    another repository's are left out."""
+    another repository's are left out, and a bare ``#N`` too unless ``allow_bare``."""
     return {
         int(m[2] or m[4])
         for m in ISSUE_REF.finditer(text)
-        if not (m[1] or m[3]) or (m[1] or m[3]).lower() == repo.lower()
+        if (m[1] or m[3] or "").lower() == repo.lower() or (allow_bare and not (m[1] or m[3]))
     }
 
 
@@ -8655,20 +8660,6 @@ DIRECT_IDLE_MINUTES = (
 )
 DIRECT_IDLE_SECONDS = DIRECT_IDLE_MINUTES * 60.0
 
-CLOSING_ISSUE_REF = re.compile(
-    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s*"
-    r"(?:(?:([\w.-]+/[\w.-]+|[\w.-]+))?#(\d+)|https?://github\.com/([\w.-]+/[\w.-]+)/issues/(\d+))\b",
-    re.IGNORECASE,
-)
-TITLE_ISSUE_REF = re.compile(r"(?<![\w/.-])(?:([\w.-]+/[\w.-]+|[\w.-]+))?#(\d+)(?!\d)")
-
-
-def _repo_matches(ref_repo: str | None, repo: str, allow_bare: bool = True) -> bool:
-    if not ref_repo:
-        return allow_bare
-    low = ref_repo.lower()
-    return low == repo.lower() or low == repo.split("/", 1)[-1].lower()
-
 
 def issue_labels(row: dict) -> set[str]:
     """Label names on a GitHub issue/PR dict (accepting ``{"name": ...}`` dicts or strings)."""
@@ -8682,18 +8673,9 @@ def issue_labels(row: dict) -> set[str]:
 
 
 def pr_linked_issues(pr: dict, repo: str) -> set[int]:
-    """Issue numbers in ``repo`` linked by open PR ``pr``: closing keywords in its body/title,
-    explicit ``#N`` / ``repo#N`` references in its title, or ``closing_issues`` when supplied."""
-    found: set[int] = set()
-    for text in (str(pr.get("body") or ""), str(pr.get("title") or "")):
-        for m in CLOSING_ISSUE_REF.finditer(text):
-            ref_repo = m.group(1) or m.group(3)
-            num = m.group(2) or m.group(4)
-            if num and _repo_matches(ref_repo, repo):
-                found.add(int(num))
-    for m in TITLE_ISSUE_REF.finditer(str(pr.get("title") or "")):
-        if _repo_matches(m.group(1), repo):
-            found.add(int(m.group(2)))
+    """Issue numbers in ``repo`` an open PR ``pr`` closes or refers to: any ``#n``, ``repo#n`` or issue URL in its title
+    or body (a `Part of #n` builds it as surely as a `Closes #n`), or ``closing_issues`` when supplied."""
+    found = issue_refs(f"{pr.get('title') or ''}\n{pr.get('body') or ''}", repo)
     for item in pr.get("closing_issues") or ():
         if isinstance(item, int):
             found.add(item)
@@ -8734,22 +8716,26 @@ def approved_specs(
     issues: list[dict] | None = None,
     open_prs: list[dict] | None = None,
     active_issues: set[int] | frozenset[int] = frozenset(),
+    builds: Callable[[dict], bool] = lambda row: True,
 ) -> list[tuple[str, str]]:
-    """``(id, line)`` for each open issue of ``repo`` carrying ``APPROVED_SPEC_LABEL`` with no
-    linked open PR and no active lead in the registry, once per issue (#3195). ``memo['told']``
-    keeps the issue numbers already woken while they stay open with the label; an issue that closes
-    or loses the label leaves it. The line names the number only, never the issue's own text."""
+    """``(id, line)`` for each open issue of ``repo`` carrying ``APPROVED_SPEC_LABEL`` that the loop may build
+    (``builds``, given the issue's REST row) with no open PR that closes or names it and no active lead on it, once
+    per issue (#3195, #3824). ``memo['told']`` keeps the issue numbers already raised while they stay open, approved and
+    unworked; an issue that closes, loses the label or goes in progress leaves it, so it is raised again only once its
+    state changes. ``memo['others']`` is the approved issues ``builds`` refused, for the caller's digest line, and ``memo['raises']``
+    counts the repo's raises, for fresh event ids. The line
+    names the number only, never the issue's own text."""
     rows = rest_pages(f"repos/{repo}/issues?state=open") if issues is None else issues
-    open_approved = sorted(
-        row["number"]
+    approved = [
+        row
         for row in rows
         if not row.get("pull_request") and APPROVED_SPEC_LABEL in issue_labels(row)
-    )
-    open_set = set(open_approved)
-    told = {n for n in (memo.get("told") or []) if n in open_set}
-    candidates = [n for n in open_approved if n not in told and n not in active_issues]
-    if not candidates:
-        memo["told"] = sorted(told)
+    ]
+    mine = sorted(row["number"] for row in approved if builds(row))
+    memo["others"] = sorted({row["number"] for row in approved} - set(mine))
+    told = {n for n in (memo.get("told") or []) if n in mine and n not in active_issues}
+    memo["told"] = sorted(told)
+    if not any(n not in active_issues for n in mine):
         return []
     prs = (
         rest_pages(f"repos/{repo}/pulls?state=open&per_page=100") if open_prs is None else open_prs
@@ -8760,14 +8746,18 @@ def approved_specs(
     for row in rows:
         if row.get("pull_request"):
             linked |= pr_linked_issues(row, repo)
+    told -= linked
     events: list[tuple[str, str]] = []
-    for n in candidates:
-        if n in linked:
+    for n in mine:
+        if n in told or n in linked or n in active_issues:
             continue
         told.add(n)
+        # a raise after the issue's state changed (a build stopped, a label put back, a close and reopen) needs an id no
+        # earlier raise settled: the repo's raise count never repeats, and ids from before it carry no count
+        memo["raises"] = raises = int(memo.get("raises") or 0) + 1
         events.append(
             (
-                f"approved-spec:{repo}#{n}",
+                f"approved-spec:{repo}#{n}:{raises}",
                 f"{repo}: issue #{n} has `{APPROVED_SPEC_LABEL}` with no open PR or active lead: dispatch its build",
             )
         )
@@ -14313,13 +14303,23 @@ def supervise_registry(
                 etags_save(etags_path)
             if open_issues is not None:
                 try:
+                    memo = state.setdefault("approved_specs", {}).setdefault(repo, {})
                     for eid, line in approved_specs(
                         repo,
-                        state.setdefault("approved_specs", {}).setdefault(repo, {}),
+                        memo,
                         issues=open_issues,
                         active_issues=active_lead_issues(repo),
+                        builds=loop_builds(),
                     ):
                         say(line, sid, eid, "approved-spec")
+                    others = memo.get("others") or []
+                    log(  # one line while the set holds: a teammate's spec is theirs, never dispatched (#3824)
+                        ("approved-spec-others", repo),
+                        f"{repo}: {len(others)} approved:spec issue(s) skipped, assigned to or opened by"
+                        f" another account: {', '.join(f'#{n}' for n in others)}"
+                        if others
+                        else None,
+                    )
                 except RateLimited as e:
                     limited[0] = time.monotonic() + e.jittered()
                     swept.pop(repo, None)
@@ -14337,9 +14337,32 @@ def supervise_registry(
                     etags_save(etags_path)
             queue_round(repo, sid)
 
+    def loop_builds() -> Callable[[dict], bool]:
+        """Whether the loop may build an issue, given its REST row: `check build`'s own rule (gatekeeper's ``others``:
+        assigned to no one but the account running the loop), and, when unassigned, opened by that account, since an
+        unassigned spec a teammate opened is theirs too (#3824). A `Fail` without the gatekeeper or the account, so no
+        issue is raised for want of the rule."""
+        gk = gatekeeper_module(
+            "the approved:spec watch reads `check build`'s assignee rule from the gatekeeper package"
+        )
+        login = gk.viewer()
+        if not login:
+            raise Fail(
+                "the approved:spec watch can't tell which account runs the loop: `gh api user` names none"
+            )
+
+        def builds(row: dict) -> bool:
+            held = [a for a in row.get("assignees") or () if isinstance(a, dict)]
+            if gk.others({"number": row["number"], "assignees": {"nodes": held}}):
+                return False
+            return bool(held) or (row.get("user") or {}).get("login") == login
+
+        return builds
+
     def active_lead_issues(repo: str) -> set[int]:
         """Issue numbers in ``repo`` that an active (non-direct, non-archived) lead in the
-        registry is already working on (from its title, refs, wait, or ``omni.issue`` label)."""
+        registry is already working on (from its title, refs, wait, ``omni.issue`` label, or the
+        brief and report files the registry names for it, #3824)."""
         found: set[int] = set()
         for lead_sid, owes in owed.items():
             if owes[5]:  # direct design thread is not a build lead
@@ -14356,10 +14379,13 @@ def supervise_registry(
                 *(str(r) for r in (lead.get("refs") or ())),
                 str((info.get("labels") or {}).get("omni.issue") or ""),
             ]
+            for path in (owes[0], *owes[1]):
+                with contextlib.suppress(
+                    OSError, UnicodeDecodeError
+                ):  # on another host, or not written yet
+                    texts.append(Path(path).read_text())
             for text in texts:
-                for m in TITLE_ISSUE_REF.finditer(text):
-                    if _repo_matches(m.group(1), repo, allow_bare=allow_bare):
-                        found.add(int(m.group(2)))
+                found |= issue_refs(text, repo, allow_bare=allow_bare)
         return found
 
     def queue_round(repo: str, sid: str) -> None:
