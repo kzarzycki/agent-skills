@@ -63,4 +63,4 @@ Write Markdown to the report path. `approvals.py verdict` parses it into the PR 
 - `Risk:` names the PR's risk, not the delta's: a later pass cannot lower an earlier `high`. Write `Scope: full`, as a closing line's whole value, only when you re-reviewed the whole PR diff against the base; its `Risk:` may then lower an earlier one. On a delta of merges of the base alone, add `Logic change: none` when the conflict fixes change no behaviour (it carries the owner's go), else `Logic change: <what>`.
 - Your verdict covers your commit only; a new head with the same tree (`git rev-parse <sha>^{tree}`, as after a reword) keeps it.
 
-Before replying, run `uv run <gatekeeper>/scripts/approvals.py report <report path>` (with `--prior <the previous report>` from pass 2) and fix the report until it exits 0: it reads the report as `verdict` does, without GitHub. Then reply with only the path.
+Before replying, run `uv run <gatekeeper>/scripts/approvals.py report <report path>` (from pass 2, `approvals.py report <report> --prior <the previous report>`) and fix the report until it exits 0: it reads the report as `verdict` does, without GitHub. Then reply with only the path.
