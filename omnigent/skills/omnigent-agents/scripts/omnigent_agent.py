@@ -15955,8 +15955,11 @@ def supervise_registry(
             )
         covered = state.setdefault("start_failures", {})
         for host_id, failures in bursts.items():
-            failures.sort()
-            if len({sid for _, sid, _ in failures}) < START_FAILURE_MIN_SESSIONS:
+            newest_per_session = {
+                f[1]: f for f in sorted(failures)
+            }  # a session counts once, by its newest failure
+            failures = sorted(newest_per_session.values())
+            if len(failures) < START_FAILURE_MIN_SESSIONS:
                 continue
             first, newest = failures[0][0], failures[-1][0]
             same_outage = first - float(covered.get(host_id) or 0) <= START_FAILURE_WINDOW_SECONDS
@@ -15969,7 +15972,9 @@ def supervise_registry(
                 except Exception as e:  # noqa: BLE001 - a host shows as its id meanwhile
                     log("hosts", f"hosts: {reason(e)}")
             name = (hosts or {}).get(host_id, host_id)
-            ids = ", ".join(sid for _, sid, _ in failures[-6:])
+            ids = ", ".join(sid for _, sid, _ in failures[-6:]) + (
+                f" and {len(failures) - 6} more" if len(failures) > 6 else ""
+            )
             error = next((ln.strip() for ln in failures[-1][2].splitlines() if ln.strip()), "")
             span_m = max(1, int((newest - first) // 60))
             line = (
