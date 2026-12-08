@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.20 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.19 - 2026-12-08
 
 - A release pins each sibling package at the same release's tag (`ref: <sibling>-vX.Y.Z-dev`) instead of a `^X.Y.Z` range, which apm matches to no prerelease tag, so a project that pins `engineering` alone installs again; `release-check` installs each tagged package alone with the pinned apm and fails when one doesn't install (#2767).
