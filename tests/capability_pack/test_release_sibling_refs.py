@@ -82,36 +82,42 @@ def test_the_next_release_moves_each_literal_sibling_tag_to_its_own(tmp_path: Pa
 
 
 @pytest.mark.parametrize(
-    "ref", ["beta-v0.9.0-dev", "beta-v1.0.0", "beta-v1.0.0-next", "'^1.0.0'", "^1.0.0  # range"]
+    "ref", ["beta-v0.9.0-dev", "beta-v1.0.0", "beta-v1.0.0-next", "^1.0.0  # range"]
 )
-def test_an_earlier_tag_or_a_range_of_any_shape_becomes_this_releases_tag(
-    tmp_path: Path, ref: str
-) -> None:
+def test_an_earlier_tag_or_a_range_becomes_this_releases_tag(tmp_path: Path, ref: str) -> None:
     repo = _repository(tmp_path)
     apm = repo / "alpha" / "apm.yml"
     apm.write_text(apm.read_text().replace("ref: ^1.0.0", f"ref: {ref}", 1))
-    if ref.startswith(
-        "'"
-    ):  # a quoted range is no form the release writes: it refuses instead of leaving it
-        with pytest.raises(ConfigurationError, match="sibling beta has ref '\\^1.0.0'"):
-            cut_release(repo, today=TODAY)
-        assert (
-            "version: 1.0.0" in (repo / "beta" / "apm.yml").read_text()
-        )  # refused before any write
-        return
     cut_release(repo, today=TODAY)
     assert sibling_ref_defects(repo, "1.0.1") == []
 
 
+@pytest.mark.parametrize(
+    ("written", "read"),
+    [
+        ("main", "main"),
+        ("'^1.0.0'", "^1.0.0"),  # quoted: no form the release writes
+        ("^1.0.0-dev", "^1.0.0-dev"),  # a prerelease range is a range too
+        ("beta-v1.0.0-dev.1", "beta-v1.0.0-dev.1"),
+    ],
+)
 def test_a_sibling_ref_the_release_cant_rewrite_refuses_the_cut_before_any_write(
-    tmp_path: Path,
+    tmp_path: Path, written: str, read: str
 ) -> None:
+    """The refusal names the ref as the file holds it, and comes before any package is written: the bad ref is in the
+    last package, so a cut that refused only on reaching it would have written the others."""
     repo = _repository(tmp_path)
-    apm = repo / "alpha" / "apm.yml"
-    apm.write_text(apm.read_text().replace("ref: ^1.0.0", "ref: main", 1))
-    _git(repo, "commit", "-am", "a sibling at a branch")
-    with pytest.raises(ConfigurationError, match="sibling beta has ref 'main'.*beta-v1.0.1-dev"):
+    gamma = repo / "gamma" / "apm.yml"
+    gamma.write_text(
+        gamma.read_text()
+        + f"dependencies:\n  apm:\n  - git: kzarzycki/agent-skills/beta\n    ref: {written}\n"
+    )
+    _git(repo, "commit", "-am", "a sibling ref the release can't rewrite")
+    with pytest.raises(ConfigurationError, match="gamma/apm.yml: sibling beta has ref ") as error:
         cut_release(repo, today=TODAY)
+    assert f"has ref {read!r}, which the release can't rewrite to beta-v1.0.1-dev" in str(
+        error.value
+    )
     assert _git(repo, "status", "--porcelain") == ""
 
 
