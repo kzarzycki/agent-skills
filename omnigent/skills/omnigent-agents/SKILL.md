@@ -452,7 +452,7 @@ from at most 2 KB of the body read within 2 s, so a 400 tells a bad brief from a
 
 **Whoever starts a worker collects it.** Omnigent files every child under the runner's
 primary session, so a fork's or a worker's own children notify the lead, not the
-session that started them. A session that starts workers keeps each one's background
+session that started them; a `start` no registry follows subscribes such a starter to its child (#3602). A session that starts workers keeps each one's background
 `run`, or a `watch <session>...` on them, and reads their reports before it reports
 itself; it does not end its work while one is still out.
 
