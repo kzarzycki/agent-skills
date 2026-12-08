@@ -121,6 +121,11 @@ def stamp(
             raise gatekeeper.Refused(
                 f"stamp: `omnigent_agent.py signature` failed ({said.stderr.strip()[-200:]}): {hint}"
             )
+    if "?" in signature.split(", ")[0].split("/"):
+        raise gatekeeper.Refused(
+            f"stamp: signature {signature!r} has a `?` part: pass --signature with the value of the "
+            "brief's AGENT_SIGNATURE= line"
+        )
     kept: list[str] = []
     risk, fence = None, ""
     for line in text.splitlines():

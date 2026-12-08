@@ -185,3 +185,39 @@ def test_start_agy_cloud_verifier_missing_effort_hints_model_id(
             0,
             model="gemini-4-plain",
         )
+
+
+def test_running_signature_reads_an_agy_record_with_only_model_3784(tmp_path: Path) -> None:
+    agy_session = {"harness": "antigravity-native", "model": "gemini-4-neon-medium"}
+    sig = omnigent_agent.running_signature({}, tmp_path, agy_session)
+    assert sig == "agy/gemini-4-neon-medium/med"
+    assert "?" not in sig
+
+
+_AGY_OPTIONS = [
+    {"id": "gemini-4-neon", "model": "gemini-4-neon", "displayName": "Gemini 4 Neon"},
+    {"id": "gemini-4-hydrogen", "model": "gemini-4-hydrogen", "displayName": "Gemini 4 Hydrogen"},
+]
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        (
+            {"llm_model": "Gemini 4 Neon (Medium)", "model_override": "gemini-4-neon-medium"},
+            "agy/gemini-4-neon-medium/med",
+        ),
+        ({"llm_model": "Gemini 4 Neon (Medium)"}, "agy/gemini-4-neon-medium/med"),
+        ({"llm_model": "Gemini 4 Hydrogen (High)"}, "agy/gemini-4-hydrogen-high/high"),
+    ],
+)
+def test_running_signature_reads_a_live_agy_record_3784(
+    tmp_path: Path, extra: dict[str, str], expected: str
+) -> None:
+    record = {"harness": "antigravity-native", "model_options": _AGY_OPTIONS, **extra}
+    assert omnigent_agent.running_signature({}, tmp_path, record) == expected
+
+
+def test_a_record_naming_no_family_falls_back_to_the_harness_files_3784(tmp_path: Path) -> None:
+    record = {"harness": "", "agent_name": "", "model": "some-model"}
+    assert omnigent_agent.running_signature({}, tmp_path, record) == "?/?/?"
