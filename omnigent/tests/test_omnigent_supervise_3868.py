@@ -6,7 +6,16 @@ from pathlib import Path
 
 import pytest
 from test_omnigent_agent import no_model, no_sleep  # noqa: F401
-from test_omnigent_queue_rejects import fleet, omnigent_agent, run
+from test_omnigent_queue_rejects import (
+    GitHub,
+    acts,
+    comment,
+    fleet,
+    iso,
+    omnigent_agent,
+    relays,
+    run,
+)
 from test_omnigent_supervise_3195 import LOOP_LOGIN, RepoGitHub, _pr, loop_account
 
 
@@ -84,8 +93,117 @@ def test_pr_stall_without_the_loops_account_raises_nothing(
         loop_account(monkeypatch, None)
     gh.pulls = [row(31, LOOP_LOGIN)]
     given = swept(monkeypatch)
+    monkeypatch.setattr(omnigent_agent, "pr_facts", lambda *a, **k: pytest.fail("a PR was read"))
     run(og, registry, monkeypatch, 2)
-    assert given == []
+    # the sweep still runs, refusing every PR, so the queue watch keeps each PR's head (#3868)
+    assert given and not any(only(gh.pulls[0]) for only in given)
     err = capsys.readouterr().err
-    assert "o/r: open PRs not read" in err
+    assert "o/r: no PR raised" in err and "PR(s) skipped" not in err
     assert ("gatekeeper package" if missing == "module" else "names none") in err
+    assert "pr-stall:" not in registry.with_suffix(".events.jsonl").read_text()
+
+
+def missing_account(monkeypatch: pytest.MonkeyPatch, missing: str | None) -> None:
+    loop_account(monkeypatch, None if missing == "account" else LOOP_LOGIN)
+    if missing == "module":
+        monkeypatch.setattr(omnigent_agent, "_load_gatekeeper", lambda: None)
+
+
+@pytest.mark.parametrize("missing", [None, "account", "module"])
+@pytest.mark.parametrize("case", ["replaced head", "resolved conflict", "pushed after"])
+def test_a_teammates_stale_dequeue_is_not_raised(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    missing: str | None,
+    case: str,
+) -> None:
+    """A teammate's PR is skipped for stalls, but its head, push time and mergeable state still reach the queue
+    watch, with or without the loop's account: a dequeue that no longer holds is not raised."""
+    registry, og = fleet(tmp_path)
+    gh = GitHub(monkeypatch)
+    missing_account(monkeypatch, missing)
+    head = "b" * 40 if case == "replaced head" else "a" * 40
+    gh.pulls = [{"number": 12, "draft": False, "head": {"sha": head}, "updated_at": iso(0)}]
+    gh.pull[12] = {"mergeable": True, "mergeable_state": "clean"}
+    if case != "pushed after":
+        code = "CONFLICT_WITH_BASE_BRANCH" if case == "resolved conflict" else "CHECKS_FAILED"
+        gh.comments.append(
+            comment(
+                100,
+                12,
+                jobs=(7,),
+                code=code,
+                head="aaaaaaa" if case == "replaced head" else "",
+                queued_ago=3600,
+            )
+        )
+
+    def between(poll: int) -> None:
+        if poll == 1 and case == "pushed after":
+            gh.pulls[0]["head"] = {"sha": "b" * 40}
+            gh.comments.append(comment(100, 12, jobs=(7,)))
+
+    monkeypatch.setattr(
+        omnigent_agent, "pr_facts", lambda *a, **k: pytest.fail("a teammate's PR was read")
+    )
+    run(og, registry, monkeypatch, 4, between)
+    out = capsys.readouterr().out
+    assert not acts(og, "o/r#12") and not relays(og, 12)
+    assert (
+        "left the merge queue: CHECKS_FAILED" not in out
+        and "left the merge queue: CONFLICT" not in out
+    )
+
+
+@pytest.mark.parametrize("missing", [None, "account", "module"])
+def test_a_teammates_held_pr_stays_held(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    missing: str | None,
+) -> None:
+    registry, og = fleet(tmp_path)
+    gh = GitHub(monkeypatch)
+    missing_account(monkeypatch, missing)
+    gh.pulls = [{**row(12, "teammate"), "labels": [{"name": omnigent_agent.HOLD_LABEL}]}]
+    gh.comments.append(comment(100, 12, code="CHECKS_FAILED", jobs=(7,)))
+    run(og, registry, monkeypatch, 4)
+    assert "o/r#12 left the merge queue" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("failure", ["limit", "fail"])
+def test_a_teammates_conflict_read_failing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    failure: str,
+) -> None:
+    """A teammate's conflict dequeue reads the PR's mergeable state then. A rate limit leaves it for the next poll,
+    which reads again; any other failure counts as not clean, so the dequeue is raised."""
+    registry, og = fleet(tmp_path)
+    gh = GitHub(monkeypatch)
+    loop_account(monkeypatch, LOOP_LOGIN)
+    gh.pulls = [row(12, "teammate")]
+    gh.pull[12] = {"mergeable": True, "mergeable_state": "clean"}
+    gh.comments.append(comment(100, 12, code="CONFLICT_WITH_BASE_BRANCH"))
+    real, reads = omnigent_agent.rest_if_changed, []
+
+    def read(path: str, *a, **k):
+        if path == "repos/o/r/pulls/12":
+            reads.append(path)
+            if len(reads) == 1:
+                raise (
+                    omnigent_agent.RateLimited("limit", 0)
+                    if failure == "limit"
+                    else omnigent_agent.Fail("down")
+                )
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(omnigent_agent, "rest_if_changed", read)
+    monkeypatch.setattr(omnigent_agent.RateLimited, "jittered", lambda self: 0)
+    run(og, registry, monkeypatch, 4)
+    assert ("o/r#12 left the merge queue: CONFLICT" in capsys.readouterr().out) == (
+        failure == "fail"
+    )
+    assert len(reads) == (2 if failure == "limit" else 1)

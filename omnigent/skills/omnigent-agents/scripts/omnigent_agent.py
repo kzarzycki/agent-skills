@@ -14313,12 +14313,16 @@ def supervise_registry(
                     if any(at.cards.values())
                     else {}
                 )
+                try:
+                    only, why = loop_prs(repo), ""
+                except Fail as e:  # no PR is the loop's, but the queue watch still reads each one's head (#3868)
+                    only, why = (lambda row: False), reason(e)
                 found = pr_stalls(
                     repo,
                     stall_after,
                     state["pr_stalls"].setdefault(repo, {}),
                     **look,
-                    only=loop_prs(repo),
+                    only=only,
                 )
             except RateLimited as e:
                 limited[0] = time.monotonic() + e.jittered()
@@ -14328,7 +14332,7 @@ def supervise_registry(
             except Exception as e:  # noqa: BLE001 - read again at the next PR_STALL_POLL
                 log(("pr-stall", repo), f"{repo}: open PRs not read: {reason(e)}")
             else:
-                log(("pr-stall", repo), None)
+                log(("pr-stall", repo), f"{repo}: no PR raised: {why}" if why else None)
                 etags_save(etags_path)
                 for eid, line in found:
                     say(line, sid, eid, "pr-stall")
@@ -14336,7 +14340,7 @@ def supervise_registry(
                 log(  # one line while the set holds: a teammate's PR is theirs, never driven (#3868)
                     ("pr-stall-others", repo),
                     f"{repo}: {len(others)} open PR(s) skipped, not the loop's: {', '.join(f'#{n}' for n in others)}"
-                    if others and has_duty(repo)
+                    if others and has_duty(repo) and not why
                     else None,
                 )
             open_issues: list[dict] | None = None
