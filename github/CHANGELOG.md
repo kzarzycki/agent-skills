@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.23 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.22 - 2026-12-08
 
 - gh-quota: a Python parent on a macOS framework install is logged as `python3`, as on Linux, so one caller counts under one name in the report and `test_gh_quota.py` passes on macOS hosts (#3813).
