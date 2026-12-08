@@ -4,6 +4,7 @@ failure message (#3764). Also the per-test limits that let a live probe outlast 
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,7 @@ from engineering.tests.e2e.live_contract import (
     AgentHarness,
     _command,
     _require_live_agent,
+    run_agent,
 )
 
 SECRET = "fixture-secret-value"
@@ -173,3 +175,30 @@ def test_loop_line_tests_outlast_their_two_probes(test: object) -> None:
 )
 def test_discovery_tests_outlast_a_probe_per_skill(test: object) -> None:
     assert _timeout(test) == DISCOVERY_TIMEOUT > 2 * PROBE_SECONDS
+
+
+@pytest.mark.slow  # starts a stub claude through run_agent, a real subprocess (#3764)
+@pytest.mark.parametrize(
+    ("credential", "bare"), [("ANTHROPIC_API_KEY", True), ("CLAUDE_CODE_OAUTH_TOKEN", False)]
+)
+def test_run_agent_runs_claude_bare_only_with_an_api_key(
+    credential: str,
+    bare: bool,
+    no_credentials: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bin_dir = tmp_path / "agent-bin"
+    bin_dir.mkdir()
+    claude = bin_dir / "claude"
+    claude.write_text(f"#!{sys.executable}\nimport sys\nprint(sys.argv[1:])\n")
+    claude.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
+    monkeypatch.setenv(credential, SECRET)
+    repo = tmp_path / "repository"
+    repo.mkdir()
+
+    result = run_agent("claude", "fixture prompt", repo)
+
+    assert result.exit_code == 0
+    assert ("'--bare'" in result.stdout) is bare
