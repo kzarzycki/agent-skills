@@ -23,6 +23,23 @@ def no_origin_reads(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPa
         monkeypatch.setattr(agent, "lead_emit", lambda *_, **__: None)
 
 
+LOOP_LOGIN = "loop-bot"  # the account the tests' gatekeeper says runs the loop
+
+
+@pytest.fixture(autouse=True)
+def loop_account(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The gatekeeper's ``viewer`` (the account running the loop) is ``LOOP_LOGIN``, since no test reaches GitHub and
+    the PR-stall watch raises nothing without it (#3868). A test of another account patches ``viewer`` over it."""
+    agent = sys.modules.get("omnigent_agent")
+    if agent is None:
+        return
+    try:
+        gk = agent.gatekeeper_module("the tests")
+    except agent.Fail:
+        return
+    monkeypatch.setattr(gk, "viewer", lambda: LOOP_LOGIN)
+
+
 @pytest.fixture(autouse=True)
 def harness_config_home(
     tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
