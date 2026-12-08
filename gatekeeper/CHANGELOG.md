@@ -5,6 +5,14 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.0 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.36.70 - 2026-12-08
+
+- `gatekeeper`: a heavy step (`approvals.py heavy`, `affected-tests`, a `local-ci` step) takes the lead's `LOOP_HEAVY_LOCK` itself when the variable is set, so a host worker no longer wraps its runs in a `perl` flock. Its wait says so every 60 s and beats the gate event, as a slot wait does; a child the step starts never inherits the lock, even from an environment built before the step took it; and a process's every heavy step takes it, not only its first.
+
 ## 0.36.69 - 2026-12-07
 
 - gatekeeper: a `gate_steps` step may name `select`, a selector run from the head's merge base; a step it doesn't pick gets a skip record, keyed by the tree, that base and the setting, which `land` counts as the step's pass, so a docs-only head needs no build of a step that doesn't read docs; `check merge` lists each step `land` needs and which has no record (#3745)

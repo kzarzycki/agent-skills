@@ -1,4 +1,4 @@
-# Nightly for `incubating` epics (engineering-loop, Incubating). For each open epic it lists the epic with its age, runs
+# Nightly for `incubating` epics (engineering-loop's references/incubating.md, Incubating). For each open epic it lists the epic with its age, runs
 # the `Nightly:` command its body names with the `Flag:` switch on, says a failure on that epic, and says once every
 # STALE_DAYS that it is still incubating. It blocks no PR: only this run turns red. With no open epic it runs nothing.
 # An epic's body carries `Flag: <ENV_NAME>` (the variable that turns the feature on, set to 1; or `none`) and

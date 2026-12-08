@@ -125,10 +125,6 @@ TOOL_FREE = [
     ),
     ("apm", "test_consumer_e2e.py::test_file_manifest_leaves_out_python_bytecode"),
     (
-        "perl",
-        "test_omnigent_agent.py::test_a_running_session_reads_its_signature_without_launch_arguments",
-    ),
-    (
         "ssh-keygen",
         "test_approvals.py::test_the_label_rule_is_the_loops_fixed_set_plus_the_tracker_files_sections",
     ),
@@ -136,10 +132,6 @@ TOOL_FREE = [
 NEEDING = [
     ("apm", "e2e/test_static_discovery.py::test_installation_does_not_leak_global_catalog_content"),
     ("apm", "test_consumer_e2e.py::test_local_package_packs_and_installs_for_claude_and_codex"),
-    (
-        "perl",
-        "test_omnigent_agent.py::test_worker_md_s_heavy_lock_command_waits_for_the_lock_and_passes_the_exit_through",
-    ),
     # through the `signing` fixture
     (
         "ssh-keygen",
@@ -175,13 +167,13 @@ def test_a_selected_test_that_runs_a_missing_tool_stops_the_run(
 
 def test_one_line_names_every_missing_tool_of_the_selected_tests(tmp_path: Path) -> None:
     run = run_tests(
-        path_without(tmp_path, "apm", "perl", "ssh-keygen"),
+        path_without(tmp_path, "apm", "ssh-keygen"),
         "engineering/tests/test_consumer_e2e.py",
-        "omnigent/tests/test_omnigent_agent.py",
+        "gatekeeper/tests/test_approvals.py::test_a_green_signed_batch_gives_each_pr_a_commit_of_its_own_change",
         "github/tests/test_board.py",
         "--collect-only",
     )
-    assert stops(run, "apm, perl"), run.stdout + run.stderr
+    assert stops(run, "apm, ssh-keygen"), run.stdout + run.stderr
 
 
 def test_deselecting_the_tests_that_need_a_tool_runs_the_rest(tmp_path: Path) -> None:
@@ -232,8 +224,5 @@ def test_each_test_that_runs_a_tool_itself_carries_its_mark() -> None:
         "test_consumer_e2e.py::test_local_package_packs_and_installs_for_claude_and_codex": apm,
         "test_consumer_e2e.py::test_virtual_subdirectory_release_installs_and_replays_frozen": apm,
         "test_hook_move_upgrade.py::test_one_install_across_the_hook_move_leaves_bash_working": uv,
-        "test_omnigent_agent.py::test_worker_md_s_heavy_lock_command_waits_for_the_lock_and_passes_the_exit_through": (
-            "perl",
-        ),
         "test_two_target_install.py::test_engineering_installs_into_a_two_target_project": uv,
     }

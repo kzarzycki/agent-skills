@@ -1,5 +1,5 @@
 """loop.md's `Cloud worker:` line, the claude.ai environment a cloud start or a launch dir pins (named on the line,
-else the repository's, else Default, resolved on the host's claude login), and `cloud-env`, which makes that
+else the repository's, never Default, resolved on the host's claude login), and `cloud-env`, which makes that
 environment from the committed setup script, against a fake environment API (#1119)."""
 
 from __future__ import annotations
@@ -105,9 +105,10 @@ def test_a_cloud_start_names_the_environment_the_login_resolves(
     listed.clear()
     assert target(plain)["cloud_environment_id"] == "own" and listed == []
 
-    # no line and no pin: none sent, for the account's default
+    # no line and no pin: refused, never the account's default (#3751)
     bare = repo(tmp_path, None, name="noline")
-    assert "cloud_environment_id" not in target(bare)
+    with pytest.raises(omnigent_agent.Fail, match="pins no cloud environment"):
+        target(bare)
 
     # a name the login has no environment for is refused, naming cloud-env
     unknown = repo(tmp_path, "Cloud worker: claude-cloud, gate test, env nope", name="unknown")

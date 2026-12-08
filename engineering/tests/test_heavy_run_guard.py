@@ -256,7 +256,7 @@ def test_without_an_omnigent_server_a_heavy_run_stays_here_with_one_notice_line(
     """Plain Claude Code (no RUNNER_SERVER_URL) can't take the cloud route, so nothing is blocked."""
     code, line = guard.verdict(call(command, repo), {})
     assert code == 0 and line == guard.NOTICE and "\n" not in line
-    assert "stayed on this machine" in line and "SKILL.md, Cloud worker" in line
+    assert "stayed on this machine" in line and "references/cloud-worker.md, Cloud worker" in line
     assert guard.verdict(call(command, repo), {"RUNNER_SERVER_URL": ""})[0] == 0  # empty: unset
     done = run_hook(json.dumps(call(command, repo)), repo)  # the hook's own environment
     assert done.returncode == 0 and done.stderr == guard.NOTICE + "\n"

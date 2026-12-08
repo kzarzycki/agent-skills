@@ -978,7 +978,7 @@ def deprecated(name: str, instead: str = "land batches every landable PR (#650)"
 
 
 # ---- loop.md's `## Loop settings` block: every value a script reads, in one fenced `yaml` block read by one loader
-# (SKILL.md § Loop settings has its keys). The block sits under its own heading, never `## Settings`, the deprecated
+# (policy.md § Loop settings has its keys). The block sits under its own heading, never `## Settings`, the deprecated
 # policy location chosen() looks for. Without the block the lines it replaces keep their meaning (LOOP_LINES); a key set in
 # the block and as its line is refused, naming the key.
 LOOP_HEADING = "Loop settings"
@@ -1057,10 +1057,10 @@ LOOP_LABELS = {
     "orchestration_backend": ("Orchestration backend",),
 }
 VARIABLE = re.compile(r"[A-Za-z_]\w*")
-# the lines the keys replace, read as they always were: the narrowed mode's command (SKILL.md, Adopting the loop), where
+# the lines the keys replace, read as they always were: the narrowed mode's command (engineering-loop's references/adopting.md, Adopting the loop), where
 # it writes its JUnit XML report (rerun-tests counts the tests it ran), the opt-out `Gate: full`, the variable a
-# project's affected-tests wall-clock limit is set in (seconds), what one heavy gate run costs (SKILL.md, One heavy
-# gate per host slot: `Gate cost: <cores> cores, <GB> GB`, optionally `, reserve <GB> GB`) and the acceptance budget
+# project's affected-tests wall-clock limit is set in (seconds), what one heavy gate run costs (engineering-loop's
+# references/long-runs.md, One heavy gate per host slot: `Gate cost: <cores> cores, <GB> GB`, optionally `, reserve <GB> GB`) and the acceptance budget
 AFFECTED = re.compile(r"^Affected tests:[ \t]*(.+?)[ \t]*$", re.MULTILINE)
 TEST_REPORT = re.compile(r"^Test report:[ \t]*`?(.+?)`?[ \t]*$", re.MULTILINE)
 FULL_GATE = re.compile(r"^Gate:[ \t]*`?full`?[ \t]*$", re.MULTILINE)
@@ -1436,7 +1436,7 @@ def matches(terms: dict[str, Any], labels: set[str], paths: list[str] | None) ->
     return None if paths is None and terms.get("paths") else False
 
 
-# an incubating feature's PR and its tracking epic carry this label (SKILL.md § Incubating)
+# an incubating feature's PR and its tracking epic carry this label (engineering-loop's references/incubating.md § Incubating)
 INCUBATING = "incubating"
 # the body line naming the epic that tracks the feature an incubating PR belongs to
 INCUBATES = re.compile(r"^[ \t>*-]*Incubates:[ \t]+#(\d+)\b", re.MULTILINE | re.IGNORECASE)
@@ -7485,7 +7485,7 @@ def full_check_line() -> None:
         if loop_setting(text, "affected_tests") is None and loop_setting(text, "gate") is None:
             print(
                 "loop.md has no `Affected tests:` line, so every gate runs the full check: name the project's"
-                " selector there (SKILL.md, Adopting the loop)",
+                " selector there (engineering-loop's references/adopting.md, Adopting the loop)",
                 file=sys.stderr,
             )
 
@@ -12586,7 +12586,7 @@ def gate_base_variable(text: str | None = None) -> str:
     return variable
 
 
-# loop.md's narrowed mode (SKILL.md, Adopting the loop): its `Affected tests:` command is the whole narrowed check, and
+# loop.md's narrowed mode (engineering-loop's references/adopting.md, Adopting the loop): its `Affected tests:` command is the whole narrowed check, and
 # the line `Gate: full` opts the project out, so every gate runs the full check as it does without the selector
 # the end of a narrowed gate's command (narrowed_gate): `(` is a shell operator command_line refuses, and the command it
 # returns is shlex-quoted, so no full gate's command, record or key can ever equal a narrowed one
@@ -13894,8 +13894,8 @@ def gate_env(step: dict[str, Any]) -> dict[str, str]:
     return {name: value for name, value in os.environ.items() if name not in cleared} | step["sets"]
 
 
-# the variable naming the host gate slot a run holds, so a gate wrapper under it takes no lock of its own (SKILL.md, One
-# heavy gate per host slot; mutate.py sets it the same way)
+# the variable naming the host gate slot a run holds, so a gate wrapper under it takes no lock of its own (engineering-loop's
+# references/long-runs.md, One heavy gate per host slot; mutate.py sets it the same way)
 SLOT_HELD = "LOOP_GATE_SLOT_HELD"
 
 
@@ -13905,7 +13905,7 @@ def slot_file(name: str) -> str:
     return os.path.join(cache, "engineering-loop", name)
 
 
-# loop.md's line stating what one heavy gate run costs, measured on the project's heaviest gate (SKILL.md, One heavy
+# loop.md's line stating what one heavy gate run costs, measured on the project's heaviest gate (engineering-loop's references/long-runs.md, One heavy
 # gate per host slot): `Gate cost: <cores> cores, <GB> GB`, optionally `, reserve <GB> GB`
 GIB = 1 << 30
 
@@ -14221,7 +14221,7 @@ def take_slot(
     return acquired_fd, acquired_path
 
 
-# the heavy wrapper (SKILL.md, One heavy gate per host slot): a command prefix a host sets in a file outside every repo,
+# the heavy wrapper (engineering-loop's references/long-runs.md, One heavy gate per host slot): a command prefix a host sets in a file outside every repo,
 # which every heavy step runs under; a wrapped step carries the variable, so a heavy call under it adds no second one
 HEAVY_WRAPPED = "LOOP_HEAVY_WRAPPED"
 # how long `<prefix> true` may take before the wrapper counts as unavailable
@@ -14665,6 +14665,9 @@ def run_heavy(
     prefix = heavy_prefix(env)
     job_id = job_helper.make_job_id()
     run_env = {**(os.environ if env is None else env), job_helper.JOB_ID_ENV: job_id}
+    # held by heavy_slot, which drops it from os.environ: a step nested in it must not wait on its parent's lock
+    if LEAD_LOCK not in os.environ:
+        run_env.pop(LEAD_LOCK, None)
     if prefix:
         run_env[HEAVY_WRAPPED] = "1"
     argv = [*prefix, *words]
@@ -14705,6 +14708,9 @@ def run_heavy(
             raise
     return step.returncode, output
 
+
+# a host child's lead lock (heavy_slot): one heavy step at a time across a lead's parallel workers
+LEAD_LOCK = "LOOP_HEAVY_LOCK"
 
 # how often a run queued on a host gate slot says it still waits: wait-for kills a run whose log is silent for 300 s
 SLOT_SAY_SECONDS = 60.0
@@ -14771,16 +14777,37 @@ def heavy_slot(
         if beat:
             beat()
 
-    token = SLOT_SAY.set(say_reason)
+    # A host child's brief opens LOOP_HEAVY_LOCK=<path>, one lock per lead, so the lead's parallel workers run one heavy
+    # step at a time: taken before the slot, saying its wait as the slot's does, and dropped from the environment while
+    # held, so a nested heavy step can't wait on it (run_heavy drops it from a passed env too); restored after, so this
+    # process's next heavy step takes it again.
+    lead = None
+    if lock := os.environ.pop(LEAD_LOCK, ""):
+        try:
+            Path(lock).parent.mkdir(parents=True, exist_ok=True)
+            lead = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+            flock_saying(lead, lambda: say_reason(f"waiting for the lead's heavy lock {lock}"))
+        except BaseException:
+            if lead is not None:
+                os.close(lead)
+            os.environ[LEAD_LOCK] = lock
+            raise
     try:
-        fd, path = take_slot(say, land)
+        token = SLOT_SAY.set(say_reason)
+        try:
+            fd, path = take_slot(say, land)
+        finally:
+            SLOT_SAY.reset(token)
+        try:
+            yield path, 0 if fd is None else round(time.monotonic() - began)
+        finally:
+            if fd is not None:
+                os.close(fd)
     finally:
-        SLOT_SAY.reset(token)
-    try:
-        yield path, 0 if fd is None else round(time.monotonic() - began)
-    finally:
-        if fd is not None:
-            os.close(fd)
+        if lead is not None:
+            os.close(lead)
+        if lock:
+            os.environ[LEAD_LOCK] = lock
 
 
 def local_ci_dir() -> Path:

@@ -3,6 +3,8 @@ description: Instructions for maintaining the agent-skills repository
 applyTo: "**"
 ---
 
+> Load the `engineering-loop` skill for every change, unless `CLAUDE.local.md` or `AGENTS.local.md` says `Engineering loop: off`.
+
 # kzarzycki-agent-skills
 
 A marketplace of Claude Code plugins. Each local plugin is a top-level directory with a `.claude-plugin/plugin.json`; every plugin, local or upstream-sourced, is registered in `.claude-plugin/marketplace.json`.
