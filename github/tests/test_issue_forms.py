@@ -405,6 +405,16 @@ def test_a_last_option_that_is_a_mapping_list_or_block_scalar_leaves_the_next_ke
     assert yaml.safe_load(text)["body"][0]["validations"] == {"required": True}
 
 
+def test_an_option_whose_value_starts_on_the_line_after_its_dash_is_synced(root: Path) -> None:
+    path = root / ".github" / "ISSUE_TEMPLATE" / "task.yml"
+    path.write_text(task_form("\n        -\n          area:old\n"))
+    assert run(root, "--sync") == 0
+    assert (
+        "      options:\n        - area:api\n        - area:web\n\n  - type: textarea"
+        in path.read_text()
+    )
+
+
 def test_a_form_ending_in_its_options_without_a_newline_is_synced(root: Path) -> None:
     path = root / ".github" / "ISSUE_TEMPLATE" / "task.yml"
     path.write_text(
