@@ -177,6 +177,17 @@ def _reap_children() -> None:
             return
 
 
+def _wait_reaping(proc: subprocess.Popen[bytes]) -> int:
+    """Wait for `proc`, reaping every other child on the way: a subreaper inherits the job's orphans, and one left
+    unreaped stays a zombie, which still answers `kill(pid, 0)`, so a group the job killed never reads as gone until
+    the whole job exits (#3867)."""
+    while True:
+        pid, status = os.waitpid(-1, 0)
+        if pid == proc.pid:
+            proc.returncode = os.waitstatus_to_exitcode(status)
+            return proc.returncode
+
+
 def process_start_id(pid: int) -> str | None:
     """Return a stable process start-time token for `pid` to detect PID/PGID reuse."""
     if pid <= 0:
@@ -793,9 +804,11 @@ def run_guardian(args: argparse.Namespace) -> int:
             else:  # uncontended: still show the gate lock, which wait-for keys a gate run's stall limit on (#3208)
                 safe_append_log(log_path, f"lock {lock_path}\nlocked\n")
 
-        # Once the job is about to launch, ignore SIGTERM in the guardian so a stray signal
-        # never releases the lock while the job's group is still alive.
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        # Once the job is about to launch, the guardian shrugs off SIGTERM so a stray signal
+        # never releases the lock while the job's group is still alive. A handler, not SIG_IGN:
+        # exec keeps an ignored signal ignored, so the whole job would ignore SIGTERM and only a
+        # SIGKILL could stop it, while a caught one is reset to the default in the job (#3867).
+        signal.signal(signal.SIGTERM, lambda _signum, _frame: None)
 
         job_env = {**os.environ, JOB_ID_ENV: job_id}
         try:
@@ -853,7 +866,7 @@ def run_guardian(args: argparse.Namespace) -> int:
         write_record(record_path, record)
         signal_ready("ok\n")
 
-        exit_code = proc.wait()
+        exit_code = _wait_reaping(proc)
 
         # Reap reparented descendants and hold the lock until NO process in the job's
         # group or detached descendants remains.

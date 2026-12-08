@@ -569,3 +569,65 @@ def test_bsd_process_start_id_fallback_uses_ps_lstart(monkeypatch: pytest.Monkey
         ),
     )
     assert job.process_start_id(12345) == "lstart:Sat Nov 28 22:52:28 2026"
+
+
+def test_the_job_gets_sigterm_at_its_default_though_the_guardian_shrugs_it_off(
+    tmp_path: Path,
+) -> None:
+    """A job the guardian ignored SIGTERM for inherited the ignore, so a stall kill or `stop` had to SIGKILL (#3867)."""
+    probe = "import signal; print('SIGTERM', signal.getsignal(signal.SIGTERM).name)"
+    assert "SIGTERM SIG_DFL" in run_to_exit(tmp_path, probe)
+
+
+# A job that orphans a setsid child (as a stall test's launcher does), kills it and waits for it to leave.
+ORPHAN_KILLED = """
+import os, signal, sys, time
+read, write = os.pipe()
+if os.fork() == 0:
+    if os.fork() == 0:
+        os.setsid()
+        os.write(write, str(os.getpid()).encode())
+        os.execvp("sleep", ["sleep", "60"])
+    os._exit(0)
+os.wait()
+pid = int(os.read(read, 32))
+os.killpg(pid, signal.SIGTERM)
+for _ in range(50):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        sys.exit(print("orphan gone"))
+    time.sleep(0.1)
+print("orphan still there:", open(f"/proc/{pid}/stat").read().split()[2])
+"""
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="only Linux makes the guardian a subreaper"
+)
+def test_a_killed_orphan_of_the_job_is_reaped_while_the_job_runs(tmp_path: Path) -> None:
+    """The subreaper guardian left the job's orphans unreaped until the job exited, so a killed one stayed a zombie
+    that `kill(pid, 0)` still found (#3867)."""
+    assert "orphan gone" in run_to_exit(tmp_path, ORPHAN_KILLED)
+
+
+def run_to_exit(tmp_path: Path, script: str) -> str:
+    """Start `python3 -c script` as a detached job and return its log once the guardian records the exit."""
+    log = tmp_path / "job.log"
+    started = run_job(
+        "start",
+        "--record",
+        str(tmp_path / "rec.json"),
+        "--log",
+        str(log),
+        "--",
+        sys.executable,
+        "-c",
+        script,
+    )
+    assert started.returncode == 0, started.stderr
+    deadline = time.monotonic() + 15
+    while "exit " not in (text := log.read_text(encoding="utf-8") if log.is_file() else ""):
+        assert time.monotonic() < deadline, text
+        time.sleep(0.05)
+    return text
