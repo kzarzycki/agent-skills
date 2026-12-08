@@ -141,14 +141,21 @@ def test_the_marketplace_lists_the_package(name: str) -> None:
 
 
 @pytest.mark.parametrize("name", PACKAGES)
-def test_every_scripts_folder_with_python_has_a_pycache_file(name: str) -> None:
-    """Without the file an importer writes bytecode there, which an installed skill's lock counts (#428)."""
+def test_every_scripts_folder_with_python_ignores_its_bytecode(name: str) -> None:
+    """An importer writes bytecode into an installed skill's `scripts/`; its `.gitignore` keeps that out of the
+    consumer's git (#428, #3786). No skill ships a `__pycache__` of its own, which apm 0.39 would drop anyway."""
     package = REPOSITORY / name
     folders = {path.parent for path in package.glob("skills/**/*.py")}
     assert (
-        sorted(str(f.relative_to(package)) for f in folders if not (f / "__pycache__").is_file())
+        sorted(
+            str(f.relative_to(package))
+            for f in folders
+            if not (f / ".gitignore").is_file()
+            or (f / ".gitignore").read_text() != "__pycache__/\n"
+        )
         == []
     )
+    assert [p for p in package.glob("skills/**/__pycache__") if p.is_file()] == []
 
 
 def resolver(path: Path) -> str:
@@ -296,8 +303,10 @@ def native_plugin_apm(tmp_path_factory: pytest.TempPathFactory) -> Path:
 def test_the_deployed_loop_scripts_find_gatekeeper_when_apm_installs_it_as_a_plugin(
     tmp_path: Path, native_plugin_apm: Path
 ) -> None:
-    """In a repo `apm install`ed with `targets: [claude]`, gatekeeper lands in `.agents/plugins/gatekeeper/`, not beside
-    engineering-loop: every script deployed for engineering-loop still runs."""
+    """In a repo `apm install`ed with `targets: [claude]` that lists gatekeeper itself without a `skills:` selection,
+    gatekeeper lands in `.agents/plugins/gatekeeper/`, not beside engineering-loop: every script deployed for
+    engineering-loop still runs. (The pack's own dependencies select gatekeeper's skills, which deploys it loose
+    (#3786), but an unselected declaration of it makes it whole again.)"""
     env = _isolated_env(tmp_path)
     env["PATH"] = f"{native_plugin_apm}{os.pathsep}{env['PATH']}"
     source = tmp_path / "source"
@@ -310,10 +319,12 @@ def test_the_deployed_loop_scripts_find_gatekeeper_when_apm_installs_it_as_a_plu
     _write_manifest(consumer / "apm.yml", {"git": f"{SLUG}/engineering", "ref": f"^{version}"})
     manifest = yaml.safe_load((consumer / "apm.yml").read_text())
     manifest["targets"] = ["claude"]
+    manifest["dependencies"]["apm"].append({"git": f"{SLUG}/gatekeeper", "ref": f"^{version}"})
     (consumer / "apm.yml").write_text(yaml.safe_dump(manifest, sort_keys=False))
     _run(["apm", "install"], cwd=consumer, env=env)
 
     assert (consumer / ".agents" / "plugins" / "gatekeeper" / "skills" / "gatekeeper").is_dir()
+    assert not (consumer / ".claude" / "skills" / "gatekeeper").exists()
     # every deployed script, not engineering-loop's alone: github-tracker's and the agents' find their skills the same way
     scripts = sorted(
         path
