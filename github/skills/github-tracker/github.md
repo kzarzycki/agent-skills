@@ -10,7 +10,14 @@ those skills' folders, wherever the host installed them.
 
 ## Operations
 
-- Create: `gh issue create --title "..." --body "..."`
+Create, edit and spec an issue with `uv run <this skill's folder>/scripts/issue.py`, so the text is
+checked before GitHub keeps it: a deny-list hit (HYG-001) posts nothing, and the gatekeeper's issue lint
+runs on the issue as it will stand, its findings printed while the write goes on, or refused with
+`--strict`. `--dry-run` prints the `gh api` calls and writes nothing. Its docstring is its manual.
+
+- Create: `issue.py create --title "..." --body "..." --label kind:<kind> --label area:<component>`
+- Edit: `issue.py edit <number> [--title "..."] [--body "..."] [--add-label ...] [--remove-label ...]`
+- Spec: `issue.py spec <number> --body-file <spec.md>` replaces the body; `--comment` posts it as a `## Spec` comment
 - Read: `gh issue view <number> --comments`
 - List: `gh issue list --state all --json number,title,body,labels,url`
 - Comment: `gh issue comment <number> --body "..."`
@@ -87,6 +94,15 @@ it by hand, `--dry-run` first, only to resync between setups. Its docstring says
 - Who carries a label, open and closed, issues and PRs:
   `gh api --paginate -X GET 'repos/{owner}/{repo}/issues' -f labels=<name> -f state=all -f per_page=100 --jq '.[].number'`.
   A label any issue or PR carries is never deleted, since that loses who had it.
+
+## Issue Forms
+
+`uv run <this skill's folder>/scripts/issue_forms.py --sync` makes the options of each `.github/ISSUE_TEMPLATE/*.yml`
+dropdown whose field id is `component` the tracker's `area:` labels, and of one whose id is `category` the
+loop's four `kind:` labels then the tracker's extra categories, rewriting only those lists so the forms keep
+their comments. `--check` writes nothing and exits 1 naming each drifting form and option, so a setup check
+can run it; a repo with no `.github/ISSUE_TEMPLATE/` passes. Run it after changing the tracker's
+`components` or `categories`, beside `labels.py`.
 
 ## Assignee
 

@@ -1,0 +1,219 @@
+"""scripts/issue_forms.py: the component and category dropdowns of .github/ISSUE_TEMPLATE/*.yml follow
+docs/agents/issue-tracker.md, rewritten in place with every comment kept, and --check names each drift."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "github-tracker" / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+SPEC = importlib.util.spec_from_file_location("issue_forms", SCRIPTS / "issue_forms.py")
+assert SPEC and SPEC.loader
+issue_forms = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(issue_forms)
+
+BUG_FORM = """# a form the repo keeps by hand, but for its synced dropdowns
+name: Bug report
+description: Something is wrong
+labels: ["kind:bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for reporting.
+  # which part of the repo
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      description: Where it happens
+      options:  # synced by issue_forms.py
+        # the oldest component
+        - area:legacy
+        - area:web   # the browser UI
+    validations:
+      required: true
+  - type: dropdown
+    id: category
+    attributes:
+      label: Kind
+      options: ["kind:bug"]
+  - type: dropdown
+    id: severity
+    attributes:
+      label: Severity
+      options:
+        - low
+        - high
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+"""
+CONFIG = "blank_issues_enabled: false  # forms only\ncontact_links: []\n"
+
+
+def tracker(components: list[str], categories: list[str] = ()) -> str:
+    lines = [
+        "Tracker: GitHub (github-tracker's github.md)",
+        "",
+        "## Settings",
+        "",
+        "```yaml",
+        "components:",
+    ]
+    lines += [f"  {name}: the {name} part." for name in components]
+    if categories:
+        lines += ["categories:", *(f"  {name}: {name} work." for name in categories)]
+    return "\n".join([*lines, "```", ""])
+
+
+@pytest.fixture
+def root(tmp_path: Path) -> Path:
+    forms = tmp_path / ".github" / "ISSUE_TEMPLATE"
+    forms.mkdir(parents=True)
+    (forms / "bug.yml").write_text(BUG_FORM)
+    (forms / "config.yml").write_text(CONFIG)
+    (tmp_path / "docs" / "agents").mkdir(parents=True)
+    (tmp_path / "docs" / "agents" / "issue-tracker.md").write_text(
+        tracker(["web", "api"], ["security"])
+    )
+    return tmp_path
+
+
+def run(root: Path, mode: str) -> int:
+    return issue_forms.main([mode, "--root", str(root)])
+
+
+def options(root: Path, name: str = "bug.yml") -> dict[str, list[str]]:
+    data = yaml.safe_load((root / ".github" / "ISSUE_TEMPLATE" / name).read_text())
+    return {
+        field["id"]: field["attributes"]["options"]
+        for field in data["body"]
+        if field["type"] == "dropdown"
+    }
+
+
+WANT = {
+    "component": ["area:api", "area:web"],
+    "category": [
+        "kind:bug",
+        "kind:enhancement",
+        "kind:chore",
+        "kind:documentation",
+        "kind:security",
+    ],
+    "severity": ["low", "high"],
+}
+
+
+def test_sync_lists_the_trackers_components_and_categories(root: Path) -> None:
+    assert run(root, "--sync") == 0
+    assert options(root) == WANT
+
+
+def test_sync_keeps_every_comment_and_the_unmanaged_fields(root: Path) -> None:
+    run(root, "--sync")
+    text = (root / ".github" / "ISSUE_TEMPLATE" / "bug.yml").read_text()
+    for kept in (
+        "# a form the repo keeps by hand, but for its synced dropdowns",
+        "  # which part of the repo",
+        "      options:  # synced by issue_forms.py",
+        "        - area:web   # the browser UI",
+        "      description: Where it happens",
+        "        - low\n        - high",
+    ):
+        assert kept in text
+    assert "area:legacy" not in text
+    assert (root / ".github" / "ISSUE_TEMPLATE" / "config.yml").read_text() == CONFIG
+
+
+def test_a_second_sync_changes_nothing(root: Path) -> None:
+    run(root, "--sync")
+    first = (root / ".github" / "ISSUE_TEMPLATE" / "bug.yml").read_text()
+    assert run(root, "--sync") == 0
+    assert (root / ".github" / "ISSUE_TEMPLATE" / "bug.yml").read_text() == first
+    assert run(root, "--check") == 0
+
+
+def test_check_names_each_drifting_form_field_and_option_and_writes_nothing(
+    root: Path, capsys
+) -> None:
+    assert run(root, "--check") == 1
+    out = capsys.readouterr().out
+    assert ".github/ISSUE_TEMPLATE/bug.yml: component drifts" in out
+    assert "missing area:api" in out and "unlisted area:legacy" in out
+    assert "category drifts" in out and "kind:security" in out
+    assert "config.yml" not in out
+    assert (root / ".github" / "ISSUE_TEMPLATE" / "bug.yml").read_text() == BUG_FORM
+
+
+def test_adding_a_component_to_the_tracker_is_drift_until_synced(root: Path, capsys) -> None:
+    run(root, "--sync")
+    (root / "docs" / "agents" / "issue-tracker.md").write_text(
+        tracker(["web", "api", "cli"], ["security"])
+    )
+    assert run(root, "--check") == 1
+    assert "missing area:cli" in capsys.readouterr().out
+    assert run(root, "--sync") == 0
+    assert options(root)["component"] == ["area:api", "area:cli", "area:web"]
+
+
+def test_removing_a_component_or_category_is_drift_until_synced(root: Path, capsys) -> None:
+    run(root, "--sync")
+    (root / "docs" / "agents" / "issue-tracker.md").write_text(tracker(["api"]))
+    assert run(root, "--check") == 1
+    out = capsys.readouterr().out
+    assert "unlisted area:web" in out and "unlisted kind:security" in out
+    assert run(root, "--sync") == 0
+    assert options(root)["component"] == ["area:api"]
+    assert options(root)["category"] == WANT["category"][:4]
+
+
+def test_an_option_out_of_order_is_drift(root: Path, capsys) -> None:
+    run(root, "--sync")
+    path = root / ".github" / "ISSUE_TEMPLATE" / "bug.yml"
+    path.write_text(
+        path.read_text().replace("- area:api\n        - area:web", "- area:web\n        - area:api")
+    )
+    assert run(root, "--check") == 1
+    assert "out of order" in capsys.readouterr().out
+
+
+def test_no_issue_template_folder_is_in_sync(tmp_path: Path) -> None:
+    assert run(tmp_path, "--check") == 0
+    assert run(tmp_path, "--sync") == 0
+
+
+def test_a_managed_dropdown_without_a_tracker_file_is_refused(root: Path, capsys) -> None:
+    (root / "docs" / "agents" / "issue-tracker.md").unlink()
+    assert run(root, "--sync") == 1
+    assert "has nothing to list" in capsys.readouterr().out
+    assert (root / ".github" / "ISSUE_TEMPLATE" / "bug.yml").read_text() == BUG_FORM
+
+
+def test_a_form_that_is_not_yaml_is_reported(root: Path, capsys) -> None:
+    (root / ".github" / "ISSUE_TEMPLATE" / "broken.yaml").write_text("body: [\n")
+    assert run(root, "--check") == 1
+    assert "broken.yaml: not valid YAML" in capsys.readouterr().out
+
+
+def test_a_dropdown_whose_id_opens_its_item_is_synced(root: Path) -> None:
+    form = "name: Task\ndescription: A task\nbody:\n- id: component\n  type: dropdown\n  attributes:\n    label: Area\n    options:\n    - area:old\n"
+    (root / ".github" / "ISSUE_TEMPLATE" / "task.yml").write_text(form)
+    assert run(root, "--sync") == 0
+    assert options(root, "task.yml")["component"] == WANT["component"]
+    assert (
+        "\n    - area:api\n    - area:web\n"
+        in (root / ".github" / "ISSUE_TEMPLATE" / "task.yml").read_text()
+    )
+
+
+def test_an_option_yaml_would_misread_is_quoted() -> None:
+    assert issue_forms.scalar("area:web") == "area:web"
+    assert issue_forms.scalar("yes") == '"yes"'
+    assert issue_forms.scalar("a: b") == '"a: b"'
