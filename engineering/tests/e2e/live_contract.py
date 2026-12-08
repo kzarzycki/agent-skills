@@ -187,9 +187,10 @@ def _command(
             prompt,
         ]
     if agent == "agy":
-        # agy keeps the user's HOME for its login (AgentHarness.create), so the sandbox keeps its commands off the
-        # host. Auto mode, not plan: on agy 1.5.26 plan mode denied the probe's first `ls` and ended the turn before
-        # it read the local files, while auto mode works in the fixture with no prompt.
+        # agy keeps the user's HOME for its login (AgentHarness.create). Measured on agy 1.5.26 in this mode: a write
+        # under HOME is refused (the file tool's permission check denies it, and the sandbox stops a shell write),
+        # while writes in the system temp dir, where the fixture lives, go through. Auto mode, not plan: plan mode
+        # denied the probe's first `ls` and ended the turn before it read the local files.
         return [
             "agy",
             "-p",

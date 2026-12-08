@@ -13,6 +13,6 @@ def test_agy_loads_engineering_loop_by_the_agents_md_line() -> None:
 
     agy keeps the user's HOME, unlike the Codex probe: its login lives there, and with a throwaway HOME, even one
     holding copies of its OAuth files, it waits for a login. It runs with `--mode auto --sandbox` instead of skipping
-    permissions: the sandbox keeps its commands off the host, and plan mode denied the probe's first `ls` and ended
-    the turn before it read the local files."""
+    permissions. On agy 1.5.26 that mode refuses writes under HOME (file tool and shell alike) but allows them in the
+    system temp dir, where the fixture lives; plan mode denied the probe's first `ls` and ended the turn early."""
     exercise_loop_line("agy")
