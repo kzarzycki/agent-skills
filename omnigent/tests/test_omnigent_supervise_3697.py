@@ -690,78 +690,87 @@ def test_wedged_turn_skips_in_flight_foreground_tool_call_and_detects_continuous
 # --- 5. Retry-storm & context-bloat deterministic warnings -------------------------------------
 
 
-def test_retry_storm_warns_on_three_short_cloud_runs_in_30m_and_ignores_long_runs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(omnigent_agent, "POST_SECONDS", 0.0)
-    registry = base.follows(tmp_path, "lead1")
+def cloud_runs(group: str, ages: list[int], status: str = "idle") -> list[dict]:
     now = time.time()
-    short_calls = [{"type": "function_call", "created_at": now - 100} for _ in range(4)]
-    long_calls = [{"type": "function_call", "created_at": now - 100} for _ in range(15)]
-    og = FullLeads(
-        lead1=[base.told("brief", 60), base.ending("STILL WORKING: waiting on CI", 30)],
-        cr1=short_calls,
-        cr2=short_calls,
-        cr3=short_calls,
-        ok1=long_calls,
-        ok2=long_calls,
-        ok3=long_calls,
-    )
-    og.sessions_rows = [
+    return [
         {
-            "id": "cr1",
-            "title": "claude-cloud-run feat/pr-99 aaaa1111",
-            "status": "failed",
-            "created_at": now - 900,
-            "labels": {omnigent_agent.PR_LABEL: "o/r#99"},
-        },
-        {
-            "id": "cr2",
-            "title": "claude-cloud-run feat/pr-99 aaaa1111",
-            "status": "failed",
-            "created_at": now - 600,
-            "labels": {omnigent_agent.PR_LABEL: "o/r#99"},
-        },
-        {
-            "id": "cr3",
-            "title": "claude-cloud-run feat/pr-99 aaaa1111",
-            "status": "idle",
-            "created_at": now - 120,
-            "labels": {omnigent_agent.PR_LABEL: "o/r#99"},
-        },
-        {
-            "id": "ok1",
-            "title": "claude-cloud-run feat/pr-100 bbbb2222",
-            "status": "idle",
-            "created_at": now - 900,
-            "labels": {omnigent_agent.PR_LABEL: "o/r#100"},
-        },
-        {
-            "id": "ok2",
-            "title": "claude-cloud-run feat/pr-100 bbbb2222",
-            "status": "idle",
-            "created_at": now - 600,
-            "labels": {omnigent_agent.PR_LABEL: "o/r#100"},
-        },
-        {
-            "id": "ok3",
-            "title": "claude-cloud-run feat/pr-100 bbbb2222",
-            "status": "idle",
-            "created_at": now - 120,
-            "labels": {omnigent_agent.PR_LABEL: "o/r#100"},
-        },
+            "id": f"{group}-{i}",
+            "title": f"claude-cloud-run feat/{group} aaaa1111",
+            "status": status,
+            "created_at": now - age,
+            "labels": {omnigent_agent.PR_LABEL: f"o/r#{group}"},
+        }
+        for i, age in enumerate(ages)
     ]
 
+
+def run_items(*texts: str) -> list[dict]:
+    """A short cloud run: four tool calls, then its messages."""
+    calls = [{"type": "function_call", "created_at": time.time() - 100} for _ in range(4)]
+    return calls + [base.ending(t, 50) for t in texts]
+
+
+def storm_posts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runs: dict[str, list[dict]]
+) -> tuple:
+    monkeypatch.setattr(omnigent_agent, "POST_SECONDS", 0.0)
+    registry = base.follows(tmp_path, "lead1")
+    og = FullLeads(
+        lead1=[base.told("brief", 60), base.ending("STILL WORKING: waiting on CI", 30)],
+        **{sid: items for sid, items in runs.items()},
+    )
+    groups = sorted({sid.rsplit("-", 1)[0] for sid in runs})
+    og.sessions_rows = [
+        row for g in groups for row in cloud_runs(g, [900, 600, 300, 200, 120]) if row["id"] in runs
+    ]
     base.supervised(og, registry, monkeypatch, 2, notify="cos", console=True)
-    posts = [p for p in base.posted(og) if "retry storm" in p]
+    return og, registry, [p for p in base.posted(og) if "retry storm" in p]
+
+
+def test_short_cloud_runs_that_each_returned_a_report_raise_no_retry_storm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # a proof run is short by nature; a red result is the run working (#3944)
+    reports = ["REPORT\nEXIT: 0\n3196 passed", "REPORT\nEXIT: 1\n14 failed", "**EXIT:** 0"]
+    runs = {f"100-{i}": run_items(reports[i % 3]) for i in range(5)}
+    assert storm_posts(tmp_path, monkeypatch, runs)[2] == []
+
+
+def test_three_cloud_runs_with_no_result_in_30m_raise_one_retry_storm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs = {
+        "99-0": run_items(
+            "cloud session: https://example.invalid/s1"
+        ),  # the session gave no result
+        "99-1": run_items(),  # it said nothing
+        "99-2": run_items("You've hit your spend limit"),
+        "100-0": run_items("REPORT\nEXIT: 0"),
+        "100-1": run_items("REPORT\nEXIT: 0"),
+        "100-2": run_items("REPORT\nEXIT: 0"),
+    }
+    og, registry, posts = storm_posts(tmp_path, monkeypatch, runs)
     assert len(posts) == 1
-    assert "o/r#99" in posts[0] and "3 short claude-cloud-run attempts" in posts[0]
+    assert "o/r#99" in posts[0] and "3 claude-cloud-run attempts with no result" in posts[0]
     assert "o/r#100" not in posts[0]
 
     # Deduped within the same 30m window.
     og.inbox.clear()
     base.supervised(og, registry, monkeypatch, 2, notify="cos", console=True)
     assert [p for p in base.posted(og) if "retry storm" in p] == []
+
+
+def test_a_cloud_run_whose_report_says_it_never_ran_counts_toward_a_retry_storm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs = {
+        "99-0": run_items("REPORT\nEXIT: none (commit aaaa1111 missing: the fetch failed)"),
+        "99-1": run_items("REPORT\nEXIT: none, the branch could not be fetched"),
+        "99-2": run_items("working on it", "REPORT\nEXIT: none"),
+        "99-3": run_items("REPORT\nEXIT: 0"),
+    }
+    posts = storm_posts(tmp_path, monkeypatch, runs)[2]
+    assert len(posts) == 1 and "3 claude-cloud-run attempts with no result" in posts[0]
 
 
 def test_context_bloat_warns_once_when_lead_crosses_turns_or_cache_read_threshold(
