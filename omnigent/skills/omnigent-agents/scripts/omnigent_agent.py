@@ -8027,10 +8027,9 @@ def read_loop_events(cwd: Path | None = None) -> list[dict] | None:
 
 
 def pr_info(pr: int, repo: str = "") -> dict:
-    """PR ``pr``'s ``state``, head ``branch`` and ``sha`` and ``base`` branch, through REST."""
-    out = json.loads(
-        gh("api", f"repos/{repo or '{owner}/{repo}'}/pulls/{pr}", timeout=HTTP_SECONDS)
-    )
+    """PR ``pr``'s ``state``, head ``branch`` and ``sha`` and ``base`` branch, through an ETag read (``rest_if_changed``):
+    the supervisor reads each PR a wait names once a minute, and an unchanged PR's 304 costs no quota."""
+    out = rest_if_changed(f"repos/{repo or '{owner}/{repo}'}/pulls/{pr}")[1]
     return {
         "state": out["state"],
         "branch": out["head"]["ref"],
@@ -8187,19 +8186,42 @@ ETAGS_KEPT = 256  # the most paths ETAGS keeps; the oldest read goes first
 NOT_MODIFIED = re.compile(r"\bHTTP(?:/[\d.]+)? 304\b")
 
 
+# the REST bucket as GitHub's last answer to rest_if_changed gave it (a 304 too): calls left, the bucket's size
+REST_QUOTA = {"remaining": 0, "limit": 0}
+# under this share of the bucket left, the supervisor's PR watches read each PR less often
+QUOTA_LOW = 0.1
+LOW_QUOTA_POLL = 5  # times PR_POLL_SECONDS between reads of one PR while the bucket is low
+
+
+def note_quota(head: str) -> None:
+    """Keep the ``X-RateLimit-Remaining`` and ``-Limit`` headers of a REST answer's ``head`` in ``REST_QUOTA``."""
+    for key in REST_QUOTA:
+        if found := re.search(rf"(?im)^x-ratelimit-{key}:[ \t]*(\d+)", head):
+            REST_QUOTA[key] = int(found[1])
+
+
+def pr_poll_seconds() -> float:
+    """How long the supervisor keeps a PR's read: ``PR_POLL_SECONDS``, ``LOW_QUOTA_POLL`` times that while GitHub's
+    last REST answer left under ``QUOTA_LOW`` of the bucket (an unknown bucket is not low)."""
+    low = REST_QUOTA["remaining"] < REST_QUOTA["limit"] * QUOTA_LOW
+    return PR_POLL_SECONDS * (LOW_QUOTA_POLL if low else 1)
+
+
 def rest_if_changed(path: str, timeout: float = HTTP_SECONDS) -> tuple[bool, Any]:
     """REST ``path`` (``repos/...``) read with the ETag of its last read (``If-None-Match``): (False, the kept answer) on
     GitHub's 304, which costs no quota, else (True, the answer), keeping its ETag (#1984). The first read of a path is a
-    plain one."""
+    plain one. Each answer's rate-limit headers go to ``REST_QUOTA``."""
     known = ETAGS.get(path)
     args = ["api", "-i", *(["-H", f"If-None-Match: {known[0]}"] if known else []), path]
     try:
         out = gh(*args, timeout=timeout)
     except Fail as e:
-        if known and NOT_MODIFIED.search(f"{getattr(e.__cause__, 'stdout', '') or ''}\n{e}"):
+        note_quota(said := f"{getattr(e.__cause__, 'stdout', '') or ''}".replace("\r\n", "\n"))
+        if known and NOT_MODIFIED.search(f"{said}\n{e}"):
             return False, known[1]
         raise
     out = out.replace("\r\n", "\n")
+    note_quota(out.partition("\n\n")[0])
     if not out.startswith(
         "HTTP/"
     ):  # no status line (a gh that prints no headers): the body alone, no ETag kept
@@ -9426,6 +9448,9 @@ def gh(*args: str, timeout: float = HTTP_SECONDS, cwd: Path | None = None) -> st
         raise Fail(f"gh {' '.join(args)}: {why}") from e
 
 
+DRY: dict[str, float] = {}  # a bucket rate_wait read as empty -> its reset (epoch seconds)
+
+
 def rate_wait(stderr: str) -> float | None:
     """Seconds until GitHub's limit resets when ``stderr`` is a 403/429 rate-limit refusal, else None. A secondary
     limit waits the ``Retry-After`` its text shows, else a minute; a primary one reads its bucket (GraphQL's for
@@ -9438,6 +9463,9 @@ def rate_wait(stderr: str) -> float | None:
     if re.search(r"secondary|abuse|HTTP 429", stderr, re.IGNORECASE):
         return 60.0
     bucket = "graphql" if "GraphQL:" in stderr else "core"
+    # already read as empty: no rate_limit read until its reset
+    if (left := DRY.get(bucket, 0.0) - time.time()) > 0:
+        return left + 1.0
     try:
         remaining, reset = subprocess.run(
             [
@@ -9452,7 +9480,10 @@ def rate_wait(stderr: str) -> float | None:
             timeout=HTTP_SECONDS,
             check=True,
         ).stdout.split()
-        return 60.0 if int(remaining) else max(float(reset) - time.time(), 0.0) + 1.0
+        if int(remaining):
+            return 60.0
+        DRY[bucket] = float(reset)
+        return max(float(reset) - time.time(), 0.0) + 1.0
     except (OSError, subprocess.SubprocessError, ValueError):
         return 60.0
 
@@ -9675,7 +9706,7 @@ def pr_hold(repo: str, pr: int) -> str | None:
     ``gh pr view`` fails on one (#2823). A number that can't be read holds the session, saying so. The lookup
     names ``repo``, never the caller's checkout, since the label outlives it."""
     try:
-        state = json.loads(gh("api", f"repos/{repo}/issues/{pr}")).get("state")
+        state = rest_if_changed(f"repos/{repo}/issues/{pr}")[1].get("state")
     except (Fail, ValueError, AttributeError) as e:
         return f"{repo}#{pr} not read ({e})"
     if not isinstance(state, str):
@@ -14983,9 +15014,9 @@ def supervise_registry(
     roots: dict[Path, str] = {}  # a workspace's git common dir, read once
 
     def pr_data(pr: int, repo: str = "") -> dict | None:
-        """``pr_info`` read at most once per ``PR_POLL_SECONDS``; None when unread (the failure kept for that long)."""
+        """``pr_info`` read at most once per ``pr_poll_seconds()``; None when unread (the failure kept for that long)."""
         got = prs.get((repo, pr))
-        if got and time.time() - got[0] < PR_POLL_SECONDS:
+        if got and time.time() - got[0] < pr_poll_seconds():
             return got[1]
         if (view := PR_VIEWS.get((repo, pr))) and time.time() - view[0] < PR_POLL_SECONDS:
             data = view[1]  # the wait's own read, which the PR poll already made

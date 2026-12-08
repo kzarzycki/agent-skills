@@ -60,3 +60,13 @@ def harness_config_home(
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
     monkeypatch.setenv("XDG_CACHE_HOME", str(home / ".cache"))
+
+
+@pytest.fixture(autouse=True)
+def fresh_quota(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each test starts with no REST bucket read and no bucket known empty, since both are module state the
+    supervisor keeps for the process: one test's empty bucket would hold another's reads."""
+    agent = sys.modules.get("omnigent_agent")
+    if agent is not None:
+        monkeypatch.setattr(agent, "DRY", {})
+        monkeypatch.setattr(agent, "REST_QUOTA", {"remaining": 0, "limit": 0})
