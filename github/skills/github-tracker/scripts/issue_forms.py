@@ -14,8 +14,9 @@ gets the tracker's components as `area:*` labels, sorted; `id: category` gets th
 sorted. A file with no `body:` list, such as `config.yml`, and every other field are left alone.
 
 `--sync` rewrites only the managed `options:` lists, line by line, so the rest of the file keeps its comments and
-layout, and an option's own comment moves with it; it re-reads each rewritten file and refuses to write one whose
-options do not read back as listed. A second run changes nothing. `--check` writes nothing and exits 1 naming each
+layout, and an option's own comment moves with it. A flow list (`options: [...]`, on one line or several) becomes a
+block list, and an option that reads as a mapping or a list is replaced. It re-reads each rewritten file and refuses
+to write one that does not parse or whose options do not read back as listed. A second run changes nothing. `--check` writes nothing and exits 1 naming each
 drifting form, field and option, else 0. Both exit 0 when there is no .github/ISSUE_TEMPLATE/, and 1 when a
 managed dropdown has no tracker file or nothing to list. github.md, Issue Forms, is its manual.
 """
@@ -51,8 +52,12 @@ ITEM = re.compile(r"^(\s*)-(?:\s+(.*))?$")
 
 
 def wanted(tracker: str | None) -> dict[str, list[str]]:
-    """Each managed field id's options, from the tracker's settings; none listed without a tracker file."""
-    found = tracker_settings(tracker) if tracker is not None else {}
+    """Each managed field id's options, from the tracker's settings; none at all without a tracker file."""
+    if (
+        tracker is None
+    ):  # nothing says which options are the repo's, so every managed dropdown is refused
+        return {"component": [], "category": []}
+    found = tracker_settings(tracker)
     areas = sorted({qualified("component", name) for name in found.get("components", {})})
     extra = {qualified("category", name) for name in found.get("categories", {})} - set(
         DEFAULT_KINDS
@@ -137,6 +142,10 @@ def options_span(lines: list[str], field_id: str) -> tuple[int, int, int] | None
             if not head or head[2] != "options" or lines[at].lstrip().startswith("-"):
                 continue
             col, stop = indent(lines[at]), at + 1
+            if (
+                closed := flow_end(lines, at)
+            ) is not None:  # a flow list, however its lines are indented
+                return at, closed + 1, col + 2
             while stop < end and (
                 blank(lines[stop])
                 or indent(lines[stop]) > col
@@ -152,6 +161,43 @@ def options_span(lines: list[str], field_id: str) -> tuple[int, int, int] | None
     return None
 
 
+def flow_end(lines: list[str], at: int) -> int | None:
+    """The line that closes the flow list (`options: [...]`) opened on line `at`, quotes and nesting followed and
+    comments skipped; None when `at` opens no flow list. A list never closed is refused."""
+    rest = lines[at].split("options:", 1)[1]
+    if not rest.lstrip().startswith("["):
+        return None
+    depth, quote, number, text = 0, "", at, rest
+    while True:
+        position = 0
+        while position < len(text):
+            char = text[position]
+            if quote == '"' and char == "\\":
+                position += 1
+            elif quote and char == quote:
+                if quote == "'" and text[position + 1 : position + 2] == "'":
+                    position += 1  # '' is a quote inside a single-quoted scalar
+                else:
+                    quote = ""
+            elif quote:
+                pass
+            elif char in "\"'":
+                quote = char
+            elif char == "#" and (position == 0 or text[position - 1] in " \t"):
+                break
+            elif char == "[":
+                depth += 1
+            elif char == "]":
+                depth -= 1
+                if depth == 0:
+                    return number
+            position += 1
+        number += 1
+        if number >= len(lines):
+            raise Refused("the options: flow list is never closed")
+        text = lines[number]
+
+
 def rewritten(text: str, field_id: str, options: list[str]) -> str:
     """`text` with the field's options list made `options`, every other line as it was. A comment on an item's line,
     or on full lines just above it, moves with that item; comments above the first item stay first, those after the
@@ -163,14 +209,17 @@ def rewritten(text: str, field_id: str, options: list[str]) -> str:
     at, stop, col = span
     leading: list[str] = []
     pending: list[str] = []
-    kept: dict[Any, tuple[list[str], str]] = {}
+    kept: dict[str, tuple[list[str], str]] = {}
+    seen = False
     for line in lines[at + 1 : stop]:
         item = ITEM.match(line)
         if item and indent(line) == col:
             said = item[2] or ""
-            if not kept:
-                leading, pending = pending, []
-            kept[value(said)] = (pending, trailing(said))
+            if not seen:
+                leading, pending, seen = pending, [], True
+            # an option that reads as a mapping or a list matches no wanted label: it is replaced, its comments dropped
+            if isinstance(option := value(said), str):
+                kept[option] = (pending, trailing(said))
             pending = []
         elif line.strip().startswith("#"):
             pending.append(line)
@@ -225,7 +274,12 @@ def run(root: Path, sync: bool) -> int:
             if not said:
                 continue
             if sync:
-                new = rewritten(new, field_id, want[field_id])
+                try:
+                    new = rewritten(new, field_id, want[field_id])
+                except Refused as exc:
+                    print(f"{name}: {exc}: nothing written, sync it by hand")
+                    drifted, refused = drifted + 1, True
+                    break
                 print(f"{name}: synced {field_id}: {'; '.join(said)}")
             else:
                 print(f"{name}: {field_id} drifts from {TRACKER}: {'; '.join(said)}")
@@ -233,7 +287,10 @@ def run(root: Path, sync: bool) -> int:
         if refused:  # a form is written whole or not at all
             continue
         if new != text:
-            back = managed(yaml.safe_load(new))
+            try:
+                back = managed(yaml.safe_load(new))
+            except yaml.YAMLError:
+                back = {}
             if any(back.get(field_id) != want[field_id] for field_id in fields if want[field_id]):
                 print(
                     f"{name}: the rewrite does not read back as listed: nothing written, sync it by hand"
