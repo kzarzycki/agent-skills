@@ -188,13 +188,17 @@ def _assert_deployed_inventory(consumer: Path) -> None:
     assert "kzarzycki/dotagents" not in serialized_lock
 
 
-def _write_manifest(path: Path, dependency: dict[str, str]) -> None:
+def _write_manifest(
+    path: Path,
+    dependency: dict[str, str],
+    targets: tuple[str, ...] = ("claude", "codex"),
+) -> None:
     path.write_text(
         yaml.safe_dump(
             {
                 "name": "engineering-consumer",
                 "version": "1.0.0",
-                "targets": ["claude", "codex"],
+                "targets": list(targets),
                 "dependencies": {"apm": [dependency], "mcp": []},
             },
             sort_keys=False,

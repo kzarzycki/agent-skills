@@ -1,14 +1,15 @@
 name: github
-version: 0.37.14
+version: 0.37.15
 description: "The GitHub tracker and forge conventions the loop and the gatekeeper run on: issue and label operations, the review trail, label sync and board moves."
 author: Krzysztof Zarzycki
 targets:
 - claude
 - codex
+- antigravity
 dependencies:
   apm:
   - git: kzarzycki/agent-skills/gatekeeper
-    ref: gatekeeper-v0.37.14-dev
+    ref: gatekeeper-v0.37.15-dev
     skills: [gatekeeper]
   mcp: []
 includes: auto

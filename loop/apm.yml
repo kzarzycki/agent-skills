@@ -1,17 +1,18 @@
 name: loop
-version: 0.37.14
+version: 0.37.15
 description: "The engineering loop: a lead, workers and an independent verifier take a change from intent through a spec, build, gates and proof to a landed PR."
 author: Krzysztof Zarzycki
 targets:
 - claude
 - codex
+- antigravity
 dependencies:
   apm:
   - git: kzarzycki/agent-skills/gatekeeper
-    ref: gatekeeper-v0.37.14-dev
+    ref: gatekeeper-v0.37.15-dev
     skills: [gatekeeper]
   - git: kzarzycki/agent-skills/github
-    ref: github-v0.37.14-dev
+    ref: github-v0.37.15-dev
     skills: [gh-quota, github-tracker]
   mcp: []
 includes: auto

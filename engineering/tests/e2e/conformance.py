@@ -6,6 +6,8 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
+import yaml
+
 from engineering.tests.test_consumer_e2e import (
     PACKAGE,
     _copy_package,
@@ -37,6 +39,9 @@ class TargetAdapter:
 
 CLAUDE = TargetAdapter("claude", Path(".claude/skills"), ".agents/plugins/*/skills")
 CODEX = TargetAdapter("codex", Path(".agents/skills"))
+# Antigravity reads `.agents/skills/` as Codex does (#3764); APM names the target `antigravity` and rejects `agy`.
+ANTIGRAVITY = TargetAdapter("antigravity", Path(".agents/skills"))
+ALL_TARGETS = ("claude", "codex", "antigravity")
 
 
 def file_manifest(root: Path) -> dict[str, str]:
@@ -84,6 +89,18 @@ class InstalledFixture:
 
     def catalog(self, adapter: TargetAdapter) -> SkillCatalog:
         return adapter.catalog(self.consumer)
+
+    def lock_targets(self) -> tuple[list[str], dict[str, list[str]]]:
+        """The targets the install served, from its lockfile: the consumer's (`manifest_targets`), and each skill
+        package's (`package_targets`). Codex and Antigravity deploy to the same `.agents/skills/`, so only the
+        lockfile tells one target's copy from the other's."""
+        lock = yaml.safe_load((self.consumer / "apm.lock.yaml").read_text())
+        packages = {
+            item["name"]: sorted(item.get("package_targets", []))
+            for item in lock["dependencies"]
+            if any("/skills/" in path for path in item.get("deployed_files", []))
+        }
+        return sorted(lock["manifest_targets"]), packages
 
 
 def source_manifest() -> dict[str, str]:
@@ -139,16 +156,18 @@ def pack_catalog(tmp_path: Path) -> Path:
     return manifests[0].parent
 
 
-def install_fixture(tmp_path: Path) -> InstalledFixture:
+def install_fixture(tmp_path: Path, targets: tuple[str, ...] = ALL_TARGETS) -> InstalledFixture:
+    """Installs the engineering package into a copy of the fixture repository for exactly `targets`: the consumer's
+    manifest and `--target` both name them, so a target a package leaves out of its own `targets:` gets nothing."""
     global_catalogs_before = _global_catalogs()
     env = _isolated_env(tmp_path)
     package_copy = _copy_package(tmp_path / "source")
     _publish(tmp_path, env, tmp_path / "source")
     consumer = tmp_path / "consumer"
     shutil.copytree(FIXTURE_REPOSITORY, consumer)
-    _write_manifest(consumer / "apm.yml", {"path": str(package_copy)})
+    _write_manifest(consumer / "apm.yml", {"path": str(package_copy)}, targets)
 
-    _run(["apm", "install"], cwd=consumer, env=env)
+    _run(["apm", "install", "--target", ",".join(targets)], cwd=consumer, env=env)
     _run(["apm", "compile", "--validate"], cwd=consumer, env=env)
 
     return InstalledFixture(

@@ -51,7 +51,7 @@ def test_the_hooks_package_serves_claude_only_and_engineering_depends_on_it() ->
     assert hooks["target"] == "claude"
     assert (HOOKS_PACKAGE / "hooks" / "hooks-claude.json").is_file()
     engineering = yaml.safe_load((PACKAGE / "apm.yml").read_text())
-    assert engineering["targets"] == ["claude", "codex"]
+    assert engineering["targets"] == ["claude", "codex", "antigravity"]
     assert {
         "git": "kzarzycki/agent-skills/engineering-hooks",
         "ref": f"engineering-hooks-v{engineering['version']}-dev",  # the same release's tag (#2767)

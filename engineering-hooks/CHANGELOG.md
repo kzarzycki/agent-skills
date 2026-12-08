@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.15 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.14 - 2026-12-08
 
 - `push_merge_guard.py` and `hold_guard.py` in `--git-pre-push` mode read the pushed ref from `PRE_COMMIT_LOCAL_BRANCH`, `PRE_COMMIT_REMOTE_BRANCH` and `PRE_COMMIT_TO_REF` when run through the `pre-commit` framework, which consumes git's pre-push stdin; before, they saw no refs and allowed every push (#3880).
