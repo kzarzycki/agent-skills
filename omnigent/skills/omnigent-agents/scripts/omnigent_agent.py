@@ -8026,21 +8026,94 @@ def read_loop_events(cwd: Path | None = None) -> list[dict] | None:
         return None
 
 
-def pr_info(pr: int, repo: str = "") -> dict:
-    """PR ``pr``'s ``state``, head ``branch`` and ``sha`` and ``base`` branch, through REST."""
-    out = json.loads(
-        gh("api", f"repos/{repo or '{owner}/{repo}'}/pulls/{pr}", timeout=HTTP_SECONDS)
-    )
+# GitHub's GraphQL bucket as the last pr_infos answer gave it: calls left, the bucket's size
+GRAPHQL_QUOTA = {"remaining": 0, "limit": 0}
+# under this share of the bucket left, the supervisor's PR watches read each repository's PRs less often
+QUOTA_LOW = 0.1
+LOW_QUOTA_POLL = 5  # times PR_POLL_SECONDS between reads of one PR while the bucket is low
+PRS_QUERY = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){%s}}"
+PR_NODE = "n%d:pullRequest(number:%d){state headRefName headRefOid baseRefName}"
+
+
+def pr_infos(prs: Iterable[int], repo: str = "") -> dict[int, dict]:
+    """The ``state``, head ``branch`` and ``sha`` and ``base`` branch of each PR in ``prs`` of ``repo`` (the
+    checkout's when empty), in one GraphQL call. The supervisor reads every PR its leads' waits name each minute: a
+    REST read of each spent a call each, and an ETag saves none, since a PR's REST body embeds its repository, which
+    changes with every push to it (#3939). A number that is no PR is left out; the others still answer. The answer's
+    rate-limit headers go to ``GRAPHQL_QUOTA``."""
+    numbers = sorted(set(prs))
+    owner, _, name = (repo or "{owner}/{repo}").partition("/")
+    query = PRS_QUERY % " ".join(PR_NODE % (n, n) for n in numbers)
+    args = [
+        "api",
+        "-i",
+        "graphql",
+        "-f",
+        f"query={query}",
+        "-F",
+        f"owner={owner}",
+        "-F",
+        f"name={name}",
+    ]
+    failed: Fail | None = None
+    try:
+        out = gh(*args)
+    except Fail as e:  # a number that is no PR fails the call, but the answers of the others are still printed
+        out, failed = getattr(e.__cause__, "stdout", "") or "", e
+    head, _, body = out.replace("\r\n", "\n").partition(
+        "\n\n"
+    )  # gh -i: headers, a blank line, the body
+    for key in GRAPHQL_QUOTA:
+        if found := re.search(rf"(?im)^x-ratelimit-{key}:[ \t]*(\d+)", head):
+            GRAPHQL_QUOTA[key] = int(found[1])
+    try:
+        nodes = json.loads(body)["data"]["repository"] or {}
+    except (ValueError, KeyError, TypeError):
+        if failed:
+            raise failed from None
+        raise
     return {
-        "state": out["state"],
-        "branch": out["head"]["ref"],
-        "sha": out["head"]["sha"],
-        "base": out["base"]["ref"],
+        n: {
+            "state": str(node["state"]).lower(),
+            "branch": node["headRefName"],
+            "sha": node["headRefOid"],
+            "base": node["baseRefName"],
+        }
+        for n in numbers
+        if (node := nodes.get(f"n{n}"))
+    }
+
+
+def pr_poll_seconds() -> float:
+    """How long the supervisor keeps a PR's read: ``PR_POLL_SECONDS``, ``LOW_QUOTA_POLL`` times that while the last
+    ``pr_infos`` answer left under ``QUOTA_LOW`` of the GraphQL bucket (an unknown bucket is not low)."""
+    low = GRAPHQL_QUOTA["remaining"] < GRAPHQL_QUOTA["limit"] * QUOTA_LOW
+    return PR_POLL_SECONDS * (LOW_QUOTA_POLL if low else 1)
+
+
+def pr_batch(
+    waited: dict[tuple[str, int], float],
+    read: dict[tuple[str, int], tuple[float, dict | None]],
+    repo: str,
+    pr: int,
+    now: float,
+    every: float,
+) -> set[int]:
+    """The PRs of ``repo`` to read in ``pr``'s call: ``pr`` and each other PR a wait asked for (``waited``: PR -> when)
+    whose last read (``read``: PR -> (when, answer)) is ``every`` seconds old or older. A PR read more recently stays
+    out, so a new wait never rereads it early and the low-quota back-off holds. A PR no wait asked for within two
+    ``every`` leaves ``waited``."""
+    for key in [k for k, at in waited.items() if now - at >= 2 * every]:
+        del waited[key]
+    return {pr} | {
+        n
+        for r, n in waited
+        if r == repo and not ((got := read.get((r, n))) and now - got[0] < every)
     }
 
 
 def required_pending(info: dict, repo: str = "") -> bool:
-    """Whether a check the base branch requires is queued or running on the PR's head (``info`` from ``pr_info``).
+    """Whether a check the base branch requires is queued or running on the PR's head (``info`` from ``pr_infos``).
     A required check no run has registered is not pending, so a check that never starts cannot hold a wait live for
     good. Needs no producer."""
     # ETag reads (rest_if_changed): an unchanged rule set or run list answers 304, which costs no quota (#1984)
@@ -9426,6 +9499,9 @@ def gh(*args: str, timeout: float = HTTP_SECONDS, cwd: Path | None = None) -> st
         raise Fail(f"gh {' '.join(args)}: {why}") from e
 
 
+DRY: dict[str, float] = {}  # a bucket rate_wait read as empty -> its reset (epoch seconds)
+
+
 def rate_wait(stderr: str) -> float | None:
     """Seconds until GitHub's limit resets when ``stderr`` is a 403/429 rate-limit refusal, else None. A secondary
     limit waits the ``Retry-After`` its text shows, else a minute; a primary one reads its bucket (GraphQL's for
@@ -9438,6 +9514,9 @@ def rate_wait(stderr: str) -> float | None:
     if re.search(r"secondary|abuse|HTTP 429", stderr, re.IGNORECASE):
         return 60.0
     bucket = "graphql" if "GraphQL:" in stderr else "core"
+    # already read as empty: no rate_limit read until its reset
+    if (left := DRY.get(bucket, 0.0) - time.time()) > 0:
+        return left + 1.0
     try:
         remaining, reset = subprocess.run(
             [
@@ -9452,7 +9531,10 @@ def rate_wait(stderr: str) -> float | None:
             timeout=HTTP_SECONDS,
             check=True,
         ).stdout.split()
-        return 60.0 if int(remaining) else max(float(reset) - time.time(), 0.0) + 1.0
+        if int(remaining):
+            return 60.0
+        DRY[bucket] = float(reset)
+        return max(float(reset) - time.time(), 0.0) + 1.0
     except (OSError, subprocess.SubprocessError, ValueError):
         return 60.0
 
@@ -14978,16 +15060,21 @@ def supervise_registry(
 
     prs: dict[
         tuple[str, int], tuple[float, dict | None]
-    ] = {}  # PR -> (read at, pr_info), one read a minute
+    ] = {}  # PR -> (read at, pr_infos' answer), one read a minute
+    waited: dict[tuple[str, int], float] = {}  # PR -> when a wait last asked for it
     ev: dict[str, float] = {}  # when each repository's events were last read (monotonic)
     roots: dict[Path, str] = {}  # a workspace's git common dir, read once
 
     def pr_data(pr: int, repo: str = "") -> dict | None:
-        """``pr_info`` read at most once per ``PR_POLL_SECONDS``; None when unread (the failure kept for that long)."""
+        """PR ``pr`` of ``repo`` read at most once per ``pr_poll_seconds()``; None when unread (the failure kept for
+        that long). A read reads, in the same call, the other PRs of ``repo`` that are due (``pr_batch``), so one
+        sweep's PR reads cost one call per repository."""
+        now, every = time.time(), pr_poll_seconds()
+        waited[(repo, pr)] = now
         got = prs.get((repo, pr))
-        if got and time.time() - got[0] < PR_POLL_SECONDS:
+        if got and now - got[0] < every:
             return got[1]
-        if (view := PR_VIEWS.get((repo, pr))) and time.time() - view[0] < PR_POLL_SECONDS:
+        if (view := PR_VIEWS.get((repo, pr))) and now - view[0] < PR_POLL_SECONDS:
             data = view[1]  # the wait's own read, which the PR poll already made
             return {
                 "state": str(data.get("state", "")).lower(),
@@ -14995,15 +15082,22 @@ def supervise_registry(
                 "sha": data.get("headRefOid") or "",
                 "base": data.get("baseRefName") or "",
             }
+        batch = pr_batch(waited, prs, repo, pr, now, every)
         try:
-            info: dict | None = pr_info(pr, repo)
+            found = pr_infos(batch, repo)
         except Exception as e:  # noqa: BLE001 - unread: no branch, no event for this wait
             log(("prinfo", repo, pr), f"PR #{pr} not read: {reason(e)}")
-            info = None
-        else:
-            log(("prinfo", repo, pr), None)
-        prs[(repo, pr)] = (time.time(), info)
-        return info
+            prs[(repo, pr)] = (now, None)
+            return None
+        for n in batch:
+            log(
+                ("prinfo", repo, n),
+                None
+                if n in found
+                else f"PR #{n} not read: no PR {n} in {repo or 'this repository'}",
+            )
+            prs[(repo, n)] = (now, found.get(n))
+        return found.get(pr)
 
     def here_repo() -> str:
         """``owner/name`` of the supervisor's own directory's origin, empty when it has none (read once)."""
