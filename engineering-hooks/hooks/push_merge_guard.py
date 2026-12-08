@@ -454,11 +454,10 @@ def pushed_refs(text: str, cwd: Path | None = None) -> list[tuple[str, str, str]
     local_ref = os.environ.get("PRE_COMMIT_LOCAL_BRANCH", "").strip()
     remote_ref = os.environ.get("PRE_COMMIT_REMOTE_BRANCH", "").strip()
     oid = os.environ.get("PRE_COMMIT_TO_REF", "").strip()
-    if not local_ref or (oid and set(oid) == {"0"}):
+    if not local_ref:
         return []
     if not oid and cwd is not None:
-        found = git(cwd, "rev-parse", "--verify", "-q", f"{local_ref}^{{commit}}")
-        oid = found.stdout.strip() if found.returncode == 0 else ""
+        oid = git(cwd, "rev-parse", "--verify", "-q", f"{local_ref}^{{commit}}").stdout.strip()
     if not oid or set(oid) == {"0"}:
         return []
     return [(local_ref, oid, remote_ref or local_ref)]

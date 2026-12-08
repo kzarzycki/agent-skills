@@ -381,3 +381,13 @@ def test_pushed_refs_skips_deletions_and_the_unresolvable(where, pre_commit_env)
     pre_commit_env.delenv("PRE_COMMIT")
     pre_commit_env.setenv("PRE_COMMIT_LOCAL_BRANCH", "refs/heads/pr")
     assert refs(cwd=where) == []  # not under pre-commit
+
+
+def test_the_guards_resolve_a_new_branch_push_with_no_to_ref(where):
+    """pre-commit sets no PRE_COMMIT_TO_REF on a new-branch push (older versions): the hook resolves the local branch."""
+    merge_main(where)
+    env = {"PRE_COMMIT": "1", "PRE_COMMIT_LOCAL_BRANCH": "refs/heads/pr"}
+    env["PRE_COMMIT_REMOTE_BRANCH"] = "refs/heads/pr"
+    code, err = run_hook(MERGE, where, "", env=env)
+    assert code == 1 and "push_merge_guard: refused" in err
+    assert run_hook(MERGE, where, "", env={**env, "PRE_COMMIT_LOCAL_BRANCH": ""})[0] == 0
