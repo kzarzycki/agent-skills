@@ -432,12 +432,19 @@ def test_setup_refuses_an_issue_lint_mode_off_its_schema(setup_repo, capsys) -> 
     assert code == 1 and "issue_lint.mode" in out
 
 
-def test_setup_runs_issue_forms_check_at_the_root_and_passes_in_sync(setup_repo, capsys) -> None:
+def test_setup_runs_issue_forms_check_at_the_root_and_passes_in_sync(
+    setup_repo, capsys, monkeypatch
+) -> None:
+    """Run from a subdirectory of the checkout, the forms check still runs at the repo's root."""
+    root = Path.cwd()
     forms(setup_repo, 0, "in sync")
+    (root / "src").mkdir()
+    monkeypatch.setattr(approvals, "toplevel", lambda: root)
+    monkeypatch.chdir(root / "src")
     code, out = setup(capsys)
     assert code == 0 and "ISSUE_TEMPLATE" not in out
     args, cwd = (setup_repo["scripts"] / "ran").read_text().split("|")
-    assert args == "--check" and Path(cwd).resolve() == Path.cwd().resolve()
+    assert args == "--check" and Path(cwd).resolve() == root.resolve()
 
 
 def test_setup_reports_issue_forms_drift_as_a_gap(setup_repo, capsys) -> None:
