@@ -4,17 +4,6 @@ node = "24.18.0"
 uv = "0.11.8"
 "github:microsoft/apm" = "0.39.2"
 "github:carvel-dev/vendir" = "0.46.0"
-pre-commit = "4.6.0"
-# The lint: tasks' tools (from project-templates); each version lives only here.
-"pipx:pre-commit-hooks" = "6.0.0"
-"pipx:detect-secrets" = "1.5.0"
-"pipx:conventional-pre-commit" = "4.4.0"
-"pipx:copier" = "9.17.0"
-gitleaks = "8.30.1"
-actionlint = "1.7.12"
-zizmor = "1.27.0"
-"github:suzuki-shunsuke/ghalint" = "1.6.0"
-fnox = "1.30.0"
 
 [env]
 # APM hash-tracks every file it deploys, so a fix there is drift that `mise run agent-sync` refuses
@@ -205,6 +194,7 @@ run = "mise run --skip-tools --jobs 1 --continue-on-error 'lint:*'"
 
 [tasks."check:secrets"]
 description = "Scans every commit on the branch since its base with gitleaks (the pre-commit hook sees only staged changes)."
+tools = { gitleaks = "8.30.1" }
 run = '''
 ref="${BASE_REF:-main}"
 if [ "$(( $(printf %s "$ref" | wc -c) ))" -eq 40 ] && [ -z "$(printf %s "$ref" | tr -d 0-9a-f)" ]; then base="$ref"; else base="origin/$ref"; fi
@@ -214,30 +204,37 @@ gitleaks git --log-opts="$range" --redact --no-banner
 
 [tasks."lint:eof"]
 description = "Ends each text file with exactly one newline; fixes in place."
+tools = { "pipx:pre-commit-hooks" = "6.0.0" }
 run = 'scripts/files-or-repo --text --skip "${APM_MANAGED:-}" end-of-file-fixer --'
 
 [tasks."lint:whitespace"]
 description = "Strips trailing whitespace; fixes in place."
+tools = { "pipx:pre-commit-hooks" = "6.0.0" }
 run = 'scripts/files-or-repo --text --skip "${APM_MANAGED:-}" trailing-whitespace-fixer --'
 
 [tasks."lint:yaml"]
 description = "Fails on a YAML file that doesn't parse."
+tools = { "pipx:pre-commit-hooks" = "6.0.0" }
 run = 'scripts/files-or-repo --only "\.ya?ml$" check-yaml --'
 
 [tasks."lint:toml"]
 description = "Fails on a TOML file that doesn't parse."
+tools = { "pipx:pre-commit-hooks" = "6.0.0" }
 run = 'scripts/files-or-repo --only "\.toml$" check-toml --'
 
 [tasks."lint:json"]
 description = "Fails on a JSON file that doesn't parse."
+tools = { "pipx:pre-commit-hooks" = "6.0.0" }
 run = 'scripts/files-or-repo --only "\.json$" --skip "${LINT_JSON_SKIP:-}" check-json --'
 
 [tasks."lint:merge-conflict"]
 description = "Fails on a leftover conflict marker."
+tools = { "pipx:pre-commit-hooks" = "6.0.0" }
 run = 'scripts/files-or-repo --text check-merge-conflict --assume-in-merge --'
 
 [tasks."lint:large-files"]
 description = "Fails on a file over the size limit (1 MiB)."
+tools = { "pipx:pre-commit-hooks" = "6.0.0" }
 run = 'scripts/files-or-repo check-added-large-files --maxkb=1024 --enforce-all --'
 
 [tasks."lint:env"]
@@ -249,6 +246,7 @@ untracked
 
 [tasks."lint:gitleaks"]
 description = "Scans the given files (or the whole tree) for secrets."
+tools = { gitleaks = "8.30.1" }
 run = '''
 scan() {
   config="$PWD/.gitleaks.toml"
@@ -263,10 +261,12 @@ scan
 
 [tasks."lint:detect-secrets"]
 description = "Fails on a secret not in the baseline."
+tools = { "pipx:detect-secrets" = "1.5.0" }
 run = 'scripts/files-or-repo --text --skip "^(apm\.lock\.yaml|\.copier-answers\.yml)$" detect-secrets-hook --'
 
 [tasks."lint:commit-msg"]
 description = "Fails on a commit message that isn't a Conventional Commit; given none, checks the branch's commits since base."
+tools = { "pipx:conventional-pre-commit" = "4.4.0" }
 run = '''
 ref="${BASE_REF:-main}"
 if [ "$(( $(printf %s "$ref" | wc -c) ))" -eq 40 ] && [ -z "$(printf %s "$ref" | tr -d 0-9a-f)" ]; then base="$ref"; else base="origin/$ref"; fi
@@ -287,14 +287,17 @@ messages
 
 [tasks."lint:actionlint"]
 description = "Checks the GitHub workflows."
+tools = { actionlint = "1.7.12" }
 run = 'scripts/files-or-repo --only "^\.github/workflows/[^/]+\.ya?ml$" actionlint --'
 
 [tasks."lint:zizmor"]
 description = "Checks the workflows for security mistakes."
+tools = { zizmor = "1.27.0" }
 run = 'scripts/files-or-repo --only "^\.github/(workflows/[^/]+|dependabot)\.ya?ml$" zizmor --'
 
 [tasks."lint:ghalint"]
 description = "Checks the workflows against ghalint's policies, among them a timeout-minutes on every job."
+tools = { "github:suzuki-shunsuke/ghalint" = "1.6.0" }
 run = 'scripts/files-or-repo --only "^\.github/workflows/[^/]+\.ya?ml$" ghalint run --'
 
 [tasks."lint:symlinks"]
@@ -316,6 +319,7 @@ run = "mise run check-affected"
 [tasks."setup:dev"]
 alias = "bootstrap"
 description = "Installs the dependencies and the git hooks on a fresh checkout."
+tools = { pre-commit = "4.6.0", "pipx:copier" = "9.17.0" }
 run = "uv sync && pre-commit install --allow-missing-config --install-hooks"
 
 [tasks."deps:renovate"]
