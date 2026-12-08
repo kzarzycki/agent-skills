@@ -8,9 +8,9 @@ targets:
 dependencies:
   apm:
   - git: kzarzycki/agent-skills/gatekeeper
-    ref: ^0.37.0
+    ref: gatekeeper-v0.37.0-dev
   - git: kzarzycki/agent-skills/github
-    ref: ^0.37.0
+    ref: github-v0.37.0-dev
   mcp: []
 includes: auto
 scripts: {}

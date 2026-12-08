@@ -119,8 +119,9 @@ installing it installs them:
 
 - Claude Code: `plugin.json` `dependencies` lists each by plugin name, which resolves in
   this marketplace.
-- APM: `apm.yml` lists each as `git: kzarzycki/agent-skills/<package>` with a range of its
-  own tags (`ref: ^0.1.0` matches `<package>-v0.1.x`). A `path: ../<package>` entry would
+- APM: `apm.yml` lists each as `git: kzarzycki/agent-skills/<package>` at the same
+  release's tag (`ref: <package>-vX.Y.Z-dev`), which the release writes: apm matches no
+  `^` range to a prerelease tag, so a range left a package installed alone unresolvable (#2767). A `path: ../<package>` entry would
   read the sibling folder, but `apm pack` refuses a package with one, and a consumer's
   `apm install --frozen` resolves it with the parent's range, which fails once the packages
   version apart. The git form needs each package's tag on the forge before a release that

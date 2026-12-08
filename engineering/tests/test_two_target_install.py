@@ -54,7 +54,7 @@ def test_the_hooks_package_serves_claude_only_and_engineering_depends_on_it() ->
     assert engineering["targets"] == ["claude", "codex"]
     assert {
         "git": "kzarzycki/agent-skills/engineering-hooks",
-        "ref": f"^{engineering['version']}",
+        "ref": f"engineering-hooks-v{engineering['version']}-dev",  # the same release's tag (#2767)
     } in engineering["dependencies"]["apm"]
     assert not (PACKAGE / "hooks").exists(), (
         "a hook file in engineering would reach Codex on apm 0.36+"

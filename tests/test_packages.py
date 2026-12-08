@@ -118,11 +118,12 @@ def test_both_formats_publish_the_same_package(name: str) -> None:
 
 @pytest.mark.parametrize("name", (*PACKAGES, "engineering"))
 def test_apm_and_claude_code_declare_the_same_dependencies(name: str) -> None:
-    """APM names a sibling by its subdirectory of this repo and a range of its own `<name>-v` tags; Claude Code by its
-    plugin name, resolved in the same marketplace."""
+    """APM names a sibling by its subdirectory of this repo and the same release's `<name>-vX.Y.Z-dev` tag (#2767);
+    Claude Code by its plugin name, resolved in the same marketplace."""
     apm, plugin = manifests(name)
     assert all(
-        item["git"].startswith(f"{SLUG}/") and item["ref"].startswith("^")
+        item["git"].startswith(f"{SLUG}/")
+        and item["ref"] == f"{item['git'].removeprefix(f'{SLUG}/')}-v{apm['version']}-dev"
         for item in apm["dependencies"]["apm"]
     )
     assert [

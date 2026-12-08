@@ -11,7 +11,7 @@
 #   runs `cli release-verify`, which fails the PR unless its tree is exactly the fold of its branch point, so the PR is
 #   risk low with no verifier (docs/agents/gatekeeper.md's `bot.release`).
 # - `tag` (the squash commit on main) pushes every package's tag on that commit, in one push, so `release-check` finds
-#   every package at the unified version and tagged on it. No smoke run gates a tag: it is on demand (engineering/RELEASING.md).
+#   every package at the unified version and tagged on it, then installs each package alone at its pushed tag. No smoke run gates a tag: it is on demand (engineering/RELEASING.md).
 # Both push with RELEASE_TOKEN, a token that can write contents and pull requests here: a push or PR made with
 # `github.token` starts no workflow, so neither the release PR's `qualify` nor the tag check (and its consumer-sync PR)
 # would run.
@@ -212,6 +212,7 @@ jobs:
           echo "tags=$tags" >> "$GITHUB_OUTPUT"
       - name: Tag every released package on the commit, in one push
         if: steps.tags.outputs.tags != ''
+        id: push
         env:
           SHA: ${{ github.sha }}
           TAGS: ${{ steps.tags.outputs.tags }}
@@ -224,13 +225,26 @@ jobs:
           for tag in $TAGS; do devs="$devs $tag-dev"; done
           TAGS=${devs# }
           for tag in $TAGS; do git tag -a "$tag" -m "$tag" "$SHA"; done
-          # every manifest the commit changes is tagged on it now, which each check requires
+          # every manifest the commit changes is tagged on it now, which each check requires; apm can't fetch a tag
+          # before the push, so the install half of the check waits for the next step
           for tag in $TAGS; do
-            uv run python -m tools.capability_pack.cli release-check "${tag%-v*}" "$tag"
+            uv run python -m tools.capability_pack.cli release-check --no-install "${tag%-v*}" "$tag"
           done
           # one push: each tag check starts with every tag of the commit already in place
           git push origin $TAGS
           printf 'tagged %s: %s\n' "$SHA" "$TAGS" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "tags=$TAGS" >> "$GITHUB_OUTPUT"
+      # #2767: a project installs one package alone, its siblings through the refs in its apm.yml; every package of
+      # the release, at its pushed tag, in a scratch project with the pinned apm, and the run fails when one doesn't
+      - name: Install each tagged package alone
+        if: steps.push.outputs.tags != ''
+        env:
+          TAGS: ${{ steps.push.outputs.tags }}
+        run: |
+          set -euo pipefail
+          for tag in $TAGS; do
+            uv run python -m tools.capability_pack.cli release-check "${tag%-v*}" "$tag" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
 
   # `stable`: a green nightly that ran the full suite promotes the newest `dev` commit it covered, with no rebuild
   promote:

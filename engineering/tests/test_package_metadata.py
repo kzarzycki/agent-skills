@@ -23,7 +23,11 @@ def test_apm_and_claude_metadata_publish_the_same_independent_package() -> None:
     pulled = ["gatekeeper", "loop", "github", "chief-of-staff", "omnigent"]
     assert apm_manifest["dependencies"] == {
         "apm": [
-            {"git": f"kzarzycki/agent-skills/{name}", "ref": f"^{apm_manifest['version']}"}
+            # the same release's tag of each, never a range apm can't match to a prerelease tag (#2767)
+            {
+                "git": f"kzarzycki/agent-skills/{name}",
+                "ref": f"{name}-v{apm_manifest['version']}-dev",
+            }
             for name in (*pulled, "engineering-hooks")  # the hooks are APM only (#2683)
         ],
         "mcp": [],

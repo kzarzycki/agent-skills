@@ -123,9 +123,13 @@ def test_the_tag_step_cuts_only_dev_tags(tmp_path: Path) -> None:
         "SHA": "abc123",
         "TAGS": "alpha-v1.2.3 beta-v1.2.3",
         "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+        "GITHUB_OUTPUT": str(tmp_path / "output"),
     }
     subprocess.run(["bash", "-c", step["run"]], env=env, check=True, capture_output=True)
     log = calls.read_text().splitlines()
+    # before the push apm can't fetch the tags, so the install half waits for the next step (#2767)
+    assert all("release-check --no-install " in c for c in log if "release-check" in c)
+    assert (tmp_path / "output").read_text() == "tags=alpha-v1.2.3-dev beta-v1.2.3-dev\n"
     assert [c for c in log if c.startswith("git tag")] == [
         "git tag -a alpha-v1.2.3-dev -m alpha-v1.2.3-dev abc123",
         "git tag -a beta-v1.2.3-dev -m beta-v1.2.3-dev abc123",
@@ -136,6 +140,32 @@ def test_the_tag_step_cuts_only_dev_tags(tmp_path: Path) -> None:
     ]
     assert "git push origin alpha-v1.2.3-dev beta-v1.2.3-dev" in log
     assert "-next" not in calls.read_text()
+
+
+def test_the_tag_job_installs_each_pushed_tag_alone_after_the_push(tmp_path: Path) -> None:
+    """#2767: once the tags are pushed, the full `release-check` installs every package alone at its `-dev` tag."""
+    steps = _workflow("release.yml")["jobs"]["tag"]["steps"]
+    names = [st.get("name", "") for st in steps]
+    tag = names.index("Tag every released package on the commit, in one push")
+    install = names.index("Install each tagged package alone")
+    assert install == tag + 1
+    assert steps[tag]["id"] == "push"
+    assert steps[install]["if"] == "steps.push.outputs.tags != ''"
+    assert steps[install]["env"] == {"TAGS": "${{ steps.push.outputs.tags }}"}
+    calls = tmp_path / "calls"
+    stub = tmp_path / "uv"
+    stub.write_text(f'#!/bin/sh\necho "uv $*" >> "{calls}"\n')
+    stub.chmod(0o755)
+    env = {
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "TAGS": "alpha-v1.2.3-dev beta-v1.2.3-dev",
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+    }
+    subprocess.run(["bash", "-c", steps[install]["run"]], env=env, check=True, capture_output=True)
+    assert calls.read_text().splitlines() == [
+        "uv run python -m tools.capability_pack.cli release-check alpha alpha-v1.2.3-dev",
+        "uv run python -m tools.capability_pack.cli release-check beta beta-v1.2.3-dev",
+    ]
 
 
 def test_tag_workflow_is_package_scoped() -> None:

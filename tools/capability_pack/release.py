@@ -1,8 +1,8 @@
 """Cut a lockstep release of all capability-pack packages when any package has pending `changelog.d/` entries, and
 check a tree is exactly that cut.
 
-`cut_release` computes one unified version across the repository, bumps every package manifest (and internal sibling
-`ref: ^X.Y.Z` pins) to that version, folds each package's `changelog.d/` entries (or a lockstep no-changes note for
+`cut_release` computes one unified version across the repository, bumps every package manifest to that version, pins
+each internal sibling at the same release's literal tag (`ref: <sibling>-vX.Y.Z-dev`, #2767), folds each package's `changelog.d/` entries (or a lockstep no-changes note for
 untouched packages) into its `CHANGELOG.md`; it writes files only, and committing, pushing, tagging and the PR are
 the caller's (the release workflow, or a person). `verify_release` reruns that fold on a base tree and requires the
 head tree to be identical, which is what lets a release PR skip the verifier: nothing in it is a hand edit (#1861,
@@ -22,6 +22,8 @@ import textwrap
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+
+import yaml
 
 from tools.capability_pack.qualify import (
     ConfigurationError,
@@ -182,24 +184,68 @@ def _fold(
     return f"{before}\n\n{section}" + (f"\n{after}" if after else ""), section
 
 
+_SEMVER = r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
+# the line every release tags first (`<pkg>-vX.Y.Z-dev`); a stable tag is a later promotion of the same commit (#2678)
+DEV_SUFFIX = "-dev"
+
+
+def _ref_after(package: str) -> str:
+    """The text up to the value of a `ref:` that follows this package's `git:` line."""
+    return rf"(git:[ \t]*{re.escape(OWNER_REPO)}/{re.escape(package)}[ \t]*\n[ \t]*(?:-[ \t]+)?ref:[ \t]*)"
+
+
 def _set_ref(text: str, package: str, new: str) -> str:
     """Point a `ref: ^<semver>` that follows this package's `git:` line at `^<new>`."""
-    pattern = re.compile(
-        rf"(git:[ \t]*{re.escape(OWNER_REPO)}/{re.escape(package)}[ \t]*\n[ \t]*(?:-[ \t]+)?ref:[ \t]*)"
-        rf"\^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\b"
-    )
+    pattern = re.compile(rf"{_ref_after(package)}\^{_SEMVER}\b")
     return pattern.sub(rf"\g<1>^{new}", text)
+
+
+def sibling_tag(sibling: str, version: str) -> str:
+    """The tag a release pins a sibling package at: the same release's `-dev` tag, which every package gets on one
+    commit. apm matches no `^` range to a prerelease tag, so only a literal tag lets a package install alone; lockstep
+    makes the exact pin right, and the stable promotion points at that same commit (#2767)."""
+    return f"{sibling}-v{version}{DEV_SUFFIX}"
+
+
+def _set_sibling_ref(text: str, sibling: str, version: str) -> str:
+    """Point the `ref:` that follows this sibling's `git:` line, a `^<semver>` range or an earlier release's tag, at
+    `sibling_tag(sibling, version)`."""
+    pattern = re.compile(
+        rf"{_ref_after(sibling)}(?:\^{_SEMVER}|{re.escape(sibling)}-v{_SEMVER}(?:-dev|-next)?)(?=[ \t]*(?:#|$))",
+        re.MULTILINE,
+    )
+    return pattern.sub(lambda match: match.group(1) + sibling_tag(sibling, version), text)
+
+
+def _released_apm(package: Path, version: str, sibling_names: Collection[str]) -> str:
+    """`package`'s `apm.yml` text as the release writes it: its version line set and every internal sibling pinned at
+    `sibling_tag`. Refuses a sibling entry whose `ref:` it can't rewrite, so no range or other release's tag survives."""
+    text = _APM_VERSION.sub(rf"\g<1>{version}", (package / "apm.yml").read_text(), count=1)
+    for sibling in sibling_names:
+        text = _set_sibling_ref(text, sibling, version)
+    try:
+        manifest = yaml.safe_load(text) or {}
+    except yaml.YAMLError as error:
+        raise ConfigurationError(f"{package.name}/apm.yml: {error}") from error
+    dependencies = manifest.get("dependencies") if isinstance(manifest, dict) else None
+    entries = dependencies.get("apm") if isinstance(dependencies, dict) else None
+    for entry in entries if isinstance(entries, list) else ():
+        git = entry.get("git") if isinstance(entry, dict) else None
+        sibling = git.removeprefix(f"{OWNER_REPO}/") if isinstance(git, str) else None
+        if sibling in sibling_names and entry.get("ref") != sibling_tag(sibling, version):
+            raise ConfigurationError(
+                f"{package.name}/apm.yml: sibling {sibling} has ref {entry.get('ref')!r}, which the release can't "
+                f"rewrite to {sibling_tag(sibling, version)}: write it as a `^X.Y.Z` range or a `{sibling}-vX.Y.Z-dev` tag"
+            )
+    return text
 
 
 def write_version(package: Path, version: str, sibling_names: Collection[str] = ()) -> None:
     """Set `version` where a release sets it, changing only those lines: both manifests, internal sibling `ref:` pins
-    in `apm.yml`, and the `ref:` pins of the package in its README and consumer fixture."""
+    in `apm.yml` (to the same release's literal tag), and the `ref: ^` pins of the package in its README and consumer
+    fixture."""
     _current_version(package)
-    apm = package / "apm.yml"
-    apm_text = _APM_VERSION.sub(rf"\g<1>{version}", apm.read_text(), count=1)
-    for sibling in sibling_names:
-        apm_text = _set_ref(apm_text, sibling, version)
-    apm.write_text(apm_text)
+    (package / "apm.yml").write_text(_released_apm(package, version, sibling_names))
     plugin = package / ".claude-plugin" / "plugin.json"
     if plugin.is_file():
         plugin.write_text(_PLUGIN_VERSION.sub(rf"\g<1>{version}\g<3>", plugin.read_text(), count=1))
@@ -260,6 +306,8 @@ def cut_release(
     if latest is not None and _semver(target) <= _semver(latest):
         raise ConfigurationError(f"v{target} is not after the last release v{latest}")
     sibling_names = tuple(package.name for package in pkgs)
+    for package in pkgs:  # refuse an unrewritable sibling ref before any package is written
+        _released_apm(package, target, sibling_names)
     date = (today or datetime.datetime.now(datetime.UTC).date()).isoformat()
     return [
         cut_package(
