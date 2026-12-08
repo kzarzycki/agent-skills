@@ -7798,13 +7798,29 @@ def pid_of(pid: str) -> int | None:
     return int(text) if age is not None and age + PID_SLACK >= written else None
 
 
-def alive(pid: int) -> bool:
+PROC = Path("/proc")  # Linux's process table, read for a process's state; absent on macOS
+
+
+def alive(pid: int, group: bool = False) -> bool:
+    """Whether ``pid`` still runs, or with ``group`` any member of the process group it leads. A
+    zombie does not: a PID 1 that never reaps (a container's) keeps one for good, and signal 0 still
+    answers for it (#3867). Linux reads each state from ``/proc``; elsewhere signal 0 decides, EPERM
+    meaning another user's live pid, but for a group what macOS answers once only zombies are left."""
+    if (PROC / "self/stat").exists():
+        for stat in PROC.glob("[0-9]*/stat") if group else [PROC / str(pid) / "stat"]:
+            try:  # after the name in brackets: state, ppid, pgrp
+                state, _, pgrp = stat.read_text().rsplit(")", 1)[1].split()[:3]
+            except (OSError, IndexError, ValueError):  # ended meanwhile
+                continue
+            if state not in ("Z", "X") and (not group or int(pgrp) == pid):
+                return True
+        return False
     try:
-        os.kill(pid, 0)
+        (os.killpg if group else os.kill)(pid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:
-        return True
+        return not group
     return True
 
 
@@ -8131,12 +8147,12 @@ def kill_group(pid: int) -> None:
         send(signal.SIGTERM)
     except ProcessLookupError:
         return
-    # once signalled, macOS answers EPERM, not ESRCH, for a group left with only zombies: it is gone
-    with contextlib.suppress(ProcessLookupError, PermissionError):
-        deadline = time.monotonic() + KILL_GRACE
-        while time.monotonic() < deadline:
-            time.sleep(0.1)
-            send(0)
+    deadline = time.monotonic() + KILL_GRACE
+    while time.monotonic() < deadline:
+        time.sleep(0.1)
+        if not alive(pid, group=not lone):  # not lone: pid leads the group
+            return
+    with contextlib.suppress(ProcessLookupError, PermissionError):  # zombies only: nothing to kill
         send(signal.SIGKILL)
 
 
