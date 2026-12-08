@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.16 - 2026-12-08
+
+- chief-of-staff: `apm.yml` lists `antigravity` in `targets:`, so a project that targets only Antigravity gets its skills in `.agents/skills/` (#3764)
+
 ## 0.37.15 - 2026-12-08
 
 - No changes in this package; bumped in lockstep.
