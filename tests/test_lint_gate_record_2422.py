@@ -32,7 +32,16 @@ def run(
 def checkout(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """A clone of this repository with this working tree's mise.toml and no git hook installed."""
     clone = tmp_path_factory.mktemp("clone") / "repo"
-    done = run(REPOSITORY, "git", "clone", "-q", str(REPOSITORY), str(clone))
+    done = run(
+        REPOSITORY,
+        "git",
+        "clone",
+        "-q",
+        "--template=",
+        str(REPOSITORY),
+        str(clone),
+        env={"GIT_CONFIG_GLOBAL": str(poisoned_config(tmp_path_factory.mktemp("poison")))},
+    )
     assert done.returncode == 0, done.stderr
     (clone / "mise.toml").write_text((REPOSITORY / "mise.toml").read_text())
     run(clone, "mise", "trust", "-q", ".")
@@ -54,6 +63,15 @@ def checkout(tmp_path_factory: pytest.TempPathFactory) -> Path:
         else True
     )
     return clone
+
+
+def poisoned_config(folder: Path) -> Path:
+    """A global git config whose `init.templatedir` holds a pre-commit hook, as some hosts have."""
+    (folder / "template" / "hooks").mkdir(parents=True)
+    (folder / "template" / "hooks" / "pre-commit").write_text("#!/bin/sh\n")
+    config = folder / "gitconfig"
+    config.write_text(f"[init]\n\ttemplatedir = {folder / 'template'}\n")
+    return config
 
 
 def check_fast(clone: Path, base: str) -> subprocess.CompletedProcess[str]:

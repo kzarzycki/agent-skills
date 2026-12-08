@@ -13,6 +13,21 @@ from approvals_repos import committed
 INSTALL = "pre-commit install -t pre-commit -t commit-msg -t pre-push"
 
 
+@pytest.fixture(autouse=True)
+def hooks_in_the_template_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A host whose global git config has an `init.templatedir` holding a pre-commit hook must not leak it into the
+    repos below: every test runs with such a config, and the fixture's own `GIT_TEMPLATE_DIR` overrides it."""
+    template = tmp_path / "template" / "hooks"
+    template.mkdir(parents=True)
+    (template / "pre-commit").write_text("#!/bin/sh\n")
+    config = tmp_path / "global.gitconfig"
+    config.write_text(f"[init]\n\ttemplatedir = {template.parent}\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    empty = tmp_path / "empty-template"
+    empty.mkdir()
+    monkeypatch.setenv("GIT_TEMPLATE_DIR", str(empty))
+
+
 @pytest.fixture
 def where(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     """A real repo and a linked worktree of it, each with a config and no hook; `check build`'s GitHub half stubbed."""
