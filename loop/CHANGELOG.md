@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.11 - 2026-12-08
+
+- `cloud_verifier.py thread` sends a turn's `model` and `collaborationMode` only when a model is set, since Codex Cloud refuses a null and a mode without a model: with no verifier model configured, the thread's own default runs the pass instead of the pass failing (#3815).
+
 ## 0.37.10 - 2026-12-08
 
 - No changes in this package; bumped in lockstep.
