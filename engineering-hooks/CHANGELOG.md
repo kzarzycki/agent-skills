@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.19 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.18 - 2026-12-08
 
 - A hook command whose guard script is missing prints `engineering-hooks: hooks/<script> is missing, so its guard is off` on stderr again, and still exits 0 so Bash is never blocked. The shape stays one apm 0.39.3 verifies: a separate `[ -f script ] || echo ... >&2` statement before the existing test, with no brace group (#3885).
