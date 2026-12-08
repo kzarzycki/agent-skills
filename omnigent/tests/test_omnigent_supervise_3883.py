@@ -57,3 +57,58 @@ def test_a_direct_lead_s_done_reaches_the_manager_waiting_on_it(
     base.supervised(og, registry, monkeypatch, 3, done, notify="cos", console=True)
     line = "Supervisor: a t-a, the lead you wait on, ended: DONE: PR #7 merged"
     assert base.posted(og) == ([line] if told else [])
+
+
+LEAD = "a" * 32
+
+
+class Unread(base.Leads):
+    def items(self, sid: str) -> list[dict]:
+        raise omnigent_agent.Fail("HTTP 502")
+
+
+@pytest.mark.parametrize(
+    "wait, waits",
+    [
+        (f"Waits: session {LEAD}", True),
+        (f"Waits: CI, session {LEAD}", True),  # the lead after another wait of the set
+        (f"Waits: session {'b' * 32} and session {LEAD}", True),
+        (f"Waits: session {'b' * 32}", False),
+        ("Waits: CI", False),
+        (f"waiting on lead {LEAD[:8]}", True),  # no trailer: the STILL WORKING line names it
+        (
+            f"lead {LEAD[:8]} is done, now CI\nWaits: CI",
+            False,
+        ),  # a trailer decides over the line's words
+    ],
+)
+def test_session_waits_on_reads_every_item_of_the_wait_set(wait: str, waits: bool) -> None:
+    text = wait if wait.startswith("waiting") else f"waiting on two things\n{wait}"
+    og = base.Leads(cos=[base.ending(f"STILL WORKING: {text}", 5)])
+    assert omnigent_agent.session_waits_on(og, "cos", LEAD) is waits
+    assert not omnigent_agent.session_waits_on(base.Leads(cos=[]), "cos", LEAD)
+    assert omnigent_agent.session_waits_on(
+        Unread(cos=[]), "cos", LEAD
+    )  # unread: told once too often, never lost
+
+
+def test_a_waiter_that_is_also_the_notify_session_is_told_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = tmp_path / "registry"
+    registry.write_text(f"a={tmp_path / 'a.md'}\tfollow\nb={tmp_path / 'b.md'}\tfollow\tafter=a\n")
+    assert omnigent_agent.mark_direct(registry, "a")
+    og = base.Leads(
+        a=[base.told("brief", 60)],
+        b=[
+            base.told("brief", 600),
+            base.ending("STILL WORKING: waiting on lead a\nWaits: session a", 5),
+        ],
+    )
+
+    def done(poll: int) -> None:
+        if poll == 1:
+            og.histories["a"].append(base.ending("DONE: PR #7 merged", 0))
+
+    base.supervised(og, registry, monkeypatch, 3, done, notify="b", console=True)
+    assert [s for s, t in og.inbox if "DONE: PR #7 merged" in t] == ["b"]
