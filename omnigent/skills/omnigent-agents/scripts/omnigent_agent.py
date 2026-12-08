@@ -5327,6 +5327,26 @@ def codex_pass_on_head(pr: int | None) -> str | None:
 
 
 VALUES_FILE, VALUES_ENV = "cos-values.yml", "COS_VALUES"
+
+
+def values_path() -> Path:
+    """The setup's values file: ``$COS_VALUES``, else ``cos-values.yml`` in the current folder."""
+    named = os.environ.get(VALUES_ENV)
+    return Path(named).expanduser() if named else Path(VALUES_FILE)
+
+
+def values_lines() -> tuple[Path, list[str]]:
+    """``values_path()`` and its lines, none when it is absent; a ``$COS_VALUES`` that names a file that can't be read
+    is refused."""
+    path = values_path()
+    try:
+        return path, path.read_text().splitlines()
+    except OSError as e:
+        if os.environ.get(VALUES_ENV):
+            raise Fail(f"${VALUES_ENV} names {path}, which can't be read: {e.strerror or e}") from e
+        return path, []
+
+
 GEMINI_AGENT = "antigravity-native-ui"
 BYPASS = "bypassPermissions"
 # codex's own flag for approval_policy "never" with the danger-full-access sandbox; CODEX_DEFAULT is the
@@ -10919,14 +10939,7 @@ def orchestration_host() -> str | None:
     """The setup's orchestration host, `hosts.orchestration` in its values file (`$COS_VALUES`, else
     `cos-values.yml` in the current folder): None when absent or unset; a `$COS_VALUES` that names a
     file that can't be read is refused."""
-    named = os.environ.get(VALUES_ENV)
-    path = Path(named).expanduser() if named else Path(VALUES_FILE)
-    try:
-        lines = path.read_text().splitlines()
-    except OSError as e:
-        if named:
-            raise Fail(f"${VALUES_ENV} names {path}, which can't be read: {e.strerror or e}") from e
-        return None
+    _, lines = values_lines()
 
     def scalar(text: str) -> str:
         return text.strip().strip("'\"")
@@ -10980,14 +10993,7 @@ def direct_idle_setting() -> float | None:
     file: `$COS_VALUES`, else `cos-values.yml` in the current folder): None when absent or unset;
     a `$COS_VALUES` that names a file that can't be read is refused, as `verifier_setting` does
     (#3195)."""
-    named = os.environ.get(VALUES_ENV)
-    path = Path(named).expanduser() if named else Path(VALUES_FILE)
-    try:
-        lines = path.read_text().splitlines()
-    except OSError as e:
-        if named:
-            raise Fail(f"${VALUES_ENV} names {path}, which can't be read: {e.strerror or e}") from e
-        return None
+    path, lines = values_lines()
     for raw in lines:
         if not raw.strip() or raw.lstrip().startswith("#") or raw.startswith((" ", "\t")):
             continue
@@ -11016,14 +11022,7 @@ def queue_duty_setting() -> tuple[str, ...] | None:
     `cos-values.yml` in the current folder), as a `[a/b, c/d]` list or a `- a/b` list: None when
     the key is absent, so every watched repo has duty as before; `[]` is set and names none. A
     `$COS_VALUES` that names a file that can't be read is refused, as `verifier_setting` does (#3180)."""
-    named = os.environ.get(VALUES_ENV)
-    path = Path(named).expanduser() if named else Path(VALUES_FILE)
-    try:
-        lines = path.read_text().splitlines()
-    except OSError as e:
-        if named:
-            raise Fail(f"${VALUES_ENV} names {path}, which can't be read: {e.strerror or e}") from e
-        return None
+    path, lines = values_lines()
 
     def clean(raw: str) -> str:
         return raw.split(" #")[0].strip()
@@ -12464,14 +12463,7 @@ def verifier_values(read: Callable[[str], str | None]) -> tuple[str, str, str] |
 def values_scalar(key: str) -> str | None:
     """A top-level scalar of the setup's values file (``$COS_VALUES``, else ``cos-values.yml`` here): None when
     the file or key is absent or empty; a ``$COS_VALUES`` that can't be read is refused."""
-    named = os.environ.get(VALUES_ENV)
-    path = Path(named).expanduser() if named else Path(VALUES_FILE)
-    try:
-        lines = path.read_text().splitlines()
-    except OSError as e:
-        if named:
-            raise Fail(f"${VALUES_ENV} names {path}, which can't be read: {e.strerror or e}") from e
-        return None
+    _, lines = values_lines()
     for raw in lines:
         if raw.startswith((" ", "\t", "#")):
             continue
@@ -12891,12 +12883,22 @@ def status_line(lead: dict, turn: bool = True) -> str:
     return line if len(line) < 200 else line[:198] + "…"
 
 
-def reloadable(script: Path, seen: dict[str, int]) -> bool:
+def compiles(script: Path) -> None:
+    compile(script.read_bytes(), str(script), "exec")
+
+
+def values_load(path: Path) -> None:
+    """Raise ``Fail`` when a supervisor started now would refuse the values file's start-time settings."""
+    direct_idle_setting()
+    queue_duty_setting()
+
+
+def reloadable(script: Path, seen: dict[str, int], load: Callable[[Path], None] = compiles) -> bool:
     """Whether ``script`` was replaced on disk and is ready to run: changed since ``seen["ran"]``
     (the version this process runs), unchanged for one look (``seen["last"]``), so a file still
-    being written is not taken, and it compiles. One that does not compile is logged once and
-    becomes the version run, so the running copy carries on until the file changes again. A file
-    missing for a moment (an install replacing it) is no change."""
+    being written is not taken, and it loads (``load``: by default, it compiles; for the values file, ``values_load``,
+    #3844). One that does not load is logged once and becomes the version run, so the running copy carries on until
+    the file changes again. A file missing for a moment (an install replacing it) is no change."""
     try:
         now = script.stat().st_mtime_ns
     except OSError:
@@ -12907,8 +12909,8 @@ def reloadable(script: Path, seen: dict[str, int]) -> bool:
     if now == seen["ran"]:
         return False
     try:
-        compile(script.read_bytes(), str(script), "exec")
-    except (OSError, SyntaxError, ValueError) as e:
+        load(script)
+    except (OSError, SyntaxError, ValueError, Fail) as e:
         seen["ran"] = now
         print(
             f"{script} changed but does not load ({reason(e)}); keeping the running one",
@@ -12977,7 +12979,7 @@ def supervise_registry(
 ) -> NoReturn:
     """Run until stopped, checking each session ``registry`` lists as ``supervise`` does, re-read
     each poll. When ``script``, this file, is replaced on disk (``reloadable``: a skills sync
-    installed a new one), it re-executes itself in place with the same arguments at the top of a
+    installed a new one), or the values file changes (``values_path``, so a setting takes effect, #3844), it re-executes itself in place with the same arguments at the top of a
     poll with nothing waiting to be posted, its state written first, so nobody restarts it; while
     something waits, it logs once that the restart waits and for what. Every line goes to stdout with the local time and, with ``notify``, into that
     session as ``Supervisor: <line>``. A line marked ``follow`` is a lead followed, not owed a
@@ -13068,11 +13070,19 @@ def supervise_registry(
     # an end written after the last poll of the run before is news, though it predates this run's start
     cutoff = min(started, float(state.get("written_at") or started))
     script = script or Path(os.path.realpath(__file__))
-    try:
-        ran = script.stat().st_mtime_ns
-    except OSError:
-        ran = 0
-    seen = {"ran": ran, "last": ran}
+    values = values_path().absolute()
+
+    def mtime(path: Path) -> int:
+        try:
+            return path.stat().st_mtime_ns
+        except OSError:
+            return 0  # absent at the start: its creation is a change
+
+    # the script and the values file, each with the version this process runs (``reloadable``)
+    watched = {
+        p: (load, {"ran": mtime(p), "last": mtime(p)})
+        for p, load in ((script, compiles), (values, values_load))
+    }
 
     def stamp(line: str) -> str:
         return f"{time.strftime('%Y-%m-%d %H:%M:%S')} {line}"
@@ -16043,21 +16053,23 @@ def supervise_registry(
         overdue_offline.clear()
         flush()
         waits = [w for w, n in (("lines to post", outbox), ("events to settle", retry)) if n]
-        try:
-            changed = bool(waits) and script.stat().st_mtime_ns != seen["ran"]
-        except OSError:
-            changed = False
+        changed = [
+            p for p, (_, seen) in watched.items() if waits and mtime(p) not in (0, seen["ran"])
+        ]
         log(
             "reload",
-            f"{script} changed; the restart waits for its {' and '.join(waits)}"
+            f"{changed[0]} changed; the restart waits for its {' and '.join(waits)}"
             if changed
             else None,
         )
-        if not waits and reloadable(script, seen):
+        ready = (
+            [] if waits else [p for p, (load, seen) in watched.items() if reloadable(p, seen, load)]
+        )
+        if ready:
             try:
                 if console:
                     save()  # an unsaved state would be lost: keep running, try next poll
-                print(stamp(f"restarting: {script} changed"), flush=True)
+                print(stamp(f"restarting: {ready[0]} changed"), flush=True)
                 os.execv(sys.executable, [sys.executable, str(script), *sys.argv[1:]])
             except Fail:
                 pass

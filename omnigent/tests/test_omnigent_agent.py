@@ -10873,8 +10873,8 @@ def test_a_failed_state_write_before_the_restart_keeps_the_old_process_until_one
     real_reload, real_write = omnigent_agent.reloadable, omnigent_agent.write_state
     ready, seen_order = [False], []  # "fail", "ok" per write once the script changed, "exec"
 
-    def reloadable(path: Path, seen: dict[str, int]) -> bool:
-        ready[0] = real_reload(path, seen)
+    def reloadable(path: Path, seen: dict[str, int], *load: Any) -> bool:
+        ready[0] = real_reload(path, seen, *load)
         return ready[0]
 
     def write_state(path: Path, state: dict) -> None:
