@@ -168,6 +168,34 @@ def test_the_tag_job_installs_each_pushed_tag_alone_after_the_push(tmp_path: Pat
     ]
 
 
+def test_a_package_that_does_not_install_alone_fails_the_install_step_at_once(
+    tmp_path: Path,
+) -> None:
+    """#2767: the step's `tee` to the summary must not hide `release-check`'s exit: the first package that doesn't
+    install fails the step, and no later package is tried."""
+    step = next(
+        st
+        for st in _workflow("release.yml")["jobs"]["tag"]["steps"]
+        if st.get("name") == "Install each tagged package alone"
+    )
+    calls = tmp_path / "calls"
+    stub = tmp_path / "uv"
+    stub.write_text(
+        f'#!/bin/sh\necho "uv $*" >> "{calls}"\necho "does not install alone" >&2\nexit 4\n'
+    )
+    stub.chmod(0o755)
+    env = {
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "TAGS": "alpha-v1.2.3-dev beta-v1.2.3-dev",
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+    }
+    run = subprocess.run(["bash", "-c", step["run"]], env=env, check=False, capture_output=True)
+    assert run.returncode != 0
+    assert calls.read_text().splitlines() == [
+        "uv run python -m tools.capability_pack.cli release-check alpha alpha-v1.2.3-dev",
+    ]
+
+
 def test_tag_workflow_is_package_scoped() -> None:
     workflow = _workflow("engineering-tag-check.yml")
     commands = "\n".join(step.get("run", "") for step in _steps(workflow))

@@ -10,32 +10,40 @@ from __future__ import annotations
 import re
 import subprocess
 import tempfile
-from collections.abc import Mapping
+import tomllib
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import yaml
 
 from tools.capability_pack.qualify import ConfigurationError, QualificationError
+from tools.capability_pack.release import OWNER_REPO
 
-OWNER_REPO = "kzarzycki/agent-skills"
 APM_TOOL = "github:microsoft/apm"  # the key under mise.toml's [tools] that pins the apm a release is checked with
 INSTALL_TIMEOUT = 600
 _TAIL_LINES = 40
 
 
 def pinned_apm(mise_toml: Path) -> str:
-    """The apm version `mise.toml` pins, or ConfigurationError when it pins none."""
-    match = re.search(
-        rf'^"{re.escape(APM_TOOL)}"[ \t]*=[ \t]*"([^"]+)"', mise_toml.read_text(), re.MULTILINE
-    )
-    if not match:
-        raise ConfigurationError(f"{mise_toml}: no {APM_TOOL} pin")
-    return match.group(1)
-
-
-def _apm_version(apm: str, env: Mapping[str, str] | None) -> str:
+    """The apm version `mise.toml` pins under `[tools]`, as a version string or a table's `version`, or
+    ConfigurationError when it pins none."""
     try:
-        result = subprocess.run(
+        tools = tomllib.loads(mise_toml.read_text()).get("tools", {})
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        raise ConfigurationError(f"{mise_toml}: {error}") from error
+    pin = tools.get(APM_TOOL) if isinstance(tools, dict) else None
+    version = pin.get("version") if isinstance(pin, dict) else pin
+    if not isinstance(version, str) or not version:
+        raise ConfigurationError(f"{mise_toml}: no {APM_TOOL} pin")
+    return version
+
+
+Run = Callable[..., subprocess.CompletedProcess[str]]
+
+
+def _apm_version(apm: str, env: Mapping[str, str] | None, run: Run) -> str:
+    try:
+        result = run(
             [apm, "--version"],
             capture_output=True,
             text=True,
@@ -60,10 +68,11 @@ def check_installs_alone(
     pinned: str,
     apm: str = "apm",
     env: Mapping[str, str] | None = None,
+    run: Run = subprocess.run,
 ) -> str:
     """Install `package` at `tag`, alone, in a scratch project with apm `pinned`; return the line naming the pass, or
     raise QualificationError with the end of apm's output when it doesn't install."""
-    version = _apm_version(apm, env)
+    version = _apm_version(apm, env, run)
     if version != pinned:
         raise ConfigurationError(
             f"the install check runs with the pinned apm {pinned}, but `{apm}` is {version}: run `mise install`"
@@ -86,7 +95,7 @@ def check_installs_alone(
         )
         command = [apm, "install"]
         try:
-            result = subprocess.run(
+            result = run(
                 command,
                 cwd=project,
                 capture_output=True,

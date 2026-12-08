@@ -19,57 +19,56 @@ from tools.capability_pack.qualify import ConfigurationError, QualificationError
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def _stub_apm(tmp_path: Path, *, version: str = "9.9.9", exit_code: int = 0) -> Path:
-    """An apm that records each call, its directory and the scratch project's `apm.yml`, and exits `exit_code`."""
-    log = tmp_path / "apm-calls"
-    stub = tmp_path / "bin" / "apm"
-    stub.parent.mkdir()
-    stub.write_text(
-        "#!/bin/sh\n"
-        f'if [ "$1" = --version ]; then echo "Agent Package Manager (APM) CLI version {version} (abc)"; exit 0; fi\n'
-        f'{{ echo "apm $* in $PWD"; cat apm.yml; }} >> "{log}"\n'
-        f"echo 'No tags on kzarzycki/agent-skills satisfy ^1.2.3' >&2\n"
-        f"exit {exit_code}\n"
-    )
-    stub.chmod(0o755)
-    return stub
+class _StubApm:
+    """Stands in for `subprocess.run` on apm: records each call, its directory and the scratch project's `apm.yml`
+    while it exists, and answers `--version` with `version` and `install` with `exit_code`."""
+
+    def __init__(self, *, version: str = "9.9.9", exit_code: int = 0) -> None:
+        self.version, self.exit_code = version, exit_code
+        self.installs: list[tuple[list[str], Path, dict]] = []
+
+    def __call__(self, command: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
+        if command[1:] == ["--version"]:
+            out = f"Agent Package Manager (APM) CLI version {self.version} (abc)\n"
+            return subprocess.CompletedProcess(command, 0, out, "")
+        cwd = Path(kwargs["cwd"])
+        self.installs.append((command, cwd, yaml.safe_load((cwd / "apm.yml").read_text())))
+        err = "No tags on kzarzycki/agent-skills satisfy ^1.2.3\n"
+        return subprocess.CompletedProcess(command, self.exit_code, "", err)
 
 
-def test_a_package_that_installs_alone_passes(tmp_path: Path) -> None:
-    apm = _stub_apm(tmp_path)
+def test_a_package_that_installs_alone_passes() -> None:
+    apm = _StubApm()
 
-    line = check_installs_alone("loop", "loop-v1.2.3-dev", pinned="9.9.9", apm=str(apm))
+    line = check_installs_alone("loop", "loop-v1.2.3-dev", pinned="9.9.9", run=apm)
 
     assert line == "loop at loop-v1.2.3-dev installs alone (apm 9.9.9, exit 0)"
-    log = (tmp_path / "apm-calls").read_text()
-    assert re.match(r"apm install in \S*/release-install-\S+\n", log)
-    manifest = yaml.safe_load(log.split("\n", 1)[1])
+    [(command, scratch, manifest)] = apm.installs
+    assert command == ["apm", "install"]
+    assert scratch.name.startswith("release-install-")
     assert manifest["dependencies"]["apm"] == [
         {"git": "kzarzycki/agent-skills/loop", "ref": "loop-v1.2.3-dev"}
     ]  # the one package, alone
     assert manifest["targets"] == ["claude", "codex"]
-    scratch = log.split()[3]
-    assert not Path(scratch).exists()  # the scratch project is gone
+    assert not scratch.exists()  # the scratch project is gone
 
 
-def test_a_package_that_does_not_install_alone_fails_with_apms_words(tmp_path: Path) -> None:
-    apm = _stub_apm(tmp_path, exit_code=1)
-
+def test_a_package_that_does_not_install_alone_fails_with_apms_words() -> None:
     with pytest.raises(
         QualificationError, match="loop at loop-v1.2.3-dev does not install alone"
     ) as error:
-        check_installs_alone("loop", "loop-v1.2.3-dev", pinned="9.9.9", apm=str(apm))
+        check_installs_alone("loop", "loop-v1.2.3-dev", pinned="9.9.9", run=_StubApm(exit_code=1))
 
     assert "exit 1" in str(error.value)
     assert "No tags on kzarzycki/agent-skills satisfy ^1.2.3" in str(error.value)
 
 
-def test_an_apm_other_than_the_pinned_one_refuses_before_installing(tmp_path: Path) -> None:
-    apm = _stub_apm(tmp_path, version="0.1.0")
+def test_an_apm_other_than_the_pinned_one_refuses_before_installing() -> None:
+    apm = _StubApm(version="0.1.0")
 
     with pytest.raises(ConfigurationError, match="pinned apm 9.9.9, but .* is 0.1.0"):
-        check_installs_alone("loop", "loop-v1.2.3-dev", pinned="9.9.9", apm=str(apm))
-    assert not (tmp_path / "apm-calls").exists()
+        check_installs_alone("loop", "loop-v1.2.3-dev", pinned="9.9.9", run=apm)
+    assert apm.installs == []
 
 
 def test_the_pin_is_mise_tomls_apm() -> None:
@@ -81,9 +80,21 @@ def test_the_pin_is_mise_tomls_apm() -> None:
     )
 
 
+def test_the_pin_reads_a_version_string_or_a_tables_version_and_refuses_none(
+    tmp_path: Path,
+) -> None:
+    mise = tmp_path / "mise.toml"
+    mise.write_text('[tools]\n"github:microsoft/apm" = { version = "1.2.3" }\n')
+    assert pinned_apm(mise) == "1.2.3"
+    mise.write_text('[tools]\nuv = "0.1.0"\n# "github:microsoft/apm" = "9.9.9"\n')
+    with pytest.raises(ConfigurationError, match="no github:microsoft/apm pin"):
+        pinned_apm(mise)
+
+
 def test_release_check_runs_the_install_unless_told_not_to(monkeypatch, capsys) -> None:
     installs = []
     monkeypatch.setattr(cli, "validate_release_candidate", lambda *_a: None)
+    monkeypatch.setattr(cli, "_repository_root", lambda _package: ROOT)  # no git: the tests don't check it
     monkeypatch.setattr(
         cli,
         "check_installs_alone",
@@ -100,6 +111,7 @@ def test_release_check_runs_the_install_unless_told_not_to(monkeypatch, capsys) 
 
 def test_release_check_fails_when_the_package_does_not_install(monkeypatch, capsys) -> None:
     monkeypatch.setattr(cli, "validate_release_candidate", lambda *_a: None)
+    monkeypatch.setattr(cli, "_repository_root", lambda _package: ROOT)  # no git: the tests don't check it
 
     def refuse(package: str, tag: str, *, pinned: str) -> str:
         raise QualificationError(f"{package} at {tag} does not install alone")
@@ -131,6 +143,7 @@ def _offline_release(tmp_path: Path, sibling_ref: str) -> dict[str, str]:
     return env
 
 
+# slow: commits and serves a fixture repo with git and runs a real `apm install` against it
 @pytest.mark.slow
 @pytest.mark.timeout(600)
 @pytest.mark.needs_tool("apm")
@@ -144,8 +157,7 @@ def test_a_real_apm_installs_a_lone_package_only_with_literal_sibling_tags(
     version = yaml.safe_load((ROOT / "loop" / "apm.yml").read_text())["version"]
     apm = shutil.which("apm", path=env["PATH"])
     assert apm
-    pinned = subprocess.run([apm, "--version"], capture_output=True, text=True, check=True, env=env)
-    pin = re.search(r"version (\S+)", pinned.stdout).group(1)
+    pin = pinned_apm(ROOT / "mise.toml")  # the repo's pin, so an apm other than it fails the test
     tag = f"loop-v{version}-dev"
     if installs:
         assert check_installs_alone("loop", tag, pinned=pin, apm=apm, env=env).endswith("exit 0)")

@@ -129,8 +129,16 @@ jobs:
           ! printf '%s\n' "$out" | grep -q '^gh: ' && printf '%s\n' "$out" | grep -q "^PR #$PR: risk: .*; merge: "
 ```
 
-By hand, on the commit that gets tagged (the squash commit on main), tag every package the commit releases:
-`git tag -a <package>-vX.Y.Z -m <package>-vX.Y.Z <merge sha>` for each, then run
-`uv run python -m tools.capability_pack.cli release-check --no-install engineering engineering-vX.Y.Z`. Push the
-tags in one push, so each `release-check` finds the others: `git push origin <tag> <tag> ...`. Then run
-`release-check` without `--no-install`, which also installs the package alone from its pushed tag.
+By hand, on the commit that gets tagged (the squash commit on main), tag the dev line first, as the workflow does:
+each package's sibling refs on that commit name `<sibling>-vX.Y.Z-dev` (#2767), so a stable tag alone installs
+nothing.
+
+1. Tag every package the commit releases, `git tag -a <package>-vX.Y.Z-dev -m <package>-vX.Y.Z-dev <merge sha>`,
+   and run `uv run python -m tools.capability_pack.cli release-check --no-install <package> <package>-vX.Y.Z-dev`
+   for each: apm can't fetch a tag before it is pushed.
+2. Push the `-dev` tags in one push, so each `release-check` finds the others: `git push origin <tag> <tag> ...`.
+   Then run `release-check <package> <package>-vX.Y.Z-dev` for each, which also installs that package alone from
+   its pushed tag.
+3. A stable tag is only ever the promotion of that same commit: `git tag -a <package>-vX.Y.Z -m <package>-vX.Y.Z
+   <merge sha>` for every package, pushed in one push once the `-dev` tags are on origin. Its tag check runs
+   `release-check engineering engineering-vX.Y.Z`, whose install resolves the siblings at their `-dev` tags.
