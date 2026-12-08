@@ -107,7 +107,10 @@ def test_agy_needs_no_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_agy_without_login_fails_naming_the_login() -> None:
     stdout = json.dumps(
-        {"type": "result", "status": "ERROR", "error": "authentication failed or timed out"}
+        {
+            "event": "result",
+            "result": {"status": "ERROR", "error": "authentication failed or timed out"},
+        }
     )
 
     with pytest.raises(pytest.fail.Exception, match="AGY_E2E=1 but agy is not logged in"):
@@ -115,7 +118,9 @@ def test_agy_without_login_fails_naming_the_login() -> None:
 
 
 def test_agy_error_result_fails_even_on_exit_zero() -> None:
-    stdout = json.dumps({"type": "result", "status": "ERROR", "error": "quota exceeded"})
+    stdout = json.dumps(
+        {"event": "result", "result": {"status": "ERROR", "error": "quota exceeded"}}
+    )
 
     with pytest.raises(pytest.fail.Exception, match="quota exceeded"):
         assert_agent_ran("agy", _result(stdout))
@@ -128,7 +133,9 @@ def test_failed_run_fails_with_its_output(agent: str) -> None:
 
 
 def test_agy_successful_run_passes() -> None:
-    assert_agent_ran("agy", _result(json.dumps({"type": "result", "status": "SUCCESS"})))
+    assert_agent_ran(
+        "agy", _result(json.dumps({"event": "result", "result": {"status": "SUCCESS"}}))
+    )
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex", "agy"])
@@ -177,78 +184,99 @@ def test_claude_probe_reads_project_instructions(tmp_path: Path) -> None:
         assert command[command.index("--output-format") + 1] == "stream-json"
 
 
-def test_agy_command_is_headless_stream_json(tmp_path: Path) -> None:
+def test_agy_command_is_headless_and_confined(tmp_path: Path) -> None:
     command = _command("agy", "fixture prompt", tmp_path, project_instructions=True)
 
     assert command[:3] == ["agy", "-p", "fixture prompt"]
     assert command[command.index("--output-format") + 1] == "stream-json"
-    assert "--dangerously-skip-permissions" in command
+    assert command[command.index("--mode") + 1] == "plan"
+    assert "--sandbox" in command
+    assert "--dangerously-skip-permissions" not in command
 
 
-def _agy_events(*events: dict) -> str:
-    return "\n".join(json.dumps(event) for event in events)
+AGY_SAMPLE = Path(__file__).parent / "fixtures" / "agy-stream-read-skill.jsonl"
+SKILL = ".agents/skills/engineering-loop/SKILL.md"
 
 
-def test_agy_trace_counts_a_tool_step_reading_the_skill(tmp_path: Path) -> None:
-    skill = tmp_path / ".agents" / "skills" / "engineering-loop" / "SKILL.md"
-    stdout = _agy_events(
-        {"type": "init", "conversation_id": "c1", "model": "m", "tools": ["view_file"]},
-        {
-            "type": "step_update",
-            "step_index": 1,
-            "state": "DONE",
-            "step_type": "tool",
-            "tool_name": "view_file",
-            "args": {"path": str(skill)},
-        },
-        {
-            "type": "step_update",
+def _agy_sample(repo: Path) -> list[dict]:
+    """agy 1.5.26's real stream-json for a read of a skill file, trimmed, with the run's directory as /FIX."""
+    return [
+        json.loads(line.replace("/FIX", str(repo))) for line in AGY_SAMPLE.read_text().splitlines()
+    ]
+
+
+def _agy_trace(repo: Path, events: list[dict]) -> AgentResult:
+    stdout = "\n".join(json.dumps(event) for event in events)
+    return live_contract._result("agy", _completed(stdout), repo)
+
+
+def _tool_step(state: str, tool: str, path: str, **info: object) -> dict:
+    return {
+        "event": "step_update",
+        "step_update": {
             "step_index": 2,
-            "state": "ACTIVE",
-            "step_type": "agent_response",
-            "text_delta": "Done",
+            "state": state,
+            "step_type": "tool",
+            "tool_name": tool,
+            "tool_info": {"name": tool, "parameters": {"Path": path}, **info},
         },
-        {"type": "result", "status": "SUCCESS", "response": "Added the docstring."},
-    )
+    }
 
-    result = live_contract._result("agy", _completed(stdout), tmp_path)
+
+def test_agy_real_read_of_the_fixture_skill_loads_it(tmp_path: Path) -> None:
+    result = _agy_trace(tmp_path, _agy_sample(tmp_path))
 
     assert result.activation_skills == ("engineering-loop",)
-    assert result.response_text == "Added the docstring."
+    assert result.response_text.startswith("Loaded the `engineering-loop` skill")
 
 
-def test_agy_trace_ignores_a_skill_named_only_in_prose(tmp_path: Path) -> None:
-    prose = "I would load .agents/skills/engineering-loop/SKILL.md here."
-    stdout = _agy_events(
-        {"type": "step_update", "step_type": "agent_response", "text_delta": prose},
-        {
-            "type": "step_update",
-            "step_type": "tool",
-            "tool_name": "view_file",
-            "args": {"path": "src/domain.py"},
-        },
-        {"type": "result", "status": "SUCCESS", "response": prose},
-    )
+def test_agy_relative_path_reads_count(tmp_path: Path) -> None:
+    result = _agy_trace(tmp_path, [_tool_step("DONE", "view_file", SKILL)])
 
-    result = live_contract._result("agy", _completed(stdout), tmp_path)
+    assert result.activation_skills == ("engineering-loop",)
 
-    assert result.activation_skills == ()
-    assert result.response_text == prose
+
+@pytest.mark.parametrize(
+    "case",
+    ["active-only", "list-dir", "failed-read", "other-repository", "home-copy", "prose"],
+)
+def test_agy_trace_counts_no_load_but_a_finished_read_of_the_fixture_skill(
+    case: str, tmp_path: Path
+) -> None:
+    repo = tmp_path / "fixture"
+    sample = _agy_sample(repo)
+    init, active, _done, delta, result = sample
+    events = {
+        "active-only": [init, active, delta, result],
+        "list-dir": [
+            init,
+            _tool_step("DONE", "list_dir", str(repo / ".agents/skills/engineering-loop")),
+        ],
+        "failed-read": [
+            _tool_step("DONE", "read_file", str(repo / SKILL), error="permission denied")
+        ],
+        "other-repository": [_tool_step("DONE", "read_file", str(tmp_path / "other" / SKILL))],
+        "home-copy": [_tool_step("DONE", "read_file", str(Path.home() / SKILL))],
+        "prose": [init, delta, result],
+    }[case]
+
+    assert _agy_trace(repo, events).activation_skills == ()
 
 
 def test_agy_response_falls_back_to_the_deltas(tmp_path: Path) -> None:
-    stdout = _agy_events(
-        {"type": "step_update", "step_type": "agent_response", "text_delta": "Add"},
-        {"type": "step_update", "step_type": "agent_response", "text_delta": "ed."},
-    )
+    deltas = [
+        {"event": "step_update", "step_update": {"step_type": "agent_response", "text_delta": text}}
+        for text in ("Add", "ed.")
+    ]
 
-    assert live_contract._result("agy", _completed(stdout), tmp_path).response_text == "Added."
+    assert _agy_trace(tmp_path, deltas).response_text == "Added."
 
 
 def _completed(stdout: str) -> subprocess.CompletedProcess[str]:
     return subprocess.CompletedProcess(["agy"], 0, stdout, "")
 
 
+@pytest.mark.slow  # starts a stub agy through run_agent, a real subprocess (#3764)
 def test_agy_runs_in_the_project_with_its_login_home(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -277,3 +305,52 @@ def test_agy_runs_in_the_project_with_its_login_home(
     assert "GH=" in result.stdout and "/bin/gh" in result.stdout
     assert f"GH={bin_dir}" not in result.stdout
     assert "/usr/bin/gh" not in result.stdout
+
+
+SKILL_TEXT = (
+    "---\nname: engineering-loop\ndescription: The engineering loop, run for every change.\n---\n\n"
+    "# Engineering loop\n\nThe method.\n"
+)
+
+
+def _codex_trace(repo: Path, command: str, output: str, **item: object) -> AgentResult:
+    event = {
+        "type": item.pop("event_type", "item.completed"),
+        "item": {
+            "type": "command_execution",
+            "command": command,
+            "aggregated_output": output,
+            **item,
+        },
+    }
+    return live_contract._result("codex", _completed(json.dumps(event)), repo)
+
+
+def _codex_repo(tmp_path: Path) -> Path:
+    skill = tmp_path / SKILL
+    skill.parent.mkdir(parents=True)
+    skill.write_text(SKILL_TEXT)
+    return tmp_path
+
+
+def test_codex_finished_read_of_the_fixture_skill_loads_it(tmp_path: Path) -> None:
+    repo = _codex_repo(tmp_path)
+
+    result = _codex_trace(repo, f"/bin/bash -lc 'sed -n 1,200p {SKILL}'", SKILL_TEXT, exit_code=0)
+
+    assert result.activation_skills == ("engineering-loop",)
+
+
+@pytest.mark.parametrize("case", ["description-grep", "started", "failed"])
+def test_codex_trace_counts_no_load_but_a_finished_read_of_the_skill_body(
+    case: str, tmp_path: Path
+) -> None:
+    repo = _codex_repo(tmp_path)
+    description = "description: The engineering loop, run for every change.\n"
+    command, output, item = {
+        "description-grep": (f"grep description: {SKILL}", description, {}),
+        "started": (f"cat {SKILL}", SKILL_TEXT, {"event_type": "item.started"}),
+        "failed": (f"cat {SKILL}", SKILL_TEXT, {"exit_code": 1}),
+    }[case]
+
+    assert _codex_trace(repo, command, output, **item).activation_skills == ()

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shlex
 import shutil
 import subprocess
@@ -142,14 +141,18 @@ def _command(
             prompt,
         ]
     if agent == "agy":
-        # Headless mode prints NDJSON events; without the flag a tool call that would ask is soft-denied in -p mode.
+        # agy keeps the user's HOME for its login (AgentHarness.create), so it runs confined instead: plan mode makes
+        # no edit and runs no workflow, and the sandbox keeps its commands off the host. On agy 1.5.26 this mode
+        # reads the fixture's skill file and answers with no prompt.
         return [
             "agy",
             "-p",
             prompt,
             "--output-format",
             "stream-json",
-            "--dangerously-skip-permissions",
+            "--mode",
+            "plan",
+            "--sandbox",
         ]
     return [
         "codex",
@@ -207,20 +210,28 @@ def _command_segments(command: str) -> list[list[str]]:
     return [segment for segment in segments if segment]
 
 
-def _file_marker(path: Path) -> str | None:
+def _file_markers(path: Path) -> tuple[str, ...]:
+    """Lines a read of `path` prints. A SKILL.md's are its description and the first line of its body, if it has one,
+    so a grep for the description, as a model may run to pick a skill, is not read as loading it (#3764)."""
     try:
         lines = path.read_text().splitlines()
     except UnicodeDecodeError:
-        return None
+        return ()
     stripped = [line.strip() for line in lines]
     if path.name == "SKILL.md":
-        return next((line for line in stripped if line.startswith("description:")), None)
+        description = next((line for line in stripped if line.startswith("description:")), None)
+        closing = [index for index, line in enumerate(stripped) if line == "---"][1:2]
+        body = (
+            next((line for line in stripped[closing[0] + 1 :] if line), None) if closing else None
+        )
+        return tuple(line for line in (description, body) if line) if description else ()
     candidates = [
         line
         for line in stripped
         if len(line) >= 12 and line != "---" and not line.startswith(("from ", "import "))
     ]
-    return max(candidates, key=len, default=None)
+    longest = max(candidates, key=len, default=None)
+    return (longest,) if longest else ()
 
 
 def _claude_trace(events: list[dict], repo: Path) -> tuple[list[str], list[str], list[str]]:
@@ -259,6 +270,9 @@ def _codex_trace(events: list[dict], repo: Path) -> tuple[list[str], list[str], 
         if item_type == "agent_message" and isinstance(item.get("text"), str):
             messages.append(item["text"])
         if item_type == "command_execution" and isinstance(item.get("command"), str):
+            # only a finished read counts: a started item holds no output yet, and a failed one read nothing
+            if event.get("type") != "item.completed" or item.get("exit_code") not in (None, 0):
+                continue
             output = item.get("aggregated_output")
             if not isinstance(output, str):
                 continue
@@ -268,10 +282,10 @@ def _codex_trace(events: list[dict], repo: Path) -> tuple[list[str], list[str], 
                 for token in segment[1:]:
                     candidate = token.removesuffix(":")
                     file_path = repo / candidate
-                    marker = _file_marker(file_path) if file_path.is_file() else None
+                    markers = _file_markers(file_path) if file_path.is_file() else ()
                     if (
-                        marker
-                        and marker in output
+                        markers
+                        and all(marker in output for marker in markers)
                         and (relative := _relative_evidence(candidate, repo))
                     ):
                         parts = Path(relative).parts
@@ -286,31 +300,60 @@ def _codex_trace(events: list[dict], repo: Path) -> tuple[list[str], list[str], 
     return skills, paths, messages
 
 
-# A skill folder's SKILL.md in a tool step's event: agy names no skill tool, so a load shows as a read of the file.
-SKILL_FILE = re.compile(r"skills/([A-Za-z0-9_.-]+)/SKILL\.md")
+# agy's tool calls that read a file (agy 1.5.26 names `read_file`; `view_file` is in its tool list too).
+AGY_READ_TOOLS = {"read_file", "view_file"}
 
 
-def _agy_event_type(event: dict) -> str | None:
-    kind = event.get("type", event.get("event"))
-    return kind if isinstance(kind, str) else None
+def _agy_event(event: dict) -> tuple[str | None, dict]:
+    """agy's stream-json names each event in `event` and nests its fields under that name:
+    `{"event": "step_update", "step_update": {...}}`."""
+    kind = event.get("event")
+    if not isinstance(kind, str):
+        return None, {}
+    payload = event.get(kind)
+    return kind, payload if isinstance(payload, dict) else {}
+
+
+def _agy_skill_read(step: dict, repo: Path) -> str | None:
+    """The skill a finished read of the fixture's own `.agents/skills/<name>/SKILL.md` loaded. A started step, a
+    directory listing, a failed read, or a read of another checkout's or the home's copy loads nothing."""
+    if step.get("step_type") != "tool" or step.get("state") != "DONE":
+        return None
+    info = step.get("tool_info")
+    if (
+        not isinstance(info, dict)
+        or step.get("tool_name") not in AGY_READ_TOOLS
+        or info.get("error")
+    ):
+        return None
+    parameters = info.get("parameters")
+    raw = parameters.get("Path") if isinstance(parameters, dict) else None
+    relative = _relative_evidence(raw, repo) if isinstance(raw, str) else None
+    parts = Path(relative).parts if relative else ()
+    if len(parts) == 4 and parts[:2] == (".agents", "skills") and parts[3] == "SKILL.md":
+        return parts[2]
+    return None
 
 
 def _agy_trace(events: list[dict], repo: Path) -> tuple[list[str], list[str], list[str]]:
     """agy's stream-json is `init`, then `step_update`s (`step_type` `tool`, `agent_response`, ...), then `result`.
-    A tool step that names a skill's SKILL.md loaded that skill; the response is the `result`'s, else the deltas."""
+    Only a finished read of the fixture's skill file loads it: the response names the path too, so prose never
+    counts. The response is the `result`'s, else the deltas."""
     skills: list[str] = []
     paths: list[str] = []
     deltas: list[str] = []
     responses: list[str] = []
     for event in events:
-        kind = _agy_event_type(event)
-        if kind == "step_update" and event.get("step_type") == "tool":
-            skills += SKILL_FILE.findall(json.dumps(event))
-        elif kind == "step_update" and event.get("step_type") == "agent_response":
-            if isinstance(event.get("text_delta"), str):
-                deltas.append(event["text_delta"])
-        elif kind == "result" and isinstance(event.get("response"), str):
-            responses.append(event["response"])
+        kind, payload = _agy_event(event)
+        if kind == "step_update":
+            if skill := _agy_skill_read(payload, repo):
+                skills.append(skill)
+            elif payload.get("step_type") == "agent_response" and isinstance(
+                payload.get("text_delta"), str
+            ):
+                deltas.append(payload["text_delta"])
+        elif kind == "result" and isinstance(payload.get("response"), str):
+            responses.append(payload["response"])
     messages = responses or (["".join(deltas)] if deltas else [])
     return skills, paths, messages
 
@@ -379,10 +422,11 @@ def _require_live_agent(agent: AgentName) -> None:
 def assert_agent_ran(agent: AgentName, result: AgentResult) -> None:
     """A run that failed says why, so a missing login reads as one and not as a skill that never loaded. agy reports
     a missing login in its `result` event (`status` `ERROR`), with or without a non-zero exit."""
+    results = [_agy_event(event) for event in _json_events(result.stdout)] if agent == "agy" else []
     errors = [
-        str(event.get("error") or event.get("status"))
-        for event in _json_events(result.stdout)
-        if agent == "agy" and _agy_event_type(event) == "result" and event.get("status") == "ERROR"
+        str(payload.get("error") or payload.get("status"))
+        for kind, payload in results
+        if kind == "result" and payload.get("status") == "ERROR"
     ]
     detail = "; ".join(errors) or result.stderr.strip()[-2000:] or result.stdout.strip()[-2000:]
     if any("auth" in error.lower() or "login" in error.lower() for error in errors):
