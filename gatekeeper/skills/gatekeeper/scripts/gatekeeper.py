@@ -118,9 +118,6 @@ LABELLED = f"from their `{MERGE_LABEL}` label"
 RISK_LABEL = "risk:high"
 # a follow-up an agent raised: the agent puts this line on every issue it files (policy.md, Rules, `spec.auto`)
 FOUND_WHILE = re.compile(r"^[ \t>*-]*Found while[ \t]+#\d+", re.MULTILINE | re.IGNORECASE)
-# a migration row's claim, the line its sub-issue's body opens with: `Part of #<parent> (row <name>)`, a row of the
-# parent's approved table, which then covers its spec (row_gap)
-ROW = re.compile(r"\A\s*Part of #(\d+) \(row ([^)\n]+)\)", re.IGNORECASE)
 # check merge's exit while it waits for `check` or the owner; argparse's usage error is 2
 WAITING = 3
 # check merge's exit for a PR outside the loop (outside) that no risk rule holds (outside_holds): a team's status maps
@@ -150,10 +147,6 @@ CLOSING = re.compile(
 )
 # a link's kind, in the order one wins when a body names an issue twice: GitHub closes on any closing keyword
 CLOSES, IMPLEMENTS, PART = "closes", "implements", "part of"
-# the spec's sign-off record, as a line of its own: `Sign-off: owner` or `Sign-off: none`
-SIGNOFF = re.compile(
-    r"^[ \t>*-]*\**Sign-off\**:?\**[ \t]*`?(owner|none)\b", re.MULTILINE | re.IGNORECASE
-)
 # code (a ``` or ~~~ block, a code span) and comments: an example, not a closing line. A block closes on a line of
 # its fence character at least as long as its opening, CRLF included; an unclosed one quotes nothing, since what
 # Markdown closes it on (the end of a quote or list) is beyond a regex. A ``` opening with a later backtick is a span.
@@ -471,6 +464,16 @@ SCHEMA: dict[str, dict[str, Any]] = {
     "incubating": {"append_paths": list, "waive": list},
     "plan": {"always": bool, "labels": list},
     "signoff": {"always": bool, "labels": list, "paths": list},
+    # the issue and spec linter's settings (issue_lint.py, lint-issue; issue_lint_settings has the defaults)
+    "issue_lint": {
+        "mode": Choice(("off", "warn", "enforce")),
+        "exempt_kinds": list,
+        "exempt_labels": list,
+        "require_after_merge": bool,
+        "require_before_merge_checks": bool,
+        "public_repo_hygiene": bool,
+        "since": str,
+    },
     "bot": {"paths": list, "branch": str},
     "land": Table(
         signed_squash_to=str,
@@ -2978,6 +2981,121 @@ def hold_verb(number: int, release: bool = False, why: str = "") -> int:
     return 0
 
 
+# issue_lint's settings where gatekeeper.md leaves them unset (policy.md, `issue_lint`)
+ISSUE_LINT_DEFAULTS: dict[str, Any] = {
+    "mode": "off",
+    "exempt_kinds": [],
+    "exempt_labels": [],
+    "require_after_merge": True,
+    "require_before_merge_checks": True,
+    # None: on for an issue of a repo the forge says is public, off for a text linted from a file
+    "public_repo_hygiene": None,
+    "since": None,
+}
+
+
+def issue_lint_settings(loop: str | None) -> dict[str, Any]:
+    """gatekeeper.md's `issue_lint` with each unset key at its default, plus `require_signoff`: whether the policy has a
+    `signoff` section, which makes a spec say `Sign-off: owner` or `Sign-off: none` (SPEC-004)."""
+    found = settings(loop)
+    return (
+        ISSUE_LINT_DEFAULTS | found.get("issue_lint", {}) | {"require_signoff": "signoff" in found}
+    )
+
+
+def lint_issue(args: argparse.Namespace) -> int:
+    """`lint-issue`: lint an issue (its number, read through the tracker port) or a text (--file, --stdin) with
+    issue_lint.py, printing one line per violation, or the Stage 2 payload with --json, whose `spec_sha256` is the
+    digest `approve spec` names the spec by (texted). --post-comment keeps one sticky comment on the issue (lint_sticky).
+    Exit 1 on an error, or a warning under --strict; 0 otherwise. A text outside a checkout is linted with no policy."""
+    if sum((args.number is not None, args.file is not None, args.stdin)) != 1:
+        raise Refused("lint-issue takes one of an issue number, --file <path> or --stdin")
+    if args.post_comment and args.number is None:
+        raise Refused(
+            "lint-issue --post-comment needs an issue number: a file has no item to comment on"
+        )
+    tracker = loop = None
+    try:
+        toplevel()
+    except Refused:
+        if args.number is not None:
+            raise
+    else:
+        tracker, loop = project()
+    policy = issue_lint_settings(loop)
+    known = label_names(tracker) if tracker is not None else None
+    given = (
+        None if args.labels is None else [n.strip() for n in args.labels.split(",") if n.strip()]
+    )
+    options = {
+        "stage": args.stage,
+        "strict": args.strict,
+        "creating": args.creating,
+        "tracker_labels": known,
+        "policy": policy,
+    }
+    node: dict[str, Any] | None = None
+    if args.number is None:
+        text = Path(args.file).read_text() if args.file is not None else sys.stdin.read()
+        title, body = (args.title, text) if args.title is not None else issue_lint.split_title(text)
+        result = issue_lint.lint(title, body, given or (), **options)
+        item: Any = args.file if args.file is not None else "-"
+        digest = result.spec_sha256
+    else:
+        one_repo()
+        node = issue_node(args.number)
+        created = str(node.get("createdAt") or "")
+        if (since := policy["since"]) and created and created < since:  # no date: linted
+            options["exempt"] = f"since:{since}"
+        if policy["public_repo_hygiene"] is None:  # unset: HYG-002 holds a public repo's issue
+            options["policy"] = policy | {
+                "public_repo_hygiene": repo_settings().get("private") is False
+            }
+        title = args.title if args.title is not None else str(node.get("title") or "")
+        labels = names(node) if given is None else given
+        result = issue_lint.lint(
+            title, node.get("body") or "", labels, comments=bodies(node), **options
+        )
+        item, digest = args.number, texted(spec_holder(node)).removeprefix("sha256 ")
+    said = f"#{item}" if node is not None else str(item)
+    if args.json:
+        print(json.dumps(issue_lint.payload(result, item, digest), indent=2))
+    else:
+        for line in issue_lint.report_lines(result):
+            print(line)
+        state = (
+            f"exempt ({result.exempt})"
+            if result.exempt
+            else f"{len(result.errors)} error(s), {len(result.warnings)} warning(s)"
+        )
+        print(f"lint-issue {said} ({result.stage}): {state}")
+    if args.post_comment and node is not None:
+        done = lint_sticky(args.number, node, result, digest)
+        print(
+            f"lint-issue {said}: sticky comment {done}",
+            file=sys.stderr if args.json else sys.stdout,
+        )
+    return 1 if result.errors or (args.strict and result.warnings) else 0
+
+
+def lint_sticky(number: int, node: dict[str, Any], result: Any, digest: str) -> str:
+    """Keep lint-issue's one sticky comment (issue_lint.STICKY) on the issue: posted when it has none and the lint
+    found something, edited in place when its text changed (a clean pass included, once the violations clear), left
+    alone when it says the same; what was done."""
+    body = issue_lint.format_comment(result, digest)
+    found = [note for note in notes(node) if issue_lint.is_sticky(note.get("body") or "")]
+    if found:
+        # as stored: CRLF, a banner a tool added, or public()'s masking changes no text this would post
+        if issue_lint.strip_banner(found[-1].get("body") or "").strip() == public(body).strip():
+            return "unchanged"
+        edit_comment(number, found[-1]["id"], body)
+        return "updated"
+    if not result.violations:
+        return "not posted (clean)"
+    comment(number, body)
+    return "posted"
+
+
 def graduate(epic: int, pr: int) -> int:
     """Graduate an `incubating` epic: PR #pr is merged and says `Graduates #epic` (graduation() keeps such a PR to the
     full loop). A comment names the PR first, which the epic workflow reads as leave the label alone, then the label
@@ -3175,13 +3293,13 @@ def headed(
     node: dict[str, Any], heading: str, keep: Callable[[dict[str, Any]], bool] = lambda _note: True
 ) -> dict[str, Any] | None:
     """The last comment whose first line is `heading`, among those `keep` takes: `## Specification notes` is no
-    `## Spec`. A leading `> 🤖 AI` line (`github-tracker`'s github.md) is skipped, so an agent's marked comment is still found."""
+    `## Spec`. A leading `> 🤖 AI` line (`github-tracker`'s github.md), words after it included, is skipped and CRLF
+    read as LF (issue_lint.first_line, which lint-issue reads a spec comment by too), so an agent's marked comment is
+    still found."""
     found = [
         note
         for note in notes(node)
-        if re.sub(r"\A\s*> 🤖 AI[ \t]*\n\s*", "", note["body"]).strip().split("\n", 1)[0].rstrip()
-        == heading
-        and keep(note)
+        if issue_lint.first_line(note["body"]) == heading and keep(note)
     ]
     return found[-1] if found else None
 
@@ -6562,8 +6680,17 @@ class Drifted(Refused):
 # ponytail: GitHub's node shapes are the data model; give the ports their own when a second adapter needs them.
 PORTS = {
     # issue_node(n) (an issue, Refused for a PR), issues(numbers) (the issues among them), comment(n, body),
-    # label(n, name, add), assign(n, login, add), close_issue(n)
-    "tracker": ("issue_node", "issues", "comment", "label", "assign", "close_issue"),
+    # label(n, name, add), assign(n, login, add), close_issue(n), edit_comment(n, comment_id, body) (a comment's
+    # text replaced; its id as the node's comments hold it)
+    "tracker": (
+        "issue_node",
+        "issues",
+        "comment",
+        "label",
+        "assign",
+        "close_issue",
+        "edit_comment",
+    ),
     "forge": (
         "pull_request",  # (pr) -> the PR node, with its reviews, threads, checks, comments and closing issues
         "pull_status",  # (pr) -> {state, baseRefName, headRefOid, mergeable} alone, for a caller that reads no more
@@ -6582,7 +6709,7 @@ PORTS = {
         "required_checks",  # (base) -> the checks the base requires, `queue` the merge method of a merge queue its
         # rules require (None, or no such attribute, without one)
         "default_branch",  # () -> the repository's default branch
-        "repo_settings",  # () -> the repository's settings as the forge reads them (`allow_auto_merge`: True, False, or None when unread)
+        "repo_settings",  # () -> the repository's settings as the forge reads them (`allow_auto_merge`, `private`: True, False, or None when unread)
         "viewer",  # () -> the account running this, or None when the forge won't say
         "writer",  # (login) -> whether the account can write to the repo
         "github_repo",  # (remote URL) -> the `owner/repo` it names on this forge, lowercased, or None
@@ -6635,6 +6762,12 @@ github = sibling("github_adapter")
 folding = sibling("folding")
 denylist = sibling("denylist")
 job_helper = sibling("job")
+# the issue and spec linter, tracker-agnostic: lint-issue hands it an item's text (lint_issue)
+issue_lint = sibling("issue_lint")
+# owned by issue_lint.py, so the linter and the gate read a spec alike: a migration row's claim, the line its
+# sub-issue's body opens with, `Part of #<parent> (row <name>)`, a row of the parent's approved table, which then
+# covers its spec (row_gap); the spec's sign-off record, a line of its own, `Sign-off: owner` or `Sign-off: none`
+ROW, SIGNOFF = issue_lint.ROW, issue_lint.SIGNOFF
 fold, machine = folding.fold, folding.machine
 # the adapters a policy's `adapters` section may name, by name; another agent tree's adapter is added here
 ADAPTERS: dict[str, Any] = {"github": github}
@@ -6724,6 +6857,7 @@ post_review, minimize = through("evidence", "post_review"), through("evidence", 
 
 
 comment = through("tracker", "comment")
+edit_comment = through("tracker", "edit_comment")
 
 
 def merged_high(branch: str) -> list[int]:
@@ -17093,6 +17227,21 @@ def main(argv: list[str]) -> int:
     holding.add_argument("number", type=int)
     holding.add_argument("--release", action="store_true")
     holding.add_argument("--why", default="")
+    linting = commands.add_parser(
+        "lint-issue",
+        help="Lint an issue or its spec (issue_lint.py): one line per violation; exit 1 on an error.",
+        description="Lint an issue by number (read through the tracker port), or a text from --file or --stdin, with issue_lint.py's rules (HYG, LBL, INT, SPEC). --stage picks intent or spec (auto infers it). --json prints the Stage 2 payload, whose spec_sha256 is the digest approve spec names the spec by. --strict makes a warning fail and LBL-001 an error. --post-comment keeps one sticky `<!-- issue-lint -->` comment on the issue. A text's first `# ` line is its title unless --title is given; --labels replaces the labels read. --creating adds the creation check (LBL-003).",
+    )
+    linting.add_argument("number", type=int, nargs="?")
+    linting.add_argument("--file", metavar="PATH")
+    linting.add_argument("--stdin", action="store_true")
+    linting.add_argument("--stage", choices=("intent", "spec", "auto"), default="auto")
+    linting.add_argument("--json", action="store_true")
+    linting.add_argument("--strict", action="store_true")
+    linting.add_argument("--post-comment", action="store_true")
+    linting.add_argument("--title")
+    linting.add_argument("--labels", metavar="L1,L2")
+    linting.add_argument("--creating", action="store_true")
     # `record`: the evidence the gate reads, written: an approval, a verdict, a check pass
     records = commands.add_parser(
         "record",
@@ -17405,6 +17554,10 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         args.command == "check" and args.point == "setup"
     ):  # reads the policy itself, to list it beside the rest
         return setup()
+    if (
+        args.command == "lint-issue"
+    ):  # a file needs no forge; an issue number reaches it itself (one_repo)
+        return lint_issue(args)
     one_repo()
     if args.command == "check":
         if args.point == "stalled" and (args.pr is not None or args.issue is not None):

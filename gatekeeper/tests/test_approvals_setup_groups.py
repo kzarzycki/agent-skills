@@ -111,5 +111,8 @@ def test_the_adapter_reads_allow_auto_merge_from_the_repo_endpoint(
 ) -> None:
     asked: list[str] = []
     monkeypatch.setattr(github_adapter, "rest", lambda path: asked.append(path) or answer)
-    assert github_adapter.repo_settings() == {"allow_auto_merge": answer.get("allow_auto_merge")}
+    assert github_adapter.repo_settings() == {
+        "allow_auto_merge": answer.get("allow_auto_merge"),
+        "private": answer.get("private"),
+    }
     assert asked == ["repos/{owner}/{repo}"]
