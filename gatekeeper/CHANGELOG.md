@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.12 - 2026-12-08
+
+- `check build` installs the git hooks a checkout lacks (or warns naming the install command), and `check-fast` now covers the changelog and whitespace checks of `lint-changed`.
+
 ## 0.37.11 - 2026-12-08
 
 - No changes in this package; bumped in lockstep.
