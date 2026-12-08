@@ -160,7 +160,7 @@ def test_the_tag_job_installs_each_pushed_tag_alone(tmp_path: Path) -> None:
         "TAGS": "alpha-v1.2.3-dev beta-v1.2.3-dev",
         "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
     }
-    run = subprocess.run(["bash", "-c", install["run"]], env=env, capture_output=True)
+    run = subprocess.run(["bash", "-c", install["run"]], env=env, capture_output=True, check=False)
     assert run.returncode != 0
     assert [c.split()[-2:] for c in calls.read_text().splitlines()] == [
         ["alpha", "alpha-v1.2.3-dev"],
