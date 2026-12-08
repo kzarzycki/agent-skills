@@ -57,6 +57,8 @@ Can't tell whether inputs changed: they changed. A selector that can't tell runs
 - **R6. The merge queue runs only the cross-change check.** <!-- rule: r6-queue-cross-change --> The `select.unkeyed` checks, the tests both the PR and the rest of the batch reach, and the floor: the affected tests of a PR with no record of its `Affected tests:` run; nothing to run with a PR unrecorded is refused, and so is that head at the local queue's `land` (`approvals.py queue-select`'s docstring; batching is gatekeeper.md's `land` block).
 - **R7. After the merge, only a tree nobody tested runs.** <!-- rule: r7-after-merge-untested --> Main's push run skips a tree the queue tested; the nightly runs the full suite only when main moved since its last green.
 
+**The five tiers of a gate.** No tier assumes an earlier one ran lint: (1) Commit: `pre-commit` hooks, which `check build` installs where `.pre-commit-config.yaml` exists and the hook is missing (a fresh clone, a linked worktree); (2) Push: `pre-push`; (3) Recorded head: `local-ci --record` and `affected-tests --record`, which always cover lint on the final head; (4) PR CI: a step skips on a `gate-record` only when the recorded `gate` command is a strict superset of that step, else, or with no record, it runs (fail-closed); (5) Merge queue and nightly: the batch's own run.
+
 <!-- rule: independent-rerun -->
 A head at a level whose gatekeeper.md `levels.<level>.rerun` is on (off by default) merges only on a rerun the worker doesn't control (the gatekeeper skill's policy.md, Independent rerun). Each rule by role, the merge model, records, acceptance checks, the nightly, flaky and known-red detail: [references/check-rules.md](references/check-rules.md).
 

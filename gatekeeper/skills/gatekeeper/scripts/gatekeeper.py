@@ -7449,6 +7449,7 @@ def check(point: str, pr: int | None, issue: int | None = None) -> int:
             return rerun_state(pull)
     if point == "build":
         full_check_line()
+        precommit_hook_line()
     if issue is not None:
         return unbuilt(issue, *project())
     if pr is None and (pr := current_pr()) is None:
@@ -7488,6 +7489,43 @@ def full_check_line() -> None:
                 " selector there (engineering-loop's references/adopting.md, Adopting the loop)",
                 file=sys.stderr,
             )
+
+
+PRECOMMIT_INSTALL = "pre-commit install -t pre-commit -t commit-msg -t pre-push"
+
+
+def precommit_hook_line() -> None:
+    """`check build`'s self-healing hook check (#2422): a repo with a `.pre-commit-config.yaml` whose checkout has no
+    pre-commit hook (a fresh cloud clone or a linked worktree, whose hooks dir `git rev-parse --git-path` resolves)
+    gets the hooks installed when `pre-commit` is on PATH, one informational line; else one warning naming the
+    install command. Never fatal, so an absent `pre-commit` or no network never fails `check build`."""
+    try:
+        root = toplevel()
+        if not (root / ".pre-commit-config.yaml").is_file():
+            return
+        hook = Path(git("-C", str(root), "rev-parse", "--git-path", "hooks/pre-commit").strip())
+        if not hook.is_absolute():
+            hook = root / hook
+        if hook.exists():
+            return
+        if shutil.which("pre-commit") is None:
+            print(
+                f"warning: no git pre-commit hook is installed and `pre-commit` is not on PATH: run `{PRECOMMIT_INSTALL}`",
+                file=sys.stderr,
+            )
+            return
+        done = subprocess.run(
+            PRECOMMIT_INSTALL.split(), cwd=root, capture_output=True, text=True, check=False
+        )
+        if done.returncode == 0:
+            print(f"installed the git hooks: `{PRECOMMIT_INSTALL}`", file=sys.stderr)
+        else:
+            print(
+                f"warning: `{PRECOMMIT_INSTALL}` failed (exit {done.returncode}): run it by hand",
+                file=sys.stderr,
+            )
+    except (Refused, OSError, subprocess.CalledProcessError):
+        return
 
 
 def checked(point: str, pull: dict[str, Any]) -> int:
