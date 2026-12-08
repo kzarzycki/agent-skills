@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.24 - 2026-12-08
+
+- `approve spec` and `check build` (a PR's linked issues, and `--issue <n>` before the PR) lint each spec with `issue_lint.py` at the `spec` stage under the base policy's `issue_lint.mode`: `off` (the default) runs nothing, `warn` prints each finding on stderr and passes, `enforce` refuses on each error naming its rule and fix, `approve spec` posting nothing and adding no label. An issue created before `issue_lint.since`, compared as instants in UTC, passes with a one-line notice (one with no creation date is linted, and a `since` that is no date grandfathers nothing); `wayfinder:*`, `exempt_kinds` and `exempt_labels` pass silently. `check setup` refuses an `issue_lint.since` that is no ISO 8601 date, and, where the tracker is GitHub, `.github/ISSUE_TEMPLATE/` exists and github-tracker's `issue_forms.py` is installed, reports its `--check` drift as a problem; any of those absent, it skips the check. `issue_lint.py`'s check target also reads `**Check**:`, the colon outside the bold (#3929).
+
 ## 0.37.23 - 2026-12-08
 
 - No changes in this package; bumped in lockstep.
