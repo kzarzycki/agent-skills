@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.4 - 2026-12-08
+
+- The loop line makes reading `CLAUDE.local.md` and `AGENTS.local.md` a step, so the `Engineering loop: off` opt-out works in Codex and agy too, not only in Claude Code (#3791).
+
 ## 0.37.3 - 2026-12-08
 
 - `loop.py stamp` refuses a signature with a `?` part, naming `--signature` and the brief's `AGENT_SIGNATURE=` line, instead of stamping `Verifier: ?/?/?` the gate rejects (#3784)
