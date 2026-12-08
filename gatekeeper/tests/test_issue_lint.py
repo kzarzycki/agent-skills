@@ -350,6 +350,14 @@ def test_spec_006_warns_when_every_bullet_cites_one_meta_check() -> None:
     assert "SPEC-006" not in rules(run(spec(before=single)))
 
 
+def test_spec_006_leaves_one_behaviour_test_cited_by_every_bullet_alone() -> None:
+    same = "\n".join(
+        f"- Part {n} holds. Check: `uv run pytest tests/test_import.py`" for n in (1, 2)
+    )
+    found = run(spec(before=same))
+    assert found.ok and "SPEC-006" not in rules(found)
+
+
 # ---- exemptions
 
 
