@@ -1594,20 +1594,18 @@ def thread_turn(
     rpc: Rpc, thread: str, text: str, model: str | None, effort: str | None, timeout: float
 ) -> str:
     """Send a turn and return the thread's final message once the turn completes."""
-    turn = {
+    turn: dict = {
         "threadId": thread,
         "clientUserMessageId": str(uuid.uuid4()),
         "input": [{"type": "text", "text": text}],
-        "model": model,
         "approvalPolicy": "never",
         "sandboxPolicy": {
             "type": "dangerFullAccess"
         },  # the thread's VM is the sandbox; a verifier needs Docker and writes
-        "collaborationMode": {
-            "mode": "default",
-            "settings": {"model": model, "reasoning_effort": effort},
-        },
     }
+    if model:  # the endpoint refuses a null, and collaborationMode without a model: unset, the thread's default runs
+        settings = {"model": model} | ({"reasoning_effort": effort} if effort else {})
+        turn |= {"model": model, "collaborationMode": {"mode": "default", "settings": settings}}
     before = newest_item(rpc, thread)
     rpc.call("turn/addUserMessage", turn)
     done = rpc.until("turn/completed", timeout)
