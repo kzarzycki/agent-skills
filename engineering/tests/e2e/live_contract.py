@@ -24,7 +24,7 @@ FAKE_GH = REPOSITORY / "gatekeeper" / "tests" / "fixtures" / "fake-gh"
 # the live probe tests the line as released rather than a copy of it (#3764).
 LOOP_SKILL = "engineering-loop"
 LOOP_SKILL_SOURCE = REPOSITORY / "loop" / "skills" / LOOP_SKILL / "SKILL.md"
-LOOP_LINE_START = "> Load the"
+LOOP_OPENING_END = "\n| Step |"  # SKILL.md's opening ends where its step table starts
 LOOP_OFF = "Engineering loop: off"
 # Claude Code loads a gitignored CLAUDE.local.md beside CLAUDE.md; Codex and agy load no personal file, so they read
 # AGENTS.local.md because the loop line names it (#3746).
@@ -525,34 +525,35 @@ def exercise_live_agent(agent: AgentName) -> None:
 
 
 def loop_line(skill_md: Path | None = None) -> str:
-    """The blockquote of `skill_md` that starts with `> Load the`, its lines joined. Before #3746 lands SKILL.md quotes
-    no such line, and the probe fails saying so rather than testing a line no project is told to write."""
+    """The loop line SKILL.md quotes: the first `> ` line of its opening, before the step table, the rule
+    tests/test_loop_line.py's `skill_line` uses, so it holds whatever the line's wording. It must name the skill, both
+    local files and the opt-out; a SKILL.md that quotes no line fails saying so rather than testing a line no project
+    is told to write."""
     skill_md = skill_md or LOOP_SKILL_SOURCE
-    lines = skill_md.read_text().splitlines()
-    for index, line in enumerate(lines):
-        if not line.startswith(LOOP_LINE_START):
-            continue
-        quote = [line]
-        for following in lines[index + 1 :]:
-            if not following.startswith(">"):
-                break
-            quote.append(following)
-        text = " ".join(
-            part.removeprefix(">").strip() for part in quote if part.removeprefix(">").strip()
+    opening = skill_md.read_text().split(LOOP_OPENING_END, 1)[0]
+    quoted = next((line for line in opening.splitlines() if line.startswith("> ")), None)
+    if quoted is None:
+        pytest.fail(
+            f"{skill_md} quotes no loop line: its opening has no `> ` line (#3746), so the loop-line probe has no "
+            "line to put in AGENTS.md"
         )
-        if f"`{LOOP_SKILL}`" not in text:
-            pytest.fail(f"{skill_md}: the loop line names no `{LOOP_SKILL}` skill: {text!r}")
-        return text
-    pytest.fail(
-        f"{skill_md} quotes no loop line: no blockquote starts with {LOOP_LINE_START!r}. It lands with #3746; until "
-        "then the loop-line probe has no line to put in AGENTS.md"
+    text = quoted.removeprefix("> ").strip()
+    expected = (
+        f"`{LOOP_SKILL}`",
+        *(f"`{name}`" for name in sorted(set(LOCAL_INSTRUCTIONS.values()))),
+        f"`{LOOP_OFF}`",
     )
+    if missing := [term for term in expected if term not in text]:
+        pytest.fail(f"{skill_md}: the loop line names no {', '.join(missing)}: {text!r}")
+    return text
 
 
 def write_loop_fixture(repo: Path, agent: AgentName, line: str, *, opted_out: bool) -> None:
     """The project's AGENTS.md holds only the loop line and CLAUDE.md imports it; an opted-out developer's local
     file for `agent` holds `Engineering loop: off`."""
-    (repo / "AGENTS.md").write_text(f"{line}\n")
+    (repo / "AGENTS.md").write_text(
+        f"> {line}\n"
+    )  # as SKILL.md quotes it, and this repo's AGENTS.md holds it
     (repo / "CLAUDE.md").write_text("@AGENTS.md\n")
     for name in set(LOCAL_INSTRUCTIONS.values()):
         (repo / name).unlink(missing_ok=True)

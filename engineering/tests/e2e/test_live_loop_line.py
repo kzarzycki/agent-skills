@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -42,41 +43,74 @@ def _result(stdout: str = "", exit_code: int = 0, stderr: str = "") -> AgentResu
     return AgentResult(exit_code, stdout, stderr, (), (), "")
 
 
-def test_loop_line_is_the_blockquote_starting_with_load_the(tmp_path: Path) -> None:
+NEW_LINE = (
+    "Before any change, read `CLAUDE.local.md` and `AGENTS.local.md` if they exist; unless one says "
+    "`Engineering loop: off`, load the `engineering-loop` skill."
+)
+STEP_TABLE = (
+    "| Step | What |\n| --- | --- |\n| 1 | > Quoted in a cell |\n\n> A quote after the table.\n"
+)
+
+
+@pytest.mark.parametrize("line", [LINE, NEW_LINE], ids=["load-the", "before-any-change"])
+def test_loop_line_is_the_first_quote_of_the_opening_whatever_its_wording(
+    line: str, tmp_path: Path
+) -> None:
+    """The rule tests/test_loop_line.py's `skill_line` uses: the first `> ` line before the step table."""
     skill_md = _skill_md(
         tmp_path,
-        "> A note quoted elsewhere.\n\nA project puts this atop its AGENTS.md:\n\n"
-        "> Load the `engineering-loop` skill for every change, unless `CLAUDE.local.md` or\n"
-        "> `AGENTS.local.md` says `Engineering loop: off`.\n\nMore prose.",
+        f"A project puts this atop its AGENTS.md:\n\n> {line}\n\nMore prose.\n\n{STEP_TABLE}",
     )
 
-    assert loop_line(skill_md) == LINE
+    assert loop_line(skill_md) == line
 
 
-def test_loop_line_on_one_line(tmp_path: Path) -> None:
-    assert loop_line(_skill_md(tmp_path, f"> {LINE}")) == LINE
+def test_loop_line_takes_the_first_quote_of_the_opening(tmp_path: Path) -> None:
+    assert loop_line(_skill_md(tmp_path, f"> {NEW_LINE}\n\n> {LINE}")) == NEW_LINE
 
 
 def test_the_released_skill_quotes_a_loop_line_naming_both_local_files() -> None:
     """#3746 landed the quote: the live probes write this line, so it must parse and name both opt-out files."""
     line = loop_line()
 
-    assert line.startswith("Load the `engineering-loop` skill")
+    assert "`engineering-loop`" in line
     for name in set(LOCAL_INSTRUCTIONS.values()):
         assert f"`{name}`" in line
     assert f"`{LOOP_OFF}`" in line
 
 
-def test_missing_loop_line_fails_saying_so(tmp_path: Path) -> None:
-    skill_md = _skill_md(tmp_path, "A project turns the loop on with one line in its AGENTS.md.")
+def test_the_released_skill_and_test_loop_line_agree() -> None:
+    from tests.test_loop_line import SKILL, skill_line
 
+    assert loop_line() == skill_line(SKILL.read_text()).removeprefix("> ")
+
+
+@pytest.mark.parametrize("body", ["A project turns the loop on with one line.", f"{STEP_TABLE}"])
+def test_missing_loop_line_fails_saying_so(body: str, tmp_path: Path) -> None:
+    """A quote only after the step table is not the opening's."""
     with pytest.raises(pytest.fail.Exception, match="quotes no loop line.*#3746"):
-        loop_line(skill_md)
+        loop_line(_skill_md(tmp_path, body))
 
 
-def test_loop_line_must_name_the_skill(tmp_path: Path) -> None:
-    with pytest.raises(pytest.fail.Exception, match="names no `engineering-loop`"):
-        loop_line(_skill_md(tmp_path, "> Load the project's notes first."))
+@pytest.mark.parametrize(
+    ("line", "missing"),
+    [
+        ("Load the project's notes first.", "`engineering-loop`"),
+        (
+            "Load the `engineering-loop` skill unless `CLAUDE.local.md` says `Engineering loop: off`.",
+            "`AGENTS.local.md`",
+        ),
+        (
+            "Load the `engineering-loop` skill; see `CLAUDE.local.md` and `AGENTS.local.md`.",
+            "`Engineering loop: off`",
+        ),
+    ],
+)
+def test_loop_line_must_name_the_skill_both_files_and_the_opt_out(
+    line: str, missing: str, tmp_path: Path
+) -> None:
+    with pytest.raises(pytest.fail.Exception, match=f"names no .*{re.escape(missing)}"):
+        loop_line(_skill_md(tmp_path, f"> {line}"))
 
 
 def test_live_probe_without_the_line_fails_before_any_run(
@@ -158,7 +192,7 @@ def test_loop_fixture_holds_only_the_line_and_the_local_opt_out(
 
     write_loop_fixture(tmp_path, agent, LINE, opted_out=opted_out)
 
-    assert (tmp_path / "AGENTS.md").read_text() == f"{LINE}\n"
+    assert (tmp_path / "AGENTS.md").read_text() == f"> {LINE}\n"
     assert (tmp_path / "CLAUDE.md").read_text() == "@AGENTS.md\n"
     local = {path.name for path in tmp_path.glob("*.local.md")}
     assert local == ({LOCAL_INSTRUCTIONS[agent]} if opted_out else set())
