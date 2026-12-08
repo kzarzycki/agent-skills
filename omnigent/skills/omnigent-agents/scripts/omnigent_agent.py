@@ -12451,9 +12451,8 @@ def session_waits_on(og: Omnigent, waiter: str, sid: str) -> bool:
     except Exception:  # noqa: BLE001 - told rather than left waiting
         return True
     text = text_of(said[-1]) if said else ""
-    if items := trailer_items(
-        text
-    ):  # every item of the set: a lead named after CI is still waited on
+    # every item of the set: a lead named after CI is still waited on
+    if items := trailer_items(text):
         return ("session", sid) in items
     start = still_start(text)
     return start >= 0 and bool(re.search(rf"\b{re.escape(sid[:8])}", text[start:]))

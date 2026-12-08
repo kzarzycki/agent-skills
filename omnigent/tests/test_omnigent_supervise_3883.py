@@ -2,6 +2,7 @@
 so its DONE reaches the manager; and a DONE the owner drives still reaches the ``--notify`` session whose own turn
 waits on that lead."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -92,23 +93,41 @@ def test_session_waits_on_reads_every_item_of_the_wait_set(wait: str, waits: boo
     )  # unread: told once too often, never lost
 
 
+MANAGER = "b" * 32
+
+
+class Replies(base.Leads):
+    """The manager answers each post at once, as a live harness would, so no unanswered copy hides a second one."""
+
+    def send(self, sid: str, text: str) -> None:
+        super().send(sid, text)
+        if sid == MANAGER:
+            self.histories[sid].append(base.ending("Acknowledged", 0))
+
+
 def test_a_waiter_that_is_also_the_notify_session_is_told_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    registry = tmp_path / "registry"
-    registry.write_text(f"a={tmp_path / 'a.md'}\tfollow\nb={tmp_path / 'b.md'}\tfollow\tafter=a\n")
-    assert omnigent_agent.mark_direct(registry, "a")
-    og = base.Leads(
-        a=[base.told("brief", 60)],
-        b=[
-            base.told("brief", 600),
-            base.ending("STILL WORKING: waiting on lead a\nWaits: session a", 5),
-        ],
+    """The manager both waits on the lead and is the ``--notify`` session: one intent, one post."""
+    registry = base.follows(tmp_path, LEAD, MANAGER, after={MANAGER: LEAD})
+    assert omnigent_agent.mark_direct(registry, LEAD)
+    og = Replies(
+        **{
+            LEAD: [base.told("brief", 60)],
+            MANAGER: [
+                base.told("brief", 600),
+                base.ending(f"STILL WORKING: waiting\nWaits: session {LEAD}", 5),
+            ],
+        }
     )
 
     def done(poll: int) -> None:
         if poll == 1:
-            og.histories["a"].append(base.ending("DONE: PR #7 merged", 0))
+            og.histories[LEAD].append(base.ending("DONE: PR #7 merged", 0))
 
-    base.supervised(og, registry, monkeypatch, 3, done, notify="b", console=True)
-    assert [s for s, t in og.inbox if "DONE: PR #7 merged" in t] == ["b"]
+    base.supervised(og, registry, monkeypatch, 3, done, notify=MANAGER, console=True)
+    assert [s for s, t in og.inbox if "DONE: PR #7 merged" in t] == [MANAGER]
+    state = json.loads(registry.with_suffix(".state.json").read_text())
+    assert [i["session"] for i in state["intents"] if "DONE: PR #7 merged" in i["text"]] == [
+        MANAGER
+    ]
