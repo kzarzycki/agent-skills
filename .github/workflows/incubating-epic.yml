@@ -1,4 +1,4 @@
-# An `incubating` issue stays open and labelled until `approvals.py graduate` graduates it (engineering-loop, Incubating).
+# An `incubating` issue stays open and labelled until `approvals.py graduate` graduates it (engineering-loop's references/incubating.md, Incubating).
 # GitHub can't block closing an issue or removing a label, so this reverts either and says why. REST only (gh api).
 name: incubating-epic
 on:

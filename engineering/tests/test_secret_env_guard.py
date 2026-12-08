@@ -3,6 +3,7 @@ secret variable's value, and passes ordinary uses (#2359)."""
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -579,9 +580,11 @@ def test_benign_missing_unreadable_and_large_script_files_pass(tmp_path: Path) -
     unreadable.write_text('import subprocess\nsubprocess.run(["bash", "-c", "env"])\n')
     unreadable.chmod(0o000)
     try:
-        assert guard.verdict(
-            {"tool_name": "Bash", "tool_input": {"command": f"python3 {unreadable}"}}
-        ) == (0, "")
+        # root reads a mode-000 file anyway, so the case exists only for another user
+        if os.geteuid() != 0:
+            assert guard.verdict(
+                {"tool_name": "Bash", "tool_input": {"command": f"python3 {unreadable}"}}
+            ) == (0, "")
     finally:
         unreadable.chmod(0o644)
 

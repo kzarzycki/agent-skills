@@ -183,9 +183,5 @@ def test_lead_md_names_the_detached_run_as_the_case_that_wakes_nothing() -> None
     """#2611: the role text reads the probe as it came out: a detached run wakes nothing, a tracked task has."""
     lead = Path(__file__).parents[2] / "loop" / "skills" / "engineering-loop" / "lead.md"
     text = " ".join(lead.read_text().split())
-    assert (
-        "not woken when a detached run ends, though a tracked background task has woken one (#2611)"
-        in text
-    )
-    assert "ends its turn only once the run has ended" in text
+    # the rule reaching the lead and the worker is tests/test_loop_rule_registry.py's cloud-foreground-wait
     assert "not woken by a finished background task" not in text

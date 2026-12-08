@@ -1,9 +1,8 @@
 """A PR made under a session carries the session's link (#2825): `claim <issue>` writes it on the issue before any PR
-exists, and `check session` / `check merge` fail an `Impl:` line that lacks it."""
+exists (lead.md step 1 runs it: tests/test_loop_rule_registry.py, claim-issue), and `check session` / `check merge` fail an `Impl:` line that lacks it."""
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +13,6 @@ from test_approvals import TRACKER, VERDICT, in_project, loop_md
 SERVER, LEAD = "https://example.test", "0123456789abcdef0123456789abcdef"
 LINK = f"{SERVER}/c/{LEAD}"
 LOOP = loop_md("verifier:\n  same_family: high\n")  # its verdict is from the author's own family
-LEAD_MD = Path(__file__).parents[2] / "loop/skills/engineering-loop/lead.md"
 
 WITH_SESSION = f"## Evidence\n\nlog line\n\nImpl: cc/sonnet-5.5/? · Session: {LINK}\n"
 WITHOUT_SESSION = "## Evidence\n\nlog line\n\nImpl: cc/sonnet-5.5/?\n"
@@ -37,12 +35,6 @@ def test_claim_on_an_issue_with_no_pr_writes_the_assigned_record_with_the_sessio
     assert [approvals.machine(body) for body in posted] == [
         f"Assigned: @owner\nBy: claim\nSession: {LINK}\n"
     ]
-
-
-def test_lead_md_step_1_tells_the_lead_to_claim_the_issue_it_takes() -> None:
-    """Acceptance 1: the step that runs the claim at take-up, before any PR, is in the lead's role file."""
-    text = " ".join(LEAD_MD.read_text().split())
-    assert re.search(r"1\. \*\*Intent\.\*\*.*approvals\.py claim <issue>.*3\. \*\*Branch", text)
 
 
 @pytest.mark.parametrize(
