@@ -9528,6 +9528,17 @@ def asks_owner(pull: dict[str, Any], lines: list[str], named: bool) -> None:
         land_event(pull, "needs-owner", question="\n".join(lines) + "\n")
 
 
+def naming(pull: dict[str, Any], line: str) -> str:
+    """`line` naming its PR, since land judges every open PR into the base and another's gap must not read as the
+    named one's (#3834); a line that already starts with the PR (`PR #7 ...`, `#7 waits ...`) is kept as it is."""
+    where = f"PR #{pull['number']}"
+    return (
+        line
+        if line.startswith((f"{where} ", f"{where}:", f"#{pull['number']} "))
+        else f"{where}: {line}"
+    )
+
+
 def landable(
     pull: dict[str, Any],
     tracker: str | None,
@@ -9543,10 +9554,14 @@ def landable(
     with a required check missing, red or pending, or a draft, that GitHub reports conflicting prints its CI lines and
     the fix (merge the base in) and ends the wait: no workflow runs on it, so the check never turns green."""
     where = f"PR #{pull['number']}"
+
+    def say(line: str) -> None:
+        print(naming(pull, line))
+
     lines, issues = proof_gaps(pull, tracker, loop)
     if lines:
         for line in lines:
-            print(line)
+            say(line)
         return Verdict((1, False), outcome=("refused", "proof"))
     pull = flagged_as(pull, issues, loop)
     # GitHub runs no workflow on a conflicting PR, so a required check it lacks or has red or pending from before it
@@ -9562,14 +9577,14 @@ def landable(
         )
     ):
         for line in ci(where, pull, required):
-            print(line)
+            say(line)
         base = pull["baseRefName"]
-        print(f"{where} conflicts with {base}: merge `{forge()}/{base}` in")
+        say(f"{where} conflicts with {base}: merge `{forge()}/{base}` in")
         return Verdict((1, False), issues=issues, outcome=("refused", "conflict"))
     if pull["isDraft"]:
         if owner := owner_waits(pull, issues, loop):  # ready starts CI, so never before the go
             for line in owner:
-                print(line)
+                say(line)
             asks_owner(pull, owner, named)
             return Verdict((WAITING, False), issues=issues, outcome=("needs-owner", "go"))
         return Verdict(None, draft=True, issues=issues)
@@ -9581,7 +9596,7 @@ def landable(
             return breakglass_held(pull, covered, issues, named, loop)
         lines = covered.lines
         for line in lines:
-            print(line)
+            say(line)
         red = {state for _, state in head_checks(pull, required)[0]} & RED
         wait = (1, False) if red or any(line.endswith(PAGED) for line in lines) else (WAITING, True)
         return Verdict(
@@ -9594,14 +9609,14 @@ def landable(
     print(rated.line(pull, loop), file=sys.stderr)
     if owner := owner_waits(pull, issues, loop):
         for line in owner:
-            print(line)
+            say(line)
         asks_owner(pull, owner, named)
         return Verdict(
             (WAITING, False), issues=issues, outcome=("needs-owner", "go")
         )  # the owner is asked, not polled
     if rated.merge != "gates":
         for line in whose(pull, loop):
-            print(line)
+            say(line)
     return Verdict(None, issues=issues)
 
 
@@ -9639,7 +9654,7 @@ def breakglass_held(
             head, LAND, "Not landed: the owner merges a break-glass PR in the GitHub UI", "error"
         )
     for line in covered.said:
-        print(line)
+        print(naming(pull, line))
     stand = standing(pull, loop)
     proof_url = (stand.proof or {}).get("url") or pull.get("url", "")
     heading = f"{VERIFIED_COMMENT}"
