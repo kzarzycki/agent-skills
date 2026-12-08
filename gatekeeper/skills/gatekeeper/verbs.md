@@ -43,6 +43,7 @@ uv run scripts/approvals.py check <build|merge> [pr]  # one line per missing pro
     uv run scripts/approvals.py shards --suite <file> [--selection <file>] [--whole] [--durations <file>] [--passed <head> | --record <head> --shard <i>] [--command <cmd>]  # a whole-suite selection split into `select.shards` disjoint shards; --passed: whether each shard has a pass on <head>'s tree; --record: run shard <i> and record its pass
     uv run scripts/approvals.py claim <issue> [--takeover|--release]  # an early claim as an `Assigned: @` record on the issue; --takeover writes `Handover:`; --release `Released:`
     uv run scripts/approvals.py graduate <epic> --pr <n>   # graduate an incubating epic: label off, then close
+    uv run scripts/gatekeeper.py lint-issue [<n>|--file <path>|--stdin] [--stage intent|spec|auto] [--json] [--strict] [--post-comment] [--title <t>] [--labels <l1,l2>] [--creating]  # lint an issue or its spec (issue_lint.py): one line per violation, exit 1 on an error (or a warning under --strict); --json: the Stage 2 payload; --post-comment: one sticky comment on issue <n>
     uv run scripts/approvals.py heavy [--override <reason>] <command> [args...]  # one heavy command under a host gate slot and heavy wrapper, exporting LOOP_GATE_SLOT_HELD and holding the slot until its process group exits (scripts/job.py); its exit code passes through
     uv run scripts/approvals.py heavy --plan               # the host's gate slot count and the limit that set it
     uv run scripts/gatekeeper.py match-hosts [--repo <owner/repo>] [--needs <tag>...] [--json]  # read-only: the configured hosts and cloud routes whose offers hold every need (`land.needs`, else --needs); exit 0 when one does, 1 when none does or a tag, the policy or the host config is invalid
@@ -525,6 +526,26 @@ candidates are every `host.<name>` of the host config, this host when only its o
 `cloud.<kind>`, and `claude-cloud` with its defaults when the file does not set it. Exit 0 when one matches; exit 1 with
 one line on stderr naming the unmet needs when none does, or with the refusal when a tag, the policy or the host config
 is invalid. `omnigent_agent.py start` and `run` ask it to place a session (omnigent-agents).
+
+## `lint-issue`
+
+`lint-issue` runs `scripts/issue_lint.py` on one item: an issue by number, read through the tracker port (its title,
+body, labels and comments, so a `## Spec` comment is the spec it lints), or a text from `--file` or `--stdin`, whose
+first line is its title when it is a `# ` heading (else `--title`). `--labels` replaces the labels read. The policy
+is read as every verb reads it: the `issue_lint` section (policy.md) and, from issue-tracker.md, the labels LBL-001
+checks against; a text linted outside a checkout has neither. `--stage auto`, the default, lints a spec when the item
+carries `approved:spec` or a `size:*` label, has a `## Spec` comment, or has an `Acceptance` or `Before merge` heading,
+and an intent otherwise. Each violation prints as `<severity> <rule>: <message>`, then one summary line; it exits 1 on an
+error, or on a warning under `--strict` (which also makes LBL-001 an error in an intent), else 0. `--creating` adds the
+creation check, LBL-003, for a caller about to file the item.
+
+`--json` prints the Stage 2 spec verifier's input instead, `{schema_version: 1, item, stage, spec_source, spec_sha256,
+labels, sections, signoff, ok, exempt, violations}`: for an issue `spec_sha256` is the digest `approve spec` records,
+`texted(spec_holder(issue))`, so a verdict bound to it (issue_lint.py's `Spec Verdict (<verifier>, pass <n>)` record,
+its `Spec: sha256 <64 hex>` line) is void once the spec changes; for a text, the digest of the body it lints.
+`--post-comment` (an issue only) keeps one comment whose first line is `<!-- issue-lint -->`: posted when there is none
+and the lint found something, edited in place through the tracker port when its text changed (to a pass once the
+violations clear), left alone when it says the same.
 
 ## Reverts, approvals and the spec's identity
 

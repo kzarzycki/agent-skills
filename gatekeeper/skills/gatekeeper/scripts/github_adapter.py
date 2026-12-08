@@ -47,7 +47,7 @@ NOTE = (
 )
 
 
-SPECCED = f"number state body createdAt lastEditedAt labels(first: 50) {{ nodes {{ name }} }} comments(last: 100) {{ totalCount nodes {{ {NOTE} }} }}"
+SPECCED = f"number title state body createdAt lastEditedAt labels(first: 50) {{ nodes {{ name }} }} comments(last: 100) {{ totalCount nodes {{ {NOTE} }} }}"
 
 
 ASSIGNEES = "assignees(first: 10) { nodes { login } }"
@@ -682,6 +682,7 @@ def rest_specced(found: dict[str, Any]) -> dict[str, Any]:
     no edit time, so the spec's text names its version (versions)."""
     return {
         "number": found["number"],
+        "title": found.get("title") or "",
         "state": found["state"].upper(),
         "body": found.get("body") or "",
         "createdAt": found["created_at"],
@@ -1260,6 +1261,43 @@ def comment(number: int, body: str) -> str:
         ".html_url",
         data=public(body),
     ).strip()
+
+
+def edit_comment(number: int, comment_id: str, body: str) -> None:
+    """Replace the text of comment `comment_id` (its node id, as the node's comments hold it) on issue or PR `number`:
+    GraphQL's updateIssueComment, else REST's PATCH of the comment whose node id it is, found among the item's."""
+
+    def graphql() -> None:
+        gh(
+            "api",
+            "graphql",
+            "-f",
+            "query=mutation($id: ID!, $body: String!) { updateIssueComment(input: {id: $id, body: $body}) { clientMutationId } }",
+            "-f",
+            f"id={comment_id}",
+            "-F",
+            "body=@-",
+            "--silent",
+            data=public(body),
+        )
+
+    def rest_edit() -> None:
+        for found in rest_pages(f"issues/{number}/comments?per_page=100"):
+            if found.get("node_id") == comment_id:
+                gh(
+                    "api",
+                    "-X",
+                    "PATCH",
+                    f"repos/{{owner}}/{{repo}}/issues/comments/{found['id']}",
+                    "-F",
+                    "body=@-",
+                    "--silent",
+                    data=public(body),
+                )
+                return
+        raise Refused(f"#{number} has no comment {comment_id} to edit")
+
+    fast(graphql, rest_edit)
 
 
 # the repository's text issue fields, which its owner's account defines; ponytail: the first 100
@@ -1981,7 +2019,7 @@ class Port:
         return found
 
 
-tracker = Port("issue_node", "issues", "comment", "label", "assign", "close_issue")
+tracker = Port("issue_node", "issues", "comment", "label", "assign", "close_issue", "edit_comment")
 forge = Port(
     "pull_request",
     "pull_status",

@@ -471,6 +471,16 @@ SCHEMA: dict[str, dict[str, Any]] = {
     "incubating": {"append_paths": list, "waive": list},
     "plan": {"always": bool, "labels": list},
     "signoff": {"always": bool, "labels": list, "paths": list},
+    # the issue and spec linter's settings (issue_lint.py, lint-issue; issue_lint_settings has the defaults)
+    "issue_lint": {
+        "mode": Choice(("off", "warn", "enforce")),
+        "exempt_kinds": list,
+        "exempt_labels": list,
+        "require_after_merge": bool,
+        "require_before_merge_checks": bool,
+        "public_repo_hygiene": bool,
+        "since": str,
+    },
     "bot": {"paths": list, "branch": str},
     "land": Table(
         signed_squash_to=str,
@@ -2976,6 +2986,117 @@ def hold_verb(number: int, release: bool = False, why: str = "") -> int:
     )
     print(f"#{number}: held")
     return 0
+
+
+# issue_lint's settings where gatekeeper.md leaves them unset (policy.md, `issue_lint`)
+ISSUE_LINT_DEFAULTS: dict[str, Any] = {
+    "mode": "off",
+    "exempt_kinds": [],
+    "exempt_labels": [],
+    "require_after_merge": True,
+    "require_before_merge_checks": True,
+    "public_repo_hygiene": False,
+    "since": None,
+}
+
+
+def issue_lint_settings(loop: str | None) -> dict[str, Any]:
+    """gatekeeper.md's `issue_lint` with each unset key at its default, plus `require_signoff`: whether the policy has a
+    `signoff` section, which makes a spec say `Sign-off: owner` or `Sign-off: none` (SPEC-004)."""
+    found = settings(loop)
+    return (
+        ISSUE_LINT_DEFAULTS | found.get("issue_lint", {}) | {"require_signoff": "signoff" in found}
+    )
+
+
+def lint_issue(args: argparse.Namespace) -> int:
+    """`lint-issue`: lint an issue (its number, read through the tracker port) or a text (--file, --stdin) with
+    issue_lint.py, printing one line per violation, or the Stage 2 payload with --json, whose `spec_sha256` is the
+    digest `approve spec` names the spec by (texted). --post-comment keeps one sticky comment on the issue (lint_sticky).
+    Exit 1 on an error, or a warning under --strict; 0 otherwise. A text outside a checkout is linted with no policy."""
+    if sum((args.number is not None, args.file is not None, args.stdin)) != 1:
+        raise Refused("lint-issue takes one of an issue number, --file <path> or --stdin")
+    if args.post_comment and args.number is None:
+        raise Refused(
+            "lint-issue --post-comment needs an issue number: a file has no item to comment on"
+        )
+    tracker = loop = None
+    try:
+        toplevel()
+    except Refused:
+        if args.number is not None:
+            raise
+    else:
+        tracker, loop = project()
+    policy = issue_lint_settings(loop)
+    known = label_names(tracker) if tracker is not None else None
+    given = (
+        None if args.labels is None else [n.strip() for n in args.labels.split(",") if n.strip()]
+    )
+    options = {
+        "stage": args.stage,
+        "strict": args.strict,
+        "creating": args.creating,
+        "tracker_labels": known,
+        "policy": policy,
+    }
+    node: dict[str, Any] | None = None
+    if args.number is None:
+        text = Path(args.file).read_text() if args.file is not None else sys.stdin.read()
+        title, body = (args.title, text) if args.title is not None else issue_lint.split_title(text)
+        result = issue_lint.lint(title, body, given or (), **options)
+        item: Any = args.file if args.file is not None else "-"
+        digest = result.spec_sha256
+    else:
+        one_repo()
+        node = issue_node(args.number)
+        if (since := policy["since"]) and str(node.get("createdAt") or "") < since:
+            print(
+                f"lint-issue #{args.number}: created before issue_lint.since ({since}): not linted"
+            )
+            return 0
+        title = args.title if args.title is not None else str(node.get("title") or "")
+        labels = names(node) if given is None else given
+        result = issue_lint.lint(
+            title, node.get("body") or "", labels, comments=bodies(node), **options
+        )
+        item, digest = args.number, texted(spec_holder(node)).removeprefix("sha256 ")
+    said = f"#{item}" if node is not None else str(item)
+    if args.json:
+        print(json.dumps(issue_lint.payload(result, item, digest), indent=2))
+    else:
+        for line in issue_lint.report_lines(result):
+            print(line)
+        state = (
+            f"exempt ({result.exempt})"
+            if result.exempt
+            else f"{len(result.errors)} error(s), {len(result.warnings)} warning(s)"
+        )
+        print(f"lint-issue {said} ({result.stage}): {state}")
+    if args.post_comment and node is not None:
+        done = lint_sticky(args.number, node, result, digest)
+        print(
+            f"lint-issue {said}: sticky comment {done}",
+            file=sys.stderr if args.json else sys.stdout,
+        )
+    return 1 if result.errors or (args.strict and result.warnings) else 0
+
+
+def lint_sticky(number: int, node: dict[str, Any], result: Any, digest: str) -> str:
+    """Keep lint-issue's one sticky comment (issue_lint.STICKY) on the issue: posted when it has none and the lint
+    found something, edited in place when its text changed (a clean pass included, once the violations clear), left
+    alone when it says the same; what was done."""
+    body = issue_lint.format_comment(result, digest)
+    found = [note for note in notes(node) if issue_lint.is_sticky(note.get("body") or "")]
+    if found:
+        if (found[-1].get("body") or "").strip() == body.strip():
+            return "unchanged"
+        edit_comment(number, found[-1]["id"], body)
+        return "updated"
+    if not result.violations:
+        return "not posted (clean)"
+    comment(number, body)
+    return "posted"
 
 
 def graduate(epic: int, pr: int) -> int:
@@ -6562,8 +6683,17 @@ class Drifted(Refused):
 # ponytail: GitHub's node shapes are the data model; give the ports their own when a second adapter needs them.
 PORTS = {
     # issue_node(n) (an issue, Refused for a PR), issues(numbers) (the issues among them), comment(n, body),
-    # label(n, name, add), assign(n, login, add), close_issue(n)
-    "tracker": ("issue_node", "issues", "comment", "label", "assign", "close_issue"),
+    # label(n, name, add), assign(n, login, add), close_issue(n), edit_comment(n, comment_id, body) (a comment's
+    # text replaced; its id as the node's comments hold it)
+    "tracker": (
+        "issue_node",
+        "issues",
+        "comment",
+        "label",
+        "assign",
+        "close_issue",
+        "edit_comment",
+    ),
     "forge": (
         "pull_request",  # (pr) -> the PR node, with its reviews, threads, checks, comments and closing issues
         "pull_status",  # (pr) -> {state, baseRefName, headRefOid, mergeable} alone, for a caller that reads no more
@@ -6635,6 +6765,8 @@ github = sibling("github_adapter")
 folding = sibling("folding")
 denylist = sibling("denylist")
 job_helper = sibling("job")
+# the issue and spec linter, tracker-agnostic: lint-issue hands it an item's text (lint_issue)
+issue_lint = sibling("issue_lint")
 fold, machine = folding.fold, folding.machine
 # the adapters a policy's `adapters` section may name, by name; another agent tree's adapter is added here
 ADAPTERS: dict[str, Any] = {"github": github}
@@ -6724,6 +6856,7 @@ post_review, minimize = through("evidence", "post_review"), through("evidence", 
 
 
 comment = through("tracker", "comment")
+edit_comment = through("tracker", "edit_comment")
 
 
 def merged_high(branch: str) -> list[int]:
@@ -17078,6 +17211,21 @@ def main(argv: list[str]) -> int:
     holding.add_argument("number", type=int)
     holding.add_argument("--release", action="store_true")
     holding.add_argument("--why", default="")
+    linting = commands.add_parser(
+        "lint-issue",
+        help="Lint an issue or its spec (issue_lint.py): one line per violation; exit 1 on an error.",
+        description="Lint an issue by number (read through the tracker port), or a text from --file or --stdin, with issue_lint.py's rules (HYG, LBL, INT, SPEC). --stage picks intent or spec (auto infers it). --json prints the Stage 2 payload, whose spec_sha256 is the digest approve spec names the spec by. --strict makes a warning fail and LBL-001 an error. --post-comment keeps one sticky `<!-- issue-lint -->` comment on the issue. A text's first `# ` line is its title unless --title is given; --labels replaces the labels read. --creating adds the creation check (LBL-003).",
+    )
+    linting.add_argument("number", type=int, nargs="?")
+    linting.add_argument("--file", metavar="PATH")
+    linting.add_argument("--stdin", action="store_true")
+    linting.add_argument("--stage", choices=("intent", "spec", "auto"), default="auto")
+    linting.add_argument("--json", action="store_true")
+    linting.add_argument("--strict", action="store_true")
+    linting.add_argument("--post-comment", action="store_true")
+    linting.add_argument("--title")
+    linting.add_argument("--labels", metavar="L1,L2")
+    linting.add_argument("--creating", action="store_true")
     # `record`: the evidence the gate reads, written: an approval, a verdict, a check pass
     records = commands.add_parser(
         "record",
@@ -17390,6 +17538,10 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         args.command == "check" and args.point == "setup"
     ):  # reads the policy itself, to list it beside the rest
         return setup()
+    if (
+        args.command == "lint-issue"
+    ):  # a file needs no forge; an issue number reaches it itself (one_repo)
+        return lint_issue(args)
     one_repo()
     if args.command == "check":
         if args.point == "stalled" and (args.pr is not None or args.issue is not None):
