@@ -33,6 +33,11 @@ def where(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     """A real repo and a linked worktree of it, each with a config and no hook; `check build`'s GitHub half stubbed."""
     repo = tmp_path / "repo"
     committed(repo)
+    # a template repo built before this test's environment may hold a host's templated hook: none is installed here
+    (repo / git_in(repo, "rev-parse", "--git-path", "hooks/pre-commit").strip()).unlink(
+        missing_ok=True
+    )
+    assert not (repo / ".git" / "hooks" / "pre-commit").exists()
     (repo / ".pre-commit-config.yaml").write_text("repos: []\n")
     git_in(repo, "add", "-A")
     git_in(repo, "commit", "-qm", "config")
