@@ -10,6 +10,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
 REPOSITORY = Path(__file__).resolve().parents[1]
 NOTES = ("engineering/AGENTS.md", "loop/AGENTS.md")
 
@@ -36,12 +38,14 @@ def package_folders_with_claude_md(root: Path) -> list[str]:
     return [str(folder) for folder in folders if (root / folder / "CLAUDE.md").exists()]
 
 
+@pytest.mark.slow  # runs git ls-files on this repo (#3747)
 def test_no_package_folder_has_a_root_claude_md() -> None:
     assert package_folders_with_claude_md(REPOSITORY) == [], (
         "APM imports a package's root CLAUDE.md into every consumer's CLAUDE.md: keep its notes in AGENTS.md"
     )
 
 
+@pytest.mark.slow  # runs git init and git ls-files on a scratch repo (#3747)
 def test_the_check_names_a_package_with_a_root_claude_md(tmp_path: Path) -> None:
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     for folder in ("", "pkg", "other", "nested/pkg"):
