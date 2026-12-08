@@ -407,3 +407,41 @@ def test_codex_trace_counts_no_load_but_a_finished_read_of_the_skill_body(
     }[case]
 
     assert _codex_trace(repo, command, output, **item).activation_skills == ()
+
+
+HOST_COMMAND = (
+    "/bin/zsh -lc 'cat .agents/skills/engineering-loop/SKILL.md; cat README.md; ls -la src tests'"
+)
+
+
+@pytest.mark.parametrize(
+    ("command", "segments"),
+    [
+        (
+            HOST_COMMAND,
+            [
+                ["cat", ".agents/skills/engineering-loop/SKILL.md"],
+                ["cat", "README.md"],
+                ["ls", "-la", "src", "tests"],
+            ],
+        ),
+        ("cmd1&&cat X", [["cmd1"], ["cat", "X"]]),
+        ("cat X|head", [["cat", "X"], ["head"]]),
+        ("cat X || cat Y", [["cat", "X"], ["cat", "Y"]]),
+    ],
+)
+def test_shell_punctuation_separates_segments_even_when_attached(
+    command: str, segments: list[list[str]]
+) -> None:
+    """`shlex.split` kept `;` on `SKILL.md;`, so the host's Codex read of the skill matched no file (#3764)."""
+    assert live_contract._command_segments(command) == segments
+
+
+def test_codex_read_of_the_skill_among_other_commands_loads_it(tmp_path: Path) -> None:
+    """The host run's command, its output holding the SKILL.md among the others' output."""
+    repo = _codex_repo(tmp_path)
+    (repo / "README.md").write_text("# Fixture\n")
+
+    result = _codex_trace(repo, HOST_COMMAND, SKILL_TEXT + "# Fixture\ntotal 0\n", exit_code=0)
+
+    assert result.activation_skills == ("engineering-loop",)

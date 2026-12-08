@@ -105,6 +105,8 @@ class AgentHarness:
         environment = {
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
             "HOME": os.environ["HOME"] if agent in KEEPS_USER_HOME else str(home),
+            # no credential: Claude Code looks its macOS keychain login up under $USER, and fails without it (#3764)
+            **({"USER": os.environ["USER"]} if os.environ.get("USER") else {}),
             "CODEX_HOME": str(config / "codex"),
             "FAKE_GH_LOG": str(root / "gh.log"),
             "FAKE_GH_STATE": str(root / "gh-state.json"),
@@ -239,11 +241,19 @@ def _relative_evidence(raw_path: str, repo: Path) -> str | None:
 
 READ_COMMANDS = {"awk", "bat", "cat", "grep", "head", "less", "more", "rg", "sed", "tail"}
 SHELL_COMMANDS = {"bash", "dash", "ksh", "sh", "zsh"}
-SHELL_SEPARATORS = {"&&", "||", ";", "|"}
+SHELL_SEPARATORS = {"&&", "||", ";", "|", "&", "|&"}
+
+
+def _shell_tokens(command: str) -> list[str]:
+    """`command` split as a POSIX shell splits it, punctuation apart from words: `shlex.split` keeps an attached `;` on
+    its word (`SKILL.md;`), so `cat X; cat Y` named no file X (#3764)."""
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    return list(lexer)
 
 
 def _command_segments(command: str) -> list[list[str]]:
-    tokens = shlex.split(command)
+    tokens = _shell_tokens(command)
     if tokens and Path(tokens[0]).name in SHELL_COMMANDS:
         for index, token in enumerate(tokens[:-1]):
             if token in {"-c", "-lc"}:
@@ -478,7 +488,10 @@ def _require_live_agent(agent: AgentName) -> None:
 
 def _login_error(text: str) -> bool:
     lowered = text.lower()
-    return any(sign in lowered for sign in ("not logged in", "login", "authentication"))
+    # "Failed to authenticate: OAuth session expired and could not be refreshed" is Claude Code's expired or unreadable
+    # login: the machine's login is missing for the run, as the owner's rule reads it (#3764)
+    signs = ("not logged in", "login", "authentication", "failed to authenticate", "oauth")
+    return any(sign in lowered for sign in signs)
 
 
 def _run_errors(agent: AgentName, result: AgentResult) -> list[str]:

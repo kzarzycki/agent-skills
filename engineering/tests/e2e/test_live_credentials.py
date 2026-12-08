@@ -268,3 +268,37 @@ def test_codex_runs_in_the_fixture_though_it_is_no_git_checkout(tmp_path: Path) 
 
     assert "--skip-git-repo-check" in command
     assert command[command.index("--cd") + 1] == str(tmp_path)
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex", "agy"])
+def test_the_run_keeps_user_for_the_keychain_login(
+    agent: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Claude Code looks its macOS keychain login up under $USER: without it, "OAuth session expired" (#3764)."""
+    monkeypatch.setenv("USER", "fixture-user")
+
+    assert AgentHarness.create(agent, tmp_path / "run").environment["USER"] == "fixture-user"
+
+
+def test_the_run_sets_no_user_when_the_caller_has_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("USER", raising=False)
+
+    assert "USER" not in AgentHarness.create("claude", tmp_path / "run").environment
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Failed to authenticate: OAuth session expired and could not be refreshed",
+        "OAuth token has expired",
+    ],
+)
+def test_an_expired_or_unreadable_claude_login_reads_as_not_logged_in(message: str) -> None:
+    event = {"type": "result", "is_error": True, "result": message}
+
+    with pytest.raises(
+        pytest.fail.Exception, match="claude is not logged in: run `claude` and log in"
+    ):
+        assert_agent_ran("claude", AgentResult(1, json.dumps(event), "", (), (), ""))
