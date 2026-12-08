@@ -50,7 +50,7 @@
 - `engineering/LICENSES/mattpocock-skills/LICENSE` — upstream redistribution license selected through vendir.
 - `engineering/apm.yml`, `engineering/.claude-plugin/plugin.json` — APM and Claude adapters at version `0.2.0`.
 - `engineering/skills/setup-engineering-workflow-for-apm/` — generated setup skill and templates produced from upstream setup plus repository patches.
-- `engineering/README.md`, `engineering/CLAUDE.md`, `engineering/CHANGELOG.md` — package use, editing contract, and release notes.
+- `engineering/README.md`, `engineering/AGENTS.md`, `engineering/CHANGELOG.md` — package use, editing contract, and release notes.
 
 **Tests and automation**
 
@@ -457,7 +457,7 @@ skills are unchanged.
 
 - [ ] **Step 5: Add repository editing rules**
 
-Update root `CLAUDE.md` to identify imported engineering paths as generated and direct maintainers to `engineering/CLAUDE.md` once created. Do not describe implementation history.
+Update root `CLAUDE.md` to identify imported engineering paths as generated and direct maintainers to `engineering/AGENTS.md` once created. Do not describe implementation history.
 
 - [ ] **Step 6: Prove locked reproduction and direct-edit detection**
 
@@ -617,7 +617,7 @@ git commit -m "feat(engineering): gate GitHub Issue publication"
 - Modify: `engineering/.claude-plugin/plugin.json`
 - Modify: `.claude-plugin/marketplace.json`
 - Create: `engineering/README.md`
-- Create: `engineering/CLAUDE.md`
+- Create: `engineering/AGENTS.md`
 - Create: `engineering/CHANGELOG.md`
 - Create: `engineering/tests/test_package_metadata.py`
 - Create: `engineering/tests/test_consumer_e2e.py`
@@ -688,7 +688,7 @@ dependencies never appear.
 Document APM and Claude marketplace channels separately, generated imported
 paths, owned sibling paths, `mise run vendor-engineering`, locked checking,
 `engineering-v0.2.0`, and the removal of the floating Matt marketplace entry.
-`engineering/CLAUDE.md` must require vendir-check before commits and list the
+`engineering/AGENTS.md` must require vendir-check before commits and list the
 three owned skills plus the patched setup skill.
 
 - [ ] **Step 5: Run package checks**
@@ -705,7 +705,7 @@ Expected: PASS.
 - [ ] **Step 6: Commit the independent package**
 
 ```bash
-git add engineering/apm.yml engineering/.claude-plugin/plugin.json .claude-plugin/marketplace.json engineering/README.md engineering/CLAUDE.md engineering/CHANGELOG.md engineering/tests
+git add engineering/apm.yml engineering/.claude-plugin/plugin.json .claude-plugin/marketplace.json engineering/README.md engineering/AGENTS.md engineering/CHANGELOG.md engineering/tests
 git commit -m "feat(engineering): publish independent capability pack"
 ```
 
