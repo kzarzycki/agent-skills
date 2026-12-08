@@ -83,6 +83,7 @@ class Memory:
             "repo_settings": lambda: {"allow_auto_merge": None},
             "viewer": lambda: "loop",
             "writer": lambda login: login == "loop",
+            "throttle": lambda login=None: None,
             "team_members": lambda team: None,
             "collaborator_permission": lambda login: None,
             "github_repo": lambda url: None,
