@@ -53,7 +53,10 @@ jobs:
           install: false
       - run: mise install
       - run: uv sync --frozen
+      # #2767: it also installs engineering alone at this tag, with the apm mise pins
       - run: uv run python -m tools.capability_pack.cli release-check engineering "$GITHUB_REF_NAME"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
   consumer-sync:
     needs: release-check
     uses: ./.github/workflows/engineering-consumer-sync.yml

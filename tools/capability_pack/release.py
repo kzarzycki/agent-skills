@@ -1,8 +1,8 @@
 """Cut a lockstep release of all capability-pack packages when any package has pending `changelog.d/` entries, and
 check a tree is exactly that cut.
 
-`cut_release` computes one unified version across the repository, bumps every package manifest (and internal sibling
-`ref: ^X.Y.Z` pins) to that version, folds each package's `changelog.d/` entries (or a lockstep no-changes note for
+`cut_release` computes one unified version across the repository, bumps every package manifest to that version and
+pins each internal sibling at the literal tag of the same release (`ref: <sibling>-vX.Y.Z-dev`), folds each package's `changelog.d/` entries (or a lockstep no-changes note for
 untouched packages) into its `CHANGELOG.md`; it writes files only, and committing, pushing, tagging and the PR are
 the caller's (the release workflow, or a person). `verify_release` reruns that fold on a base tree and requires the
 head tree to be identical, which is what lets a release PR skip the verifier: nothing in it is a hand edit (#1861,
@@ -23,8 +23,11 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+import yaml
+
 from tools.capability_pack.qualify import (
     ConfigurationError,
+    QualificationError,
     _next_version,
     _semver,
     released_package_of,
@@ -32,6 +35,10 @@ from tools.capability_pack.qualify import (
 
 MAGNITUDES = ("patch", "minor")
 OWNER_REPO = "kzarzycki/agent-skills"
+# The suffix of the tag every release puts on its commit (release.yml's `tag` job); a stable tag is a later promotion
+# of that same commit, so a sibling pinned at its `-dev` tag pulls the same files on both lines (#2678, #2767).
+DEV_SUFFIX = "-dev"
+INSTALL_TIMEOUT = 900
 LOCKSTEP_NO_CHANGES = "- No changes in this package; bumped in lockstep."
 _HEADING = re.compile(r"^## ", re.MULTILINE)
 _APM_VERSION = re.compile(r"^(version:[ \t]*['\"]?)([^'\"\s#]+)", re.MULTILINE)
@@ -191,14 +198,34 @@ def _set_ref(text: str, package: str, new: str) -> str:
     return pattern.sub(rf"\g<1>^{new}", text)
 
 
+def sibling_tag(sibling: str, version: str) -> str:
+    """The tag a release of `version` puts on `sibling`, which every other package pins it at."""
+    return f"{sibling}-v{version}{DEV_SUFFIX}"
+
+
+def _set_sibling_ref(text: str, sibling: str, version: str) -> str:
+    """Point the `ref:` that follows this sibling's `git:` line at its literal tag of `version`. apm matches no `^`
+    range to a prerelease tag, so a range would leave a package pinned alone uninstallable while only `-dev` tags
+    exist (#2767); every package is released in lockstep on one commit, so an exact pin is the same files. Rewrites a
+    range (the form before #2767) or a literal tag of any release line."""
+    semver = r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
+    pattern = re.compile(
+        rf"(git:[ \t]*{re.escape(OWNER_REPO)}/{re.escape(sibling)}[ \t]*\n[ \t]*(?:-[ \t]+)?ref:[ \t]*)"
+        rf"(?:\^{semver}|{re.escape(sibling)}-v{semver}(?:-dev|-next)?)(?=[ \t]*(?:#|$))",
+        re.MULTILINE,
+    )
+    return pattern.sub(lambda match: match.group(1) + sibling_tag(sibling, version), text)
+
+
 def write_version(package: Path, version: str, sibling_names: Collection[str] = ()) -> None:
     """Set `version` where a release sets it, changing only those lines: both manifests, internal sibling `ref:` pins
-    in `apm.yml`, and the `ref:` pins of the package in its README and consumer fixture."""
+    in `apm.yml` (each the sibling's literal tag of `version`), and the `ref:` ranges of the package in its README and
+    consumer fixture."""
     _current_version(package)
     apm = package / "apm.yml"
     apm_text = _APM_VERSION.sub(rf"\g<1>{version}", apm.read_text(), count=1)
     for sibling in sibling_names:
-        apm_text = _set_ref(apm_text, sibling, version)
+        apm_text = _set_sibling_ref(apm_text, sibling, version)
     apm.write_text(apm_text)
     plugin = package / ".claude-plugin" / "plugin.json"
     if plugin.is_file():
@@ -399,3 +426,40 @@ def release_tags(repository: Path, commit: str = "HEAD") -> list[str]:
         )
     version = distinct[0]
     return [f"{package.name}-v{version}" for package in pkgs]
+
+
+def install_alone(
+    package: str, tag: str, *, apm: str = "apm", timeout: int = INSTALL_TIMEOUT
+) -> None:
+    """Install `package` at `tag`, and nothing else, into a scratch project with `apm` (the one mise pins), as a
+    project that pins only it would; QualificationError when it doesn't install. Its sibling refs resolve on the
+    forge, so the tags must be pushed first (#2767)."""
+    manifest = {
+        "name": "release-check",
+        "version": "0.0.0",
+        "targets": ["claude", "codex"],
+        "dependencies": {"apm": [{"git": f"{OWNER_REPO}/{package}", "ref": tag}], "mcp": []},
+    }
+    with tempfile.TemporaryDirectory(prefix="release-install-") as scratch:
+        project = Path(scratch)
+        (project / "apm.yml").write_text(yaml.safe_dump(manifest, sort_keys=False))
+        try:
+            result = subprocess.run(
+                [apm, "install"],
+                cwd=project,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=timeout,
+            )
+        except FileNotFoundError as error:
+            raise ConfigurationError(f"apm is required: run 'mise install' ({error})") from error
+        except subprocess.TimeoutExpired as error:
+            raise QualificationError(f"{tag}: apm install ran past {timeout} s") from error
+    if result.returncode != 0:
+        output = (result.stdout + result.stderr).strip().splitlines()
+        tail = "\n".join(output[-40:])
+        raise QualificationError(
+            f"{tag} does not install alone (apm install exit {result.returncode}):\n{tail}"
+        )
+    print(f"{tag} installs alone: apm install exit 0")

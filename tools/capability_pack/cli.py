@@ -25,6 +25,7 @@ from tools.capability_pack.release import (
     MAGNITUDES,
     check_changelog_names,
     cut_release,
+    install_alone,
     release_tags,
     verify_release,
 )
@@ -67,6 +68,11 @@ def _parser() -> argparse.ArgumentParser:
     release = subparsers.add_parser("release-check")
     release.add_argument("package", type=Path)
     release.add_argument("tag")
+    release.add_argument(
+        "--no-install",
+        action="store_true",
+        help="check the metadata only: the tag isn't on the forge yet, so apm can't install it alone",
+    )
     smoke = subparsers.add_parser(
         "smoke-run",
         help="on demand, never a release gate: run the private-repository smoke workflow for a commit",
@@ -187,6 +193,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         if args.command == "release-check":
             validate_release_candidate(args.package, args.tag)
+            if not args.no_install:
+                install_alone(args.package.resolve().name, args.tag)
             return 0
         if args.command == "smoke-run":
             commit = args.commit

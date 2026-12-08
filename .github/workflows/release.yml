@@ -211,6 +211,7 @@ jobs:
           echo "tags: $tags"
           echo "tags=$tags" >> "$GITHUB_OUTPUT"
       - name: Tag every released package on the commit, in one push
+        id: push
         if: steps.tags.outputs.tags != ''
         env:
           SHA: ${{ github.sha }}
@@ -224,13 +225,27 @@ jobs:
           for tag in $TAGS; do devs="$devs $tag-dev"; done
           TAGS=${devs# }
           for tag in $TAGS; do git tag -a "$tag" -m "$tag" "$SHA"; done
-          # every manifest the commit changes is tagged on it now, which each check requires
+          # every manifest the commit changes is tagged on it now, which each check requires; the install waits for
+          # the push, since apm resolves each sibling's tag on the forge
           for tag in $TAGS; do
-            uv run python -m tools.capability_pack.cli release-check "${tag%-v*}" "$tag"
+            uv run python -m tools.capability_pack.cli release-check "${tag%-v*}" "$tag" --no-install
           done
           # one push: each tag check starts with every tag of the commit already in place
           git push origin $TAGS
           printf 'tagged %s: %s\n' "$SHA" "$TAGS" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "tags=$TAGS" >> "$GITHUB_OUTPUT"
+      # #2767: each package pinned alone at its new tag installs, with the apm mise pins; a red step here is a release
+      # no project can install on its own
+      - name: Install each tagged package alone
+        if: steps.tags.outputs.tags != ''
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TAGS: ${{ steps.push.outputs.tags }}
+        run: |
+          set -euo pipefail
+          for tag in $TAGS; do
+            uv run python -m tools.capability_pack.cli release-check "${tag%-v*}" "$tag" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
 
   # `stable`: a green nightly that ran the full suite promotes the newest `dev` commit it covered, with no rebuild
   promote:

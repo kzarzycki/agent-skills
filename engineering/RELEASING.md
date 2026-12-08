@@ -51,8 +51,10 @@ as a merge does, with no agent:
    `magnitude`, or the highest manifest version when an update or baseline bump already moved it further), folds
    every package's `changelog.d/` entries in issue order under `## X.Y.Z - <date>` (or adds `- No changes in this
    package; bumped in lockstep.` for untouched packages), deletes the folded entries, and sets `X.Y.Z` in every
-   package's `apm.yml` (including internal sibling `ref: ^X.Y.Z` pins), `.claude-plugin/plugin.json`, and any
-   package `ref: ^X.Y.Z` pins in its README and `tests/consumer/apm.yml`. No entries anywhere ends the run with
+   package's `apm.yml`, `.claude-plugin/plugin.json`, and any package `ref: ^X.Y.Z` pins in its README and
+   `tests/consumer/apm.yml`. Each internal sibling pin in `apm.yml` becomes the literal tag of the same release,
+   `ref: <sibling>-vX.Y.Z-dev`: apm matches no `^` range to a prerelease tag, and lockstep puts every tag of a
+   release, and its later stable promotion, on one commit, so the exact pin installs on both lines (#2767). No entries anywhere ends the run with
    `nothing to release`.
 2. It commits that tree on a `release/<run id>` branch and opens the PR with `loop:queued` and the `land` status,
    so the Mergify queue takes it. The PR's `qualify` runs `cli release-verify`, which reruns the fold on the PR's
@@ -60,9 +62,12 @@ as a merge does, with no agent:
    beyond the fold fails the gate. Since nothing in it is a hand edit, a release PR is risk low and needs no verifier
    (`bot.release` in `docs/agents/gatekeeper.md`).
 3. When the squash commit reaches main, `cli release-tags` emits `<package>-vX.Y.Z` for every released package, the
-   workflow creates every package's `-dev` tag on that commit, runs `release-check <package> <tag>` for each, and
-   pushes them all in one push. `release-check` requires every released package in the repository to share the same
-   manifest version and be tagged on the commit, and refuses any drift or untagged package. Each stable
+   workflow creates every package's `-dev` tag on that commit, runs `release-check <package> <tag> --no-install` for
+   each, and pushes them all in one push. `release-check` requires every released package in the repository to share
+   the same manifest version and be tagged on the commit, and refuses any drift or untagged package. Once the tags are
+   pushed, it runs `release-check <package> <tag>` again for each: without `--no-install` it also installs the tagged
+   package alone in a scratch project with the apm mise pins, and fails the job when one doesn't install, as a project
+   that pins only that package would (#2767). Each stable
    `engineering-v*` tag (not `-dev` or `-next`) starts the tag check, which re-qualifies the release and opens the
    consumer-sync PR. It skips `test` and `test-slow` when a green nightly already ran the tagged commit, since the
    nightly's `mise run check` runs those two (#2264); the release check, the vendor check and the package gate run on
@@ -125,7 +130,8 @@ jobs:
 ```
 
 By hand, on the commit that gets tagged (the squash commit on main), run
-`uv run python -m tools.capability_pack.cli release-check engineering engineering-vX.Y.Z`.
+`uv run python -m tools.capability_pack.cli release-check engineering engineering-vX.Y.Z --no-install`.
 Then tag every package the commit releases and push the tags in one push, so each `release-check` finds the
 others: `git tag -a <package>-vX.Y.Z -m <package>-vX.Y.Z <merge sha>` for each, then
-`git push origin <tag> <tag> ...`.
+`git push origin <tag> <tag> ...`. Then run `release-check <package> <tag>` for each tag without `--no-install`, which
+installs the package alone from the pushed tag.
