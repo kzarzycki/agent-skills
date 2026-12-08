@@ -10874,8 +10874,12 @@ def test_a_failed_state_write_before_the_restart_keeps_the_old_process_until_one
     ready, seen_order = [False], []  # "fail", "ok" per write once the script changed, "exec"
 
     def reloadable(path: Path, seen: dict[str, int], *load: Any) -> bool:
-        ready[0] = real_reload(path, seen, *load)
-        return ready[0]
+        took = real_reload(path, seen, *load)
+        if (
+            path == script
+        ):  # the values file is watched too (#3844): only the script's answer counts here
+            ready[0] = took
+        return took
 
     def write_state(path: Path, state: dict) -> None:
         if ready[0] and "fail" not in seen_order:  # the first write at the restart fails
