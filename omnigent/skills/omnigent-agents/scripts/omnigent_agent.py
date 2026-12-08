@@ -3085,19 +3085,24 @@ LOOP_KEYS = {
 _LOOP_READERS: dict[Any, Any] = {}
 
 
-def loop_reader() -> Any:
-    """The gatekeeper module whose `loop_setting` reads loop.md's `## Loop settings` block, the one parser of it (this
-    script holds none): found as `_load_gatekeeper` finds it, once per run. A `Fail` where this skill is installed
-    without the gatekeeper package or PyYAML, since a block read as no line would apply every default unnoticed."""
+def gatekeeper_module(need: str) -> Any:
+    """The gatekeeper module, found as `_load_gatekeeper` finds it, once per run (keyed by the loader, so a test that
+    replaces it gets its own). A `Fail` naming `need`, what reads it, where this skill is installed without the
+    gatekeeper package or PyYAML."""
     key = _load_gatekeeper
     if key not in _LOOP_READERS:
         _LOOP_READERS[key] = key()
     if _LOOP_READERS[key] is None:
-        raise Fail(
-            f"{LOOP_FILE} has a `## Loop settings` block, which the gatekeeper package's loader reads: install that package (and PyYAML)"
-            " beside this one"
-        )
+        raise Fail(f"{need}: install that package (and PyYAML) beside this one")
     return _LOOP_READERS[key]
+
+
+def loop_reader() -> Any:
+    """The gatekeeper module whose `loop_setting` reads loop.md's `## Loop settings` block, the one parser of it (this
+    script holds none). A `Fail` without it, since a block read as no line would apply every default unnoticed."""
+    return gatekeeper_module(
+        f"{LOOP_FILE} has a `## Loop settings` block, which the gatekeeper package's loader reads"
+    )
 
 
 def loop_setting(text: str, key: str) -> Any:
@@ -4251,13 +4256,13 @@ FAMILY_NODE = (
 )
 
 
-def issue_refs(text: str, repo: str) -> set[int]:
+def issue_refs(text: str, repo: str, allow_bare: bool = True) -> set[int]:
     """The issue and PR numbers ``text`` names in ``repo``: ``#N``, ``repo#N`` or a GitHub URL;
-    another repository's are left out."""
+    another repository's are left out, and a bare ``#N`` too unless ``allow_bare``."""
     return {
         int(m[2] or m[4])
         for m in ISSUE_REF.finditer(text)
-        if not (m[1] or m[3]) or (m[1] or m[3]).lower() == repo.lower()
+        if (m[1] or m[3] or "").lower() == repo.lower() or (allow_bare and not (m[1] or m[3]))
     }
 
 
@@ -5322,6 +5327,26 @@ def codex_pass_on_head(pr: int | None) -> str | None:
 
 
 VALUES_FILE, VALUES_ENV = "cos-values.yml", "COS_VALUES"
+
+
+def values_path() -> Path:
+    """The setup's values file: ``$COS_VALUES``, else ``cos-values.yml`` in the current folder."""
+    named = os.environ.get(VALUES_ENV)
+    return Path(named).expanduser() if named else Path(VALUES_FILE)
+
+
+def values_lines() -> tuple[Path, list[str]]:
+    """``values_path()`` and its lines, none when it is absent; a ``$COS_VALUES`` that names a file that can't be read
+    is refused."""
+    path = values_path()
+    try:
+        return path, path.read_text().splitlines()
+    except OSError as e:
+        if os.environ.get(VALUES_ENV):
+            raise Fail(f"${VALUES_ENV} names {path}, which can't be read: {e.strerror or e}") from e
+        return path, []
+
+
 GEMINI_AGENT = "antigravity-native-ui"
 BYPASS = "bypassPermissions"
 # codex's own flag for approval_policy "never" with the danger-full-access sandbox; CODEX_DEFAULT is the
@@ -8655,20 +8680,6 @@ DIRECT_IDLE_MINUTES = (
 )
 DIRECT_IDLE_SECONDS = DIRECT_IDLE_MINUTES * 60.0
 
-CLOSING_ISSUE_REF = re.compile(
-    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s*"
-    r"(?:(?:([\w.-]+/[\w.-]+|[\w.-]+))?#(\d+)|https?://github\.com/([\w.-]+/[\w.-]+)/issues/(\d+))\b",
-    re.IGNORECASE,
-)
-TITLE_ISSUE_REF = re.compile(r"(?<![\w/.-])(?:([\w.-]+/[\w.-]+|[\w.-]+))?#(\d+)(?!\d)")
-
-
-def _repo_matches(ref_repo: str | None, repo: str, allow_bare: bool = True) -> bool:
-    if not ref_repo:
-        return allow_bare
-    low = ref_repo.lower()
-    return low == repo.lower() or low == repo.split("/", 1)[-1].lower()
-
 
 def issue_labels(row: dict) -> set[str]:
     """Label names on a GitHub issue/PR dict (accepting ``{"name": ...}`` dicts or strings)."""
@@ -8682,18 +8693,9 @@ def issue_labels(row: dict) -> set[str]:
 
 
 def pr_linked_issues(pr: dict, repo: str) -> set[int]:
-    """Issue numbers in ``repo`` linked by open PR ``pr``: closing keywords in its body/title,
-    explicit ``#N`` / ``repo#N`` references in its title, or ``closing_issues`` when supplied."""
-    found: set[int] = set()
-    for text in (str(pr.get("body") or ""), str(pr.get("title") or "")):
-        for m in CLOSING_ISSUE_REF.finditer(text):
-            ref_repo = m.group(1) or m.group(3)
-            num = m.group(2) or m.group(4)
-            if num and _repo_matches(ref_repo, repo):
-                found.add(int(num))
-    for m in TITLE_ISSUE_REF.finditer(str(pr.get("title") or "")):
-        if _repo_matches(m.group(1), repo):
-            found.add(int(m.group(2)))
+    """Issue numbers in ``repo`` an open PR ``pr`` closes or refers to: any ``#n``, ``repo#n`` or issue URL in its title
+    or body (a `Part of #n` builds it as surely as a `Closes #n`), or ``closing_issues`` when supplied."""
+    found = issue_refs(f"{pr.get('title') or ''}\n{pr.get('body') or ''}", repo)
     for item in pr.get("closing_issues") or ():
         if isinstance(item, int):
             found.add(item)
@@ -8734,22 +8736,26 @@ def approved_specs(
     issues: list[dict] | None = None,
     open_prs: list[dict] | None = None,
     active_issues: set[int] | frozenset[int] = frozenset(),
+    builds: Callable[[dict], bool] = lambda row: True,
 ) -> list[tuple[str, str]]:
-    """``(id, line)`` for each open issue of ``repo`` carrying ``APPROVED_SPEC_LABEL`` with no
-    linked open PR and no active lead in the registry, once per issue (#3195). ``memo['told']``
-    keeps the issue numbers already woken while they stay open with the label; an issue that closes
-    or loses the label leaves it. The line names the number only, never the issue's own text."""
+    """``(id, line)`` for each open issue of ``repo`` carrying ``APPROVED_SPEC_LABEL`` that the loop may build
+    (``builds``, given the issue's REST row) with no open PR that closes or names it and no active lead on it, once
+    per issue (#3195, #3824). ``memo['told']`` keeps the issue numbers already raised while they stay open, approved and
+    unworked; an issue that closes, loses the label or goes in progress leaves it, so it is raised again only once its
+    state changes. ``memo['others']`` is the approved issues ``builds`` refused, for the caller's digest line, and ``memo['raises']``
+    counts the repo's raises, for fresh event ids. The line
+    names the number only, never the issue's own text."""
     rows = rest_pages(f"repos/{repo}/issues?state=open") if issues is None else issues
-    open_approved = sorted(
-        row["number"]
+    approved = [
+        row
         for row in rows
         if not row.get("pull_request") and APPROVED_SPEC_LABEL in issue_labels(row)
-    )
-    open_set = set(open_approved)
-    told = {n for n in (memo.get("told") or []) if n in open_set}
-    candidates = [n for n in open_approved if n not in told and n not in active_issues]
-    if not candidates:
-        memo["told"] = sorted(told)
+    ]
+    mine = sorted(row["number"] for row in approved if builds(row))
+    memo["others"] = sorted({row["number"] for row in approved} - set(mine))
+    told = {n for n in (memo.get("told") or []) if n in mine and n not in active_issues}
+    memo["told"] = sorted(told)
+    if not any(n not in active_issues for n in mine):
         return []
     prs = (
         rest_pages(f"repos/{repo}/pulls?state=open&per_page=100") if open_prs is None else open_prs
@@ -8760,14 +8766,18 @@ def approved_specs(
     for row in rows:
         if row.get("pull_request"):
             linked |= pr_linked_issues(row, repo)
+    told -= linked
     events: list[tuple[str, str]] = []
-    for n in candidates:
-        if n in linked:
+    for n in mine:
+        if n in told or n in linked or n in active_issues:
             continue
         told.add(n)
+        # a raise after the issue's state changed (a build stopped, a label put back, a close and reopen) needs an id no
+        # earlier raise settled: the repo's raise count never repeats, and ids from before it carry no count
+        memo["raises"] = raises = int(memo.get("raises") or 0) + 1
         events.append(
             (
-                f"approved-spec:{repo}#{n}",
+                f"approved-spec:{repo}#{n}:{raises}",
                 f"{repo}: issue #{n} has `{APPROVED_SPEC_LABEL}` with no open PR or active lead: dispatch its build",
             )
         )
@@ -10929,14 +10939,7 @@ def orchestration_host() -> str | None:
     """The setup's orchestration host, `hosts.orchestration` in its values file (`$COS_VALUES`, else
     `cos-values.yml` in the current folder): None when absent or unset; a `$COS_VALUES` that names a
     file that can't be read is refused."""
-    named = os.environ.get(VALUES_ENV)
-    path = Path(named).expanduser() if named else Path(VALUES_FILE)
-    try:
-        lines = path.read_text().splitlines()
-    except OSError as e:
-        if named:
-            raise Fail(f"${VALUES_ENV} names {path}, which can't be read: {e.strerror or e}") from e
-        return None
+    _, lines = values_lines()
 
     def scalar(text: str) -> str:
         return text.strip().strip("'\"")
@@ -10990,14 +10993,7 @@ def direct_idle_setting() -> float | None:
     file: `$COS_VALUES`, else `cos-values.yml` in the current folder): None when absent or unset;
     a `$COS_VALUES` that names a file that can't be read is refused, as `verifier_setting` does
     (#3195)."""
-    named = os.environ.get(VALUES_ENV)
-    path = Path(named).expanduser() if named else Path(VALUES_FILE)
-    try:
-        lines = path.read_text().splitlines()
-    except OSError as e:
-        if named:
-            raise Fail(f"${VALUES_ENV} names {path}, which can't be read: {e.strerror or e}") from e
-        return None
+    path, lines = values_lines()
     for raw in lines:
         if not raw.strip() or raw.lstrip().startswith("#") or raw.startswith((" ", "\t")):
             continue
@@ -11026,14 +11022,7 @@ def queue_duty_setting() -> tuple[str, ...] | None:
     `cos-values.yml` in the current folder), as a `[a/b, c/d]` list or a `- a/b` list: None when
     the key is absent, so every watched repo has duty as before; `[]` is set and names none. A
     `$COS_VALUES` that names a file that can't be read is refused, as `verifier_setting` does (#3180)."""
-    named = os.environ.get(VALUES_ENV)
-    path = Path(named).expanduser() if named else Path(VALUES_FILE)
-    try:
-        lines = path.read_text().splitlines()
-    except OSError as e:
-        if named:
-            raise Fail(f"${VALUES_ENV} names {path}, which can't be read: {e.strerror or e}") from e
-        return None
+    path, lines = values_lines()
 
     def clean(raw: str) -> str:
         return raw.split(" #")[0].strip()
@@ -12474,14 +12463,7 @@ def verifier_values(read: Callable[[str], str | None]) -> tuple[str, str, str] |
 def values_scalar(key: str) -> str | None:
     """A top-level scalar of the setup's values file (``$COS_VALUES``, else ``cos-values.yml`` here): None when
     the file or key is absent or empty; a ``$COS_VALUES`` that can't be read is refused."""
-    named = os.environ.get(VALUES_ENV)
-    path = Path(named).expanduser() if named else Path(VALUES_FILE)
-    try:
-        lines = path.read_text().splitlines()
-    except OSError as e:
-        if named:
-            raise Fail(f"${VALUES_ENV} names {path}, which can't be read: {e.strerror or e}") from e
-        return None
+    _, lines = values_lines()
     for raw in lines:
         if raw.startswith((" ", "\t", "#")):
             continue
@@ -12901,12 +12883,31 @@ def status_line(lead: dict, turn: bool = True) -> str:
     return line if len(line) < 200 else line[:198] + "…"
 
 
-def reloadable(script: Path, seen: dict[str, int]) -> bool:
+def compiles(script: Path) -> None:
+    compile(script.read_bytes(), str(script), "exec")
+
+
+def supervise_settings(
+    direct_idle_minutes: float | None = None, queue_duty: list[str] | None = None
+) -> tuple[float, tuple[str, ...] | None]:
+    """The supervisor's start-time settings, as ``supervise`` reads them: each flag given, else its setting in the
+    values file. A setting the start would refuse is a ``Fail``, so a changed values file is checked with the
+    flags the running supervisor was started with (#3844)."""
+    direct_idle = direct_idle_minutes if direct_idle_minutes is not None else direct_idle_setting()
+    if direct_idle is None:
+        direct_idle = DIRECT_IDLE_MINUTES
+    if direct_idle < 0:
+        raise Fail("--direct-idle-minutes must be non-negative")
+    return direct_idle, tuple(queue_duty) if queue_duty is not None else queue_duty_setting()
+
+
+def reloadable(script: Path, seen: dict[str, int], load: Callable[[Path], None] = compiles) -> bool:
     """Whether ``script`` was replaced on disk and is ready to run: changed since ``seen["ran"]``
     (the version this process runs), unchanged for one look (``seen["last"]``), so a file still
-    being written is not taken, and it compiles. One that does not compile is logged once and
-    becomes the version run, so the running copy carries on until the file changes again. A file
-    missing for a moment (an install replacing it) is no change."""
+    being written is not taken, and it loads (``load``: by default, it compiles; for the values file, the start-time
+    settings read, #3844). One that does not load is logged once, marked ``refused`` and becomes the version run, so
+    the running copy carries on until the file changes again. A file missing for a moment (an install replacing it)
+    is no change."""
     try:
         now = script.stat().st_mtime_ns
     except OSError:
@@ -12917,9 +12918,9 @@ def reloadable(script: Path, seen: dict[str, int]) -> bool:
     if now == seen["ran"]:
         return False
     try:
-        compile(script.read_bytes(), str(script), "exec")
-    except (OSError, SyntaxError, ValueError) as e:
-        seen["ran"] = now
+        load(script)
+    except (OSError, SyntaxError, ValueError, Fail) as e:
+        seen["ran"], seen["refused"] = now, 1
         print(
             f"{script} changed but does not load ({reason(e)}); keeping the running one",
             file=sys.stderr,
@@ -12984,11 +12985,14 @@ def supervise_registry(
     direct_idle_after: float = DIRECT_IDLE_SECONDS,
     queue_duty: tuple[str, ...] | None = None,
     host_wait_probe: Callable[[Omnigent, str, dict, str], str] | None = None,
+    settings: Callable[[], object] = supervise_settings,
 ) -> NoReturn:
     """Run until stopped, checking each session ``registry`` lists as ``supervise`` does, re-read
     each poll. When ``script``, this file, is replaced on disk (``reloadable``: a skills sync
-    installed a new one), it re-executes itself in place with the same arguments at the top of a
-    poll with nothing waiting to be posted, its state written first, so nobody restarts it; while
+    installed a new one), or the values file changes (``values_path``, so a setting takes effect, #3844), it
+    re-executes itself in place with the same arguments at the top of a poll with nothing waiting to be posted and
+    every watched file loading as the new process would read it (``settings``: the start-time settings, with the
+    flags it was started with), so one ready file never restarts it into a refused or half-written other, its state written first, so nobody restarts it; while
     something waits, it logs once that the restart waits and for what. Every line goes to stdout with the local time and, with ``notify``, into that
     session as ``Supervisor: <line>``. A line marked ``follow`` is a lead followed, not owed a
     report: ``follow`` says when it is news, and only ``archived`` drops its line. Lines wait in order until posted, and each poll posts them
@@ -13078,11 +13082,23 @@ def supervise_registry(
     # an end written after the last poll of the run before is news, though it predates this run's start
     cutoff = min(started, float(state.get("written_at") or started))
     script = script or Path(os.path.realpath(__file__))
-    try:
-        ran = script.stat().st_mtime_ns
-    except OSError:
-        ran = 0
-    seen = {"ran": ran, "last": ran}
+    values = values_path().absolute()
+
+    def mtime(path: Path) -> int:
+        try:
+            return path.stat().st_mtime_ns
+        except OSError:
+            return 0  # absent at the start: its creation is a change
+
+    # the script and the values file, each with the version this process runs (``reloadable``)
+    watched = {
+        p: (load, {"ran": mtime(p), "last": mtime(p)})
+        for p, load in ((script, compiles), (values, lambda _: settings()))
+    }
+
+    def starts_from(path: Path, seen: dict[str, int], ready: list[Path]) -> bool:
+        """Whether the next process would start from ``path`` as it is: ready, or the version run and not refused."""
+        return path in ready or (mtime(path) == seen["ran"] and not seen.get("refused"))
 
     def stamp(line: str) -> str:
         return f"{time.strftime('%Y-%m-%d %H:%M:%S')} {line}"
@@ -14313,13 +14329,23 @@ def supervise_registry(
                 etags_save(etags_path)
             if open_issues is not None:
                 try:
+                    memo = state.setdefault("approved_specs", {}).setdefault(repo, {})
                     for eid, line in approved_specs(
                         repo,
-                        state.setdefault("approved_specs", {}).setdefault(repo, {}),
+                        memo,
                         issues=open_issues,
                         active_issues=active_lead_issues(repo),
+                        builds=loop_builds(),
                     ):
                         say(line, sid, eid, "approved-spec")
+                    others = memo.get("others") or []
+                    log(  # one line while the set holds: a teammate's spec is theirs, never dispatched (#3824)
+                        ("approved-spec-others", repo),
+                        f"{repo}: {len(others)} approved:spec issue(s) skipped, assigned to or opened by"
+                        f" another account: {', '.join(f'#{n}' for n in others)}"
+                        if others
+                        else None,
+                    )
                 except RateLimited as e:
                     limited[0] = time.monotonic() + e.jittered()
                     swept.pop(repo, None)
@@ -14337,9 +14363,32 @@ def supervise_registry(
                     etags_save(etags_path)
             queue_round(repo, sid)
 
+    def loop_builds() -> Callable[[dict], bool]:
+        """Whether the loop may build an issue, given its REST row: `check build`'s own rule (gatekeeper's ``others``:
+        assigned to no one but the account running the loop), and, when unassigned, opened by that account, since an
+        unassigned spec a teammate opened is theirs too (#3824). A `Fail` without the gatekeeper or the account, so no
+        issue is raised for want of the rule."""
+        gk = gatekeeper_module(
+            "the approved:spec watch reads `check build`'s assignee rule from the gatekeeper package"
+        )
+        login = gk.viewer()
+        if not login:
+            raise Fail(
+                "the approved:spec watch can't tell which account runs the loop: `gh api user` names none"
+            )
+
+        def builds(row: dict) -> bool:
+            held = [a for a in row.get("assignees") or () if isinstance(a, dict)]
+            if gk.others({"number": row["number"], "assignees": {"nodes": held}}):
+                return False
+            return bool(held) or (row.get("user") or {}).get("login") == login
+
+        return builds
+
     def active_lead_issues(repo: str) -> set[int]:
         """Issue numbers in ``repo`` that an active (non-direct, non-archived) lead in the
-        registry is already working on (from its title, refs, wait, or ``omni.issue`` label)."""
+        registry is already working on (from its title, refs, wait, ``omni.issue`` label, or the
+        brief and report files the registry names for it, #3824)."""
         found: set[int] = set()
         for lead_sid, owes in owed.items():
             if owes[5]:  # direct design thread is not a build lead
@@ -14356,10 +14405,13 @@ def supervise_registry(
                 *(str(r) for r in (lead.get("refs") or ())),
                 str((info.get("labels") or {}).get("omni.issue") or ""),
             ]
+            for path in (owes[0], *owes[1]):
+                with contextlib.suppress(
+                    OSError, UnicodeDecodeError
+                ):  # on another host, or not written yet
+                    texts.append(Path(path).read_text())
             for text in texts:
-                for m in TITLE_ISSUE_REF.finditer(text):
-                    if _repo_matches(m.group(1), repo, allow_bare=allow_bare):
-                        found.add(int(m.group(2)))
+                found |= issue_refs(text, repo, allow_bare=allow_bare)
         return found
 
     def queue_round(repo: str, sid: str) -> None:
@@ -16017,21 +16069,23 @@ def supervise_registry(
         overdue_offline.clear()
         flush()
         waits = [w for w, n in (("lines to post", outbox), ("events to settle", retry)) if n]
-        try:
-            changed = bool(waits) and script.stat().st_mtime_ns != seen["ran"]
-        except OSError:
-            changed = False
+        changed = [
+            p for p, (_, seen) in watched.items() if waits and mtime(p) not in (0, seen["ran"])
+        ]
         log(
             "reload",
-            f"{script} changed; the restart waits for its {' and '.join(waits)}"
+            f"{changed[0]} changed; the restart waits for its {' and '.join(waits)}"
             if changed
             else None,
         )
-        if not waits and reloadable(script, seen):
+        ready = (
+            [] if waits else [p for p, (load, seen) in watched.items() if reloadable(p, seen, load)]
+        )
+        if ready and all(starts_from(p, seen, ready) for p, (_, seen) in watched.items()):
             try:
                 if console:
                     save()  # an unsaved state would be lost: keep running, try next poll
-                print(stamp(f"restarting: {script} changed"), flush=True)
+                print(stamp(f"restarting: {ready[0]} changed"), flush=True)
                 os.execv(sys.executable, [sys.executable, str(script), *sys.argv[1:]])
             except Fail:
                 pass
@@ -17639,18 +17693,8 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     arm(args.registry, s, r)
                 # the registry holds them now: a restart that armed them again would repost a dropped one
                 sys.argv = [a for a in sys.argv if a not in args.owed]
-                direct_idle = (
-                    args.direct_idle_minutes
-                    if args.direct_idle_minutes is not None
-                    else direct_idle_setting()
-                )
-                if direct_idle is None:
-                    direct_idle = DIRECT_IDLE_MINUTES
-                if direct_idle < 0:
-                    raise Fail("--direct-idle-minutes must be non-negative")
-                queue_duty = (
-                    tuple(args.queue_duty) if args.queue_duty is not None else queue_duty_setting()
-                )
+                settings = lambda: supervise_settings(args.direct_idle_minutes, args.queue_duty)
+                direct_idle, queue_duty = settings()
                 supervise_registry(
                     og,
                     args.registry,
@@ -17664,6 +17708,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     stall_repos=tuple(args.stall_repo),
                     direct_idle_after=direct_idle * 60,
                     queue_duty=queue_duty,
+                    settings=settings,
                 )
             supervise(og, owed, args.silent_seconds, args.timeout)  # it prints each line
             return 0

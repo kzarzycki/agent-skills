@@ -40,12 +40,8 @@ CODEX = TargetAdapter("codex", Path(".agents/skills"))
 
 
 def file_manifest(root: Path) -> dict[str, str]:
-    """Leaves out the `__pycache__` marker files (#428) too: apm 0.35+ deploys none into a loose skill."""
-    return {
-        path: digest
-        for path, digest in _file_manifest(root).items()
-        if Path(path).name != "__pycache__"
-    }
+    """Every file under root by its sha256, bytecode left out; a skill's `scripts/.gitignore` deploys with it (#3786)."""
+    return _file_manifest(root)
 
 
 @dataclass(frozen=True)

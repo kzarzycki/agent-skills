@@ -5,6 +5,38 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.14 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.13 - 2026-12-08
+
+- `land --wait` runs its next round at the poll that sees every watched head's required checks turn green, instead of after the 5–9 minute nap, and at the first poll when they turned green while the round ran; a line it says again between rounds is stamped `[as read at HH:MM:SSZ]`, so a repeat no longer reads as a fresh read (#3839).
+
+## 0.37.12 - 2026-12-08
+
+- `check build` installs the git hooks a checkout lacks (or warns naming the install command), and `check-fast` now covers the changelog and whitespace checks of `lint-changed`.
+
+## 0.37.11 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.10 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.9 - 2026-12-08
+
+- Each skill's `scripts/` ships a `.gitignore` holding `__pycache__/` in place of the `__pycache__` marker file, which apm 0.39 no longer deploys into a skill: the bytecode a script run or an import writes into an installed skill stays out of the consumer's `git status`, and apm leaves it out of the lock (#428). `gatekeeper.py` sets `sys.dont_write_bytecode` before it loads its sibling modules, so a gatekeeper run writes bytecode for none of them (#3786).
+
+## 0.37.8 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.7 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.6 - 2026-12-08
 
 - No changes in this package; bumped in lockstep.

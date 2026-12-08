@@ -5,7 +5,13 @@ uv = "0.11.8"
 "github:microsoft/apm" = "0.39.2"
 "github:carvel-dev/vendir" = "0.46.0"
 
+[env]
+# APM hash-tracks every file it deploys, so a fix there is drift that `mise run agent-sync` refuses
+# over: the fixing lint: tasks skip these trees. The secret scanners still read them.
+APM_MANAGED = '^(\.agents|\.claude|\.codex)/'
+
 [tasks.agent-sync]
+alias = "agent:sync"
 description = "Converge project-owned coding agent configuration."
 usage = '''
 flag "--refresh" help="Resolve available dependency releases before convergence"
@@ -145,9 +151,12 @@ run = """apm compile --target codex >/dev/null
 git diff --exit-code -- AGENTS.md || { echo 'error: AGENTS.md differs from what apm compiles from .apm/instructions: edit the source, then run `apm compile --target codex`' >&2; exit 1; }"""
 
 [tasks.check-fast]
-description = "The PR head's check (`qualify`): vendor check, the whole-repo lint (the `lint` task; a PR push's own lint-only run is `lint-changed`) and the Mergify config drift check (the pack template rendered with gatekeeper.md's `land` and `timeouts`), no tests. The tests run once per tree, on the batch (test-batch)."
+description = "The PR head's check (`qualify`): vendor check, the whole-repo lint (the `lint` task), the changelog.d entry-name check and the changed-file whitespace check (so a strict superset of `lint-changed`, a PR push's own lint-only run: a record of this command proves the lint, #2422) and the Mergify config drift check (the pack template rendered with gatekeeper.md's `land` and `timeouts`), no tests. The tests run once per tree, on the batch (test-batch)."
 run = """mise run vendor-engineering-check
 mise run lint
+uv run python -m tools.capability_pack.cli changelog-check
+base="${GATE_BASE:-origin/main}"
+if git rev-parse --verify --quiet "$base" >/dev/null; then git diff --check "$base"...HEAD; else echo "check-fast: $base does not resolve, so the changed-file whitespace check is skipped" >&2; fi
 uv run python -m tools.script_docstring_size
 uv run gatekeeper/skills/gatekeeper/scripts/approvals.py queue-config | cmp - .mergify.yml || { echo 'error: .mergify.yml drifted from `approvals.py queue-config`, the pack template rendered with gatekeeper.md'"'"'s land block: write its output to .mergify.yml' >&2; exit 1; }"""
 
@@ -178,3 +187,184 @@ run = [
   "mise run test",
   "mise run test-slow",
 ]
+
+# --- Template-managed tasks (from kzarzycki/project-templates) ---
+
+[tasks."check:lint"]
+alias = "fmt"
+description = "Runs every lint: task on the whole repo; no pre-commit."
+run = "mise run --skip-tools --jobs 1 --continue-on-error 'lint:*'"
+
+[tasks."check:secrets"]
+description = "Scans every commit on the branch since its base with gitleaks (the pre-commit hook sees only staged changes)."
+tools = { gitleaks = "8.30.1" }
+run = '''
+ref="${BASE_REF:-main}"
+if [ "$(( $(printf %s "$ref" | wc -c) ))" -eq 40 ] && [ -z "$(printf %s "$ref" | tr -d 0-9a-f)" ]; then base="$ref"; else base="origin/$ref"; fi
+if git rev-parse -q --verify "$base^{commit}" >/dev/null; then range="$base..HEAD"; else range=HEAD; fi
+gitleaks git --log-opts="$range" --redact --no-banner
+'''
+
+[tasks."lint:eof"]
+description = "Ends each text file with exactly one newline; fixes in place."
+tools = { "pipx:pre-commit-hooks" = "6.0.0" }
+run = 'scripts/files-or-repo --text --skip "${APM_MANAGED:-}" end-of-file-fixer --'
+
+[tasks."lint:whitespace"]
+description = "Strips trailing whitespace; fixes in place."
+tools = { "pipx:pre-commit-hooks" = "6.0.0" }
+run = 'scripts/files-or-repo --text --skip "${APM_MANAGED:-}" trailing-whitespace-fixer --'
+
+[tasks."lint:yaml"]
+description = "Fails on a YAML file that doesn't parse."
+tools = { "pipx:pre-commit-hooks" = "6.0.0" }
+run = 'scripts/files-or-repo --only "\.ya?ml$" check-yaml --'
+
+[tasks."lint:toml"]
+description = "Fails on a TOML file that doesn't parse."
+tools = { "pipx:pre-commit-hooks" = "6.0.0" }
+run = 'scripts/files-or-repo --only "\.toml$" check-toml --'
+
+[tasks."lint:json"]
+description = "Fails on a JSON file that doesn't parse."
+tools = { "pipx:pre-commit-hooks" = "6.0.0" }
+run = 'scripts/files-or-repo --only "\.json$" --skip "${LINT_JSON_SKIP:-}" check-json --'
+
+[tasks."lint:merge-conflict"]
+description = "Fails on a leftover conflict marker."
+tools = { "pipx:pre-commit-hooks" = "6.0.0" }
+run = 'scripts/files-or-repo --text check-merge-conflict --assume-in-merge --'
+
+[tasks."lint:large-files"]
+description = "Fails on a file over the size limit (1 MiB)."
+tools = { "pipx:pre-commit-hooks" = "6.0.0" }
+run = 'scripts/files-or-repo check-added-large-files --maxkb=1024 --enforce-all --'
+
+[tasks."lint:env"]
+description = "Fails when .env is tracked."
+run = '''
+untracked() { if git ls-files --error-unmatch .env >/dev/null 2>&1; then echo "lint:env: .env is tracked; untrack it with git rm --cached .env (.gitignore lists it)" >&2; return 1; fi; }
+untracked
+'''
+
+[tasks."lint:gitleaks"]
+description = "Scans the given files (or the whole tree) for secrets."
+tools = { gitleaks = "8.30.1" }
+run = '''
+scan() {
+  config="$PWD/.gitleaks.toml"
+  tree="$(mktemp -d)"
+  trap 'rm -rf "$tree"' EXIT
+  if [ $# -gt 0 ]; then printf '%s\0' "$@"; else git ls-files -z; fi | tar --null -T - -cf - 2>/dev/null | tar -xf - -C "$tree"
+  cd "$tree"
+  if [ -f "$config" ]; then gitleaks dir . --redact --no-banner --config "$config"; else gitleaks dir . --redact --no-banner; fi
+}
+scan
+'''
+
+[tasks."lint:detect-secrets"]
+description = "Fails on a secret not in the baseline."
+tools = { "pipx:detect-secrets" = "1.5.0" }
+run = 'scripts/files-or-repo --text --skip "^(apm\.lock\.yaml|\.copier-answers\.yml)$" detect-secrets-hook --'
+
+[tasks."lint:commit-msg"]
+description = "Fails on a commit message that isn't a Conventional Commit; given none, checks the branch's commits since base."
+tools = { "pipx:conventional-pre-commit" = "4.4.0" }
+run = '''
+ref="${BASE_REF:-main}"
+if [ "$(( $(printf %s "$ref" | wc -c) ))" -eq 40 ] && [ -z "$(printf %s "$ref" | tr -d 0-9a-f)" ]; then base="$ref"; else base="origin/$ref"; fi
+messages() {
+  if [ $# -gt 0 ]; then conventional-pre-commit "$@"; return; fi
+  if git rev-parse -q --verify "$base^{commit}" >/dev/null; then shas="$(git rev-list --no-merges "$base..HEAD")"; else shas="$(git rev-list --no-merges -1 HEAD)"; fi
+  message="$(mktemp)"
+  fail=0
+  for sha in $shas; do
+    git log -1 --format=%B "$sha" >"$message"
+    conventional-pre-commit "$message" >/dev/null || { echo "lint:commit-msg: $(git log -1 --format='%h %s' "$sha") is not a Conventional Commit (type: summary)" >&2; fail=1; }
+  done
+  rm -f "$message"
+  return "$fail"
+}
+messages
+'''
+
+[tasks."lint:actionlint"]
+description = "Checks the GitHub workflows."
+tools = { actionlint = "1.7.12" }
+run = 'scripts/files-or-repo --only "^\.github/workflows/[^/]+\.ya?ml$" actionlint --'
+
+[tasks."lint:zizmor"]
+description = "Checks the workflows for security mistakes."
+tools = { zizmor = "1.27.0" }
+run = 'scripts/files-or-repo --only "^\.github/(workflows/[^/]+|dependabot)\.ya?ml$" zizmor --'
+
+[tasks."lint:ghalint"]
+description = "Checks the workflows against ghalint's policies, among them a timeout-minutes on every job."
+tools = { "github:suzuki-shunsuke/ghalint" = "1.6.0" }
+run = 'scripts/files-or-repo --only "^\.github/workflows/[^/]+\.ya?ml$" ghalint run --'
+
+[tasks."lint:symlinks"]
+description = "Fails on a broken or absolute symlink."
+run = "scripts/check-symlinks.sh"
+
+[tasks."lint:ruff"]
+description = "Lints Python with ruff; fixes what it can in place."
+run = 'scripts/files-or-repo --only "\.pyi?$" --skip "${APM_MANAGED:-}" uv run ruff check --fix --exit-non-zero-on-fix --'
+
+[tasks."lint:ruff-format"]
+description = "Formats Python with ruff; fixes in place."
+run = 'scripts/files-or-repo --only "\.pyi?$" --skip "${APM_MANAGED:-}" uv run ruff format --exit-non-zero-on-format --'
+
+[tasks."test:changed"]
+description = "Runs the narrowed affected tests for pre-push."
+run = "mise run check-affected"
+
+[tasks."setup:dev"]
+alias = "bootstrap"
+description = "Installs the dependencies and the git hooks on a fresh checkout."
+tools = { pre-commit = "4.6.0", "pipx:copier" = "9.17.0" }
+run = "uv sync && pre-commit install --allow-missing-config --install-hooks"
+
+[tasks."deps:renovate"]
+description = "Runs Renovate (renovate.json) on this repo with your gh login: opens or updates its dependency PRs. `-- --branch <name>` instead dry-runs that branch with this checkout's renovate.json and opens nothing. Needs gh logged in with the repo and workflow scopes."
+run = """
+command -v gh >/dev/null || { echo "error: gh is required; install the GitHub CLI and run 'gh auth login'" >&2; exit 127; }
+token="$(gh auth token 2>/dev/null)" || { echo "deps:renovate: gh is not logged in; run 'gh auth login'" >&2; exit 1; }
+scopes="$(gh api -i user 2>/dev/null | tr -d '\\r' | sed -n 's/^[Xx]-[Oo][Aa]uth-[Ss]copes: //p')"
+if [ -n "$scopes" ]; then
+  for scope in repo workflow; do
+    case ", $scopes," in *", $scope,"*) ;; *) echo "deps:renovate: the gh token lacks the $scope scope; run 'gh auth refresh -s repo,workflow'" >&2; exit 1 ;; esac
+  done
+fi
+base="${XDG_CACHE_HOME:-$HOME/.cache}/renovate"
+export RENOVATE_TOKEN="$token" RENOVATE_PLATFORM=github RENOVATE_ONBOARDING=false RENOVATE_REQUIRE_CONFIG=required \\
+  RENOVATE_REPOSITORIES="$(gh repo view --json nameWithOwner --jq .nameWithOwner)" \\
+  RENOVATE_ALLOW_SCRIPTS=true RENOVATE_ALLOWED_COMMANDS='["^mise run agent:sync -- --refresh$"]' \\
+  RENOVATE_BINARY_SOURCE=global RENOVATE_BASE_DIR="$base" \\
+  RENOVATE_GIT_AUTHOR="$(git config user.name) <$(git config user.email)>" \\
+  MISE_TRUSTED_CONFIG_PATHS="$base${MISE_TRUSTED_CONFIG_PATHS:+:$MISE_TRUSTED_CONFIG_PATHS}"
+run_renovate() {
+  if [ "${1:-}" = --branch ]; then
+    [ -n "${2:-}" ] || { echo "deps:renovate: --branch needs a branch name" >&2; exit 2; }
+    mise exec node@24.21.0 -- npx --yes --package renovate@44.145.1 -- renovate-config-validator renovate.json || exit
+    export RENOVATE_CONFIG_FILE="$PWD/renovate.json" RENOVATE_BASE_BRANCH_PATTERNS="[\\"$2\\"]" \\
+      RENOVATE_REQUIRE_CONFIG=ignored RENOVATE_DRY_RUN=full
+    shift 2
+  fi
+  exec mise exec node@24.21.0 -- npx --yes renovate@44.145.1 "$@"
+}
+run_renovate "$@"
+"""
+
+[tasks."deps:renovate-weekly"]
+description = "The weekly workflow's step: runs deps:renovate with the RENOVATE_TOKEN secret, or says it is unset and ends green."
+run = """
+if [ -z "${RENOVATE_TOKEN:-}" ]; then
+  echo "::notice title=Renovate skipped::The RENOVATE_TOKEN secret is not set, so no dependency PRs are opened. Add a token with contents and pull-requests write as a repo or org secret named RENOVATE_TOKEN; see https://github.com/kzarzycki/project-templates#weekly-run-in-github-actions-agent-layer"
+  exit 0
+fi
+export GH_TOKEN="$RENOVATE_TOKEN"
+git config --global user.name renovate
+git config --global user.email renovate@users.noreply.github.com
+mise run deps:renovate
+"""

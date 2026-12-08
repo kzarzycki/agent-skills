@@ -28,7 +28,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from heavy_run_guard import LOOP_FILE, SHELL_DEPTH, repo_root, segments, shell_string, strip_leading
-from push_merge_guard import base_ref
+from push_merge_guard import base_ref, clear_git_env, pushed_refs
 
 HOLD = "loop:hold"
 # the words that tie a PR or a commit to the issue it builds: the closing keywords and the loop's `Implements #n` (lead.md)
@@ -130,6 +130,24 @@ def pre_push(remote_url: str, lines: list[str]) -> str:
     return ""
 
 
+def git_pre_push(text: str, cwd: Path) -> str:
+    """The refusal line for git's ``pre-push`` hook (``--git-pre-push``) when a pushed branch is held, by the same
+    ``branch_held`` check as the PreToolUse mode; the repo is the checkout's ``origin``. "" when allowed."""
+    root = repo_root(cwd)
+    if root is None or not (root / LOOP_FILE).is_file():
+        return ""
+    repo = repo_of(cwd)
+    if not repo:
+        return ""
+    for local_ref, _oid, remote_ref in pushed_refs(text, cwd):
+        branch = (remote_ref if remote_ref.startswith("refs/heads/") else local_ref).removeprefix(
+            "refs/heads/"
+        )
+        if branch and branch != "HEAD" and (line := branch_held(cwd, repo, branch)):
+            return line
+    return ""
+
+
 def pushing(rest: list[str]) -> tuple[bool, Path | None]:
     if not rest or Path(rest[0]).name != "git":
         return False, None
@@ -225,6 +243,15 @@ def verdict(payload: dict) -> tuple[int, str]:
 
 
 def main() -> int:
+    if "--git-pre-push" in sys.argv[1:]:
+        try:
+            clear_git_env()
+            line = git_pre_push(sys.stdin.read(), Path.cwd())
+        except Exception:  # noqa: BLE001  (a parse or network bug must never block a push)
+            return 0
+        if line:
+            print(line, file=sys.stderr)
+        return 1 if line else 0
     if sys.argv[1:2] == [
         "--pre-push"
     ]:  # git's hook: `hold_guard.py --pre-push <remote> <url>`, the refs on stdin
