@@ -5,6 +5,14 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.6 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.5 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.4 - 2026-12-08
 
 - The loop line makes reading `CLAUDE.local.md` and `AGENTS.local.md` a step, so the `Engineering loop: off` opt-out works in Codex and agy too, not only in Claude Code (#3791).

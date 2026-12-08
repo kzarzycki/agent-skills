@@ -134,8 +134,10 @@ takes a Claude mode (codex-native hands launch args to the `codex` CLI, whose te
 `--dangerously-bypass-approvals-and-sandbox` (approval policy `never`, full-access sandbox), since a prompt
 nobody answers blocks an unattended session; `--permission-mode default` keeps Codex's own stance.
 A claude-cloud child takes `auto` or `bypassPermissions`, sent as the session create's
-`permission_mode` (the server answers the VM's tool requests itself under bypass), from the flag only:
-with none, `start` sends no mode and the host's agent default applies. A mode from the variable alone
+`permission_mode` (the server answers the VM's tool requests itself under bypass), from the flag, else from
+its starter's mode as the starter's record names it (named on stderr): `bypassPermissions` stays, any other
+named mode gives `auto`, since in the cloud `auto` still prompts and a child never gets more than its starter.
+With neither, `start` sends no mode and the host's agent default applies. A mode from the variable alone
 is not applied to it, and `start` says so on stderr. `start` refuses a flag naming any other mode for it.
 Omnigent hands bypass on only from a session that runs in it itself and answers any other creator's
 bypass request with HTTP 400, which `start` reports as the create's failure. Either way `start` prints the mode
@@ -920,6 +922,7 @@ offline while idle raises nothing.
 | `archived-parent-child-done`: a non-archived child finishes (`DONE`, `failed`, or idle turn end) while its parent lead is already `archived` (#3697) | rule | act, to the manager, once per child end with `relay --unarchive <parent>` guidance instead of silently dropping the completion; `finish_delivered` and `sweep` also keep sessions with running children or active `STILL WORKING` leads unless explicitly force-reaped by name (`reap --force <id>`) |
 | `wedged-turn`: a followed session with non-empty `pending_inputs` and zero agent progress for >= 15 m (confirmed by `running` status, pending input age, or continuous observation) (#3697) | rule | act, to the manager, once per wedged stretch with `reap --force <id>` handoff guidance |
 | `retry-storm`: >= 3 finished `claude-cloud-run` sessions with < 10 tool calls within 30 m for the same PR or branch (#3697) | rule | act, to the manager, once per 30 m window per PR/branch |
+| `start-failure`: two or more sessions on one host whose `last_task_error` is a terminal start failure (`native_terminal_start_failed`, `native_terminal_ensure_failed`) within 15 m, read from the session listing (#3805) | rule | act, to the manager, once per outage, naming the host, the sessions and the newest error line; a new burst after 15 m without one alarms again |
 | `context-bloat`: an idle non-direct, non-coordinator followed lead crosses 100 assistant turns or 40M cache-read tokens (#3697) | rule | act, to the manager, once per lead recommending rotation to a fresh session between PRs |
 | a PR or session a lead's wait names settled, or a session it started reached a final state | rule | tell that lead within a minute, read from GitHub and the session; a set tells on its first failure or its last end |
 | `stalled`: a PR `check stalled` lists, once per head | rule | act: the chief of staff lands it (`land N --only`) or flags it |

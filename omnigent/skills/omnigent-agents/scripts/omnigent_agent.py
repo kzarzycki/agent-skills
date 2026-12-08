@@ -1454,6 +1454,10 @@ WEDGED_TOOL_CEILING_SECONDS = (
 RETRY_STORM_WINDOW_SECONDS = 1800.0  # 30m window for short claude-cloud-run retries
 RETRY_STORM_MIN_COUNT = 3
 RETRY_STORM_MAX_CALLS = 10
+# Omnigent's ``last_task_error`` codes for a session whose terminal never started (#3805)
+START_FAILURE_CODES = frozenset({"native_terminal_start_failed", "native_terminal_ensure_failed"})
+START_FAILURE_WINDOW_SECONDS = 900.0  # failures this close together, on one host, are one outage
+START_FAILURE_MIN_SESSIONS = 2  # one failed session is that session's problem, two are the host's
 CONTEXT_BLOAT_TURNS = 100
 CONTEXT_BLOAT_CACHE_READ = 40_000_000
 CONTEXT_BLOAT_POLL_SECONDS = 900.0  # 15m cache for slow /v1/usage/telemetry lookups
@@ -3657,16 +3661,22 @@ def own_id() -> str:
     )
 
 
-def starter_mode(og: Omnigent) -> tuple[str, str]:
-    """The ``--permission-mode`` the session this runs in was launched with, and its id: the
-    fallback of a Claude child's start. ``("", "")`` outside Omnigent, for a starter that is not a
-    Claude session, or one launched with no mode."""
+def starter_mode(og: Omnigent, cloud: bool = False) -> tuple[str, str]:
+    """The ``--permission-mode`` the session this runs in was launched with, and where it came
+    from: the fallback of a Claude child's start. ``("", "")`` outside Omnigent, for a starter that
+    is not a Claude session, or one launched with no mode. With ``cloud`` it is a cloud child's
+    fallback: any starter's granted mode, mapped to what a cloud create takes, bypass to bypass and
+    any other named mode to auto, so the child never gets more than its starter has."""
     if not (sid := own_id()):
         return "", ""
     try:
         info = og.info(sid)
     except Fail:
         return "", ""
+    if cloud:
+        if (named := granted_mode(info)) == UNNAMED_MODE:
+            return "", ""
+        return (BYPASS, sid) if named == BYPASS else ("auto", f"{sid}, which runs in {named}")
     args = [str(a) for a in info.get("terminal_launch_args") or []]
     if "claude" not in str(info.get("harness") or ""):
         return "", ""
@@ -6795,7 +6805,10 @@ def granted_mode(info: dict) -> str:
         return named
     if CODEX_BYPASS in args or AGY_BYPASS in args:  # codex's and antigravity's own bypass flags
         return BYPASS
-    return "not named in the session record (the harness default)"
+    return UNNAMED_MODE
+
+
+UNNAMED_MODE = "not named in the session record (the harness default)"
 
 
 def flag_value(args: list[str], flag: str) -> str:
@@ -6862,16 +6875,19 @@ def start(
         )
 
     if cloud and not permission_mode and (named := os.environ.get("OMNIGENT_PERMISSION_MODE")):
-        # the variable is often set for a host's native children: a cloud start takes its mode from the flag only
+        # the variable is often set for a host's native children: a cloud start takes its mode from the flag or its starter
         print(
             f"OMNIGENT_PERMISSION_MODE={named} is not applied to a {harness} start;"
             f" pass --permission-mode {' or '.join(CLOUD_MODES)} to set its mode",
             file=sys.stderr,
         )
-    if agent == "claude" and not permission_mode and not os.environ.get("OMNIGENT_PERMISSION_MODE"):
-        # Neither flag nor variable: a Claude child takes its Claude starter's own mode, and only
-        # a Claude child, since another harness keeps its own explicit opt-in (the agy --role guard).
-        inherited, from_sid = starter_mode(og)
+    # Neither flag nor variable: a Claude child takes its Claude starter's own mode. Neither flag: a cloud
+    # child (its own throwaway VM) takes any starter's, mapped to a cloud mode, so a lead that skips prompts
+    # starts no child that stops on one (#3812). Any other harness keeps its own explicit opt-in (the agy
+    # --role guard).
+    claude_child = agent == "claude" and not os.environ.get("OMNIGENT_PERMISSION_MODE")
+    if not permission_mode and (claude_child or cloud):
+        inherited, from_sid = starter_mode(og, cloud=cloud)
         if inherited:
             print(
                 f"permission mode {inherited} inherited from this session ({from_sid})",
@@ -6890,7 +6906,7 @@ def start(
             f" so a --role child blocks unattended; pass --permission-mode {BYPASS} to allow that"
         )
     # The flag was refused above, so a mode not applied here came from the environment (an inherited
-    # one is a Claude child's, always applied): the session starts in its harness's default stance,
+    # one is a Claude or cloud child's, always applied): the session starts in its harness's default stance,
     # which a run counting on the mode is told (#987). Codex is left out: it starts in no-approvals
     # whatever the variable says, so there is nothing to tell.
     mode = permission_mode or (None if cloud else os.environ.get("OMNIGENT_PERMISSION_MODE"))
@@ -9963,6 +9979,10 @@ _SUPERVISE_3697_ROUTES: dict[str, tuple[str, str]] = {
         "act",
         "lead crossed context-bloat threshold: rotate to a fresh session between PRs",
     ),
+    "start-failure": (
+        "act",
+        "sessions on one host keep failing to start: tell the owner and find the host's cause",
+    ),
 }
 
 
@@ -11904,6 +11924,7 @@ def fresh_state() -> dict:
         "archived_child_told": {},  # ``<parent>:<child>`` -> child end_key already alerted (#3697)
         "cloud_run_calls": {},  # finished claude-cloud-run sid -> tool_call count cache (#3697)
         "retry_storms": {},  # group -> last alerted 30m window bucket (#3697)
+        "start_failures": {},  # host_id -> newest start failure an alarm already covers (#3805)
         "verifier_starts": {},  # ``<repo>#<pr>`` -> head -> the verifier the supervisor started for it (#3721)
     }
 
@@ -15924,9 +15945,59 @@ def supervise_registry(
             )
             say(line, short[-1][1], f"retry-storm:{group}:{bucket}", "retry-storm")
 
+    def start_failure_watch(sessions: list[dict]) -> None:
+        """Raise one ``start-failure`` event when ``START_FAILURE_MIN_SESSIONS`` or more sessions on one host
+        failed to start within ``START_FAILURE_WINDOW_SECONDS`` (#3805): Omnigent leaves a start failure on the
+        session row as its ``omnigent.last_task_error_code`` label, and ``updated_at`` is when it happened. An
+        outage alarms once: a burst whose oldest failure is within the window of the newest failure the last alarm
+        covered is the same outage, so it only moves that time on; a burst after a quiet window alarms again."""
+        nonlocal hosts
+        now = time.time()
+        bursts: dict[str, list[tuple[float, str, str]]] = {}
+        for row in sessions:
+            labels = row.get("labels") or {}
+            if labels.get("omnigent.last_task_error_code") not in START_FAILURE_CODES:
+                continue
+            at = float(row.get("updated_at") or row.get("created_at") or 0)
+            if at <= 0 or now - at > START_FAILURE_WINDOW_SECONDS:
+                continue
+            message = str(labels.get("omnigent.last_task_error_message") or "")
+            bursts.setdefault(str(row.get("host_id") or "?"), []).append(
+                (at, str(row.get("id") or ""), message)
+            )
+        covered = state.setdefault("start_failures", {})
+        for host_id, failures in bursts.items():
+            newest_per_session = {
+                f[1]: f for f in sorted(failures)
+            }  # a session counts once, by its newest failure
+            failures = sorted(newest_per_session.values())
+            if len(failures) < START_FAILURE_MIN_SESSIONS:
+                continue
+            first, newest = failures[0][0], failures[-1][0]
+            same_outage = first - float(covered.get(host_id) or 0) <= START_FAILURE_WINDOW_SECONDS
+            covered[host_id] = max(newest, float(covered.get(host_id) or 0))
+            if same_outage:
+                continue
+            if hosts is None:
+                try:
+                    hosts = og.hosts()
+                except Exception as e:  # noqa: BLE001 - a host shows as its id meanwhile
+                    log("hosts", f"hosts: {reason(e)}")
+            name = (hosts or {}).get(host_id, host_id)
+            ids = ", ".join(sid for _, sid, _ in failures[-6:]) + (
+                f" and {len(failures) - 6} more" if len(failures) > 6 else ""
+            )
+            error = next((ln.strip() for ln in failures[-1][2].splitlines() if ln.strip()), "")
+            span_m = max(1, int((newest - first) // 60))
+            line = (
+                f"start failures on {name}: {len(failures)} sessions failed to start in {span_m}m"
+                f" ({ids}): {error[:300] or '(no error message)'}; new sessions on this host cannot start"
+            )
+            say(line, failures[-1][1], f"start-failure:{host_id}:{first:.0f}", "start-failure")
+
     def factory_sweeps() -> None:
         """Share one ``every_session()`` listing per ``CREATED_SECONDS`` across
-        ``archived_parent_children`` and ``retry_storm_watch`` (#3697)."""
+        ``archived_parent_children``, ``retry_storm_watch`` (#3697) and ``start_failure_watch`` (#3805)."""
         if not console or not hasattr(og, "call"):
             return
         if time.monotonic() - factory_swept[0] < CREATED_SECONDS and factory_swept[0] > 0:
@@ -15940,6 +16011,7 @@ def supervise_registry(
             return
         archived_parent_children(sessions)
         retry_storm_watch(sessions)
+        start_failure_watch(sessions)
 
     while True:
         overdue_offline.clear()
@@ -16564,8 +16636,9 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         p.add_argument(
             "--permission-mode",
             help="a claude session's mode, as claude --permission-mode takes it (default: $OMNIGENT_PERMISSION_MODE,"
-            " else the harness default); claude-cloud takes auto or bypassPermissions from this flag only (with none,"
-            " the host's agent default applies, whatever the variable says), codex takes bypassPermissions (its default) or"
+            " else the harness default); claude-cloud takes auto or bypassPermissions from this flag, else from"
+            " its starter (bypassPermissions stays, any other named mode gives auto; none named: the host's agent"
+            " default), never from the variable, codex takes bypassPermissions (its default) or"
             " default (codex's own stance)",
         )
         p.add_argument(
