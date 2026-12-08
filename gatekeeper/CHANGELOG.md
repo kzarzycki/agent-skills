@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.21 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.20 - 2026-12-08
 
 - gatekeeper: every line `land` prints about a candidate PR names that PR (`PR #8: the PR names no issue …`), since `land` judges every open PR into the base and another PR's gap read as one on the PR being landed (#3834).

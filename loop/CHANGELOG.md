@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.21 - 2026-12-08
+
+- The worker, proof-run and verifier docs say a proof log's line 1 is the bare `git rev-parse HEAD` SHA and nothing else, and `loop.py brief --proof` calls a log stale only when line 1 is another commit; a labelled or misshapen line 1 is named as unstamped, with what it found and the head it expected (#3835).
+
 ## 0.37.20 - 2026-12-08
 
 - No changes in this package; bumped in lockstep.
