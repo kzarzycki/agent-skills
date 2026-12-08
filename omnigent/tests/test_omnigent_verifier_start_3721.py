@@ -174,13 +174,17 @@ def test_the_ended_verifiers_report_text_reaches_the_lead(tmp_path, monkeypatch)
 
 def test_lead_text_and_the_cloud_brief_say_the_supervisor_starts_it() -> None:
     root = Path(__file__).resolve().parents[2]
-    lead = (root / "loop/skills/engineering-loop/lead.md").read_text()
+    # lead.md's cloud rules live in cloud-lead.md since #3588 split them out
+    lead = "".join(
+        (root / "loop/skills/engineering-loop" / name).read_text()
+        for name in ("lead.md", "cloud-lead.md")
+    )
     brief = omnigent_agent.CLOUD_LEAD_VERIFIER
     assert "Your manager, the session that started you, runs your verifier" not in brief
     assert "the manager that started you runs it" not in lead
     assert "the manager that started it runs the verifier" not in lead
     assert "supervisor" in brief and "report text" in brief
-    assert "the supervisor that follows you starts it" in lead
+    assert "the supervisor that follows you starts it" in " ".join(lead.split())
 
 
 # ---- the real start_verifier, with only the subprocess boundary faked (the brief and start command lines) ----

@@ -292,7 +292,9 @@ def test_todays_verbs_run_the_record_verbs(
     """`approve`, `verdict` and `local-ci` are aliases of `record approval`, `record verdict` and `record checks`."""
     monkeypatch.setattr(approvals, "one_repo", lambda: None)
     calls: list[tuple[Any, ...]] = []
-    monkeypatch.setattr(approvals, called, lambda *args: calls.append(args) or 0)
+    monkeypatch.setattr(
+        approvals, called, lambda *args, **kwargs: calls.append((args, kwargs)) or 0
+    )
     assert approvals.main(today) == 0
     assert approvals.main(contract) == 0
     assert len(calls) == 2 and calls[0] == calls[1]
