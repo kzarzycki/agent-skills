@@ -1,9 +1,11 @@
-"""Where a live run takes its credentials from, without a harness: Claude Code's API key or OAuth token, Codex's API
-key or a copy of the user's login, a clear failure naming both when neither is there, and no secret value in a
-failure message (#3764). Also the per-test limits that let a live probe outlast the repo-wide test timeout."""
+"""The live runs use the logins the machine already has and put no key or token anywhere (#3764): Claude Code keeps
+the user's HOME and config, where its login lives, and cuts their settings and MCP servers instead; Codex runs on a
+copy of the user's login; a key set in the environment still works; a missing login fails saying to log in, with no
+secret value in the message. Also the per-test limits that let a live probe outlast the repo-wide test timeout."""
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -16,18 +18,25 @@ from engineering.tests.e2e.live_contract import (
     LOOP_PROBE_SECONDS,
     PROBE_SECONDS,
     AgentHarness,
+    AgentResult,
     _command,
     _require_live_agent,
+    assert_agent_ran,
     run_agent,
 )
 
 SECRET = "fixture-secret-value"
-CREDENTIALS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY")
+CREDENTIALS = (
+    "ANTHROPIC_API_KEY",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "OPENAI_API_KEY",
+    "CLAUDE_CONFIG_DIR",
+)
 
 
 @pytest.fixture
 def no_credentials(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """No credential in the environment and an empty CODEX_HOME; returns that CODEX_HOME."""
+    """No key, token or config override in the environment and an empty CODEX_HOME; returns that CODEX_HOME."""
     for variable in CREDENTIALS:
         monkeypatch.delenv(variable, raising=False)
     codex_home = tmp_path / "codex-home"
@@ -43,7 +52,36 @@ def _claude_command(harness: AgentHarness, tmp_path: Path) -> list[str]:
     return _command("claude", "p", tmp_path, bare="ANTHROPIC_API_KEY" in harness.environment)
 
 
-def test_claude_with_an_api_key_runs_bare(
+def test_claude_needs_no_key_and_runs_on_the_users_own_login(
+    no_credentials: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "user-home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", SECRET)
+
+    _require_live_agent("claude")
+    harness = AgentHarness.create("claude", tmp_path / "run")
+    command = _claude_command(harness, tmp_path)
+
+    assert harness.environment["HOME"] == str(home)
+    assert "CLAUDE_CONFIG_DIR" not in harness.environment
+    assert SECRET not in harness.environment.values()
+    assert "--bare" not in command
+    assert command[command.index("--setting-sources") + 1] == "project,local"
+    assert "--strict-mcp-config" in command
+
+
+def test_claude_keeps_the_users_own_config_dir(
+    no_credentials: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "user-config"))
+
+    harness = AgentHarness.create("claude", tmp_path / "run")
+
+    assert harness.environment["CLAUDE_CONFIG_DIR"] == str(tmp_path / "user-config")
+
+
+def test_claude_with_an_api_key_set_runs_bare_on_it(
     no_credentials: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("ANTHROPIC_API_KEY", SECRET)
@@ -55,30 +93,36 @@ def test_claude_with_an_api_key_runs_bare(
     assert "--bare" in _claude_command(harness, tmp_path)
 
 
-def test_claude_with_an_oauth_token_passes_it_and_runs_without_bare(
-    no_credentials: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """`--bare` authenticates with ANTHROPIC_API_KEY only, so a token-only run drops it."""
-    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", SECRET)
+@pytest.mark.parametrize(
+    "event",
+    [
+        {"type": "result", "is_error": True, "result": "Not logged in · Please run /login"},
+        {"type": "result", "is_error": True, "result": "Invalid API key · Please run /login"},
+    ],
+)
+def test_claude_without_a_login_fails_saying_to_log_in(event: dict) -> None:
+    result = AgentResult(1, json.dumps(event), "", (), (), "")
 
-    _require_live_agent("claude")
-    harness = AgentHarness.create("claude", tmp_path / "run")
-
-    assert harness.environment["CLAUDE_CODE_OAUTH_TOKEN"] == SECRET
-    assert "ANTHROPIC_API_KEY" not in harness.environment
-    assert "--bare" not in _claude_command(harness, tmp_path)
-
-
-def test_claude_without_key_or_token_fails_naming_both(no_credentials: Path) -> None:
-    with pytest.raises(pytest.fail.Exception) as failed:
-        _require_live_agent("claude")
-
-    message = str(failed.value)
-    assert "CLAUDE_CODE_E2E=1 but credentials are absent" in message
-    assert "ANTHROPIC_API_KEY" in message and "CLAUDE_CODE_OAUTH_TOKEN" in message
+    with pytest.raises(
+        pytest.fail.Exception, match=r"claude is not logged in: run `claude` and log in"
+    ):
+        assert_agent_ran("claude", result)
 
 
-def test_codex_with_an_api_key_copies_no_login(
+def test_claude_error_result_fails_even_on_exit_zero() -> None:
+    event = {"type": "result", "is_error": True, "result": "Reached max turns"}
+
+    with pytest.raises(pytest.fail.Exception, match="claude exited 0: Reached max turns"):
+        assert_agent_ran("claude", AgentResult(0, json.dumps(event), "", (), (), ""))
+
+
+def test_claude_successful_run_passes() -> None:
+    event = {"type": "result", "is_error": False, "result": "Done."}
+
+    assert_agent_ran("claude", AgentResult(0, json.dumps(event), "", (), (), ""))
+
+
+def test_codex_with_an_api_key_set_copies_no_login(
     no_credentials: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (no_credentials / "auth.json").write_text(f'{{"token": "{SECRET}"}}')
@@ -125,25 +169,23 @@ def test_codex_login_falls_back_to_the_home_login(
     ).read_text()
 
 
-def test_codex_without_key_or_login_fails_naming_both(no_credentials: Path) -> None:
+def test_codex_without_a_login_fails_saying_to_log_in(no_credentials: Path) -> None:
     with pytest.raises(pytest.fail.Exception) as failed:
         _require_live_agent("codex")
 
     message = str(failed.value)
-    assert "CODEX_E2E=1 but credentials are absent" in message
-    assert "OPENAI_API_KEY" in message and "auth.json" in message
+    assert "CODEX_E2E=1 but codex is not logged in" in message
+    assert "`codex login`" in message and "auth.json" in message
 
 
-@pytest.mark.parametrize("agent", ["claude", "codex"])
-def test_a_credential_failure_prints_no_secret(
-    agent: str, no_credentials: Path, monkeypatch: pytest.MonkeyPatch
+def test_a_login_failure_prints_no_secret(
+    no_credentials: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A secret under a name the run doesn't read never reaches the failure message."""
-    other = {"claude": "OPENAI_API_KEY", "codex": "ANTHROPIC_API_KEY"}[agent]
-    monkeypatch.setenv(other, SECRET)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", SECRET)
 
     with pytest.raises(pytest.fail.Exception) as failed:
-        _require_live_agent(agent)
+        _require_live_agent("codex")
 
     assert SECRET not in str(failed.value)
 
@@ -178,15 +220,9 @@ def test_discovery_tests_outlast_a_probe_per_skill(test: object) -> None:
 
 
 @pytest.mark.slow  # starts a stub claude through run_agent, a real subprocess (#3764)
-@pytest.mark.parametrize(
-    ("credential", "bare"), [("ANTHROPIC_API_KEY", True), ("CLAUDE_CODE_OAUTH_TOKEN", False)]
-)
+@pytest.mark.parametrize(("key", "bare"), [(True, True), (False, False)])
 def test_run_agent_runs_claude_bare_only_with_an_api_key(
-    credential: str,
-    bare: bool,
-    no_credentials: Path,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    key: bool, bare: bool, no_credentials: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     bin_dir = tmp_path / "agent-bin"
     bin_dir.mkdir()
@@ -194,7 +230,8 @@ def test_run_agent_runs_claude_bare_only_with_an_api_key(
     claude.write_text(f"#!{sys.executable}\nimport sys\nprint(sys.argv[1:])\n")
     claude.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
-    monkeypatch.setenv(credential, SECRET)
+    if key:
+        monkeypatch.setenv("ANTHROPIC_API_KEY", SECRET)
     repo = tmp_path / "repository"
     repo.mkdir()
 

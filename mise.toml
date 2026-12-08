@@ -109,7 +109,7 @@ run = "uv run python tests/adoption/run_renovate_probe.py"
 run = "uv run pytest -q engineering/tests/test_contract.py engineering/tests/test_package_metadata.py engineering/tests/test_consumer_e2e.py gatekeeper/tests/test_approvals_acceptance_evidence.py"
 
 [tasks.test-engineering-agents]
-description = "Claude Code, Codex and agy each discover the pack, and load engineering-loop by the AGENTS.md loop line unless opted out (needs claude with ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`, codex with OPENAI_API_KEY or its login in ~/.codex/auth.json, and agy logged in)"
+description = "Claude Code, Codex and agy each discover the pack, and load engineering-loop by the AGENTS.md loop line unless opted out (on the logins the machine has: claude, codex and agy each logged in; no key or token needed)"
 run = "CLAUDE_CODE_E2E=1 CODEX_E2E=1 AGY_E2E=1 uv run pytest -q -m live_agent engineering/tests/e2e"
 
 [tasks.test-chief-of-staff-live]

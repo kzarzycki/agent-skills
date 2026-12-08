@@ -139,9 +139,12 @@ def test_installation_does_not_leak_global_catalog_content(tmp_path: Path) -> No
     assert fixture.global_catalogs_before == fixture.global_catalogs_after
 
 
-@pytest.mark.parametrize("agent", ["claude", "codex"])
+# Codex runs in an isolated home; Claude Code keeps the user's, where its login lives (the keychain on macOS), and
+# cuts their settings with --setting-sources instead (#3764).
+@pytest.mark.parametrize(("agent", "isolated"), [("claude", False), ("codex", True)])
 def test_run_agent_uses_isolated_config_without_stderr_assumptions(
     agent: str,
+    isolated: bool,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -153,12 +156,13 @@ def test_run_agent_uses_isolated_config_without_stderr_assumptions(
         "import os\n"
         "from pathlib import Path\n"
         "print(f\"HOME={os.environ['HOME']}\")\n"
-        "print(f\"CLAUDE_CONFIG_DIR={os.environ['CLAUDE_CONFIG_DIR']}\")\n"
+        "print(f\"CLAUDE_CONFIG_DIR={os.environ.get('CLAUDE_CONFIG_DIR')}\")\n"
         "print(f\"CODEX_HOME={os.environ['CODEX_HOME']}\")\n"
         'print(f"CWD={Path.cwd()}")\n'
     )
     executable.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}:{Path('/usr/bin')}:{Path('/bin')}")
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     repo = tmp_path / "repository"
     repo.mkdir()
 
@@ -168,4 +172,5 @@ def test_run_agent_uses_isolated_config_without_stderr_assumptions(
     assert result.activation_skills == ()
     assert result.evidence_paths == ()
     assert f"CWD={repo}" in result.stdout
-    assert f"HOME={Path.home()}" not in result.stdout
+    assert (f"HOME={Path.home()}\n" not in result.stdout) is isolated
+    assert ("CLAUDE_CONFIG_DIR=None" in result.stdout) is not isolated

@@ -52,13 +52,19 @@ WAYFINDER_FACTS = (
     "active=False",
     "test_cancel_deactivates_subscription",
 )
+# The live runs use the logins the machine already has (#3764): no key or token is put anywhere for them. A key set
+# in the environment still reaches the run; none is required.
+# - Claude Code keeps the user's HOME and config, where its login lives (on macOS, the keychain under the default
+#   config: an isolated config is "Not logged in"); `--setting-sources project,local --strict-mcp-config` cuts the
+#   user's settings and MCP servers instead.
+# - Codex runs in an isolated CODEX_HOME holding a copy of the user's login.
+# - agy keeps HOME, where its login lives (~/.gemini).
 PASSTHROUGH_CREDENTIALS = {
-    # an OAuth token from `claude setup-token` stands in for an API key; the isolated config holds no login (#3764)
-    "claude": ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"),
+    "claude": ("ANTHROPIC_API_KEY",),
     "codex": ("OPENAI_API_KEY",),
-    # agy reads its login from the user's home (~/.gemini), and no API key replaces it, so its probe keeps HOME.
     "agy": (),
 }
+KEEPS_USER_HOME: frozenset[AgentName] = frozenset({"claude", "agy"})
 
 
 @dataclass(frozen=True)
@@ -98,13 +104,18 @@ class AgentHarness:
 
         environment = {
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-            "HOME": os.environ["HOME"] if agent == "agy" else str(home),
-            "CLAUDE_CONFIG_DIR": str(config / "claude"),
+            "HOME": os.environ["HOME"] if agent in KEEPS_USER_HOME else str(home),
             "CODEX_HOME": str(config / "codex"),
             "FAKE_GH_LOG": str(root / "gh.log"),
             "FAKE_GH_STATE": str(root / "gh-state.json"),
             "FAKE_MISE_LOG": str(root / "mise.log"),
         }
+        if agent != "claude":
+            environment["CLAUDE_CONFIG_DIR"] = str(config / "claude")
+        elif user_config := os.environ.get("CLAUDE_CONFIG_DIR"):
+            environment["CLAUDE_CONFIG_DIR"] = (
+                user_config  # the user's own config, where their login is
+            )
         for variable in PASSTHROUGH_CREDENTIALS[agent]:
             if value := os.environ.get(variable):
                 environment[variable] = value
@@ -162,6 +173,10 @@ def _command(
             *(("--bare",) if bare and not project_instructions else ()),
             # Claude Code 2.1 refuses `--output-format stream-json` under `--print` without `--verbose`.
             "--verbose",
+            # the user's own config holds the login; their settings, hooks and MCP servers stay out of the run
+            "--setting-sources",
+            "project,local",
+            "--strict-mcp-config",
             "--output-format",
             "stream-json",
             "--no-session-persistence",
@@ -449,32 +464,47 @@ def _require_live_agent(agent: AgentName) -> None:
         pytest.skip(f"{flag}=1 is required for the protected live-agent conformance test")
     if shutil.which(agent) is None:
         pytest.fail(f"{flag}=1 but the {agent} executable is absent")
-    credentials = PASSTHROUGH_CREDENTIALS[agent]
-    if not credentials or any(os.environ.get(variable) for variable in credentials):
-        return
-    if agent == "codex":
-        if codex_login() is None:
-            pytest.fail(
-                f"{flag}=1 but credentials are absent; set OPENAI_API_KEY or log in to codex "
-                "($CODEX_HOME/auth.json, else ~/.codex/auth.json)"
-            )
-        return
-    pytest.fail(f"{flag}=1 but credentials are absent; set one of: {', '.join(credentials)}")
+    # Claude Code's login can sit in the keychain, which nothing here can read: a missing one fails the run itself
+    # (assert_agent_ran). Codex's is a file, so a missing one fails before any install.
+    if agent == "codex" and not os.environ.get("OPENAI_API_KEY") and codex_login() is None:
+        pytest.fail(
+            f"{flag}=1 but codex is not logged in and credentials are absent: run `codex login`, which writes "
+            "$CODEX_HOME/auth.json (else ~/.codex/auth.json)"
+        )
+
+
+def _login_error(text: str) -> bool:
+    lowered = text.lower()
+    return any(sign in lowered for sign in ("not logged in", "login", "authentication"))
+
+
+def _run_errors(agent: AgentName, result: AgentResult) -> list[str]:
+    """The errors a run reported in its own events: agy's `result` with `status: ERROR`, Claude Code's `result` with
+    `is_error`. Codex reports none this way."""
+    events = _json_events(result.stdout)
+    if agent == "agy":
+        return [
+            str(payload.get("error") or payload.get("status"))
+            for kind, payload in map(_agy_event, events)
+            if kind == "result" and payload.get("status") == "ERROR"
+        ]
+    if agent == "claude":
+        return [
+            str(event.get("result"))
+            for event in events
+            if event.get("type") == "result" and event.get("is_error")
+        ]
+    return []
 
 
 def assert_agent_ran(agent: AgentName, result: AgentResult) -> None:
-    """A run that failed says why, so a missing login reads as one and not as a skill that never loaded. agy reports
-    a missing login in its `result` event (`status` `ERROR`), with or without a non-zero exit."""
-    results = [_agy_event(event) for event in _json_events(result.stdout)] if agent == "agy" else []
-    errors = [
-        str(payload.get("error") or payload.get("status"))
-        for kind, payload in results
-        if kind == "result" and payload.get("status") == "ERROR"
-    ]
+    """A run that failed says why, so a missing login reads as one and not as a skill that never loaded: agy and
+    Claude Code report it in their `result` event, with or without a non-zero exit, and any harness may print it."""
+    errors = _run_errors(agent, result)
     detail = "; ".join(errors) or result.stderr.strip()[-2000:] or result.stdout.strip()[-2000:]
-    if any("auth" in error.lower() or "login" in error.lower() for error in errors):
+    if any(map(_login_error, errors)) or (result.exit_code != 0 and _login_error(detail)):
         pytest.fail(
-            f"{LIVE_FLAGS[agent]}=1 but {agent} is not logged in: run `{agent}` once and sign in ({detail})"
+            f"{LIVE_FLAGS[agent]}=1 but {agent} is not logged in: run `{agent}` and log in ({detail})"
         )
     if result.exit_code != 0 or errors:
         pytest.fail(f"{agent} exited {result.exit_code}: {detail}")
@@ -510,12 +540,12 @@ def exercise_live_agent(agent: AgentName) -> None:
                 harness=harness,
             )
             probe_count += 1
-            assert result.exit_code == 0, result.stderr
+            assert_agent_ran(agent, result)
             assert skill_name in result.activation_skills
 
         wayfinder = run_agent(agent, _wayfinder_prompt(agent), repo, harness=harness)
         probe_count += 1
-        assert wayfinder.exit_code == 0, wayfinder.stderr
+        assert_agent_ran(agent, wayfinder)
         assert "wayfinder" in wayfinder.activation_skills
         assert wayfinder.evidence_paths == EVIDENCE_PATHS
         assert all(fact in wayfinder.response_text for fact in WAYFINDER_FACTS)

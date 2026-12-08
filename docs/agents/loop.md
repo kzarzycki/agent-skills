@@ -47,9 +47,10 @@ When it says no login is usable, the owner logs in to Codex on the host, or runs
 
 The live-agent suites (`test-engineering-agents`, `test-chief-of-staff-live`) need
 logged-in harnesses and Omnigent, so they stay with the host lead. `test-engineering-agents` drives
-Claude Code (`ANTHROPIC_API_KEY`, or `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`, since an isolated
-config can't read the keychain login), Codex (`OPENAI_API_KEY`, or the login in `$CODEX_HOME/auth.json`,
-else `~/.codex/auth.json`, copied into the run's isolated home) and agy (its own login), paid turns each: the host lead runs it on a PR that changes package targets, the install or the loop line
+Claude Code, Codex and agy on the logins the machine already has, with no key or token put anywhere:
+Claude Code keeps the user's own config, where its login is, and runs with `--setting-sources project,local
+--strict-mcp-config`; Codex gets a copy of `$CODEX_HOME/auth.json` (else `~/.codex/auth.json`) in an isolated
+home; agy keeps HOME. A missing login fails saying to log in. It costs paid turns per harness, so the host lead runs it on a PR that changes package targets, the install or the loop line
 SKILL.md quotes, and posts its log in the PR. A cloud session clones the
 pushed branch, so push before starting a worker. `.claude/claude-cloud-setup.sh` (the older `.claude/cloud-setup.sh` is still read) is the
 environment's setup script; the environment keeps its own copy, so `land` runs `cloud_verifier.py env-sync` after a landing that touches it and prints
