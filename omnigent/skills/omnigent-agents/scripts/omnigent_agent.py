@@ -208,8 +208,8 @@ into a request header only, never an argument list, a log or the output). The pr
 policy's gate, and ``Cloud worker: none`` means host workers (``cloud_worker``). A cloud ``start`` sends the
 environment the line's ``env`` names, resolved to its id on this login (``GET /v1/environment_providers``), as
 ``cloud_environment_id``, so loop.md holds no account-specific id; with no ``env`` it sends the pin of the workspace's
-``.claude/settings.local.json`` (else its main checkout's), else none; a ``launch-dir`` given no id pins the
-environment the line names, else the one named after the repository, else the account's ``Default``. A name the login has no environment for is refused, naming
+``.claude/settings.local.json`` (else its main checkout's), and refuses a checkout that pins none (#3751); a
+``launch-dir`` given no id pins the environment the line names, else the one named after the repository. A name the login has no environment for is refused, naming
 ``claude-cloud-env`` (``cloud-env`` still works). ``claude-cloud-env <checkout>`` makes that environment (the line's
 ``env``, else the repository's name) from the checkout's committed ``.claude/claude-cloud-setup.sh`` (the older
 ``.claude/cloud-setup.sh`` is still read) and ``.claude/claude-cloud-environment.json``, or brings the one already
@@ -1575,9 +1575,6 @@ HOST_PREFIX_LIMITS: dict[str, dict[str, float]] = {
 }
 FAR_READS = 3  # live sessions on another host tried for its load and memory, newest first
 
-# The detach the role files prescribe (engineering-loop's verifier.md, A long or locked run is detached): Perl's
-# setsid, since macOS has no setsid command.
-DETACH = "perl -MPOSIX=setsid -e 'fork and exit; setsid; exec @ARGV'"
 # The brief's detach sentence, which holds on a host and not in a cloud VM (#1002): a follow-up turn
 # keeps the conversation, not the machine, so a run detached in one turn dies when it ends.
 DETACH_LINE = "A long run follows engineering-loop's verifier.md, A long or locked run is detached, whatever your role."
@@ -1607,7 +1604,7 @@ PR_PREAMBLE = """\
 The owner authorized this task; do it now, without asking for a go-ahead. This is your brief.
 {role}A long run follows engineering-loop's verifier.md, A long or locked run is detached, whatever your role.
 Your checkout is a clone of the branch checked out in the workspace this session started from, which need not be PR #{pr}'s branch; `git fetch origin pull/{pr}/head` gets the PR's.
-Read issues and PRs through REST too, since GraphQL answers 403 here: `gh api repos/{{owner}}/{{repo}}/issues/<n>` and `.../pulls/<n>`, never `gh issue view` or `gh pr view`.
+Read issues and PRs through REST too, since GraphQL answers 403 here: `gh api repos/{{owner}}/{{repo}}/issues/<n>` and `.../pulls/<n>`, never `gh issue view` or `gh pr view`; resolving a review thread is GraphQL only, so leave it to the lead.
 Push your commits to the `claude/…` branch this session started on, and nowhere else; your report names that branch and its head SHA, and the lead merges it into the PR.
 Your final report is one comment on PR #{pr}, posted once, when done, through REST: write it to a file, then `gh api repos/{{owner}}/{{repo}}/issues/{pr}/comments -F body=@<file> --jq .html_url` (`gh pr comment` goes through GraphQL too). Keep progress notes elsewhere, since that comment is read as your answer. It names no host or path outside a full Omnigent session link (`https://<server>/c/<id>`, which it may post), since the PR may be public.
 A message that adds no task (a relay, a notice, a correction) is answered in the turn's ending line only: the report changes only through work on the task, and an acknowledgement never replaces an earlier report's results.
@@ -1808,7 +1805,10 @@ HOST_RUN_NOTE = (
     "This session runs on a host its launch chose, so start each heavy run you make here (a test"
     " suite, a check, a build) with `LOOP_HOST_RUN=placed `: the engineering pack's hook refuses one"
     " on a host without that prefix, since a lead's own runs go to the cloud (engineering-loop's"
-    " SKILL.md, Where work runs).\n"
+    " SKILL.md, Where work runs). A worker whose brief opens with a `LOOP_HEAVY_LOCK=<path>` line puts that line in"
+    " front of each test run too (`LOOP_HEAVY_LOCK=<path> uv run <gatekeeper>/scripts/approvals.py heavy mise run"
+    " test:changed`, or `affected-tests`), which then takes its lead's lock, so the lead's parallel workers run one"
+    " heavy step at a time; `mutate.py` takes the host slot itself.\n"
 )
 # A cloud session without --pr reports in its last message, since its report file stays in the VM,
 # which the host's file API can't read: wait and report write that message to the report path. A
@@ -1889,18 +1889,45 @@ def resolve_role(role: str) -> str:
     )
 
 
-def role_line(role: str | None, inline: bool) -> str:
+# engineering-loop's rule markers (tests/test_loop_rule_registry.py reads them on disk): a brief needs none of them
+RULE_MARKER = re.compile(
+    r"^[ \t]*<!-- (?:rule|ref-rule): [a-z0-9-]+ -->[ \t]*\n|<!-- (?:rule|ref-rule): [a-z0-9-]+ --> ?",
+    re.MULTILINE,
+)
+
+
+def bare(text: str) -> str:
+    """``text`` without its rule markers, as a brief inlines it."""
+    return RULE_MARKER.sub("", text).rstrip()
+
+
+def role_line(role: str | None, inline: bool, cloud: bool = False) -> str:
     """The preamble's role sentence. A cloud VM or another host has none of this host's files, so
     when ``inline`` is true the brief carries the role file's text; otherwise a local child reads
     the file at its path."""
     if not role or role in LABEL_ROLES:
         return ""
+    # A lead's role file is the lead half of engineering-loop's SKILL.md, which states the rules every role shares
+    # (triage, the cap, the check rule): a lead gets both, so a cloud lead loads what a host lead loads.
+    skill = Path(role).with_name("SKILL.md") if Path(role).stem == "lead" else None
+    skill = skill if skill and skill.is_file() else None
     if not inline:
-        return f"Your role file is {role}; read it first.\n"
+        also = f" and {skill}" if skill else ""
+        return f"Your role file is {role}; read it{also} first.\n"
+    shared = f"<skill-file>\n{bare(skill.read_text())}\n</skill-file>\n" if skill else ""
+    # a cloud lead's own rules (the bridge's session tools, the VM's limits), which a host lead never loads
+    venue = Path(role).with_name(f"cloud-{Path(role).name}") if skill and cloud else None
+    if venue and venue.is_file():
+        shared += f"<role-file>\n{bare(venue.read_text())}\n</role-file>\n"
+    what = (
+        "Your role file and the skill file it is half of follow"
+        if skill
+        else "Your role file follows"
+    )
     return (
-        "Your role file follows, since this VM may hold no copy of it: the other files it names may"
-        " not be in this checkout; where they are not, work from what it and this brief state.\n"
-        f"<role-file>\n{Path(role).read_text().rstrip()}\n</role-file>\n"
+        f"{what}, since this VM may hold no copy: the other files named may not be in this checkout; where they"
+        " are not, work from what this brief states.\n"
+        f"{shared}<role-file>\n{bare(Path(role).read_text())}\n</role-file>\n"
     )
 
 
@@ -1924,7 +1951,9 @@ def first_message(
         preamble = preamble.removesuffix("\n") + HOST_RUN_NOTE + "\n"
     role_inline = cloud if inline_role is None else inline_role
     return (
-        preamble.format(report=report, pr=pr, unposted=UNPOSTED, role=role_line(role, role_inline))
+        preamble.format(
+            report=report, pr=pr, unposted=UNPOSTED, role=role_line(role, role_inline, cloud)
+        )
         + brief
     )
 
@@ -1947,7 +1976,8 @@ def pack_latest() -> str:
 def pack_line(brief: str) -> str:
     """A cloud session's line on where the pack's scripts come from (#1987): a clone of the newest release, resolved
     in the VM at run time, or of the release ``brief`` pins with a ``Pack:`` line; never the checkout's vendored copy,
-    which its pin may hold releases behind. The pack's own repo runs its plugin folders at the checked-out head."""
+    which its pin may hold releases behind. The pack's own repo runs its plugin folders at the checked-out head. It also
+    says where engineering-loop's reference files are, since an inlined role file cites them."""
     pin = PACK_PIN.search(brief)
     ref, which = (
         (pin[1], f"the release this brief pins, {pin[1]}")
@@ -1959,7 +1989,9 @@ def pack_line(brief: str) -> str:
         f' `git clone -q --depth 1 --branch {ref} {PACK_URL} "$HOME/pack"`, each skill\'s from its folder there'
         " (`$HOME/pack/<plugin>/skills/<skill>/scripts/`), never from the checkout's vendored `.agents/skills` or"
         " `.claude/skills` copy, whose pin may be releases old. In a checkout of the pack's own repo, run its"
-        " plugin folders at the checkout instead.\n"
+        " plugin folders at the checkout instead. A file a role file cites (`SKILL.md`, another role file,"
+        " `references/<name>.md`) is engineering-loop's: read it under `$HOME/pack/loop/skills/engineering-loop/`, or in"
+        " the pack's own repo under `loop/skills/engineering-loop/`.\n"
     )
 
 
@@ -5478,8 +5510,8 @@ def cloud_environments() -> list[dict]:
 
 
 def resolve_environment(env: str, repo: str) -> tuple[str, str]:
-    """The id and name of the environment named ``env``, else ``repo``, else ``Default``, on this host's claude
-    login; one not there is a ``Fail`` naming ``cloud-env``."""
+    """The id and name of the environment named ``env``, else ``repo``, on this host's claude login, never the
+    account's ``Default`` (#3751); one not there is a ``Fail`` naming ``cloud-env``."""
     try:
         hit = ENVS.pick(cloud_environments(), env, repo)
     except ENVS.Refused as e:
@@ -5534,7 +5566,8 @@ def cloud_target(
     """What a claude-cloud start sends the server to make its cloud session: remote_url, cloud_ref and
     cloud_environment_id, each from its flag, else from the workspace when it is a checkout (its forge
     remote's URL and its branch; the environment loop.md's Cloud worker: line names, else the pin of
-    SETTINGS there or in its main worktree). A part with no source is left out for the server's default.
+    SETTINGS at its root or in its main worktree). A checkout that pins no environment is refused (#3751); a
+    remote or ref with no source is left out for the server's default.
     A launch dir's synthetic launch/ branch is no ref the remote holds, so it is not sent. With infer false (a
     workspace on another host) only the flags count. Nothing is read from the user's Claude config, and no
     launch dir or folder trust is needed."""
@@ -5562,13 +5595,46 @@ def cloud_target(
     elif not infer:
         env = ""
     else:
-        main = main_worktree(workspace)
-        env = environment_pin(own_settings(workspace)) or (
-            environment_pin(own_settings(main)) if main else ""
-        )
+        env = checkout_pin(workspace)
+        if root and not env:
+            raise Fail(unpinned_refusal(workspace))
     if env:
         out["cloud_environment_id"] = env
     return out
+
+
+def unpinned_refusal(workspace: Path) -> str:
+    """The refusal of a claude-cloud start whose checkout pins no environment: what is wrong, and the ways out."""
+    return (
+        f"{workspace} pins no cloud environment: neither its {SETTINGS} nor its main checkout's names"
+        " remote.defaultEnvironmentId, and loop.md's Cloud worker: line names no env, so the session would"
+        " land in the account's default environment without the project's tools. Start from the project's"
+        " launch dir (--workspace <launch dir>), make one with `launch-dir <remote> <branch> <env-id> <path>`,"
+        f" write remote.defaultEnvironmentId into {SETTINGS} by hand, or name one with --cloud-env"
+    )
+
+
+def refuse_unpinned(workspace: Path, cloud_env: str = "") -> None:
+    """A claude-cloud start from a checkout that pins no environment (its own SETTINGS, its main checkout's, the
+    Cloud worker line's ``env`` or ``--cloud-env``) fails before anything moves or any session exists: the server
+    would put it in the account's default environment, without the project's setup, and nothing guesses a pin
+    in its place (#3751). A folder outside any checkout has no project to pin for, and goes on."""
+    if cloud_env or not checkout_root(str(workspace)):
+        return
+    if (line := cloud_worker(project_loop(workspace))) and line.env:
+        return
+    if not checkout_pin(workspace):
+        raise Fail(unpinned_refusal(workspace))
+
+
+def checkout_pin(workspace: Path) -> str:
+    """The environment the checkout holding ``workspace`` pins: SETTINGS at its root (a subfolder of it is the
+    checkout), else at its main worktree's, else ``""``."""
+    root = checkout_root(str(workspace))
+    main = main_worktree(workspace)
+    return environment_pin(own_settings(Path(root) if root else workspace)) or (
+        environment_pin(own_settings(main)) if main else ""
+    )
 
 
 def main_worktree(path: Path) -> Path | None:
@@ -5690,7 +5756,7 @@ def launch_dir(
     that briefs and reports use. The folder-trust entry in the user's Claude config (``config``,
     default ``~/.claude.json``) is written only with ``trust``: trust is the user's decision, never
     this script's. With no ``env`` id it pins the environment the branch's loop.md ``Cloud worker:`` line
-    names (``env <name>``), else the one its main checkout pins, else the one named after the repository, else the account's ``Default``,
+    names (``env <name>``), else the one its main checkout pins, else the one named after the repository, never the account's ``Default``,
     resolved on this host's claude login; a name with no environment there removes what was made and
     fails, naming ``cloud-env``. It prints whether the folder is trusted."""
     if path.exists() and any(path.iterdir()):
@@ -8540,7 +8606,7 @@ def pr_stalls(
     return said
 
 
-NIGHTLY_RED = "Nightly red since "  # the title `nightly.py red` gives the issue it opens (engineering-loop, Nightly)
+NIGHTLY_RED = "Nightly red since "  # the title `nightly.py red` gives the issue it opens (engineering-loop's references/check-rules.md, Nightly)
 APPROVED_SPEC_LABEL = "approved:spec"
 DIRECT_IDLE_MINUTES = (
     240.0  # hours, not minutes: the alert means "looks abandoned", not "paused" (#3580)
@@ -12067,6 +12133,32 @@ def end_line(word: str, text: str, report: str = "") -> str:
     if not first:
         raise Fail(f"end-on: {word} needs a result or a question")
     return f"{word}: {first}." + (f" Report: {report}" if report else "")
+
+
+def handback_line(pr: str, what: list[str], ready: bool = False, head: str = "") -> str:
+    """The line a lead hands a step back to its manager with, so the supervisor's HANDBACK and HANDED_BACK_END read it:
+    ``Handback: #<n> <what>`` on one line, or with ``ready`` ``READY FOR VERIFIER: PR #<n> head <head>`` (a cloud lead's
+    ending). ``head`` is required there, never the checkout's HEAD, since a cloud lead's VM doesn't check out the PR
+    branch its worker pushed. Refuses a PR that isn't a positive number, an empty ``what``, a head that isn't a commit
+    id, and a ``what`` with ``ready`` or a ``head`` without it, which one of the two lines would drop."""
+    number = pr.lstrip("#")
+    if not number.isdigit() or not int(number):
+        raise Fail(f"handback: {pr!r} is no PR number")
+    if ready:
+        if what:
+            raise Fail(f"handback: --ready prints a fixed line, so it takes no {' '.join(what)!r}")
+        if not re.fullmatch(r"[0-9a-fA-F]{7,40}", head):
+            raise Fail(
+                f"handback: --ready needs --head <sha>, the PR's head from the worker's report, not {head!r}"
+            )
+        return f"READY FOR VERIFIER: PR #{number} head {head.lower()}"
+    if head:
+        raise Fail("handback: --head goes with --ready")
+    if not (text := " ".join(" ".join(what).split())):
+        raise Fail(
+            "handback: name what you hand back, as in `handback 12 READY FOR VERIFY abc1234`"
+        )
+    return f"Handback: #{number} {text}"
 
 
 def lead_event_of(og: Omnigent, info: dict) -> dict | None:
@@ -16489,7 +16581,8 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             default="",
             metavar="ID|NAME",
             help="a claude-cloud start's environment: an id (env_...), or a name on this host's claude login;"
-            " default the project's (loop.md's Cloud worker: env), else the workspace's pin, else the account's default",
+            " default the project's (loop.md's Cloud worker: env), else the checkout's pin, else its main checkout's;"
+            " a checkout that pins none is refused (#3751)",
         )
         p.add_argument(
             "--remote-url",
@@ -16646,7 +16739,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         "env",
         nargs="?",
         help="the claude.ai environment id to pin; default: the one loop.md's Cloud worker line"
-        " names (env <name>), else the repository's, else Default, on this host's claude login",
+        " names (env <name>), else the main checkout's pin, else the repository's (never Default), on this host's claude login",
     )
     p.add_argument("path", type=Path)
     p.add_argument(
@@ -16926,6 +17019,18 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
     )
     p.add_argument("--url", default="", help="the PR or issue the lead's item is (the event's url)")
     p = sub.add_parser(
+        "handback",
+        description="print the `Handback: #<n> <what>` line, or with --ready the `READY FOR VERIFIER: PR #<n> head <sha>` one",
+    )
+    p.add_argument("pr", help="the PR or issue number handed back")
+    p.add_argument("what", nargs="*", help="what is handed back, in one line")
+    p.add_argument("--ready", action="store_true", help="the PR is ready for its verifier")
+    p.add_argument(
+        "--head",
+        default="",
+        help="with --ready (required): the PR's head, from the worker's report",
+    )
+    p = sub.add_parser(
         "wait-until",
         description=f"run CMD until it exits 0 (exit 0), or exit {LIMIT} once --limit passes",
     )
@@ -17133,6 +17238,9 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 record_blocker(line, args.story)
             print(line)
             lead_emit("waiting", args.branch or "", args.url)
+            return 0
+        if args.cmd == "handback":
+            print(handback_line(args.pr, args.what, args.ready, args.head))
             return 0
         if args.cmd == "end-on":
             if args.ending == "done":
@@ -17617,7 +17725,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 " there by default. "
                 + (
                     "A verifier runs in this VM: `cloud_verifier.py verify --pr N --brief FILE`"
-                    " (engineering-loop, Cloud worker; `--harness gemini` for a Gemini pass, exit 5 means no login there: use a host); or pass --top-level --host <name> for"
+                    " (engineering-loop's references/cloud-worker.md, Cloud worker; `--harness gemini` for a Gemini pass, exit 5 means no login there: use a host); or pass --top-level --host <name> for"
                     " a host loop.md's Placement line lists"
                     if verifier
                     else "Pass --top-level --host <name> to run it on a host, or start a"
@@ -17808,7 +17916,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 route = (
                     f"; a cloud PR's verifier runs through engineering-loop's cloud_verifier.py"
                     f" (`verify --pr {args.pr}` in the worker's VM, or `thread` from a host, per"
-                    " loop.md's Placement: line; SKILL.md, Cloud worker, Starting a PR's cloud worker)"
+                    " loop.md's Placement: line; references/cloud-worker.md, Cloud worker)"
                 )
             raise Fail(
                 f"--pr {args.pr}: {args.agent} is not a cloud agent; start claude-cloud for a cloud"
@@ -17858,6 +17966,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             )
         # The aliases are native harnesses.
         if not remote and args.agent not in AGENTS and og.harness(args.agent) == CLOUD_HARNESS:
+            refuse_unpinned(workspace, args.cloud_env)  # before the head moves
             if args.pr:
                 named = getattr(args.pr, "repo", "")
                 move_head(workspace, args.pr, named) if named else move_head(workspace, args.pr)

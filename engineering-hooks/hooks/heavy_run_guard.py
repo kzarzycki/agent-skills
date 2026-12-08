@@ -48,7 +48,7 @@ RUNNER = "RUNNER_SERVER_URL"
 NOTICE = (
     "heavy_run_guard: this test or check run stayed on this machine, since no Omnigent server is"
     f" configured for this session ({RUNNER} unset), so it can't go to a Claude cloud session; how to"
-    " set up the cloud route is in engineering-loop's SKILL.md, Cloud worker."
+    " set up the cloud route is in engineering-loop's references/cloud-worker.md, Cloud worker."
 )
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 SEPARATORS = {"&&", "||", ";", "|", "&", "|&", ";;", "(", ")", "\n"}

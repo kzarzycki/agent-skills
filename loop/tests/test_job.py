@@ -17,7 +17,6 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 JOB_SCRIPT = ROOT / "loop" / "skills" / "engineering-loop" / "scripts" / "job.py"
 GATEKEEPER_JOB_SCRIPT = ROOT / "gatekeeper" / "skills" / "gatekeeper" / "scripts" / "job.py"
-SKILL_MD = ROOT / "loop" / "skills" / "engineering-loop" / "SKILL.md"
 VERIFIER_MD = ROOT / "loop" / "skills" / "engineering-loop" / "verifier.md"
 
 
@@ -370,24 +369,10 @@ def test_bsd_ps_eww_fallback_matches_job_id(monkeypatch: pytest.MonkeyPatch) -> 
     assert job.pids_with_job_id("job-abc123") == {101, 103}
 
 
-def test_verifier_md_uses_job_helper_and_checklist_line() -> None:
+def test_verifier_md_starts_no_hand_written_setsid() -> None:
+    """The rule reaching the lead and the verifier is tests/test_loop_rule_registry.py's job-helper."""
     text = " ".join(VERIFIER_MD.read_text(encoding="utf-8").split())
-    assert "scripts/job.py start" in text
-    assert "scripts/job.py stop" in text
     assert "perl -MPOSIX=setsid" not in text
-    assert "Every long-lived process the change starts goes through `scripts/job.py`" in text
-    assert "SKILL.md, Long-lived processes go through `scripts/job.py`" in text
-
-
-def test_skill_md_rules_for_every_role_requires_job_helper() -> None:
-    raw = SKILL_MD.read_text(encoding="utf-8")
-    _, after = raw.split("## Rules for every role", 1)
-    rules_section = after.split("\n## ", 1)[0]
-    text = " ".join(rules_section.split())
-    assert "Long-lived processes go through `scripts/job.py`" in text
-    assert "scripts/job.py start" in text
-    assert "scripts/job.py stop --record" in text
-    assert "verifier.md, A long or locked run is detached" in text
 
 
 def test_stale_record_refuses_to_signal_reused_pgid_or_guardian_pid(tmp_path: Path) -> None:

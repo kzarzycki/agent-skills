@@ -3855,30 +3855,6 @@ def test_children_of_one_lead_share_one_heavy_lock_and_another_lead_s_get_their_
     assert lock_line("w5") == first
 
 
-@pytest.mark.needs_tool("perl")
-def test_worker_md_s_heavy_lock_command_waits_for_the_lock_and_passes_the_exit_through(
-    tmp_path: Path,
-) -> None:
-    import fcntl
-
-    text = (
-        Path(__file__).resolve().parents[2] / "loop/skills/engineering-loop/worker.md"
-    ).read_text()
-    command = re.search(
-        r"`(perl -MFcntl=:flock .*?)\s+<path> uv run <gatekeeper>/scripts/approvals\.py heavy\s+mise run test:changed`",
-        text,
-        re.DOTALL,
-    )
-    assert command, "worker.md's gate step names the lock command"
-    lock = tmp_path / "heavy.lock"
-    argv = ["sh", "-c", command.group(1) + ' "$0" sh -c "exit 7"', str(lock)]
-    with lock.open("a") as held:
-        fcntl.flock(held, fcntl.LOCK_EX)
-        with pytest.raises(subprocess.TimeoutExpired):
-            subprocess.run(argv, timeout=1, check=False)
-    assert subprocess.run(argv, timeout=10, check=False).returncode == 7
-
-
 def test_a_top_level_start_has_no_parent_and_the_lead_preamble(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4214,7 +4190,7 @@ def test_the_pr_refusal_names_the_verifier_route_for_a_codex_harness_only(
             assert "`verify --pr 1` in the worker's VM" in err  # where verify runs
             assert "or `thread` from a host" in err  # where thread runs
             assert "per loop.md's Placement: line" in err
-            assert "SKILL.md, Cloud worker, Starting a PR's cloud worker" in err
+            assert "references/cloud-worker.md, Cloud worker" in err
             assert err.count("\n") == 1 and og.sessions == {}  # one line, nothing started
         for agent in ("claude", "codex-review-coordinator"):  # the message it had
             assert omnigent_agent.main([cmd, agent, *base]) == 1
@@ -4242,9 +4218,10 @@ def test_a_cloud_start_from_a_worktree_sends_its_own_pin_else_its_main_checkouts
     assert (og.clouds[-1] or {})["cloud_environment_id"] == "env_b"
 
 
-def test_a_cloud_start_with_no_environment_pin_leaves_the_environment_to_the_server(
+def test_a_cloud_start_with_no_environment_pin_is_refused_not_left_to_the_server(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The server's default is the account's Default environment, without the project's tools (#3751)."""
     og = FakeOmnigent()
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
@@ -4252,8 +4229,8 @@ def test_a_cloud_start_with_no_environment_pin_leaves_the_environment_to_the_ser
     main, tree = checkout_with_worktree(tmp_path, None)
     for workspace in (tree, main):
         monkeypatch.chdir(workspace)
-        assert start_cloud(og, workspace, title=f"t-{workspace.name}") == 0
-        assert "cloud_environment_id" not in (og.clouds[-1] or {})
+        assert start_cloud(og, workspace, title=f"t-{workspace.name}") == 1
+        assert og.clouds == []
         assert not (workspace / ".claude" / "settings.local.json").exists()
 
 
@@ -11722,7 +11699,7 @@ def test_every_brief_points_to_the_role_file_s_long_run_rule_and_carries_no_copy
     # the rule the pointer names is there, with both variant conditions
     rule = long_run_rule()
     assert "`scripts/job.py` runs on Linux and macOS with no `setsid` command" in rule
-    assert "is not woken by a finished background task" in rule
+    assert "is not woken when a detached run ends" in rule  # #2611: a tracked task has woken one
     assert "wait in the same turn with" in " ".join(rule.split())
     assert "10-minute tool limit" in rule
     assert (
@@ -12166,7 +12143,7 @@ def test_the_role_files_detach_runs_here_and_records_its_exit_code(tmp_path: Pat
     )
     assert "starts detached (in its own session and process group) through `scripts/job.py`" in flat
     assert (
-        "A claude-cloud session (Claude Code in a hosted VM) is not woken by a finished background task"
+        "A claude-cloud session (Claude Code in a hosted VM) is not woken when a detached run ends (#2611)"
         in flat
     )
     assert "a gate your role file says to run bare" in flat
@@ -14482,6 +14459,8 @@ def test_a_named_repository_reaches_the_launch_dir_head_move(
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
     seen: list[tuple[object, ...]] = []
     monkeypatch.setattr(omnigent_agent, "move_head", lambda *a: seen.append(a))
+    (tmp_path / ".claude").mkdir(exist_ok=True)
+    (tmp_path / ".claude" / "settings.local.json").write_text(PINNED)
     argv = ["start", "claude-cloud", "w", "do X", str(tmp_path / "tmp" / "r.md"), "--pr", "a/b#7"]
     assert omnigent_agent.main([*argv, "--workspace", str(tmp_path), "--confirm-seconds", "0"]) == 0
     assert seen == [(tmp_path, 7, "a/b")]
@@ -15322,7 +15301,7 @@ def test_a_cloud_child_gets_its_role_file_s_text_and_a_host_child_its_path(
     )
     text = omnigent_agent.text_of(cloud.sessions[sid][1])
     assert "<role-file>\n# Worker\nRULE-X\n</role-file>" in text and "Your role file is" not in text
-    assert "other files it names may not be in this checkout" in text
+    assert "other files named may not be in this checkout" in text
     host = FakeOmnigent()
     omnigent_agent.start(host, "claude", "h", "do X", tmp_path / "h.md", str(role), 0)
     brief = omnigent_agent.brief_of(tmp_path / "h.md").read_text()
@@ -15395,6 +15374,9 @@ def test_brief_prints_the_body_the_start_command_sends_with_pr(
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(tmp_path)]
     subprocess.run([*git, "init", "-q"], check=True)
     subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "pr 7"], check=True)
+    if cloud:  # a cloud start needs the checkout's environment pin (#3751)
+        (tmp_path / ".claude").mkdir()
+        (tmp_path / ".claude" / "settings.local.json").write_text(PINNED)
     head = subprocess.run(
         [*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=True
     ).stdout
@@ -15567,6 +15549,19 @@ def test_role_line_inlines_when_inline_true_and_names_path_when_false(tmp_path: 
     assert "<role-file>" not in by_path
 
 
+def test_a_lead_gets_the_skill_file_its_role_file_is_half_of(tmp_path: Path) -> None:
+    """A cloud lead loads what a host lead loads: lead.md with engineering-loop's SKILL.md, whose rules it leaves out."""
+    (tmp_path / "lead.md").write_text("LEAD-HALF\n")
+    (tmp_path / "SKILL.md").write_text("SHARED-RULES\n")
+    inlined = omnigent_agent.role_line(str(tmp_path / "lead.md"), True)
+    assert inlined.index("<skill-file>\nSHARED-RULES") < inlined.index("<role-file>\nLEAD-HALF")
+    assert f"read it and {tmp_path / 'SKILL.md'} first" in omnigent_agent.role_line(
+        str(tmp_path / "lead.md"), False
+    )
+    (tmp_path / "worker.md").write_text("W\n")
+    assert "<skill-file>" not in omnigent_agent.role_line(str(tmp_path / "worker.md"), True)
+
+
 def test_a_report_on_another_host_is_its_path_there_with_or_without_pr(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -15597,7 +15592,7 @@ def test_role_name_resolves_to_the_pack_role_file_with_no_file_in_the_launch_dir
         found.is_file() and found.name == f"{role}.md" and found.parent.name == "engineering-loop"
     )
     assert omnigent_agent.main(["brief", "do X", "r.md", "--cloud", "--role", role]) == 0
-    assert f"<role-file>\n{found.read_text().rstrip()}" in capsys.readouterr().out
+    assert f"<role-file>\n{omnigent_agent.bare(found.read_text())}" in capsys.readouterr().out
     # a path, or a name that is no role, is left as given
     assert omnigent_agent.resolve_role("x/verifier.md") == "x/verifier.md"
     assert omnigent_agent.resolve_role("other") == "other"
