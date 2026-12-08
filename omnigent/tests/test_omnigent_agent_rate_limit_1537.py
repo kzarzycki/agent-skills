@@ -245,7 +245,7 @@ def test_supervise_holds_its_open_pr_reads_for_the_jittered_wait(monkeypatch, tm
 
     sweeps = []
 
-    def stalls(repo, after, seen):
+    def stalls(repo, after, seen, **_):
         sweeps.append(repo)
         raise oa.RateLimited("403", 0.0)
 
