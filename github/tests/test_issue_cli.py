@@ -240,9 +240,19 @@ def test_an_edit_adds_and_removes_labels(repo) -> None:
     ]
 
 
-def test_an_edit_that_changes_nothing_writes_nothing(repo) -> None:
+def test_an_edit_that_changes_nothing_writes_nothing(repo, capsys) -> None:
     assert issue.main(["edit", "7", "--add-label", "area:api"]) == 0
     assert repo.writes == []
+    assert "nothing to change" in capsys.readouterr().err
+
+
+def test_an_issue_older_than_the_policys_since_is_exempt(repo, monkeypatch) -> None:
+    settings = issue.issue_lint_settings
+    monkeypatch.setattr(
+        issue, "issue_lint_settings", lambda loop: settings(loop) | {"since": "2026-12-05"}
+    )
+    assert issue.main(["edit", "7", "--remove-label", "area:api", "--strict"]) == 0
+    assert len(repo.writes) == 1
 
 
 def test_spec_replaces_the_body_and_is_linted_as_a_spec(repo, capsys) -> None:
@@ -263,6 +273,12 @@ def test_spec_comment_posts_a_spec_heading_comment(repo, capsys) -> None:
 
 def test_a_spec_missing_its_sections_is_refused_under_strict(repo, capsys) -> None:
     assert issue.main(["spec", "8", "--body", "## Problem\n\nsomething", "--strict"]) == 1
+    assert "error SPEC-001" in capsys.readouterr().err
+    assert repo.writes == []
+
+
+def test_spec_lints_as_a_spec_on_an_issue_with_no_size_label(repo, capsys) -> None:
+    assert issue.main(["spec", "7", "--body", "Agents post issues unchecked.", "--strict"]) == 1
     assert "error SPEC-001" in capsys.readouterr().err
     assert repo.writes == []
 

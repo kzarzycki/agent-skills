@@ -42,6 +42,7 @@ body:
     attributes:
       label: Kind
       options: ["kind:bug"]
+
   - type: dropdown
     id: severity
     attributes:
@@ -126,6 +127,7 @@ def test_sync_keeps_every_comment_and_the_unmanaged_fields(root: Path) -> None:
         "        - area:web   # the browser UI",
         "      description: Where it happens",
         "        - low\n        - high",
+        "\n\n  - type: dropdown\n    id: severity",
     ):
         assert kept in text
     assert "area:legacy" not in text
@@ -211,6 +213,15 @@ def test_a_dropdown_whose_id_opens_its_item_is_synced(root: Path) -> None:
         "\n    - area:api\n    - area:web\n"
         in (root / ".github" / "ISSUE_TEMPLATE" / "task.yml").read_text()
     )
+
+
+def test_a_rewrite_that_does_not_read_back_is_not_written(root: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(
+        issue_forms, "rewritten", lambda text, field_id, options: text + "\n# changed\n"
+    )
+    assert run(root, "--sync") == 1
+    assert "does not read back as listed" in capsys.readouterr().out
+    assert (root / ".github" / "ISSUE_TEMPLATE" / "bug.yml").read_text() == BUG_FORM
 
 
 def test_an_option_yaml_would_misread_is_quoted() -> None:
