@@ -712,6 +712,22 @@ def report_path(brief: str) -> Path | None:
     return Path(found[1]) if found else None
 
 
+def proof_logs(brief: str) -> dict[str, bytes]:
+    """The `- Proof log:` files a thread pass writes into its VM's checkout, where git never brings them (tmp/loop/ is
+    ignored, #3954): only a relative path inside this checkout to a file that exists here, so a brief can't send a
+    file from outside the worktree."""
+    top, logs = Path.cwd().resolve(), {}
+    for name in re.findall(r"^- Proof log: (\S+)", brief, re.MULTILINE):
+        log = Path(name)
+        if (
+            not (log.is_absolute() or ".." in log.parts)
+            and log.is_file()
+            and log.resolve().is_relative_to(top)
+        ):
+            logs[name] = log.read_bytes()
+    return logs
+
+
 def earlier_codex_pass(
     reviews: list[dict], comments: list[dict], head: str, logins: Iterable[str] = ()
 ) -> tuple[str, str] | None:
@@ -1696,6 +1712,23 @@ def thread_review(
         code, said = thread_exec(rpc, thread, env, f"rm -f {stale} {stale}.question")
         if code:
             raise Unusable(f"could not clear the earlier report in the thread's VM: {said[-200:]}")
+    for name, data in proof_logs(
+        brief
+    ).items():  # command/exec is the thread's only way in: no file upload
+        dest, coded = shlex.quote(f"{checkout}/{name}"), base64.b64encode(data).decode()
+        # ponytail: 64 KiB per exec stays under Linux's 128 KiB limit on one argument; one exec per chunk
+        chunks = [coded[i : i + 65536] for i in range(0, len(coded), 65536)] or [""]
+        for n, chunk in enumerate(chunks):
+            code, said = thread_exec(
+                rpc,
+                thread,
+                env,
+                f'mkdir -p "$(dirname {dest})" && printf %s {chunk} | base64 -d {">>" if n else ">"} {dest}',
+            )
+            if code:
+                raise Unusable(
+                    f"could not write the proof log {name} in the thread's VM: {said[-200:]}"
+                )
     final = thread_turn(
         rpc,
         thread,
