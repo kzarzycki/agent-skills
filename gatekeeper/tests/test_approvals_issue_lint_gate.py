@@ -389,7 +389,7 @@ def setup(capsys: pytest.CaptureFixture[str]) -> tuple[int, str]:
     return code, capsys.readouterr().out
 
 
-def forms(state: dict[str, Any], exit_code: int, said: str = "") -> None:
+def forms(state: dict[str, Any], exit_code: int, said: str = "", stderr: str = "") -> None:
     """issue_forms.py, as github-tracker would install it: its `--check` prints `said` and exits `exit_code`; it
     records its arguments and the directory it ran in."""
     (Path.cwd() / ".github" / "ISSUE_TEMPLATE").mkdir(parents=True, exist_ok=True)
@@ -397,6 +397,7 @@ def forms(state: dict[str, Any], exit_code: int, said: str = "") -> None:
         "import os, sys\n"
         "open(os.path.join(os.path.dirname(__file__), 'ran'), 'w').write(' '.join(sys.argv[1:]) + '|' + os.getcwd())\n"
         f"print({said!r})\n"
+        f"sys.stderr.write({stderr!r})\n"
         f"sys.exit({exit_code})\n"
     )
 
@@ -443,6 +444,18 @@ def test_setup_runs_issue_forms_check_at_the_root_and_passes_in_sync(
     assert code == 0 and "ISSUE_TEMPLATE" not in out
     args, cwd = (setup_repo["scripts"] / "ran").read_text().split("|")
     assert args == "--check" and Path(cwd).resolve() == root.resolve()
+
+
+@pytest.mark.slow  # spawns a Python for the stub issue_forms.py
+def test_setup_reports_issue_forms_drift_said_on_stderr(setup_repo, capsys) -> None:
+    """A forms check that says its drift on stderr alone is reported in its words, as one on stdout is."""
+    forms(setup_repo, 1, stderr="feature.yml: the size dropdown lacks size:XS\n")
+    code, out = setup(capsys)
+    assert code == 1
+    assert (
+        "`issue_forms.py --check` exited 1: feature.yml: the size dropdown lacks size:XS): run"
+        in out
+    )
 
 
 @pytest.mark.slow  # spawns a Python for the stub issue_forms.py
