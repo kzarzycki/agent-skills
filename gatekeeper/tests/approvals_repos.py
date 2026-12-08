@@ -29,6 +29,9 @@ def build_template(where: Path) -> Path:
     git_in(
         where, "init", "-q", "--template=", "-b", "master"
     )  # not the ambient init.defaultBranch: tests name the branch
+    (where / ".git" / "hooks").mkdir(
+        exist_ok=True
+    )  # tests write hooks here; no template makes the folder now
     git_in(where, "config", "user.email", "loop@example.com")
     git_in(where, "config", "user.name", "loop")
     (where / "app.py").write_text("value = 1\n")
