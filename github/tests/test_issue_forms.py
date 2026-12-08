@@ -221,7 +221,7 @@ def test_a_rewrite_that_does_not_read_back_is_not_written(root: Path, monkeypatc
         issue_forms, "rewritten", lambda text, field_id, options: text + "\n# changed\n"
     )
     assert run(root, "--sync") == 1
-    assert "does not read back as listed" in capsys.readouterr().out
+    assert "does not read back as the form" in capsys.readouterr().out
     assert (root / ".github" / "ISSUE_TEMPLATE" / "bug.yml").read_text() == BUG_FORM
 
 
@@ -241,15 +241,10 @@ def test_a_flow_list_over_several_lines_becomes_a_block_list(root: Path) -> None
     assert run(root, "--check") == 0
 
 
-def test_a_flow_list_never_closed_is_refused_with_the_file_untouched(
+def test_a_dropdown_whose_options_cannot_be_found_is_refused_with_the_file_untouched(
     root: Path, monkeypatch, capsys
 ) -> None:
-    lines = ["      options: [", '        "area:old",']
-    with pytest.raises(issue_forms.Refused, match="never closed"):
-        issue_forms.flow_end(lines, 0)
-    monkeypatch.setattr(
-        issue_forms, "flow_end", lambda lines, at: (_ for _ in ()).throw(issue_forms.Refused("x"))
-    )
+    monkeypatch.setattr(issue_forms, "options_span", lambda text, field_id: None)
     assert run(root, "--sync") == 1
     assert "nothing written" in capsys.readouterr().out
     assert (root / ".github" / "ISSUE_TEMPLATE" / "bug.yml").read_text() == BUG_FORM
@@ -258,7 +253,7 @@ def test_a_flow_list_never_closed_is_refused_with_the_file_untouched(
 def test_a_rewrite_that_is_not_yaml_is_not_written(root: Path, monkeypatch, capsys) -> None:
     monkeypatch.setattr(issue_forms, "rewritten", lambda text, field_id, options: text + "\n]\n")
     assert run(root, "--sync") == 1
-    assert "does not read back as listed" in capsys.readouterr().out
+    assert "does not read back as the form" in capsys.readouterr().out
     assert (root / ".github" / "ISSUE_TEMPLATE" / "bug.yml").read_text() == BUG_FORM
 
 
@@ -292,6 +287,100 @@ def test_a_category_only_form_without_a_tracker_file_is_refused(root: Path, caps
     assert run(root, "--sync") == 1
     assert "category dropdown has nothing to list" in capsys.readouterr().out
     assert path.read_text() == form
+
+
+def task_form(options: str, after: str = "") -> str:
+    """A form whose component dropdown's options are written as `options`, with unmanaged fields after it."""
+    return (
+        "name: Task\ndescription: A task\nbody:\n  - type: dropdown\n    id: component\n    attributes:\n"
+        f"      label: Area\n      options: {options}\n{after}"
+        "  - type: textarea\n    id: details\n    attributes:\n      label: Details\n"
+        "      description: See [the repo's docs](https://example.com) first.\n"
+        "  - type: textarea\n    id: repro\n    attributes:\n      label: Repro\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        "[area:old, don't know]",
+        '[area:old, 5" screen]',
+        "[area:old, [nested, item]]",
+        "[area:old, [nested,\n        item]]",
+        "[\n        area:old, [nested,\n          item],\n      ]",
+        "[area:old, don't know]  # trailing ] and ' in a comment",
+    ],
+)
+def test_a_flow_list_is_read_as_yaml_reads_it_and_later_fields_survive(
+    root: Path, options: str
+) -> None:
+    form = task_form(options)
+    path = root / ".github" / "ISSUE_TEMPLATE" / "task.yml"
+    path.write_text(form)
+    before = yaml.safe_load(form)
+    assert run(root, "--sync") == 0
+    after = yaml.safe_load(path.read_text())
+    assert after["body"][1:] == before["body"][1:]
+    assert [field["id"] for field in after["body"]] == ["component", "details", "repro"]
+    assert options_of(after) == WANT["component"]
+    assert run(root, "--check") == 0
+
+
+def test_a_comment_after_a_flow_lists_close_stays_on_the_options_line(root: Path) -> None:
+    path = root / ".github" / "ISSUE_TEMPLATE" / "task.yml"
+    path.write_text(task_form("[area:old]  # synced"))
+    assert run(root, "--sync") == 0
+    assert "      options:  # synced\n        - area:api\n        - area:web\n" in path.read_text()
+
+
+def test_an_empty_options_key_is_filled(root: Path) -> None:
+    path = root / ".github" / "ISSUE_TEMPLATE" / "task.yml"
+    path.write_text(task_form("[]").replace("options: []", "options:  # synced"))
+    assert run(root, "--sync") == 0
+    assert (
+        "      options:  # synced\n        - area:api\n        - area:web\n  - type: textarea"
+        in path.read_text()
+    )
+
+
+def test_a_comment_after_the_last_block_option_stays_after_the_list(root: Path) -> None:
+    path = root / ".github" / "ISSUE_TEMPLATE" / "task.yml"
+    path.write_text(task_form("\n        - area:old\n        # keep me\n"))
+    assert run(root, "--sync") == 0
+    assert "        - area:web\n        # keep me\n" in path.read_text()
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        lambda text: text.replace("label: Repro", "label: Steps"),
+        lambda text: text.replace(
+            "  - type: textarea\n    id: repro\n    attributes:\n      label: Repro\n", ""
+        ),
+        lambda text: text.replace("name: Task", "name: Chore"),
+    ],
+)
+def test_a_rewrite_that_changes_anything_but_the_options_is_not_written(
+    root: Path, monkeypatch, damage, capsys
+) -> None:
+    form = task_form("[area:old]")
+    path = root / ".github" / "ISSUE_TEMPLATE" / "task.yml"
+    path.write_text(form)
+    synced = issue_forms.rewritten
+    monkeypatch.setattr(
+        issue_forms,
+        "rewritten",
+        lambda text, field_id, options: damage(synced(text, field_id, options)),
+    )
+    assert run(root, "--sync") == 1
+    assert "does not read back as the form" in capsys.readouterr().out
+    assert path.read_text() == form
+
+
+def options_of(data: dict) -> list:
+    return next(
+        field["attributes"]["options"] for field in data["body"] if field.get("id") == "component"
+    )
 
 
 def test_an_option_yaml_would_misread_is_quoted() -> None:

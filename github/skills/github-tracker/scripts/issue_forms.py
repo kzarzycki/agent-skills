@@ -15,8 +15,10 @@ sorted. A file with no `body:` list, such as `config.yml`, and every other field
 
 `--sync` rewrites only the managed `options:` lists, line by line, so the rest of the file keeps its comments and
 layout, and an option's own comment moves with it. A flow list (`options: [...]`, on one line or several) becomes a
-block list, and an option that reads as a mapping or a list is replaced. It re-reads each rewritten file and refuses
-to write one that does not parse or whose options do not read back as listed. A second run changes nothing. `--check` writes nothing and exits 1 naming each
+block list, and an option that reads as a mapping or a list is replaced. The list's lines are found from PyYAML's own
+parse (its node marks), so a flow list's quotes, nesting and lines read as YAML reads them. It re-reads each rewritten
+file and refuses to write one that does not parse, or that reads back as anything but the form with its managed
+options made the listed ones. A second run changes nothing. `--check` writes nothing and exits 1 naming each
 drifting form, field and option, else 0. Both exit 0 when there is no .github/ISSUE_TEMPLATE/, and 1 when a
 managed dropdown has no tracker file or nothing to list. github.md, Issue Forms, is its manual.
 """
@@ -24,6 +26,7 @@ managed dropdown has no tracker file or nothing to list. github.md, Issue Forms,
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import re
 import sys
@@ -47,7 +50,6 @@ MANAGED = {"component": "components", "category": "categories"}
 # the loop's kinds (gatekeeper.py's CATEGORIES), first in a category dropdown, in the order labels.py lists them
 DEFAULT_KINDS = ["kind:bug", "kind:enhancement", "kind:chore", "kind:documentation"]
 assert set(DEFAULT_KINDS) == CATEGORIES
-KEY = re.compile(r"^(\s*)(?:-\s+)?([\w-]+):(.*)$")
 ITEM = re.compile(r"^(\s*)-(?:\s+(.*))?$")
 
 
@@ -84,10 +86,6 @@ def indent(line: str) -> int:
     return len(line) - len(line.lstrip(" "))
 
 
-def blank(line: str) -> bool:
-    return not line.strip() or line.lstrip().startswith("#")
-
-
 def scalar(text: str) -> str:
     """An option as YAML writes it in a block list: plain where it reads back the same, else JSON-quoted."""
     try:
@@ -113,88 +111,44 @@ def trailing(text: str) -> str:
     return match[0] if match and value(text[: match.start()]) == value(text) else ""
 
 
-def options_span(lines: list[str], field_id: str) -> tuple[int, int, int] | None:
-    """The managed field's `options:` line, the end of its list (exclusive), and its items' indent."""
-    for number, line in enumerate(lines):
-        key = KEY.match(line)
-        if not key or key[2] != "id" or value(key[3]) != field_id:
-            continue
-        # the field's list item: this line when it opens one, else the nearest `-` line above at a smaller indent
-        above = (
-            i
-            for i in range(number - 1, -1, -1)
-            if ITEM.match(lines[i]) and indent(lines[i]) < indent(line)
-        )
-        start = number if line.lstrip().startswith("-") else next(above, None)
-        if start is None:
-            continue
-        base = indent(lines[start])
-        end = next(
-            (
-                i
-                for i in range(start + 1, len(lines))
-                if not blank(lines[i]) and indent(lines[i]) <= base
-            ),
-            len(lines),
-        )
-        for at in range(start + 1, end):
-            head = KEY.match(lines[at])
-            if not head or head[2] != "options" or lines[at].lstrip().startswith("-"):
-                continue
-            col, stop = indent(lines[at]), at + 1
-            if (
-                closed := flow_end(lines, at)
-            ) is not None:  # a flow list, however its lines are indented
-                return at, closed + 1, col + 2
-            while stop < end and (
-                blank(lines[stop])
-                or indent(lines[stop]) > col
-                or (indent(lines[stop]) == col and ITEM.match(lines[stop]))
-            ):
-                stop += 1
-            while (
-                stop > at + 1 and not lines[stop - 1].strip()
-            ):  # blank lines after the list stay outside it
-                stop -= 1
-            items = [indent(lines[i]) for i in range(at + 1, stop) if ITEM.match(lines[i])]
-            return at, stop, items[0] if items else col + 2
-    return None
-
-
-def flow_end(lines: list[str], at: int) -> int | None:
-    """The line that closes the flow list (`options: [...]`) opened on line `at`, quotes and nesting followed and
-    comments skipped; None when `at` opens no flow list. A list never closed is refused."""
-    rest = lines[at].split("options:", 1)[1]
-    if not rest.lstrip().startswith("["):
+def entry(node: yaml.Node | None, key: str) -> tuple[yaml.Node, yaml.Node] | None:
+    """A mapping node's key and value nodes for `key`, None when `node` is no mapping or lacks it."""
+    if not isinstance(node, yaml.MappingNode):
         return None
-    depth, quote, number, text = 0, "", at, rest
-    while True:
-        position = 0
-        while position < len(text):
-            char = text[position]
-            if quote == '"' and char == "\\":
-                position += 1
-            elif (
-                quote and char == quote
-            ):  # a single-quoted '' closes and reopens: the same for brackets
-                quote = ""
-            elif quote:
-                pass
-            elif char in "\"'":
-                quote = char
-            elif char == "#" and (position == 0 or text[position - 1] in " \t"):
-                break
-            elif char == "[":
-                depth += 1
-            elif char == "]":
-                depth -= 1
-                if depth == 0:
-                    return number
-            position += 1
-        number += 1
-        if number >= len(lines):
-            raise Refused("the options: flow list is never closed")
-        text = lines[number]
+    return next(
+        ((k, v) for k, v in node.value if isinstance(k, yaml.ScalarNode) and k.value == key), None
+    )
+
+
+def options_span(text: str, field_id: str) -> tuple[int, int, int, str] | None:
+    """The managed field's `options:` line, the end of its list (exclusive), its items' indent and the comment its
+    opening line keeps, from the marks of PyYAML's own parse, so a flow list's quotes, nesting and lines are
+    read as YAML reads them; None where the form has no such field."""
+    lines = text.split("\n")
+    body = entry(yaml.compose(text), "body")
+    fields = body[1].value if body and isinstance(body[1], yaml.SequenceNode) else []
+    for field in fields:
+        kind, named = entry(field, "type"), entry(field, "id")
+        if not (kind and named and kind[1].value == "dropdown" and named[1].value == field_id):
+            continue
+        found = entry((entry(field, "attributes") or (None, None))[1], "options")
+        if found is None:
+            return None
+        key, options = found
+        at, col = key.start_mark.line, key.start_mark.column
+        after = lines[at][key.end_mark.column :].split(":", 1)[1]
+        if isinstance(options, yaml.SequenceNode) and options.flow_style:
+            end = options.end_mark
+            tail = lines[end.line][end.column :]
+            return at, end.line + 1, col + 2, tail if tail.strip().startswith("#") else ""
+        comment = after if after.strip().startswith("#") else ""
+        if not isinstance(options, yaml.SequenceNode) or not options.value:  # `options:` left empty
+            return at, at + 1, col + 2, comment
+        first, last = options.value[0].start_mark.line, options.value[-1].end_mark
+        stop = last.line if last.column == 0 else last.line + 1
+        dash = indent(lines[first]) if lines[first].lstrip().startswith("-") else col + 2
+        return at, stop, dash, comment
+    return None
 
 
 def rewritten(text: str, field_id: str, options: list[str]) -> str:
@@ -202,10 +156,10 @@ def rewritten(text: str, field_id: str, options: list[str]) -> str:
     or on full lines just above it, moves with that item; comments above the first item stay first, those after the
     last stay last."""
     lines = text.split("\n")
-    span = options_span(lines, field_id)
+    span = options_span(text, field_id)
     if span is None:
         raise Refused(f"the {field_id} dropdown has no options: list this script can rewrite")
-    at, stop, col = span
+    at, stop, col, comment = span
     leading: list[str] = []
     pending: list[str] = []
     kept: dict[str, tuple[list[str], str]] = {}
@@ -225,13 +179,24 @@ def rewritten(text: str, field_id: str, options: list[str]) -> str:
         # anything else is a blank line or the rest of a multi-line item, which is written anew
     body = list(leading)
     for option in options:
-        above, comment = kept.get(option, ([], ""))
-        body += [*above, f"{' ' * col}- {scalar(option)}{comment}"]
-    rest = lines[at].split("options:", 1)[1]
-    opening = lines[at].split("options:", 1)[0] + "options:"
-    if not rest.strip() or rest.strip().startswith("#"):  # a flow list on the line is replaced
-        opening += rest
+        above, own = kept.get(option, ([], ""))
+        body += [*above, f"{' ' * col}- {scalar(option)}{own}"]
+    opening = lines[at].split("options:", 1)[0] + "options:" + comment
     return "\n".join([*lines[:at], opening, *body, *pending, *lines[stop:]])
+
+
+def expected(data: Any, want: dict[str, list[str]]) -> Any:
+    """The form as a sync must leave it: `data` with each managed dropdown's options made the listed ones and every
+    other key, field and value as parsed, which the rewrite must read back as exactly."""
+    data = copy.deepcopy(data)
+    for field in data["body"]:
+        if (
+            isinstance(field, dict)
+            and field.get("type") == "dropdown"
+            and field.get("id") in MANAGED
+        ):
+            field.setdefault("attributes", {})["options"] = list(want[field["id"]])
+    return data
 
 
 def forms(root: Path) -> list[Path]:
@@ -287,12 +252,13 @@ def run(root: Path, sync: bool) -> int:
             continue
         if new != text:
             try:
-                back = managed(yaml.safe_load(new))
+                back = yaml.safe_load(new)
             except yaml.YAMLError:
-                back = {}
-            if any(back.get(field_id) != want[field_id] for field_id in fields if want[field_id]):
+                back = None
+            if back != expected(yaml.safe_load(text), want):
                 print(
-                    f"{name}: the rewrite does not read back as listed: nothing written, sync it by hand"
+                    f"{name}: the rewrite does not read back as the form with only its listed options changed:"
+                    " nothing written, sync it by hand"
                 )
                 drifted += 1
                 continue

@@ -127,8 +127,10 @@ reads another checkout. Run `--sync` after changing the tracker's `components` o
 - A file with no `body:` list, such as `config.yml`, is skipped; a repo with no `.github/ISSUE_TEMPLATE/` passes (exit 0).
 - A managed dropdown with nothing to list, as when `docs/agents/issue-tracker.md` is missing, exits 1, and so does a
   form that is not YAML.
-- Each rewrite is parsed again before it is written: one that does not parse, or whose options do not read back as
-  listed, is not written (exit 1). A form is written whole or not at all, and a second `--sync` changes nothing.
+- The lines of each list are found from the YAML parser's own marks, so a flow list's quotes, nesting and line breaks
+  read as YAML reads them. Each rewrite is parsed again before it is written: one that does not parse, or that reads
+  back as anything but the original form with its managed options made the listed ones (another field, key or
+  value changed, added or dropped), is not written (exit 1). A form is written whole or not at all, and a second `--sync` changes nothing.
 
 ## Assignee
 
