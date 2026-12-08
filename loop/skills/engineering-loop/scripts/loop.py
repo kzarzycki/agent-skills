@@ -365,12 +365,22 @@ def brief(
     if missing := [str(log) for log in proofs if not log.is_file()]:
         raise gatekeeper.Refused(f"PR #{pr}: no proof log at {', '.join(missing)}")
     # byte for byte, as lead.md's `head -1 <log> | grep -qx <head>` compares: a trailing space or CR is another line
-    if stale := [
-        str(log) for log in proofs if log.read_bytes().split(b"\n", 1)[0] != head.encode()
-    ]:
-        raise gatekeeper.Refused(
-            f"PR #{pr}: stale proof, its first line isn't the head {head}: {', '.join(stale)}; rerun it"
+    firsts = {log: log.read_bytes().split(b"\n", 1)[0].decode(errors="replace") for log in proofs}
+    wrong = {log: first for log, first in firsts.items() if first != head}
+    sha = {log for log, first in wrong.items() if re.fullmatch(r"[0-9a-f]{40}", first)}
+    problems = []  # both kinds in one refusal, so a mixed set is repaired in one round
+    if stale := [f"{log} ({first})" for log, first in wrong.items() if log in sha]:
+        problems.append(
+            f"stale proof, its first line is another commit than the head {head}: {', '.join(stale)}; rerun it"
         )
+    if found := [f"{log} ({first!r})" for log, first in wrong.items() if log not in sha]:
+        # a label or a stray character on line 1: the log may be fresh, only its stamp is misshapen (#3835)
+        problems.append(
+            "proof not stamped with the head: line 1 must be the bare `git rev-parse HEAD` output "
+            f"{head} and nothing else, found {', '.join(found)}"
+        )
+    if problems:
+        raise gatekeeper.Refused(f"PR #{pr}: " + "; ".join(problems))
     if problem := deviations_gap(pull["body"] or ""):
         raise gatekeeper.Refused(f"PR #{pr}: {problem}")
     reviewed = gatekeeper.passes(pull)
