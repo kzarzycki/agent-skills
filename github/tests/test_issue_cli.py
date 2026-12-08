@@ -246,6 +246,17 @@ def test_an_edit_that_changes_nothing_writes_nothing(repo, capsys) -> None:
     assert "nothing to change" in capsys.readouterr().err
 
 
+def test_an_edit_of_the_body_is_linted_with_the_new_body(repo, capsys) -> None:
+    assert issue.main(["edit", "7", "--body", "", "--strict"]) == 1
+    assert "error INT-002" in capsys.readouterr().err
+    assert repo.writes == []
+
+
+def test_removing_a_label_the_issue_lacks_writes_nothing(repo) -> None:
+    assert issue.main(["edit", "7", "--remove-label", "area:web"]) == 0
+    assert repo.writes == []
+
+
 def test_an_issue_older_than_the_policys_since_is_exempt(repo, monkeypatch) -> None:
     settings = issue.issue_lint_settings
     monkeypatch.setattr(
