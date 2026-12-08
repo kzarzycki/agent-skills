@@ -14324,7 +14324,7 @@ def test_call_allows_each_request_the_timeout_it_is_given_else_thirty_seconds(
     assert seen == [30.0, 180.0]
 
 
-def test_a_claude_child_inherits_its_claude_starter_s_permission_mode(
+def test_a_claude_or_cloud_child_inherits_its_starter_s_permission_mode(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     modes: list[str | None] = []
@@ -14369,11 +14369,23 @@ def test_a_claude_child_inherits_its_claude_starter_s_permission_mode(
     mode, err = child("claude", bypass)
     assert mode is None and "inherited" not in err  # create reads the variable itself
     monkeypatch.delenv("OMNIGENT_PERMISSION_MODE")
-    # Another harness's child never inherits: Codex takes no mode, claude-cloud and agy keep
-    # their own opt-in.
+    # Codex takes no mode, and agy keeps its own opt-in.
     assert child("codex", bypass) == (None, "")
-    mode, err = child("claude-cloud", bypass)  # sends none, not the starter's
-    assert mode is None and "inherited" not in err and "not applied" not in err
+    # A cloud child (its own throwaway VM) takes any starter's mode as a cloud create takes it
+    # (#3812): bypass stays bypass, any other named mode gives auto, none named sends none.
+    mode, err = child("claude-cloud", bypass)
+    assert mode == "bypassPermissions" and "bypassPermissions inherited" in err
+    mode, err = child("claude-cloud", ["--permission-mode", "plan"])
+    assert (
+        mode == "auto" and "auto inherited from this session (starter, which runs in plan)" in err
+    )
+    assert child("claude-cloud", []) == (None, "")
+    mode, err = child("claude-cloud", bypass, permission_mode="auto")  # the flag wins
+    assert mode == "auto" and "inherited" not in err
+    Starter.harness_of_starter = "codex-native"
+    mode, err = child("claude-cloud", [omnigent_agent.CODEX_BYPASS])  # any starter's bypass
+    assert mode == "bypassPermissions" and "bypassPermissions inherited" in err
+    Starter.harness_of_starter = "claude-native"
     with pytest.raises(omnigent_agent.Fail, match="a --role child blocks unattended"):
         Starter.launch = bypass
         omnigent_agent.start(og, "agy", "t-agy", "x", tmp_path / "r.md", "worker.md", 0)
