@@ -1,5 +1,5 @@
 name: chief-of-staff
-version: 0.37.17
+version: 0.37.18
 description: "A chief of staff over many leads and repos: one person's supervision of the engineering loop, with the optional cos-console mod."
 author: Krzysztof Zarzycki
 targets:
@@ -9,10 +9,10 @@ targets:
 dependencies:
   apm:
   - git: kzarzycki/agent-skills/loop
-    ref: ^0.37.17
+    ref: ^0.37.18
     skills: [engineering-loop]
   - git: kzarzycki/agent-skills/omnigent
-    ref: ^0.37.17
+    ref: ^0.37.18
     skills: [omnigent-agents, omnigent-telemetry, operating-omnigent]
   mcp: []
 includes: auto
