@@ -276,9 +276,7 @@ def pc(where, tmp_path):
         "        pass_filenames: false\n"
         for name, script in (("push-merge", MERGE), ("hold", HOLD))
     )
-    (where / ".pre-commit-config.yaml").write_text(
-        f"repos:\n  - repo: local\n    hooks:\n{hooks}"
-    )
+    (where / ".pre-commit-config.yaml").write_text(f"repos:\n  - repo: local\n    hooks:\n{hooks}")
     env = {
         **os.environ,
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
@@ -288,7 +286,11 @@ def pc(where, tmp_path):
     for name in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "LOOP_MERGE_MAIN"):
         env.pop(name, None)
     subprocess.run(
-        [*PRE_COMMIT, "install", "-t", "pre-push"], cwd=where, env=env, check=True, capture_output=True
+        [*PRE_COMMIT, "install", "-t", "pre-push"],
+        cwd=where,
+        env=env,
+        check=True,
+        capture_output=True,
     )
 
     def push(branch="pr", **extra):
