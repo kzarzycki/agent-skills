@@ -208,8 +208,10 @@ into a request header only, never an argument list, a log or the output). The pr
 policy's gate, and ``Cloud worker: none`` means host workers (``cloud_worker``). A cloud ``start`` sends the
 environment the line's ``env`` names, resolved to its id on this login (``GET /v1/environment_providers``), as
 ``cloud_environment_id``, so loop.md holds no account-specific id; with no ``env`` it sends the pin of the workspace's
-``.claude/settings.local.json`` (else its main checkout's), else none; a ``launch-dir`` given no id pins the
-environment the line names, else the one named after the repository, else the account's ``Default``. A name the login has no environment for is refused, naming
+``.claude/settings.local.json`` (else its main checkout's); a checkout that pins none is refused before any session
+exists (``refuse_unpinned``, #3751), and only a folder outside any checkout or ``--cloud-env`` sends none; a
+``launch-dir`` given no id pins the environment the line names, else the main checkout's pin, else the one named after
+the repository, never the account's ``Default``. A name the login has no environment for is refused, naming
 ``claude-cloud-env`` (``cloud-env`` still works). ``claude-cloud-env <checkout>`` makes that environment (the line's
 ``env``, else the repository's name) from the checkout's committed ``.claude/claude-cloud-setup.sh`` (the older
 ``.claude/cloud-setup.sh`` is still read) and ``.claude/claude-cloud-environment.json``, or brings the one already
@@ -5478,8 +5480,8 @@ def cloud_environments() -> list[dict]:
 
 
 def resolve_environment(env: str, repo: str) -> tuple[str, str]:
-    """The id and name of the environment named ``env``, else ``repo``, else ``Default``, on this host's claude
-    login; one not there is a ``Fail`` naming ``cloud-env``."""
+    """The id and name of the environment named ``env``, else ``repo``, on this host's claude login, never the
+    account's ``Default`` (#3751); one not there is a ``Fail`` naming ``cloud-env``."""
     try:
         hit = ENVS.pick(cloud_environments(), env, repo)
     except ENVS.Refused as e:
@@ -5566,9 +5568,37 @@ def cloud_target(
         env = environment_pin(own_settings(workspace)) or (
             environment_pin(own_settings(main)) if main else ""
         )
+        if root and not env:
+            raise Fail(unpinned_refusal(workspace))
     if env:
         out["cloud_environment_id"] = env
     return out
+
+
+def unpinned_refusal(workspace: Path) -> str:
+    """The refusal of a claude-cloud start whose checkout pins no environment: what is wrong, and the ways out."""
+    return (
+        f"{workspace} pins no cloud environment: neither its {SETTINGS} nor its main checkout's names"
+        " remote.defaultEnvironmentId, and loop.md's Cloud worker: line names no env, so the session would"
+        " land in the account's default environment without the project's tools. Start from the project's"
+        " launch dir (--workspace <launch dir>), make one with `launch-dir <remote> <branch> <env-id> <path>`,"
+        f" write remote.defaultEnvironmentId into {SETTINGS} by hand, or name one with --cloud-env"
+    )
+
+
+def refuse_unpinned(workspace: Path, cloud_env: str = "") -> None:
+    """A claude-cloud start from a checkout that pins no environment (its own SETTINGS, its main checkout's, the
+    Cloud worker line's ``env`` or ``--cloud-env``) fails before anything moves or any session exists: the server
+    would put it in the account's default environment, without the project's setup, and nothing guesses a pin
+    in its place (#3751). A folder outside any checkout has no project to pin for, and goes on."""
+    if cloud_env or not checkout_root(str(workspace)):
+        return
+    if (line := cloud_worker(project_loop(workspace))) and line.env:
+        return
+    main = main_worktree(workspace)
+    if environment_pin(own_settings(workspace)) or (main and environment_pin(own_settings(main))):
+        return
+    raise Fail(unpinned_refusal(workspace))
 
 
 def main_worktree(path: Path) -> Path | None:
@@ -5690,7 +5720,7 @@ def launch_dir(
     that briefs and reports use. The folder-trust entry in the user's Claude config (``config``,
     default ``~/.claude.json``) is written only with ``trust``: trust is the user's decision, never
     this script's. With no ``env`` id it pins the environment the branch's loop.md ``Cloud worker:`` line
-    names (``env <name>``), else the one its main checkout pins, else the one named after the repository, else the account's ``Default``,
+    names (``env <name>``), else the one its main checkout pins, else the one named after the repository, never the account's ``Default``,
     resolved on this host's claude login; a name with no environment there removes what was made and
     fails, naming ``cloud-env``. It prints whether the folder is trusted."""
     if path.exists() and any(path.iterdir()):
@@ -16646,7 +16676,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         "env",
         nargs="?",
         help="the claude.ai environment id to pin; default: the one loop.md's Cloud worker line"
-        " names (env <name>), else the repository's, else Default, on this host's claude login",
+        " names (env <name>), else the main checkout's pin, else the repository's (never Default), on this host's claude login",
     )
     p.add_argument("path", type=Path)
     p.add_argument(
@@ -17858,6 +17888,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             )
         # The aliases are native harnesses.
         if not remote and args.agent not in AGENTS and og.harness(args.agent) == CLOUD_HARNESS:
+            refuse_unpinned(workspace, args.cloud_env)  # before the head moves
             if args.pr:
                 named = getattr(args.pr, "repo", "")
                 move_head(workspace, args.pr, named) if named else move_head(workspace, args.pr)

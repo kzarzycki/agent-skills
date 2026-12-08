@@ -4242,9 +4242,10 @@ def test_a_cloud_start_from_a_worktree_sends_its_own_pin_else_its_main_checkouts
     assert (og.clouds[-1] or {})["cloud_environment_id"] == "env_b"
 
 
-def test_a_cloud_start_with_no_environment_pin_leaves_the_environment_to_the_server(
+def test_a_cloud_start_with_no_environment_pin_is_refused_not_left_to_the_server(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The server's default is the account's Default environment, without the project's tools (#3751)."""
     og = FakeOmnigent()
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
@@ -4252,8 +4253,8 @@ def test_a_cloud_start_with_no_environment_pin_leaves_the_environment_to_the_ser
     main, tree = checkout_with_worktree(tmp_path, None)
     for workspace in (tree, main):
         monkeypatch.chdir(workspace)
-        assert start_cloud(og, workspace, title=f"t-{workspace.name}") == 0
-        assert "cloud_environment_id" not in (og.clouds[-1] or {})
+        assert start_cloud(og, workspace, title=f"t-{workspace.name}") == 1
+        assert og.clouds == []
         assert not (workspace / ".claude" / "settings.local.json").exists()
 
 
@@ -14482,6 +14483,8 @@ def test_a_named_repository_reaches_the_launch_dir_head_move(
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
     seen: list[tuple[object, ...]] = []
     monkeypatch.setattr(omnigent_agent, "move_head", lambda *a: seen.append(a))
+    (tmp_path / ".claude").mkdir(exist_ok=True)
+    (tmp_path / ".claude" / "settings.local.json").write_text(PINNED)
     argv = ["start", "claude-cloud", "w", "do X", str(tmp_path / "tmp" / "r.md"), "--pr", "a/b#7"]
     assert omnigent_agent.main([*argv, "--workspace", str(tmp_path), "--confirm-seconds", "0"]) == 0
     assert seen == [(tmp_path, 7, "a/b")]
@@ -15395,6 +15398,9 @@ def test_brief_prints_the_body_the_start_command_sends_with_pr(
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(tmp_path)]
     subprocess.run([*git, "init", "-q"], check=True)
     subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "pr 7"], check=True)
+    if cloud:  # a cloud start needs the checkout's environment pin (#3751)
+        (tmp_path / ".claude").mkdir()
+        (tmp_path / ".claude" / "settings.local.json").write_text(PINNED)
     head = subprocess.run(
         [*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=True
     ).stdout
