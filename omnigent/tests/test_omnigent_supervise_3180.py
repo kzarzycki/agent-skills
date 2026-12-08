@@ -6,7 +6,7 @@ import pytest
 import test_omnigent_agent as base
 from test_omnigent_agent import no_model, no_sleep  # noqa: F401
 from test_omnigent_queue_rejects import GitHub, acts, comment, events_of, fleet, omnigent_agent
-from test_omnigent_supervise_3195 import RepoGitHub, _issue
+from test_omnigent_supervise_3195 import RepoGitHub, _issue, loop_account
 
 
 def watch(og, registry, monkeypatch, queue_duty, polls=3, stall_repos=()):
@@ -92,9 +92,9 @@ def test_pr_stalls_only_reads_the_prs_it_accepts(monkeypatch) -> None:
     github(monkeypatch, [pr(12), pr(13)])
     asked: list[int] = []
 
-    def only(n: int) -> bool:
-        asked.append(n)
-        return n == 12
+    def only(row: dict) -> bool:
+        asked.append(row["number"])
+        return row["number"] == 12
 
     memo: dict = {}
     found = omnigent_agent.pr_stalls("o/r", HOUR, memo, only=only)
@@ -140,11 +140,18 @@ def test_the_supervisor_limits_pr_stalls_to_its_own_prs_without_duty(tmp_path, m
 
     monkeypatch.setattr(omnigent_agent, "pr_stalls", pr_stalls)
     GitHub(monkeypatch)
+    loop_account(monkeypatch)
     watch(og, registry, monkeypatch, ("x/y",), polls=2)
-    assert asked[0] is not None and asked[0](12) is True and asked[0](13) is False
+    assert (
+        asked[0] is not None
+        and asked[0]({"number": 12}) is True
+        and asked[0]({"number": 13}) is False
+    )
     asked.clear()
     watch(og, registry, monkeypatch, None, polls=2)
-    assert asked and asked[0] is None  # unset: the whole repo, as before
+    assert (
+        asked and asked[0] is not None
+    )  # unset: every repo has duty, so the loop's own PRs (#3868)
 
 
 @pytest.mark.parametrize("duty, said", [(None, [5, 7]), (("x/y",), [5])])

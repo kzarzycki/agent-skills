@@ -48,6 +48,7 @@ def pr(n: int, *, pushed: float = 2 * HOUR, **extra: object) -> dict:
         "created_at": iso(pushed + 60),
         "updated_at": iso(pushed),
         "draft": False,
+        "user": {"login": "loop-bot"},  # the loop's own PR (#3868)
         "mergeable": True,
         "mergeable_state": "clean",
         "labels": [],
@@ -647,7 +648,7 @@ def test_a_notify_session_that_is_also_followed_is_read_once(tmp_path, monkeypat
 def test_repos_due_together_read_each_counted_session_once_per_round(tmp_path, monkeypatch) -> None:
     seen: list[str] = []
 
-    def pr_stalls(repo, threshold, memo, now=None, carded=None):
+    def pr_stalls(repo, threshold, memo, now=None, carded=None, only=None):
         seen.append(repo)
         if carded:
             carded(repo, 12)

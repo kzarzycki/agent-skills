@@ -8592,7 +8592,7 @@ def pr_stalls(
     memo: dict,
     now: float | None = None,
     carded: Callable[[str, int], list[str]] | None = None,
-    only: Callable[[int], bool] | None = None,
+    only: Callable[[dict], bool] | None = None,
 ) -> list[tuple[str, str]]:
     """``(id, line)`` for each open, non-draft PR of GitHub repo ``repo`` newly stalled (``pr_stall``): no move toward
     landing for ``threshold`` seconds. ``memo`` is all it keeps between sweeps: per PR, its head and ``updated_at``
@@ -8602,8 +8602,8 @@ def pr_stalls(
     since a plain push has no time on GitHub); when it last swept; and the event commits ``loop_cards`` read.
     ``carded(repo, number)`` is what the open question cards of the followed sessions that name a PR ask
     (``cards_naming_pr``): a PR with one open waits on its owner's answer, so it is no stall until the card closes (#2954).
-    ``only(number)`` limits the sweep to the PRs it accepts (a repo this setup has no queue duty for: its own PRs, #3180);
-    a PR it refuses is neither read nor kept."""
+    ``only(row)`` limits the sweep to the PRs it accepts, given the listing's row: the loop's own (#3180, #3868); a PR it
+    refuses is neither read nor kept, and ``memo["others"]`` lists the open, non-draft ones it refused this sweep."""
     now = time.time() if now is None else now
     listed = rest_pages(f"repos/{repo}/pulls?state=open&per_page=100")
     prs = memo.setdefault("prs", {})
@@ -8614,6 +8614,7 @@ def pr_stalls(
     refs: dict | None = None
     last = memo.get("swept", 0.0)  # the sweep before this one: a head new since was pushed after it
     said = []
+    others = []
     memo["held"] = sorted(  # ``queue_round`` tells no dequeue of these
         p["number"]
         for p in listed
@@ -8623,8 +8624,9 @@ def pr_stalls(
         if row.get("draft"):
             continue  # its lead is still building it: the lead's own deadline watches that
         key = str(row["number"])
-        if only and not only(row["number"]):
+        if only and not only(row):
             prs.pop(key, None)
+            others.append(row["number"])
             continue
         seen = prs.get(key) or {}
         if row["number"] in memo["held"] or (carded and carded(repo, row["number"])):
@@ -8670,6 +8672,7 @@ def pr_stalls(
                 said.append((f"pr-stall:{repo}#{key}:{stall}", f"{repo}: {line}"))
         prs[key] = entry
     memo["swept"] = now
+    memo["others"] = others
     return said
 
 
@@ -14294,7 +14297,7 @@ def supervise_registry(
                     stall_after,
                     state["pr_stalls"].setdefault(repo, {}),
                     **look,
-                    **({"only": own} if (own := own_prs(repo)) else {}),
+                    only=loop_prs(repo),
                 )
             except RateLimited as e:
                 limited[0] = time.monotonic() + e.jittered()
@@ -14308,6 +14311,13 @@ def supervise_registry(
                 etags_save(etags_path)
                 for eid, line in found:
                     say(line, sid, eid, "pr-stall")
+                others = state["pr_stalls"][repo].get("others") or []
+                log(  # one line while the set holds: a teammate's PR is theirs, never driven (#3868)
+                    ("pr-stall-others", repo),
+                    f"{repo}: {len(others)} open PR(s) skipped, not the loop's: {', '.join(f'#{n}' for n in others)}"
+                    if others and has_duty(repo)
+                    else None,
+                )
             open_issues: list[dict] | None = None
             try:
                 if has_duty(repo):  # red nightlies and approved specs are repo-wide watches (#3180)
@@ -14363,19 +14373,25 @@ def supervise_registry(
                     etags_save(etags_path)
             queue_round(repo, sid)
 
+    def loop_account(watch: str) -> tuple[Any, str]:
+        """The gatekeeper module and the login of the account running the loop, the one `check build` trusts. A
+        `Fail` naming ``watch`` without either, so the watch raises nothing for want of an owner."""
+        gk = gatekeeper_module(
+            f"the {watch} watch reads the loop's account from the gatekeeper package"
+        )
+        login = gk.viewer()
+        if not login:
+            raise Fail(
+                f"the {watch} watch can't tell which account runs the loop: `gh api user` names none"
+            )
+        return gk, login
+
     def loop_builds() -> Callable[[dict], bool]:
         """Whether the loop may build an issue, given its REST row: `check build`'s own rule (gatekeeper's ``others``:
         assigned to no one but the account running the loop), and, when unassigned, opened by that account, since an
         unassigned spec a teammate opened is theirs too (#3824). A `Fail` without the gatekeeper or the account, so no
         issue is raised for want of the rule."""
-        gk = gatekeeper_module(
-            "the approved:spec watch reads `check build`'s assignee rule from the gatekeeper package"
-        )
-        login = gk.viewer()
-        if not login:
-            raise Fail(
-                "the approved:spec watch can't tell which account runs the loop: `gh api user` names none"
-            )
+        gk, login = loop_account("approved:spec")
 
         def builds(row: dict) -> bool:
             held = [a for a in row.get("assignees") or () if isinstance(a, dict)]
@@ -14670,11 +14686,9 @@ def supervise_registry(
         """Whether ``repo`` is watched repo-wide: always when ``queue_duty`` is unset (#3180)."""
         return queue_duty is None or repo.lower() in duty_repos
 
-    def own_prs(repo: str) -> Callable[[int], bool] | None:
-        """None for a repo with duty, else whether a PR number of ``repo`` is one a lead of this setup owns
-        (``pr_lead``). The session list is read at the first question and kept for this call's."""
-        if has_duty(repo):
-            return None
+    def led_prs(repo: str) -> Callable[[int], bool]:
+        """Whether a PR number of ``repo`` is one a lead or worker of this setup owns (``pr_lead``). The session list
+        is read at the first question and kept for this call's."""
         box: list[list[dict]] = []
 
         def owned(pr: int) -> bool:
@@ -14683,6 +14697,20 @@ def supervise_registry(
             return bool(pr_lead(repo, pr, box[0]))
 
         return owned
+
+    def own_prs(repo: str) -> Callable[[int], bool] | None:
+        """None for a repo with duty, else ``led_prs``: only the PRs a lead of this setup owns (#3180)."""
+        return None if has_duty(repo) else led_prs(repo)
+
+    def loop_prs(repo: str) -> Callable[[dict], bool]:
+        """Which open PRs of ``repo`` the PR-stall watch raises, given the listing's row. A repo without duty: the PRs
+        a lead of this setup owns (#3180). A repo with duty: those, and the PRs the account running the loop opened,
+        since a teammate's PR is theirs to drive (#3868). A `Fail` without that account, so no PR is raised."""
+        led = led_prs(repo)
+        if not has_duty(repo):
+            return lambda row: led(row["number"])
+        login = loop_account("PR-stall")[1]
+        return lambda row: (row.get("user") or {}).get("login") == login or led(row["number"])
 
     def alive(other: str, info: dict) -> bool:
         """Whether session ``other`` (its ``info``) shows life: not archived or failed, no

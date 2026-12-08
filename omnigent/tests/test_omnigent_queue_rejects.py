@@ -801,7 +801,15 @@ def test_a_dequeue_for_a_head_since_replaced_goes_to_no_session(tmp_path, monkey
     registry, og = fleet(tmp_path)
     og.snaps["a"] = {"labels": {"omni.pr": "o/r#12", "omni.role": "lead"}}
     gh = GitHub(monkeypatch)
-    gh.pulls = [{"number": 12, "draft": False, "head": {"sha": "a" * 40}, "updated_at": iso(0)}]
+    gh.pulls = [
+        {
+            "number": 12,
+            "draft": False,
+            "user": {"login": "loop-bot"},
+            "head": {"sha": "a" * 40},
+            "updated_at": iso(0),
+        }
+    ]
     monkeypatch.setattr(omnigent_agent, "loop_cards", lambda *a, **k: {})
     monkeypatch.setattr(omnigent_agent, "pr_facts", lambda *a, **k: {})
     monkeypatch.setattr(omnigent_agent, "pr_stall", lambda *a, **k: (time.time(), ""))
@@ -825,7 +833,15 @@ def test_a_dequeue_names_its_head_and_only_a_different_current_head_drops_it(
         registry, og = fleet(tmp_path / str(i))
         og.snaps["a"] = {"labels": {"omni.pr": "o/r#12", "omni.role": "lead"}}
         gh = GitHub(monkeypatch)
-        gh.pulls = [{"number": 12, "draft": False, "head": {"sha": current}, "updated_at": iso(0)}]
+        gh.pulls = [
+            {
+                "number": 12,
+                "draft": False,
+                "user": {"login": "loop-bot"},
+                "head": {"sha": current},
+                "updated_at": iso(0),
+            }
+        ]
         gh.comments.append(comment(100, 12, jobs=(7,), head="aaaaaaa", queued_ago=3600))
         monkeypatch.setattr(omnigent_agent, "loop_cards", lambda *a, **k: {})
         monkeypatch.setattr(omnigent_agent, "pr_facts", lambda *a, **k: {})
@@ -865,7 +881,15 @@ def test_a_conflict_dequeue_is_dropped_once_the_pr_reads_mergeable_and_kept_whil
         (tmp_path / str(i)).mkdir()
         registry, og = fleet(tmp_path / str(i))
         gh = GitHub(monkeypatch)
-        gh.pulls = [{"number": 12, "draft": False, "head": {"sha": "a" * 40}, "updated_at": iso(0)}]
+        gh.pulls = [
+            {
+                "number": 12,
+                "draft": False,
+                "user": {"login": "loop-bot"},
+                "head": {"sha": "a" * 40},
+                "updated_at": iso(0),
+            }
+        ]
         gh.comments.append(comment(100, 12, code="CONFLICT_WITH_BASE_BRANCH", queued_ago=3600))
         pull = {"mergeable": mergeable, "mergeable_state": "clean" if mergeable else "dirty"}
         monkeypatch.setattr(omnigent_agent, "loop_cards", lambda *a, **k: {})
@@ -884,7 +908,15 @@ def test_a_dequeue_with_no_queued_time_is_dropped_only_by_a_head_pushed_after_it
     raised as before (#2646)."""
     registry, og = fleet(tmp_path)
     gh = GitHub(monkeypatch)
-    gh.pulls = [{"number": 12, "draft": False, "head": {"sha": "a" * 40}, "updated_at": iso(0)}]
+    gh.pulls = [
+        {
+            "number": 12,
+            "draft": False,
+            "user": {"login": "loop-bot"},
+            "head": {"sha": "a" * 40},
+            "updated_at": iso(0),
+        }
+    ]
     monkeypatch.setattr(omnigent_agent, "loop_cards", lambda *a, **k: {})
     monkeypatch.setattr(omnigent_agent, "pr_facts", lambda *a, **k: {})
     monkeypatch.setattr(omnigent_agent, "pr_stall", lambda *a, **k: (time.time(), ""))
