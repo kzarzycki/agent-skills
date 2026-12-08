@@ -49,7 +49,9 @@ The acceptance command runs one spec's checks: with loop.md's optional line `Acc
 line per check and exits 0 when all pass; the loop names no runner. Without the line it is
 `uv run <gatekeeper>/scripts/acceptance.py <issue>`, which runs every executable file in
 `acceptance/<issue>/` at the repo root (a shell script, a SQL client call, an HTTP call, any language), prints one
-line per file and the total, and exits 2 when there is nothing to run, so "no checks" is never read as "passed";
+line per file and the total, and exits 2 when there is nothing to run, so "no checks" is never read as "passed".
+An issue that extends a check another issue owns, rather than copying a slow one, links it into its own folder
+(`acceptance/<issue>/<file> -> ../<other issue>/<file>`) and names its own path, so `acceptance.py <issue>` runs it (and `--all` runs it once per folder).
 `--all` runs every `acceptance/*/` folder, for a nightly. Its docstring has which files it runs or skips, the line
 formats and the exit codes. The worker runs it on the head before its report (worker.md, Report).
 One spec's checks finish within 10 min on the gate's machine and the `--all` run within 90, or
