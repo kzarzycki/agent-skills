@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.20 - 2026-12-08
+
+- omnigent-agents: `wait-for` counts a zombie run as ended and `kill_group` stops at a group of zombies instead of escalating to SIGKILL, so a container whose PID 1 never reaps no longer looks like a run that will not die (#3867)
+
 ## 0.37.19 - 2026-12-08
 
 - Pins each sibling package at the same release's tag (`ref: <sibling>-vX.Y.Z-dev`) instead of a `^X.Y.Z` range, so a project that pins `omnigent` alone installs (#2767).
