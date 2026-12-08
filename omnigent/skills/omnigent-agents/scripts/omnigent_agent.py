@@ -7808,11 +7808,11 @@ def alive(pid: int, group: bool = False) -> bool:
     meaning another user's live pid, but for a group what macOS answers once only zombies are left."""
     if (PROC / "self/stat").exists():
         for stat in PROC.glob("[0-9]*/stat") if group else [PROC / str(pid) / "stat"]:
-            try:  # after the name in brackets: state, ppid, pgrp
-                state, _, pgrp = stat.read_text().rsplit(")", 1)[1].split()[:3]
+            try:  # after the name in brackets, which may hold any byte: state, ppid, pgrp
+                state, _, pgrp = stat.read_bytes().rsplit(b")", 1)[1].split()[:3]
             except (OSError, IndexError, ValueError):  # ended meanwhile
                 continue
-            if state not in ("Z", "X") and (not group or int(pgrp) == pid):
+            if state not in (b"Z", b"X") and (not group or int(pgrp) == pid):
                 return True
         return False
     try:

@@ -245,12 +245,14 @@ def test_a_group_that_answers_eperm_once_signalled_counts_as_gone(
 
 
 def fake_proc(root: Path, rows: dict[int, tuple[str, int]]) -> Path:
-    """A Linux ``/proc`` holding ``pid: (state, pgrp)`` rows, a name with a space and a bracket included."""
+    """A Linux ``/proc`` holding ``pid: (state, pgrp)`` rows, whose names hold a space, a bracket and
+    a byte that is not UTF-8, as Linux allows."""
     (root / "self").mkdir(parents=True)
     (root / "self/stat").write_text("1 (python) R 0 1 1\n")
     for pid, (state, pgrp) in rows.items():
         (root / str(pid)).mkdir()
-        (root / str(pid) / "stat").write_text(f"{pid} (sh -c x) y) {state} 1 {pgrp} {pgrp} 0\n")
+        row = f"{pid} (sh -c x) y\udcff) {state} 1 {pgrp} {pgrp} 0\n"
+        (root / str(pid) / "stat").write_bytes(row.encode("utf-8", "surrogateescape"))
     return root
 
 
@@ -261,6 +263,7 @@ def test_zombies_count_as_ended_where_pid_1_never_reaps_them(
     answers: kill_group must not wait out the grace and SIGKILL it, nor wait-for see it running (#3867)."""
     proc = fake_proc(tmp_path / "proc", {4242: ("Z", 4242), 4243: ("Z", 4242), 4300: ("S", 4300)})
     monkeypatch.setattr(omnigent_agent, "PROC", proc)
+    monkeypatch.setattr(omnigent_agent.time, "sleep", lambda _seconds: None)
     assert not omnigent_agent.alive(4242)
     assert not omnigent_agent.alive(4242, group=True)
     assert omnigent_agent.alive(4300) and omnigent_agent.alive(4300, group=True)
