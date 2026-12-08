@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.19 - 2026-12-08
+
+- Pins each sibling package at the same release's tag (`ref: <sibling>-vX.Y.Z-dev`) instead of a `^X.Y.Z` range, so a project that pins `loop` alone installs (#2767).
+
 ## 0.37.18 - 2026-12-08
 
 - No changes in this package; bumped in lockstep.

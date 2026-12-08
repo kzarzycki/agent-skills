@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.19 - 2026-12-08
+
+- Pins each sibling package at the same release's tag (`ref: <sibling>-vX.Y.Z-dev`) instead of a `^X.Y.Z` range, so a project that pins `omnigent` alone installs (#2767).
+
 ## 0.37.18 - 2026-12-08
 
 - `supervise`'s PR-stall watch raises, in a repo with queue duty, only a PR the loop owns: opened by the account running the loop (the login `check build` trusts), or owned by a lead or worker of this setup. A teammate's PR is skipped, with one log line while the skipped set holds. Without the gatekeeper package or a `gh` login it raises no PR and logs why (#3868).
