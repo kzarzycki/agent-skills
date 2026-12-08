@@ -274,8 +274,21 @@ def test_an_option_that_reads_as_a_mapping_or_list_is_drift_and_is_replaced(
 def test_a_form_with_one_field_refused_is_not_written_at_all(root: Path, capsys) -> None:
     (root / "docs" / "agents" / "issue-tracker.md").write_text(tracker([], ["security"]))
     assert run(root, "--sync") == 1
-    assert "component dropdown has nothing to list" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "component dropdown has nothing to list" in out
+    assert "does not read back" not in out  # refused once, for its reason, never rewritten
     assert (root / ".github" / "ISSUE_TEMPLATE" / "bug.yml").read_text() == BUG_FORM
+
+
+def test_a_dropdown_with_no_options_key_is_refused_with_the_file_untouched(
+    root: Path, capsys
+) -> None:
+    form = "name: Task\ndescription: A task\nbody:\n  - type: dropdown\n    id: component\n    attributes:\n      label: Area\n"
+    path = root / ".github" / "ISSUE_TEMPLATE" / "task.yml"
+    path.write_text(form)
+    assert run(root, "--sync") == 1
+    assert "task.yml: the component dropdown has no options: list" in capsys.readouterr().out
+    assert path.read_text() == form
 
 
 def test_a_category_only_form_without_a_tracker_file_is_refused(root: Path, capsys) -> None:
