@@ -26,8 +26,8 @@ def test_pr_head_steps_skip_on_a_record_and_the_job_still_runs():
     fast = next(s for s in job["steps"] if s.get("run") == "mise run check-fast")
     whitespace = next(s for s in job["steps"] if s.get("name") == "Check changed-file whitespace")
     assert SKIP in fast["if"]
-    # the record proves check-fast only, which never runs `git diff --check`: whitespace runs either way
-    assert "steps.record" not in whitespace["if"]
+    # check-fast runs `git diff --check` itself (#2422), so a record proves the whitespace check too
+    assert SKIP in whitespace["if"]
 
 
 def test_the_record_ci_reads_is_the_command_ci_would_run():

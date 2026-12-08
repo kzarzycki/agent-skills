@@ -27,9 +27,10 @@ permissions:
   actions: read # nightly.py moved reads the batch run and the last green from the forge
 
 jobs:
-  # Every PR push lints its changed files, with no tests and no build, whatever a gate record says (R1, #2687): a PR head
-  # a cloud session pushed never ran the commit hook, so a record of the tests proves no lint. About 1 minute of Actions
-  # time a push. Drafts too, as `qualify`. Unlike `qualify`'s own cheap steps it never reads a record.
+  # Every PR push lints its changed files, with no tests and no build (R1, #2687): a cloud session never ran the commit
+  # hook, so a record of the tests alone proves no lint. It skips `lint-changed` only on a gate record (#2422): the
+  # recorded `gate` command, `check-fast`, is a strict superset of `lint-changed`. Fail-closed: no record, or any error
+  # reading it, runs `lint-changed`. The session check below is never skipped. Drafts too, as `qualify`.
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -45,7 +46,12 @@ jobs:
           install: false
       - run: mise install
       - run: uv sync --frozen
-      - env:
+      - id: record
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 tools/pr_head_record.py "$HEAD_SHA"
+      - if: steps.record.outputs.recorded != 'true'
+        env:
           GATE_BASE: ${{ github.event.pull_request.base.sha }}
         run: mise run lint-changed
       # a PR body's `Impl:` line must name its session (#2825); drafts included, since this job runs on every pull_request
@@ -227,8 +233,10 @@ jobs:
           # a rerun attempt shares the run's artifacts, which are immutable per name: its file replaces the red attempt's
           overwrite: true
       - name: Check changed-file whitespace
-        # Not skipped on a record: `check-fast`, the command the record proves, never runs `git diff --check`.
-        if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch' && steps.tested.outputs.skip != 'true'
+        # Skipped on a record: `check-fast`, the command the record proves, runs `git diff --check` too (#2422).
+        if: >-
+          github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
+          && steps.tested.outputs.skip != 'true' && steps.record.outputs.recorded != 'true'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
