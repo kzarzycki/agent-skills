@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.3 - 2026-12-08
+
+- `loop.py stamp` refuses a signature with a `?` part, naming `--signature` and the brief's `AGENT_SIGNATURE=` line, instead of stamping `Verifier: ?/?/?` the gate rejects (#3784)
+
 ## 0.37.2 - 2026-12-08
 
 - loop: the package's maintainer notes are `loop/AGENTS.md`, not `loop/CLAUDE.md`, so APM's compile no longer imports them into a consumer's `CLAUDE.md`; a re-compile against this release drops the import (#3747)
