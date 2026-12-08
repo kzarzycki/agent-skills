@@ -139,7 +139,7 @@ def git_pre_push(text: str, cwd: Path) -> str:
     repo = repo_of(cwd)
     if not repo:
         return ""
-    for local_ref, _oid, remote_ref in pushed_refs(text):
+    for local_ref, _oid, remote_ref in pushed_refs(text, cwd):
         branch = (remote_ref if remote_ref.startswith("refs/heads/") else local_ref).removeprefix(
             "refs/heads/"
         )
