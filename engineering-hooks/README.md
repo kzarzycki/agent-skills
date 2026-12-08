@@ -54,9 +54,11 @@ unchanged.
 
 ## A missing script does not block Bash
 
-Each command in `hooks/hooks-claude.json` checks that its script exists and, when it does not, exits 0; when it
-does, it runs the script and passes its exit code through, so a real block (exit 2) still blocks. The command is a
-`[ -f script ] || exit 0` test and a plain `python3 script`, with no brace group or variable: apm 0.39.3 checks every
+Each command in `hooks/hooks-claude.json` checks that its script exists and, when it does not, prints one stderr line
+naming it (so a consumer whose install lost a guard knows it runs unguarded) and exits 0; when it does, it runs the
+script and passes its exit code through, so a real block (exit 2) still blocks. The command is a
+`[ -f script ] || echo ... >&2` warning, a `[ -f script ] || exit 0` test and a plain `python3 script`, with no brace
+group or variable: apm 0.39.3 checks every
 hook command for the script it runs, and drops (with a warning, and an install that still exits 0) one it cannot
 verify. A PreToolUse hook that exits 2 blocks the call, and `python3 <missing file>` exits 2, so a bare command whose
 file a package move deleted refused every Bash call.
