@@ -2464,6 +2464,14 @@ def test_brief_fills_the_facts_from_the_pr_and_refuses_a_stale_proof(
             "PR #7: proof not stamped with the head: line 1 must be the bare `git rev-parse HEAD` output "
             f"{HEAD} and nothing else, found {stale} ({line!r})\n"
         )
+    # a stale log and a misshapen one together: both named in one refusal
+    proof.write_text(f"{earlier}\nok\n")
+    assert approvals.main(["brief", "7", "--proof", str(proof), "--proof", str(stale)]) == 1
+    assert capsys.readouterr().out == (
+        f"PR #7: stale proof, its first line is another commit than the head {HEAD}: {proof} ({earlier}); rerun it; "
+        "proof not stamped with the head: line 1 must be the bare `git rev-parse HEAD` output "
+        f"{HEAD} and nothing else, found {stale} ({line!r})\n"
+    )
     assert approvals.main(["brief", "7", "--proof", str(tmp_path / "absent.log")]) == 1
     assert capsys.readouterr().out == f"PR #7: no proof log at {tmp_path / 'absent.log'}\n"
     # the previous pass's findings travel in the brief: a cloud verifier can't read the host's report file
