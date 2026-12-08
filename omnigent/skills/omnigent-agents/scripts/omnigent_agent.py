@@ -6688,6 +6688,27 @@ def last_line(path: Path | None, pick: Callable[[dict[str, Any]], Any]) -> Any:
     return found
 
 
+def _record_model(session: dict, rows: list) -> str | None:
+    """The model id a record names when its `llm_model` is not one of `model_options`' ids (#3784): the start's
+    `model_override`, else `llm_model` as a model's display name (agy's `Gemini 4 Neon (Medium)`, the effort
+    in brackets, which is the id `gemini-4-neon-medium`), else a plain `model` field of a record with no options."""
+    if isinstance(over := session.get("model_override"), str) and over:
+        return over
+    names = {
+        str(r.get("displayName") or "").lower(): str(r.get("id") or r.get("model") or "")
+        for r in rows
+        if isinstance(r, dict)
+    }
+    shown = str(session.get("llm_model") or "")
+    base = re.sub(r"\s*\([A-Za-z]+\)\s*$", "", shown).lower()
+    if shown and base and base in names:
+        return re.sub(r"[^a-z0-9]+", "-", shown.lower()).strip("-")
+    plain = session.get("model")
+    if not rows and not session.get("llm_model") and isinstance(plain, str) and plain:
+        return plain
+    return None
+
+
 def running_signature(
     env: dict[str, str] | None = None, home: Path | None = None, session: dict | None = None
 ) -> str:
@@ -6704,11 +6725,8 @@ def running_signature(
     listed = {i for r in rows if isinstance(r, dict) for i in (r.get("id"), r.get("model")) if i}
     model = (session or {}).get("llm_model")
     if model not in listed:
-        # an agy (`antigravity-native`) record has no llm_model or model_options, only `model` (#3784)
-        model = (session or {}).get("model")
-        if not (
-            isinstance(model, str) and model and not rows and not (session or {}).get("llm_model")
-        ):
+        model = _record_model(session or {}, rows)
+        if not model:
             return local
     env, home = os.environ if env is None else env, home or Path.home()
     effort = session.get("reasoning_effort") or None
