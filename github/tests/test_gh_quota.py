@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -40,7 +41,7 @@ def setup(tmp_path: Path) -> tuple[dict[str, str], Path]:
         "HOME": str(tmp_path),
         "GH_QUOTA_LOG": str(log),
         "OMNIGENT_SESSION_ID": "s1",
-        "SECRET_ENV": "never-logged",
+        "SECRET_ENV": "never-logged",  # pragma: allowlist secret
     }
     assert gq.install(shims, env["PATH"]) == 0
     return env, log
@@ -377,7 +378,7 @@ def test_a_token_past_the_parent_cut_leaves_no_part_of_itself(
         check=False,
         capture_output=True,
     )
-    assert "0123456789abcdef0123" not in log.read_text()
+    assert "0123456789abcdef0123" not in log.read_text()  # pragma: allowlist secret
 
 
 def test_spent_counts_nothing_for_a_step_back_to_an_earlier_window() -> None:
@@ -438,6 +439,21 @@ def test_a_long_interpreter_path_keeps_the_script_name(
         ["python3", str(script), "land", "--wait"], env=env, check=False, capture_output=True
     )
     assert log.read_text().splitlines()[-1].split("\t")[4] == "python3 approvals.py land --wait"
+
+
+def test_a_macos_framework_python_is_logged_as_python3(
+    setup: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    env, log = setup
+    framework = tmp_path / "Python.app" / "Contents" / "MacOS"
+    framework.mkdir(parents=True)
+    (framework / "Python").symlink_to(sys.executable)
+    script = tmp_path / "approvals.py"
+    script.write_text("import subprocess; subprocess.run(['gh', 'x'])\n")
+    subprocess.run(
+        [str(framework / "Python"), str(script), "land"], env=env, check=False, capture_output=True
+    )
+    assert log.read_text().splitlines()[-1].split("\t")[4] == "python3 approvals.py land"
 
 
 @pytest.mark.parametrize(
@@ -576,7 +592,9 @@ def test_install_warns_when_a_version_manager_shim_is_ahead(
     assert capsys.readouterr().err == ""
 
 
-def test_real_ghs_skips_a_version_manager_shim_and_a_link_to_mise(tmp_path: Path) -> None:
+def test_real_ghs_skips_a_version_manager_shim_and_a_link_to_mise(  # pragma: allowlist secret
+    tmp_path: Path,
+) -> None:
     real = tmp_path / "real"
     mise = tmp_path / "mise" / "shims"
     linked = tmp_path / "linked"
