@@ -8,10 +8,11 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from engineering.tests.e2e import test_live_agy, test_live_claude, test_live_codex
+from engineering.tests.e2e import live_contract, test_live_agy, test_live_claude, test_live_codex
 from engineering.tests.e2e.live_contract import (
     DISCOVERY_TIMEOUT,
     LOOP_LINE_TIMEOUT,
@@ -239,3 +240,22 @@ def test_run_agent_runs_claude_bare_only_with_an_api_key(
 
     assert result.exit_code == 0
     assert ("'--bare'" in result.stdout) is bare
+
+
+def test_a_discovery_probe_without_a_login_fails_saying_to_log_in(
+    no_credentials: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The per-skill discovery probes report a failed run as the loop-line probe does."""
+    fixture = SimpleNamespace(consumer=tmp_path, expected_skills={"wayfinder"})
+    not_logged_in = json.dumps(
+        {"type": "result", "is_error": True, "result": "Not logged in · Please run /login"}
+    )
+    monkeypatch.setattr(live_contract, "install_fixture", lambda _: fixture)
+    monkeypatch.setattr(
+        live_contract, "run_agent", lambda *_, **__: AgentResult(1, not_logged_in, "", (), (), "")
+    )
+
+    with pytest.raises(
+        pytest.fail.Exception, match="claude is not logged in: run `claude` and log in"
+    ):
+        live_contract.exercise_live_agent("claude")
