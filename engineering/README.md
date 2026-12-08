@@ -12,7 +12,7 @@ APM is the project installer. Add one dependency to the consuming repository:
 dependencies:
   apm:
     - git: kzarzycki/agent-skills/engineering
-      ref: ^0.37.0
+      ref: ^0.37.4
 ```
 
 Then run:
@@ -167,7 +167,7 @@ mise run vendor-engineering
 ### Tuned skills and upstream intake
 
 A tuned skill keeps only what a strong model would not do unprompted (the
-contract is in `CLAUDE.md`), so its text drifts too far from upstream for a
+contract is in `AGENTS.md`), so its text drifts too far from upstream for a
 textual patch to survive. The intake still syncs upstream and records its raw
 hashes in `provenance.yml`. When upstream changes a tuned skill,
 `mise run vendor-engineering` stops with exit 5 and saves each delta, commit

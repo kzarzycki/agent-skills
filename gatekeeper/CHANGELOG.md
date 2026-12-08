@@ -5,6 +5,22 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.4 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.3 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.2 - 2026-12-08
+
+- `approvals.py local-ci --record` now exits 1 when pushing the gate record to origin fails, instead of exiting 0 with only a printed note; the record stays in the clone. The explicit local-only route, `--rerun --no-push`, still succeeds without pushing (#3783).
+
+## 0.37.1 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.0 - 2026-12-08
 
 - No changes in this package; bumped in lockstep.
