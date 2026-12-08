@@ -3,7 +3,7 @@ description: Instructions for maintaining the agent-skills repository
 applyTo: "**"
 ---
 
-> Load the `engineering-loop` skill for every change, unless `CLAUDE.local.md` or `AGENTS.local.md` says `Engineering loop: off`.
+> Before any change, read `CLAUDE.local.md` and `AGENTS.local.md` if they exist; unless one says `Engineering loop: off`, load the `engineering-loop` skill.
 
 # kzarzycki-agent-skills
 
