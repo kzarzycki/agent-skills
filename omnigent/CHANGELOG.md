@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.11 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.10 - 2026-12-08
 
 - `supervise` re-executes itself in place when its values file (`$COS_VALUES`, else `cos-values.yml`) changes, as it does when its own script is replaced, so a setting such as `direct_idle_minutes` takes effect without a hand restart. It writes its state first and waits for a quiet poll. A values file whose settings a fresh start would refuse is logged once, and the running supervisor carries on (#3844).
