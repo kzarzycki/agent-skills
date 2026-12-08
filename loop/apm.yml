@@ -9,8 +9,10 @@ dependencies:
   apm:
   - git: kzarzycki/agent-skills/gatekeeper
     ref: ^0.37.0
+    skills: [gatekeeper]
   - git: kzarzycki/agent-skills/github
     ref: ^0.37.0
+    skills: [gh-quota, github-tracker]
   mcp: []
 includes: auto
 scripts: {}

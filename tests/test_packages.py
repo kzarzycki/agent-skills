@@ -296,8 +296,10 @@ def native_plugin_apm(tmp_path_factory: pytest.TempPathFactory) -> Path:
 def test_the_deployed_loop_scripts_find_gatekeeper_when_apm_installs_it_as_a_plugin(
     tmp_path: Path, native_plugin_apm: Path
 ) -> None:
-    """In a repo `apm install`ed with `targets: [claude]`, gatekeeper lands in `.agents/plugins/gatekeeper/`, not beside
-    engineering-loop: every script deployed for engineering-loop still runs."""
+    """In a repo `apm install`ed with `targets: [claude]` that lists gatekeeper itself without a `skills:` selection,
+    gatekeeper lands in `.agents/plugins/gatekeeper/`, not beside engineering-loop: every script deployed for
+    engineering-loop still runs. (The pack's own dependencies select gatekeeper's skills, which deploys it loose
+    (#3786), but an unselected declaration of it makes it whole again.)"""
     env = _isolated_env(tmp_path)
     env["PATH"] = f"{native_plugin_apm}{os.pathsep}{env['PATH']}"
     source = tmp_path / "source"
@@ -310,10 +312,12 @@ def test_the_deployed_loop_scripts_find_gatekeeper_when_apm_installs_it_as_a_plu
     _write_manifest(consumer / "apm.yml", {"git": f"{SLUG}/engineering", "ref": f"^{version}"})
     manifest = yaml.safe_load((consumer / "apm.yml").read_text())
     manifest["targets"] = ["claude"]
+    manifest["dependencies"]["apm"].append({"git": f"{SLUG}/gatekeeper", "ref": f"^{version}"})
     (consumer / "apm.yml").write_text(yaml.safe_dump(manifest, sort_keys=False))
     _run(["apm", "install"], cwd=consumer, env=env)
 
     assert (consumer / ".agents" / "plugins" / "gatekeeper" / "skills" / "gatekeeper").is_dir()
+    assert not (consumer / ".claude" / "skills" / "gatekeeper").exists()
     # every deployed script, not engineering-loop's alone: github-tracker's and the agents' find their skills the same way
     scripts = sorted(
         path
