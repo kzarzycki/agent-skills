@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from engineering.tests.e2e.conformance import (
+    ALL_TARGETS,
     ANTIGRAVITY,
     CLAUDE,
     CODEX,
@@ -39,6 +40,11 @@ def test_apm_targets_receive_complete_canonical_inventory(tmp_path: Path) -> Non
         assert_catalog_matches(source, fixture.catalog(adapter))
         assert fixture.catalog(adapter).skill_names == fixture.expected_skills
         assert WAYFINDER_SUPPORT <= fixture.catalog(adapter).skill_names
+    consumer_targets, package_targets = fixture.lock_targets()
+    assert consumer_targets == sorted(ALL_TARGETS)
+    assert package_targets and all(
+        targets == sorted(ALL_TARGETS) for targets in package_targets.values()
+    ), package_targets
 
 
 @pytest.mark.needs_tool("apm")
@@ -49,6 +55,9 @@ def test_antigravity_target_alone_receives_complete_inventory(tmp_path: Path) ->
     source = source_manifest()
 
     assert not (fixture.consumer / ".claude").exists()
+    consumer_targets, package_targets = fixture.lock_targets()
+    assert consumer_targets == ["antigravity"]
+    assert package_targets and all("antigravity" in targets for targets in package_targets.values())
     assert_catalog_matches(source, fixture.catalog(ANTIGRAVITY))
     assert fixture.catalog(ANTIGRAVITY).skill_names == fixture.expected_skills
 

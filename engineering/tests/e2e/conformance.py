@@ -6,6 +6,8 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
+import yaml
+
 from engineering.tests.test_consumer_e2e import (
     PACKAGE,
     _copy_package,
@@ -91,6 +93,18 @@ class InstalledFixture:
 
     def catalog(self, adapter: TargetAdapter) -> SkillCatalog:
         return adapter.catalog(self.consumer)
+
+    def lock_targets(self) -> tuple[list[str], dict[str, list[str]]]:
+        """The targets the install served, from its lockfile: the consumer's (`manifest_targets`), and each skill
+        package's (`package_targets`). Codex and Antigravity deploy to the same `.agents/skills/`, so only the
+        lockfile tells one target's copy from the other's."""
+        lock = yaml.safe_load((self.consumer / "apm.lock.yaml").read_text())
+        packages = {
+            item["name"]: sorted(item.get("package_targets", []))
+            for item in lock["dependencies"]
+            if any("/skills/" in path for path in item.get("deployed_files", []))
+        }
+        return sorted(lock["manifest_targets"]), packages
 
 
 def source_manifest() -> dict[str, str]:
