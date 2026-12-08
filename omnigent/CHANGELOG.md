@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.7 - 2026-12-08
+
+- `supervise`'s approved:spec watch raises only an issue the loop may build: assigned to the account running the loop alone (`check build`'s own rule, read from the gatekeeper package), or unassigned and opened by it. Others' approved issues raise nothing and get one log line naming them. An open PR that names the issue anywhere in its title or body, or an active lead whose brief or report names it, counts as in progress. Each issue is raised once, and again only after its build stopped while it is still open and approved (#3824).
+
 ## 0.37.6 - 2026-12-08
 
 - A `claude-cloud` child started with no `--permission-mode` takes its starter's mode: `bypassPermissions` stays, any other named mode gives `auto`, none named sends none. A lead in bypass no longer starts a cloud child that stops on a permission prompt (#3812).
