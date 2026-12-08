@@ -137,15 +137,22 @@ def options_span(text: str, field_id: str) -> tuple[int, int, int, str] | None:
         key, options = found
         at, col = key.start_mark.line, key.start_mark.column
         after = lines[at][key.end_mark.column :].split(":", 1)[1]
-        if isinstance(options, yaml.SequenceNode) and options.flow_style:
-            end = options.end_mark
-            tail = lines[end.line][end.column :]
-            return at, end.line + 1, col + 2, tail if tail.strip().startswith("#") else ""
         comment = after if after.strip().startswith("#") else ""
-        if not isinstance(options, yaml.SequenceNode) or not options.value:  # `options:` left empty
-            return at, at + 1, col + 2, comment
-        first, last = options.value[0].start_mark.line, options.value[-1].end_mark
-        stop = last.line if last.column == 0 else last.line + 1
+        if not isinstance(options, yaml.SequenceNode) or not (options.value or options.flow_style):
+            return at, at + 1, col + 2, comment  # `options:` left empty
+        # the list ends where its node does: before the next token when only indent precedes the mark (a block
+        # list), else after the mark's line (a flow list's `]`, or the text's end)
+        end = options.end_mark
+        stop = end.line if not lines[end.line][: end.column].strip() else end.line + 1
+        last = options.value[-1].start_mark.line if options.value else at
+        while stop - 1 > last and (
+            not lines[stop - 1].strip() or lines[stop - 1].lstrip().startswith("#")
+        ):
+            stop -= 1  # blank lines and comments after the last option stay where they are
+        if options.flow_style:
+            tail = lines[end.line][end.column :]
+            return at, stop, col + 2, tail if tail.strip().startswith("#") else ""
+        first = options.value[0].start_mark.line
         dash = indent(lines[first]) if lines[first].lstrip().startswith("-") else col + 2
         return at, stop, dash, comment
     return None

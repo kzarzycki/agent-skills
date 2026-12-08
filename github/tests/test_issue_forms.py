@@ -377,6 +377,44 @@ def test_a_rewrite_that_changes_anything_but_the_options_is_not_written(
     assert path.read_text() == form
 
 
+@pytest.mark.parametrize(
+    "last",
+    [
+        "- area: api",
+        "- [area,\n          api]",
+        "- - area\n          - api",
+        "- |\n          area:api",
+    ],
+)
+def test_a_last_option_that_is_a_mapping_list_or_block_scalar_leaves_the_next_key(
+    root: Path, last: str
+) -> None:
+    form = task_form(f"\n        - area:old\n        {last}\n\n        # after the list\n").replace(
+        "  - type: textarea\n    id: details",
+        "    validations:\n      required: true\n  - type: textarea\n    id: details",
+        1,
+    )
+    path = root / ".github" / "ISSUE_TEMPLATE" / "task.yml"
+    path.write_text(form)
+    assert run(root, "--sync") == 0
+    text = path.read_text()
+    assert (
+        "        - area:web\n\n        # after the list\n\n    validations:\n      required: true\n"
+        in text
+    )
+    assert yaml.safe_load(text)["body"][0]["validations"] == {"required": True}
+
+
+def test_a_form_ending_in_its_options_without_a_newline_is_synced(root: Path) -> None:
+    path = root / ".github" / "ISSUE_TEMPLATE" / "task.yml"
+    path.write_text(
+        "name: Task\ndescription: A task\nbody:\n  - type: dropdown\n    id: component\n    attributes:\n"
+        "      label: Area\n      options:\n        - area:old"
+    )
+    assert run(root, "--sync") == 0
+    assert path.read_text().endswith("      options:\n        - area:api\n        - area:web")
+
+
 def options_of(data: dict) -> list:
     return next(
         field["attributes"]["options"] for field in data["body"] if field.get("id") == "component"
