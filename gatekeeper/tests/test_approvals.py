@@ -1514,10 +1514,10 @@ def test_a_wayfinder_ticket_and_a_repo_without_loop_md_are_not_checked() -> None
 # commit and of the reverts' merge base and heads.
 REVERTED = Path(__file__).resolve().parent / "fixtures" / "reverts"
 REVERT_BASE, REVERT_HEAD = (
-    "340b9aa38acac5a0d84e8c6d276a6ed2f3afdbe4",
-    "47e28a794ff0884f8631342b8ed1aae4733e1ba6",
+    "340b9aa38acac5a0d84e8c6d276a6ed2f3afdbe4",  # pragma: allowlist secret
+    "47e28a794ff0884f8631342b8ed1aae4733e1ba6",  # pragma: allowlist secret
 )
-HEADS = {2: REVERT_HEAD, 3: "89cfd913d7696aafeb9cd6b4ac444aa131717e5b"}
+HEADS = {2: REVERT_HEAD, 3: "89cfd913d7696aafeb9cd6b4ac444aa131717e5b"}  # pragma: allowlist secret
 REVERT_BODY = "Reverts kzarzycki/scratch-gate-revert#1\n\n## Evidence\n\n#1 set the wrong rate.\n"
 
 
@@ -2453,13 +2453,17 @@ def test_brief_fills_the_facts_from_the_pr_and_refuses_a_stale_proof(
     assert approvals.main(["brief", "7", "--proof", str(proof), "--proof", str(stale)]) == 1
     assert (
         capsys.readouterr().out
-        == f"PR #7: stale proof, its first line isn't the head {HEAD}: {stale}; rerun it\n"
+        == f"PR #7: stale proof, its first line is another commit than the head {HEAD}: {stale} ({earlier}); rerun it\n"
     )
-    # the first line exactly: a trailing space or a CR is not the head; a missing log is named, not a traceback
-    for line in (f"{HEAD} ", f"{HEAD}\r"):
+    # the first line exactly: a label, a trailing space or a CR is not the head, and is named as a stamp's shape,
+    # not as a stale run (#3835); a missing log is named, not a traceback
+    for line in (f"HEAD {HEAD}", f"{HEAD} ", f"{HEAD}\r"):
         stale.write_bytes(f"{line}\nok\n".encode())
         assert approvals.main(["brief", "7", "--proof", str(stale)]) == 1
-        assert "stale proof" in capsys.readouterr().out
+        assert capsys.readouterr().out == (
+            "PR #7: proof not stamped with the head: line 1 must be the bare `git rev-parse HEAD` output "
+            f"{HEAD} and nothing else, found {stale} ({line!r})\n"
+        )
     assert approvals.main(["brief", "7", "--proof", str(tmp_path / "absent.log")]) == 1
     assert capsys.readouterr().out == f"PR #7: no proof log at {tmp_path / 'absent.log'}\n"
     # the previous pass's findings travel in the brief: a cloud verifier can't read the host's report file

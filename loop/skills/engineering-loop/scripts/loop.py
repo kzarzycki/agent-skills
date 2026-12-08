@@ -365,11 +365,19 @@ def brief(
     if missing := [str(log) for log in proofs if not log.is_file()]:
         raise gatekeeper.Refused(f"PR #{pr}: no proof log at {', '.join(missing)}")
     # byte for byte, as lead.md's `head -1 <log> | grep -qx <head>` compares: a trailing space or CR is another line
+    firsts = {log: log.read_bytes().split(b"\n", 1)[0].decode(errors="replace") for log in proofs}
+    wrong = {log: first for log, first in firsts.items() if first != head}
     if stale := [
-        str(log) for log in proofs if log.read_bytes().split(b"\n", 1)[0] != head.encode()
+        f"{log} ({first})" for log, first in wrong.items() if re.fullmatch(r"[0-9a-f]{40}", first)
     ]:
         raise gatekeeper.Refused(
-            f"PR #{pr}: stale proof, its first line isn't the head {head}: {', '.join(stale)}; rerun it"
+            f"PR #{pr}: stale proof, its first line is another commit than the head {head}: {', '.join(stale)}; rerun it"
+        )
+    if wrong:  # a label or a stray character on line 1: the log may be fresh, only its stamp is misshapen (#3835)
+        found = ", ".join(f"{log} ({first!r})" for log, first in wrong.items())
+        raise gatekeeper.Refused(
+            f"PR #{pr}: proof not stamped with the head: line 1 must be the bare `git rev-parse HEAD` output "
+            f"{head} and nothing else, found {found}"
         )
     if problem := deviations_gap(pull["body"] or ""):
         raise gatekeeper.Refused(f"PR #{pr}: {problem}")
