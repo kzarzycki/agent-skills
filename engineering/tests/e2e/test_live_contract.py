@@ -241,10 +241,14 @@ def test_explicit_live_request_fails_without_credentials(
     agent: str,
     flag: str,
     credential: str,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv(flag, "1")
     monkeypatch.delenv(credential, raising=False)
+    # the other sources a run takes credentials from: Claude Code's OAuth token, Codex's login file
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-login"))
     monkeypatch.setattr("shutil.which", lambda _: f"/usr/bin/{agent}")
 
     with pytest.raises(BaseException) as raised:

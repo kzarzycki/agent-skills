@@ -57,6 +57,16 @@ def test_loop_line_on_one_line(tmp_path: Path) -> None:
     assert loop_line(_skill_md(tmp_path, f"> {LINE}")) == LINE
 
 
+def test_the_released_skill_quotes_a_loop_line_naming_both_local_files() -> None:
+    """#3746 landed the quote: the live probes write this line, so it must parse and name both opt-out files."""
+    line = loop_line()
+
+    assert line.startswith("Load the `engineering-loop` skill")
+    for name in set(LOCAL_INSTRUCTIONS.values()):
+        assert f"`{name}`" in line
+    assert f"`{LOOP_OFF}`" in line
+
+
 def test_missing_loop_line_fails_saying_so(tmp_path: Path) -> None:
     skill_md = _skill_md(tmp_path, "A project turns the loop on with one line in its AGENTS.md.")
 

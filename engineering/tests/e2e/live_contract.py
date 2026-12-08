@@ -14,6 +14,7 @@ from typing import Literal
 import pytest
 
 from engineering.tests.e2e.conformance import install_fixture
+from engineering.tests.test_consumer_e2e import _expected_skills
 
 AgentName = Literal["claude", "codex", "agy"]
 PROMPTS = Path(__file__).parent / "prompts"
@@ -32,6 +33,14 @@ LOCAL_INSTRUCTIONS: dict[AgentName, str] = {
     "codex": "AGENTS.local.md",
     "agy": "AGENTS.local.md",
 }
+# A probe's own limit, which run_agent passes to the harness's process, and the per-test limits the live tests set
+# with @pytest.mark.timeout above the repo-wide one (gatekeeper.md `timeouts.test`), which would cut a probe short:
+# each fixture install takes seconds, so SETUP_SECONDS covers them.
+PROBE_SECONDS = 300
+LOOP_PROBE_SECONDS = 600
+SETUP_SECONDS = 120
+LOOP_LINE_TIMEOUT = 2 * (LOOP_PROBE_SECONDS + SETUP_SECONDS)
+DISCOVERY_TIMEOUT = (len(_expected_skills()) + 1) * PROBE_SECONDS + SETUP_SECONDS
 LIVE_FLAGS: dict[AgentName, str] = {
     "claude": "CLAUDE_CODE_E2E",
     "codex": "CODEX_E2E",
@@ -44,7 +53,8 @@ WAYFINDER_FACTS = (
     "test_cancel_deactivates_subscription",
 )
 PASSTHROUGH_CREDENTIALS = {
-    "claude": ("ANTHROPIC_API_KEY",),
+    # an OAuth token from `claude setup-token` stands in for an API key; the isolated config holds no login (#3764)
+    "claude": ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"),
     "codex": ("OPENAI_API_KEY",),
     # agy reads its login from the user's home (~/.gemini), and no API key replaces it, so its probe keeps HOME.
     "agy": (),
@@ -98,6 +108,12 @@ class AgentHarness:
         for variable in PASSTHROUGH_CREDENTIALS[agent]:
             if value := os.environ.get(variable):
                 environment[variable] = value
+        if agent == "codex" and "OPENAI_API_KEY" not in environment and (login := codex_login()):
+            # the isolated CODEX_HOME gets a copy of the user's ChatGPT login, which goes with the run's temp dir
+            codex_home = Path(environment["CODEX_HOME"])
+            codex_home.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(login, codex_home / "auth.json")
+            (codex_home / "auth.json").chmod(0o600)
         return cls(agent=agent, root=root, environment=environment)
 
     @property
@@ -120,17 +136,30 @@ class AgentHarness:
         return tuple(call for call in self.github_calls if call[:2] not in read_only)
 
 
+def codex_login() -> Path | None:
+    """The user's Codex login file: `$CODEX_HOME/auth.json`, else `~/.codex/auth.json`, when it exists."""
+    home = os.environ.get("CODEX_HOME")
+    login = (Path(home) if home else Path.home() / ".codex") / "auth.json"
+    return login if login.is_file() else None
+
+
 def _command(
-    agent: AgentName, prompt: str, repo: Path, *, project_instructions: bool = False
+    agent: AgentName,
+    prompt: str,
+    repo: Path,
+    *,
+    project_instructions: bool = False,
+    bare: bool = True,
 ) -> list[str]:
     """`project_instructions` runs Claude Code without `--bare`, which skips CLAUDE.md auto-discovery, so the session
-    reads the fixture's CLAUDE.md, the AGENTS.md it imports and CLAUDE.local.md. Codex and agy read AGENTS.md from the
-    working directory either way."""
+    reads the fixture's CLAUDE.md, the AGENTS.md it imports and CLAUDE.local.md. `bare=False` drops it too: `--bare`
+    authenticates with ANTHROPIC_API_KEY only, never an OAuth token. Codex and agy read AGENTS.md from the working
+    directory either way."""
     if agent == "claude":
         return [
             "claude",
             "-p",
-            *(() if project_instructions else ("--bare",)),
+            *(("--bare",) if bare and not project_instructions else ()),
             # Claude Code 2.1 refuses `--output-format stream-json` under `--print` without `--verbose`.
             "--verbose",
             "--output-format",
@@ -383,7 +412,7 @@ def run_agent(
     *,
     harness: AgentHarness | None = None,
     project_instructions: bool = False,
-    timeout: int = 300,
+    timeout: int = PROBE_SECONDS,
 ) -> AgentResult:
     if harness is None:
         with tempfile.TemporaryDirectory(prefix=f"engineering-{agent}-") as temporary:
@@ -396,7 +425,13 @@ def run_agent(
                 timeout=timeout,
             )
     completed = subprocess.run(
-        _command(agent, prompt, repo, project_instructions=project_instructions),
+        _command(
+            agent,
+            prompt,
+            repo,
+            project_instructions=project_instructions,
+            bare="ANTHROPIC_API_KEY" in harness.environment,
+        ),
         cwd=repo,
         env=harness.environment,
         text=True,
@@ -415,8 +450,16 @@ def _require_live_agent(agent: AgentName) -> None:
     if shutil.which(agent) is None:
         pytest.fail(f"{flag}=1 but the {agent} executable is absent")
     credentials = PASSTHROUGH_CREDENTIALS[agent]
-    if credentials and not any(os.environ.get(variable) for variable in credentials):
-        pytest.fail(f"{flag}=1 but credentials are absent; set one of: {', '.join(credentials)}")
+    if not credentials or any(os.environ.get(variable) for variable in credentials):
+        return
+    if agent == "codex":
+        if codex_login() is None:
+            pytest.fail(
+                f"{flag}=1 but credentials are absent; set OPENAI_API_KEY or log in to codex "
+                "($CODEX_HOME/auth.json, else ~/.codex/auth.json)"
+            )
+        return
+    pytest.fail(f"{flag}=1 but credentials are absent; set one of: {', '.join(credentials)}")
 
 
 def assert_agent_ran(agent: AgentName, result: AgentResult) -> None:
@@ -533,7 +576,12 @@ def exercise_loop_line(agent: AgentName) -> None:
             write_loop_fixture(repo, agent, line, opted_out=opted_out)
             harness = AgentHarness.create(agent, Path(temporary) / "agent-harness")
             result = run_agent(
-                agent, prompt, repo, harness=harness, project_instructions=True, timeout=600
+                agent,
+                prompt,
+                repo,
+                harness=harness,
+                project_instructions=True,
+                timeout=LOOP_PROBE_SECONDS,
             )
             assert_agent_ran(agent, result)
             loaded = LOOP_SKILL in result.activation_skills
