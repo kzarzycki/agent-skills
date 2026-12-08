@@ -98,11 +98,47 @@ def test_a_worktree_takes_its_main_checkouts_pin(
     assert not (tree / SETTINGS).exists()
 
 
-def test_a_folder_that_is_no_checkout_is_not_refused(tmp_path: Path) -> None:
+def test_a_folder_that_is_no_checkout_is_not_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Outside a checkout there is no repository to pin an environment for: the start goes on as before."""
+    direct.no_login(monkeypatch)
     plain = tmp_path / "plain"
     plain.mkdir()
+    omnigent_agent.refuse_unpinned(plain)
     assert omnigent_agent.cloud_target(plain) == {}
+    code, og = start_from(plain, monkeypatch)
+    assert code == 0
+    assert "cloud_environment_id" not in og.bodies[0]
+
+
+def test_a_subfolder_of_a_pinned_checkout_takes_the_checkouts_pin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pin is read at the checkout's root, as ``start``'s default workspace is the current directory."""
+    direct.no_login(monkeypatch)
+    root = direct.checkout(tmp_path, pin="env_root")
+    sub = root / "pkg" / "sub"
+    sub.mkdir(parents=True)
+    omnigent_agent.refuse_unpinned(sub)
+    assert omnigent_agent.cloud_target(sub)["cloud_environment_id"] == "env_root"
+    code, og = start_from(sub, monkeypatch)
+    assert code == 0
+    assert og.bodies[0]["cloud_environment_id"] == "env_root"
+
+
+def test_a_subfolder_of_a_worktree_with_its_own_pin_takes_that_pin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    direct.no_login(monkeypatch)
+    main = direct.checkout(tmp_path)
+    tree = tmp_path / "tree"
+    direct.git("worktree", "add", "-q", "-b", "side", str(tree), cwd=main)
+    (tree / ".claude").mkdir()
+    (tree / SETTINGS).write_text('{"remote": {"defaultEnvironmentId": "env_tree"}}')
+    (tree / "src").mkdir()
+    omnigent_agent.refuse_unpinned(tree / "src")
+    assert omnigent_agent.cloud_target(tree / "src")["cloud_environment_id"] == "env_tree"
 
 
 def test_an_environment_lookup_never_falls_back_to_default() -> None:

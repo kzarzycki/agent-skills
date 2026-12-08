@@ -5534,7 +5534,8 @@ def cloud_target(
     """What a claude-cloud start sends the server to make its cloud session: remote_url, cloud_ref and
     cloud_environment_id, each from its flag, else from the workspace when it is a checkout (its forge
     remote's URL and its branch; the environment loop.md's Cloud worker: line names, else the pin of
-    SETTINGS there or in its main worktree). A part with no source is left out for the server's default.
+    SETTINGS at its root or in its main worktree). A checkout that pins no environment is refused (#3751); a
+    remote or ref with no source is left out for the server's default.
     A launch dir's synthetic launch/ branch is no ref the remote holds, so it is not sent. With infer false (a
     workspace on another host) only the flags count. Nothing is read from the user's Claude config, and no
     launch dir or folder trust is needed."""
@@ -5562,10 +5563,7 @@ def cloud_target(
     elif not infer:
         env = ""
     else:
-        main = main_worktree(workspace)
-        env = environment_pin(own_settings(workspace)) or (
-            environment_pin(own_settings(main)) if main else ""
-        )
+        env = checkout_pin(workspace)
         if root and not env:
             raise Fail(unpinned_refusal(workspace))
     if env:
@@ -5593,10 +5591,18 @@ def refuse_unpinned(workspace: Path, cloud_env: str = "") -> None:
         return
     if (line := cloud_worker(project_loop(workspace))) and line.env:
         return
+    if not checkout_pin(workspace):
+        raise Fail(unpinned_refusal(workspace))
+
+
+def checkout_pin(workspace: Path) -> str:
+    """The environment the checkout holding ``workspace`` pins: SETTINGS at its root (a subfolder of it is the
+    checkout), else at its main worktree's, else ``""``."""
+    root = checkout_root(str(workspace))
     main = main_worktree(workspace)
-    if environment_pin(own_settings(workspace)) or (main and environment_pin(own_settings(main))):
-        return
-    raise Fail(unpinned_refusal(workspace))
+    return environment_pin(own_settings(Path(root) if root else workspace)) or (
+        environment_pin(own_settings(main)) if main else ""
+    )
 
 
 def main_worktree(path: Path) -> Path | None:
@@ -16517,7 +16523,8 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             default="",
             metavar="ID|NAME",
             help="a claude-cloud start's environment: an id (env_...), or a name on this host's claude login;"
-            " default the project's (loop.md's Cloud worker: env), else the workspace's pin, else the account's default",
+            " default the project's (loop.md's Cloud worker: env), else the checkout's pin, else its main checkout's;"
+            " a checkout that pins none is refused (#3751)",
         )
         p.add_argument(
             "--remote-url",
