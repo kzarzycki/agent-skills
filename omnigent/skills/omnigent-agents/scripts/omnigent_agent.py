@@ -16284,9 +16284,42 @@ def supervise_registry(
             )
             say(line, failures[-1][1], f"start-failure:{host_id}:{first:.0f}", "start-failure")
 
+    def held(sessions: list[dict]) -> list[dict]:
+        """The sessions this supervisor's registry holds (#3945): its ``notify`` coordinator, one on the registry, on a
+        ``leads=`` registry a line of it names, or a lead it followed until archived, or one whose parent chain
+        reaches one. Two supervisors on one
+        account each list every session, so another registry's runs are its own supervisor's to alert on; a
+        session whose parent the listing lacks is held by nobody, since alerting the wrong supervisor is worse."""
+        ids = {*owed, *(state.get("archived_leads") or {}), *([notify] if notify else [])}
+        for o in owed.values():
+            if o[6]:
+                with contextlib.suppress(
+                    OSError
+                ):  # unread: its sessions stay unheld until it reads
+                    ids |= set(registered(Path(o[6]))[0])
+        by_id = {str(s.get("id")): s for s in sessions}
+
+        def holds(sid: str) -> bool:
+            seen: set[str] = set()
+            while sid and sid not in seen:
+                if sid in ids:
+                    return True
+                seen.add(sid)
+                sid = str((by_id.get(sid) or {}).get("parent_session_id") or "")
+            return False
+
+        mine = [s for s in sessions if holds(str(s.get("id") or ""))]
+        if len(mine) < len(sessions):
+            log(
+                "unheld",
+                f"sessions no lead of {registry} holds raise no alert here: their own supervisor's",
+            )
+        return mine
+
     def factory_sweeps() -> None:
         """Share one ``every_session()`` listing per ``CREATED_SECONDS`` across
-        ``archived_parent_children``, ``retry_storm_watch`` (#3697) and ``start_failure_watch`` (#3805)."""
+        ``archived_parent_children``, ``retry_storm_watch`` (#3697) and ``start_failure_watch`` (#3805), each given
+        only the sessions this registry holds (``held``)."""
         if not console or not hasattr(og, "call"):
             return
         if time.monotonic() - factory_swept[0] < CREATED_SECONDS and factory_swept[0] > 0:
@@ -16296,6 +16329,7 @@ def supervise_registry(
             sessions = every_session()
         except Exception:  # noqa: BLE001 - optional server listing; retried next window
             return
+        sessions = held(sessions)
         if not sessions:
             return
         archived_parent_children(sessions)

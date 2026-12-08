@@ -490,6 +490,7 @@ def test_archived_parent_child_finish_emits_deterministic_recovery_event_once(
     )
     og.snaps["parent1"] = {
         "id": "parent1",
+        "parent_session_id": "other",  # the registry's lead started it (#3945)
         "title": "PR #42 lead",
         "status": "idle",
         "archived": True,
@@ -531,6 +532,7 @@ def test_archived_parent_child_finish_ignores_child_finished_before_parent_archi
     )
     og.snaps["parent_old"] = {
         "id": "parent_old",
+        "parent_session_id": "other",  # the registry's lead started it (#3945)
         "title": "Old PR lead",
         "status": "idle",
         "archived": True,
@@ -710,6 +712,7 @@ def test_retry_storm_warns_on_three_short_cloud_runs_in_30m_and_ignores_long_run
     og.sessions_rows = [
         {
             "id": "cr1",
+            "parent_session_id": "lead1",
             "title": "claude-cloud-run feat/pr-99 aaaa1111",
             "status": "failed",
             "created_at": now - 900,
@@ -717,6 +720,7 @@ def test_retry_storm_warns_on_three_short_cloud_runs_in_30m_and_ignores_long_run
         },
         {
             "id": "cr2",
+            "parent_session_id": "lead1",
             "title": "claude-cloud-run feat/pr-99 aaaa1111",
             "status": "failed",
             "created_at": now - 600,
@@ -724,6 +728,7 @@ def test_retry_storm_warns_on_three_short_cloud_runs_in_30m_and_ignores_long_run
         },
         {
             "id": "cr3",
+            "parent_session_id": "lead1",
             "title": "claude-cloud-run feat/pr-99 aaaa1111",
             "status": "idle",
             "created_at": now - 120,
@@ -731,6 +736,7 @@ def test_retry_storm_warns_on_three_short_cloud_runs_in_30m_and_ignores_long_run
         },
         {
             "id": "ok1",
+            "parent_session_id": "lead1",
             "title": "claude-cloud-run feat/pr-100 bbbb2222",
             "status": "idle",
             "created_at": now - 900,
@@ -738,6 +744,7 @@ def test_retry_storm_warns_on_three_short_cloud_runs_in_30m_and_ignores_long_run
         },
         {
             "id": "ok2",
+            "parent_session_id": "lead1",
             "title": "claude-cloud-run feat/pr-100 bbbb2222",
             "status": "idle",
             "created_at": now - 600,
@@ -745,6 +752,7 @@ def test_retry_storm_warns_on_three_short_cloud_runs_in_30m_and_ignores_long_run
         },
         {
             "id": "ok3",
+            "parent_session_id": "lead1",
             "title": "claude-cloud-run feat/pr-100 bbbb2222",
             "status": "idle",
             "created_at": now - 120,
