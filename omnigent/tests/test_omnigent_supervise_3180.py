@@ -99,7 +99,20 @@ def test_pr_stalls_only_reads_the_prs_it_accepts(monkeypatch) -> None:
     memo: dict = {}
     found = omnigent_agent.pr_stalls("o/r", HOUR, memo, only=only)
     assert [eid.split("#")[1].split(":")[0] for eid, _ in found] == ["12"]
-    assert asked == [12, 13] and list(memo["prs"]) == ["12"]
+    assert asked == [12, 13] and memo["others"] == [13]
+    assert memo["prs"]["12"].get("said") and set(memo["prs"]["13"]) == {
+        "head",
+        "updated",
+        "seen_at",
+        "other",
+    }
+    # 12 is no longer the loop's: it is not read, and its stall memo is dropped for the head the queue watch reads
+    monkeypatch.setattr(
+        omnigent_agent, "pr_facts", lambda *a, **k: pytest.fail("read a PR not the loop's")
+    )
+    assert omnigent_agent.pr_stalls("o/r", HOUR, memo, only=lambda row: False) == []
+    assert memo["others"] == [12, 13] and all(memo["prs"][k].get("other") for k in ("12", "13"))
+    assert "said" not in memo["prs"]["12"] and "clean" not in memo["prs"]["12"]
 
 
 def test_queue_duty_setting(tmp_path, monkeypatch) -> None:

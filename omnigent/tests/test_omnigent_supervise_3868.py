@@ -29,15 +29,26 @@ def swept(monkeypatch: pytest.MonkeyPatch) -> list:
 def test_pr_stall_in_a_duty_repo_raises_only_the_loops_prs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Three stalled PRs: the loop's account opened #12, a teammate opened #13 for a lead of this setup, a teammate
+    opened #14 alone. The first two raise a stall; #14 is not read."""
     registry, og = fleet(tmp_path)
     og.snaps["a"] = {"labels": {"omni.pr": "o/r#13", "omni.role": "lead"}}
-    RepoGitHub(monkeypatch)
-    given = swept(monkeypatch)
+    gh = RepoGitHub(monkeypatch)
+    gh.pulls = [row(12, LOOP_LOGIN), row(13, "teammate"), row(14, "teammate")]
+    read: list[int] = []
+    monkeypatch.setattr(omnigent_agent, "loop_cards", lambda *a, **k: {})
+    monkeypatch.setattr(
+        omnigent_agent, "pr_facts", lambda repo, pr, *a, **k: read.append(pr["number"]) or {}
+    )
+    monkeypatch.setattr(
+        omnigent_agent,
+        "pr_stall",
+        lambda facts, *a, **k: (0.0, "no move for 3h: a verdict without a go"),
+    )
     run(og, registry, monkeypatch, 2)
-    only = given[0]
-    assert only(row(12, LOOP_LOGIN))  # the loop's account opened it
-    assert only(row(13, "teammate"))  # a teammate opened it, a lead of this setup owns it
-    assert not only(row(14, "teammate"))  # a teammate's own
+    events = registry.with_suffix(".events.jsonl").read_text()
+    assert "pr-stall:o/r#12" in events and "pr-stall:o/r#13" in events
+    assert "pr-stall:o/r#14" not in events and 14 not in read and {12, 13} <= set(read)
 
 
 def test_pr_stall_digest_once(

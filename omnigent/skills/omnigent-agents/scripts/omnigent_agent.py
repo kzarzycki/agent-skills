@@ -8532,6 +8532,18 @@ def stalled_gone(repo: str, number: str, head: str) -> str | None:
     return "held by the queue" if queue_holds(pull, checks, statuses) else None
 
 
+def pr_clean(repo: str, number: int) -> bool:
+    """Whether GitHub reads PR ``number``'s head as mergeable now, for a PR the PR-stall sweep does not read (#3868).
+    An unread PR reads as not clean, so its conflict dequeue is raised as before."""
+    try:
+        pull = rest_if_changed(f"repos/{repo}/pulls/{number}")[1]
+    except RateLimited:
+        raise
+    except Fail:
+        return False
+    return pull.get("mergeable") is True and pull.get("mergeable_state") != "dirty"
+
+
 def pr_facts(repo: str, pr: dict, bases: dict, refs: dict) -> dict:
     """What ``pr_stall`` judges open PR ``pr`` (a row of the repo's pulls listing) by, read from GitHub: its pull (for
     ``mergeable``), timeline, head statuses and check runs, its base's required checks (read once per sweep into
@@ -8602,8 +8614,9 @@ def pr_stalls(
     since a plain push has no time on GitHub); when it last swept; and the event commits ``loop_cards`` read.
     ``carded(repo, number)`` is what the open question cards of the followed sessions that name a PR ask
     (``cards_naming_pr``): a PR with one open waits on its owner's answer, so it is no stall until the card closes (#2954).
-    ``only(row)`` limits the sweep to the PRs it accepts, given the listing's row: the loop's own (#3180, #3868); a PR it
-    refuses is neither read nor kept, and ``memo["others"]`` lists the open, non-draft ones it refused this sweep."""
+    ``only(row)`` limits the sweep to the PRs it accepts, given the listing's row: the loop's own (#3180, #3868). A PR it
+    refuses is not read and never stalls; it keeps only its head, ``updated_at`` and first-seen time, marked ``other``,
+    for ``queue_round``, and ``memo["others"]`` lists the open, non-draft ones it refused this sweep."""
     now = time.time() if now is None else now
     listed = rest_pages(f"repos/{repo}/pulls?state=open&per_page=100")
     prs = memo.setdefault("prs", {})
@@ -8624,11 +8637,19 @@ def pr_stalls(
         if row.get("draft"):
             continue  # its lead is still building it: the lead's own deadline watches that
         key = str(row["number"])
-        if only and not only(row):
-            prs.pop(key, None)
-            others.append(row["number"])
-            continue
         seen = prs.get(key) or {}
+        if only and not only(row):
+            # not the loop's: no read and no stall, but the queue watch still compares a dequeue with its head (#3868)
+            others.append(row["number"])
+            prs[key] = {
+                "head": row["head"]["sha"],
+                "updated": row.get("updated_at"),
+                "seen_at": seen.get("seen_at", 0.0)
+                if seen.get("head") == row["head"]["sha"]
+                else last,
+                "other": True,
+            }
+            continue
         if row["number"] in memo["held"] or (carded and carded(repo, row["number"])):
             # no read while held or while a card names it, but its head stays first-seen and it is due at once: it stalls as before when released
             prs[key] = {
@@ -14515,7 +14536,18 @@ def supervise_registry(
                     flush=True,
                 )
                 continue
-            if "CONFLICT" in str(entry.get("code")) and pushed.get("clean"):
+            try:
+                clean = "CONFLICT" in str(entry.get("code")) and (
+                    pr_clean(repo, entry["pr"]) if pushed.get("other") else pushed.get("clean")
+                )
+            except RateLimited as e:
+                limited[0] = time.monotonic() + e.jittered()
+                log(
+                    ("queue", repo),
+                    f"GitHub rate limit: {repo}#{entry['pr']}'s mergeable state not read",
+                )
+                return
+            if clean:
                 # a conflict dequeue, and the PR now reads mergeable: the base was merged in, nothing is left to act on
                 entry["told"] = True
                 print(

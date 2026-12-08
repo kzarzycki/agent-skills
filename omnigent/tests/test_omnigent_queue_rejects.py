@@ -89,6 +89,7 @@ class GitHub:
         ] = []  # open PRs the poll lists (a head to say the PR was pushed since)
         self.down = ""
         self.pulls_down = False
+        self.pull: dict[int, dict] = {}  # a PR's own read, by number
         self.log_limit = 0  # the next log reads refused for the rate limit
         monkeypatch.setattr(omnigent_agent, "gh", self.gh)
 
@@ -109,6 +110,8 @@ class GitHub:
         if own := re.fullmatch(r"repos/o/r/issues/(\d+)/comments\?.*", path):
             rows = self.pr_comments.get(int(own[1]), [])
             out = json.dumps(rows if "page=1" in path else [])
+        elif (one := re.fullmatch(r"repos/o/r/pulls/(\d+)", path)) and int(one[1]) in self.pull:
+            out = json.dumps(self.pull[int(one[1])])
         elif path.startswith("repos/o/r/pulls?"):
             out = json.dumps(self.pulls if "page=1" in path else [])
         elif path.startswith("repos/o/r/issues/comments?"):
@@ -801,15 +804,7 @@ def test_a_dequeue_for_a_head_since_replaced_goes_to_no_session(tmp_path, monkey
     registry, og = fleet(tmp_path)
     og.snaps["a"] = {"labels": {"omni.pr": "o/r#12", "omni.role": "lead"}}
     gh = GitHub(monkeypatch)
-    gh.pulls = [
-        {
-            "number": 12,
-            "draft": False,
-            "user": {"login": "loop-bot"},
-            "head": {"sha": "a" * 40},
-            "updated_at": iso(0),
-        }
-    ]
+    gh.pulls = [{"number": 12, "draft": False, "head": {"sha": "a" * 40}, "updated_at": iso(0)}]
     monkeypatch.setattr(omnigent_agent, "loop_cards", lambda *a, **k: {})
     monkeypatch.setattr(omnigent_agent, "pr_facts", lambda *a, **k: {})
     monkeypatch.setattr(omnigent_agent, "pr_stall", lambda *a, **k: (time.time(), ""))
@@ -833,15 +828,7 @@ def test_a_dequeue_names_its_head_and_only_a_different_current_head_drops_it(
         registry, og = fleet(tmp_path / str(i))
         og.snaps["a"] = {"labels": {"omni.pr": "o/r#12", "omni.role": "lead"}}
         gh = GitHub(monkeypatch)
-        gh.pulls = [
-            {
-                "number": 12,
-                "draft": False,
-                "user": {"login": "loop-bot"},
-                "head": {"sha": current},
-                "updated_at": iso(0),
-            }
-        ]
+        gh.pulls = [{"number": 12, "draft": False, "head": {"sha": current}, "updated_at": iso(0)}]
         gh.comments.append(comment(100, 12, jobs=(7,), head="aaaaaaa", queued_ago=3600))
         monkeypatch.setattr(omnigent_agent, "loop_cards", lambda *a, **k: {})
         monkeypatch.setattr(omnigent_agent, "pr_facts", lambda *a, **k: {})
@@ -876,22 +863,20 @@ def test_a_conflict_dequeue_is_dropped_once_the_pr_reads_mergeable_and_kept_whil
     tmp_path, monkeypatch, capsys
 ) -> None:
     """A ``CONFLICT_WITH_BASE_BRANCH`` dequeue raises nothing once the PR reads ``MERGEABLE``; while it still
-    conflicts it is raised as before (#2646)."""
-    for i, (mergeable, want) in enumerate([(True, False), (False, True)]):
+    conflicts it is raised as before (#2646). The loop's PR is read by the PR-stall sweep, a teammate's (no author
+    here) by the queue watch itself (#3868)."""
+    cases = [(m, a) for m in (True, False) for a in ("loop-bot", "")]
+    for i, (mergeable, author) in enumerate(cases):
+        want = not mergeable
         (tmp_path / str(i)).mkdir()
         registry, og = fleet(tmp_path / str(i))
         gh = GitHub(monkeypatch)
-        gh.pulls = [
-            {
-                "number": 12,
-                "draft": False,
-                "user": {"login": "loop-bot"},
-                "head": {"sha": "a" * 40},
-                "updated_at": iso(0),
-            }
-        ]
+        gh.pulls = [{"number": 12, "draft": False, "head": {"sha": "a" * 40}, "updated_at": iso(0)}]
+        if author:
+            gh.pulls[0]["user"] = {"login": author}
         gh.comments.append(comment(100, 12, code="CONFLICT_WITH_BASE_BRANCH", queued_ago=3600))
         pull = {"mergeable": mergeable, "mergeable_state": "clean" if mergeable else "dirty"}
+        gh.pull[12] = pull
         monkeypatch.setattr(omnigent_agent, "loop_cards", lambda *a, **k: {})
         monkeypatch.setattr(omnigent_agent, "pr_facts", lambda *a, pull=pull, **k: {"pr": pull})
         monkeypatch.setattr(omnigent_agent, "pr_stall", lambda *a, **k: (time.time(), ""))
@@ -908,15 +893,7 @@ def test_a_dequeue_with_no_queued_time_is_dropped_only_by_a_head_pushed_after_it
     raised as before (#2646)."""
     registry, og = fleet(tmp_path)
     gh = GitHub(monkeypatch)
-    gh.pulls = [
-        {
-            "number": 12,
-            "draft": False,
-            "user": {"login": "loop-bot"},
-            "head": {"sha": "a" * 40},
-            "updated_at": iso(0),
-        }
-    ]
+    gh.pulls = [{"number": 12, "draft": False, "head": {"sha": "a" * 40}, "updated_at": iso(0)}]
     monkeypatch.setattr(omnigent_agent, "loop_cards", lambda *a, **k: {})
     monkeypatch.setattr(omnigent_agent, "pr_facts", lambda *a, **k: {})
     monkeypatch.setattr(omnigent_agent, "pr_stall", lambda *a, **k: (time.time(), ""))
