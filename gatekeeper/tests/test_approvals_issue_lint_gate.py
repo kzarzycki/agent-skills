@@ -5,6 +5,8 @@ check. The linter's own rules are test_issue_lint.py's; lint-issue's CLI is test
 
 from __future__ import annotations
 
+import re
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -217,6 +219,34 @@ def test_approve_spec_grandfathers_an_issue_created_before_since(
 def test_an_iso_date_or_time_is_read_as_an_instant_in_utc(value, instant) -> None:
     found = approvals.parse_iso_utc(value)
     assert (found.isoformat() if found else None) == instant
+
+
+class OldIsoDatetime(datetime):
+    """datetime as Python 3.9 parses ISO text, the gate verbs' floor: no trailing `Z` and no basic date."""
+
+    @classmethod
+    def fromisoformat(cls, text: str) -> datetime:
+        if text[-1:] in ("Z", "z") or re.fullmatch(r"\d{8}", text):
+            raise ValueError(f"Invalid isoformat string: {text!r}")
+        return super().fromisoformat(text)
+
+
+@pytest.mark.parametrize(
+    ("value", "instant"),
+    [
+        ("20261201", "2026-12-01T00:00:00+00:00"),
+        ("2026-12-01T00:00:00Z", "2026-12-01T00:00:00+00:00"),
+        ("2026-12-01 12:00:00z", "2026-12-01T12:00:00+00:00"),
+    ],
+)
+def test_a_z_or_basic_date_is_read_where_fromisoformat_refuses_it(
+    monkeypatch, value, instant
+) -> None:
+    """Python 3.9's fromisoformat refuses `Z` and `20261201`; parse_iso_utc reads them itself, so a gate run there
+    compares the same instants as check setup (3.11) validated."""
+    monkeypatch.setattr(approvals, "datetime", OldIsoDatetime)
+    found = approvals.parse_iso_utc(value)
+    assert found is not None and found.isoformat() == instant
 
 
 @pytest.mark.parametrize(
