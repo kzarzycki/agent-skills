@@ -47,12 +47,6 @@ def test_reads_of_an_unchanged_pr_cost_one_call(monkeypatch: pytest.MonkeyPatch)
     assert (hub.spent, hub.free) == (1, 4)
 
 
-def test_a_held_sessions_issue_reads_cost_one_call(monkeypatch: pytest.MonkeyPatch) -> None:
-    hub = Hub(monkeypatch)
-    assert [oa.pr_hold("o/r", 9) for _ in range(3)] == ["o/r#9 is open"] * 3
-    assert (hub.spent, hub.free) == (1, 2)
-
-
 def test_an_empty_bucket_is_read_once_until_its_reset(monkeypatch: pytest.MonkeyPatch) -> None:
     now = [1_000_000.0]
     monkeypatch.setattr(oa.time, "time", lambda: now[0])

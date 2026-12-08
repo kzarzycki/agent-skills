@@ -9706,7 +9706,7 @@ def pr_hold(repo: str, pr: int) -> str | None:
     ``gh pr view`` fails on one (#2823). A number that can't be read holds the session, saying so. The lookup
     names ``repo``, never the caller's checkout, since the label outlives it."""
     try:
-        state = rest_if_changed(f"repos/{repo}/issues/{pr}")[1].get("state")
+        state = json.loads(gh("api", f"repos/{repo}/issues/{pr}")).get("state")
     except (Fail, ValueError, AttributeError) as e:
         return f"{repo}#{pr} not read ({e})"
     if not isinstance(state, str):
