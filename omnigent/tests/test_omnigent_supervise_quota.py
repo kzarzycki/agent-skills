@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from test_omnigent_agent import Lead, ending, following, skewed, supervised, told
+from test_omnigent_agent import Leads, ending, follows, skewed, supervised, told
 from test_omnigent_agent import omnigent_agent as oa
 
 QUOTA = "X-Ratelimit-Limit: 5000\nX-Ratelimit-Remaining: {left}\nX-Ratelimit-Resource: graphql\n"
@@ -87,13 +87,27 @@ def test_a_sweep_reads_all_of_a_repositorys_waited_prs_in_one_call(
         calls_at.append(len(hub.calls))
         offset[0] += oa.PR_POLL_SECONDS + 1  # each poll finds every PR's read stale
 
-    og = Lead(told("brief", 4000), ending("STILL WORKING: waiting on #12, #13, #14", 1500))
-    og.snap = {"status": "running"}
+    # three leads, each waiting on its own PR: one wait set would stop at its first live member
+    og = Leads(
+        **{
+            sid: [told("brief", 4000), ending(f"STILL WORKING: waiting on #{pr}", 1500)]
+            for sid, pr in (("a", 12), ("b", 13), ("c", 14))
+        }
+    )
+    og.snaps = {sid: {"status": "running"} for sid in "abc"}
     supervised(
-        og, following(tmp_path), monkeypatch, 4, between, notify="cos", console=True, fyi="post"
+        og,
+        follows(tmp_path, "a", "b", "c"),
+        monkeypatch,
+        4,
+        between,
+        notify="cos",
+        console=True,
+        fyi="post",
     )
     calls_at.append(len(hub.calls))
     per_poll = [b - a for a, b in itertools.pairwise(calls_at)]
+    # the first poll learns the waits one by one; every poll after it reads all three in one call
     assert per_poll and all(n == 1 for n in per_poll), (per_poll, hub.calls)
     assert hub.calls[-1] == {12, 13, 14}
 
