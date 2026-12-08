@@ -180,10 +180,16 @@ def test_approve_spec_under_enforce_prints_a_warning_and_approves(checkout, caps
     ids=["before", "on-the-day", "missing", "empty"],
 )
 def test_approve_spec_grandfathers_an_issue_created_before_since(
-    checkout, capsys, created: str | None, grandfathered: bool
+    checkout, capsys, monkeypatch, created: str | None, grandfathered: bool
 ) -> None:
     checkout["write"](policy(mode="enforce", since='"2026-12-01"'))
     checkout["issue"] = spec_issue(BAD, created=created)
+    if grandfathered:  # nothing is linted, so the forge is not asked whether the repo is public
+
+        def unasked() -> dict[str, Any]:
+            raise AssertionError("repo_settings")
+
+        monkeypatch.setattr(approvals, "repo_settings", unasked)
     code, out, err = approve(checkout, capsys)
     if grandfathered:
         assert code == 0 and lint_lines(err) == [
@@ -221,6 +227,21 @@ def test_approve_spec_holds_an_epic_to_its_own_profile(checkout, capsys) -> None
         code == 1
         and "#1: issue_lint error SPEC-001: an epic needs a `## Problem` section" in out + err
     )
+
+
+def test_approve_spec_checks_labels_against_the_trackers(checkout, capsys) -> None:
+    checkout["write"](policy(mode="enforce"))
+    checkout["issue"] = spec_issue(GOOD, "area:nowhere")
+    code, out, err = approve(checkout, capsys)
+    assert code == 1 and "#1: issue_lint error LBL-001" in out + err
+
+
+def test_approving_a_plan_lints_nothing(checkout, capsys) -> None:
+    checkout["write"](policy(mode="enforce"))
+    checkout["issue"] = spec_issue(BAD)
+    checkout["issue"]["comments"]["nodes"].append(note("## Plan\n\nDo it."))
+    assert approvals.main(["approve", "plan", "1"]) == 0
+    assert lint_lines(capsys.readouterr().err) == []
 
 
 def test_withdrawing_a_spec_approval_lints_nothing(checkout, capsys) -> None:
@@ -294,6 +315,28 @@ def test_check_build_lints_no_exempt_issue(checkout, capsys, args) -> None:
     checkout["issue"] = exempt
     code, _out, err = build(capsys, *args)
     assert code == 0 and lint_lines(err) == []
+
+
+def test_check_build_lints_a_spec_once_when_it_adopts_the_owners_label(checkout, capsys) -> None:
+    """The owner's own `approved:spec` label, recorded by `check build` as their approval, is not linted again at the
+    record: `check build` lints the spec itself."""
+    checkout["write"](policy(mode="warn"))
+    found = issue(1, *LABELS, "approved:spec", body=BAD)
+    found |= {"title": "Keep imported rows", "createdAt": "2026-12-01T00:00:00Z"}
+    found["timelineItems"] = {
+        "nodes": [
+            {
+                "__typename": "LabeledEvent",
+                "createdAt": "2026-12-02T00:00:00Z",
+                "actor": {"__typename": "User", "login": "octocat"},
+                "label": {"name": "approved:spec"},
+            }
+        ]
+    }
+    checkout["issue"] = found
+    _code, out, err = build(capsys, "--issue", "1")
+    assert out[0].startswith("#1: recorded the approver's `approved:spec`")
+    assert lint_lines(err) == [MISSING]
 
 
 def git(repo: Path, *args: str) -> None:
@@ -405,6 +448,22 @@ def test_setup_reports_issue_forms_drift_as_a_gap(setup_repo, capsys) -> None:
         ".github/ISSUE_TEMPLATE/ drifted from the policy (github-tracker's `issue_forms.py --check` exited 1:"
         " bug.yml: the area dropdown lacks area:web): run `issue_forms.py` to regenerate the forms"
     ) in out
+
+
+def test_setup_runs_no_forms_check_for_another_tracker_adapter(
+    setup_repo, capsys, monkeypatch
+) -> None:
+    monkeypatch.setitem(approvals.ADAPTERS, "other", approvals.github)
+    setup_repo["checkout"]["write"]("adapters:\n  tracker: other\n")
+    forms(setup_repo, 1, "drift")
+    assert setup(capsys)[0] == 0 and not (setup_repo["scripts"] / "ran").exists()
+
+
+def test_setup_reports_a_forms_check_that_cannot_run(setup_repo, capsys, monkeypatch) -> None:
+    forms(setup_repo, 0)
+    monkeypatch.setattr(approvals.sys, "executable", str(Path.cwd() / "no-python"))
+    code, out = setup(capsys)
+    assert code == 1 and "github-tracker's `issue_forms.py --check` could not run:" in out
 
 
 @pytest.mark.parametrize("absent", ["template", "script", "skill"])
