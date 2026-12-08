@@ -766,6 +766,7 @@ class FakeCloud:
 
     def __init__(self, report: str, question: str = "", **quirks) -> None:
         self.report, self.question, self.seen, self.proto = report, question, [], ""
+        self.cmds: list[str] = []  # every command/exec command, in order
         self.quirks, self.turned = quirks, False
         self.srv = socket.socket()
         self.srv.bind(("127.0.0.1", 0))
@@ -826,7 +827,10 @@ class FakeCloud:
                 result = {"thread": {"id": "t1", "environments": [{"environmentId": "e1"}]}}
             elif method == "command/exec":
                 cmd = msg["params"]["command"][-1]
-                if self.quirks.get("rm_fails") and cmd.startswith("rm "):
+                self.cmds.append(cmd)
+                if (self.quirks.get("rm_fails") and cmd.startswith("rm ")) or (
+                    self.quirks.get("write_fails") and "base64 -d" in cmd
+                ):
                     conn.sendall(
                         self.frame(
                             {
@@ -1093,3 +1097,51 @@ def test_a_marker_line_with_no_text_after_it_is_refused(checkout, marker) -> Non
     seen.update(question=f"{marker}Run X.\n")
     assert cv.verify(7, brief, None, None) == 1
     assert posted == []
+
+
+def test_a_thread_pass_ships_the_briefs_proof_logs_into_the_vm_before_the_turn(
+    route_1b, tmp_path, monkeypatch
+) -> None:
+    """#3954: tmp/loop/ is ignored by git, so the VM's fresh clone has no proof log unless the pass writes it."""
+    _, brief, _ = route_1b
+    work = tmp_path / "work"
+    (work / "tmp" / "loop").mkdir(parents=True)
+    monkeypatch.chdir(work)
+    log = bytes(range(256)) * 300  # three 48 KiB base64 chunks, and not text
+    (work / "tmp" / "loop" / "proof-1.log").write_bytes(log)
+    (tmp_path / "outside.log").write_text("not the worktree's")
+    (work / "tmp" / "loop" / "link.log").symlink_to(tmp_path / "outside.log")
+    brief.write_text(
+        brief.read_text()
+        + "- Proof log: tmp/loop/proof-1.log (its first line is the head)\n"
+        + f"- Proof log: {tmp_path / 'outside.log'}\n- Proof log: ../outside.log\n"
+        + "- Proof log: tmp/loop/link.log\n- Proof log: tmp/loop/missing.log\n"
+    )
+    fake = FakeCloud("Head: abc123\nVERDICT: 0 blocker\nSATISFIED: yes\n")
+    monkeypatch.setattr(cv, "WS_URL", fake.url)
+    assert cv.main(["thread", "--pr", "1", "--brief", str(brief)]) == 0
+    vm = tmp_path / "vm"
+    writes = [c for c in fake.cmds if "proof-1.log" in c]
+    assert len(writes) == 4 and not [
+        c for c in fake.cmds if "outside" in c or "link" in c or "missing" in c
+    ]
+    for cmd in writes:
+        subprocess.run(["bash", "-c", cmd.replace("/work/pr1", str(vm))], check=True)
+    assert (vm / "tmp" / "loop" / "proof-1.log").read_bytes() == log
+    turn = fake.seen.index("turn/addUserMessage")
+    assert fake.seen[:turn].count("command/exec") == 2 + len(
+        writes
+    )  # checkout, clear, then the log
+
+
+def test_a_thread_pass_that_cannot_write_a_proof_log_sends_no_turn(
+    route_1b, tmp_path, monkeypatch
+) -> None:
+    _, brief, _ = route_1b
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "proof.log").write_text("abc123\n")
+    brief.write_text(brief.read_text() + "- Proof log: proof.log\n")
+    fake = FakeCloud("SATISFIED: yes\n", write_fails=True)
+    monkeypatch.setattr(cv, "WS_URL", fake.url)
+    assert cv.main(["thread", "--pr", "1", "--brief", str(brief)]) == 2
+    assert "turn/addUserMessage" not in fake.seen
