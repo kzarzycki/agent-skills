@@ -8,7 +8,7 @@ import subprocess
 import github_adapter
 from approvals_harness import approvals, by, pull, specced
 from test_approvals import AUTO
-from test_approvals_early_claim import LOOP, build
+from test_approvals_early_claim import build
 
 LIMITED = (
     "gh: API rate limit exceeded for user ID 1. (HTTP 403)\nGitHub rate limit, resets at 23:00 UTC"
@@ -62,23 +62,86 @@ def test_an_author_whose_permission_read_was_rate_limited_is_held_naming_the_lim
     ]
 
 
-def test_check_build_refuses_an_assigned_issue_naming_the_rate_limit_when_the_viewer_read_was_limited(
+REFUSED = "gh: Resource not accessible by integration (HTTP 403)"
+
+
+def answers(**by_path: str | Exception):
+    """A gh whose answer to a call is the first `by_path` key found in its path: text, or an exception it raises."""
+
+    def gh(*args: str, **_kw: object) -> str:
+        found = next(v for k, v in by_path.items() if k in args[1])
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+    return gh
+
+
+def failed(stderr: str) -> subprocess.CalledProcessError:
+    return subprocess.CalledProcessError(1, ["gh"], "", stderr)
+
+
+def test_a_limited_read_on_the_cloud_proxy_fallback_names_the_limit_and_a_later_answer_drops_it(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(github_adapter, "viewer_login", {})
+    monkeypatch.setattr(github_adapter, "throttled_reads", {})
+    monkeypatch.setattr(  # the proxy refuses the collaborator path, then the viewer read is limited
+        github_adapter, "gh", answers(permission=failed(REFUSED), user=failed(LIMITED))
+    )
+    assert github_adapter.read_writer("loop") == (False, False)
+    assert github_adapter.throttle("loop") == "GitHub rate limit, resets at 23:00 UTC"
+    monkeypatch.setattr(github_adapter, "throttled_reads", {})
+    monkeypatch.setattr(github_adapter, "viewer_login", {"login": "loop"})
+    monkeypatch.setattr(  # now the repo-permissions read is limited
+        github_adapter, "gh", answers(permission=failed(REFUSED), **{"{repo}": failed(LIMITED)})
+    )
+    assert github_adapter.read_writer("loop") == (False, False)
+    assert github_adapter.throttle("loop") == "GitHub rate limit, resets at 23:00 UTC"
+    monkeypatch.setattr(  # a definite answer, a 404, drops the kept limit
+        github_adapter, "gh", answers(permission=failed("gh: Not Found (HTTP 404)"))
+    )
+    assert github_adapter.read_writer("loop") == (False, True)
+    assert github_adapter.throttle("loop") is None
+    monkeypatch.setattr(github_adapter, "viewer_login", {})
+    monkeypatch.setattr(github_adapter, "gh", answers(user=failed(LIMITED)))
+    github_adapter.whoami()
+    monkeypatch.setattr(github_adapter, "gh", answers(user=failed(REFUSED)))
+    assert github_adapter.whoami() == (None, True) and github_adapter.throttle() is None
+    github_adapter.throttled_reads["loop"] = "kept"
+    github_adapter.forget()
+    assert github_adapter.throttle("loop") is None
+
+
+def test_check_build_with_the_viewer_and_writer_reads_rate_limited_refuses_naming_the_limit(
     monkeypatch, capsys
 ) -> None:
-    monkeypatch.setattr(approvals, "throttle", lambda login=None: LIMITED.splitlines()[-1])
+    calls: list[tuple[str, ...]] = []
+
+    def gh(*args: str, **_kw: object) -> str:
+        calls.append(args)
+        return limited(*args)
+
+    monkeypatch.setattr(github_adapter, "gh", gh)
+    monkeypatch.setattr(github_adapter, "viewer_login", {})
+    monkeypatch.setattr(github_adapter, "throttled_reads", {})
+    monkeypatch.setattr(github_adapter, "kept", {})
     real = approvals.main
 
-    def unread(argv):  # build() names a viewer; the rate-limited read leaves none
-        monkeypatch.setattr(approvals, "viewer", lambda: None)
-        approvals.issue_node(1)["assignees"] = {"nodes": [{"login": "owner"}]}
+    def read_through_the_adapter(
+        argv,
+    ):  # build() fakes the viewer and writer; this run asks the adapter
+        for port in ("viewer", "writer", "throttle"):
+            monkeypatch.setattr(approvals, port, getattr(github_adapter, port))
+        issue = approvals.issue_node(1)
+        issue["author"] = {"login": "owner"}
+        issue["assignees"] = {"nodes": [{"login": "owner"}]}
         return real(argv)
 
-    monkeypatch.setattr(approvals, "main", unread)
-    assert build(monkeypatch, LOOP) == 1
-    said = capsys.readouterr().out
-    assert (
-        "#1 is assigned to @owner, not to the account running the loop (the forge could not say: GitHub rate"
-        " limit, resets at 23:00 UTC)"
-        in said
-        and "names none" not in said
-    )
+    monkeypatch.setattr(approvals, "main", read_through_the_adapter)
+    assert build(monkeypatch, AUTO) == 1
+    said = "".join(capsys.readouterr())
+    assert ("api", "user", "--jq", ".login") in calls
+    assert any("/collaborators/owner/permission" in a[1] for a in calls)
+    assert said.count("GitHub rate limit, resets at 23:00 UTC") >= 2
+    assert "can't write" not in said and "names none" not in said
