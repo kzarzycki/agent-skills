@@ -65,29 +65,48 @@ def test_every_install_refusal_in_the_pack_names_the_variable() -> None:
     assert [f for f in files if NOTE not in (REPOSITORY / f).read_text()] == []
 
 
-@pytest.mark.parametrize("checkout", [True, False], ids=["checkout", "installed"])
+@pytest.mark.parametrize(
+    ("layout", "noted"),
+    [("checkout", True), ("installed", False), ("opted-in", False), ("ci", False)],
+)
 def test_pin_update_names_the_variable_only_in_a_skipped_checkout(
-    checkout: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    layout: str, noted: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """pin_update keeps its own short resolver (its name is not `installed`), so it is run here, not through RESOLVERS."""
+    """pin_update keeps its own short resolver (its name is not `installed`), so it is run here, not through RESOLVERS.
+    Where the checkout counts (opted in, or the CI workspace) it resolves the checkout's sibling skill."""
     import importlib.util
     import shutil
 
     source = REPOSITORY / "chief-of-staff/skills/chief-of-staff/scripts"
-    root = checkout_with_skill(tmp_path, "absent") if checkout else tmp_path / "project"
+    root = (
+        checkout_with_skill(tmp_path, "absent") if layout != "installed" else tmp_path / "project"
+    )
     target = root / "chief-of-staff/skills/chief-of-staff/scripts/pin_update.py"
     target.parent.mkdir(parents=True)
     shutil.copy(source / "pin_update.py", target)
     monkeypatch.syspath_prepend(str(source))  # its sibling cos_values
     monkeypatch.delenv("AGENT_SKILLS_CHECKOUT", raising=False)
+    monkeypatch.delenv("GITHUB_WORKSPACE", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    if layout == "opted-in":
+        monkeypatch.setenv("AGENT_SKILLS_CHECKOUT", "1")
+    if layout == "ci":
+        monkeypatch.setenv("GITHUB_WORKSPACE", str(root))
     spec = importlib.util.spec_from_file_location("pin_update_3600", target)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     with pytest.raises(module.PinError) as refused:
         module.installed_omnigent()
-    assert (NOTE in str(refused.value)) is checkout
+    assert (NOTE in str(refused.value)) is noted
+    sibling = root / "chief-of-staff/skills/omnigent-agents/scripts/omnigent_agent.py"
+    sibling.parent.mkdir(parents=True)
+    sibling.write_text("")
+    if layout == "checkout":
+        with pytest.raises(module.PinError):
+            module.installed_omnigent()
+    else:
+        assert module.installed_omnigent() == sibling.resolve()
 
 
 @pytest.mark.parametrize(
