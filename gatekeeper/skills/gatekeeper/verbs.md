@@ -499,9 +499,12 @@ check`. With `--base`,
 narrowed pass's command is the variable's assignment, the command, then ` (narrowed)`, which no gate command can hold,
 so its record and key never equal a full pass's, and nothing that wants a full pass takes it. `affected-tests
 --record` records its pass the same way (local_ci under narrowed_to its base), and `gate-record <head> -- <the narrowed
-command>` reads it, its last word `(narrowed)`. Its `gate` status and record branch say `narrowed vs <base>`, and `local-ci --status` says `narrowed against <base>`. A project with
-`gate_steps` keeps its steps everywhere, since each narrows by its `paths`. Without the `Affected tests:` line, `check
-build` says in one line that every gate runs the full check (not with the opt-out, which chose it).
+command>` reads it, its last word `(narrowed)`. Its `gate` status and record branch say `narrowed vs <base>`, and `local-ci --status` says `narrowed against <base>`. A project whose
+`gate_steps` hold one step that is not `on_demand` narrows as one without them: the narrowed run stands in for that
+step, keyed and read as above, while an `on_demand` step still runs only when named (#4060). One with two or more such
+steps keeps its steps everywhere, each narrowing by its `paths`; `affected-tests --record` then records nothing, the
+queue's floor reruns every PR's tests, and `check setup` and `check build` say so in one line. Without the `Affected
+tests:` line, `check build` says in one line that every gate runs the full check (not with the opt-out, which chose it).
 Every comment and review `approvals.py` posts is checked first against a local deny list, the file the environment
 variable `LOOP_DENY_LIST` names (denied): a line naming a listed term, outside an Omnigent session link, refuses the post before any call to GitHub.
 `verdict` posts a report in the verifier role's format as one PR review (event COMMENT, since GitHub refuses the others on

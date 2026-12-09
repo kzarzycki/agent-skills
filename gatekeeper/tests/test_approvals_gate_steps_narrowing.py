@@ -13,6 +13,9 @@ from approvals_harness import approvals, gatekeeper_md, git_in
 
 # the real read: conftest.py's autouse `_land_heads_recorded` stubs approvals.head_recorded, so it is taken at import
 HEAD_RECORDED = approvals.head_recorded
+# origin's record branches, real: the harness's `refs` fixture keeps them in memory, but here every record is pushed to
+# and read from the fixture's bare origin, as a consumer's are, inputs-keyed lookups included
+REAL_REFS = {name: getattr(approvals, name) for name in ("record_ref", "push_record")}
 
 # every command here: it logs its first argument, so a test sees what ran
 LOG = """import pathlib, sys
@@ -36,6 +39,8 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.delenv("GATE_BASE", raising=False)
     monkeypatch.setenv(approvals.WORKING_TREE_POLICY, "1")
     monkeypatch.setattr(approvals, "open_pulls", list)
+    for name, real in REAL_REFS.items():
+        monkeypatch.setattr(approvals, name, real)
 
     def start(two: bool = False) -> None:
         git_in(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
