@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.44 - 2026-12-09
+
+- `hygiene.py restate` scans a repo's `.agents/loop.md` and `docs/coding-standards.md` beside `CLAUDE.md` and `AGENTS.md`, in place of `docs/agents/*.md` (#4039).
+
 ## 0.37.43 - 2026-12-09
 
 - No changes in this package; bumped in lockstep.

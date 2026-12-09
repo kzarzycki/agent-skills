@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.44 - 2026-12-09
+
+- `labels.py`, `board.py`, `issue.py` and `issue_forms.py` read the tracker settings from `.gatekeeper.yml`'s `tracker:` section in place of `docs/agents/issue-tracker.md` (#4039).
+
 ## 0.37.43 - 2026-12-09
 
 - No changes in this package; bumped in lockstep.
