@@ -172,3 +172,22 @@ def test_an_issue_whose_records_cannot_be_read_waits_and_the_rest_are_raised(
     routed = re.findall(r"approved-spec:o/r#(\d+):\d+: rule: act", out.out)
     assert routed == (["2", "1"] if recovers else ["2"])
     assert "o/r: #1 not raised yet, its lead not read: GET repos/o/r/issues/1/comments" in out.err
+
+
+def test_a_failed_session_listing_is_not_repeated_for_each_issue_that_needs_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The account-wide listing serves one poll, a failure too: three issues that need it cost the poll what one
+    does, and each waits while the unmarked one is raised."""
+    lists = {}
+    for named in (1, 3):
+        (tmp_path / str(named)).mkdir()
+        registry, og = fleet(tmp_path / str(named))
+        og.unlisted = 99
+        gh = RepoGitHub(monkeypatch)
+        gh.issues = [_issue(n, labels=SPEC) for n in range(1, named + 2)]
+        gh.pr_comments = {n: [approved(OUTSIDER)] for n in range(1, named + 1)}
+        run(og, registry, monkeypatch, 1)
+        assert raised(og) == [named + 1]
+        lists[named] = 99 - og.unlisted
+    assert lists[3] == lists[1]

@@ -14663,7 +14663,7 @@ def supervise_registry(
         leads = set(active_leads())
         if not leads:
             return lambda n: False
-        listing: list[dict[str, dict]] = []
+        listing: list[dict[str, dict] | Exception] = []  # once per poll, a failure too
 
         def owned(n: int) -> bool:
             try:
@@ -14671,7 +14671,14 @@ def supervise_registry(
                 if not named or named & leads:
                     return bool(named)
                 if not listing:
-                    listing.append({str(s.get("id")): s for s in every_session()})
+                    try:
+                        listing.append({str(s.get("id")): s for s in every_session()})
+                    except RateLimited:
+                        raise
+                    except Exception as e:  # noqa: BLE001 - every issue that needs it waits this poll
+                        listing.append(e)
+                if isinstance(listing[0], Exception):
+                    raise listing[0]
             except RateLimited:
                 raise
             except Exception as e:  # noqa: BLE001 - read again at the next PR_STALL_POLL
@@ -14680,7 +14687,9 @@ def supervise_registry(
                     f"{repo}: #{n} not raised yet, its lead not read: {reason(e)}",
                 )
                 return True
-            return any(reaches(sid, leads, listing[0]) for sid in named)
+            sessions = listing[0]
+            assert not isinstance(sessions, Exception)
+            return any(reaches(sid, leads, sessions) for sid in named)
 
         return owned
 
