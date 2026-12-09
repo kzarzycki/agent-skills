@@ -70,7 +70,7 @@ Claude login (no install, no login step, no seeded variable), and keeps what it 
 message; `--effort` is refused there (exit 2), since the CLI has no such flag. The report is the file the brief's
 `- Report: <path>` line names (approvals.py brief), else the CLI's final message, else the file inside the checkout that message links; one without a `SATISFIED:` line is
 not posted, and a report or question file counts only when this pass wrote it, so an earlier pass's file is never
-posted again and none is deleted; an untracked one at the brief's path moves to `<name>.earlier<n>.md` before the pass (#4018). A verifier that stops on a question (`<report>.question`, verifier.md) gets that file posted
+posted again and none is deleted. A verifier that stops on a question (`<report>.question`, verifier.md) gets that file posted
 instead, headed `## Verifier question`. It returns the checkout to where it was. When the verifier left
 a change outside that folder, the script deletes and restores nothing, since git can't say which leftover hides an
 older file: the checkout stays as it is, the changes are named on stderr, and the exit is 4.
