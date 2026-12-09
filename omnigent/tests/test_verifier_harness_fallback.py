@@ -400,3 +400,18 @@ def test_the_record_names_each_candidate_once_as_selected_where_either_is() -> N
     assert omnigent_agent.harness_record(states, AGY_M) == f"Harnesses: agy/{AGY_M}=selected"
     states = [(agy, "selected", ""), ({**agy, "harness": "codex"}, "available", "")]
     assert omnigent_agent.harness_record(states) == "Harnesses: agy=selected; codex=available"
+
+
+def test_a_model_set_with_no_harness_runs_on_the_first_default_candidate_only(
+    og, role_file, monkeypatch
+) -> None:
+    """With no `agents.verifier.harness`, a model the config sets names no harness: Codex, the first default, takes it,
+    and agy and claude after it run their harnesses' own, so it never reaches another harness."""
+    loop_yml(f"agents:\n  verifier:\n    model: {CODEX_M}\n")
+    assert start(og, role_file, "v1") == 0
+    assert made(og)[-1][:2] == ("codex", CODEX_M)
+    monkeypatch.setattr(omnigent_agent.time, "time", lambda: T0)
+    omnigent_agent.record_harness_unavailable("codex", "usage limit", reset=T0 + 3600, now=T0)
+    assert start(og, role_file, "v2") == 0
+    assert made(og)[-1][0] == "antigravity-native-ui" and made(og)[-1][1] != CODEX_M
+    assert record("v2").startswith(f"Harnesses: codex/{CODEX_M}=unavailable (usage limit")
