@@ -14024,14 +14024,14 @@ def gate_env(step: dict[str, Any]) -> dict[str, str]:
     them from this process's (gate): a caller's base never narrows a plain pass."""
     # the tier's names too (tier): a shell's own `GATE_INCUBATING` would run a reduced gate whose pass is keyed as a full one
     cleared = set(local_ci_env()) | {"GATE_BASE", *INCUBATING_ENV}
-    text = ""
-    with contextlib.suppress(
-        Refused, OSError
-    ):  # the working tree's .gatekeeper.yml, read with no git call
-        held = toplevel() / POLICY
-        text = held.read_text() if held.exists() else ""
-    # a file the loader refuses is not swallowed, which would leave a foreign base set: the gate stops on it
-    named = check_setting(Policy(text), "gate_base") if text else None
+    # the base's policy (project(): origin/<base>, the working tree's only where the base has none yet and this is
+    # local-ci or affected-tests), so a PR that drops `checks.gate_base` can't keep a narrowing base set on a full pass;
+    # a policy the loader refuses is not swallowed, which would leave a foreign base set: the gate stops on it
+    try:
+        policy = project()[1]
+    except OSError:
+        policy = None
+    named = check_setting(policy, "gate_base")
     cleared |= {named} if named else set()
     return {name: value for name, value in os.environ.items() if name not in cleared} | step["sets"]
 
@@ -14095,18 +14095,20 @@ def total_memory() -> Fraction | None:
 
 
 def gate_cost() -> tuple[tuple[Fraction, Fraction] | None, Fraction | None]:
-    """.gatekeeper.yml's `checks.cost` in the checkout this runs in, as read from its root
-    as the template's `gate-slot` reads it: ((cores, GB), reserve or None), or (None, None) outside a repo or without one. The root
-    is the nearest directory up from here holding `.git`, found without running git, since a heavy step's caller may
-    run anywhere and this is read on every slot it takes. A line off its form, or a cost of 0, is refused, naming the
-    line, since a stated cost ignored would oversubscribe the host."""
-    here = Path.cwd()
-    top = next((d for d in (here, *here.parents) if (d / ".git").exists()), None)
-    with contextlib.suppress(OSError):
-        held = None if top is None else top / POLICY
-        text = held.read_text(encoding="utf-8", errors="replace") if held and held.exists() else ""
-        if text and (cost := check_setting(Policy(text), "gate_cost")) is not None:
-            return (cost["cores"], cost["gb"]), cost["reserve_gb"]
+    """.gatekeeper.yml's `checks.cost` for the checkout this runs in, as project() reads the policy (origin/<base>, so a
+    PR's own edit never resizes the host's slots): ((cores, GB), reserve or None), or (None, None) outside a checkout
+    or without one. A cost off its form, or of 0, is refused, naming the key, since a stated cost ignored would
+    oversubscribe the host."""
+    try:
+        toplevel()
+    except (Refused, OSError):
+        return None, None  # outside a checkout: no policy states a cost
+    try:
+        policy = project()[1]
+    except OSError:
+        return None, None
+    if (cost := check_setting(policy, "gate_cost")) is not None:
+        return (cost["cores"], cost["gb"]), cost["reserve_gb"]
     return None, None
 
 

@@ -501,6 +501,11 @@ def test_the_cost_is_read_from_the_checkouts_root_below_it(
     host("cost: {cores: 2, gb: 6}", 16, 16)
     (tmp_path / "src" / "deep").mkdir(parents=True)
     monkeypatch.chdir(tmp_path / "src" / "deep")
+    # the real toplevel (the harness's names the directory a test runs in): git's root of the checkout, from below
+    root = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, check=True
+    )
+    monkeypatch.setattr(approvals, "toplevel", lambda: Path(root.stdout.strip()))
     assert approvals.gate_cost() == ((Fraction(2), Fraction(6)), None)
 
 

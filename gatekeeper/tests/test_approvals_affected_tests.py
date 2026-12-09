@@ -279,7 +279,10 @@ def test_a_callers_base_never_narrows_a_plain_pass_recorded_under_the_full_gate(
     monkeypatch.setenv("GATE_BASE", "abc")
     _, _, sets = approvals.gate()
     assert "GATE_BASE" not in approvals.gate_env({"sets": sets})
-    worker["set_loop"]("checks:\n  gate_base: MY_BASE\n")
+    based = approvals.Policy("checks:\n  gate_base: MY_BASE\n")
+    monkeypatch.setattr(
+        approvals, "project", lambda: (None, based)
+    )  # the base's policy, as gate_env reads it
     monkeypatch.setenv("MY_BASE", "abc")
     assert "MY_BASE" not in approvals.gate_env({"sets": {}})
     _, _, with_proof = approvals.gate(["GATE_BASE"])

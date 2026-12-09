@@ -201,6 +201,31 @@ def test_a_policy_without_a_tracker_section_has_no_tracker(clone: Path) -> None:
     assert gk.project() == (STRICT, STRICT)
 
 
+def test_gate_env_and_gate_cost_read_the_bases_checks_not_the_prs(
+    clone: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A PR that drops `checks.gate_base` and shrinks `checks.cost` in its own copy changes neither: the gate still clears
+    the base's variable (so no narrowing base rides on a full pass) and the host slot is the base's size."""
+    on_main(clone, "checks:\n  gate_base: BASE_GATE_VAR\n  cost: {cores: 4, gb: 8}\n")
+    on_branch(clone, "checks:\n  cost: {cores: 1, gb: 1}\n")
+    monkeypatch.setenv("BASE_GATE_VAR", "abc123")
+    monkeypatch.setattr(gk, "local_ci_env", list)
+    assert "BASE_GATE_VAR" not in gk.gate_env({"sets": {}})
+    assert (
+        gk.gate_env({"sets": {"BASE_GATE_VAR": "own"}})["BASE_GATE_VAR"] == "own"
+    )  # a step's own setting stays
+    assert gk.gate_cost() == ((4, 8), None)
+    with gk.bootstrap():  # the base has the file, so local-ci reads the base's too
+        assert gk.gate_cost() == ((4, 8), None)
+
+
+def test_gate_cost_outside_a_checkout_is_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert gk.gate_cost() == (None, None)
+
+
 def test_no_origin_ref_reads_the_working_tree_and_says_so(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
