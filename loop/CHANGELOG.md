@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.29 - 2026-12-09
+
+- `cloud_verifier.py thread` writes each proof log the brief names into the Codex Cloud thread's checkout before the turn, so the verifier reads the worker's evidence. Before, the logs stayed in the lead's git-ignored `tmp/loop/` and the pass reported them missing (#3954).
+
 ## 0.37.28 - 2026-12-09
 
 - engineering-loop: the lead files and specs an issue with `github-tracker`'s `scripts/issue.py` and checks a spec with `gatekeeper.py lint-issue <n>` before asking for approval, keeping the sections its size requires; issues.md names both as the format's check (#3931).
