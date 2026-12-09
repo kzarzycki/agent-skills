@@ -579,6 +579,12 @@ def test_precedence_the_setup_flag_replaces_the_setup_file_on_start_and_run(
     other.write_text("agents:\n  worker: {model: m-work}\n")
     assert launch(cmd, "codex")["model"] == ("m-home", "setup")
     assert launch(cmd, "codex", "--setup", str(other))["model"] == ("m-work", "setup")
+    twin = (
+        tmp_path / "twin.yml"
+    )  # another setup file of the same mtime: never the first one's cached read
+    twin.write_text("agents:\n  worker: {model: m-twin}\n")
+    os.utime(twin, ns=(other.stat().st_mtime_ns, other.stat().st_mtime_ns))
+    assert launch(cmd, "codex", "--setup", str(twin))["model"] == ("m-twin", "setup")
 
 
 @pytest.mark.parametrize("cmd", ["start", "run"])
@@ -598,6 +604,11 @@ def test_roles_and_harness_a_verifiers_harness_flag_is_its_route(
     files(Path.home(), tmp_path, setup="agents:\n  verifier: {harness: codex}\n")
     role = ["--role", role_file("verifier.md")]
     assert launch("start", "codex", *role)["agent"] == "codex"  # the config's route
+    assert launch("start", "codex", *role, "--harness", "claude")["agent"] == "claude"
+    files(
+        Path.home(), tmp_path, setup="cloud: {env: e}\n"
+    )  # no verifier entry: the pack's route order
+    assert launch("start", "codex", *role)["agent"] == "codex"
     assert launch("start", "codex", *role, "--harness", "claude")["agent"] == "claude"
 
 
@@ -650,6 +661,7 @@ def test_cloud_and_reload_export_keeps_long_model_ids_and_drops_raw_tokens(repo:
         "model": "anthropic/claude-opus-4-5-20251101",
         "effort": "claude-opus-4-5-20251101-thinking",
         "tools": "a-model-id-of-forty-or-more-characters-v2-0-1",
+        "session": "meta-llama/Llama-3.3-70B-Instruct-Turbo-Free",  # mixed case and digits, with hyphens
     }
     jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.c2lnbmF0dXJl"
     raw = "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb7dEf0hIj"  # 42 characters, mixed case and digits, no hyphen
@@ -658,7 +670,8 @@ def test_cloud_and_reload_export_keeps_long_model_ids_and_drops_raw_tokens(repo:
         Path.home(),
         repo,
         setup=(
-            f"agents:\n  verifier: {{model: {kept['model']}, effort: {kept['effort']}, tools: {kept['tools']}}}\n"
+            f"agents:\n  verifier: {{model: {kept['model']}, effort: {kept['effort']}, tools: {kept['tools']},"
+            f" session: {kept['session']}}}\n"
             f"  worker: {{model: {jwt}, effort: {raw}, session: {aws}}}\n"
         ),
     )

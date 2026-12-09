@@ -396,3 +396,29 @@ def test_a_host_row_without_harnesses_is_read_from_the_callers_own_session_recor
     launched = launched_argv(monkeypatch)
     assert cloud_run(checkout, "pytest") == 0
     assert "--host" not in launched[1]
+
+
+def test_the_env_flag_names_the_runs_environment_over_the_loop_configs(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4037: `--env` (or `--cloud-env`) beats the setup's `cloud.env` (`the-env` here) for the run's session."""
+    cloud(monkeypatch, "REPORT\nEXIT: 0")
+    monkeypatch.setattr(
+        omnigent_agent, "resolve_environment", lambda env, repo: (f"env_{env}", env)
+    )
+    launched = launched_argv(monkeypatch)
+    assert cloud_run(checkout, "pytest") == 0
+    assert launched[1][launched[1].index("--cloud-env") + 1] == "env_the-env"
+    argv = [
+        "claude-cloud-run",
+        "--checkout",
+        str(checkout),
+        "--timeout",
+        "30",
+        "--env",
+        "flagged",
+        "--",
+        "pytest",
+    ]
+    assert omnigent_agent.main(argv) == 0
+    assert launched[-1][launched[-1].index("--cloud-env") + 1] == "env_flagged"
