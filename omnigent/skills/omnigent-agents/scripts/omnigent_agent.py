@@ -27,12 +27,7 @@
     python3 scripts/omnigent_agent.py supervise --registry <file> ... --install --log <file> | --uninstall
     python3 scripts/omnigent_agent.py hosts [--json]
 
-``hosts --json`` prints ``{"hosts": [...]}``, each Omnigent host (``GET /v1/hosts``) as its generic metadata:
-``name``, ``host_id``, ``status``, ``capabilities`` (missing: ``[]``), ``placement`` (``auto`` or ``manual``; missing:
-``auto``) and ``max_load`` (missing: null); it exits 1 with one line on stderr when the server can't be read.
-Automatic placement (``start`` by ``land.needs``, a cloud caller's ``start`` without ``--host``, ``gate-host``)
-picks only a host that is online, not ``placement: manual``, without the ``orchestration`` capability and offering
-every capability needed; ``--host`` names any host, which must still offer what is needed.
+``hosts --json`` prints each Omnigent host's generic metadata, and automatic placement picks by it (``host_unfit``).
 
 ``start``, ``wait`` and ``run`` print ``cold start: <n|unknown> s to first turn`` on stderr: the seconds from
 the session record's ``created_at`` to the ``created_at`` of its first assistant item, ``unknown``
@@ -253,8 +248,8 @@ report are absolute paths there, unchecked here, the brief goes inline in the fi
 its file would be here, and the report is written there, so follow the lead with ``watch``. With ``--pr`` it starts a cloud worker there, whose report ``wait --pr``
 writes here, under ``tmp/loop/`` by its name. A verifier (a ``--role`` whose file is engineering-loop's verifier.md) takes ``--pr`` as the PR it
 reviews, not a report channel, starts on another host's clone however many sessions hold it (it
-works in a worktree of its own), and runs on the host ``--host`` names, whatever that host's placement (an
-orchestration host, one whose Omnigent ``capabilities`` hold ``orchestration``, refuses it); ``--file`` writes a local
+works in a worktree of its own), and runs on the host ``--host`` names, whatever its placement, never an
+orchestration host; ``--file`` writes a local
 file (a proof log, the previous report) beside its report there before its brief, and
 ``wait --verdict`` copies its report to ``tmp/loop/`` here and prints that path,
 saying it left the far worktree's tracked changes unchecked, since the file API runs no git.
