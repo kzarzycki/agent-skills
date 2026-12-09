@@ -24,7 +24,7 @@ def open_pr(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(
         approvals,
         "open_pulls",
-        lambda: [{"number": 7, "headRefName": "feat/x", "baseRefName": "main"}],
+        lambda: [{"number": 7, "headRefName": "feat/x", "headRefOid": HEAD, "baseRefName": "main"}],
     )
     monkeypatch.setattr(
         approvals, "pull_status", lambda _n: {"headRefOid": HEAD, "baseRefName": "main"}
