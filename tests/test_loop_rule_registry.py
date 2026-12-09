@@ -248,7 +248,7 @@ RULES: dict[str, tuple[Any, ...]] = {
     "run-notes": ({"lead"}, ("scratchpad", "session id")),
     # A detached run never wakes a claude-cloud session, so it waits in the foreground (#2593, #2611).
     "cloud-foreground-wait": ({"lead@cloud", "worker@cloud"}, ("foreground", "detached run")),
-    "verifier-routes": ({"lead"}, ("references/placement.md", "Verifier routes")),
+    "verifier-harnesses": ({"lead"}, ("references/placement.md", "Verifier harnesses")),
     # A verifier beats its wait ref often enough that a long run never reads as dead.
     "verifier-beat": ({"verifier"}, ("half your longest wait",)),
 }

@@ -95,7 +95,7 @@ Only people approve, never a bot, and no agent on its own judgment, since an age
 | [references/approvals-and-merge.md](references/approvals-and-merge.md) | before you approve, rate, hold or land a change, or take over or stack a PR |
 | [references/incubating.md](references/incubating.md) | an issue, PR or epic labelled `incubating` |
 | [references/cloud-worker.md](references/cloud-worker.md) | before starting a worker or verifier, unless `Cloud worker: none` |
-| [references/placement.md](references/placement.md) | a run goes to a host, a cloud launch fails, placing or starting a verifier, a route is refused, or a native backend |
+| [references/placement.md](references/placement.md) | a run goes to a host, a cloud launch fails, placing or starting a verifier, a verifier harness is refused, or a native backend |
 | [references/long-runs.md](references/long-runs.md) | before a test suite, gate, build or mutation run on a host |
 
 - **Lead** ([lead.md](lead.md)): takes a request to merged PRs; a session whose brief names no role is the lead.

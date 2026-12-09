@@ -118,14 +118,16 @@ or the owner's private network.
   session, picks the head and posts the report; the environment holds a ChatGPT login that every process in
   the VM can read, good for up to 10 days, so it suits PRs the owner's own agents wrote and not ones from
   forks; and the carrier spends its quota while it waits.
-- **Gemini verifier in the worker's VM.** When Codex has no quota, `scripts/cloud_verifier.py verify --harness gemini`
+- **agy verifier in the worker's VM.** When Codex has no quota, `scripts/cloud_verifier.py verify --harness agy`
   runs Antigravity's `agy` (installed in the VM with its public install script when missing) on the same brief,
   checkout, report and PR comment as the Codex pass, on the owner's Google subscription login and no API key, headless
-  as `agy -p` with `--model`, `--effort` and a `--print-timeout` (a run with no login prints nothing and waits until
-  killed, so the route checks for the login first and always bounds the run). The one route choice is `gemini_route`
-  in that script: a cloud VM with a login runs the pass there; a cloud VM without one prints one line (`no agy login
-  in this environment`) and exits 5, and a worker on a host runs no pass here (exit 5, no line): in both, start the
-  host route (`--verifier-route gemini --host <name>`, lead.md step 7). Never fall back to a Claude verifier silently.
+  as `agy -p` with `--model` (the loop config's model for agy: its `agents.verifier` entry or `fallback` entry on
+  `agy`, never another harness's), `--effort` and a `--print-timeout` (a run with no login prints nothing and waits
+  until killed, so the pass checks for the login first and always bounds the run). The one placement choice is
+  `agy_route` in that script: a cloud VM with a login runs the pass there; a cloud VM without one prints one line (`no
+  agy login in this environment`) and exits 5, and a worker on a host runs no pass here (exit 5, no line): in both,
+  start it on a host (`omnigent_agent.py start --harness agy --host <name>`, lead.md step 7). Never fall back to a
+  Claude verifier silently.
   - *Login files:* with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` (which the script sets for `agy`), `agy` reads
     `~/.gemini/antigravity-cli/antigravity-oauth-token` and also looks for `~/.config/antigravity/credential-user-scope`;
     it tries no keyring.
