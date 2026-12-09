@@ -46,6 +46,9 @@ SESSION = (
     # the setup's loop.yml a cloud environment carries (base64), which cloud_verifier.py verify writes to the VM's
     # ~/.agents/loop.yml; a test run in such a VM must not see it (#4037)
     "AGENTS_LOOP_YML",
+    # the Omnigent host rows the gatekeeper matches `land.needs` against: a supplied file, else the server (#4040)
+    "LOOP_HOSTS_JSON",
+    "OMNIGENT_SERVER",
 )
 SESSION_PREFIXES = ("OMNIGENT_MODEL_", "OMNIGENT_EFFORT_")
 
