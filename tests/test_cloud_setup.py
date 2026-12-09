@@ -1,4 +1,7 @@
-"""cloud-setup.sh installs what apm deploys, since settings.json's Bash hook fails closed without it (#1444)."""
+"""cloud-setup.sh installs what apm deploys, since settings.json's Bash hook fails closed without it (#1444).
+
+This repo's setup leaves every pin to `mise install` (#4027); the library's download path, for a project whose
+environment refuses mise's hosts, runs through FIXTURE_SETUP, a setup that defines `pinned_fetches`."""
 
 import hashlib
 import io
@@ -19,6 +22,38 @@ LIB = (
     LIB_PATH.read_text() if LIB_PATH.exists() else ""
 )  # absent before #962: each test then fails on its own
 PINS = tomllib.loads((ROOT / "mise.toml").read_text())["tools"]
+# the python-build-standalone release FIXTURE_SETUP names; the assets here are fakes
+PBS = "20260804"
+
+# A project's setup in an environment that refuses mise's hosts (one made outside the pack): it fetches the pins mise
+# can't look up there through the library's `pinned_fetches` hook, as this repo's did before #4027.
+FIXTURE_SETUP = r"""#!/bin/bash
+set -u
+log=$CLOUD_SETUP_LOG repo=$CLOUD_SETUP_REPO
+export PATH="$HOME/.local/bin:$CLOUD_SETUP_IMAGE_PATH:$PATH"
+. "$CLOUD_SETUP_LIB"
+setup_mise "$repo"
+cd "$repo" || exit 0
+pinned_fetches() {
+  mi="$HOME/.local/share/mise/installs" gh=$CLOUD_SETUP_RELEASES
+  v=$(pin github:carvel-dev/vendir); a=$gh/carvel-dev/vendir/releases/download/v$v
+  step vendir fetch "$a/vendir-linux-amd64" "$a/checksums.txt" "$mi/github-carvel-dev-vendir/$v/vendir"
+  v=$(pin uv); a=$gh/astral-sh/uv/releases/download/$v/uv-x86_64-unknown-linux-gnu.tar.gz
+  step uv fetch "$a" "$a.sha256" "$mi/uv/$v" 1
+  v=$(pin github:microsoft/apm); a=$gh/microsoft/apm/releases/download/v$v/apm-linux-x86_64.tar.gz
+  step apm fetch "$a" "$a.sha256" "$mi/github-microsoft-apm/$v" 1
+  v=$(pin python) pbs=PBS
+  a=$gh/astral-sh/python-build-standalone/releases/download/$pbs
+  step python fetch "$a/cpython-$v+$pbs-x86_64-unknown-linux-gnu-install_only.tar.gz" "$a/SHA256SUMS" "$mi/python/$v" 1
+}
+setup_pins "$repo"
+setup_requires "$repo"
+missing=""
+for tool in python uv node vendir apm; do mise which "$tool" >/dev/null 2>&1 || missing="$missing $tool"; done
+[ -z "$missing" ] || echo "FAILED, missing:$missing" >> "$log"
+echo "setup done" >> "$log"
+exit 0
+""".replace("PBS", PBS)
 
 
 def test_mise_toml_pins_no_ubi_backend() -> None:
@@ -109,6 +144,7 @@ def gh_quota_pinned(setup: str, files: Path) -> str:
 
 def run_setup(
     tmp_path: Path,
+    setup: str = FIXTURE_SETUP,
     corrupt: str = "",
     gh_quota_sum: str = "",
     repo_files: dict[str, str] | None = None,
@@ -117,16 +153,17 @@ def run_setup(
     extra_assets: dict[str, dict[str, bytes]] | None = None,
     corrupt_hits: int = 1,
 ) -> tuple[str, Path, dict[str, str]]:
-    """Run cloud-setup.sh against file:// release assets, in an empty mise home and a checkout pinning every tool
-    but node (the one mise fetches itself), with mise's network refused and no other copy of a pinned tool on PATH. `corrupt` names an asset
-    whose checksum list is wrong; `gh_quota_sum` a gh-quota file whose pinned sum is wrong."""
+    """Run `setup` (FIXTURE_SETUP, else this repo's cloud-setup.sh) against file:// release assets, in an empty mise
+    home and a checkout pinning every tool but node (the one mise fetches itself), with mise's network refused and no
+    other copy of a pinned tool on PATH. `corrupt` names an asset whose checksum list is wrong; `gh_quota_sum` a
+    gh-quota file whose pinned sum is wrong."""
     mise = shutil.which("mise")
     assert mise, "mise runs this suite"
     mise_dir = [str(Path(mise).parent)] if with_mise else []
     home, repo, releases, bin_ = (tmp_path / d for d in ("home", "repo", "releases", "bin"))
     for d in (home, repo, bin_):
         d.mkdir()
-    publish(releases, release_assets(re.search(r"pbs=(\d+)", SETUP)[1]) | (extra_assets or {}))
+    publish(releases, release_assets(PBS) | (extra_assets or {}))
     if corrupt:  # the asset's line in whichever list its release ships: <asset>.sha256, checksums.txt, SHA256SUMS
         hit = 0
         for sums in (
@@ -187,7 +224,8 @@ def run_setup(
     (tmp_path / "tmp").mkdir(
         exist_ok=True
     )  # not the host's $TMPDIR, whose leftovers are not this run's
-    setup = gh_quota_pinned(SETUP, GH_QUOTA)
+    if setup == SETUP:
+        setup = gh_quota_pinned(setup, GH_QUOTA)
     if gh_quota_sum:
         setup = re.sub(
             rf"^[0-9a-f]{{64}}(?=  {re.escape(gh_quota_sum)}$)", "0" * 64, setup, flags=re.MULTILINE
@@ -201,6 +239,45 @@ def run_setup(
         timeout=60,  # without prefer_offline mise retries the refused proxy for minutes
     )
     return (tmp_path / "setup.log").read_text(), repo, env
+
+
+def recording_mise(calls: Path) -> str:
+    """A mise that appends each call's arguments to `calls` and installs nothing: `which` finds no tool, every other
+    command exits 0. It stands in for mise on a VM whose network allows mise's hosts, which this suite can't reach."""
+    return f'#!/bin/sh\necho "$*" >> {calls}\n[ "$1" != which ]\n'
+
+
+def repo_setup(tmp_path: Path, gh_quota_sum: str = "") -> tuple[str, Path]:
+    """This repo's cloud-setup.sh run as `run_setup` runs it, with `recording_mise` for mise and every curl call
+    logged; the log and the file of mise's calls."""
+    calls = tmp_path / "mise.calls"
+    curl = f'#!/bin/sh\necho "$@" >> {tmp_path / "curl.calls"}\nexec /usr/bin/curl "$@"\n'
+    log, _repo, _env = run_setup(
+        tmp_path,
+        SETUP,
+        gh_quota_sum=gh_quota_sum,
+        fakes={"mise": recording_mise(calls), "curl": curl},
+        with_mise=False,
+    )
+    return log, calls
+
+
+def test_this_repos_setup_fetches_no_pin_and_runs_mise_install(tmp_path: Path) -> None:
+    """#4027: a pack-made environment allows mise's hosts, so this repo's setup defines no `pinned_fetches`, names no
+    python-build-standalone release, downloads no release asset, and leaves every pin to `mise install`, which runs
+    once mise prefers offline."""
+    assert not re.search(r"^\s*pinned_fetches\(\)", SETUP, re.MULTILINE)
+    assert "pbs=" not in SETUP and "python-build-standalone" not in SETUP
+    log, calls = repo_setup(tmp_path)
+    assert "mise-install: exit 0" in log, log + (tmp_path / "setup.log.out").read_text()
+    for tool in ("vendir", "uv", "apm", "python"):  # the steps pinned_fetches logged
+        assert not re.search(rf"^{tool}: exit", log, re.MULTILINE), log
+    called = calls.read_text().splitlines()
+    assert "install" in called, called
+    assert called.index("settings set prefer_offline true") < called.index("install"), called
+    requested = (tmp_path / "curl.calls").read_text().splitlines()
+    # gh-quota's two files, and no release asset
+    assert requested and all(GH_QUOTA.as_uri() in line for line in requested), requested
 
 
 def test_every_pinned_tool_but_node_is_installed_where_mise_finds_it(tmp_path: Path) -> None:
@@ -254,7 +331,7 @@ def test_mise_prefers_offline_before_it_installs() -> None:
 def test_gh_quota_shim_goes_ahead_of_the_images_gh(tmp_path: Path) -> None:
     """Setup puts gh-quota's shim in ~/.local/bin, ahead of the image's gh on a session's PATH, so each later
     session logs its gh calls with no step of its own, and keeps gh_quota.py beside it for `counts`."""
-    log, _repo, _env = run_setup(tmp_path)
+    log, _calls = repo_setup(tmp_path)
     home = tmp_path / "home"
     assert "gh-quota: exit 0" in log, log + (tmp_path / "setup.log.out").read_text()
     assert (home / ".local" / "bin" / "gh").read_bytes() == (GH_QUOTA / "gh").read_bytes()
@@ -265,7 +342,7 @@ def test_gh_quota_shim_goes_ahead_of_the_images_gh(tmp_path: Path) -> None:
 @pytest.mark.parametrize("name", ["gh", "gh_quota.py"])
 def test_a_gh_quota_sum_mismatch_installs_no_shim(tmp_path: Path, name: str) -> None:
     """A file that is not the pinned one is never run: the step fails, setup goes on, and the image's gh stays."""
-    log, _repo, _env = run_setup(tmp_path, gh_quota_sum=name)
+    log, _calls = repo_setup(tmp_path, gh_quota_sum=name)
     assert "FAILED: gh-quota\n" in log, log
     assert "setup done" in log
     assert not (tmp_path / "home" / ".local" / "bin" / "gh").exists()
