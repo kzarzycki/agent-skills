@@ -33,7 +33,7 @@ uv run scripts/approvals.py check <build|merge> [pr]  # one line per missing pro
     uv run scripts/approvals.py check rerun <pr>           # whether the PR's rating asks a rerun and has one: `rerun: needed`, `rerun: done` or `rerun: not needed (<why>)`; exit 0 once it has printed a state (a missing PR or an unloadable policy exits 1)
     uv run scripts/approvals.py write-pending [PR ...]  # on the host that lands: for each named PR head (default: each open one) with a pass record on origin and no `gate` status, write the status the record proves; push a cloud verifier's event branch to its refs/loop/ ref; runs no gate, writes nothing no record backs, writes nothing the second time (#3053); a lead names its own PR, which costs one PR read (#3965)
     uv run scripts/approvals.py gate-record <head> [-- <command>]  # the verifier's read: origin's pass record of the gate (or <command>) on <head>'s tree, or a step's record on another tree whose configured inputs match, exit 0, else 1 naming what to run (a head with no tree or a policy refusal prints that problem alone)
-    uv run scripts/approvals.py queue-select [<base>]      # a merge queue's batch check (R6): one command per line to run on the batch, the select.unkeyed checks and `affected-tests --base <point>` for each PR with no record; exit 1 when that is nothing while a PR has no record
+    uv run scripts/approvals.py queue-select [<base>]      # a merge queue's batch check (R6): one command per line to run on the batch, the select.unkeyed checks and `affected-tests --base <point>` for each PR with no record; a squash queue's commit is its PR by the `(#<n>)` ending its subject, read only when `refs/pull/<n>/head` merged onto its parent gives its tree; a rebase queue's batch runs its affected tests whole, no PR's record read; exit 1 when that is nothing while a PR has no record
     uv run scripts/approvals.py queue-config               # the Mergify config `.mergify.yml` holds: the pack's mergify.yml with gatekeeper.md's `land` batch_size and batch_wait_seconds
     uv run scripts/approvals.py timeouts [--json|--mergify|--check]  # every limit the working tree's `timeouts` derive; --mergify prints .mergify.yml from it, as queue-config does; --check: exit 1, one line each, when .mergify.yml, a marked workflow job's `timeout-minutes`, loop.md's `Wall-clock variable:`, a hand-set `land.wait` or the nightly's push paths (against `select.build_inputs`) is out of step
     uv run scripts/approvals.py durations [--record <junit.xml|durations.txt> [--out <file>] [--setup <seconds>]] [--report]  # the nightly's per-test durations file (what `shards --durations` and `affected-tests`' estimate read); --report: a line per gate run whose time is over 25% from its estimate
@@ -499,9 +499,12 @@ check`. With `--base`,
 narrowed pass's command is the variable's assignment, the command, then ` (narrowed)`, which no gate command can hold,
 so its record and key never equal a full pass's, and nothing that wants a full pass takes it. `affected-tests
 --record` records its pass the same way (local_ci under narrowed_to its base), and `gate-record <head> -- <the narrowed
-command>` reads it, its last word `(narrowed)`. Its `gate` status and record branch say `narrowed vs <base>`, and `local-ci --status` says `narrowed against <base>`. A project with
-`gate_steps` keeps its steps everywhere, since each narrows by its `paths`. Without the `Affected tests:` line, `check
-build` says in one line that every gate runs the full check (not with the opt-out, which chose it).
+command>` reads it, its last word `(narrowed)`. Its `gate` status and record branch say `narrowed vs <base>`, and `local-ci --status` says `narrowed against <base>`. A project whose
+`gate_steps` hold one step that is not `on_demand` narrows as one without them: the narrowed run stands in for that
+step, keyed and read as above, while an `on_demand` step still runs only when named (#4060). One with two or more such
+steps keeps its steps everywhere, each narrowing by its `paths`; `affected-tests --record` then records nothing, the
+queue's floor reruns every PR's tests, and `check setup` and `check build` say so in one line. Without the `Affected
+tests:` line, `check build` says in one line that every gate runs the full check (not with the opt-out, which chose it).
 Every comment and review `approvals.py` posts is checked first against a local deny list, the file the environment
 variable `LOOP_DENY_LIST` names (denied): a line naming a listed term, outside an Omnigent session link, refuses the post before any call to GitHub.
 `verdict` posts a report in the verifier role's format as one PR review (event COMMENT, since GitHub refuses the others on

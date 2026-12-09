@@ -7668,6 +7668,8 @@ def setup() -> int:
         for level in levels(loop):
             if line := rerun_workflow_gap(root, loop, level):
                 policy_lines.append(line)
+        if line := unnarrowed_line():  # a warning too (#4060)
+            policy_lines.append(line)
     except (Refused, OSError, subprocess.CalledProcessError):
         pass  # the policy's own refusal is already listed above
     for line in others:
@@ -7730,7 +7732,10 @@ def check(point: str, pr: int | None, issue: int | None = None) -> int:
 
 def full_check_line() -> None:
     """The one line `check build` says, on stderr and never fatal, when loop.md has no `Affected tests:` line, so a
-    project running the full check at every gate sees why; nothing with the opt-out `Gate: full`, which chose it."""
+    project running the full check at every gate sees why; nothing with the opt-out `Gate: full`, which chose it.
+    With the line, the warning when `gate_steps` keeps it from narrowing (unnarrowed_line, #4060)."""
+    if line := unnarrowed_line():
+        print(line, file=sys.stderr)
     with contextlib.suppress(Refused, OSError, subprocess.CalledProcessError):
         text = loop_md()
         if loop_setting(text, "affected_tests") is None and loop_setting(text, "gate") is None:
@@ -7859,8 +7864,11 @@ def gate_step_records(pull: dict[str, Any], loop: str | None) -> list[str]:
     """`check merge`'s advice for a policy with `gate_steps` (#3745): one line per step `land`'s record check
     (head_recorded) will need on the PR's head, saying whether origin holds its pass, holds a skip record its
     `select` wrote (not selected), or holds neither, read by gate_record, the same read `land` makes, so the two never
-    disagree and a PR learns which record is missing before `land` refuses it. No `gate_steps`: nothing."""
-    if not settings(loop).get("gate_steps"):
+    disagree and a PR learns which record is missing before `land` refuses it. No `gate_steps`, or one the narrowed
+    run stands in for (unnarrowed_steps), whose record `land` reads instead (head_recorded): nothing."""
+    if not settings(loop).get("gate_steps") or (
+        narrowing() is not None and not unnarrowed_steps(loop)
+    ):
         return []
     said = io.StringIO()
     try:
@@ -10114,7 +10122,8 @@ def tests_record_words(point: str, head: str | None = None) -> list[str] | None:
     """The words `gate-record <head> -- <words>` takes for the record of a run of a PR's tests: loop.md's `Affected
     tests:` command narrowed against `point` (narrowed_gate under narrowed_to: the PR's merge base with its base
     branch, the base `affected-tests --record` selects against and keys its record by), its last word `(narrowed)`;
-    None where no narrowed run exists (no `Affected tests:` line, `Gate: full`, `gate_steps`). The one builder of that
+    None where no narrowed run exists (no `Affected tests:` line, `Gate: full`, a `gate_steps` with two or more steps
+    without `on_demand`: unnarrowed_steps). The one builder of that
     key for `land` (head_recorded) and the merge queue's floor (the project's batch selector), so neither drifts from
     the writer. `head` is the PR's head, so the cut (selected) classifies the PR's change, not the checkout's."""
     with narrowed_to(point, head):
@@ -10127,7 +10136,7 @@ def head_recorded(pull: dict[str, Any]) -> bool:
     test, so a merge with neither a queue run nor a record of each PR is refused (engineering-loop SKILL.md, R6),
     naming the missing record and the command that makes it; a named PR left out exits 1 (outcome). The record is the
     one `affected-tests --record` writes (tests_record_words), so a record of the gate alone, which may run no test,
-    lands nothing. A project with no narrowed run (no `Affected tests:` line, `Gate: full`, `gate_steps`) has no such
+    lands nothing. A project with no narrowed run (no `Affected tests:` line, `Gate: full`, unnarrowed_steps) has no such
     record, and its gate is the run that tests the PR, so there the gate's record (`local-ci --record`) is read, as
     before. A break-glass PR never gets here: landable holds it for the owner's own merge."""
     head = pull["headRefOid"]
@@ -12649,12 +12658,16 @@ def gate_plan(
     `where` (`any`, or `host`: never run in a cloud session): the base's policy's `gate_steps` (project(), so a PR's own
     edit of its gate is not the one it is gated by), else the one `gate` command as
     the step WHOLE, `any`, flagged `legacy`, which records, publishes and prints as the one gate always did (a plan
-    from `gate_steps` is stepped whatever its names or length: its steps are not `legacy`). Each step's pass is recorded and reused by itself, keyed by its tree and command (recorded),
+    from `gate_steps` is stepped whatever its names or length: its steps are not `legacy`, but for the narrowed run
+    below). Each step's pass is recorded and reused by itself, keyed by its tree and command (recorded),
     so a step that passed on a tree anywhere is not run again; a project without `gate_steps` keeps one record. A
     policy setting both is refused, since two sources of the gate would drift. A step `on_demand` marks (#2295) is in
     the plan only with `every` (a lookup of its pass, or run_steps, which says it skipped it) or when ASKED names it:
     the gate's pass never needs it. With ASKED (`--step`), the plan is the steps it names alone. A `gate_steps` whose
-    every step is on demand is refused, since its gate would have no step and pass every head with no run."""
+    every step is on demand is refused, since its gate would have no step and pass every head with no run. Under
+    narrowed_to, where the narrowed gate stands in for the one step without `on_demand` (narrowed_gate, #4060), that
+    step is the narrowed gate, flagged `legacy` and keyed as one without `gate_steps` is, so its record is the one
+    `land` and the merge queue read (tests_record_words); it keeps the step's `where`."""
     loop = settings(project()[1])
     written = loop.get("gate_steps")
     unkeyed = set(loop.get("select", {}).get("unkeyed", []))
@@ -12707,6 +12720,24 @@ def gate_plan(
             f"{source(project()[1])}: every `gate_steps` step sets `on_demand: true`, so the gate would have no step"
             " and pass every head with no run: list the merge check as a step without `on_demand`"
         )
+    if (narrowed := narrowed_gate(passed)) is not None:
+        command, words, sets = narrowed
+        plan = [
+            step
+            if step["on_demand"]
+            else {
+                **step,
+                "name": WHOLE,
+                "command": command,
+                "words": words,
+                "sets": sets,
+                "legacy": True,
+                "paths": None,
+                "setting": None,
+                "select": None,
+            }
+            for step in plan
+        ]
     if asked := ASKED.get():
         return [step for step in plan if step["name"] in asked]
     return [step for step in plan if every or not step["on_demand"]]
@@ -12972,18 +13003,43 @@ def narrowed_to(base: str | None, head: str | None = None) -> Any:
         NARROW_BASE.reset(token)
 
 
+def unnarrowed_steps(loop: str | Policy | None) -> list[str]:
+    """The names of the `gate_steps` steps that keep the `Affected tests:` run from standing in for the gate (#4060):
+    every step without `on_demand`, when there are two or more, since the one narrowed run can replace only one step.
+    Empty with no `gate_steps` or with exactly one step that is not `on_demand`: an on-demand step is outside the
+    gate's pass (gate_plan), so it never blocks narrowing."""
+    steps = [
+        step["name"] for step in settings(loop).get("gate_steps") or [] if not step.get("on_demand")
+    ]
+    return steps if len(steps) > 1 else []
+
+
+def unnarrowed_line() -> str | None:
+    """The one line `check setup` and `check build` say when loop.md's `Affected tests:` line is set but
+    `gate_steps` cannot narrow (unnarrowed_steps), else None: the project otherwise learns it from the cost."""
+    with contextlib.suppress(Refused, OSError, subprocess.CalledProcessError):
+        if narrowing() is not None and (steps := unnarrowed_steps(project()[1])):
+            return (
+                f"warning: loop.md sets `Affected tests:` but `gate_steps` has {len(steps)} steps without"
+                f" `on_demand` ({', '.join(steps)}), so narrowing is off: `affected-tests --record` records nothing"
+                " and the merge queue's floor reruns every PR's tests; keep one step without `on_demand` (the one"
+                " the `Affected tests:` run replaces) and mark the others `on_demand: true`, or drop `gate_steps`"
+            )
+    return None
+
+
 def narrowed_gate(
     passed: list[str] | tuple[str, ...] = (),
 ) -> tuple[str, list[str], dict[str, str]] | None:
-    """Under narrowed_to a base, in narrowed mode (narrowing) and with no `gate_steps` (whose steps narrow by their
-    `paths`): the `Affected tests:` command (with `passed`, as gate() reads them), with the `Gate base:` variable
+    """Under narrowed_to a base, in narrowed mode (narrowing) and with a gate the narrowed run can stand in for (no
+    `gate_steps`, or one step without `on_demand`, which it replaces: unnarrowed_steps, #4060): the `Affected tests:` command (with `passed`, as gate() reads them), with the `Gate base:` variable
     (gate_base_variable) set to the base, as gate() returns a gate; else None. Its command is that variable's
     assignment first, then the rest, then NARROWED, so a record of it is keyed by the command and the base and never
     stands for a full pass. A change gatekeeper.md's `select` finds no build input in (selected) runs `affected-tests
     --base <base>` instead, which runs only the checks it touches, and its command names those checks (`select.checks:
     <command>...`, or `none`), so a docs or pack-bump head's record is keyed by what ran."""
     base = NARROW_BASE.get()
-    if base is None or settings(project()[1]).get("gate_steps"):
+    if base is None or unnarrowed_steps(project()[1]):
         return None
     if (written := narrowing()) is None:
         return None
@@ -13214,8 +13270,8 @@ def affected_tests(given: str | None = None, record: bool = False, text: str | N
     `loop-gate/<tree>-<key>` branch, publish), so its record is the one record kind, read by `gate-record <head> --
     <command>` and by the merge queue's floor (engineering-loop SKILL.md, R6), and a pass already recorded on the tree
     is reused, not run again (R1). A run with no `Affected tests:` line, one that fails, the opt-out's full check and a
-    gate with `gate_steps` (whose steps narrow by their `paths`, so the narrowed gate never runs) record nothing: the
-    last says so. Off by default, as `local-ci` records only with `--record`: a record is a pushed branch, and only
+    gate whose `gate_steps` hold two or more steps without `on_demand` (unnarrowed_steps: the narrowed gate never
+    runs) record nothing: the last says so. A `gate_steps` with one such step records the narrowed run in its place. Off by default, as `local-ci` records only with `--record`: a record is a pushed branch, and only
     the worker's final head needs one, not each head the push hook runs.
 
     `text`, when given, is the loop.md the command and its `Gate base:` come from instead of the policy's: a rerun's
@@ -13236,10 +13292,11 @@ def affected_tests(given: str | None = None, record: bool = False, text: str | N
             )
             base = selection_base(None)
         if record and written is not None:
-            if settings(project()[1]).get("gate_steps"):
+            if steps := unnarrowed_steps(project()[1]):
                 print(
-                    "affected-tests --record: the gate has `gate_steps`, whose steps narrow by their `paths`, so the"
-                    " narrowed gate never runs: nothing recorded, and `local-ci --record` records the steps",
+                    f"affected-tests --record: `gate_steps` has {len(steps)} steps without `on_demand`"
+                    f" ({', '.join(steps)}), which the one narrowed run can't stand in for, so the narrowed gate never"
+                    " runs: nothing recorded, and `local-ci --record` records the steps",
                     file=sys.stderr,
                 )
             else:
@@ -13781,6 +13838,8 @@ def record_shard(head: str, shard: int | None, shards: list[list[str]], command:
 # the subject of a queue's merge commit for one PR: Mergify's batch draft (`Merge of PR <n>`) and GitHub's merge queue
 # with the merge method (`Merge pull request #<n> from …`)
 QUEUE_MERGE = re.compile(r"Merge (?:of PR |pull request #)(\d+)\b")
+# the subject of a squash queue's commit for one PR: GitHub's squash title, `<PR title> (#<n>)`
+QUEUE_SQUASH = re.compile(r"\(#(\d+)\)$")
 
 
 class QueuePull(NamedTuple):
@@ -13797,8 +13856,9 @@ def queue_say(line: str) -> None:
 
 
 def queue_pulls(base: str) -> list[QueuePull] | str:
-    """Each PR of the batch checked out at HEAD, from its first-parent commits on `base..HEAD`, one merge commit per
-    PR whose second parent is the PR's head; else why `base..HEAD` doesn't split into PRs (a squash or rebase queue)."""
+    """Each PR of the batch checked out at HEAD, from its first-parent commits on `base..HEAD`, one commit per PR: a
+    merge commit whose second parent is the PR's head, or a squash queue's one-parent commit (queue_squashed); else why
+    `base..HEAD` doesn't split into PRs (a rebase queue, or a squash whose PR's head it can't confirm)."""
 
     def soft(*args: str) -> str | None:
         try:
@@ -13812,6 +13872,11 @@ def queue_pulls(base: str) -> list[QueuePull] | str:
     pulls = []
     for commit in commits:
         parents = (soft("rev-list", "--parents", "-n1", commit) or "").split()[1:]
+        if len(parents) == 1:
+            if isinstance(pull := queue_squashed(commit, parents[0]), str):
+                return pull
+            pulls.append(pull)
+            continue
         if len(parents) != 2:
             return f"{commit[:12]} is not a merge of one PR onto the batch"
         if (point := soft("merge-base", *parents)) is None:
@@ -13819,6 +13884,41 @@ def queue_pulls(base: str) -> list[QueuePull] | str:
         number = QUEUE_MERGE.match(soft("log", "-1", "--format=%s", commit) or "")
         pulls.append(QueuePull(f"#{number[1]}" if number else commit[:12], point, parents[1]))
     return pulls
+
+
+def queue_squashed(commit: str, parent: str) -> QueuePull | str:
+    """The PR a squash queue's one-parent `commit` (on `parent`) lands: the one its subject ends `(#<n>)` with
+    (QUEUE_SQUASH), its head fetched from the forge's `refs/pull/<n>/head` and its branch point that head's merge base
+    with `parent`; else why not. The head counts only when merging it onto `parent` makes `commit`'s tree exactly (git
+    merge-tree), as a merge queue's merge commit would hold it, so a record on that head is of the change the queue
+    landed: a head pushed since, a squash with other content or a merge that conflicts reads no record. A rebase
+    queue's commits carry no `(#<n>)` (one PR may be several of them), so no PR's record is read there."""
+    subject = git("log", "-1", "--format=%s", commit).strip()
+    if (number := QUEUE_SQUASH.search(subject)) is None:
+        return (
+            f"{commit[:12]} is neither a merge of one PR onto the batch nor a squash naming its PR `(#<n>)`"
+            " (a rebase queue's commits never split into PRs, so no PR's record is read there)"
+        )
+    name = f"#{number[1]}"
+    try:
+        git("fetch", "-q", "--no-tags", forge(), f"refs/pull/{number[1]}/head")
+        head = git("rev-parse", "FETCH_HEAD").strip()  # alone: FETCH_HEAD names the one ref fetched
+        if (
+            head == commit
+        ):  # a PR's own head is the change under test, not a squash of it that landed
+            return f"{commit[:12]} is PR {name}'s own head, not a squash of it onto {parent[:12]}"
+        point = git("merge-base", parent, head).strip()
+        merged = git("merge-tree", "--write-tree", parent, head).split()[0]  # exit 1 on a conflict
+        tree = git("rev-parse", f"{commit}^{{tree}}").strip()
+    except (subprocess.CalledProcessError, OSError, IndexError) as exc:
+        why = getattr(exc, "stderr", "") or exc
+        return f"{commit[:12]}: PR {name}'s head can't be merged onto {parent[:12]} here ({str(why).strip()[:200]})"
+    if merged != tree:
+        return (
+            f"{commit[:12]} is not PR {name}'s head {head[:12]} merged onto {parent[:12]} (tree {tree[:12]}, the merge"
+            f" makes {merged[:12]}): the head moved or the squash holds other changes"
+        )
+    return QueuePull(name, point, head)
 
 
 def queue_recorded(head: str, point: str) -> tuple[bool, str]:
@@ -13834,7 +13934,10 @@ def queue_recorded(head: str, point: str) -> tuple[bool, str]:
                 "loop.md has no `Affected tests:` line, so no record of a PR's tests exists",
             )
         if (words := tests_record_words(point, head)) is None:
-            return False, "the gate has `gate_steps`, which never run the `Affected tests:` command"
+            return False, (
+                "the gate's `gate_steps` hold two or more steps without `on_demand`, so the `Affected tests:`"
+                " command never runs as the gate"
+            )
         with contextlib.redirect_stdout(said):
             code = gate_record(head, words)
     except Exception as exc:  # noqa: BLE001
@@ -13870,8 +13973,9 @@ def queue_select(
     """`queue-select [<base>]`: what a merge queue's batch check runs on the batch checked out at HEAD (R6), one shell
     command per line on stdout, each to pass: the `select.unkeyed` checks, then the floor, `affected-tests --base
     <point>` for each PR with no record of its `Affected tests:` run (queue_recorded) at that PR's branch point. A PR
-    with a record runs nothing: its own tests passed on its head. Where the commits don't split into PRs, the batch's
-    `affected-tests --base <base>`. The floor prints with or without an `Affected tests:` line: without one,
+    with a record runs nothing: its own tests passed on its head. A PR is a queue's merge commit or a squash queue's
+    commit (queue_pulls); where the commits don't split into PRs (a rebase queue, a squash its PR's head doesn't make),
+    the batch's `affected-tests --base <base>`. The floor prints with or without an `Affected tests:` line: without one,
     `affected-tests` runs gatekeeper.md's `select` cut, then the project's full check, the narrowest set it can name
     (#2143 D2, #2362). Refused (exit 1, queue_refusal) when there is nothing to run while a PR has no record; nothing
     to run with a record for every PR passes and says so. Each step's reason goes to stderr, prefixed `queue-select:`.
@@ -17052,10 +17156,15 @@ def local_ci(
             gate_event(gate_branch(), "ok", lambda: gate_url(record))
         else:
             record = run_local_ci(None, None, passed)
-            where = (
-                local_ci_dir() if "steps" in record else recorded(record["tree"], record["command"])
-            )
-            print(f"{said} on {head}: recorded in {where}")
+            # no tree: the one step of a gate without steps, or the narrowed run standing in for a `host` step (#4064),
+            # left for a host (whole), so nothing was recorded
+            if "tree" in record:
+                where = (
+                    local_ci_dir()
+                    if "steps" in record
+                    else recorded(record["tree"], record["command"])
+                )
+                print(f"{said} on {head}: recorded in {where}")
         if ASKED.get():
             # each step's record pushed, with no `gate` status, which shows the gate's pass and this is none
             publish(
@@ -17071,7 +17180,7 @@ def local_ci(
                 f"{head} has no pass on the whole gate yet: {runs_only(left)}, where `local-ci` runs it alone"
             )
             # each step by itself, so the `gate` status shows a step's pass, never the whole gate's
-            for one in record["steps"]:
+            for one in record.get("steps", []):
                 if not one.get("published"):
                     publish(head, one)
             return 0
