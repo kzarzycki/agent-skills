@@ -497,6 +497,44 @@ def test_start_passes_a_model_when_the_host_answers_501(
     assert "passing it unchecked" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("flag", ["model", "effort"])
+def test_start_claude_cloud_model_alias_survives_a_real_501_from_model_options(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], flag: str
+) -> None:
+    """#4061: `start claude-cloud --model sonnet` (short alias) / `--effort` through the real HTTP client, whose
+    model-options answers 501 \"no configured model for harness 'acp'\": the start goes on and sends both."""
+    import io
+    from urllib.error import HTTPError
+
+    def refuse(req: object, timeout: object = None) -> None:
+        raise HTTPError(
+            "u",
+            501,
+            "Not Implemented",
+            {},  # type: ignore[arg-type]
+            io.BytesIO(b"no configured model for harness 'acp'"),
+        )
+
+    real = omnigent_agent.Omnigent.__new__(omnigent_agent.Omnigent)
+    real.base, real._token = "http://h", "t"
+    monkeypatch.setattr(omnigent_agent, "urlopen", refuse)
+    og = FakeOmnigent()
+    og.harnesses = {"claude-cloud": "acp:claude-cloud"}
+    monkeypatch.setattr(
+        og, "model_options", lambda name, host_id=None: real.model_options(name, host_id)
+    )
+    monkeypatch.setattr(
+        og, "models", lambda name, host_id=None: omnigent_agent.Omnigent.models(og, name, host_id)
+    )
+    value = {"model": "sonnet", "effort": "high"}[flag]
+    omnigent_agent.start(
+        og, "claude-cloud", "t", "do X", tmp_path / "r.md", None, 0, pr=7, **{flag: value}
+    )
+    assert list(og.overrides.values()) == (["sonnet"] if flag == "model" else [None])
+    assert list(og.efforts.values()) == (["high"] if flag == "effort" else [None])
+    assert "HTTP 501" not in capsys.readouterr().err
+
+
 def test_the_http_client_puts_the_status_on_the_fail(monkeypatch: pytest.MonkeyPatch) -> None:
     import io
     from urllib.error import HTTPError
@@ -13314,7 +13352,7 @@ class FarVerifierHost(FarFiles, FakeOmnigent):
         super().land(sid, text)
 
 
-PR7_HEAD = "0123456789abcdef0123456789abcdef01234567"
+PR7_HEAD = "0123456789abcdef0123456789abcdef01234567"  # pragma: allowlist secret
 
 
 def far_verifier(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hosts: str) -> FarVerifierHost:
