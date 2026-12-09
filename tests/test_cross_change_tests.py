@@ -197,10 +197,50 @@ def test_a_pr_head_that_reaches_no_test_passes_where_a_queue_batch_is_refused(
         c.select(tip, records(), list)  # the queue's run, with no flag, still refuses
 
 
-def test_a_split_batch_with_an_unrecorded_pr_is_still_refused_when_the_flag_is_set(mapped) -> None:
+@pytest.fixture
+def pr_on_origin(mapped, tmp_path):
+    """A one-commit PR whose subject ends `(#<n>)` and whose head is `refs/pull/<n>/head` on origin, as GitHub keeps it."""
+    origin = tmp_path.parent / f"{tmp_path.name}-origin.git"
+    git("init", "-q", "--bare", "-b", "main", str(origin))
+    git("init", "-q", "-b", "main")
+    commit("seed.py")
+    git("remote", "add", "origin", str(origin))
+    tip = git("rev-parse", "HEAD")
+
+    def pr(number: int, name: str) -> str:
+        git("checkout", "-q", "-b", f"pr{number}", tip)
+        Path(name).write_text("1\n")
+        git("add", ".")
+        git("commit", "-qm", f"change (#{number})")
+        git("push", "-q", "origin", f"pr{number}:refs/pull/{number}/head")
+        return git("rev-parse", "HEAD")
+
+    return tip, pr
+
+
+def test_a_recorded_one_commit_pr_head_still_selects_its_tests_when_its_subject_names_it(
+    pr_on_origin,
+) -> None:
+    """`--pr-head` never reads a head as a squash-queue batch, so the PR's own record doesn't empty its selection (#4064)."""
+    tip, pr = pr_on_origin
+    head = pr(4065, "x.py")
+    assert c.select(tip, records(head), list, pr_head=True) == ([], ["t_x"])
+
+
+def test_an_unrecorded_one_commit_pr_head_reaching_no_test_passes_when_its_subject_names_it(
+    pr_on_origin,
+) -> None:
+    tip, pr = pr_on_origin
+    pr(4066, "docs.md")
+    assert c.select(tip, records(), list, pr_head=True) == ([], [])
+
+
+def test_the_flag_never_splits_a_batch_but_the_queue_run_still_refuses_it(mapped) -> None:
+    """`--pr-head` runs on one PR's head, so it reads no batch (#4064); the queue's run, without it, splits and refuses."""
     tip, _ = draft((1, "a.txt"), (2, "b.txt"))
+    assert c.select(tip, records(), list, pr_head=True) == ([], [])
     with pytest.raises(c.Refused, match="has no record for its head's tree"):
-        c.select(tip, records(), list, pr_head=True)
+        c.select(tip, records(), list)
 
 
 def test_the_command_writes_the_unkeyed_checks_and_prints_the_targets(
@@ -280,11 +320,12 @@ def test_without_an_affected_tests_line_no_pr_has_a_record(project) -> None:
 
 
 def test_a_gate_steps_record_is_no_record_of_the_affected_tests_command(project) -> None:
-    """With `gate_steps`, the narrowed gate never runs (each step narrows by its `paths`), so a step's pass on the
-    head proves no run of the `Affected tests:` command."""
+    """With two `gate_steps` steps that are not `on_demand`, the narrowed gate never runs (each step narrows by its
+    `paths`), so a step's pass on the head proves no run of the `Affected tests:` command (#4060)."""
     Path("docs/agents/gatekeeper.md").write_text(
         "# Gatekeeper\n\n## Policy\n\n```yaml\nloop:\n  gate_steps:\n"
-        "    - name: fast\n      command: mise run check-fast\n      where: any\n```\n"
+        "    - name: fast\n      command: mise run check-fast\n      where: any\n"
+        "    - name: slow\n      command: mise run check-slow\n      where: any\n```\n"
     )
     commit("steps.py")
     git("push", "-q", "origin", "main")
@@ -292,7 +333,10 @@ def test_a_gate_steps_record_is_no_record_of_the_affected_tests_command(project)
     push_record(heads[1], "mise run check-fast", {})
     assert c.recorded(heads[1], tip) == (
         False,
-        "the gate has `gate_steps`, which never run the `Affected tests:` command",
+        (
+            "the gate's `gate_steps` hold two or more steps without `on_demand`, so the `Affected tests:`"
+            " command never runs as the gate"
+        ),
     )
 
 
@@ -397,15 +441,17 @@ def test_without_record_a_passing_run_records_nothing(worker_head) -> None:
 def test_with_gate_steps_affected_tests_record_records_nothing_and_says_so(
     worker_head, capsys
 ) -> None:
-    """With `gate_steps` the narrowed gate never runs, so `--record` would record the steps under the narrowed name."""
+    """With two `gate_steps` steps that are not `on_demand` the narrowed gate never runs, so `--record` would record
+    the steps under the narrowed name (#4060)."""
     g, affected = worker_head
     Path("docs/agents/gatekeeper.md").write_text(
         "# Gatekeeper\n\n## Policy\n\n```yaml\nloop:\n  gate_steps:\n"
-        "    - name: fast\n      command: 'true'\n      where: any\n```\n"
+        "    - name: fast\n      command: 'true'\n      where: any\n"
+        "    - name: slow\n      command: 'echo'\n      where: any\n```\n"
     )
     _point, head = affected("true")
     assert g.main(["affected-tests", "--record"]) == 0
-    assert "the gate has `gate_steps`" in capsys.readouterr().err
+    assert "steps without `on_demand` (fast, slow)" in capsys.readouterr().err
     assert g.main(["gate-record", head, "--", "true"]) == 1
 
 
