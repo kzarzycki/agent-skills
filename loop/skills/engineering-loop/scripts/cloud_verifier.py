@@ -749,11 +749,13 @@ def kept(file: Path, n: int) -> Path:
 
 
 def set_aside(stale: str) -> str:
-    """The shell that keeps a reused thread checkout's earlier report and question under a new name, never deleted
-    (#4018), so this pass reads back only what it wrote."""
+    """The shell that keeps a reused thread checkout's earlier untracked report and question under a new name, never
+    deleted (#4018), so this pass reads back only what it wrote; a tracked file is the head's and stays in place."""
     return (
         f'for f in {stale} {stale}.question; do if test -e "$f"; then '
-        f'mv -- "$f" "$f.earlier-$(date +%s)-$$" || exit 1; fi; done'
+        f'if git -C "$(dirname -- "$f")" ls-files --error-unmatch -- ":(literal)$(basename -- "$f")" >/dev/null 2>&1; '
+        f'then printf "tracked:%s\\n" "$f"; '
+        f'else mv -- "$f" "$f.earlier-$(date +%s)-$$" || exit 1; fi; fi; done'
     )
 
 
@@ -1837,6 +1839,7 @@ def thread_review(
         print(f"thread {thread} env {env}")
     event.start(head[2])
     checkout = thread_checkout(rpc, thread, env, pr, head[1], head[0])
+    kept_tracked: set[str] = set()
     if out:  # an earlier pass's report in a reused checkout is never this pass's
         stale = shlex.quote(f"{checkout}/{out}")
         code, said = thread_exec(rpc, thread, env, set_aside(stale))
@@ -1844,6 +1847,11 @@ def thread_review(
             raise Unusable(
                 f"could not set the earlier report aside in the thread's VM: {said[-200:]}"
             )
+        kept_tracked = {
+            line.removeprefix("tracked:")
+            for line in said.splitlines()
+            if line.startswith("tracked:")
+        }
     ship_proofs(rpc, thread, env, brief, checkout)
     final = thread_turn(
         rpc,
@@ -1854,7 +1862,7 @@ def thread_review(
         3600,
     )
     body = ""
-    if out:
+    if out and f"{checkout}/{out}" not in kept_tracked:
         code, body = thread_exec(rpc, thread, env, f"cat {shlex.quote(checkout + '/' + str(out))}")
         body = body if not code else ""
     body = body.strip() or final.strip()
@@ -1864,7 +1872,7 @@ def thread_review(
         body = final.strip()
     print(f"quota after: {quota(token)}")
     if (
-        out and "SATISFIED:" not in body
+        out and "SATISFIED:" not in body and f"{checkout}/{out}.question" not in kept_tracked
     ):  # a verifier that stops on a question writes `<report>.question` (verifier.md)
         code, asked = thread_exec(
             rpc, thread, env, f"cat {shlex.quote(checkout + '/' + str(out) + '.question')}"
