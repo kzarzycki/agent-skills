@@ -592,7 +592,11 @@ is no approval. A person's own `approved:<point>` label, added after the spec's 
 Approved: spec
     By: owner
     Spec: sha256 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08      (plan: Plan:)
+    Session: <server>/c/<session id>                                                  (under Omnigent)
 ```
+
+Under Omnigent the record names the session that recorded it, as a claim does, so the omnigent-agents supervisor's
+build watch leaves an issue a lead approved for itself to that lead (#3970).
 
 A spec or plan is named by its text, the sha256 of the issue's or comment's body as GitHub stores it (line ends read
 as `
