@@ -26,7 +26,7 @@ uv run scripts/approvals.py check <build|merge> [pr]  # one line per missing pro
     uv run scripts/approvals.py overlap <pr>|--files <path>... [--base <b>]  # other open PRs changing the same files: hunks, and whether the heads merge
     uv run scripts/approvals.py local-ci <pr> [--head <sha>] [--run]  # --head: the commit just pushed, refused if GitHub's head stays another; --run runs `mise run check:all` here then
     uv run scripts/approvals.py local-ci --record [--base <rev>]  # the same on HEAD, the gate before each push; reused by tree; narrowed with --base (Narrowed mode)
-    uv run scripts/approvals.py local-ci --record --place   # --place: run the gate on the `.agents/loop.yml` `placement.hosts` host with a free slot and the lowest load (`loop.gate_exclude_hosts` never chosen); one line says where, or why it stays here
+    uv run scripts/approvals.py local-ci --record --place   # --place: run the gate on the Omnigent host with a free slot and the lowest load (`omnigent_agent.py gate-host`, never a `placement: manual` or orchestration host); one line says where, or why it stays here
     uv run scripts/approvals.py local-ci --status <head>   # the detached run on a head: running (exit 3), passed, failed
     uv run scripts/approvals.py local-ci --record --head-proof  # the same under the caller's env values: the policy's `loop.head_proof`
     uv run scripts/approvals.py local-ci --record --rerun [--base <rev>] [--no-push]  # an independent rerun of HEAD's selection: nothing reused, its record keyed apart (levels' `rerun`); --no-push keeps the record commit as a local branch and names it, for a CI job without a write token
@@ -46,7 +46,7 @@ uv run scripts/approvals.py check <build|merge> [pr]  # one line per missing pro
     uv run scripts/gatekeeper.py lint-issue [<n>|--file <path>|--stdin] [--stage intent|spec|auto] [--json] [--strict] [--post-comment] [--title <t>] [--labels <l1,l2>] [--creating]  # lint an issue or its spec (issue_lint.py): one line per violation, exit 1 on an error (or a warning under --strict); --json: the Stage 2 payload; --post-comment: one sticky comment on issue <n>
     uv run scripts/approvals.py heavy [--override <reason>] <command> [args...]  # one heavy command under a host gate slot and heavy wrapper, exporting LOOP_GATE_SLOT_HELD and holding the slot until its process group exits (scripts/job.py); its exit code passes through
     uv run scripts/approvals.py heavy --plan               # the host's gate slot count and the limit that set it
-    uv run scripts/gatekeeper.py match-hosts [--repo <owner/repo>] [--needs <tag>...] [--json]  # read-only: the configured hosts and cloud routes whose offers hold every need (`land.needs`, else --needs); exit 0 when one does, 1 when none does or a tag, the policy or the host config is invalid
+    uv run scripts/gatekeeper.py match-hosts [--repo <owner/repo>] [--needs <tag>...] [--json]  # read-only: the hosts (Omnigent's rows, else this host's ~/.agents/loop.local.yml) and cloud routes whose capabilities hold every need (`land.needs`, else --needs); exit 0 when one does, 1 when none does or a capability, the policy, the host file or the host rows are invalid
     uv run scripts/approvals.py heavy --check [--override <reason>]  # preflight whether heavy work may run on this host; exits machine_exit on an orchestration host unless --override <reason> is given
 ```
 
@@ -359,7 +359,7 @@ matches with `gh pr merge --merge --match-head-commit`, a merge commit that keep
 PR needs it), instead of the squash above; every other PR lands as before. `land` prints each PR's method, and a
 match with `signed_squash_to` set is refused, since a signed squash has no merge-commit form.
 `needs: [<tag>, ...]` (default none) names what `land` asks of the place it runs, as capability tags (policy.md, Capability
-tags): it refuses, exit 1, before reading any PR, where the host or cloud route's offers (the host config) lack one,
+tags): it refuses, exit 1, before reading any PR, where the host or cloud route's capabilities (Omnigent's host rows, else ~/.agents/loop.local.yml's `host:`) lack one,
 naming the tags, the place, where its offers came from and the configured environments that match. `where` is gone: a
 policy that sets it is refused, pointing to `needs`. A cloud session is one where Claude Code sets `CLAUDE_CODE_REMOTE=true`. There, without `signed_squash_to`, `land`
 merges each PR over REST (`PUT pulls/N/merge`, squash, `sha` the judged head), since GitHub's GraphQL merge is refused by
@@ -434,9 +434,9 @@ cost's cores and (total memory − reserve) ÷ the cost's GB, at least 1; withou
 `gate-slot --plan` does, and a wait for a slot says the same line. `heavy <command>` runs inside the same host gate
 slot (`heavy_slot`), exports `LOOP_GATE_SLOT_HELD` so nested `heavy` calls reuse it, and holds the slot until the
 command's process group and tracked detached descendants exit (through `scripts/job.py`). Host-level admission lives in
-`${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host` (`key = value`): `orchestration_host = true` makes `heavy` and
+the `host:` map of `~/.agents/loop.local.yml` (SKILL.md, Host config): the `orchestration` capability makes `heavy` and
 `heavy --check` refuse before starting with the project's `checks.machine_exit` (default `78`), overridable for one run
-with `--override <reason>` (printed in the run's log); `max_load_1m` makes `take_slot()` wait while 1-minute load is
+with `--override <reason>` (printed in the run's log); `max_load` makes `take_slot()` wait while 1-minute load is
 above the ceiling (saying so every `SLOT_SAY_SECONDS`); `min_available_mb` and `max_swap_used_mb` gate a second (or
 subsequent) concurrent heavy job when another slot is held while never holding back a single job on an idle host; and
 `load_wait_seconds` (default `300`) bounds the load/memory/swap wait, freeing the slot and exiting with `machine_exit`
@@ -518,14 +518,15 @@ carries the `## Criteria` section first and each `Accepted on evidence:` line be
 identical verdict (same head, review body and inline findings) again posts no new review or threads (#3101).
 
 `match-hosts [--repo <owner/repo>] [--needs <tag>...] [--json]` is read-only (no forge, no lock): it prints the
-environments whose offers hold every need, one name per line, hosts in the host config's order and then cloud routes
+environments whose capabilities hold every need, one name per line, hosts and then cloud routes
 (`--json`: `{"repo", "needs", "matches": [{"name", "kind": "host"|"cloud", "offers"}]}`). The needs are `--needs` (repeat it,
 or comma-separate), else the repo policy's `land.needs`, read from the base (the working tree under
-`GATEKEEPER_POLICY_FROM_WORKING_TREE`); `--repo` (default: this checkout's forge repo) picks the per-repo offers. The
-candidates are every `host.<name>` of the host config, this host when only its own `offers` name it, every
-`cloud.<kind>`, and `claude-cloud` with its defaults when the file does not set it. Exit 0 when one matches; exit 1 with
-one line on stderr naming the unmet needs when none does, or with the refusal when a tag, the policy or the host config
-is invalid. `omnigent_agent.py start` and `run` ask it to place a session (omnigent-agents).
+`GATEKEEPER_POLICY_FROM_WORKING_TREE`); `--repo` (default: this checkout's forge repo) is only reported. The
+candidates are, with Omnigent, every host row (`LOOP_HOSTS_JSON`'s file, else `omnigent_agent.py hosts --json`) in its
+order, without it this host as `~/.agents/loop.local.yml`'s `host:` says, then `claude-cloud` (and `LOOP_CLOUD_KIND`'s
+route); a host offline, `placement: manual` or with the `orchestration` capability is never matched. Exit 0 when one
+matches; exit 1 with one line on stderr naming the unmet needs when none does, or with the refusal when a capability,
+the policy, the host file or the host rows are invalid. `omnigent_agent.py start` and `run` ask it to place a session (omnigent-agents).
 
 ## `lint-issue`
 

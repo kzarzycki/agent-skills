@@ -106,9 +106,18 @@ def attached(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def pushed(monkeypatch: pytest.MonkeyPatch) -> None:
+def pushed(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
     """The head was pushed at PUSHED, before the PR's labels were added (LABELED), and the directory a test runs in
-    is the checkout's root; a test says otherwise."""
+    is the checkout's root; a test says otherwise. The machine is the test's own, standalone: its
+    ~/.agents/loop.local.yml (approvals.machine_file(), absent until a test writes it) and ~/.omnigent/config.yaml
+    (absent) live in a fresh folder, never the live home's, so a host's capabilities or its Omnigent server never
+    change what a test checks (#4040)."""
+    machine = tmp_path_factory.mktemp("machine")
+    monkeypatch.setattr(approvals, "machine_file", lambda: machine / ".agents" / "loop.local.yml")
+    monkeypatch.setattr(approvals, "omnigent_config", lambda: machine / ".omnigent" / "config.yaml")
+    monkeypatch.delenv(approvals.HOSTS_JSON_VAR, raising=False)
+    monkeypatch.delenv(approvals.OMNIGENT_SERVER_VAR, raising=False)
+    monkeypatch.setattr(approvals, "host_said", set())
     monkeypatch.setattr(approvals, "head_pushed", lambda _pull: PUSHED)
     # a test left at the repository's root reads the fixture project's policy, never the live repo's, whose next edit
     # would change what these tests check

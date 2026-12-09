@@ -16,7 +16,7 @@ Run `uv run scripts/gatekeeper.py <verb> --help` for one verb; the verbs, in one
     report <report>      check a verifier report as `record verdict` reads it; posts nothing
     overlap              other open PRs changing the same files
     affected-tests       the tests a head affects; queue-select, rerun-tests, shards, gate-record, durations
-    match-hosts          the configured environments that offer what `land.needs` (or --needs) asks; read-only
+    match-hosts          the hosts and cloud routes whose capabilities hold what `land.needs` (or --needs) asks; read-only
     queue-config, timeouts, prune-records, heavy: the merge queue's config, derived limits, gate records, heavy runs
 
 Exit codes: 0 holds, 1 refused (a line per missing proof), 3 waiting, 4 `check merge` on a PR outside the loop no risk rule holds (OUTSIDE) (`check rerun` exits 0 once it has printed a state; a missing PR or an unloadable policy exits 1). `approvals.py` is this script's name before #614.
@@ -442,7 +442,6 @@ SCHEMA: dict[str, dict[str, Any]] = {
         "cap": int,
         "required": bool,
         "local_ci_env": list,
-        "gate_exclude_hosts": list,
         "forge_remote": str,
         "short_seconds": int,
         "pre_land": str,
@@ -863,6 +862,8 @@ def settings(loop: str | None, *, strict: bool = False) -> dict[str, Any]:
                     raise Refused(
                         f"{file}'s `loop.{key}` is a check: write it as `checks.{MOVED_TO_CHECKS[key]}` (#4039)"
                     )
+                if key in MOVED_TO_HOSTS:
+                    raise Refused(f"{file}'s `loop.{key}` is gone (#4040): {MOVED_TO_HOSTS[key]}")
             data.update(typed(ignored(section, name, file), SCHEMA["loop"], name, file))
         elif name == "checks":
             data.update(checks_flat(typed(section, SCHEMA["checks"], name, file), file))
@@ -1026,6 +1027,11 @@ MOVED_TO_CHECKS = {
     "gate_steps": "steps",
     "machine_exit": "machine_exit",
     "required_checks": "required",
+}
+# `loop.` keys that said what a host is, which the host itself now says (#4040), with what to write instead
+MOVED_TO_HOSTS = {
+    "gate_exclude_hosts": "a host is no repo's to exclude: mark each such host `placement: manual`, or give it the"
+    " `orchestration` capability, in Omnigent or in its ~/.agents/loop.local.yml `host:`, and remove the key",
 }
 VARIABLE = re.compile(r"[A-Za-z_]\w*")
 
@@ -12589,16 +12595,16 @@ def heavy(words: list[str], *, check: bool = False, override: str | None = None)
     if check:
         if words:
             raise Refused("heavy --check takes no command: it preflights the host and runs nothing")
-        if is_orchestration_host():
+        if marked := orchestration_source():
             if override is not None:
                 print(
-                    f"heavy: orchestration_host override: {override.strip()}",
+                    f"heavy: orchestration host override: {override.strip()}",
                     file=sys.stderr,
                     flush=True,
                 )
                 return 0
             print(
-                f"heavy: refused on orchestration host ({host_config_path()}: orchestration_host); "
+                f"heavy: refused on orchestration host ({marked}: capability `{ORCHESTRATION}`); "
                 "pass --override <reason> for a one-off run",
                 file=sys.stderr,
                 flush=True,
@@ -12612,16 +12618,16 @@ def heavy(words: list[str], *, check: bool = False, override: str | None = None)
             f"no gate record for this tree: `{shlex.join(words)}` is on this host's {HOST_COMMANDS} ({rule!r}): "
             "gate it on an allowed host or in claude-cloud"
         )
-    if is_orchestration_host() and held_slot() is None:
+    if held_slot() is None and (marked := orchestration_source()):
         if override is not None:
             print(
-                f"heavy: orchestration_host override: {override.strip()}",
+                f"heavy: orchestration host override: {override.strip()}",
                 file=sys.stderr,
                 flush=True,
             )
         else:
             print(
-                f"heavy: refused on orchestration host ({host_config_path()}: orchestration_host); "
+                f"heavy: refused on orchestration host ({marked}: capability `{ORCHESTRATION}`); "
                 "pass --override <reason> for a one-off run",
                 file=sys.stderr,
                 flush=True,
@@ -14180,23 +14186,34 @@ SLOT_SAY: contextvars.ContextVar[Callable[[str], None] | None] = contextvars.Con
 )
 
 
-def _host_float(config: dict[str, str], key: str, *, allow_zero: bool = False) -> float | None:
-    raw = config.get(key, "").strip()
-    if not raw:
-        return None
-    try:
-        val = float(raw)
-    except ValueError:
-        return None
-    if val < 0 or (val == 0 and not allow_zero):
-        return None
-    return val
+def _host_number(host: dict[str, Any], key: str) -> float | None:
+    """The `host:` map's number `key` (machine_host checked its form), None where unset."""
+    value = host.get(key)
+    return None if value is None else float(value)
 
 
-def is_orchestration_host(config: dict[str, str] | None = None) -> bool:
-    """Whether the host config marks this host as an orchestration host (`orchestration_host = true`)."""
-    cfg = host_config() if config is None else config
-    return cfg.get("orchestration_host", "").strip().lower() in ("1", "true", "yes", "on")
+def orchestration_source() -> str | None:
+    """Where this host is marked an orchestration host, by the `orchestration` capability: ~/.agents/loop.local.yml's
+    `host.capabilities`, else this host's row of the host rows `LOOP_HOSTS_JSON` supplies (Omnigent /v1/hosts); None
+    where neither marks it. Every heavy run asks, so it stays cheap: the local file first, and Omnigent only through
+    rows already held, never a call to the server; a file or rows that can't be read mark nothing."""
+    host = host_settings()
+    if ORCHESTRATION in (host.get("capabilities") or []):
+        return f"{MACHINE_FILE} host.capabilities"
+    if os.environ.get(HOSTS_JSON_VAR, "").strip():
+        try:
+            rows = host_rows() or []
+        except Refused:
+            rows = []
+        name = local_host_name(host)
+        if any(row["name"] == name and ORCHESTRATION in row["capabilities"] for row in rows):
+            return OMNIGENT_HOSTS
+    return None
+
+
+def is_orchestration_host() -> bool:
+    """Whether this host coordinates (orchestration_source): `heavy` and `heavy --check` refuse there."""
+    return orchestration_source() is not None
 
 
 def _write_slot_state(fd: int, text: str) -> None:
@@ -14258,16 +14275,16 @@ def _admission_wait_reason(
 
 
 def _wait_for_host_admission(fd: int, my_slot: int, count: int) -> None:
-    """Wait while host load exceeds `max_load_1m`, or while another slot is held and live memory/swap
-    is outside `min_available_mb` / `max_swap_used_mb`. On timeout (`load_wait_seconds`), frees `fd`
-    and raises MachineFault."""
-    cfg = host_config()
-    max_load = _host_float(cfg, "max_load_1m")
-    min_avail_mb = _host_float(cfg, "min_available_mb")
-    max_swap_mb = _host_float(cfg, "max_swap_used_mb", allow_zero=True)
+    """Wait while the 1-minute load exceeds `max_load`, or while another slot is held and live memory/swap
+    is outside `min_available_mb` / `max_swap_used_mb` (~/.agents/loop.local.yml's `host:`, host_settings). On
+    timeout (`load_wait_seconds`), frees `fd` and raises MachineFault."""
+    host = host_settings()
+    max_load = _host_number(host, "max_load")
+    min_avail_mb = _host_number(host, "min_available_mb")
+    max_swap_mb = _host_number(host, "max_swap_used_mb")
     if max_load is None and min_avail_mb is None and max_swap_mb is None:
         return
-    wait_limit = _host_float(cfg, "load_wait_seconds", allow_zero=True)
+    wait_limit = _host_number(host, "load_wait_seconds")
     if wait_limit is None:
         wait_limit = DEFAULT_LOAD_WAIT_SECONDS
     _write_slot_state(fd, "waiting\n")
@@ -14306,7 +14323,7 @@ def take_slot(
     as does the process dying. A run already under a holder of a slot (held_slot) takes none: (None, that path), since
     it would wait on its own parent. Under `GATE_SLOTS=off` it takes none either: (None, ""). With every slot held,
     `waiting` is called, again every SLOT_SAY_SECONDS, and the slots are tried again until one frees. Once a slot is
-    acquired, waits while the host's 1-minute load exceeds `max_load_1m` (host_config) or, when another slot is held,
+    acquired, waits while the host's 1-minute load exceeds `max_load` (~/.agents/loop.local.yml's `host:`) or, when another slot is held,
     while live available memory/swap is outside `min_available_mb`/`max_swap_used_mb`; if `load_wait_seconds` runs
     out, frees the slot and raises MachineFault (`machine_exit`). A land's gate step (`land`) takes a freed slot ahead
     of any PR gate via a shared flock on `gate.land.lock`."""
@@ -14365,8 +14382,8 @@ def take_slot(
     return acquired_fd, acquired_path
 
 
-# the heavy wrapper (engineering-loop's references/long-runs.md, One heavy gate per host slot): a command prefix a host sets in a file outside every repo,
-# which every heavy step runs under; a wrapped step carries the variable, so a heavy call under it adds no second one
+# the heavy wrapper (engineering-loop's references/long-runs.md, One heavy gate per host slot): a command prefix a host sets in
+# ~/.agents/loop.local.yml's `host.heavy_wrapper`, outside every repo, which every heavy step runs under; a wrapped step carries the variable, so a heavy call under it adds no second one
 HEAVY_WRAPPED = "LOOP_HEAVY_WRAPPED"
 # how long `<prefix> true` may take before the wrapper counts as unavailable
 HEAVY_PROBE_SECONDS = 30
@@ -14374,71 +14391,128 @@ HEAVY_PROBE_SECONDS = 30
 heavy_probed: dict[tuple[str, ...], str | None] = {}
 
 
-def host_config_path() -> str:
-    """The host config file (`key = value` lines), beside the gate slot's lock under the config home, not the cache."""
-    config = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
-    return os.path.join(config, "engineering-loop", "host")
+# the machine layer's file (Layer 0 without Omnigent): ~/.agents/loop.local.yml, whose `host:` map only this machine's
+# copy may set (loop_config.py refuses it in every other layer); its keys and what each holds (machine_host)
+MACHINE_FILE = "~/.agents/loop.local.yml"
+OMNIGENT_HOSTS = "Omnigent /v1/hosts"
+# host rows supplied as a file ({"hosts": [...]}, as `omnigent_agent.py hosts --json` prints them), by a test or by a
+# caller that already holds them: running with Omnigent without asking it
+HOSTS_JSON_VAR = "LOOP_HOSTS_JSON"
+# the Omnigent server a run talks to; set, or ~/.omnigent/config.yaml present, the run is with Omnigent
+OMNIGENT_SERVER_VAR = "OMNIGENT_SERVER"
+# the capability marking a host that coordinates: `heavy` refuses there, and no automatic match picks it
+ORCHESTRATION = "orchestration"
+PLACEMENTS = ("auto", "manual")
+HOSTS_SECONDS = 60  # how long `omnigent_agent.py hosts --json` may take
+POSITIVE_HOST_KEYS = ("max_load", "min_available_mb")
+NON_NEGATIVE_HOST_KEYS = ("max_swap_used_mb", "load_wait_seconds")
+HOST_KEYS = (
+    "name",
+    "capabilities",
+    "placement",
+    *POSITIVE_HOST_KEYS,
+    *NON_NEGATIVE_HOST_KEYS,
+    "heavy_wrapper",
+)
 
 
-def host_config() -> dict[str, str]:
-    """The host config's `key = value` lines (blank lines, `#` comments and lines without `=` skipped; the first line
-    of a key wins), or nothing where the file is absent or unreadable."""
+def machine_file() -> Path:
+    """The machine layer's file, ~/.agents/loop.local.yml under this account's home."""
+    return Path.home() / ".agents" / "loop.local.yml"
+
+
+def omnigent_config() -> Path:
+    """Omnigent's client config, ~/.omnigent/config.yaml: present, this machine runs with Omnigent."""
+    return Path.home() / ".omnigent" / "config.yaml"
+
+
+def machine_host() -> dict[str, Any]:
+    """~/.agents/loop.local.yml's `host:` map, checked: {} where the file or the map is absent. Refused, naming the file,
+    where it can't be read, is not YAML, or the map holds an unknown key or a value off its form: `name` and
+    `heavy_wrapper` non-empty strings, `capabilities` a list of capabilities (TAG), `placement` auto or manual,
+    `max_load` and `min_available_mb` positive numbers, `max_swap_used_mb` and `load_wait_seconds` numbers from 0."""
+    path = machine_file()
     try:
-        return host_config_strict()
-    except Refused:
-        return {}
-
-
-def host_config_strict() -> dict[str, str]:
-    """host_config(), but a file that exists and can't be read is refused, naming it, rather than read as absent: what
-    a step needs of its host (`land.needs`) fails closed. Nothing where the file is absent."""
-    try:
-        with open(host_config_path(), encoding="utf-8", errors="replace") as text:
-            lines = text.read().splitlines()
+        text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return {}
-    except OSError as exc:
-        raise Refused(
-            f"{host_config_path()}: the host config can't be read ({exc.strerror or exc})"
-        ) from None
-    config: dict[str, str] = {}
-    for raw in lines:
-        stripped = raw.strip()
-        if not stripped or stripped.startswith("#") or "=" not in stripped:
-            continue
-        key, _, value = stripped.partition("=")
-        name = key.strip()
-        if name:
-            config.setdefault(name, value.strip())
-    return config
+    except (OSError, UnicodeDecodeError) as exc:
+        raise Refused(f"{path} can't be read ({getattr(exc, 'strerror', None) or exc})") from None
+    data = block(text, str(path))
+    host = data.get("host")
+    if host is None:
+        return {}
+    if not isinstance(host, dict):
+        raise Refused(f"{path}'s `host` must be a map of {', '.join(HOST_KEYS)}, not {host!r}")
+    for key, value in host.items():
+        where = f"{path}'s `host.{key}`"
+        if key not in HOST_KEYS:
+            raise Refused(
+                f"{path}'s `host` has an unknown key `{key}`: it takes {', '.join(HOST_KEYS)}"
+            )
+        if key == "capabilities":
+            if not isinstance(value, list):
+                raise Refused(f"{where} must be a list of capabilities, not {value!r}")
+            host[key] = parse_tags(value, where, noun="capability")
+        elif key == "placement":
+            if value not in PLACEMENTS:
+                raise Refused(f"{where} must be one of {', '.join(PLACEMENTS)}, not {value!r}")
+        elif key in ("name", "heavy_wrapper"):
+            if not isinstance(value, str) or not value.strip():
+                raise Refused(f"{where} must be a non-empty string, not {value!r}")
+        elif type(value) not in (int, float) or not math.isfinite(value):
+            raise Refused(f"{where} must be a number, not {value!r}")
+        elif key in POSITIVE_HOST_KEYS and value <= 0:
+            raise Refused(f"{where} must be a positive number, not {value!r}")
+        elif value < 0:
+            raise Refused(f"{where} must be a number from 0, not {value!r}")
+    return host
 
 
-# a capability tag (`land.needs`, the host config's offers): `<namespace>:<name>`, an open vocabulary whose standard
-# namespaces are os, tool, device, login, secret, net and env (policy.md)
-TAG = re.compile(r"^[a-z][a-z0-9-]*:[A-Za-z0-9._-]+$")
+# a host file already said broken in this process (host_settings)
+host_said: set[str] = set()
+
+
+def host_settings() -> dict[str, Any]:
+    """machine_host() for what only tunes a run (the heavy wrapper, admission, the orchestration check): a file that
+    can't be read or is off its form reads as absent, said once per process on stderr, since the gate must never
+    fail because of the wrapper. What a step needs of its host (require_offers, match-hosts) reads it strictly."""
+    try:
+        return machine_host()
+    except Refused as exc:
+        if str(exc) not in host_said:
+            host_said.add(str(exc))
+            print(f"{exc}: read as no host settings", file=sys.stderr, flush=True)
+        return {}
+
+
+# a capability (`land.needs`, a host's capabilities): `<namespace>:<name>` (an open vocabulary whose standard namespaces
+# are os, tool, device, login, secret, net and env, policy.md) or a plain name, such as `orchestration`
+TAG = re.compile(r"^[a-z][a-z0-9._-]*(?::[A-Za-z0-9._-]+)?$")
 HOST_NAME_VAR, CLOUD_KIND_VAR, DEFAULT_CLOUD_KIND = (
     "LOOP_HOST_NAME",
     "LOOP_CLOUD_KIND",
     "claude-cloud",
 )
-# what a host and a cloud route offer where the host config says nothing, beside the `os:` tag the platform adds: an
-# unconfigured host does not offer `env:loop-work`, so it fails closed for a repo that needs it, and a cloud session's
-# proxy refuses forge writes, so it does not offer `net:forge-direct`
+# what a host and a cloud route offer by default, beside the `os:` tag the platform adds: a host offers
+# `net:forge-direct` and its `host.capabilities`, so a host that lists none does not offer `env:loop-work` and fails
+# closed for a repo that needs it; a cloud session's proxy refuses forge writes, so it does not offer `net:forge-direct`
 HOST_DEFAULT_OFFERS = ("net:forge-direct",)
 CLOUD_DEFAULT_OFFERS = ("env:loop-work",)
 
 
 def parse_tags(raw: Any, where: str, noun: str = "capability tag") -> list[str]:
     """The deduplicated tags of `raw`, a list of strings or a comma- or space-separated string (a `#` ends it), each
-    checked against TAG, else refused naming `where`, the tag and the format."""
+    checked against TAG, else refused naming `where`, the tag and both forms."""
     if isinstance(raw, str):
         raw = [item for item in re.split(r"[\s,]+", raw.split("#", 1)[0].strip()) if item]
     tags: list[str] = []
     for tag in raw:
         if not isinstance(tag, str) or not TAG.fullmatch(tag):
             raise Refused(
-                f"{where}: {tag!r} is no {noun}; write it as `<namespace>:<name>`, such as `env:loop-work`"
-                f" (namespace in lowercase letters, digits and `-`; name in letters, digits, `.`, `_` and `-`)"
+                f"{where}: {tag!r} is no {noun}; write it as `<namespace>:<name>`, such as `env:loop-work`, or as a"
+                " plain name, such as `orchestration` (a lowercase letter, then lowercase letters, digits, `.`, `_`"
+                " and `-`; a name after `:` in letters, digits, `.`, `_` and `-`)"
             )
         if tag not in tags:
             tags.append(tag)
@@ -14451,42 +14525,23 @@ def platform_tag() -> str:
 
 
 class Environment(NamedTuple):
-    """Somewhere a step may run, and what it offers: a host or a cloud route, by name, with where the offers came from."""
+    """Somewhere a step may run, and what it offers: a host or a cloud route, by name, with where the offers came from;
+    `automatic` is whether a match may pick it unasked (an online host that is neither `placement: manual` nor an
+    orchestration host)."""
 
     name: str
     kind: str  # "host" or "cloud"
     offers: list[str]
     source: str
+    automatic: bool = True
 
 
-OFFER_KEY = re.compile(
-    r"(?:offers(?:\..+)?|host\..+?\.offers(?:\..+)?|cloud\..+\.offers)", re.IGNORECASE
-)
-
-
-def offers_config() -> dict[str, str]:
-    """host_config_strict() with every offers key's tags checked, whichever repo, host or route it is for, so a malformed
-    one is refused naming the file, key and value rather than read as another environment's."""
-    cfg = host_config_strict()
-    for key, value in cfg.items():
-        if OFFER_KEY.fullmatch(key):
-            parse_tags(value, f"{host_config_path()} ({key})")
-    return cfg
-
-
-def config_tags(cfg: dict[str, str], key: str) -> list[str] | None:
-    """The tags the host config's `key` (matched in any case) lists, None where the key is absent."""
-    for name, value in cfg.items():
-        if name.lower() == key.lower():
-            return parse_tags(value, f"{host_config_path()} ({name})")
-    return None
-
-
-def local_host_name(cfg: dict[str, str]) -> str:
-    """This host's name: `LOOP_HOST_NAME`, else the config's `host_name`, else the machine's short hostname."""
+def local_host_name(host: dict[str, Any]) -> str:
+    """This host's name: `LOOP_HOST_NAME`, else `host.name` of ~/.agents/loop.local.yml, else the machine's short
+    hostname."""
     return (
         os.environ.get(HOST_NAME_VAR, "").strip()
-        or cfg.get("host_name", "").split("#", 1)[0].strip()
+        or str(host.get("name") or "").strip()
         or socket.gethostname().split(".")[0]
     )
 
@@ -14495,80 +14550,132 @@ def cloud_kind() -> str:
     return os.environ.get(CLOUD_KIND_VAR, "").strip() or DEFAULT_CLOUD_KIND
 
 
-def host_environment(cfg: dict[str, str], name: str, repo: str | None, local: bool) -> Environment:
-    """The host `name`'s offers for `repo`: the first present key of the local `offers.<repo>`, `host.<name>.offers.<repo>`,
-    the local `offers` and `host.<name>.offers` (the local ones only for the host running here, which also offers its
-    own `os:` tag), else the defaults (HOST_DEFAULT_OFFERS)."""
-    keys = [
-        *([f"offers.{repo}"] if local and repo else []),
-        *([f"host.{name}.offers.{repo}"] if repo else []),
-        *(["offers"] if local else []),
-        f"host.{name}.offers",
-    ]
-    own = [platform_tag()] if local else []
-    for key in keys:
-        if (tags := config_tags(cfg, key)) is not None:
-            return Environment(
-                name,
-                "host",
-                [*own, *(t for t in tags if t not in own)],
-                f"{key} in {host_config_path()}",
+def host_rows() -> list[dict[str, Any]] | None:
+    """The Omnigent host rows (name, status, capabilities, placement) when running with Omnigent, None when standalone:
+    from the file `LOOP_HOSTS_JSON` names, else, where `OMNIGENT_SERVER` is set or ~/.omnigent/config.yaml exists and
+    the omnigent-agents skill is installed, from its `omnigent_agent.py hosts --json` (run as a command, since skills
+    install separately and neither may import the other). Refused, naming where, when they can't be read or a row is
+    off its form, since what a step needs of its host fails closed."""
+    supplied = os.environ.get(HOSTS_JSON_VAR, "").strip()
+    if supplied:
+        where = f"{HOSTS_JSON_VAR}={supplied}"
+        try:
+            data = json.loads(Path(supplied).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise Refused(f"{where}: the host rows can't be read ({exc})") from None
+    else:
+        script = agent_script()
+        with_omnigent = (
+            os.environ.get(OMNIGENT_SERVER_VAR, "").strip() or omnigent_config().is_file()
+        )
+        if not (with_omnigent and script.is_file()):
+            return None
+        where = OMNIGENT_HOSTS
+        try:
+            out = subprocess.run(
+                [sys.executable, str(script), "hosts", "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=HOSTS_SECONDS,
             )
-    return Environment(name, "host", [*own, *HOST_DEFAULT_OFFERS], "runtime defaults")
-
-
-def cloud_environment(cfg: dict[str, str], kind: str) -> Environment:
-    """The cloud route `kind`'s offers: `cloud.<kind>.offers` if set, else CLOUD_DEFAULT_OFFERS, beside `os:linux`: a
-    cloud session is a Linux VM."""
-    own = ["os:linux"]
-    key = f"cloud.{kind}.offers"
-    if (tags := config_tags(cfg, key)) is not None:
-        return Environment(
-            kind,
-            "cloud",
-            [*own, *(t for t in tags if t not in own)],
-            f"{key} in {host_config_path()}",
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise Refused(f"{where} can't be read: {exc}") from None
+        if out.returncode != 0:
+            said = (out.stderr.strip().splitlines() or [f"exit {out.returncode}"])[-1]
+            raise Refused(f"{where} can't be read: {said}")
+        try:
+            data = json.loads(out.stdout)
+        except ValueError as exc:
+            raise Refused(f"{where} can't be read: no JSON ({exc})") from None
+    hosts = data.get("hosts") if isinstance(data, dict) else None
+    if not isinstance(hosts, list):
+        raise Refused(f'{where}: the host rows are no {{"hosts": [...]}}')
+    rows: list[dict[str, Any]] = []
+    for row in hosts:
+        if not (isinstance(row, dict) and isinstance(row.get("name"), str) and row["name"]):
+            raise Refused(f"{where}: a host row has no name: {row!r}")
+        name = row["name"]
+        placement = row.get("placement") or "auto"
+        if placement not in PLACEMENTS:
+            raise Refused(
+                f"{where}: host {name}'s placement is {placement!r}, not one of {', '.join(PLACEMENTS)}"
+            )
+        rows.append(
+            {
+                "name": name,
+                "status": row.get("status"),
+                "capabilities": parse_tags(
+                    row.get("capabilities") or [], f"{where} (host {name})", noun="capability"
+                ),
+                "placement": placement,
+            }
         )
-    return Environment(kind, "cloud", [*own, *CLOUD_DEFAULT_OFFERS], "runtime defaults")
+    return rows
 
 
-def running_environment(cfg: dict[str, str], repo: str | None) -> Environment:
-    """The environment this process runs in, with its offers: a cloud session (in_cloud) as its route, else a host."""
+def row_environment(row: dict[str, Any], local: bool) -> Environment:
+    """A host row's environment: its capabilities, and the platform's `os:` tag for the host running here; picked
+    automatically only online, not `placement: manual` and not an orchestration host."""
+    own = [platform_tag()] if local else []
+    caps = row["capabilities"]
+    automatic = (
+        row["status"] == "online" and row["placement"] != "manual" and ORCHESTRATION not in caps
+    )
+    return Environment(
+        row["name"], "host", [*own, *(c for c in caps if c not in own)], OMNIGENT_HOSTS, automatic
+    )
+
+
+def standalone_environment(host: dict[str, Any]) -> Environment:
+    """This host without Omnigent: its platform's `os:` tag, HOST_DEFAULT_OFFERS and ~/.agents/loop.local.yml's
+    `host.capabilities`."""
+    own = [platform_tag(), *HOST_DEFAULT_OFFERS]
+    caps = host.get("capabilities")
+    automatic = host.get("placement", "auto") != "manual" and ORCHESTRATION not in (caps or [])
+    if caps is None:
+        return Environment(local_host_name(host), "host", own, "runtime defaults", automatic)
+    return Environment(
+        local_host_name(host),
+        "host",
+        [*own, *(c for c in caps if c not in own)],
+        f"{MACHINE_FILE} host.capabilities",
+        automatic,
+    )
+
+
+def cloud_environment(kind: str) -> Environment:
+    """The cloud route `kind`: `os:linux` (a cloud session is a Linux VM) and CLOUD_DEFAULT_OFFERS."""
+    return Environment(kind, "cloud", ["os:linux", *CLOUD_DEFAULT_OFFERS], "runtime defaults")
+
+
+def running_environment(host: dict[str, Any], rows: list[dict[str, Any]] | None) -> Environment:
+    """The environment this process runs in, with its offers: a cloud session (in_cloud) as its route; with Omnigent
+    (`rows`), this host's row by name; else, or where no row names it, this host as ~/.agents/loop.local.yml says."""
     if in_cloud():
-        return cloud_environment(cfg, cloud_kind())
-    return host_environment(cfg, local_host_name(cfg), repo, True)
+        return cloud_environment(cloud_kind())
+    name = local_host_name(host)
+    for row in rows or []:
+        if row["name"] == name:
+            return row_environment(row, True)
+    return standalone_environment(host)
 
 
-def fleet(cfg: dict[str, str], repo: str | None) -> list[Environment]:
-    """Every environment the host config names, for `repo`: its hosts (`host.<name>.offers*`) in file order, this host
-    after them where only its local `offers` name it, then its cloud routes (`cloud.<kind>.offers`) and the built-in
-    `claude-cloud` unless the file sets it."""
-    names: list[str] = []
-    kinds: list[str] = []
-    for key in cfg:
-        if (found := re.fullmatch(r"host\.(.+?)\.offers(?:\..+)?", key)) and found[1] not in names:
-            names.append(found[1])
-        elif (found := re.fullmatch(r"cloud\.(.+)\.offers", key)) and found[1] not in kinds:
-            kinds.append(found[1])
-    here = local_host_name(cfg)
-    found_here = not in_cloud()
-    envs = [host_environment(cfg, name, repo, found_here and name == here) for name in names]
-    if (
-        found_here
-        and here not in names
-        and (
-            config_tags(cfg, "offers") is not None
-            or (repo and config_tags(cfg, f"offers.{repo}") is not None)
-        )
-    ):
-        envs.append(host_environment(cfg, here, repo, True))
-    if DEFAULT_CLOUD_KIND not in kinds:
-        kinds.append(DEFAULT_CLOUD_KIND)
-    return [*envs, *(cloud_environment(cfg, kind) for kind in kinds)]
+def fleet(host: dict[str, Any], rows: list[dict[str, Any]] | None) -> list[Environment]:
+    """Every environment a step may go to: with Omnigent (`rows`) each host row in its order, without it this host
+    (outside a cloud session), then the cloud routes (`claude-cloud`, and `LOOP_CLOUD_KIND`'s)."""
+    if rows is not None:
+        here = None if in_cloud() else local_host_name(host)
+        hosts = [row_environment(row, row["name"] == here) for row in rows]
+    else:
+        hosts = [] if in_cloud() else [standalone_environment(host)]
+    kinds = list(dict.fromkeys((DEFAULT_CLOUD_KIND, cloud_kind())))
+    return [*hosts, *(cloud_environment(kind) for kind in kinds)]
 
 
 def matching(envs: list[Environment], needs: list[str]) -> list[Environment]:
-    return [env for env in envs if all(tag in env.offers for tag in needs)]
+    """The environments a match may pick unasked (`automatic`) whose offers hold every need."""
+    return [env for env in envs if env.automatic and all(tag in env.offers for tag in needs)]
 
 
 def repo_slug() -> str | None:
@@ -14581,32 +14688,38 @@ def repo_slug() -> str | None:
 
 
 def require_offers(step: str, needs: list[str]) -> None:
-    """Refuse `step` where the environment running it lacks a tag of `needs` (an empty list matches every one, and reads
-    no config), naming the step, the missing tags, the environment and where its offers came from, and the configured
-    environments that do match."""
+    """Refuse `step` where the environment running it lacks a capability of `needs` (an empty list matches every one,
+    and reads no config), naming the step, the missing capabilities, the environment, where its capabilities came from
+    (~/.agents/loop.local.yml or Omnigent /v1/hosts) and the environments that do match. A host file or host rows that
+    can't be read are refused too: what a step needs of its host fails closed."""
     if not needs:
         return
-    cfg, repo = offers_config(), repo_slug()
-    here = running_environment(cfg, repo)
+    host, rows = machine_host(), host_rows()
+    here = running_environment(host, rows)
     if not (missing := [tag for tag in needs if tag not in here.offers]):
         return
     others = [
         e.name
-        for e in matching(fleet(cfg, repo), needs)
+        for e in matching(fleet(host, rows), needs)
         if (e.name, e.kind) != (here.name, here.kind)
     ]
     label = "cloud route" if here.kind == "cloud" else "host"
+    if here.source != "runtime defaults":
+        source = here.source
+    elif here.kind == "cloud":
+        source = f"runtime defaults; a cloud route offers {', '.join(here.offers)}"
+    else:
+        source = f"runtime defaults; no host.capabilities in {MACHINE_FILE}"
     raise Refused(
-        f"{step} needs {', '.join(needs)}: {label} {here.name} lacks {', '.join(missing)}"
-        f" ({here.source if here.source != 'runtime defaults' else f'runtime defaults; no offers key in {host_config_path()}'});"
+        f"{step} needs {', '.join(needs)}: {label} {here.name} lacks {', '.join(missing)} ({source});"
         f" matching environments: {', '.join(others) or 'none configured'}"
     )
 
 
 def match_hosts(repo: str | None, needs: list[str] | None, as_json: bool) -> int:
-    """`match-hosts`: the configured environments whose offers hold every need (the explicit `needs`, else the policy's
-    `land.needs`), one name a line or as JSON; read-only, exit 1 where none matches or the tags, policy or host config
-    are invalid."""
+    """`match-hosts`: the environments a match may pick (fleet, matching) whose capabilities hold every need (the
+    explicit `needs`, else the policy's `land.needs`), one name a line or as JSON; read-only, exit 1 where none
+    matches or the needs, policy, host file or host rows are invalid."""
     try:
         repo = (repo or repo_slug() or "").lower() or None
         if needs is None:
@@ -14615,7 +14728,7 @@ def match_hosts(repo: str | None, needs: list[str] | None, as_json: bool) -> int
             needs = parse_tags(
                 [t for item in needs for t in re.split(r"[\s,]+", item) if t], "--needs"
             )
-        found = matching(fleet(offers_config(), repo), needs)
+        found = matching(fleet(machine_host(), host_rows()), needs)
     except Refused as exc:
         print(exc, file=sys.stderr)
         return 1
@@ -14643,13 +14756,13 @@ def match_hosts(repo: str | None, needs: list[str] | None, as_json: bool) -> int
 
 
 def heavy_prefix(env: Any = None) -> list[str]:
-    """The heavy wrapper's words: the value of the host config's first `heavy_wrapper = <prefix>` line (blank lines,
-    `#` comments and other keys are skipped), split like a shell command; none without the file or such a line, under a wrapped step (HEAVY_WRAPPED in `env`,
-    else this process's), or where the prefix can't run, which says so on stderr once per process and runs the step unwrapped, since the
-    gate must never fail because of the wrapper."""
+    """The heavy wrapper's words: ~/.agents/loop.local.yml's `host.heavy_wrapper` (host_settings), split like a shell
+    command; none without it, under a wrapped step (HEAVY_WRAPPED in `env`, else this process's), or where the prefix
+    can't run, which says so on stderr once per process and runs the step unwrapped, since the gate must never fail
+    because of the wrapper."""
     if (os.environ if env is None else env).get(HEAVY_WRAPPED) == "1":
         return []
-    line = host_config().get("heavy_wrapper", "")
+    line = str(host_settings().get("heavy_wrapper") or "")
     if not line:
         return []
     try:
@@ -16763,10 +16876,10 @@ CLOUD_RUN_FAILED = (
 
 
 def placed_gate(argv: list[str]) -> int | None:
-    """`local-ci --place`: where the gate goes among the loop config's `placement.hosts` (.agents/loop.yml), asked of the omnigent-agents
-    skill's `omnigent_agent.py gate-host` (the chooser `start` uses: `host_capacity`, with the slot state of each
-    host), run as a command since skills install separately and neither may import the other. The policy's
-    `loop.gate_exclude_hosts` are never chosen. Another host's pick runs this command there (`gate-run`, with no
+    """`local-ci --place`: where the gate goes among the Omnigent hosts, asked of the omnigent-agents skill's
+    `omnigent_agent.py gate-host` (the chooser `start` uses: `host_capacity`, with the slot state of each host), which
+    picks by each host's capabilities, never a `placement: manual` or an orchestration host; run as a command since
+    skills install separately and neither may import the other. Another host's pick runs this command there (`gate-run`, with no
     `--place`), which reads and writes its record as a local run does, and its exit code is returned; None runs the gate
     here, saying why (no host readable, the chooser missing, the dispatch failing) in one line."""
     script = agent_script()
@@ -16774,8 +16887,7 @@ def placed_gate(argv: list[str]) -> int | None:
     if not script.is_file():
         print(f"{stay}: no omnigent-agents skill to choose a host", file=sys.stderr)
         return None
-    excluded = settings(project()[1]).get("gate_exclude_hosts") or []
-    chooser = [sys.executable, str(script), "gate-host", *(f"--exclude={h}" for h in excluded)]
+    chooser = [sys.executable, str(script), "gate-host"]
     try:
         out = subprocess.run(chooser, capture_output=True, text=True, check=True, timeout=120)
         line = (out.stdout.strip().splitlines() or [""])[0]
@@ -17259,7 +17371,7 @@ def main(argv: list[str]) -> int:
     recording.add_argument("--rerun", action="store_true")
     # --no-push: with --rerun, keep the record as a local branch and name it (KEPT), for a CI job without a write token
     recording.add_argument("--no-push", action="store_true")
-    # --place: run the gate on the `placement.hosts` host with a free slot and the lowest load (placed_gate)
+    # --place: run the gate on the Omnigent host with a free slot and the lowest load (placed_gate)
     recording.add_argument("--place", action="store_true")
     recording.add_argument("--head", metavar="SHA")
     # --base: in narrowed mode, the commit `--record` selects against (land's cloud gate passes its batch's base tip)
@@ -17381,8 +17493,8 @@ def main(argv: list[str]) -> int:
     timing_how.add_argument("--json", action="store_true")
     matching_hosts = commands.add_parser(
         "match-hosts",
-        help="List the configured environments (hosts, cloud routes) whose offers hold every need of `land.needs` or --needs; read-only.",
-        description="Read-only: print the environments of the engineering-loop host config (and this host, and the built-in claude-cloud route) whose offers hold every need, one name a line (--json: {repo, needs, matches}). Needs are --needs tags, else the repo policy's `land.needs`. Exit 0 when at least one matches, 1 when none does or the policy, a tag or the host config is invalid.",
+        help="List the environments (hosts, cloud routes) whose capabilities hold every need of `land.needs` or --needs; read-only.",
+        description="Read-only: print the environments whose capabilities hold every need, one name a line (--json: {repo, needs, matches}): with Omnigent (LOOP_HOSTS_JSON's rows, else `omnigent_agent.py hosts --json`) its online hosts that are neither `placement: manual` nor orchestration hosts, else this host as ~/.agents/loop.local.yml's `host:` says, then the built-in claude-cloud route. Needs are --needs capabilities, else the repo policy's `land.needs`. Exit 0 when at least one matches, 1 when none does or the policy, a capability, the host file or the host rows are invalid.",
     )
     matching_hosts.add_argument("--repo", metavar="OWNER/REPO")
     matching_hosts.add_argument("--needs", nargs="+", action="append", metavar="TAG")
@@ -17466,7 +17578,7 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         return queue_select(args.base)
     if (
         args.command == "match-hosts"
-    ):  # the host config and the policy's needs only: no forge, no lock
+    ):  # the host file, the host rows and the policy's needs only: no forge, no lock
         return match_hosts(
             args.repo, [t for group in args.needs for t in group] if args.needs else None, args.json
         )
