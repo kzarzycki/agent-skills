@@ -1129,9 +1129,9 @@ def test_a_thread_pass_ships_the_briefs_proof_logs_into_the_vm_before_the_turn(
         subprocess.run(["bash", "-c", cmd.replace("/work/pr1", str(vm))], check=True)
     assert (vm / "tmp" / "loop" / "proof-1.log").read_bytes() == log
     turn = fake.seen.index("turn/addUserMessage")
-    assert fake.seen[:turn].count("command/exec") == 2 + len(
+    assert fake.seen[:turn].count("command/exec") == 3 + len(
         writes
-    )  # checkout, clear, then the log
+    )  # start the checkout, poll it, clear, then the log
 
 
 def test_a_thread_pass_that_cannot_write_a_proof_log_sends_no_turn(
