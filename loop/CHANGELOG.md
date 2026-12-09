@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.30 - 2026-12-09
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.29 - 2026-12-09
 
 - `cloud_verifier.py thread` writes each proof log the brief names into the Codex Cloud thread's checkout before the turn, so the verifier reads the worker's evidence. Before, the logs stayed in the lead's git-ignored `tmp/loop/` and the pass reported them missing (#3954).
