@@ -172,7 +172,7 @@ def test_setup_makes_the_environment_the_secret_and_the_pin_and_hides_the_token(
     assert config["init_script"] == SETUP
     assert config["environment"] == {"REGISTRY_USER": "example"}
     assert config["network_config"] == {
-        "allowed_hosts": ["pypi.org", HOST],
+        "allowed_hosts": ["pypi.org", HOST, *cc.ENVS.MISE_HOSTS],
         "allow_default_hosts": True,
     }
     # the host's secret: a bearer of the token's base64, on the registry host
@@ -422,7 +422,7 @@ def test_claude_cloud_env_and_its_old_name_run_the_shared_code_without_secrets(
             assert omnigent_agent.main([name, str(root)]) == 0
         config = world.envs["env_new"]["config"]
         assert config["environment"] == {"REGISTRY_USER": "example"}
-        assert config["network_config"]["allowed_hosts"] == ["pypi.org", HOST]
+        assert config["network_config"]["allowed_hosts"] == ["pypi.org", HOST, *ENVS.MISE_HOSTS]
         assert not [p for _, p, _ in world.requests if p.startswith(cc.CREDENTIALS)]
 
 
