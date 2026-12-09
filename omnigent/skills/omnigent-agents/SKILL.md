@@ -947,6 +947,8 @@ offline while idle raises nothing.
 | a question | rule | act, for one `relay --answer` |
 | a session owing a report: its outcome; its revive or resume line | rule | act (a prompt: the owner); recorded |
 
+`archived-parent-child-done`, `retry-storm` and `start-failure` read the account's whole session list, so with two supervisors on one account each raises only the sessions its own registry holds (#3945): its `--notify` coordinator, a session on the registry, on a `leads=` registry one of its lines names, or a lead it followed until archived, or one whose `parent_session_id` chain reaches one. A session whose chain reaches none, or a parent the list lacks, raises nothing here and is logged once, since it is the other supervisor's.
+
 The small model only routes, since its input holds a lead's own words: one `claude -p --model
 <model> --tools "" --setting-sources "" --strict-mcp-config --no-session-persistence
 --system-prompt <routing prompt>` call, the model and effort agents.yml's `helper` names (none: `claude`'s own), the event (cut to 4,000 characters) on stdin, 200 output tokens
