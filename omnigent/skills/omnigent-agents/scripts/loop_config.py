@@ -270,14 +270,15 @@ class Config:
         return None, ""
 
     def leaves(self) -> list[tuple[str, Any, str]]:
-        """Every leaf any layer sets, with the value and source the highest layer gives it."""
+        """Every leaf any layer sets, with the value and source the highest layer gives it. A key with nothing after
+        it (`model:`) sets nothing, as in `value` and `resolve`, so it never hides a lower layer's value."""
         seen: dict[str, tuple[Any, str]] = {}
 
         def walk(node: Any, at: list[str], source: str) -> None:
             if isinstance(node, dict):
                 for key, item in node.items():
                     walk(item, [*at, str(key)], source)
-            else:
+            elif node is not None:
                 seen[".".join(at)] = (node, source)
 
         for layer in self.layers:

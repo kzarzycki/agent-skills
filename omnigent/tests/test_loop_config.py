@@ -168,6 +168,30 @@ def test_precedence_show_prints_each_leaf_with_the_file_it_came_from(
     assert "verifier.model: m-flag  # flag" in flagged.stdout.splitlines()
 
 
+def test_precedence_an_empty_key_in_a_higher_file_never_hides_a_lower_files_value(
+    tmp_path: Path, repo: Path
+) -> None:
+    home = tmp_path / "home"
+    files(
+        home,
+        repo,
+        setup="agents:\n  verifier:\n    model: m-setup\ncloud:\n  env: env-setup\n",
+        checkout="agents:\n  verifier:\n    model:\ncloud:\n  env:\n",
+    )
+    done = cli("show", "--repo", str(repo), "--role", "verifier", home=home)
+    assert done.returncode == 0, done.stderr
+    lines = done.stdout.splitlines()
+    setup = home / ".agents/loop.yml"
+    assert (
+        f"agents.verifier.model: m-setup  # {setup}" in lines
+    )  # the leaf, as resolve() and value() see it
+    assert f"verifier.model: m-setup  # {setup}" in lines
+    assert f"cloud.env: env-setup  # {setup}" in lines
+    assert not [
+        line for line in lines if line.endswith(": null  # " + str(repo / ".agents/loop.local.yml"))
+    ]
+
+
 def test_precedence_setup_in_the_checkouts_file_or_the_flag_replaces_the_setup_file(
     tmp_path: Path, repo: Path
 ) -> None:
