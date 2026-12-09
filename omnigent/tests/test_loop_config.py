@@ -311,6 +311,69 @@ def test_roles_and_harness_a_lead_start_compacts_at_the_configured_size(
     assert omnigent_agent.autocompact_args(str(repo)) == ["--autocompact", "300k"]
 
 
+@pytest.fixture
+def created(monkeypatch: pytest.MonkeyPatch) -> Callable[..., list[str]]:
+    """`Omnigent.create` of a Claude session through its real body, the server faked: the launch args it sends."""
+    bodies: list[dict] = []
+
+    def call(self: object, method: str, path: str, body: dict | None = None) -> object:
+        bodies.append(body or {})
+        agents = [{"name": n, "id": a} for a, n in omnigent_agent.AGENTS.items()]
+        return {
+            "/v1/agents": agents,
+            "/v1/agents?scope=user": [],
+            "/v1/projects": {"data": []},
+            "/v1/sessions": {"id": "s1"},
+        }[path]
+
+    monkeypatch.setattr(omnigent_agent.Omnigent, "call", call)
+    monkeypatch.setattr(
+        omnigent_agent.Omnigent, "__init__", lambda self: setattr(self, "host_id", "h")
+    )
+    monkeypatch.delenv("OMNIGENT_PERMISSION_MODE", raising=False)
+
+    def create(workspace: Path, role: str | None = None, top_level: bool = False) -> list[str]:
+        omnigent_agent.Omnigent().create(
+            "claude", "t", workspace=str(workspace), role=role, top_level=top_level
+        )
+        return list(bodies[-1].get("terminal_launch_args") or [])
+
+    return create
+
+
+def compacts_at(args: list[str]) -> str | None:
+    return args[args.index("--autocompact") + 1] if "--autocompact" in args else None
+
+
+def test_roles_and_harness_every_claude_session_gets_its_roles_autocompact(
+    repo: Path, created: Callable[..., list[str]], role_file: Callable[[str], str]
+) -> None:
+    worker, verifier = role_file("worker.md"), role_file("verifier.md")
+    assert compacts_at(created(repo, top_level=True)) is None  # nothing set: the user's own window
+    files(Path.home(), repo, setup="agents:\n  autocompact: 300k\n")
+    assert compacts_at(created(repo, top_level=True)) == "300k"  # the lead
+    assert compacts_at(created(repo, worker)) == "300k"
+    assert compacts_at(created(repo, verifier)) == "300k"
+    assert compacts_at(created(repo)) == "300k"  # a child with no role reads the top level
+    files(
+        Path.home(),
+        repo,
+        repo="agents:\n  worker: {autocompact: 150k}\n  verifier: {autocompact: 500k}\n",
+    )
+    assert compacts_at(created(repo, worker)) == "150k"
+    assert compacts_at(created(repo, verifier)) == "500k"
+    assert compacts_at(created(repo, top_level=True)) == "300k"
+
+
+def test_roles_and_harness_loop_mds_lead_autocompact_line_is_the_leads_alone(
+    repo: Path, role_file
+) -> None:
+    (repo / "docs" / "agents").mkdir(parents=True)
+    (repo / "docs" / "agents" / "loop.md").write_text("Lead autocompact: 200k\n")
+    assert omnigent_agent.autocompact_args(str(repo)) == ["--autocompact", "200k"]
+    assert omnigent_agent.autocompact_args(str(repo), role="worker") == []
+
+
 def test_roles_and_harness_each_fallback_pairs_its_harness_with_its_own_model(repo: Path) -> None:
     files(
         Path.home(),

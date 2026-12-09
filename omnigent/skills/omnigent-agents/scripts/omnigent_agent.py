@@ -2722,8 +2722,9 @@ class Omnigent:
             args = ["--permission-mode", mode] if mode else []
             if role and (stem := Path(role).stem) in LEAN_ROLES:
                 args += lean_args(str(body["workspace"]), stem, self, host_id)
-            if top_level:
-                args += autocompact_args(str(body["workspace"]), self, host_id)
+            # every Claude session compacts where its role's agents.<role>.autocompact (else agents.autocompact) says
+            role_name = Path(role).stem if role else "lead" if top_level else ""
+            args += autocompact_args(str(body["workspace"]), self, host_id, role_name)
             if not direct:
                 args += NO_PROMPTS
             if args:
@@ -3373,16 +3374,17 @@ def lean_args(
 
 
 def autocompact_args(
-    workspace: str, og: Omnigent | None = None, host_id: str | None = None
+    workspace: str, og: Omnigent | None = None, host_id: str | None = None, role: str = "lead"
 ) -> list[str]:
-    """``--autocompact <size>`` for a top-level Claude session when the loop config's ``agents.lead.autocompact``
-    (or ``agents.autocompact``), else the project's ``Lead autocompact:`` line, names a size, so the lead compacts there instead of at the user's window;
-    else none. A size Claude Code refuses fails here, since the CLI would exit before the lead
+    """``--autocompact <size>`` for a Claude session of ``role`` (a lead's, a worker's, a verifier's; ``""`` for one
+    with no role, which reads the top level) when the loop config's ``agents.<role>.autocompact`` (or
+    ``agents.autocompact``) names a size, else, for a lead only, the project's legacy ``Lead autocompact:`` line, so
+    the session compacts there instead of at the user's window; else none. A size Claude Code refuses fails here, since the CLI would exit before the lead
     starts. ``CLAUDE_CODE_AUTO_COMPACT_WINDOW`` in the user's Claude settings outranks the flag, so
     its presence is reported: set that window as ``autoCompactWindow``. This process's own
     environment is not read, since the lead's comes from the Omnigent runner, not from its caller."""
-    size, source = resolve(agent_config(workspace, og, host_id), "lead", dict)["autocompact"]
-    if not size:
+    size, source = resolve(agent_config(workspace, og, host_id), role, dict)["autocompact"]
+    if not size and role == "lead":
         size, source = project_line(workspace, "Lead autocompact", og, host_id), str(LOOP_FILE)
     if not size:
         return []
@@ -3393,11 +3395,13 @@ def autocompact_args(
     unit = found[2].lower() if found else ""
     tokens = number * (1e6 if unit == "m" else 1000 if unit == "k" or number <= 1000 else 1)
     if not 100_000 <= tokens <= 1_000_000:
-        raise Fail(f"{source}: Lead autocompact: {size} is not a size from 100k to 1M, like 150k")
+        raise Fail(
+            f"{source}: {role or 'the'} autocompact: {size} is not a size from 100k to 1M, like 150k"
+        )
     user = read_json(Path.home() / ".claude" / "settings.json").get("env") or {}
     if window := user.get(COMPACT_ENV):
         print(
-            f"{COMPACT_ENV}={window} outranks --autocompact {size}: the lead keeps that window;"
+            f"{COMPACT_ENV}={window} outranks --autocompact {size}: the session keeps that window;"
             " set it as the autoCompactWindow setting instead",
             file=sys.stderr,
         )
@@ -3514,7 +3518,9 @@ def fallback_routes(resolved: dict[str, tuple[Any, str]]) -> list[str]:
 
 
 def helper_flags(helper: dict[str, tuple[Any, str]]) -> list[str]:
-    """`--model` and `--effort` for the keys the helper entry sets, none for a key it leaves to the harness."""
+    """`--model` and `--effort` for the keys the helper entry sets, none for a key it leaves to the harness. No
+    `--autocompact`: the helper is a single-turn `claude -p` call (or a `run`'s flags, whose session takes its own
+    through `autocompact_args`), which never grows to a compaction window."""
     return [
         x for key in ("model", "effort") if helper[key][0] for x in (f"--{key}", helper[key][0])
     ]
