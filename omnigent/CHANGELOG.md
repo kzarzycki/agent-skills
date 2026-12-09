@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.28 - 2026-12-09
+
+- omnigent-agents: `supervise --console` raises a retry storm, a start-failure burst or a child finishing under an archived lead only for sessions its own registry holds, so a second supervisor on the account is no longer woken for runs it cannot act on (#3945)
+
 ## 0.37.27 - 2026-12-09
 
 - No changes in this package; bumped in lockstep.
