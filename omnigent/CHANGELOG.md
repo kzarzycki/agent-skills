@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.40 - 2026-12-09
+
+- omnigent-agents: `omnigent_agent.py` loads the shared `_installed.py` from its own folder instead of its inline resolver and its own-script exception; `supervise --install` still refuses to run a service from a checkout of the pack, naming Claude Code's installed copy when there is one (#2761, #4021)
+
 ## 0.37.39 - 2026-12-09
 
 - No changes in this package; bumped in lockstep.

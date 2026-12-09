@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.40 - 2026-12-09
+
+- engineering-hooks: `heavy_run_guard.py` finds the gatekeeper only in its own tree (a checkout, the newest version in its plugin cache marketplace, the skills directory APM deployed it beside) and the copies the repository deploys, no longer in any other marketplace of Claude Code's cache; with none it treats the run as cloud-routed, as before (#4021)
+
 ## 0.37.39 - 2026-12-09
 
 - No changes in this package; bumped in lockstep.
