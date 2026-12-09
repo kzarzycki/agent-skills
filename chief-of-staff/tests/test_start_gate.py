@@ -1,19 +1,39 @@
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-SCRIPT = (
-    Path(__file__).resolve().parents[1] / "skills" / "chief-of-staff" / "scripts" / "start_gate.py"
-)
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "chief-of-staff" / "scripts"
+SCRIPT = SCRIPTS / "start_gate.py"
+
+# Omnigent's host registry as `omnigent_agent.py hosts --json` prints it (synthetic hosts).
+ROWS = [
+    {"name": "worker-1", "host_id": "id-w1", "status": "online", "capabilities": ["os:linux"]},
+    {"name": "apple-host", "host_id": "id-ap", "status": "online", "capabilities": ["os:macos"]},
+    {
+        "name": "orch",
+        "host_id": "id-or",
+        "status": "online",
+        "capabilities": ["os:linux", "orchestration"],
+        "placement": "auto",
+        "max_load": 4,
+    },
+    {"name": "h2", "host_id": "id-h2", "status": "online", "placement": "manual"},
+]
 
 
-def gate(home: Path, *args: str) -> subprocess.CompletedProcess:
+def gate(home: Path, *args: str, rows: list | None = ROWS) -> subprocess.CompletedProcess:
+    extra: list[str] = []
+    if rows is not None:
+        registry = home / "hosts.json"
+        registry.write_text(json.dumps({"hosts": rows}))
+        extra = ["--hosts-json", str(registry)]
     return subprocess.run(
-        [sys.executable, "-B", str(SCRIPT), "--home", str(home), "check", *args],
+        [sys.executable, "-B", str(SCRIPT), "--home", str(home), "check", *extra, *args],
         capture_output=True,
         text=True,
         check=False,
@@ -23,226 +43,154 @@ def gate(home: Path, *args: str) -> subprocess.CompletedProcess:
 
 @pytest.fixture
 def home(tmp_path):
-    def write(text: str) -> Path:
-        (tmp_path / "cos-values.yml").write_text(text)
+    def write(text: str = "") -> Path:
+        (tmp_path / "cos.yml").write_text(text)
         return tmp_path
 
     return write
 
 
-def test_no_table_allows_any_host(tmp_path):
-    r = gate(tmp_path, "--repo", "a/b", "--host", "h1")
+def test_no_registry_allows_any_host(tmp_path):
+    r = gate(tmp_path, "--repo", "a/b", "--host", "h2", "--role", "verifier", rows=None)
     assert r.returncode == 0, r.stdout + r.stderr
 
 
-def test_owner_requested_only_host_refused_unless_asked(home):
-    h = home("hosts:\n  owner_requested_only: [h2]\n")
+def test_a_host_the_registry_does_not_list_gets_no_host_rule(home):
+    r = gate(home(), "--repo", "a/b", "--host", "elsewhere", "--role", "verifier")
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_manual_placement_host_refused_unless_owner_requested(home):
+    h = home()
     r = gate(h, "--repo", "a/b", "--host", "h2")
-    assert r.returncode == 1 and "owner asked for" in r.stdout
+    assert r.returncode == 1 and "placement: manual" in r.stdout and "owner asked for" in r.stdout
     assert gate(h, "--repo", "a/b", "--host", "h2", "--owner-requested").returncode == 0
-    assert gate(h, "--repo", "a/b", "--host", "h1").returncode == 0
-
-
-def test_table_refuses_a_host_it_does_not_list(home):
-    h = home("hosts:\n  table:\n    a/b: [h1]\n    c/d: h2\n")
-    assert gate(h, "--repo", "a/b", "--host", "h1").returncode == 0
-    assert gate(h, "--repo", "c/d", "--host", "h2").returncode == 0
-    r = gate(h, "--repo", "a/b", "--host", "h2")
-    assert r.returncode == 1 and "not allowed for a/b" in r.stdout
-
-
-def test_table_refuses_an_unlisted_repo(home):
-    h = home("hosts:\n  table:\n    a/b: [h1]\n")
-    r = gate(h, "--repo", "x/y", "--host", "h1")
-    assert r.returncode == 1 and "not in hosts.table" in r.stdout
+    assert gate(h, "--repo", "a/b", "--host", "worker-1").returncode == 0
+    # matched by host id too, with or without the host_ prefix
+    assert gate(h, "--repo", "a/b", "--host", "id-h2").returncode == 1
+    assert gate(h, "--repo", "a/b", "--host", "host_id-h2").returncode == 1
 
 
 def test_managed_repo_needs_its_managers_registry(home):
     h = home("managers:\n  - scope: [a/b]\n    registry: pm.registry\n    board: pm.md\n")
-    r = gate(h, "--repo", "a/b", "--host", "h1")
+    r = gate(h, "--repo", "a/b", "--host", "worker-1")
     assert r.returncode == 1 and "pm.registry" in r.stdout
-    assert gate(h, "--repo", "a/b", "--host", "h1", "--registry", "other").returncode == 1
-    assert gate(h, "--repo", "a/b", "--host", "h1", "--registry", "pm.registry").returncode == 0
-    assert gate(h, "--repo", "x/y", "--host", "h1").returncode == 0
+    assert gate(h, "--repo", "a/b", "--host", "worker-1", "--registry", "other").returncode == 1
+    assert (
+        gate(h, "--repo", "a/b", "--host", "worker-1", "--registry", "pm.registry").returncode == 0
+    )
+    assert gate(h, "--repo", "x/y", "--host", "worker-1").returncode == 0
+    # a manager start is not held to the registry
+    assert gate(h, "--repo", "a/b", "--host", "worker-1", "--role", "pm").returncode == 0
 
 
 def test_reasons_add_up(home):
-    h = home(
-        "hosts:\n  owner_requested_only: [h2]\n  table:\n    a/b: [h1]\n"
-        "managers:\n  - scope: [a/b]\n    registry: r\n    board: b\n"
+    h = home("managers:\n  - scope: [a/b]\n    registry: r\n    board: b\n")
+    r = gate(
+        h,
+        "--repo",
+        "a/b",
+        "--host",
+        "h2",
+        "--role",
+        "verifier",
+        rows=[{**ROWS[3], "capabilities": ["orchestration"]}],
     )
-    r = gate(h, "--repo", "a/b", "--host", "h2")
-    assert r.stdout.count("REFUSED") == 3
+    assert r.stdout.count("REFUSED") == 3, r.stdout
 
 
 def test_bad_values_file_exits_2(home):
-    r = gate(home("hosts:\n  tabel: {}\n"), "--repo", "a/b", "--host", "h1")
-    assert r.returncode == 2 and "hosts.tabel" in r.stderr
+    r = gate(home("hosts:\n  table: {}\n"), "--repo", "a/b", "--host", "worker-1")
+    assert r.returncode == 2 and "hosts.table: removed" in r.stderr and "/v1/hosts" in r.stderr
 
 
-def test_orchestration_host_allows_only_manager_agy_starts(home):
-    h = home(
-        "hosts:\n"
-        "  orchestration: orch\n"
-        "  table:\n"
-        "    a/b: [worker-1]\n"
-        "    apple/app: [apple-host]\n"
-        "managers:\n"
-        "  - scope: [a/b]\n"
-        "    registry: pm.registry\n"
-        "    board: pm.md\n"
-    )
-    # agy on a worker host in hosts.table is allowed
-    assert (
-        gate(
-            h,
+def test_unreadable_host_registry_exits_2(home):
+    h = home()
+    (h / "bad.json").write_text("not json")
+    r = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            str(SCRIPT),
+            "--home",
+            str(h),
+            "check",
+            "--hosts-json",
+            str(h / "bad.json"),
             "--repo",
             "a/b",
             "--host",
             "worker-1",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={"PATH": "/usr/bin:/bin"},
+    )
+    assert r.returncode == 2 and "not JSON" in r.stderr
+
+
+def test_orchestration_host_allows_only_manager_agy_starts(home):
+    h = home("managers:\n  - scope: [a/b]\n    registry: pm.registry\n    board: pm.md\n")
+    agy = ("--agent", "antigravity-native-ui")
+    # agy on a worker host is allowed
+    assert (
+        gate(h, "--repo", "a/b", "--host", "worker-1", "--registry", "pm.registry", *agy).returncode
+        == 0
+    )
+    # a non-manager agy start on the orchestration host is refused
+    for role, agent in (("lead", "antigravity-native-ui"), ("worker", "agy"), (None, "agy")):
+        r = gate(
+            h,
+            "--repo",
+            "a/b",
+            "--host",
+            "orch",
             "--registry",
             "pm.registry",
+            *(["--role", role] if role else []),
             "--agent",
-            "antigravity-native-ui",
+            agent,
+        )
+        assert r.returncode == 1 and "only a manager role may start an agy session" in r.stdout, (
+            role
+        )
+        assert "orchestration capability" in r.stdout
+    # a manager agy start there is allowed (manager, pm, cos, and role file paths)
+    for role in ("manager", "pm", "cos", "roles/pm.md"):
+        r = gate(h, "--repo", "a/b", "--host", "orch", "--role", role, *agy)
+        assert r.returncode == 0, f"{role}: {r.stdout}{r.stderr}"
+    # a non-agy lead there is allowed
+    assert (
+        gate(
+            h, "--repo", "a/b", "--host", "orch", "--registry", "pm.registry", "--role", "lead"
         ).returncode
         == 0
     )
-    # Apple-tool host limits in hosts.table stay enforced for agy
-    r_apple = gate(
-        h, "--repo", "apple/app", "--host", "worker-1", "--agent", "antigravity-native-ui"
-    )
-    assert r_apple.returncode == 1 and "not allowed for apple/app" in r_apple.stdout
-    # non-manager agy on the orchestration host is refused
-    r_lead = gate(
-        h,
-        "--repo",
-        "a/b",
-        "--host",
-        "orch",
-        "--registry",
-        "pm.registry",
-        "--role",
-        "lead",
-        "--agent",
-        "antigravity-native-ui",
-    )
-    assert (
-        r_lead.returncode == 1 and "only a manager role may start an agy session" in r_lead.stdout
-    )
-    # manager agy on the orchestration host is allowed (manager, pm, cos, and role file paths)
-    for mgr_role in ("manager", "pm", "cos", "roles/pm.md"):
-        r_mgr = gate(
-            h,
-            "--repo",
-            "a/b",
-            "--host",
-            "orch",
-            "--role",
-            mgr_role,
-            "--agent",
-            "antigravity-native-ui",
-        )
-        assert r_mgr.returncode == 0, f"{mgr_role}: {r_mgr.stdout}{r_mgr.stderr}"
-    # worker agy on the orchestration host is refused
-    r_worker = gate(
-        h,
-        "--repo",
-        "a/b",
-        "--host",
-        "orch",
-        "--registry",
-        "pm.registry",
-        "--role",
-        "worker",
-        "--agent",
-        "agy",
-    )
-    assert (
-        r_worker.returncode == 1
-        and "only a manager role may start an agy session" in r_worker.stdout
-    )
-
-
-def test_orchestration_host_pm_agy_without_table(home):
-    h = home("hosts:\n  orchestration: host-1\n")
-    r = gate(h, "--repo", "x", "--host", "host-1", "--role", "pm", "--agent", "agy")
-    assert r.returncode == 0, r.stdout + r.stderr
 
 
 def test_orchestration_host_refuses_verifiers(home):
-    h = home("hosts:\n  orchestration: orch\n  table:\n    a/b: [worker-1, orch]\n")
-    for ver_role in ("verifier", "verifier.md", "roles/verifier.md"):
-        r_orch = gate(h, "--repo", "a/b", "--host", "orch", "--role", ver_role)
-        assert r_orch.returncode == 1 and "verifiers never start there" in r_orch.stdout, ver_role
-        r_orch_agy = gate(
-            h,
-            "--repo",
-            "a/b",
-            "--host",
-            "orch",
-            "--role",
-            ver_role,
-            "--agent",
-            "antigravity-native-ui",
-        )
-        assert r_orch_agy.returncode == 1 and "verifiers never start there" in r_orch_agy.stdout, (
-            ver_role
-        )
-    r_worker = gate(
-        h,
-        "--repo",
-        "a/b",
-        "--host",
-        "worker-1",
-        "--role",
-        "verifier",
-        "--agent",
-        "antigravity-native-ui",
-    )
-    assert r_worker.returncode == 0, r_worker.stdout + r_worker.stderr
-
-
-STANDING = (
-    "hosts:\n  owner_requested_only: [h2]\n  owner_requested_except:\n    a/b: [h2]\n"
-    "  table:\n    a/b: [h1, h2]\n    c/d: [h1, h2]\n"
-)
-
-
-def test_standing_exception_allows_the_repo_without_an_ask(home):
-    h = home(STANDING)
-    r = gate(h, "--repo", "a/b", "--host", "h2")
+    h = home()
+    for role in ("verifier", "verifier.md", "roles/verifier.md"):
+        for extra in ((), ("--agent", "antigravity-native-ui")):
+            r = gate(h, "--repo", "a/b", "--host", "orch", "--role", role, *extra)
+            assert r.returncode == 1 and "verifiers never start there" in r.stdout, role
+    r = gate(h, "--repo", "a/b", "--host", "worker-1", "--role", "verifier", "--agent", "agy")
     assert r.returncode == 0, r.stdout + r.stderr
 
 
-def test_standing_exception_does_not_cover_other_repos(home):
-    h = home(STANDING)
-    r = gate(h, "--repo", "c/d", "--host", "h2")
-    assert r.returncode == 1 and "owner asked for" in r.stdout
-    assert gate(h, "--repo", "c/d", "--host", "h2", "--owner-requested").returncode == 0
+def test_refusals_take_injected_rows():
+    sys.path.insert(0, str(SCRIPTS))
+    import cos_values
+    import omnigent_hosts
+    import start_gate
 
-
-def test_standing_exception_covers_only_its_own_host(home):
-    h = home(
-        "hosts:\n  owner_requested_only: [h2, h3]\n  owner_requested_except: {a/b: [h2]}\n"
-        "  table:\n    a/b: [h2, h3]\n"
-    )
-    assert gate(h, "--repo", "a/b", "--host", "h2").returncode == 0
-    r = gate(h, "--repo", "a/b", "--host", "h3")
-    assert r.returncode == 1 and "owner asked for" in r.stdout
-
-
-def test_standing_exception_accepts_a_single_host_string(home):
-    h = home("hosts:\n  owner_requested_only: [h2]\n  owner_requested_except: {a/b: h2}\n")
-    assert gate(h, "--repo", "a/b", "--host", "h2").returncode == 0
-
-
-def test_standing_exception_leaves_the_other_checks(home):
-    h = home(STANDING + "managers:\n  - scope: [a/b]\n    registry: r\n    board: b\n")
-    r = gate(h, "--repo", "a/b", "--host", "h2")
-    assert r.returncode == 1 and r.stdout.count("REFUSED") == 1 and "registry r" in r.stdout
-
-
-def test_malformed_standing_exception_exits_2(home):
-    h = home("hosts:\n  owner_requested_only: [h2]\n  owner_requested_except: {a/b: [h3]}\n")
-    r = gate(h, "--repo", "a/b", "--host", "h3", "--owner-requested")
-    assert r.returncode == 2 and "hosts.owner_requested_except.a/b" in r.stderr
+    values = cos_values.load(home="/nonexistent-home")
+    rows = omnigent_hosts.parse(json.dumps({"hosts": ROWS}), "test")
+    assert start_gate.refusals(values, "a/b", "orch", role="verifier", hosts=rows)
+    assert start_gate.refusals(values, "a/b", "orch", role="verifier", hosts=None) == []
+    assert start_gate.refusals(values, "a/b", "h2", owner_requested=True, hosts=rows) == []
+    # a row with no capabilities or placement reads as [] and auto
+    bare = omnigent_hosts.parse('{"hosts": [{"name": "plain", "host_id": "p"}]}', "test")
+    assert bare[0]["capabilities"] == [] and bare[0]["placement"] == "auto"
+    assert start_gate.refusals(values, "a/b", "plain", role="verifier", hosts=bare) == []

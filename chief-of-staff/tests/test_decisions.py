@@ -69,15 +69,15 @@ def test_digest_flags_a_hand_edited_entry_with_no_undo(home):
 
 
 def test_digest_names_the_cos_session_from_cos_session_only(home):
-    (home / "cos-values.yml").write_text("cos_session: sess-1\n")
+    (home / "cos.yml").write_text("cos_session: sess-1\n")
     assert "Reply in session sess-1." in run(home, "digest").stdout
-    (home / "cos-values.yml").write_text("cos_session: sess-1\ndecisions:\n  cos_line: x\n")
+    (home / "cos.yml").write_text("cos_session: sess-1\ndecisions:\n  cos_line: x\n")
     bad = run(home, "digest")
     assert bad.returncode != 0 and "decisions.cos_line: unknown key" in bad.stderr
 
 
 def test_decisions_file_comes_from_the_values(home):
-    (home / "cos-values.yml").write_text("decisions:\n  file: other.md\n")
+    (home / "cos.yml").write_text("decisions:\n  file: other.md\n")
     log(home)
     assert (home / "tmp" / "loop" / "other.md").exists()
 

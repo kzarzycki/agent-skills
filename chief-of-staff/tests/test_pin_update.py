@@ -45,7 +45,7 @@ def world(tmp_path):
     sh(repo, "git", "commit", "-qm", "c")
     home = tmp_path / "home"
     home.mkdir()
-    (home / "cos-values.yml").write_text("pin:\n  tag_prefix: engineering-v\ncos_session: sess-1\n")
+    (home / "cos.yml").write_text("pin:\n  tag_prefix: engineering-v\ncos_session: sess-1\n")
     sent = tmp_path / "sent.txt"
     (tmp_path / "oa.py").write_text(
         f"import sys\nopen({str(sent)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
@@ -147,7 +147,7 @@ def test_refuses_the_packs_own_checkout(world):
 
 
 def test_no_prefix_set_is_a_values_error(world):
-    (world["home"] / "cos-values.yml").write_text("cos_session: s\n")
+    (world["home"] / "cos.yml").write_text("cos_session: s\n")
     r = run(world)
     assert r.returncode == 2 and "pin.tag_prefix" in r.stderr
 

@@ -68,12 +68,10 @@ def test_missing_key_is_named_by_require(tmp_path):
 
 
 def test_wrong_type_and_choice_are_named(tmp_path):
-    _write(
-        tmp_path, "delegation: {on: yes please}\nhygiene: {repos: 5}\nmodels: {tiers: {boss: x}}\n"
-    )
+    _write(tmp_path, "delegation: {on: yes please}\nhygiene: {repos: 5}\ndashboard: {port: -1}\n")
     with pytest.raises(cv.ValuesError) as e:
         cv.load(home=tmp_path)
-    assert set(e.value.keys) == {"delegation.on", "hygiene.repos", "models.tiers.boss"}
+    assert set(e.value.keys) == {"delegation.on", "hygiene.repos", "dashboard.port"}
 
 
 def test_manager_missing_field_is_named(tmp_path):
@@ -83,8 +81,8 @@ def test_manager_missing_field_is_named(tmp_path):
 
 
 def test_group_must_be_a_mapping(tmp_path):
-    _write(tmp_path, "hosts: [a]\n")
-    with pytest.raises(cv.ValuesError, match="hosts: must be a mapping"):
+    _write(tmp_path, "dashboard: [a]\n")
+    with pytest.raises(cv.ValuesError, match="dashboard: must be a mapping"):
         cv.load(home=tmp_path)
 
 
@@ -111,8 +109,8 @@ def test_owner_only_adds_never_shortens(tmp_path):
 
 def test_get_returns_a_copy(tmp_path):
     v = cv.load(home=tmp_path)
-    v.get("hosts.table")["x"] = 1
-    assert cv.KEYS["hosts.table"].default == {} and v.get("hosts.table") == {}
+    v.get("dashboard.repos")["x"] = 1
+    assert cv.KEYS["dashboard.repos"].default == {} and v.get("dashboard.repos") == {}
 
 
 def test_path_keys_resolve_beside_board_or_home(tmp_path):
@@ -195,8 +193,8 @@ def test_wrong_type_string_is_named(tmp_path):
 
 
 def test_group_name_is_not_called_a_typo_of_itself(tmp_path):
-    with pytest.raises(cv.ValuesError, match=r"hosts: unknown key \(a group, not a key") as e:
-        cv.load(home=tmp_path).get("hosts")
+    with pytest.raises(cv.ValuesError, match=r"dashboard: unknown key \(a group, not a key") as e:
+        cv.load(home=tmp_path).get("dashboard")
     assert "did you mean" not in str(e.value)
 
 
@@ -208,15 +206,117 @@ def test_relative_home_resolves_to_absolute(tmp_path, monkeypatch):
     assert v.path("registry") == tmp_path / "h/tmp/loop/leads.registry"
 
 
-def test_hosts_orchestration_is_optional_and_checked(tmp_path, monkeypatch):
+MODELS_HINT = "agent models live in loop.yml `agents:` (resolve with loop_config.py)"
+HOSTS_HINT = (
+    "host capabilities, `placement: manual` and `max_load` live in Omnigent's host registry"
+    " (GET /v1/hosts)"
+)
+
+
+def test_the_default_file_is_cos_yml(tmp_path, monkeypatch):
     monkeypatch.delenv(cv.ENV_VAR, raising=False)
-    assert cv.load(home=tmp_path).get("hosts.orchestration") is None
-    _write(tmp_path, "hosts:\n  orchestration: orch-host\n")
-    assert cv.load(home=tmp_path).get("hosts.orchestration") == "orch-host"
-    _write(tmp_path, "hosts:\n  orchestration: 123\n")
+    assert cv.FILE_NAME == "cos.yml"
+    (tmp_path / "cos.yml").write_text("delegation: {on: true}\n")
+    v = cv.load(home=tmp_path)
+    assert v.file == tmp_path / "cos.yml" and v.get("delegation.on") is True
+
+
+def test_an_old_cos_values_file_loads_only_when_named(tmp_path, monkeypatch):
+    monkeypatch.delenv(cv.ENV_VAR, raising=False)
+    old = tmp_path / "cos-values.yml"
+    old.write_text("delegation: {on: true}\n")
+    assert cv.load(home=tmp_path).file is None  # never picked up by default
+    assert cv.load(old).get("delegation.on") is True
+    assert cv.main(["--file", str(old), "check"]) == 0
+    monkeypatch.setenv(cv.ENV_VAR, str(old))
+    assert cv.load(home=tmp_path).get("delegation.on") is True
+
+
+def test_models_tiers_is_refused_naming_loop_yml_agents(tmp_path, monkeypatch):
+    monkeypatch.delenv(cv.ENV_VAR, raising=False)
+    _write(tmp_path, "models:\n  tiers:\n    lead: model-a\n")
     with pytest.raises(cv.ValuesError) as e:
         cv.load(home=tmp_path)
-    assert set(e.value.keys) == {"hosts.orchestration"}
+    assert e.value.keys == ("models.tiers",)
+    assert f"models.tiers: removed; {MODELS_HINT}" in str(e.value)
+    with pytest.raises(cv.ValuesError, match="loop_config.py"):
+        cv.load(home="/nonexistent-home").get("models.tiers")
+
+
+@pytest.mark.parametrize(
+    "leaf, value",
+    [
+        ("table", "{a/b: [h1]}"),
+        ("owner_requested_only", "[h2]"),
+        ("owner_requested_except", "{a/b: [h2]}"),
+        ("orchestration", "h1"),
+    ],
+)
+def test_each_hosts_key_is_refused_naming_omnigent(leaf, value, tmp_path, monkeypatch):
+    monkeypatch.delenv(cv.ENV_VAR, raising=False)
+    _write(tmp_path, f"hosts:\n  {leaf}: {value}\n")
+    with pytest.raises(cv.ValuesError) as e:
+        cv.load(home=tmp_path)
+    assert e.value.keys == (f"hosts.{leaf}",)
+    assert f"hosts.{leaf}: removed; {HOSTS_HINT}" in str(e.value)
+    assert f"hosts.{leaf}" not in cv.KEYS
+    with pytest.raises(cv.ValuesError, match=r"GET /v1/hosts"):
+        cv.load(home="/nonexistent-home").get(f"hosts.{leaf}")
+
+
+def test_every_removed_key_is_named_at_once(tmp_path, monkeypatch):
+    monkeypatch.delenv(cv.ENV_VAR, raising=False)
+    _write(
+        tmp_path,
+        "hosts:\n  table: {}\n  orchestration: h1\nmodels:\n  tiers: {}\n  cap: 1\nhosts_x: 1\n",
+    )
+    with pytest.raises(cv.ValuesError) as e:
+        cv.load(home=tmp_path)
+    assert set(e.value.keys) == {
+        "hosts.table",
+        "hosts.orchestration",
+        "models.tiers",
+        "models.cap",
+        "hosts_x",
+    }
+    assert "models.cap: unknown key" in str(e.value)
+    _write(tmp_path, "hosts: [h1]\n")
+    with pytest.raises(cv.ValuesError, match=f"hosts: removed; {re.escape(HOSTS_HINT)}"):
+        cv.load(home=tmp_path)
+
+
+def test_removed_key_check_cli(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv(cv.ENV_VAR, raising=False)
+    _write(tmp_path, "hosts:\n  owner_requested_only: [h2]\n")
+    assert cv.main(["--home", str(tmp_path), "check"]) == 1
+    assert "hosts.owner_requested_only: removed" in capsys.readouterr().err
+
+
+def test_supervision_keys_load_through_the_shared_loader(tmp_path, monkeypatch):
+    """`supervise` reads queue_duty, direct_idle_minutes and the verifier keys from cos.yml."""
+    monkeypatch.delenv(cv.ENV_VAR, raising=False)
+    _write(
+        tmp_path,
+        "queue_duty: [o/a]\ndirect_idle_minutes: 30\nverifier_host: host-1\n"
+        "verifier_checkout: /srv/r\nverifier_local_checkout: /srv/l\n",
+    )
+    v = cv.load(home=tmp_path)
+    assert v.get("queue_duty") == ["o/a"] and v.get("direct_idle_minutes") == 30
+    assert (
+        v.get("verifier_host"),
+        v.get("verifier_checkout"),
+        v.get("verifier_local_checkout"),
+    ) == (
+        "host-1",
+        "/srv/r",
+        "/srv/l",
+    )
+
+
+@pytest.mark.parametrize("setup", SAMPLES)
+def test_sample_sets_no_removed_key(setup):
+    raw = yaml.safe_load(SAMPLES[setup].read_text())
+    assert "hosts" not in raw and "models" not in raw
 
 
 def test_direct_idle_minutes_schema(tmp_path, monkeypatch):
@@ -234,7 +334,6 @@ def test_direct_idle_minutes_schema(tmp_path, monkeypatch):
 
 
 DROPPED = [
-    *("hosts." + k for k in ("cloud_bridge", "no_local_loop", "memory_floor")),
     "decisions.cos_line",
     "hygiene.retention_days",
     "hygiene.our_authors",
@@ -268,7 +367,11 @@ def test_a_dropped_key_is_not_in_the_table_and_fails_as_unknown(name, tmp_path):
     with pytest.raises(cv.ValuesError) as e:
         cv.load(home=tmp_path)
     # A group with no key left is unknown as a whole, and is the name the loader gives.
-    named = name if any(k.startswith(group + ".") for k in cv.KEYS) or not leaf else group
+    named = (
+        name
+        if any(k.startswith(group + ".") for k in [*cv.KEYS, *cv.REMOVED]) or not leaf
+        else group
+    )
     assert f"{named}: unknown key" in str(e.value)
 
 
@@ -282,101 +385,6 @@ def test_queue_duty_schema(tmp_path, monkeypatch):
     _write(tmp_path, "queue_duty: o/a\n")
     with pytest.raises(cv.ValuesError):
         cv.load(home=tmp_path)
-
-
-def _exc(tmp_path, monkeypatch, text):
-    monkeypatch.delenv(cv.ENV_VAR, raising=False)
-    _write(tmp_path, text)
-    return cv.load(home=tmp_path)
-
-
-def test_owner_requested_except_default_and_valid(tmp_path, monkeypatch):
-    monkeypatch.delenv(cv.ENV_VAR, raising=False)
-    assert cv.load(home=tmp_path).get("hosts.owner_requested_except") == {}
-    v = _exc(
-        tmp_path,
-        monkeypatch,
-        "hosts:\n  owner_requested_only: [h2, h3]\n  table:\n    a/b: [h1, h2]\n    c: h3\n"
-        "  owner_requested_except:\n    a/b: [h2]\n    c: h3\n",
-    )
-    assert v.get("hosts.owner_requested_except") == {"a/b": ["h2"], "c": "h3"}
-
-
-@pytest.mark.parametrize(
-    "text, match",
-    [
-        ("hosts:\n  owner_requested_except: [a]\n", "must be a mapping repo"),
-        (
-            "hosts:\n  owner_requested_only: [h]\n  owner_requested_except: {a: []}\n",
-            "non-empty list",
-        ),
-        (
-            "hosts:\n  owner_requested_only: [h]\n  owner_requested_except: {a: 3}\n",
-            "non-empty list",
-        ),
-        (
-            "hosts:\n  owner_requested_only: [h]\n  owner_requested_except: {a: [h, '']}\n",
-            "non-empty list",
-        ),
-        (
-            "hosts:\n  owner_requested_except: {a: [h]}\n",
-            "host h is not in hosts.owner_requested_only",
-        ),
-        (
-            "hosts:\n  owner_requested_only: [h]\n  owner_requested_except: {a: [x]}\n",
-            "host x is not in hosts.owner_requested_only",
-        ),
-        (
-            "hosts:\n  owner_requested_only: [h]\n  table: {b: [h]}\n  owner_requested_except: {a: [h]}\n",
-            "repo is not in hosts.table",
-        ),
-        (
-            "hosts:\n  owner_requested_only: [h]\n  owner_requested_except: {'': [h]}\n",
-            "non-empty string repo",
-        ),
-        (
-            "hosts:\n  owner_requested_only: [h]\n  owner_requested_except: {3: [h]}\n",
-            "non-empty string repo",
-        ),
-        (
-            "hosts:\n  owner_requested_only: [h]\n  table: {a: }\n  owner_requested_except: {a: [h]}\n",
-            "not in the hosts.table row for a",
-        ),
-        (
-            "hosts:\n  owner_requested_only: [h]\n  table: {a: 3}\n  owner_requested_except: {a: [h]}\n",
-            "not in the hosts.table row for a",
-        ),
-        (
-            "hosts:\n  owner_requested_only: [h, g]\n  table: {a: [g]}\n  owner_requested_except: {a: [h]}\n",
-            "not in the hosts.table row for a",
-        ),
-    ],
-)
-def test_owner_requested_except_malformed_is_refused(tmp_path, monkeypatch, text, match):
-    with pytest.raises(cv.ValuesError, match=match) as e:
-        _exc(tmp_path, monkeypatch, text)
-    assert any(k.startswith("hosts.owner_requested_except") for k in e.value.keys)
-
-
-def test_owner_requested_except_check_cli(tmp_path):
-    import subprocess
-
-    _write(tmp_path, "hosts:\n  owner_requested_except: {a: [h]}\n")
-    r = subprocess.run(
-        [
-            sys.executable,
-            "-B",
-            str(SKILL / "scripts" / "cos_values.py"),
-            "--home",
-            str(tmp_path),
-            "check",
-        ],
-        capture_output=True,
-        text=True,
-        env={"PATH": "/usr/bin:/bin"},
-        check=False,
-    )
-    assert r.returncode == 1 and "hosts.owner_requested_except.a" in (r.stdout + r.stderr)
 
 
 def test_verifier_keys_schema(tmp_path, monkeypatch):

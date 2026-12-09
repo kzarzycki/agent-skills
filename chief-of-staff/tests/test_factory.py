@@ -36,7 +36,7 @@ def factory(monkeypatch: pytest.MonkeyPatch):
 def values(tmp_path: Path, text: str):
     import cos_values
 
-    (tmp_path / "cos-values.yml").write_text(text)
+    (tmp_path / "cos.yml").write_text(text)
     return cos_values.load(home=tmp_path)
 
 
@@ -56,7 +56,7 @@ def test_the_self_check_passes() -> None:
 def test_a_setup_without_repos_or_server_is_told_which_keys_to_set(
     tmp_path: Path, text: str
 ) -> None:
-    (tmp_path / "cos-values.yml").write_text(text)
+    (tmp_path / "cos.yml").write_text(text)
     done = run("--once", home=tmp_path)
     assert done.returncode == 1
     assert "`server` and `dashboard.repos`" in done.stderr
@@ -112,7 +112,7 @@ def test_the_server_listens_where_the_setup_says(
 ) -> None:
     import types
 
-    (tmp_path / "cos-values.yml").write_text(
+    (tmp_path / "cos.yml").write_text(
         "server: https://a.invalid\ndashboard:\n  repos: {o/r: r}\n" + text
     )
     monkeypatch.setitem(sys.modules, "cos_page", types.ModuleType("cos_page"))
@@ -149,7 +149,7 @@ def test_without_server_the_sessions_own_server_is_used(
 def test_a_missing_omnigent_skill_stops_the_start_with_its_message(tmp_path: Path) -> None:
     import shutil
 
-    (tmp_path / "cos-values.yml").write_text(
+    (tmp_path / "cos.yml").write_text(
         "server: https://a.invalid\ndashboard:\n  repos: {o/r: r}\n  port: 1\n"
     )
     # an install of the chief of staff alone: its tree holds no omnigent-agents skill, nor does the empty home's cache
@@ -169,7 +169,7 @@ def test_a_missing_omnigent_skill_stops_the_start_with_its_message(tmp_path: Pat
 def test_configure_reads_every_dashboard_key(tmp_path: Path, factory) -> None:
     import cos_values
 
-    (tmp_path / "cos-values.yml").write_text(
+    (tmp_path / "cos.yml").write_text(
         "server: https://agents.example.invalid/\nboard: b/board.md\n"
         "dashboard:\n  repos: {o/r: r}\n  aliases: {old: r}\n  projects: {p1: r}\n"
         "  redact: [plan\\w*]\n  prometheus: http://prom.invalid/api/v1/\n"

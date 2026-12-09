@@ -10,6 +10,7 @@ report and no host or repo went unreached.
 
     hygiene.py [--file <values>] [--home <dir>] [--today <date>] [--no-archive] [--json]
                [--pack <dir>] [--pack-repo <url>] [--installed-cmd <cmd>] [--checkouts <dir>]
+               [--hosts-json <file>]
 
 * ``board``: the board (``board``) is over 4 KB. It only reports: the board is the owner's, so the
   scan never rewrites it.
@@ -17,13 +18,14 @@ report and no host or repo went unreached.
   names (its lead was reaped) moves to ``<reports_dir>/archive/``, unless ``--no-archive``. A
   report any registry (the root's and each manager's) or state file still names is a live lead's
   and is never touched; when a registry cannot be read, nothing is archived.
-* ``decisions``: a ``budget``, ``parked`` or ``models.tiers`` entry past its end date, or a
-  ``budget`` or ``parked`` entry with none. The values file is the owner's, so it names each entry
+* ``decisions``: a ``budget`` or ``parked`` entry past its end date or with none. The values file is the owner's, so it names each entry
   to drop and edits nothing.
-* ``pack lag``: for each host, each installed package whose version is behind the pack's latest
+* ``pack lag``: for each host of Omnigent's host registry (``GET /v1/hosts`` at the setup's ``server``, or
+  ``--hosts-json``; ``omnigent_hosts.py``), each installed package whose version is behind the pack's latest
   release tag (``<package>-v<version>`` on ``--pack-repo``). ``--installed-cmd`` is run once per
   host with ``{host}`` replaced and prints ``{"<package>": "<version>"}`` or an ``apm.lock.yaml``
-  (JSON or YAML), of which every package counts, transitive ones too.
+  (JSON or YAML), of which every package counts, transitive ones too. A host the registry shows
+  offline is not reached; a setup with no ``server`` has no host to scan.
 * ``restate``: a setup file (``CLAUDE.md``, ``AGENTS.md``, ``.agents/loop.md``, ``docs/coding-standards.md``) of a repo in
   ``hygiene.repos``, found at ``--checkouts/<name>``, or the ``## Standing decisions`` section of
   the board, or an ``AGENTS.md``/``CLAUDE.md`` in the folder of a ``managers`` entry's board,
@@ -32,8 +34,8 @@ report and no host or repo went unreached.
 * ``not reached``: every host and repo the scan could not read, since a skipped one looks the same
   as a clean one.
 
-Reads ``board``, ``registry``, ``managers``, ``reports_dir``, ``hosts.table``, ``budget``,
-``parked``, ``models.tiers`` and ``hygiene.repos`` through ``cos_values``. The retention, the
+Reads ``board``, ``registry``, ``managers``, ``reports_dir``, ``server``, ``budget``, ``parked`` and
+``hygiene.repos`` through ``cos_values``. The retention, the
 board limit and the authors are fixed (the account the scan runs as): no key sets them.
 """
 
@@ -50,6 +52,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cos_values
+import omnigent_hosts
 
 RETENTION_DAYS = 14
 BOARD_MAX_KB = 4
@@ -174,9 +177,6 @@ def check_decisions(values: cos_values.Values, today: dt.date) -> list[str]:
     for i, item in enumerate(values.get("parked")):
         label = f"parked[{i}]" + (f" {item.get('item')}" if isinstance(item, dict) else "")
         judge(label, item.get("until") if isinstance(item, dict) else None)
-    for job, spec in values.get("models.tiers").items():
-        if isinstance(spec, dict) and "until" in spec:  # a tier with no `until` is a standing one
-            judge(f"models.tiers.{job}", spec["until"])
     return out
 
 
@@ -201,12 +201,24 @@ def latest_releases(pack_repo: str) -> dict[str, str]:
     return best
 
 
-def hosts_in_scope(values: cos_values.Values) -> list[str]:
-    table = values.get("hosts.table")
-    scoped = set(values.get("hygiene.repos")) or set(table)
-    # No hosts in the values file means no host to reach: the scan once fell back to the local
-    # hostname, which no installed command was ever given, so it always read "not reached".
-    return sorted({h for repo, hs in table.items() if repo in scoped or not scoped for h in hs})
+def hosts_in_scope(
+    values: cos_values.Values, hosts_json: str | None
+) -> tuple[list[str], list[str]]:
+    """(hosts to scan, hosts not reached): every host of Omnigent's host registry, an offline one not reached.
+
+    No registry (no ``server``, no ``--hosts-json``) means no host to reach: the scan once fell back to the
+    local hostname, which no installed command was ever given, so it always read "not reached"."""
+    try:
+        rows = omnigent_hosts.rows(values.get("server"), hosts_json)
+    except omnigent_hosts.HostsError as e:
+        return [], [f"hosts ({e})"]
+    online, offline = [], []
+    for h in rows or []:
+        if h["name"]:
+            (online if h["status"] == "online" else offline).append(h["name"])
+    return sorted(set(online)), [
+        f"{h} (offline in Omnigent's host registry)" for h in sorted(set(offline))
+    ]
 
 
 def installed_versions(out: str) -> dict | None:
@@ -368,9 +380,9 @@ def check_restate(
 def scan(values: cos_values.Values, args: argparse.Namespace) -> dict:
     today = _date(args.today) if args.today else dt.datetime.now(dt.timezone.utc).date()
     retention, archived = check_retention(values, today, archive=not args.no_archive)
-    lag, host_miss = check_pack_lag(
-        hosts_in_scope(values), args.installed_cmd, args.pack_repo or DEFAULT_PACK_REPO
-    )
+    hosts, offline = hosts_in_scope(values, args.hosts_json)
+    lag, host_miss = check_pack_lag(hosts, args.installed_cmd, args.pack_repo or DEFAULT_PACK_REPO)
+    host_miss = offline + host_miss
     restate, repo_miss = check_restate(
         values.get("hygiene.repos"),
         Path(args.checkouts).expanduser() if args.checkouts else None,
@@ -411,6 +423,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--pack-repo", help=f"where releases are tagged (default {DEFAULT_PACK_REPO})")
     ap.add_argument("--installed-cmd", help="prints a host's installed versions as JSON; {host}")
     ap.add_argument("--checkouts", help="folder holding each hygiene.repos repo's checkout")
+    ap.add_argument(
+        "--hosts-json",
+        help='host registry rows ({"hosts": [...]}, as omnigent_agent.py hosts --json prints);'
+        " default: read from the setup's server",
+    )
     a = ap.parse_args(argv)
     try:
         report = scan(cos_values.load(a.file, home=a.home), a)
