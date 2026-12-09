@@ -30,7 +30,7 @@ def values_run(
     after its poll: the values path, registry and execs."""
     script = tmp_path / "omnigent_agent.py"
     script.write_text("x = 1\n")
-    values = tmp_path / "cos-values.yml"
+    values = tmp_path / "cos.yml"
     values.write_text("direct_idle_minutes: 10\n")
     monkeypatch.setenv("COS_VALUES", str(values))
     registry = following(tmp_path)

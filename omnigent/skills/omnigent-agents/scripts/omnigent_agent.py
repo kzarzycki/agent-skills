@@ -25,6 +25,9 @@
     python3 scripts/omnigent_agent.py supervise <session>=<report>... [--silent-seconds N]
     python3 scripts/omnigent_agent.py supervise --registry <file> [--notify <session>] [--console [--fyi skip|post] [--decisions FILE]] [<session>=<report>...]
     python3 scripts/omnigent_agent.py supervise --registry <file> ... --install --log <file> | --uninstall
+    python3 scripts/omnigent_agent.py hosts [--json]
+
+``hosts --json`` prints each Omnigent host's generic metadata, and automatic placement picks by it (``host_unfit``).
 
 ``start``, ``wait`` and ``run`` print ``cold start: <n|unknown> s to first turn`` on stderr: the seconds from
 the session record's ``created_at`` to the ``created_at`` of its first assistant item, ``unknown``
@@ -245,8 +248,8 @@ report are absolute paths there, unchecked here, the brief goes inline in the fi
 its file would be here, and the report is written there, so follow the lead with ``watch``. With ``--pr`` it starts a cloud worker there, whose report ``wait --pr``
 writes here, under ``tmp/loop/`` by its name. A verifier (a ``--role`` whose file is engineering-loop's verifier.md) takes ``--pr`` as the PR it
 reviews, not a report channel, starts on another host's clone however many sessions hold it (it
-works in a worktree of its own), and runs on another host only when the loop config sets no
-``placement: {hosts: [<name>, ...]}`` or that list names the host; ``--file`` writes a local
+works in a worktree of its own), and runs on the host ``--host`` names, whatever its placement, never an
+orchestration host; ``--file`` writes a local
 file (a proof log, the previous report) beside its report there before its brief, and
 ``wait --verdict`` copies its report to ``tmp/loop/`` here and prints that path,
 saying it left the far worktree's tracked changes unchecked, since the file API runs no git.
@@ -981,31 +984,6 @@ _UNIT_SECONDS = {
     "second": 1,
     "seconds": 1,
 }
-
-
-def host_config_path() -> Path:
-    """The host config file (`key = value` lines), under the config home, shared with the merge gate."""
-    config = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
-    return Path(config) / "engineering-loop" / "host"
-
-
-def host_config() -> dict[str, str]:
-    """The host config's `key = value` lines (blank lines, `#` comments and lines without `=` skipped; the first line
-    of a key wins), or nothing where the file is absent."""
-    try:
-        lines = host_config_path().read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return {}
-    config: dict[str, str] = {}
-    for raw in lines:
-        stripped = raw.strip()
-        if not stripped or stripped.startswith("#") or "=" not in stripped:
-            continue
-        key, _, value = stripped.partition("=")
-        name = key.strip()
-        if name:
-            config.setdefault(name, value.strip())
-    return config
 
 
 def harness_availability_path() -> Path:
@@ -3125,13 +3103,95 @@ def gatekeeper_module(need: str) -> Any:
     return _GATEKEEPERS[key]
 
 
-def placement_hosts(workspace: str) -> list[str]:
-    """The hosts the loop config's ``placement`` names for a gate or verifier (``placement: {hosts: [a, b]}``); none
-    for ``same machine`` (the default when it is unset) or ``CI``. It reads the caller's checkout, never a remote one:
-    the setting picks the host, so no target host exists yet to read it from."""
-    placement, _ = agent_config(workspace).value("placement")
-    hosts = placement.get("hosts") if isinstance(placement, dict) else None
-    return [h.strip() for h in hosts or [] if isinstance(h, str) and h.strip()]
+# the capability an orchestration host carries: automatic placement never picks it, no verifier starts there, and an
+# agy session there is a manager's only
+ORCHESTRATION = "orchestration"
+# what the built-in cloud route offers: a Claude cloud session is a Linux VM made for loop work; any other route
+# (`LOOP_CLOUD_KIND`) offers nothing known, so a need sends its agent to a host
+CLOUD_ROUTE = "claude-cloud"
+CLOUD_OFFERS = ("os:linux", "env:loop-work")
+# a GET /v1/hosts row as `hosts --json` prints it
+HOST_FIELDS = ("name", "host_id", "status", "capabilities", "placement", "max_load")
+# the placements Omnigent's host metadata knows: `auto` (automatic placement may pick it) or `manual` (only a run
+# that names it)
+PLACEMENTS = ("auto", "manual")
+
+
+def host_record(row: dict) -> dict:
+    """A `GET /v1/hosts` row with Omnigent's generic host metadata read the one way: `capabilities` (missing: none),
+    `placement` (missing: `auto`; any other value than `auto` or `manual` is kept as it is, so `host_unfit` passes
+    over the host rather than read a typo as `auto`) and `max_load` (a positive number, else None)."""
+    caps = row.get("capabilities")
+    limit = row.get("max_load")
+    placement = row.get("placement")
+    return {
+        **row,
+        "capabilities": [c for c in caps if isinstance(c, str)] if isinstance(caps, list) else [],
+        "placement": "auto" if placement is None else placement,
+        "max_load": float(limit)
+        if isinstance(limit, (int, float)) and not isinstance(limit, bool) and limit > 0
+        else None,
+    }
+
+
+def host_records(og: Omnigent) -> list[dict]:
+    """Every Omnigent host, each `host_record`."""
+    return [host_record(r) for r in og.call("GET", "/v1/hosts")["hosts"]]
+
+
+def lacks(row: dict, needs: list[str]) -> list[str]:
+    """The `needs` host `row` (a `host_record`) does not offer among its `capabilities`."""
+    return [n for n in needs if n not in row["capabilities"]]
+
+
+def host_unfit(row: dict, needs: list[str]) -> str:
+    """Why automatic placement passes over host `row` (a `host_record`) for a run needing `needs`: not online,
+    `placement: manual`, the `orchestration` capability, or the needs it lacks; "" for a host it may pick. A run
+    that names a host (`--host`) takes it whatever its placement or orchestration mark."""
+    if row.get("status") != "online":
+        return str(row.get("status") or "no status")
+    if row["placement"] == "manual":
+        return "placement: manual (only a run that names it)"
+    if row["placement"] not in PLACEMENTS:
+        return f"placement {row['placement']!r} is not auto or manual (only a run that names it)"
+    if ORCHESTRATION in row["capabilities"]:
+        return f"the {ORCHESTRATION} host (only a run that names it)"
+    missing = lacks(row, needs)
+    return f"lacks {', '.join(missing)}" if missing else ""
+
+
+def orchestration_hosts(rows: list[dict]) -> set[str]:
+    """The names of the hosts (`host_record`s) whose capabilities include `orchestration`."""
+    return {str(r.get("name")) for r in rows if ORCHESTRATION in r["capabilities"]}
+
+
+def omnigent_host(og: Omnigent, host_id: str) -> dict:
+    """Host `host_id`'s `host_record`, {} where the server lists none or can't be read."""
+    try:
+        rows = host_records(og)
+    except (Fail, KeyError, TypeError):
+        return {}
+    return next((r for r in rows if r.get("host_id") == host_id), {})
+
+
+def parse_needs(given: list[str], where: str) -> list[str]:
+    """`given` capabilities (loop_config's CAPABILITY), once each in order; a `Fail` naming `where` for one that is
+    none."""
+    for need in given:
+        if not (isinstance(need, str) and LOOP_CONFIG.CAPABILITY.fullmatch(need)):
+            raise Fail(f"{where}: {need!r} is no capability: write {LOOP_CONFIG.CAPABILITY_FORMAT}")
+    return list(dict.fromkeys(given))
+
+
+def flag_needs(args: argparse.Namespace) -> list[str]:
+    """`--needs` as given, split on commas and spaces."""
+    return [
+        t
+        for group in getattr(args, "needs", None) or []
+        for item in group
+        for t in re.split(r"[,\s]+", item)
+        if t
+    ]
 
 
 NEEDS_LINE = re.compile(r"^[ \t]+needs[ \t]*:", re.MULTILINE)
@@ -3139,7 +3199,7 @@ NEEDS_LINE = re.compile(r"^[ \t]+needs[ \t]*:", re.MULTILINE)
 
 def policy_sets_needs(workspace: Path) -> bool:
     """Whether the checkout at `workspace` has a policy (`.gatekeeper.yml`) that sets `land.needs`: a cheap
-    read before `match_hosts` runs the gatekeeper, which reads the base's own copy."""
+    read of the working tree before `policy_needs` reads the base's own copy."""
     root = checkout_root(str(workspace))
     try:
         return bool(root and NEEDS_LINE.search((Path(root) / GATEKEEPER_FILE).read_text()))
@@ -3147,46 +3207,35 @@ def policy_sets_needs(workspace: Path) -> bool:
         return False
 
 
-def match_hosts(workspace: Path, needs: list[str]) -> tuple[int, dict | None, str]:
-    """`gatekeeper.py match-hosts --json` run in `workspace` (with `--needs` when `needs` is given, else the policy's
-    `land.needs`): its exit code, its JSON (None where it printed none) and its stderr; None for the exit code where the
-    gatekeeper isn't installed, which leaves a start unplaced."""
-    folder = installed("gatekeeper")
-    if not folder:
-        return -1, None, ""
-    done = subprocess.run(
-        ["uv", "run", "-q", "--script", str(folder / "gatekeeper.py"), "match-hosts", "--json"]
-        + (["--needs", *needs] if needs else []),
-        cwd=workspace,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+def policy_needs(workspace: Path) -> tuple[list[str], str]:
+    """The repo's `land.needs` and where it was read: its .gatekeeper.yml on origin's base branch
+    (`loop_config.load_gatekeeper`), so a branch never changes what its own start is judged by; ([], "") outside a
+    checkout or where the policy sets none. A policy that does not parse or validate is a `Fail` naming it."""
+    root = checkout_root(str(workspace))
+    if not root:
+        return [], ""
     try:
-        data = json.loads(done.stdout) if done.stdout.strip() else None
-    except ValueError:
-        data = None
-    return done.returncode, data if isinstance(data, dict) else None, done.stderr.strip()
+        data, where = LOOP_CONFIG.load_gatekeeper(root)
+    except LOOP_CONFIG.ConfigError as e:
+        raise Fail(f"land.needs: {e}") from None
+    land = data.get("land") if isinstance(data.get("land"), dict) else {}
+    return parse_needs(list(land.get("needs") or []), f"{where}'s land.needs"), where
 
 
 def place_by_needs(og: Omnigent, args: argparse.Namespace) -> None:
-    """A repo declares what a step needs (`land.needs`, or `--needs`), never where: the session goes where the
-    environments' offers hold it (#3133). For a lead, a session with `--needs`, or a start without `--host` in a repo
-    whose policy sets `land.needs`, ask `gatekeeper.py match-hosts --json`; nothing needed leaves the start as it
-    was. A cloud agent needs its cloud route (`LOOP_CLOUD_KIND`, default `claude-cloud`) among the matches. A host
-    session without `--host` stays here if this host matches, else goes to the online matching host with the most
-    `memory_available_mb` (a lead only, since a child runs on its parent's runner); with `--host` that host must
-    match. A `Fail` before any session exists names the unmet needs and the repo where nothing matches, or the
-    matching hosts that are offline, or the missing tags."""
+    """A repo declares what a step needs (`land.needs`, or `--needs`), never where: the session goes to a host whose
+    Omnigent capabilities offer it (#3133, #4040). For a lead, a session with `--needs`, or a start without `--host`
+    in a repo whose policy sets `land.needs` (read from the base, `policy_needs`); nothing needed leaves the start as
+    it was. A cloud agent needs its cloud route (`LOOP_CLOUD_KIND`, default `claude-cloud`, which offers
+    CLOUD_OFFERS) to offer them. A named host (`--host`) must offer them, whatever its placement. Without one a host
+    session stays on this host when it offers them, else goes (a lead only, since a child runs on its parent's runner)
+    to the host automatic placement may pick (`host_unfit`: online, not `placement: manual`, no `orchestration`
+    capability, offering every need) with the most `memory_available_mb`. A `Fail` before any session exists names
+    the needs, where they were read, and why each host was passed over. The needs are kept as `args.host_needs`."""
+    args.host_needs = []
     if args.cmd not in ("run", "start"):
         return
-    needs = [
-        t
-        for group in getattr(args, "needs", None) or []
-        for item in group
-        for t in item.split(",")
-        if t
-    ]
+    given = flag_needs(args)
     # a remote-only absolute path (a macOS checkout named from Linux) is no directory here: judge by this cwd
     workspace = (
         args.workspace
@@ -3194,84 +3243,99 @@ def place_by_needs(og: Omnigent, args: argparse.Namespace) -> None:
         else Path.cwd()
     )
     lead = bool(args.role) and Path(args.role).stem == "lead"
-    if not (needs or lead or (not args.host and policy_sets_needs(workspace))):
+    if not (given or lead or (not args.host and policy_sets_needs(workspace))):
         return
-    if not needs and not checkout_root(str(workspace)):
-        return  # no checkout, so no policy to read
-    code, data, error = match_hosts(workspace, needs)
-    if code == -1:
-        return  # no gatekeeper here to judge by
-    if data is None:
-        raise Fail(f"match-hosts: {error or f'exit {code}'}")
-    needs, found = data.get("needs") or [], data.get("matches") or []
+    if given:
+        needs, source = parse_needs(given, "--needs"), "--needs"
+    else:
+        needs, where = policy_needs(workspace)
+        source = f"land.needs in {where}"
+    args.host_needs = needs
     if not needs:
         return
-    repo = f" for {data['repo']}" if data.get("repo") else ""
     asked = ", ".join(needs)
-    cloud = og.harness(args.agent) in CLOUD_HARNESSES
-    if cloud:
-        route = os.environ.get("LOOP_CLOUD_KIND", "").strip() or "claude-cloud"
-        if not any(m["kind"] == "cloud" and m["name"] == route for m in found):
-            hosts = [m["name"] for m in found]
+    if og.harness(args.agent) in CLOUD_HARNESSES:
+        route = os.environ.get("LOOP_CLOUD_KIND", "").strip() or CLOUD_ROUTE
+        offers = CLOUD_OFFERS if route == CLOUD_ROUTE else ()
+        if missing := [n for n in needs if n not in offers]:
             raise Fail(
-                f"{args.agent} runs in the cloud route {route}, which does not offer all of {asked}{repo}"
-                + (
-                    f"; matching environments: {', '.join(hosts)}"
-                    if hosts
-                    else "; no configured environment matches"
-                )
-                + ": start it on a matching host (a host session, --top-level --host <name>) or add the tags to"
-                " cloud.<kind>.offers in the engineering-loop host config"
+                f"{args.agent} runs in the cloud route {route}, which offers"
+                f" {', '.join(offers) or 'nothing known'} and lacks {', '.join(missing)} ({source}): start it on a"
+                " host that offers them (a host session, --top-level --host <name>)"
             )
         return
-    names = {m["name"] for m in found if m["kind"] == "host"}
-    if not names:
-        raise Fail(
-            f"no configured host offers {asked}{repo}: add them to a host's offers in the engineering-loop host config"
-        )
-    rows = og.call("GET", "/v1/hosts")["hosts"]
+    rows = host_records(og)
+    offering = sorted(r["name"] for r in rows if not lacks(r, needs))
     if args.host:
         chosen = og.host(args.host)
-        name = next((r["name"] for r in rows if r["host_id"] == chosen), args.host)
-        if name not in names:
+        row = next((r for r in rows if r["host_id"] == chosen), None)
+        if missing := (lacks(row, needs) if row else needs):
             raise Fail(
-                f"--host {args.host} offers lack {asked}{repo}; matching hosts: {', '.join(sorted(names))}"
+                f"--host {args.host} lacks {', '.join(missing)} ({source}); hosts offering {asked}:"
+                f" {', '.join(offering) or 'none'}"
             )
         return
-    online = [r for r in rows if r.get("name") in names and r.get("status") == "online"]
-    if not online:
-        raise Fail(
-            f"no online host offers {asked}{repo}; matching hosts, all offline or unknown to Omnigent:"
-            f" {', '.join(sorted(names))}"
-        )
-    if any(r["host_id"] == og.host_id for r in online):
+    here = next((r for r in rows if r["host_id"] == og.host_id), None)
+    # a child runs on its parent's runner, so this host offering the needs is enough; a lead (--top-level) without
+    # --host is placed as automatic placement places it, so a manual, orchestration or offline host here passes
+    if here and not (host_unfit(here, needs) if args.top_level else lacks(here, needs)):
         return
+    why = {r["name"]: host_unfit(r, needs) for r in rows}
+    fit = [r for r in rows if not why[r["name"]]]
+    if not fit:
+        passed = "; ".join(f"{n}: {w}" for n, w in why.items()) or "Omnigent lists no host"
+        raise Fail(f"no host automatic placement may pick offers {asked} ({source}): {passed}")
     if not args.top_level:
         raise Fail(
-            f"this host lacks {asked}{repo}, and a child runs on its parent's runner: start it with"
-            f" --top-level --host <name>; matching online hosts: {', '.join(sorted(r['name'] for r in online))}"
+            f"this host lacks {asked} ({source}), and a child runs on its parent's runner: start it with"
+            f" --top-level --host <name>; hosts offering it: {', '.join(sorted(r['name'] for r in fit))}"
         )
-    best = max(online, key=lambda r: float(r.get("memory_available_mb") or 0))
-    print(f"placed on host {best['name']}: it offers {asked}{repo}", file=sys.stderr)
+    best = max(fit, key=lambda r: float(r.get("memory_available_mb") or 0))
+    print(f"placed on host {best['name']}: it offers {asked} ({source})", file=sys.stderr)
     args.host = best["name"]
 
 
-def cloud_default_host(og: Omnigent, named: list[str]) -> str:
-    """The host a cloud caller's ``start`` without ``--host`` uses: the first online one the
-    project's placement setting names, never the bridge's own host, which says nothing about where
-    heavy work should run."""
-    if not named:
-        raise Fail(
-            "start in a cloud session without --host: the loop config's placement names no host; "
-            "pass --host <name>"
+def cloud_default_host(og: Omnigent, needs: list[str]) -> str:
+    """The host a cloud caller's `start` without `--host` uses: the one automatic placement may pick
+    (`host_unfit`, offering `needs`) with the most `memory_available_mb`, never the bridge's own host, which says
+    nothing about where heavy work should run. None is a `Fail` naming why each host was passed over."""
+    rows, why = host_records(og), {}
+    for row in rows:
+        unfit = host_unfit(row, needs)
+        why[row["name"]] = (
+            (unfit or "the bridge's own host") if row["host_id"] == og.host_id else unfit
         )
-    online = {h["name"]: h.get("status") == "online" for h in og.call("GET", "/v1/hosts")["hosts"]}
-    for name in named:
-        if online.get(name):
-            return name
-    raise Fail(
-        f"no host the loop config's placement names is online: {', '.join(named)}; pass --host"
-    )
+    rows = [r for r in rows if not why[r["name"]]]
+    if not rows:
+        passed = "; ".join(f"{n}: {w}" for n, w in why.items()) or "Omnigent lists no host"
+        raise Fail(
+            "start in a cloud session without --host: no host automatic placement may pick"
+            + (f" offers {', '.join(needs)}" if needs else "")
+            + f" ({passed}); pass --host <name>"
+        )
+    return str(max(rows, key=lambda r: float(r.get("memory_available_mb") or 0))["name"])
+
+
+def print_hosts(server: str, as_json: bool) -> int:
+    """`hosts`: every Omnigent host's generic metadata (HOST_FIELDS of its `host_record`), as `{"hosts": [...]}`
+    with `as_json`, else one line a host; exit 1 with one line on stderr when the server can't be read."""
+    try:
+        rows = host_records(Omnigent(server) if server else Omnigent())
+    except (Fail, OSError, KeyError, TypeError, ValueError) as e:
+        said = " ".join(str(e).split()) or type(e).__name__
+        print(f"hosts: Omnigent's hosts can't be read: {said}", file=sys.stderr)
+        return 1
+    hosts = [{k: row.get(k) for k in HOST_FIELDS} for row in rows]
+    if as_json:
+        print(json.dumps({"hosts": hosts}))
+        return 0
+    for h in hosts:
+        limit = "" if h["max_load"] is None else f" max_load {h['max_load']:g}"
+        caps = ", ".join(h["capabilities"]) or "no capabilities"
+        print(
+            f"{h['name']} ({h['host_id']}): {h['status']}, placement {h['placement']}, {caps}{limit}"
+        )
+    return 0
 
 
 def lean_args(
@@ -4789,12 +4853,16 @@ def min_available_mb(name: str, cloud: bool = False) -> float:
     return MIN_AVAILABLE_MB if min_mb is None else float(min_mb)
 
 
-def host_limits(name: str, cloud: bool = False) -> tuple[float, float | None]:
+def host_limits(
+    name: str, cloud: bool = False, record: dict | None = None
+) -> tuple[float, float | None]:
     """Host ``name``'s memory floor (``min_available_mb``) and ``max_load`` (None: judged per core,
-    or by idle CPU here): its ``HOST_LIMITS`` row over the defaults, under its
-    OMNIGENT_MAX_LOAD_<HOST> override."""
+    or by idle CPU here): the ``max_load`` its Omnigent host ``record`` (``host_record``) sets, else its
+    OMNIGENT_MAX_LOAD_<HOST> override, else its ``HOST_LIMITS`` row over the defaults."""
     row, key = host_row(name), re.sub(r"\W", "_", name.upper())
-    max_load = os.environ.get(f"OMNIGENT_MAX_LOAD_{key}") or row.get("max_load")
+    max_load = (record or {}).get("max_load")
+    if max_load is None:
+        max_load = os.environ.get(f"OMNIGENT_MAX_LOAD_{key}") or row.get("max_load")
     return min_available_mb(name, cloud), None if max_load is None else float(max_load)
 
 
@@ -4964,7 +5032,7 @@ def host_capacity(
     through a session on another (``far_capacity``, None when unreadable); ``cpu=False`` for a
     cloud start, judged on memory (its own floor) alone: a bridged cloud session only relays, so it
     is neither refused by the host's ``max_sessions`` nor counted toward it (#1950). Only a session with a turn running or queued (status in RUNNING) counts toward it (#3048)."""
-    min_mb, max_load = host_limits(name, cloud=not cpu)
+    min_mb, max_load = host_limits(name, cloud=not cpu, record=omnigent_host(og, host_id))
     if host_id == og.host_id:
         ok, line = capacity(min_mb=min_mb, max_load=max_load, cpu=cpu)
     else:
@@ -5082,28 +5150,23 @@ def host_load(og: Omnigent, host_id: str) -> float | None:
 
 
 def pick_gate_host(
-    og: Omnigent, named: list[str], excluded: list[str] | None = None
+    og: Omnigent, needs: list[str], excluded: list[str] | None = None
 ) -> tuple[str | None, list[str]]:
-    """The host a gate goes to among `named` (the loop config's `placement.hosts`, `placement_hosts`): the one with a free
-    gate slot and the lowest load per core, judged by the same `host_capacity` (`host_limits`, the host's row) a
-    `start` is. A host in `excluded` (the policy's hosts that keep priority for other work), an offline one, one whose
-    slots or capacity can't be read, and one with no room is skipped, each with its reason. (the chosen host's name,
-    the skip reasons); None when no host qualifies."""
+    """The host a gate goes to among the hosts automatic placement may pick (`host_unfit`: online, not
+    `placement: manual`, no `orchestration` capability, offering every one of `needs`): the one with a free gate
+    slot and the lowest load per core, judged by the same `host_capacity` (`host_limits`, the host's record) a
+    `start` is. A host in `excluded` (`--exclude`), one automatic placement passes over, one whose slots or capacity
+    can't be read, and one with no room is skipped, each with its reason. (the chosen host's name, the skip reasons);
+    None when no host qualifies."""
     why: list[str] = []
     ranked: list[tuple[tuple[float, float], str]] = []
-    rows = {str(h.get("host_id")): h for h in og.call("GET", "/v1/hosts")["hosts"]}
-    for name in dict.fromkeys(named):
-        try:
-            host = og.host(name)
-        except Fail as e:
-            why.append(f"{name}: {e}")
+    for row in host_records(og):
+        name, host = str(row.get("name")), str(row.get("host_id"))
+        if {name, host} & set(excluded or []):
+            why.append(f"{name}: excluded (--exclude)")
             continue
-        label = host_name(og, host)
-        if {name, label, host} & set(excluded or []):
-            why.append(f"{name}: kept for other work by the policy")
-            continue
-        if rows.get(host, {}).get("status") != "online":
-            why.append(f"{name}: offline")
+        if unfit := host_unfit(row, needs):
+            why.append(f"{name}: {unfit}")
             continue
         slots = gate_slots(og, host)
         if slots is None:
@@ -5113,7 +5176,7 @@ def pick_gate_host(
         if total and held >= total:
             why.append(f"{name}: all {total} gate slots held")
             continue
-        ok, line = host_capacity(og, host, label)
+        ok, line = host_capacity(og, host, name)
         if ok is None:
             why.append(f"{name}: {line}")
             continue
@@ -5124,7 +5187,7 @@ def pick_gate_host(
         if load is None:
             why.append(f"{name}: load not readable")
             continue
-        ranked.append(((load, held / total if total else 0.0), label))
+        ranked.append(((load, held / total if total else 0.0), name))
     return (min(ranked)[1] if ranked else None), why
 
 
@@ -5306,25 +5369,40 @@ def codex_pass_on_head(pr: int | None) -> str | None:
     )
 
 
-VALUES_FILE, VALUES_ENV = "cos-values.yml", "COS_VALUES"
+VALUES_FILE, VALUES_ENV = "cos.yml", "COS_VALUES"
+# each values file parsed, by its path and text: a supervisor asks it every poll, and a parse through uv is slow
+_VALUES: dict[tuple[str, str], Any] = {}
 
 
 def values_path() -> Path:
-    """The setup's values file: ``$COS_VALUES``, else ``cos-values.yml`` in the current folder."""
+    """The setup's values file: ``$COS_VALUES``, else ``cos.yml`` in the current folder."""
     named = os.environ.get(VALUES_ENV)
     return Path(named).expanduser() if named else Path(VALUES_FILE)
 
 
-def values_lines() -> tuple[Path, list[str]]:
-    """``values_path()`` and its lines, none when it is absent; a ``$COS_VALUES`` that names a file that can't be read
-    is refused."""
+def values_data() -> tuple[Path, dict]:
+    """``values_path()`` and its settings, read by the one YAML reader (loop_config's ``parse``: PyYAML, through uv
+    where this Python has none), {} when the file is absent or empty. A ``$COS_VALUES`` that names a file that can't
+    be read, a file that is not YAML, and one that holds no map are refused."""
     path = values_path()
     try:
-        return path, path.read_text().splitlines()
+        key = (str(path), path.read_text())
+        if key not in _VALUES:
+            if len(_VALUES) > 16:  # a long-running supervisor's edits
+                _VALUES.clear()
+            _VALUES[key] = LOOP_CONFIG.parse(key[1], str(path))
     except OSError as e:
         if os.environ.get(VALUES_ENV):
             raise Fail(f"${VALUES_ENV} names {path}, which can't be read: {e.strerror or e}") from e
-        return path, []
+        return path, {}
+    except LOOP_CONFIG.ConfigError as e:
+        raise Fail(str(e)) from None
+    data = _VALUES[key]
+    if data is None:
+        return path, {}
+    if not isinstance(data, dict):
+        raise Fail(f"{path}: must hold a map of settings, not {type(data).__name__}")
+    return path, data
 
 
 AGY_AGENT = "antigravity-native-ui"
@@ -7038,7 +7116,7 @@ def start(
     # too, but its work runs in the VM, so it is judged on memory alone (#868)
     target = host_id or og.host_id
     name, deadline = host_name(og, target), time.monotonic() + CAPACITY_WAIT_SECONDS
-    refuse_orchestration_host(name, agy, role, manager=manager)
+    refuse_orchestration_host(og, name, agy, role, manager=manager)
     while not (room := host_capacity(og, target, name, cpu=not cloud))[0]:
         if room[0] is None:
             print(unchecked(name, room[1]), file=sys.stderr)
@@ -11145,126 +11223,35 @@ def start_verifier(
     return started.stdout.strip().splitlines()[-1], report
 
 
-def orchestration_host() -> str | None:
-    """The setup's orchestration host, `hosts.orchestration` in its values file (`$COS_VALUES`, else
-    `cos-values.yml` in the current folder): None when absent or unset; a `$COS_VALUES` that names a
-    file that can't be read is refused."""
-    _, lines = values_lines()
-
-    def scalar(text: str) -> str:
-        return text.strip().strip("'\"")
-
-    inside = False
-    indent: int | None = None
-    for raw in lines:
-        if not raw.strip() or raw.lstrip().startswith("#"):
-            continue
-        text = raw.split(" #")[0].strip()
-        if not raw.startswith((" ", "\t")):
-            inside = False
-            indent = None
-            key, _, rest = text.partition(":")
-            if key != "hosts":
-                continue
-            rest = rest.strip()
-            if rest.startswith("{"):  # {table: ..., orchestration: host-1}
-                depth, part, parts = 0, "", []
-                for ch in rest.strip("{}"):
-                    depth += ch in "[{"
-                    depth -= ch in "]}"
-                    if ch == "," and depth == 0:
-                        parts.append(part)
-                        part = ""
-                    else:
-                        part += ch
-                for item in [*parts, part]:
-                    k, _, v = item.strip().partition(":")
-                    if k.strip() == "orchestration" and scalar(v):
-                        return scalar(v)
-            else:
-                inside = not rest
-            continue
-        if not inside:
-            continue
-        lead = len(raw) - len(raw.lstrip(" \t"))
-        if indent is None:
-            indent = lead
-        if lead != indent:
-            continue
-        if ":" in text:
-            key, _, value = text.partition(":")
-            if key.strip() == "orchestration" and scalar(value):
-                return scalar(value)
-    return None
-
-
 def direct_idle_setting() -> float | None:
     """The setup's direct-session idle threshold in minutes (`direct_idle_minutes` in its values
-    file: `$COS_VALUES`, else `cos-values.yml` in the current folder): None when absent or unset;
-    a `$COS_VALUES` that names a file that can't be read is refused, as `verifier_setting` does
-    (#3195)."""
-    path, lines = values_lines()
-    for raw in lines:
-        if not raw.strip() or raw.lstrip().startswith("#") or raw.startswith((" ", "\t")):
-            continue
-        text = raw.split(" #")[0].strip()
-        key, sep, rest = text.partition(":")
-        if sep and key.strip() == "direct_idle_minutes":
-            val = rest.strip().strip("'\"")
-            if not val or val in ("null", "~"):
-                return None
-            try:
-                num = float(val)
-            except ValueError as e:
-                raise Fail(
-                    f"{path}: direct_idle_minutes: expected a non-negative number, got {val!r}"
-                ) from e
-            if num < 0:
-                raise Fail(
-                    f"{path}: direct_idle_minutes: expected a non-negative number, got {val!r}"
-                )
-            return num
-    return None
+    file, `values_data`): None when absent or unset; a `$COS_VALUES` that names a file that can't be read is
+    refused, as is a value that is no number, 0 or more (#3195)."""
+    path, data = values_data()
+    value = data.get("direct_idle_minutes")
+    if value is None:
+        return None
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not 0 <= value < float("inf")
+    ):
+        raise Fail(f"{path}: direct_idle_minutes: expected a non-negative number, got {value!r}")
+    return float(value)
 
 
 def queue_duty_setting() -> tuple[str, ...] | None:
-    """The repos this setup has queue duty for (`queue_duty` in its values file: `$COS_VALUES`, else
-    `cos-values.yml` in the current folder), as a `[a/b, c/d]` list or a `- a/b` list: None when
-    the key is absent, so every watched repo has duty as before; `[]` is set and names none. A
-    `$COS_VALUES` that names a file that can't be read is refused, as `verifier_setting` does (#3180)."""
-    path, lines = values_lines()
-
-    def clean(raw: str) -> str:
-        return raw.split(" #")[0].strip()
-
-    def item(x: str) -> str:
-        return x.strip().strip("'\"")
-
-    for at, raw in enumerate(lines):
-        key, sep, rest = clean(raw).partition(":")
-        if raw.startswith((" ", "\t", "#")) or not sep or key.strip() != "queue_duty":
-            continue
-        rest = rest.strip()
-        if rest.startswith("["):  # a flow list, possibly over several lines
-            flow, more = rest, iter(lines[at + 1 :])
-            while "]" not in flow and (nxt := next(more, None)) is not None:
-                flow += clean(nxt)
-            if "]" not in flow:
-                raise Fail(f"queue_duty in {path} has a `[` with no `]`")
-            return tuple(r for r in map(item, flow[1 : flow.index("]")].split(",")) if r)
-        repos = []
-        for nxt in lines[at + 1 :]:
-            text = clean(nxt)
-            if text.startswith("-"):  # a block-list item, at any indent
-                repos.append(item(text[1:]))
-            elif text and not text.startswith("#") and not nxt.startswith((" ", "\t")):
-                break  # the next top-level key ends the list
-        if rest or not repos:
-            raise Fail(
-                f"queue_duty in {path} must be a list of OWNER/NAME, as cos_values.py reads it"
-            )
-        return tuple(r for r in repos if r)
-    return None
+    """The repos this setup has queue duty for (`queue_duty` in its values file, `values_data`): None when
+    the key is absent, so every watched repo has duty as before; `[]` is set and names none. A key with no list
+    after it, or a list of anything but OWNER/NAME names, is refused, as is a `$COS_VALUES` that names a file that
+    can't be read (#3180)."""
+    path, data = values_data()
+    if "queue_duty" not in data:
+        return None
+    repos = data["queue_duty"]
+    if not isinstance(repos, list) or not all(isinstance(r, str) and r.strip() for r in repos):
+        raise Fail(f"queue_duty in {path} must be a list of OWNER/NAME, not {repos!r}")
+    return tuple(r.strip() for r in repos)
 
 
 def is_manager(role: str | None, leads: Path | str | None = None) -> bool:
@@ -11279,13 +11266,14 @@ def is_manager(role: str | None, leads: Path | str | None = None) -> bool:
 
 
 def refuse_orchestration_host(
-    name: str, agy: bool, role: str | None, manager: bool = False
+    og: Omnigent, name: str, agy: bool, role: str | None, manager: bool = False
 ) -> None:
-    """Refuse a verifier start, or a non-manager agy start, on the orchestration host
-    (`hosts.orchestration` in the setup's values file). Any agy-capable worker host is allowed
-    under its capacity guards."""
-    orch = orchestration_host()
-    if not orch or name != orch:
+    """Refuse a verifier start, or a non-manager agy start, on an orchestration host (one whose Omnigent
+    `capabilities` include `orchestration`). Any agy-capable worker host is allowed under its capacity guards. Only
+    such a start reads the hosts, and one that can't read them fails."""
+    if not (reviews(role) or (agy and not (manager or is_manager(role)))):
+        return
+    if name not in orchestration_hosts(host_records(og)):
         return
     if reviews(role):
         raise Fail(f"host {name} is the orchestration host: verifiers never start there")
@@ -11297,8 +11285,8 @@ def refuse_orchestration_host(
 
 def local_offers_agy(og: Omnigent) -> bool:
     """Whether the local host can run `AGY_AGENT` (`antigravity-native-ui`) without `--host`:
-    not a cloud VM, not the orchestration host, `AGY_AGENT` registered with `AGY_HARNESS`,
-    and not marked unready in `/v1/hosts` `configured_harnesses`."""
+    not a cloud VM, not an orchestration host (the `orchestration` capability on `/v1/hosts`), `AGY_AGENT`
+    registered with `AGY_HARNESS`, and not marked unready in `/v1/hosts` `configured_harnesses`."""
     if os.environ.get("CLAUDE_CODE_REMOTE") == "true":
         return False
     try:
@@ -11307,15 +11295,13 @@ def local_offers_agy(og: Omnigent) -> bool:
     except Fail:
         return False
     with contextlib.suppress(Fail):
-        orch = orchestration_host()
-        if orch and host_name(og, og.host_id) == orch:
-            return False
-    with contextlib.suppress(Fail):
         rows = og.call("GET", "/v1/hosts").get("hosts") or []
         for row in rows:
-            if row.get("host_id") == og.host_id and isinstance(
-                harnesses := row.get("configured_harnesses"), dict
-            ):
+            if row.get("host_id") != og.host_id:
+                continue
+            if ORCHESTRATION in host_record(row)["capabilities"]:
+                return False
+            if isinstance(harnesses := row.get("configured_harnesses"), dict):
                 return harnesses.get(AGY_HARNESS) is True
     return True
 
@@ -12709,16 +12695,12 @@ def verifier_values(read: Callable[[str], str | None]) -> tuple[str, str, str] |
 
 
 def values_scalar(key: str) -> str | None:
-    """A top-level scalar of the setup's values file (``$COS_VALUES``, else ``cos-values.yml`` here): None when
-    the file or key is absent or empty; a ``$COS_VALUES`` that can't be read is refused."""
-    _, lines = values_lines()
-    for raw in lines:
-        if raw.startswith((" ", "\t", "#")):
-            continue
-        name, sep, rest = raw.split(" #")[0].partition(":")
-        if sep and name.strip() == key:
-            return rest.strip().strip("'\"") or None
-    return None
+    """A top-level scalar of the setup's values file (``values_data``) as text: None when the file or key is absent,
+    empty or no scalar; a ``$COS_VALUES`` that can't be read is refused."""
+    value = values_data()[1].get(key)
+    if value is None or isinstance(value, (dict, list)):
+        return None
+    return str(value).strip() or None
 
 
 def verifier_plan(
@@ -17191,14 +17173,15 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             nargs="+",
             action="append",
             metavar="TAG",
-            help="capability tags (`<namespace>:<name>`, comma- or space-separated) the session needs of its host or cloud"
-            " route: it is placed where `gatekeeper.py match-hosts` finds them offered, as for a lead in a repo whose policy"
-            " sets `land.needs`, and refused before any session exists where none does",
+            help="capabilities (`<namespace>:<name>` or a plain name, comma- or space-separated) the session needs of"
+            " its host or cloud route, in place of the policy's `land.needs`: it is placed on a host whose Omnigent"
+            " capabilities offer them, as a lead in a repo whose policy sets `land.needs` is, and refused before any"
+            " session exists where none does",
         )
         p.add_argument(
             "--host",
             help="with --top-level, the Omnigent host (name or id) to start the lead, the --pr"
-            " cloud worker, or a verifier (one the loop config's placement.hosts lists) on; without"
+            " cloud worker, or a verifier on (any host, whatever its placement); without"
             " it, the host a cloud agent's run starts on (claude-cloud-run's bridge host)",
         )
         p.add_argument(
@@ -17394,15 +17377,32 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
     )
     p = sub.add_parser(
         "gate-host",
-        description="print where a gate goes among the loop config's `placement.hosts`: `PICK <host> here|far` for the host"
-        " with a free gate slot and the lowest load, else `STAY <why>` (none readable: the gate stays where it started)",
+        description="print where a gate goes with the loop config's `placement: auto`: `PICK <host> here|far` for the"
+        " host automatic placement may pick (online, not `placement: manual`, no `orchestration` capability, offering"
+        " every need) with a free gate slot and the lowest load, else `STAY <why>` (any other placement, or no host"
+        " fits: the gate stays where it started)",
     )
     p.add_argument(
         "--exclude",
         action="append",
         default=[],
         metavar="HOST",
-        help="a host the policy keeps for other work",
+        help="a host never to choose (name or id)",
+    )
+    p.add_argument(
+        "--needs",
+        nargs="+",
+        action="append",
+        metavar="CAPABILITY",
+        help="capabilities the gate's host must offer, in place of the policy's `land.needs`",
+    )
+    p = sub.add_parser(
+        "hosts",
+        description="print Omnigent's hosts with their generic metadata (`name`, `host_id`, `status`,"
+        " `capabilities`, `placement`, `max_load`), one line each; exit 1 when the server can't be read",
+    )
+    p.add_argument(
+        "--json", action="store_true", help='print {"hosts": [...]} instead, one object a host'
     )
     p = sub.add_parser(
         "gate-run",
@@ -17568,14 +17568,14 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         metavar="OWNER/NAME",
         help="with --registry, the repos this coordinator watches repo-wide (queue and PR stalls, red nightly,"
         " approved:spec issues with no build, dequeues no lead owns); any other repo a lead works in raises only"
-        " that lead's PRs. Default: queue_duty in cos-values.yml, else every watched repo",
+        " that lead's PRs. Default: queue_duty in the setup's values file cos.yml ($COS_VALUES), else every watched repo",
     )
     p.add_argument(
         "--direct-idle-minutes",
         type=float,
         default=None,
         help="with --registry --console, a direct session idle this long wakes the notified session"
-        f" once per idle stretch (default: direct_idle_minutes in cos-values.yml, else {DIRECT_IDLE_MINUTES:g};"
+        f" once per idle stretch (default: direct_idle_minutes in cos.yml, else {DIRECT_IDLE_MINUTES:g};"
         " 0 turns it off)",
     )
     service = p.add_mutually_exclusive_group()
@@ -17756,6 +17756,8 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 " session's line to (default: $OMNIGENT_SUPERVISE_REGISTRY)",
             )
     args = ap.parse_args(argv)
+    if args.cmd == "hosts":  # read by other skills' scripts: its output is the JSON alone
+        return print_hosts(args.server, args.json)
     # one setup file for every config read of this run (agent_config); a relative path is the caller's
     SETUP_FLAG[0] = (
         str(Path(args.setup).expanduser().resolve()) if getattr(args, "setup", None) else ""
@@ -17985,9 +17987,17 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         if args.cmd in ("send", "relay"):
             og.expires = args.expires
         if args.cmd == "gate-host":
-            picked, why = pick_gate_host(og, placement_hosts(os.getcwd()), args.exclude)
+            placement, _ = agent_config(os.getcwd()).value("placement")
+            if placement != "auto":
+                print(
+                    f"STAY the loop config's placement is {placement or 'same machine'}, not auto"
+                )
+                return 0
+            given = flag_needs(args)
+            needs = parse_needs(given, "--needs") if given else policy_needs(Path.cwd())[0]
+            picked, why = pick_gate_host(og, needs, args.exclude)
             if picked is None:
-                print("STAY " + ("; ".join(why) or "the loop config's placement names no host"))
+                print("STAY " + ("; ".join(why) or "Omnigent lists no host"))
             else:
                 print(f"PICK {picked} {'here' if picked == host_name(og, og.host_id) else 'far'}")
             return 0
@@ -18302,20 +18312,15 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 + (
                     "A verifier runs in this VM: `cloud_verifier.py verify --pr N --brief FILE`"
                     " (engineering-loop's references/cloud-worker.md, Cloud worker; `--harness agy` for an agy pass, exit 5 means no login there: use a host); or pass --top-level --host <name> for"
-                    " a host the loop config's placement lists"
+                    " a host"
                     if verifier
                     else "Pass --top-level --host <name> to run it on a host, or start a"
                     " claude-cloud agent to run it in its own VM"
                 )
             )
         if args.cmd == "start" and args.top_level and not args.host and cloud:
-            args.host = cloud_default_host(og, placement_hosts(os.getcwd()))
-        if verifier and args.host:
-            allowed = placement_hosts(os.getcwd())
-            if allowed and not {args.host, og.hosts().get(og.host(args.host), "")} & set(allowed):
-                raise Fail(
-                    f"--host {args.host} is no verifier host the loop config's placement lists: {', '.join(allowed)}"
-                )
+            needs = getattr(args, "host_needs", None) or policy_needs(Path.cwd())[0]
+            args.host = cloud_default_host(og, needs)
         if (
             args.cmd in ("run", "start")
             and args.cloud_env

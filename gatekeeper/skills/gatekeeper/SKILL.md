@@ -87,14 +87,29 @@ Planning > Issue fields > New field, name `Session`, type Text), and exits as it
 
 ## Host config
 
-`${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host` holds per-host `key = value` settings (blank
-lines and `#` comments skipped; the first line of a key wins):
+A host's own settings live in the `host:` map of its machine layer, `~/.agents/loop.local.yml`
+(no other layer may set it). With Omnigent, a host's `capabilities` and `placement` come from
+Omnigent's generic host rows (`GET /v1/hosts`) instead; the tuning keys below stay local. A file
+that can't be read, is not YAML, or holds an unknown key or a value off its form is refused naming
+it where a step needs a capability (`land.needs`, `match-hosts`), and read as absent (one stderr
+line) by the heavy wrapper and admission, which never fail the gate.
+
+```yaml
+host:
+  name: build-1                    # optional; LOOP_HOST_NAME wins, else the short hostname
+  capabilities: [env:loop-work, tool:xcode, orchestration]
+  placement: auto                  # or manual: never matched unasked
+  max_load: 8
+  heavy_wrapper: systemd-run --user --scope -p MemoryMax=12G --
+```
 
 | Key | Meaning |
 |---|---|
+| `name` | this host's name (a non-empty string); `LOOP_HOST_NAME` wins over it |
+| `capabilities` | a list of capabilities (policy.md, Capability tags) this host offers beside its `os:` tag and `net:forge-direct`; `orchestration` marks a coordinating host where `heavy` and `heavy --check` refuse with the project's `checks.machine_exit` (default `78`) before starting; `--override <reason>` allows a one-off run and prints the reason in the log |
+| `placement` | `auto` (default) or `manual`: a manual host is never matched unasked |
 | `heavy_wrapper` | command prefix every heavy step runs under (`LOOP_HEAVY_WRAPPED=1` prevents double-wrapping) |
-| `orchestration_host` | `true` marks a coordinating host where `heavy` and `heavy --check` refuse with the project's `checks.machine_exit` (default `78`) before starting; `--override <reason>` allows a one-off run and prints the reason in the log |
-| `max_load_1m` | 1-minute load ceiling; `take_slot()` waits while above it, reporting every `SLOT_SAY_SECONDS` |
+| `max_load` | 1-minute load ceiling, a positive number; `take_slot()` waits while above it, reporting every `SLOT_SAY_SECONDS` |
 | `load_wait_seconds` | bounded wait in seconds for load/memory/swap admission (default `300`); on expiry, frees the slot and exits with `machine_exit` |
 | `min_available_mb` | minimum live available RAM in MiB required before admitting a second (or subsequent) concurrent heavy job; a single job on an idle host is never held back |
 | `max_swap_used_mb` | maximum live swap used in MiB allowed before admitting a second (or subsequent) concurrent heavy job; a single job on an idle host is never held back |

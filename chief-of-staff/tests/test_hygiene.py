@@ -16,6 +16,9 @@ TODAY = "2026-11-25"
 
 
 def run(home: Path, *args: str) -> subprocess.CompletedProcess:
+    registry = home / "hosts.json"
+    if registry.exists():
+        args = ("--hosts-json", str(registry), *args)
     return subprocess.run(
         [sys.executable, "-B", str(SCRIPT), "--home", str(home), "--today", TODAY, *args],
         capture_output=True,
@@ -54,7 +57,14 @@ def home(tmp_path):
 
 
 def values(home: Path, text: str) -> None:
-    (home / "cos-values.yml").write_text(text)
+    (home / "cos.yml").write_text(text)
+
+
+def hosts(home: Path, *online: str, offline: tuple[str, ...] = ()) -> None:
+    """Omnigent's host registry rows for the scan, as `omnigent_agent.py hosts --json` prints them."""
+    rows = [{"name": h, "host_id": f"id-{h}", "status": "online"} for h in online]
+    rows += [{"name": h, "host_id": f"id-{h}", "status": "offline"} for h in offline]
+    (home / "hosts.json").write_text(json.dumps({"hosts": rows}))
 
 
 def test_clean_setup_exits_zero_and_reports_none(home):
@@ -129,7 +139,6 @@ def test_decisions_past_their_end_date_are_named_and_the_file_is_unchanged(home)
         "budget:\n  weekly_limit: 100\n  until: 2026-01-31\n"
         "parked:\n  - {item: cleanup, until: 2026-06-01}\n  - {item: later, until: 2030-01-01}\n"
         "  - {item: open-ended}\n"
-        "models:\n  tiers:\n    lead: model-a\n    worker: {model: model-b, until: 2026-11-01}\n"
     )
     values(home, text)
     code, rep = scan(home)
@@ -138,9 +147,7 @@ def test_decisions_past_their_end_date_are_named_and_the_file_is_unchanged(home)
     assert "budget: ended 2026-01-31" in joined
     assert "cleanup" in joined and "later" not in joined
     assert "open-ended" in joined and "no end date" in joined
-    assert "models.tiers.worker: ended 2026-11-01" in joined
-    assert "models.tiers.lead" not in joined
-    assert (home / "cos-values.yml").read_text() == text
+    assert (home / "cos.yml").read_text() == text
 
 
 def make_pack_repo(root: Path, tags: list[str]) -> Path:
@@ -181,7 +188,7 @@ def installer(root: Path, versions: dict[str, dict]) -> str:
 
 def test_pack_lag_names_any_package_behind_its_latest_release(home, tmp_path):
     pack = make_pack_repo(tmp_path, ["engineering-v0.2.0", "engineering-v0.10.0", "loop-v1.0.0"])
-    values(home, "hosts:\n  table:\n    repo-a: [host-1]\n")
+    hosts(home, "host-1")
     cmd = installer(tmp_path, {"host-1": {"engineering": "0.2.0", "loop": "1.0.0", "other": "1"}})
     code, rep = scan(home, "--pack-repo", str(pack), "--installed-cmd", cmd)
     assert code == 1
@@ -191,7 +198,7 @@ def test_pack_lag_names_any_package_behind_its_latest_release(home, tmp_path):
 
 def test_a_host_the_scan_did_not_reach_is_named(home, tmp_path):
     pack = make_pack_repo(tmp_path, ["engineering-v1.0.0"])
-    values(home, "hosts:\n  table:\n    repo-a: [host-1, down]\n")
+    hosts(home, "host-1", "down")
     cmd = installer(tmp_path, {"host-1": {"engineering": "1.0.0"}})
     code, rep = scan(home, "--pack-repo", str(pack), "--installed-cmd", cmd)
     assert code == 1  # a skipped host never looks like a clean one
@@ -200,7 +207,7 @@ def test_a_host_the_scan_did_not_reach_is_named(home, tmp_path):
 
 
 def test_without_an_installed_command_every_host_is_not_reached(home):
-    values(home, "hosts:\n  table:\n    repo-a: [host-1, host-2]\n")
+    hosts(home, "host-1", "host-2")
     r = run(home, "--json")
     code, rep = r.returncode, json.loads(r.stdout)
     assert code == 1
@@ -289,9 +296,33 @@ def test_values_with_no_hosts_reach_nothing_and_exit_zero(home):
 
 
 def test_a_host_set_and_unreachable_is_still_reported(home):
-    values(home, "hosts:\n  table:\n    repo-a: [host-1]\n")
+    hosts(home, "host-1")
     r = run(home, "--json")
     assert r.returncode == 1 and json.loads(r.stdout)["not reached"] == ["host-1"]
+
+
+def test_an_offline_host_is_not_reached_without_running_the_command(home, tmp_path):
+    pack = make_pack_repo(tmp_path, ["engineering-v1.0.0"])
+    hosts(home, "host-1", offline=("asleep",))
+    cmd = installer(
+        tmp_path, {"host-1": {"engineering": "1.0.0"}, "asleep": {"engineering": "0.1"}}
+    )
+    code, rep = scan(home, "--pack-repo", str(pack), "--installed-cmd", cmd)
+    assert code == 1 and rep["pack lag"] == []
+    assert rep["not reached"] == ["asleep (offline in Omnigent's host registry)"]
+
+
+def test_an_unreadable_host_registry_is_not_reached(home):
+    (home / "hosts.json").write_text("not json")
+    code, rep = scan(home)
+    assert code == 1
+    assert len(rep["not reached"]) == 1 and rep["not reached"][0].startswith("hosts (")
+
+
+def test_models_tiers_in_the_values_file_is_refused(home):
+    values(home, "models:\n  tiers:\n    lead: model-a\n")
+    r = run(home)
+    assert r.returncode == 2 and "loop.yml `agents:`" in r.stderr
 
 
 def test_the_values_file_is_the_only_source_of_settings(home):
@@ -303,7 +334,7 @@ def test_the_values_file_is_the_only_source_of_settings(home):
 def test_pack_lag_reads_every_package_in_the_lock_transitive_ones_too(home, tmp_path):
     """#2706: a sibling the lock holds at an old ref is reported, not only the direct package."""
     pack = make_pack_repo(tmp_path, ["engineering-v1.0.0", "omnigent-v2.0.0"])
-    values(home, "hosts:\n  table:\n    repo-a: [host-1]\n")
+    hosts(home, "host-1")
     lock = tmp_path / "apm.lock.yaml"
     lock.write_text(
         "dependencies:\n- name: engineering\n  version: 1.0.0\n- name: omnigent\n  version: 1.0.0\n"

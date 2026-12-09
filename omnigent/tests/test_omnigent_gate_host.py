@@ -1,4 +1,5 @@
-"""omnigent_agent.py gate-host: a gate goes to the Placement host with a free slot and the lowest load (#1139)."""
+"""omnigent_agent.py gate-host: with `placement: auto` a gate goes to the host automatic placement may pick (Omnigent
+host capabilities, #4040) with a free slot and the lowest load (#1139)."""
 
 import ast
 import inspect
@@ -12,14 +13,20 @@ omnigent_agent = base.omnigent_agent
 class Og:
     host_id = "h-here"
 
-    def __init__(self, status: dict[str, str] | None = None) -> None:
-        self.names = {"h-a": "node-a", "h-b": "node-b", "h-here": "node-here"}
+    def __init__(self, status: dict[str, str] | None = None, **more: dict) -> None:
+        self.names = {"h-a": "node-a", "h-b": "node-b"}
         self.status = status or {}
+        self.more = more  # each host's other fields, by name
 
     def call(self, method: str, path: str) -> dict:
         return {
             "hosts": [
-                {"host_id": h, "name": n, "status": self.status.get(n, "online")}
+                {
+                    "host_id": h,
+                    "name": n,
+                    "status": self.status.get(n, "online"),
+                    **self.more.get(n, {}),
+                }
                 for h, n in self.names.items()
             ]
         }
@@ -56,7 +63,7 @@ def test_a_gate_goes_to_the_host_whose_slots_are_not_all_held(
     monkeypatch: pytest.MonkeyPatch, room: list[str]
 ) -> None:
     slots(monkeypatch, {"node-a": (2, 2), "node-b": (1, 2)})
-    picked, why = omnigent_agent.pick_gate_host(Og(), ["node-a", "node-b"])
+    picked, why = omnigent_agent.pick_gate_host(Og(), [])
     assert picked == "node-b"
     assert why == ["node-a: all 2 gate slots held"]
 
@@ -66,7 +73,7 @@ def test_the_host_with_the_lowest_load_wins_among_hosts_with_a_free_slot(
 ) -> None:
     slots(monkeypatch, {"node-a": (0, 2), "node-b": (0, 2)})
     monkeypatch.setattr(omnigent_agent, "host_load", lambda og, host: 3.0 if host == "h-a" else 1.0)
-    assert omnigent_agent.pick_gate_host(Og(), ["node-a", "node-b"])[0] == "node-b"
+    assert omnigent_agent.pick_gate_host(Og(), [])[0] == "node-b"
 
 
 def test_with_no_host_readable_none_is_chosen_and_each_reason_is_given(
@@ -78,20 +85,37 @@ def test_with_no_host_readable_none_is_chosen_and_each_reason_is_given(
         "host_capacity",
         lambda og, host, name, cpu=True: (None, "load not readable"),
     )
-    picked, why = omnigent_agent.pick_gate_host(Og(), ["node-a", "node-b"])
+    picked, why = omnigent_agent.pick_gate_host(Og(), [])
     assert picked is None
     assert why == ["node-a: gate slots not readable", "node-b: load not readable"]
 
 
-def test_a_host_the_policy_excludes_is_never_chosen(
-    monkeypatch: pytest.MonkeyPatch, room: list[str]
+def test_an_excluded_host_is_never_chosen(monkeypatch: pytest.MonkeyPatch, room: list[str]) -> None:
+    slots(monkeypatch, {"node-a": (0, 4), "node-b": (3, 4)})
+    monkeypatch.setattr(omnigent_agent, "host_load", lambda og, host: 0.0 if host == "h-a" else 9.0)
+    picked, why = omnigent_agent.pick_gate_host(Og(), [], ["node-a"])
+    assert picked == "node-b"
+    assert "node-a" not in room  # not even asked about
+    assert why == ["node-a: excluded (--exclude)"]
+
+
+@pytest.mark.parametrize(
+    ("fields", "said"),
+    [
+        ({"placement": "manual"}, "placement: manual"),
+        ({"capabilities": ["orchestration"]}, "the orchestration host"),
+        ({"capabilities": ["os:macos"]}, "lacks env:loop-work"),
+    ],
+)
+def test_a_manual_an_orchestration_or_a_host_lacking_the_needs_is_never_chosen(
+    monkeypatch: pytest.MonkeyPatch, room: list[str], fields: dict, said: str
 ) -> None:
     slots(monkeypatch, {"node-a": (0, 4), "node-b": (3, 4)})
     monkeypatch.setattr(omnigent_agent, "host_load", lambda og, host: 0.0 if host == "h-a" else 9.0)
-    picked, why = omnigent_agent.pick_gate_host(Og(), ["node-a", "node-b"], ["node-a"])
-    assert picked == "node-b"
-    assert "node-a" not in room  # not even asked about
-    assert why == ["node-a: kept for other work by the policy"]
+    og = Og(**{"node-a": fields, "node-b": {"capabilities": ["env:loop-work"]}})
+    picked, why = omnigent_agent.pick_gate_host(og, ["env:loop-work"])
+    assert picked == "node-b" and "node-a" not in room
+    assert len(why) == 1 and why[0].startswith(f"node-a: {said}")
 
 
 def test_a_host_without_room_or_offline_is_skipped(
@@ -103,8 +127,10 @@ def test_a_host_without_room_or_offline_is_skipped(
         "host_capacity",
         lambda og, host, name, cpu=True: (name != "node-a", "load 9"),
     )
-    assert omnigent_agent.pick_gate_host(Og(), ["node-a", "node-b"])[0] == "node-b"
-    assert omnigent_agent.pick_gate_host(Og({"node-b": "offline"}), ["node-b"])[0] is None
+    assert omnigent_agent.pick_gate_host(Og(), [])[0] == "node-b"
+    assert (
+        omnigent_agent.pick_gate_host(Og({"node-a": "offline", "node-b": "offline"}), [])[0] is None
+    )
 
 
 def test_the_chooser_is_the_one_start_uses_not_a_second_copy() -> None:
@@ -120,7 +146,7 @@ def test_the_chooser_is_the_one_start_uses_not_a_second_copy() -> None:
 
     assert "host_capacity" in calls(omnigent_agent.pick_gate_host)
     assert "host_capacity" in calls(omnigent_agent.start)
-    assert "placement_hosts" in inspect.getsource(omnigent_agent.command)
+    assert "host_unfit" in calls(omnigent_agent.pick_gate_host)  # the rule a start's placement uses
     source = inspect.getsource(omnigent_agent.pick_gate_host)
     assert not {"MIN_AVAILABLE_MB", "MAX_LOAD_PER_CORE", "host_row", "HOST_LIMITS"} & set(
         source.replace("(", " ").replace(")", " ").split()

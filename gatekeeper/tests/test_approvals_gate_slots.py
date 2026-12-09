@@ -625,11 +625,13 @@ def test_heavy_plan_with_a_command_is_refused_and_runs_nothing(
 
 
 def write_host_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str) -> Path:
-    cfg_home = tmp_path / "xdg-config"
-    path = cfg_home / "engineering-loop" / "host"
+    """This host's ~/.agents/loop.local.yml (approvals.machine_file()) whose `host:` map holds `body`'s keys."""
+    path = tmp_path / "home" / ".agents" / "loop.local.yml"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(body, encoding="utf-8")
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(cfg_home))
+    path.write_text(
+        "host:\n" + "".join(f"  {line}\n" for line in body.splitlines()), encoding="utf-8"
+    )
+    monkeypatch.setattr(approvals, "machine_file", lambda: path)
     return path
 
 
@@ -652,7 +654,7 @@ def test_take_slot_waits_while_1m_load_exceeds_ceiling_and_says_so(
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.setenv("GATE_SLOTS", "1")
     monkeypatch.delenv(approvals.SLOT_HELD, raising=False)
-    write_host_config(tmp_path, monkeypatch, "max_load_1m = 4.0\nload_wait_seconds = 5.0\n")
+    write_host_config(tmp_path, monkeypatch, "max_load: 4.0\nload_wait_seconds: 5.0\n")
     monkeypatch.setattr(approvals, "SLOT_POLL_SECONDS", 0.02)
     monkeypatch.setattr(approvals, "SLOT_SAY_SECONDS", 0.05)
 
@@ -687,7 +689,7 @@ def test_take_slot_load_timeout_frees_slot_and_exits_with_project_machine_exit(
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.setenv("GATE_SLOTS", "1")
     monkeypatch.delenv(approvals.SLOT_HELD, raising=False)
-    write_host_config(tmp_path, monkeypatch, "max_load_1m = 4.0\nload_wait_seconds = 0.08\n")
+    write_host_config(tmp_path, monkeypatch, "max_load: 4.0\nload_wait_seconds: 0.08\n")
     monkeypatch.setattr(approvals, "SLOT_POLL_SECONDS", 0.02)
     monkeypatch.setattr(approvals, "SLOT_SAY_SECONDS", 0.04)
     monkeypatch.setattr(approvals, "host_load", lambda: {"load_1m": 12.0, "swap_used_mb": 0})
@@ -712,7 +714,7 @@ def test_second_job_waits_on_low_memory_or_high_swap_while_single_job_starts(
     write_host_config(
         tmp_path,
         monkeypatch,
-        "min_available_mb = 4096\nmax_swap_used_mb = 1024\nload_wait_seconds = 5.0\n",
+        "min_available_mb: 4096\nmax_swap_used_mb: 1024\nload_wait_seconds: 5.0\n",
     )
     monkeypatch.setattr(approvals, "SLOT_POLL_SECONDS", 0.02)
     monkeypatch.setattr(approvals, "SLOT_SAY_SECONDS", 0.05)
@@ -784,7 +786,7 @@ def test_second_job_waits_on_low_memory_or_high_swap_while_single_job_starts(
     write_host_config(
         tmp_path,
         monkeypatch,
-        "min_available_mb = 4096\nload_wait_seconds = 0.08\n",
+        "min_available_mb: 4096\nload_wait_seconds: 0.08\n",
     )
     first = hold(1, 5.0)
     try:

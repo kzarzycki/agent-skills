@@ -196,7 +196,14 @@ skill's policy.md has every key):
 - `adapters: {tracker, forge, evidence}`: the adapter for each port.
 
 The loop's operational config (backend, harnesses, cloud workers, placement) is not policy: it is
-`.agents/loop.yml`, which omnigent-agents' `loop_config.py` resolves.
+the symmetrical `loop.yml` and `loop.local.yml` pair (`~/.agents/` for the setup and this machine,
+`<repo>/.agents/` for the repo and this checkout), which omnigent-agents' `loop_config.py` resolves
+layer first. Where a step may run is no file's list of hosts: a repo declares what a step needs
+(`land.needs`), and the loop matches it against each host's generic `capabilities` from Omnigent's
+`GET /v1/hosts` (skipping a host with `placement: manual` or the `orchestration` capability unless it
+is named), or, without Omnigent, against the `host:` block of `~/.agents/loop.local.yml` (#4040). The
+chief of staff's own supervision values are `cos.yml` in its home folder; it keeps no host table and no
+model tiers.
 
 Only the gatekeeper reads the policy, and only the team's file, so a local answer and CI's
 agree. Agents read prose instructions, where a person's `CLAUDE.local.md` overrides the

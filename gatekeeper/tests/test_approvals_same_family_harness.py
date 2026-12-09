@@ -113,10 +113,9 @@ def test_refuses_without_a_harnesses_record_and_ignores_the_old_routes_line(
 def test_the_host_configs_verifier_routes_is_not_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    cfg = tmp_path / "xdg" / "engineering-loop" / "host"
-    cfg.parent.mkdir(parents=True)
-    cfg.write_text("verifier_routes = claude\nverifier_routes_off = codex, gemini\n")
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    cfg = approvals.machine_file()  # the harness's own ~/.agents/loop.local.yml
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text("verifier_routes: claude\nverifier_routes_off: [codex, gemini]\n")
     # the record alone decides: codex available holds the pass whatever the host config said
     found = with_setting(
         WHEN, SAME, "low", monkeypatch, CLAUDE_AUTHOR, "codex=available; claude=selected"

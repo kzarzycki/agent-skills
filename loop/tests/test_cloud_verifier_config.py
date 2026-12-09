@@ -135,10 +135,10 @@ def test_seed_puts_the_setups_secret_free_export_in_the_environment(
     home, monkeypatch, tmp_path
 ) -> None:
     token = "ghp_" + "z" * 36
-    setup(
-        home, f"agents:\n  verifier: {{model: m-v, session: {token}}}\nhost: {{name: this-host}}\n"
+    setup(home, f"agents:\n  verifier: {{model: m-v, session: {token}}}\n")
+    (home / ".agents" / "loop.local.yml").write_text(
+        "agents:\n  model: m-this-machine\nhost: {name: this-host}\n"
     )
-    (home / ".agents" / "loop.local.yml").write_text("agents:\n  model: m-this-machine\n")
     monkeypatch.chdir(tmp_path)
     text = cv.snapshot_text()
     assert text.startswith(cv.SNAPSHOT_HEAD) and "m-v" in text
