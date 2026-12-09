@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.27 - 2026-12-09
+
+- `cloud_verifier.py thread` checks out the PR in the Codex Cloud thread's VM with a detached clone that short execs wait on, up to 15 minutes. Before, one exec ran the clone and the VM killed it after about 10 s with exit 124 and no output, so the pass failed at setup; the empty folder it left made every retry on that thread skip the clone. A folder whose `HEAD` doesn't resolve is now cloned again (#3962).
+
 ## 0.37.26 - 2026-12-08
 
 - No changes in this package; bumped in lockstep.
