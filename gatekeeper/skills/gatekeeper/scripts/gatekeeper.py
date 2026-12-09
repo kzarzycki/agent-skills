@@ -13937,6 +13937,10 @@ def queue_squashed(commit: str, parent: str) -> QueuePull | str:
     try:
         git("fetch", "-q", "--no-tags", forge(), f"refs/pull/{number[1]}/head")
         head = git("rev-parse", "FETCH_HEAD").strip()  # alone: FETCH_HEAD names the one ref fetched
+        if (
+            head == commit
+        ):  # a PR's own head is the change under test, not a squash of it that landed
+            return f"{commit[:12]} is PR {name}'s own head, not a squash of it onto {parent[:12]}"
         point = git("merge-base", parent, head).strip()
         merged = git("merge-tree", "--write-tree", parent, head).split()[0]  # exit 1 on a conflict
         tree = git("rev-parse", f"{commit}^{{tree}}").strip()

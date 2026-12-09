@@ -97,7 +97,8 @@ def select(
     checks = unkeyed()
     say(f"{len(checks)} unkeyed checks (select.unkeyed){': ' if checks else ''}{'; '.join(checks)}")
     g = gatekeeper()
-    pulls = g.queue_pulls(base)
+    # a PR head is never a merge-queue batch: its own `(#<n>)` subject must not read as a squash commit (#4064)
+    pulls = "a PR head is one change, not a batch" if pr_head else g.queue_pulls(base)
     if isinstance(pulls, str):
         say(f"fallback to the batch's affected tests: the commits don't split into PRs ({pulls})")
         picked = a.targets(a.changed(base), base)

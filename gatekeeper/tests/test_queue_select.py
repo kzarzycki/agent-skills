@@ -202,6 +202,21 @@ def test_a_squash_queue_on_a_moved_base_still_reads_a_record_the_squash_matches(
     assert "nothing to run: every PR has a record" in done.stderr and done.stdout == ""
 
 
+def test_a_prs_own_head_is_never_read_as_its_squash(batch) -> None:
+    """A commit that IS the head `refs/pull/<n>/head` names (a PR head checked out, not a squash of it) reads no record."""
+    batch["loop"](AFFECTED)
+    batch["build"](1, recorded=(1,))
+    repo = batch["repo"]
+    git(repo, "commit", "-q", "--amend", "-m", "pr 1 (#1)")
+    git(repo, "push", "-q", "-f", "origin", "pr1:refs/pull/1/head")
+    git(repo, "checkout", "-q", "pr1")
+    git(repo, "commit", "-q", "--amend", "--no-edit", "-m", "pr 1 (#1)")
+    git(repo, "push", "-q", "-f", "origin", "pr1:refs/pull/1/head")
+    done = batch["run"]("queue-select", "main")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "record found" not in done.stderr and "is PR #1's own head" in done.stderr, done.stderr
+
+
 @pytest.mark.parametrize("how", ["head-moved", "conflict", "other-content", "rebase"])
 def test_a_squash_queue_entry_its_prs_head_does_not_make_reads_no_record(batch, how: str) -> None:
     """A record is read only for the change the queue landed: a head pushed since, a squash over a conflict, a squash
