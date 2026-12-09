@@ -1707,6 +1707,46 @@ def thread_verify(
         event.finish()
 
 
+def ship_proofs(rpc: Rpc, thread: str, env: str, brief: str, checkout: str) -> None:
+    """Write each proof log the brief names into the VM's checkout at the same path, since `tmp/loop/` is ignored
+    by git and a fresh clone lacks the worker's logs (#3954). Only a relative path with no `..`, to a file inside this
+    checkout, is sent, so a brief can't carry a file from outside the worktree, and it is never written through a symlink in the
+    VM's checkout, since a later pass reuses that checkout. The log goes base64, in chunks under the kernel's
+    per-argument limit and in frames under 64 KiB, as the thread API has no upload. A failed write is Unusable,
+    since a head gets one Codex pass and one that can't read its proof is wasted."""
+    here = Path.cwd().resolve()
+    for name in re.findall(r"^- Proof log: (\S+)", brief, re.MULTILINE):
+        path = Path(name)
+        if (
+            path.is_absolute()
+            or ".." in path.parts
+            or not path.is_file()
+            or not path.resolve().is_relative_to(here)
+        ):
+            continue
+        data = base64.b64encode(path.read_bytes()).decode()
+        dest = shlex.quote(f"{checkout}/{path.as_posix()}")
+        # A later pass reuses the VM's checkout, so no part of the path in it may be a symlink: none is written through.
+        parts = " ".join(
+            shlex.quote(f"{checkout}/{Path(*path.parts[: k + 1]).as_posix()}")
+            for k in range(len(path.parts))
+        )
+        inside = (
+            f'for p in {parts}; do [ ! -L "$p" ] || {{ echo "$p is a symlink" >&2; exit 3; }}; done'
+            f' && mkdir -p "$(dirname {dest})"'
+        )
+        steps = [f"{inside} && : > {dest}"] + [
+            f"printf %s {data[at : at + 49152]} | base64 -d >> {dest}"
+            for at in range(0, len(data), 49152)
+        ]
+        for step in steps:
+            code, said = thread_exec(rpc, thread, env, step)
+            if code:
+                raise Unusable(
+                    f"could not write the proof log {name} in the thread's VM: {said[-200:]}"
+                )
+
+
 def thread_review(
     pr: int,
     brief_file: Path,
@@ -1747,6 +1787,7 @@ def thread_review(
         code, said = thread_exec(rpc, thread, env, f"rm -f {stale} {stale}.question")
         if code:
             raise Unusable(f"could not clear the earlier report in the thread's VM: {said[-200:]}")
+    ship_proofs(rpc, thread, env, brief, checkout)
     final = thread_turn(
         rpc,
         thread,
