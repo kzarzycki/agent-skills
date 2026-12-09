@@ -61,6 +61,9 @@ def test_a_malformed_config_fails_closed_naming_the_problem(
     assert verify(brief) == 2
     # a flag alone still reads the config, for the effort
     assert verify(brief, "--model", "m-flag") == 2
+    # and flags that name everything still have the config read: a malformed one is never passed over
+    assert verify(brief, "--model", "m-flag", "--effort", "low") == 2
+    assert verify(brief, "--model", "m-flag", "--harness", "claude") == 2
     assert "cmd" not in seen
     assert "loop config:" in capsys.readouterr().err
 

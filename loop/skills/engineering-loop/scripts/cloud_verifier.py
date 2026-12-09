@@ -1997,15 +1997,15 @@ def configured(args: argparse.Namespace) -> None:
     if args.command == "verify":
         materialize_snapshot()
     harness = HARNESS.get(getattr(args, "harness", None) or "codex", "codex")
-    if args.model and (args.effort or harness != "codex"):
-        return
     config_module = loop_config()
     here = os.getcwd()
     root = run("git", "rev-parse", "--show-toplevel", check=False).stdout.strip() or None
-    try:
+    try:  # read even when the flags name everything: a malformed config fails closed whatever the flags
         config = config_module.load_config(root)
     except config_module.ConfigError as e:
         raise Refused(f"loop config: {e}") from None
+    if args.model and (args.effort or harness != "codex"):
+        return
     got = config_module.resolve(config, "verifier", lambda: {"risk": pr_risk(args.pr)})
     model, effort, source = config_module.for_harness(got, harness)
     filled = (not args.model and model) or (harness != "claude" and not args.effort and effort)

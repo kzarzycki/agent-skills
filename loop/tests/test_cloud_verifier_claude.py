@@ -105,7 +105,17 @@ def test_a_claude_pass_that_exits_1_fails_and_posts_nothing(claude, capsys) -> N
 def test_claude_with_an_effort_exits_2_before_any_checkout(claude, monkeypatch, capsys) -> None:
     work, _, brief, posted, _, _, call = claude
     calls: list[tuple] = []
-    monkeypatch.setattr(cv, "run", lambda *cmd, **kw: calls.append(cmd))
+    real = cv.run
+
+    def run(*cmd: str, **kw: object):
+        if cmd[1:3] == (
+            "rev-parse",
+            "--show-toplevel",
+        ):  # where the loop config is read, before the refusal
+            return real(*cmd, **kw)
+        calls.append(cmd)
+
+    monkeypatch.setattr(cv, "run", run)
     argv = [
         "verify",
         "--model",
