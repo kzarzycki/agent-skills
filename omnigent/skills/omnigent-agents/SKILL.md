@@ -180,15 +180,10 @@ own settings, and Omnigent's bridge merges a caller's `--settings` into its own 
 it as the session's `reasoning_effort` and turns it into the harness's own setting at launch, and the
 brief's `AGENT_SIGNATURE` names the level the server recorded. A harness drops an effort it can't
 apply, with no error, so `start` refuses one rather than sign an effort the child doesn't run: any
-effort for a harness other than claude-native and codex-native (antigravity), and a
-Claude level (claude-native) outside `low` to `max`, and a Codex level the chosen model's row in the host's model
+effort for a harness other than claude-native, claude-cloud and codex-native (antigravity), and a
+Claude level (claude-native or claude-cloud) outside `low` to `max`, and a Codex level the chosen model's row in the host's model
 list doesn't name (Codex launches that one as another level). A Codex model whose row names no
 levels passes unchecked.
-
-A `claude-cloud` start (harness `acp:claude-cloud`) takes no model and no effort: the server has none for the acp bridge
-and answers `HTTP 501: no configured model for harness 'acp'` (#4061). `--model` or `--effort` on it fails before any session
-exists, naming the flag; a model or effort that only the loop config names is left out with a stderr note, and the
-cloud session runs Claude Code's own default (its signature reads `cc/?/?`). Leave both out of a `claude-cloud` start and of its `sys_session_create`.
 
 **MCP registry services.** `--mcp-registry-service NAME` (repeatable) and comma-separated
 `OMNIGENT_MCP_REGISTRY_SERVICES` attach registered MCP gateway services to a started session

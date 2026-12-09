@@ -7064,29 +7064,6 @@ def start(
         got["model"] = (model, "flag") if model else (own_model, own_source)
         got["effort"] = (effort, "flag") if effort else (own_effort, own_source)
     (chosen, source), (picked, effort_source) = got["model"], got["effort"]
-    if harness == CLOUD_HARNESS:
-        # The server has no model for the acp bridge (HTTP 501 "no configured model for harness 'acp'", #4061):
-        # the cloud session runs Claude Code's own default. A flag is the caller's ask, so it fails here; a
-        # configured default is not, so it is dropped rather than failing every cloud start.
-        for flag, value, where, key in (
-            ("--model", model, source, "model"),
-            ("--effort", effort, effort_source, "effort"),
-        ):
-            if value:
-                raise Fail(
-                    f"{flag} {value}: {agent} runs {harness}, which takes no {key}"
-                    f" (the server answers HTTP 501); omit {flag} and the cloud session runs its default"
-                )
-        for key, (value, where) in (("model", got["model"]), ("effort", got["effort"])):
-            if value:
-                print(
-                    f"{where} {key} {value} is not sent to {agent} ({harness} takes no {key});"
-                    " the cloud session runs its default",
-                    file=sys.stderr,
-                )
-        chosen = picked = None
-        got["model"], got["effort"] = (None, "the cloud default"), (None, "the cloud default")
-        (chosen, source), (picked, effort_source) = got["model"], got["effort"]
     print(
         f"model: {chosen or 'the harness default'} (from {source}), effort:"
         f" {picked or 'the harness default'} (from {effort_source})",

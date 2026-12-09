@@ -2888,36 +2888,16 @@ def test_two_loose_project_matches_fail_rather_than_pick_by_order(
         object.__new__(omnigent_agent.Omnigent).project("voice_note")
 
 
-def test_start_drops_a_configured_claude_cloud_model_and_effort(
+def test_start_passes_a_claude_cloud_model_unchecked(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The acp bridge has no model (HTTP 501, #4061): configured defaults are not sent, with a note."""
-    setup_agents("model: sonnet\neffort: high\n")
+    """An acp harness has no host model list, so the configured model goes on unchecked."""
+    setup_agents("model: sonnet\n")
     og = FakeOmnigent()
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
     omnigent_agent.start(og, "claude-cloud", "t", "do X", tmp_path / "r.md", None, 0, pr=7)
-    err = capsys.readouterr().err
-    assert "setup model sonnet is not sent to claude-cloud" in err
-    assert "setup effort high is not sent to claude-cloud" in err
-    assert list(og.overrides.values()) == [None]
-    assert list(og.efforts.values()) == [None]
-
-
-@pytest.mark.parametrize(("flag", "value"), [("model", "sonnet"), ("effort", "high")])
-def test_start_refuses_a_claude_cloud_model_or_effort_flag(
-    tmp_path: Path, flag: str, value: str
-) -> None:
-    """`start claude-cloud --model sonnet` / `--effort` fails before any session or HTTP 501 (#4061)."""
-    og = FakeOmnigent()
-    og.harnesses = {"claude-cloud": "acp:claude-cloud"}
-    with pytest.raises(
-        omnigent_agent.Fail,
-        match=rf"--{flag} {value}: claude-cloud runs acp:claude-cloud.*omit --{flag}",
-    ):
-        omnigent_agent.start(
-            og, "claude-cloud", "t", "do X", tmp_path / "r.md", None, 0, pr=7, **{flag: value}
-        )
-    assert not og.sessions
+    assert "setup model: the host has no model list for claude-cloud" in capsys.readouterr().err
+    assert list(og.overrides.values()) == ["sonnet"]
 
 
 @pytest.mark.parametrize(
@@ -13334,7 +13314,7 @@ class FarVerifierHost(FarFiles, FakeOmnigent):
         super().land(sid, text)
 
 
-PR7_HEAD = "0123456789abcdef0123456789abcdef01234567"  # pragma: allowlist secret
+PR7_HEAD = "0123456789abcdef0123456789abcdef01234567"
 
 
 def far_verifier(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hosts: str) -> FarVerifierHost:
