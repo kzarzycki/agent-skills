@@ -7104,7 +7104,7 @@ def start(
             raise Fail(
                 f"workspace {place} is in use on host {on} by live session {named}: give each"
                 " child its own worktree, the project's layout (under the engineering loop,"
-                " loop.md § Worktree)"
+                " .agents/loop.md § Worktree)"
             )
     reasons: list[str] = []
     survivors: list[str] = []
@@ -17328,7 +17328,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         "env",
         nargs="?",
         help="the claude.ai environment id to pin; default: the one the loop config's cloud.env"
-        " names (env <name>), else the main checkout's pin, else the repository's (never Default), on this host's claude login",
+        " names, else the main checkout's pin, else the repository's (never Default), on this host's claude login",
     )
     p.add_argument("path", type=Path)
     p.add_argument(

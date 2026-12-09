@@ -367,7 +367,7 @@ def removing(kind: Choice, **gone_names: tuple[str, int, str]) -> Choice:
 
 
 class Number:
-    """A setting that is a whole or a decimal number, such as .gatekeeper.yml's `gate_cost.cores`."""
+    """A setting that is a whole or a decimal number, such as .gatekeeper.yml's `checks.cost.cores`."""
 
 
 class Either(tuple):
@@ -392,7 +392,7 @@ class Rows(Table):
         self.unique = unique
 
 
-# where a gate step may run (.gatekeeper.yml's `gate_steps`): any machine, or only a host, never a cloud session (CLOUD)
+# where a gate step may run (.gatekeeper.yml's `checks.steps`): any machine, or only a host, never a cloud session (CLOUD)
 STEP_PLACES = ("any", "host", "linux")
 # .gatekeeper.yml's settings (SKILL.md § Settings), one section each: each key's type, or a tuple of the values it allows.
 # A list holds strings; `bot.<login>` is a section per bot.
@@ -9839,8 +9839,8 @@ def local_queue(
 
 
 def tests_record_words(point: str, head: str | None = None) -> list[str] | None:
-    """The words `gate-record <head> -- <words>` takes for the record of a run of a PR's tests: .gatekeeper.yml's `Affected
-    tests:` command narrowed against `point` (narrowed_gate under narrowed_to: the PR's merge base with its base
+    """The words `gate-record <head> -- <words>` takes for the record of a run of a PR's tests: .gatekeeper.yml's
+    `checks.affected` command narrowed against `point` (narrowed_gate under narrowed_to: the PR's merge base with its base
     branch, the base `affected-tests --record` selects against and keys its record by), its last word `(narrowed)`;
     None where no narrowed run exists (no `checks.affected`, or a `checks.steps` with two or more steps without
     `on_demand`: unnarrowed_steps). The one builder of that
@@ -12341,7 +12341,7 @@ DESCRIBED = 140
 
 
 def gate(passed: list[str] | tuple[str, ...] = ()) -> tuple[str, list[str], dict[str, str]]:
-    """.gatekeeper.yml's `gate` under `loop` (default LOCAL_CI): the command as written, its words, and the variables it sets
+    """.gatekeeper.yml's `checks.gate` (default LOCAL_CI): the command as written, its words, and the variables it sets
     in front of them (`GATE_UI_TESTS=0 mise run check:all`). The command alone is the gate: it runs with every name
     `local_ci_env` lists cleared but those it sets, so no host's ambient env changes what it ran. With `passed`, a
     head proof's names (head_proof), each one this process's environment sets is set to that value, over the
@@ -12964,10 +12964,9 @@ def affected_tests(given: str | None = None, record: bool = False, text: str | N
     command (it selects and runs the tests a change affects against the base it reads from the variable
     `checks.gate_base` names, else `GATE_BASE`). The base is `<rev>`, else the merge base (selection_base). Where it
     can't tell exactly, it runs the narrowest set it can still name (#2217): a `<rev>` git can't resolve (all zeros, a
-    new branch) selects against the merge base instead, and a .gatekeeper.yml without the line runs .gatekeeper.yml's `select`
+    new branch) selects against the merge base instead, and a .gatekeeper.yml without `checks.affected` runs its `select`
     cut (non_product_run, whose checks stop at `timeouts.run` together, #2346), then, for a change that cut can't settle, the project's full check, `mise run check`. Zero
-    runs only for a change `select` finds only non-product paths in, saying `0 selected: non-product`. The opt-out
-    `Gate: full` (narrowing), the project's own choice, runs `mise run check` too, with the variable unset. Either
+    runs only for a change `select` finds only non-product paths in, saying `0 selected: non-product`. Either
     runs under the host gate slot (heavy_slot, run_heavy), as a `local-ci` step does. Its exit passes through: a
     selector that selects nothing exits 0 itself. A run still going at the policy's `timeouts.run` (60 minutes by
     default) is stopped, with its process group, and exits TIMED_OUT (124) with one line naming the budget and the
@@ -12979,7 +12978,7 @@ def affected_tests(given: str | None = None, record: bool = False, text: str | N
     --record` runs one (run_local_ci: a clean checkout, a pass recorded by tree and command, pushed as its
     `loop-gate/<tree>-<key>` branch, publish), so its record is the one record kind, read by `gate-record <head> --
     <command>` and by the merge queue's floor (engineering-loop SKILL.md, R6), and a pass already recorded on the tree
-    is reused, not run again (R1). A run with no `checks.affected`, one that fails, the opt-out's full check and a
+    is reused, not run again (R1). A run with no `checks.affected`, one that fails, the full check and a
     gate whose `checks.steps` hold two or more steps without `on_demand` (unnarrowed_steps: the narrowed gate never
     runs) record nothing: the last says so. A `checks.steps` with one such step records the narrowed run in its place.
     Off by default, as `local-ci` records only with `--record`: a record is a pushed branch, and only
@@ -16764,7 +16763,7 @@ CLOUD_RUN_FAILED = (
 
 
 def placed_gate(argv: list[str]) -> int | None:
-    """`local-ci --place`: where the gate goes among .gatekeeper.yml's `Placement: hosts:`, asked of the omnigent-agents
+    """`local-ci --place`: where the gate goes among the loop config's `placement.hosts` (.agents/loop.yml), asked of the omnigent-agents
     skill's `omnigent_agent.py gate-host` (the chooser `start` uses: `host_capacity`, with the slot state of each
     host), run as a command since skills install separately and neither may import the other. The policy's
     `loop.gate_exclude_hosts` are never chosen. Another host's pick runs this command there (`gate-run`, with no
@@ -17260,7 +17259,7 @@ def main(argv: list[str]) -> int:
     recording.add_argument("--rerun", action="store_true")
     # --no-push: with --rerun, keep the record as a local branch and name it (KEPT), for a CI job without a write token
     recording.add_argument("--no-push", action="store_true")
-    # --place: run the gate on the Placement host with a free slot and the lowest load (placed_gate)
+    # --place: run the gate on the `placement.hosts` host with a free slot and the lowest load (placed_gate)
     recording.add_argument("--place", action="store_true")
     recording.add_argument("--head", metavar="SHA")
     # --base: in narrowed mode, the commit `--record` selects against (land's cloud gate passes its batch's base tip)
