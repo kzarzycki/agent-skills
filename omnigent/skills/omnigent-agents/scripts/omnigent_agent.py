@@ -1210,7 +1210,7 @@ def verifier_candidates(resolved: dict[str, tuple[Any, str]]) -> list[dict[str, 
     """The loop config's verifier candidates in order, each `{harness, model, effort, source}`: `agents.verifier`'s
     harness with its model and effort, then each `fallback` entry with its own, so a model only ever runs on the
     harness its entry names. With no harness set, DEFAULT_VERIFIER_HARNESSES in order, the first taking any model and
-    effort the config sets and the others their harness's own. A repeated harness and model is tried once."""
+    effort the config sets and the others their harness's own."""
     harness, source = resolved["harness"]
     model, effort = resolved["model"][0], resolved["effort"][0]
     found: list[dict[str, Any]] = []
@@ -1237,11 +1237,7 @@ def verifier_candidates(resolved: dict[str, tuple[Any, str]]) -> list[dict[str, 
                     "source": resolved["model"][1] if first and model else "default",
                 }
             )
-    unique: list[dict[str, Any]] = []
-    for c in found:
-        if not any((u["harness"], u["model"]) == (c["harness"], c["model"]) for u in unique):
-            unique.append(c)
-    return unique
+    return found
 
 
 def candidate_name(candidate: dict[str, Any]) -> str:
@@ -1329,16 +1325,15 @@ def select_verifier_harness(
 
 def harness_record(states: list[tuple[dict[str, Any], str, str]], model: str | None = None) -> str:
     """The `Harnesses: ...` line recording each candidate's state at verifier start, the selected one named with
-    `model` (what the start runs, where it differs from its entry's) so the gate reads its model family."""
-    entries = []
-    seen: set[str] = set()
+    `model` (what the start runs, where it differs from its entry's) so the gate reads its model family. A candidate
+    named twice (a repeated entry, or the selected one's run model naming another) is recorded once, as selected where
+    either is, since the gate refuses a duplicate."""
+    entries: dict[str, str] = {}
     for c, state, reason in states:
         name = candidate_name({**c, "model": model or c["model"]} if state == "selected" else c)
-        if name in seen:
-            continue
-        seen.add(name)
-        entries.append(f"{name}={state} ({reason})" if reason else f"{name}={state}")
-    return "Harnesses: " + "; ".join(entries)
+        if name not in entries or state == "selected":
+            entries[name] = f"{name}={state} ({reason})" if reason else f"{name}={state}"
+    return "Harnesses: " + "; ".join(entries.values())
 
 
 LEAD_REVIVE = (

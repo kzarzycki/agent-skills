@@ -378,3 +378,25 @@ def test_a_far_sessions_record_is_brought_home_with_its_report(
     home = Path(capsys.readouterr().out.strip().splitlines()[-1])
     assert omnigent_agent.harnesses_of(home).read_text() == fresh
     assert fresh.strip() in approvals.parse_report(home)[3]
+
+
+def test_the_last_candidate_of_the_authors_own_family_starts_marked_same_family(
+    og, role_file
+) -> None:
+    """Codex verifying a Codex-written PR needs --same-family; a start that picks it from the candidates marks it so."""
+    loop_yml(f"agents:\n  verifier:\n    harness: codex\n    model: {CODEX_M}\n    effort: high\n")
+    assert start(og, role_file, "v1", "--author", "codex") == 0
+    assert made(og) == [("codex", CODEX_M, "high")]
+
+
+def test_the_record_names_each_candidate_once_as_selected_where_either_is() -> None:
+    agy = {"harness": "agy", "model": None, "effort": None, "source": "setup"}
+    pinned = {"harness": "agy", "model": AGY_M, "effort": None, "source": "setup fallback"}
+    states = [
+        (pinned, "unavailable", "login"),
+        (agy, "selected", ""),
+        (pinned, "unavailable", "login"),
+    ]
+    assert omnigent_agent.harness_record(states, AGY_M) == f"Harnesses: agy/{AGY_M}=selected"
+    states = [(agy, "selected", ""), ({**agy, "harness": "codex"}, "available", "")]
+    assert omnigent_agent.harness_record(states) == "Harnesses: agy=selected; codex=available"
