@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.41 - 2026-12-09
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.40 - 2026-12-09
 
 - github-tracker: `_installed.py` resolves a sibling skill from the script's own tree, and the home plugin cache only when that tree holds none, with no environment variable (#4021)

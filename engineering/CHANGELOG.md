@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.41 - 2026-12-09
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.40 - 2026-12-09
 
 - engineering: the deprecated forwarders (orchestrating-agents' `omnigent_agent.py`, `claude_cloud.py`, `claude_environments.py`, chief-of-staff's `cos_page.py` and `memory.py`, omnigent-telemetry's `omnigent_telemetry.py`) import the shared `_installed.py` beside them instead of an inline resolver, and the forwarder's own checkout case (#2670) is gone, since the same-tree search finds a checkout's sibling (#4021)

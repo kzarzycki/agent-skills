@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.41 - 2026-12-09
+
+- One resolver for the loop's operational config, `loop_config.py` (`show`, `check`, `export`): the setup's `~/.agents/loop.yml`, this machine's `~/.agents/loop.local.yml`, the repo's `.agents/loop.yml` and the checkout's `.agents/loop.local.yml`, then flags, resolved layer first, strictly validated (unknown keys with the nearest one, repo policy keys refused, YAML 1.2 booleans). It replaces `agents.yml` and its hand-rolled parser: the uniform `agents:` block names each role's `harness` (`claude`, `claude-cloud`, `codex`, `agy`; `start auto` starts it), `model`, `effort`, `autocompact`, `tools`, `session` and `fallback: [{harness, model, effort}]`. Cloud environments come from `cloud.envs.<owner/repo>` / `cloud.env` (else loop.md's line), never from a `.claude/settings.local.json` pin read back; `start` and `run` take `--harness`, `--env` (alias of `--cloud-env`) and `--setup`, and `claude-cloud-run` takes `--model`/`--effort`/`--env`/`--setup` and refuses to run with no model (#3757); `export` keeps long model ids and drops prefixed or untagged tokens; `claude-cloud-env` puts the setup's export in the environment; `supervise` restarts on a valid edit of the setup's two files (#4037, #3039).
+
 ## 0.37.40 - 2026-12-09
 
 - omnigent-agents: `omnigent_agent.py` loads the shared `_installed.py` from its own folder instead of its inline resolver and its own-script exception; `supervise --install` still refuses to run a service from a checkout of the pack, naming Claude Code's installed copy when there is one (#2761, #4021)

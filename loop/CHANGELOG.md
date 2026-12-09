@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.41 - 2026-12-09
+
+- `cloud_verifier.py` reads `agents.verifier` through omnigent-agents' `loop_config.py` (the fallback entry on the pass's harness, `by_risk` by the PR's rating) and fails closed: a malformed config, or a VM pass with no model resolved, exits 2 before any CLI runs instead of falling back to the CLI's default. `seed` stores the setup's secret-free `loop_config.py export` in the environment, which the VM writes to `~/.agents/loop.yml`; `seed` and `env-sync` take the environment from `cloud.env` / `cloud.envs.<owner/repo>`, never from a pin (#4037).
+
 ## 0.37.40 - 2026-12-09
 
 - engineering-loop: `_installed.py` resolves a sibling skill from the tree the script runs from (an APM install, a Claude Code plugin cache entry with the other plugins of its marketplace, or a git checkout of the pack, whose siblings share its commit), and Claude Code's cache under the home directory only when that tree holds none; the environment variable that let a checkout count (#2485) and the `GITHUB_WORKSPACE` case are gone, and a refusal names the skill to install with no checkout note. `one_shot.py` and one-shot-verifier.md describe the new rule (#4021)
