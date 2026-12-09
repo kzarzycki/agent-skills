@@ -4,6 +4,9 @@ The one client for `/v1/environment_providers`: `omnigent_agent.py` resolves and
 makes one with `claude-cloud-env` (`cloud-env`), and engineering-loop's `cloud_verifier.py seed` stores its login with it. Not a command;
 it is loaded by path, so a project's copy and an installed one never mix.
 
+Every environment it makes or updates with the VM's default hosts also allows `MISE_HOSTS`, so `mise install` works in
+the VM without a project listing them (#4013); an environment with `network.access: none` gets only the hosts it lists.
+
 The token is read from the macOS keychain (`Claude Code-credentials`), else `~/.claude/.credentials.json`, and goes
 only into a request's `Authorization` header: never into an argument list, a log or a message. An error names the
 HTTP status and the server's own message with every secret this module was told about (`secret`) masked, since a
@@ -224,7 +227,18 @@ SETUP_SCRIPTS = (".claude/claude-cloud-setup.sh", ".claude/cloud-setup.sh")
 ACCESS = (
     "default",
     "none",
-)  # network.access: the VM's default hosts allowed, or only the listed ones
+)  # network.access: the VM's default hosts (and MISE_HOSTS) allowed, or only the listed ones
+# The hosts mise needs that the VM's default hosts refuse (#4013, measured from a fresh VM): its installer, its version
+# lists for aqua: and github: tools and for java, and sigstore's TUF root for aqua's checks. Without them `mise install`
+# exits 1 on actionlint, zizmor, ghalint and java. api.github.com is no substitute: the session's GitHub proxy answers 403
+# for every repository outside the session, so a version list has to come from mise-versions.jdx.dev.
+MISE_HOSTS = (
+    "mise.run",
+    "mise.jdx.dev",
+    "mise-versions.jdx.dev",
+    "mise-java.jdx.dev",
+    "tuf-repo-cdn.sigstore.dev",
+)
 TOKEN_PREFIXES = ("ghp_", "gho_", "ghs_", "ghu_", "ghr_", "github_pat_", "glpat-", "sk-", "xox")
 LONG_SECRET = re.compile(r"[A-Za-z0-9+/_=-]{32,}")  # a long base64 or hex run, as a token is
 
@@ -290,7 +304,8 @@ def definition_of(text: str) -> dict:
 def merged(config: dict, script: str, definition: dict) -> dict:
     """``config`` with ``script`` as its setup script and ``definition``'s network and variables applied: the
     variables it names are set and every other variable stays (a colleague's own, a seeded login), and the
-    registries' hosts are allowed, since a network secret reaches only a host the VM may call."""
+    registries' hosts are allowed, since a network secret reaches only a host the VM may call. A network with the
+    VM's default hosts also allows ``MISE_HOSTS``."""
     out = {**config, "init_script": script}
     if "network" in definition or definition.get("registries"):
         network = definition.get("network") or {}
@@ -303,6 +318,10 @@ def merged(config: dict, script: str, definition: dict) -> dict:
             "allowed_hosts": list(dict.fromkeys(hosts)),
             "allow_default_hosts": network.get("access", "default") != "none",
         }
+    net = out.get("network_config") or {}
+    if net.get("allow_default_hosts") is True:
+        hosts = [*(net.get("allowed_hosts") or []), *MISE_HOSTS]
+        out["network_config"] = {**net, "allowed_hosts": list(dict.fromkeys(hosts))}
     if definition.get("variables"):
         out["environment"] = {**(config.get("environment") or {}), **definition["variables"]}
     return out

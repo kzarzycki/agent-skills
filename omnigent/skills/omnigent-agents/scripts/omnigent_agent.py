@@ -4472,6 +4472,9 @@ PLUGIN_NOTICE = re.compile(r"The [\w.:-]+ plugin sent a message:")
 # The header a session's own reminder opens with, as the server delivers it to that session as a user message: the
 # agent's note to itself, never the owner driving it (#3883).
 REMINDER = re.compile(r"\[Reminder set for \d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})? UTC\]")
+# What a session's own sys_compact posts as user messages: its `/compact` command, then the resume prompt under this
+# header. Both carry the account's `created_by` like a typed message, and no item says otherwise (#4022, #2827).
+COMPACTED = re.compile(r"\[sys_compact resume\]|/compact(?:\s|$)")
 
 
 def agent_posted(text: str) -> bool:
@@ -4479,7 +4482,10 @@ def agent_posted(text: str) -> bool:
     text = text.strip()
     first = text.split("\n", 1)[0]
     return text.startswith(POSTED) or bool(
-        BRIEF.fullmatch(first) or PLUGIN_NOTICE.fullmatch(first) or REMINDER.match(first)
+        BRIEF.fullmatch(first)
+        or PLUGIN_NOTICE.fullmatch(first)
+        or REMINDER.match(first)
+        or COMPACTED.match(first)
     )
 
 
@@ -10482,7 +10488,12 @@ def owner_talked(og: Omnigent, sid: str, info: dict) -> bool:
         page = og.older(sid, after)
         data = page.get("data") or []
         for i in data:
-            if owner_message(i) and not (prompt and " ".join(text_of(i).split()) == prompt):
+            # a card answer is a click on an agent's question, not the owner talking (#3716, #4022)
+            if (
+                owner_message(i)
+                and not CARD_ANSWER.match(text_of(i).lstrip())
+                and not (prompt and " ".join(text_of(i).split()) == prompt)
+            ):
                 return True
         if not data or not page.get("has_more"):
             return False

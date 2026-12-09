@@ -5,7 +5,9 @@
 #
 # What the cloud proxy lets through (measured on a cloud session): github.com release downloads and registry.npmjs.org
 # pass; api.github.com answers 403 and mise.run and mise-versions.jdx.dev refuse the connection. So mise comes from npm,
-# release assets are downloaded directly and checked against the release's checksum list, and mise runs offline.
+# release assets are downloaded directly and checked against the release's checksum list, and mise runs offline. An
+# environment the pack makes or updates allows mise's hosts (claude_environments.py, MISE_HOSTS, #4013), so there these
+# steps only save time; they still cover an environment made another way.
 # ponytail: x86_64 Linux assets only, the cloud image's platform; another one needs its asset names.
 
 step() {  # step <name> <command...>: run it, log its seconds and exit code
