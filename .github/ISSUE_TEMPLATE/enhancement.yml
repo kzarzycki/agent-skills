@@ -43,7 +43,7 @@ body:
   - type: textarea
     id: acceptance
     attributes:
-      label: Acceptance
-      description: How we would know it works.
+      label: Expected outcome
+      description: How we would know it works (the spec's Acceptance is written at triage).
     validations:
       required: false
