@@ -44,4 +44,6 @@ def installed(skill: str) -> Path:
             return folder / "scripts"
     sys.exit(
         f"{Path(sys.argv[0]).name} needs the `{skill}` skill: install the package that ships it"
+        # a refusal in a pack checkout names the rule, so the caller can tell it from a missing install (#3600)
+        + (" (this pack checkout counts only with AGENT_SKILLS_CHECKOUT=1)" if not laid else "")
     )
