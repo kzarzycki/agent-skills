@@ -717,11 +717,7 @@ def report_path(brief: str) -> Path | None:
     if not found:
         return None
     path = Path(found[1])
-    left = [
-        f
-        for f in (path, question_of(path))
-        if f.exists() and not run("git", "ls-files", "--", str(f), check=False).stdout.strip()
-    ]
+    left = [f for f in (path, question_of(path)) if f.exists() and not tracked(f)]
     if left:
         n = next(
             n
@@ -734,6 +730,10 @@ def report_path(brief: str) -> Path | None:
                 f"{f} was an earlier pass's, not yet posted: kept at {kept(f, n)}", file=sys.stderr
             )
     return path
+
+
+def tracked(file: Path) -> bool:
+    return bool(run("git", "ls-files", "--", str(file), check=False).stdout.strip())
 
 
 def question_of(report: Path) -> Path:
@@ -1811,6 +1811,12 @@ def thread_review(
     brief = brief_file.read_text()
     require_budget(brief)
     out = report_path(brief)
+    # a report or question committed at the brief's path is the head's: this pass writes beside it, never over it
+    local = (
+        out
+        if out and not (tracked(out) or tracked(question_of(out)))
+        else Path(f"tmp/loop/pr{pr}-thread.md")
+    )
     token = host_token()
     print(f"quota before: {quota(token)}")
     rpc = Rpc(token)
@@ -1867,8 +1873,8 @@ def thread_review(
             print(f"cloud_verifier: {why}", file=sys.stderr)
             return 1
         if not code and asked.strip():
-            out.parent.mkdir(parents=True, exist_ok=True)
-            question = question_of(out)
+            question = question_of(local)
+            question.parent.mkdir(parents=True, exist_ok=True)
             question.write_text(asked)
             print(question)
             event.state, event.url, event.question = "needs-owner", str(question), asked
@@ -1894,7 +1900,7 @@ def thread_review(
             file=sys.stderr,
         )
         return 1
-    target = out or Path(f"tmp/loop/pr{pr}-thread.md")
+    target = local
     target.parent.mkdir(parents=True, exist_ok=True)
     body = re.sub(
         r"\A\s*Verifier:[^\n]*\n", "", body

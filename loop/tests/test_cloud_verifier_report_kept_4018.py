@@ -93,3 +93,54 @@ def test_a_thread_checkout_sets_its_earlier_report_and_question_aside(tmp_path: 
     assert subprocess.run(["bash", "-c", command], check=False).returncode == 0
     left = {p.name.split("-")[0]: p.read_text() for p in tmp_path.iterdir()}
     assert left == {"out.md.earlier": "report\n", "out.md.question.earlier": "ask\n"}
+
+
+@pytest.mark.parametrize("asks", [False, True], ids=["report", "question"])
+def test_a_thread_pass_writes_beside_a_committed_report_and_leaves_the_tree_clean(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, asks: bool
+) -> None:
+    for name in ("tmp/loop/pr7-v1.md", "tmp/loop/pr7-v1.md.question"):
+        (repo / name).write_text("committed\n")
+    subprocess.run(["git", "add", "-f", "tmp/loop"], check=True)
+    subprocess.run(
+        ["git", "-c", "user.email=w@example.com", "-c", "user.name=w", "commit", "-qm", "r"],
+        check=True,
+    )
+    vm = {"cat": "Which gate?\n" if asks else "# R\nSATISFIED: yes\n"}
+
+    def exec_(rpc: object, thread: str, env: str, command: str) -> tuple[int, str]:
+        if not command.startswith("cat "):
+            return 0, "/vm/pr7\n"
+        return (0, vm["cat"]) if asks == command.rstrip("'").endswith(".question") else (1, "")
+
+    real = cv.run
+    for name, fake in {
+        "EVENTS": None,
+        "host_token": lambda: "t",
+        "quota": lambda token: "ok",
+        "Rpc": lambda token: object(),
+        "thread_start": lambda rpc, model, effort: ("th", "env"),
+        "thread_exec": exec_,
+        "thread_turn": lambda *a: "final message",
+        "run": lambda *cmd, **kw: (
+            cv.subprocess.CompletedProcess(cmd, 0, "abc123 o/r feat/pr\n", "")
+            if cmd[:3] == ("gh", "pr", "view")
+            else cv.subprocess.CompletedProcess(cmd, 0, "[]", "")
+            if cmd[:3] == ("gh", "api", "--paginate")
+            else real(*cmd, **kw)
+        ),
+    }.items():
+        monkeypatch.setattr(cv, name, fake)
+    (repo / "brief.md").write_text(
+        "Review.\n- Budget: 40 tool calls\n- Report: tmp/loop/pr7-v1.md\n"
+    )
+    subprocess.run(["git", "add", "brief.md"], check=True)
+    assert cv.thread_verify(7, repo / "brief.md", None, None, None, "env") == (3 if asks else 0)
+    assert (repo / "tmp/loop/pr7-v1.md").read_text() == "committed\n"
+    assert (repo / "tmp/loop/pr7-v1.md.question").read_text() == "committed\n"
+    wrote = repo / ("tmp/loop/pr7-thread.md.question" if asks else "tmp/loop/pr7-thread.md")
+    assert vm["cat"] in wrote.read_text()
+    status = subprocess.run(
+        ["git", "status", "--porcelain"], capture_output=True, text=True, check=True
+    ).stdout
+    assert all(line.startswith(("??", "A ")) for line in status.splitlines())
