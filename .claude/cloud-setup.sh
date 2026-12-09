@@ -7,9 +7,9 @@
 # /tmp/cloud-setup.log, its output to /tmp/cloud-setup.log.out; a failed step is logged as
 # FAILED and the script still exits 0, since a non-zero exit fails the whole cloud session.
 set -u
-# step, fetch, pin and the setup_* functions are the pack's cloud-setup-lib.sh (#962), the one copy every project's
+# step and the setup_* functions are the pack's cloud-setup-lib.sh (#962), the one copy every project's
 # setup sources; this repo is the pack, so it reads the library from its own checkout.
-# tests/test_cloud_setup.py runs it against its own release assets, checkout and log
+# tests/test_cloud_setup.py runs it against its own checkout and log
 log=${CLOUD_SETUP_LOG:-/tmp/cloud-setup.log}
 repo=${CLOUD_SETUP_REPO:-/home/user/agent-skills}
 # the image's own tool directories (the test points it at fakes)
@@ -41,21 +41,8 @@ EOF
 }
 step gh-quota gh_quota
 cd "$repo" 2>/dev/null || { echo "FAILED: no checkout at $repo" >> "$log"; exit 0; }
-# the tools mise can't look up here (the library's setup_pins runs this before `mise install`)
-pinned_fetches() {
-  mi="$HOME/.local/share/mise/installs" gh=${CLOUD_SETUP_RELEASES:-https://github.com}
-  v=$(pin github:carvel-dev/vendir); a=$gh/carvel-dev/vendir/releases/download/v$v
-  step vendir fetch "$a/vendir-linux-amd64" "$a/checksums.txt" "$mi/github-carvel-dev-vendir/$v/vendir"
-  v=$(pin uv); a=$gh/astral-sh/uv/releases/download/$v/uv-x86_64-unknown-linux-gnu.tar.gz
-  step uv fetch "$a" "$a.sha256" "$mi/uv/$v" 1
-  v=$(pin github:microsoft/apm); a=$gh/microsoft/apm/releases/download/v$v/apm-linux-x86_64.tar.gz
-  step apm fetch "$a" "$a.sha256" "$mi/github-microsoft-apm/$v" 1
-  # core:python's build from python-build-standalone, which keeps only each minor's newest patch in a
-  # release, so the release that holds the pinned one is named here and moves with the pin
-  v=$(pin python) pbs=20260804
-  a=$gh/astral-sh/python-build-standalone/releases/download/$pbs
-  step python fetch "$a/cpython-$v+$pbs-x86_64-unknown-linux-gnu-install_only.tar.gz" "$a/SHA256SUMS" "$mi/python/$v" 1
-}
+# mise installs every pin itself: an environment the pack makes allows the hosts it looks them up on (#4013, #4027),
+# so this setup defines no `pinned_fetches` and the library's setup_pins runs uv_required and `mise install`
 setup_pins "$repo"
 setup_requires "$repo"
 # the files apm deploys and git ignores (.claude/hooks/...): settings.json's Bash hook fails closed without them
@@ -63,7 +50,7 @@ step apm-install mise exec -- apm install --frozen --target claude,codex
 step uv-sync mise exec -- uv sync --frozen
 missing=""
 # a pinned tool counts only where mise resolves it, since another copy on PATH (the image's uv) hides
-# a fetch mise can't find, and a task then runs that copy instead of the pin
+# a pin mise failed to install, and a task then runs that copy instead of the pin
 for tool in python uv node vendir apm; do mise which "$tool" >/dev/null 2>&1 || missing="$missing $tool"; done
 for tool in mise ssh-keygen codex; do command -v "$tool" >/dev/null || missing="$missing $tool"; done
 [ -z "$missing" ] || echo "FAILED, missing:$missing" >> "$log"
