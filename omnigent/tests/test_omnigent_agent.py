@@ -355,11 +355,12 @@ REAL_TRIAGE = omnigent_agent.triage
 REAL_TRUSTED = omnigent_agent.folder_trusted
 
 
-def agents_yml(text: str) -> None:
-    """The setup's `~/.agents/agents.yml` (HOME is a temp folder, see harness_config_home)."""
-    path = Path.home() / ".agents" / "agents.yml"
+def setup_agents(text: str) -> None:
+    """The setup's `~/.agents/loop.yml` with `text` as its `agents:` block (HOME is a temp folder, see
+    harness_config_home)."""
+    path = Path.home() / ".agents" / "loop.yml"
     path.parent.mkdir(exist_ok=True)
-    path.write_text(text)
+    path.write_text("agents:\n" + "".join(f"  {line}\n" for line in text.splitlines()))
 
 
 @pytest.fixture(autouse=True)
@@ -431,7 +432,7 @@ def test_start_gives_the_child_its_signature_from_what_it_passes(
     expected: str,
 ) -> None:
     if env:
-        agents_yml(f"model: {env}\n")
+        setup_agents(f"model: {env}\n")
     og = FakeOmnigent()
     omnigent_agent.start(og, agent, "t", "do X", tmp_path / "r.md", None, 0, model=model)
     assert f"AGENT_SIGNATURE={expected}\n" in (tmp_path / "r.md.brief").read_text()
@@ -449,7 +450,7 @@ def test_start_refuses_a_model_the_harness_does_not_list(
 ) -> None:
     """The server launches an unlisted id on the harness default with no error (#621)."""
     if env:
-        agents_yml(f"model: {env}\n")
+        setup_agents(f"model: {env}\n")
     og = FakeOmnigent()
     with pytest.raises(omnigent_agent.Fail, match=f"{named}.*lists no such model.*gpt-6.1-terra"):
         omnigent_agent.start(og, "codex", "t", "do X", tmp_path / "r.md", None, 0, model=model)
@@ -2495,12 +2496,12 @@ def test_create_asks_for_the_effort_given_and_the_brief_signs_with_the_one_taken
     assert (tmp_path / "r.md.brief").read_text().startswith("AGENT_SIGNATURE=cc/?/max\n")
 
 
-def test_start_takes_the_effort_from_agents_yml_unless_one_is_given(tmp_path: Path) -> None:
-    agents_yml("effort: high\n")
+def test_start_takes_the_effort_from_the_loop_config_unless_one_is_given(tmp_path: Path) -> None:
+    setup_agents("effort: high\n")
     fake = FakeOmnigent()
     omnigent_agent.start(fake, "codex", "a", "do X", tmp_path / "a.md", None, 0)
     omnigent_agent.start(fake, "codex", "b", "do X", tmp_path / "b.md", None, 0, effort="low")
-    (Path.home() / ".agents" / "agents.yml").unlink()
+    (Path.home() / ".agents" / "loop.yml").unlink()
     omnigent_agent.start(fake, "codex", "c", "do X", tmp_path / "c.md", None, 0)
     assert list(fake.efforts.values()) == ["high", "low", None]
     assert [(tmp_path / f"{n}.md.brief").read_text().split("\n")[0] for n in "abc"] == [
@@ -2604,7 +2605,7 @@ def test_effort_levels_reads_the_named_models_row_or_the_default_one() -> None:
 
 
 def test_start_names_the_file_whose_effort_it_refuses(tmp_path: Path) -> None:
-    agents_yml("effort: ultra\n")  # a Codex level copied over
+    setup_agents("effort: ultra\n")  # a Codex level copied over
     og = FakeOmnigent()
     with pytest.raises(omnigent_agent.Fail, match="^setup effort: claude runs only"):
         omnigent_agent.start(og, "claude", "t", "x", tmp_path / "r.md", None, 0)
@@ -2638,7 +2639,7 @@ def test_the_cli_passes_effort_over_the_file_and_refuses_one_with_no_session(
         )
 
     assert start("claude", "a.md", "--effort", "max") == 0
-    agents_yml("effort: low\n")
+    setup_agents("effort: low\n")
     assert start("claude", "b.md", "--effort", "xhigh") == 0
     assert list(og.efforts.values()) == ["max", "xhigh"]
     assert (tmp_path / "a.md.brief").read_text().startswith("AGENT_SIGNATURE=cc/?/max\n")
@@ -2891,7 +2892,7 @@ def test_start_passes_a_claude_cloud_model_unchecked(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """An acp harness has no host model list, so the configured model goes on unchecked."""
-    agents_yml("model: sonnet\n")
+    setup_agents("model: sonnet\n")
     og = FakeOmnigent()
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
     omnigent_agent.start(og, "claude-cloud", "t", "do X", tmp_path / "r.md", None, 0, pr=7)
@@ -4199,21 +4200,23 @@ def test_the_pr_refusal_names_the_verifier_route_for_a_codex_harness_only(
             assert err.endswith("or drop --pr for one on this host\n")
 
 
-def test_a_cloud_start_from_a_worktree_sends_its_own_pin_else_its_main_checkouts(
+def test_a_cloud_start_from_a_worktree_sends_the_setups_environment_else_its_own_local_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     og = FakeOmnigent()
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
-    _, tree = checkout_with_worktree(tmp_path, {"remote": {"defaultEnvironmentId": "env_a"}})
+    _, tree = checkout_with_worktree(tmp_path, {"remote": {"defaultEnvironmentId": "env_stale"}})
+    (Path.home() / ".agents").mkdir(exist_ok=True)
+    (Path.home() / ".agents" / "loop.yml").write_text("cloud:\n  env: env_a\n")
     monkeypatch.chdir(tree)
     assert start_cloud(og, tree) == 0
-    assert (og.clouds[-1] or {})["cloud_environment_id"] == "env_a"
+    assert (og.clouds[-1] or {})[
+        "cloud_environment_id"
+    ] == "env_a"  # the main checkout's pin is never read
     assert not (tree / ".claude" / "settings.local.json").exists()  # nothing is written
-    (tree / ".claude").mkdir()
-    (tree / ".claude" / "settings.local.json").write_text(
-        json.dumps({"remote": {"defaultEnvironmentId": "env_b"}})
-    )
+    (tree / ".agents").mkdir()
+    (tree / ".agents" / "loop.local.yml").write_text("cloud:\n  env: env_b\n")
     assert start_cloud(og, tree, title="t2") == 0
     assert (og.clouds[-1] or {})["cloud_environment_id"] == "env_b"
 
@@ -4244,6 +4247,8 @@ def test_a_local_agent_is_refused_in_the_main_checkout_cloud_sessions_launch_fro
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     main, tree = checkout_with_worktree(tmp_path, {"remote": {"defaultEnvironmentId": "env_a"}})
+    (Path.home() / ".agents").mkdir(exist_ok=True)  # where a cloud start takes its environment from
+    (Path.home() / ".agents" / "loop.yml").write_text("cloud:\n  env: env_a\n")
     monkeypatch.chdir(main)
     (main / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
     (main / "sub").mkdir()
@@ -5601,7 +5606,7 @@ def test_a_codex_verifier_takes_the_models_agents_yml_names_unless_one_is_flagge
     base = ["start", "codex", "t", "b.md", "r.md", "--confirm-seconds", "0"]
     omnigent_agent.main([*base, "--role", role_file("verifier.md")])
     omnigent_agent.main([*base[:2], "t2", *base[3:]])
-    agents_yml("model: named\n")
+    setup_agents("model: named\n")
     omnigent_agent.main([*base[:2], "t3", *base[3:], "--role", role_file("verifier.md")])
     omnigent_agent.main(
         [*base[:2], "t4", *base[3:], "--role", role_file("verifier.md"), "--model", "flag"]
@@ -9034,7 +9039,7 @@ def model_answers(monkeypatch: pytest.MonkeyPatch, answer: object) -> list[dict]
     real = subprocess.run
 
     def run(cmd: list[str], **kw: object) -> subprocess.CompletedProcess:
-        if cmd[0] != "claude":  # the checkout lookup agents.yml's read makes
+        if cmd[0] != "claude":  # the checkout lookup the loop config's read makes
             return real(cmd, **kw)
         calls.append({"cmd": cmd, **kw})
         if isinstance(answer, BaseException):
@@ -9050,18 +9055,20 @@ def test_the_small_model_is_one_headless_call_with_the_event_cut_on_stdin(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls = model_answers(monkeypatch, 'thinking\n{"route": "none", "why": "mid-work"}\n')
-    monkeypatch.setattr(omnigent_agent, "agent_config", lambda *_: {})
     assert REAL_TRIAGE("x" * 5000, "- merge on green") == ("none", "mid-work")
     cmd, kw = calls[0]["cmd"], calls[0]
-    assert cmd[:3] == ["claude", "-p", "--tools"]  # agents.yml names no helper: the harness's own
+    assert cmd[:3] == [
+        "claude",
+        "-p",
+        "--tools",
+    ]  # the loop config names no helper: the harness's own
     for flag, value in (("--tools", ""), ("--setting-sources", "")):
         assert cmd[cmd.index(flag) + 1] == value
     assert "--strict-mcp-config" in cmd
     assert "- merge on green" in cmd[cmd.index("--system-prompt") + 1]
     assert kw["input"] == "x" * 4000 and kw["timeout"] == 20
     assert kw["env"]["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "1000"
-    helper = {"helper": {"model": ("m-helper", "setup"), "effort": ("low", "setup")}}
-    monkeypatch.setattr(omnigent_agent, "agent_config", lambda *_: helper)
+    setup_agents("helper: {model: m-helper, effort: low}\n")
     REAL_TRIAGE("e", "")
     assert calls[1]["cmd"][2:6] == ["--model", "m-helper", "--effort", "low"]
     assert "(none)" in calls[1]["cmd"][calls[1]["cmd"].index("--system-prompt") + 1]
@@ -14475,8 +14482,8 @@ def test_a_named_repository_reaches_the_launch_dir_head_move(
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
     seen: list[tuple[object, ...]] = []
     monkeypatch.setattr(omnigent_agent, "move_head", lambda *a: seen.append(a))
-    (tmp_path / ".claude").mkdir(exist_ok=True)
-    (tmp_path / ".claude" / "settings.local.json").write_text(PINNED)
+    (Path.home() / ".agents").mkdir(exist_ok=True)
+    (Path.home() / ".agents" / "loop.yml").write_text("cloud:\n  env: env_1\n")
     argv = ["start", "claude-cloud", "w", "do X", str(tmp_path / "tmp" / "r.md"), "--pr", "a/b#7"]
     assert omnigent_agent.main([*argv, "--workspace", str(tmp_path), "--confirm-seconds", "0"]) == 0
     assert seen == [(tmp_path, 7, "a/b")]
@@ -15390,9 +15397,9 @@ def test_brief_prints_the_body_the_start_command_sends_with_pr(
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(tmp_path)]
     subprocess.run([*git, "init", "-q"], check=True)
     subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "pr 7"], check=True)
-    if cloud:  # a cloud start needs the checkout's environment pin (#3751)
-        (tmp_path / ".claude").mkdir()
-        (tmp_path / ".claude" / "settings.local.json").write_text(PINNED)
+    if cloud:  # a cloud start needs the environment its loop config names (#3751, #4037)
+        (tmp_path / ".agents").mkdir()
+        (tmp_path / ".agents" / "loop.local.yml").write_text("cloud:\n  env: env_1\n")
     head = subprocess.run(
         [*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=True
     ).stdout

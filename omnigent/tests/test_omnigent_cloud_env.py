@@ -4,6 +4,7 @@ environment from the committed setup script, against a fake environment API (#11
 
 from __future__ import annotations
 
+import base64
 import json
 import subprocess
 import threading
@@ -97,17 +98,25 @@ def test_a_cloud_start_names_the_environment_the_login_resolves(
     assert target(named)["cloud_environment_id"] == "env_dev"
     assert pin(named) == "x"
 
-    # no env on the line: the checkout's pin, and the login is not asked
+    # no env on the line: the checkout's pin is never read back (#4037); its loop config's env id is, unasked
     plain = repo(tmp_path, "Cloud worker: claude-cloud, gate test", name="plain")
     (plain / ".claude/settings.local.json").write_text(
         '{"remote": {"defaultEnvironmentId": "own"}}'
     )
+    with pytest.raises(omnigent_agent.Fail, match="names no cloud environment"):
+        target(plain)
+    (plain / ".agents").mkdir()
+    (plain / ".agents/loop.yml").write_text("cloud:\n  env: env_own\n")
     listed.clear()
-    assert target(plain)["cloud_environment_id"] == "own" and listed == []
+    assert target(plain)["cloud_environment_id"] == "env_own" and listed == []
+    # the loop config outranks the line; a name in it is resolved on the login
+    (named / ".agents").mkdir()
+    (named / ".agents/loop.local.yml").write_text("cloud:\n  env: widget-dev\n")
+    assert target(named)["cloud_environment_id"] == "env_dev"
 
     # no line and no pin: refused, never the account's default (#3751)
     bare = repo(tmp_path, None, name="noline")
-    with pytest.raises(omnigent_agent.Fail, match="pins no cloud environment"):
+    with pytest.raises(omnigent_agent.Fail, match="names no cloud environment"):
         target(bare)
 
     # a name the login has no environment for is refused, naming cloud-env
@@ -128,10 +137,12 @@ def test_a_cloud_start_names_the_environment_the_login_resolves(
     git("remote", "add", "local", url, cwd=plain)
     git("push", "-q", "local", "main:plain", cwd=plain)
     git("push", "-q", url, "main:side", cwd=unknown)
-    # ...but the checkout pins another environment, which a cloud session there would take (#1152):
-    # the worktree takes that pin, as pin_environment gives a worktree with none
-    omnigent_agent.launch_dir(url, "plain", None, tmp_path / "ld3", here=plain)
-    assert pin(tmp_path / "ld3") == "own"
+    # ...but the checkout pins another environment, which a cloud session there would take (#1152): the pin is
+    # never read back as the environment (#4037), so the launch dir is refused, naming both
+    (plain / ".agents/loop.yml").unlink()
+    with pytest.raises(omnigent_agent.Fail, match=r"would pin environment .*'s own"):
+        omnigent_agent.launch_dir(url, "plain", None, tmp_path / "ld3", here=plain)
+    assert not (tmp_path / "ld3").exists()
     # a line that names an environment the checkout's pin shadows (#1152): refused once resolved,
     # naming both, and what it made is taken back
     with pytest.raises(omnigent_agent.Fail, match=r"would pin environment env_dev.*'s own"):
@@ -268,21 +279,33 @@ def test_cloud_env_makes_the_environment_then_updates_its_setup_script_sending_n
     tmp_path: Path, api: dict, capfd: pytest.CaptureFixture[str]
 ) -> None:
     checkout = repo(tmp_path, "Cloud worker: claude-cloud, gate test")
+    secret = "ghp_" + "s" * 36  # a token pasted into the setup's config: never sent
+    (Path.home() / ".agents").mkdir()
+    (Path.home() / ".agents/loop.yml").write_text(
+        f"agents:\n  verifier: {{model: m-v}}\n  helper: {{tools: {secret}}}\nhost: {{name: this-host}}\n"
+    )
 
-    # none named after the repository: created from the committed script, with no variables
+    # none named after the repository: created from the committed script, with only the setup's loop config
     assert omnigent_agent.main(["cloud-env", str(checkout)]) == 0
     out = capfd.readouterr()
     assert "created cloud environment widget (env_new)" in out.out
     method, path, headers, body = api["requests"][-1]
     assert (method, path) == ("POST", "/v1/environment_providers/cloud/create")
     assert body["name"] == "widget" and body["kind"] == "anthropic_cloud"
-    assert body["config"]["init_script"] == SETUP and body["config"]["environment"] == {}
+    assert body["config"]["init_script"] == SETUP
+    snapshot = body["config"]["environment"]
+    assert list(snapshot) == ["AGENTS_LOOP_YML"]
+    sent = base64.b64decode(snapshot["AGENTS_LOOP_YML"]).decode()
+    assert sent.startswith("# loop_config.py export") and "m-v" in sent
+    assert (
+        secret not in sent and "this-host" not in sent
+    )  # secret-looking values and host keys stay here
     assert (
         headers["authorization"] == f"Bearer {TOKEN}" and headers["x-organization-uuid"] == "org-1"
     )
 
     # a seeded login lands in it; a new script is an update with init_script, no kind, the variable kept
-    api["envs"]["env_new"]["config"]["environment"] = {"CODEX_AUTH_JSON": SEEDED}
+    api["envs"]["env_new"]["config"]["environment"] = {"CODEX_AUTH_JSON": SEEDED, **snapshot}
     (checkout / ".claude/cloud-setup.sh").write_text(SETUP + "uv sync\n")
     (checkout / "uncommitted").write_text("x")
     assert omnigent_agent.main(["cloud-env", str(checkout)]) == 0
@@ -294,7 +317,7 @@ def test_cloud_env_makes_the_environment_then_updates_its_setup_script_sending_n
     method, path, _, body = api["requests"][-1]
     assert (method, path) == ("POST", "/v1/environment_providers/env_new")
     assert "kind" not in body and body["config"]["init_script"] == SETUP + "uv sync\n"
-    assert body["config"]["environment"] == {"CODEX_AUTH_JSON": SEEDED}
+    assert body["config"]["environment"] == {"CODEX_AUTH_JSON": SEEDED, **snapshot}
     assert body["name"] == "widget"
     assert len(api["envs"]) == 1
 

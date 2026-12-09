@@ -27,7 +27,9 @@ def verify_gemini(brief, capsys, monkeypatch, env: dict[str, str], ran: list) ->
 
     monkeypatch.setattr(cv, "relay_exec", relay)
     monkeypatch.setattr(cv, "ensure_gemini", lambda: None, raising=False)
-    code = command(["verify", "--pr", "7", "--brief", str(brief), "--harness", "gemini"])
+    code = command(
+        ["verify", "--model", "m-test", "--pr", "7", "--brief", str(brief), "--harness", "gemini"]
+    )
     return code, capsys.readouterr().err
 
 
@@ -103,7 +105,20 @@ def test_gemini_run_passes_model_effort_and_a_print_timeout(
         lambda cmd, text, keep=None: (ran.append(cmd), keep.write_text("SATISFIED: yes\n"), 0)[2],
     )
     assert (
-        command(["verify", "--pr", "7", "--brief", str(checkout[2]), "--harness", "gemini", *argv])
+        command(
+            [
+                "verify",
+                "--model",
+                "m-test",
+                "--pr",
+                "7",
+                "--brief",
+                str(checkout[2]),
+                "--harness",
+                "gemini",
+                *argv,
+            ]
+        )
         == 0
     )
     cmd = ran[0]
@@ -126,7 +141,22 @@ def run_gemini(checkout, monkeypatch, tmp_path) -> tuple[list, str]:  # noqa: F8
         return 0
 
     monkeypatch.setattr(cv, "relay_exec", relay)
-    assert command(["verify", "--pr", "7", "--brief", str(checkout[2]), "--harness", "gemini"]) == 0
+    assert (
+        command(
+            [
+                "verify",
+                "--model",
+                "m-test",
+                "--pr",
+                "7",
+                "--brief",
+                str(checkout[2]),
+                "--harness",
+                "gemini",
+            ]
+        )
+        == 0
+    )
     return seen[0]
 
 
@@ -147,6 +177,8 @@ def test_agy_argv_keeps_its_flags_after_the_prompt(checkout, monkeypatch, tmp_pa
         cv.AGY_PRINT_TIMEOUT,
         "--output-format",
         "json",
+        "--model",
+        "m-test",
     ]
 
 

@@ -1,4 +1,5 @@
-"""omnigent_agent.py: every start's model and effort come from agents.yml, never from code (#2979)."""
+"""omnigent_agent.py: every start's model and effort come from the loop config (loop.yml), never from code (#2979,
+#4037)."""
 
 from __future__ import annotations
 
@@ -8,19 +9,26 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from test_omnigent_agent import FakeOmnigent, agents_yml, omnigent_agent
+from test_omnigent_agent import FakeOmnigent, omnigent_agent, setup_agents
 
-SCRIPTS = Path(__file__).resolve().parents[2]
-
-
-def config(text: str, project: str = "") -> dict:
-    """The merged config of a setup file and a project's, as a start reads them."""
-    base = omnigent_agent.tagged(omnigent_agent.parse_yaml(text, "setup"), "setup")
-    over = omnigent_agent.tagged(omnigent_agent.parse_yaml(project, "project"), "project")
-    return omnigent_agent.merged(base, over)
+LC = omnigent_agent.LOOP_CONFIG
 
 
-def pick(conf: dict, role: str, job: dict | None = None, flags: dict | None = None) -> dict:
+def config(text: str, project: str = ""):
+    """The layers of a setup file's `agents:` and a repo's, as a start reads them."""
+
+    def layer(name: str, body: str):
+        data = LC.validate(
+            LC.parse("agents:\n" + "".join(f"  {line}\n" for line in body.splitlines()), name),
+            name,
+            name,
+        )
+        return LC.Layer(name, name, data)
+
+    return LC.Config([layer("setup", text), layer("repo", project)])
+
+
+def pick(conf, role: str, job: dict | None = None, flags: dict | None = None) -> dict:
     got = omnigent_agent.resolve(conf, role, lambda: job or {}, flags)
     return {key: got[key] for key in ("model", "effort")}
 
@@ -36,7 +44,7 @@ worker:
   by_risk:
     low: {model: low-m, effort: low}
 verifier:
-  route: codex
+  harness: codex
   model: verifier-m
   by_risk: {low: {model: cheap-m}}
 helper: {model: helper-m, effort: low}
@@ -54,8 +62,8 @@ def test_each_level_overrides_the_one_below() -> None:
         "setup",
     )  # the role's own over the top level's
     assert pick(conf, "")["model"] == (None, "harness")  # no top-level model: the harness decides
-    project = "worker:\n  model: project-m\n"
-    assert pick(config(FILE, project), "worker")["model"] == ("project-m", "project")
+    project = "worker:\n  model: project-m"
+    assert pick(config(FILE, project), "worker")["model"] == ("project-m", "repo")
     assert pick(config(FILE, project), "worker")["effort"] == ("high", "setup")  # key by key
     flagged = pick(config(FILE, project), "worker", flags={"model": "flag-m"})
     assert flagged["model"] == ("flag-m", "flag")
@@ -84,26 +92,8 @@ def test_an_effort_set_at_a_deeper_level_wins() -> None:
 
 def test_a_nested_project_entry_wins_over_a_setup_key_above_it() -> None:
     conf = config("lead:\n  model: a\n", "lead:\n  by_size: {XS: {model: b}}\n")
-    assert pick(conf, "lead", {"size": "XS"})["model"] == ("b", "project")
+    assert pick(conf, "lead", {"size": "XS"})["model"] == ("b", "repo")
     assert pick(conf, "lead", {"size": "L"})["model"] == ("a", "setup")
-
-
-def test_the_reader_takes_block_and_flow_forms_comments_and_quotes() -> None:
-    got = omnigent_agent.parse_yaml(
-        "# a comment\nverifier:\n  route: 'gemini'  # why\n  fallback: [codex, claude]\n"
-        "  by_risk:\n    low: {model: m}\n",
-        "f",
-    )
-    assert got == {
-        "verifier": {
-            "route": "gemini",
-            "fallback": ["codex", "claude"],
-            "by_risk": {"low": {"model": "m"}},
-        }
-    }
-    for bad in ("no colon here\n", "a:\n    b: 1\n  c: 2\n"):
-        with pytest.raises(omnigent_agent.Fail):
-            omnigent_agent.parse_yaml(bad, "f")
 
 
 def start(
@@ -125,14 +115,14 @@ def test_with_nothing_set_a_start_sends_no_model_or_effort_and_says_harness(
 def test_a_start_prints_where_each_value_came_from(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    agents_yml("model: gpt-6.1-sol\neffort: low\n")
+    setup_agents("model: gpt-6.1-sol\neffort: low\n")
     repo = tmp_path / "repo"
     (repo / ".agents").mkdir(parents=True)
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
-    (repo / ".agents" / "agents.yml").write_text("effort: high\n")
+    (repo / ".agents" / "loop.yml").write_text("agents:\n  effort: high\n")
     og, sid = start(tmp_path, "codex", workspace=str(repo))
     assert (og.overrides[sid], og.efforts[sid]) == ("gpt-6.1-sol", "high")
-    assert "model: gpt-6.1-sol (from setup), effort: high (from project)" in capsys.readouterr().err
+    assert "model: gpt-6.1-sol (from setup), effort: high (from repo)" in capsys.readouterr().err
     og, sid = start(tmp_path, "codex", workspace=str(repo), model="gpt-6.1-terra", effort="medium")
     assert (og.overrides[sid], og.efforts[sid]) == ("gpt-6.1-terra", "medium")
     assert "(from flag), effort: medium (from flag)" in capsys.readouterr().err
@@ -156,7 +146,7 @@ def issues(monkeypatch: pytest.MonkeyPatch) -> Callable[[dict[str, list[str]]], 
 def test_a_lead_start_for_an_xs_issue_runs_the_xs_entry_and_an_m_issue_the_leads_own(
     tmp_path: Path, issues: Callable[[dict[str, list[str]]], None]
 ) -> None:
-    agents_yml("lead:\n  model: claude-sonnet-5-5\n  by_size: {XS: {model: opus}}\n")
+    setup_agents("lead:\n  model: claude-sonnet-5-5\n  by_size: {XS: {model: opus}}\n")
     issues({"1": ["size:XS"], "2": ["size:M"]})
     og, sid = start(tmp_path, "claude", brief="Work on #1", top_level=True)
     assert og.overrides[sid] == "opus"
@@ -169,7 +159,7 @@ def test_a_lead_start_for_an_xs_issue_runs_the_xs_entry_and_an_m_issue_the_leads
 def test_a_worker_start_reads_the_risk_label_of_the_issue(
     tmp_path: Path, issues: Callable[[dict[str, list[str]]], None], role_file: Callable[[str], str]
 ) -> None:
-    agents_yml("worker:\n  model: claude-sonnet-5-5\n  by_risk: {low: {model: opus}}\n")
+    setup_agents("worker:\n  model: claude-sonnet-5-5\n  by_risk: {low: {model: opus}}\n")
     issues({"1": ["risk:low"], "2": ["risk:high", "risk:low"]})
     og, sid = start(tmp_path, "claude", brief="Work on #1", role=role_file("worker.md"))
     assert og.overrides[sid] == "opus"
@@ -180,7 +170,7 @@ def test_a_worker_start_reads_the_risk_label_of_the_issue(
 def test_a_verifier_start_runs_by_risk_low_on_a_low_rated_pr_and_its_own_model_on_a_high_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, role_file: Callable[[str], str]
 ) -> None:
-    agents_yml("verifier:\n  model: claude-sonnet-5-5\n  by_risk: {low: {model: opus}}\n")
+    setup_agents("verifier:\n  model: claude-sonnet-5-5\n  by_risk: {low: {model: opus}}\n")
     monkeypatch.setattr(omnigent_agent, "installed", lambda skill, **_k: tmp_path)
     rated = {"level": "low"}
     asked: list[tuple[list[str], object]] = []
@@ -207,30 +197,10 @@ def test_a_verifier_start_runs_by_risk_low_on_a_low_rated_pr_and_its_own_model_o
     assert {Path(str(cwd)).resolve() for _, cwd in asked} == {Path.cwd().resolve()}
 
 
-def test_a_literal_model_id_in_a_skills_scripts_fails() -> None:
-    ids = re.compile(r"gpt-[0-9]|claude-(opus|sonnet|haiku|fable)|OMNIGENT_(MODEL|EFFORT|SMALL)")
-    found = [
-        f"{path.relative_to(SCRIPTS)}:{n}"
-        for path in SCRIPTS.glob("[!.]*/skills/*/scripts/*.py")
-        for n, line in enumerate(path.read_text().splitlines(), 1)
-        if ids.search(line) and not line.lstrip().startswith("#")
-    ]
-    assert found == [], "model ids live in agents.yml, never in a skill's scripts"
-
-
-def test_a_yaml_block_list_is_read_like_the_flow_form() -> None:
-    block = omnigent_agent.parse_yaml(
-        "verifier:\n  fallback:\n    - codex\n    - claude\n  route: x\n", "f"
-    )
-    assert block == {"verifier": {"fallback": ["codex", "claude"], "route": "x"}}
-    flush = omnigent_agent.parse_yaml("verifier:\n  fallback:\n  - claude\n", "f")
-    assert flush == {"verifier": {"fallback": ["claude"]}}
-
-
 def test_a_model_the_file_names_for_one_route_is_not_sent_to_another(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, role_file: Callable[[str], str]
 ) -> None:
-    agents_yml("verifier:\n  route: codex\n  model: gpt-6.1-sol\n")
+    setup_agents("verifier:\n  harness: codex\n  model: gpt-6.1-sol\n")
     monkeypatch.chdir(tmp_path)
     (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     og = FakeOmnigent()

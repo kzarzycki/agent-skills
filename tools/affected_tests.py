@@ -92,9 +92,7 @@ SCANNERS = {
     "loop/tests/test_one_shot.py": (
         SCRIPTS,
     ),  # a script that imports the gatekeeper declares pyyaml
-    "omnigent/tests/test_omnigent_agents_yml_2979.py": (
-        SCRIPTS,
-    ),  # no literal model id in a script
+    "omnigent/tests/test_loop_config.py": (SCRIPTS,),  # no literal model id in a script (#4037)
 }
 # the same for tests that read every other test file as text: a changed test file runs itself, and these too (#2552)
 TEST_SCANNERS = ("tests/test_skips_link_issue.py", "tests/test_session_checks.py")

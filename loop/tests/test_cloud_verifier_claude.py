@@ -106,7 +106,19 @@ def test_claude_with_an_effort_exits_2_before_any_checkout(claude, monkeypatch, 
     work, _, brief, posted, _, _, call = claude
     calls: list[tuple] = []
     monkeypatch.setattr(cv, "run", lambda *cmd, **kw: calls.append(cmd))
-    argv = ["verify", "--pr", "7", "--brief", str(brief), "--harness", "claude", "--effort", "high"]
+    argv = [
+        "verify",
+        "--model",
+        "m-test",
+        "--pr",
+        "7",
+        "--brief",
+        str(brief),
+        "--harness",
+        "claude",
+        "--effort",
+        "high",
+    ]
     assert cv.command(argv) == 2
     assert calls == [] and call() == {} and posted == []
     assert "--effort" in capsys.readouterr().err
@@ -115,11 +127,11 @@ def test_claude_with_an_effort_exits_2_before_any_checkout(claude, monkeypatch, 
 
 def test_verify_without_a_harness_still_runs_codex(checkout) -> None:  # noqa: F811
     _, _, brief, posted, seen = checkout
-    assert cv.command(["verify", "--pr", "7", "--brief", str(brief)]) == 0
+    assert cv.command(["verify", "--model", "m-test", "--pr", "7", "--brief", str(brief)]) == 0
     assert seen["cmd"][:2] == ["codex", "exec"] and posted == [
         cv.folded_report("final\nSATISFIED: yes\n")
     ]
-    assert seen["brief"].startswith("AGENT_SIGNATURE=codex/?/?\n")
+    assert seen["brief"].startswith("AGENT_SIGNATURE=codex/m-test/?\n")
 
 
 def test_the_signature_names_a_claude_model_as_the_launcher_does() -> None:

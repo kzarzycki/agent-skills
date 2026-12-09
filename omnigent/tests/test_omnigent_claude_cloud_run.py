@@ -48,8 +48,12 @@ def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     )
     for name in ("CLAUDE_CODE_REMOTE", "LOOP_DENY_LIST"):
         monkeypatch.delenv(name, raising=False)
-    (Path.home() / ".agents").mkdir(exist_ok=True)  # the setup's helper: a cheap model
-    (Path.home() / ".agents" / "agents.yml").write_text("helper:\n  model: haiku\n  effort: low\n")
+    (Path.home() / ".agents").mkdir(
+        exist_ok=True
+    )  # the setup's helper: a cheap model; its cloud environment
+    (Path.home() / ".agents" / "loop.yml").write_text(
+        "agents:\n  helper:\n    model: haiku\n    effort: low\ncloud:\n  env: the-env\n"
+    )
     return work
 
 
@@ -212,12 +216,12 @@ def test_a_failed_launch_exits_with_its_own_code_and_prints_the_host_fallback(
     assert "LOOP_HOST_RUN=<reason> mise run check" in err
 
 
-def test_the_projects_agents_yml_names_another_helper_model(
+def test_the_repos_loop_yml_names_another_helper_model(
     checkout: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     og = cloud(monkeypatch, "REPORT\nEXIT: 0")
     (checkout / ".agents").mkdir()
-    (checkout / ".agents" / "agents.yml").write_text("helper:\n  model: sonnet\n")
+    (checkout / ".agents" / "loop.yml").write_text("agents:\n  helper:\n    model: sonnet\n")
     assert cloud_run(checkout, "pytest") == 0
     assert og.overrides["s0"] == "sonnet"
 

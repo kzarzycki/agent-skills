@@ -643,12 +643,12 @@ def test_a_comment_that_can_not_be_posted_is_a_failed_pass_not_a_missing_precond
 ) -> None:
     work, head, brief, posted, seen = checkout
     seen["post fails"] = True
-    assert cv.main(["verify", "--pr", "7", "--brief", str(brief)]) == 1
+    assert cv.main(["verify", "--model", "m-test", "--pr", "7", "--brief", str(brief)]) == 1
     assert "HTTP 502" in capsys.readouterr().err and posted == []
     assert git(work, "symbolic-ref", "--short", "HEAD") == "claude/worker"
     seen["do"] = lambda: (work / "a.txt").write_text("the verifier's\n")
     assert (
-        cv.main(["verify", "--pr", "7", "--brief", str(brief)]) == 4
+        cv.main(["verify", "--model", "m-test", "--pr", "7", "--brief", str(brief)]) == 4
     )  # the changed tree still shows
     assert git(work, "rev-parse", "HEAD") == head
 
@@ -669,7 +669,7 @@ def test_a_checkout_that_shows_changes_of_its_own_at_the_head_is_returned_and_re
 def test_a_checkout_that_fails_part_way_is_reported_as_a_changed_tree(checkout, capsys) -> None:
     work, _, brief, posted, seen = checkout
     seen["half"] = "half written\n"
-    assert cv.main(["verify", "--pr", "7", "--brief", str(brief)]) == 4
+    assert cv.main(["verify", "--model", "m-test", "--pr", "7", "--brief", str(brief)]) == 4
     assert "failed part way" in capsys.readouterr().err
     assert "cmd" not in seen and posted == []
     assert (work / "a.txt").read_text() == "half written\n"  # left for someone to look at
@@ -742,7 +742,7 @@ def test_a_return_that_fails_without_a_word_is_still_reported(
         before_codex
     ):  # the head's checkout shows a change of its own, so the pass returns before Codex
         (work / "local.txt").write_text("ignored on the worker's branch only\n")
-    assert cv.main(["verify", "--pr", "7", "--brief", str(brief)]) == 4
+    assert cv.main(["verify", "--model", "m-test", "--pr", "7", "--brief", str(brief)]) == 4
     assert "exited 137" in capsys.readouterr().err
     assert ("cmd" in seen) is not before_codex
     assert git(work, "rev-parse", "HEAD") == head

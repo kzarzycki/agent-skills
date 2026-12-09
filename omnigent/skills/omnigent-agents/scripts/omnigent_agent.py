@@ -155,7 +155,7 @@ question first, while a branch with no events keeps today's timing; a followed l
 question card open (elicitation id ``question_``) is its own ``unasked`` event, telling its waiter to post a card or act
 under the owner's standing decision; and it routes each event instead of posting it: the supervisor settles the routine ones
 itself (no post, a nudge, a revive, telling the leads registered ``after=`` it of a lead's
-``DONE``), asking a small model (``claude -p``, agents.yml's ``helper``) only
+``DONE``), asking a small model (``claude -p``, loop.yml's ``agents.helper``) only
 what its rules can't settle, and posts what needs the notified session or the owner as
 ``Supervisor [act] b-<id>: …`` or ``Supervisor [owner] b-<id>: …``, at most one post per 5
 minutes (an owner item it already raised for that session, same text, goes as ``[info]``, which wakes no
@@ -206,12 +206,12 @@ Cloud environments (``claude_environments.py`` beside this file, on the host's C
 into a request header only, never an argument list, a log or the output). The project's loop.md line ``Cloud worker:
 <agent>, gate <task>[, env <name>]`` names its cloud agent and environment; no line means ``claude-cloud`` with the
 policy's gate, and ``Cloud worker: none`` means host workers (``cloud_worker``). A cloud ``start`` sends the
-environment the line's ``env`` names, resolved to its id on this login (``GET /v1/environment_providers``), as
-``cloud_environment_id``, so loop.md holds no account-specific id; with no ``env`` it sends the pin of the workspace's
-``.claude/settings.local.json`` (else its main checkout's), and refuses a checkout that pins none (#3751); a
-``launch-dir`` given no id pins the environment the line names, else the one named after the repository. A name the login has no environment for is refused, naming
-``claude-cloud-env`` (``cloud-env`` still works). ``claude-cloud-env <checkout>`` makes that environment (the line's
-``env``, else the repository's name) from the checkout's committed ``.claude/claude-cloud-setup.sh`` (the older
+environment the loop config's ``cloud.envs.<owner/repo>`` or ``cloud.env`` names (``loop_config.py``), else the line's
+``env``, resolved to its id on this login (``GET /v1/environment_providers``), as ``cloud_environment_id``; a
+``.claude/settings.local.json`` pin is written for the claude CLI, never read back, and a checkout that names none is
+refused (#3751); a ``launch-dir`` given no id pins the one configured, else the one named after the repository. A name the login has no environment for is refused, naming
+``claude-cloud-env`` (``cloud-env`` still works). ``claude-cloud-env <checkout>`` makes that environment (the configured
+one, else the repository's name) from the checkout's committed ``.claude/claude-cloud-setup.sh`` (the older
 ``.claude/cloud-setup.sh`` is still read) and ``.claude/claude-cloud-environment.json``, or brings the one already
 there up to them (``POST /v1/environment_providers/<id>``, no ``kind``), leaving the variables they do not name as they
 are. A checkout that pins an environment (its ``.claude/settings.local.json``, else its main checkout's) must pin one of
@@ -265,6 +265,7 @@ own ``cli_auth`` (run in the omnigent tool venv), which refreshes and persists i
 from __future__ import annotations
 
 import argparse
+import base64
 import calendar
 import contextlib
 import copy
@@ -1214,7 +1215,8 @@ def route_for_session(info: dict[str, Any]) -> str:
 
 def configured_verifier_routes(setting: dict[str, Any]) -> tuple[list[str], set[str], str, bool]:
     """The setup's `(ordered_routes, off_routes, source, from_env_file)`: host environment file's `verifier_routes`,
-    else agents.yml (`verifier.route` + `verifier.fallback`), else pack default (`VERIFIER_ROUTES`)."""
+    else the loop config (`agents.verifier.harness` and its `fallback` entries' harnesses), else pack default
+    (`VERIFIER_ROUTES`)."""
     env_routes, env_off = verifier_routes_config()
     if env_routes is not None:
         return env_routes, env_off, "environment file", True
@@ -1223,7 +1225,7 @@ def configured_verifier_routes(setting: dict[str, Any]) -> tuple[list[str], set[
         for r in setting.get("fallback") or ():
             if r not in ordered:
                 ordered.append(r)
-        return ordered, env_off, "agents.yml", False
+        return ordered, env_off, "loop.yml", False
     return list(VERIFIER_ROUTES), env_off, "default", False
 
 
@@ -1476,7 +1478,7 @@ HOST_LOCK_WAIT = re.compile(
 )
 CLOUD_RUN_TITLE = re.compile(r"^claude-cloud-run\s+(\S+)(?:\s+([0-9a-f]{6,40}))?\b")
 STATE_SCHEMA = "cos-state/1"
-# The small model (agents.yml's `helper`) that routes what the rules can't settle, with its limits; any failure routes act.
+# The small model (loop.yml's `agents.helper`) that routes what the rules can't settle, with its limits; any failure routes act.
 MODEL_HOURLY = 30  # small-model calls in a rolling hour; past it, events route act with no model
 POST_SECONDS = 300.0  # at most one post to the notified session this often; the rest are combined
 REPORT_HEAD = 5  # a post carries this many first lines of each lead's report
@@ -2436,7 +2438,7 @@ class Omnigent:
         self._token = ""
         self.loops: dict[
             tuple[str, str, str], str
-        ] = {}  # loop.md and agents.yml read on another host, by host, workspace, file
+        ] = {}  # loop.md and the repo's loop.yml read on another host, by host, workspace, file
 
     def token(self) -> str:
         code = f"from omnigent.cli_auth import refresh_stored_token as r, load_token as l; print(r({self.base!r}) or l({self.base!r}) or '')"
@@ -3347,10 +3349,12 @@ def lean_args(
     workspace: str, role: str, og: Omnigent | None = None, host_id: str | None = None
 ) -> list[str]:
     """The launch args of a lean Claude ``role`` child (``LEAN_TOOLS``), plus what the project's
-    ``<Role> tools:`` line names beyond them: a tool, or an MCP server configured for the checkout
+    ``agents.<role>.tools`` (the loop config), else its ``<Role> tools:`` line, names beyond them: a tool, or an MCP
+    server configured for the checkout
     (the user's, the project's ``.mcp.json`` or the checkout's local one), which goes in its own
     ``--mcp-config`` beside Omnigent's. ``full`` there is no args: every configured tool and server."""
-    named = project_line(workspace, f"{role.capitalize()} tools", og, host_id)
+    tools, _ = resolve(agent_config(workspace, og, host_id), role, dict)["tools"]
+    named = tools or project_line(workspace, f"{role.capitalize()} tools", og, host_id)
     if named == "full":
         return []
     root = checkout_root(workspace)
@@ -3371,24 +3375,25 @@ def lean_args(
 def autocompact_args(
     workspace: str, og: Omnigent | None = None, host_id: str | None = None
 ) -> list[str]:
-    """``--autocompact <size>`` for a top-level Claude session when the project's ``Lead
-    autocompact:`` line names a size, so the lead compacts there instead of at the user's window;
+    """``--autocompact <size>`` for a top-level Claude session when the loop config's ``agents.lead.autocompact``
+    (or ``agents.autocompact``), else the project's ``Lead autocompact:`` line, names a size, so the lead compacts there instead of at the user's window;
     else none. A size Claude Code refuses fails here, since the CLI would exit before the lead
     starts. ``CLAUDE_CODE_AUTO_COMPACT_WINDOW`` in the user's Claude settings outranks the flag, so
     its presence is reported: set that window as ``autoCompactWindow``. This process's own
     environment is not read, since the lead's comes from the Omnigent runner, not from its caller."""
-    size = project_line(workspace, "Lead autocompact", og, host_id)
+    size, source = resolve(agent_config(workspace, og, host_id), "lead", dict)["autocompact"]
+    if not size:
+        size, source = project_line(workspace, "Lead autocompact", og, host_id), str(LOOP_FILE)
     if not size:
         return []
+    size = str(size)
     # Claude Code's spellings: 150000, 150k, 0.15M, and a bare number up to 1000 as thousands
     found = re.fullmatch(r"(\d+(?:\.\d+)?)([kKmM]?)", size)
     number = float(found[1]) if found else 0.0
     unit = found[2].lower() if found else ""
     tokens = number * (1e6 if unit == "m" else 1000 if unit == "k" or number <= 1000 else 1)
     if not 100_000 <= tokens <= 1_000_000:
-        raise Fail(
-            f"{LOOP_FILE}: Lead autocompact: {size} is not a size from 100k to 1M, like 150k"
-        )
+        raise Fail(f"{source}: Lead autocompact: {size} is not a size from 100k to 1M, like 150k")
     user = read_json(Path.home() / ".claude" / "settings.json").get("env") or {}
     if window := user.get(COMPACT_ENV):
         print(
@@ -3402,123 +3407,102 @@ def autocompact_args(
 SIZES = ("XS", "S", "M", "L", "XL")
 
 
-AGENTS_FILE = Path(".agents") / "agents.yml"  # the project's; the setup's is ~/.agents/agents.yml
 ROLES = ("lead", "worker", "verifier", "helper")
 RISKS = ("low", "medium", "high", "critical")
+# the agent each concrete harness of loop.yml starts
+HARNESS_AGENTS = {
+    "claude": "claude",
+    "claude-cloud": "claude-cloud",
+    "codex": "codex",
+    "agy": "antigravity-native-ui",
+}
+# the harness of loop.yml each verifier route runs on
+ROUTE_HARNESSES = {"codex": "codex", "gemini": "agy", "claude": "claude"}
 
 
-def parse_yaml(text: str, where: str) -> dict[str, Any]:
-    """The YAML agents.yml uses, read with the standard library (this script runs without PyYAML): nested block maps,
-    flow maps and lists (`{XS: {model: m}}`, `[a, b]`), plain or quoted scalars, `#` comments."""
-
-    def flow(value: str) -> Any:
-        value = value.strip()
-        if value[:1] not in ("{", "["):
-            return value.strip("'\"") or None
-        items, depth, part = [], 0, ""
-        for ch in value[1:-1]:
-            depth += (ch in "{[") - (ch in "}]")
-            if ch == "," and not depth:
-                items, part = [*items, part], ""
-            else:
-                part += ch
-        items = [i for i in [*items, part] if i.strip()]
-        if value[0] == "[":
-            return [flow(i) for i in items]
-        return {k.strip().strip("'\""): flow(v) for k, _, v in (i.partition(":") for i in items)}
-
-    rows = [
-        (len(r) - len(r.lstrip()), r.strip())
-        for r in (re.sub(r"(^|\s)#.*", "", line).rstrip() for line in text.splitlines())
-        if r.strip()
-    ]
-
-    def nest(at: int) -> tuple[dict[str, Any], int]:
-        out: dict[str, Any] = {}
-        indent = rows[at][0]
-        while at < len(rows) and rows[at][0] == indent:
-            key, colon, rest = rows[at][1].partition(":")
-            if not colon:
-                raise Fail(f"{where}: '{rows[at][1]}' is not `key: value`")
-            at += 1
-            if rest.strip():
-                out[key.strip()] = flow(rest)
-            elif at < len(rows) and rows[at][1].startswith("- ") and rows[at][0] >= indent:
-                items = []
-                while at < len(rows) and rows[at][1].startswith("- ") and rows[at][0] >= indent:
-                    items, at = [*items, flow(rows[at][1][2:])], at + 1
-                out[key.strip()] = items
-            elif at < len(rows) and rows[at][0] > indent:
-                out[key.strip()], at = nest(at)
-        return out, at
-
-    found, at = nest(0) if rows else ({}, 0)
-    if at < len(rows):
-        raise Fail(f"{where}: '{rows[at][1]}' is indented off its block")
-    return found
+def _load_loop_config() -> Any:
+    """``loop_config.py`` beside this file, the one resolver of the loop's operational config, loaded by path under a
+    name of this module's, as ``claude_environments.py`` is."""
+    path = Path(__file__).resolve().with_name("loop_config.py")
+    spec = importlib.util.spec_from_file_location(f"{__name__}_loop_config", path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
-def tagged(node: Any, source: str) -> Any:
-    """`node` with each value a (value, source) pair, for a start to print where it came from."""
-    if isinstance(node, dict):
-        return {k: tagged(v, source) for k, v in node.items()}
-    return (node, source)
+LOOP_CONFIG = _load_loop_config()
+_CONFIGS: dict[tuple, Any] = {}  # each config read, by workspace, host and the local files' mtimes
 
 
-def merged(base: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:
-    """`over` laid on `base` key by key, a block merged into the block under it."""
-    return base | {
-        k: merged(base[k], v) if isinstance(v, dict) and isinstance(base.get(k), dict) else v
-        for k, v in over.items()
-    }
-
-
-def agent_config(
-    workspace: str, og: Omnigent | None = None, host_id: str | None = None
-) -> dict[str, Any]:
-    """The setup's ~/.agents/agents.yml with the project's .agents/agents.yml (read on the host a session will run
-    on, as loop.md is) merged over it; neither file is no setting, and each value carries its source."""
-    if og and host_id and host_id != og.host_id:
-        project = og.loop_text(workspace, host_id, AGENTS_FILE)
-    else:
-        root = checkout_root(workspace)
-        project = (
-            (Path(root) / AGENTS_FILE).read_text()
-            if root and (Path(root) / AGENTS_FILE).is_file()
-            else ""
-        )
-    setup = Path.home() / ".agents" / AGENTS_FILE.name
-    return merged(
-        tagged(parse_yaml(setup.read_text() if setup.is_file() else "", str(setup)), "setup"),
-        tagged(parse_yaml(project, str(AGENTS_FILE)), "project"),
-    )
+def agent_config(workspace: str, og: Omnigent | None = None, host_id: str | None = None) -> Any:
+    """The loop config (``loop_config.load_config``) for ``workspace``'s checkout: the setup's files here, the repo's
+    ``.agents/loop.yml`` and ``.agents/loop.local.yml`` on the host a session will run on (as loop.md is read). A file
+    that does not parse or validate is a ``Fail`` naming it, never no setting."""
+    far = bool(og and host_id and host_id != og.host_id)
+    root = workspace if far else checkout_root(workspace)
+    paths = [*LOOP_CONFIG.watched_files(), *(
+        [Path(root) / LOOP_CONFIG.SETUP_FILE, Path(root) / LOOP_CONFIG.LOCAL_FILE] if root and not far else []
+    )]  # fmt: skip
+    stamps = tuple(p.stat().st_mtime_ns if p.exists() else 0 for p in paths)
+    key = (workspace, host_id if far else "", stamps)
+    if key not in _CONFIGS:
+        if far and og:
+            read = lambda rel: og.loop_text(workspace, host_id, rel) or None
+        else:  # the file, else its committed text (a launch dir has no working files), as loop.md is read
+            read = lambda rel: (
+                (Path(root) / rel).read_text()
+                if (Path(root) / rel).is_file()
+                else committed(Path(root), "HEAD", rel)
+            )
+        try:
+            _CONFIGS[key] = LOOP_CONFIG.load_config(root or None, read=read)
+        except LOOP_CONFIG.ConfigError as e:
+            raise Fail(f"loop config: {e}") from None
+    return _CONFIGS[key]
 
 
 def resolve(
-    config: dict[str, Any],
+    config: Any,
     role: str,
     job: Callable[[], dict[str, str | None]],
     flags: dict[str, str | None] | None = None,
 ) -> dict[str, tuple[Any, str]]:
-    """What `config` sets for `role`'s `model`, `effort`, `route` and `fallback` as (value, source), source `flag`,
-    `project`, `setup` or `harness` (nothing set: the harness's own config decides). The deepest level that sets a
-    key wins: the top level, the role's block, then its `by_<key>` entry for each attribute `job()` reads off the job
-    (`size`, `risk`), asked only where the block has one."""
-    block = config.get(role) if isinstance(config.get(role), dict) else {}
-    levels = [config, block]
-    if any(key.startswith("by_") for key in block):
-        for key, value in job().items():
-            if isinstance(sub := (block.get(f"by_{key}") or {}).get(value), dict):
-                levels.append(sub)
-    out: dict[str, tuple[Any, str]] = {}
-    for key in ("model", "effort", "route", "fallback"):
-        found = [lvl[key] for lvl in levels if isinstance(lvl.get(key), tuple) and lvl[key][0]]
-        out[key] = (
-            (flags or {}).get(key)
-            and (flags[key], "flag")
-            or (found[-1] if found else (None, "harness"))
+    """``loop_config.resolve``: each attribute of ``role`` as (value, source), source ``flag``, a layer's name, or
+    ``harness`` (nothing set: the harness's own config decides); plus ``route``, the verifier route its ``harness`` runs."""
+    got = dict(LOOP_CONFIG.resolve(config, role, job, flags))
+    harness, source = got["harness"]
+    got["route"] = (route_for_family(harness), source) if harness else (None, "harness")
+    return got
+
+
+def configured_agent(og: Omnigent, args: argparse.Namespace) -> str:
+    """The agent a start's ``auto`` names: the one the loop config's ``agents.<role>.harness`` runs (#3039), for the
+    start's role (a lead's with ``--top-level``), resolved as its model is, a ``by_size`` or ``by_risk`` entry included.
+    None set is a ``Fail``: name the agent instead."""
+    role = Path(args.role).stem if args.role else "lead" if args.top_level else ""
+    host_id = og.host(args.host) if args.host else None
+    workspace = str(args.workspace or os.getcwd())
+    local = not host_id or host_id == og.host_id
+    brief = text_or_file(args.brief)[0]
+    got = resolve(
+        agent_config(workspace, og, host_id),
+        role,
+        lambda: job_attributes(role, brief, workspace, local, args.pr),
+    )
+    harness, source = got["harness"]
+    if not harness:
+        raise Fail(
+            f"auto: the loop config sets no agents.{role or '<role>'}.harness (nor agents.harness): name the agent"
         )
-    return out
+    agent = alias(HARNESS_AGENTS[harness])
+    print(f"agent: {agent} (harness {harness}, from {source})", file=sys.stderr)
+    return agent
+
+
+def fallback_routes(resolved: dict[str, tuple[Any, str]]) -> list[str]:
+    """The verifier routes ``resolved``'s ``fallback`` entries run, in order."""
+    return [r for e in resolved["fallback"][0] or [] if (r := route_for_family(e.get("harness")))]
 
 
 def helper_flags(helper: dict[str, tuple[Any, str]]) -> list[str]:
@@ -5665,8 +5649,8 @@ def cloud_target(
 ) -> dict[str, str]:
     """What a claude-cloud start sends the server to make its cloud session: remote_url, cloud_ref and
     cloud_environment_id, each from its flag, else from the workspace when it is a checkout (its forge
-    remote's URL and its branch; the environment loop.md's Cloud worker: line names, else the pin of
-    SETTINGS at its root or in its main worktree). A checkout that pins no environment is refused (#3751); a
+    remote's URL and its branch; the environment ``configured_env`` names, never a pin read back from
+    SETTINGS). A checkout whose config names no environment is refused (#3751); a
     remote or ref with no source is left out for the server's default.
     A launch dir's synthetic launch/ branch is no ref the remote holds, so it is not sent. With infer false (a
     workspace on another host) only the flags count. Nothing is read from the user's Claude config, and no
@@ -5690,14 +5674,12 @@ def cloud_target(
         out["cloud_ref"] = cloud_ref
     if cloud_env:
         env = cloud_env if cloud_env.startswith("env_") else cloud_env_id(cloud_env)
-    elif root and (line := cloud_worker(project_loop(workspace))) and line.env:
-        env = resolve_environment(line.env, "")[0]
-    elif not infer:
-        env = ""
+    elif root and (named := configured_env(workspace)[0]):
+        env = named if named.startswith("env_") else resolve_environment(named, "")[0]
+    elif root:
+        raise Fail(unpinned_refusal(workspace))
     else:
-        env = checkout_pin(workspace)
-        if root and not env:
-            raise Fail(unpinned_refusal(workspace))
+        env = ""
     if env:
         out["cloud_environment_id"] = env
     return out
@@ -5706,35 +5688,47 @@ def cloud_target(
 def unpinned_refusal(workspace: Path) -> str:
     """The refusal of a claude-cloud start whose checkout pins no environment: what is wrong, and the ways out."""
     return (
-        f"{workspace} pins no cloud environment: neither its {SETTINGS} nor its main checkout's names"
-        " remote.defaultEnvironmentId, and loop.md's Cloud worker: line names no env, so the session would"
-        " land in the account's default environment without the project's tools. Start from the project's"
-        " launch dir (--workspace <launch dir>), make one with `launch-dir <remote> <branch> <env-id> <path>`,"
-        f" write remote.defaultEnvironmentId into {SETTINGS} by hand, or name one with --cloud-env"
+        f"{workspace} names no cloud environment: no --cloud-env, no cloud.envs.<owner/repo> or cloud.env in"
+        f" ~/{LOOP_CONFIG.SETUP_FILE}, ~/{LOOP_CONFIG.LOCAL_FILE} or the repo's {LOOP_CONFIG.SETUP_FILE} /"
+        f" {LOOP_CONFIG.LOCAL_FILE}, and loop.md's Cloud worker: line names no env, so the session would land in"
+        " the account's default environment without the project's tools. Set cloud.env (or cloud.envs.<owner/repo>)"
+        f" in a loop.yml, or name one with --cloud-env; {SETTINGS} is only the pin written for the claude CLI,"
+        " never read back as config"
     )
 
 
 def refuse_unpinned(workspace: Path, cloud_env: str = "") -> None:
-    """A claude-cloud start from a checkout that pins no environment (its own SETTINGS, its main checkout's, the
-    Cloud worker line's ``env`` or ``--cloud-env``) fails before anything moves or any session exists: the server
+    """A claude-cloud start from a checkout whose config names no environment (``configured_env``, or
+    ``--cloud-env``) fails before anything moves or any session exists: the server
     would put it in the account's default environment, without the project's setup, and nothing guesses a pin
     in its place (#3751). A folder outside any checkout has no project to pin for, and goes on."""
     if cloud_env or not checkout_root(str(workspace)):
         return
-    if (line := cloud_worker(project_loop(workspace))) and line.env:
-        return
-    if not checkout_pin(workspace):
+    if not configured_env(workspace)[0]:
         raise Fail(unpinned_refusal(workspace))
 
 
-def checkout_pin(workspace: Path) -> str:
-    """The environment the checkout holding ``workspace`` pins: SETTINGS at its root (a subfolder of it is the
-    checkout), else at its main worktree's, else ``""``."""
+def remote_slug(root: Path) -> str:
+    """``owner/repo`` of ``root``'s forge remote, read from its URL (no network), else ``""``."""
+    url = git_out(root, "remote", "get-url", forge_remote(root))
+    parts = repo_id(url).split("/") if url else []
+    return "/".join(parts[-2:]) if len(parts) >= 3 else ""
+
+
+def configured_env(workspace: Path) -> tuple[str, str]:
+    """The cloud environment (a name, or an ``env_`` id) the checkout holding ``workspace`` names, and where: the loop
+    config's ``cloud.envs.<owner/repo>`` or ``cloud.env`` (``loop_config.cloud_env``), else, until loop.md's lines are
+    retired, its ``Cloud worker:`` line's ``env``; ("", "") for none, which the caller refuses. SETTINGS, the pin
+    written for the claude CLI, is never read back here (#3751)."""
     root = checkout_root(str(workspace))
-    main = main_worktree(workspace)
-    return environment_pin(own_settings(Path(root) if root else workspace)) or (
-        environment_pin(own_settings(main)) if main else ""
-    )
+    if not root:
+        return "", ""
+    name, source = LOOP_CONFIG.cloud_env(agent_config(root), remote_slug(Path(root)))
+    if name:
+        return name, source
+    if (line := cloud_worker(project_loop(workspace))) and line.env:
+        return line.env, "loop.md's Cloud worker line"
+    return "", ""
 
 
 def main_worktree(path: Path) -> Path | None:
@@ -5855,10 +5849,13 @@ def launch_dir(
     clone, which Claude Code does not trust. It holds the pin (``remote.defaultEnvironmentId``) and the ``tmp/loop/``
     that briefs and reports use. The folder-trust entry in the user's Claude config (``config``,
     default ``~/.claude.json``) is written only with ``trust``: trust is the user's decision, never
-    this script's. With no ``env`` id it pins the environment the branch's loop.md ``Cloud worker:`` line
-    names (``env <name>``), else the one its main checkout pins, else the one named after the repository, never the account's ``Default``,
+    this script's. With no ``env`` id it pins the environment the loop config names for the repository
+    (``configured_env``: ``cloud.envs.<owner/repo>``, ``cloud.env``, else the branch's loop.md ``Cloud worker:`` line),
+    else the one named after the repository, never the account's ``Default``,
     resolved on this host's claude login; a name with no environment there removes what was made and
-    fails, naming ``cloud-env``. It prints whether the folder is trusted."""
+    fails, naming ``cloud-env``. The environment goes into SETTINGS, the claude CLI's pin, which no start reads back;
+    a worktree launch dir gets a copy of its checkout's ``.agents/loop.local.yml``. It prints whether the folder is
+    trusted."""
     if path.exists() and any(path.iterdir()):
         raise Fail(f"{path} is not empty")
     source = None if clone else same_repo_checkout(remote, here or Path.cwd())
@@ -5897,14 +5894,16 @@ def launch_dir(
     named = ""
     if not env:
         try:
-            line = cloud_worker(committed(path, "HEAD", LOOP_FILE) or "")
             main = listed_main(source[0]) if source else None
-            if line and line.env:
-                env, named = resolve_environment(line.env, "")
-            elif main and (env := environment_pin(own_settings(main))):
-                named = "the main checkout's pin"  # what pin_environment gives a worktree with none
-            else:
-                env, named = resolve_environment("", url_repo_name(remote))
+            if source and (local := Path(source[0]) / LOOP_CONFIG.LOCAL_FILE).is_file():
+                # a launch dir of a checkout keeps that checkout's own overrides
+                (path / LOOP_CONFIG.LOCAL_FILE).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(local, path / LOOP_CONFIG.LOCAL_FILE)
+            wanted, _ = configured_env(path)
+            if wanted.startswith("env_"):
+                env, named = wanted, wanted
+            else:  # a name, else the environment named after the repository, never the account's Default
+                env, named = resolve_environment(wanted, url_repo_name(remote))
             refuse_shadowed_pin(path, env, main)
         except Fail:
             unmake_launch_dir(path, source[0] if source else None)
@@ -5912,7 +5911,7 @@ def launch_dir(
     (path / SETTINGS).parent.mkdir(parents=True, exist_ok=True)
     (path / SETTINGS).write_text(
         json.dumps({"remote": {"defaultEnvironmentId": env}}, indent=2) + "\n"
-    )
+    )  # the claude CLI's pin: written for it, never read back as config (#4037)
     (path / "tmp" / "loop").mkdir(parents=True, exist_ok=True)
     if trust:
         config = config or claude_config()
@@ -5974,8 +5973,10 @@ def cloud_env(checkout: Path) -> str:
     """Make the claude.ai environment ``checkout``'s cloud sessions run in, or bring it up to the committed
     ``.claude/claude-cloud-setup.sh`` (the older ``.claude/cloud-setup.sh`` is still read) and, when there is one,
     ``.claude/claude-cloud-environment.json``; the line it prints says which. It is ``claude_cloud.py setup``
-    without the secrets and the proof, through the same ``ENVS.apply``. The name is the ``Cloud worker:`` line's
-    ``env``, else the definition's, else the repository's. A new one has no variables but the definition's; an
+    without the secrets and the proof, through the same ``ENVS.apply``. The name is ``configured_env``'s (the loop
+    config's ``cloud.envs.<owner/repo>`` or ``cloud.env``, else loop.md's ``Cloud worker:`` line's ``env``), else the
+    definition's, else the repository's; the script ``cloud.setup_script`` when the config names one. The setup's
+    loop config goes in as ``AGENTS_LOOP_YML`` (``loop_config.py export``, base64), for the VM's ~/.agents/loop.yml. A new one has no variables but the definition's; an
     update keeps every other variable (a seeded login), and none of their values is printed. The login's token goes
     into request headers only."""
     root = checkout_root(str(checkout))
@@ -5984,7 +5985,13 @@ def cloud_env(checkout: Path) -> str:
     head = subprocess.run(
         ["git", "-C", root, "rev-parse", "HEAD"], capture_output=True, text=True, check=False
     ).stdout.strip()
-    found = ENVS.committed_script(root) if head else None
+    config = agent_config(root)
+    wanted, _ = config.value("cloud", "setup_script")
+    found = ENVS.committed_script(root, str(wanted or "")) if head else None
+    if found is None and wanted:
+        raise Fail(
+            f"cloud-env: {root} has no {wanted} (the loop config's cloud.setup_script) committed at HEAD"
+        )
     if found is None:
         raise Fail(
             f"cloud-env: {root} has no {ENVS.SETUP_SCRIPTS[0]} committed at HEAD, and no"
@@ -5997,20 +6004,31 @@ def cloud_env(checkout: Path) -> str:
         definition = ENVS.definition_of(text) if text is not None else {}
     except ENVS.Refused as e:
         raise Fail(f"cloud-env: {e}") from None
-    line = cloud_worker(committed(Path(root), "HEAD", LOOP_FILE) or "")
-    name = (line.env if line else "") or definition.get("name") or origin_name(Path(root))
+    named, named_from = configured_env(Path(root))
+    name = named or definition.get("name") or origin_name(Path(root))
     if not name:
         raise Fail(
-            f"cloud-env: {root} has no remote to name the environment after: add env <name> to loop.md's Cloud worker line"
+            f"cloud-env: {root} has no remote to name the environment after: set cloud.env in the repo's .agents/loop.yml"
         )
     source = (
-        "loop.md's Cloud worker line"
-        if line and line.env
+        named_from
+        if named
         else f"{ENVS.DEFINITION}'s name"
         if definition.get("name")
         else "the repository's name"
     )
     refuse_other_pin(Path(root), name, source)
+    # the setup's loop.yml for the VM, which a pass there writes to ~/.agents/loop.yml (loop_config.py export)
+    snapshot, dropped = LOOP_CONFIG.export(config)
+    if dropped:
+        print(f"cloud-env: left out of the VM's loop.yml: {', '.join(dropped)}", file=sys.stderr)
+    definition = {
+        **definition,
+        "variables": {
+            **(definition.get("variables") or {}),
+            LOOP_CONFIG.SNAPSHOT_VAR: base64.b64encode(snapshot.encode()).decode(),
+        },
+    }
     try:
         action, env = ENVS.apply(
             ENVS.headers(), name, script, f"Cloud sessions of {name}, set up by {path}", definition
@@ -6366,13 +6384,27 @@ def cloud_run(
     launch: Callable[[list[str]], int],
     server: str = "",
     pr: int = 0,
+    model: str | None = None,
+    effort: str | None = None,
 ) -> int:
     """Run ``command`` in a Claude cloud session on ``checkout``'s HEAD and return its exit code,
     else ``CLOUD_RUN_FAILED`` with the reason and the host fallback. ``launch`` runs the launcher's
-    own ``run`` (``command``'s argv), which writes the session's report to the report path."""
+    own ``run`` (``command``'s argv), which writes the session's report to the report path. The session runs
+    ``model`` (else the loop config's ``agents.helper.model``) at ``effort`` (else ``agents.helper.effort``): with no
+    model it is refused before anything moves, since a server with ``blocked_models`` refuses a session that
+    names none (#3757)."""
     root, branch, remote, merge, head = run_head(checkout, command, pr)
+    helper = resolve(agent_config(str(root)), "helper", dict, {"model": model, "effort": effort})
+    if not helper["model"][0]:
+        raise cloud_run_failed(
+            "claude-cloud-run: no model: pass --model, or set agents.helper.model in ~/.agents/loop.yml"
+            " (or the repo's .agents/loop.yml); a server with blocked_models refuses a session that names none",
+            command,
+        )
     try:
-        return cloud_run_route(root, branch, remote, merge, head, command, timeout, launch, server)
+        return cloud_run_route(
+            root, branch, remote, merge, head, command, timeout, launch, server, helper
+        )
     except Interrupted:
         raise  # the caller stopped it: no route failure
     except Exception as e:  # any failure of the route is the route's, never the command's
@@ -6620,6 +6652,7 @@ def cloud_run_route(
     timeout: float,
     launch: Callable[[list[str]], int],
     server: str,
+    helper: dict[str, tuple[Any, str]],
 ) -> int:
     """``cloud_run`` past its refusals: the placement, the brief, the ``run`` and the ``EXIT:`` line.
     On a host without the cloud harness the session starts on the host ``cloud_placement`` finds,
@@ -6630,20 +6663,17 @@ def cloud_run_route(
     except Fail as e:
         raise cloud_run_failed(f"claude-cloud-run: no launch dir: {e}", command) from e
     line = cloud_worker(project_loop(root))
-    agent = line.agent if line else "claude-cloud"
-    if line and line.env:
-        cloud_env = resolve_environment(line.env, "")[0]
-    else:
-        main = main_worktree(root)
-        cloud_env = environment_pin(own_settings(root)) or (
-            environment_pin(own_settings(main)) if main else ""
-        )
+    worker, _ = agent_config(str(root)).value("cloud", "worker")
+    agent = worker or (line.agent if line else "claude-cloud")
+    named, _ = configured_env(root)
+    if not named:
+        raise cloud_run_failed(f"claude-cloud-run: {unpinned_refusal(root)}", command)
+    cloud_env = named if named.startswith("env_") else resolve_environment(named, "")[0]
     stamp = time.strftime("%Y%m%d-%H%M%S")
     report = (place if placed else place / "tmp" / "loop") / f"claude-cloud-run-{stamp}.md"
     brief = report.with_suffix(".brief.md")
     brief.parent.mkdir(parents=True, exist_ok=True)
     brief.write_text(cloud_run_brief(command, merge, head))
-    helper = resolve(agent_config(str(root)), "helper", dict)
     argv = [
         *(["--server", server] if server else []),
         "run",
@@ -7016,12 +7046,8 @@ def start(
         # the project's loop.md, once, on the host the session runs on: a host that can't be read
         # stops the start here, before a session exists
         og.loop_text(workspace or os.getcwd(), host_id)
-    # the one read of agents.yml, on the host the session runs on, before any session exists
+    # the one read of the loop config, on the host the session runs on, before any session exists
     role_name = Path(role).stem if role else "lead" if top_level else ""
-    if (
-        not configured
-    ):  # a verifier on a route agents.yml doesn't name: no entry of the file's is its own
-        role_name = "route"
     local = not host_id or host_id == og.host_id
     config = agent_config(workspace or os.getcwd(), og, host_id)
     got = resolve(
@@ -7030,6 +7056,12 @@ def start(
         lambda: job_attributes(role_name, brief, workspace or os.getcwd(), local, about),
         {"model": model, "effort": effort},
     )
+    if not configured:
+        # a verifier on a route its entry's harness doesn't run: the fallback entry on that harness, if any
+        on = ROUTE_HARNESSES.get(route_for_family(agent) or route_for_family(og.harness(agent)), "")
+        own_model, own_effort, own_source = LOOP_CONFIG.for_harness(got, on)
+        got["model"] = (model, "flag") if model else (own_model, own_source)
+        got["effort"] = (effort, "flag") if effort else (own_effort, own_source)
     (chosen, source), (picked, effort_source) = got["model"], got["effort"]
     print(
         f"model: {chosen or 'the harness default'} (from {source}), effort:"
@@ -13219,6 +13251,15 @@ def reloadable(script: Path, seen: dict[str, int], load: Callable[[Path], None] 
     return True
 
 
+def loop_config_loads(_: Path) -> None:
+    """The setup's loop config validates (``reloadable``'s check of a changed ``~/.agents/loop.yml`` or
+    ``loop.local.yml``); a ``Fail`` naming the problem when it does not."""
+    try:
+        LOOP_CONFIG.load_config(None)
+    except LOOP_CONFIG.ConfigError as e:
+        raise Fail(f"loop config: {e}") from None
+
+
 class Sweep:
     """One `check stalled` run in the checkout at ``workspace``, through the installed gatekeeper (``installed``,
     outside the checkout, so it judges by the base's code and policy), started detached so the supervisor's poll goes
@@ -13278,8 +13319,8 @@ def supervise_registry(
 ) -> NoReturn:
     """Run until stopped, checking each session ``registry`` lists as ``supervise`` does, re-read
     each poll. When ``script``, this file, is replaced on disk (``reloadable``: a skills sync
-    installed a new one), or the values file changes (``values_path``, so a setting takes effect, #3844), it
-    re-executes itself in place with the same arguments at the top of a poll with nothing waiting to be posted and
+    installed a new one), or the values file changes (``values_path``, so a setting takes effect, #3844), or a loop config setup file
+    changes (``loop_config.watched_files``), it re-executes itself in place with the same arguments at the top of a poll with nothing waiting to be posted and
     every watched file loading as the new process would read it (``settings``: the start-time settings, with the
     flags it was started with), so one ready file never restarts it into a refused or half-written other, its state written first, so nobody restarts it; while
     something waits, it logs once that the restart waits and for what. Every line goes to stdout with the local time and, with ``notify``, into that
@@ -13379,10 +13420,15 @@ def supervise_registry(
         except OSError:
             return 0  # absent at the start: its creation is a change
 
-    # the script and the values file, each with the version this process runs (``reloadable``)
+    # the script, the values file and the loop config's setup files (``loop_config.watched_files``), each with the
+    # version this process runs (``reloadable``): an edit that does not validate never restarts it
     watched = {
         p: (load, {"ran": mtime(p), "last": mtime(p)})
-        for p, load in ((script, compiles), (values, lambda _: settings()))
+        for p, load in (
+            (script, compiles),
+            (values, lambda _: settings()),
+            *((f, loop_config_loads) for f in LOOP_CONFIG.watched_files()),
+        )
     }
 
     def starts_from(path: Path, seen: dict[str, int], ready: list[Path]) -> bool:
@@ -17124,7 +17170,8 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         )
         p.add_argument(
             "agent",
-            help="claude, codex, or the name or id of any registered agent (your own included)",
+            help="claude, codex, the name or id of any registered agent (your own included), or auto: the agent"
+            " the loop config's agents.<role>.harness runs",
         )
         p.add_argument("title")
         p.add_argument("brief", help="the task specifics: a file, or the text itself")
@@ -17136,7 +17183,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         p.add_argument("--confirm-seconds", type=float, default=START_CONFIRM_SECONDS)
         p.add_argument(
             "--model",
-            help="model id (default: agents.yml's, else the harness default)",
+            help="model id (default: the loop config's, else the harness default)",
         )
         p.add_argument(
             "--allow-older-model",
@@ -17146,7 +17193,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         p.add_argument(
             "--effort",
             help="reasoning effort, as the harness names its levels (claude: low, medium, high, xhigh, max)"
-            " (default: agents.yml's, else the harness default)",
+            " (default: the loop config's, else the harness default)",
         )
         p.add_argument(
             "--permission-mode",
@@ -17165,7 +17212,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             "--verifier-route",
             choices=VERIFIER_ROUTES,
             default=None,
-            help="which verifier a verifier start runs (default: $OMNIGENT_VERIFIER_ROUTE, else agents.yml's `verifier.route`,"
+            help="which verifier a verifier start runs (default: $OMNIGENT_VERIFIER_ROUTE, else loop.yml's `agents.verifier.harness`,"
             " else codex): codex is the"
             " agent as named; gemini replaces it with agy's Gemini (experimental, needs --host on a host with agy"
             " logged in); claude with a fresh Claude session of any --model (same-family)."
@@ -17378,6 +17425,12 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         type=int,
         default=0,
         help="on a detached HEAD, run on this PR's head branch (default: the one remote branch containing HEAD)",
+    )
+    p.add_argument(
+        "--model", help="model id (default: the loop config's agents.helper.model; none is refused)"
+    )
+    p.add_argument(
+        "--effort", help="reasoning effort (default: the loop config's agents.helper.effort)"
     )
     p.add_argument("run", nargs=argparse.REMAINDER, metavar="-- COMMAND")
     p = sub.add_parser(
@@ -17950,6 +18003,8 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 lambda argv: command(argv, {}),
                 args.server,
                 args.pr,
+                args.model,
+                args.effort,
             )
         if args.cmd == "launch-dir":
             launch_dir(args.remote, args.branch, args.env, args.path, args.trust, clone=args.clone)
@@ -18213,6 +18268,8 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             return 0
         # A verifier's --pr names the PR it reviews, not a cloud worker's report channel: it
         # writes its report file as any child does (on another host, there, read back by wait).
+        if args.cmd in ("run", "start") and args.agent == "auto":
+            args.agent = configured_agent(og, args)
         verifier = args.cmd in ("run", "start") and reviews(args.role)
         if args.cmd in ("run", "start") and not verifier and verifier_without_role(args):
             raise Fail(
@@ -18238,10 +18295,18 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     og.host(args.host) if args.host else None,
                 )
                 if verifier
-                else {}
+                else None
             )
-            own = resolve(config, "verifier", dict)  # the file's route, fallback and model
-            setting = {"route": own["route"][0], "fallback": own["fallback"][0]}
+            own = (
+                resolve(config, "verifier", dict)
+                if verifier
+                else {
+                    "route": (None, "harness"),
+                    "fallback": (None, "harness"),
+                    "model": (None, "harness"),
+                }
+            )  # the config's route (its harness), fallback and model
+            setting = {"route": own["route"][0], "fallback": fallback_routes(own)}
             if verifier:
                 explicit_route = args.verifier_route
                 env_var_route = os.environ.get("OMNIGENT_VERIFIER_ROUTE")
@@ -18307,7 +18372,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             print(
                 f"verifier route: {args.verifier_route} (from {source})"
                 + (
-                    f" (agents.yml fallback: {', '.join(setting['fallback'])})"
+                    f" (loop.yml fallback: {', '.join(setting['fallback'])})"
                     if setting.get("fallback")
                     else ""
                 ),

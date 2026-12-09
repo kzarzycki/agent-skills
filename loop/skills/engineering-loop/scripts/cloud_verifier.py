@@ -362,17 +362,38 @@ def claude_headers() -> dict:
         raise Refused(str(e)) from None
 
 
-def pinned_environment() -> str:
-    common = Path(
-        run("git", "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
-    )
-    for root in (Path(run("git", "rev-parse", "--show-toplevel").stdout.strip()), common.parent):
-        pin = root / ".claude" / "settings.local.json"
-        if pin.exists() and (
-            env := json.loads(pin.read_text()).get("remote", {}).get("defaultEnvironmentId")
-        ):
-            return env
-    raise Refused("no cloud environment: pass --env, or pin one in .claude/settings.local.json")
+CLOUD_WORKER_ENV = re.compile(r"^Cloud worker:.*?\benv[ \t]+([^\s,;]+)", re.MULTILINE)
+
+
+def configured_environment() -> str:
+    """The id of the cloud environment the loop config names for this checkout's repository (`cloud.envs.<owner/repo>`,
+    else `cloud.env`; until loop.md's lines are retired, its `Cloud worker:` line's `env`), resolved on this host's
+    Claude login. None named is refused: `.claude/settings.local.json` is only the claude CLI's pin, never read back."""
+    config_module = loop_config()
+    root = run("git", "rev-parse", "--show-toplevel").stdout.strip()
+    try:
+        config = config_module.load_config(root)
+    except config_module.ConfigError as e:
+        raise Refused(f"loop config: {e}") from None
+    url = run("git", "remote", "get-url", "origin", check=False).stdout.strip()
+    found = re.search(r"[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", url)
+    name, _ = config_module.cloud_env(config, found[1] if found else "")
+    if not name and (loop := Path(root) / LOOP_MD).is_file():
+        name = (m := CLOUD_WORKER_ENV.search(loop.read_text())) and m[1] or ""
+    if not name:
+        raise Refused(
+            "no cloud environment: pass --env, or set cloud.env (or cloud.envs.<owner/repo>) in ~/.agents/loop.yml"
+        )
+    if name.startswith("env_"):
+        return name
+    client = environments_client()
+    try:
+        hit = client.named(client.environments(claude_headers()), name)
+    except client.Refused as e:
+        raise Refused(str(e)) from None
+    if not hit:
+        raise Refused(f"no cloud environment named {name!r} on this host's claude login")
+    return str(hit["environment_id"])
 
 
 def host_home() -> Path:
@@ -461,10 +482,11 @@ def seed(
         except Refused as e:
             raise Refused(f"no usable Codex login: {where}; and {e}")
     headers = claude_headers()
+    snapshot = base64.b64encode(snapshot_text().encode()).decode()
     failed = []
-    for env in envs or [pinned_environment()]:
+    for env in envs or [configured_environment()]:
         try:
-            store(env, auth, headers)
+            store(env, auth, headers, snapshot)
         except (
             Refused,
             OSError,
@@ -478,14 +500,19 @@ def seed(
     return 1 if failed else 0
 
 
-def store(env: str, auth: dict, headers: dict) -> None:
-    """Put the login's reader copy and OpenAI's hosts into one cloud environment."""
+def store(env: str, auth: dict, headers: dict, snapshot: str = "") -> None:
+    """Put the login's reader copy, OpenAI's hosts and the setup's loop config (`snapshot`, base64 of
+    `loop_config.py export`, which a pass in the VM writes to ~/.agents/loop.yml) into one cloud environment."""
     url = f"{environments_client().base()}/v1/environment_providers/{env}"
     current = post_json(url, None, headers)
     config = current["config"]
     copy = base64.b64encode(json.dumps(reader_copy(auth)).encode()).decode()
     REDACT.add(copy)
-    config["environment"] = {**(config.get("environment") or {}), VAR: copy}
+    config["environment"] = {
+        **(config.get("environment") or {}),
+        VAR: copy,
+        **({SNAPSHOT_VAR: snapshot} if snapshot else {}),
+    }
     net = config.setdefault("network_config", {})
     net["allowed_hosts"] = sorted(set(net.get("allowed_hosts") or []) | set(HOSTS))
     post_json(
@@ -556,7 +583,7 @@ def env_sync(env: str | None, script: str | None, apply: bool, base: str | None 
     every other config key as it was (as `store` does), reads it back and confirms. `land` runs this after a
     landing whose diff touches the script and never fails the landing on it. Only trailing newlines are ignored."""
     path, wanted = setup_script(script, base)
-    env = env or pinned_environment()
+    env = env or configured_environment()
     headers = claude_headers()
     url = f"{environments_client().base()}/v1/environment_providers/{env}"
     current = post_json(url, None, headers)
@@ -1876,35 +1903,124 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout, sys.stderr = out, err
 
 
-def configured(args: argparse.Namespace) -> None:
-    """Fill the model and effort a Codex pass was not given from agents.yml's `verifier` entry, by the resolver every
-    start uses (omnigent-agents' omnigent_agent.py: the project's file over the setup's, `by_risk` by the PR's rating).
-    None found, or no omnigent-agents installed: the host's Codex config decides, as with no file."""
-    if (args.command == "verify" and args.harness != "codex") or (args.model and args.effort):
-        return
+def loop_config():
+    """the omnigent-agents skill's `loop_config.py`, the one resolver of the loop's operational config, loaded by path
+    from the skill beside this one (`installed`), as `environments_client` is."""
+    path = installed("omnigent-agents") / "loop_config.py"
+    if not path.is_file():
+        raise Refused(f"{path} is missing: install the omnigent-agents skill beside this one")
+    spec = importlib.util.spec_from_file_location(f"{__name__}_loop_config", path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# the setup's loop.yml for a cloud VM (`loop_config.py export`, base64), which `seed` puts in the environment and a
+# pass in the VM writes to ~/.agents/loop.yml: the file is what the resolver reads, never this variable
+SNAPSHOT_VAR = "AGENTS_LOOP_YML"
+SNAPSHOT_HEAD = "# loop_config.py export"
+# cloud_verifier's harness words, as the loop config names them
+HARNESS = {"codex": "codex", "claude": "claude", "gemini": "agy"}
+
+
+def snapshot_text() -> str:
+    """The setup's loop config as `loop_config.py export` prints it, for the cloud environment; a config that does not
+    validate is refused, so a malformed one never reaches a VM."""
+    config_module = loop_config()
+    root = run("git", "rev-parse", "--show-toplevel", check=False).stdout.strip() or None
     try:
-        path = installed("omnigent-agents") / "omnigent_agent.py"
-        spec = importlib.util.spec_from_file_location("omnigent_agent", path)
-        agent = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
-        spec.loader.exec_module(agent)  # type: ignore[union-attr]
-        here = os.getcwd()
-        got = agent.resolve(
-            agent.agent_config(here),
-            "verifier",
-            lambda: agent.job_attributes("verifier", "", here, True, args.pr),
-            {"model": args.model, "effort": args.effort},
-        )
-    except (Exception, SystemExit) as e:  # noqa: BLE001 - the config is an aid: a pass never fails on it
+        text, dropped = config_module.export(config_module.load_config(root))
+    except config_module.ConfigError as e:
+        raise Refused(f"loop config: {e}") from None
+    if dropped:
         print(
-            f"cloud_verifier: agents.yml not read ({e}): the host's Codex config decides",
+            f"cloud_verifier: left out of the VM's loop.yml: {', '.join(dropped)}", file=sys.stderr
+        )
+    return text
+
+
+def materialize_snapshot(home: Path | None = None) -> Path | None:
+    """Write `$AGENTS_LOOP_YML` (what `seed` stored) to ~/.agents/loop.yml in this VM, unless a loop.yml there is not
+    an earlier snapshot (a host's own setup is never overwritten). The path written, else None."""
+    if not (seeded := os.environ.get(SNAPSHOT_VAR)):
+        return None
+    try:
+        text = base64.b64decode(seeded, validate=True).decode()
+    except (ValueError, UnicodeDecodeError):
+        raise Refused(f"${SNAPSHOT_VAR} is not a base64 loop.yml: seed again on the host") from None
+    target = (home or Path.home()) / ".agents" / "loop.yml"
+    if target.is_file() and not target.read_text().startswith(SNAPSHOT_HEAD):
+        print(
+            f"cloud_verifier: {target} is this machine's own, so ${SNAPSHOT_VAR} is not written",
             file=sys.stderr,
         )
+        return None
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text)
+    return target
+
+
+def pr_risk(pr: int | None) -> str | None:
+    """The PR's risk as the gatekeeper's `check rerun` rates it (what a `by_risk` entry matches), None unrated."""
+    if not pr:
+        return None
+    done = subprocess.run(
+        [
+            "uv",
+            "run",
+            "-q",
+            "--script",
+            str(installed("gatekeeper") / "gatekeeper.py"),
+            "check",
+            "rerun",
+            str(pr),
+        ],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=120,
+        check=False,
+    )
+    found = re.search(
+        rf"^PR #{pr}: rerun: .*\(rated (low|medium|high|critical)\)", done.stdout, re.MULTILINE
+    )
+    return found[1] if found else None
+
+
+def configured(args: argparse.Namespace) -> None:
+    """Fill the model and effort a pass was not given from the loop config's `agents.verifier` (`loop_config.py`: the
+    layers over each other, `by_risk` by the PR's rating), on the pass's harness: the entry's own where it runs that
+    harness, else its `fallback` entry on it. A config that does not parse or validate is refused (exit 2), never
+    passed over; a `verify` (the VM's pass) on which no model resolves is refused too, since the CLI's own default
+    would spend the quota on a model nobody chose."""
+    if args.command == "verify":
+        materialize_snapshot()
+    harness = HARNESS.get(getattr(args, "harness", None) or "codex", "codex")
+    if args.model and (args.effort or harness != "codex"):
         return
-    args.model, args.effort = got["model"][0], got["effort"][0]
-    if args.model or args.effort:
+    config_module = loop_config()
+    here = os.getcwd()
+    root = run("git", "rev-parse", "--show-toplevel", check=False).stdout.strip() or None
+    try:
+        config = config_module.load_config(root)
+    except config_module.ConfigError as e:
+        raise Refused(f"loop config: {e}") from None
+    got = config_module.resolve(config, "verifier", lambda: {"risk": pr_risk(args.pr)})
+    model, effort, source = config_module.for_harness(got, harness)
+    filled = (not args.model and model) or (harness != "claude" and not args.effort and effort)
+    args.model = args.model or model
+    if harness != "claude":  # the claude CLI takes no effort flag
+        args.effort = args.effort or effort
+    if args.command == "verify" and not args.model:
+        raise Refused(
+            f"no model resolves for {harness} in {here}: set agents.verifier.model (or a fallback entry on {harness})"
+            " in ~/.agents/loop.yml, which `seed` puts in the VM, or pass --model"
+        )
+    if filled:
         print(
-            f"model: {args.model or 'the harness default'} (from {got['model'][1]}), effort:"
-            f" {args.effort or 'the harness default'} (from {got['effort'][1]})",
+            f"model: {args.model or 'the harness default'}, effort: {args.effort or 'the harness default'}"
+            f" (from {source}, unless flagged)",
             file=sys.stderr,
         )
 
@@ -1919,7 +2035,7 @@ def command(argv: list[str] | None) -> int:
     s.add_argument(
         "--env",
         action="append",
-        help="environment id, once per environment; default: the checkout's pinned one",
+        help="environment id, once per environment; default: the one the loop config's cloud.env names",
     )
     s.add_argument(
         "--min-days",
@@ -1943,7 +2059,9 @@ def command(argv: list[str] | None) -> int:
         "env-sync",
         help="is the cloud environment's setup script the base branch's? --apply posts it (host)",
     )
-    y.add_argument("--env", help="environment id; default: the checkout's pinned one")
+    y.add_argument(
+        "--env", help="environment id; default: the one the loop config's cloud.env names"
+    )
     y.add_argument(
         "--script", help=f"the setup script's path; default: {' or '.join(SETUP_SCRIPTS)}"
     )
