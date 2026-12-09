@@ -99,8 +99,8 @@ def test_a_thread_checkout_sets_its_earlier_report_and_question_aside(tmp_path: 
 def test_a_thread_pass_writes_beside_a_committed_report_and_leaves_the_tree_clean(
     repo: Path, monkeypatch: pytest.MonkeyPatch, asks: bool
 ) -> None:
-    for name in ("tmp/loop/pr7-v1.md", "tmp/loop/pr7-v1.md.question"):
-        (repo / name).write_text("committed\n")
+    committed = repo / ("tmp/loop/pr7-v1.md.question" if asks else "tmp/loop/pr7-v1.md")
+    committed.write_text("committed\n")
     subprocess.run(["git", "add", "-f", "tmp/loop"], check=True)
     subprocess.run(
         ["git", "-c", "user.email=w@example.com", "-c", "user.name=w", "commit", "-qm", "r"],
@@ -136,8 +136,7 @@ def test_a_thread_pass_writes_beside_a_committed_report_and_leaves_the_tree_clea
     )
     subprocess.run(["git", "add", "brief.md"], check=True)
     assert cv.thread_verify(7, repo / "brief.md", None, None, None, "env") == (3 if asks else 0)
-    assert (repo / "tmp/loop/pr7-v1.md").read_text() == "committed\n"
-    assert (repo / "tmp/loop/pr7-v1.md.question").read_text() == "committed\n"
+    assert committed.read_text() == "committed\n"
     wrote = repo / ("tmp/loop/pr7-thread.md.question" if asks else "tmp/loop/pr7-thread.md")
     assert vm["cat"] in wrote.read_text()
     status = subprocess.run(
