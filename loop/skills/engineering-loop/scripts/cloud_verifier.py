@@ -1594,14 +1594,14 @@ def thread_exec(rpc: Rpc, thread: str, env: str, command: str) -> tuple[int, str
 # and no output, shorter than a clone, so the clone runs detached and short execs read its done file (#3962)
 CHECKOUT_LIMIT = 900
 CHECKOUT_POLL = 5.0
+CHECKOUT_STOP = 5.0  # seconds an earlier attempt gets to stop, inside one exec's 10
 
 
 def thread_checkout(rpc: Rpc, thread: str, env: str, pr: int, repo: str, sha: str) -> str:
     """Check out `sha` at ~/pr<pr> in the thread's VM and return the checkout's path. A folder whose HEAD doesn't
     resolve, a clone an earlier exec's limit killed, is cloned again."""
     d = f"pr{pr}"
-    # each attempt's own log and done file, so an earlier attempt that finishes late never answers for this one; the
-    # earlier one is stopped first (its group, by the pid its start wrote), so two never write the checkout at once
+    # each attempt's own log and done file, so an earlier attempt that finishes late never answers for this one
     own, pid = f"~/.{d}.checkout.{uuid.uuid4().hex[:8]}", f"~/.{d}.checkout.pid"
     log, done = f"{own}.log", f"{own}.done"
     script = (
@@ -1611,12 +1611,20 @@ def thread_checkout(rpc: Rpc, thread: str, env: str, pr: int, repo: str, sha: st
     )
     # the code is written aside and renamed, so a read never sees a done file without it
     run = shlex.quote(f"{{ {script}; }} >{log} 2>&1; echo $? >{own}.tmp && mv {own}.tmp {done}")
+    # an earlier attempt is stopped first, and only while its pid still runs a checkout of this PR: a finished one's
+    # pid may since belong to another process. If it won't stop, this one doesn't start, so two never write at once.
+    stop = (
+        f'p=$(cat {pid} 2>/dev/null); if test -n "$p" && ps -o args= -p "$p" 2>/dev/null | grep -q "\\.{d}\\.checkout\\."; '
+        f'then kill -- -"$p" 2>/dev/null || kill "$p" 2>/dev/null; i=0; '
+        f'while kill -0 -- -"$p" 2>/dev/null || kill -0 "$p" 2>/dev/null; do i=$((i+1)); '
+        f'test $i -gt {int(CHECKOUT_STOP * 10)} && {{ echo "an earlier checkout (pid $p) did not stop"; exit 1; }}; '
+        f"sleep 0.1; done; fi; "
+    )
     code, said = thread_exec(
         rpc,
         thread,
         env,
-        f'test -f {pid} && {{ kill -- -"$(cat {pid})" || kill "$(cat {pid})"; }} 2>/dev/null; rm -f ~/.{d}.checkout.*; '
-        f"(setsid nohup bash -c {run} </dev/null >/dev/null 2>&1 & echo $! >{pid})",
+        f"{stop}rm -f ~/.{d}.checkout.*; (setsid nohup bash -c {run} </dev/null >/dev/null 2>&1 & echo $! >{pid})",
     )
     if code:
         raise Unusable(f"could not start the checkout of {sha} in the thread's VM: {said[-300:]}")

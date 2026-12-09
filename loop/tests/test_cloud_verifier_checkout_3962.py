@@ -68,7 +68,7 @@ def vm(tmp_path, monkeypatch, origin):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "gh").write_text(  # `gh repo clone <repo> <dir> -- -q`
-        f'#!/bin/bash\nsleep {CLONE}\n[ "$3" = fails ] && {{ echo "clone: no such repo" >&2; exit 1; }}\n'
+        f'#!/bin/bash\necho "cloning $3"\nsleep {CLONE}\n[ "$3" = fails ] && {{ echo "clone: no such repo" >&2; exit 1; }}\n'
         f'exec git clone -q {repo} "$4"\n'
     )
     if not shutil.which("setsid"):  # macOS has none; the VM's Linux does
@@ -83,6 +83,7 @@ def vm(tmp_path, monkeypatch, origin):
     return Vm(home, bin_dir), shas[-1]
 
 
+@pytest.mark.slow  # real clones that outlast a real exec limit, waited on in real time (#1610)
 def test_a_clone_longer_than_one_exec_completes_through_the_detached_start(vm) -> None:
     rpc, sha = vm
     checkout = cv.thread_checkout(rpc, "t1", "e1", 7, "o/r", sha)
@@ -90,6 +91,7 @@ def test_a_clone_longer_than_one_exec_completes_through_the_detached_start(vm) -
     assert len(rpc.execs) > 2  # one start, then several reads
 
 
+@pytest.mark.slow  # real clones that outlast a real exec limit, waited on in real time (#1610)
 def test_a_left_over_folder_with_no_commit_is_cloned_again(vm) -> None:
     rpc, sha = vm
     # what a killed clone leaves
@@ -97,13 +99,47 @@ def test_a_left_over_folder_with_no_commit_is_cloned_again(vm) -> None:
     assert head(cv.thread_checkout(rpc, "t1", "e1", 7, "o/r", sha)) == sha
 
 
+@pytest.mark.slow  # real clones that outlast a real exec limit, waited on in real time (#1610)
 def test_a_checkout_past_its_limit_names_the_limit(vm, monkeypatch) -> None:
     rpc, sha = vm
-    monkeypatch.setattr(cv, "CHECKOUT_LIMIT", 0)
-    with pytest.raises(cv.Unusable, match="did not finish in 0 s"):
+    monkeypatch.setattr(cv, "CHECKOUT_LIMIT", 0.3)  # less than the clone takes
+    with pytest.raises(cv.Unusable, match="did not finish in 0.3 s: cloning o/r"):
         cv.thread_checkout(rpc, "t1", "e1", 7, "o/r", sha)
 
 
+@pytest.mark.slow  # real clones that outlast a real exec limit, waited on in real time (#1610)
+def test_a_pid_left_behind_that_now_runs_another_process_is_left_alone(vm) -> None:
+    rpc, sha = vm
+    other = subprocess.Popen(["sleep", "30"])
+    try:
+        (rpc.home / ".pr7.checkout.pid").write_text(
+            f"{other.pid}\n"
+        )  # a finished checkout's, reused since
+        assert head(cv.thread_checkout(rpc, "t1", "e1", 7, "o/r", sha)) == sha
+        assert other.poll() is None
+    finally:
+        other.kill()
+
+
+def test_an_earlier_checkout_that_does_not_stop_keeps_the_next_from_starting(
+    vm, monkeypatch
+) -> None:
+    rpc, sha = vm
+    monkeypatch.setattr(cv, "CHECKOUT_STOP", 0.1)
+    stuck = subprocess.Popen(  # its arguments name the checkout, as a real attempt's do
+        ["bash", "-c", "trap '' TERM; while :; do sleep 0.05; done", "~/.pr7.checkout.old"],
+        start_new_session=True,
+    )
+    try:
+        (rpc.home / ".pr7.checkout.pid").write_text(f"{stuck.pid}\n")
+        with pytest.raises(cv.Unusable, match=f"pid {stuck.pid}\\) did not stop"):
+            cv.thread_checkout(rpc, "t1", "e1", 7, "o/r", sha)
+        assert not (rpc.home / "pr7").exists()
+    finally:
+        os.killpg(stuck.pid, 9)
+
+
+@pytest.mark.slow  # real clones that outlast a real exec limit, waited on in real time (#1610)
 def test_an_earlier_attempt_that_finishes_late_never_answers_for_the_retry(
     vm, monkeypatch, origin
 ) -> None:
@@ -138,6 +174,7 @@ def test_a_done_file_with_no_code_yet_is_never_a_checkout(vm) -> None:
         cv.thread_checkout(rpc, "t1", "e1", 7, "o/r", sha)
 
 
+@pytest.mark.slow  # real clones that outlast a real exec limit, waited on in real time (#1610)
 @pytest.mark.parametrize("repo", ["o/r", "fails"])
 def test_a_thread_pass_sends_its_turn_only_after_the_slow_clone_completes(
     repo,
