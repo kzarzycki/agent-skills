@@ -27,6 +27,8 @@ assert SPEC and SPEC.loader
 cv = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(cv)
 
+API_KEY_LOGIN = {"OPENAI_API_KEY": "sk-x"}  # pragma: allowlist secret: a fake key
+
 
 def jwt(expires_in_days: float) -> str:
     claims = base64.urlsafe_b64encode(
@@ -314,7 +316,7 @@ def test_seed_with_neither_login_usable_exits_2_and_names_both(seeded, host, cap
 
 def test_seed_with_a_host_api_key_login_uses_the_seed_home(seeded, host) -> None:
     path, calls = seeded
-    host.write_text(json.dumps({"OPENAI_API_KEY": "sk-x", "tokens": None}))
+    host.write_text(json.dumps({**API_KEY_LOGIN, "tokens": None}))
     path.write_text(json.dumps({**login(9), "last_refresh": "seed"}))
     assert cv.seed(["env_1"], min_days=5) == 0
     assert stored(calls)[1]["last_refresh"] == "seed"
@@ -339,7 +341,7 @@ def test_a_seed_home_that_is_the_host_home_is_never_refreshed(
 
 
 def test_exit_2_labels_an_unusable_host_login_as_the_host_login(seeded, host, capsys) -> None:
-    host.write_text(json.dumps({"OPENAI_API_KEY": "sk-x", "tokens": None}))
+    host.write_text(json.dumps({**API_KEY_LOGIN, "tokens": None}))
     assert cv.main(["seed", "--env", "env_1"]) == 2
     err = capsys.readouterr().err
     assert "the host login at" in err and "not a ChatGPT login" in err and "no seed login" in err
@@ -952,7 +954,7 @@ def test_a_thread_pass_writes_the_report_read_from_the_vm_and_no_token_is_printe
     assert (
         token in fake.proto and token not in shown.out + shown.err
     )  # the login goes to the endpoint only
-    assert fake.seen.count("command/exec") == 3 and "turn/addUserMessage" in fake.seen
+    assert fake.seen.count("command/exec") == 4 and "turn/addUserMessage" in fake.seen
 
 
 def test_a_thread_pass_without_a_satisfied_line_writes_no_report(route_1b, monkeypatch) -> None:
