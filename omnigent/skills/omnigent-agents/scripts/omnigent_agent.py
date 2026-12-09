@@ -8267,11 +8267,13 @@ def pr_rest_view(pr: int, until: str, timeout: float, repo: str = "") -> dict:
     head = pull["head"]["sha"]
     runs = rest_if_changed(f"repos/{slug}/commits/{head}/check-runs?per_page=100", timeout)[1]
     status = rest_if_changed(f"repos/{slug}/commits/{head}/status", timeout)[1]
-    newest: dict[
-        Any, dict
-    ] = {}  # a re-run or a newer run leaves the old runs on the commit: only the newest counts (#3956)
+    # a re-run leaves the old run on the commit: only the newest of one check counts (#3956). A check is its app, its
+    # suite and its name, since two apps or two workflows may each name a check `ci`, and one's pass never hides
+    # the other's failure
+    newest: dict[Any, dict] = {}
     for r in sorted(runs.get("check_runs") or [], key=lambda r: r.get("id") or 0):
-        newest[r.get("name")] = r
+        app, suite = (r.get("app") or {}).get("id"), (r.get("check_suite") or {}).get("id")
+        newest[app, suite, r.get("name")] = r
     data["statusCheckRollup"] = [
         {
             "name": r.get("name"),
