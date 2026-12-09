@@ -114,5 +114,6 @@ def test_an_archived_leads_approval_marks_no_one(
     gh = RepoGitHub(monkeypatch)
     gh.issues = [_issue(13, labels=SPEC)]
     gh.pr_comments = {13: [approved(LEAD)]}
-    run(og, registry, monkeypatch, 1)  # the poll that finds it archived, before its registry row is dropped
+    # One poll: the one that finds it archived, before its registry row is dropped.
+    run(og, registry, monkeypatch, 1)
     assert raised(og) == [13]
