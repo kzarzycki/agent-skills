@@ -9,4 +9,6 @@ uv run pytest -q -p no:cacheprovider -n0 omnigent/tests/test_loop_config.py -k v
 uv run pytest -q -p no:cacheprovider -n0 omnigent/tests/test_loop_config.py -k roles_and_harness
 uv run pytest -q -p no:cacheprovider -n0 loop/tests/test_cloud_verifier_config.py
 uv run pytest -q -p no:cacheprovider -n0 omnigent/tests/test_loop_config.py -k cloud_and_reload
-uv run pytest -q -p no:cacheprovider -n0 tests/test_env_reads.py omnigent/tests/test_loop_config.py -k no_literal_model
+# two runs: a -k selection applies to every path, so one run with both would deselect test_env_reads.py's tests
+uv run pytest -q -p no:cacheprovider -n0 tests/test_env_reads.py
+uv run pytest -q -p no:cacheprovider -n0 omnigent/tests/test_loop_config.py -k no_literal_model

@@ -709,3 +709,11 @@ def test_no_literal_model_id_in_a_skills_scripts() -> None:
 
 def test_no_literal_model_the_resolver_reads_no_environment_variable() -> None:
     assert not re.search(r"os\.environ|getenv", SCRIPT.read_text())
+
+
+def test_no_literal_model_the_acceptance_script_runs_test_env_reads_whole() -> None:
+    """A `-k` selection applies to every path of its run: one that names test_env_reads.py would deselect it (#4037)."""
+    script = SKILLS / "acceptance" / "4037" / "01-loop-config.sh"
+    runs = [line for line in script.read_text().splitlines() if line.startswith("uv run pytest")]
+    assert any(line.endswith("tests/test_env_reads.py") for line in runs)
+    assert not [line for line in runs if "test_env_reads.py" in line and " -k " in line]
