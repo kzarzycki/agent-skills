@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.39 - 2026-12-09
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.38 - 2026-12-09
 
 - gatekeeper: `approvals.py write-pending N [N ...]` writes the `gate` status and verifier events of the named PRs only, one PR read each, and the 403 hint names the form with the PR; with no number it walks every open PR from the open-PR list alone, with no extra read per PR (#3965)

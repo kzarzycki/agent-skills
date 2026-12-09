@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.39 - 2026-12-09
+
+- engineering-loop: `cloud_verifier.py` moves an earlier pass's report and question it finds at the brief's path (one not posted yet keeps its number) to `<name>.earlier<n>.md` and its `.question` before the pass, instead of writing over them, and a reused thread checkout sets its earlier files aside instead of deleting them; a report committed on the branch stays where it is (#4018)
+- `cloud-setup-lib.sh`'s comments say its direct release fetches (`fetch`, `uv_required`, the `pinned_fetches` hook) and mise preferring offline are for an environment made outside the pack: one the pack makes allows mise's hosts, so a plain `mise install` installs every pin there. This repo's cloud setup drops its `pinned_fetches` and the python-build-standalone release pinned beside the python pin, and leaves its pins to `mise install`; the library keeps them for setups that still define the hook (#4027).
+
 ## 0.37.38 - 2026-12-09
 
 - No changes in this package; bumped in lockstep.
