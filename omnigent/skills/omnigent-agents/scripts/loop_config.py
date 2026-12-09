@@ -14,7 +14,7 @@ Layers, lowest first: the built-in defaults (no model id), `~/.agents/loop.yml` 
 `setup: <file>` in the checkout's file, or `--setup`, replaces the setup file for that checkout. `show` prints the
 effective config with each leaf's source, `check` validates every file strictly, the repo's .gatekeeper.yml too
 (exit 1; pre-commit runs it), `export` prints the setup
-file without host keys or secret-looking values, for a cloud VM's `~/.agents/loop.yml`. omnigent-agents' SKILL.md has the
+file without its `host:` block or secret-looking values, for a cloud VM's `~/.agents/loop.yml`. omnigent-agents' SKILL.md has the
 schema; the Python API is `load_config`, `resolve`, `for_harness`, `cloud_env`, `watched_files`, and `load_gatekeeper`
 (the repo's .gatekeeper.yml from origin/<base>, GATEKEEPER_SCHEMA).
 """
@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import difflib
 import json
+import math
 import re
 import subprocess
 import sys
@@ -101,16 +102,70 @@ def _size(where: str, value: Any) -> str | None:
     )
 
 
+PLACEMENTS = ("same machine", "CI", "auto")
+# a host's static list of hosts (`placement: {hosts: [...]}`) is gone (#4040): what a host offers is its own
+HOSTS_GONE = (
+    "a list of hosts is gone (#4040): each host declares what it offers as Omnigent host capabilities"
+    " (`~/.agents/loop.local.yml` `host.capabilities` without Omnigent) and the repo what a step needs in"
+    " .gatekeeper.yml `land.needs`; write `placement: auto` for a gate or verifier on any eligible host"
+)
+
+
 def _placement(where: str, value: Any) -> str | None:
-    """Where a gate or verifier runs: `same machine`, `CI`, or a map of `hosts` (a list of host names)."""
-    if value in ("same machine", "CI"):
+    """Where a gate or verifier runs: `same machine`, `CI`, or `auto` (an eligible host, chosen by its capabilities
+    and capacity). The old map of `hosts` is refused, saying what replaced it."""
+    if isinstance(value, str) and value in PLACEMENTS:
         return None
-    hosts = value.get("hosts") if isinstance(value, dict) and list(value) == ["hosts"] else None
-    if isinstance(hosts, list) and hosts and all(isinstance(h, str) and h.strip() for h in hosts):
-        return None
-    return (
-        f"{where}: {value!r} is not `same machine`, `CI` or a map of `hosts` (a list of host names)"
-    )
+    if isinstance(value, dict) and "hosts" in value:
+        return f"{where}: {HOSTS_GONE}"
+    return f"{where}: {value!r} is not `same machine`, `CI` or `auto`"
+
+
+# a capability a host offers or a step needs: `<namespace>:<name>` (os:macos, env:loop-work, tool:xcode) or a plain
+# lower-case name (orchestration)
+CAPABILITY = re.compile(r"[a-z][a-z0-9._-]*(?::[A-Za-z0-9._-]+)?")
+CAPABILITY_FORMAT = (
+    "`<namespace>:<name>` (os:macos, env:loop-work) or a plain lower-case name (orchestration)"
+)
+
+
+def _capabilities(where: str, value: Any) -> str | None:
+    if not isinstance(value, list):
+        return f"{where}: must be a list of capabilities, each {CAPABILITY_FORMAT}"
+    for n, item in enumerate(value):
+        if not (isinstance(item, str) and CAPABILITY.fullmatch(item)):
+            return f"{where}[{n}]: {item!r} is no capability: write {CAPABILITY_FORMAT}"
+    return None
+
+
+def _limit(least: float, strictly: bool) -> Callable[[str, Any], str | None]:
+    """A number above `least` (`strictly`) or at least it, never a bool or an infinity."""
+
+    def check(where: str, value: Any) -> str | None:
+        ok = (
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and math.isfinite(value)
+            and (value > least if strictly else value >= least)
+        )
+        said = "a positive number" if strictly else "a number, 0 or more"
+        return None if ok else f"{where}: {value!r} is not {said}"
+
+    return check
+
+
+# this machine's own facts (`host:`), read only from ~/.agents/loop.local.yml: what it offers, whether automatic
+# placement may pick it, and its capacity limits; with Omnigent its host record says the same
+HOST: dict[str, Any] = {
+    "name": _text,  # in place of the hostname
+    "capabilities": _capabilities,
+    "placement": ("auto", "manual"),  # manual: only a run that names it
+    "max_load": _limit(0, True),  # the 1-minute load average ceiling
+    "min_available_mb": _limit(0, True),
+    "max_swap_used_mb": _limit(0, False),
+    "load_wait_seconds": _limit(0, False),
+    "heavy_wrapper": _text,  # a command prefix for heavy runs, split as a shell splits it
+}
 
 
 FALLBACK = {"harness": HARNESSES, "model": _text, "effort": _text}
@@ -145,8 +200,8 @@ SCHEMA: dict[str, Any] = {
     },
     # the loop's ledger: `path`, where it is not docs/ledger.md
     "ledger": {"path": _text},
-    # reserved for the host integration story: a map, checked as a map only
-    "host": ("map", None, None),
+    # this machine's own facts: ~/.agents/loop.local.yml only (validate refuses it in any other file)
+    "host": HOST,
 }
 
 
@@ -219,6 +274,11 @@ def validate(data: Any, where: str, layer: str) -> dict[str, Any]:
         elif key == "setup" and layer != "checkout":
             errors.append(
                 f"{where}: setup: is read only from <repo>/{LOCAL_FILE} (one checkout's escape hatch), never chained"
+            )
+        elif key == "host" and layer != "machine":
+            errors.append(
+                f"{where}: host: describes one machine: it belongs in ~/{LOCAL_FILE} (this machine's file),"
+                f" never in a {layer} file"
             )
         elif key not in SCHEMA:
             near = difflib.get_close_matches(str(key), list(SCHEMA), n=1)
@@ -314,7 +374,6 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
         "cap": _int,
         "required": _bool,
         "local_ci_env": _strings,
-        "gate_exclude_hosts": _strings,
         "forge_remote": _text,
         "short_seconds": _int,
         "pre_land": _command,
@@ -391,6 +450,16 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
 }
 # operational keys: they belong in .agents/loop.yml, never in the policy file
 OPERATIONAL_KEYS = tuple(k for k in SCHEMA if k not in ("setup",))
+# keys a policy may no longer set, with what replaced each: a strict check (pre-commit, `check`) refuses one, naming
+# it; a read of the base's copy lets it through, since a PR that bumps the pack can't yet change the base's file (the
+# gatekeeper's own loader drops it with one line)
+GATEKEEPER_GONE: dict[str, dict[str, str]] = {
+    "loop": {
+        "gate_exclude_hosts": "is gone (#4040): a host kept for other work sets `placement: manual` in its Omnigent"
+        " host record (`host.placement` in ~/.agents/loop.local.yml without Omnigent), and the orchestration host"
+        " carries the `orchestration` capability; automatic placement picks neither: remove it",
+    },
+}
 
 
 def validate_gatekeeper(data: Any, where: str, strict: bool = True) -> dict[str, Any]:
@@ -416,6 +485,10 @@ def validate_gatekeeper(data: Any, where: str, strict: bool = True) -> dict[str,
             )
             errors.append(f"{where}: {key}: unknown key{hint}")
         else:
+            gone = GATEKEEPER_GONE.get(key, {})
+            if gone and isinstance(value, dict):
+                errors += [f"{where}: {key}.{k}: {gone[k]}" for k in value if k in gone and strict]
+                value = {k: v for k, v in value.items() if k not in gone}
             _check(GATEKEEPER_SCHEMA[key], value, f"{where}: {key}", errors)
     if not strict:
         errors = [e for e in errors if ": unknown key" not in e]
