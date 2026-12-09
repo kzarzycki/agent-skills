@@ -190,6 +190,16 @@ def test_a_merge_check_never_reads_the_bootstrap_file(
     assert gk.project() == (None, None)
 
 
+def test_a_policy_without_a_tracker_section_has_no_tracker(clone: Path) -> None:
+    """The tracker is the policy file only where it holds `tracker:`: without one, no label shape is checked, as with no
+    tracker file before."""
+    untracked = STRICT[: STRICT.index("tracker:")]
+    on_main(clone, untracked)
+    assert gk.project() == (None, untracked)
+    on_main(clone, STRICT)
+    assert gk.project() == (STRICT, STRICT)
+
+
 def test_no_origin_ref_reads_the_working_tree_and_says_so(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

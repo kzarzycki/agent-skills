@@ -307,6 +307,19 @@ def test_a_variable_that_looks_like_a_token_is_refused_before_any_request(
     assert not cc.ENVS.looks_secret("example")
 
 
+def test_a_checkout_with_no_setup_script_committed_is_refused_naming_where_it_goes(
+    tmp_path: Path, world: World, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """#4039: the setup script is .agents/scripts/cloud-setup.sh (or the definition's `setup_script`); a checkout that
+    commits neither is refused naming that path, before any request."""
+    root = make_repo(tmp_path)
+    git("rm", "-q", ".agents/scripts/cloud-setup.sh", cwd=root)
+    git("commit", "-q", "-m", "no script", cwd=root)
+    assert run_setup(root, proof=False) == 1
+    assert "has no setup script committed (.agents/scripts/cloud-setup.sh" in capfd.readouterr().err
+    assert world.requests == []
+
+
 def test_proof_polls_the_branch_prints_each_exit_code_and_deletes_it(
     tmp_path: Path, world: World, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
 ) -> None:
