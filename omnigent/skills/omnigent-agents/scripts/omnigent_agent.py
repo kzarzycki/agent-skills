@@ -1459,9 +1459,8 @@ WEDGED_TURN_SECONDS = 900.0  # 15m with pending_inputs and zero agent progress
 WEDGED_TOOL_CEILING_SECONDS = (
     3600.0  # 1h ceiling past which an open tool call still counts as wedged
 )
-RETRY_STORM_WINDOW_SECONDS = 1800.0  # 30m window for short claude-cloud-run retries
+RETRY_STORM_WINDOW_SECONDS = 1800.0  # 30m window for claude-cloud-run retries that gave no result
 RETRY_STORM_MIN_COUNT = 3
-RETRY_STORM_MAX_CALLS = 10
 # Omnigent's ``last_task_error`` codes for a session whose terminal never started (#3805)
 START_FAILURE_CODES = frozenset({"native_terminal_start_failed", "native_terminal_ensure_failed"})
 START_FAILURE_WINDOW_SECONDS = 900.0  # failures this close together, on one host, are one outage
@@ -10160,7 +10159,7 @@ _SUPERVISE_3697_ROUTES: dict[str, tuple[str, str]] = {
     ),
     "retry-storm": (
         "act",
-        "repeated short claude-cloud-run retries in 30m: inspect cloud setup before retrying",
+        "repeated claude-cloud-run attempts with no result in 30m: inspect cloud setup before retrying",
     ),
     "context-bloat": (
         "act",
@@ -12088,7 +12087,7 @@ def fresh_state() -> dict:
         "dead_runner": {},  # per session: bounded dead-runner watchdog retry state (#3697)
         "archived_leads": {},  # archived followed lead ids -> archived_at epoch (#3697)
         "archived_child_told": {},  # ``<parent>:<child>`` -> child end_key already alerted (#3697)
-        "cloud_run_calls": {},  # finished claude-cloud-run sid -> tool_call count cache (#3697)
+        "cloud_run_reported": {},  # finished claude-cloud-run sid -> whether its report named an exit code (#3944)
         "retry_storms": {},  # group -> last alerted 30m window bucket (#3697)
         "start_failures": {},  # host_id -> newest start failure an alarm already covers (#3805)
         "verifier_starts": {},  # ``<repo>#<pr>`` -> head -> the verifier the supervisor started for it (#3721)
@@ -16198,8 +16197,11 @@ def supervise_registry(
             )
 
     def retry_storm_watch(sessions: list[dict]) -> None:
-        """Emit deterministic ``retry-storm`` warnings when a PR or branch triggers >= 3 short
-        (< 10 tool calls) finished ``claude-cloud-run`` attempts within 30 minutes (#3697)."""
+        """Emit deterministic ``retry-storm`` warnings when a PR or branch has >= 3 finished ``claude-cloud-run``
+        attempts within 30 minutes that gave no result (#3697): no message of the run names the command's exit code
+        on an ``EXIT: <n>`` line, the line claude-cloud-run reads its result from, so a run that never ran
+        (``EXIT: none``), gave no report or hit a limit counts, and a short proof run that reported, red or green,
+        doesn't (#3944)."""
         now = time.time()
         by_id = {str(s.get("id")): s for s in sessions if s.get("id")}
         groups: dict[str, list[tuple[float, str]]] = {}
@@ -16218,26 +16220,30 @@ def supervise_registry(
             plabels = (by_id.get(str(row.get("parent_session_id") or "")) or {}).get("labels") or {}
             group = str(labels.get(PR_LABEL) or plabels.get(PR_LABEL) or "").strip() or m.group(1)
             groups.setdefault(group, []).append((created, rsid))
-        call_cache = state.setdefault("cloud_run_calls", {})
+        state.pop("cloud_run_calls", None)  # #3697's tool-call counts, which no longer decide
+        reported = state.setdefault("cloud_run_reported", {})
         storms = state.setdefault("retry_storms", {})
-        if len(call_cache) > 500:
-            for old_k in list(call_cache)[:-200]:
-                del call_cache[old_k]
+        if len(reported) > 500:
+            for old_k in list(reported)[:-200]:
+                del reported[old_k]
         for group, runs in groups.items():
             if len(runs) < RETRY_STORM_MIN_COUNT:
                 continue
             short: list[tuple[float, str]] = []
             for ts, rsid in sorted(runs):
-                if rsid not in call_cache:
+                if rsid not in reported:
                     try:
                         ritems = og.items(rsid)
                     except Exception as e:  # noqa: BLE001 - unread: log and skip for now
                         log(("retry-storm", rsid), f"{rsid}: items not read: {reason(e)}")
                         continue
-                    call_cache[rsid] = sum(
-                        1 for i in ritems if str(i.get("type") or "").endswith("_call")
+                    # the launcher's own reading: a marked final report naming `EXIT: <n>`, since an exit line in
+                    # an earlier progress message is no result when the run then ends without its report
+                    reply = cloud_reply(ritems)
+                    reported[rsid] = bool(
+                        reply and reply[0] == "report" and CLOUD_RUN_EXIT.search(reply[1])
                     )
-                if int(call_cache[rsid]) < RETRY_STORM_MAX_CALLS:
+                if not reported[rsid]:
                     short.append((ts, rsid))
             if len(short) < RETRY_STORM_MIN_COUNT:
                 continue
@@ -16248,8 +16254,8 @@ def supervise_registry(
             span_m = max(1, int((short[-1][0] - short[0][0]) // 60))
             short_ids = ", ".join(r[:8] for _, r in short[-6:])
             line = (
-                f"retry storm on {group}: {len(short)} short claude-cloud-run attempts"
-                f" (< {RETRY_STORM_MAX_CALLS} tool calls) in {span_m}m ({short_ids});"
+                f"retry storm on {group}: {len(short)} claude-cloud-run attempts with no result"
+                f" (no `EXIT: <n>` in the report) in {span_m}m ({short_ids});"
                 " inspect cloud setup before retrying"
             )
             say(line, short[-1][1], f"retry-storm:{group}:{bucket}", "retry-storm")

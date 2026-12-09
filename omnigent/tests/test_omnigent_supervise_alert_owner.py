@@ -79,7 +79,7 @@ def test_a_storm_on_one_leads_runs_alerts_only_in_that_leads_supervisor(
     og = fleet([run("cr1", "worker1", 900), run("cr2", "worker1", 600), run("cr3", "lead1", 120)])
 
     [storm] = alerts(og, tmp_path, monkeypatch, "lead1")
-    assert "retry storm on o/r#99: 3 short claude-cloud-run attempts" in storm
+    assert "retry storm on o/r#99: 3 claude-cloud-run attempts with no result" in storm
     assert alerts(og, tmp_path, monkeypatch, "lead2") == []
 
 
