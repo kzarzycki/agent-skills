@@ -279,3 +279,31 @@ def test_harness_word_reads_concrete_harnesses_and_kin_keeps_the_gemini_family()
     assert approvals.kin("agy/gemini-4-neon-high") == "gemini"
     assert approvals.kin("agy/claude-opus-5-5") == "claude"
     assert approvals.kin("agy") == "unknown"
+
+
+# --- a record of the author's family alone shows nothing unavailable (#4058 F2) ---
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        "claude=selected",
+        "claude/claude-sonnet-5-5=selected; claude-cloud=available",
+        "claude=selected; agy/claude-sonnet-5-5=available",
+        "claude=selected; claude-cloud=unavailable (login); agy/claude-sonnet-5-5=unavailable (usage limit)",
+    ],
+)
+def test_a_record_with_no_other_family_candidate_is_refused(
+    monkeypatch: pytest.MonkeyPatch, record: str
+) -> None:
+    """A repo's own `.agents/loop.yml` naming only Claude candidates must not land a Claude-written PR vacuously."""
+    found = with_setting(WHEN, SAME, "high — policy", monkeypatch, CLAUDE_AUTHOR, record)
+    assert len(found) == 1, found
+    assert "names no candidate of another model family" in found[0]
+
+
+def test_one_other_family_candidate_unavailable_still_lands(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    record = "codex=unavailable (usage limit); claude=selected"
+    assert with_setting(WHEN, SAME, "high — policy", monkeypatch, CLAUDE_AUTHOR, record) == []

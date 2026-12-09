@@ -4447,7 +4447,9 @@ def available_other_candidates(
     - every verdict in `verdicts_in_pass` must carry a valid record, with exactly one candidate `selected`, on the
       verdict's own harness;
     - every other candidate whose model family (kin: `agy/gemini-...` is `gemini`, a bare `agy` is unknown) is not
-      the author's must be `unavailable`: one of another or an unknown family that was available holds the pass."""
+      the author's must be `unavailable`: one of another or an unknown family that was available holds the pass;
+    - and the record must name at least one such candidate: a record of the author's family alone (a repo's own
+      `.agents/loop.yml` can name only Claude candidates) shows no other family unavailable, so it holds the pass too."""
     available: list[str] = []
     missing = False
     invalid: str | None = None
@@ -4468,12 +4470,18 @@ def available_other_candidates(
                 f"the selected candidate {selected[0]!r} is not the verdict's harness ({lines['Family']})"
             )
             continue
+        others = 0
         for name, (state, _) in rec.items():
-            if name == selected[0] or state == "unavailable":
-                continue
             family = kin(name)
-            if (family in ("", "?", "unknown") or family != author) and name not in available:
+            if name == selected[0] or not (family in ("", "?", "unknown") or family != author):
+                continue
+            others += 1
+            if state != "unavailable" and name not in available:
                 available.append(name)
+        if not others:
+            invalid = invalid or (
+                "it names no candidate of another model family, so none is shown unavailable"
+            )
     if available:
         return available, True, invalid
     if invalid is not None:
