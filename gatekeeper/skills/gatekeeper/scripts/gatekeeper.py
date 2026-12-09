@@ -2418,7 +2418,7 @@ def board() -> Any:
         if folder is None:
             raise OSError(
                 "board.py is the `github-tracker` skill's: install the package that ships it"
-                f"{CHECKOUT_NOTE}"
+                + checkout_note()
             )
         spec = importlib.util.spec_from_file_location("board", folder / "board.py")
         assert spec and spec.loader
@@ -8184,7 +8184,7 @@ def setup_env_check(pull: dict[str, Any]) -> None:
         folder = installed_scripts("engineering-loop")
         if folder is None or not (folder / "cloud_verifier.py").is_file():
             print(
-                f"PR #{pull['number']} changed {script}: the engineering-loop skill is not installed, so the environment's copy was not checked{CHECKOUT_NOTE}"
+                f"PR #{pull['number']} changed {script}: the engineering-loop skill is not installed, so the environment's copy was not checked{checkout_note()}"
             )
             return
         done = subprocess.run(
@@ -12024,8 +12024,31 @@ def merges(
         land_ended(pull)
 
 
-# what a "not installed" line adds: a pack checkout's own skills count only with the variable set (#2485, #3600)
-CHECKOUT_NOTE = " (a checkout of the pack counts only with AGENT_SKILLS_CHECKOUT=1)"
+def skips_checkout() -> bool:
+    """Whether this script runs from a developer checkout of the pack (a git tree holding the marketplace file) whose
+    own skills do not count: it can sit on any branch, so they count only where AGENT_SKILLS_CHECKOUT is set, as the
+    pack's own tests set it, or the checkout is the GITHUB_WORKSPACE of the CI job running there (#2485)."""
+    import os
+
+    root = Path(__file__).resolve().parents[4]
+    checkout = (root / ".git").exists() and (root / ".claude-plugin" / "marketplace.json").is_file()
+    # the pack's own CI runs in the workspace its job checked out: that checkout is the repo it runs in, not a stale clone
+    workspace = os.environ.get("GITHUB_WORKSPACE")
+    return (
+        checkout
+        and not os.environ.get("AGENT_SKILLS_CHECKOUT")
+        and not (workspace and Path(workspace).resolve() == root)
+    )
+
+
+def checkout_note() -> str:
+    """What a "not installed" line adds when the pack checkout it runs from was skipped, so the caller can tell the
+    rule from a missing install (#3600); nothing elsewhere."""
+    return (
+        " (a checkout of the pack counts only with AGENT_SKILLS_CHECKOUT=1)"
+        if skips_checkout()
+        else ""
+    )
 
 
 def installed_scripts(skill: str) -> Path | None:
@@ -12035,21 +12058,12 @@ def installed_scripts(skill: str) -> Path | None:
     Code's cache (`<marketplace>/<plugin>/<version>/`, beside the script or in `~/.claude/plugins/cache`) that no
     update has orphaned, else a user-level install (`~/.agents/skills/<skill>`, `~/.claude/skills/<skill>`). A developer checkout of the pack (a git tree holding the marketplace file) is never
     searched, since it can sit on any branch: it counts only where AGENT_SKILLS_CHECKOUT is set, as the pack's own
-    tests set it, or the checkout is the GITHUB_WORKSPACE of the CI job running there. None when none holds it."""
+    tests set it, or the checkout is the GITHUB_WORKSPACE of the CI job running there (skips_checkout). None when none
+    holds it."""
     # ponytail: four layouts, the ones APM and Claude Code use; a host with another adds its glob here.
-    import os
-
     own = Path(__file__).resolve().parents[1]
-    plugin = own.parent.parent
-    root = plugin.parent
-    checkout = (root / ".git").exists() and (root / ".claude-plugin" / "marketplace.json").is_file()
-    # the pack's own CI runs in the workspace its job checked out: that checkout is the repo it runs in, not a stale clone
-    workspace = os.environ.get("GITHUB_WORKSPACE")
-    laid = (
-        not checkout
-        or bool(os.environ.get("AGENT_SKILLS_CHECKOUT"))
-        or bool(workspace and Path(workspace).resolve() == root)
-    )
+    root = own.parent.parent.parent
+    laid = not skips_checkout()
     cached = [
         *(root.parent.glob(f"[!.]*/[!.]*/skills/{skill}") if laid else []),
         *(Path.home() / ".claude" / "plugins" / "cache").glob(f"[!.]*/[!.]*/[!.]*/skills/{skill}"),
@@ -12121,7 +12135,9 @@ def archive_workers(number: int) -> None:
     next `reap`'s."""
     script = agent_script()
     if not script.is_file():
-        print(f"PR #{number}: no worker sessions finished: {script.name} is not installed")
+        print(
+            f"PR #{number}: no worker sessions finished: {script.name} is not installed{checkout_note()}"
+        )
         return
     try:
         with tempfile.NamedTemporaryFile(

@@ -63,3 +63,28 @@ def test_every_install_refusal_in_the_pack_names_the_variable() -> None:
     ).stdout.split()
     assert files
     assert [f for f in files if NOTE not in (REPOSITORY / f).read_text()] == []
+
+
+@pytest.mark.parametrize("checkout", [True, False], ids=["checkout", "installed"])
+def test_pin_update_names_the_variable_only_in_a_skipped_checkout(
+    checkout: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """pin_update keeps its own short resolver (its name is not `installed`), so it is run here, not through RESOLVERS."""
+    import importlib.util
+    import shutil
+
+    source = REPOSITORY / "chief-of-staff/skills/chief-of-staff/scripts"
+    root = checkout_with_skill(tmp_path, "absent") if checkout else tmp_path / "project"
+    target = root / "chief-of-staff/skills/chief-of-staff/scripts/pin_update.py"
+    target.parent.mkdir(parents=True)
+    shutil.copy(source / "pin_update.py", target)
+    monkeypatch.syspath_prepend(str(source))  # its sibling cos_values
+    monkeypatch.delenv("AGENT_SKILLS_CHECKOUT", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    spec = importlib.util.spec_from_file_location("pin_update_3600", target)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    with pytest.raises(module.PinError) as refused:
+        module.installed_omnigent()
+    assert (NOTE in str(refused.value)) is checkout
