@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.35 - 2026-12-09
+
+- omnigent-agents: the supervisor's `context-bloat` alert fires on a lead's live context (`omnigent.last_context_tokens` at 60% or more of `omnigent.last_context_window`) or its turn count, no longer on cumulative cache-read tokens, which grow every turn whatever the context's size and made a coordinator rotate a healthy lead (#3995)
+
 ## 0.37.34 - 2026-12-09
 
 - omnigent-agents: the --console supervisor follows a lead's moved report: when its ending names another existing `Report:` path, the lead's registry line (report and `.brief`, a missing brief copied) follows it, with one `report-moved` fyi, so a watch never reads a stale report (#3980)
