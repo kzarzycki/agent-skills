@@ -197,7 +197,7 @@ def test_a_verifier_start_runs_by_risk_low_on_a_low_rated_pr_and_its_own_model_o
     assert {Path(str(cwd)).resolve() for _, cwd in asked} == {Path.cwd().resolve()}
 
 
-def test_a_model_the_file_names_for_one_route_is_not_sent_to_another(
+def test_a_model_the_file_names_for_one_harness_is_not_sent_to_another(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, role_file: Callable[[str], str]
 ) -> None:
     setup_agents("verifier:\n  harness: codex\n  model: gpt-6.1-sol\n")
@@ -217,13 +217,13 @@ def test_a_model_the_file_names_for_one_route_is_not_sent_to_another(
     assert omnigent_agent.main(base) == 0
     assert og.overrides["s0"] == "gpt-6.1-sol"
     og = FakeOmnigent()
-    assert omnigent_agent.main([*base, "--verifier-route", "claude"]) == 0
-    assert og.overrides["s0"] is None  # the Claude route runs its harness's own model
-    # ...unless a fallback entry pairs that route's harness with a model of its own (#4037)
+    assert omnigent_agent.main([*base, "--harness", "claude"]) == 0
+    assert og.overrides["s0"] is None  # Claude runs its harness's own model
+    # ...unless a fallback entry pairs that harness with a model of its own (#4037)
     setup_agents(
         "verifier:\n  harness: codex\n  model: gpt-6.1-sol\n"
         "  fallback: [{harness: claude, model: claude-sonnet-5-5}]\n"
     )
     og = FakeOmnigent()
-    assert omnigent_agent.main([*base, "--verifier-route", "claude"]) == 0
+    assert omnigent_agent.main([*base, "--harness", "claude"]) == 0
     assert og.overrides["s0"] == "claude-sonnet-5-5"

@@ -844,7 +844,7 @@ def agy_quota_failure(sid: str, banner: tuple[float, str, str | None, str]) -> F
     return Fail(
         f"session {sid} ended: Antigravity's quota is out (resets in {banner[1]}, at"
         f" {datetime.fromtimestamp(banner[0], timezone.utc):%Y-%m-%d %H:%MZ}); start the verifier on"
-        " the Codex route (--verifier-route codex) until then"
+        " Codex (--harness codex) until then"
     )
 
 
@@ -920,9 +920,10 @@ def reset_time(text: str, now: float) -> float | None:
     return None
 
 
-# Default cooldown when a route refuses a start for a usage limit or login problem without naming a reset time (#3132).
-ROUTE_UNAVAILABLE_DEFAULT_SECONDS = 3600.0
-ROUTE_USAGE_LIMIT = re.compile(
+# Default cooldown when a verifier harness refuses a start for a usage limit or login problem without naming a reset
+# time (#3132).
+HARNESS_UNAVAILABLE_DEFAULT_SECONDS = 3600.0
+HARNESS_USAGE_LIMIT = re.compile(
     "|".join(
         (
             *USAGE_LIMIT_ERRORS,
@@ -934,7 +935,7 @@ ROUTE_USAGE_LIMIT = re.compile(
     ),
     re.IGNORECASE,
 )
-ROUTE_LOGIN_PATTERNS = (
+HARNESS_LOGIN_PATTERNS = (
     r"\bnot logged in\b",
     r"\bplease log ?in\b",
     r"\blogin required\b",
@@ -949,7 +950,7 @@ ROUTE_LOGIN_PATTERNS = (
     r"\brefresh token\b.{0,40}?\b(?:invalid|expired|revoked)\b",
     r"\bsign in\b.{0,40}?\b(?:required|again|expired)\b",
 )
-ROUTE_LOGIN_ERRORS = re.compile("|".join(ROUTE_LOGIN_PATTERNS), re.IGNORECASE)
+HARNESS_LOGIN_ERRORS = re.compile("|".join(HARNESS_LOGIN_PATTERNS), re.IGNORECASE)
 RELATIVE_RESET = re.compile(
     r"\b(?:resets?|try again)\s+in\s+((?:\d+\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\s*,?\s*)+)",
     re.IGNORECASE,
@@ -1005,79 +1006,40 @@ def host_config() -> dict[str, str]:
     return config
 
 
-def parse_route_list(raw: str, where: str) -> list[str]:
-    """Ordered, deduplicated verifier route names from a comma- or space-separated host config value."""
-    text = raw.split("#", 1)[0].strip()
-    if not text:
-        return []
-    routes: list[str] = []
-    for item in re.split(r"[\s,]+", text):
-        name = item.strip().lower()
-        if not name:
-            continue
-        if name not in VERIFIER_ROUTES:
-            raise Fail(
-                f"{where}: unknown verifier route {name!r}; expected one of {', '.join(VERIFIER_ROUTES)}"
-            )
-        if name not in routes:
-            routes.append(name)
-    return routes
-
-
-def verifier_routes_config() -> tuple[list[str] | None, set[str]]:
-    """The environment file's `(routes, off)`: `routes` is the ordered route list from `verifier_routes` (or None when
-    unset), and `off` is the set of routes switched off via `verifier_routes_off`. An empty `verifier_routes =` is
-    refused."""
-    cfg = host_config()
-    where = str(host_config_path())
-    if "verifier_routes" in cfg:
-        routes: list[str] | None = parse_route_list(
-            cfg["verifier_routes"], f"{where} (verifier_routes)"
-        )
-        if not routes:
-            raise Fail(
-                f"{where} (verifier_routes): empty verifier_routes; name at least one of"
-                f" {', '.join(VERIFIER_ROUTES)} or remove the line"
-            )
-    else:
-        routes = None
-    off = set(
-        parse_route_list(cfg.get("verifier_routes_off", ""), f"{where} (verifier_routes_off)")
-    )
-    return routes, off
-
-
-def route_availability_path() -> Path:
-    """Where unavailable verifier routes are recorded, one file per host account."""
+def harness_availability_path() -> Path:
+    """Where verifier harnesses found unavailable (a usage limit, a login refusal) are recorded, one file per host
+    account, keyed by the loop config's harness (`codex`, `agy`, `claude`, `claude-cloud`)."""
     cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "engineering-loop"
-    return cache / "verifier-routes.json"
+    return cache / "verifier-harnesses.json"
 
 
-def route_availability_state() -> dict[str, Any]:
-    """The recorded unavailable routes by route name, or `{}` when absent or unreadable."""
+def harness_availability_state() -> dict[str, Any]:
+    """The recorded unavailable harnesses by name, or `{}` when absent or unreadable."""
     try:
-        state = json.loads(route_availability_path().read_text())
+        state = json.loads(harness_availability_path().read_text())
     except (OSError, ValueError):
         return {}
     return state if isinstance(state, dict) else {}
 
 
-def record_route_unavailable(
-    route: str,
+def record_harness_unavailable(
+    harness: str,
     reason: str,
     reset: float | None = None,
     detail: str = "",
     now: float | None = None,
 ) -> float:
-    """Record verifier `route` as unavailable until `reset` (when given and in the future, else a default cooldown),
+    """Record verifier `harness` as unavailable until `reset` (when given and in the future, else a default cooldown),
     never shortening an existing later hold. Returns the recorded `until` epoch."""
     now = time.time() if now is None else now
     has_reset = reset is not None and reset > now
     until = (
-        float(reset) if has_reset and reset is not None else now + ROUTE_UNAVAILABLE_DEFAULT_SECONDS
+        float(reset)
+        if has_reset and reset is not None
+        else now + HARNESS_UNAVAILABLE_DEFAULT_SECONDS
     )
-    state = route_availability_state()
-    prev = state.get(route)
+    state = harness_availability_state()
+    prev = state.get(harness)
     if isinstance(prev, dict):
         try:
             prev_until = float(prev.get("until", 0.0))
@@ -1086,14 +1048,14 @@ def record_route_unavailable(
         if prev_until > until:
             until = prev_until
             has_reset = bool(prev.get("has_reset")) or has_reset
-    state[route] = {
+    state[harness] = {
         "reason": reason,
         "until": until,
         "has_reset": has_reset,
         "recorded_at": now,
         "detail": detail[:240],
     }
-    path = route_availability_path()
+    path = harness_availability_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(state))
@@ -1102,23 +1064,32 @@ def record_route_unavailable(
     return until
 
 
-def clear_route_unavailable(route: str) -> None:
-    """Drop any recorded unavailability for `route` when the file exists and holds it."""
-    state = route_availability_state()
-    if route not in state:
+def clear_harness_unavailable(harness: str) -> None:
+    """Drop any recorded unavailability for `harness` when the file exists and holds it."""
+    state = harness_availability_state()
+    if harness not in state:
         return
-    del state[route]
+    del state[harness]
     try:
-        route_availability_path().write_text(json.dumps(state))
+        harness_availability_path().write_text(json.dumps(state))
     except OSError:
         pass
 
 
-def route_unavailable(route: str, now: float | None = None) -> dict[str, Any] | None:
-    """The active unavailability record for `route` at `now`, else None. For `gemini`, also honours `agy-quota.json`."""
+def agy_model_group(model: str | None) -> str:
+    """The agy quota bucket (`AGY_GROUPS`) a start on `model` spends: `partner` for a model agy serves that is not a
+    Gemini one, else `gemini` (agy's own default model is a Gemini one)."""
+    return "partner" if model and not model.lower().startswith("gemini") else "gemini"
+
+
+def harness_unavailable(
+    harness: str, model: str | None = None, now: float | None = None
+) -> dict[str, Any] | None:
+    """The active unavailability record for `harness` at `now`, else None. For `agy`, also honours `agy-quota.json`'s
+    bucket for `model` (agy_model_group)."""
     now = time.time() if now is None else now
     found: dict[str, Any] | None = None
-    entry = route_availability_state().get(route)
+    entry = harness_availability_state().get(harness)
     if isinstance(entry, dict):
         try:
             until = float(entry.get("until", 0.0))
@@ -1131,8 +1102,8 @@ def route_unavailable(route: str, now: float | None = None) -> dict[str, Any] | 
                 "has_reset": bool(entry.get("has_reset")),
             }
     if (
-        route == "gemini"
-        and (agy_until := agy_quota_until(now)) is not None
+        harness == "agy"
+        and (agy_until := agy_quota_until(now, agy_model_group(model))) is not None
         and (found is None or agy_until > float(found["until"]))
     ):
         found = {"reason": "usage limit", "until": agy_until, "has_reset": True}
@@ -1140,7 +1111,7 @@ def route_unavailable(route: str, now: float | None = None) -> dict[str, Any] | 
 
 
 def format_unavailable(entry: dict[str, Any]) -> str:
-    """Short human-readable reason for an unavailability record (written into `Routes:` and stderr)."""
+    """Short human-readable reason for an unavailability record (written into `Harnesses:` and stderr)."""
     reason = str(entry.get("reason") or "unavailable")
     until = entry.get("until")
     if isinstance(until, (int, float)) and until > 0:
@@ -1150,7 +1121,7 @@ def format_unavailable(entry: dict[str, Any]) -> str:
     return reason
 
 
-def route_reset_time(text: str, now: float) -> float | None:
+def harness_reset_time(text: str, now: float) -> float | None:
     """The provider reset instant (epoch seconds) named in `text`, else None."""
     if (at := reset_time(text, now)) is not None:
         return at
@@ -1177,154 +1148,197 @@ def route_reset_time(text: str, now: float) -> float | None:
     return None
 
 
-def classify_route_failure(text: str, now: float | None = None) -> tuple[str, float | None] | None:
+def classify_harness_failure(
+    text: str, now: float | None = None
+) -> tuple[str, float | None] | None:
     """If `text` is a usage-limit or login refusal, return `(reason, reset_epoch_or_None)`, else None."""
     if not text:
         return None
     now = time.time() if now is None else now
-    if ROUTE_USAGE_LIMIT.search(text):
-        return "usage limit", route_reset_time(text, now)
-    if ROUTE_LOGIN_ERRORS.search(text):
-        return "login", route_reset_time(text, now)
+    if HARNESS_USAGE_LIMIT.search(text):
+        return "usage limit", harness_reset_time(text, now)
+    if HARNESS_LOGIN_ERRORS.search(text):
+        return "login", harness_reset_time(text, now)
     return None
 
 
-def route_for_family(name: str | None) -> str:
-    """Map a harness or family word to its verifier route (`codex`, `gemini`, `claude`), else ''."""
+def harness_for(name: str | None) -> str:
+    """The loop config's harness (`claude`, `claude-cloud`, `codex`, `agy`) an agent, Omnigent harness or signature
+    word names, else '' (a model family word such as `gemini` names no harness)."""
     if not name:
         return ""
     word = re.match(r"[^/,\s]*", name.strip())[0].lower()  # type: ignore[index]
-    if word in ("cc", "claude", "claude-native", "claude-cloud") or word.startswith("claude-"):
+    if word == "claude-cloud":
+        return "claude-cloud"
+    if word in ("cc", "claude", "claude-native", "claude-native-ui") or word.startswith("claude-"):
         return "claude"
     if word == "codex" or "codex" in word:
         return "codex"
-    if word in ("agy", "gemini") or word.startswith("gemini") or "antigravity" in word:
-        return "gemini"
+    if word == "agy" or word.startswith("agy-") or "antigravity" in word:
+        return "agy"
     return ""
 
 
-def route_for_session(info: dict[str, Any]) -> str:
-    """The verifier route of a session record from its harness or agent name, else ''."""
+def harness_of_session(info: dict[str, Any]) -> str:
+    """The loop config's harness of a session record, from its harness or agent name, else ''."""
     if agy_session(info):
-        return "gemini"
+        return "agy"
     for field in ("harness", "agent_name"):
-        if route := route_for_family(str(info.get(field) or "")):
-            return route
+        if found := harness_for(str(info.get(field) or "")):
+            return found
     return ""
 
 
-def configured_verifier_routes(setting: dict[str, Any]) -> tuple[list[str], set[str], str, bool]:
-    """The setup's `(ordered_routes, off_routes, source, from_env_file)`: host environment file's `verifier_routes`,
-    else the loop config (`agents.verifier.harness` and its `fallback` entries' harnesses), else pack default
-    (`VERIFIER_ROUTES`)."""
-    env_routes, env_off = verifier_routes_config()
-    if env_routes is not None:
-        return env_routes, env_off, "environment file", True
-    if setting.get("route"):
-        ordered = [setting["route"]]
-        for r in setting.get("fallback") or ():
-            if r not in ordered:
-                ordered.append(r)
-        return ordered, env_off, "loop.yml", False
-    return list(VERIFIER_ROUTES), env_off, "default", False
+def harness_family(harness: str, model: str | None = None) -> str:
+    """The model family a verifier on `harness` running `model` belongs to: Claude Code's `claude`, Codex's `codex`,
+    and agy's its model's (`gemini` for a `gemini-*` model or none, agy's default; else the model's own word)."""
+    if harness in ("claude", "claude-cloud"):
+        return "claude"
+    if harness == "codex":
+        return "codex"
+    if agy_model_group(model) == "gemini":
+        return "gemini"
+    word = (model or "").lower()
+    if word.startswith(("claude", "opus", "sonnet", "haiku")):
+        return "claude"
+    if word.startswith(("gpt", "codex")):
+        return "codex"
+    return "unknown"
 
 
-def select_verifier_route(
-    explicit_route: str | None,
-    env_var_route: str | None,
-    setting: dict[str, Any],
+def verifier_candidates(resolved: dict[str, tuple[Any, str]]) -> list[dict[str, Any]]:
+    """The loop config's verifier candidates in order, each `{harness, model, effort, source}`: `agents.verifier`'s
+    harness with its model and effort, then each `fallback` entry with its own, so a model only ever runs on the
+    harness its entry names. With no harness set, DEFAULT_VERIFIER_HARNESSES in order, the first taking any model and
+    effort the config sets and the others their harness's own."""
+    harness, source = resolved["harness"]
+    model, effort = resolved["model"][0], resolved["effort"][0]
+    found: list[dict[str, Any]] = []
+    if harness:
+        found.append({"harness": harness, "model": model, "effort": effort, "source": source})
+        for entry in resolved["fallback"][0] or []:
+            if isinstance(entry, dict) and entry.get("harness"):
+                found.append(
+                    {
+                        "harness": entry["harness"],
+                        "model": entry.get("model"),
+                        "effort": entry.get("effort"),
+                        "source": f"{resolved['fallback'][1]} fallback",
+                    }
+                )
+    else:
+        for n, name in enumerate(DEFAULT_VERIFIER_HARNESSES):
+            first = n == 0
+            found.append(
+                {
+                    "harness": name,
+                    "model": model if first else None,
+                    "effort": effort if first else None,
+                    "source": resolved["model"][1] if first and model else "default",
+                }
+            )
+    return found
+
+
+def candidate_name(candidate: dict[str, Any]) -> str:
+    """A candidate as the `Harnesses:` record names it: `<harness>`, or `<harness>/<model>` where a model is set."""
+    model = candidate.get("model")
+    return f"{candidate['harness']}/{model}" if model else str(candidate["harness"])
+
+
+def select_verifier_harness(
+    candidates: list[dict[str, Any]],
+    requested: str | None = None,
     author: str | None = None,
     now: float | None = None,
-    can_run_gemini: Callable[[], bool] | None = None,
-) -> tuple[str, str, str, bool]:
-    """Pick the verifier route and build the `Routes:` record for this verifier start.
+    can_run: Callable[[str], str] | None = None,
+    model: str | None = None,
+) -> tuple[dict[str, Any], list[tuple[dict[str, Any], str, str]]]:
+    """Pick the verifier candidate for this start, and each candidate's state at it.
 
-    Returns `(chosen_route, source, routes_record, auto_selected)`:
-    - With an explicit flag or `$OMNIGENT_VERIFIER_ROUTE`, checks it is known, not switched off in the host config,
-      and not recorded unavailable at `now`.
-    - Otherwise walks the ordered routes (preferring other-family routes before `author`'s own family when `author` is
-      set), skipping routes switched off in the environment file, recorded unavailable at `now`, or `gemini` when
-      `can_run_gemini` returns False (no `--host` and local host lacks `antigravity-native-ui`; `gemini` stays
-      recorded `available` in `Routes:` so `when_unavailable` is never weakened).
-    - `routes_record` is the `Routes: ...` line recording each route's state at verifier start (`selected`, `off`,
-      `unavailable (<reason>)`, or `available`).
-    """
+    Returns `(chosen, states)`, `states` holding `(candidate, state, reason)` for every candidate in order, state
+    `selected`, `available` or `unavailable`:
+    - `requested` (a `--harness` flag, or the positional agent's harness where not Codex's) is the one candidate run:
+      its own entry, else the first fallback entry on that harness, else that harness on its own model (added to the
+      record), on `model` (a `--model` flag) where given, so its availability is the model's that runs (agy's quota
+      bucket); recorded unavailable at `now` is a `Fail` naming the reason. The others keep their states, so the gate
+      still sees an other-family candidate that was available.
+    - Otherwise walks `candidates` in order, other-family ones before the `author`'s own family, skipping one
+      recorded unavailable at `now` (a usage limit, a login refusal, agy's quota bucket for its model), or that
+      `can_run(harness)` says can't run here (e.g. no agy on this host: recorded `available (skipped: <why>)`, since
+      another host could run it, so the gate's `when_unavailable` is never weakened). None left is a `Fail` naming
+      every candidate's reason.
+    A candidate's model is only ever its own entry's: never another harness's."""
     now = time.time() if now is None else now
-    ordered, env_off, cfg_source, from_env_file = configured_verifier_routes(setting)
-    all_routes = list(ordered)
-    omitted_off: set[str] = set()
-    for r in VERIFIER_ROUTES:
-        if r not in all_routes:
-            all_routes.append(r)
-            if from_env_file:
-                omitted_off.add(r)
-    effective_off = env_off | omitted_off
-    status: dict[str, tuple[str, str]] = {}
-    for r in all_routes:
-        if r in effective_off:
-            status[r] = ("off", "")
-        elif (unavail := route_unavailable(r, now)) is not None:
-            status[r] = ("unavailable", format_unavailable(unavail))
-        else:
-            status[r] = ("available", "")
-
-    requested = explicit_route or env_var_route
+    asked: int | None = None
     if requested:
-        source = "flag" if explicit_route else "$OMNIGENT_VERIFIER_ROUTE"
-        if requested not in VERIFIER_ROUTES:
-            raise Fail(f"verifier route {requested!r} is none of {', '.join(VERIFIER_ROUTES)}")
-        if requested in env_off:
-            raise Fail(f"verifier route {requested!r} is switched off in {host_config_path()}")
-        if status[requested][0] == "unavailable":
-            if requested == "gemini" and (agy_until := agy_quota_until(now)) is not None:
-                raise Fail(
-                    "--verifier-route gemini: Antigravity's quota is out until"
-                    f" {datetime.fromtimestamp(agy_until, timezone.utc):%Y-%m-%d %H:%MZ} (a recorded banner);"
-                    " use the Codex route (--verifier-route codex) until then"
-                )
-            raise Fail(f"verifier route {requested!r} is unavailable ({status[requested][1]})")
-        chosen = requested
-        auto_selected = False
-    else:
-        author_route = route_for_family(author)
-        candidates = (
-            [r for r in ordered if r != author_route] + [r for r in ordered if r == author_route]
-            if author_route
-            else list(ordered)
-        )
-        chosen = ""
-        skipped = False
-        skipped_host: set[str] = set()
-        for r in candidates:
-            if status[r][0] != "available":
-                skipped = True
-                continue
-            if r == "gemini" and can_run_gemini is not None and not can_run_gemini():
-                skipped = True
-                skipped_host.add(r)
-                continue
-            chosen = r
-            break
-        if not chosen:
-            reasons = [
-                f"{r} (needs --host)"
-                if r in skipped_host
-                else (f"{r} ({st}: {det})" if det else f"{r} ({st})")
-                for r in ordered
-                for st, det in [status[r]]
+        asked = next((i for i, c in enumerate(candidates) if c["harness"] == requested), None)
+        if asked is None:
+            candidates = [
+                *candidates,
+                {"harness": requested, "model": None, "effort": None, "source": "flag"},
             ]
-            raise Fail(f"no verifier route is available: {', '.join(reasons) or 'none configured'}")
-        source = cfg_source
-        auto_selected = skipped or from_env_file
-
-    entries = []
-    for r in all_routes:
-        if r == chosen:
-            entries.append(f"{r}=selected")
+            asked = len(candidates) - 1
+        if model:
+            candidates = [*candidates]
+            candidates[asked] = {**candidates[asked], "model": model}
+    states: list[tuple[dict[str, Any], str, str]] = []
+    for c in candidates:
+        if (unavail := harness_unavailable(c["harness"], c["model"], now)) is not None:
+            states.append((c, "unavailable", format_unavailable(unavail)))
         else:
-            st, det = status[r]
-            entries.append(f"{r}={st} ({det})" if det else f"{r}={st}")
-    return chosen, source, "Routes: " + "; ".join(entries), auto_selected
+            states.append((c, "available", ""))
+    if asked is not None:
+        c, state, reason = states[asked]
+        if state == "unavailable":
+            if requested == "agy" and (
+                agy_until := agy_quota_until(now, agy_model_group(c["model"]))
+            ):
+                raise Fail(
+                    "--harness agy: Antigravity's quota is out until"
+                    f" {datetime.fromtimestamp(agy_until, timezone.utc):%Y-%m-%d %H:%MZ} (a recorded banner);"
+                    " start the verifier on Codex (--harness codex) until then"
+                )
+            raise Fail(f"verifier harness {requested!r} is unavailable ({reason})")
+        states[asked] = (c, "selected", "")
+        return c, states
+    own_family = {"claude": "claude", "codex": "codex"}.get(harness_for(author), "")
+    order = sorted(
+        range(len(states)),
+        key=lambda i: (
+            bool(own_family)
+            and harness_family(states[i][0]["harness"], states[i][0]["model"]) == own_family
+        ),
+    )
+    chosen: int | None = None
+    for i in order:
+        c, state, reason = states[i]
+        if state != "available" or reason:
+            continue
+        if can_run is not None and (why := can_run(c["harness"])):
+            # skipped here, yet another host could run it: recorded available, so the gate is never weakened
+            states[i] = (c, "available", f"skipped: {why}")
+            continue
+        chosen = i
+        break
+    if chosen is None:
+        reasons = [f"{candidate_name(c)} ({reason or state})" for c, state, reason in states]
+        raise Fail(f"no verifier harness is available: {', '.join(reasons) or 'none configured'}")
+    states[chosen] = (states[chosen][0], "selected", "")
+    return states[chosen][0], states
+
+
+def harness_record(states: list[tuple[dict[str, Any], str, str]], model: str | None = None) -> str:
+    """The `Harnesses: ...` line recording each candidate's state at verifier start, the selected one named with
+    `model` (what the start runs, where it differs from its entry's) so the gate reads its model family. A candidate
+    named twice (a repeated entry, or the selected one's run model naming another) is recorded once, as selected where
+    either is, since the gate refuses a duplicate."""
+    entries: dict[str, str] = {}
+    for c, state, reason in states:
+        name = candidate_name({**c, "model": model or c["model"]} if state == "selected" else c)
+        if name not in entries or state == "selected":
+            entries[name] = f"{name}={state} ({reason})" if reason else f"{name}={state}"
+    return "Harnesses: " + "; ".join(entries.values())
 
 
 LEAD_REVIVE = (
@@ -2302,15 +2316,15 @@ def held_of(report: Path) -> Path:
     return report.with_name(report.name + ".held")
 
 
-def routes_of(report: Path) -> Path:
-    """The verifier route record written at verifier start beside ``report`` (`Routes: ...`)."""
-    return report.with_name(report.name + ".routes")
+def harnesses_of(report: Path) -> Path:
+    """The verifier's candidate record written at verifier start beside ``report`` (`Harnesses: ...`)."""
+    return report.with_name(report.name + ".harnesses")
 
 
-def session_routes_path(sid: str) -> Path:
-    """Cached route record for a remote verifier session ``sid``, copied beside the report when brought home."""
+def session_harnesses_path(sid: str) -> Path:
+    """Cached candidate record for a remote verifier session ``sid``, copied beside the report when brought home."""
     cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "engineering-loop"
-    return cache / "session-routes" / f"{sid}.routes"
+    return cache / "session-harnesses" / f"{sid}.harnesses"
 
 
 def briefs_for(report: Path, listed: list[Path], far: bool = False) -> list[Path]:
@@ -3401,8 +3415,6 @@ HARNESS_AGENTS = {
     "codex": "codex",
     "agy": "antigravity-native-ui",
 }
-# the harness of loop.yml each verifier route runs on
-ROUTE_HARNESSES = {"codex": "codex", "gemini": "agy", "claude": "claude"}
 
 
 def _load_loop_config() -> Any:
@@ -3461,11 +3473,8 @@ def resolve(
     flags: dict[str, str | None] | None = None,
 ) -> dict[str, tuple[Any, str]]:
     """``loop_config.resolve``: each attribute of ``role`` as (value, source), source ``flag``, a layer's name, or
-    ``harness`` (nothing set: the harness's own config decides); plus ``route``, the verifier route its ``harness`` runs."""
-    got = dict(LOOP_CONFIG.resolve(config, role, job, flags))
-    harness, source = got["harness"]
-    got["route"] = (route_for_family(harness), source) if harness else (None, "harness")
-    return got
+    ``harness`` (nothing set: the harness's own config decides)."""
+    return dict(LOOP_CONFIG.resolve(config, role, job, flags))
 
 
 def configured_agent(og: Omnigent, args: argparse.Namespace) -> str:
@@ -3491,15 +3500,6 @@ def configured_agent(og: Omnigent, args: argparse.Namespace) -> str:
     agent = alias(HARNESS_AGENTS[harness])
     print(f"agent: {agent} (harness {harness}, from {source})", file=sys.stderr)
     return agent
-
-
-def fallback_routes(resolved: dict[str, tuple[Any, str]]) -> list[str]:
-    """The verifier routes ``resolved``'s ``fallback`` entries run, in order."""
-    return [
-        r
-        for e in resolved["fallback"][0] or []
-        if isinstance(e, dict) and (r := route_for_family(e.get("harness")))
-    ]
 
 
 def helper_flags(helper: dict[str, tuple[Any, str]]) -> list[str]:
@@ -5263,8 +5263,9 @@ EFFORTS = {
     "codex-native": None,
 }
 AGY_HARNESS, AGY_BYPASS = "antigravity-native", "--dangerously-skip-permissions"
-# the verifier's routes (`--verifier-route`): with no setting the default stays Codex, the other two are its fallback when it refuses
-VERIFIER_ROUTES = ("codex", "gemini", "claude")
+# the verifier's candidate harnesses where the loop config's `agents.verifier` names none: Codex first, the other two
+# its fallback when it refuses, each on its harness's own model
+DEFAULT_VERIFIER_HARNESSES = ("codex", "agy", "claude")
 
 
 def _load_verifier_pass() -> Any:
@@ -5370,7 +5371,7 @@ def codex_pass_on_head(pr: int | None) -> str | None:
         return None
     return (
         f"PR #{pr} head {head[:12]} already has a Codex verifier pass ({again[0]}, pass {again[1]}): a second pass on an"
-        " unchanged head repeats it. Push a fix and verify the new head, or start another route (--verifier-route)"
+        " unchanged head repeats it. Push a fix and verify the new head, or start the verifier on another harness (--harness)"
     )
 
 
@@ -5395,7 +5396,7 @@ def values_lines() -> tuple[Path, list[str]]:
         return path, []
 
 
-GEMINI_AGENT = "antigravity-native-ui"
+AGY_AGENT = "antigravity-native-ui"
 BYPASS = "bypassPermissions"
 # codex's own flag for approval_policy "never" with the danger-full-access sandbox; CODEX_DEFAULT is the
 # `--permission-mode` word that opts a codex session back into codex's default stance
@@ -6958,7 +6959,7 @@ def start(
     pr: int | None = None,
     files: list[Path] | None = None,
     allow_older_model: bool = False,
-    configured: bool = True,
+    chosen: tuple[str | None, str | None, str] | None = None,
     about: int | None = None,
     keep: bool = False,
     registered: Callable[[str, bool], None] | None = None,
@@ -7057,12 +7058,15 @@ def start(
         lambda: job_attributes(role_name, brief, workspace or os.getcwd(), local, about),
         {"model": model, "effort": effort},
     )
-    if not configured:
-        # a verifier on a route its entry's harness doesn't run: the fallback entry on that harness, if any
-        on = ROUTE_HARNESSES.get(route_for_family(agent) or route_for_family(og.harness(agent)), "")
-        own_model, own_effort, own_source = LOOP_CONFIG.for_harness(got, on)
-        got["model"] = (model, "flag") if model else (own_model, own_source)
-        got["effort"] = (effort, "flag") if effort else (own_effort, own_source)
+    if chosen is not None:
+        # a verifier's candidate (verifier_candidates): its own entry's model and effort, never another harness's
+        own_model, own_effort, own_source = chosen
+        got["model"] = (
+            (model, "flag") if model else (own_model, own_source if own_model else "harness")
+        )
+        got["effort"] = (
+            (effort, "flag") if effort else (own_effort, own_source if own_effort else "harness")
+        )
     (chosen, source), (picked, effort_source) = got["model"], got["effort"]
     print(
         f"model: {chosen or 'the harness default'} (from {source}), effort:"
@@ -7639,16 +7643,16 @@ def wait(
                 raise agy_quota_failure(sid, banner)
             if status == "failed":
                 error = (info.get("last_task_error") or {}).get("message") or "(no last_task_error)"
-                if route_name := route_for_session(info):
+                if harness_name := harness_of_session(info):
                     texts = [error] + [
                         text_of(i)
                         for i in reversed(items)
                         if i.get("role") != "assistant" and i.get("role") != "user"
                     ]
                     for snippet in texts:
-                        if failure := classify_route_failure(snippet):
-                            record_route_unavailable(
-                                route_name, failure[0], reset=failure[1], detail=snippet
+                        if failure := classify_harness_failure(snippet):
+                            record_harness_unavailable(
+                                harness_name, failure[0], reset=failure[1], detail=snippet
                             )
                             break
                 kind = recovery(error, items, code)
@@ -10018,7 +10022,7 @@ def second_pass_refusal(og: Omnigent, label: str, head: str, first: str) -> str:
     return (
         f"PR {label} head {head[:12]} already has a verifier session, {og.base}/c/{first}: a second Codex"
         " pass on an unchanged head repeats it. Read that session's report, push a fix and verify the new"
-        " head, or start another route (--verifier-route)"
+        " head, or start the verifier on another harness (--harness)"
     )
 
 
@@ -11102,7 +11106,7 @@ RECORD_BLOCKED = "record verdict BLOCKED:"
 
 def record_verdict(pr: int, report: Path, repo: str = "") -> None:
     """Record a verifier's ``report`` on PR ``pr`` through the installed gatekeeper's ``record verdict``, the one path
-    every route's verdict takes (Codex, Claude, Gemini, a fallback): a review on the head the report names. When it
+    every harness's verdict takes (Codex, Claude, agy, a fallback): a review on the head the report names. When it
     can't be recorded the report gets a ``record verdict BLOCKED: <reason>`` line and a ``Fail`` carries the same line
     to the caller, so no route ends on a verdict nothing read (#2575)."""
     folder = installed("gatekeeper")
@@ -11137,12 +11141,12 @@ def record_verdict(pr: int, report: Path, repo: str = "") -> None:
     raise Fail(line)
 
 
-def copy_session_routes(sid: str, local: Path) -> None:
-    """Copy a remote session's cached route snapshot beside its brought-home report."""
-    cached = session_routes_path(sid)
+def copy_session_harnesses(sid: str, local: Path) -> None:
+    """Copy a remote session's cached candidate record beside its brought-home report."""
+    cached = session_harnesses_path(sid)
     if not cached.is_file():
         return
-    dest = routes_of(local)
+    dest = harnesses_of(local)
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.is_symlink():
         dest.unlink()
@@ -11154,7 +11158,7 @@ def record_collected(og: Omnigent, sid: str, report: Path, pr: int, far: bool) -
     another host (``far``, a path there) is copied here first, as ``approvals.py verdict`` reads a local file."""
     local = bring_home(og, sid, report, keep=True) if far else report
     if far:
-        copy_session_routes(sid, local)
+        copy_session_harnesses(sid, local)
     record_verdict(pr, local)
 
 
@@ -11388,13 +11392,13 @@ def refuse_orchestration_host(
 
 
 def local_offers_agy(og: Omnigent) -> bool:
-    """Whether the local host can run `GEMINI_AGENT` (`antigravity-native-ui`) without `--host`:
-    not a cloud VM, not the orchestration host, `GEMINI_AGENT` registered with `AGY_HARNESS`,
+    """Whether the local host can run `AGY_AGENT` (`antigravity-native-ui`) without `--host`:
+    not a cloud VM, not the orchestration host, `AGY_AGENT` registered with `AGY_HARNESS`,
     and not marked unready in `/v1/hosts` `configured_harnesses`."""
     if os.environ.get("CLAUDE_CODE_REMOTE") == "true":
         return False
     try:
-        if og.harness(GEMINI_AGENT) != AGY_HARNESS:
+        if og.harness(AGY_AGENT) != AGY_HARNESS:
             return False
     except Fail:
         return False
@@ -11412,10 +11416,10 @@ def local_offers_agy(og: Omnigent) -> bool:
     return True
 
 
-def cloud_gemini_route(env: Mapping[str, str]) -> str:
-    """Where a Gemini verifier pass runs, as cloud_verifier.py's `gemini_route` decides it (the one check, loaded
-    from the engineering-loop skill installed beside this one): `same machine` or `host`. `host` too when that
-    skill is not installed, since the VM then has no cloud pass to run."""
+def cloud_agy_route(env: Mapping[str, str]) -> str:
+    """Where an agy verifier pass runs, as cloud_verifier.py's `agy_route` decides it (the one check, loaded from the
+    engineering-loop skill installed beside this one): `same machine` or `host`. `host` too when that skill is not
+    installed, since the VM then has no cloud pass to run."""
     folder = installed("engineering-loop")
     path = folder / "cloud_verifier.py" if folder else None
     if not path or not path.is_file():
@@ -11430,11 +11434,11 @@ def cloud_gemini_route(env: Mapping[str, str]) -> str:
     except (Exception, SystemExit):  # noqa: BLE001 - a verifier that won't load runs nothing
         sys.modules.pop(spec.name, None)
         return "host"
-    return str(module.gemini_route(env)[0])
+    return str(module.agy_route(env)[0])
 
 
-def cloud_gemini_pass(args: argparse.Namespace) -> str:
-    """The one copy-pasteable line that runs the Gemini pass in this VM, in place of an Omnigent start."""
+def cloud_agy_pass(args: argparse.Namespace) -> str:
+    """The one copy-pasteable line that runs the agy pass in this VM, in place of an Omnigent start."""
     brief = getattr(args, "brief", None)
     brief = brief if brief and Path(str(brief)).is_file() else "FILE"
     line = [
@@ -11445,48 +11449,66 @@ def cloud_gemini_pass(args: argparse.Namespace) -> str:
         "--brief",
         str(brief),
     ]
-    line += ["--harness", "gemini"]
+    line += ["--harness", "agy"]
     for flag, value in (("--model", args.model), ("--effort", getattr(args, "effort", None))):
         if value:
             line += [flag, str(value)]
     return (
-        "--verifier-route gemini in a cloud VM that holds the agy login runs in this VM, not through an Omnigent"
+        "--harness agy in a cloud VM that holds the agy login runs in this VM, not through an Omnigent"
         f" session: run `{shlex.join(line)}` (engineering-loop's cloud_verifier.py; its report goes to the usual path)"
     )
 
 
-def apply_route(args: argparse.Namespace, allow_local_gemini: bool = False) -> None:
-    """Point a verifier start at its fallback route, the one switch: `gemini` runs agy's Gemini (bypass mode, which
-    agy needs to run unattended) and `claude` a fresh Claude session of any model, the author's own included, marked
-    same-family: a fresh session given only the code and the spec is what makes a verifier independent. Refused where
-    the route can't run, naming the fix, since a verifier started wrong costs a pass."""
-    if args.verifier_route == "gemini":
+def apply_verifier_harness(
+    args: argparse.Namespace,
+    harness: str,
+    explicit: bool = False,
+    mark_same_family: bool = True,
+    model: str | None = None,
+) -> None:
+    """Point a verifier start at the agent of its candidate `harness`, the one switch: `codex` runs Codex, `agy` agy
+    (bypass mode, which agy needs to run unattended) and `claude` or `claude-cloud` a fresh Claude session of any
+    model, the author's own included, marked same-family unless --author names another family (or `mark_same_family`
+    is off: a positional claude agent, where --same-family stays the caller's): a fresh session given only the code and
+    the spec is what makes a verifier independent. Refused where the harness can't run, naming the fix, since a
+    verifier started wrong costs a pass. An `explicit` agy start (`--harness agy`) needs --host. agy's quota is read
+    for the model that runs: --model, else the candidate's `model`."""
+    if harness == "agy":
         if os.environ.get("CLAUDE_CODE_REMOTE") == "true":
-            if cloud_gemini_route(os.environ) != "same machine":
+            if cloud_agy_route(os.environ) != "same machine":
                 raise Fail(
-                    "--verifier-route gemini cannot start from a cloud VM without an agy login: it has no Omnigent"
+                    "--harness agy cannot start from a cloud VM without an agy login: it has no Omnigent"
                     " server route to drive agy. Put the login in the environment ($AGY_OAUTH_JSON) to run"
-                    " cloud_verifier.py's Gemini pass in this VM, or have the coordinator start the verifier on a host"
-                    " with an Omnigent server route (--verifier-route gemini --host <name>); use"
-                    " --verifier-route claude only if it says Gemini can't run (#2572)"
+                    " cloud_verifier.py's agy pass in this VM, or have the coordinator start the verifier on a host"
+                    " with an Omnigent server route (--harness agy --host <name>); use"
+                    " --harness claude only if it says agy can't run (#2572)"
                 )
             # the login is here: the pass runs in this VM, not through an Omnigent session
-            raise Fail(cloud_gemini_pass(args))
-        if (until := agy_quota_until(time.time())) is not None:
+            raise Fail(cloud_agy_pass(args))
+        runs = args.model or model
+        if (until := agy_quota_until(time.time(), agy_model_group(runs))) is not None:
             raise Fail(
-                "--verifier-route gemini: Antigravity's quota is out until"
-                f" {datetime.fromtimestamp(until, timezone.utc):%Y-%m-%d %H:%MZ} (a recorded banner); use the Codex"
-                " route (--verifier-route codex) until then"
+                "--harness agy: Antigravity's quota is out until"
+                f" {datetime.fromtimestamp(until, timezone.utc):%Y-%m-%d %H:%MZ} (a recorded banner); start the"
+                " verifier on Codex (--harness codex) until then"
             )
-        if not args.host and not allow_local_gemini:
-            raise Fail(
-                "--verifier-route gemini runs agy on a host that has it logged in: pass --host"
-            )
-        args.agent = GEMINI_AGENT
+        if not args.host and explicit:
+            raise Fail("--harness agy runs agy on a host that has it logged in: pass --host")
+        args.agent = AGY_AGENT
         args.permission_mode = args.permission_mode or BYPASS
         return
-    args.agent = "claude"
-    args.same_family = True
+    if harness == "codex":
+        if harness_for(args.agent) != "codex":
+            args.agent = "codex"
+        return
+    args.agent = alias(HARNESS_AGENTS[harness])
+    if (
+        mark_same_family
+    ):  # a positional claude agent leaves --same-family to the caller, its break glass
+        args.same_family = args.same_family or harness_for(getattr(args, "author", None)) in (
+            "",
+            "claude",
+        )
 
 
 VERIFIER_WORDS = re.compile(r"\bverif(?:y|ier|iers|ication)\b", re.IGNORECASE)
@@ -16830,7 +16852,6 @@ SERVICE_VARIABLES = (
     "OMNIGENT_PROJECT",
     "OMNIGENT_PERMISSION_MODE",
     "OMNIGENT_STUCK_SECONDS",
-    "OMNIGENT_VERIFIER_ROUTE",
     "OMNIGENT_CAPACITY_WAIT_SECONDS",
     "OMNIGENT_MIN_CPU_IDLE",
     "OMNIGENT_MAX_LOAD_PER_CORE",
@@ -17209,18 +17230,8 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             help="model family that wrote the diff; a verifier of the same family needs --same-family",
         )
         p.add_argument(
-            "--verifier-route",
-            choices=VERIFIER_ROUTES,
-            default=None,
-            help="which verifier a verifier start runs (default: $OMNIGENT_VERIFIER_ROUTE, else loop.yml's `agents.verifier.harness`,"
-            " else codex): codex is the"
-            " agent as named; gemini replaces it with agy's Gemini (experimental, needs --host on a host with agy"
-            " logged in); claude with a fresh Claude session of any --model (same-family)."
-            " The two fallbacks are for a Codex refusal",
-        )
-        p.add_argument(
             "--author-model",
-            help="the model that wrote the diff; not checked, since --verifier-route claude verifies with any --model",
+            help="the model that wrote the diff; not checked, since --harness claude verifies with any --model",
         )
         p.add_argument(
             "--same-family",
@@ -17251,7 +17262,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             "--harness",
             choices=LOOP_CONFIG.HARNESSES,
             help="the harness to run, beating the positional agent and the loop config's agents.<role>.harness;"
-            " a verifier's is its route",
+            " a verifier's runs only that candidate of agents.verifier (its own model and effort), no fallback",
         )
         p.add_argument(
             "--setup",
@@ -18285,7 +18296,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             if far:
                 home = bring_home(og, args.session, report, keep=not args.verdict)
                 if args.verdict:
-                    copy_session_routes(args.session, home)
+                    copy_session_harnesses(args.session, home)
                 print(home)
             else:
                 print(got)
@@ -18297,118 +18308,74 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             return 0
         # A verifier's --pr names the PR it reviews, not a cloud worker's report channel: it
         # writes its report file as any child does (on another host, there, read back by wait).
-        if args.cmd in ("run", "start") and (args.harness or args.agent == "auto"):
-            args.agent = configured_agent(og, args)
         verifier = args.cmd in ("run", "start") and reviews(args.role)
-        if verifier and args.harness and args.verifier_route is None:
-            args.verifier_route = route_for_family(
-                args.harness
-            )  # a verifier's harness is its route
+        if args.cmd in ("run", "start") and not verifier and (args.harness or args.agent == "auto"):
+            args.agent = configured_agent(og, args)
         if args.cmd in ("run", "start") and not verifier and verifier_without_role(args):
             raise Fail(
                 f"--pr {args.pr} on a start that reads as a verifier's (--same-family, or a title or report named"
                 " for one) without --role <skills>/engineering-loop/verifier.md: its report would carry no `Head:`,"
-                " `VERDICT:` or finding format, and `record verdict` would refuse it. Every verifier route, a"
+                " `VERDICT:` or finding format, and `record verdict` would refuse it. Every verifier harness, a"
                 " fallback included, starts with --role verifier"
             )
-        routes_record = ""
-        positional_agent_route = False
-        explicit_route: str | None = None
-        env_var_route: str | None = None
-        if args.cmd in ("run", "start"):
-            if args.verifier_route not in (None, "codex") and not verifier:
-                raise Fail(
-                    f"--verifier-route {args.verifier_route} applies to a verifier start only:"
-                    " pass --role <skills>/engineering-loop/verifier.md"
-                )
-            config = (
-                agent_config(
-                    str(args.workspace or os.getcwd()),
-                    og,
-                    og.host(args.host) if args.host else None,
-                )
-                if verifier
-                else None
-            )
-            own = (
-                resolve(config, "verifier", dict)
-                if verifier
-                else {
-                    "route": (None, "harness"),
-                    "fallback": (None, "harness"),
-                    "model": (None, "harness"),
-                }
-            )  # the config's route (its harness), fallback and model
-            setting = {"route": own["route"][0], "fallback": fallback_routes(own)}
-            if verifier:
-                explicit_route = args.verifier_route
-                env_var_route = os.environ.get("OMNIGENT_VERIFIER_ROUTE")
-                args.verifier_route, source, routes_record, auto_selected = select_verifier_route(
-                    explicit_route,
-                    env_var_route,
-                    setting,
-                    author=args.author,
-                    can_run_gemini=lambda: bool(args.host) or local_offers_agy(og),
-                )
-                if auto_selected and args.verifier_route == "codex":
-                    args.agent = "codex"
-                    if args.author and route_for_family(args.author) == "codex":
-                        args.same_family = True
-                elif (
-                    not explicit_route
-                    and not env_var_route
-                    and not auto_selected
-                    and args.verifier_route == "codex"
-                    and (actual := route_for_family(args.agent))
-                    and actual != "codex"
-                ):
-                    # Caller explicitly passed a non-codex positional agent with no route flag or env file
-                    args.verifier_route, _, routes_record, _ = select_verifier_route(
-                        actual,
-                        None,
-                        setting,
-                        author=args.author,
-                    )
-                    source = "agent"
-                    positional_agent_route = True
-            else:
-                source = "default"
-                args.verifier_route = (
-                    args.verifier_route or os.environ.get("OMNIGENT_VERIFIER_ROUTE") or "codex"
-                )
-            if (
-                verifier
-                and args.verifier_route == "codex"
-                and (args.agent == "codex" or "codex" in og.harness(args.agent))
-                and (again := codex_pass_on_head(args.pr))
-            ):
-                raise Fail(again)
-            # a model the file names belongs to the route the file names: another route runs the harness's own
-            args.own_route = own["route"][0] in (None, args.verifier_route)
-        if verifier and args.verifier_route != "codex" and not positional_agent_route:
-            apply_route(args, allow_local_gemini=not (explicit_route or env_var_route))
-            if (
-                args.verifier_route == "gemini"
-                and not args.model
-                and not (own["model"][0] and own["route"][0] in (None, "gemini"))
-            ):
-                with contextlib.suppress(Fail):
-                    listed = og.models(GEMINI_AGENT, og.host(args.host) if args.host else None)
-                    args.model = next((m for m in listed if model_effort(m)), None)
-            if (
-                args.verifier_route == "gemini"
-                and args.author
-                and route_for_family(args.author) == "gemini"
-            ):
-                args.same_family = True
+        harnesses_line = ""
         if verifier:
-            print(
-                f"verifier route: {args.verifier_route} (from {source})"
-                + (
-                    f" (loop.yml fallback: {', '.join(setting['fallback'])})"
-                    if setting.get("fallback")
+            # the candidates of the loop config's agents.verifier (harness, then fallback), each with its own model
+            workspace_here = str(args.workspace or os.getcwd())
+            host_here = og.host(args.host) if args.host else None
+            brief_text = text_or_file(args.brief)[0]
+            got = resolve(
+                agent_config(workspace_here, og, host_here),
+                "verifier",
+                lambda: job_attributes(
+                    "verifier",
+                    brief_text,
+                    workspace_here,
+                    not host_here or host_here == og.host_id,
+                    args.pr,
+                ),
+            )
+            positional = harness_for(args.agent) if args.agent != "auto" else ""
+            requested = args.harness or (positional if positional not in ("", "codex") else None)
+            pick, states = select_verifier_harness(
+                verifier_candidates(got),
+                requested,
+                author=args.author,
+                model=args.model,
+                can_run=lambda h: (
+                    "no agy on this host: needs --host"
+                    if h == "agy" and not args.host and not local_offers_agy(og)
                     else ""
                 ),
+            )
+            # the positional agent's own harness (no --harness) keeps --same-family the caller's break glass
+            by_agent = bool(requested) and not args.harness
+            apply_verifier_harness(
+                args,
+                pick["harness"],
+                explicit=bool(requested),
+                mark_same_family=not by_agent,
+                model=pick["model"],
+            )
+            if pick["harness"] == "codex" and (again := codex_pass_on_head(args.pr)):
+                raise Fail(again)
+            if pick["harness"] == "agy" and not args.model and not pick["model"]:
+                with contextlib.suppress(Fail):
+                    listed = og.models(AGY_AGENT, host_here)
+                    args.model = next((m for m in listed if model_effort(m)), None)
+            ran = args.model or pick["model"]
+            if (
+                args.author
+                and not by_agent
+                and harness_family(pick["harness"], ran) == harness_for(args.author)
+            ):
+                args.same_family = True
+            # start() runs the candidate's own model and effort where no flag names one, never another harness's
+            args.verifier_pick = (pick["model"], pick["effort"], pick["source"])
+            harnesses_line = harness_record(states, ran)
+            print(
+                f"verifier harness: {pick['harness']} (from {'flag' if requested else pick['source']})"
+                f"\n{harnesses_line}",
                 file=sys.stderr,
             )
         verifies = args.pr if verifier else None
@@ -18430,7 +18397,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 " there by default. "
                 + (
                     "A verifier runs in this VM: `cloud_verifier.py verify --pr N --brief FILE`"
-                    " (engineering-loop's references/cloud-worker.md, Cloud worker; `--harness gemini` for a Gemini pass, exit 5 means no login there: use a host); or pass --top-level --host <name> for"
+                    " (engineering-loop's references/cloud-worker.md, Cloud worker; `--harness agy` for an agy pass, exit 5 means no login there: use a host); or pass --top-level --host <name> for"
                     " a host loop.md's Placement line lists"
                     if verifier
                     else "Pass --top-level --host <name> to run it on a host, or start a"
@@ -18780,7 +18747,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     args.confirm_seconds,
                     model=args.model,
                     allow_older_model=args.allow_older_model,
-                    configured=getattr(args, "own_route", True),
+                    chosen=getattr(args, "verifier_pick", None),
                     effort=args.effort,
                     permission_mode=args.permission_mode,
                     top_level=args.top_level,
@@ -18800,25 +18767,25 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     cloud_body=cloud_args,
                 )
             except Fail as e:
-                if verifier and (failure := classify_route_failure(str(e))):
-                    route_name = args.verifier_route
-                    until = record_route_unavailable(
-                        route_name, failure[0], reset=failure[1], detail=str(e)
+                if verifier and (failure := classify_harness_failure(str(e))):
+                    harness_name = harness_for(args.agent) or args.agent
+                    until = record_harness_unavailable(
+                        harness_name, failure[0], reset=failure[1], detail=str(e)
                     )
                     note = format_unavailable(
                         {"reason": failure[0], "until": until, "has_reset": failure[1] is not None}
                     )
                     raise Fail(
-                        f"{e} (recorded verifier route {route_name} unavailable: {note})"
+                        f"{e} (recorded verifier harness {harness_name} unavailable: {note})"
                     ) from e
                 raise
             survivors.extend(abandoned)
             arm_launched(sid)  # again: a held session attached to (no create) was never armed above
-            if verifier and routes_record:
-                clear_route_unavailable(args.verifier_route)
-                rpath = routes_of(report) if here else session_routes_path(sid)
+            if verifier and harnesses_line:
+                clear_harness_unavailable(harness_for(args.agent) or args.agent)
+                rpath = harnesses_of(report) if here else session_harnesses_path(sid)
                 rpath.parent.mkdir(parents=True, exist_ok=True)
-                rpath.write_text(routes_record + "\n")
+                rpath.write_text(harnesses_line + "\n")
             print(sid, flush=True)
             return sid
 

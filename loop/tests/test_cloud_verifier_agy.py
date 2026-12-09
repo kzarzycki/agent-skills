@@ -1,4 +1,4 @@
-"""scripts/cloud_verifier.py verify --harness gemini: the Gemini verifier (the `agy` CLI) runs in the worker's cloud VM when the
+"""scripts/cloud_verifier.py verify --harness agy: the agy verifier (the Antigravity CLI) runs in the worker's cloud VM when the
 environment holds an agy login, says so in one line and exits 5 (use a host) when it does not, and is left to the
 worker's own host outside the cloud (#2694)."""
 
@@ -14,7 +14,7 @@ import pytest
 from test_cloud_verifier import checkout, cv  # noqa: F401 - `checkout` is a fixture
 
 
-def verify_gemini(brief, capsys, monkeypatch, env: dict[str, str], ran: list) -> tuple[int, str]:
+def verify_agy(brief, capsys, monkeypatch, env: dict[str, str], ran: list) -> tuple[int, str]:
     for name in ("CLAUDE_CODE_REMOTE", "AGY_OAUTH_JSON"):
         monkeypatch.delenv(name, raising=False)
     for name, value in env.items():
@@ -26,9 +26,9 @@ def verify_gemini(brief, capsys, monkeypatch, env: dict[str, str], ran: list) ->
         return 0
 
     monkeypatch.setattr(cv, "relay_exec", relay)
-    monkeypatch.setattr(cv, "ensure_gemini", lambda: None, raising=False)
+    monkeypatch.setattr(cv, "ensure_agy", lambda: None, raising=False)
     code = command(
-        ["verify", "--model", "m-test", "--pr", "7", "--brief", str(brief), "--harness", "gemini"]
+        ["verify", "--model", "m-test", "--pr", "7", "--brief", str(brief), "--harness", "agy"]
     )
     return code, capsys.readouterr().err
 
@@ -53,7 +53,7 @@ def command(argv: list[str]) -> int:
     ],
     ids=["cloud with a login", "cloud without a login", "host worker"],
 )
-def test_gemini_route_choice(
+def test_agy_route_choice(
     checkout,  # noqa: F811
     capsys,
     monkeypatch,
@@ -66,7 +66,7 @@ def test_gemini_route_choice(
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "no-home"))  # no ~/.gemini login on the machine
     ran: list = []
-    got, err = verify_gemini(checkout[2], capsys, monkeypatch, env, ran)
+    got, err = verify_agy(checkout[2], capsys, monkeypatch, env, ran)
     assert (got, len(ran)) == (code, runs)
     lines = [x for x in err.splitlines() if "agy login" in x]
     assert len(lines) == int(line)
@@ -77,17 +77,17 @@ def test_gemini_route_choice(
         assert len(checkout[3]) == 1  # the report was posted
 
 
-def test_gemini_login_file_counts_as_a_login(checkout, capsys, monkeypatch, tmp_path) -> None:  # noqa: F811
+def test_agy_login_file_counts_as_a_login(checkout, capsys, monkeypatch, tmp_path) -> None:  # noqa: F811
     home = tmp_path / "home"
     (home / ".gemini/antigravity-cli").mkdir(parents=True)
     (home / ".gemini/antigravity-cli/antigravity-oauth-token").write_text("{}")
     monkeypatch.setenv("HOME", str(home))
     ran: list = []
-    got, _ = verify_gemini(checkout[2], capsys, monkeypatch, {"CLAUDE_CODE_REMOTE": "true"}, ran)
+    got, _ = verify_agy(checkout[2], capsys, monkeypatch, {"CLAUDE_CODE_REMOTE": "true"}, ran)
     assert got == 0 and len(ran) == 1
 
 
-def test_gemini_run_passes_model_effort_and_a_print_timeout(
+def test_agy_run_passes_model_effort_and_a_print_timeout(
     checkout,  # noqa: F811
     capsys,
     monkeypatch,
@@ -98,7 +98,7 @@ def test_gemini_run_passes_model_effort_and_a_print_timeout(
     argv = ["--model", "gemini-4-hydrogen-medium", "--effort", "high"]
     monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
     monkeypatch.setenv("AGY_OAUTH_JSON", "e30=")
-    monkeypatch.setattr(cv, "ensure_gemini", lambda: None)
+    monkeypatch.setattr(cv, "ensure_agy", lambda: None)
     monkeypatch.setattr(
         cv,
         "relay_exec",
@@ -115,7 +115,7 @@ def test_gemini_run_passes_model_effort_and_a_print_timeout(
                 "--brief",
                 str(checkout[2]),
                 "--harness",
-                "gemini",
+                "agy",
                 *argv,
             ]
         )
@@ -127,12 +127,12 @@ def test_gemini_run_passes_model_effort_and_a_print_timeout(
     assert cmd[cmd.index("--print-timeout") + 1] == cv.AGY_PRINT_TIMEOUT
 
 
-def run_gemini(checkout, monkeypatch, tmp_path) -> tuple[list, str]:  # noqa: F811
-    """The argv and stdin text of the one `agy` run a gemini `verify` makes (#3052)."""
+def run_agy(checkout, monkeypatch, tmp_path) -> tuple[list, str]:  # noqa: F811
+    """The argv and stdin text of the one `agy` run an agy `verify` makes (#3052)."""
     monkeypatch.setenv("HOME", str(tmp_path / "no-home"))
     monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
     monkeypatch.setenv("AGY_OAUTH_JSON", "e30=")
-    monkeypatch.setattr(cv, "ensure_gemini", lambda: None)
+    monkeypatch.setattr(cv, "ensure_agy", lambda: None)
     seen: list = []
 
     def relay(cmd, text, keep=None):
@@ -152,7 +152,7 @@ def run_gemini(checkout, monkeypatch, tmp_path) -> tuple[list, str]:  # noqa: F8
                 "--brief",
                 str(checkout[2]),
                 "--harness",
-                "gemini",
+                "agy",
             ]
         )
         == 0
@@ -161,7 +161,7 @@ def run_gemini(checkout, monkeypatch, tmp_path) -> tuple[list, str]:  # noqa: F8
 
 
 def test_agy_gets_the_brief_text_as_its_prompt_argument(checkout, monkeypatch, tmp_path) -> None:  # noqa: F811
-    cmd, stdin_text = run_gemini(checkout, monkeypatch, tmp_path)
+    cmd, stdin_text = run_agy(checkout, monkeypatch, tmp_path)
     assert cmd[:2] == ["agy", "-p"]
     # `agy -p` ignores stdin, so the argument is the whole brief
     assert cmd[2] == stdin_text
@@ -170,7 +170,7 @@ def test_agy_gets_the_brief_text_as_its_prompt_argument(checkout, monkeypatch, t
 
 
 def test_agy_argv_keeps_its_flags_after_the_prompt(checkout, monkeypatch, tmp_path) -> None:  # noqa: F811
-    cmd, _ = run_gemini(checkout, monkeypatch, tmp_path)
+    cmd, _ = run_agy(checkout, monkeypatch, tmp_path)
     assert cmd[3:] == [
         "--dangerously-skip-permissions",
         "--print-timeout",
@@ -210,7 +210,7 @@ def home(monkeypatch, tmp_path):
 
 def test_the_seeded_login_is_written_mode_600_outside_the_workspace(monkeypatch, home) -> None:
     monkeypatch.setenv("AGY_OAUTH_JSON", login(GOOD))
-    cv.ensure_gemini()
+    cv.ensure_agy()
     for name, data in GOOD.items():
         path = home / name
         assert path.read_bytes() == data
@@ -220,7 +220,7 @@ def test_the_seeded_login_is_written_mode_600_outside_the_workspace(monkeypatch,
 
 def test_the_seeded_login_is_redacted_from_a_posted_report(monkeypatch, home) -> None:
     monkeypatch.setenv("AGY_OAUTH_JSON", login(GOOD))
-    cv.ensure_gemini()
+    cv.ensure_agy()
     sent: list[str] = []
 
     def run(*cmd, **kw):
@@ -261,7 +261,7 @@ def test_a_tar_member_at_any_other_path_is_refused(monkeypatch, home, kind) -> N
     }[kind]
     monkeypatch.setenv("AGY_OAUTH_JSON", seeded)
     with pytest.raises(cv.Refused):
-        cv.ensure_gemini()
+        cv.ensure_agy()
     assert not (home / TOKEN).exists() and not (home / ".bashrc").exists()
 
 
@@ -273,7 +273,7 @@ def test_an_oversized_member_is_refused_even_compressed(monkeypatch, home) -> No
         tar.addfile(info, io.BytesIO(b"x" * info.size))
     monkeypatch.setenv("AGY_OAUTH_JSON", base64.b64encode(buf.getvalue()).decode())
     with pytest.raises(cv.Refused, match="over"):
-        cv.ensure_gemini()
+        cv.ensure_agy()
     assert not (home / TOKEN).exists()
 
 
@@ -295,7 +295,7 @@ def test_a_secret_under_any_key_or_shape_is_redacted(content, secret) -> None:
 def test_a_variable_that_is_not_a_tar_is_refused(monkeypatch, home) -> None:
     monkeypatch.setenv("AGY_OAUTH_JSON", "WzFd")  # base64 of [1]
     with pytest.raises(cv.Refused, match="not a base64 tar"):
-        cv.ensure_gemini()
+        cv.ensure_agy()
 
 
 def test_a_report_with_links_and_dates_survives_post_with_both_logins_loaded(
