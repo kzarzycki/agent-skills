@@ -16,7 +16,14 @@ assert spec and spec.loader
 ce = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ce)
 
-MISE = list(ce.MISE_HOSTS)
+# the spec's five hosts, written out so a host dropped from MISE_HOSTS fails here
+MISE = [
+    "mise.run",
+    "mise.jdx.dev",
+    "mise-versions.jdx.dev",
+    "mise-java.jdx.dev",
+    "tuf-repo-cdn.sigstore.dev",
+]
 
 
 class Api:
