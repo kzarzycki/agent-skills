@@ -11454,12 +11454,15 @@ def cloud_agy_pass(args: argparse.Namespace) -> str:
     )
 
 
-def apply_verifier_harness(args: argparse.Namespace, harness: str, explicit: bool = False) -> None:
+def apply_verifier_harness(
+    args: argparse.Namespace, harness: str, explicit: bool = False, mark_same_family: bool = True
+) -> None:
     """Point a verifier start at the agent of its candidate `harness`, the one switch: `codex` runs Codex, `agy` agy
     (bypass mode, which agy needs to run unattended) and `claude` or `claude-cloud` a fresh Claude session of any
-    model, the author's own included, marked same-family unless --author names another family: a fresh session given
-    only the code and the spec is what makes a verifier independent. Refused where the harness can't run, naming the
-    fix, since a verifier started wrong costs a pass. An `explicit` agy start (`--harness agy`) needs --host."""
+    model, the author's own included, marked same-family unless --author names another family (or `mark_same_family`
+    is off: a positional claude agent, where --same-family stays the caller's): a fresh session given only the code and
+    the spec is what makes a verifier independent. Refused where the harness can't run, naming the fix, since a
+    verifier started wrong costs a pass. An `explicit` agy start (`--harness agy`) needs --host."""
     if harness == "agy":
         if os.environ.get("CLAUDE_CODE_REMOTE") == "true":
             if cloud_agy_route(os.environ) != "same machine":
@@ -11488,10 +11491,13 @@ def apply_verifier_harness(args: argparse.Namespace, harness: str, explicit: boo
             args.agent = "codex"
         return
     args.agent = alias(HARNESS_AGENTS[harness])
-    args.same_family = args.same_family or harness_for(getattr(args, "author", None)) in (
-        "",
-        "claude",
-    )
+    if (
+        mark_same_family
+    ):  # a positional claude agent leaves --same-family to the caller, its break glass
+        args.same_family = args.same_family or harness_for(getattr(args, "author", None)) in (
+            "",
+            "claude",
+        )
 
 
 VERIFIER_WORDS = re.compile(r"\bverif(?:y|ier|iers|ication)\b", re.IGNORECASE)
@@ -18330,7 +18336,11 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     else ""
                 ),
             )
-            apply_verifier_harness(args, pick["harness"], explicit=bool(requested))
+            # the positional agent's own harness (no --harness) keeps --same-family the caller's break glass
+            by_agent = bool(requested) and not args.harness
+            apply_verifier_harness(
+                args, pick["harness"], explicit=bool(requested), mark_same_family=not by_agent
+            )
             if pick["harness"] == "codex" and (again := codex_pass_on_head(args.pr)):
                 raise Fail(again)
             if pick["harness"] == "agy" and not args.model and not pick["model"]:
@@ -18338,7 +18348,11 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     listed = og.models(AGY_AGENT, host_here)
                     args.model = next((m for m in listed if model_effort(m)), None)
             ran = args.model or pick["model"]
-            if args.author and harness_family(pick["harness"], ran) == harness_for(args.author):
+            if (
+                args.author
+                and not by_agent
+                and harness_family(pick["harness"], ran) == harness_for(args.author)
+            ):
                 args.same_family = True
             # start() runs the candidate's own model and effort where no flag names one, never another harness's
             args.verifier_pick = (pick["model"], pick["effort"], pick["source"])
