@@ -1124,11 +1124,23 @@ def test_a_thread_pass_ships_the_briefs_proof_logs_into_the_vm_before_the_turn(
     vm = tmp_path / "vm"
     writes = [c for c in fake.cmds if "proof-1.log" in c]
     assert len(writes) == 4 and not [
-        c for c in fake.cmds if "outside" in c or "link" in c or "missing" in c
+        c for c in fake.cmds if "outside.log" in c or "link.log" in c or "missing.log" in c
     ]
     for cmd in writes:
         subprocess.run(["bash", "-c", cmd.replace("/work/pr1", str(vm))], check=True)
     assert (vm / "tmp" / "loop" / "proof-1.log").read_bytes() == log
+    away = tmp_path / "away"
+    away.mkdir()
+    reused = tmp_path / "reused"  # a reused VM checkout whose tmp/ became a link out of it
+    reused.mkdir()
+    (reused / "tmp").symlink_to(away)
+    linked = tmp_path / "linked"  # or whose log became a link
+    (linked / "tmp" / "loop").mkdir(parents=True)
+    (linked / "tmp" / "loop" / "proof-1.log").symlink_to(away / "target.log")
+    for bad in (reused, linked):
+        ran = subprocess.run(["bash", "-c", writes[0].replace("/work/pr1", str(bad))], check=False)
+        assert ran.returncode == 3
+    assert list(away.iterdir()) == []
     turn = fake.seen.index("turn/addUserMessage")
     assert fake.seen[:turn].count("command/exec") == 3 + len(
         writes

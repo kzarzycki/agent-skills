@@ -1710,7 +1710,8 @@ def thread_verify(
 def ship_proofs(rpc: Rpc, thread: str, env: str, brief: str, checkout: str) -> None:
     """Write each proof log the brief names into the VM's checkout at the same path, since `tmp/loop/` is ignored
     by git and a fresh clone lacks the worker's logs (#3954). Only a relative path with no `..`, to a file inside this
-    checkout, is sent, so a brief can't carry a file from outside the worktree. The log goes base64, in chunks under the kernel's
+    checkout, is sent, so a brief can't carry a file from outside the worktree, and it is never written through a symlink in the
+    VM's checkout, since a later pass reuses that checkout. The log goes base64, in chunks under the kernel's
     per-argument limit and in frames under 64 KiB, as the thread API has no upload. A failed write is Unusable,
     since a head gets one Codex pass and one that can't read its proof is wasted."""
     here = Path.cwd().resolve()
@@ -1725,7 +1726,16 @@ def ship_proofs(rpc: Rpc, thread: str, env: str, brief: str, checkout: str) -> N
             continue
         data = base64.b64encode(path.read_bytes()).decode()
         dest = shlex.quote(f"{checkout}/{path.as_posix()}")
-        steps = [f'mkdir -p "$(dirname {dest})" && : > {dest}'] + [
+        # A later pass reuses the VM's checkout, so no part of the path in it may be a symlink: none is written through.
+        parts = " ".join(
+            shlex.quote(f"{checkout}/{Path(*path.parts[: k + 1]).as_posix()}")
+            for k in range(len(path.parts))
+        )
+        inside = (
+            f'for p in {parts}; do [ ! -L "$p" ] || {{ echo "$p is a symlink" >&2; exit 3; }}; done'
+            f' && mkdir -p "$(dirname {dest})"'
+        )
+        steps = [f"{inside} && : > {dest}"] + [
             f"printf %s {data[at : at + 49152]} | base64 -d >> {dest}"
             for at in range(0, len(data), 49152)
         ]
