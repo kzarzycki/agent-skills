@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.41 - 2026-12-09
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.40 - 2026-12-09
 
 - gatekeeper: `gatekeeper.py` loads the shared `_installed.py` from its own folder instead of its inline resolver: a sibling skill comes from the tree it runs from (a checkout's own included), else Claude Code's cache; the fixed user-level paths (#2664), `skips_checkout` and the "counts only with" note on a "not installed" line are gone (#4021)
