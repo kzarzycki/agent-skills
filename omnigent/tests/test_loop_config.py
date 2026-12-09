@@ -237,6 +237,20 @@ def test_validation_keeps_bare_on_off_yes_no_as_strings(repo: Path) -> None:
         LC.load_config(repo)
 
 
+@pytest.mark.parametrize("text", ["[null]", "[{harness: agy}, null]", "\n      -\n"])
+def test_validation_an_empty_fallback_entry_is_refused_never_a_crash_later(
+    repo: Path, text: str
+) -> None:
+    files(Path.home(), repo, setup=f"agents:\n  verifier:\n    fallback: {text}\n")
+    with pytest.raises(LC.ConfigError, match=r"fallback\[\d\]: must be a map, not empty"):
+        LC.load_config(repo)
+    # what is handed a malformed list anyway (a caller's own dict) skips the entry, never raises
+    got = {"harness": ("codex", "setup"), "model": (None, "harness"), "effort": (None, "harness")}
+    got["fallback"] = ([None, {"harness": "agy", "model": "m-agy"}], "setup")
+    assert LC.for_harness(got, "agy") == ("m-agy", None, "setup fallback")
+    assert omnigent_agent.fallback_routes(got) == ["gemini"]
+
+
 @pytest.mark.parametrize(
     ("text", "error"),
     [

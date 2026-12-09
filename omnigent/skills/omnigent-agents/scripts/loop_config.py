@@ -134,6 +134,9 @@ def _check(node: Any, value: Any, where: str, errors: list[str]) -> None:
             errors.append(f"{where}: must be a list")
             return
         for n, item in enumerate(value):
+            if item is None:  # an empty list item (`- `, `[null]`) is no entry, never a skipped one
+                errors.append(f"{where}[{n}]: must be a map, not empty")
+                continue
             _check(node[1], item, f"{where}[{n}]", errors)
     elif isinstance(node, tuple) and node[:1] == ("map",):
         if not isinstance(value, dict):
@@ -418,7 +421,7 @@ def for_harness(
     if own in (None, harness):
         return resolved["model"][0], resolved["effort"][0], resolved["model"][1]
     for entry in resolved.get("fallback", (None, ""))[0] or []:
-        if entry.get("harness") == harness:
+        if isinstance(entry, dict) and entry.get("harness") == harness:
             return entry.get("model"), entry.get("effort"), f"{resolved['fallback'][1]} fallback"
     return None, None, "harness"
 

@@ -3514,7 +3514,11 @@ def configured_agent(og: Omnigent, args: argparse.Namespace) -> str:
 
 def fallback_routes(resolved: dict[str, tuple[Any, str]]) -> list[str]:
     """The verifier routes ``resolved``'s ``fallback`` entries run, in order."""
-    return [r for e in resolved["fallback"][0] or [] if (r := route_for_family(e.get("harness")))]
+    return [
+        r
+        for e in resolved["fallback"][0] or []
+        if isinstance(e, dict) and (r := route_for_family(e.get("harness")))
+    ]
 
 
 def helper_flags(helper: dict[str, tuple[Any, str]]) -> list[str]:
