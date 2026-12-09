@@ -91,7 +91,8 @@ time to compare.
 It reads up to four YAML files of one format, lowest first: the setup's `~/.agents/loop.yml` (the person's setup repo
 links it into every host, or Omnigent or dotfiles deliver it), this machine's `~/.agents/loop.local.yml`, the repo's
 committed `.agents/loop.yml` and the checkout's gitignored `.agents/loop.local.yml`; then the flags (`--model`,
-`--effort`, `--cloud-env`). `setup: <file>` in the checkout's file (or `loop_config.py --setup`) replaces
+`--effort`, `--harness`, `--env` alias `--cloud-env`, `--setup`, on `start` and `run`; `claude-cloud-run` takes all but
+`--harness`). `setup: <file>` in the checkout's file (or `--setup <file>`) replaces
 `~/.agents/loop.yml` for that checkout, one level, never a chain. With nothing set, the harness's own config decides
 (Codex's `~/.codex/config.toml`, Claude Code's settings): `start` passes no model or effort, and the built-in defaults
 name no model. No environment variable is read. YAML 1.2: a bare `on`, `off`, `yes` or `no` stays a string.
@@ -123,7 +124,8 @@ higher file's role value. The role is the `--role` file's name, else `lead` for 
 the top level only. `by_size` matches the largest `size:<S>` label on the issues the brief names (`#N` or an issue URL,
 read with `gh`); `by_risk` matches a worker's highest `risk:<level>` label on them, and a verifier's `check rerun` rating
 of its `--pr`, so a PR rated high never gets the low entry. Harnesses are `claude`, `claude-cloud`, `codex` and `agy`:
-the agent `auto` (`start auto ...`) starts the one the role's `harness` names, a verifier's `harness` is its default
+the agent `auto` (`start auto ...`) starts the one the role's `harness` names, `--harness` beats both it and a
+named agent (a verifier's is its route), a verifier's `harness` is its default
 route and its `fallback` entries the routes after it, and a verifier started on a fallback route runs that entry's
 `model` and `effort`, none when no entry runs that harness. `agents.lead.autocompact` (else the top's) is the lead's
 `--autocompact`, and `agents.<role>.tools` a lean child's tools, before loop.md's lines. Repo policy keys (`spec`,

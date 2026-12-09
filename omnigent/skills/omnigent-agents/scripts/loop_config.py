@@ -46,8 +46,22 @@ POLICY_KEYS = (
     "spec", "levels", "loop", "land", "risk", "select", "timeouts", "breakglass", "bot", "incubating",
     "signoff", "issue_lint", "tracker", "forge", "adapters", "practice", "plan", "policy",
 )  # fmt: skip
-SECRET_PREFIXES = ("ghp_", "gho_", "ghs_", "ghu_", "ghr_", "github_pat_", "glpat-", "sk-", "xox")
-LONG_SECRET = re.compile(r"[A-Za-z0-9+/_=-]{32,}")
+SECRET_PREFIXES = (
+    "ghp_",
+    "gho_",
+    "ghs_",
+    "ghu_",
+    "ghr_",
+    "github_pat_",
+    "glpat-",
+    "sk-",
+    "xox",
+    "eyJ",
+    "AKIA",
+)
+# an untagged token: 40+ characters of base64 or hex with no hyphen, holding lower case, upper case and digits; a model
+# id (`vendor/family-tier-date`) has hyphens, so a long one stays
+LONG_SECRET = re.compile(r"(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9])[A-Za-z0-9+/_=]{40,}")
 REPO_SLUG = re.compile(r"[\w.-]+/[\w.-]+")
 
 

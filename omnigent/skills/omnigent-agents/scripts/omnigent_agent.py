@@ -3432,20 +3432,27 @@ def _load_loop_config() -> Any:
 
 
 LOOP_CONFIG = _load_loop_config()
-_CONFIGS: dict[tuple, Any] = {}  # each config read, by workspace, host and the local files' mtimes
+_CONFIGS: dict[
+    tuple, Any
+] = {}  # each config read, by workspace, host, setup flag and the local files' mtimes
+# the --setup flag of this run (start, run, claude-cloud-run): a setup file in place of ~/.agents/loop.yml, set once
+# by main before any config is read, so every read of this process (the start's, its create body's) takes it
+SETUP_FLAG: list[str] = [""]
 
 
 def agent_config(workspace: str, og: Omnigent | None = None, host_id: str | None = None) -> Any:
-    """The loop config (``loop_config.load_config``) for ``workspace``'s checkout: the setup's files here, the repo's
+    """The loop config (``loop_config.load_config``) for ``workspace``'s checkout: the setup's files here (``--setup``'s
+    file, ``SETUP_FLAG``, in place of ~/.agents/loop.yml), the repo's
     ``.agents/loop.yml`` and ``.agents/loop.local.yml`` on the host a session will run on (as loop.md is read). A file
     that does not parse or validate is a ``Fail`` naming it, never no setting."""
     far = bool(og and host_id and host_id != og.host_id)
     root = workspace if far else checkout_root(workspace)
-    paths = [*LOOP_CONFIG.watched_files(), *(
+    setup = SETUP_FLAG[0]
+    paths = [*LOOP_CONFIG.watched_files(), *([Path(setup)] if setup else []), *(
         [Path(root) / LOOP_CONFIG.SETUP_FILE, Path(root) / LOOP_CONFIG.LOCAL_FILE] if root and not far else []
     )]  # fmt: skip
     stamps = tuple(p.stat().st_mtime_ns if p.exists() else 0 for p in paths)
-    key = (workspace, host_id if far else "", stamps)
+    key = (workspace, host_id if far else "", setup, stamps)
     if key not in _CONFIGS:
         if far and og:
             read = lambda rel: og.loop_text(workspace, host_id, rel) or None
@@ -3456,7 +3463,7 @@ def agent_config(workspace: str, og: Omnigent | None = None, host_id: str | None
                 else committed(Path(root), "HEAD", rel)
             )
         try:
-            _CONFIGS[key] = LOOP_CONFIG.load_config(root or None, read=read)
+            _CONFIGS[key] = LOOP_CONFIG.load_config(root or None, setup=setup or None, read=read)
         except LOOP_CONFIG.ConfigError as e:
             raise Fail(f"loop config: {e}") from None
     return _CONFIGS[key]
@@ -3477,9 +3484,9 @@ def resolve(
 
 
 def configured_agent(og: Omnigent, args: argparse.Namespace) -> str:
-    """The agent a start's ``auto`` names: the one the loop config's ``agents.<role>.harness`` runs (#3039), for the
-    start's role (a lead's with ``--top-level``), resolved as its model is, a ``by_size`` or ``by_risk`` entry included.
-    None set is a ``Fail``: name the agent instead."""
+    """The agent a start's ``--harness`` (provenance ``flag``, beating the positional agent) or ``auto`` names: the one
+    the loop config's ``agents.<role>.harness`` runs (#3039), for the start's role (a lead's with ``--top-level``),
+    resolved as its model is, a ``by_size`` or ``by_risk`` entry included. None set is a ``Fail``: name the agent."""
     role = Path(args.role).stem if args.role else "lead" if args.top_level else ""
     host_id = og.host(args.host) if args.host else None
     workspace = str(args.workspace or os.getcwd())
@@ -3489,6 +3496,7 @@ def configured_agent(og: Omnigent, args: argparse.Namespace) -> str:
         agent_config(workspace, og, host_id),
         role,
         lambda: job_attributes(role, brief, workspace, local, args.pr),
+        {"harness": getattr(args, "harness", None)},
     )
     harness, source = got["harness"]
     if not harness:
@@ -6386,6 +6394,7 @@ def cloud_run(
     pr: int = 0,
     model: str | None = None,
     effort: str | None = None,
+    cloud_env: str = "",
 ) -> int:
     """Run ``command`` in a Claude cloud session on ``checkout``'s HEAD and return its exit code,
     else ``CLOUD_RUN_FAILED`` with the reason and the host fallback. ``launch`` runs the launcher's
@@ -6403,7 +6412,7 @@ def cloud_run(
         )
     try:
         return cloud_run_route(
-            root, branch, remote, merge, head, command, timeout, launch, server, helper
+            root, branch, remote, merge, head, command, timeout, launch, server, cloud_env, helper
         )
     except Interrupted:
         raise  # the caller stopped it: no route failure
@@ -6652,6 +6661,7 @@ def cloud_run_route(
     timeout: float,
     launch: Callable[[list[str]], int],
     server: str,
+    cloud_env: str,
     helper: dict[str, tuple[Any, str]],
 ) -> int:
     """``cloud_run`` past its refusals: the placement, the brief, the ``run`` and the ``EXIT:`` line.
@@ -6665,7 +6675,7 @@ def cloud_run_route(
     line = cloud_worker(project_loop(root))
     worker, _ = agent_config(str(root)).value("cloud", "worker")
     agent = worker or (line.agent if line else "claude-cloud")
-    named, _ = configured_env(root)
+    named = cloud_env or configured_env(root)[0]  # --env beats the config
     if not named:
         raise cloud_run_failed(f"claude-cloud-run: {unpinned_refusal(root)}", command)
     cloud_env = named if named.startswith("env_") else resolve_environment(named, "")[0]
@@ -17239,11 +17249,24 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         )
         p.add_argument(
             "--cloud-env",
+            "--env",
+            dest="cloud_env",
             default="",
             metavar="ID|NAME",
             help="a claude-cloud start's environment: an id (env_...), or a name on this host's claude login;"
-            " default the project's (loop.md's Cloud worker: env), else the checkout's pin, else its main checkout's;"
-            " a checkout that pins none is refused (#3751)",
+            " default the loop config's cloud.envs.<owner/repo> or cloud.env, else loop.md's Cloud worker: env;"
+            " a checkout that names none is refused (#3751)",
+        )
+        p.add_argument(
+            "--harness",
+            choices=LOOP_CONFIG.HARNESSES,
+            help="the harness to run, beating the positional agent and the loop config's agents.<role>.harness;"
+            " a verifier's is its route",
+        )
+        p.add_argument(
+            "--setup",
+            metavar="FILE",
+            help="a loop config setup file in place of ~/.agents/loop.yml",
         )
         p.add_argument(
             "--remote-url",
@@ -17428,6 +17451,17 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
     )
     p.add_argument(
         "--model", help="model id (default: the loop config's agents.helper.model; none is refused)"
+    )
+    p.add_argument(
+        "--cloud-env",
+        "--env",
+        dest="cloud_env",
+        default="",
+        metavar="ID|NAME",
+        help="the environment (default: the loop config's cloud.envs.<owner/repo> or cloud.env)",
+    )
+    p.add_argument(
+        "--setup", metavar="FILE", help="a loop config setup file in place of ~/.agents/loop.yml"
     )
     p.add_argument(
         "--effort", help="reasoning effort (default: the loop config's agents.helper.effort)"
@@ -17817,6 +17851,10 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 " session's line to (default: $OMNIGENT_SUPERVISE_REGISTRY)",
             )
     args = ap.parse_args(argv)
+    # one setup file for every config read of this run (agent_config); a relative path is the caller's
+    SETUP_FLAG[0] = (
+        str(Path(args.setup).expanduser().resolve()) if getattr(args, "setup", None) else ""
+    )
     if isinstance(getattr(args, "agent", None), str):
         args.agent = alias(args.agent)  # once, so every comparison below sees the AGENTS key
     if stale := pack_behind(__file__):
@@ -18005,6 +18043,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 args.pr,
                 args.model,
                 args.effort,
+                args.cloud_env,
             )
         if args.cmd == "launch-dir":
             launch_dir(args.remote, args.branch, args.env, args.path, args.trust, clone=args.clone)
@@ -18268,9 +18307,13 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             return 0
         # A verifier's --pr names the PR it reviews, not a cloud worker's report channel: it
         # writes its report file as any child does (on another host, there, read back by wait).
-        if args.cmd in ("run", "start") and args.agent == "auto":
+        if args.cmd in ("run", "start") and (args.harness or args.agent == "auto"):
             args.agent = configured_agent(og, args)
         verifier = args.cmd in ("run", "start") and reviews(args.role)
+        if verifier and args.harness and args.verifier_route is None:
+            args.verifier_route = route_for_family(
+                args.harness
+            )  # a verifier's harness is its route
         if args.cmd in ("run", "start") and not verifier and verifier_without_role(args):
             raise Fail(
                 f"--pr {args.pr} on a start that reads as a verifier's (--same-family, or a title or report named"

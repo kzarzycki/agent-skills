@@ -531,6 +531,148 @@ def test_cloud_and_reload_export_keeps_the_setup_and_drops_host_keys_and_secrets
     assert cli("check", "--repo", str(repo), home=vm).returncode == 0
 
 
+# ── the launcher's own flags: --setup, --harness, --env ─────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def launch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., dict]:
+    """`main([cmd, agent, ...flags])` with the session start stubbed: what the start was handed, and what the loop
+    config resolved for a worker as the start ran (so a flag that reaches the config read shows)."""
+    import test_omnigent_cloud_direct_3432 as direct
+
+    monkeypatch.setattr(
+        omnigent_agent, "SETUP_FLAG", [""]
+    )  # main sets it; put it back after the test
+    root = direct.checkout(tmp_path)
+    og = direct.posting()
+    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda *a: og)
+    monkeypatch.setattr(omnigent_agent, "host_capacity", lambda *_a, **_k: (True, "ok"))
+    monkeypatch.chdir(root)
+    (root / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
+    seen: dict = {}
+
+    def start(og: object, agent: str, *a: object, **k: object) -> None:
+        config = omnigent_agent.agent_config(str(root))
+        seen.update(
+            agent=agent,
+            cloud=k.get("cloud_body"),
+            model=omnigent_agent.resolve(config, "worker", dict)["model"],
+        )
+        raise omnigent_agent.Fail("started")
+
+    monkeypatch.setattr(omnigent_agent, "start", start)
+
+    def run(cmd: str, agent: str, *flags: str) -> dict:
+        seen.clear()
+        omnigent_agent.main([cmd, agent, "t", "b.md", str(root / "tmp" / "r.md"), *flags])
+        return dict(seen)
+
+    return run
+
+
+@pytest.mark.parametrize("cmd", ["start", "run"])
+def test_precedence_the_setup_flag_replaces_the_setup_file_on_start_and_run(
+    tmp_path: Path, launch: Callable[..., dict], cmd: str
+) -> None:
+    files(Path.home(), tmp_path, setup="agents:\n  worker: {model: m-home}\n")
+    other = tmp_path / "work.yml"
+    other.write_text("agents:\n  worker: {model: m-work}\n")
+    assert launch(cmd, "codex")["model"] == ("m-home", "setup")
+    assert launch(cmd, "codex", "--setup", str(other))["model"] == ("m-work", "setup")
+
+
+@pytest.mark.parametrize("cmd", ["start", "run"])
+def test_roles_and_harness_the_harness_flag_beats_the_config_and_the_positional_agent(
+    tmp_path: Path, launch: Callable[..., dict], capsys: pytest.CaptureFixture[str], cmd: str
+) -> None:
+    files(Path.home(), tmp_path, setup="agents:\n  harness: codex\n")
+    assert launch(cmd, "auto")["agent"] == "codex"
+    assert launch(cmd, "auto", "--harness", "claude")["agent"] == "claude"
+    assert "agent: claude (harness claude, from flag)" in capsys.readouterr().err
+    assert launch(cmd, "codex", "--harness", "agy")["agent"] == "antigravity-native-ui"
+
+
+def test_roles_and_harness_a_verifiers_harness_flag_is_its_route(
+    tmp_path: Path, launch: Callable[..., dict], role_file: Callable[[str], str]
+) -> None:
+    files(Path.home(), tmp_path, setup="agents:\n  verifier: {harness: codex}\n")
+    role = ["--role", role_file("verifier.md")]
+    assert launch("start", "codex", *role)["agent"] == "codex"  # the config's route
+    assert launch("start", "codex", *role, "--harness", "claude")["agent"] == "claude"
+
+
+@pytest.mark.parametrize("cmd", ["start", "run"])
+def test_cloud_and_reload_the_env_flag_beats_cloud_env_on_start_and_run(
+    tmp_path: Path, launch: Callable[..., dict], cmd: str
+) -> None:
+    files(Path.home(), tmp_path, setup="cloud:\n  env: env_conf\n")
+    assert launch(cmd, "claude-cloud")["cloud"]["cloud_environment_id"] == "env_conf"
+    for flag in ("--env", "--cloud-env"):
+        assert (
+            launch(cmd, "claude-cloud", flag, "env_flag")["cloud"]["cloud_environment_id"]
+            == "env_flag"
+        )
+
+
+def test_cloud_and_reload_claude_cloud_run_takes_env_and_setup_flags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(omnigent_agent, "SETUP_FLAG", [""])
+    seen: list[tuple] = []
+    monkeypatch.setattr(
+        omnigent_agent,
+        "run_head",
+        lambda checkout, command, pr=0: (tmp_path, "b", "origin", "b", "h" * 40),
+    )
+    monkeypatch.setattr(omnigent_agent, "cloud_run_route", lambda *a: seen.append(a) or 0)
+    files(
+        Path.home(), tmp_path, setup="agents:\n  helper: {model: m-home}\ncloud:\n  env: env_conf\n"
+    )
+    other = tmp_path / "work.yml"
+    other.write_text("agents:\n  helper: {model: m-work}\n")
+    argv = [
+        "claude-cloud-run",
+        "--checkout",
+        str(tmp_path),
+        "--env",
+        "env_flag",
+        "--setup",
+        str(other),
+        "--",
+        "true",
+    ]
+    assert omnigent_agent.main(argv) == 0
+    assert seen[-1][-2] == "env_flag" and seen[-1][-1]["model"] == ("m-work", "setup")
+
+
+def test_cloud_and_reload_export_keeps_long_model_ids_and_drops_raw_tokens(repo: Path) -> None:
+    kept = {
+        "model": "anthropic/claude-opus-4-5-20251101",
+        "effort": "claude-opus-4-5-20251101-thinking",
+        "tools": "a-model-id-of-forty-or-more-characters-v2-0-1",
+    }
+    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.c2lnbmF0dXJl"
+    raw = "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb7dEf0hIj"  # 42 characters, mixed case and digits, no hyphen
+    aws = "AKIA" + "ABCDEFGHIJ012345"
+    files(
+        Path.home(),
+        repo,
+        setup=(
+            f"agents:\n  verifier: {{model: {kept['model']}, effort: {kept['effort']}, tools: {kept['tools']}}}\n"
+            f"  worker: {{model: {jwt}, effort: {raw}, session: {aws}}}\n"
+        ),
+    )
+    text, dropped = LC.export(LC.load_config(repo))
+    for value in kept.values():
+        assert value in text
+    for secret in (jwt, raw, aws):
+        assert secret not in text
+    assert dropped == ["agents.worker.model", "agents.worker.effort", "agents.worker.session"]
+    assert not LC.looks_secret("a" * 50) and not LC.looks_secret(
+        "0123456789" * 5
+    )  # one character class only
+
+
 # ── no literal model ────────────────────────────────────────────────────────────────────────────────────────────────
 
 
