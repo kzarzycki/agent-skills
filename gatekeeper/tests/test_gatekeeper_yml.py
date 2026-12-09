@@ -35,6 +35,7 @@ gk = load("gatekeeper_yml_gatekeeper", SCRIPTS / "gatekeeper.py")
 labels = load("gatekeeper_yml_labels", TRACKER_SCRIPTS / "labels.py")
 board = load("gatekeeper_yml_board", TRACKER_SCRIPTS / "board.py")
 issue_cli = load("gatekeeper_yml_issue", TRACKER_SCRIPTS / "issue.py")
+issue_forms = load("gatekeeper_yml_issue_forms", TRACKER_SCRIPTS / "issue_forms.py")
 loop_config = load("gatekeeper_yml_loop_config", LOOP_CONFIG)
 
 STRICT = """\
@@ -265,6 +266,42 @@ def test_labels_board_and_issue_read_the_tracker_section(
     monkeypatch.setenv(gk.WORKING_TREE_POLICY, "1")
     tracker, _policy = issue_cli.context()
     assert tracker is not None and "area:api" in issue_cli.label_names(tracker)["component"]
+
+
+def test_labels_sync_refuses_a_policy_without_a_tracker_section(
+    clone: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A policy file that names no label (no `tracker:`) is no list to sync against: refused, never every unused label
+    deleted."""
+    monkeypatch.setattr(labels, "toplevel", lambda: clone)
+    monkeypatch.setattr(labels, "existing", lambda: {"area:web": ("ededed", "the web UI")})
+    (clone / ".gatekeeper.yml").write_text(WEAK)
+    with pytest.raises(labels.Refused, match=r"has no `tracker:` section"):
+        labels.sync(dry_run=True)
+
+
+FORM = """name: Bug
+body:
+  - type: dropdown
+    id: category
+    attributes:
+      label: Category
+      options:
+        - kind:bug
+"""
+
+
+def test_issue_forms_list_no_option_from_a_policy_without_a_tracker_section(
+    clone: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Without `tracker:` every managed dropdown is refused, as without a tracker file, and no form is written."""
+    form = clone / ".github" / "ISSUE_TEMPLATE" / "bug.yml"
+    form.parent.mkdir(parents=True)
+    form.write_text(FORM)
+    (clone / ".gatekeeper.yml").write_text(WEAK)
+    assert issue_forms.run(clone, sync=True) == 1
+    assert "the category dropdown has nothing to list" in capsys.readouterr().out
+    assert form.read_text() == FORM
 
 
 def test_labels_sync_reads_the_policy_file_and_refuses_without_one(

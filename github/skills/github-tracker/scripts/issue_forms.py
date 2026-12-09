@@ -42,7 +42,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _installed import installed
 
 sys.path.insert(0, str(installed("gatekeeper")))
-from gatekeeper import CATEGORIES, POLICY, Refused, qualified, toplevel, tracker_settings
+from gatekeeper import (
+    CATEGORIES,
+    POLICY,
+    Refused,
+    qualified,
+    split_policy,
+    toplevel,
+    tracker_settings,
+)
 
 FORMS = Path(".github/ISSUE_TEMPLATE")
 # the field id a dropdown opts in by, and the tracker section it lists
@@ -54,7 +62,7 @@ ITEM = re.compile(r"^(\s*)-(?:\s+(.*))?$")
 
 
 def wanted(tracker: str | None) -> dict[str, list[str]]:
-    """Each managed field id's options, from the tracker's settings; none at all without a tracker file."""
+    """Each managed field id's options, from the tracker's settings; none at all without a `tracker:` section."""
     if (
         tracker is None
     ):  # nothing says which options are the repo's, so every managed dropdown is refused
@@ -218,7 +226,8 @@ def drift(found: list[Any], want: list[str]) -> list[str]:
 
 def run(root: Path, sync: bool) -> int:
     paths = forms(root)
-    tracker = (root / POLICY).read_text() if (root / POLICY).is_file() else None
+    # the tracker is the policy file only where it holds `tracker:` (split_policy): else no dropdown has its options
+    tracker = split_policy((root / POLICY).read_text())[0] if (root / POLICY).is_file() else None
     want = wanted(tracker)
     drifted = changed = 0
     for path in paths:

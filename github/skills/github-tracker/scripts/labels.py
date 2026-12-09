@@ -58,6 +58,7 @@ from gatekeeper import (  # the label names, defined once
     one_repo,
     qualified,
     read,
+    split_policy,
     toplevel,
     tracker_settings,
 )
@@ -219,7 +220,13 @@ def sync(dry_run: bool) -> int:
     root = toplevel()
     if not (root / POLICY).exists():
         raise Refused(f"no {POLICY}: nothing says which labels are the repo's")
-    actions, unlisted = plan(existing(), read(root / POLICY))
+    # a policy with no `tracker:` section names no label either: synced against it, every unused label would go
+    tracker, _ = split_policy(read(root / POLICY))
+    if tracker is None:
+        raise Refused(
+            f"{POLICY} has no `tracker:` section: nothing says which labels are the repo's"
+        )
+    actions, unlisted = plan(existing(), tracker)
     would = "would " if dry_run else ""
     for verb, name, value, description in actions:
         if verb == "rename":
