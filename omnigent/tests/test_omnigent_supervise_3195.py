@@ -300,7 +300,7 @@ def test_direct_idle_setting_reads_cos_values(
     monkeypatch.delenv("COS_VALUES", raising=False)
     assert omnigent_agent.direct_idle_setting() is None
 
-    (tmp_path / "cos-values.yml").write_text("direct_idle_minutes: 15\n")
+    (tmp_path / "cos.yml").write_text("direct_idle_minutes: 15\n")
     assert omnigent_agent.direct_idle_setting() == 15.0
 
     other = tmp_path / "custom.yml"
@@ -309,10 +309,11 @@ def test_direct_idle_setting_reads_cos_values(
     assert omnigent_agent.direct_idle_setting() == 0.0
 
     bad = tmp_path / "bad.yml"
-    bad.write_text("direct_idle_minutes: -5\n")
-    monkeypatch.setenv("COS_VALUES", str(bad))
-    with pytest.raises(omnigent_agent.Fail, match="non-negative"):
-        omnigent_agent.direct_idle_setting()
+    for value in ("-5", "soon", "true"):
+        bad.write_text(f"direct_idle_minutes: {value}\n")
+        monkeypatch.setenv("COS_VALUES", str(bad))
+        with pytest.raises(omnigent_agent.Fail, match="non-negative"):
+            omnigent_agent.direct_idle_setting()
 
     monkeypatch.setenv("COS_VALUES", str(tmp_path / "missing.yml"))
     with pytest.raises(omnigent_agent.Fail, match="COS_VALUES"):

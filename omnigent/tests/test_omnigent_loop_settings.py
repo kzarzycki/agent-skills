@@ -13,8 +13,7 @@ CONFIG = """cloud:
   worker: claude-cloud
   gate: test
   env: dev
-placement:
-  hosts: [box, mac]
+placement: auto
 agents:
   lead:
     autocompact: 200k
@@ -50,12 +49,17 @@ def test_cloud_is_the_agent_gate_and_env(repo: Path) -> None:
     )
 
 
-def test_placement_names_the_hosts_a_verifier_may_run_on(repo: Path) -> None:
-    assert omnigent_agent.placement_hosts(write(repo, CONFIG)) == ["box", "mac"]
+def placement(workspace: str) -> object:
+    return omnigent_agent.agent_config(workspace).value("placement")[0]
+
+
+def test_placement_is_same_machine_ci_or_auto_and_a_host_list_is_refused(repo: Path) -> None:
+    assert placement(write(repo, CONFIG)) == "auto"
     for where in ("CI", "same machine"):
-        assert omnigent_agent.placement_hosts(write(repo, f"placement: {where}\n")) == []
-    with pytest.raises(omnigent_agent.Fail, match="placement"):
-        omnigent_agent.placement_hosts(write(repo, "placement:\n  hosts: []\n"))
+        assert placement(write(repo, f"placement: {where}\n")) == where
+    for gone in ("placement:\n  hosts: []\n", "placement:\n  hosts: [box, mac]\n"):
+        with pytest.raises(omnigent_agent.Fail, match="list of hosts is gone"):
+            placement(write(repo, gone))
 
 
 def test_the_leads_autocompact_is_the_window_the_lead_compacts_at(repo: Path) -> None:
@@ -115,4 +119,4 @@ def test_the_loop_config_is_read_without_the_gatekeeper(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(omnigent_agent, "_load_gatekeeper", lambda: None)
-    assert omnigent_agent.placement_hosts(write(repo, CONFIG)) == ["box", "mac"]
+    assert placement(write(repo, CONFIG)) == "auto"

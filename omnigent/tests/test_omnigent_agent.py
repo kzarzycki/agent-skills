@@ -1165,7 +1165,7 @@ def test_wait_finds_a_message_behind_the_newest_page_of_the_history(
 def test_wait_takes_a_far_report_only_if_written_after_the_brief(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    og = far_verifier(tmp_path, monkeypatch, "placement: {hosts: [box, mac]}\n")
+    og = far_verifier(tmp_path, monkeypatch, "placement: auto\n")
     assert omnigent_agent.main([*VERIFY_FAR, "--file", "gate.log"]) == 0
     path = "/there/repo/tmp/loop/pr7-v1.md"
     og.files[path] = "VERDICT: 0 blocker\nSATISFIED: yes\n"
@@ -13420,13 +13420,13 @@ def test_a_cloud_pr_start_on_another_host_says_its_launch_dir_head_is_not_moved(
     assert og.clouds[-1] is None or og.clouds[-1] == {}  # nothing is known of that host's checkout
 
 
-def test_a_verifier_starts_on_a_host_the_placement_lists_with_its_files_there_and_reports_home(
+def test_a_verifier_starts_on_the_host_it_names_with_its_files_there_and_reports_home(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Its --pr names the PR it reviews, not a cloud report channel: the brief goes inline to a
     top-level session on that host, the proof log is there before the brief, and wait reads its
     report through the file API and writes it to tmp/loop/ here, the only file made here."""
-    og = far_verifier(tmp_path, monkeypatch, "placement: {hosts: [box, mac]}\n")
+    og = far_verifier(tmp_path, monkeypatch, "placement: auto\n")
     assert omnigent_agent.main([*VERIFY_FAR, "--file", "gate.log"]) == 0
     assert (
         og.top_level == [True] and og.workspaces == ["/there/repo"] and og.hosts_of["s0"] == "mac"
@@ -13459,17 +13459,28 @@ def test_a_verifier_starts_on_a_host_the_placement_lists_with_its_files_there_an
     }
 
 
-@pytest.mark.parametrize("host", ["mac", "h"])
-def test_a_verifier_on_a_host_the_placement_does_not_list_is_refused_with_the_list(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], host: str
+def test_a_verifier_starts_on_the_host_it_names_whatever_its_placement_but_never_an_orchestration_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    og = far_verifier(tmp_path, monkeypatch, "placement: {hosts: [box, other]}\n")
-    argv = [*VERIFY_FAR]
-    argv[argv.index("mac")] = host
-    assert omnigent_agent.main(argv) == 1
-    err = capsys.readouterr().err
-    assert f"--host {host} is no verifier host the loop config's placement lists: box, other" in err
-    assert og.sessions == {}
+    """`placement: manual` keeps a host from automatic placement only: a verifier that names it starts there. A host
+    whose Omnigent capabilities hold `orchestration` takes no verifier, named or not (#4040)."""
+    og = far_verifier(tmp_path, monkeypatch, "placement: auto\n")
+    here = {"host_id": "h", "name": "here", "status": "online"}
+    og.host_rows = [
+        here,
+        {"host_id": "mac", "name": "mac", "status": "online", "placement": "manual"},
+    ]
+    assert omnigent_agent.main(VERIFY_FAR) == 0
+    assert og.hosts_of["s0"] == "mac"
+    og.host_rows = [
+        here,
+        {"host_id": "mac", "name": "mac", "status": "online", "capabilities": ["orchestration"]},
+    ]
+    assert omnigent_agent.main([*VERIFY_FAR[:2], "v2", *VERIFY_FAR[3:]]) == 1
+    assert (
+        "host mac is the orchestration host: verifiers never start there" in capsys.readouterr().err
+    )
+    assert list(og.sessions) == ["s0"]
 
 
 def test_without_a_placement_a_verifier_starts_on_any_host(
@@ -13483,10 +13494,10 @@ def test_without_a_placement_a_verifier_starts_on_any_host(
 def test_a_lead_names_a_host_by_its_id_and_a_file_needs_another_host(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The placement lists names; a host given by its id is checked by its name. --file is refused for
-    a session here, which reads its own worktree."""
+    """A host given by its id is that host, as by its name. --file is refused for a session here, which reads its
+    own worktree."""
     monkeypatch.setattr(omnigent_agent, "check_out_head", lambda *a: None)  # no remote here
-    og = far_verifier(tmp_path, monkeypatch, "placement: {hosts: [here]}\n")
+    og = far_verifier(tmp_path, monkeypatch, "placement: auto\n")
     argv = [*VERIFY_FAR]
     argv[argv.index("mac")] = "h"
     argv[argv.index("/there/repo")] = str(tmp_path)
@@ -13754,77 +13765,61 @@ def test_a_pr_or_issue_reference_after_waiting_on_is_a_named_wait() -> None:
 
 
 @pytest.mark.parametrize(
-    ("text", "hosts"),
-    [
-        ("placement: {hosts: [box, mac]}\n", ["box", "mac"]),
-        ("placement: same machine\n", []),
-        ("placement: CI\n", []),
-        ("cloud: {verifier: worker session}\n", []),
-        ("agents: {effort: high}\n", []),
-        ("", []),
-    ],
+    "text", ["placement: same machine\n", "placement: CI\n", "placement: auto\n", ""]
 )
-def test_the_placement_names_hosts_and_same_machine_ci_or_none_name_none(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str, hosts: list[str]
+def test_the_placement_is_same_machine_ci_or_auto(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str
 ) -> None:
     far_verifier(tmp_path, monkeypatch, text)
-    assert omnigent_agent.placement_hosts(str(tmp_path)) == hosts
+    placement, _ = omnigent_agent.agent_config(str(tmp_path)).value("placement")
+    assert placement == (text.split(": ", 1)[1].strip() if text else None)
+
+
+def test_a_placement_that_lists_hosts_is_refused_naming_what_replaced_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    far_verifier(tmp_path, monkeypatch, "placement: {hosts: [box, mac]}\n")
+    with pytest.raises(omnigent_agent.Fail, match=r"list of hosts is gone \(#4040\).*land.needs"):
+        omnigent_agent.agent_config(str(tmp_path))
 
 
 START_CLOUD = ["start", "claude", "w", "do X", "/there/repo/tmp/r.md", "--top-level"]
 START_CLOUD += ["--workspace", "/there/repo", "--confirm-seconds", "0"]
 
 
-def test_a_cloud_start_without_host_follows_the_placement_never_the_bridge_host(
+def test_a_cloud_start_without_host_goes_to_an_eligible_host_never_the_bridge_host(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """A start in a cloud session without --host goes to the online host automatic placement may pick with the most
+    memory: never the bridge's own host, a `placement: manual` host or an orchestration host (#4040)."""
     monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
-    og = far_verifier(tmp_path, monkeypatch, "placement: same machine\n")
-    assert omnigent_agent.main(START_CLOUD) == 1
-    assert "--host" in capsys.readouterr().err and og.sessions == {}
-    repo_loop(tmp_path, "placement: {hosts: [box, mac]}\n")
+    og = far_verifier(tmp_path, monkeypatch, "")
     real = og.call
     hosts = [
-        {"host_id": "h", "name": "here", "status": "online"},
-        {"host_id": "b", "name": "box", "status": "offline"},
-        {"host_id": "mac", "name": "mac", "status": "online"},
+        {"host_id": "h", "name": "here", "status": "online", "memory_available_mb": 9000},
+        {"host_id": "b", "name": "box", "status": "offline", "memory_available_mb": 9000},
+        {"host_id": "o", "name": "orch", "status": "online", "capabilities": ["orchestration"]},
+        {"host_id": "x", "name": "kept", "status": "online", "placement": "manual"},
     ]
     og.call = lambda m, path, *a, **k: (  # type: ignore[method-assign]
         {"hosts": hosts} if (m, path) == ("GET", "/v1/hosts") else real(m, path, *a, **k)
     )
+    assert omnigent_agent.main(START_CLOUD) == 1
+    err = capsys.readouterr().err
+    assert "pass --host" in err and og.sessions == {}
+    assert "here: the bridge's own host" in err and "box: offline" in err
+    assert "orch: the orchestration host" in err and "kept: placement: manual" in err
+    hosts.append({"host_id": "mac", "name": "mac", "status": "online", "memory_available_mb": 10})
     assert omnigent_agent.main(START_CLOUD) == 0
     assert og.hosts_of["s0"] == "mac"
-    # an explicit --host works as before, even when the setting names another and in a cloud session
-    repo_loop(tmp_path, "placement: {hosts: [here, mac]}\n")
+    # an explicit --host works as before, in a cloud session
     assert omnigent_agent.main([*START_CLOUD, "--host", "mac"]) == 0
     assert og.hosts_of["s1"] == "mac"
     # outside a cloud session nothing changes: this host
     monkeypatch.delenv("CLAUDE_CODE_REMOTE")
-    repo_loop(tmp_path, "placement: same machine\n")
     argv = ["start", "claude", "w2", "do Y", str(tmp_path / "tmp/r2.md"), "--top-level"]
     assert omnigent_agent.main([*argv, "--workspace", str(tmp_path), "--confirm-seconds", "0"]) == 0
     assert og.hosts_of["s2"] == "h"
-
-
-@pytest.mark.parametrize(
-    ("loop", "host", "code"),
-    [
-        ("placement: {hosts: [box, mac]}\n", "mac", 0),
-        ("placement: {hosts: [box, other]}\n", "mac", 1),
-        ("placement: same machine\n", "mac", 0),
-        ("placement: CI\n", "mac", 0),
-    ],
-)
-def test_a_verifier_start_on_a_host_follows_the_placement_hosts(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loop: str, host: str, code: int
-) -> None:
-    """A `placement: {hosts: [...]}` list limits a verifier's host; a placement that names no hosts (same
-    machine, CI) limits nothing, as none set does."""
-    og = far_verifier(tmp_path, monkeypatch, loop)
-    argv = [*VERIFY_FAR]
-    argv[argv.index("mac")] = host
-    assert omnigent_agent.main(argv) == code
-    assert bool(og.sessions) == (code == 0)
 
 
 # --- a question card a session posts to its user is not an act for the parent (#920) ---

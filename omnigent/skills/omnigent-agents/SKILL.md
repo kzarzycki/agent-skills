@@ -111,7 +111,7 @@ agents:
     session: fresh
     by_risk: {low: {effort: low}}
     fallback: [{harness: agy, model: <id>}, {harness: claude, model: <id>}]
-placement: same machine           # where a gate or verifier runs: same machine (default), CI, or {hosts: [<name>, ...]}
+placement: same machine           # where a gate or verifier runs: same machine (default), CI, or auto (an eligible host)
 cloud:
   worker: <agent>                  # the cloud agent workers run as (default claude-cloud); none: host workers
   gate: <task>                     # the gate task a cloud worker runs (default: .gatekeeper.yml's checks.gate)
@@ -122,6 +122,27 @@ cloud:
 ledger:
   path: <path>                     # the loop's ledger, else docs/ledger.md
 ```
+
+This machine's own facts go in a `host:` block of `~/.agents/loop.local.yml` and nowhere else (`check` refuses it in
+the setup, repo or checkout file; `export` never carries it): what a gatekeeper running without Omnigent reads for this
+host. With Omnigent the same facts are the host's generic record on `GET /v1/hosts`.
+
+```yaml
+host:
+  name: <name>                     # in place of the hostname
+  capabilities: [os:macos, tool:xcode, orchestration]   # <namespace>:<name>, or a plain lower-case name
+  placement: auto                  # auto (default), or manual: only a run that names this host
+  max_load: 8                      # the 1-minute load average ceiling
+  min_available_mb: 2048
+  max_swap_used_mb: 0
+  load_wait_seconds: 60
+  heavy_wrapper: nice -n 10        # a command prefix for heavy runs
+```
+
+A `placement: {hosts: [...]}` list is refused, naming what replaced it: each host's capabilities and the repo's
+`land.needs` in `.gatekeeper.yml`, with `placement: auto`. So is `.gatekeeper.yml`'s `loop.gate_exclude_hosts` on a
+strict check (pre-commit): a host kept for other work is `placement: manual`, the orchestration host carries the
+`orchestration` capability.
 
 Each attribute (`harness`, `model`, `effort`, `autocompact`, `tools`, `session`, `fallback`) resolves layer first: the
 highest file that sets it anywhere that applies wins, and within one file the deepest scope does (a `by_risk` or
@@ -254,7 +275,7 @@ and a local agent working there switches its branch under every later start. A w
 checkout, so a local agent there is accepted. For a workspace on another host `start` finds the checkout root through the host's listing and reads the same two files (`.claude/settings.local.json`, `.git`) through a live session there, and refuses a pinned main checkout the same way; a file the listing shows but the read can't give (a 404 from an older host, no live session, not JSON, a failed listing) prints one stderr line and the start goes on. `launch-dir <remote> <branch> [<env-id>] <path>` still makes a directory with no checked-out files, holding the pin and a `tmp/loop/`: a `git worktree add --no-checkout` of a checkout of the same repository (on a branch of its own, `launch/<folder>`), else, or with `--clone`, a blobless `--no-checkout` clone. It prints whether Claude Code trusts the folder; `--trust` writes that entry in the user's Claude config, which is the user's call and never done otherwise. A cloud `start` no longer needs it. `start --pr <n>` on a `claude-cloud` agent points the launch dir's HEAD at the PR's branch (fetching it) without checking files out, and leaves a directory with a working tree alone. It fetches the PR's own ref (`refs/pull/<n>/head`, so a fork's branch works), reads the PR from the launch dir's repository, and runs git where the launch dir is: a `start` for a workspace on another host leaves its HEAD to that host's own `start`.
 `claude-cloud-run [--checkout DIR] [--pr N] [--model ID] [--effort E] [--timeout S] -- <command...>` is a lead's own heavy run in one call (engineering-loop's SKILL.md, Where work runs): it runs one shell command in a Claude cloud session on the checkout's HEAD (default: this directory) and exits with the command's own code, printing the report path. One word after `--` is a shell command as written; several are joined as argv. Before any session exists it refuses (exit 125) a checkout with tracked changes, or a HEAD its branch's remote doesn't hold, naming `git push`, since the session clones from the remote. A detached HEAD (a verifier's worktree) runs on the remote branch that contains it: PR N's head branch with `--pr N`, else the single remote branch holding HEAD, read as full ref names under `refs/remotes/<forge remote>/` (`git for-each-ref --contains HEAD`) after refreshing them with a pruning fetch; it is refused only when no branch or more than one holds it. It takes the forge's remote from the branch's upstream (`git rev-parse --abbrev-ref @{u}`), else `forge_remote` in `.gatekeeper.yml`'s `loop` section, else `origin`, the rule the gatekeeper reads too, and refuses a `--reference` or `--shared` clone (`objects/info/alternates`) before any session exists. It keeps one launch dir per repository and branch, `claude-cloud-run-<repo>-<branch>` beside the worktree it serves (checked against the remote before reuse, adding a repo-id digest suffix when another repository already holds that name): `launch-dir` makes it the first time (the environment resolved as `launch-dir` resolves it), and later runs fetch the branch and point its HEAD there, as `start --pr` does. It writes the brief itself (check out the exact commit, run the command detached, report an `EXIT: <n>` line, the summary line and every failure) and runs `run <the loop config's cloud.worker, else claude-cloud> ... --workspace <launch dir> --no-keep --permission-mode bypassPermissions`, with its own `--model` and `--effort`, else those the loop config's `agents.helper` names (no model at all is refused before anything moves, since a server with `blocked_models` refuses a session that names none, #3757), taking the exit code from the report's `EXIT:` line. On a host that does not offer `acp:claude-cloud` (its `configured_harnesses` on `GET /v1/hosts`, else on the caller's own session record) it starts the session where the project's cloud sessions run instead: the host and workspace of the newest `claude-cloud` session in its Omnigent project (`GET /v1/sessions?project=<name>`) on another online host whose workspace there holds `.git` and `.claude/settings.local.json`, read from the server, so no host or path is configured. That is `run ... --host <that host> --workspace <its workspace>`: `run --host` without `--top-level` is for a cloud agent only, which starts with no parent (a child takes its parent's runner) under the child preamble, and its report is written here, under the checkout's `tmp/loop/`. With no such session it starts here, as before. When the cloud route fails (the launch refused, setup failing, out of quota, no report, no `EXIT:` line) it exits 125, its own code and never the command's, and prints the reason and the host fallback, `LOOP_HOST_RUN=<reason> <command>`. The engineering pack's hook (`hooks/heavy_run_guard.py`) refuses a heavy run on a host with this call for that exact command, where `RUNNER_SERVER_URL` names an Omnigent server (without one it allows the run with a one-line notice); a child started on a host (any harness but the cloud one, never a top-level lead) gets one preamble line telling it to prefix its heavy runs with `LOOP_HOST_RUN=placed`, since its placement already chose the host.
 
-`gate-host [--exclude HOST]...` prints where a gate goes among the loop config's `placement.hosts`: `PICK <host> here|far` for the host with a free gate slot (its `gate.<k>.lock` files, a far host's read by the holder pid each names) and the lowest load per core, judged by the same `host_capacity` a `start` uses, else `STAY <why>` (no host readable: the gate stays where it started). A host on `--exclude` (the policy's `loop.gate_exclude_hosts`) is never chosen. `gate-run --host H [--checkout DIR] [--timeout S] -- <command...>` runs one command in that checkout's path on host H as a top-level session and exits with the command's `EXIT:` code (125 when it gave none); `approvals.py local-ci --record --place` calls both (#1139).
+`gate-host [--needs CAPABILITY...] [--exclude HOST]...` prints where a gate goes when the loop config's `placement` is `auto` (any other placement prints `STAY the loop config's placement is ..., not auto`): among the hosts automatic placement may pick (online, not `placement: manual`, without the `orchestration` capability, offering every capability `--needs` names, else the policy's `land.needs`), `PICK <host> here|far` for the one with a free gate slot (its `gate.<k>.lock` files, a far host's read by the holder pid each names) and the lowest load per core, judged by the same `host_capacity` a `start` uses, else `STAY <why>`, naming why each host was passed over (the gate stays where it started). A host on `--exclude` (name or id) is never chosen. `hosts [--json]` prints Omnigent's hosts with their generic metadata: with `--json`, `{"hosts": [{"name", "host_id", "status", "capabilities", "placement", "max_load"}, ...]}` (a missing `capabilities` reads `[]`, `placement` `auto`, `max_load` null), else one line a host; it exits 1 with one line on stderr when the server can't be read. The gatekeeper's host matching runs it as a command. `gate-run --host H [--checkout DIR] [--timeout S] -- <command...>` runs one command in that checkout's path on host H as a top-level session and exits with the command's `EXIT:` code (125 when it gave none); `approvals.py local-ci --record --place` calls both (#1139).
 `wait` (and so `run`) with `--pr <n>` fetches
 the comment on PR n that the turn's last message links (`gh api`) and writes its body to the
 report path, so whatever reads the report reads a file as for any child. The worker pushes
@@ -444,7 +465,7 @@ field takes the default): `cc-experiments` 2500 MB and load 40, `oz` load 10. An
 counted from the session list (bridged `claude-cloud` sessions excluded), so it holds where load and memory can't be read. A row's
 `max_load` decides another host's load in place of load per core, and on this host refuses on
 top of the idle-CPU judgement. `OMNIGENT_MIN_AVAILABLE_MB_<HOST>` and `OMNIGENT_MAX_LOAD_<HOST>`
-(the name upper-cased, `-` as `_`) override one row for a host start. When the setup's values file (`$COS_VALUES` or `cos-values.yml`) sets `hosts.orchestration`, `start` refuses any verifier on that host and refuses an `antigravity-native` (`agy`) session there unless it is a manager (`--leads` or a manager role file); on any other host that offers it, `agy` starts under the host's usual capacity guards. A
+(the name upper-cased, `-` as `_`) override one row for a host start. A host's Omnigent record (`GET /v1/hosts`) that sets `max_load` beats both the variable and the row. On an orchestration host (one whose Omnigent `capabilities` include `orchestration`), `start` refuses any verifier and refuses an `antigravity-native` (`agy`) session unless it is a manager (`--leads` or a manager role file); on any other host that offers it, `agy` starts under the host's usual capacity guards. A
 message `start`, `send` or `relay` posts is not failed when its POST times out on a slow
 server: the history decides whether it landed, within `--confirm-seconds`. The supervisor's
 own posts, which read no history, still count a timeout as a failure and try again.
@@ -577,18 +598,22 @@ shows that head as the report's. A session is a cloud one when its agent's harne
 `acp:claude-cloud` (its record's `agent_name`, else `agent_id`; looked up once per agent), since
 the record's own `harness` is the transport, `acp`. A host session keeps the file.
 
-**Placement by needs (#3133).** A repo declares only what a step needs: `land.needs`, capability tags such as
-`env:loop-work` or `net:forge-direct` in `.gatekeeper.yml`, matched against what each environment offers in
-the host config (`${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host`: `offers`, `offers.<owner>/<repo>`,
-`host.<name>.offers`, `cloud.<kind>.offers`; the gatekeeper's policy.md lists the namespaces). `start` and `run` of a lead
-(`--role .../lead.md`), of any session given `--needs <tag>...`, and of a session with no `--host` in a repo whose policy
-sets `land.needs` run `gatekeeper.py match-hosts --json` (`--needs` replaces the policy's) and place the session, so in
-normal flow `land` is never refused for placement; no `land.needs` leaves the start as it was. A cloud agent must find its
-cloud route (`claude-cloud`, or `LOOP_CLOUD_KIND`) among the matches. A host session stays on this host when it matches,
-else a lead goes to the online matching host with the most `memory_available_mb`, named on stderr (a child, which runs on
-its parent's runner, is refused naming the hosts to pass to `--top-level --host`). An explicit `--host` that is not a match
-is refused. Where nothing matches, or every matching host is offline, it fails before any session exists, naming the
-unmet tags, the repo and the matching hosts that are offline. A host without the gatekeeper installed places nothing.
+**Placement by needs (#3133, #4040).** A repo declares only what a step needs: `land.needs`, capabilities such as
+`env:loop-work` or `net:forge-direct` in `.gatekeeper.yml` (read through `loop_config.py` from origin's base branch),
+matched against each Omnigent host's generic `capabilities` (`GET /v1/hosts`; the gatekeeper's policy.md lists the
+namespaces). `start` and `run` of a lead (`--role .../lead.md`), of any session given `--needs <capability>...`
+(which replaces the policy's), and of a session with no `--host` in a repo whose policy sets `land.needs` place the
+session, so in normal flow `land` is never refused for placement; no `land.needs` leaves the start as it was. A cloud
+agent's route must offer them: the built-in `claude-cloud` route offers `os:linux` and `env:loop-work`, and any other
+route (`LOOP_CLOUD_KIND`) nothing, so a cloud agent needing more fails closed. A host session stays on this host when
+it offers them; else a lead goes to the host automatic placement may pick (online, not `placement: manual`, without the
+`orchestration` capability, offering every need) with the most `memory_available_mb`, named on stderr (a child, which
+runs on its parent's runner, is refused naming the hosts to pass to `--top-level --host`). An explicit `--host` is taken
+whatever its placement, but one that lacks a need is refused naming it and the hosts that offer it. Where no host
+qualifies it fails before any session exists, naming the needs, where they were read and why each host was passed over.
+No gatekeeper runs: the gatekeeper's own matching asks `hosts --json`. A `start --top-level` in a cloud session without
+`--host` goes the same way to the qualifying host with the most `memory_available_mb`, never the bridge's own host;
+with none it is refused naming why each host was passed over and `--host`.
 
 `--host <name|id>` starts the lead on another Omnigent host (`GET /v1/hosts` lists them).
 It needs `--top-level`, since Omnigent runs a child on its parent's runner. On a host other
@@ -603,9 +628,8 @@ that host's absolute path, never made here, and `wait --pr <n>` writes the PR co
 the same way, `start --top-level --host <name> --pr <n> --role <verifier.md> --workspace <clone>
 <report>`, where `<clone>` is an absolute path there holding a clone of the repo and the report
 is under its `tmp/loop/`. Its `--pr` names the PR it reviews, not a report channel: it writes its
-report file as any child does. With `placement: {hosts: [<name>, ...]}` in the loop config
-(engineering-loop, Where work runs), `start` refuses a host the list does not name, naming the list; without
-it any host goes. Other sessions holding that clone don't stop it, since it works in a detached
+report file as any child does. It starts on the host `--host` names, whatever that host's `placement`, except an
+orchestration host, which takes no verifier. Other sessions holding that clone don't stop it, since it works in a detached
 worktree of its own under the clone's `tmp/loop/` and never switches the clone's branch; every
 other start keeps the in-use refusal. Each `--file <local>` (a proof log, the previous report) is written beside the
 report there through the file API before the brief lands. `wait --verdict` reads the report
@@ -839,7 +863,7 @@ The first head seen for a repo is only stored, so a start reports no old merge; 
 is kept in the state (`heads`), so a restart reports a landing made while it was down, and only
 that one. A workspace outside a checkout is not watched; a failed read is logged once and tried
 again. The event is for whoever owes the step after a landing (the chief of staff under `--console`), not for other leads: they read the new base on their next fetch, since a notice wakes each with its whole context. The lead's words play no part, so `route` and `lead.md` stay as they are.
-**Queue duty (#3180).** `--queue-duty <owner/name>` (repeatable) or `queue_duty` in `cos-values.yml` names the repos this coordinator watches repo-wide: queue and PR stalls, a red nightly, an `approved:spec` issue with no build, a dequeue no lead owns, and `queue-flake` and `queue-rejects`. The flag wins over the file; a `--stall-repo` repo counts as named. For any other repo a followed lead works in, only the PRs a lead of this setup owns (`pr_lead`) raise a stall or a dequeue; the rest is not watched, so two coordinators sharing one repo don't each hear every flag. Unset, every watched repo has duty, as before; `queue_duty: []` is set and names none.
+**Queue duty (#3180).** `--queue-duty <owner/name>` (repeatable) or `queue_duty` in the setup's values file `cos.yml` (`$COS_VALUES` names another; `omnigent_agent.py` reads it with one YAML reader, `values_data`) names the repos this coordinator watches repo-wide: queue and PR stalls, a red nightly, an `approved:spec` issue with no build, a dequeue no lead owns, and `queue-flake` and `queue-rejects`. The flag wins over the file; a `--stall-repo` repo counts as named. For any other repo a followed lead works in, only the PRs a lead of this setup owns (`pr_lead`) raise a stall or a dequeue; the rest is not watched, so two coordinators sharing one repo don't each hear every flag. Unset, every watched repo has duty, as before; `queue_duty: []` is set and names none.
 
 It also watches every open, non-draft PR of those repos and of each `--stall-repo <owner/name>` (#1819): a PR
 that has not moved toward landing for `--stall-minutes` (default 60; 0 turns the watch off) raises one `pr-stall`
@@ -950,7 +974,7 @@ offline while idle raises nothing.
 | a default branch of a repo the followed, non-direct leads work in moved with a PR a lead's wait names or owns | rule | tell that lead (act, to the supervisor, when the lead waits on it), naming the new sha and the PRs merged since; no other lead and not the chief of staff |
 | `pr-stall`: an open PR of a watched repo with no push, verdict, go or queue step for `--stall-minutes` (#1819) | rule | act, to the manager, naming its blocker; the same stall once |
 | `approved-spec`: an open issue of a watched repo carrying `approved:spec` with no linked open PR and no active non-direct lead in the registry (#3195): none names it, and the session its newest spec approval or standing claim names (`Session:`) is no such lead nor in one's tree (#3970) | rule | act, to the manager, once per issue so newly approved specs are dispatched without waiting for hygiene |
-| `direct-idle`: a `direct` session, or a followed lead the owner's newest message still drives or whose last turn end was recorded for the owner, that sits idle, failed or blocked for `--direct-idle-minutes` (`direct_idle_minutes` in `cos-values.yml`, default 240, i.e. 4 hours; 0 disables) (#3195, #3580, #3719) | rule | act, to the manager, once per idle stretch (resetting only on a new turn): the event names the session, quotes its last turn's ending and tells the manager to push it forward (read the turn, nudge the lead with the next step, card the owner only when the next step is theirs); Archive or Snooze only when its work is finished. An owner back-and-forth with shorter gaps sends none |
+| `direct-idle`: a `direct` session, or a followed lead the owner's newest message still drives or whose last turn end was recorded for the owner, that sits idle, failed or blocked for `--direct-idle-minutes` (`direct_idle_minutes` in `cos.yml`, default 240, i.e. 4 hours; 0 disables) (#3195, #3580, #3719) | rule | act, to the manager, once per idle stretch (resetting only on a new turn): the event names the session, quotes its last turn's ending and tells the manager to push it forward (read the turn, nudge the lead with the next step, card the owner only when the next step is theirs); Archive or Snooze only when its work is finished. An owner back-and-forth with shorter gaps sends none |
 | `dead-runner`: `notify`, a followed coordinator/PM (`leads=` or `omni.role` in `MANAGER_ROLES`, even when `idle`/`DONE`), or an active followed lead whose `runner_online` stays `false` (while `host_online` is not `false`) past bounded auto-revive backoff retries (60 s, 180 s, 600 s; 3 attempts) (#3697) | rule | auto-revived via `retry` in place with bounded backoff; `act` escalation if revival fails after the cap |
 | `host-wait-clear`: a non-direct followed lead idle past 15 m on a `STILL WORKING` host run or lock wait whose lock file is absent/flock-free (or far-host holder pid exited / zero host gate slots held) (#3697) | rule | tell that lead once per progress chain with the probe reason so it verifies completion and resumes |
 | `archived-parent-child-done`: a non-archived child finishes (`DONE`, `failed`, or idle turn end) while its parent lead is already `archived` (#3697) | rule | act, to the manager, once per child end with `relay --unarchive <parent>` guidance instead of silently dropping the completion; `finish_delivered` and `sweep` also keep sessions with running children or active `STILL WORKING` leads unless explicitly force-reaped by name (`reap --force <id>`) |

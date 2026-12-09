@@ -119,24 +119,32 @@ def test_queue_duty_setting(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("COS_VALUES", raising=False)
     assert omnigent_agent.queue_duty_setting() is None
-    values = tmp_path / "cos-values.yml"
+    values = tmp_path / "cos.yml"
+    assert omnigent_agent.VALUES_FILE == values.name
     cases = {
         "direct_idle_minutes: 5\n": None,
         "queue_duty: [o/a, 'o/b']  # mine\n": ("o/a", "o/b"),
         "queue_duty:\n  - o/a\n  - o/b\nregistry: x\n": ("o/a", "o/b"),
-        "queue_duty:\n- o/a\nhosts:\n  - h\n": ("o/a",),
+        "queue_duty:\n- o/a\nreports_dir: r\n": ("o/a",),
         "queue_duty: []\n": (),
         "queue_duty: [\n  o/a,\n  o/b,  # two\n]\nregistry: x\n": ("o/a", "o/b"),
-        "queue_duty: [o/a]#mine\n": ("o/a",),
     }
     for text, want in cases.items():
         values.write_text(text)
         assert omnigent_agent.queue_duty_setting() == want, text
-    # what cos_values.py refuses is refused here too, not read as "no repo has duty"
-    for text in ("queue_duty:\n", "queue_duty: null\n", "queue_duty: o/a\n", "queue_duty: [o/a\n"):
+    # what the values file's own loader refuses is refused here too, not read as "no repo has duty"
+    for text in (
+        "queue_duty:\n",
+        "queue_duty: null\n",
+        "queue_duty: o/a\n",
+        "queue_duty: [o/a, 3]\n",
+    ):
         values.write_text(text)
         with pytest.raises(omnigent_agent.Fail, match="queue_duty"):
             omnigent_agent.queue_duty_setting()
+    values.write_text("queue_duty: [o/a\n")  # no YAML: refused naming the file
+    with pytest.raises(omnigent_agent.Fail, match="cos.yml: not YAML"):
+        omnigent_agent.queue_duty_setting()
     monkeypatch.setenv("COS_VALUES", str(tmp_path / "missing.yml"))
     with pytest.raises(omnigent_agent.Fail, match="COS_VALUES"):
         omnigent_agent.queue_duty_setting()
@@ -242,7 +250,7 @@ def test_supervise_takes_queue_duty_from_the_flag_else_the_values_file(
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("COS_VALUES", raising=False)
     if file:
-        (tmp_path / "cos-values.yml").write_text(file)
+        (tmp_path / "cos.yml").write_text(file)
     seen: dict = {}
 
     def supervise_registry(*_, **kw):

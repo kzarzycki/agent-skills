@@ -704,11 +704,11 @@ def test_the_policys_settings_are_read_from_its_yaml() -> None:
         ("bot:\n  dependabot[bot]:\n", ".gatekeeper.yml's `bot.dependabot[bot]` lacks `paths`"),
         ("land:\n  signed_squash_to: main\n", ".gatekeeper.yml's `land` lacks `allowed_signers`"),
         (
-            "land:\n  needs: [loop-work]\n",
+            "land:\n  needs: [Loop-work]\n",
             (
-                ".gatekeeper.yml's `land.needs`: 'loop-work' is no capability tag; write it as `<namespace>:<name>`,"
-                " such as `env:loop-work` (namespace in lowercase letters, digits and `-`; name in letters, digits,"
-                " `.`, `_` and `-`)"
+                ".gatekeeper.yml's `land.needs`: 'Loop-work' is no capability tag; write it as `<namespace>:<name>`,"
+                " such as `env:loop-work`, or as a plain name, such as `orchestration` (a lowercase letter, then"
+                " lowercase letters, digits, `.`, `_` and `-`; a name after `:` in letters, digits, `.`, `_` and `-`)"
             ),
         ),
         (

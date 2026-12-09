@@ -33,15 +33,15 @@
   wrongly declared short shows in its log; `short_seconds: 0` turns the lane off. `mutate.py` measures rather
   than declares (its docstring).
   The slot limits how many heavy steps run at once; the heavy wrapper limits what each takes. A host turns it on with
-  a `heavy_wrapper = <prefix>` line in `${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host`, a command prefix
+  `heavy_wrapper: <prefix>` in the `host:` block of `~/.agents/loop.local.yml`, a command prefix
   (`systemd-run --user --scope --quiet --slice=loop-heavy.slice -p CPUQuota=400% -p MemoryMax=6G --`), and every
   heavy step then runs under it: each gate step of `local-ci` and `land`, the `pre_land` check, `mutate.py`'s
   test runs, and any command run as `uv run <gatekeeper>/scripts/approvals.py heavy <cmd>` (which also takes a host
-  gate slot and holds it until the command's process group exits). Without the file every step runs as before; a
+  gate slot and holds it until the command's process group exits). Without the key every step runs as before; a
   prefix that can't run (its command not on `PATH`, or `<prefix> true` failing) prints one line and runs the step
   unwrapped, so the gate never fails for it, and a wrapped step carries `LOOP_HEAVY_WRAPPED=1`, so a heavy call under
   it adds no scope of its own. Limits given on the scope cap each step alone; `systemctl --user set-property
   loop-heavy.slice CPUQuota=… MemoryMax=…` caps all of them together. A database server's backend runs in the
-  server's own cgroup, so wrapping its client caps only the client. The file's other keys (`orchestration_host`,
-  `max_load_1m`, `min_available_mb`, `max_swap_used_mb`, `load_wait_seconds`), which admit or refuse a heavy
+  server's own cgroup, so wrapping its client caps only the client. The block's other keys (the `orchestration`
+  capability, `max_load`, `min_available_mb`, `max_swap_used_mb`, `load_wait_seconds`), which admit or refuse a heavy
   step by the host's role, load and memory: the `gatekeeper` skill, Host config (its SKILL.md).

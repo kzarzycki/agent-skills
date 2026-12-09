@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib.util
+import json
 import os
 import signal
 import subprocess
@@ -65,12 +66,12 @@ LOOP_SCRIPTS = (
 
 @pytest.fixture(autouse=True)
 def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A fake host: its config home, where the wrapper file goes, and no wrapped run above this one; each test probes
-    afresh."""
+    """A fake host: its home, whose ~/.agents/loop.local.yml holds the wrapper (for this process and the scripts it
+    runs), and no wrapped run above this one; each test probes afresh."""
     home = tmp_path / "home"
-    (home / ".config").mkdir(parents=True)
+    (home / ".agents").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.setattr(approvals, "machine_file", lambda: home / ".agents" / "loop.local.yml")
     monkeypatch.delenv(approvals.HEAVY_WRAPPED, raising=False)
     monkeypatch.setenv("WRAP_LOG", str(tmp_path / "wrap.log"))
     monkeypatch.setattr(approvals, "heavy_probed", {})
@@ -78,10 +79,16 @@ def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def configure(host: Path, text: str) -> Path:
-    """The host's wrapper file holding `text`."""
-    path = host / ".config" / "engineering-loop" / "host"
+    """The host's ~/.agents/loop.local.yml whose `host.heavy_wrapper` is `text` (a blank or comment-only `text` is
+    the whole file)."""
+    path = host / ".agents" / "loop.local.yml"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(f"# host\nother = 1\nheavy_wrapper = {text}" if text.strip() else text)
+    blank = all(not line.strip() or line.strip().startswith("#") for line in text.splitlines())
+    path.write_text(
+        text
+        if blank
+        else f"# host\nagents: {{}}\nhost:\n  heavy_wrapper: {json.dumps(text.strip())}\n"
+    )
     return path
 
 
@@ -112,23 +119,22 @@ def test_without_a_wrapper_line_a_heavy_step_keeps_its_argv(host: Path, text: st
     assert approvals.heavy_argv(["mise", "run", "check"]) == ["mise", "run", "check"]
 
 
-def test_xdg_config_home_names_where_the_wrapper_file_is(
+def test_the_old_host_file_is_never_read(
     tmp_path: Path, host: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     script = wrapper(tmp_path)
-    configure(host, f"{script} --ignored-home\n")
+    old = tmp_path / "xdg" / "engineering-loop" / "host"
+    old.parent.mkdir(parents=True)
+    old.write_text(f"heavy_wrapper = {script}\n")
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     assert approvals.heavy_argv(["true"]) == ["true"]
-    (tmp_path / "xdg" / "engineering-loop").mkdir(parents=True)
-    (tmp_path / "xdg" / "engineering-loop" / "host").write_text(
-        f"heavy_wrapper = {script} --p='A B'\n"
-    )
+    configure(host, f"{script} --p='A B'\n")
     assert approvals.heavy_argv(["true"]) == [str(script), "--p=A B", "true"]
 
 
-def test_the_first_heavy_wrapper_line_is_the_prefix(tmp_path: Path, host: Path) -> None:
+def test_the_heavy_wrapper_is_split_like_a_shell_command(tmp_path: Path, host: Path) -> None:
     script = wrapper(tmp_path)
-    configure(host, f"{script} --slice='loop heavy' --\nheavy_wrapper = {script} second\n")
+    configure(host, f"{script} --slice='loop heavy' --\n")
     assert approvals.heavy_argv(["make", "test"]) == [
         str(script),
         "--slice=loop heavy",
@@ -500,20 +506,20 @@ def test_heavy_and_heavy_check_refuse_on_orchestration_host_and_allow_override(
     # Not marked as orchestration host -> --check succeeds.
     assert approvals.main(["heavy", "--check"]) == 0
 
-    # Mark host as orchestration host.
-    host_file = host / ".config" / "engineering-loop" / "host"
-    host_file.parent.mkdir(parents=True, exist_ok=True)
-    host_file.write_text("orchestration_host = true\n", encoding="utf-8")
+    # Mark host as orchestration host: the `orchestration` capability of ~/.agents/loop.local.yml's host:.
+    host_file = host / ".agents" / "loop.local.yml"
+    host_file.write_text("host:\n  capabilities: [orchestration]\n", encoding="utf-8")
 
-    # --check refuses with project's machine_exit.
+    # --check refuses with project's machine_exit, naming where the capability came from.
     assert approvals.main(["heavy", "--check"]) == 79
-    assert "orchestration_host" in capsys.readouterr().err
+    said = "refused on orchestration host (~/.agents/loop.local.yml host.capabilities: capability `orchestration`)"
+    assert said in capsys.readouterr().err
 
     # heavy <command> refuses before starting the command.
     marker = tmp_path / "ran"
     assert approvals.main(["heavy", "sh", "-c", f"touch {marker}"]) == 79
     assert not marker.exists()
-    assert "orchestration_host" in capsys.readouterr().err
+    assert said in capsys.readouterr().err
 
     # Empty override reason is refused (exit 1).
     assert approvals.main(["heavy", "--override", "   ", "true"]) == 1

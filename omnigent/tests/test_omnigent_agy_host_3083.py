@@ -8,34 +8,15 @@ from pathlib import Path
 import pytest
 from test_omnigent_agent import FakeOmnigent, omnigent_agent
 
-
-@pytest.mark.parametrize(
-    "text,expected",
-    [
-        ("hosts:\n  orchestration: orch-host\n", "orch-host"),
-        (
-            "hosts:\n  table:\n    a/b: [worker-1]\n    orchestration: wrong\n  orchestration: orch-host\n",
-            "orch-host",
-        ),
-        ("hosts: {table: {a/b: [worker-1]}, orchestration: orch-host}\n", "orch-host"),
-        ("hygiene:\n  repos: [a/b]\n", None),
-    ],
-)
-def test_orchestration_host_reads_values_file_forms(
-    text: str, expected: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    f = tmp_path / "cos-values.yml"
-    f.write_text(text)
-    monkeypatch.setenv("COS_VALUES", str(f))
-    assert omnigent_agent.orchestration_host() == expected
-
-
-def test_orchestration_host_refuses_missing_cos_values(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("COS_VALUES", str(tmp_path / "missing.yml"))
-    with pytest.raises(omnigent_agent.Fail, match="COS_VALUES names"):
-        omnigent_agent.orchestration_host()
+ROWS = [
+    {
+        "host_id": "h-orch",
+        "name": "orch-host",
+        "status": "online",
+        "capabilities": ["orchestration"],
+    },
+    {"host_id": "h-w1", "name": "worker-1", "status": "online", "capabilities": ["os:linux"]},
+]
 
 
 def _setup_hosts(
@@ -48,9 +29,11 @@ def _setup_hosts(
     og.filesystem = lambda sid, path, method, body=None: None  # type: ignore[attr-defined]
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.setattr(omnigent_agent, "host_capacity", lambda *_a, **_k: (True, "ok"))
-    values = tmp_path / "cos-values.yml"
-    values.write_text(f"hosts:\n  orchestration: {orch}\n")
-    monkeypatch.setenv("COS_VALUES", str(values))
+    # the orchestration host is the one whose Omnigent capabilities say so (#4040)
+    og.host_rows = [
+        {**r, "capabilities": ["orchestration"] if r["name"] == orch else ["os:linux"]}
+        for r in [*ROWS, {"host_id": og.host_id, "name": "local-host", "status": "online"}]
+    ]
     monkeypatch.chdir(tmp_path)
     (tmp_path / "b.md").write_text("do the thing\n- Budget: 40 tool calls\n")
     return og

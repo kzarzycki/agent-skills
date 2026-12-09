@@ -288,8 +288,10 @@ def test_cloud_env_makes_the_environment_then_updates_its_setup_script_sending_n
     secret = "ghp_" + "s" * 36  # a token pasted into the setup's config: never sent
     (Path.home() / ".agents").mkdir()
     (Path.home() / ".agents/loop.yml").write_text(
-        f"agents:\n  verifier: {{model: m-v}}\n  helper: {{tools: {secret}}}\nhost: {{name: this-host}}\n"
+        f"agents:\n  verifier: {{model: m-v}}\n  helper: {{tools: {secret}}}\n"
     )
+    # this machine's host: block lives in its own file (#4040), never in the export
+    (Path.home() / ".agents/loop.local.yml").write_text("host: {name: this-host}\n")
 
     # none named after the repository: created from the committed script, with only the setup's loop config
     assert omnigent_agent.main(["cloud-env", str(checkout)]) == 0
@@ -305,7 +307,7 @@ def test_cloud_env_makes_the_environment_then_updates_its_setup_script_sending_n
     assert sent.startswith("# loop_config.py export") and "m-v" in sent
     assert (
         secret not in sent and "this-host" not in sent
-    )  # secret-looking values and host keys stay here
+    )  # secret-looking values and this machine's file stay here
     assert (
         headers["authorization"] == f"Bearer {TOKEN}" and headers["x-organization-uuid"] == "org-1"
     )

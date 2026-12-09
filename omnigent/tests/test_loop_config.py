@@ -560,7 +560,7 @@ def reload_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, new: str) -> lis
     """Supervise with a setup loop.yml that gets `new` after the first poll: the execs."""
     script = tmp_path / "omnigent_agent.py"
     script.write_text("x = 1\n")
-    values = tmp_path / "cos-values.yml"
+    values = tmp_path / "cos.yml"
     values.write_text("direct_idle_minutes: 10\n")
     monkeypatch.setenv("COS_VALUES", str(values))
     setup = Path.home() / ".agents" / "loop.yml"
@@ -610,8 +610,8 @@ def test_cloud_and_reload_export_keeps_the_setup_and_drops_host_keys_and_secrets
     files(
         home,
         repo,
-        setup=f"agents:\n  verifier: {{model: m-v, session: {token}}}\ncloud:\n  env: env-x\nhost: {{name: here}}\n",
-        machine="agents:\n  model: m-this-machine\n",
+        setup=f"agents:\n  verifier: {{model: m-v, session: {token}}}\ncloud:\n  env: env-x\n",
+        machine="agents:\n  model: m-this-machine\nhost: {name: here, capabilities: [os:linux]}\n",
         checkout="agents:\n  model: m-this-checkout\n",
     )
     done = cli("export", "--repo", str(repo), home=home)
@@ -620,7 +620,9 @@ def test_cloud_and_reload_export_keeps_the_setup_and_drops_host_keys_and_secrets
     assert "m-v" in done.stdout and "env-x" in done.stdout
     for absent in (token, "here", "m-this-machine", "m-this-checkout"):
         assert absent not in done.stdout
-    assert "left out of the export: agents.verifier.session, host" in done.stderr
+    assert (
+        "left out of the export: agents.verifier.session" in done.stderr
+    )  # host: is this machine's
     # what it exports is a valid setup file: a VM reads it back as its ~/.agents/loop.yml
     vm = tmp_path / "vm"
     files(vm, repo, setup=done.stdout)
