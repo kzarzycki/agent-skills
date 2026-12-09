@@ -527,6 +527,10 @@ question for `run` to return: follow it with `watch <session>`, and once its rep
 archive it with `reap <session>`. `start --top-level --role lead` with neither `--registry` nor
 `$OMNIGENT_SUPERVISE_REGISTRY` exits 2 before any session exists, since no supervisor would follow it
 and a stalled turn would go unseen.
+A followed lead that moves its report (a new worktree) needs no registry edit: when its last message names
+another `Report: <path>` that exists on this host, the `--console` supervisor rewrites that lead's line to it and
+its `.brief` (copying the old brief there when none exists), keeps every other line as it was, and posts one
+`report-moved` fyi naming both paths. A path this host lacks, such as a cloud lead's, changes nothing.
 
 A cloud session started without `--pr` (`claude-cloud`, a lead or not) keeps its report file
 in its VM, which no file API here reaches, so its preamble has it reply with the full report as
