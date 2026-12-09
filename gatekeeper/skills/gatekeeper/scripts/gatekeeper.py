@@ -13872,6 +13872,8 @@ def record_shard(head: str, shard: int | None, shards: list[list[str]], command:
 # the subject of a queue's merge commit for one PR: Mergify's batch draft (`Merge of PR <n>`) and GitHub's merge queue
 # with the merge method (`Merge pull request #<n> from …`)
 QUEUE_MERGE = re.compile(r"Merge (?:of PR |pull request #)(\d+)\b")
+# the subject of a squash queue's commit for one PR: GitHub's squash title, `<PR title> (#<n>)`
+QUEUE_SQUASH = re.compile(r"\(#(\d+)\)$")
 
 
 class QueuePull(NamedTuple):
@@ -13888,8 +13890,9 @@ def queue_say(line: str) -> None:
 
 
 def queue_pulls(base: str) -> list[QueuePull] | str:
-    """Each PR of the batch checked out at HEAD, from its first-parent commits on `base..HEAD`, one merge commit per
-    PR whose second parent is the PR's head; else why `base..HEAD` doesn't split into PRs (a squash or rebase queue)."""
+    """Each PR of the batch checked out at HEAD, from its first-parent commits on `base..HEAD`, one commit per PR: a
+    merge commit whose second parent is the PR's head, or a squash queue's one-parent commit (queue_squashed); else why
+    `base..HEAD` doesn't split into PRs (a rebase queue, or a squash whose PR's head it can't confirm)."""
 
     def soft(*args: str) -> str | None:
         try:
@@ -13903,6 +13906,11 @@ def queue_pulls(base: str) -> list[QueuePull] | str:
     pulls = []
     for commit in commits:
         parents = (soft("rev-list", "--parents", "-n1", commit) or "").split()[1:]
+        if len(parents) == 1:
+            if isinstance(pull := queue_squashed(commit, parents[0]), str):
+                return pull
+            pulls.append(pull)
+            continue
         if len(parents) != 2:
             return f"{commit[:12]} is not a merge of one PR onto the batch"
         if (point := soft("merge-base", *parents)) is None:
@@ -13910,6 +13918,37 @@ def queue_pulls(base: str) -> list[QueuePull] | str:
         number = QUEUE_MERGE.match(soft("log", "-1", "--format=%s", commit) or "")
         pulls.append(QueuePull(f"#{number[1]}" if number else commit[:12], point, parents[1]))
     return pulls
+
+
+def queue_squashed(commit: str, parent: str) -> QueuePull | str:
+    """The PR a squash queue's one-parent `commit` (on `parent`) lands: the one its subject ends `(#<n>)` with
+    (QUEUE_SQUASH), its head fetched from the forge's `refs/pull/<n>/head` and its branch point that head's merge base
+    with `parent`; else why not. The head counts only when merging it onto `parent` makes `commit`'s tree exactly (git
+    merge-tree), as a merge queue's merge commit would hold it, so a record on that head is of the change the queue
+    landed: a head pushed since, a squash with other content or a merge that conflicts reads no record. A rebase
+    queue's commits carry no `(#<n>)` (one PR may be several of them), so no PR's record is read there."""
+    subject = git("log", "-1", "--format=%s", commit).strip()
+    if (number := QUEUE_SQUASH.search(subject)) is None:
+        return (
+            f"{commit[:12]} is neither a merge of one PR onto the batch nor a squash naming its PR `(#<n>)`"
+            " (a rebase queue's commits never split into PRs, so no PR's record is read there)"
+        )
+    name = f"#{number[1]}"
+    try:
+        git("fetch", "-q", "--no-tags", forge(), f"refs/pull/{number[1]}/head")
+        head = git("rev-parse", "FETCH_HEAD").strip()  # alone: FETCH_HEAD names the one ref fetched
+        point = git("merge-base", parent, head).strip()
+        merged = git("merge-tree", "--write-tree", parent, head).split()[0]  # exit 1 on a conflict
+        tree = git("rev-parse", f"{commit}^{{tree}}").strip()
+    except (subprocess.CalledProcessError, OSError, IndexError) as exc:
+        why = getattr(exc, "stderr", "") or exc
+        return f"{commit[:12]}: PR {name}'s head can't be merged onto {parent[:12]} here ({str(why).strip()[:200]})"
+    if merged != tree:
+        return (
+            f"{commit[:12]} is not PR {name}'s head {head[:12]} merged onto {parent[:12]} (tree {tree[:12]}, the merge"
+            f" makes {merged[:12]}): the head moved or the squash holds other changes"
+        )
+    return QueuePull(name, point, head)
 
 
 def queue_recorded(head: str, point: str) -> tuple[bool, str]:
@@ -13964,8 +14003,9 @@ def queue_select(
     """`queue-select [<base>]`: what a merge queue's batch check runs on the batch checked out at HEAD (R6), one shell
     command per line on stdout, each to pass: the `select.unkeyed` checks, then the floor, `affected-tests --base
     <point>` for each PR with no record of its `Affected tests:` run (queue_recorded) at that PR's branch point. A PR
-    with a record runs nothing: its own tests passed on its head. Where the commits don't split into PRs, the batch's
-    `affected-tests --base <base>`. The floor prints with or without an `Affected tests:` line: without one,
+    with a record runs nothing: its own tests passed on its head. A PR is a queue's merge commit or a squash queue's
+    commit (queue_pulls); where the commits don't split into PRs (a rebase queue, a squash its PR's head doesn't make),
+    the batch's `affected-tests --base <base>`. The floor prints with or without an `Affected tests:` line: without one,
     `affected-tests` runs gatekeeper.md's `select` cut, then the project's full check, the narrowest set it can name
     (#2143 D2, #2362). Refused (exit 1, queue_refusal) when there is nothing to run while a PR has no record; nothing
     to run with a record for every PR passes and says so. Each step's reason goes to stderr, prefixed `queue-select:`.
