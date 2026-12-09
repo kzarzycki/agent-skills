@@ -828,7 +828,7 @@ class FakeCloud:
             elif method == "command/exec":
                 cmd = msg["params"]["command"][-1]
                 self.cmds.append(cmd)
-                if (self.quirks.get("rm_fails") and cmd.startswith("rm ")) or (
+                if (self.quirks.get("aside_fails") and cmd.startswith("for f in ")) or (
                     self.quirks.get("write_fails") and "base64 -d" in cmd
                 ):
                     conn.sendall(
@@ -1044,11 +1044,11 @@ def test_thread_exec_runs_a_command_in_the_vm_and_returns_its_exit_code(
     assert "/work/pr1" in capsys.readouterr().out and "turn/addUserMessage" not in fake.seen
 
 
-def test_a_report_that_cannot_be_cleared_stops_the_pass_before_the_turn(
+def test_a_report_that_cannot_be_set_aside_stops_the_pass_before_the_turn(
     route_1b, monkeypatch
 ) -> None:
     _, brief, out = route_1b
-    fake = FakeCloud("SATISFIED: yes", rm_fails=True)
+    fake = FakeCloud("SATISFIED: yes", aside_fails=True)
     monkeypatch.setattr(cv, "WS_URL", fake.url)
     assert cv.main(["thread", "--pr", "1", "--brief", str(brief)]) == 2
     assert "turn/addUserMessage" not in fake.seen and not out.exists()
