@@ -520,8 +520,12 @@ def test_start_claude_cloud_model_alias_survives_a_real_501_from_model_options(
     monkeypatch.setattr(omnigent_agent, "urlopen", refuse)
     og = FakeOmnigent()
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
+    real.host_id, real._harnesses = "h", {"claude-cloud": "acp:claude-cloud"}
     monkeypatch.setattr(
-        og, "model_options", lambda name, host_id=None: real.model_options(name, host_id)
+        og,
+        "model_options",
+        lambda name, host_id=None: real.model_options(name, host_id),
+        raising=False,
     )
     monkeypatch.setattr(
         og, "models", lambda name, host_id=None: omnigent_agent.Omnigent.models(og, name, host_id)
