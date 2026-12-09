@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.31 - 2026-12-09
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.30 - 2026-12-09
 
 - The supervisor's `retry-storm` warning counts only `claude-cloud-run` sessions whose report names no `EXIT: <n>` (the run never ran, gave no result or hit a limit). Before, it counted every run under 10 tool calls, so a lead's short proof and gate runs, each with a report, raised a storm (#3944).
