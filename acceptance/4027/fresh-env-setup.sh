@@ -6,7 +6,7 @@
 # script with --in-vm in a fresh VM of it through claude-cloud-run, and deletes the probe afterwards, so
 # agent-skills-dev, which every worker shares, changes only after the merge. In the VM the setup log has no FAILED line
 # and every pin of mise.toml resolves with `mise which`. The log's line 1 is the head, line 2 the command; it ends with
-# the run's exit code. Usage: fresh-env-setup.sh [log path]
+# the run's exit code. Usage: fresh-env-setup.sh [--model <id>] [log path]
 set -u
 root=$(git rev-parse --show-toplevel)
 if [ "${1:-}" = --in-vm ]; then
@@ -33,13 +33,18 @@ if [ "${1:-}" = --in-vm ]; then
   done
   exit $failed
 fi
+model=""
+if [ "${1:-}" = --model ]; then
+  model=${2:?--model needs a value}
+  shift 2
+fi
 log=${1:-$root/tmp/loop/4027-fresh-env-setup.log}
 mkdir -p "$(dirname "$log")"
 scripts=$root/omnigent/skills/omnigent-agents/scripts
 {
   git -C "$root" rev-parse HEAD
-  echo "acceptance/4027/fresh-env-setup.sh"
-  python3 - "$scripts" "$root" <<'PY'
+  echo "acceptance/4027/fresh-env-setup.sh${model:+ --model $model}"
+  python3 - "$scripts" "$root" "$model" <<'PY'
 import subprocess
 import sys
 import time
@@ -50,6 +55,7 @@ import claude_environments as ce
 import omnigent_agent as oa
 
 root = Path(sys.argv[2])
+model = sys.argv[3]
 head = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
 found = ce.committed_script(root, ".claude/cloud-setup.sh")
 if not found:
@@ -70,7 +76,10 @@ try:
     oa.cloud_worker = lambda _loop: oa.CloudWorker(line.agent if line else "claude-cloud", line.gate if line else "", name)
     oa.resolve_environment = lambda env, _repo: (env_id, name) if env == name else sys.exit(f"asked for {env!r}")
     code = oa.cloud_run(
-        root, "bash acceptance/4027/fresh-env-setup.sh --in-vm", 3600, lambda argv: oa.command(argv, {})
+        root,
+        "bash acceptance/4027/fresh-env-setup.sh --in-vm",
+        3600,
+        lambda argv: oa.command(argv + (["--model", model] if model else []), {}),
     )
 except oa.Fail as e:
     print(e, flush=True)
