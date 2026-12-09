@@ -1,7 +1,7 @@
 #!/bin/bash
 # acceptance: live
 # #4013 Before merge, run by hand on a host with the project's claude login, from a checkout of a pushed head: checks
-# that the environment loop.md's Cloud worker line names allows the five hosts mise needs, then runs this script with
+# that the environment the loop config's cloud.env names (.agents/loop.yml) allows the five hosts mise needs, then runs this script with
 # --in-vm through claude-cloud-run, so a fresh VM of that environment installs actionlint, zizmor, ghalint and java with
 # mise, each into a fresh data and cache dir so nothing the environment's snapshot holds counts. The log's line 1 is the
 # head, line 2 the command; it ends with the run's exit code. Usage: mise-install-in-cloud.sh [log path]
@@ -29,7 +29,13 @@ scripts=$root/omnigent/skills/omnigent-agents/scripts
 {
   git -C "$root" rev-parse HEAD
   echo "acceptance/4013/mise-install-in-cloud.sh"
-  env=$(sed -n 's/^Cloud worker:.* env \([^ ,]*\).*/\1/p' "$root/docs/agents/loop.md")
+  env=$(uv run -q --with PyYAML==6.0.3 python - "$scripts" "$root" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import loop_config
+print(loop_config.cloud_env(loop_config.load_config(sys.argv[2]))[0])
+PY
+)
   python3 - "$scripts" "$env" <<'PY' || { echo "exit: 3"; exit 3; }
 import sys
 sys.path.insert(0, sys.argv[1])

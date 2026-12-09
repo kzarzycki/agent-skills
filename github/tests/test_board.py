@@ -102,21 +102,16 @@ def test_a_board_column_the_loop_does_not_name_is_printed_as_is() -> None:
     assert board.column_of(_repo(["P"], [("P", "Backlog")], ("approved:spec",))) == "Backlog"
 
 
-# --- the tracker file's mapping of loop columns to the board's ---
+# --- .gatekeeper.yml's tracker: mapping of loop columns to the board's ---
 
-MAPPED = """# Issue tracker
+MAPPED = """tracker:
+  board:
+    Build: In progress
+    Verify: In progress
+    Sign-off: In review
 
-## Settings
-
-```yaml
-board:
-  Build: In progress
-  Verify: In progress
-  Sign-off: In review
-
-components:
-  web: ""
-```
+  components:
+    web: ""
 """
 
 
@@ -126,7 +121,7 @@ def test_the_tracker_maps_loop_columns_to_board_columns() -> None:
         "Verify": "In progress",
         "Sign-off": "In review",
     }
-    assert board.mapping(None) == board.mapping("## Settings\n\n```yaml\n```\n") == {}
+    assert board.mapping(None) == board.mapping('tracker:\n  components:\n    web: ""\n') == {}
 
 
 def test_column_reads_a_shared_board_column_as_its_earliest_loop_column() -> None:
@@ -143,8 +138,7 @@ def test_column_reads_a_shared_board_column_as_its_earliest_loop_column() -> Non
 def test_a_move_takes_the_loops_name_and_sets_the_mapped_column(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    (tmp_path / "docs" / "agents").mkdir(parents=True)
-    (tmp_path / "docs" / "agents" / "issue-tracker.md").write_text(MAPPED)
+    (tmp_path / ".gatekeeper.yml").write_text(MAPPED)
     monkeypatch.setattr(board, "toplevel", lambda: tmp_path)
     moved: list[tuple[int, str]] = []
     monkeypatch.setattr(board, "move", lambda issue, column: moved.append((issue, column)))

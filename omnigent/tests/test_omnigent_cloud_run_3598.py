@@ -186,17 +186,17 @@ def test_launch_dir_and_repoint_record_upstream_and_never_send_launch_ref(
     assert branch3 == "same-tip" and merge3 == "same-tip"
 
 
-def test_cloud_run_route_passes_loop_md_env_even_on_remote_bridge(
+def test_cloud_run_route_passes_the_repos_cloud_env_even_on_remote_bridge(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     setup_helper_config(monkeypatch)
     _, repo = make_repo(tmp_path, "remotes/proj.git", "proj")
-    (repo / "docs" / "agents").mkdir(parents=True)
-    (repo / "docs" / "agents" / "loop.md").write_text(
-        "Cloud worker: claude-cloud, gate test, env custom-proj-env\n"
+    (repo / ".agents").mkdir(parents=True)
+    (repo / ".agents" / "loop.yml").write_text(
+        "cloud:\n  worker: claude-cloud\n  gate: test\n  env: custom-proj-env\n"
     )
-    git("add", "docs/agents/loop.md", cwd=repo)
-    git("commit", "-qm", "add loop.md", cwd=repo)
+    git("add", ".agents/loop.yml", cwd=repo)
+    git("commit", "-qm", "add loop.yml", cwd=repo)
     git("push", "-q", cwd=repo)
     monkeypatch.setattr(
         omnigent_agent,

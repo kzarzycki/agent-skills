@@ -113,8 +113,7 @@ def test_a_policy_with_no_land_needs_is_no_restriction_for_a_lead(asked: Asked) 
 def test_a_policy_that_sets_land_needs_asks_a_start_with_no_host(
     asked: Asked, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (tmp_path / "docs" / "agents").mkdir(parents=True)
-    (tmp_path / "docs" / "agents" / "gatekeeper.md").write_text("land:\n  needs: [env:loop-work]\n")
+    (tmp_path / ".gatekeeper.yml").write_text("land:\n  needs: [env:loop-work]\n")
     monkeypatch.setattr(omnigent_agent, "checkout_root", lambda ws: str(tmp_path))
     asked.answer["value"] = (0, matches(("here", "host")), "")
     omnigent_agent.place_by_needs(og_with(("h1", "here", 1)), args(workspace=tmp_path))

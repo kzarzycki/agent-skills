@@ -70,3 +70,12 @@ def fresh_quota(monkeypatch: pytest.MonkeyPatch) -> None:
     if agent is not None:
         monkeypatch.setattr(agent, "DRY", {})
         monkeypatch.setattr(agent, "GRAPHQL_QUOTA", {"remaining": 0, "limit": 0})
+
+
+@pytest.fixture(autouse=True)
+def fresh_configs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each test starts with no loop config read, since `agent_config` keeps each for the process by workspace and
+    host: a far host's `/srv/repo` read in one test would be another's, whose files differ."""
+    agent = sys.modules.get("omnigent_agent")
+    if agent is not None:
+        monkeypatch.setattr(agent, "_CONFIGS", {})

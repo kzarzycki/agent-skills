@@ -187,12 +187,16 @@ GitHub implements tracker, forge and evidence (`github`); Omnigent implements ru
 
 ## Policy keys
 
-The gatekeeper's policy is the settings block of today's loop.md, which #613 moves to
-`docs/agents/gatekeeper.md`:
+The gatekeeper's policy is `.gatekeeper.yml` at the repo root, pure YAML (#4039; the gatekeeper
+skill's policy.md has every key):
 
-- today's sections: `spec`, `loop`, `practice`, `risk`, `plan`, `signoff`, `bot`, `land`;
-- `checks: {changed, check, all}`: the command for each check;
+- the rule sections: `spec`, `levels`, `loop`, `practice`, `risk`, `verifier`, `plan`, `signoff`, `bot`, `land`, `select`, `timeouts`, `breakglass`, `incubating`, `issue_lint`, `mutate`;
+- `checks`: the repo's check commands (`gate`, `steps`, `affected`, `acceptance` and the rest);
+- `tracker`: the tracker's labels and board;
 - `adapters: {tracker, forge, evidence}`: the adapter for each port.
+
+The loop's operational config (backend, harnesses, cloud workers, placement) is not policy: it is
+`.agents/loop.yml`, which omnigent-agents' `loop_config.py` resolves.
 
 Only the gatekeeper reads the policy, and only the team's file, so a local answer and CI's
 agree. Agents read prose instructions, where a person's `CLAUDE.local.md` overrides the

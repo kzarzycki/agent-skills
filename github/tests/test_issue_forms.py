@@ -1,5 +1,5 @@
 """scripts/issue_forms.py: the component and category dropdowns of .github/ISSUE_TEMPLATE/*.yml follow
-docs/agents/issue-tracker.md, rewritten in place with every comment kept, and --check names each drift."""
+.gatekeeper.yml's tracker: section, rewritten in place with every comment kept, and --check names each drift."""
 
 from __future__ import annotations
 
@@ -59,18 +59,11 @@ CONFIG = "blank_issues_enabled: false  # forms only\ncontact_links: []\n"
 
 
 def tracker(components: list[str], categories: list[str] = ()) -> str:
-    lines = [
-        "Tracker: GitHub (github-tracker's github.md)",
-        "",
-        "## Settings",
-        "",
-        "```yaml",
-        "components:",
-    ]
-    lines += [f"  {name}: the {name} part." for name in components]
+    lines = ["tracker:", "  components:"]
+    lines += [f"    {name}: the {name} part." for name in components]
     if categories:
-        lines += ["categories:", *(f"  {name}: {name} work." for name in categories)]
-    return "\n".join([*lines, "```", ""])
+        lines += ["  categories:", *(f"    {name}: {name} work." for name in categories)]
+    return "\n".join([*lines, ""])
 
 
 @pytest.fixture
@@ -79,10 +72,7 @@ def root(tmp_path: Path) -> Path:
     forms.mkdir(parents=True)
     (forms / "bug.yml").write_text(BUG_FORM)
     (forms / "config.yml").write_text(CONFIG)
-    (tmp_path / "docs" / "agents").mkdir(parents=True)
-    (tmp_path / "docs" / "agents" / "issue-tracker.md").write_text(
-        tracker(["web", "api"], ["security"])
-    )
+    (tmp_path / ".gatekeeper.yml").write_text(tracker(["web", "api"], ["security"]))
     return tmp_path
 
 
@@ -157,9 +147,7 @@ def test_check_names_each_drifting_form_field_and_option_and_writes_nothing(
 
 def test_adding_a_component_to_the_tracker_is_drift_until_synced(root: Path, capsys) -> None:
     run(root, "--sync")
-    (root / "docs" / "agents" / "issue-tracker.md").write_text(
-        tracker(["web", "api", "cli"], ["security"])
-    )
+    (root / ".gatekeeper.yml").write_text(tracker(["web", "api", "cli"], ["security"]))
     assert run(root, "--check") == 1
     assert "missing area:cli" in capsys.readouterr().out
     assert run(root, "--sync") == 0
@@ -168,7 +156,7 @@ def test_adding_a_component_to_the_tracker_is_drift_until_synced(root: Path, cap
 
 def test_removing_a_component_or_category_is_drift_until_synced(root: Path, capsys) -> None:
     run(root, "--sync")
-    (root / "docs" / "agents" / "issue-tracker.md").write_text(tracker(["api"]))
+    (root / ".gatekeeper.yml").write_text(tracker(["api"]))
     assert run(root, "--check") == 1
     out = capsys.readouterr().out
     assert "unlisted area:web" in out and "unlisted kind:security" in out
@@ -193,7 +181,7 @@ def test_no_issue_template_folder_is_in_sync(tmp_path: Path) -> None:
 
 
 def test_a_managed_dropdown_without_a_tracker_file_is_refused(root: Path, capsys) -> None:
-    (root / "docs" / "agents" / "issue-tracker.md").unlink()
+    (root / ".gatekeeper.yml").unlink()
     assert run(root, "--sync") == 1
     assert "has nothing to list" in capsys.readouterr().out
     assert (root / ".github" / "ISSUE_TEMPLATE" / "bug.yml").read_text() == BUG_FORM
@@ -272,7 +260,7 @@ def test_an_option_that_reads_as_a_mapping_or_list_is_drift_and_is_replaced(
 
 
 def test_a_form_with_one_field_refused_is_not_written_at_all(root: Path, capsys) -> None:
-    (root / "docs" / "agents" / "issue-tracker.md").write_text(tracker([], ["security"]))
+    (root / ".gatekeeper.yml").write_text(tracker([], ["security"]))
     assert run(root, "--sync") == 1
     out = capsys.readouterr().out
     assert "component dropdown has nothing to list" in out
@@ -292,7 +280,7 @@ def test_a_dropdown_with_no_options_key_is_refused_with_the_file_untouched(
 
 
 def test_a_category_only_form_without_a_tracker_file_is_refused(root: Path, capsys) -> None:
-    (root / "docs" / "agents" / "issue-tracker.md").unlink()
+    (root / ".gatekeeper.yml").unlink()
     form = "name: Task\ndescription: A task\nbody:\n  - type: dropdown\n    id: category\n    attributes:\n      label: Kind\n      options:\n        - kind:custom\n"
     path = root / ".github" / "ISSUE_TEMPLATE" / "bug.yml"
     path.write_text(form)

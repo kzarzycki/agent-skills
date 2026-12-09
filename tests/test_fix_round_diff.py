@@ -34,6 +34,6 @@ def test_no_later_verifier_pass_reruns_every_repro():
 
 def test_acceptance_budget_stays_with_run_time_as_its_reason():
     skill = text("references/check-rules.md")
-    assert "Acceptance budget: <spec minutes>, <nightly minutes>" in skill
+    assert "`checks.acceptance.budget` (`spec`, `nightly`)" in skill
     assert "reruns them on every pass" not in skill
     assert re.search(r"adds to the spec's and the nightly's run time", skill)

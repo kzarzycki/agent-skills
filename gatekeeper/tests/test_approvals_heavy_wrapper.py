@@ -18,6 +18,7 @@ from approvals_harness import (
     SCRIPTS,
     approvals,
 )
+from test_approvals import put_policy
 
 # a wrapper that logs its argv, takes its own leading options as a scope's properties, then runs the step as it is
 LOGS = '#!/bin/sh\nprintf "%s\\n" "$*" >> "$WRAP_LOG"\nwhile [ "${1#-}" != "$1" ]; do shift; done\n'
@@ -490,11 +491,7 @@ def test_heavy_and_heavy_check_refuse_on_orchestration_host_and_allow_override(
 ) -> None:
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
-    (repo / "docs" / "agents").mkdir(parents=True)
-    (repo / "docs" / "agents" / "gatekeeper.md").write_text(
-        "# Gatekeeper\n\n## Policy\n\n```yaml\nloop:\n  machine_exit: 79\n```\n",
-        encoding="utf-8",
-    )
+    put_policy(repo, "checks:\n  machine_exit: 79\n")
     monkeypatch.chdir(repo)
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.setenv("GATE_SLOTS", "1")

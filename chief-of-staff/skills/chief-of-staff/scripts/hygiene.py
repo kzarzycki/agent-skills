@@ -24,7 +24,7 @@ report and no host or repo went unreached.
   release tag (``<package>-v<version>`` on ``--pack-repo``). ``--installed-cmd`` is run once per
   host with ``{host}`` replaced and prints ``{"<package>": "<version>"}`` or an ``apm.lock.yaml``
   (JSON or YAML), of which every package counts, transitive ones too.
-* ``restate``: a setup file (``CLAUDE.md``, ``AGENTS.md``, ``docs/agents/*.md``) of a repo in
+* ``restate``: a setup file (``CLAUDE.md``, ``AGENTS.md``, ``.agents/loop.md``, ``docs/coding-standards.md``) of a repo in
   ``hygiene.repos``, found at ``--checkouts/<name>``, or the ``## Standing decisions`` section of
   the board, or an ``AGENTS.md``/``CLAUDE.md`` in the folder of a ``managers`` entry's board,
   with a sentence copied from any Markdown file of a skill of the pack at ``--pack`` (role
@@ -56,6 +56,8 @@ BOARD_MAX_KB = 4
 DEFAULT_PACK_REPO = "https://github.com/kzarzycki/agent-skills"
 MIN_WORDS = 10  # a sentence of fewer words is too short to be a copied rule
 SETUP_FILES = ("CLAUDE.md", "AGENTS.md")
+# a repo's own loop docs: its runbook and its coding standards (#4039)
+REPO_DOCS = (".agents/loop.md", "docs/coding-standards.md")
 
 
 def _date(v) -> dt.date | None:
@@ -347,7 +349,7 @@ def check_restate(
         if not root.is_dir():
             missed.append(f"{repo} (no checkout at {root})")
             continue
-        files = [root / n for n in SETUP_FILES] + sorted((root / "docs" / "agents").glob("*.md"))
+        files = [root / n for n in (*SETUP_FILES, *REPO_DOCS)]
         for f in files:
             if not f.is_file():
                 continue

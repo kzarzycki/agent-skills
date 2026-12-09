@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from test_cloud_verifier import cv
 
-PATH = ".claude/claude-cloud-setup.sh"
+PATH = cv.SETUP_SCRIPT
 NEW = "#!/bin/bash\necho new\n"
 OLD = "#!/bin/bash\necho old\n"
 CONFIG = {
@@ -28,7 +28,7 @@ CONFIG = {
 def synced(tmp_path, monkeypatch):
     """A repo whose main has NEW as its setup script, and a fake environment holding `state`; calls are recorded."""
     repo = tmp_path / "repo"
-    (repo / ".claude").mkdir(parents=True)
+    (repo / PATH).parent.mkdir(parents=True)
     (repo / PATH).write_text(NEW)
     for cmd in (
         ["init", "-q", "-b", "main"],
@@ -119,34 +119,42 @@ def commit(repo: Path, *files: str, branch: str | None = None) -> None:
 
 
 def test_a_script_the_base_lacks_is_never_read_from_the_working_tree(synced) -> None:
-    """F2: the base holds only the legacy script; an untracked modern one in the checkout is not published."""
+    """F2: the base holds the script its .agents/loop.yml names; an untracked default one in the checkout is not
+    published, and once the base names none it is refused rather than read."""
     _, calls = synced
     repo = Path.cwd()
-    (repo / ".claude" / "cloud-setup.sh").write_text("#!/bin/bash\necho legacy\n")
+    (repo / "ci").mkdir()
+    (repo / "ci" / "setup.sh").write_text("#!/bin/bash\necho named\n")
+    (repo / cv.LOOP_YML).write_text("cloud:\n  setup_script: ci/setup.sh\n")
     subprocess.run(["git", "-C", str(repo), "rm", "-q", "--cached", PATH], check=True)
-    commit(repo, ".claude/cloud-setup.sh")
+    commit(repo, "ci", cv.LOOP_YML)
     (repo / PATH).write_text("#!/bin/bash\necho untracked\n")
     assert cv.main(["env-sync", "--env", "env_1", "--apply"]) == 0
     posted = next(body for _, body in calls if body is not None)
-    assert posted["config"]["init_script"] == "#!/bin/bash\necho legacy\n"
+    assert posted["config"]["init_script"] == "#!/bin/bash\necho named\n"
+    subprocess.run(["git", "-C", str(repo), "rm", "-q", "--cached", cv.LOOP_YML], check=True)
+    commit(repo)
+    posts = len([body for _, body in calls if body is not None])
+    assert cv.main(["env-sync", "--env", "env_1", "--apply"]) == 2
+    assert len([body for _, body in calls if body is not None]) == posts
     assert cv.main(["env-sync", "--env", "env_1", "--script", "ci/absent.sh", "--apply"]) == 2
 
 
 def test_the_declared_setup_script_and_the_configured_environment_are_resolved_without_arguments(
     synced, capsys, tmp_path, monkeypatch
 ) -> None:
-    """F3: loop.md's `Cloud setup script:` line picks the script, the loop config's `cloud.env` the environment; the
+    """F3: the base's .agents/loop.yml `cloud.setup_script` picks the script, the loop config's `cloud.env` the environment; the
     claude CLI's pin in .claude/settings.local.json is never read back (#4037)."""
     state, calls = synced
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     (tmp_path / "home" / ".agents").mkdir(parents=True)
     (tmp_path / "home" / ".agents" / "loop.yml").write_text("cloud:\n  env: env_conf\n")
     repo = Path.cwd()
-    (repo / "docs" / "agents").mkdir(parents=True)
-    (repo / "docs" / "agents" / "loop.md").write_text("Cloud setup script: ci/setup.sh\n")
+    (repo / cv.LOOP_YML).write_text("cloud:\n  setup_script: ci/setup.sh\n")
     (repo / "ci").mkdir()
     (repo / "ci" / "setup.sh").write_text("#!/bin/bash\necho declared\n")
-    commit(repo, "docs", "ci")
+    commit(repo, cv.LOOP_YML, "ci")
+    (repo / ".claude").mkdir()
     (repo / ".claude" / "settings.local.json").write_text(
         json.dumps({"remote": {"defaultEnvironmentId": "env_pin"}})
     )

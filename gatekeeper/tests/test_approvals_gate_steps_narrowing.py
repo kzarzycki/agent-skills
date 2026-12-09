@@ -1,5 +1,5 @@
-"""approvals.py: a `gate_steps` of one step beside `on_demand` steps keeps loop.md's `Affected tests:` narrowing, so a PR's
-tests run once, on its head, and `land` and the merge queue reuse that record; a `gate_steps` that can't narrow says so
+"""approvals.py: a `checks.steps` of one step beside `on_demand` steps keeps `checks.affected` narrowing, so a PR's
+tests run once, on its head, and `land` and the merge queue reuse that record; a `checks.steps` that can't narrow says so
 in `check setup` and `check build` (#4060)."""
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from approvals_harness import approvals, gatekeeper_md, git_in
+from approvals_harness import approvals, git_in
 
 # the real read: conftest.py's autouse `_land_heads_recorded` stubs approvals.head_recorded, so it is taken at import
 HEAD_RECORDED = approvals.head_recorded
@@ -27,8 +27,8 @@ WARNING = "so narrowing is off"
 
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """A clone of a bare origin whose main holds loop.md's `Affected tests:` line (or `start(loop=...)`'s loop.md) and a
-    `gate_steps` of `unit` (`where: any` unless `start(where=...)`, keyed by `src/**` under `start(paths=True)`; with
+    """A clone of a bare origin whose main holds a .gatekeeper.yml with `checks.affected` (none under
+    `start(affected=False)`) and a `checks.steps` of `unit` (`where: any` unless `start(where=...)`, keyed by `src/**` under `start(paths=True)`; with
     `lint` too under `start(two=True)`) and the on-demand `reference`, keyed by `ref/**`. `pr(n)` branches PR n off
     main, commits a file and pushes it, leaving HEAD on it; `batch(*prs)` merges them onto a batch branch as a queue
     does (`Merge of PR <n>`); `ran()` lists what ran."""
@@ -44,28 +44,21 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         monkeypatch.setattr(approvals, name, real)
 
     def start(
-        two: bool = False, where: str = "any", paths: bool = False, loop: str | None = None
+        two: bool = False, where: str = "any", paths: bool = False, affected: bool = True
     ) -> None:
         git_in(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
         git_in(tmp_path, "clone", "-q", str(origin), str(repo))
         git_in(repo, "config", "user.email", "loop@example.com")
         git_in(repo, "config", "user.name", "loop")
         git_in(repo, "checkout", "-q", "-b", "main")
-        agents = repo / "docs" / "agents"
-        agents.mkdir(parents=True)
-        (agents / "loop.md").write_text(
-            loop if loop is not None else f"# Loop\n\nAffected tests: {command} selector\n"
-        )
         keyed = "      paths: [src/**]\n" if paths else ""
         lint = f"    - name: lint\n      command: {command} lint\n      where: any\n" if two else ""
-        (agents / "gatekeeper.md").write_text(
-            gatekeeper_md(
-                "loop:\n  gate_steps:\n"
-                f"{lint}"
-                f"    - name: unit\n      command: {command} unit\n      where: {where}\n{keyed}"
-                f"    - name: reference\n      command: {command} reference\n      where: any\n"
-                "      paths: [ref/**]\n      on_demand: true\n"
-            )
+        (repo / ".gatekeeper.yml").write_text(
+            "checks:\n" + (f"  affected: {command} selector\n" if affected else "") + "  steps:\n"
+            f"{lint}"
+            f"    - name: unit\n      command: {command} unit\n      where: {where}\n{keyed}"
+            f"    - name: reference\n      command: {command} reference\n      where: any\n"
+            "      paths: [ref/**]\n      on_demand: true\n"
         )
         for name, text in {"src/app.py": "value = 1\n", "ref/run.py": "budget = 1\n"}.items():
             (repo / name).parent.mkdir(parents=True, exist_ok=True)
@@ -241,16 +234,12 @@ def test_check_merge_asks_for_step_records_only_when_the_gate_does_not_narrow(
     assert bool(lines) == two, lines
 
 
-@pytest.mark.parametrize(
-    "loop",
-    ["# Loop\n", "# Loop\n\nAffected tests: true\nGate: full\n"],
-    ids=["no-line", "gate-full"],
-)
 def test_a_gate_steps_that_cant_narrow_gets_no_warning_without_narrowing(
-    project: dict[str, Any], loop: str
+    project: dict[str, Any],
 ) -> None:
-    """Two steps without `on_demand` cost nothing where loop.md asks for no narrowing (#4064)."""
-    project["start"](two=True, loop=loop)
+    """Two steps without `on_demand` cost nothing where .gatekeeper.yml asks for no narrowing (no `checks.affected`,
+    #4064)."""
+    project["start"](two=True, affected=False)
     assert approvals.unnarrowed_steps(approvals.project()[1]) == ["lint", "unit"]
     assert approvals.unnarrowed_line() is None
 

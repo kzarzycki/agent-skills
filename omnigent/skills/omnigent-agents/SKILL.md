@@ -98,6 +98,7 @@ committed `.agents/loop.yml` and the checkout's gitignored `.agents/loop.local.y
 name no model. No environment variable is read. YAML 1.2: a bare `on`, `off`, `yes` or `no` stays a string.
 
 ```yaml
+backend: omnigent                  # orchestrating-agents' backend: native (default), omnigent or herdr-link
 agents:
   autocompact: 300k                # every role; a role, or a higher file, narrows it
   effort: <level>
@@ -110,11 +111,16 @@ agents:
     session: fresh
     by_risk: {low: {effort: low}}
     fallback: [{harness: agy, model: <id>}, {harness: claude, model: <id>}]
+placement: same machine           # where a gate or verifier runs: same machine (default), CI, or {hosts: [<name>, ...]}
 cloud:
+  worker: <agent>                  # the cloud agent workers run as (default claude-cloud); none: host workers
+  gate: <task>                     # the gate task a cloud worker runs (default: .gatekeeper.yml's checks.gate)
+  verifier: worker session, else codex thread   # where a cloud worker's PR is verified, in order
   env: <name or env_ id>           # the environment of every repo's cloud sessions
   envs: {<owner/repo>: <name or env_ id>}
-  setup_script: <path>             # claude-cloud-env's script, else .claude/claude-cloud-setup.sh
-  worker: <agent>                  # claude-cloud-run's agent, else loop.md's Cloud worker line's
+  setup_script: <path>             # claude-cloud-env's script, else .agents/scripts/cloud-setup.sh
+ledger:
+  path: <path>                     # the loop's ledger, else docs/ledger.md
 ```
 
 Each attribute (`harness`, `model`, `effort`, `autocompact`, `tools`, `session`, `fallback`) resolves layer first: the
@@ -128,13 +134,17 @@ the agent `auto` (`start auto ...`) starts the one the role's `harness` names, `
 named agent (a verifier's runs that one candidate), a verifier's `harness` with its `model` and `effort` is its first
 candidate and its `fallback` entries the candidates after it, each run on its own entry's `model` and `effort`, never
 another harness's (none where the entry names none: the harness's own config decides). `agents.lead.autocompact` (else the top's) is the lead's
-`--autocompact`, and `agents.<role>.tools` a lean child's tools, before loop.md's lines. Repo policy keys (`spec`,
-`land`, `risk` and the like) belong in the repo policy file, and a loop.yml holding one is refused; so is an unknown key,
+`--autocompact`, and `agents.<role>.tools` a lean child's tools. Repo policy keys (`spec`,
+`land`, `risk`, `checks` and the like) belong in the repo's `.gatekeeper.yml`, and a loop.yml holding one is refused; so is an unknown key,
 naming the nearest known one, and a file that does not parse: a start fails naming the file, never runs as if unset.
 `loop_config.py show [--role R --size S --risk R]` prints every leaf with the file it came from, `check` validates every
-file (exit 1), `export` prints the setup file for a cloud VM, without `host` keys or a value that looks like a token,
+file and the repo's `.gatekeeper.yml` against its schema, refusing an operational key there as a policy key is refused
+here (exit 1; pre-commit runs it as `lint:loop-config`), `export` prints the setup file for a cloud VM, without `host` keys or a value that looks like a token,
 and `watched_files()` names the two setup files `supervise` restarts on, an edit that does not validate keeping the
-running supervisor. Each start prints `model: <id> (from flag|setup|machine|repo|checkout|harness), effort: ...` on
+running supervisor. `load_gatekeeper(repo, base)` is the one Python reader of `.gatekeeper.yml`: parsed (YAML 1.2) and
+validated from `origin/<base>` (else the default branch), never the working tree, so a branch can't loosen the policy
+it is judged by; the working tree's copy only with `working_tree=True` (a pre-commit check, `check setup`) or with no such
+ref. Each start prints `model: <id> (from flag|setup|machine|repo|checkout|harness), effort: ...` on
 stderr, beside a verifier's harness and `Harnesses:` lines; the brief's
 `AGENT_SIGNATURE` still names the model and effort the server recorded. `start` refuses a model the agent's harness doesn't
 list on the host the child runs on (`GET /v1/hosts/<host>/harnesses/<harness>/model-options`: each row's `id` and `model`, so
@@ -195,17 +205,16 @@ Skill, ToolSearch, WebFetch, WebSearch) and none of the user's or project's MCP 
 (`--strict-mcp-config`, `--tools`), since every turn re-reads each loaded tool's schema and
 listing; Omnigent's own server and plugins' servers stay. That roughly halves the first turn (49k to
 25k input tokens on a host with a full user configuration). A role that needs more names it in the
-project's own line, `Worker tools: <list>` or `Verifier tools: <list>` (or `tools.worker`, `tools.verifier` in its `## Loop settings` block) (under the engineering loop,
-in loop.md), which `start` reads from `docs/agents/loop.md` at the root of the child's checkout:
-each entry is a tool added to the set, or an MCP server configured for the checkout (the user's,
+loop config's `agents.worker.tools` or `agents.verifier.tools` (Model and effort), which `start` resolves for the
+child's checkout: each entry is a tool added to the set, or an MCP server configured for the checkout (the user's,
 the project's `.mcp.json` or the checkout's local one), which the child gets in its own
 `--mcp-config`; `full` starts the role with every configured tool and server. Leads, the chief of
 staff and other children start as configured.
 
-**Lead window.** A Claude session started with `--top-level` compacts at the project's
-`Lead autocompact: <size>` line (under the engineering loop, in loop.md; 100k to 1M, such as
+**Lead window.** A Claude session started with `--top-level` compacts at the loop config's
+`agents.lead.autocompact` (else `agents.autocompact`; 100k to 1M, such as
 `150k`), passed as Claude Code's `--autocompact`, since every turn re-reads the whole context and a
-lead's turns otherwise grow to the user's window. Without the line it starts as configured.
+lead's turns otherwise grow to the user's window. Without it the session starts as configured.
 `CLAUDE_CODE_AUTO_COMPACT_WINDOW` outranks the flag, so a host whose user settings set the window
 that way keeps it, and `start` says so: set it as the `autoCompactWindow` setting instead, which the
 flag overrides. `start`'s own environment never reaches the lead, which gets the runner's, so it is
@@ -243,9 +252,9 @@ would run its build on this host, where a heavy one starves every other session.
 `claude-cloud` and a worktree as the routes: that checkout is where cloud sessions launch from,
 and a local agent working there switches its branch under every later start. A worktree is not that
 checkout, so a local agent there is accepted. For a workspace on another host `start` finds the checkout root through the host's listing and reads the same two files (`.claude/settings.local.json`, `.git`) through a live session there, and refuses a pinned main checkout the same way; a file the listing shows but the read can't give (a 404 from an older host, no live session, not JSON, a failed listing) prints one stderr line and the start goes on. `launch-dir <remote> <branch> [<env-id>] <path>` still makes a directory with no checked-out files, holding the pin and a `tmp/loop/`: a `git worktree add --no-checkout` of a checkout of the same repository (on a branch of its own, `launch/<folder>`), else, or with `--clone`, a blobless `--no-checkout` clone. It prints whether Claude Code trusts the folder; `--trust` writes that entry in the user's Claude config, which is the user's call and never done otherwise. A cloud `start` no longer needs it. `start --pr <n>` on a `claude-cloud` agent points the launch dir's HEAD at the PR's branch (fetching it) without checking files out, and leaves a directory with a working tree alone. It fetches the PR's own ref (`refs/pull/<n>/head`, so a fork's branch works), reads the PR from the launch dir's repository, and runs git where the launch dir is: a `start` for a workspace on another host leaves its HEAD to that host's own `start`.
-`claude-cloud-run [--checkout DIR] [--pr N] [--model ID] [--effort E] [--timeout S] -- <command...>` is a lead's own heavy run in one call (engineering-loop's SKILL.md, Where work runs): it runs one shell command in a Claude cloud session on the checkout's HEAD (default: this directory) and exits with the command's own code, printing the report path. One word after `--` is a shell command as written; several are joined as argv. Before any session exists it refuses (exit 125) a checkout with tracked changes, or a HEAD its branch's remote doesn't hold, naming `git push`, since the session clones from the remote. A detached HEAD (a verifier's worktree) runs on the remote branch that contains it: PR N's head branch with `--pr N`, else the single remote branch holding HEAD, read as full ref names under `refs/remotes/<forge remote>/` (`git for-each-ref --contains HEAD`) after refreshing them with a pruning fetch; it is refused only when no branch or more than one holds it. It takes the forge's remote from the branch's upstream (`git rev-parse --abbrev-ref @{u}`), else `forge_remote` in `docs/agents/gatekeeper.md`'s `loop` section, else `origin`, the rule the gatekeeper reads too, and refuses a `--reference` or `--shared` clone (`objects/info/alternates`) before any session exists. It keeps one launch dir per repository and branch, `claude-cloud-run-<repo>-<branch>` beside the worktree it serves (checked against the remote before reuse, adding a repo-id digest suffix when another repository already holds that name): `launch-dir` makes it the first time (the environment resolved as `launch-dir` resolves it), and later runs fetch the branch and point its HEAD there, as `start --pr` does. It writes the brief itself (check out the exact commit, run the command detached, report an `EXIT: <n>` line, the summary line and every failure) and runs `run <the loop config's cloud.worker, else the Cloud worker line's agent, else claude-cloud> ... --workspace <launch dir> --no-keep --permission-mode bypassPermissions`, with its own `--model` and `--effort`, else those the loop config's `agents.helper` names (no model at all is refused before anything moves, since a server with `blocked_models` refuses a session that names none, #3757), taking the exit code from the report's `EXIT:` line. On a host that does not offer `acp:claude-cloud` (its `configured_harnesses` on `GET /v1/hosts`, else on the caller's own session record) it starts the session where the project's cloud sessions run instead: the host and workspace of the newest `claude-cloud` session in its Omnigent project (`GET /v1/sessions?project=<name>`) on another online host whose workspace there holds `.git` and `.claude/settings.local.json`, read from the server, so no host or path is configured. That is `run ... --host <that host> --workspace <its workspace>`: `run --host` without `--top-level` is for a cloud agent only, which starts with no parent (a child takes its parent's runner) under the child preamble, and its report is written here, under the checkout's `tmp/loop/`. With no such session it starts here, as before. When the cloud route fails (the launch refused, setup failing, out of quota, no report, no `EXIT:` line) it exits 125, its own code and never the command's, and prints the reason and the host fallback, `LOOP_HOST_RUN=<reason> <command>`. The engineering pack's hook (`hooks/heavy_run_guard.py`) refuses a heavy run on a host with this call for that exact command, where `RUNNER_SERVER_URL` names an Omnigent server (without one it allows the run with a one-line notice); a child started on a host (any harness but the cloud one, never a top-level lead) gets one preamble line telling it to prefix its heavy runs with `LOOP_HOST_RUN=placed`, since its placement already chose the host.
+`claude-cloud-run [--checkout DIR] [--pr N] [--model ID] [--effort E] [--timeout S] -- <command...>` is a lead's own heavy run in one call (engineering-loop's SKILL.md, Where work runs): it runs one shell command in a Claude cloud session on the checkout's HEAD (default: this directory) and exits with the command's own code, printing the report path. One word after `--` is a shell command as written; several are joined as argv. Before any session exists it refuses (exit 125) a checkout with tracked changes, or a HEAD its branch's remote doesn't hold, naming `git push`, since the session clones from the remote. A detached HEAD (a verifier's worktree) runs on the remote branch that contains it: PR N's head branch with `--pr N`, else the single remote branch holding HEAD, read as full ref names under `refs/remotes/<forge remote>/` (`git for-each-ref --contains HEAD`) after refreshing them with a pruning fetch; it is refused only when no branch or more than one holds it. It takes the forge's remote from the branch's upstream (`git rev-parse --abbrev-ref @{u}`), else `forge_remote` in `.gatekeeper.yml`'s `loop` section, else `origin`, the rule the gatekeeper reads too, and refuses a `--reference` or `--shared` clone (`objects/info/alternates`) before any session exists. It keeps one launch dir per repository and branch, `claude-cloud-run-<repo>-<branch>` beside the worktree it serves (checked against the remote before reuse, adding a repo-id digest suffix when another repository already holds that name): `launch-dir` makes it the first time (the environment resolved as `launch-dir` resolves it), and later runs fetch the branch and point its HEAD there, as `start --pr` does. It writes the brief itself (check out the exact commit, run the command detached, report an `EXIT: <n>` line, the summary line and every failure) and runs `run <the loop config's cloud.worker, else claude-cloud> ... --workspace <launch dir> --no-keep --permission-mode bypassPermissions`, with its own `--model` and `--effort`, else those the loop config's `agents.helper` names (no model at all is refused before anything moves, since a server with `blocked_models` refuses a session that names none, #3757), taking the exit code from the report's `EXIT:` line. On a host that does not offer `acp:claude-cloud` (its `configured_harnesses` on `GET /v1/hosts`, else on the caller's own session record) it starts the session where the project's cloud sessions run instead: the host and workspace of the newest `claude-cloud` session in its Omnigent project (`GET /v1/sessions?project=<name>`) on another online host whose workspace there holds `.git` and `.claude/settings.local.json`, read from the server, so no host or path is configured. That is `run ... --host <that host> --workspace <its workspace>`: `run --host` without `--top-level` is for a cloud agent only, which starts with no parent (a child takes its parent's runner) under the child preamble, and its report is written here, under the checkout's `tmp/loop/`. With no such session it starts here, as before. When the cloud route fails (the launch refused, setup failing, out of quota, no report, no `EXIT:` line) it exits 125, its own code and never the command's, and prints the reason and the host fallback, `LOOP_HOST_RUN=<reason> <command>`. The engineering pack's hook (`hooks/heavy_run_guard.py`) refuses a heavy run on a host with this call for that exact command, where `RUNNER_SERVER_URL` names an Omnigent server (without one it allows the run with a one-line notice); a child started on a host (any harness but the cloud one, never a top-level lead) gets one preamble line telling it to prefix its heavy runs with `LOOP_HOST_RUN=placed`, since its placement already chose the host.
 
-`gate-host [--exclude HOST]...` prints where a gate goes among loop.md's `Placement: hosts:`: `PICK <host> here|far` for the host with a free gate slot (its `gate.<k>.lock` files, a far host's read by the holder pid each names) and the lowest load per core, judged by the same `host_capacity` a `start` uses, else `STAY <why>` (no host readable: the gate stays where it started). A host on `--exclude` (the policy's `loop.gate_exclude_hosts`) is never chosen. `gate-run --host H [--checkout DIR] [--timeout S] -- <command...>` runs one command in that checkout's path on host H as a top-level session and exits with the command's `EXIT:` code (125 when it gave none); `approvals.py local-ci --record --place` calls both (#1139).
+`gate-host [--exclude HOST]...` prints where a gate goes among the loop config's `placement.hosts`: `PICK <host> here|far` for the host with a free gate slot (its `gate.<k>.lock` files, a far host's read by the holder pid each names) and the lowest load per core, judged by the same `host_capacity` a `start` uses, else `STAY <why>` (no host readable: the gate stays where it started). A host on `--exclude` (the policy's `loop.gate_exclude_hosts`) is never chosen. `gate-run --host H [--checkout DIR] [--timeout S] -- <command...>` runs one command in that checkout's path on host H as a top-level session and exits with the command's `EXIT:` code (125 when it gave none); `approvals.py local-ci --record --place` calls both (#1139).
 `wait` (and so `run`) with `--pr <n>` fetches
 the comment on PR n that the turn's last message links (`gh api`) and writes its body to the
 report path, so whatever reads the report reads a file as for any child. The worker pushes
@@ -303,15 +312,14 @@ pushed to `main` or outside `claude/`. A cloud session takes a push grant only f
 refuses a later relayed one, so a lead building several PRs gets its branches only this way.
 It ends with the no-push rule (`CLOUD_NO_PUSH`): reports, logs and verifier output are never committed or pushed, since a commit on the PR's branch moves the head under review and the branch grant is for code and a PR's `claude/ready-demo-<pr>` media branch; the gate record that `approvals.py local-ci --record` pushes itself is the one exception; they travel in the report comment (or the final message with no PR), a file too large for one comment goes in a short follow-up comment or is trimmed with its path named, and a push target or branch question never goes to the owner. It also says where code goes: the `claude/…` branch the session started on (or a `claude/ready-*` branch its grant lets it create), whatever other branch the brief names, reported with its head SHA for the lead to open the PR from or retarget.
 
-**Cloud environments.** Which claude.ai environment a cloud session runs in is the project's
-loop.md line `Cloud worker: <agent>, gate <task>, env <name>`; an environment id belongs to one
-claude.ai account, so loop.md names it and each host resolves the name. No `Cloud worker:` line
-means `claude-cloud` with the policy's gate, `Cloud worker: none` (a reason may follow) means host
-workers, and a line keeps the meaning it had; `env <name>` is optional. The loop config's `cloud.envs.<owner/repo>` or `cloud.env` (Model and effort) is the environment's one source, and the line's `env` counts only where the config names none; `--cloud-env` beats both. A cloud `start` resolves a name on this host's Claude Code login (`GET /v1/environment_providers`) and sends its id as `cloud_environment_id`, writing no pin; a checkout whose config and line name none is refused before any session exists, naming `cloud.env` and `--cloud-env`, never landing in the account's `Default` (#3751), and no `.claude/settings.local.json` pin is read back as the environment. `launch-dir` given no id resolves the same (a worktree launch dir first takes a copy of its checkout's `.agents/loop.local.yml`), else the environment named after the remote's repository (never `Default`), from the branch's committed
-loop.md and the remote's name, and takes back what it made when nothing resolves. A name with no
+**Cloud environments.** Which agent a cloud worker runs as and which claude.ai environment a cloud session runs in is
+the loop config's (Model and effort): `cloud.worker` (unset: `claude-cloud` with the policy's gate, else `cloud.gate`;
+`none`: host workers), and `cloud.envs.<owner/repo>` or `cloud.env`, the environment's one source; an environment id
+belongs to one claude.ai account, so the config names it and each host resolves the name, and `--cloud-env` beats both. A cloud `start` resolves a name on this host's Claude Code login (`GET /v1/environment_providers`) and sends its id as `cloud_environment_id`, writing no pin; a checkout whose config names none is refused before any session exists, naming `cloud.env` and `--cloud-env`, never landing in the account's `Default` (#3751), and no `.claude/settings.local.json` pin is read back as the environment. `launch-dir` given no id resolves the same (a worktree launch dir first takes a copy of its checkout's `.agents/loop.local.yml`), else the environment named after the remote's repository (never `Default`), from the branch's committed
+`.agents/loop.yml` and the remote's name, and takes back what it made when nothing resolves. A name with no
 environment is refused before any session exists, naming `claude-cloud:setup` and `claude-cloud-env`. `claude-cloud-env <checkout>` (alias `cloud-env`) makes
-that environment (the config's `cloud.env`, else the line's `env`, else the repository's name) with the checkout's committed (or `cloud.setup_script`'s)
-`.claude/claude-cloud-setup.sh` (else the older `.claude/cloud-setup.sh`) as its setup script and the committed
+that environment (the config's `cloud.env`, else the repository's name) with the checkout's committed
+`.agents/scripts/cloud-setup.sh` (or the script `cloud.setup_script` names) as its setup script and the committed
 `.claude/claude-cloud-environment.json`'s network and variables, or, when it exists, replaces only those (`native.md` has `claude_cloud.py setup`, the same step with secrets and a proof)
 (`POST /v1/environment_providers/<id>` with the config it read and `config.init_script` changed,
 no `kind`), so its variables, a seeded login among them, stay as they are; it also sets `AGENTS_LOOP_YML`, the setup's `loop_config.py export` in base64, which a pass in the VM writes to its `~/.agents/loop.yml`. It sends no secret,
@@ -570,7 +578,7 @@ shows that head as the report's. A session is a cloud one when its agent's harne
 the record's own `harness` is the transport, `acp`. A host session keeps the file.
 
 **Placement by needs (#3133).** A repo declares only what a step needs: `land.needs`, capability tags such as
-`env:loop-work` or `net:forge-direct` in `docs/agents/gatekeeper.md`, matched against what each environment offers in
+`env:loop-work` or `net:forge-direct` in `.gatekeeper.yml`, matched against what each environment offers in
 the host config (`${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host`: `offers`, `offers.<owner>/<repo>`,
 `host.<name>.offers`, `cloud.<kind>.offers`; the gatekeeper's policy.md lists the namespaces). `start` and `run` of a lead
 (`--role .../lead.md`), of any session given `--needs <tag>...`, and of a session with no `--host` in a repo whose policy
@@ -595,8 +603,8 @@ that host's absolute path, never made here, and `wait --pr <n>` writes the PR co
 the same way, `start --top-level --host <name> --pr <n> --role <verifier.md> --workspace <clone>
 <report>`, where `<clone>` is an absolute path there holding a clone of the repo and the report
 is under its `tmp/loop/`. Its `--pr` names the PR it reviews, not a report channel: it writes its
-report file as any child does. With a `Placement: hosts: <name>, <name>` line (or the old `Verifier hosts:`) in the project's
-`docs/agents/loop.md` (engineering-loop, Where work runs), `start` refuses a host the line does not list, naming the list; without
+report file as any child does. With `placement: {hosts: [<name>, ...]}` in the loop config
+(engineering-loop, Where work runs), `start` refuses a host the list does not name, naming the list; without
 it any host goes. Other sessions holding that clone don't stop it, since it works in a detached
 worktree of its own under the clone's `tmp/loop/` and never switches the clone's branch; every
 other start keeps the in-use refusal. Each `--file <local>` (a proof log, the previous report) is written beside the
@@ -654,7 +662,7 @@ is only in a posted message, or nowhere. The server stamps an API post with the 
 agent that posts an unmarked message into the session on purpose; that needs the server to stamp
 each item's origin.
 
-**Broadcasting.** Only a stop order is posted live: a rule change is added with `broadcast <message-file> --decisions FILE` as a bullet under `## Chief of staff decisions` in that file (the project file loop.md's `Standing decisions:` line names, which leads read each turn) and posted to no session, since each live post is a wake turn re-reading about 150k tokens of context per lead; `--stop` and `--decisions` exclude each other. `python3 scripts/omnigent_agent.py broadcast <message-file> --stop [--registry FILE]
+**Broadcasting.** Only a stop order is posted live: a rule change is added with `broadcast <message-file> --decisions FILE` as a bullet under `## Chief of staff decisions` in that file (the project file `.agents/loop.md`'s `Standing decisions:` line names, which leads read each turn) and posted to no session, since each live post is a wake turn re-reading about 150k tokens of context per lead; `--stop` and `--decisions` exclude each other. `python3 scripts/omnigent_agent.py broadcast <message-file> --stop [--registry FILE]
 [--active-hours N] [--project NAME ...] [--host NAME ...] [--include ID ...] [--exclude ID ...]
 [--dry-run]` relays one message to every followed lead in the registry (default
 `$OMNIGENT_SUPERVISE_REGISTRY`), each `--include` session and, with `--active-hours`, every
@@ -1131,7 +1139,7 @@ one, its open PR included, and the start then goes on. An idle kept `--pr` worke
 reads there, its children's checkouts included, never prompt, in any harness; its writes
 there follow the permission mode (a Codex child under `--permission-mode default` has workspace-write, which allows them). So put each child's
 checkout inside the workspace of the agent that starts it, in a directory the project
-gitignores (where and how is the project's: under the engineering loop, loop.md § Worktree),
+gitignores (where and how is the project's: under the engineering loop, `.agents/loop.md` § Worktree),
 and run the child's command from there. Outside it, Claude Code prompts for a read, or denies it in auto mode (`cd <sibling>; grep ...` or a plain
 `cat <sibling>/f`), which nobody answers, and a Codex child under `--permission-mode default` has a workspace-write sandbox that refuses a write.
 No allow rule stands in for the layout: a project rule `Read(/../**)` or `Read(../**)` never

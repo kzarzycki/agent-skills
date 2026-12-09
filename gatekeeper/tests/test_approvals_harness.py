@@ -66,11 +66,11 @@ def test_the_stubs_are_active_in_a_module_that_imports_none(request: pytest.Fixt
 
 
 def test_a_test_left_at_the_repository_root_reads_the_fixture_projects_policy(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The repo's own docs/agents/ policy changes with the project, so no test reads it: one that picks no checkout
-    gets the fixture project's (#3990)."""
+    """The repo's own .gatekeeper.yml changes with the project, so no test reads it: one that picks no checkout gets
+    the fixture project's, one that picks its own gets that (#3990)."""
     monkeypatch.chdir(approvals_harness.REPOSITORY)
     assert approvals_harness.approvals.toplevel() == approvals_harness.PROJECT
-    monkeypatch.chdir(approvals_harness.PROJECT / "docs")
-    assert approvals_harness.approvals.toplevel() == approvals_harness.PROJECT / "docs"
+    monkeypatch.chdir(tmp_path)
+    assert approvals_harness.approvals.toplevel() == tmp_path

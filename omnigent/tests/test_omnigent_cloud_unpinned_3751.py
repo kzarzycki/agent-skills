@@ -1,5 +1,5 @@
 """omnigent_agent.py: a claude-cloud start from a checkout whose config names no environment (the loop config's
-``cloud.envs.<owner/repo>`` or ``cloud.env``, a Cloud worker line's ``env`` or ``--cloud-env``) refuses before any
+``cloud.envs.<owner/repo>`` or ``cloud.env``, or ``--cloud-env``) refuses before any
 session exists, and no environment lookup falls back to the account's ``Default`` (#3751). The claude CLI's pin in
 SETTINGS is written, never read back as config (#4037)."""
 
@@ -70,7 +70,7 @@ def test_the_cloud_env_flag_still_starts_an_unpinned_checkout(
     assert not (root / SETTINGS).exists()
 
 
-def test_a_cloud_worker_line_naming_an_environment_still_starts(
+def test_a_repo_loop_yml_naming_an_environment_starts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
@@ -79,9 +79,9 @@ def test_a_cloud_worker_line_naming_an_environment_still_starts(
         lambda: [{"environment_id": "env_dev", "name": "widget-dev"}],
     )
     root = direct.checkout(tmp_path)
-    (root / "docs" / "agents").mkdir(parents=True)
-    (root / "docs/agents/loop.md").write_text(
-        "Cloud worker: claude-cloud, gate check, env widget-dev\n"
+    (root / ".agents").mkdir(parents=True)
+    (root / ".agents/loop.yml").write_text(
+        "cloud:\n  worker: claude-cloud\n  gate: check\n  env: widget-dev\n"
     )
     code, og = start_from(root, monkeypatch)
     assert code == 0

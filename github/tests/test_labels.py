@@ -1,4 +1,4 @@
-"""scripts/labels.py: the repo's labels become the loop's set plus the tracker file's, renamed in place, and a label
+"""scripts/labels.py: the repo's labels become the loop's set plus .gatekeeper.yml's tracker's, renamed in place, and a label
 in use is never deleted."""
 
 from __future__ import annotations
@@ -21,27 +21,22 @@ assert SPEC and SPEC.loader
 labels = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(labels)
 
-TRACKER = """Tracker: GitHub (engineering-loop's github.md)
+TRACKER = """tracker:
+  components:
+    api: the HTTP service.
+    area:web: the browser UI.
 
-## Settings
+  labels:
+    triaged-by-bot: classifies only.
 
-```yaml
-components:
-  api: the HTTP service.
-  area:web: the browser UI.
-
-labels:
-  triaged-by-bot: classifies only.
-
-renames:
-  frontend: area:web
-```
+  renames:
+    frontend: area:web
 """
 
 
 def tracked(settings: str) -> str:
-    """An issue-tracker.md whose settings block holds `settings`."""
-    return f"## Settings\n\n```yaml\n{settings}```\n"
+    """A .gatekeeper.yml whose `tracker:` section holds `settings`."""
+    return "tracker:\n" + "".join(f"  {line}\n" for line in settings.splitlines())
 
 
 class Repo:
@@ -86,9 +81,7 @@ class Repo:
 @pytest.fixture
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Repo:
     """GitHub's default labels, one in use, a Dependabot label, the old categories and a component's bare name."""
-    agents = tmp_path / "docs" / "agents"
-    agents.mkdir(parents=True)
-    (agents / "issue-tracker.md").write_text(TRACKER)
+    (tmp_path / ".gatekeeper.yml").write_text(TRACKER)
     monkeypatch.setattr(labels, "toplevel", lambda: tmp_path)
     found = Repo(
         {
@@ -151,7 +144,7 @@ def test_a_dry_run_writes_nothing(repo: Repo, capsys: pytest.CaptureFixture[str]
 def test_without_the_tracker_file_it_refuses(
     repo: Repo, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    (tmp_path / "docs" / "agents" / "issue-tracker.md").unlink()
+    (tmp_path / ".gatekeeper.yml").unlink()
     assert labels.main([]) == 1
     assert repo.writes == []
     assert "nothing says which labels are the repo's" in capsys.readouterr().out
@@ -178,8 +171,8 @@ def test_a_label_whose_name_has_a_comma_is_kept_never_deleted_or_folded(
     repo: Repo, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # GitHub reads `labels=blocked, upstream` as two labels an issue must both carry, so no count can be trusted
-    (tmp_path / "docs" / "agents" / "issue-tracker.md").write_text(
-        TRACKER.replace("frontend: area:web\n", "frontend: area:web\n  p1, customer: area:web\n")
+    (tmp_path / ".gatekeeper.yml").write_text(
+        TRACKER.replace("frontend: area:web\n", "frontend: area:web\n    p1, customer: area:web\n")
     )
     repo.labels |= {"blocked, upstream": ("ededed", ""), "p1, customer": ("ededed", "")}
     assert labels.main([]) == 0
@@ -198,8 +191,8 @@ def test_a_label_whose_name_has_a_comma_is_kept_never_deleted_or_folded(
 def test_dependabots_label_is_never_renamed_even_when_a_component_shares_its_name(
     repo: Repo, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    (tmp_path / "docs" / "agents" / "issue-tracker.md").write_text(
-        TRACKER.replace("\nlabels:\n", "  python: the Python package.\n\nlabels:\n")
+    (tmp_path / ".gatekeeper.yml").write_text(
+        TRACKER.replace("\n  labels:\n", "    python: the Python package.\n\n  labels:\n")
     )
     assert labels.main([]) == 0
     out = capsys.readouterr().out.splitlines()

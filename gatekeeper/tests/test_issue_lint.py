@@ -474,7 +474,7 @@ def test_the_module_imports_no_tracker() -> None:
 def test_lbl_001_refuses_a_kind_the_tracker_does_not_know() -> None:
     found = run(spec(), labels=("kind:unknown", "area:web", "size:S"), tracker_labels=KNOWN)
     assert [v.message for v in found.violations if v.rule == "LBL-001"] == [
-        "issue-tracker.md knows no label kind:unknown"
+        ".gatekeeper.yml's `tracker:` knows no label kind:unknown"
     ]
 
 

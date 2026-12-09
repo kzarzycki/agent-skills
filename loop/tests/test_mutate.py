@@ -468,10 +468,7 @@ def slot_env(tmp_path: Path) -> dict[str, str]:
 
 def policy(repo: Path, short_seconds: int) -> None:
     """Commit a policy setting `short_seconds`; 0 turns the short lane off, so every run takes the heavy slot."""
-    (repo / "docs" / "agents").mkdir(exist_ok=True)
-    (repo / "docs" / "agents" / "gatekeeper.md").write_text(
-        f"# Gatekeeper\n\n## Policy\n\n```yaml\nloop:\n  short_seconds: {short_seconds}\n```\n"
-    )
+    (repo / ".gatekeeper.yml").write_text(f"loop:\n  short_seconds: {short_seconds}\n")
     git(repo, "add", ".")
     git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "policy")
 
@@ -810,10 +807,7 @@ def test_a_head_run_that_leaves_a_change_is_refused_before_any_patch(repo: Path)
 
 
 def test_a_short_seconds_off_the_policy_schema_is_refused(repo: Path) -> None:
-    (repo / "docs" / "agents").mkdir()
-    (repo / "docs" / "agents" / "gatekeeper.md").write_text(
-        "# Gatekeeper\n\n## Policy\n\n```yaml\nloop:\n  short_seconds: fast\n```\n"
-    )
+    (repo / ".gatekeeper.yml").write_text("loop:\n  short_seconds: fast\n")
     git(repo, "add", ".")
     git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "policy")
     killed = patch(repo, "add.patch", "a + b", "a - b")

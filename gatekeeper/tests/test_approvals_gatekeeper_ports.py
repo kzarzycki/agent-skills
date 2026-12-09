@@ -28,7 +28,7 @@ from approvals_harness import (
     status,
     verdict_on,
 )
-from test_approvals import REPORT
+from test_approvals import REPORT, put_policy, put_tracker
 
 # every name through which the policy calls a port, as gatekeeper.py defines it, before the autouse fixtures above
 # stub the GitHub ones: the fake adapter's test puts each back, so its calls reach the ports
@@ -127,12 +127,12 @@ class Memory:
 
 @pytest.fixture
 def memory(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Memory:
-    """A checkout whose gatekeeper.md names the memory adapter for every port, with the gatekeeper's port calls as it
+    """A checkout whose .gatekeeper.yml names the memory adapter for every port, with the gatekeeper's port calls as it
     defines them (FACADES), and no gh on PATH: only git, which the policy runs itself."""
-    agents = tmp_path / "docs" / "agents"
-    agents.mkdir(parents=True)
-    (agents / "issue-tracker.md").write_text(TRACKER)
-    (agents / "gatekeeper.md").write_text(ADAPTED)
+    agents = tmp_path
+    agents.mkdir(parents=True, exist_ok=True)
+    put_tracker(agents, TRACKER)
+    put_policy(agents, ADAPTED)
     for name, facade in FACADES.items():
         monkeypatch.setattr(approvals, name, facade)
     bin_dir = tmp_path / "bin"
@@ -174,7 +174,7 @@ def test_a_port_the_policy_names_no_adapter_for_is_refused_naming_it() -> None:
     with pytest.raises(approvals.Refused) as refused:
         approvals.settings(approvals.Policy(gatekeeper_md("adapters:\n  forge: gitlab\n")))
     assert str(refused.value) == (
-        "gatekeeper.md's `adapters.forge` names 'gitlab', which no adapter implements: github"
+        ".gatekeeper.yml's `adapters.forge` names 'gitlab', which no adapter implements: github"
     )
     # a port no pack knows is a warning (#2475): a newer pack's, merged to main
     assert approvals.settings(approvals.Policy(gatekeeper_md("adapters:\n  board: github\n"))) == {

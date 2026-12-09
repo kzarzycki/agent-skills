@@ -330,7 +330,7 @@ def lint(
     exempt: str | None = None,
 ) -> Result:
     """Lint an item: its title, body, labels and comment bodies (oldest first). `tracker_labels` is gatekeeper.py's
-    label_names(tracker), None without an issue-tracker.md; `policy` holds the issue_lint settings (exempt_kinds,
+    label_names(tracker), None without a `tracker:` section in .gatekeeper.yml; `policy` holds the issue_lint settings (exempt_kinds,
     exempt_labels, require_after_merge, require_before_merge_checks, public_repo_hygiene) and require_signoff. `exempt`,
     a caller's reason (lint-issue's `since:<date>`), returns the parsed item with no rule run."""
     if stage not in STAGES:
@@ -454,7 +454,9 @@ def labels_rule(result: Result, known: Mapping[str, set[str]] | None, strict: bo
         unknown := [name for name in kinds if name not in known.get("category", set())]
         + [name for name in areas if name not in known.get("component", set())]
     ):
-        result.add("LBL-001", f"issue-tracker.md knows no label {', '.join(unknown)}", severity)
+        result.add(
+            "LBL-001", f".gatekeeper.yml's `tracker:` knows no label {', '.join(unknown)}", severity
+        )
 
 
 def flag_empty_sections(result: Result, names: Iterable[str]) -> None:

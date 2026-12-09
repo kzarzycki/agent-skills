@@ -62,7 +62,7 @@ jobs:
 
   qualify:
     runs-on: ubuntu-latest
-    # The scheduled full run's limit is gatekeeper.md's `timeouts.run` (60m), never a longer number here: `.mergify.yml`'s checks_timeout
+    # The scheduled full run's limit is .gatekeeper.yml's `timeouts.run` (60m), never a longer number here: `.mergify.yml`'s checks_timeout
     # derives from it too. The full suite outgrew it run by run (51m in 4578 tests on 11-23, over 60m by 11-26) because the
     # coverage run is serial (-n 0, #1610), so it runs as TEST_SHARDS serial pytest processes at once instead (tools/shard_plugin.py, #2804).
     timeout-minutes: 60 # timeouts.run
@@ -196,7 +196,7 @@ jobs:
         run: mise run check
       # The nightly's per-test durations (#2445): the file `shards --durations` reads, kept beside the test map. Nothing in
       # this repo's CI reads it yet: `affected-tests`' estimate reads it from GATE_DURATIONS where that verb runs, and this
-      # repo's selector (`Affected tests:`) lists no tests to estimate, so the fail-fast stays off here (#2445's open question).
+      # repo's selector (`checks.affected`) lists no tests to estimate, so the fail-fast stays off here (#2445's open question).
       # A red suite still leaves a map (#1400): the run above went red on a failed test, which the steps below run past
       # (`!cancelled()`), and the job stays red. The map is pruned to the tests that passed, then checked: one that measures no
       # source file or names fewer tests than ran fails this step, so no empty map is saved and the selector's "map is empty" is never
@@ -243,11 +243,11 @@ jobs:
           git diff --check "$BASE_SHA"...HEAD
 
   # The scheduled run's acceptance checks (#1386): every `acceptance/<issue>/` folder, the specs' own proof that nothing
-  # else reruns once a spec has landed (references/check-rules.md, Nightly). Its own job: loop.md's 90-minute nightly budget does not fit
+  # else reruns once a spec has landed (references/check-rules.md, Nightly). Its own job: the 90-minute nightly acceptance budget does not fit
   # `qualify`'s 60, and the two run at once. Skipped, as `qualify`, on a tree the last green nightly ran (R7).
   acceptance:
     runs-on: ubuntu-latest
-    timeout-minutes: 90 # loop.md's `Acceptance budget:` nightly minutes
+    timeout-minutes: 90 # the acceptance runner's default nightly budget, in minutes
     if: github.event_name == 'schedule'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

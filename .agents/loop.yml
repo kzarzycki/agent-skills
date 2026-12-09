@@ -1,0 +1,18 @@
+# The loop's operational config for this repo (omnigent-agents' loop_config.py; `loop_config.py show` prints what it
+# resolves). The repo's gatekeeping policy is .gatekeeper.yml; this machine's or this checkout's own values go in the
+# gitignored .agents/loop.local.yml.
+backend: omnigent
+
+agents:
+  lead:
+    # a lead re-reads its whole context every turn, so a smaller window costs less per turn; its notes file carries the
+    # run's state across a compaction. Raise or remove it if leads lose track.
+    autocompact: 200k
+
+cloud:
+  # workers run in a claude.ai cloud environment, so their compute leaves the owner's machines (.agents/loop.md)
+  worker: claude-cloud
+  gate: test
+  env: agent-skills-dev
+  verifier: worker session, else codex thread
+  setup_script: .agents/scripts/cloud-setup.sh

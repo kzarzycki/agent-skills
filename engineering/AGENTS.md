@@ -45,7 +45,8 @@ A tuned skill carries only what a strong current model would not do unprompted.
   A skill that does prescribe a subagent's brief hands it the skill's path and
   the sections to follow, since a paraphrase drops the formats and gates.
 - Stay harness-neutral (no tool names of one agent) and tracker-neutral
-  (`docs/agents/issue-tracker.md` names the tracker's realization file).
+  (`.gatekeeper.yml`'s `adapters.tracker` names the tracker, `github` by default, whose realization file is
+  that tracker skill's, `github-tracker`'s github.md for GitHub).
 - Give every "never" or "must" its reason in the same sentence.
 
 ## Upstream intake

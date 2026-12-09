@@ -105,23 +105,24 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: dict[str, st
 def test_the_real_policy_read_gives_a_gate_run_the_policys_timeouts_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    policy_text = "# Gatekeeper\n\n## Policy\n\n```yaml\ntimeouts:\n  run: 2h\n```\n"
-    log = project(tmp_path, monkeypatch, {"docs/agents/gatekeeper.md": policy_text})
+    policy_text = "timeouts:\n  run: 2h\n"
+    log = project(tmp_path, monkeypatch, {".gatekeeper.yml": policy_text})
     assert omnigent_agent.gate_stall(log, None) == 7200.0
 
 
 def test_a_policy_with_no_timeouts_gives_the_default_run_limit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    policy_text = "# Gatekeeper\n\n## Policy\n\n```yaml\nspec:\n  auto: true\n```\n"
-    log = project(tmp_path, monkeypatch, {"docs/agents/gatekeeper.md": policy_text})
+    policy_text = "spec:\n  auto: true\n"
+    log = project(tmp_path, monkeypatch, {".gatekeeper.yml": policy_text})
     assert omnigent_agent.gate_stall(log, None) == 3600.0
 
 
-def test_a_loop_md_with_no_settings_block_keeps_the_default_stall(
+def test_a_gatekeeper_yml_that_is_no_yaml_keeps_the_default_stall(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    log = project(tmp_path, monkeypatch, {"docs/agents/loop.md": "# Loop\n\nGate: make\n"})
+    markdown = "# Gatekeeper\n\n## Policy\n\n```yaml\ntimeouts:\n  run: 2h\n```\n"
+    log = project(tmp_path, monkeypatch, {".gatekeeper.yml": markdown})
     assert omnigent_agent.gate_stall(log, None) is None
 
 
@@ -209,8 +210,8 @@ def test_a_gate_step_silent_past_300s_is_not_killed_with_the_real_policy(
 ) -> None:
     """The 300 s default is shrunk to 1 s: a gate log silent for 5 s outlives it under timeouts.run 2h."""
     monkeypatch.setattr(omnigent_agent, "WAIT_FOR_STALL", 1.0)
-    policy_text = "# Gatekeeper\n\n## Policy\n\n```yaml\ntimeouts:\n  run: 2h\n```\n"
-    project(tmp_path, monkeypatch, {"docs/agents/gatekeeper.md": policy_text})
+    policy_text = "timeouts:\n  run: 2h\n"
+    project(tmp_path, monkeypatch, {".gatekeeper.yml": policy_text})
     log, pidfile, pid = detach(tmp_path, "echo lock /x; echo locked; echo quiet; sleep 60")
     wait_for_text(log, "quiet")
     age(log, 5)
@@ -229,8 +230,8 @@ def test_a_real_uncontended_job_start_lock_run_keeps_the_gate_timeout(
     """job.py start --lock with the lock free used to write no `lock` line, so wait-for fell back to the stall
     default and killed the quiet gate's guardian (#3208). The default is shrunk to 1 s; timeouts.run is 2h."""
     monkeypatch.setattr(omnigent_agent, "WAIT_FOR_STALL", 1.0)
-    policy_text = "# Gatekeeper\n\n## Policy\n\n```yaml\ntimeouts:\n  run: 2h\n```\n"
-    project(tmp_path, monkeypatch, {"docs/agents/gatekeeper.md": policy_text})
+    policy_text = "timeouts:\n  run: 2h\n"
+    project(tmp_path, monkeypatch, {".gatekeeper.yml": policy_text})
     log, pidfile = tmp_path / "job.log", tmp_path / "gate.pid"  # a fresh log, not project()'s
     record = tmp_path / "rec.json"
     started = subprocess.run(
