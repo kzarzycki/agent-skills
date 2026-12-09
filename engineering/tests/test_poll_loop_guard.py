@@ -35,9 +35,9 @@ ALLOWED = [
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     (tmp_path / ".git").mkdir()
-    loop = tmp_path / "docs" / "agents" / "loop.md"
-    loop.parent.mkdir(parents=True)
-    loop.write_text("# Loop\n\nCloud worker: claude-cloud, gate test\n")
+    (tmp_path / ".gatekeeper.yml").write_text("checks:\n  gate: mise run check\n")
+    (tmp_path / ".agents").mkdir()
+    (tmp_path / ".agents" / "loop.yml").write_text("cloud:\n  worker: claude-cloud\n  gate: test\n")
     return tmp_path
 
 

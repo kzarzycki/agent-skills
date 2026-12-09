@@ -88,11 +88,7 @@ class StaleHead:
         ):  # trunk starts from main, so main's tip is in trunk's history
             if branch == "trunk":
                 self.git(seed, "switch", "-qc", "trunk")
-            policy = seed / "docs" / "agents" / "gatekeeper.md"
-            policy.parent.mkdir(parents=True, exist_ok=True)
-            policy.write_text(
-                f"# Gatekeeper\n\n## Policy\n\n```yaml\nloop:\n  gate: echo {branch}\n```\n"
-            )
+            (seed / ".gatekeeper.yml").write_text(f"checks:\n  gate: echo {branch}\n")
             self.git(seed, "add", "-A")
             self.git(seed, "commit", "-qm", f"{branch}'s gate")
             self.git(seed, "push", "-q", str(self.origin), branch)

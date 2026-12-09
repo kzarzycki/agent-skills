@@ -151,7 +151,7 @@ def pick(envs: list[dict], env: str, repo: str) -> dict:
     account's ``Default`` is never a fallback, since it holds none of the project's tools (#3751)."""
     make = (
         "create it with `claude_cloud.py setup` (a project's `mise run claude-cloud:setup`), or"
-        " `omnigent_agent.py claude-cloud-env <checkout>` (from the checkout's .claude/claude-cloud-setup.sh)"
+        " `omnigent_agent.py claude-cloud-env <checkout>` (from the checkout's .agents/scripts/cloud-setup.sh)"
     )
     if env:
         if hit := named(envs, env):
@@ -221,9 +221,10 @@ def update(
     )
 
 
-# the committed files a project describes its cloud environment in; the older name of the script is still read
+# the committed files a project describes its cloud environment in: the setup script (the loop config's
+# `cloud.setup_script` names another) and the environment's definition
 DEFINITION = ".claude/claude-cloud-environment.json"
-SETUP_SCRIPTS = (".claude/claude-cloud-setup.sh", ".claude/cloud-setup.sh")
+SETUP_SCRIPT = ".agents/scripts/cloud-setup.sh"
 ACCESS = (
     "default",
     "none",
@@ -255,12 +256,10 @@ def committed(root: str | Path, path: str, ref: str = "HEAD") -> str | None:
 
 
 def committed_script(root: str | Path, wanted: str = "") -> tuple[str, str] | None:
-    """The path and text of the setup script ``root``'s HEAD holds: ``wanted`` when given, else the first of
-    ``SETUP_SCRIPTS`` that is committed."""
-    for path in (wanted,) if wanted else SETUP_SCRIPTS:
-        if (text := committed(root, path)) is not None:
-            return path, text
-    return None
+    """The path and text of the setup script ``root``'s HEAD holds: ``wanted`` when given, else ``SETUP_SCRIPT``."""
+    path = wanted or SETUP_SCRIPT
+    text = committed(root, path)
+    return None if text is None else (path, text)
 
 
 def definition_of(text: str) -> dict:

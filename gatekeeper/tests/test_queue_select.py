@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from test_approvals import loop_md
 
 APPROVALS = (
     Path(__file__).resolve().parents[1] / "skills" / "gatekeeper" / "scripts" / "approvals.py"
@@ -26,12 +27,12 @@ MISE = """#!/bin/sh
 echo "mise $* base=${GATE_BASE:-unset}" >> "$(dirname "$0")/ran.log"
 """
 
-AFFECTED = "# Loop\n\nAffected tests: mise run test:affected\n"
+AFFECTED = "checks:\n  affected: mise run test:affected\n"
 
 
 @pytest.fixture
 def batch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """A project on main whose loop.md is set by `loop(text)`, and `batch(*prs)`: each PR (its number and the file it
+    """A project on main whose .gatekeeper.yml is set by `loop(text, policy)`, and `batch(*prs)`: each PR (its number and the file it
     adds) branches off main and merges onto a batch branch the way a queue builds one (`Merge of PR <n>`), leaving
     HEAD on the batch; with `squash=True`, as a squash queue does (`pr <n> (#<n>)`, its head on origin's
     `refs/pull/<n>/head` as GitHub keeps it), after the PRs in `recorded` record and `main_change` (a file and its
@@ -42,7 +43,6 @@ def batch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     git(repo, "config", "user.email", "loop@example.com")
     git(repo, "config", "user.name", "loop")
     git(repo, "checkout", "-q", "-b", "main")
-    (repo / "docs" / "agents").mkdir(parents=True)
     for var in ("GATE_BASE", "FULL_GATE", "GATE_SLOTS"):
         monkeypatch.delenv(var, raising=False)
     tools = tmp_path / "tools"
@@ -63,10 +63,7 @@ def batch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         git(repo, "commit", "-qm", message)
 
     def loop(text: str, policy: str = 'loop:\n  gate: "true"\n') -> str:
-        (repo / "docs" / "agents" / "gatekeeper.md").write_text(
-            f"# Gatekeeper\n\n## Policy\n\n```yaml\n{policy}```\n"
-        )
-        commit("docs/agents/loop.md", text, "loop")
+        commit(".gatekeeper.yml", loop_md(text + policy), "loop")
         git(repo, "push", "-q", "-u", "origin", "main")
         return git(repo, "rev-parse", "HEAD")
 
@@ -169,7 +166,7 @@ def test_a_pr_with_no_record_runs_its_own_affected_tests_from_its_branch_point(b
 def test_a_project_with_no_affected_tests_line_still_gets_a_floor_for_a_pr_with_no_record(
     batch,
 ) -> None:
-    point = batch["loop"]("# Loop\n")
+    point = batch["loop"]("")
     batch["build"](1)
     done = batch["run"]("queue-select", "main")
     assert done.returncode == 0, done.stdout + done.stderr

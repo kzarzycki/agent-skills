@@ -6,7 +6,7 @@ A hold or stop sent to a lead mid-turn is read only after the turn in flight end
 loses the race: the lead still pushes or opens a PR. A hold is the ``loop:hold`` label on the PR or issue, which
 gatekeeper's ``hold <n>`` sets (the manager's stop or hold command), and this hook is the check in code. It reads the
 tool call's JSON on stdin and refuses (exit 2, the reason on stderr, as Claude Code's PreToolUse contract takes it),
-inside a loop repo (one with ``docs/agents/loop.md``):
+inside a gated repo (one with ``.gatekeeper.yml`` at its root):
 
 - a ``git push`` (not a deletion) of a branch whose open PR carries ``loop:hold``, or whose PR body closes an issue
   that carries it;
@@ -27,7 +27,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from heavy_run_guard import LOOP_FILE, SHELL_DEPTH, repo_root, segments, shell_string, strip_leading
+from heavy_run_guard import SHELL_DEPTH, gated_repo, segments, shell_string, strip_leading
 from push_merge_guard import base_ref, clear_git_env, pushed_refs
 
 HOLD = "loop:hold"
@@ -119,8 +119,7 @@ def pre_push(remote_url: str, lines: list[str]) -> str:
     if not match:
         return ""
     cwd = Path.cwd()
-    root = repo_root(cwd)
-    if root is None or not (root / LOOP_FILE).is_file():
+    if gated_repo(cwd) is None:
         return ""
     for row in lines:
         parts = row.split()
@@ -133,8 +132,7 @@ def pre_push(remote_url: str, lines: list[str]) -> str:
 def git_pre_push(text: str, cwd: Path) -> str:
     """The refusal line for git's ``pre-push`` hook (``--git-pre-push``) when a pushed branch is held, by the same
     ``branch_held`` check as the PreToolUse mode; the repo is the checkout's ``origin``. "" when allowed."""
-    root = repo_root(cwd)
-    if root is None or not (root / LOOP_FILE).is_file():
+    if gated_repo(cwd) is None:
         return ""
     repo = repo_of(cwd)
     if not repo:
@@ -214,8 +212,7 @@ def judge(command: str, cwd: Path, depth: int = 0) -> str:
             continue
         push, where = pushing(rest)
         run_in = (where if where and where.is_absolute() else here / where) if where else here
-        root = repo_root(run_in)
-        if root is None or not (root / LOOP_FILE).is_file():
+        if gated_repo(run_in) is None:
             continue
         if push:
             repo, branch = repo_of(run_in), push_branch(rest, run_in)

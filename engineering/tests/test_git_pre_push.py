@@ -55,13 +55,14 @@ def commit(repo, name, text):
 
 def make_repo(root: Path, conflict: bool = False) -> Path:
     repo = root / "repo"
-    (repo / "docs" / "agents").mkdir(parents=True)
-    (repo / "docs" / "agents" / "loop.md").write_text("Cloud worker: claude\n")
+    repo.mkdir(parents=True)
+    # a gated repo: the gatekeeper's policy at its root is what the guards activate on
+    (repo / ".gatekeeper.yml").write_text("checks:\n  gate: mise run check\n")
     subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
     git(repo, "remote", "add", "origin", "git@github.com:acme/widgets.git")
     commit(repo, "shared.txt", "base\n")
-    git(repo, "add", "docs")
-    git(repo, "commit", "-q", "-m", "loop")
+    git(repo, "add", ".gatekeeper.yml")
+    git(repo, "commit", "-q", "-m", "gate")
     git(repo, "branch", "pr")
     commit(repo, "shared.txt" if conflict else "theirs.txt", "main\n")
     git(repo, "update-ref", "refs/remotes/origin/main", "main")
@@ -142,11 +143,29 @@ def test_the_bypass_allows_a_clean_merge(where):
     assert run_hook(MERGE, where, row(where), env={"LOOP_MERGE_MAIN": "land-conflict"})[0] == 0
 
 
-def test_a_repo_without_the_loop_file_is_skipped(where):
+def test_hook_and_check_a_repo_without_gatekeeper_yml_is_skipped(where):
     merge_main(where)
     assert run_hook(MERGE, where, row(where))[0] == 1
-    (where / "docs" / "agents" / "loop.md").unlink()
+    (where / ".gatekeeper.yml").unlink()
     assert run_hook(MERGE, where, row(where))[0] == 0
+
+
+def test_hook_and_check_gatekeeper_yml_alone_gates_whatever_the_loop_config_says(where):
+    """No docs/agents/ at all, and the loop config keeps workers on hosts: the policy file alone makes the repo gated,
+    so the merge guard still refuses a clean base merge."""
+    assert not (where / "docs").exists()
+    (where / ".agents").mkdir(exist_ok=True)
+    (where / ".agents" / "loop.yml").write_text("cloud:\n  worker: none\n")
+    merge_main(where)
+    code, err = run_hook(MERGE, where, row(where))
+    assert code == 1 and "refused" in err
+
+
+def test_hook_and_check_the_hold_guard_skips_a_repo_without_gatekeeper_yml(held):
+    held.set_state({"7": ["loop:hold"]})
+    assert held()[0] == 1
+    (held.where / ".gatekeeper.yml").unlink()
+    assert held()[0] == 0
 
 
 def test_the_pre_tool_use_json_mode_is_unchanged(where):

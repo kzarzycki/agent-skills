@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-SETUP = (ROOT / ".claude" / "cloud-setup.sh").read_text()
+SETUP = (ROOT / ".agents" / "scripts" / "cloud-setup.sh").read_text()
 LIB_PATH = ROOT / "loop" / "skills" / "engineering-loop" / "scripts" / "cloud-setup-lib.sh"
 LIB = (
     LIB_PATH.read_text() if LIB_PATH.exists() else ""

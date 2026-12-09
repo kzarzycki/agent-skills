@@ -363,12 +363,9 @@ def claude_headers() -> dict:
         raise Refused(str(e)) from None
 
 
-CLOUD_WORKER_ENV = re.compile(r"^Cloud worker:.*?\benv[ \t]+([^\s,;]+)", re.MULTILINE)
-
-
 def configured_environment() -> str:
     """The id of the cloud environment the loop config names for this checkout's repository (`cloud.envs.<owner/repo>`,
-    else `cloud.env`; until loop.md's lines are retired, its `Cloud worker:` line's `env`), resolved on this host's
+    else `cloud.env`), resolved on this host's
     Claude login. None named is refused: `.claude/settings.local.json` is only the claude CLI's pin, never read back."""
     config_module = loop_config()
     root = run("git", "rev-parse", "--show-toplevel").stdout.strip()
@@ -379,8 +376,6 @@ def configured_environment() -> str:
     url = run("git", "remote", "get-url", "origin", check=False).stdout.strip()
     found = re.search(r"[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", url)
     name, _ = config_module.cloud_env(config, found[1] if found else "")
-    if not name and (loop := Path(root) / LOOP_MD).is_file():
-        name = (m := CLOUD_WORKER_ENV.search(loop.read_text())) and m[1] or ""
     if not name:
         raise Refused(
             "no cloud environment: pass --env, or set cloud.env (or cloud.envs.<owner/repo>) in ~/.agents/loop.yml"
@@ -526,10 +521,10 @@ def store(env: str, auth: dict, headers: dict, snapshot: str = "") -> None:
     )
 
 
-SETUP_SCRIPTS = (".claude/claude-cloud-setup.sh", ".claude/cloud-setup.sh")
-# loop.md's one line naming a setup script kept elsewhere; gatekeeper.py reads the same line
-CLOUD_SETUP = re.compile(r"^Cloud setup script:[ \t]*(.+?)[ \t]*$", re.MULTILINE)
-LOOP_MD = "docs/agents/loop.md"
+# the cloud environment's setup script, where the repo's .agents/loop.yml names none in `cloud.setup_script`;
+# gatekeeper.py's active_setup_script makes the same choice
+SETUP_SCRIPT = ".agents/scripts/cloud-setup.sh"
+LOOP_YML = ".agents/loop.yml"
 
 
 def base_ref(base: str | None = None) -> str | None:
@@ -548,9 +543,9 @@ def base_ref(base: str | None = None) -> str | None:
 
 
 def setup_script(script: str | None, base: str | None = None) -> tuple[str, str]:
-    """The setup script's path and its text on the base branch: --script, else loop.md's `Cloud setup script:` line
-    on the base, else the first of SETUP_SCRIPTS the base has. Only a checkout with no base branch at all reads the
-    working file; a script the base lacks is refused, never read from the working tree."""
+    """The setup script's path and its text on the base branch: --script, else the base's .agents/loop.yml
+    `cloud.setup_script`, else SETUP_SCRIPT. Only a checkout with no base branch at all reads the working file; a
+    script the base lacks is refused, never read from the working tree."""
     ref = base_ref(base)
 
     def blob(path: str) -> str | None:
@@ -560,13 +555,20 @@ def setup_script(script: str | None, base: str | None = None) -> tuple[str, str]
         shown = run("git", "show", f"{ref}:{path}", check=False)
         return shown.stdout if shown.returncode == 0 else None
 
-    if script is None and (loop := blob(LOOP_MD)) and (found := CLOUD_SETUP.search(loop)):
-        script = found[1].strip("`")
-    for path in [script] if script else SETUP_SCRIPTS:
-        if (text := blob(path)) is not None:
-            return path, text
+    if script is None and (loop := blob(LOOP_YML)) is not None:
+        config_module = loop_config()
+        try:
+            data = config_module.parse(loop, LOOP_YML)
+        except config_module.ConfigError as e:
+            raise Refused(str(e)) from None
+        cloud = data.get("cloud") if isinstance(data, dict) else None
+        named = cloud.get("setup_script") if isinstance(cloud, dict) else None
+        script = named.strip() if isinstance(named, str) and named.strip() else None
+    path = script or SETUP_SCRIPT
+    if (text := blob(path)) is not None:
+        return path, text
     where = f"base branch {ref}" if ref else "this checkout"
-    raise Refused(f"no setup script: {script or ' or '.join(SETUP_SCRIPTS)} is not on the {where}")
+    raise Refused(f"no setup script: {path} is not on the {where}")
 
 
 def same_script(a: str, b: str) -> bool:
@@ -579,8 +581,8 @@ def env_sync(env: str | None, script: str | None, apply: bool, base: str | None 
     (or an apply that did not read back), the Refused of a missing environment, login or script is exit 2.
 
     The base is `base`, else origin's HEAD, origin/main or main (the working file only in a checkout with none of
-    them). The script is `script`, else loop.md's `Cloud setup script:` line on the base, else the first of
-    SETUP_SCRIPTS the base has; one the base lacks is refused. `apply` posts the base's file as `init_script` with
+    them). The script is `script`, else the base's .agents/loop.yml `cloud.setup_script`, else SETUP_SCRIPT; one the
+    base lacks is refused. `apply` posts the base's file as `init_script` with
     every other config key as it was (as `store` does), reads it back and confirms. `land` runs this after a
     landing whose diff touches the script and never fails the landing on it. Only trailing newlines are ignored."""
     path, wanted = setup_script(script, base)
@@ -2126,7 +2128,8 @@ def command(argv: list[str] | None) -> int:
         "--env", help="environment id; default: the one the loop config's cloud.env names"
     )
     y.add_argument(
-        "--script", help=f"the setup script's path; default: {' or '.join(SETUP_SCRIPTS)}"
+        "--script",
+        help=f"the setup script's path; default: the loop config's cloud.setup_script, else {SETUP_SCRIPT}",
     )
     y.add_argument(
         "--base",

@@ -39,9 +39,11 @@ def og(monkeypatch: pytest.MonkeyPatch) -> FakeOmnigent:
 
 @pytest.fixture
 def project(tmp_path: Path) -> tuple[Path, Path]:
-    """A checkout whose loop.md names `env widget`, and a launch dir of its own (a clone of it, so no main
+    """A checkout whose loop.yml names `cloud.env: widget`, and a launch dir of its own (a clone of it, so no main
     checkout's pin shadows it) pinned to `widget-code-mode`."""
-    work = repo(tmp_path, "Cloud worker: claude-cloud, gate test, env widget", name="work")
+    work = repo(
+        tmp_path, "cloud:\n  worker: claude-cloud\n  gate: test\n  env: widget\n", name="work"
+    )
     remote = tmp_path / "remote.git"
     git("clone", "-q", "--bare", str(work), str(remote), cwd=tmp_path)
     launch = tmp_path / "launch-code-mode"
@@ -63,7 +65,7 @@ def test_a_cloud_env_start_sends_that_environment_and_the_next_plain_start_the_p
     assert start(launch, "code-mode", "--cloud-env", "widget-code-mode") == 0
     assert len(og.sessions) == 1 and og.workspaces[-1] == str(launch.resolve())
     assert (og.clouds[-1] or {})["cloud_environment_id"] == "env_xcm"
-    # a plain start follows loop.md's env, from the project's checkout or the launch dir, and writes no pin
+    # a plain start follows the repo's cloud.env, from the project's checkout or the launch dir, and writes no pin
     assert start(work, "plain") == 0
     assert (og.clouds[-1] or {})["cloud_environment_id"] == "env_x" and pin(work) == ""
     assert start(launch, "plain-launch") == 0

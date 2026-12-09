@@ -24,7 +24,7 @@ H = "a" * 40
 GATE = (0, "recorded: tree t, as refs/loop/records/x", "RAW_GATE_OUTPUT: lint ok, 12 passed")
 INPUTS = ["pyproject.toml", "tools/affected_tests.py"]
 DIFF = "diff --git a/x.py b/x.py\n+1\n"
-POLICY = (ROOT / "docs/agents/gatekeeper.md").read_text()
+POLICY = (ROOT / ".gatekeeper.yml").read_text()
 
 
 def build(diff=DIFF, paths=("x.py",), gate=GATE, inputs=INPUTS, **kw):
@@ -38,7 +38,7 @@ def test_low_risk_paths_get_gates_only_with_a_reason() -> None:
 
 
 def test_gate_policy_edits_always_get_a_review_even_under_a_low_risk_glob() -> None:
-    assert os_.tier(["docs/agents/gatekeeper.md"], ["docs/*"])["review"] is True
+    assert os_.tier([".gatekeeper.yml"], ["*.yml"])["review"] is True
     assert os_.tier(["tools/affected_tests.py"], ["tools/*"])["review"] is True
 
 
@@ -59,7 +59,7 @@ def test_a_build_input_only_in_the_policy_forces_review_and_a_finding_quoted_or_
 
 
 def test_gate_config_edit_gets_a_finding_including_test_selection() -> None:
-    for path in ("pyproject.toml", "tools/affected_tests.py", "docs/agents/gatekeeper.md"):
+    for path in ("pyproject.toml", "tools/affected_tests.py", ".gatekeeper.yml"):
         assert f"FINDING (gate config): {path}" in build(paths=[path])
 
 
@@ -314,18 +314,14 @@ if action == "commit":
 if action == "fail":
     sys.exit(3)
 """
-POLICY_STEPS = """## Policy
-
-```yaml
-loop:
-  gate_steps:
+POLICY_STEPS = """checks:
+  steps:
     - name: first
       command: PROBE_GATE_MODE=strict python3 step.py first
       where: any
     - name: second
       command: PROBE_GATE_MODE=strict python3 step.py second
       where: any
-```
 """
 
 
@@ -335,8 +331,7 @@ def _gate_checkout(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     repo.mkdir()
     git = _repo(repo)
-    (repo / "docs/agents").mkdir(parents=True)
-    (repo / "docs/agents/gatekeeper.md").write_text(POLICY_STEPS)
+    (repo / ".gatekeeper.yml").write_text(POLICY_STEPS)
     markers = tmp_path / "markers"
     markers.mkdir()
     (repo / "step.py").write_text(STEP_PY.replace('"MARKERS/ran-"', f"{str(markers) + '/ran-'!r}"))
@@ -357,7 +352,7 @@ def _gate_checkout(tmp_path, monkeypatch):
     monkeypatch.delenv("LOOP_GATE_SLOT_HELD", raising=False)
     monkeypatch.setattr(os_, "trusted_gate", lambda h: (0, "recorded"))
     argv = ["bundle", "--head", head, "--spec", str(tmp_path / "spec.md")]
-    argv += ["--policy", "docs/agents/gatekeeper.md", "--against", base]
+    argv += ["--policy", ".gatekeeper.yml", "--against", base]
     return repo, git, markers, argv
 
 

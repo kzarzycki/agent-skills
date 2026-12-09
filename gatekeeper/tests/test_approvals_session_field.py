@@ -291,9 +291,7 @@ def test_the_adapter_reads_the_field_and_the_issue_in_one_query_and_writes_its_t
     assert {"issue=I_1", "field=IF_session", f"text={LINK}"} <= set(write)
 
 
-POLICY_TEXT = (
-    "# Gatekeeper\n\n## Policy\n\n```yaml\nspec:\n  auto: true\n\nloop:\n  gate: make check\n```\n"
-)
+POLICY_TEXT = "spec:\n  auto: true\n\nloop:\n  cap: 3\n\nchecks:\n  gate: make check\n"
 
 
 @pytest.mark.usefixtures("omnigent")
@@ -303,7 +301,7 @@ def test_a_recorded_id_sets_the_field_over_rest_where_no_issue_holds_a_value_yet
     """A cloud claim: GraphQL refused, REST names no id (no issue carries a value), the policy records one."""
     monkeypatch.setattr(approvals.github, "_rest_only", True)
     monkeypatch.setattr(approvals, "rest_issue_field_id", lambda name: None)
-    recorded = POLICY_TEXT.replace("make check\n", "make check\n  session_field_id: 77\n")
+    recorded = POLICY_TEXT.replace("cap: 3\n", "cap: 3\n  session_field_id: 77\n")
     monkeypatch.setattr(approvals, "project", lambda: (None, approvals.Policy(recorded)))
     assert approvals.claim(pull(), [free(1), free(2)]) == []
     assert session_fields == [("rest set", 1, 77, LINK), ("rest set", 2, 77, LINK)]
@@ -324,9 +322,7 @@ def test_without_a_recorded_id_a_cloud_claim_is_as_before(
 def test_the_policy_s_session_field_id_is_read_from_the_loop_section(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    text = approvals.Policy(
-        POLICY_TEXT.replace("make check\n", "make check\n  session_field_id: 9\n")
-    )
+    text = approvals.Policy(POLICY_TEXT.replace("cap: 3\n", "cap: 3\n  session_field_id: 9\n"))
     monkeypatch.setattr(approvals, "project", lambda: (None, text))
     assert approvals.recorded_session_field() == 9
     monkeypatch.setattr(approvals, "project", lambda: (None, approvals.Policy(POLICY_TEXT)))
@@ -337,7 +333,6 @@ def test_check_setup_finds_the_field_and_writes_its_id_to_the_policy(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Any
 ) -> None:
     policy = tmp_path / approvals.POLICY
-    policy.parent.mkdir(parents=True)
     policy.write_text(POLICY_TEXT, encoding="utf-8")
     monkeypatch.setattr(approvals, "toplevel", lambda: tmp_path)
     monkeypatch.setattr(approvals, "setup_problems", lambda _root: [])
@@ -361,7 +356,6 @@ def test_check_setup_falls_back_to_rest_when_graphql_gives_no_id(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
     policy = tmp_path / approvals.POLICY
-    policy.parent.mkdir(parents=True)
     policy.write_text(POLICY_TEXT, encoding="utf-8")
     monkeypatch.setattr(approvals, "project", lambda: (None, approvals.Policy(policy.read_text())))
 

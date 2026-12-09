@@ -55,10 +55,12 @@ def test_the_old_loop_folder_holds_only_forwarders() -> None:
 
 
 def test_the_project_docs_name_the_loop_at_its_current_path() -> None:
-    """docs/agents/ points at `loop/skills/engineering-loop/` (#2257), since the role docs live only there (#2232)."""
+    """The project's loop docs point at `loop/skills/engineering-loop/` (#2257), since the role docs live only there
+    (#2232): the runbook, the coding standards and the policy (#4039 moved them out of docs/agents/)."""
+    docs = [REPOSITORY / ".agents" / "loop.md", REPOSITORY / "docs" / "coding-standards.md"]
     stale = [
         f"{doc.relative_to(REPOSITORY)}:{number}"
-        for doc in sorted((REPOSITORY / "docs" / "agents").glob("*.md"))
+        for doc in [*docs, REPOSITORY / ".gatekeeper.yml"]
         for number, line in enumerate(doc.read_text().splitlines(), 1)
         if "engineering/skills/engineering-loop/" in line
     ]

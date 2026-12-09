@@ -81,8 +81,7 @@ def test_the_queue_reads_the_policy_and_defaults_to_floor_outside_it_full(
         "tests/test_app.py",
         "tests/test_pkg.py",
     ]  # no policy: `floor`
-    Path("docs/agents").mkdir(parents=True)
-    Path("docs/agents/gatekeeper.md").write_text("select:\n  build_inputs_in_queue: full\n")
+    Path(".gatekeeper.yml").write_text("select:\n  build_inputs_in_queue: full\n")
     assert a.targets(files, base) == a.ALL
 
 
@@ -91,8 +90,7 @@ def test_another_build_input_adds_nothing_in_the_queue(
 ) -> None:
     base, *_ = lock_bump
     monkeypatch.setenv("GATE_IN_QUEUE", "1")
-    Path("docs/agents").mkdir(parents=True)
-    Path("docs/agents/gatekeeper.md").write_text("select:\n  build_inputs_in_queue: floor\n")
+    Path(".gatekeeper.yml").write_text("select:\n  build_inputs_in_queue: floor\n")
     assert a.targets(["pyproject.toml", "src/app.py"], base) == ["tests/test_app.py"]
 
 

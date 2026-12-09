@@ -31,7 +31,7 @@ def test_the_checklist_has_the_three_steps_in_order() -> None:
     text = section()
     steps = [
         "1. **Install the pack at a release tag.**",
-        "2. **State the project's facts in `docs/agents/gatekeeper.md`.**",
+        "2. **State the project's facts in `.gatekeeper.yml`.**",
         "3. **Delete the local copies, by kind.**",
     ]
     assert [text.index(step) for step in steps] == sorted(text.index(step) for step in steps)
@@ -50,8 +50,11 @@ def test_step_two_names_each_key_a_repo_states() -> None:
         "`timeouts`",
     ]
     text = section()
-    for line in ("Affected tests: <command>", "Acceptance tests: <command>", "Acceptance budget:"):
-        assert line in text
+    for line in (
+        "Its `checks` section names the selector, `affected: <command>`",
+        "`acceptance: {tests: <command>, budget: {spec: <minutes>, nightly: <minutes>}}`",
+    ):
+        assert line in " ".join(text.split())
 
 
 def test_step_three_names_what_replaces_each_kind_of_copy() -> None:
@@ -88,6 +91,7 @@ def test_a_migrated_repo_keeps_only_its_loop_configuration() -> None:
         "a file that decides when, where or how often a check runs is a loop rule" in text.lower()
     )
     assert re.search(
-        r"loop-specific content is the `gatekeeper.md` block and the `Affected tests:`", text
+        r"loop-specific content is its `\.gatekeeper\.yml` and `\.agents/loop\.yml`, and nothing else",
+        text,
     )
     assert "release tag, the config block and one row per deleted file" in text

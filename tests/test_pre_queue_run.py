@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-import re
 import tomllib
 from pathlib import Path
+
+import yaml
 
 from tools import affected_tests as a
 
@@ -24,15 +25,15 @@ def test_the_loop_runs_one_pre_queue_command_the_queue_selection_in_its_policy()
         tasks["check-affected"]["run"].splitlines()[-1]
         == "GATE_IN_QUEUE=1 CROSS_CHANGE_PR_HEAD=1 mise run test-batch"
     )
-    loop = (ROOT / "docs" / "agents" / "loop.md").read_text()
-    assert re.search(r"^Affected tests:[ \t]*mise run check-affected[ \t]*$", loop, re.MULTILINE)
+    policy = yaml.safe_load((ROOT / ".gatekeeper.yml").read_text())
+    assert policy["checks"]["affected"] == "mise run check-affected"
 
 
 def test_the_selector_reads_the_queues_policy_from_that_command(monkeypatch, tmp_path) -> None:
-    monkeypatch.chdir(tmp_path)  # no gatekeeper.md here: the queue policy is its default, `floor`
+    monkeypatch.chdir(tmp_path)  # no .gatekeeper.yml here: the queue policy is its default, `floor`
     assert a.queue_build_inputs() == "full"  # outside the queue, as the conftest leaves it
     monkeypatch.setenv("GATE_IN_QUEUE", "1")
-    assert a.queue_build_inputs() == "floor"  # gatekeeper.md names no `build_inputs_in_queue`
+    assert a.queue_build_inputs() == "floor"  # .gatekeeper.yml names no `build_inputs_in_queue`
 
 
 def test_the_skill_names_the_pre_queue_run_for_the_lead_the_verifier_and_the_worker() -> None:

@@ -229,12 +229,13 @@ def test_validation_refuses_an_unknown_key_naming_the_nearest_one(
 
 
 @pytest.mark.parametrize(
-    "key", ["spec", "land", "risk", "practice", "tracker", "signoff", "policy"]
-)
+    "key", ["spec", "land", "risk", "practice", "tracker", "signoff", "policy", "checks", "mutate", "verifier"]
+)  # fmt: skip
 def test_validation_refuses_a_repo_policy_key_in_an_operational_file(repo: Path, key: str) -> None:
     files(Path.home(), repo, repo=f"{key}: {{a: b}}\n")
     with pytest.raises(
-        LC.ConfigError, match=f"{key} is a repo policy key: it belongs in the repo policy file"
+        LC.ConfigError,
+        match=f"{key} is a repo policy key: it belongs in .gatekeeper.yml, not in an operational loop.yml",
     ):
         LC.load_config(repo)
 
@@ -401,15 +402,6 @@ def test_roles_and_harness_every_claude_session_gets_its_roles_autocompact(
     assert compacts_at(created(repo, worker)) == "150k"
     assert compacts_at(created(repo, verifier)) == "500k"
     assert compacts_at(created(repo, top_level=True)) == "300k"
-
-
-def test_roles_and_harness_loop_mds_lead_autocompact_line_is_the_leads_alone(
-    repo: Path, role_file
-) -> None:
-    (repo / "docs" / "agents").mkdir(parents=True)
-    (repo / "docs" / "agents" / "loop.md").write_text("Lead autocompact: 200k\n")
-    assert omnigent_agent.autocompact_args(str(repo)) == ["--autocompact", "200k"]
-    assert omnigent_agent.autocompact_args(str(repo), role="worker") == []
 
 
 def test_roles_and_harness_each_fallback_pairs_its_harness_with_its_own_model(repo: Path) -> None:

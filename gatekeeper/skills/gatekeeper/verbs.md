@@ -26,19 +26,19 @@ uv run scripts/approvals.py check <build|merge> [pr]  # one line per missing pro
     uv run scripts/approvals.py overlap <pr>|--files <path>... [--base <b>]  # other open PRs changing the same files: hunks, and whether the heads merge
     uv run scripts/approvals.py local-ci <pr> [--head <sha>] [--run]  # --head: the commit just pushed, refused if GitHub's head stays another; --run runs `mise run check:all` here then
     uv run scripts/approvals.py local-ci --record [--base <rev>]  # the same on HEAD, the gate before each push; reused by tree; narrowed with --base (Narrowed mode)
-    uv run scripts/approvals.py local-ci --record --place   # --place: run the gate on the loop.md `Placement: hosts:` host with a free slot and the lowest load (`loop.gate_exclude_hosts` never chosen); one line says where, or why it stays here
+    uv run scripts/approvals.py local-ci --record --place   # --place: run the gate on the `.agents/loop.yml` `placement.hosts` host with a free slot and the lowest load (`loop.gate_exclude_hosts` never chosen); one line says where, or why it stays here
     uv run scripts/approvals.py local-ci --status <head>   # the detached run on a head: running (exit 3), passed, failed
-    uv run scripts/approvals.py local-ci --record --head-proof  # the same under the caller's env values: loop.md's head proof
+    uv run scripts/approvals.py local-ci --record --head-proof  # the same under the caller's env values: the policy's `loop.head_proof`
     uv run scripts/approvals.py local-ci --record --rerun [--base <rev>] [--no-push]  # an independent rerun of HEAD's selection: nothing reused, its record keyed apart (levels' `rerun`); --no-push keeps the record commit as a local branch and names it, for a CI job without a write token
     uv run scripts/approvals.py check rerun <pr>           # whether the PR's rating asks a rerun and has one: `rerun: needed`, `rerun: done` or `rerun: not needed (<why>)`; exit 0 once it has printed a state (a missing PR or an unloadable policy exits 1)
     uv run scripts/approvals.py write-pending [PR ...]  # on the host that lands: for each named PR head (default: each open one) with a pass record on origin and no `gate` status, write the status the record proves; push a cloud verifier's event branch to its refs/loop/ ref; runs no gate, writes nothing no record backs, writes nothing the second time (#3053); a lead names its own PR, which costs one PR read (#3965)
     uv run scripts/approvals.py gate-record <head> [-- <command>]  # the verifier's read: origin's pass record of the gate (or <command>) on <head>'s tree, or a step's record on another tree whose configured inputs match, exit 0, else 1 naming what to run (a head with no tree or a policy refusal prints that problem alone)
     uv run scripts/approvals.py queue-select [<base>]      # a merge queue's batch check (R6): one command per line to run on the batch, the select.unkeyed checks and `affected-tests --base <point>` for each PR with no record; a squash queue's commit is its PR by the `(#<n>)` ending its subject, read only when `refs/pull/<n>/head` merged onto its parent gives its tree; a rebase queue's batch runs its affected tests whole, no PR's record read; exit 1 when that is nothing while a PR has no record
-    uv run scripts/approvals.py queue-config               # the Mergify config `.mergify.yml` holds: the pack's mergify.yml with gatekeeper.md's `land` batch_size and batch_wait_seconds
-    uv run scripts/approvals.py timeouts [--json|--mergify|--check]  # every limit the working tree's `timeouts` derive; --mergify prints .mergify.yml from it, as queue-config does; --check: exit 1, one line each, when .mergify.yml, a marked workflow job's `timeout-minutes`, loop.md's `Wall-clock variable:`, a hand-set `land.wait` or the nightly's push paths (against `select.build_inputs`) is out of step
+    uv run scripts/approvals.py queue-config               # the Mergify config `.mergify.yml` holds: the pack's mergify.yml with .gatekeeper.yml's `land` batch_size and batch_wait_seconds
+    uv run scripts/approvals.py timeouts [--json|--mergify|--check]  # every limit the working tree's `timeouts` derive; --mergify prints .mergify.yml from it, as queue-config does; --check: exit 1, one line each, when .mergify.yml, a marked workflow job's `timeout-minutes`, the variable `checks.wall_clock_variable` names, a hand-set `land.wait` or the nightly's push paths (against `select.build_inputs`) is out of step
     uv run scripts/approvals.py durations [--record <junit.xml|durations.txt> [--out <file>] [--setup <seconds>]] [--report]  # the nightly's per-test durations file (what `shards --durations` and `affected-tests`' estimate read); --report: a line per gate run whose time is over 25% from its estimate
-    uv run scripts/approvals.py affected-tests [--base <rev>] [--record] [--local]  # a whole-suite selection (a declared `select.whole_suite` file; `select.checks` still run) prints `whole suite selected; CI runs it` and runs nothing, its record the head's tests pass; --local runs it here; the worker's test run on a head: loop.md's `Affected tests:` command against <rev>, else the merge base; the narrowest set when it can't tell; `check` under `Gate: full` or with no selector; --record: its pass pushed as `local-ci --record` pushes a narrowed one; stopped at `timeouts.run`, exit 124 and one line
-    uv run scripts/approvals.py rerun-tests <failed-tests.json> --red <head> [--base <rev>]  # a red run's one rerun (R5): the failed tests plus what the change reaches when the change since the red reselects every failed test, else the red run's whole selection in its order (on a green whole-selection rerun, only a failed test the change did not reselect is a flake (none, when the red run listed no failed test id)); the red head's `Affected tests:` line, never the base's; exit 75 when the rerun ran no test
+    uv run scripts/approvals.py affected-tests [--base <rev>] [--record] [--local]  # a whole-suite selection (a declared `select.whole_suite` file; `select.checks` still run) prints `whole suite selected; CI runs it` and runs nothing, its record the head's tests pass; --local runs it here; the worker's test run on a head: `checks.affected` against <rev>, else the merge base; the narrowest set when it can't tell; `check` with no `checks.affected`; --record: its pass pushed as `local-ci --record` pushes a narrowed one; stopped at `timeouts.run`, exit 124 and one line
+    uv run scripts/approvals.py rerun-tests <failed-tests.json> --red <head> [--base <rev>]  # a red run's one rerun (R5): the failed tests plus what the change reaches when the change since the red reselects every failed test, else the red run's whole selection in its order (on a green whole-selection rerun, only a failed test the change did not reselect is a flake (none, when the red run listed no failed test id)); the red head's `checks.affected`, never the base's; exit 75 when the rerun ran no test
     uv run scripts/approvals.py prune-records [--head <sha>...]  # delete origin's gate records (`refs/loop/gate/` refs and `loop-gate/` branches) no open PR head needs, then run the one upgrade sweep (old `loop-gate/` and `loop-event/` branches moved to `refs/loop/`; `claude/*` branches whose PR is merged or closed deleted, #2821): the trees of the given (closed or merged) heads at once, any other tree over a day old with no open PR; every `land` ends with it, so a merge by Mergify or a queue, or a closed PR, leaves none (#1869); needs a token that can delete refs
     uv run scripts/approvals.py shards --suite <file> [--selection <file>] [--whole] [--durations <file>] [--passed <head> | --record <head> --shard <i>] [--command <cmd>]  # a whole-suite selection split into `select.shards` disjoint shards; --passed: whether each shard has a pass on <head>'s tree; --record: run shard <i> and record its pass
     uv run scripts/approvals.py claim <issue> [--takeover|--release]  # an early claim as an `Assigned: @` record on the issue; --takeover writes `Handover:`; --release `Released:`
@@ -71,13 +71,11 @@ status counts under `loop:approvals`, the name the project template's workflow p
 release line: `check merge` and `land` wait for neither.
 
 At start every verb warns on stderr, once, when this script's checkout is behind its upstream's last fetched tip (no
-fetch) and the script differs there: the count and `git pull`. loop.md's `pack_staleness: refuse` under `loop` makes
+fetch) and the script differs there: the count and `git pull`. The policy's `loop.pack_staleness: refuse` makes
 it a refusal (exit 1).
 
-Run anywhere in the checkout: it reads docs/agents/ from `origin/<base>` (the ref `land` builds its merge on), so a PR can't loosen its own gate. The checkout's copy is read only with no `origin` ref (one stderr line says so), with `GATEKEEPER_POLICY_FROM_WORKING_TREE` set, by `queue-config` and `timeouts`, and by `check setup`'s Mergify drift check, which reads it after its base-policy check; where the base's copy is read (`project()`), a differing copy in the working tree gets a stderr line and the base's is used. The policy is gatekeeper.md's block under
-`## Policy`; without that file, loop.md's block under `## Settings`, with a deprecation line on stderr, and with both a
-policy in each is refused, naming both, since two sources of the bar would drift. "gatekeeper.md's" setting below means the
-policy's, in whichever file holds it. The project's `mise run loop:approvals
+Run anywhere in the checkout: it reads `.gatekeeper.yml` from `origin/<base>` (the ref `land` builds its merge on), so a PR can't loosen its own gate. The checkout's copy is read only with no `origin` ref (one stderr line says so), with `GATEKEEPER_POLICY_FROM_WORKING_TREE` set, by `queue-config` and `timeouts`, by `local-ci` and `affected-tests` where `origin/<base>` has no `.gatekeeper.yml` yet (the PR that adds it, saying so once), and by `check setup`'s Mergify drift check, which reads it after its base-policy check; where the base's copy is read (`project()`), a differing copy in the working tree gets a stderr line and the base's is used. The policy is the whole file, pure YAML (policy.md); ".gatekeeper.yml's"
+setting below means the policy's. The project's `mise run loop:approvals
 <point> [pr]` task runs `check`, and its `loop:land <pr>` task, where it has one, runs `land`; the loop and CI call
 those tasks.
 
@@ -85,10 +83,10 @@ those tasks.
 
 `check build` needs every issue the PR closes to be free of `needs-owner`, with exactly one category, a component and
 exactly one size (a `wayfinder:` ticket needs only `approved:spec` and no `needs-owner`), and its spec approved: the
-owner's current record and `approved:spec`, unless gatekeeper.md's `spec.auto` covers it
-(below). A `## Plan` comment needs the same where the `plan` rule asks, and is due when gatekeeper.md's `practice` names a
-`plan` skill. Category, component and size names are the loop's fixed set plus docs/agents/issue-tracker.md's
-(`label_names`): a category is `kind:<name>`, a component `area:<name>`, whether the tracker file names it bare or in
+owner's current record and `approved:spec`, unless .gatekeeper.yml's `spec.auto` covers it
+(below). A `## Plan` comment needs the same where the `plan` rule asks, and is due when .gatekeeper.yml's `practice` names a
+`plan` skill. Category, component and size names are the loop's fixed set plus .gatekeeper.yml's `tracker:`
+(`label_names`): a category is `kind:<name>`, a component `area:<name>`, whether `tracker:` names it bare or in
 full.
 `check build` with a PR also runs `check merge`'s keyword check (below), where the lead hands the PR over, so a wrong
 keyword is fixed before the PR reaches the landing queue. `check build` also refuses an issue assigned to anyone but the account running it, whoever approved the spec, since
@@ -103,12 +101,12 @@ issue field is set to the same link. The field is optional: the account's owner 
 the run says so in one line after one lookup, the record still carries the link, and the claim and the exit code are
 unchanged. A refused write is a line too. Where GitHub refuses GraphQL, REST sets it, with the field's id read off an
 issue already carrying a value; otherwise the supervisor, which runs where GraphQL works, sets it from the record. `check setup` prints one line and GitHub's steps when the account lacks the field.
-A repo without docs/agents/gatekeeper.md or loop.md has no rules: each issue needs only `approved:spec` and no `needs-owner`, with no
-approval record. Without docs/agents/issue-tracker.md no label's shape is checked.
+A repo without .gatekeeper.yml has no rules: each issue needs only `approved:spec` and no `needs-owner`, with no
+approval record. Without its `tracker:` section no label's shape is checked.
 `check merge` also fails a PR that itself carries `needs-owner` (`#<n> waits for the owner (needs-owner)`), so `land`
 never takes it, alone or in a batch, until the owner's go on its head (`approve merge`) removes the label.
 `check merge` adds the PR's, whose absence fails (exit 1): the `## Evidence` section of its body; the keyword linking
-each issue, where gatekeeper.md has a `signoff` rule (below); the verifier's PR
+each issue, where .gatekeeper.yml has a `signoff` rule (below); the verifier's PR
 reviews, a review counting only when its body starts `Verifier (<family>), pass <n>` (same-family included) and the
 PR's author, the account running this or an account that can write to the repo posted it, since anyone can review a
 public repo: every one on the newest
@@ -153,7 +151,7 @@ Every proof held: exit 0. Before the PR exists, `check build` judges the issue `
 number no PR has), else the one
 the branch's name starts a segment with (`loop/329-fix`), the same way, and claims nothing; with neither it exits 1,
 since a build needs an approved spec. `check merge` with no PR yet: exit 0.
-With `required: false` in gatekeeper.md, a person may keep their PRs out of the loop. A loop trail is only what the
+With `loop.required: false` in .gatekeeper.yml, a person may keep their PRs out of the loop. A loop trail is only what the
 loop leaves: a verifier review, or on the PR or an issue it links a claim (`Assigned:` or `Handover:` record), an
 `Approved: spec` or `Approved: plan` record, or a `loop:*` label; a `Reverts #<n>` line or an exempt bot PR keeps a PR in
 the loop too. A bare `approved:spec` label is no trail, since a team may label every issue that way as its own approval
@@ -175,7 +173,7 @@ the policy says a queue does. All take the
 same candidates (step 2). A queue gates each group it merges in CI (GitHub's `merge_group` run, Mergify's batch
 check); the local merge queue runs no gate at all: a PR merges on the verifier's record on its head, with the checks
 the base requires green there, and nothing reruns at land (#1872). Since no queue run tests that merge, a head with no
-record on origin of loop.md's `Affected tests:` run against its merge base (`gate-record <head> -- <the narrowed
+record on origin of its `checks.affected` run against its merge base (`gate-record <head> -- <the narrowed
 command>` exit 1; the gate's record where the project has no narrowed run) is not landed, and `land` says which record
 is missing and that `affected-tests --record` (else `local-ci --record`) on that head makes it (head_recorded, R6); a
 break-glass PR, which the owner merges, is not held. One `land` runs one of them, never a mix. The local
@@ -202,7 +200,7 @@ over and left in place. The base is fetched once the lock is taken, so the batch
 2. The candidates, oldest PR first, are every open PR into the base from this repository, not a draft, that holds every
 proof of `check merge` but its CI wait, is not outside the loop (`required`, below), has the owner's go where it is high
 risk, and has the checks the base requires on GitHub (`required_checks`, but `loop:approvals`, which is check merge's
-own output) green on its head. With loop.md's `head_proof`, the head also carries its head proof (below), else it is no candidate and `land`
+own output) green on its head. With the policy's `loop.head_proof`, the head also carries its head proof (below), else it is no candidate and `land`
 names the command that records it. `land <pr>` on a draft marks it ready, never on a missing proof, since ready starts CI, and does so before it
 waits for the lock, so the holder's next batch includes it; while the checks that starts are required, it waits (exit 3).
 `land` takes several PRs: each named draft is marked ready the same way, and the named PRs land in one batch with the other
@@ -214,21 +212,21 @@ a wait for the owner or a pending required check 3, a red required check 1; with
 A named PR missing a required check, or a named draft, that GitHub reports conflicting exits 1 with the fix, `merge
 origin/<base> in` (a draft is not marked ready first), since GitHub runs no workflow on a conflicting PR, so the check
 would never come.
-3. With loop.md's `land: batch_wait_seconds` set (a whole number, default 0: no wait), and before the worktree below,
+3. With the policy's `land.batch_wait_seconds` set (a whole number, default 0: no wait), and before the worktree below,
 it waits up to that long while another open PR into the same base is held by nothing but its required checks still
 running (its proofs and any owner go already hold: a red check, a draft, a proof gap or an owner wait never counts),
 polling every QUEUE_POLL seconds; each such PR that turns landable joins the batch. It stops
 when none is pending or the time is up, so a lone PR lands at once; with PRs named by `--only` it never reads or waits
 on other PRs. It prints the wait and who joined, and the `Landed` comment's `Batch:` line adds `(waited N s, joined:
 ...)`. The key is optional in `land`, which asks for signing keys only where `signed_squash_to` is set.
-   In a temporary worktree of `origin/<base>` under the git common dir, removed after, it first runs loop.md's
-`pre_land`, where set, for each candidate: a command parsed as `gate` is, run there at the base's tip with `LAND_HEAD`
+   In a temporary worktree of `origin/<base>` under the git common dir, removed after, it first runs the policy's
+`loop.pre_land`, where set, for each candidate: a command parsed as `gate` is, run there at the base's tip with `LAND_HEAD`
 (the PR's head) and `LAND_BASE` (that tip) set, so the base's tree holds the check and a PR never changes what judges
 it. A non-zero exit leaves that PR out of this batch, printing the check's last lines on every land, with a comment,
 once per head, holding its output; it is not red, so it is neither evicted nor turned back to draft. Then it merges each candidate's head
 (`git merge --no-ff`). A PR that conflicts is skipped, with a comment, once per head, saying it conflicts with the base
-plus the PRs merged before it, so it needs the base merged in. No gate runs on the result: no `gate` or
-`gate_steps` command, no reuse of a recorded pass, no re-run of a red one.
+plus the PRs merged before it, so it needs the base merged in. No gate runs on the result: no `checks.gate` or
+`checks.steps` command, no reuse of a recorded pass, no re-run of a red one.
 From a clone with no working tree (no index: a `--no-checkout` launch dir), where every command reads the policy files
 from origin's default branch (policy_ref), step 3 makes no worktree: the heads merge in objects (`git merge-tree
 --write-tree`), and `land` refuses a `pre_land` it has no checkout to run in.
@@ -322,7 +320,7 @@ is its timeline's queue events, GitHub's `gh-readonly-queue/<base>/pr-<n>-<sha>`
 runs), and since REST names no removal's reason, each is read from its group's commit: `merged` when GitHub reports
 the PR merged or that commit is in the base, `failed_checks` when a check the base requires failed on it,
 `merge_conflict` when GitHub reports the PR conflicting or is still working that out, else none, which counts for nothing.
-With `land.queue: mergify` in the policy (gatekeeper.md's `land:` section), on a base whose rules require no GitHub merge
+With `land.queue: mergify` in the policy (.gatekeeper.yml's `land:` section), on a base whose rules require no GitHub merge
 queue (they win), a Mergify queue that `.mergify.yml` configures merges instead, which needs a repo no organisation owns
 no GitHub queue for: `land` takes no lock, runs no gate and merges nothing. It judges the same candidates (step 2) with
 the base's code, and hands each to Mergify by posting the `land` status (success, `Queued for Mergify at <sha>`) on its
@@ -345,7 +343,7 @@ worker sessions and takes the label off. Exits as the GitHub merge queue path: 0
 eviction, 3 while a required check on the head runs (`--wait` waits for that, and for a named PR it queued, until
 Mergify merges it or dequeues it, as above). Every call of a round is REST, so a cloud session lands this way with no signing key; with `land.signed_squash_to` it is refused, since GitHub signs
 Mergify's merges.
-With loop.md's `land` section (`signed_squash_to: <branch>`, `allowed_signers: <path>`), for a repo that trusts only
+With the policy's `land` section (`signed_squash_to: <branch>`, `allowed_signers: <path>`), for a repo that trusts only
 commits signed by its maintainers' keys (GitHub signs its own squash with GitHub's key), the batch is the same, but each
 PR lands as a squash made in this checkout instead: one commit holding the tree it lands, on the base's tip the
 batch was merged onto (or the squash before it), so each commit holds its own PR's change, titled `<PR title> (#<pr>)`, signed with the checkout's SSH key
@@ -377,8 +375,8 @@ whether classic branch protection requires one, so a PR is a candidate there onl
 section, the project's word that its base requires none (a ruleset that does picks the GitHub merge queue, above);
 a draft is marked ready and an evicted PR turned back to draft through the proxy's draft routes
 (`ccr/ready_for_review`, `ccr/convert_to_draft`). Off a cloud session only `where` is new.
-`land` (once it has fetched the base) and `check merge` refuse, naming the files, when this script or the tracker file, loop.md or gatekeeper.md differ from `origin/<base>`'s, so a PR is judged by the base's code and rules, never its own: run from a checkout of the base. `check merge` under `GITHUB_ACTIONS` also refuses when the checked-out commit is not on the base's history (an older base commit passes this step, and the drift check above judges its files). `land --wait` that meets the refusal because another land moved those files while it waited fast-forwards a clean checkout of the base (its branch checked out, no tracked file edited) and runs again from the new code, keeping its ceiling; any other checkout is left alone and the land runs again from a fresh detached worktree of `origin/<base>`, removed when it ends; the refusal stands only when nothing newer exists to run from (the checkout is the base's tip, or the base lacks the running script).
-loop.md's `carry_over_main` section, its `ci` and its `batch_queue` are gone (#654): a policy that sets one is refused,
+`land` (once it has fetched the base) and `check merge` refuse, naming the files, when this script, `github_adapter.py` or `.gatekeeper.yml` differ from `origin/<base>`'s, so a PR is judged by the base's code and rules, never its own: run from a checkout of the base. `check merge` under `GITHUB_ACTIONS` also refuses when the checked-out commit is not on the base's history (an older base commit passes this step, and the drift check above judges its files). `land --wait` that meets the refusal because another land moved those files while it waited fast-forwards a clean checkout of the base (its branch checked out, no tracked file edited) and runs again from the new code, keeping its ceiling; any other checkout is left alone and the land runs again from a fresh detached worktree of `origin/<base>`, removed when it ends; the refusal stands only when nothing newer exists to run from (the checkout is the base's tip, or the base lacks the running script).
+The policy's `carry_over_main` section, its `ci` and its `batch_queue` are gone (#654): a policy that sets one is refused,
 naming it. The keys that drove a gate at land, `land`'s `gate_on`,
 `cloud_gate_timeout_seconds` and `host_gate`, do nothing (#1872): a policy that still sets one parses, with one
 `ignored:` line on stderr naming it, and the queue verbs are gone.
@@ -388,22 +386,22 @@ In a shallow clone (a cloud session's), before the gate it fetches the base (the
 merge-base origin/<base> HEAD` answers, so a gate step that diffs against the merge base gets a ref; each step's outcome
 is one `local-ci:` line on stderr. A full clone runs nothing new, and no tracked file changes, so the recorded tree is
 the same.
-The check is the gate: loop.md's `gate` under `loop` (default `mise run check:all`), variables it sets in front of
+The check is the gate: the policy's `checks.gate` (default `mise run check:all`), variables it sets in front of
 its command included (`GATE_UI_TESTS=0 mise run check:all`), one command run with no shell, so an operator
-such as `&&` is refused. It runs with every name loop.md's `local_ci_env` lists
+such as `&&` is refused. It runs with every name the policy's `loop.local_ci_env` lists
 removed from the environment unless the command sets it, so a host's ambient tier never changes what ran and the
 command alone says what a pass proves. A pass also leaves a record keyed by tree and command under the git common dir
 (`approvals/local-ci/<tree>-<key>.json`: head, tree, command, exit, env, time, host, seconds, slot_wait_seconds,
 load_1m, swap_used_mb, `head` being the commit it ran on, `env` the variables the command sets, `<key>` a digest of
 the command, `seconds` how long it ran, `slot_wait_seconds` how long it waited for the host gate slot, and `load_1m`
 and `swap_used_mb` the host's 1-minute load average and swap in use, in MiB, when it started, each null where the host
-doesn't say), which every worktree sees and nothing commits. With loop.md's `gate_steps` under `loop` (a list of `name`, `command`, parsed as `gate` is, and `where`: `any`,
+doesn't say), which every worktree sees and nothing commits. With the policy's `checks.steps` (a list of `name`, `command`, parsed as `gate` is, and `where`: `any`,
 or `host`, never run in a cloud session), in place of `gate`, the gate is those steps in order, and each step is a gate
 of its own: its pass is recorded, published and reused by its tree and command alone, its record naming it as `step`,
 so `local-ci`, `local-ci --record` and `land` run only the steps with no pass on the tree, stop at the first that fails
 (a failed step records nothing, so it is never reused), and print one line per step naming the record branch or
 commit each reused one passed on. A step may also name `paths`, a list of globs (fnmatch, case and all) of the files
-it reads (#963): its pass is then found by its command and its inputs key, a digest of the `gate_steps` setting as
+it reads (#963): its pass is then found by its command and its inputs key, a digest of the `checks.steps` setting as
 read and the mode, object id and path of each file under its paths in the tree, held as the record's `inputs` and its
 record branch's `Inputs: <key>` line, so any tree with the same key reuses it, from this clone's records or from
 origin's record branches of that command, and the step's line says `<step>: reused, inputs unchanged since <tree>`.
@@ -413,12 +411,12 @@ tree's records leaves one `land` counts, whether `local-ci` runs the steps or re
 already holds a pass on the head's tree, that one is its record and nothing is pushed over it. A
 found record counts only when today's `paths` give its own tree the same key, so one whose tree holds other inputs
 counts for nothing. A step without `paths`, with an empty list, or whose paths match no file in the tree is keyed by
-the tree, as above; a change to `gate_steps` changes every keyed step's key. A step may set `on_demand: true` (#2295),
+the tree, as above; a change to `checks.steps` changes every keyed step's key. A step may set `on_demand: true` (#2295),
 for a check too costly to run on every PR (an hours-long run against a paid external system): `local-ci` and
 `local-ci --record` skip it, each saying `<step>: skipped, on demand`, `land` reads only the other steps' records, and
 the gate's pass never needs it, since a
 gate step runs on every PR whose tree has no pass of it. `local-ci --record --step <name>` (repeatable, with
-`--record` alone; a name `gate_steps` lacks is refused) runs those steps alone and records, publishes and reuses each
+`--record` alone; a name `checks.steps` lacks is refused) runs those steps alone and records, publishes and reuses each
 pass as any step's, by its inputs key, so an unchanged input never runs it again; it writes no `gate` status or event,
 since it is no pass of the gate, and `gate-record <head> -- <its command>` reads its pass. A step that names `select`
 (#3745) runs that selector from a worktree of the head's merge base first; exit 10 records and publishes a skip record
@@ -428,16 +426,16 @@ which step it left and exits 0, with no head proof and no pass on the whole gate
 and refuses there. Each step that runs, or the one gate, holds the host gate slot (an exclusive flock on
 `${XDG_CACHE_HOME:-~/.cache}/engineering-loop/gate.<n>.lock`, n up to the host's slot count) for its run only, with `LOOP_GATE_SLOT_HELD` set to that
 path so a wrapper in it takes no lock of its own, and none when this process already runs under it. The count is `GATE_SLOTS`
-when it is a whole number from 1; else, where loop.md has the line `Gate cost: <cores> cores, <GB> GB` (optional
-`, reserve <GB> GB`, by default a quarter of the host's total memory, at least 4 GB), the smaller of the cores ÷ the
-cost's cores and (total memory − reserve) ÷ the cost's GB, at least 1; without the line, a third of the cores, at least
+when it is a whole number from 1; else, where the policy sets `checks.cost` (`cores`, `gb` and optional
+`reserve_gb`, by default a quarter of the host's total memory, at least 4 GB), the smaller of the cores ÷ the
+cost's cores and (total memory − reserve) ÷ the cost's GB, at least 1; without it, a third of the cores, at least
 1. `GATE_SLOTS=off` takes no slot at all. `heavy --plan` prints the count and the limit that set it, `slots <n>:
 <cores|memory|GATE_SLOTS|off> (<cores> cores, <GB> GB, cost <c> cores <m> GB, reserve <r> GB)`, as the template's
 `gate-slot --plan` does, and a wait for a slot says the same line. `heavy <command>` runs inside the same host gate
 slot (`heavy_slot`), exports `LOOP_GATE_SLOT_HELD` so nested `heavy` calls reuse it, and holds the slot until the
 command's process group and tracked detached descendants exit (through `scripts/job.py`). Host-level admission lives in
 `${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host` (`key = value`): `orchestration_host = true` makes `heavy` and
-`heavy --check` refuse before starting with the project's `loop.machine_exit` (default `78`), overridable for one run
+`heavy --check` refuse before starting with the project's `checks.machine_exit` (default `78`), overridable for one run
 with `--override <reason>` (printed in the run's log); `max_load_1m` makes `take_slot()` wait while 1-minute load is
 above the ceiling (saying so every `SLOT_SAY_SECONDS`); `min_available_mb` and `max_swap_used_mb` gate a second (or
 subsequent) concurrent heavy job when another slot is held while never holding back a single job on an idle host; and
@@ -454,7 +452,7 @@ naming the exit), with the log's path. The run's stderr goes to the same log, so
 a refusal (`exited N: nothing recorded`) on its stdout. Stopping the caller, Ctrl-C included, leaves the run going:
 `kill -- -<pid>`, with the pid `<head>.pid` holds, stops its process group.
 A run that gates a branch also writes its `gate` event (events.md, `refs/loop/gate/<branch>`, the checked-out branch): `waiting` while a step waits for a slot or runs, rewritten every SLOT_SAY_SECONDS; `ok` at the end with
-`url` the record (with `gate_steps`, the records' directory); `failed` with `url` the detached run's log when there is one,
+`url` the record (with `checks.steps`, the records' directory); `failed` with `url` the detached run's log when there is one,
 else empty (a failed step records nothing, and a refusal has no log either). The detaching `local-ci` writes `waiting`
 first, before it starts the run, so a wait that follows it never reads the previous head's end, and ends the event itself when the run wrote none (`failed` with the log on a nonzero exit, `ok` with no url on exit 0, as a record on a changed tree); a step left for a host keeps `waiting`. Writing an event never
 changes the exit code. The `gate` commit status stays on the PR head: `wait-for --until gate` reads it and the PR
@@ -478,7 +476,7 @@ of running the check again. The host stays
 in the record: nothing `approvals.py` posts names it, and posted text writes the home directory `~` (public), since a
 public board would show both. The posted comment names the gate's command and the variables it sets (`Env: A=1`, or
 `Env: default`).
-With loop.md's `head_proof` under `loop` (`status: <context>`, `env: [<names>]`), each head proves itself under env values
+With the policy's `loop.head_proof` (`status: <context>`, `env: [<names>]`), each head proves itself under env values
 the lead picks (the PR's acceptance test classes), which the gate's fixed env doesn't. `local-ci --record --head-proof` runs the gate as `--record`
 does, but takes each `env` name the caller's environment sets from it instead of clearing it, over the gate line's own
 assignment of that name, so the command it records names the value (`GATE_UI_TESTS=LoginAcceptanceTest mise run check:all`). It
@@ -487,24 +485,23 @@ publishes the pass as the commit status `<context>` instead of `gate`, described
 `land` reads it, the one status a decision reads for a pass: a green status of that context on the head commit itself, naming the head's tree,
 by the account running this or a writer. A status on an older head never counts, since a status belongs to one commit.
 Which tests prove a change is the project's rule (the PR's own acceptance tests); `land` checks only that a head proof exists.
-Narrowed mode: loop.md's line `Affected tests: <command>` without the line `Gate: full`, the opt-out (narrowing). Its
+Narrowed mode: the policy's `checks.affected` (narrowing). Its
 command is the whole narrowed check: the project's selector plus its cheap whole-repo lint and type checks, reading the
-base from the variable `Gate base:` names, else `GATE_BASE`. `affected-tests` runs it against `--base <rev>` (a PR's
+base from the variable `checks.gate_base` names, else `GATE_BASE`. `affected-tests` runs it against `--base <rev>` (a PR's
 base SHA, a push's previous tip), else the merge base with the branch's base. Where it can't tell exactly, it runs
 the narrowest set it can still name (#2217): a `<rev>` git can't resolve (all zeros, a new branch) selects against the
-merge base, and a loop.md without the line runs the `select` cut, then `mise run check` for a change the cut can't
-settle; zero runs only for a change of non-product paths, saying `0 selected: non-product`. The opt-out runs `mise run
-check`. With `--base`,
+merge base, and a policy without `checks.affected` runs the `select` cut, then `mise run check` for a change the cut can't
+settle; zero runs only for a change of non-product paths, saying `0 selected: non-product`. With `--base`,
 `local-ci --record` runs it against that rev; `check merge` reads no local-ci pass (#1872). A
 narrowed pass's command is the variable's assignment, the command, then ` (narrowed)`, which no gate command can hold,
 so its record and key never equal a full pass's, and nothing that wants a full pass takes it. `affected-tests
 --record` records its pass the same way (local_ci under narrowed_to its base), and `gate-record <head> -- <the narrowed
 command>` reads it, its last word `(narrowed)`. Its `gate` status and record branch say `narrowed vs <base>`, and `local-ci --status` says `narrowed against <base>`. A project whose
-`gate_steps` hold one step that is not `on_demand` narrows as one without them: the narrowed run stands in for that
+`checks.steps` hold one step that is not `on_demand` narrows as one without them: the narrowed run stands in for that
 step, keyed and read as above, while an `on_demand` step still runs only when named (#4060). One with two or more such
 steps keeps its steps everywhere, each narrowing by its `paths`; `affected-tests --record` then records nothing, the
-queue's floor reruns every PR's tests, and `check setup` and `check build` say so in one line. Without the `Affected
-tests:` line, `check build` says in one line that every gate runs the full check (not with the opt-out, which chose it).
+queue's floor reruns every PR's tests, and `check setup` and `check build` say so in one line. Without
+`checks.affected`, `check build` says in one line that every gate runs the full check.
 Every comment and review `approvals.py` posts is checked first against a local deny list, the file the environment
 variable `LOOP_DENY_LIST` names (denied): a line naming a listed term, outside an Omnigent session link, refuses the post before any call to GitHub.
 `verdict` posts a report in the verifier role's format as one PR review (event COMMENT, since GitHub refuses the others on
@@ -535,7 +532,7 @@ is invalid. `omnigent_agent.py start` and `run` ask it to place a session (omnig
 `lint-issue` runs `scripts/issue_lint.py` on one item: an issue by number, read through the tracker port (its title,
 body, labels and comments, so a `## Spec` comment is the spec it lints), or a text from `--file` or `--stdin`, whose
 first line is its title when it is a `# ` heading (else `--title`). `--labels` replaces the labels read. The policy
-is read as every verb reads it: the `issue_lint` section (policy.md) and, from issue-tracker.md, the labels LBL-001
+is read as every verb reads it: the `issue_lint` section (policy.md) and the `tracker:` section's labels, which LBL-001
 checks against; a text linted outside a checkout has neither. `--stage auto`, the default, lints a spec when the item
 carries `approved:spec` or a `size:*` label, has a `## Spec` comment, or has an `Acceptance` or `Before merge` heading,
 and an intent otherwise. Each violation prints as `<severity> <rule>: <message>`, then one summary line; it exits 1 on an
@@ -559,7 +556,7 @@ words after it skipped, CRLF read as LF), so `spec_sha256` and `approve spec` al
 
 `approve spec <n>` (before it posts `Approved: spec` or adds the label) and `check build` (on every issue the PR
 closes, or the one `--issue <n>` names) lint each spec at the `spec` stage under the `issue_lint` section of the
-base's policy (policy.md), the labels checked against issue-tracker.md's as `lint-issue <n>` checks them. `mode: off`,
+base's policy (policy.md), the labels checked against `tracker:`'s as `lint-issue <n>` checks them. `mode: off`,
 the default, runs nothing. `warn` prints each finding on stderr, `#<n>: issue_lint <severity> <rule>: <message>`, and
 changes no exit code. `enforce` makes each error a refusal on stdout in the same words, then one line naming
 `lint-issue <n>` to recheck: `approve spec` exits 1 posting nothing and adding no label, `check build` exits 1 among
@@ -626,9 +623,9 @@ running this counts as a writer, by its own permissions on the repo.
 
 ## The policy block and its rules
 
-The policy block (policy.md beside SKILL.md has every key), YAML, holds the owner's standing policy, checked against SCHEMA: a
-section or key it doesn't know or a value of the wrong type is refused, naming the key, and so is a file without
-the block. `loop` holds `cap`, `required`, `gate`, `local_ci_env`, `machine_exit`,
+The policy file, `.gatekeeper.yml` (policy.md beside SKILL.md has every key), YAML, holds the owner's standing policy, checked against SCHEMA: a
+section or key it doesn't know or a value of the wrong type is refused, naming the key. `checks` holds the repo's check
+commands (`gate`, `steps`, `machine_exit`, `required`, `affected` and the rest); `loop` holds `cap`, `required`, `local_ci_env`,
 `short_seconds` (mutate.py's), `pre_land` and `head_proof`; `mutate` holds `inconclusive_exit` (mutate.py's); `spec` holds `auto`; `levels` holds `low`,
 `high` and `critical`, each with `spec` and `merge` (above), and `rerun`, whether `check merge` and `land` need an
 independent rerun of the head's selection on its tree (default false at every level: a repo turns it on once a workflow pushes the rerun record): a
@@ -646,7 +643,7 @@ files, at `check build` the files pushed so far): those need the owner's record 
 level asking `approval` of the spec holds a spec a `spec.auto` kind covers too. Under `spec.auto: true` the risk rule
 holds the spec instead of the merge by default, since the owner approved the change before it was built; `risk:high`
 and the `verifier` term still hold the merge. The list may also
-hold a `paths` term (`- paths: [mise.toml, docs/agents/**]`), globs as a rule's `paths` are: it approves by policy the
+hold a `paths` term (`- paths: [mise.toml, docs/**]`), globs as a rule's `paths` are: it approves by policy the
 spec of an issue labelled `spec:paths`, which the lead adds to declare that the change stays inside them, since the
 gate can't tell that from the spec alone and the setting alone would approve every spec until its merge. `check build`
 and `check merge` judge it on the issue's and the PR's labels and every path the PR touches, at `check build` before
@@ -690,6 +687,6 @@ after that comment, which is a raise only the owner lowers. Paths in the same ru
 The board's `Risk` field follows the label and the verifier's word, and a field at `High` adds the label (flag); the
 label stays the gate's only input, and a board it can't reach is a line, never a failure.
 The spec is the issue body, or its last comment whose first line is `## Spec`, where a tool owns the body. A soft gate against a forgotten step, not a security boundary: the agent holds the same
-credentials as the person. issue-tracker.md's components and extra categories are the keys of its settings block's
-`components` and `categories` (tracker_settings). Reads and writes through `gh`. Stdlib, and PyYAML for the settings
-block (SKILL.md § Settings says how it is delivered).
+credentials as the person. .gatekeeper.yml's components and extra categories are the keys of its `tracker:` section's
+`components` and `categories` (tracker_settings). Reads and writes through `gh`. Stdlib, and PyYAML for the policy
+file (SKILL.md § Settings says how it is delivered).

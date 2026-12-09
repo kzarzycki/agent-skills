@@ -43,19 +43,22 @@ in its `AGENTS.md`, for example "Every change that lands as a PR runs the
   the `check:` parts that CI and the merge queue run, and `loop:approvals
   <build|merge> [pr]`, the proofs (`scripts/approvals.py check`), run by the loop
   and CI;
-- `docs/agents/loop.md`: the owner, how to prove a change, acceptance
-  references, the skill for each stage it changes, where a person must approve
-  too, the worktree command, the ledger path;
-- `docs/agents/issue-tracker.md`: the line `Tracker: GitHub (engineering-loop's
-  github.md)`, its components, what must never reach the tracker;
-- `docs/agents/coding-standards.md`: the domain's facts.
+- `.gatekeeper.yml`: the gatekeeping policy, pure YAML at the root: its check
+  commands (`checks`), the skill for each stage it changes, where a person must
+  approve too, its tracker's components (`tracker`);
+- `.agents/loop.yml`: the loop's operational config: the orchestration backend,
+  harnesses and models, cloud workers, placement, the ledger path;
+- `.agents/loop.md`: prose for agents: the owner, how to prove a change,
+  acceptance references, the worktree command, what must never reach the
+  tracker;
+- `docs/coding-standards.md`: the domain's facts.
 
 The files the loop runs on (CI, git hooks, mise tasks, the ruleset) come
 from kzarzycki/project-templates; the skill's § Adopting the loop lists them.
 
-Each developer picks how agents run (the `orchestrating-agents` skill) with one line in their personal
-instructions, `Orchestration backend: <native|omnigent|herdr-link>`; no line
-means native subagents. The verifier comes from the other model family when the
+Each developer picks how agents run (the `orchestrating-agents` skill) with
+`backend: <native|omnigent|herdr-link>` in the loop config (`.agents/loop.yml`, or
+their own gitignored `.agents/loop.local.yml`); unset means native subagents. The verifier comes from the other model family when the
 backend can start it (Omnigent can; native starts only its own harness's subagents);
 otherwise the PR body says `verifier: same family`.
 
@@ -75,7 +78,7 @@ Without one, every session you start is a lead, as before.
   reading that file alone.
 - A project can span sibling repos: name them to it. It starts a lead for a
   change across them in their parent directory, so the lead can work in all of
-  them, and each PR still follows its own repo's `docs/agents/` files.
+  them, and each PR still follows its own repo's `.gatekeeper.yml` and `.agents/` files.
 - Start it through Omnigent in that directory, in Claude or Codex,
   and ask it to act as the project's chief of staff (`/chief-of-staff` in Claude
   Code). Each lead it starts is a top-level session in either harness, which you
@@ -95,7 +98,7 @@ that precedes the tag.
 
 Take the first rung that holds:
 
-1. **Fill a fact** in the repo's `docs/agents/` files.
+1. **Fill a fact** in the repo's `.gatekeeper.yml`, `.agents/loop.yml` or `.agents/loop.md`.
 2. **Extend:** a project skill under `.apm/skills/` with a different name that
    says "follow `<skill>` with these differences". It keeps receiving pack fixes.
 3. **Fork: not supported yet.** A same-name copy in `.apm/skills/` replaces
@@ -111,9 +114,9 @@ Take the first rung that holds:
 
 ## Upgrading the pack
 
-A bump can break every loop step while the repo's own `mise run check` stays green, because the loop's scripts read the repo's `docs/agents/` and its mise tasks and workflows. Before a bump to 0.29 or later, land one migration PR on the base, then the bump:
+A bump can break every loop step while the repo's own `mise run check` stays green, because the loop's scripts read the repo's `.gatekeeper.yml` and its mise tasks and workflows. Before a bump to 0.29 or later, land one migration PR on the base, then the bump:
 
-- **Policy as a fenced block.** The gatekeeper reads its policy only from a fenced `yaml` block (gatekeeper.md under `## Policy`, or loop.md and issue-tracker.md under `## Settings`) and refuses the bullet form. It reads the policy from `origin/<base>`, so the bump PR cannot migrate it: the migration lands first. Versions 0.21 to 0.23 read bullets only but ignore a fenced block next to them, so a repo on one of them can add the block, keep the bullets until the bump, and delete them after.
+- **Policy in `.gatekeeper.yml`.** The gatekeeper reads its policy only from `.gatekeeper.yml` at the repo root, pure YAML (the gatekeeper skill's policy.md has every key): what an older pack read from `docs/agents/gatekeeper.md`'s block, issue-tracker.md's settings (now `tracker:`) and loop.md's check lines (now `checks:`). The loop's operational lines go to `.agents/loop.yml` (omnigent-agents' SKILL.md, Model and effort) and loop.md's prose to `.agents/loop.md`. It reads the policy from `origin/<base>`, so the bump PR cannot migrate it: land `.gatekeeper.yml` first, which an older pack ignores, then the bump, which deletes the old files.
 - **`uv run` for the scripts.** From 0.29.0, `approvals.py` and `labels.py` are `uv run --script` scripts that import PyYAML. Call them with `uv run <script>` (never `python3 <script>`), and let the approvals workflow install uv: `install_args: uv` on `jdx/mise-action`, not `install: false`.
 - **The bump branch.** Push a bump to `claude/ready-pack-bump-<tag>` (a cloud session may push only `claude/ready-*` branches), and name that prefix in the policy's `bot.pack-bump` section: `branch: claude/ready-pack-bump-`, with `paths` for `apm.yml`, the lock and the generated agent files. The gatekeeper then needs no verifier review and no spec approval for a bump whose `apm.yml` changes only `ref:` lines of its `kzarzycki/agent-skills/<pack>` dependencies (one or several), each to a release of its own pack (a version, a range of one, or that pack's own `<pack>-v<ver>` tag including `-dev` and legacy `-next`, never a branch, a commit, or another pack's tag), whoever's cloud worker committed it. The policy change lands on the base before the bump, as the policy migration above does.
 - **The gate step.** `uv run --python '>=3.11' .agents/skills/engineering-loop/scripts/approvals.py check setup` (no PR, no GitHub) reads the policy as the loop does and scans the repo's mise config and workflows for the two mistakes above. Put it in the repo's `check` task, so the next bump fails its own gate, not every loop step.

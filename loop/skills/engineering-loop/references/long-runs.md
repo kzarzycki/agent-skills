@@ -6,10 +6,10 @@
   shares: the template's `scripts/gate-slot`, or, in a project without it, a lock on a file
   of the same set, `${XDG_CACHE_HOME:-~/.cache}/engineering-loop/gate.<n>.lock`, around its heavy check (a lock
   frees itself however the run exits). The host has `<N>` slots, `gate.1.lock` to `gate.<N>.lock`: `GATE_SLOTS`
-  when it is a whole number from 1; else, where loop.md states what one run of its heaviest gate costs, `Gate cost:
-  <cores> cores, <GB> GB` (optional `, reserve <GB> GB`, by default a quarter of the host's total memory, at least
+  when it is a whole number from 1; else, where `.gatekeeper.yml`'s `checks.cost` states what one run of its heaviest gate costs (`cores`,
+  `gb` and optional `reserve_gb`, by default a quarter of the host's total memory, at least
   4 GB), the smaller of the cores ÷ the cost's cores and (total memory − reserve) ÷ the cost's GB, at least 1, since
-  a gate that starts a database runs out of memory before cores; without the line, a third of the cores, at least 1.
+  a gate that starts a database runs out of memory before cores; without it, a third of the cores, at least 1.
   Total memory, never available memory, so the count never moves between runs and a waiter never waits on a slot
   that no longer exists. `approvals.py heavy --plan` (the template's `gate-slot --plan`) prints the count and the
   limit that set it, and a wait for a slot says the same line. A run takes the first

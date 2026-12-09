@@ -40,11 +40,11 @@ def ask(repo, command):
 def _make_base_repo(repo: Path, conflict: bool) -> Path:
     """A loop repo on PR branch ``pr`` behind ``origin/main``, with a non-base ``worker`` branch
     and a remote-only ``origin/pr2`` branch."""
-    (repo / "docs" / "agents").mkdir(parents=True)
-    (repo / "docs" / "agents" / "loop.md").write_text("Cloud worker: claude\n")
+    repo.mkdir(parents=True)
+    (repo / ".gatekeeper.yml").write_text("checks:\n  gate: mise run check\n")
     subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
     commit(repo, "shared.txt", "base\n")
-    git(repo, "add", "docs")
+    git(repo, "add", ".gatekeeper.yml")
     git(repo, "commit", "-q", "-m", "loop")
     git(repo, "checkout", "-q", "-b", "pr")
     commit(repo, "shared.txt" if conflict else "mine.txt", "pr\n")
@@ -141,8 +141,7 @@ def test_a_push_that_is_no_merge_passes(make_pre_merge_repo):
 
 def test_the_base_is_the_branch_origin_names_over_a_stale_origin_head(stale_head):
     """A clone's recorded origin/HEAD says main, origin says trunk: a clean merge of trunk is refused (#3197)."""
-    repo = stale_head.repo
-    (repo / "docs" / "agents" / "loop.md").write_text("Cloud worker: claude\n")
+    repo = stale_head.repo  # gated: each branch of its origin holds a .gatekeeper.yml
     stale_head.git(repo, "switch", "-qc", "pr", "origin/main")
     (repo / "mine.txt").write_text("pr\n")
     stale_head.git(repo, "add", "-A")

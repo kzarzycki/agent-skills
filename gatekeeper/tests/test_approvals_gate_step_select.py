@@ -23,7 +23,7 @@ changed = subprocess.run(["git", "diff", "--name-only", base, head], capture_out
 print("app changed" if any(path.startswith("app/") for path in changed) else "no app change")
 sys.exit(0 if any(path.startswith("app/") for path in changed) else 10)
 """
-POLICY = "docs/agents/gatekeeper.md"
+POLICY = ".gatekeeper.yml"
 # the real read: conftest.py's autouse `_land_heads_recorded` stubs approvals.head_recorded to True, so the name is
 # taken here, at import, before the fixture replaces it
 HEAD_RECORDED = approvals.head_recorded
@@ -264,9 +264,7 @@ def test_an_unkeyed_step_never_skips_and_a_skip_record_for_it_never_counts(
 def test_a_step_with_paths_and_select_is_skipped_by_its_record_until_its_inputs_change(
     picked: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    text = policy(picked["commands"], picked["select"]).replace(
-        "      select:", "      paths: [app/**]\n      select:"
-    )
+    text = policy(picked["commands"], picked["select"], extra="      paths: [app/**]\n")
     picked["base"] = picked["bases"]["base"] = picked["commit"]({POLICY: text})
     assert build_step()["paths"] == ["app/**"]
     head = picked["commit"]({"docs/readme.md": "# paths\n"})

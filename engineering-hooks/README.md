@@ -22,7 +22,7 @@ The hook scripts run on the consumer's own `python3` (macOS ships 3.9).
 hook (Codex, a plain shell). Pass `--git-pre-push`: the script reads git's ref rows on stdin
 (`<local ref> <local oid> <remote ref> <remote oid>`), skips a deletion (all-zero local oid) and empty input, runs
 the same check as the PreToolUse mode (the `LOOP_MERGE_MAIN=<reason>` bypass and the skip outside a loop repo,
-one without `docs/agents/loop.md`, included), prints the refusal on stderr and exits 1 to stop the push. Anything it
+one without `.gatekeeper.yml` at its root, included), prints the refusal on stderr and exits 1 to stop the push. Anything it
 can't read, and an offline run (`gh` missing or unreachable), exits 0. It clears git's repository-local variables
 first, so it works in a linked worktree.
 

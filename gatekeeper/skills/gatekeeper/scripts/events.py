@@ -173,7 +173,7 @@ def default_branch(
 
 def forge_remote(cwd: Path | str | None = None, git: Callable[..., str] | None = None) -> str:
     """The remote the forge's repo is on, for the checkout at `cwd`: the current branch's upstream's remote
-    (`git rev-parse --abbrev-ref @{u}`), else `forge_remote` in docs/agents/gatekeeper.md's policy as origin's default branch holds it (never the working tree's), else `origin`.
+    (`git rev-parse --abbrev-ref @{u}`), else `loop.forge_remote` in .gatekeeper.yml as origin's default branch holds it (never the working tree's), else `origin`.
     A worktree whose branch tracks a fork then fetches, pushes and reads policy from the fork's repo, whatever
     `origin` is. Both the gatekeeper and omnigent-agents' `claude-cloud-run` call it, so they agree. A name that is
     no remote of the checkout is passed over. `git` runs one git call and returns its output (default: `run` in
@@ -205,7 +205,7 @@ def forge_remote(cwd: Path | str | None = None, git: Callable[..., str] | None =
     default = default_branch(cwd, "origin", ask)
     for ref in dict.fromkeys(f"refs/remotes/origin/{name}" for name in (default, "main") if name):
         try:
-            found = FORGE_SETTING.search(ask("show", f"{ref}:docs/agents/gatekeeper.md"))
+            found = FORGE_SETTING.search(ask("show", f"{ref}:.gatekeeper.yml"))
         except (OSError, subprocess.SubprocessError):
             continue
         break

@@ -1,6 +1,6 @@
 # Lints an issue, or its `## Spec` comment, against the Issue & Spec Standard (#3931) and keeps one sticky
 # `<!-- issue-lint -->` comment with the findings: `gatekeeper.py lint-issue <n> --stage auto --post-comment`.
-# A soft nudge while docs/agents/gatekeeper.md has `issue_lint: {mode: warn}`: findings it posted leave the job green,
+# A soft nudge while .gatekeeper.yml has `issue_lint: {mode: warn}`: findings it posted leave the job green,
 # so a newly filed issue that is not yet a spec never mails a red run. Only a run that did not lint and post (a crash,
 # an auth or API refusal) fails. It checks out the default branch only and runs no PR code; the issue text is data.
 name: issue lint

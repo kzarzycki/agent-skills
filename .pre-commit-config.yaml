@@ -88,6 +88,14 @@ repos:
         pass_filenames: false
         always_run: true
         stages: [pre-push]
+      # The gatekeeper's policy and the loop config are validated on commit: an unknown key or a wrong type would
+      # otherwise reach the base, where every loop step reads it (#4039).
+      - id: lint:loop-config
+        name: lint:loop-config
+        entry: mise run lint:loop-config
+        language: system
+        files: ^(\.gatekeeper\.yml|\.agents/loop(\.local)?\.yml)$
+        pass_filenames: false
       - id: lint:ruff
         name: lint:ruff
         entry: mise run lint:ruff --

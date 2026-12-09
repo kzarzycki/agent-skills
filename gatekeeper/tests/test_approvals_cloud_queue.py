@@ -72,7 +72,7 @@ def cloud_queue(queue: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[
     pulls, clock = state["pulls"], count()
     state.update(timeline={}, readonly={}, made={}, suites={}, group_runs=[], moved={}, methods=[])
     monkeypatch.setenv(approvals.CLOUD, "true")
-    loop = state["work"] / "docs" / "agents" / "loop.md"
+    loop = state["work"] / ".gatekeeper.yml"
     loop.write_text(add(loop.read_text(), "land", "needs: [env:loop-work]\n"))
     monkeypatch.setattr(approvals.github, "_rest_only", True)
     monkeypatch.setattr(approvals.github, "required_checks", lambda _base: state["rules"])

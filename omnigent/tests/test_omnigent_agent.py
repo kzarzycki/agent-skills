@@ -363,6 +363,15 @@ def setup_agents(text: str) -> None:
     path.write_text("agents:\n" + "".join(f"  {line}\n" for line in text.splitlines()))
 
 
+def repo_loop(root: Path, text: str) -> None:
+    """`text` as the repo's `.agents/loop.yml` under `root`, read afresh by the next start (a rewrite in the same
+    clock tick keeps the mtime the config cache is keyed on)."""
+    path = root / ".agents" / "loop.yml"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(text)
+    omnigent_agent._CONFIGS.clear()
+
+
 @pytest.fixture(autouse=True)
 def trusted_folders(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every folder trusted, so a cloud start never reads the host's Claude config (#980)."""
@@ -1156,7 +1165,7 @@ def test_wait_finds_a_message_behind_the_newest_page_of_the_history(
 def test_wait_takes_a_far_report_only_if_written_after_the_brief(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    og = far_verifier(tmp_path, monkeypatch, "Verifier hosts: box, mac\n")
+    og = far_verifier(tmp_path, monkeypatch, "placement: {hosts: [box, mac]}\n")
     assert omnigent_agent.main([*VERIFY_FAR, "--file", "gate.log"]) == 0
     path = "/there/repo/tmp/loop/pr7-v1.md"
     og.files[path] = "VERDICT: 0 blocker\nSATISFIED: yes\n"
@@ -2774,9 +2783,9 @@ def test_create_starts_a_claude_worker_or_verifier_lean_with_what_the_project_na
     assert bodies[-1]["terminal_launch_args"] == ["--dangerously-bypass-approvals-and-sandbox"]
     og.create("claude", "t", workspace=str(tmp_path), role="/x/worker.md")  # outside a checkout
     assert bodies[-1]["terminal_launch_args"] == [*lean, *omnigent_agent.NO_PROMPTS]
-    (repo / "docs" / "agents").mkdir(parents=True)
-    (repo / "docs" / "agents" / "loop.md").write_text(
-        "# Loop\n\nVerifier tools: full\nWorker tools: NotebookEdit, docs, mail, tracker\n"
+    repo_loop(
+        repo,
+        "agents:\n  verifier: {tools: full}\n  worker: {tools: 'NotebookEdit, docs, mail, tracker'}\n",
     )
     docs = {"command": "docs-mcp"}
     (repo / ".mcp.json").write_text(json.dumps({"mcpServers": {"docs": docs}}))
@@ -2834,10 +2843,8 @@ def test_create_starts_a_claude_lead_with_the_project_s_autocompact_window(
     og.create("claude", "t", workspace=ws, top_level=True)
     assert (
         bodies[-1]["terminal_launch_args"] == omnigent_agent.NO_PROMPTS
-    )  # no line: the lead starts as before
-    (repo / "docs" / "agents").mkdir(parents=True)
-    loop = repo / "docs" / "agents" / "loop.md"
-    loop.write_text("# Loop\n\nLead autocompact: 150k\n")
+    )  # nothing set: the lead starts as before
+    repo_loop(repo, "agents:\n  lead: {autocompact: 150k}\n")
     og.create("claude", "t", workspace=ws, top_level=True)
     assert bodies[-1]["terminal_launch_args"] == [
         "--autocompact",
@@ -2889,7 +2896,7 @@ def test_create_starts_a_claude_lead_with_the_project_s_autocompact_window(
         ("1001k", False),
         ("lots", False),
     ):
-        loop.write_text(f"Lead autocompact: {size}\n")
+        repo_loop(repo, f"agents:\n  lead: {{autocompact: '{size}'}}\n")
         if ok:
             og.create("claude", "t", workspace=ws, top_level=True)
             assert bodies[-1]["terminal_launch_args"] == [
@@ -4232,7 +4239,7 @@ def test_the_pr_refusal_names_the_verifier_route_for_a_codex_harness_only(
             assert "cloud_verifier.py" in err
             assert "`verify --pr 1` in the worker's VM" in err  # where verify runs
             assert "or `thread` from a host" in err  # where thread runs
-            assert "per loop.md's Placement: line" in err
+            assert "per the loop config's placement" in err
             assert "references/cloud-worker.md, Cloud worker" in err
             assert err.count("\n") == 1 and og.sessions == {}  # one line, nothing started
         for agent in ("claude", "codex-review-coordinator"):  # the message it had
@@ -13359,13 +13366,14 @@ class FarVerifierHost(FarFiles, FakeOmnigent):
 PR7_HEAD = "0123456789abcdef0123456789abcdef01234567"  # pragma: allowlist secret
 
 
-def far_verifier(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hosts: str) -> FarVerifierHost:
+def far_verifier(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loop: str) -> FarVerifierHost:
+    """A checkout here whose .agents/loop.yml is `loop` (none when empty), and a far host `mac` holding /there/repo."""
     og = FarVerifierHost()
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
-    (tmp_path / "docs" / "agents").mkdir(parents=True)
-    (tmp_path / "docs/agents/loop.md").write_text(f"# Loop\n\n{hosts}")
+    if loop:
+        repo_loop(tmp_path, loop)
     (tmp_path / "b.md").write_text(
         f"Review PR #7 as the verifier; first `git worktree add --detach tree {PR7_HEAD}`\n{BUDGET}\n"
     )
@@ -13412,13 +13420,13 @@ def test_a_cloud_pr_start_on_another_host_says_its_launch_dir_head_is_not_moved(
     assert og.clouds[-1] is None or og.clouds[-1] == {}  # nothing is known of that host's checkout
 
 
-def test_a_verifier_starts_on_a_host_loop_md_lists_with_its_files_there_and_reports_home(
+def test_a_verifier_starts_on_a_host_the_placement_lists_with_its_files_there_and_reports_home(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Its --pr names the PR it reviews, not a cloud report channel: the brief goes inline to a
     top-level session on that host, the proof log is there before the brief, and wait reads its
     report through the file API and writes it to tmp/loop/ here, the only file made here."""
-    og = far_verifier(tmp_path, monkeypatch, "Verifier hosts: box, mac\n")
+    og = far_verifier(tmp_path, monkeypatch, "placement: {hosts: [box, mac]}\n")
     assert omnigent_agent.main([*VERIFY_FAR, "--file", "gate.log"]) == 0
     assert (
         og.top_level == [True] and og.workspaces == ["/there/repo"] and og.hosts_of["s0"] == "mac"
@@ -13441,7 +13449,7 @@ def test_a_verifier_starts_on_a_host_loop_md_lists_with_its_files_there_and_repo
     assert home_routes.read_text().startswith("Harnesses: ")
     assert "tracked changes are not checked here" in err
     made = {p for p in tmp_path.rglob("*") if ".git" not in p.parts}
-    assert made - {tmp_path / p for p in ("docs", "docs/agents", "docs/agents/loop.md")} == {
+    assert made - {tmp_path / p for p in (".agents", ".agents/loop.yml")} == {
         tmp_path / "b.md",
         tmp_path / "gate.log",
         tmp_path / "tmp",
@@ -13452,21 +13460,22 @@ def test_a_verifier_starts_on_a_host_loop_md_lists_with_its_files_there_and_repo
 
 
 @pytest.mark.parametrize("host", ["mac", "h"])
-def test_a_verifier_on_a_host_loop_md_does_not_list_is_refused_with_the_list(
+def test_a_verifier_on_a_host_the_placement_does_not_list_is_refused_with_the_list(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], host: str
 ) -> None:
-    og = far_verifier(tmp_path, monkeypatch, "Verifier hosts: box, other\n")
+    og = far_verifier(tmp_path, monkeypatch, "placement: {hosts: [box, other]}\n")
     argv = [*VERIFY_FAR]
     argv[argv.index("mac")] = host
     assert omnigent_agent.main(argv) == 1
-    assert f"--host {host} is no verifier host loop.md lists: box, other" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert f"--host {host} is no verifier host the loop config's placement lists: box, other" in err
     assert og.sessions == {}
 
 
-def test_without_a_verifier_hosts_line_a_verifier_starts_on_any_host(
+def test_without_a_placement_a_verifier_starts_on_any_host(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    og = far_verifier(tmp_path, monkeypatch, "Owner: someone\n")
+    og = far_verifier(tmp_path, monkeypatch, "agents: {effort: high}\n")
     assert omnigent_agent.main(VERIFY_FAR) == 0
     assert og.hosts_of["s0"] == "mac"
 
@@ -13474,10 +13483,10 @@ def test_without_a_verifier_hosts_line_a_verifier_starts_on_any_host(
 def test_a_lead_names_a_host_by_its_id_and_a_file_needs_another_host(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The line lists names; a host given by its id is checked by its name. --file is refused for
+    """The placement lists names; a host given by its id is checked by its name. --file is refused for
     a session here, which reads its own worktree."""
     monkeypatch.setattr(omnigent_agent, "check_out_head", lambda *a: None)  # no remote here
-    og = far_verifier(tmp_path, monkeypatch, "Verifier hosts: here\n")
+    og = far_verifier(tmp_path, monkeypatch, "placement: {hosts: [here]}\n")
     argv = [*VERIFY_FAR]
     argv[argv.index("mac")] = "h"
     argv[argv.index("/there/repo")] = str(tmp_path)
@@ -13747,17 +13756,15 @@ def test_a_pr_or_issue_reference_after_waiting_on_is_a_named_wait() -> None:
 @pytest.mark.parametrize(
     ("text", "hosts"),
     [
-        ("Placement: hosts: box, mac\n", ["box", "mac"]),
-        ("Placement: same machine\n", []),
-        ("Placement: CI\n", []),
-        ("Verifier hosts: box, mac\n", ["box", "mac"]),
-        ("Cloud verifier: worker session\n", []),
-        ("Verifier hosts: box\nPlacement: hosts: mac\n", ["mac"]),
-        ("Verifier hosts: box\nPlacement: same machine\n", []),
-        ("Owner: someone\n", []),
+        ("placement: {hosts: [box, mac]}\n", ["box", "mac"]),
+        ("placement: same machine\n", []),
+        ("placement: CI\n", []),
+        ("cloud: {verifier: worker session}\n", []),
+        ("agents: {effort: high}\n", []),
+        ("", []),
     ],
 )
-def test_the_placement_line_names_hosts_and_the_two_old_lines_keep_their_meaning(
+def test_the_placement_names_hosts_and_same_machine_ci_or_none_name_none(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str, hosts: list[str]
 ) -> None:
     far_verifier(tmp_path, monkeypatch, text)
@@ -13768,14 +13775,14 @@ START_CLOUD = ["start", "claude", "w", "do X", "/there/repo/tmp/r.md", "--top-le
 START_CLOUD += ["--workspace", "/there/repo", "--confirm-seconds", "0"]
 
 
-def test_a_cloud_start_without_host_follows_the_placement_line_never_the_bridge_host(
+def test_a_cloud_start_without_host_follows_the_placement_never_the_bridge_host(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
-    og = far_verifier(tmp_path, monkeypatch, "Placement: same machine\n")
+    og = far_verifier(tmp_path, monkeypatch, "placement: same machine\n")
     assert omnigent_agent.main(START_CLOUD) == 1
     assert "--host" in capsys.readouterr().err and og.sessions == {}
-    (tmp_path / "docs/agents/loop.md").write_text("Placement: hosts: box, mac\n")
+    repo_loop(tmp_path, "placement: {hosts: [box, mac]}\n")
     real = og.call
     hosts = [
         {"host_id": "h", "name": "here", "status": "online"},
@@ -13788,33 +13795,32 @@ def test_a_cloud_start_without_host_follows_the_placement_line_never_the_bridge_
     assert omnigent_agent.main(START_CLOUD) == 0
     assert og.hosts_of["s0"] == "mac"
     # an explicit --host works as before, even when the setting names another and in a cloud session
-    (tmp_path / "docs/agents/loop.md").write_text("Placement: hosts: here, mac\n")
+    repo_loop(tmp_path, "placement: {hosts: [here, mac]}\n")
     assert omnigent_agent.main([*START_CLOUD, "--host", "mac"]) == 0
     assert og.hosts_of["s1"] == "mac"
     # outside a cloud session nothing changes: this host
     monkeypatch.delenv("CLAUDE_CODE_REMOTE")
-    (tmp_path / "docs/agents/loop.md").write_text("Placement: same machine\n")
+    repo_loop(tmp_path, "placement: same machine\n")
     argv = ["start", "claude", "w2", "do Y", str(tmp_path / "tmp/r2.md"), "--top-level"]
     assert omnigent_agent.main([*argv, "--workspace", str(tmp_path), "--confirm-seconds", "0"]) == 0
     assert og.hosts_of["s2"] == "h"
 
 
 @pytest.mark.parametrize(
-    ("line", "host", "code"),
+    ("loop", "host", "code"),
     [
-        ("Placement: hosts: box, mac\n", "mac", 0),
-        ("Placement: hosts: box, other\n", "mac", 1),
-        ("Verifier hosts: mac\nPlacement: hosts: box\n", "mac", 1),
-        ("Verifier hosts: box\nPlacement: hosts: mac\n", "mac", 0),
-        ("Verifier hosts: box\nPlacement: same machine\n", "mac", 0),
+        ("placement: {hosts: [box, mac]}\n", "mac", 0),
+        ("placement: {hosts: [box, other]}\n", "mac", 1),
+        ("placement: same machine\n", "mac", 0),
+        ("placement: CI\n", "mac", 0),
     ],
 )
-def test_a_verifier_start_on_a_host_follows_the_placement_line_over_the_old_one(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: str, host: str, code: int
+def test_a_verifier_start_on_a_host_follows_the_placement_hosts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loop: str, host: str, code: int
 ) -> None:
-    """A Placement hosts: list limits a verifier's host as Verifier hosts: did, and the new line
-    wins; a Placement that names no hosts (same machine) limits nothing, as no line did."""
-    og = far_verifier(tmp_path, monkeypatch, line)
+    """A `placement: {hosts: [...]}` list limits a verifier's host; a placement that names no hosts (same
+    machine, CI) limits nothing, as none set does."""
+    og = far_verifier(tmp_path, monkeypatch, loop)
     argv = [*VERIFY_FAR]
     argv[argv.index("mac")] = host
     assert omnigent_agent.main(argv) == code

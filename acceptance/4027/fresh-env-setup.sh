@@ -1,7 +1,7 @@
 #!/bin/bash
 # acceptance: live
 # #4027 Before merge, run by hand on a host with the project's claude login, from a checkout of a pushed head. It makes
-# a probe cloud environment whose setup script is the head's committed .claude/cloud-setup.sh, through
+# a probe cloud environment whose setup script is the head's committed .agents/scripts/cloud-setup.sh, through
 # claude_environments.apply (the pack's one route, so the probe allows mise's hosts as agent-skills-dev does), runs this
 # script with --in-vm in a fresh VM of it through claude-cloud-run, and deletes the probe afterwards, so
 # agent-skills-dev, which every worker shares, changes only after the merge. In the VM the setup log has no FAILED line
@@ -57,9 +57,9 @@ import omnigent_agent as oa
 root = Path(sys.argv[2])
 model = sys.argv[3]
 head = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-found = ce.committed_script(root, ".claude/cloud-setup.sh")
+found = ce.committed_script(root)
 if not found:
-    sys.exit("HEAD has no committed .claude/cloud-setup.sh")
+    sys.exit(f"HEAD has no committed {ce.SETUP_SCRIPT}")
 path, script = found
 name = f"agent-skills-probe-4027-{head[:8]}-{int(time.time())}"
 auth = ce.headers()
@@ -71,15 +71,14 @@ if action != "created" or env_id == "?":
 print(f"created probe environment {name} ({env_id}) from {path} at {head[:12]}", flush=True)
 code = 3
 try:
-    # claude-cloud-run starts its session in the environment loop.md's Cloud worker line names: here, the probe
-    line = oa.cloud_worker(oa.project_loop(root))
-    oa.cloud_worker = lambda _loop: oa.CloudWorker(line.agent if line else "claude-cloud", line.gate if line else "", name)
+    # claude-cloud-run starts its session in the environment it is given (else the loop config's cloud.env): the probe
     oa.resolve_environment = lambda env, _repo: (env_id, name) if env == name else sys.exit(f"asked for {env!r}")
     code = oa.cloud_run(
         root,
         "bash acceptance/4027/fresh-env-setup.sh --in-vm",
         3600,
         lambda argv: oa.command(argv + (["--model", model] if model else []), {}),
+        cloud_env=name,
     )
 except oa.Fail as e:
     print(e, flush=True)
