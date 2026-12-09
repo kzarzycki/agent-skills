@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.32 - 2026-12-09
+
+- omnigent-agents: the supervisor's approved:spec watch leaves an issue to the registered lead whose session, or one in its tree, recorded its spec approval or holds its claim, so the coordinator no longer dispatches a second build of an issue a lead approved for itself (#3970)
+
 ## 0.37.31 - 2026-12-09
 
 - No changes in this package; bumped in lockstep.
