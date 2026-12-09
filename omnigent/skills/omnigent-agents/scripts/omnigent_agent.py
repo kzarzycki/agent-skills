@@ -3112,17 +3112,22 @@ CLOUD_ROUTE = "claude-cloud"
 CLOUD_OFFERS = ("os:linux", "env:loop-work")
 # a GET /v1/hosts row as `hosts --json` prints it
 HOST_FIELDS = ("name", "host_id", "status", "capabilities", "placement", "max_load")
+# the placements Omnigent's host metadata knows: `auto` (automatic placement may pick it) or `manual` (only a run
+# that names it)
+PLACEMENTS = ("auto", "manual")
 
 
 def host_record(row: dict) -> dict:
     """A `GET /v1/hosts` row with Omnigent's generic host metadata read the one way: `capabilities` (missing: none),
-    `placement` (`manual`, else `auto`) and `max_load` (a positive number, else None)."""
+    `placement` (missing: `auto`; any other value than `auto` or `manual` is kept as it is, so `host_unfit` passes
+    over the host rather than read a typo as `auto`) and `max_load` (a positive number, else None)."""
     caps = row.get("capabilities")
     limit = row.get("max_load")
+    placement = row.get("placement")
     return {
         **row,
         "capabilities": [c for c in caps if isinstance(c, str)] if isinstance(caps, list) else [],
-        "placement": "manual" if row.get("placement") == "manual" else "auto",
+        "placement": "auto" if placement is None else placement,
         "max_load": float(limit)
         if isinstance(limit, (int, float)) and not isinstance(limit, bool) and limit > 0
         else None,
@@ -3147,6 +3152,8 @@ def host_unfit(row: dict, needs: list[str]) -> str:
         return str(row.get("status") or "no status")
     if row["placement"] == "manual":
         return "placement: manual (only a run that names it)"
+    if row["placement"] not in PLACEMENTS:
+        return f"placement {row['placement']!r} is not auto or manual (only a run that names it)"
     if ORCHESTRATION in row["capabilities"]:
         return f"the {ORCHESTRATION} host (only a run that names it)"
     missing = lacks(row, needs)
@@ -3269,7 +3276,9 @@ def place_by_needs(og: Omnigent, args: argparse.Namespace) -> None:
             )
         return
     here = next((r for r in rows if r["host_id"] == og.host_id), None)
-    if here and not lacks(here, needs):
+    # a child runs on its parent's runner, so this host offering the needs is enough; a lead (--top-level) without
+    # --host is placed as automatic placement places it, so a manual, orchestration or offline host here passes
+    if here and not (host_unfit(here, needs) if args.top_level else lacks(here, needs)):
         return
     why = {r["name"]: host_unfit(r, needs) for r in rows}
     fit = [r for r in rows if not why[r["name"]]]

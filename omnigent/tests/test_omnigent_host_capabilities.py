@@ -480,3 +480,58 @@ def test_this_host_offers_no_agy_without_host_when_it_is_an_orchestration_host(
     assert omnigent_agent.local_offers_agy(og) is False
     og.rows[0]["capabilities"] = ["os:linux"]
     assert omnigent_agent.local_offers_agy(og) is True
+
+
+# ── fix pass 1: a lead is placed as automatic placement places it; an unknown placement is no `auto` ──────────
+
+
+@pytest.mark.parametrize(
+    "here",
+    [
+        host("here", capabilities=[*NEEDS, "orchestration"]),
+        host("here", capabilities=NEEDS, placement="manual"),
+        host("here", "offline", capabilities=NEEDS),
+    ],
+    ids=["orchestration", "manual", "offline"],
+)
+def test_a_top_level_start_without_host_leaves_a_host_automatic_placement_passes_over(
+    here: dict,
+) -> None:
+    og = Hosts(here, host("box", capabilities=NEEDS, memory_available_mb=500))
+    assert place(og).host == "box"
+    with pytest.raises(omnigent_agent.Fail, match="no host automatic placement may pick offers"):
+        place(Hosts(here))  # nothing else fits: fail closed, never stay
+
+
+@pytest.mark.parametrize(
+    "here",
+    [
+        host("here", capabilities=[*NEEDS, "orchestration"]),
+        host("here", capabilities=NEEDS, placement="manual"),
+    ],
+    ids=["orchestration", "manual"],
+)
+def test_a_child_start_stays_on_its_parents_host_when_that_host_offers_the_needs(
+    here: dict,
+) -> None:
+    og = Hosts(here, host("box", capabilities=NEEDS, memory_available_mb=500))
+    assert place(og, top_level=False).host is None
+
+
+def test_a_top_level_start_stays_on_an_eligible_host_here() -> None:
+    og = Hosts(
+        host("here", capabilities=NEEDS), host("box", capabilities=NEEDS, memory_available_mb=500)
+    )
+    assert place(og).host is None
+
+
+@pytest.mark.parametrize("placement", ["Manual", "pin", False, 0, ""])
+def test_an_unknown_placement_is_kept_and_passed_over_never_read_as_auto(placement: Any) -> None:
+    record = omnigent_agent.host_record(host("a", capabilities=NEEDS, placement=placement))
+    assert record["placement"] == placement
+    assert omnigent_agent.host_unfit(record, NEEDS) == (
+        f"placement {placement!r} is not auto or manual (only a run that names it)"
+    )
+    og = Hosts(host("here"), host("a", capabilities=NEEDS, placement=placement))
+    with pytest.raises(omnigent_agent.Fail, match="is not auto or manual"):
+        place(og)
