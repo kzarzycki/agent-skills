@@ -115,7 +115,7 @@ def merged_labelled(branch: str, name: str) -> list[int]:
 
 
 def open_pulls(limit: int) -> list[dict[str, Any]]:
-    """The repo's open PRs, up to `limit`, each with its number, branch, base, whether it is a draft, body and closing references (each naming its
+    """The repo's open PRs, up to `limit`, each with its number, branch, head commit, base, whether it is a draft, body and closing references (each naming its
     issue's repo as `nameWithOwner`, as the PR query does), in one call."""
     found = fast(
         lambda: json.loads(
@@ -127,7 +127,7 @@ def open_pulls(limit: int) -> list[dict[str, Any]]:
                 "--limit",
                 str(limit),
                 "--json",
-                "number,headRefName,baseRefName,isDraft,body,closingIssuesReferences",
+                "number,headRefName,headRefOid,baseRefName,isDraft,body,closingIssuesReferences",
             )
         ),
         # REST has no closing references: closed() reads each body's lines, as it does for the PR checked
@@ -135,6 +135,7 @@ def open_pulls(limit: int) -> list[dict[str, Any]]:
             {
                 "number": other["number"],
                 "headRefName": other["head"]["ref"],
+                "headRefOid": other["head"]["sha"],
                 "baseRefName": other["base"]["ref"],
                 "isDraft": bool(other.get("draft")),
                 "body": other.get("body") or "",
@@ -1015,14 +1016,15 @@ def in_base(base: str, commit: str) -> bool:
 
 
 def pull_status(pr: int) -> dict[str, Any]:
-    """What a caller that only reads a PR's status needs (`state`, `baseRefName`, `headRefOid`, `mergeable`), from one
-    REST call in PULL's shape. GraphQL's PULL is dozens of fields and counts toward the shared GraphQL limit; REST's
-    `pulls/N` has these four. Anything else (comments, reviews, labels, checks) stays on pull_request()."""
+    """What a caller that only reads a PR's status needs (`state`, `baseRefName`, `headRefName`, `headRefOid`,
+    `mergeable`), from one REST call in PULL's shape. GraphQL's PULL is dozens of fields and counts toward the shared
+    GraphQL limit; REST's `pulls/N` has these. Anything else (comments, reviews, labels, checks) stays on pull_request()."""
     found = rest(f"repos/{{owner}}/{{repo}}/pulls/{pr}")
     return {
         "number": found["number"],
         "state": "MERGED" if found.get("merged") else found["state"].upper(),
         "baseRefName": found["base"]["ref"],
+        "headRefName": found["head"]["ref"],
         "headRefOid": found["head"]["sha"],
         "mergeable": {True: "MERGEABLE", False: "CONFLICTING"}.get(
             found.get("mergeable"), "UNKNOWN"
