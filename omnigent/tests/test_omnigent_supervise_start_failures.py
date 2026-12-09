@@ -30,6 +30,7 @@ def failed(
         "title": f"lead {sid}",
         "status": "failed",
         "host_id": host,
+        "parent_session_id": "lead1",  # a run of the registry's lead: another registry's is not this one's (#3945)
         "created_at": at,
         "updated_at": at,
         "labels": {
