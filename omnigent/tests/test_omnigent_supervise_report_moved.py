@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from test_omnigent_agent import ending, no_model, no_sleep, told  # noqa: F401
 from test_omnigent_queue_rejects import Fleet, acts, omnigent_agent, run
-from test_omnigent_supervise_3195 import RepoGitHub
+from test_omnigent_supervise_3195 import RepoGitHub, _issue
 
 LEAD, OTHER = "a" * 32, "b" * 32
 
@@ -115,3 +115,78 @@ def test_a_later_move_moves_the_line_again(tmp_path: Path, monkeypatch: pytest.M
     assert f"{LEAD}={newer}\t{newer}.brief\tfollow" in registry.read_text().splitlines()
     assert Path(f"{newer}.brief").read_text() == "the brief\n"
     assert [str(newer) in t for t in moved(og)] == [False, True]
+
+
+@pytest.mark.parametrize(
+    "says",
+    [
+        "STILL WORKING: waiting on CI\nThe other lead said:\n> DONE. Report: {peer}\nWaits: CI",
+        "STILL WORKING: waiting on CI\n```\nReport: {peer}\n```\nWaits: CI",
+        "STILL WORKING: waiting on CI\nThe other lead keeps its queue in Report: {peer} now.\nWaits: CI",
+    ],
+    ids=["a quoted peer's ending", "a fenced example", "a path mid-prose"],
+)
+def test_a_report_outside_the_leads_own_ending_changes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, says: str
+) -> None:
+    peer = tmp_path / "new" / "peer.md"
+    registry, og, before = fleet(tmp_path, says.format(peer=peer))
+    peer.write_text("the peer's report\n")
+    RepoGitHub(monkeypatch)
+    run(og, registry, monkeypatch, 2)
+    assert registry.read_text() == before
+    assert not Path(f"{peer}.brief").exists()
+    assert moved(og) == []
+
+
+def test_a_move_back_to_an_earlier_report_is_told_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old, new = tmp_path / "old" / "lead.md", tmp_path / "new" / "lead.md"
+    registry, og, _ = fleet(tmp_path, f"STILL WORKING: waiting on CI\nReport: {new}\nWaits: CI")
+    new.write_text("new report\n")
+    RepoGitHub(monkeypatch)
+    monkeypatch.setattr(omnigent_agent, "POST_SECONDS", 0)
+
+    def between(poll: int) -> None:
+        back = {1: old, 2: new}.get(poll)
+        if back:
+            og.histories[LEAD].append(
+                ending(f"STILL WORKING: waiting on CI\nReport: {back}\nWaits: CI", 10 - poll)
+            )
+
+    run(og, registry, monkeypatch, 4, between)
+    assert f"{LEAD}={new}\t{new}.brief\tfollow" in registry.read_text().splitlines()
+    assert len(moved(og)) == 3  # old to new, back to old, to new again
+
+
+def test_a_malformed_line_or_comment_is_kept_and_the_move_still_lands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    new = tmp_path / "new" / "lead.md"
+    registry, og, before = fleet(
+        tmp_path, f"STILL WORKING: waiting on CI\nReport: {new}\nWaits: CI"
+    )
+    new.write_text("new report\n")
+    registry.write_text(f"# note=\njunk=\n{before}")
+    RepoGitHub(monkeypatch)
+    run(og, registry, monkeypatch, 2)
+    lines = registry.read_text().splitlines()
+    assert lines[:3] == ["# note=", "junk=", "# leads"]
+    assert lines[3] == f"{LEAD}={new}\t{new}.brief\tfollow"
+    assert len(moved(og)) == 1
+
+
+def test_the_repo_watches_read_the_moved_report_on_the_same_poll(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The new report queues o/r#201, which has approved:spec: the build watch counts it as the lead's from the move's
+    own poll, so it never asks for a build the lead already queued."""
+    new = tmp_path / "new" / "lead.md"
+    registry, og, _ = fleet(tmp_path, f"STILL WORKING: waiting on CI\nReport: {new}\nWaits: CI")
+    new.write_text("## Queue\n- o/r#201: next\n")
+    gh = RepoGitHub(monkeypatch)
+    gh.issues = [_issue(201, "Spec", labels=("approved:spec",))]
+    run(og, registry, monkeypatch, 1)
+    assert len(moved(og)) == 1
+    assert acts(og, "approved:spec") == []

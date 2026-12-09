@@ -2272,13 +2272,21 @@ def brief_of(report: Path) -> Path:
 
 
 REPORT_NAMED = re.compile(r"\bReport:\s*`?(/[^\s`]+)")
+REPORT_LINE = re.compile(r"^[ \t]*[*_-]*[ \t]*Report:")
 
 
 def report_named(text: str) -> Path | None:
-    """The report the last ``Report: <path>`` of a message names (an absolute path, less trailing punctuation), else
-    None: a lead's ending names its report on every turn, so a moved report shows there first (#3980)."""
-    found = REPORT_NAMED.findall(text or "")
-    return Path(found[-1].rstrip(".,;:)")) if found else None
+    """The report a message's own ending names: the last ``Report: <path>`` (an absolute path, less trailing
+    punctuation) on a line that opens with ``Report:`` or an ending word, outside code fences, else None. A lead's
+    ending names its report on every turn, so a moved report shows there first; a quoted peer's ending (a ``>`` line),
+    an example in a fence or a path mentioned mid-prose is not this lead's (#3980)."""
+    found, fenced = None, False
+    for line in (text or "").splitlines():
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        elif not fenced and (REPORT_LINE.match(line) or STILL_OR_ENDING.match(line)):
+            found = next(iter(REPORT_NAMED.findall(line)), found)
+    return Path(found.rstrip(".,;:)")) if found else None
 
 
 def report_move(report: str, text: str) -> tuple[Path, Path] | None:
@@ -2295,9 +2303,11 @@ def moved_line(line: str, sid: str, old: Path, new: Path) -> str:
     """``line`` with ``sid``'s report ``old`` changed to ``new`` and its ``old`` brief field to ``new``'s, every other
     byte kept; any other line unchanged (#3980)."""
     head, tab, rest = line.partition("\t")
-    if "=" not in head or pair(head)[0] != sid:
+    name, eq, _ = head.partition("=")
+    if (
+        not eq or name.strip() != sid
+    ):  # a comment or another line, malformed or not, is kept as it is
         return line
-    name = head.partition("=")[0]
     fields = (
         [str(brief_of(new)) if f.strip() == str(brief_of(old)) else f for f in rest.split("\t")]
         if tab
@@ -16206,7 +16216,12 @@ def supervise_registry(
         if brief_of(old).is_file() and not brief_of(new).exists():
             shutil.copy2(brief_of(old), brief_of(new))
         edit_registry(registry, lambda lines: [moved_line(line, sid, old, new) for line in lines])
+        # the poll's snapshot too, which the repo-wide watches read after this
+        _, briefs, *rest = owed[sid]
+        owed[sid] = (new, [brief_of(new) if b == brief_of(old) else b for b in briefs], *rest)
+        moves = int(lead.get("report_moves") or 0) + 1
         lead.update(
+            report_moves=moves,
             report=str(new),
             briefs=[
                 str(brief_of(new)) if b == str(brief_of(old)) else b
@@ -16217,7 +16232,7 @@ def supervise_registry(
         say(
             f"{head}: report moved: registry line now names {new} (was {old})",
             sid,
-            f"report-moved:{sid}:{new}",
+            f"report-moved:{sid}:{moves}",  # a move back to an earlier report is news too
             "report-moved",
         )
 
