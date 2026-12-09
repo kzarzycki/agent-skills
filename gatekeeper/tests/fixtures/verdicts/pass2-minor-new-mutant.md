@@ -46,7 +46,7 @@ Evidence: tmp/loop/verify-3720-pass2-mutations.log (exit 0 survived for expiry);
 
 - tmp/loop/verify-3720-pass2-tests.log: head-stamped command covering #3719, #3580, #3195, #3716, #2824 and chief-of-staff config; exit 0, 117 passed.
 - tmp/loop/verify-3720-pass2-repro.log: head-stamped pass 1 repro with state-specific event labels; exit 0, 9 passed.
-- tmp/loop/verify-3720-pass2-mutations.log: six independent patches, five killed and expiry survived; mutation command exit 1. The first two attempts to launch the helper failed to resolve gatekeeper (exit 1 each); AGENT_SKILLS_CHECKOUT=1 resolved the checkout layout.
+- tmp/loop/verify-3720-pass2-mutations.log: six independent patches, five killed and expiry survived; mutation command exit 1. The first two attempts to launch the helper failed to resolve gatekeeper (exit 1 each); a pack-checkout setting resolved the checkout layout.
 - tmp/loop/verify-3720-pass2-expiry.log: independent repro with later-turn check, 10 passed on head; expiry mutant killed; mutation command exit 0.
 - Runnable repro: tmp/loop/verify-3720-idle-repro-pass2.py.
 - Worktree clean after mutations.

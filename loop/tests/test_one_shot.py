@@ -466,7 +466,7 @@ def test_a_p1_finding_with_no_breaks_is_refused_by_the_report_parser(tmp_path) -
 def test_bundle_includes_the_brief_and_schema_from_one_shot_verifier_md(tmp_path) -> None:
     doc = ROOT / "loop/skills/engineering-loop/one-shot-verifier.md"
     doc_text = doc.read_text()
-    assert "AGENT_SKILLS_CHECKOUT=1" in doc_text
+    assert "run it from an `agent-skills` checkout" in doc_text
     expected_brief = doc_text.split("\n## The brief\n", 1)[1].split("\n## ", 1)[0].strip()
     out = build()
     brief_section = out.split("## Brief\n", 1)[1].split("\n\n## Cuts\n", 1)[0]
