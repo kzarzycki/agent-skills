@@ -400,3 +400,13 @@ def test_verifier_keys_schema(tmp_path, monkeypatch):
     with pytest.raises(cv.ValuesError) as e:
         cv.load(home=tmp_path)
     assert set(e.value.keys) == {"verifier_local_checkout"}
+
+
+@pytest.mark.parametrize("text", ["models: {}\n", "models:\n", "hosts: {}\n"])
+def test_an_empty_removed_group_is_refused_like_its_removed_key(text, tmp_path, monkeypatch):
+    monkeypatch.delenv(cv.ENV_VAR, raising=False)
+    _write(tmp_path, text)
+    hint = MODELS_HINT if text.startswith("models") else HOSTS_HINT
+    group = text.split(":")[0]
+    with pytest.raises(cv.ValuesError, match=f"{group}: removed; {re.escape(hint)}"):
+        cv.load(home=tmp_path)

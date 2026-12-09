@@ -378,6 +378,11 @@ def _walk(node: Any, prefix: str, out: dict[str, Any], errors: list[tuple[str, s
             _check_key(KEYS[name], v, errors)
             if len(errors) == n:
                 out[name] = v
+        elif name in _REMOVED_GROUPS and not (isinstance(v, dict) and v):
+            # an empty (or unset) group of removed keys (`models: {}`) is refused as its removed key is, not read
+            # as nothing set
+            gone = min(r for r in REMOVED if r.startswith(f"{name}."))
+            errors.append((name, f"{name}: removed; {REMOVED[gone]}"))
         elif name in _GROUPS or name in _REMOVED_GROUPS:
             _walk(v, f"{name}.", out, errors)
         else:
