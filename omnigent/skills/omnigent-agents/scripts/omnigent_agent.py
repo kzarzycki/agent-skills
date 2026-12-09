@@ -8879,6 +8879,39 @@ def nightly_reds(
     ]
 
 
+def reaches(sid: str, ids: set[str], by_id: dict[str, dict]) -> bool:
+    """Whether session ``sid`` or one up its ``parent_session_id`` chain in ``by_id`` (a listing's rows by id) is one of
+    ``ids``; a parent the listing lacks, or a cycle, ends the walk."""
+    seen: set[str] = set()
+    while sid and sid not in seen:
+        if sid in ids:
+            return True
+        seen.add(sid)
+        sid = str((by_id.get(sid) or {}).get("parent_session_id") or "")
+    return False
+
+
+# the session a gatekeeper record names, in its folded details: `Session: <server>/c/<32-hex id>`
+RECORD_SESSION = re.compile(r"^Session:[ \t]*\S*/c/([0-9a-f]{32})(?![0-9A-Za-z_-])", re.MULTILINE)
+
+
+def record_sessions(comments: list[dict]) -> set[str]:
+    """The session ids an issue's REST ``comments`` name as its owner's mark (#3970): the newest `Approved: spec`
+    record's, and the standing claim's (the last `Assigned:` or `Handover:` record, which a later `Released:` ends).
+    A record written outside Omnigent names no session, so it marks no one."""
+    approval = claim = ""
+    for comment in comments:
+        body = str(comment.get("body") or "")
+        first = body.strip().split("\n", 1)[0].strip()
+        if first == "Approved: spec":
+            approval = body
+        elif first.startswith(("Assigned: @", "Handover: @")):
+            claim = body
+        elif first.startswith("Released: @"):
+            claim = ""
+    return {m[1] for m in (RECORD_SESSION.search(b) for b in (approval, claim)) if m}
+
+
 def approved_specs(
     repo: str,
     memo: dict,
@@ -8887,10 +8920,12 @@ def approved_specs(
     open_prs: list[dict] | None = None,
     active_issues: set[int] | frozenset[int] = frozenset(),
     builds: Callable[[dict], bool] = lambda row: True,
+    owned: Callable[[int], bool] = lambda n: False,
 ) -> list[tuple[str, str]]:
     """``(id, line)`` for each open issue of ``repo`` carrying ``APPROVED_SPEC_LABEL`` that the loop may build
     (``builds``, given the issue's REST row) with no open PR that closes or names it and no active lead on it, once
-    per issue (#3195, #3824). ``memo['told']`` keeps the issue numbers already raised while they stay open, approved and
+    per issue (#3195, #3824), and none whose spec approval or claim a registered lead's session recorded (``owned``,
+    asked only of an issue about to be raised, #3970). ``memo['told']`` keeps the issue numbers already raised while they stay open, approved and
     unworked; an issue that closes, loses the label or goes in progress leaves it, so it is raised again only once its
     state changes. ``memo['others']`` is the approved issues ``builds`` refused, for the caller's digest line, and ``memo['raises']``
     counts the repo's raises, for fresh event ids. The line
@@ -8919,7 +8954,7 @@ def approved_specs(
     told -= linked
     events: list[tuple[str, str]] = []
     for n in mine:
-        if n in told or n in linked or n in active_issues:
+        if n in told or n in linked or n in active_issues or owned(n):
             continue
         told.add(n)
         # a raise after the issue's state changed (a build stopped, a label put back, a close and reopen) needs an id no
@@ -14551,6 +14586,7 @@ def supervise_registry(
                         issues=open_issues,
                         active_issues=active_lead_issues(repo),
                         builds=loop_builds(),
+                        owned=lead_owned(repo),
                     ):
                         say(line, sid, eid, "approved-spec")
                     others = memo.get("others") or []
@@ -14606,18 +14642,66 @@ def supervise_registry(
 
         return builds
 
+    def active_leads() -> list[str]:
+        """The registry's build leads: neither a direct design thread nor archived."""
+        found = []
+        for lead_sid, owes in owed.items():
+            lead = state["leads"].get(lead_sid) or {}
+            info = looks.get(lead_sid, ({}, []))[0]
+            if not owes[5] and lead.get("state") != "archived" and not info.get("archived"):
+                found.append(lead_sid)
+        return found
+
+    def lead_owned(repo: str) -> Callable[[int], bool]:
+        """Whether issue ``n`` of ``repo`` is an active lead's by its records (#3970): the session its newest spec
+        approval or its standing claim names (``record_sessions``) is a lead of ``active_leads`` or in one's tree. A
+        lead can approve an issue it queued before its report names it, so the report alone misses it. Asked only of
+        an issue about to be raised, its comments read with their ETag; the session listing is read once a poll,
+        only for a session that is not itself a lead. With no active lead nothing is read, since no record can name
+        one. An issue whose records or listing can't be read waits for a later poll, logged, so the watch still raises
+        the rest and never raises an issue its lead may hold."""
+        leads = set(active_leads())
+        if not leads:
+            return lambda n: False
+        listing: list[dict[str, dict] | Exception] = []  # once per poll, a failure too
+
+        def owned(n: int) -> bool:
+            try:
+                named = record_sessions(rest_pages(f"repos/{repo}/issues/{n}/comments"))
+                if not named or named & leads:
+                    return bool(named)
+                if not listing:
+                    try:
+                        listing.append({str(s.get("id")): s for s in every_session()})
+                    except RateLimited:
+                        raise
+                    except Exception as e:  # noqa: BLE001 - every issue that needs it waits this poll
+                        listing.append(e)
+                if isinstance(listing[0], Exception):
+                    raise listing[0]
+            except RateLimited:
+                raise
+            except Exception as e:  # noqa: BLE001 - read again at the next PR_STALL_POLL
+                log(
+                    ("approved-spec-owner", repo),
+                    f"{repo}: #{n} not raised yet, its lead not read: {reason(e)}",
+                )
+                return True
+            sessions = listing[0]
+            assert not isinstance(sessions, Exception)
+            return any(reaches(sid, leads, sessions) for sid in named)
+
+        return owned
+
     def active_lead_issues(repo: str) -> set[int]:
         """Issue numbers in ``repo`` that an active (non-direct, non-archived) lead in the
         registry is already working on (from its title, refs, wait, ``omni.issue`` label, or the
         brief and report files the registry names for it, #3824)."""
         found: set[int] = set()
-        for lead_sid, owes in owed.items():
-            if owes[5]:  # direct design thread is not a build lead
-                continue
+        for lead_sid in active_leads():
+            owes = owed[lead_sid]
             lead = state["leads"].get(lead_sid) or {}
             info = looks.get(lead_sid, ({}, []))[0]
-            if lead.get("state") == "archived" or info.get("archived"):
-                continue
             lead_repo = repos.get(lead_sid) or ""
             allow_bare = not lead_repo or lead_repo.lower() == repo.lower()
             texts = [
@@ -16325,17 +16409,7 @@ def supervise_registry(
                 ):  # unread: its sessions stay unheld until it reads
                     ids |= set(registered(Path(o[6]))[0])
         by_id = {str(s.get("id")): s for s in sessions}
-
-        def holds(sid: str) -> bool:
-            seen: set[str] = set()
-            while sid and sid not in seen:
-                if sid in ids:
-                    return True
-                seen.add(sid)
-                sid = str((by_id.get(sid) or {}).get("parent_session_id") or "")
-            return False
-
-        mine = [s for s in sessions if holds(str(s.get("id") or ""))]
+        mine = [s for s in sessions if reaches(str(s.get("id") or ""), ids, by_id)]
         if len(mine) < len(sessions):
             log(
                 "unheld",
