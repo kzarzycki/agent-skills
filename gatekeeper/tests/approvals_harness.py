@@ -30,6 +30,7 @@ from test_approvals import (
     POLICY,
     PROJECT,
     PUSHED,
+    REPOSITORY,
     SCRIPTS,
     TEXTED,
     TRACKER,
@@ -107,7 +108,11 @@ def pushed(monkeypatch: pytest.MonkeyPatch) -> None:
     """The head was pushed at PUSHED, before the PR's labels were added (LABELED), and the directory a test runs in
     is the checkout's root; a test says otherwise."""
     monkeypatch.setattr(approvals, "head_pushed", lambda _pull: PUSHED)
-    monkeypatch.setattr(approvals, "toplevel", Path.cwd)
+    # a test left at the repository's root reads the fixture project's policy, never the live repo's, whose next edit
+    # would change what these tests check
+    monkeypatch.setattr(
+        approvals, "toplevel", lambda: PROJECT if Path.cwd() == REPOSITORY else Path.cwd()
+    )
     monkeypatch.setattr(approvals, "viewer", lambda: "loop")
     monkeypatch.setattr(approvals, "merged_high", lambda _branch: [])
     # the checkout under test is not the one judged against origin/<base>: test_approvals_base_judges.py covers it
@@ -332,6 +337,7 @@ __all__ = [
     "POLICY",
     "PROJECT",
     "PUSHED",
+    "REPOSITORY",
     "SCRIPTS",
     "TEXTED",
     "TRACKER",
