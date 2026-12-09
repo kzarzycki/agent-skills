@@ -14565,15 +14565,19 @@ def host_rows() -> list[dict[str, Any]] | None:
             raise Refused(f"{where}: the host rows can't be read ({exc})") from None
     else:
         script = agent_script()
-        with_omnigent = (
-            os.environ.get(OMNIGENT_SERVER_VAR, "").strip() or omnigent_config().is_file()
-        )
-        if not (with_omnigent and script.is_file()):
+        server = os.environ.get(OMNIGENT_SERVER_VAR, "").strip()
+        if not ((server or omnigent_config().is_file()) and script.is_file()):
             return None
         where = OMNIGENT_HOSTS
         try:
             out = subprocess.run(
-                [sys.executable, str(script), "hosts", "--json"],
+                [
+                    sys.executable,
+                    str(script),
+                    *(["--server", server] if server else []),
+                    "hosts",
+                    "--json",
+                ],
                 capture_output=True,
                 text=True,
                 check=False,

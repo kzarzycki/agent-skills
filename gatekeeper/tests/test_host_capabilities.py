@@ -269,7 +269,12 @@ def test_host_rows_that_cannot_be_read_fail_closed_naming_where(
 
 FAKE_AGENT = """\
 import json, os, sys
-assert sys.argv[1:] == ["hosts", "--json"], sys.argv
+args = sys.argv[1:]
+if os.environ.get("WANT_SERVER") is not None:
+    want = os.environ["WANT_SERVER"]
+    assert args[:2] == (["--server", want] if want else args[:2]) and (want or "--server" not in args), args
+    args = args[2:] if want else args
+assert args == ["hosts", "--json"], sys.argv
 if os.environ.get("HOSTS_DOWN"):
     print("omnigent: the server can't be reached", file=sys.stderr)
     sys.exit(1)
@@ -293,8 +298,12 @@ def test_running_with_omnigent_asks_omnigent_agent_hosts(
 ) -> None:
     assert approvals.host_rows() is None  # standalone: nothing names a server
     monkeypatch.setenv(approvals.OMNIGENT_SERVER_VAR, "http://127.0.0.1:1")
+    monkeypatch.setenv("WANT_SERVER", "http://127.0.0.1:1")  # the server goes on as --server
     assert [row["name"] for row in approvals.host_rows() or []] == [r["name"] for r in ROWS]
     monkeypatch.delenv(approvals.OMNIGENT_SERVER_VAR)
+    monkeypatch.setenv(
+        "WANT_SERVER", ""
+    )  # config.yaml alone: no --server, the script's own default
     (home / ".omnigent").mkdir()
     (home / ".omnigent" / "config.yaml").write_text("server: http://127.0.0.1:1\n")
     assert approvals.host_rows() is not None
