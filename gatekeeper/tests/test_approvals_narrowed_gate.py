@@ -169,15 +169,58 @@ def test_without_the_selector_every_gate_is_full(repo: dict[str, Any]) -> None:
         assert approvals.gate()[0] == "mise run check:all"
 
 
-def test_gate_steps_keep_their_steps_under_a_narrowed_base(repo: dict[str, Any]) -> None:
+def test_two_gate_steps_keep_their_steps_under_a_narrowed_base(repo: dict[str, Any]) -> None:
     repo["loop"](
         "checks:\n  affected: SELECTOR\n  steps:\n"
+        "    - name: lint\n      command: mise run lint\n      where: any\n"
         "    - name: unit\n      command: mise run unit\n      where: any\n"
     )
     with approvals.narrowed_to(repo["base"]()):
-        assert [step["command"] for step in approvals.gate_plan()] == ["mise run unit"]
+        assert [step["command"] for step in approvals.gate_plan()] == [
+            "mise run lint",
+            "mise run unit",
+        ]
         assert approvals.narrowed_gate() is None
-        assert approvals.gate()[0] == "unit: mise run unit"
+        assert approvals.gate()[0] == "lint: mise run lint; unit: mise run unit"
+
+
+def test_one_gate_step_beside_an_on_demand_step_is_the_narrowed_gate(repo: dict[str, Any]) -> None:
+    """The narrowed run stands in for the one step the gate needs; the on-demand step stays, run only when named (#4060)."""
+    repo["loop"](
+        "checks:\n  affected: SELECTOR\n  steps:\n"
+        "    - name: unit\n      command: mise run unit\n      where: host\n"
+        "    - name: reference\n      command: mise run reference\n      where: any\n      on_demand: true\n"
+    )
+    with approvals.narrowed_to(base := repo["base"]()):
+        narrowed = approvals.narrowed_gate()
+        assert narrowed is not None and narrowed[0].endswith(approvals.NARROWED)
+        plan = approvals.gate_plan()
+        assert [(step["command"], step["legacy"], step["where"]) for step in plan] == [
+            (narrowed[0], True, "host")
+        ]
+        assert [step["name"] for step in approvals.gate_plan(every=True)] == [
+            approvals.WHOLE,
+            "reference",
+        ]
+        assert approvals.gate()[0] == narrowed[0] and f"GATE_BASE={base}" in narrowed[0]
+    assert [step["command"] for step in approvals.gate_plan()] == [
+        "mise run unit"
+    ]  # unnarrowed: the step itself
+
+
+def test_the_narrowed_run_keeps_its_steps_unkeyed_and_drops_its_paths(repo: dict[str, Any]) -> None:
+    """`select.unkeyed` naming the step keeps the narrowed run in its place unkeyed, as naming `gate` does without
+    `gate_steps`; its `paths` go, since the narrowed run is keyed by the tree and base (#4064)."""
+    repo["loop"](
+        "checks:\n  affected: SELECTOR\n  steps:\n"
+        "    - name: unit\n      command: mise run unit\n      where: any\n      paths: [app.py]\n"
+        "    - name: reference\n      command: mise run reference\n      where: any\n      on_demand: true\n"
+        "select:\n  unkeyed: [unit]\n"
+    )
+    with approvals.narrowed_to(repo["base"]()):
+        assert [(step["unkeyed"], step["paths"]) for step in approvals.gate_plan()] == [
+            (True, None)
+        ]
 
 
 # --- land's batch gate ---

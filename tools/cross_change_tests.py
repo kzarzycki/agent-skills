@@ -10,9 +10,9 @@ stdout is one pytest target per line; `--unkeyed-out` gets one command per line,
 - the floor: every test the diff of a PR with no record for its head's tree reaches, since the cross-change set is
   safe only when each PR's own tests passed on its head. A record is a run of that PR's selected tests: the
   gatekeeper's pass record (`loop-gate/<tree>-<key>`, as narrowed `local-ci --record` pushes it) of .gatekeeper.yml's
-  `Affected tests:` command against the PR's branch point, the one `affected-tests --record` pushes on the worker's
+  `checks.affected` command against the PR's branch point, the one `affected-tests --record` pushes on the worker's
   final head, read as `gate-record <head> -- <that command>` reads it.
-  A record of the `gate` alone proves no test, so it never counts, and without an `Affected tests:` line no PR has a
+  A record of the `gate` alone proves no test, so it never counts, and without a `checks.affected` no PR has a
   record, so every PR's own tests run.
 
 The PR split, the record read, the unkeyed checks and the refusal are the pack's (`approvals.py queue-select`, which
@@ -97,7 +97,8 @@ def select(
     checks = unkeyed()
     say(f"{len(checks)} unkeyed checks (select.unkeyed){': ' if checks else ''}{'; '.join(checks)}")
     g = gatekeeper()
-    pulls = g.queue_pulls(base)
+    # a PR head is never a merge-queue batch: its own `(#<n>)` subject must not read as a squash commit (#4064)
+    pulls = "a PR head is one change, not a batch" if pr_head else g.queue_pulls(base)
     if isinstance(pulls, str):
         say(f"fallback to the batch's affected tests: the commits don't split into PRs ({pulls})")
         picked = a.targets(a.changed(base), base)
@@ -162,7 +163,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument(
         "--pr-head",
         action="store_true",
-        help="a PR head's `Affected tests:` run (check-affected), not a queue batch: an empty selection passes",
+        help="a PR head's `checks.affected` run (check-affected), not a queue batch: an empty selection passes",
     )
     args = parser.parse_args(argv)
     try:

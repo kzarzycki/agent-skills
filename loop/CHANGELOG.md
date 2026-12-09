@@ -5,6 +5,14 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.43 - 2026-12-09
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.42 - 2026-12-09
+
+- `cloud_verifier.py verify --harness agy` replaces `--harness gemini`, which argparse now refuses as an invalid choice: there is no Gemini CLI harness, the pass runs `agy -p` on the loop config's model for agy (its `fallback` entry on `agy`), and signs the brief `agy/<model>/<effort>`. Its helpers are `agy_route`, `ensure_agy` and `AGY_VAR`. placement.md's Verifier routes section is now Verifier harnesses (lead.md's rule `verifier-harnesses`), and cloud-worker.md's agy verifier in the worker's VM names `--harness agy` (#4038).
+
 ## 0.37.41 - 2026-12-09
 
 - `cloud_verifier.py` reads `agents.verifier` through omnigent-agents' `loop_config.py` (the fallback entry on the pass's harness, `by_risk` by the PR's rating) and fails closed: a malformed config, or a VM pass with no model resolved, exits 2 before any CLI runs instead of falling back to the CLI's default. `seed` stores the setup's secret-free `loop_config.py export` in the environment, which the VM writes to `~/.agents/loop.yml`; `seed` and `env-sync` take the environment from `cloud.env` / `cloud.envs.<owner/repo>`, never from a pin (#4037).
