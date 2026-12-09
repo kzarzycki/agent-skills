@@ -5,6 +5,26 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.27 - 2026-12-09
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.26 - 2026-12-08
+
+- github-tracker: `scripts/issue.py` creates, edits and specs an issue with the deny list as a hard block (nothing posted on a hit) and the gatekeeper's issue lint as a nudge, or a refusal under `--strict`; `scripts/issue_forms.py` syncs the `component` and `category` dropdowns of `.github/ISSUE_TEMPLATE/*.yml` with `docs/agents/issue-tracker.md`, keeping their comments, and `--check` names the drift (#3930).
+
+## 0.37.25 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.24 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.23 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.22 - 2026-12-08
 
 - gh-quota: a Python parent on a macOS framework install is logged as `python3`, as on Linux, so one caller counts under one name in the report and `test_gh_quota.py` passes on macOS hosts (#3813).

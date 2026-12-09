@@ -1,0 +1,49 @@
+name: Enhancement
+description: New or improved behaviour.
+labels: ["kind:enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This repo is public: name no private project, product, customer, ticket, host or local path. Describe the case generically.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      description: Where the change lands (its `area:` label).
+      options:
+        - area:chief-of-staff
+        - area:ci
+        - area:content
+        - area:engineering
+        - area:experimental
+        - area:gatekeeper
+        - area:github
+        - area:loop
+        - area:omnigent
+        - area:playwright
+        - area:research
+        - area:utilities
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: The problem, from the user's perspective.
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: What you would change, from the user's perspective.
+    validations:
+      required: false
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Expected outcome
+      description: How we would know it works.
+    validations:
+      required: false

@@ -126,7 +126,7 @@ TAG = re.compile(r"^</?[a-zA-Z][\w-]*(?:\s+[\w-]+=\S+)*\s*/?>$")
 
 # SPEC-002: a check target a Before merge bullet ends with
 TARGET = re.compile(
-    r"\**Check:\**\s*`[^`\n]+`"
+    r"\**Check\**:\**\s*`[^`\n]+`"
     r"|acceptance/\d+/[\w./-]*"
     r"|[\w./-]*\btest_\w+(?:\.py)?(?:::[\w\[\]-]+)*"
     r"|[\w./-]+(?:_test|\.test|\.spec)\.\w+(?:::[\w\[\]-]+)*"

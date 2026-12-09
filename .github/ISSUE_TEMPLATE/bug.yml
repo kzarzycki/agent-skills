@@ -1,0 +1,57 @@
+name: Bug
+description: Something a user or the pipeline hits is wrong.
+labels: ["kind:bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This repo is public: name no private project, product, customer, ticket, host or local path. Describe the case generically.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      description: Where the change lands (its `area:` label).
+      options:
+        - area:chief-of-staff
+        - area:ci
+        - area:content
+        - area:engineering
+        - area:experimental
+        - area:gatekeeper
+        - area:github
+        - area:loop
+        - area:omnigent
+        - area:playwright
+        - area:research
+        - area:utilities
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What goes wrong, and who hits it.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+      description: What should happen.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual
+      description: What happens instead, with the error or output.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Repro
+      description: The smallest steps or command that show it.
+      render: shell
+    validations:
+      required: false

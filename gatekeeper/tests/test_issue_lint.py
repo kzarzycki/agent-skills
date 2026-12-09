@@ -572,3 +572,41 @@ def test_a_crlf_or_extended_banner_spec_comment_is_the_one_spec_holder_reads(com
     holder = approvals.spec_holder(issue(9, body="Tool-owned body.", comments=("aside", text)))
     assert holder["body"] == text
     assert "sha256 " + found.spec_sha256 == approvals.texted(holder)
+
+
+def test_spec_002_reads_a_check_bolded_before_its_colon() -> None:
+    """`**Check**:`, the colon outside the bold, reads as `**Check:**` does, as MANUAL and EVIDENCE already read it."""
+    found = run(spec(before="- Rows survive. **Check**: `uv run pytest tests/test_import.py`"))
+    assert "SPEC-002" not in rules(found)
+    assert lint_mod.check_target("- Rows survive. **Check**: `mise run e2e`") == (
+        "**Check**: `mise run e2e`"
+    )
+
+
+@pytest.mark.parametrize(
+    ("rule", "body", "raw"),
+    [
+        ("HYG-003", spec(extra="\n\nTODO name the secret-widget exporter"), "secret-widget"),
+        ("SPEC-005", spec(head="Part of #12 (row secret-widget"), "secret-widget"),
+        (
+            "SPEC-006",
+            spec(
+                before="\n".join(
+                    f"- Part {n} holds. Check: `mise run lint-secret-widget`" for n in (1, 2)
+                )
+            ),
+            "lint-secret-widget",
+        ),
+    ],
+    ids=["placeholder", "row-line", "check-target"],
+)
+def test_the_sticky_comment_redacts_the_quoted_text_of_the_item(
+    rule: str, body: str, raw: str
+) -> None:
+    """A message quoting the item (a placeholder line, a malformed row line, a check target) says it locally only:
+    the sticky comment carries its public form, which quotes nothing of the item."""
+    found = run(body)
+    assert rule in rules(found)
+    assert any(raw in line and rule in line for line in lint_mod.report_lines(found))
+    shown = lint_mod.format_comment(found)
+    assert rule in shown and raw not in shown

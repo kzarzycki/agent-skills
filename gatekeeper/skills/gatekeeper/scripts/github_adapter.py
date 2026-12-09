@@ -417,7 +417,7 @@ quota_left: dict[str, tuple[float, int, int, int]] = {}
 
 
 def forget() -> None:
-    """Drop every answer this run kept: viewer's login, `kept`, `reads`, `files_read`, `failed` and the guard's last quota readings; and end any wait
+    """Drop every answer this run kept: viewer's login, `kept`, `reads`, `files_read`, `failed`, `throttled_reads` and the guard's last quota readings; and end any wait
     (wait_until), so no guard runs."""
     global wait_until
     wait_until = None
@@ -428,6 +428,7 @@ def forget() -> None:
     reads.clear()
     files_read.clear()
     failed.clear()
+    throttled_reads.clear()
 
 
 def bucket_of(args: Sequence[str]) -> str:
@@ -1445,6 +1446,27 @@ def viewer() -> str | None:
     return whoami()[0]
 
 
+# per login (None: the viewer), gh's rate-limit line when that viewer or writer read last went unanswered for a
+# rate limit, so a refusal names the limit rather than a "can't write" or "names none" it never established
+# (#3953); an answer drops it
+throttled_reads: dict[str | None, str] = {}
+
+
+def throttle(login: str | None = None) -> str | None:
+    """gh's rate-limit line, with its reset time, when GitHub rate-limited the last writer read of `login` (the
+    viewer's read for None), else None."""
+    return throttled_reads.get(login)
+
+
+def note(login: str | None, exc: subprocess.CalledProcessError | None = None) -> None:
+    """Keep gh's rate-limit line when `exc` is one, else drop the kept one: GitHub answered, or the read failed
+    some other way, so an earlier limit no longer explains it."""
+    if exc is not None and throttled(exc.stderr):
+        throttled_reads[login] = (exc.stderr or "").strip().splitlines()[-1]
+    else:
+        throttled_reads.pop(login, None)
+
+
 def whoami() -> tuple[str | None, bool]:
     """viewer's login, and whether GitHub answered. Either answer is read once per process: a login, or a refusal
     (definite: no rate limit), which is the token's, and a process never changes its token (#2101: a token whose
@@ -1455,7 +1477,9 @@ def whoami() -> tuple[str | None, bool]:
         return login or None, True
     try:
         login = viewer_login["login"] = gh("api", "user", "--jq", ".login").strip()
+        note(None)
     except subprocess.CalledProcessError as exc:
+        note(None, exc)
         if refused(exc.stderr) and not throttled(exc.stderr):
             viewer_login["login"] = ""  # refused: no login, for the process
             return None, True
@@ -1490,18 +1514,23 @@ def read_writer(login: str) -> tuple[bool, bool]:
             "--jq",
             ".permission",
         )
+        note(login)
     except subprocess.CalledProcessError as exc:
+        note(login, exc)
         # a cloud session's proxy refuses this path; the repo's own permissions answer it for the account running this
         # alone, and anyone else still can't, so a stranger never counts as a writer
         if not refused(exc.stderr) or throttled(exc.stderr):
             return False, "HTTP 404" in (exc.stderr or "")
         me = viewer()
+        if me is None and (why := throttle()):
+            throttled_reads[login] = why  # the fallback's own viewer read was limited
         if me != login:
             # a viewer() that failed is no answer about `login`; one GitHub refused is
             return False, me is not None or viewer_login.get("login") == ""
         try:
             mine = rest("repos/{owner}/{repo}").get("permissions") or {}
-        except subprocess.CalledProcessError:
+        except subprocess.CalledProcessError as exc:
+            note(login, exc)
             return False, False
         return bool(mine.get("push") or mine.get("maintain") or mine.get("admin")), True
     return permission.strip() in WRITE, True
@@ -2041,6 +2070,7 @@ forge = Port(
     "repo_settings",
     "viewer",
     "writer",
+    "throttle",
     "github_repo",
     "one_repo",
     "ready",

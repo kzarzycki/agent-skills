@@ -5,6 +5,26 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.27 - 2026-12-09
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.26 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.25 - 2026-12-08
+
+- `check build` names the GitHub rate limit, with its reset time, when the read of an issue author's write permission or of the account running the loop went unanswered for it, instead of saying the author "can't write to the repo" or "the forge names none"; it still refuses. The forge port gains `throttle(login=None)` (#3953).
+
+## 0.37.24 - 2026-12-08
+
+- `approve spec` and `check build` (a PR's linked issues, and `--issue <n>` before the PR) lint each spec with `issue_lint.py` at the `spec` stage under the base policy's `issue_lint.mode`: `off` (the default) runs nothing, `warn` prints each finding on stderr and passes, `enforce` refuses on each error naming its rule and fix, `approve spec` posting nothing and adding no label. An issue created before `issue_lint.since`, compared as instants in UTC, passes with a one-line notice (one with no creation date is linted, and a `since` that is no date grandfathers nothing); `wayfinder:*`, `exempt_kinds` and `exempt_labels` pass silently. `check setup` refuses an `issue_lint.since` that is no ISO 8601 date, and, where the tracker is GitHub, `.github/ISSUE_TEMPLATE/` exists and github-tracker's `issue_forms.py` is installed, reports its `--check` drift as a problem; any of those absent, it skips the check. `issue_lint.py`'s check target also reads `**Check**:`, the colon outside the bold (#3929).
+
+## 0.37.23 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.22 - 2026-12-08
 
 - `gatekeeper.py lint-issue` lints an issue or its spec with the new tracker-agnostic `scripts/issue_lint.py`: hygiene (the deny list, local paths and private hosts in a public repo's issue, placeholders), labels, a title and a body, and the size-tiered canonical spec (`Problem`, `Solution`, `Acceptance` with `Before merge` checks and `After merge`, `Out of Scope`, plus `Implementation Decisions` and `Testing Decisions` at `size:M` and `size:L`). `--json` prints the Stage 2 verifier's payload, its `spec_sha256` the digest `approve spec` names the spec by; `--post-comment` keeps one sticky `<!-- issue-lint -->` comment, edited through the tracker port's new `edit_comment` operation. gatekeeper.md takes an `issue_lint` section (`mode` defaults to `off`; no gate point reads it yet) (#3928).

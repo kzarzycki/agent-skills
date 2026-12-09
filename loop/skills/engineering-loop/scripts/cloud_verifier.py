@@ -1590,6 +1590,66 @@ def thread_exec(rpc: Rpc, thread: str, env: str, command: str) -> tuple[int, str
     return int(got.get("exitCode", 1)), (got.get("stdout") or "") + (got.get("stderr") or "")
 
 
+# how long a thread's checkout may take, and how often it is read: one exec is killed after about 10 s with exit 124
+# and no output, shorter than a clone, so the clone runs detached and short execs read its done file (#3962)
+CHECKOUT_LIMIT = 900
+CHECKOUT_POLL = 5.0
+CHECKOUT_STOP = 5.0  # seconds an earlier attempt gets to stop, inside one exec's 10
+
+
+def thread_checkout(rpc: Rpc, thread: str, env: str, pr: int, repo: str, sha: str) -> str:
+    """Check out `sha` at ~/pr<pr> in the thread's VM and return the checkout's path. A folder whose HEAD doesn't
+    resolve, a clone an earlier exec's limit killed, is cloned again."""
+    d = f"pr{pr}"
+    # each attempt's own log and done file, so an earlier attempt that finishes late never answers for this one
+    own, pid = f"~/.{d}.checkout.{uuid.uuid4().hex[:8]}", f"~/.{d}.checkout.pid"
+    log, done = f"{own}.log", f"{own}.done"
+    script = (
+        f"cd ~ && (git -C {d} rev-parse -q --verify HEAD >/dev/null 2>&1 && test -e {d}/.git "
+        f"|| {{ rm -rf {d} && gh repo clone {repo} {d} -- -q; }}) && cd {d} "
+        f"&& git fetch -q origin {sha} && git checkout -q --detach {sha} && mkdir -p tmp/loop && pwd"
+    )
+    # the code is written aside and renamed, so a read never sees a done file without it
+    run = shlex.quote(f"{{ {script}; }} >{log} 2>&1; echo $? >{own}.tmp && mv {own}.tmp {done}")
+    # an earlier attempt is stopped first, and only while its pid still runs a checkout of this PR: a finished one's
+    # pid may since belong to another process. If it won't stop, this one doesn't start, so two never write at once.
+    stop = (
+        f'p=$(cat {pid} 2>/dev/null); if test -n "$p" && ps -o args= -p "$p" 2>/dev/null | grep -q "\\.{d}\\.checkout\\."; '
+        f'then kill -- -"$p" 2>/dev/null || kill "$p" 2>/dev/null; i=0; '
+        f'while kill -0 -- -"$p" 2>/dev/null || kill -0 "$p" 2>/dev/null; do i=$((i+1)); '
+        f'test $i -gt {int(CHECKOUT_STOP * 10)} && {{ echo "an earlier checkout (pid $p) did not stop"; exit 1; }}; '
+        f"sleep 0.1; done; fi; "
+    )
+    code, said = thread_exec(
+        rpc,
+        thread,
+        env,
+        f"{stop}rm -f ~/.{d}.checkout.*; (setsid nohup bash -c {run} </dev/null >/dev/null 2>&1 & echo $! >{pid})",
+    )
+    if code:
+        raise Unusable(f"could not start the checkout of {sha} in the thread's VM: {said[-300:]}")
+    ends = time.monotonic() + CHECKOUT_LIMIT
+    while True:
+        code, said = thread_exec(
+            rpc,
+            thread,
+            env,
+            f"if test -f {done}; then c=$(cat {done}); tail -n 20 {log}; "
+            f"case $c in ''|*[!0-9]*) exit 1;; esac; exit $c; fi; echo running",
+        )
+        if said.strip() != "running":
+            break
+        if time.monotonic() > ends:
+            _, tail = thread_exec(rpc, thread, env, f"tail -n 20 {log}")
+            raise Unusable(
+                f"the checkout of {sha} in the thread's VM did not finish in {CHECKOUT_LIMIT} s: {tail[-300:]}"
+            )
+        time.sleep(CHECKOUT_POLL)
+    if code:
+        raise Unusable(f"the checkout of {sha} in the thread's VM failed: {said[-300:]}")
+    return said.strip().splitlines()[-1]
+
+
 def thread_turn(
     rpc: Rpc, thread: str, text: str, model: str | None, effort: str | None, timeout: float
 ) -> str:
@@ -1681,16 +1741,7 @@ def thread_review(
         thread, env = thread_start(rpc, model, effort)
         print(f"thread {thread} env {env}")
     event.start(head[2])
-    code, said = thread_exec(
-        rpc,
-        thread,
-        env,
-        f"cd ~ && (test -d pr{pr} || gh repo clone {head[1]} pr{pr} -- -q) && cd pr{pr} "
-        f"&& git fetch -q origin {head[0]} && git checkout -q --detach {head[0]} && mkdir -p tmp/loop && pwd",
-    )
-    if code:
-        raise Unusable(f"the checkout of {head[0]} in the thread's VM failed: {said[-300:]}")
-    checkout = said.strip().splitlines()[-1]
+    checkout = thread_checkout(rpc, thread, env, pr, head[1], head[0])
     if out:  # an earlier pass's report in a reused checkout is never this pass's
         stale = shlex.quote(f"{checkout}/{out}")
         code, said = thread_exec(rpc, thread, env, f"rm -f {stale} {stale}.question")

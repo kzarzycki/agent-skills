@@ -5,6 +5,26 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.27 - 2026-12-09
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.26 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.25 - 2026-12-08
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.24 - 2026-12-08
+
+- omnigent-agents: `supervise` reads every PR its leads' waits name in a repository in one GraphQL call a poll, where it spent a REST call per PR a minute; an empty bucket is read once until its reset, and PR reads slow to one per 5 minutes while under 10% of the GraphQL bucket is left (#3939)
+
+## 0.37.23 - 2026-12-08
+
+- `omnigent_agent.py start` takes the `claude` and `codex` aliases in any case (`Codex` works), and an unknown agent's error lists the names it knows (#3837).
+
 ## 0.37.22 - 2026-12-08
 
 - omnigent-agents: `--notify` with `$LOOP_NOTIFY` unset tells the session the command runs in (`OMNIGENT_SESSION_ID`, or `OMNIGENT_TERMINAL_LAUNCH_SESSION_ID` in a Claude pane) instead of doing nothing, so the detached-run recipe in the verifier role really wakes a verifier when its run ends; outside a session nothing is sent (#3872).

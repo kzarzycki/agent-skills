@@ -490,6 +490,7 @@ def test_archived_parent_child_finish_emits_deterministic_recovery_event_once(
     )
     og.snaps["parent1"] = {
         "id": "parent1",
+        "parent_session_id": "other",  # the registry's lead started it (#3945)
         "title": "PR #42 lead",
         "status": "idle",
         "archived": True,
@@ -531,6 +532,7 @@ def test_archived_parent_child_finish_ignores_child_finished_before_parent_archi
     )
     og.snaps["parent_old"] = {
         "id": "parent_old",
+        "parent_session_id": "other",  # the registry's lead started it (#3945)
         "title": "Old PR lead",
         "status": "idle",
         "archived": True,
@@ -695,6 +697,7 @@ def cloud_runs(group: str, ages: list[int], status: str = "idle") -> list[dict]:
     return [
         {
             "id": f"{group}-{i}",
+            "parent_session_id": "lead1",  # the registry's lead started it (#3945)
             "title": f"claude-cloud-run feat/{group} aaaa1111",
             "status": status,
             "created_at": now - age,

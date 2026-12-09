@@ -1312,7 +1312,9 @@ def qualify(
         has_versioned_metadata = (staged / "apm.yml").exists() or (
             staged / ".claude-plugin" / "plugin.json"
         ).exists()
-        if mode != "locked" and content_changed and has_versioned_metadata:
+        # A regenerate ships an overlay edit at the lock: the lockstep release sets every package's version (#3156),
+        # so a bump here would move one package alone and leave its sibling `ref:` pins behind.
+        if mode == "update" and content_changed and has_versioned_metadata:
             proposed_version = _update_package_version(
                 staged,
                 _version_magnitude(previous, source_tag, (*added, *retired)),
