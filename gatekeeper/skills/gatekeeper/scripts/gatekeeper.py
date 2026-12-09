@@ -2418,6 +2418,7 @@ def board() -> Any:
         if folder is None:
             raise OSError(
                 "board.py is the `github-tracker` skill's: install the package that ships it"
+                f"{CHECKOUT_NOTE}"
             )
         spec = importlib.util.spec_from_file_location("board", folder / "board.py")
         assert spec and spec.loader
@@ -8183,7 +8184,7 @@ def setup_env_check(pull: dict[str, Any]) -> None:
         folder = installed_scripts("engineering-loop")
         if folder is None or not (folder / "cloud_verifier.py").is_file():
             print(
-                f"PR #{pull['number']} changed {script}: the engineering-loop skill is not installed, so the environment's copy was not checked"
+                f"PR #{pull['number']} changed {script}: the engineering-loop skill is not installed, so the environment's copy was not checked{CHECKOUT_NOTE}"
             )
             return
         done = subprocess.run(
@@ -12021,6 +12022,10 @@ def merges(
         mark(pull, "merged", url=posted if isinstance(posted, str) else "")
         archive_workers(pull["number"])
         land_ended(pull)
+
+
+# what a "not installed" line adds: a pack checkout's own skills count only with the variable set (#2485, #3600)
+CHECKOUT_NOTE = " (a checkout of the pack counts only with AGENT_SKILLS_CHECKOUT=1)"
 
 
 def installed_scripts(skill: str) -> Path | None:

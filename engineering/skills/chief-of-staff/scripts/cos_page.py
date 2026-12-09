@@ -51,7 +51,11 @@ def installed(skill: str) -> Path:
     ]:
         if (folder / "SKILL.md").is_file() and not (folder.parents[1] / ".orphaned_at").exists():
             return folder / "scripts"
-    sys.exit(f"{Path(__file__).name} needs the `{skill}` skill: install the package that ships it")
+    sys.exit(
+        f"{Path(__file__).name} needs the `{skill}` skill: install the package that ships it"
+        # a refusal in a pack checkout names the rule, so the caller can tell it from a missing install (#3600)
+        + (" (this pack checkout counts only with AGENT_SKILLS_CHECKOUT=1)" if not laid else "")
+    )
 
 
 skill = "chief-of-staff"
