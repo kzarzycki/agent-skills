@@ -59,7 +59,12 @@ def env_reads(source: str) -> set[str]:
 def product_files() -> list[Path]:
     """The code a test runs against: `tools/` and each package's skill `scripts/`, never their tests."""
     files = [*(ROOT / "tools").rglob("*.py"), *ROOT.glob("*/skills/*/scripts/**/*.py")]
-    return sorted(f for f in files if "tests" not in f.relative_to(ROOT).parts)
+    return sorted(
+        f
+        for f in files
+        if "tests" not in f.relative_to(ROOT).parts
+        and not f.relative_to(ROOT).parts[0].startswith(".")
+    )
 
 
 def uncovered(runner: tuple[str, ...] = test_env.RUNNER) -> dict[str, list[str]]:

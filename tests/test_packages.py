@@ -29,20 +29,19 @@ from engineering.tests.test_consumer_e2e import (
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 PACKAGES = ("gatekeeper", "loop", "github", "chief-of-staff", "omnigent")
-# The inline copies of the resolver for a skill another package ships: each script that holds one must run alone, so
-# none imports it. engineering-loop's scripts share `_installed.py` instead, one copy per package (SHARED).
-RESOLVER = {
-    "gatekeeper": [],
-    "loop": [],
-    "github": [],
-    "chief-of-staff": ["skills/chief-of-staff/scripts/cos_page.py"],
-    "omnigent": [],
-    "engineering": [
-        "skills/orchestrating-agents/scripts/omnigent_agent.py",
-        "skills/orchestrating-agents/scripts/claude_cloud.py",
-        "skills/orchestrating-agents/scripts/claude_environments.py",
-    ],
-}
+# Every copy of `_installed.py`, the one resolver for a skill another package ships (#4021): skills install separately
+# and none may import another's, so each skill folder whose scripts need one holds an identical copy.
+RESOLVERS = [
+    "chief-of-staff/skills/chief-of-staff/scripts/_installed.py",
+    "engineering/skills/chief-of-staff/scripts/_installed.py",
+    "engineering/skills/engineering-loop/scripts/_installed.py",
+    "engineering/skills/omnigent-telemetry/scripts/_installed.py",
+    "engineering/skills/orchestrating-agents/scripts/_installed.py",
+    "gatekeeper/skills/gatekeeper/scripts/_installed.py",
+    "github/skills/github-tracker/scripts/_installed.py",
+    "loop/skills/engineering-loop/scripts/_installed.py",
+    "omnigent/skills/omnigent-agents/scripts/_installed.py",
+]
 # Each script path engineering 0.25.0 shipped that moved, an unchanged consumer command on it, and the script it now
 # runs, as a skills directory holds them. The old path stays for one release line (user story 6).
 FORWARDED = [
@@ -180,58 +179,50 @@ def test_every_scripts_folder_with_python_ignores_its_bytecode(name: str) -> Non
     assert [p for p in package.glob("skills/**/__pycache__") if p.is_file()] == []
 
 
-def resolver(path: Path) -> str:
-    found = re.search(r"^def installed\(.*?(?=^\S|\Z)", path.read_text(), re.MULTILINE | re.DOTALL)
-    assert found, f"{path}: no installed()"
-    return found.group().rstrip()
+def test_every_copy_of_the_resolver_is_listed_and_the_same() -> None:
+    """A copy left out of the list could drift; a script folder with none would fall back to an inline copy."""
+    found = sorted(
+        path.relative_to(REPOSITORY).as_posix()
+        for path in REPOSITORY.glob("*/skills/*/scripts/_installed.py")
+        if not path.relative_to(REPOSITORY)
+        .parts[0]
+        .startswith(".")  # this repo's install of a released pack
+    )
+    assert found == sorted(RESOLVERS)
+    assert len({(REPOSITORY / copy).read_bytes() for copy in RESOLVERS}) == 1
 
 
-COPIES = [f"{name}/{script}" for name, scripts in RESOLVER.items() for script in scripts]
-SHARED = [
-    f"{name}/skills/engineering-loop/scripts/_installed.py" for name in ("loop", "engineering")
-]
-SHARED.append("github/skills/github-tracker/scripts/_installed.py")
-
-
-def test_every_copy_of_the_resolver_is_the_same() -> None:
-    copies = {copy: resolver(REPOSITORY / copy) for copy in [*COPIES, *SHARED]}
-    assert len(set(copies.values())) == 1, sorted(copies)
-
-
-def test_the_shared_resolver_is_one_file_in_both_packages() -> None:
-    assert len({(REPOSITORY / copy).read_text() for copy in SHARED}) == 1
-
-
-@pytest.mark.parametrize("copy", [*COPIES, *SHARED])
+@pytest.mark.parametrize("copy", RESOLVERS)
 def test_the_resolver_finds_a_skill_in_claude_codes_cache(copy: str, tmp_path: Path) -> None:
     """Claude Code installs each plugin at `<marketplace>/<plugin>/<version>/` in its cache and marks a version an
-    update replaced with `.orphaned_at`: the newest version that isn't orphaned wins, and with none the script exits
-    naming the skill."""
+    update replaced with `.orphaned_at`: the newest version of a plugin of its own marketplace that isn't orphaned
+    wins, and with none the script exits naming the skill."""
     package, script = copy.split("/", 1)
     marketplace = tmp_path / "cache" / "kzarzycki-agent-skills"
     copied = marketplace / package / "0.1.0" / script
     copied.parent.mkdir(parents=True)
+    (marketplace / package / "0.1.0" / ".claude-plugin").mkdir()
+    (marketplace / package / "0.1.0" / ".claude-plugin" / "plugin.json").write_text("{}")
     for version, age in (("0.1.0", 300), ("0.2.0", 200), ("0.3.0", 100)):
-        skill = marketplace / "gatekeeper" / version / "skills" / "gatekeeper"
+        skill = marketplace / "shipper" / version / "skills" / "shipped"
         skill.mkdir(parents=True)
-        (skill / "SKILL.md").write_text("gatekeeper")
+        (skill / "SKILL.md").write_text("shipped")
         os.utime(skill, (time.time() - age,) * 2)
-    (marketplace / "gatekeeper" / "0.3.0" / ".orphaned_at").write_text("0")
-    # the resolver alone, at the copy's path: the script itself would resolve its dependencies on import
-    copied.write_text("import sys\nfrom pathlib import Path\n\n\n" + resolver(REPOSITORY / copy))
+    (marketplace / "shipper" / "0.3.0" / ".orphaned_at").write_text("0")
+    copied.write_bytes((REPOSITORY / copy).read_bytes())
     spec = importlib.util.spec_from_file_location("resolver", copied)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
 
     assert (
-        module.installed("gatekeeper")
-        == (marketplace / "gatekeeper" / "0.2.0" / "skills" / "gatekeeper" / "scripts").resolve()
+        module.installed("shipped")
+        == (marketplace / "shipper" / "0.2.0" / "skills" / "shipped" / "scripts").resolve()
     )
     for version in ("0.1.0", "0.2.0"):
-        (marketplace / "gatekeeper" / version / ".orphaned_at").write_text("0")
-    with pytest.raises(SystemExit, match="needs the `gatekeeper` skill"):
-        module.installed("gatekeeper")
+        (marketplace / "shipper" / version / ".orphaned_at").write_text("0")
+    with pytest.raises(SystemExit, match="needs the `shipped` skill"):
+        module.installed("shipped")
 
 
 def test_a_project_pinned_to_engineering_keeps_the_old_script_paths(tmp_path: Path) -> None:
@@ -398,10 +389,19 @@ def test_a_forwarded_script_loads_its_own_packages_resolver(forwarder: str, tmp_
     assert done.stdout.strip() == "target", done.stderr
 
 
-@pytest.mark.parametrize("package", ["loop", "engineering"])
-def test_every_forwarder_drops_its_resolver_before_running_its_target(package: str) -> None:
+@pytest.mark.parametrize(
+    "folder",
+    [
+        "loop/skills/engineering-loop",
+        "engineering/skills/engineering-loop",
+        "engineering/skills/orchestrating-agents",
+        "engineering/skills/chief-of-staff",
+        "engineering/skills/omnigent-telemetry",
+    ],
+)
+def test_every_forwarder_drops_its_resolver_before_running_its_target(folder: str) -> None:
     """The behaviour is pinned in the test above for one forwarder; the lines are the same in all of them."""
-    scripts = REPOSITORY / package / "skills" / "engineering-loop" / "scripts"
+    scripts = REPOSITORY / folder / "scripts"
     forwarders = [
         path for path in sorted(scripts.glob("*.py")) if "runpy.run_path" in path.read_text()
     ]

@@ -41,6 +41,8 @@ def test_a_second_folder_of_one_name_holds_only_forwarders() -> None:
             ):
                 if path.name == ".gitignore":
                     continue  # keeps the bytecode an import writes there out of git (#3786)
+                if path.name == "_installed.py":
+                    continue  # the shared resolver the forwarders import, held identical by test_packages (#4021)
                 if path.suffix == ".md":
                     continue  # a role doc kept identical to the moved file, held by test_old_paths
                 if FORWARDER_MARK not in path.read_text():
