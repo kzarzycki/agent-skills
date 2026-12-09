@@ -10,7 +10,8 @@ from pathlib import Path
 
 import pytest
 
-HOOKS = Path(__file__).resolve().parents[2] / "engineering-hooks" / "hooks"
+PACKAGE = Path(__file__).resolve().parents[1]
+HOOKS = PACKAGE.parent / "engineering-hooks" / "hooks"
 SCRIPT = HOOKS / "secret_env_guard.py"
 sys.path.insert(0, str(HOOKS))
 spec = importlib.util.spec_from_file_location("secret_env_guard", SCRIPT)
@@ -323,7 +324,12 @@ def test_both_guards_are_registered_for_every_session() -> None:
     manifest = json.loads((HOOKS / "hooks-claude.json").read_text())
     commands = [h["command"] for e in manifest["hooks"]["PreToolUse"] for h in e["hooks"]]
     assert any("secret_env_guard.py" in c for c in commands)
-    if os.environ.get("CAPABILITY_PACK_QUALIFICATION_STAGE_ROOT") is not None:
+
+
+def test_this_repos_own_settings_register_the_guard() -> None:
+    stage_root = os.environ.get("CAPABILITY_PACK_QUALIFICATION_STAGE_ROOT")
+    if stage_root is not None:
+        assert Path(stage_root).resolve() == PACKAGE.resolve()
         pytest.skip("the repo's own .claude/ is outside the package stage")
     settings = json.loads((HOOKS.parents[1] / ".claude" / "settings.json").read_text())
     own = [h["command"] for e in settings["hooks"]["PreToolUse"] for h in e["hooks"]]
