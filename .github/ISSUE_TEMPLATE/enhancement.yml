@@ -43,7 +43,7 @@ body:
   - type: textarea
     id: acceptance
     attributes:
-      label: Acceptance
+      label: Expected outcome
       description: How we would know it works.
     validations:
       required: false
