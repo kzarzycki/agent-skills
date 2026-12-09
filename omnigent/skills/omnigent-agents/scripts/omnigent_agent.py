@@ -16198,10 +16198,11 @@ def supervise_registry(
 
     def retry_storm_watch(sessions: list[dict]) -> None:
         """Emit deterministic ``retry-storm`` warnings when a PR or branch has >= 3 finished ``claude-cloud-run``
-        attempts within 30 minutes that gave no result (#3697): the run's final report (its last message marked as a
-        report, not a question) names no exit code on an ``EXIT: <n>`` line, the line claude-cloud-run reads its result
-        from. An exit line in an earlier message doesn't count. So a run that never ran (``EXIT: none``), gave no report
-        or hit a limit counts, and a short proof run that reported, red or green, doesn't (#3944)."""
+        attempts within 30 minutes that gave no result (#3697): the run's last message is not a marked report (a
+        question, plain progress or nothing) or is one that names no exit code on an ``EXIT: <n>`` line, the line
+        claude-cloud-run reads its result from. An exit line in an earlier message doesn't count, even in an earlier
+        report. So a run that never ran (``EXIT: none``), gave no report or hit a limit counts, and a short proof run
+        that reported, red or green, doesn't (#3944)."""
         now = time.time()
         by_id = {str(s.get("id")): s for s in sessions if s.get("id")}
         groups: dict[str, list[tuple[float, str]]] = {}
