@@ -50,12 +50,19 @@ def test_a_checks_newest_run_that_did_not_pass_is_red(
     assert got == (1, "PR #5 checks red: push")
 
 
-@pytest.mark.parametrize(
-    "other", [{"app": 2}, {"suite": 2}], ids=["another app", "another workflow"]
-)
-def test_a_pass_of_another_check_with_the_same_name_never_hides_a_failure(
-    monkeypatch: pytest.MonkeyPatch, other: dict[str, int]
+def test_a_pass_of_another_apps_check_with_the_same_name_never_hides_a_failure(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Two apps, or two workflows of one app, may each name a check `ci`: the newer one is not a re-run of the other."""
-    got = outcome(monkeypatch, run(10, "ci", "failure"), run(20, "ci", "success", **other))
+    """Two apps may each name a check `ci`: the newer one is not a re-run of the other."""
+    got = outcome(monkeypatch, run(10, "ci", "failure"), run(20, "ci", "success", app=2))
     assert got == (1, "PR #5 checks red: ci")
+
+
+def test_a_newer_run_of_the_workflow_replaces_the_old_in_its_own_suite(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every run of a workflow is a check suite of its own, so a newer run replaces the old across suites."""
+    got = outcome(
+        monkeypatch, run(10, "push", "cancelled", suite=1), run(20, "push", "success", suite=2)
+    )
+    assert got == (0, "PR #5 checks green (1)")
