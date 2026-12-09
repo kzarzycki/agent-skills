@@ -14657,18 +14657,29 @@ def supervise_registry(
         approval or its standing claim names (``record_sessions``) is a lead of ``active_leads`` or in one's tree. A
         lead can approve an issue it queued before its report names it, so the report alone misses it. Asked only of
         an issue about to be raised, its comments read with their ETag; the session listing is read once a poll,
-        only for a session that is not itself a lead."""
+        only for a session that is not itself a lead. With no active lead nothing is read, since no record can name
+        one. An issue whose records or listing can't be read waits for a later poll, logged, so the watch still raises
+        the rest and never raises an issue its lead may hold."""
         leads = set(active_leads())
+        if not leads:
+            return lambda n: False
         listing: list[dict[str, dict]] = []
 
         def owned(n: int) -> bool:
-            named = record_sessions(rest_pages(f"repos/{repo}/issues/{n}/comments"))
-            if not named:
-                return False
-            if named & leads:
+            try:
+                named = record_sessions(rest_pages(f"repos/{repo}/issues/{n}/comments"))
+                if not named or named & leads:
+                    return bool(named)
+                if not listing:
+                    listing.append({str(s.get("id")): s for s in every_session()})
+            except RateLimited:
+                raise
+            except Exception as e:  # noqa: BLE001 - read again at the next PR_STALL_POLL
+                log(
+                    ("approved-spec-owner", repo),
+                    f"{repo}: #{n} not raised yet, its lead not read: {reason(e)}",
+                )
                 return True
-            if not listing:
-                listing.append({str(s.get("id")): s for s in every_session()})
             return any(reaches(sid, leads, listing[0]) for sid in named)
 
         return owned

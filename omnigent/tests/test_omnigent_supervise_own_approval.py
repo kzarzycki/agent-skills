@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from test_omnigent_agent import ending, no_model, no_sleep, told  # noqa: F401
-from test_omnigent_queue_rejects import Fleet, acts, run
+from test_omnigent_queue_rejects import Fleet, acts, omnigent_agent, run
 from test_omnigent_supervise_3195 import RepoGitHub, _issue
 
 SPEC = ("approved:spec",)
@@ -117,3 +117,58 @@ def test_an_archived_leads_approval_marks_no_one(
     # One poll: the one that finds it archived, before its registry row is dropped.
     run(og, registry, monkeypatch, 1)
     assert raised(og) == [13]
+
+
+class FailingComments(RepoGitHub):
+    """``RepoGitHub`` whose comment reads for the issues in ``failing`` answer HTTP 502."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        super().__init__(monkeypatch)
+        self.failing: set[int] = set()
+
+    def gh(self, *args: str, timeout: float = 0) -> str:
+        path = next((a for a in args if a.startswith("repos/")), "")
+        if any(path.startswith(f"repos/o/r/issues/{n}/comments") for n in self.failing):
+            raise omnigent_agent.Fail(f"GET {path}: HTTP 502")
+        return super().gh(*args, timeout=timeout)
+
+
+def test_with_no_active_lead_nothing_is_read_so_no_outage_holds_an_issue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A registry of a direct thread only: no record can name an active lead, so failing reads change nothing."""
+    registry, og = fleet(tmp_path)
+    registry.write_text(f"{LEAD}={tmp_path / 'lead.md'}\tdirect\n")
+    og.unlisted = 99
+    gh = FailingComments(monkeypatch)
+    gh.failing = {1}
+    gh.issues = [_issue(1, labels=SPEC), _issue(2, labels=SPEC)]
+    gh.pr_comments = {2: [approved(OUTSIDER)]}
+    run(og, registry, monkeypatch, 1)
+    assert raised(og) == [1, 2]
+
+
+@pytest.mark.parametrize("recovers", [False, True], ids=["down", "recovers"])
+def test_an_issue_whose_records_cannot_be_read_waits_and_the_rest_are_raised(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    recovers: bool,
+) -> None:
+    """Issue #1's comments answer HTTP 502 on the first poll and, unless it recovers, on every poll after. The
+    watch's raises are read from the supervisor's routing lines, since a raise on a later poll waits in its batch."""
+    registry, og = fleet(tmp_path)
+    gh = FailingComments(monkeypatch)
+    gh.failing = {1}
+    gh.issues = [_issue(1, labels=SPEC), _issue(2, labels=SPEC)]
+    gh.pr_comments = {1: [approved(OUTSIDER)], 2: [approved(OUTSIDER)]}
+
+    def between(poll: int) -> None:
+        if recovers:
+            gh.failing = set()
+
+    run(og, registry, monkeypatch, 3, between)
+    out = capsys.readouterr()
+    routed = re.findall(r"approved-spec:o/r#(\d+):\d+: rule: act", out.out)
+    assert routed == (["2", "1"] if recovers else ["2"])
+    assert "o/r: #1 not raised yet, its lead not read: GET repos/o/r/issues/1/comments" in out.err
