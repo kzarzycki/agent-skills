@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.38 - 2026-12-09
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.37 - 2026-12-09
 
 - The daily sweep and the supervisor no longer count a session's own compaction (its `/compact` command and `[sys_compact resume]` prompt) as the owner talking, and the sweep skips card answers as the supervisor already did, so an agent-driven session is no longer put on the owner's card or flagged owner-driven (#4022).
