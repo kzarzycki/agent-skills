@@ -811,7 +811,19 @@ def test_context_bloat_warns_once_when_lead_crosses_turns_or_live_context_share(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(omnigent_agent, "POST_SECONDS", 0.0)
-    registry = base.follows(tmp_path, "heavy", "full", "cache_read", "light", "direct_l", "mgr_l")
+    registry = base.follows(
+        tmp_path,
+        "heavy",
+        "full",
+        "cache_read",
+        "light",
+        "direct_l",
+        "mgr_l",
+        "busy",
+        "edge",
+        "busy_zero",
+        "own_read",
+    )
     # Mark direct_l as direct in the registry so context_bloat_watch must skip it.
     reg_lines = registry.read_text().splitlines()
     reg_lines = [f"{ln}\tdirect" if ln.startswith("direct_l=") else ln for ln in reg_lines]
@@ -824,6 +836,10 @@ def test_context_bloat_warns_once_when_lead_crosses_turns_or_live_context_share(
         light=[base.told("brief", 600), base.ending("STILL WORKING: waiting on CI", 300)],
         direct_l=[base.told("brief", 600), base.ending("STILL WORKING: waiting on CI", 300)],
         mgr_l=[base.told("brief", 600), base.ending("STILL WORKING: waiting on CI", 300)],
+        busy=[base.told("brief", 600), base.ending("STILL WORKING: waiting on CI", 300)],
+        edge=[base.told("brief", 600), base.ending("STILL WORKING: waiting on CI", 300)],
+        busy_zero=[base.told("brief", 600), base.ending("STILL WORKING: waiting on CI", 300)],
+        own_read=[base.told("brief", 600), base.ending("STILL WORKING: waiting on CI", 300)],
     )
     og.snaps["mgr_l"] = {"labels": {"omni.role": "pm"}}
 
@@ -838,6 +854,15 @@ def test_context_bloat_warns_once_when_lead_crosses_turns_or_live_context_share(
     og.snaps["full"] = context(610_000)  # 61% of the window: warns on few turns (#3995)
     og.snaps["cache_read"] = context(120_000)  # 12%, however much it read: no warning (#3995)
     og.snaps["light"] = context(50_000, 0)  # a zero window is no evidence: turns alone
+    og.snaps["busy"] = context(120_000)  # 12% but 120 turns: turns still warn
+    og.snaps["edge"] = context(600_000)  # exactly 60%: the share is inclusive
+    og.snaps["busy_zero"] = context(50_000, 0)  # zero window, 130 turns: warns, no division
+    # No telemetry row, small context, a huge cumulative read in its own payload: no warning.
+    og.snaps["own_read"] = {
+        **context(100_000),
+        "usage": {"cache_read_input_tokens": 900_000_000},
+        "cache_read_input_tokens": 900_000_000,
+    }
     og.telemetry_rows = [
         {"id": "heavy", "turns": 115, "usage": {"cache_read_input_tokens": 45_000_000}},
         {"id": "full", "turns": 12, "usage": {"cache_read_input_tokens": 5_000_000}},
@@ -845,6 +870,9 @@ def test_context_bloat_warns_once_when_lead_crosses_turns_or_live_context_share(
         {"id": "light", "turns": 25, "usage": {"cache_read_input_tokens": 5_000_000}},
         {"id": "direct_l", "turns": 150, "usage": {"cache_read_input_tokens": 60_000_000}},
         {"id": "mgr_l", "turns": 150, "usage": {"cache_read_input_tokens": 60_000_000}},
+        {"id": "busy", "turns": 120, "usage": {"cache_read_input_tokens": 60_000_000}},
+        {"id": "edge", "turns": 12, "usage": {"cache_read_input_tokens": 5_000_000}},
+        {"id": "busy_zero", "turns": 130, "usage": {"cache_read_input_tokens": 5_000_000}},
     ]
 
     base.supervised(og, registry, monkeypatch, 2, notify="cos", console=True)
@@ -853,6 +881,10 @@ def test_context_bloat_warns_once_when_lead_crosses_turns_or_live_context_share(
     combined = "\n".join(posts)
     assert "heavy" in combined and "115 turns" in combined  # no context labels: turns alone
     assert "full" in combined and "0.6M of 1.0M context, 61%" in combined
+    assert "busy t-busy: context bloat (120 turns)" in combined  # small share, many turns
+    assert "edge" in combined and "0.6M of 1.0M context, 60%" in combined
+    assert "busy_zero t-busy_zero: context bloat (130 turns)" in combined
+    assert "own_read" not in combined
     assert "cache-read" not in combined and "cache_read" not in combined
     assert "light" not in combined
     assert "direct_l" not in combined
