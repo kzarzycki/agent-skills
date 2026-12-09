@@ -96,6 +96,7 @@ import base64
 import hashlib
 import importlib.util
 import io
+import itertools
 import json
 import os
 import re
@@ -708,8 +709,54 @@ def ensure_gemini() -> None:
 
 
 def report_path(brief: str) -> Path | None:
+    """The brief's `- Report:` path. A report or question already there is an earlier pass's (the brief numbers a
+    pass from the verdicts posted, so one not yet posted keeps its number): both move to the first free
+    `<name>.earlier<n>.md` (and its `.question`), so this pass never overwrites them (#4018). A tracked one is the
+    head's, never a pass's, and stays."""
     found = re.search(r"^- Report: (\S+)$", brief, re.MULTILINE)
-    return Path(found[1]) if found else None
+    if not found:
+        return None
+    path = Path(found[1])
+    left = [f for f in (path, question_of(path)) if f.exists() and not tracked(f)]
+    if left:
+        n = next(
+            n
+            for n in itertools.count(1)
+            if not any(kept(f, n).exists() for f in (path, question_of(path)))
+        )
+        for f in left:
+            f.rename(kept(f, n))
+            print(
+                f"{f} was an earlier pass's, not yet posted: kept at {kept(f, n)}", file=sys.stderr
+            )
+    return path
+
+
+def tracked(file: Path) -> bool:
+    return bool(run("git", "ls-files", "--", str(file), check=False).stdout.strip())
+
+
+def question_of(report: Path) -> Path:
+    return report.with_name(report.name + ".question")
+
+
+def kept(file: Path, n: int) -> Path:
+    """Where `report_path` keeps an earlier pass's report or question: `x.md` → `x.earlier<n>.md`, its question
+    beside it."""
+    if file.name.endswith(".question"):
+        return question_of(kept(file.with_name(file.name.removesuffix(".question")), n))
+    return file.with_suffix(f".earlier{n}{file.suffix}")
+
+
+def set_aside(stale: str) -> str:
+    """The shell that keeps a reused thread checkout's earlier untracked report and question under a new name, never
+    deleted (#4018), so this pass reads back only what it wrote; a tracked file is the head's and stays in place."""
+    return (
+        f'for f in {stale} {stale}.question; do if test -e "$f"; then '
+        f'if git -C "$(dirname -- "$f")" ls-files --error-unmatch -- ":(literal)$(basename -- "$f")" >/dev/null 2>&1; '
+        f'then printf "tracked:%s\\n" "$f"; '
+        f'else mv -- "$f" "$f.earlier-$(date +%s)-$$" || exit 1; fi; fi; done'
+    )
 
 
 def earlier_codex_pass(
@@ -814,9 +861,11 @@ def changes(report: Path | None) -> list[tuple[str, str]]:
     """(status, path) of every uncommitted path but the pass's own: the report, its question and the untracked
     files in the report's folder, where the proof logs live and which a fresh clone ignores only where the project's
     .gitignore does. Run from the top of the checkout, since git names paths from there."""
-    own, keep = set(), None
-    if report and not report.is_absolute():
-        own = {report.as_posix(), f"{report.as_posix()}.question"}
+    own, keep = None, None
+    if report and not report.is_absolute():  # the report, its question, and any report_path kept
+        own = re.compile(
+            rf"{re.escape(report.with_suffix('').as_posix())}(?:\.earlier\d+)?{re.escape(report.suffix)}(?:\.question)?"
+        )
         keep = f"{report.parent.as_posix()}/" if report.parent != Path() else None
     fields = iter(
         run("git", "status", "--porcelain", "-z", "--untracked-files=all").stdout.split("\0")
@@ -828,7 +877,9 @@ def changes(report: Path | None) -> list[tuple[str, str]]:
         status, path = field[:2], field[3:]
         if status[0] in "RC":
             next(fields, None)  # a rename's or copy's source follows as a field of its own
-        if not (status == "??" and (path in own or (keep and path.startswith(keep)))):
+        if not (
+            status == "??" and ((own and own.fullmatch(path)) or (keep and path.startswith(keep)))
+        ):
             found.append((status, path))
     return found
 
@@ -1235,7 +1286,7 @@ def review(
     if harness == "gemini":
         ensure_gemini()
     report = report_path(brief)
-    question = report.with_name(report.name + ".question") if report else None
+    question = question_of(report) if report else None
     SCRATCH.append(Path(tempfile.mkdtemp(prefix="cloud-verifier-")))
     final = SCRATCH[-1] / "final.md"
     if dirty := uncommitted(report):
@@ -1762,6 +1813,12 @@ def thread_review(
     brief = brief_file.read_text()
     require_budget(brief)
     out = report_path(brief)
+    # a report or question committed at the brief's path is the head's: this pass writes beside it, never over it
+    local = (
+        out
+        if out and not (tracked(out) or tracked(question_of(out)))
+        else Path(f"tmp/loop/pr{pr}-thread.md")
+    )
     token = host_token()
     print(f"quota before: {quota(token)}")
     rpc = Rpc(token)
@@ -1782,11 +1839,19 @@ def thread_review(
         print(f"thread {thread} env {env}")
     event.start(head[2])
     checkout = thread_checkout(rpc, thread, env, pr, head[1], head[0])
+    kept_tracked: set[str] = set()
     if out:  # an earlier pass's report in a reused checkout is never this pass's
         stale = shlex.quote(f"{checkout}/{out}")
-        code, said = thread_exec(rpc, thread, env, f"rm -f {stale} {stale}.question")
+        code, said = thread_exec(rpc, thread, env, set_aside(stale))
         if code:
-            raise Unusable(f"could not clear the earlier report in the thread's VM: {said[-200:]}")
+            raise Unusable(
+                f"could not set the earlier report aside in the thread's VM: {said[-200:]}"
+            )
+        kept_tracked = {
+            line.removeprefix("tracked:")
+            for line in said.splitlines()
+            if line.startswith("tracked:")
+        }
     ship_proofs(rpc, thread, env, brief, checkout)
     final = thread_turn(
         rpc,
@@ -1797,7 +1862,7 @@ def thread_review(
         3600,
     )
     body = ""
-    if out:
+    if out and f"{checkout}/{out}" not in kept_tracked:
         code, body = thread_exec(rpc, thread, env, f"cat {shlex.quote(checkout + '/' + str(out))}")
         body = body if not code else ""
     body = body.strip() or final.strip()
@@ -1807,7 +1872,7 @@ def thread_review(
         body = final.strip()
     print(f"quota after: {quota(token)}")
     if (
-        out and "SATISFIED:" not in body
+        out and "SATISFIED:" not in body and f"{checkout}/{out}.question" not in kept_tracked
     ):  # a verifier that stops on a question writes `<report>.question` (verifier.md)
         code, asked = thread_exec(
             rpc, thread, env, f"cat {shlex.quote(checkout + '/' + str(out) + '.question')}"
@@ -1816,8 +1881,8 @@ def thread_review(
             print(f"cloud_verifier: {why}", file=sys.stderr)
             return 1
         if not code and asked.strip():
-            out.parent.mkdir(parents=True, exist_ok=True)
-            question = out.with_name(out.name + ".question")
+            question = question_of(local)
+            question.parent.mkdir(parents=True, exist_ok=True)
             question.write_text(asked)
             print(question)
             event.state, event.url, event.question = "needs-owner", str(question), asked
@@ -1843,7 +1908,7 @@ def thread_review(
             file=sys.stderr,
         )
         return 1
-    target = out or Path(f"tmp/loop/pr{pr}-thread.md")
+    target = local
     target.parent.mkdir(parents=True, exist_ok=True)
     body = re.sub(
         r"\A\s*Verifier:[^\n]*\n", "", body
