@@ -5,6 +5,18 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.38 - 2026-12-09
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.37 - 2026-12-09
+
+- The daily sweep and the supervisor no longer count a session's own compaction (its `/compact` command and `[sys_compact resume]` prompt) as the owner talking, and the sweep skips card answers as the supervisor already did, so an agent-driven session is no longer put on the owner's card or flagged owner-driven (#4022).
+
+## 0.37.36 - 2026-12-09
+
+- A claude-cloud environment the pack makes or updates (`claude-cloud-env`, `claude_cloud.py setup`) with the VM's default hosts also allows the hosts mise needs (`claude_environments.MISE_HOSTS`: mise.run, mise.jdx.dev, mise-versions.jdx.dev, mise-java.jdx.dev, tuf-repo-cdn.sigstore.dev), so `mise install` of aqua:, github: and java tools (actionlint, zizmor, ghalint, java) exits 0 in a fresh VM; the default hosts refused them and api.github.com answers 403 for repositories outside the session (#4013).
+
 ## 0.37.35 - 2026-12-09
 
 - omnigent-agents: the supervisor's `context-bloat` alert fires on a lead's live context (`omnigent.last_context_tokens` at 60% or more of `omnigent.last_context_window`) or its turn count, no longer on cumulative cache-read tokens, which grow every turn whatever the context's size and made a coordinator rotate a healthy lead (#3995)

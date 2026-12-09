@@ -6959,7 +6959,7 @@ def merged_high(branch: str) -> list[int]:
 
 
 def open_pulls() -> list[dict[str, Any]]:
-    """The repo's open PRs, up to OPEN_LIMIT, each with its number, branch, base, whether it is a draft, body and
+    """The repo's open PRs, up to OPEN_LIMIT, each with its number, branch, head commit, base, whether it is a draft, body and
     closing references (each naming its issue's repo as `nameWithOwner`, as the PR query does), in one call."""
     found: list[dict[str, Any]] = port("forge").open_pulls(OPEN_LIMIT)
     return found
@@ -15857,7 +15857,7 @@ def mergify_rendered(policy: str | None) -> str:
 
 
 # the host command that writes what a cloud session's proxy refuses it (#3053)
-WRITE_PENDING = "`approvals.py write-pending` on the host that lands"
+WRITE_PENDING = "`approvals.py write-pending <PR>` on the host that lands"
 # the verifier's event, which cloud_verifier.py writes and a cloud session can only push as a branch
 PENDING_EVENTS = ("verifier",)
 
@@ -15929,15 +15929,15 @@ def pending_events(branch: str) -> int:
     return pushed
 
 
-def write_pending() -> int:
-    """`write-pending`: for each open PR, the `gate` status its head lacks where origin holds the pass records
-    (pending_gate), and the events a cloud session left as branches (pending_events). Run twice, it writes nothing the
-    second time. It runs no gate; exit 0."""
+def write_pending(numbers: Sequence[int] = ()) -> int:
+    """`write-pending [N ...]`: for each named PR, else each open one, the `gate` status its head lacks where origin
+    holds the pass records (pending_gate), and the events a cloud session left as branches (pending_events). A named
+    PR costs one read, and the walk reads only the open-PR list (#3965). Run twice, it writes nothing the second time.
+    It runs no gate; exit 0."""
     wrote = 0
-    for pull in open_pulls():
-        status = pull_status(pull["number"])
-        with policy_from(status["baseRefName"]):
-            wrote += pending_gate(pull["number"], status["headRefOid"])
+    for pull in [pull_status(n) for n in numbers] or open_pulls():
+        with policy_from(pull["baseRefName"]):
+            wrote += pending_gate(pull["number"], pull["headRefOid"])
         wrote += pending_events(pull["headRefName"])
     print(f"write-pending: wrote {wrote}")
     return 0
@@ -17611,10 +17611,13 @@ def main(argv: list[str]) -> int:
     )
     recording_read.add_argument("head")
     recording_read.add_argument("words", nargs=argparse.REMAINDER, metavar="command")
-    commands.add_parser(
+    pending = commands.add_parser(
         "write-pending",
-        help="On the host: write the `gate` status of each open PR head whose pass record is on origin, and push cloud verifiers' events to their refs; runs no gate, writes nothing a record does not back.",
+        help="On the host: write the `gate` status of each named, else each open, PR head whose pass record is on origin, and push cloud verifiers' events to their refs; runs no gate, writes nothing a record does not back.",
         description="For each open PR head with a pass record of its gate on origin and no `gate` status, write the status the record proves, and push each verifier event a cloud session left as a branch to its refs/loop/ ref. It never runs the gate; run twice, it writes nothing the second time.",
+    )
+    pending.add_argument(
+        "numbers", nargs="*", type=int, metavar="PR", help="only these PRs (default: every open PR)"
     )
     # every limit the policy's `timeouts` derive; --mergify renders .mergify.yml, --check refuses one out of step
     recording = commands.add_parser(
@@ -17801,7 +17804,7 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
     if args.command == "wait-on":
         return wait_on(args.pr, args.on, args.within, args.clear)
     if args.command == "write-pending":
-        return write_pending()
+        return write_pending(args.numbers)
     if args.command == "gate-record":
         return gate_record(args.head, args.words[1:] if args.words[:1] == ["--"] else args.words)
     if args.command == "local-ci":

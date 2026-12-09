@@ -10147,7 +10147,7 @@ def cloud_routes(spec: str = "the spec", record_of: str | None = None) -> dict[s
         "pulls?state=open&per_page=100": [
             {
                 "number": 7,
-                "head": {"ref": "feature"},
+                "head": {"ref": "feature", "sha": HEAD},
                 "base": {"ref": "main"},
                 "draft": False,
                 "body": "Closes #1",
