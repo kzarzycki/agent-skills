@@ -599,17 +599,23 @@ def test_roles_and_harness_the_harness_flag_beats_the_config_and_the_positional_
 
 
 def test_roles_and_harness_a_verifiers_harness_flag_is_its_route(
-    tmp_path: Path, launch: Callable[..., dict], role_file: Callable[[str], str]
+    tmp_path: Path,
+    launch: Callable[..., dict],
+    role_file: Callable[[str], str],
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     files(Path.home(), tmp_path, setup="agents:\n  verifier: {harness: codex}\n")
     role = ["--role", role_file("verifier.md")]
     assert launch("start", "codex", *role)["agent"] == "codex"  # the config's route
     assert launch("start", "codex", *role, "--harness", "claude")["agent"] == "claude"
-    files(
-        Path.home(), tmp_path, setup="cloud: {env: e}\n"
-    )  # no verifier entry: the pack's route order
+    # no verifier entry: the pack's route order
+    files(Path.home(), tmp_path, setup="cloud: {env: e}\n")
     assert launch("start", "codex", *role)["agent"] == "codex"
+    capsys.readouterr()
     assert launch("start", "codex", *role, "--harness", "claude")["agent"] == "claude"
+    assert (
+        "verifier route: claude (from flag)" in capsys.readouterr().err
+    )  # the flag's route, not the agent's
 
 
 @pytest.mark.parametrize("cmd", ["start", "run"])
@@ -661,7 +667,7 @@ def test_cloud_and_reload_export_keeps_long_model_ids_and_drops_raw_tokens(repo:
         "model": "anthropic/claude-opus-4-5-20251101",
         "effort": "claude-opus-4-5-20251101-thinking",
         "tools": "a-model-id-of-forty-or-more-characters-v2-0-1",
-        "session": "meta-llama/Llama-3.3-70B-Instruct-Turbo-Free",  # mixed case and digits, with hyphens
+        "session": "meta-llama/Llama-3-70B-Instruct-Turbo-Free-v2",  # mixed case and digits, with hyphens
     }
     jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.c2lnbmF0dXJl"
     raw = "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb7dEf0hIj"  # 42 characters, mixed case and digits, no hyphen
