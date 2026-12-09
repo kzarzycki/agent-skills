@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import yaml
@@ -227,3 +230,101 @@ def test_a_map_whose_source_files_ran_no_line_fails_the_map_step(
     monkeypatch.chdir(tmp_path)
     assert check.main(["test_map_check.py", str(root)]) == 1
     assert "map is empty" in capsys.readouterr().err
+
+
+def scheduled_map_step() -> dict[str, str]:
+    """The env of the nightly step that writes the map (`mise run check` under `--cov-context=test`)."""
+    workflow = yaml.safe_load((ROOT / ".github/workflows/engineering-ci.yml").read_text())
+    steps = [s for job in workflow["jobs"].values() for s in job["steps"]]
+    mapped = [
+        s for s in steps if "--cov-context=test" in s.get("env", {}).get("PYTEST_ADDOPTS", "")
+    ]
+    assert len(mapped) == 1 and mapped[0]["run"] == "mise run check", mapped
+    return {k: str(v) for k, v in mapped[0]["env"].items()}
+
+
+NESTED = """import subprocess, sys
+from pkg import mod
+
+
+def test_nested(tmp_path):
+    (tmp_path / "test_inner.py").write_text("def test_inner():\\n    pass\\n")
+    assert mod.good() == 1
+    subprocess.run([sys.executable, "-m", "pytest", "-q", "-n", "0", "-p", "no:cacheprovider",
+                    "-c", "pyproject.toml", str(tmp_path / "test_inner.py")], check=True)
+"""
+
+
+def test_a_scheduled_style_run_leaves_a_map_naming_every_passed_test(tmp_path, monkeypatch) -> None:
+    """#4083: a small serial run under the scheduled step's own env (its PYTEST_ADDOPTS, COVERAGE_CORE, TEST_SHARDS) and
+    the repo's pytest addopts leaves a map `test_map_check` finds no problem in. The repo's addopts once made pytest-cov
+    record no per-test context under `-n 0`, and a nested pytest's `::test_inner` counted as a test the map lacked."""
+    step = scheduled_map_step()
+    repo = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["pytest"]["ini_options"]
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg/__init__.py").write_text("")
+    (tmp_path / "pkg/mod.py").write_text(MOD)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_good.py").write_text(
+        "from pkg import mod\n\n\ndef test_good():\n    assert mod.good() == 1\n"
+    )
+    (tmp_path / "tests/test_bad.py").write_text(
+        "from pkg import mod\n\n\ndef test_bad():\n    assert mod.bad() == 2\n"
+    )
+    (tmp_path / "tests/test_nested.py").write_text(NESTED)
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.pytest.ini_options]\n"
+        f"addopts = {json.dumps(repo['addopts'])}\n"
+        'pythonpath = ["."]\n'
+        "[tool.coverage.run]\n"
+        'relative_files = true\nparallel = true\nsource = ["pkg", "tests"]\npatch = ["subprocess"]\n'
+    )
+    root = tmp_path / ".test-map"
+    root.mkdir()
+    env = {
+        **os.environ,
+        **{
+            k: step[k]
+            for k in ("COVERAGE_CORE", "GATE_TEST_PARALLEL", "TEST_SHARDS", "PYTEST_ADDOPTS")
+        },
+        "PYTHONPATH": f"{ROOT}{os.pathsep}{tmp_path}",
+        "COVERAGE_FILE": str(root / "coverage"),
+        "TEST_MAP_FAILED": str(root / "failed"),
+        "TEST_MAP_SKIPPED": str(root / "skipped"),
+        "TEST_DURATIONS": str(root / "durations.log"),
+    }
+    for name in ("SHARD_INDEX", "SHARD_COUNT", "COVERAGE_PROCESS_CONFIG", "COVERAGE_PROCESS_START"):
+        env.pop(name, None)
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-n", "0", "-p", "no:cacheprovider", "tests"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    monkeypatch.chdir(tmp_path)
+    assert check.problems(root) == []
+    assert {
+        "tests/test_good.py::test_good",
+        "tests/test_bad.py::test_bad",
+        "tests/test_nested.py::test_nested",
+    } <= contexts_of(root)
+
+
+def test_every_workflow_step_runs_a_gatekeeper_script_through_uv_run() -> None:
+    """#4083: gatekeeper.py imports PyYAML, which the runner's `python3` lacks, so a step that ran it as
+    `python3 gatekeeper.py durations ...` exited 1; `uv run` installs the script's own dependencies."""
+    workflow = yaml.safe_load((ROOT / ".github/workflows/engineering-ci.yml").read_text())
+    runs = [
+        " ".join(s["run"].split())
+        for job in workflow["jobs"].values()
+        for s in job["steps"]
+        if "run" in s
+    ]
+    called = [r for r in runs if re.search(r"\S*gatekeeper/skills/gatekeeper/scripts/\S+\.py", r)]
+    assert any("gatekeeper.py durations --record" in r for r in called), called
+    for run in called:
+        for m in re.finditer(r"(\S+)\s+(gatekeeper/skills/gatekeeper/scripts/\S+\.py)", run):
+            assert m.group(1) == "run" and run[: m.start(1)].rstrip().endswith("uv"), run
