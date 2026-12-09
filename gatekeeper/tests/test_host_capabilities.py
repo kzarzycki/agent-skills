@@ -476,6 +476,94 @@ def test_admission_reads_max_load_and_load_wait_seconds_from_the_host_map(
     os.close(fd)
 
 
+# --- fix pass 1: host rows are read strictly, and admission takes this host's Omnigent max_load ---
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "said"),
+    [
+        ("capabilities", 123, "capabilities are no list"),
+        ("capabilities", True, "capabilities are no list"),
+        ("capabilities", {"os:linux": True}, "capabilities are no list"),
+        ("capabilities", "os:linux", "capabilities are no list"),
+        ("placement", False, "placement is False"),
+        ("placement", "", "placement is ''"),
+        ("placement", "Manual", "placement is 'Manual'"),
+        ("placement", 0, "placement is 0"),
+        ("max_load", 0, "max_load is 0"),
+        ("max_load", "8", "max_load is '8'"),
+    ],
+)
+def test_a_host_row_off_its_form_is_refused_never_read_as_a_default(
+    home: Path, tmp_path: Path, field: str, value: Any, said: str
+) -> None:
+    path = tmp_path / "hosts.json"
+    path.write_text(json.dumps({"hosts": [{"name": "mac-1", "status": "online", field: value}]}))
+    code, out, err = match_hosts(
+        home, "--needs", "env:loop-work", env={approvals.HOSTS_JSON_VAR: str(path)}
+    )
+    assert (code, out) == (1, "")
+    assert said in err and "host mac-1" in err and "Traceback" not in err
+
+
+def test_a_host_row_without_placement_capabilities_or_max_load_reads_as_an_older_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows(tmp_path, monkeypatch, [{"name": "mac-1", "status": "online"}])
+    assert approvals.host_rows() == [
+        {
+            "name": "mac-1",
+            "status": "online",
+            "capabilities": [],
+            "placement": "auto",
+            "max_load": None,
+        }
+    ]
+
+
+def admitted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load: float) -> bool:
+    """Whether a heavy slot is admitted at 1-minute load `load` within a short wait."""
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("GATE_SLOTS", "1")
+    monkeypatch.delenv(approvals.SLOT_HELD, raising=False)
+    monkeypatch.setattr(approvals, "SLOT_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(approvals, "DEFAULT_LOAD_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(approvals, "host_load", lambda: {"load_1m": load, "swap_used_mb": 0})
+    try:
+        fd, _path = approvals.take_slot()
+    except approvals.MachineFault:
+        return False
+    assert fd is not None
+    os.close(fd)
+    return True
+
+
+def test_admission_takes_this_hosts_omnigent_max_load_where_the_host_file_sets_none(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows(tmp_path, monkeypatch, [{"name": "mac-1", "status": "online", "max_load": 4}])
+    assert not admitted(tmp_path, monkeypatch, 12.0)  # Omnigent's 4 holds
+    assert admitted(tmp_path, monkeypatch, 2.0)
+    machine(home, "host:\n  max_load: 16\n")  # the host file's own max_load wins
+    assert admitted(tmp_path, monkeypatch, 12.0)
+
+
+def test_admission_on_a_standalone_host_starts_no_omnigent_command(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (home / ".omnigent").mkdir()
+    (home / ".omnigent" / "config.yaml").write_text("server: http://127.0.0.1:1\n")
+    monkeypatch.setattr(
+        approvals, "host_rows", lambda: pytest.fail("a standalone admission read the host rows")
+    )
+    assert admitted(tmp_path, monkeypatch, 12.0)  # no max_load anywhere: no limit
+    monkeypatch.setenv(approvals.OMNIGENT_SERVER_VAR, "http://127.0.0.1:1")
+    monkeypatch.setattr(
+        approvals, "host_rows", lambda: (_ for _ in ()).throw(approvals.Refused("down"))
+    )
+    assert admitted(tmp_path, monkeypatch, 12.0)  # rows that can't be read never fail admission
+
+
 # --- the repo no longer names hosts ---
 
 

@@ -14211,6 +14211,24 @@ def orchestration_source() -> str | None:
     return None
 
 
+def omnigent_max_load(host: dict[str, Any]) -> float | None:
+    """This host's `max_load` in its Omnigent host row, for a host whose ~/.agents/loop.local.yml sets none: asked only
+    where this process runs with Omnigent by name (`LOOP_HOSTS_JSON` or `OMNIGENT_SERVER`), so a standalone host
+    starts no command for it; rows that can't be read, or a host they don't list, give None, since admission must
+    never fail for them."""
+    if not (
+        os.environ.get(HOSTS_JSON_VAR, "").strip()
+        or os.environ.get(OMNIGENT_SERVER_VAR, "").strip()
+    ):
+        return None
+    try:
+        rows = host_rows() or []
+    except Refused:
+        return None
+    name = local_host_name(host)
+    return next((row["max_load"] for row in rows if row["name"] == name), None)
+
+
 def is_orchestration_host() -> bool:
     """Whether this host coordinates (orchestration_source): `heavy` and `heavy --check` refuse there."""
     return orchestration_source() is not None
@@ -14276,10 +14294,13 @@ def _admission_wait_reason(
 
 def _wait_for_host_admission(fd: int, my_slot: int, count: int) -> None:
     """Wait while the 1-minute load exceeds `max_load`, or while another slot is held and live memory/swap
-    is outside `min_available_mb` / `max_swap_used_mb` (~/.agents/loop.local.yml's `host:`, host_settings). On
+    is outside `min_available_mb` / `max_swap_used_mb` (~/.agents/loop.local.yml's `host:`, host_settings; a
+    `max_load` it leaves unset comes from this host's Omnigent row, omnigent_max_load). On
     timeout (`load_wait_seconds`), frees `fd` and raises MachineFault."""
     host = host_settings()
     max_load = _host_number(host, "max_load")
+    if max_load is None:
+        max_load = omnigent_max_load(host)
     min_avail_mb = _host_number(host, "min_available_mb")
     max_swap_mb = _host_number(host, "max_swap_used_mb")
     if max_load is None and min_avail_mb is None and max_swap_mb is None:
@@ -14600,19 +14621,34 @@ def host_rows() -> list[dict[str, Any]] | None:
         if not (isinstance(row, dict) and isinstance(row.get("name"), str) and row["name"]):
             raise Refused(f"{where}: a host row has no name: {row!r}")
         name = row["name"]
-        placement = row.get("placement") or "auto"
-        if placement not in PLACEMENTS:
+        # missing (an older server): auto, no capabilities, no load limit; present but off its form: refused, never
+        # read as another value, since a typo there would place work where the host's owner said not to
+        placement = row.get("placement")
+        if placement is None:
+            placement = "auto"
+        elif not (isinstance(placement, str) and placement in PLACEMENTS):
             raise Refused(
                 f"{where}: host {name}'s placement is {placement!r}, not one of {', '.join(PLACEMENTS)}"
             )
+        caps = row.get("capabilities")
+        if caps is None:
+            caps = []
+        elif not isinstance(caps, list):
+            raise Refused(
+                f"{where}: host {name}'s capabilities are no list of capabilities: {caps!r}"
+            )
+        limit = row.get("max_load")
+        if limit is not None and (
+            type(limit) not in (int, float) or not math.isfinite(limit) or limit <= 0
+        ):
+            raise Refused(f"{where}: host {name}'s max_load is {limit!r}, not a positive number")
         rows.append(
             {
                 "name": name,
                 "status": row.get("status"),
-                "capabilities": parse_tags(
-                    row.get("capabilities") or [], f"{where} (host {name})", noun="capability"
-                ),
+                "capabilities": parse_tags(caps, f"{where} (host {name})", noun="capability"),
                 "placement": placement,
+                "max_load": limit,
             }
         )
     return rows
