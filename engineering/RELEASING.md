@@ -61,7 +61,7 @@ as a merge does, with no agent:
    so the Mergify queue takes it. The PR's `qualify` runs `cli release-verify`, which reruns the fold on the PR's
    branch point and fails unless the PR's tree is identical and all packages share the unified version: a hand edit
    beyond the fold fails the gate. Since nothing in it is a hand edit, a release PR is risk low and needs no verifier
-   (`bot.release` in `docs/agents/gatekeeper.md`).
+   (`bot.release` in `.gatekeeper.yml`).
 3. When the squash commit reaches main, `cli release-tags` emits `<package>-vX.Y.Z` for every released package, the
    workflow creates every package's `-dev` tag on that commit, runs `release-check --no-install <package> <tag>` for
    each, and pushes them all in one push. `release-check` requires every released package in the repository to share

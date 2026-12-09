@@ -1,6 +1,6 @@
 ---
 name: github-tracker
-description: The GitHub tracker and forge conventions the engineering loop and the gatekeeper run on - issue, label, assignee, review-trail and board operations with gh, linted issue authoring (issue.py), label sync (labels.py), Issue Form sync (issue_forms.py) and board moves (board.py). Use when a project's docs/agents/issue-tracker.md names GitHub as its tracker, or when creating, editing or speccing an issue, syncing a repo's labels or Issue Forms, or moving an issue on its board.
+description: The GitHub tracker and forge conventions the engineering loop and the gatekeeper run on - issue, label, assignee, review-trail and board operations with gh, linted issue authoring (issue.py), label sync (labels.py), Issue Form sync (issue_forms.py) and board moves (board.py). Use when a project's .gatekeeper.yml names GitHub as its tracker (the default), or when creating, editing or speccing an issue, syncing a repo's labels or Issue Forms, or moving an issue on its board.
 metadata:
   requires: "gh uv"
 ---
@@ -8,9 +8,8 @@ metadata:
 # GitHub tracker
 
 [github.md](github.md) is the GitHub tracker's realization file: how the loop's issue
-conventions are done with `gh`. A project whose `docs/agents/issue-tracker.md` says
-`Tracker: GitHub (github-tracker's github.md)`, or `engineering-loop's github.md` as before
-this package split, follows it in place.
+conventions are done with `gh`. A project whose `.gatekeeper.yml` names GitHub as its tracker
+(`adapters.tracker: github`, the default) follows it in place.
 
 The scripts, each run with `uv run <this skill's folder>/scripts/<name>.py` from the
 checkout, read the label names and the tracker settings through the `gatekeeper` skill's

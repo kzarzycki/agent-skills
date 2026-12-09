@@ -7,7 +7,7 @@ removal_policy: block
 # a substitution is for an untuned one.
 substitutions: []
 exclusions:
-  # Projects get docs/agents/ from the project template, not a setup skill.
+  # Projects get .gatekeeper.yml and .agents/ from the project template, not a setup skill.
   - setup-matt-pocock-skills
 owned_skills:
   - agent-hygiene

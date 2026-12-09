@@ -1,8 +1,7 @@
 # Tracker: GitHub
 
 How the loop's issue conventions (the `engineering-loop` skill's issues.md) are done on GitHub. A project
-whose `docs/agents/issue-tracker.md` says `Tracker: GitHub (github-tracker's github.md)`, or
-`engineering-loop's github.md` as it did before this file moved here,
+whose `.gatekeeper.yml` names GitHub as its tracker (`adapters.tracker: github`, the default)
 follows this file in place, never a copy, so a fix here reaches every project. Run `gh`
 inside the repository: it infers the repo from the remote. The loop's files (issues.md, its
 SKILL.md) are the `engineering-loop` skill's; `<gatekeeper>` and `<engineering-loop>` stand for
@@ -24,7 +23,7 @@ The rules it holds:
   are checked before any `gh` call, a read included, and a hit exits 1 with nothing posted, since a public repo
   keeps an issue's first text in its edit history.
 - Then the gatekeeper's issue lint runs on the issue as it will stand, with the tracker's labels and
-  `docs/agents/gatekeeper.md`'s `issue_lint` settings, as `lint-issue` reads them: `edit` and `spec` read the
+  `.gatekeeper.yml`'s `issue_lint` settings, as `lint-issue` reads them: `edit` and `spec` read the
   issue's title, body, labels and comments first and apply the change. `create` adds LBL-003, since
   `approved:spec` is the owner's approval and never set at creation. `--stage intent|spec|auto` picks the stage
   (`auto`, the default, infers it); `spec` always lints as a spec. An unset `public_repo_hygiene` holds a public
@@ -125,7 +124,7 @@ reads another checkout. Run `--sync` after changing the tracker's `components` o
   option's line or on the lines just above it moves with that option. A flow list (`options: [...]`, on one line or
   several) becomes a block list, and an option that reads as a mapping or a list is replaced.
 - A file with no `body:` list, such as `config.yml`, is skipped; a repo with no `.github/ISSUE_TEMPLATE/` passes (exit 0).
-- A managed dropdown with nothing to list, as when `docs/agents/issue-tracker.md` is missing, exits 1, and so does a
+- A managed dropdown with nothing to list, as when `.gatekeeper.yml` has no `tracker:` section, exits 1, and so does a
   form that is not YAML.
 - The lines of each list are found from the YAML parser's own marks, so a flow list's quotes, nesting and line breaks
   read as YAML reads them. Each rewrite is parsed again before it is written: one that does not parse, or that reads
@@ -192,14 +191,15 @@ can't read or set (no board, no `project` scope) is a line in its output, never 
 `board.py field <issue or PR> <field> <option>` sets any single-select field by name the same way.
 
 A board with other column names, or one column for several loop columns, maps them in the
-project's `docs/agents/issue-tracker.md` settings under an optional `board`, one
+project's `.gatekeeper.yml` under an optional `tracker.board`, one
 `loop column: board column` line per mapping:
 
 ```yaml
-board:
-  Build: In progress
-  Verify: In progress
-  Done: Closed
+tracker:
+  board:
+    Build: In progress
+    Verify: In progress
+    Done: Closed
 ```
 
 A loop column the section does not name keeps its own name. `board.py <issue> <column>` sets

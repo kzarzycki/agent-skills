@@ -1,6 +1,6 @@
 ---
 name: gatekeeper
-description: Decide whether a change may take its next step - be built or merge - from proof on the forge and the team's policy in docs/agents/gatekeeper.md, and record the proofs (an approval, a verifier verdict, a check pass). Use when running a merge gate or required check, recording an approval, a verdict or a check pass, or landing a PR on its proofs.
+description: Decide whether a change may take its next step - be built or merge - from proof on the forge and the team's policy in .gatekeeper.yml, and record the proofs (an approval, a verifier verdict, a check pass). Use when running a merge gate or required check, recording an approval, a verdict or a check pass, or landing a PR on its proofs.
 metadata:
   requires: "gh uv"
 ---
@@ -12,7 +12,7 @@ proof on the forge (approval records, verifier reviews, check passes) and the te
 and never decides on an agent's word, so its answer on a laptop is CI's answer.
 
 Run `uv run <this skill's folder>/scripts/gatekeeper.py <verb>` anywhere in the checkout: it
-reads `docs/agents/` from `origin/<base>`, the ref `land` merges on, not the checkout's copy (the copy only with no origin ref or with `GATEKEEPER_POLICY_FROM_WORKING_TREE` set, and for `queue-config`, `timeouts` and `check setup`'s Mergify drift check). `uv run` installs PyYAML, the one package it
+reads `.gatekeeper.yml` from `origin/<base>`, the ref `land` merges on, not the checkout's copy (the copy only with no origin ref or with `GATEKEEPER_POLICY_FROM_WORKING_TREE` set, for `queue-config`, `timeouts` and `check setup`'s Mergify drift check, and for `local-ci` and `affected-tests` where `origin/<base>` has no `.gatekeeper.yml` yet). `uv run` installs PyYAML, the one package it
 needs beyond the standard library, from the script's inline header; a bare `python3` without
 it exits with one line saying so. It needs Python 3.9 or later and `gh`, logged in, for GitHub.
 
@@ -45,7 +45,7 @@ it uses the gatekeeper unchanged: every command works, the record still carries 
 one lookup and one informational line a run, never an error or a non-zero exit. Outside Omnigent neither is written.
 Where GitHub refuses GraphQL, REST checks the field exists and sets it, reading the field's id off an issue that
 already carries a value, or reading the id `check setup` recorded as `loop.session_field_id`, since no REST route lists a personal account's fields: with neither, the run says so in its
-one line, and the omnigent-agents supervisor, which runs where GraphQL works, sets the field from the claim's `Session:` line. `check setup` prints its findings under the two groups of policy.md § Where each setting lives (settings on GitHub, and keys in docs/agents/gatekeeper.md), and reports a missing field in one line, with the steps to create it on GitHub (Settings >
+one line, and the omnigent-agents supervisor, which runs where GraphQL works, sets the field from the claim's `Session:` line. `check setup` prints its findings under the two groups of policy.md § Where each setting lives (settings on GitHub, and keys in .gatekeeper.yml), and reports a missing field in one line, with the steps to create it on GitHub (Settings >
 Planning > Issue fields > New field, name `Session`, type Text), and exits as it would without it.
 
 ## Files
@@ -74,7 +74,7 @@ Planning > Issue fields > New field, name `Session`, type Text), and exits as it
   uses to hold a heavy slot until the job's whole process group and tracked descendants have exited.
 - [policy.md](policy.md): every policy key, its type and default, the rules the policy
   states, the batching queue, carry-over of a merge of main, `loop.required: false`, and
-  issue-tracker.md's settings block. Read it when writing or changing a project's policy, or
+  the `tracker:` section. Read it when writing or changing a project's policy, or
   when a refusal names a key.
 - [verbs.md](verbs.md): each verb's full usage line and what it checks, writes and refuses (what `gatekeeper.py`'s module
   docstring held until #2834). Read it when a verb's `--help` is not enough or a refusal needs its rule.
@@ -93,7 +93,7 @@ lines and `#` comments skipped; the first line of a key wins):
 | Key | Meaning |
 |---|---|
 | `heavy_wrapper` | command prefix every heavy step runs under (`LOOP_HEAVY_WRAPPED=1` prevents double-wrapping) |
-| `orchestration_host` | `true` marks a coordinating host where `heavy` and `heavy --check` refuse with the project's `loop.machine_exit` (default `78`) before starting; `--override <reason>` allows a one-off run and prints the reason in the log |
+| `orchestration_host` | `true` marks a coordinating host where `heavy` and `heavy --check` refuse with the project's `checks.machine_exit` (default `78`) before starting; `--override <reason>` allows a one-off run and prints the reason in the log |
 | `max_load_1m` | 1-minute load ceiling; `take_slot()` waits while above it, reporting every `SLOT_SAY_SECONDS` |
 | `load_wait_seconds` | bounded wait in seconds for load/memory/swap admission (default `300`); on expiry, frees the slot and exits with `machine_exit` |
 | `min_available_mb` | minimum live available RAM in MiB required before admitting a second (or subsequent) concurrent heavy job; a single job on an idle host is never held back |
@@ -101,35 +101,34 @@ lines and `#` comments skipped; the first line of a key wins):
 
 ## Policy
 
-The policy is the fenced `yaml` block under `## Policy` in the project's
-`docs/agents/gatekeeper.md`, and only the gatekeeper reads it. Without that file it reads the
-same block under `docs/agents/loop.md`'s `## Settings`, with a deprecation line, and it
-refuses a project with both, since two sources of the bar would drift. It refuses, naming
+The policy is the project's `.gatekeeper.yml`, pure YAML at the repo root, and only the gatekeeper reads it
+(omnigent-agents' `loop_config.py check` validates it in pre-commit). It refuses, naming
 the key, a section or key it doesn't know and a value of the wrong type, so a mistyped
 setting is never read as a rule nobody wrote. [policy.md](policy.md) has every key, with an
-example block, and `SCHEMA` in `gatekeeper.py` is the same list as code. Label names come
-from `docs/agents/issue-tracker.md`'s settings block (policy.md, Tracker settings).
+example file, and `SCHEMA` in `gatekeeper.py` is the same list as code. Label names come
+from its `tracker:` section (policy.md, `tracker`); the loop's operational settings are `.agents/loop.yml`'s
+(policy.md, Operational settings).
 
-A `gate_steps` step marked `on_demand: true` is no part of the gate: `local-ci` and `local-ci --record` skip it,
+A `checks.steps` step marked `on_demand: true` is no part of the gate: `local-ci` and `local-ci --record` skip it,
 each saying so in one line, `land` reads only the other steps' records, and the gate's pass never needs it, since
 every other step runs on each PR
 whose tree has no pass of it, and a check too costly for every PR (an hours-long run against a paid system) would
 then cost hours or go red without its credential. It runs only when named, `local-ci --record --step <name>`, and
 its pass is keyed by its `paths`, recorded, published and reused like any step's, so a spec that needs it asks for
-its pass on the head's inputs key, and an unchanged input never runs it again. A `gate_steps` whose every step is
+its pass on the head's inputs key, and an unchanged input never runs it again. A `checks.steps` whose every step is
 on demand is refused, since its gate would have no step and pass every head with no run.
 
-A `gate_steps` step may name `select`, the project's selector for it (#3745): a step it doesn't pick for a head needs
+A `checks.steps` step may name `select`, the project's selector for it (#3745): a step it doesn't pick for a head needs
 no run. `local-ci --record` (and `--step <name>`), finding no pass, runs the selector from a detached worktree of the
 head's merge base with the base branch, never from the head, so a PR can't pick its own judge, with `GATE_BASE` (that
 merge base), `GATE_HEAD` and `GATE_STEP` set. Exit 0 picks the step, which runs as before; exit 10 doesn't, and the
 run writes and publishes a skip record instead, said on one line, under the step's command plus that base and a digest
-of the `gate_steps` setting; any other exit, or a selector that can't start, runs the step. `land`, `gate-record` and
+of the `checks.steps` setting; any other exit, or a selector that can't start, runs the step. `land`, `gate-record` and
 `local-ci` count a skip record as the step's pass only while its key holds: the same tree, the same merge base and the
 same setting, so a head that changes what the step covers, a merge of the base or an edit of the selector's setting
 needs the step's real record again. A `host` step not picked is skipped in a cloud session too, so a docs-only head
 gets a pass on the whole gate there; `select.unkeyed` steps and `--rerun` never skip. `check merge`, for a policy
-with `gate_steps`, lists each step `land` will need on the head and whether origin holds its pass, a skip record, or
+with `checks.steps`, lists each step `land` will need on the head and whether origin holds its pass, a skip record, or
 neither, read as `land` reads them (`gate-record`), so a missing record shows before `land` refuses; the lines are
 advice and change no exit code.
 
@@ -194,8 +193,7 @@ reason links no issue. A skip for the environment (a missing tool) needs no issu
 
 ## The cap
 
-The cap is 3 passes, unless the project's gatekeeper.md sets its own with `cap` under `loop`
-in its policy. It is the last verifier pass that runs on its own: a head at it with a blocker
+The cap is 3 passes, unless the project's .gatekeeper.yml sets its own with `cap` under `loop`. It is the last verifier pass that runs on its own: a head at it with a blocker
 or major open lands only under the lead's recorded `Cap:` decision, which `check merge` reads, and `loop.py brief`
 starts no pass past the cap's one scoped pass without it. `gatekeeper.py` reads the default from this line, the one place to change it.
 
