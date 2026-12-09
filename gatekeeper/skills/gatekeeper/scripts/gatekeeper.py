@@ -104,10 +104,11 @@ LOGIC = "Logic change"
 # the record a fresh session it started pushed
 RERUN_VAR = "LOOP_RERUN"
 RERUN_LINE = "Rerun"
-# the route record the launcher writes at verifier start (`<report>.routes`), carried into the verdict (`Routes: ...`)
-# so `verifier.same_family: when_unavailable` checks which other-family routes were off or unavailable (#3132)
-ROUTES_LINE = "Routes"
-VERIFIER_ROUTES = ("codex", "gemini", "claude")
+# the candidate record the launcher writes at verifier start (`<report>.harnesses`): each harness (and model) of the
+# loop config's `agents.verifier` with its availability, carried into the verdict (`Harnesses: ...`) so
+# `verifier.same_family: when_unavailable` checks which other-family candidates could not run (#3132, #4038)
+HARNESSES_LINE = "Harnesses"
+VERIFIER_HARNESSES = ("claude", "claude-cloud", "codex", "agy")
 # the account whose push of a rerun record counts as the CI run's (rerun_gap), unless `loop.rerun_pusher` names another:
 # GitHub Actions' workflow token
 RERUN_PUSHER = "github-actions[bot]"
@@ -409,8 +410,8 @@ SPEC_ACTIONS = ("policy", "approval")
 # `approved:merge` label into a feature branch; an approver's go on the head alone, into any branch
 MERGE_ACTIONS = ("gates", "go", "approval")
 # `verifier.same_family`: the highest risk level (LEVELS) at which a same-family verdict may land; `never` lands none;
-# `when_unavailable` lands at any risk level only when the verdict's `Routes:` record shows every other-family route off
-# or unavailable at verifier start (#3132)
+# `when_unavailable` lands at any risk level only when the verdict's `Harnesses:` record shows every other-family
+# candidate unavailable at verifier start (#3132)
 SAME_FAMILY_LIMITS = ("never", "low", "high", "when_unavailable")
 SCHEMA: dict[str, dict[str, Any]] = {
     "loop": {
@@ -4161,7 +4162,7 @@ def check_mutants(report: Path, found: list[tuple[str, ...]], prior: list[str]) 
 
 
 def passes(pull: dict[str, Any]) -> list[tuple[str, int, dict[str, str]]] | str:
-    """The verifier's PR reviews in order, each as its commit, pass number and `VERDICT:`/`SATISFIED:`/`Risk:`/`Scope:`/`Logic change:`/`Routes:` lines (`Scope:` and `Routes:` read from the visible closing block only,
+    """The verifier's PR reviews in order, each as its commit, pass number and `VERDICT:`/`SATISFIED:`/`Risk:`/`Scope:`/`Logic change:`/`Harnesses:` lines (`Scope:` and `Harnesses:` read from the visible closing block only,
     since a criteria line may say anything): a body
     starting `Verifier (<family>), pass <n>`, by the PR's author, the account running this or a writer (writer), since
     anyone can review a public repo, and a colleague (or their agent) verifying someone else's PR posts as themself.
@@ -4202,7 +4203,7 @@ def passes(pull: dict[str, Any]) -> list[tuple[str, int, dict[str, str]]] | str:
                             r"\r?\n\r?\n", folding.visible(review["body"]).rstrip()
                         )[-1].splitlines()
                     )
-                    if key.strip() in ("Scope", ROUTES_LINE)
+                    if key.strip() in ("Scope", HARNESSES_LINE)
                 },
             },
         )
@@ -4390,28 +4391,28 @@ PIN_FILES = ("apm.yml", "apm.lock.yaml")
 VENDORED = re.compile(r"\.[^/]+/skills/(.+)")
 
 
-def route_for_family(family: str | None) -> str:
-    """The verifier route name (`codex`, `gemini`, `claude`) for a harness/family word, else ''."""
-    if not family:
-        return ""
-    word = kin(family)
-    if word in ("claude", "claude-native", "claude-cloud") or word.startswith("claude-"):
+def harness_word(name: str | None) -> str:
+    """The concrete harness (`claude`, `codex`, `agy`) a candidate record entry or verdict heading names by its first
+    word (`cc` and `claude-cloud` are Claude Code's, Omnigent's `antigravity-native` agy's), else ''."""
+    word = re.match(r"[^/,\s]*", (name or "").strip())[0].lower()  # type: ignore[index]
+    if word in ("cc", "claude", "claude-native", "claude-cloud") or word.startswith("claude-"):
         return "claude"
-    if word == "codex" or "codex" in word:
+    if word == "codex" or word.startswith("codex-"):
         return "codex"
-    if word in ("agy", "gemini") or word.startswith("gemini") or "antigravity" in word:
-        return "gemini"
+    if word in MULTI_FAMILY_HARNESSES or word.startswith("agy") or "antigravity" in word:
+        return "agy"
     return ""
 
 
-ROUTE_ENTRY = re.compile(r"^([a-z0-9_-]+)\s*=\s*([a-z0-9_-]+)(?:\s*\(([^)]*)\))?$", re.IGNORECASE)
-ROUTE_STATES = ("selected", "available", "off", "unavailable")
+CANDIDATE_ENTRY = re.compile(r"^([\w.:/\[\]-]+)\s*=\s*([a-z]+)(?:\s*\(([^)]*)\))?$", re.IGNORECASE)
+CANDIDATE_STATES = ("selected", "available", "unavailable")
 
 
-def parse_route_record(text: str | None) -> tuple[dict[str, tuple[str, str]] | None, str | None]:
-    """Parse a verdict's `Routes:` value (`codex=unavailable (usage limit); gemini=off; claude=selected`)
-    into `({route: (state, reason)}, None)`. Returns `(None, None)` when absent/empty, or `(None, error)`
-    when any segment is malformed, duplicated, or names an unknown route or state."""
+def parse_harness_record(text: str | None) -> tuple[dict[str, tuple[str, str]] | None, str | None]:
+    """Parse a verdict's `Harnesses:` value (`codex=unavailable (usage limit); agy/gemini-x=selected; claude=available`),
+    each entry a candidate of `agents.verifier` as `<harness>` or `<harness>/<model>`, into
+    `({candidate: (state, reason)}, None)`. Returns `(None, None)` when absent or empty, or `(None, error)` when an entry
+    is malformed or duplicated, or names a harness other than VERIFIER_HARNESSES or an unknown state."""
     if text is None or not text.strip():
         return None, None
     record: dict[str, tuple[str, str]] = {}
@@ -4419,110 +4420,65 @@ def parse_route_record(text: str | None) -> tuple[dict[str, tuple[str, str]] | N
         item = part.strip()
         if not item:
             return None, "empty entry"
-        match = ROUTE_ENTRY.fullmatch(item)
+        match = CANDIDATE_ENTRY.fullmatch(item)
         if not match:
             return None, f"unparseable entry {item!r}"
-        name, state, reason = match[1].lower(), match[2].lower(), (match[3] or "").strip()
-        if name not in VERIFIER_ROUTES:
-            return None, f"unknown route {name!r}"
-        if state not in ROUTE_STATES:
-            return None, f"unknown state {state!r} for route {name}"
+        name, state, reason = match[1], match[2].lower(), (match[3] or "").strip()
+        if name.split("/", 1)[0].lower() not in VERIFIER_HARNESSES:
+            return (
+                None,
+                f"unknown harness in {name!r}; expected one of {', '.join(VERIFIER_HARNESSES)}",
+            )
+        if state not in CANDIDATE_STATES:
+            return None, f"unknown state {state!r} for {name}"
         if name in record:
-            return None, f"duplicate route {name!r}"
+            return None, f"duplicate candidate {name!r}"
         record[name] = (state, reason)
     return record, None
 
 
-def parse_verifier_routes(raw: str, where: str) -> list[str]:
-    """Ordered, deduplicated verifier route names from a comma- or space-separated host config value."""
-    text = raw.split("#", 1)[0].strip()
-    if not text:
-        return []
-    routes: list[str] = []
-    for item in re.split(r"[\s,]+", text):
-        name = item.strip().lower()
-        if not name:
-            continue
-        if name not in VERIFIER_ROUTES:
-            raise Refused(
-                f"{where}: unknown verifier route {name!r}; expected one of {', '.join(VERIFIER_ROUTES)}"
-            )
-        if name not in routes:
-            routes.append(name)
-    return routes
-
-
-def verifier_routes_config() -> tuple[list[str], set[str]]:
-    """The setup's ordered verifier routes and switched-off routes from the host config file
-    (`${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host`, keys `verifier_routes` and `verifier_routes_off`).
-    Without `verifier_routes`, defaults to `VERIFIER_ROUTES`. An empty `verifier_routes =` is refused."""
-    cfg = host_config()
-    where = host_config_path()
-    if "verifier_routes" in cfg:
-        routes = parse_verifier_routes(cfg["verifier_routes"], f"{where} (verifier_routes)")
-        if not routes:
-            raise Refused(
-                f"{where} (verifier_routes): empty verifier_routes; name at least one of"
-                f" {', '.join(VERIFIER_ROUTES)} or remove the line"
-            )
-    else:
-        routes = list(VERIFIER_ROUTES)
-    off = set(
-        parse_verifier_routes(cfg.get("verifier_routes_off", ""), f"{where} (verifier_routes_off)")
-    )
-    return routes, off
-
-
-def available_other_routes(
+def available_other_candidates(
     verdicts_in_pass: list[dict[str, str]],
     author: str | None,
 ) -> tuple[list[str], bool, str | None]:
-    """For a same-family pass under `verifier.same_family: when_unavailable`, validate every verdict's
-    `Routes:` record and return `(available_routes, has_record, invalid_reason)`:
-    - every verdict in `verdicts_in_pass` must carry a valid `Routes:` record;
-    - each record must show that verdict's own route as `selected`;
-    - every configured other-family route (and any other route named in the record) must be `off` or
-      `unavailable` across every verdict in the pass."""
-    configured, _ = verifier_routes_config()
-    author_route = route_for_family(author)
+    """For a same-family pass under `verifier.same_family: when_unavailable`, check every verdict's `Harnesses:`
+    record (the launcher's, from `agents.verifier`'s harness and fallback) and return
+    `(available_candidates, has_record, invalid_reason)`:
+    - every verdict in `verdicts_in_pass` must carry a valid record, with exactly one candidate `selected`, on the
+      verdict's own harness;
+    - every other candidate whose model family (kin: `agy/gemini-...` is `gemini`, a bare `agy` is unknown) is not
+      the author's must be `unavailable`: one of another or an unknown family that was available holds the pass."""
     available: list[str] = []
-    missing_for: list[str] = []
+    missing = False
     invalid: str | None = None
     for lines in verdicts_in_pass:
-        own_route = route_for_family(lines["Family"]) or (author_route if author != "?" else "")
-        other_configured = [r for r in configured if r != own_route]
-        rec, err = parse_route_record(lines.get(ROUTES_LINE))
+        rec, err = parse_harness_record(lines.get(HARNESSES_LINE))
         if err is not None:
             invalid = invalid or err
             continue
         if rec is None:
-            for r in other_configured or list(VERIFIER_ROUTES):
-                if r not in missing_for:
-                    missing_for.append(r)
+            missing = True
             continue
-        if not own_route:
-            invalid = invalid or "verifier's own route is unknown"
+        selected = [name for name, (state, _) in rec.items() if state == "selected"]
+        if len(selected) != 1:
+            invalid = invalid or f"{len(selected)} candidates are marked `selected`, not one"
             continue
-        if rec.get(own_route, ("", ""))[0] != "selected":
-            invalid = invalid or f"verifier's own route {own_route!r} is not marked `selected`"
+        if harness_word(selected[0]) != harness_word(lines["Family"]):
+            invalid = invalid or (
+                f"the selected candidate {selected[0]!r} is not the verdict's harness ({lines['Family']})"
+            )
             continue
-        checked = list(other_configured)
-        for route_name in rec:
-            if route_name != own_route and route_name not in checked:
-                checked.append(route_name)
-        for r in checked:
-            if (
-                rec.get(r, ("available", ""))[0] not in ("off", "unavailable")
-                and r not in available
-            ):
-                available.append(r)
+        for name, (state, _) in rec.items():
+            if name == selected[0] or state == "unavailable":
+                continue
+            family = kin(name)
+            if (family in ("", "?", "unknown") or family != author) and name not in available:
+                available.append(name)
     if available:
         return available, True, invalid
     if invalid is not None:
         return [], True, invalid
-    if missing_for:
-        return missing_for, False, None
-    return [], True, None
+    return [], not missing, None
 
 
 def kindred(family: str, author: str | None) -> bool:
@@ -4557,7 +4513,7 @@ def same_family(
     """Why the newest verifier pass, when every verdict in it is the author's own family (kindred), may not land this
     PR, or None: gatekeeper.md's `verifier.same_family` (`never`, the default, `low`, `high`, or `when_unavailable`):
     for a risk level, the highest level (LEVELS) at which such a verdict lands; for `when_unavailable`, it lands at any
-    risk level only when the verdict's `Routes:` record shows every other-family route off or unavailable at verifier
+    risk level only when the verdict's `Harnesses:` record shows every other-family candidate unavailable at verifier
     start (#3132). A pass with a verdict of another family is never held (#609)."""
     terms_ = settings(loop).get("verifier", {})
     limit = terms_.get("same_family", "never")
@@ -4571,27 +4527,27 @@ def same_family(
     if not all(kindred(lines["Family"], author) for lines in in_pass):
         return None
     if limit == "when_unavailable":
-        avail, has_record, invalid = available_other_routes(in_pass, author)
+        avail, has_record, invalid = available_other_candidates(in_pass, author)
         if not avail and invalid is None and has_record:
             return None
         if invalid is not None and not avail:
             return (
                 "its newest verdict is from the author's own family under `verifier.same_family: when_unavailable`,"
-                f" but its `{ROUTES_LINE}:` record is invalid ({invalid})"
+                f" but its `{HARNESSES_LINE}:` record is invalid ({invalid})"
             )
-        routes_text = ", ".join(avail)
         if not has_record:
             return (
                 "its newest verdict is from the author's own family under `verifier.same_family: when_unavailable`,"
-                f" but the verdict carries no `{ROUTES_LINE}:` record showing other-family routes ({routes_text})"
-                " were off or unavailable at verifier start"
+                f" but the verdict carries no `{HARNESSES_LINE}:` record showing every other-family candidate harness"
+                " was unavailable at verifier start"
             )
+        named = ", ".join(avail)
         verb = "was" if len(avail) == 1 else "were"
-        noun = "route" if len(avail) == 1 else "routes"
+        noun = "candidate" if len(avail) == 1 else "candidates"
         return (
             "its newest verdict is from the author's own family under `verifier.same_family: when_unavailable`,"
-            f" but other-family {noun} {routes_text} {verb} available at verifier start:"
-            f" run a verifier on {avail[0]}"
+            f" but other-family {noun} {named} {verb} available at verifier start:"
+            f" run a verifier on {avail[0].split('/', 1)[0]} (--harness {avail[0].split('/', 1)[0]})"
         )
     found = [level for level, _, _ in terms(pull, issues, loop)]
     level = "critical" if "critical" in found else "high" if found else "low"
@@ -4606,7 +4562,7 @@ def same_family(
     return (
         f"its newest verdict is from the author's own family and the change rates {level}, above"
         f" `verifier.same_family: {limit}`: a verdict of another family first"
-        " (or `verifier.same_family: when_unavailable` once every other-family route is off or unavailable)"
+        " (or `verifier.same_family: when_unavailable` once every other-family candidate harness is unavailable)"
     )
 
 
@@ -12481,15 +12437,15 @@ def parse_report(
             f"{report}: `{reruns_named[-1]}`: write `{RERUN_LINE}: <commit>`, the full commit of the record branch the"
             " rerun pushed"
         )
-    # the route record the verifier start wrote beside the report (`<report>.routes`), carried into the posted review's
-    # closing lines for `verifier.same_family: when_unavailable` (#3132); never read from verifier-authored report text
-    routes_named: list[str] = []
-    sidecar = report.with_name(report.name + ".routes")
+    # the candidate record the verifier start wrote beside the report (`<report>.harnesses`), carried into the posted
+    # review's closing lines for `verifier.same_family: when_unavailable` (#3132); never read from verifier-authored text
+    harnesses_named: list[str] = []
+    sidecar = report.with_name(report.name + ".harnesses")
     if sidecar.is_file():
         for line in read(sidecar).splitlines():
             stripped = line.strip()
-            if stripped.startswith(f"{ROUTES_LINE}:"):
-                routes_named.append(stripped)
+            if stripped.startswith(f"{HARNESSES_LINE}:"):
+                harnesses_named.append(stripped)
                 break
     # a `Not run:` line stays in the posted verdict, since the cap decision must not waive a run never made (reviewed)
     closing = [
@@ -12499,7 +12455,7 @@ def parse_report(
         *logic[-1:],
         *scope[-1:],
         *reruns_named[-1:],
-        *routes_named[-1:],
+        *harnesses_named[-1:],
         # every step not run, so the gate can tell a pass held only by the owner's own steps (owner_gap)
         *not_run,
     ]
@@ -12533,8 +12489,10 @@ def report_facts(report: Path) -> dict[str, Any]:
         for line in closing[3:]
         if line.startswith(f"{RERUN_LINE}:")
     ]
-    routes = [
-        line.partition(":")[2].strip() for line in closing[3:] if line.startswith(f"{ROUTES_LINE}:")
+    harnesses = [
+        line.partition(":")[2].strip()
+        for line in closing[3:]
+        if line.startswith(f"{HARNESSES_LINE}:")
     ]
     text = read(report)
     return {
@@ -12553,7 +12511,7 @@ def report_facts(report: Path) -> dict[str, Any]:
         "logic_change": logic[0] if logic else None,
         "scope": scope[0] if scope else None,
         "rerun": rerun[0] if rerun else None,
-        **({"routes": routes[0]} if routes else {}),
+        **({"harnesses": harnesses[0]} if harnesses else {}),
         "findings": [
             dict(zip(("id", "severity", "path", "line", "title", "body"), finding, strict=True))
             for finding in found

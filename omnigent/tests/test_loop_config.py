@@ -272,7 +272,7 @@ def test_validation_an_empty_fallback_entry_is_refused_never_a_crash_later(
     got = {"harness": ("codex", "setup"), "model": (None, "harness"), "effort": (None, "harness")}
     got["fallback"] = ([None, {"harness": "agy", "model": "m-agy"}], "setup")
     assert LC.for_harness(got, "agy") == ("m-agy", None, "setup fallback")
-    assert omnigent_agent.fallback_routes(got) == ["gemini"]
+    assert [c["harness"] for c in omnigent_agent.verifier_candidates(got)] == ["codex", "agy"]
 
 
 @pytest.mark.parametrize(
@@ -426,11 +426,14 @@ def test_roles_and_harness_each_fallback_pairs_its_harness_with_its_own_model(re
     assert LC.for_harness(got, "agy") == ("m-agy", None, "setup fallback")
     assert LC.for_harness(got, "claude") == ("m-claude", "low", "setup fallback")
     assert LC.for_harness(got, "claude-cloud") == (None, None, "harness")
-    assert omnigent_agent.resolve(LC.load_config(repo), "verifier", dict)["route"] == (
-        "codex",
-        "setup",
+    candidates = omnigent_agent.verifier_candidates(
+        omnigent_agent.resolve(LC.load_config(repo), "verifier", dict)
     )
-    assert omnigent_agent.fallback_routes(got) == ["gemini", "claude"]
+    assert [(c["harness"], c["model"], c["effort"]) for c in candidates] == [
+        ("codex", "m-codex", "high"),
+        ("agy", "m-agy", None),
+        ("claude", "m-claude", "low"),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -699,7 +702,7 @@ def test_roles_and_harness_the_harness_flag_beats_the_config_and_the_positional_
     assert launch(cmd, "codex", "--harness", "agy")["agent"] == "antigravity-native-ui"
 
 
-def test_roles_and_harness_a_verifiers_harness_flag_is_its_route(
+def test_roles_and_harness_a_verifiers_harness_flag_is_the_candidate_it_runs(
     tmp_path: Path,
     launch: Callable[..., dict],
     role_file: Callable[[str], str],
@@ -707,16 +710,16 @@ def test_roles_and_harness_a_verifiers_harness_flag_is_its_route(
 ) -> None:
     files(Path.home(), tmp_path, setup="agents:\n  verifier: {harness: codex}\n")
     role = ["--role", role_file("verifier.md")]
-    assert launch("start", "codex", *role)["agent"] == "codex"  # the config's route
+    assert launch("start", "codex", *role)["agent"] == "codex"  # the config's harness
     assert launch("start", "codex", *role, "--harness", "claude")["agent"] == "claude"
-    # no verifier entry: the pack's route order
+    # no verifier entry: the default candidates, Codex first
     files(Path.home(), tmp_path, setup="cloud: {env: e}\n")
     assert launch("start", "codex", *role)["agent"] == "codex"
     capsys.readouterr()
     assert launch("start", "codex", *role, "--harness", "claude")["agent"] == "claude"
     assert (
-        "verifier route: claude (from flag)" in capsys.readouterr().err
-    )  # the flag's route, not the agent's
+        "verifier harness: claude (from flag)" in capsys.readouterr().err
+    )  # the flag's harness, not the agent's
 
 
 @pytest.mark.parametrize("cmd", ["start", "run"])

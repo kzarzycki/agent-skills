@@ -8,7 +8,7 @@ On the host that starts cloud sessions:
 
 In the VM, from the checkout:
 
-    python3 <skill>/scripts/cloud_verifier.py verify --pr N --brief FILE [--harness codex|claude|gemini] [--model M] [--effort E] [--requested UNIX_SECONDS]
+    python3 <skill>/scripts/cloud_verifier.py verify --pr N --brief FILE [--harness codex|claude|agy] [--model M] [--effort E] [--requested UNIX_SECONDS]
 
 On a host with no worker VM (route 1b), a Codex Cloud thread driven with the host's own login:
 
@@ -130,9 +130,9 @@ import verifier_pass
 from folding import fold
 
 VAR = "CODEX_AUTH_JSON"
-# Gemini's login is the Antigravity CLI's (`agy`): the base64 of a tar holding its two login files, put in the cloud
-# environment by the owner. Not seeded by this script: the owner's Google login is theirs to place.
-GEMINI_VAR = "AGY_OAUTH_JSON"
+# agy's login (the Antigravity CLI): the base64 of a tar holding its two login files, put in the cloud environment by
+# the owner. Not seeded by this script: the owner's Google login is theirs to place.
+AGY_VAR = "AGY_OAUTH_JSON"
 # The two files, relative to the home directory; a tar member under any other path is refused.
 AGY_FILES = (
     ".gemini/antigravity-cli/antigravity-oauth-token",
@@ -666,24 +666,24 @@ def agy_login(seeded: str) -> dict[str, bytes]:
     """The two login files in `$AGY_OAUTH_JSON` (a base64 tar), by path under the home directory. A member that is
     not a plain file at one of those paths (absolute, `..`, a link, anything else) refuses the whole login."""
     bad = (
-        f"${GEMINI_VAR} is not a base64 tar of the two agy login files ({describe(GEMINI_VAR, seeded)}): "
+        f"${AGY_VAR} is not a base64 tar of the two agy login files ({describe(AGY_VAR, seeded)}): "
         "put it in again"
     )
     files: dict[str, bytes] = {}
     try:
         if len(seeded) > AGY_MAX_BYTES * 4:
-            raise Refused(f"${GEMINI_VAR} is larger than two login files can be: put it in again")
+            raise Refused(f"${AGY_VAR} is larger than two login files can be: put it in again")
         blob = base64.b64decode(seeded, validate=True)
         with tarfile.open(fileobj=io.BytesIO(blob)) as tar:
             for member in tar.getmembers():
                 name = member.name.removeprefix("./")
                 if not member.isreg() or name not in AGY_FILES or name in files:
                     raise Refused(
-                        f"${GEMINI_VAR} holds a tar member `{name[:80]}` that is not one of the two agy login files"
+                        f"${AGY_VAR} holds a tar member `{name[:80]}` that is not one of the two agy login files"
                     )
                 if member.size > AGY_MAX_BYTES:
                     raise Refused(
-                        f"${GEMINI_VAR} holds `{name}` of {member.size} bytes, over {AGY_MAX_BYTES}"
+                        f"${AGY_VAR} holds `{name}` of {member.size} bytes, over {AGY_MAX_BYTES}"
                     )
                 files[name] = tar.extractfile(member).read()  # type: ignore[union-attr]
     except (ValueError, tarfile.TarError):
@@ -697,28 +697,28 @@ def agy_home(env: Mapping[str, str]) -> Path:
     return Path(env.get("HOME") or Path.home())
 
 
-def gemini_route(env: Mapping[str, str]) -> tuple[str, str]:
-    """Where a Gemini verifier pass runs, the one choice every caller reads: `("same machine", "")` in a cloud VM that
+def agy_route(env: Mapping[str, str]) -> tuple[str, str]:
+    """Where an agy verifier pass runs, the one choice every caller reads: `("same machine", "")` in a cloud VM that
     holds an `agy` login (`$AGY_OAUTH_JSON`, or the token file), `("host", <one line>)` in a cloud VM without
-    one, and `("host", "")` outside the cloud, where a worker's own host runs the pass (the host route,
-    `omnigent_agent.py --verifier-route gemini --host`)."""
+    one, and `("host", "")` outside the cloud, where a worker's own host runs the pass
+    (`omnigent_agent.py start --harness agy --host`)."""
     if env.get("CLAUDE_CODE_REMOTE") != "true":
         return "host", ""
-    if env.get(GEMINI_VAR) or (agy_home(env) / AGY_FILES[0]).is_file():
+    if env.get(AGY_VAR) or (agy_home(env) / AGY_FILES[0]).is_file():
         return "same machine", ""
     return "host", (
-        f"cloud_verifier: no agy login in this environment (${GEMINI_VAR} is not set): "
-        "falling back to a host verifier (`--verifier-route gemini --host <name>`)"
+        f"cloud_verifier: no agy login in this environment (${AGY_VAR} is not set): "
+        "falling back to a host verifier (`omnigent_agent.py start --harness agy --host <name>`)"
     )
 
 
-def ensure_gemini() -> None:
+def ensure_agy() -> None:
     """Install `agy` when the VM lacks it and write the seeded login files where it reads them (never printed)."""
     home = agy_home(os.environ)
     os.environ["PATH"] = f"{home / '.local/bin'}{os.pathsep}{os.environ.get('PATH', '')}"
     if not shutil.which("agy"):
         run("bash", "-c", f"set -o pipefail; {AGY_INSTALL}")
-    if seeded := os.environ.get(GEMINI_VAR):
+    if seeded := os.environ.get(AGY_VAR):
         files = agy_login(seeded)
         REDACT.add(seeded)
         for name, content in files.items():
@@ -732,7 +732,7 @@ def ensure_gemini() -> None:
         if (home / name).is_file():
             REDACT.agy((home / name).read_text(errors="replace"))
     if not (home / AGY_FILES[0]).is_file():
-        raise Refused(f"no {AGY_FILES[0]} in this VM: put the login in ${GEMINI_VAR} again")
+        raise Refused(f"no {AGY_FILES[0]} in this VM: put the login in ${AGY_VAR} again")
 
 
 def report_path(brief: str) -> Path | None:
@@ -1056,7 +1056,7 @@ def relay_exec(cmd: list[str], brief: str, keep: Path | None = None) -> int:
     Claude its own login), its output relayed line by line through this process's redacted stdout and stderr, so a
     verifier can neither read the variable nor print a token. With `keep`, what it prints on stdout (`claude -p`'s
     final message) is also written there, and its stderr is relayed apart, so a warning never joins the report."""
-    env = {k: v for k, v in os.environ.items() if k not in (VAR, GEMINI_VAR)}
+    env = {k: v for k, v in os.environ.items() if k not in (VAR, AGY_VAR)}
     if cmd[0] == "agy":
         env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"  # read the login files, no keyring
     child = subprocess.Popen(
@@ -1297,8 +1297,8 @@ def review(
     began = time.time()
     if harness == "claude" and effort:
         raise Refused("`--effort` is not Claude's: the claude CLI has no effort flag, so pass none")
-    if harness == "gemini":
-        where, why = gemini_route(os.environ)
+    if harness == "agy":
+        where, why = agy_route(os.environ)
         if where == "host":
             if why:
                 print(why, file=sys.stderr)
@@ -1310,8 +1310,8 @@ def review(
     os.chdir(run("git", "rev-parse", "--show-toplevel").stdout.strip())
     if harness == "codex":
         ensure_codex()
-    if harness == "gemini":
-        ensure_gemini()
+    if harness == "agy":
+        ensure_agy()
     report = report_path(brief)
     question = question_of(report) if report else None
     SCRATCH.append(Path(tempfile.mkdtemp(prefix="cloud-verifier-")))
@@ -1357,7 +1357,7 @@ def review(
         # the VM is the sandbox, as for Codex below; the final message is what `-p` prints on stdout
         cmd = ["claude", "-p", "--permission-mode", "bypassPermissions", "--output-format", "text"]
         cmd += ["--model", model] if model else []
-    elif harness == "gemini":
+    elif harness == "agy":
         # the VM is the sandbox; `agy -p` ignores stdin, so the brief is its prompt argument (#3052), and the final
         # message is what `-p` prints
         cmd = [
@@ -1383,12 +1383,12 @@ def review(
         started = time.time()
         code = (
             relay_exec(cmd, brief, final)
-            if harness in ("claude", "gemini")
+            if harness in ("claude", "agy")
             else codex_exec([*cmd, "-"], brief)
         )
         ended = time.time()
         if (
-            harness == "gemini"
+            harness == "agy"
         ):  # JSON on stdout: the final message back into `final`, its usage posted
             message, found = agy_result(text(final))
             final.write_text(message)
@@ -1954,7 +1954,7 @@ def main(argv: list[str] | None = None) -> int:
     """Run one command with stdout and stderr redacted: a secret's value never reaches the output, even in a
     traceback, which is printed here (exit 1, as Python gives an uncaught one) rather than raised past the writer."""
     REDACT.seed(os.environ.get(VAR, ""))
-    REDACT.seed(os.environ.get(GEMINI_VAR, ""))
+    REDACT.seed(os.environ.get(AGY_VAR, ""))
     out, err = sys.stdout, sys.stderr
     sys.stdout, sys.stderr = wrapped = Redacting(out), Redacting(err)
     try:
@@ -1985,8 +1985,6 @@ def loop_config():
 # pass in the VM writes to ~/.agents/loop.yml: the file is what the resolver reads, never this variable
 SNAPSHOT_VAR = "AGENTS_LOOP_YML"
 SNAPSHOT_HEAD = "# loop_config.py export"
-# cloud_verifier's harness words, as the loop config names them
-HARNESS = {"codex": "codex", "claude": "claude", "gemini": "agy"}
 
 
 def snapshot_text() -> str:
@@ -2061,7 +2059,7 @@ def configured(args: argparse.Namespace) -> None:
     would spend the quota on a model nobody chose."""
     if args.command == "verify":
         materialize_snapshot()
-    harness = HARNESS.get(getattr(args, "harness", None) or "codex", "codex")
+    harness = getattr(args, "harness", None) or "codex"
     config_module = loop_config()
     here = os.getcwd()
     root = run("git", "rev-parse", "--show-toplevel", check=False).stdout.strip() or None
@@ -2144,10 +2142,10 @@ def command(argv: list[str] | None) -> int:
     v.add_argument("--brief", type=Path, required=True)
     v.add_argument(
         "--harness",
-        choices=["codex", "claude", "gemini"],
+        choices=["codex", "claude", "agy"],
         default="codex",
-        help="the verifier's CLI: codex for a Claude-written PR, claude for a Codex-written one, gemini when Codex has"
-        " no quota (exit 5: no agy login here, use a host)",
+        help="the verifier's harness, as the loop config names it: codex for a Claude-written PR, claude for a"
+        " Codex-written one, agy when Codex has no quota (exit 5: no agy login here, use a host)",
     )
     v.add_argument("--model", help="the model id; the harness's own config decides when unset")
     v.add_argument(

@@ -71,10 +71,10 @@ def test_running_signature_uses_agent_name_for_acp_sessions(tmp_path: Path) -> N
     assert omnigent_agent.running_signature({}, tmp_path, codex_session) == "codex/sol-6.1/med"
 
 
-def test_agy_session_and_route_for_session_recognize_agy_cloud() -> None:
+def test_agy_session_and_harness_of_session_recognize_agy_cloud() -> None:
     info = {"harness": "acp", "agent_name": "agy-cloud"}
     assert omnigent_agent.agy_session(info) is True
-    assert omnigent_agent.route_for_session(info) == "gemini"
+    assert omnigent_agent.harness_of_session(info) == "agy"
     assert omnigent_agent.agy_session({"harness": "acp", "agent_name": "strategy-bot"}) is False
 
 

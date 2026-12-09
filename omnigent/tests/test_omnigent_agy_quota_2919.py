@@ -99,11 +99,11 @@ def test_a_gemini_start_is_refused_until_the_recorded_reset_passes(
     monkeypatch.chdir(tmp_path)
     (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     argv = ["start", "codex", "t", "b.md", str(tmp_path / "r.md")]
-    argv += ["--role", role_file("verifier.md"), "--verifier-route", "gemini", "--host", "host"]
+    argv += ["--role", role_file("verifier.md"), "--harness", "agy", "--host", "host"]
     argv += ["--model", "gemini-4-hydrogen-medium"]
     assert omnigent_agent.main(argv) == 1
     err = capsys.readouterr().err
-    assert "quota is out until" in err and "--verifier-route codex" in err
+    assert "quota is out until" in err and "--harness codex" in err
     assert og.sessions == {}
     omnigent_agent.agy_quota_path().write_text('{"until": %s}' % (now - 1))  # the reset has passed
     assert omnigent_agent.main(argv) == 0

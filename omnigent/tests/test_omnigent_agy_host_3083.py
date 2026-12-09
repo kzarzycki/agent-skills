@@ -128,7 +128,7 @@ def test_verifier_start_refused_on_orchestration_host_and_allowed_on_worker_host
     og.models = lambda agent, host_id=None: ["gemini-4-neon-medium"]  # type: ignore[method-assign]
     v_role = role_file("verifier.md")
 
-    # gemini/agy verifier on orchestration host: refused
+    # agy verifier on orchestration host: refused
     argv_orch = [
         "start",
         "codex",
@@ -142,15 +142,15 @@ def test_verifier_start_refused_on_orchestration_host_and_allowed_on_worker_host
         "/there",
         "--role",
         v_role,
-        "--verifier-route",
-        "gemini",
+        "--harness",
+        "agy",
         "--model",
         "gemini-4-neon-medium",
     ]
     assert omnigent_agent.main(argv_orch) == 1
     assert "verifiers never start there" in capsys.readouterr().err
 
-    # gemini/agy verifier on worker host: allowed
+    # agy verifier on worker host: allowed
     argv_worker = [
         "start",
         "codex",
@@ -164,8 +164,8 @@ def test_verifier_start_refused_on_orchestration_host_and_allowed_on_worker_host
         "/there",
         "--role",
         v_role,
-        "--verifier-route",
-        "gemini",
+        "--harness",
+        "agy",
         "--model",
         "gemini-4-neon-medium",
     ]
