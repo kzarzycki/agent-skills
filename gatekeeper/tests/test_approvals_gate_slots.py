@@ -19,8 +19,9 @@ from typing import Any
 
 import pytest
 from approvals_harness import approvals, gatekeeper_md
+from test_approvals import put_policy
 from test_approvals_gate_steps import steps  # noqa: F401
-from test_mutate import clean, log, mutate, patch, policy, recording, repo, slots  # noqa: F401
+from test_mutate import clean, log, mutate, patch, recording, repo, slots  # noqa: F401
 
 
 def hold(number: int, seconds: float = 3.0) -> Callable[[], None]:
@@ -167,7 +168,13 @@ def test_a_record_is_replaced_whole_never_truncated_in_place(
 
 
 def test_mutate_takes_a_free_slot_when_the_first_is_held(repo: Path, tmp_path: Path) -> None:
-    policy(repo, 0)
+    put_policy(repo, "loop:\n  short_seconds: 0\n")  # no short lane: every run takes a heavy slot
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "policy"],
+        cwd=repo,
+        check=True,
+    )
     first = patch(repo, "add.patch", "a + b", "a - b")
     record = tmp_path / "slots"
     held = hold(1, 8.0)
@@ -406,15 +413,14 @@ def test_the_shared_table_holds_a_row_each_limit_sets() -> None:
 
 @pytest.fixture
 def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str, int, int], None]:
-    """A checkout whose loop.md holds `line`, on a host of `cores` cores and `memory` GB, with GATE_SLOTS unset; the
-    tests run in it."""
+    """A checkout whose .gatekeeper.yml's `checks:` holds `checks`, YAML, on a host of `cores` cores and `memory` GB,
+    with GATE_SLOTS unset; the tests run in it."""
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("GATE_SLOTS")
 
-    def make(line: str, cores: int, memory: int) -> None:
-        (tmp_path / "docs" / "agents").mkdir(parents=True, exist_ok=True)
-        (tmp_path / "docs" / "agents" / "loop.md").write_text(f"# Loop\n\nOwner: someone\n{line}\n")
+    def make(checks: str, cores: int, memory: int) -> None:
+        put_policy(tmp_path, f"spec:\n  auto: true\nchecks:\n  {checks}\n")
         monkeypatch.setattr(os, "cpu_count", lambda: cores)
         monkeypatch.setattr(approvals, "total_memory", lambda: Fraction(memory))
 
@@ -424,7 +430,7 @@ def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str, int,
 def test_cores_set_the_count_where_the_gate_costs_little_memory(
     host: Callable[[str, int, int], None],
 ) -> None:
-    host("Gate cost: 4 cores, 2 GB", 16, 64)
+    host("cost: {cores: 4, gb: 2}", 16, 64)
     assert approvals.slot_plan() == (
         4, "slots 4: cores (16 cores, 64 GB, cost 4 cores 2 GB, reserve 16 GB)"
     )  # fmt: skip
@@ -435,23 +441,23 @@ def test_memory_sets_the_count_where_the_gate_starts_a_database(
     host: Callable[[str, int, int], None],
 ) -> None:
     """16 GB less the 4 GB reserve holds two 6 GB runs, though the cores would take eight."""
-    host("Gate cost: 2 cores, 6 GB", 16, 16)
+    host("cost: {cores: 2, gb: 6}", 16, 16)
     assert approvals.slot_plan() == (
         2, "slots 2: memory (16 cores, 16 GB, cost 2 cores 6 GB, reserve 4 GB)"
     )  # fmt: skip
 
 
-def test_the_lines_reserve_replaces_the_default(host: Callable[[str, int, int], None]) -> None:
-    host("Gate cost: `2 cores, 6 GB, reserve 2 GB`", 16, 32)
+def test_the_costs_reserve_replaces_the_default(host: Callable[[str, int, int], None]) -> None:
+    host("cost: {cores: 2, gb: 6, reserve_gb: 2}", 16, 32)
     assert approvals.slot_plan()[1] == (
         "slots 5: memory (16 cores, 32 GB, cost 2 cores 6 GB, reserve 2 GB)"
     )
 
 
-def test_without_a_cost_line_the_count_stays_a_third_of_the_cores(
+def test_without_a_cost_the_count_stays_a_third_of_the_cores(
     host: Callable[[str, int, int], None],
 ) -> None:
-    host("Gate base: GATE_BASE", 12, 16)
+    host("gate_base: GATE_BASE", 12, 16)
     assert approvals.slot_plan() == (
         4, "slots 4: cores (12 cores, 16 GB, cost none, reserve 4 GB)"
     )  # fmt: skip
@@ -460,7 +466,7 @@ def test_without_a_cost_line_the_count_stays_a_third_of_the_cores(
 def test_gate_slots_still_overrides_and_off_says_so(
     host: Callable[[str, int, int], None], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    host("Gate cost: 2 cores, 6 GB", 16, 16)
+    host("cost: {cores: 2, gb: 6}", 16, 16)
     monkeypatch.setenv("GATE_SLOTS", "3")
     assert approvals.slot_plan()[1].startswith("slots 3: GATE_SLOTS (16 cores, 16 GB,")
     monkeypatch.setenv("GATE_SLOTS", "off")
@@ -470,14 +476,14 @@ def test_gate_slots_still_overrides_and_off_says_so(
 
 
 @pytest.mark.parametrize(
-    "line", ["Gate cost: 4 cores", "Gate cost: four cores, 2 GB", "Gate cost: 0 cores, 2 GB",
-             "Gate cost: 2 cores, 0.0 GB", "Gate cost: 2 cores, 6 GB, reserve GB"],
+    "cost", ["{cores: 4}", "{cores: four, gb: 2}", "{cores: 0, gb: 2}", "{cores: 2, gb: 0.0}",
+             "{cores: 2, gb: 6, reserve_gb: }"],
 )  # fmt: skip
-def test_a_cost_line_off_its_form_is_refused_naming_it(
-    host: Callable[[str, int, int], None], line: str
+def test_a_cost_off_its_form_is_refused_naming_it(
+    host: Callable[[str, int, int], None], cost: str
 ) -> None:
-    host(line, 16, 16)
-    with pytest.raises(approvals.Refused, match=re.escape(repr(line))):
+    host(f"cost: {cost}", 16, 16)
+    with pytest.raises(approvals.Refused, match=re.escape("`checks.cost")):
         approvals.gate_slots()
 
 
@@ -492,7 +498,7 @@ def test_outside_a_checkout_no_cost_is_read(
 def test_the_cost_is_read_from_the_checkouts_root_below_it(
     host: Callable[[str, int, int], None], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    host("Gate cost: 2 cores, 6 GB", 16, 16)
+    host("cost: {cores: 2, gb: 6}", 16, 16)
     (tmp_path / "src" / "deep").mkdir(parents=True)
     monkeypatch.chdir(tmp_path / "src" / "deep")
     assert approvals.gate_cost() == ((Fraction(2), Fraction(6)), None)
@@ -501,7 +507,7 @@ def test_the_cost_is_read_from_the_checkouts_root_below_it(
 def test_heavy_plan_prints_the_line_and_runs_nothing(
     host: Callable[[str, int, int], None], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    host("Gate cost: 2 cores, 6 GB", 16, 16)
+    host("cost: {cores: 2, gb: 6}", 16, 16)
     assert approvals.main(["heavy", "--plan"]) == 0
     assert capsys.readouterr().out == (
         "slots 2: memory (16 cores, 16 GB, cost 2 cores 6 GB, reserve 4 GB)\n"
@@ -671,10 +677,7 @@ def test_take_slot_load_timeout_frees_slot_and_exits_with_project_machine_exit(
 ) -> None:
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
-    (repo / "docs" / "agents").mkdir(parents=True)
-    (repo / "docs" / "agents" / "gatekeeper.md").write_text(
-        gatekeeper_md("loop:\n  machine_exit: 79\n"), encoding="utf-8"
-    )
+    put_policy(repo, gatekeeper_md("loop:\n  machine_exit: 79\n"))
     monkeypatch.chdir(repo)
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.setenv("GATE_SLOTS", "1")

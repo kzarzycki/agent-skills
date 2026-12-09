@@ -1,5 +1,5 @@
 """This repo's CI and loop settings sit on the loop rule set (#2232, part of #2143): its build inputs and limits are
-stated once in docs/agents/gatekeeper.md, and the selector, the nightly workflow, pytest and the jobs read them there."""
+stated once in .gatekeeper.yml, and the selector, the nightly workflow, pytest and the jobs read them there."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ def pack():
 
 
 def policy():
-    return pack().Policy((REPOSITORY / "docs/agents/gatekeeper.md").read_text())
+    return pack().Policy((REPOSITORY / ".gatekeeper.yml").read_text())
 
 
 def test_the_selector_s_own_code_and_the_runner_config_are_build_inputs() -> None:
@@ -54,12 +54,9 @@ def test_a_prose_change_still_runs_the_affected_tests_command() -> None:
     select = pack().settings(policy())["select"]
     [check] = select["checks"]
     assert check["command"] == "mise run check-affected"
-    for path in ("*.md", "docs/*", ".claude/*", ".agents/*"):
+    for path in ("*.md", "docs/*", ".claude/*", ".agents/*", ".gatekeeper.yml"):
         assert path in check["paths"]
-    assert (
-        "Affected tests: mise run check-affected"
-        in (REPOSITORY / "docs/agents/loop.md").read_text()
-    )
+    assert pack().settings(policy())["affected_tests"] == "mise run check-affected"
 
 
 def test_pytest_s_per_test_limit_is_the_timeouts_block() -> None:
@@ -68,7 +65,7 @@ def test_pytest_s_per_test_limit_is_the_timeouts_block() -> None:
     options = tomllib.loads((REPOSITORY / "pyproject.toml").read_text())["tool"]["pytest"][
         "ini_options"
     ]
-    assert "timeout" not in options, "the per-test limit is gatekeeper.md's `timeouts.test`"
+    assert "timeout" not in options, "the per-test limit is .gatekeeper.yml's `timeouts.test`"
     assert timeouts_plugin.test_limit() == pack().timeouts(policy())["test"]
     assert "tools.timeouts_plugin" in options["addopts"]
 

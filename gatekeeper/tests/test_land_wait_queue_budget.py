@@ -306,7 +306,7 @@ def mergify_wait(wait: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[
     """`wait` on a base whose rules require `qualify` and no GitHub merge queue, the policy naming Mergify."""
     rules = approvals.github.Required({"qualify"})
     monkeypatch.setattr(approvals, "required_checks", lambda _base: rules)
-    loop = wait["work"] / "docs" / "agents" / "loop.md"
+    loop = wait["work"] / ".gatekeeper.yml"
     loop.write_text(add(loop.read_text(), "land", "queue: mergify\n"))
     return wait
 

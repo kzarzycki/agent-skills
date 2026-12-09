@@ -1,5 +1,5 @@
 #!/bin/sh
-# #2228 Before merge 1: gatekeeper.md documents `timeouts`, and the policy reader accepts it with today's values as
+# #2228 Before merge 1: policy.md documents `timeouts`, and the policy reader accepts it with today's values as
 # defaults, refusing a malformed duration naming its key.
 set -e
 exec uv run pytest -q -p no:cacheprovider -n0 \

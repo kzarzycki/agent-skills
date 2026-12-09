@@ -77,7 +77,7 @@ GATE_CONFIG = (
     ".coveragerc",
     "ruff.toml",
     ".mergify.yml",
-    "docs/agents/gatekeeper.md",
+    ".gatekeeper.yml",
     "tools/affected_tests.py",
 )
 PRIORITY = {"P0": "blocker", "P1": "major", "P2": "minor", "P3": "minor"}

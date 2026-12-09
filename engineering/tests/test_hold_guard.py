@@ -29,8 +29,8 @@ else:
 @pytest.fixture
 def world(tmp_path):
     repo = tmp_path / "repo"
-    (repo / "docs" / "agents").mkdir(parents=True)
-    (repo / "docs" / "agents" / "loop.md").write_text("Cloud worker: claude\n")
+    repo.mkdir(parents=True)
+    (repo / ".gatekeeper.yml").write_text("checks:\n  gate: mise run check\n")
     subprocess.run(["git", "init", "-q", "-b", "claude/work", str(repo)], check=True)
     subprocess.run(
         ["git", "-C", str(repo), "remote", "add", "origin", "git@github.com:acme/widgets.git"],

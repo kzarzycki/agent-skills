@@ -22,6 +22,7 @@ from approvals_harness import (
     pull,
     record,
 )
+from test_approvals import put_policy, put_tracker
 
 GOOD = """## Problem
 
@@ -71,19 +72,19 @@ def policy(**lint: str) -> str:
 
 @pytest.fixture
 def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """A checkout whose tracker is the fixture's and whose gatekeeper.md a test writes (write), read from the working
+    """A checkout whose tracker is the fixture's and whose .gatekeeper.yml a test writes (write), read from the working
     tree; issue #1 (state["issue"]) as the tracker port reads it, the PR (state["pull"]) closing it, and every write
     the gate makes (state["writes"])."""
-    agents = tmp_path / "docs" / "agents"
-    agents.mkdir(parents=True)
-    (agents / "issue-tracker.md").write_text(TRACKER)
+    agents = tmp_path
+    agents.mkdir(parents=True, exist_ok=True)
+    put_tracker(agents, TRACKER)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv(approvals.WORKING_TREE_POLICY, "1")
     state: dict[str, Any] = {"issue": spec_issue(), "writes": []}
     state["pull"] = pull(files=("app.py",))
 
     def write(settings: str) -> None:
-        (agents / "gatekeeper.md").write_text(gatekeeper_md(settings))
+        put_policy(agents, gatekeeper_md(settings))
 
     state["write"] = write
     write("")
@@ -419,17 +420,17 @@ def test_check_build_lints_a_spec_once_when_it_adopts_the_owners_label(checkout,
 def test_check_build_reads_issue_lint_from_the_bases_policy(
     checkout, capsys, tmp_path, monkeypatch
 ) -> None:
-    """A PR's own edit of gatekeeper.md never loosens its gate: `origin/main` says enforce, the working tree off."""
+    """A PR's own edit of .gatekeeper.yml never loosens its gate: `origin/main` says enforce, the working tree off."""
     repo = tmp_path / "repo"
     committed(repo)
-    agents = repo / "docs" / "agents"
-    agents.mkdir(parents=True)
-    (agents / "issue-tracker.md").write_text(TRACKER)
-    (agents / "gatekeeper.md").write_text(gatekeeper_md(policy(mode="enforce")))
+    agents = repo
+    agents.mkdir(parents=True, exist_ok=True)
+    put_tracker(agents, TRACKER)
+    put_policy(agents, gatekeeper_md(policy(mode="enforce")))
     git_in(repo, "add", "-A")
     git_in(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "policy")
     git_in(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
-    (agents / "gatekeeper.md").write_text(gatekeeper_md(policy(mode="off")))
+    put_policy(agents, gatekeeper_md(policy(mode="off")))
     monkeypatch.chdir(repo)
     monkeypatch.delenv(approvals.WORKING_TREE_POLICY)
     monkeypatch.setattr(approvals, "toplevel", lambda: repo)

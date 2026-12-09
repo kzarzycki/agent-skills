@@ -1,4 +1,4 @@
-"""This repo's own docs/agents/ files parse with the approvals.py it ships and with the copy apm installed
+"""This repo's own .gatekeeper.yml parses with the approvals.py it ships and with the copy apm installed
 (.agents/plugins or .claude/skills), which is what lands this repo's PRs, so a settings change either copy can't read
 fails here instead of refusing every land in this repo (#548, #613)."""
 
@@ -37,6 +37,14 @@ def test_this_repos_policy_and_tracker_settings_parse(copy: str, monkeypatch) ->
     approvals = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(approvals)
     monkeypatch.setattr(approvals, "toplevel", lambda: REPOSITORY)
+    if str(getattr(approvals, "POLICY", "")) != ".gatekeeper.yml":
+        # the installed pack is the released tag apm.yml pins: one before .gatekeeper.yml (#4039) reads the
+        # docs/agents/ files this repo no longer has, until the release and the pack bump
+        assert copy == "installed", "the shipped gatekeeper reads .gatekeeper.yml"
+        pytest.skip(f"the installed pack predates .gatekeeper.yml: it reads {approvals.POLICY}")
+    # the checkout's own file, not origin/main's: this repo's policy as the change ships it (the PR that adds the
+    # file has none on its base)
+    monkeypatch.setenv(approvals.WORKING_TREE_POLICY, "1")
     try:
         tracker, policy = approvals.project()
     except approvals.Refused as refusal:
@@ -79,7 +87,7 @@ def test_every_plugin_has_a_component() -> None:
     assert spec and spec.loader
     approvals = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(approvals)
-    tracker = (REPOSITORY / "docs/agents/issue-tracker.md").read_text()
+    tracker = (REPOSITORY / ".gatekeeper.yml").read_text()
     components = {
         name.removeprefix("area:") for name in approvals.label_names(tracker)["component"]
     }
@@ -97,7 +105,7 @@ def test_breakglass_smoke_is_the_gate_and_check_land_is_gone() -> None:
     approvals = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(approvals)
     # this checkout's file, not project()'s origin/main copy, so the test judges the change it ships with
-    policy = approvals.Policy((REPOSITORY / "docs" / "agents" / "gatekeeper.md").read_text())
+    policy = approvals.Policy((REPOSITORY / ".gatekeeper.yml").read_text())
     assert approvals.breakglass_settings(policy)["smoke"] == approvals.settings(policy)["gate"]
     assert "mise run check-fast" in approvals.settings(policy)["gate"]
     tasks = tomllib.loads((REPOSITORY / "mise.toml").read_text())["tasks"]

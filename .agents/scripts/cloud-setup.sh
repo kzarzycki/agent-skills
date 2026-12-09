@@ -1,6 +1,6 @@
 #!/bin/bash
 # Setup script of the agent-skills-dev Claude cloud environment, whose sessions run the cloud
-# worker's light gate, `mise run test`, and its verifier passes (docs/agents/loop.md, Cloud worker).
+# worker's light gate, `mise run test`, and its verifier passes (.agents/loop.md, Cloud workers).
 # It installs what the cloud image lacks and pre-warms the repo's pinned tools and package
 # caches in the session's checkout, so the environment's snapshot (taken when setup ends within
 # about 5 minutes) carries them into later sessions. Each step's seconds and exit code go to
@@ -21,7 +21,7 @@ lib=${CLOUD_SETUP_LIB:-$repo/loop/skills/engineering-loop/scripts/cloud-setup-li
 . "$lib"
 setup_mise "$repo"
 step apt sh -c 'apt-get update -qq && apt-get install -y -qq openssh-client'
-# the verifier's CLI (docs/agents/loop.md, Cloud verifier), so a pass does not start by installing it
+# the verifier's CLI (.agents/loop.yml, cloud.verifier), so a pass does not start by installing it
 command -v codex >/dev/null || step codex npm install -g -s @openai/codex
 # gh-quota's logging shim (github/skills/gh-quota) ahead of the image's gh, so every later session logs its gh calls
 # by caller with no step of its own: the skill's two files from the public pack at a pinned commit (the github-v0.1.1

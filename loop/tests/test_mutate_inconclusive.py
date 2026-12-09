@@ -38,10 +38,7 @@ def ignore_build(repo: Path) -> None:
 
 
 def policy(repo: Path, body: str) -> None:
-    (repo / "docs" / "agents").mkdir()
-    (repo / "docs" / "agents" / "gatekeeper.md").write_text(
-        f"# Gatekeeper\n\n## Policy\n\n```yaml\n{body}```\n"
-    )
+    (repo / ".gatekeeper.yml").write_text(body)
     commit(repo, "policy")
 
 

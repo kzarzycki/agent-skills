@@ -1,5 +1,5 @@
-"""The engineering loop is method: a project's facts live in its own docs/agents/ files, never in the skill, nor in
-the gatekeeper and GitHub skills that came out of it."""
+"""The engineering loop is method: a project's facts live in its own files (.gatekeeper.yml, .agents/), never in the
+skill, nor in the gatekeeper and GitHub skills that came out of it."""
 
 from __future__ import annotations
 
@@ -39,11 +39,11 @@ def test_the_check_catches_each_term_but_not_a_lookalike(tmp_path: Path) -> None
 
 
 def loop_sections() -> list[str]:
-    """Section names in SKILL.md's docs/agents/loop.md row, up to the sentence on optional lines."""
+    """Section names in SKILL.md's .agents/loop.md row, up to the sentence after them."""
     row = next(
         line
         for line in (LOOP / "SKILL.md").read_text().splitlines()
-        if line.startswith("| `docs/agents/loop.md` |")
+        if line.startswith("| `.agents/loop.md` |")
     )
     cell = row.split("|")[2].split(". ")[0]
     return [re.sub(r"\(.*?\)", "", part).split(",")[0].strip() for part in cell.split(";")]
@@ -97,25 +97,28 @@ def section_of(text: str, heading: str) -> str:
 
 
 def test_the_cloud_is_the_default_and_none_opts_out() -> None:
-    """No line means claude-cloud with the policy's gate; `none` means host workers (#1119)."""
-    skill = (LOOP / "SKILL.md").read_text()
+    """No `cloud.worker` means claude-cloud with the policy's gate; `none` means host workers (#1119)."""
+    skill = (LOOP / "SKILL.md").read_text().splitlines()
     section = section_of((LOOP / "references/cloud-worker.md").read_text(), "Cloud worker")
-    assert section.startswith("With the loop.md line `Cloud worker: <agent>, gate <task>`")
-    assert (
-        "Without the line the same holds with `claude-cloud` as the agent and the policy's `gate`"
-        " as the gate" in section
+    assert section.startswith(
+        "With `.agents/loop.yml`'s `cloud.worker: <agent>` (and optionally `cloud.gate: <task>`)"
     )
-    assert "Without the line nothing" not in section  # the opt-in it replaced
     assert (
-        "A line that opens `Cloud worker: none`, with the project's reason after it, keeps workers on hosts"
+        "Without `cloud.worker` the same holds with `claude-cloud` as the agent and the policy's"
+        " `checks.gate` as the gate" in section
+    )
+    assert "Without `cloud.worker` nothing" not in section  # the opt-in it replaced
+    assert (
+        "`cloud.worker: none`, with the project's reason in a comment beside it, keeps workers on hosts"
         in section
     )
-    assert "A project that has the line keeps its meaning" in section
-    assert "`Cloud worker: <agent>, gate <task>, env <name>`" in section
+    assert "`cloud.env: <name>` names the project's cloud environment" in section
     assert "`omnigent_agent.py cloud-env <checkout>`" in section
-    row = next(line for line in skill.splitlines() if line.startswith("| `docs/agents/loop.md` |"))
-    # the keys and their old lines are stated in policy.md, Loop settings, only: the row points there
-    assert "policy.md, Loop settings," in row
+    # the policy's keys are stated in policy.md only: the .gatekeeper.yml row points there, the runbook's row is prose
+    policy = next(line for line in skill if line.startswith("| `.gatekeeper.yml` |"))
+    assert "the gatekeeper skill's policy.md has every key" in policy
+    row = next(line for line in skill if line.startswith("| `.agents/loop.md` |"))
+    assert "Prose only" in row
     assert "`Cloud worker:" not in row and "loop-migrate" not in row and "Gate cost" not in row
 
 

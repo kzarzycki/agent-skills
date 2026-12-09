@@ -1,6 +1,6 @@
-"""loop.md's `Cloud worker:` line, the claude.ai environment a cloud start or a launch dir pins (named on the line,
-else the repository's, never Default, resolved on the host's claude login), and `cloud-env`, which makes that
-environment from the committed setup script, against a fake environment API (#1119)."""
+"""The loop config's `cloud:` section, the claude.ai environment a cloud start or a launch dir pins (its `cloud.env`,
+never Default, resolved on the host's claude login), and `cloud-env`, which makes that environment from the committed
+setup script, against a fake environment API (#1119)."""
 
 from __future__ import annotations
 
@@ -27,6 +27,9 @@ ENVS = [
     {"environment_id": "env_default", "name": "Default", "kind": "anthropic_cloud"},
 ]
 SETUP = "#!/bin/bash\nmise install\n"
+SCRIPT = ".agents/scripts/cloud-setup.sh"
+WORKER = "cloud:\n  worker: claude-cloud\n  gate: test\n"
+WORKER_DEV = "cloud:\n  worker: claude-cloud\n  gate: test\n  env: widget-dev\n"
 
 
 def git(*args: str, cwd: Path) -> str:
@@ -40,17 +43,17 @@ def git(*args: str, cwd: Path) -> str:
 
 
 def repo(tmp_path: Path, loop: str | None, setup: str | None = SETUP, name: str = "co") -> Path:
-    """A checkout of ``widget`` whose commit holds ``loop`` as loop.md and ``setup`` as the setup script."""
+    """A checkout of ``widget`` whose commit holds ``loop`` as its .agents/loop.yml and ``setup`` as the setup script."""
     root = tmp_path / name
     root.mkdir()
     git("init", "-q", "-b", "main", cwd=root)
     git("remote", "add", "origin", "https://example.com/acme/widget.git", cwd=root)
     if loop is not None:
-        (root / "docs/agents").mkdir(parents=True)
-        (root / "docs/agents/loop.md").write_text(f"# Loop facts\n\n{loop}\n")
+        (root / ".agents").mkdir(parents=True, exist_ok=True)
+        (root / ".agents/loop.yml").write_text(loop)
     if setup is not None:
-        (root / ".claude").mkdir()
-        (root / ".claude/cloud-setup.sh").write_text(setup)
+        (root / SCRIPT).parent.mkdir(parents=True, exist_ok=True)
+        (root / SCRIPT).write_text(setup)
     git("add", "-A", cwd=root)
     git("commit", "-q", "--allow-empty", "-m", "one", cwd=root)
     return root
@@ -61,22 +64,27 @@ def pin(root: Path) -> str:
     return json.loads(path.read_text())["remote"]["defaultEnvironmentId"] if path.exists() else ""
 
 
-def test_the_cloud_worker_line_absent_none_and_with_or_without_env() -> None:
-    parse = omnigent_agent.cloud_worker
+def test_the_cloud_worker_setting_absent_none_and_with_or_without_env(tmp_path: Path) -> None:
+    names = iter(range(10))
+
+    def parse(loop: str | None) -> object:
+        return omnigent_agent.cloud_worker(repo(tmp_path, loop, name=f"co{next(names)}"))
+
     # absent: claude-cloud, with the policy's gate ("")
-    assert parse("# Loop facts\n\nOwner: someone\n") == ("claude-cloud", "", "")
+    assert parse(None) == ("claude-cloud", "", "")
+    assert parse("agents:\n  effort: high\n") == ("claude-cloud", "", "")
     # none, alone or with its reason: host workers
-    assert parse("Cloud worker: none\n") is None
-    assert parse("Cloud worker: none (the VM has no Apple toolchain)\n") is None
-    # an existing line keeps its meaning
-    assert parse("Cloud worker: claude-cloud, gate test\n") == ("claude-cloud", "test", "")
-    assert parse("Cloud worker: my-cloud, gate check-light\n") == ("my-cloud", "check-light", "")
-    # env <name> is read
-    assert parse("Cloud worker: claude-cloud, gate test, env widget-dev\n") == (
-        "claude-cloud",
-        "test",
-        "widget-dev",
+    assert parse("cloud:\n  worker: none\n") is None
+    assert parse("cloud:\n  worker: none  # the VM has no Apple toolchain\n") is None
+    # the agent and its gate
+    assert parse(WORKER) == ("claude-cloud", "test", "")
+    assert parse("cloud:\n  worker: my-cloud\n  gate: check-light\n") == (
+        "my-cloud",
+        "check-light",
+        "",
     )
+    # cloud.env is read
+    assert parse(WORKER_DEV) == ("claude-cloud", "test", "widget-dev")
 
 
 def test_a_cloud_start_names_the_environment_the_login_resolves(
@@ -92,39 +100,37 @@ def test_a_cloud_start_names_the_environment_the_login_resolves(
     monkeypatch.setattr(omnigent_agent, "cloud_environments", environments)
     target = omnigent_agent.cloud_target
 
-    # env <name> on the line: its id, which replaces the pin; nothing is written to the checkout
-    named = repo(tmp_path, "Cloud worker: claude-cloud, gate test, env widget-dev", name="named")
-    (named / ".claude/settings.local.json").write_text('{"remote": {"defaultEnvironmentId": "x"}}')
+    # cloud.env in the repo's loop.yml: its id, which replaces the pin; nothing is written to the checkout
+    named = repo(tmp_path, WORKER_DEV, name="named")
+    pinned(named, "x")
     assert target(named)["cloud_environment_id"] == "env_dev"
     assert pin(named) == "x"
 
-    # no env on the line: the checkout's pin is never read back (#4037); its loop config's env id is, unasked
-    plain = repo(tmp_path, "Cloud worker: claude-cloud, gate test", name="plain")
-    (plain / ".claude/settings.local.json").write_text(
-        '{"remote": {"defaultEnvironmentId": "own"}}'
-    )
+    # no cloud.env: the checkout's pin is never read back (#4037); its loop config's env id is, unasked
+    plain = repo(tmp_path, WORKER, name="plain")
+    pinned(plain, "own")
     with pytest.raises(omnigent_agent.Fail, match="names no cloud environment"):
         target(plain)
-    (plain / ".agents").mkdir()
     (plain / ".agents/loop.yml").write_text("cloud:\n  env: env_own\n")
     listed.clear()
     assert target(plain)["cloud_environment_id"] == "env_own" and listed == []
-    # the loop config outranks the line; a name in it is resolved on the login
-    (named / ".agents").mkdir()
-    (named / ".agents/loop.local.yml").write_text("cloud:\n  env: widget-dev\n")
-    assert target(named)["cloud_environment_id"] == "env_dev"
+    # the checkout's loop.local.yml outranks the repo's loop.yml; a name in it is resolved on the login
+    (named / ".agents/loop.local.yml").write_text("cloud:\n  env: widget\n")
+    assert target(named)["cloud_environment_id"] == "env_repo"
 
-    # no line and no pin: refused, never the account's default (#3751)
+    # no loop config and no pin: refused, never the account's default (#3751)
     bare = repo(tmp_path, None, name="noline")
     with pytest.raises(omnigent_agent.Fail, match="names no cloud environment"):
         target(bare)
 
     # a name the login has no environment for is refused, naming cloud-env
-    unknown = repo(tmp_path, "Cloud worker: claude-cloud, gate test, env nope", name="unknown")
+    unknown = repo(
+        tmp_path, "cloud:\n  worker: claude-cloud\n  gate: test\n  env: nope\n", name="unknown"
+    )
     with pytest.raises(omnigent_agent.Fail, match=r"no cloud environment named 'nope'.*cloud-env"):
         target(unknown)
 
-    # launch-dir: the branch's committed line names the environment; an explicit id still wins
+    # launch-dir: the branch's committed loop.yml names the environment; an explicit id still wins
     envs[:] = list(ENVS)
     remote = tmp_path / "widget.git"
     git("clone", "-q", "--bare", str(named), str(remote), cwd=tmp_path)
@@ -133,7 +139,7 @@ def test_a_cloud_start_names_the_environment_the_login_resolves(
     assert pin(tmp_path / "ld1") == "env_dev"
     omnigent_agent.launch_dir(url, "main", "env_given", tmp_path / "ld2", here=tmp_path)
     assert pin(tmp_path / "ld2") == "env_given"
-    # a launch dir that is a worktree of a checkout, with no env on the line: the repository's
+    # a launch dir that is a worktree of a checkout, with no cloud.env: the repository's
     git("remote", "add", "local", url, cwd=plain)
     git("push", "-q", "local", "main:plain", cwd=plain)
     git("push", "-q", url, "main:side", cwd=unknown)
@@ -143,7 +149,7 @@ def test_a_cloud_start_names_the_environment_the_login_resolves(
     with pytest.raises(omnigent_agent.Fail, match=r"would pin environment .*'s own"):
         omnigent_agent.launch_dir(url, "plain", None, tmp_path / "ld3", here=plain)
     assert not (tmp_path / "ld3").exists()
-    # a line that names an environment the checkout's pin shadows (#1152): refused once resolved,
+    # a cloud.env that names an environment the checkout's pin shadows (#1152): refused once resolved,
     # naming both, and what it made is taken back
     with pytest.raises(omnigent_agent.Fail, match=r"would pin environment env_dev.*'s own"):
         omnigent_agent.launch_dir(url, "main", None, tmp_path / "ld6", here=plain)
@@ -278,7 +284,7 @@ def assert_no_secret(text: str) -> None:
 def test_cloud_env_makes_the_environment_then_updates_its_setup_script_sending_no_secret(
     tmp_path: Path, api: dict, capfd: pytest.CaptureFixture[str]
 ) -> None:
-    checkout = repo(tmp_path, "Cloud worker: claude-cloud, gate test")
+    checkout = repo(tmp_path, WORKER)
     secret = "ghp_" + "s" * 36  # a token pasted into the setup's config: never sent
     (Path.home() / ".agents").mkdir()
     (Path.home() / ".agents/loop.yml").write_text(
@@ -306,7 +312,7 @@ def test_cloud_env_makes_the_environment_then_updates_its_setup_script_sending_n
 
     # a seeded login lands in it; a new script is an update with init_script, no kind, the variable kept
     api["envs"]["env_new"]["config"]["environment"] = {"CODEX_AUTH_JSON": SEEDED, **snapshot}
-    (checkout / ".claude/cloud-setup.sh").write_text(SETUP + "uv sync\n")
+    (checkout / SCRIPT).write_text(SETUP + "uv sync\n")
     (checkout / "uncommitted").write_text("x")
     assert omnigent_agent.main(["cloud-env", str(checkout)]) == 0
     assert "already" in capfd.readouterr().out  # only the committed script counts
@@ -323,7 +329,7 @@ def test_cloud_env_makes_the_environment_then_updates_its_setup_script_sending_n
 
     # a refusal that echoes the config back prints neither the variable nor the token
     api["refuse"] = True
-    (checkout / ".claude/cloud-setup.sh").write_text(SETUP + "uv sync --frozen\n")
+    (checkout / SCRIPT).write_text(SETUP + "uv sync --frozen\n")
     git("commit", "-qam", "three", cwd=checkout)
     assert omnigent_agent.main(["cloud-env", str(checkout)]) == 1
     out = capfd.readouterr()
@@ -335,19 +341,22 @@ def test_cloud_env_makes_the_environment_then_updates_its_setup_script_sending_n
         assert TOKEN not in json.dumps(body) and REFRESH not in json.dumps(body)
 
 
-def test_cloud_env_takes_the_line_s_env_name_and_needs_a_committed_script(
+def test_cloud_env_takes_the_configured_env_name_and_needs_a_committed_script(
     tmp_path: Path, api: dict, capfd: pytest.CaptureFixture[str]
 ) -> None:
-    named = repo(tmp_path, "Cloud worker: claude-cloud, gate test, env widget-dev", name="named")
+    named = repo(tmp_path, WORKER_DEV, name="named")
     assert omnigent_agent.main(["cloud-env", str(named)]) == 0
     assert "created cloud environment widget-dev" in capfd.readouterr().out
     # a script only in the working tree is not sent
     bare = repo(tmp_path, None, setup=None, name="bare")
-    (bare / ".claude").mkdir()
-    (bare / ".claude/cloud-setup.sh").write_text(SETUP)
+    (bare / SCRIPT).parent.mkdir(parents=True)
+    (bare / SCRIPT).write_text(SETUP)
     requests = len(api["requests"])
     assert omnigent_agent.main(["cloud-env", str(bare)]) == 1
-    assert "no .claude/cloud-setup.sh committed" in capfd.readouterr().err
+    assert (
+        "has no .agents/scripts/cloud-setup.sh committed at HEAD: commit the setup script"
+        in capfd.readouterr().err
+    )
     assert len(api["requests"]) == requests
 
 
@@ -391,19 +400,19 @@ def test_cloud_env_applies_to_the_pinned_environment_and_never_makes_one_beside_
     """A checkout pinned to ``widget-dev`` while its name comes from the repository (``widget``) fails naming both,
     rather than create an empty ``widget`` beside the pinned one (#2078)."""
     api["envs"]["env_dev"] = {"name": "widget-dev", "description": "", "config": {}}
-    checkout = repo(tmp_path, "Cloud worker: claude-cloud, gate test")
+    checkout = repo(tmp_path, WORKER)
     pinned(checkout, "env_dev")
     assert omnigent_agent.main(["cloud-env", str(checkout)]) == 1
     err = capfd.readouterr().err
     assert (
         "pins environment 'widget-dev' (env_dev), but the repository's name names 'widget'" in err
     )
-    assert "add `env widget-dev` to loop.md's Cloud worker line" in err
+    assert "set `cloud.env: widget-dev` in the loop config" in err
     assert list(api["envs"]) == ["env_dev"]  # nothing created
     assert not [r for r in api["requests"] if r[0] == "POST"]
 
-    # the line naming the pinned environment updates it in place
-    named = repo(tmp_path, "Cloud worker: claude-cloud, gate test, env widget-dev", name="named")
+    # a cloud.env naming the pinned environment updates it in place
+    named = repo(tmp_path, WORKER_DEV, name="named")
     pinned(named, "env_dev")
     assert omnigent_agent.main(["cloud-env", str(named)]) == 0
     assert "updated cloud environment widget-dev (env_dev)" in capfd.readouterr().out
@@ -413,7 +422,7 @@ def test_cloud_env_applies_to_the_pinned_environment_and_never_makes_one_beside_
 def test_cloud_env_refuses_a_pin_the_login_has_no_environment_for(
     tmp_path: Path, api: dict, capfd: pytest.CaptureFixture[str]
 ) -> None:
-    checkout = repo(tmp_path, "Cloud worker: claude-cloud, gate test")
+    checkout = repo(tmp_path, WORKER)
     pinned(checkout, "env_gone")
     assert omnigent_agent.main(["cloud-env", str(checkout)]) == 1
     assert "pins environment env_gone, which this host's claude login has none of" in (
@@ -427,7 +436,7 @@ def test_cloud_env_reads_the_main_checkout_s_pin_from_a_linked_worktree(
 ) -> None:
     """A cloud session launched from a worktree takes its main checkout's pin, so that is the one checked."""
     api["envs"]["env_dev"] = {"name": "widget-dev", "description": "", "config": {}}
-    main = repo(tmp_path, "Cloud worker: claude-cloud, gate test")
+    main = repo(tmp_path, WORKER)
     pinned(main, "env_dev")
     git("worktree", "add", "-q", "--detach", str(tmp_path / "wt"), cwd=main)
     assert omnigent_agent.main(["cloud-env", str(tmp_path / "wt")]) == 1

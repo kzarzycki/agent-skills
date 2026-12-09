@@ -2,14 +2,14 @@
 
     uv run python -m tools.cross_change_tests [--unkeyed-out <file>] [<base>]
 
-stdout is one pytest target per line; `--unkeyed-out` gets one command per line, the checks gatekeeper.md's
+stdout is one pytest target per line; `--unkeyed-out` gets one command per line, the checks .gatekeeper.yml's
 `select.unkeyed` lists (gate_plan's unkeyed steps), whose pass is never reused, so every batch runs them. The targets:
 
 - for each PR of the batch, the tests that both its diff and the rest of the merge reach (`targets(diff) ∩
   targets(rest)`), the rest being the base's commits since the PR's branch point plus the other PRs' diffs;
 - the floor: every test the diff of a PR with no record for its head's tree reaches, since the cross-change set is
   safe only when each PR's own tests passed on its head. A record is a run of that PR's selected tests: the
-  gatekeeper's pass record (`loop-gate/<tree>-<key>`, as narrowed `local-ci --record` pushes it) of loop.md's
+  gatekeeper's pass record (`loop-gate/<tree>-<key>`, as narrowed `local-ci --record` pushes it) of .gatekeeper.yml's
   `Affected tests:` command against the PR's branch point, the one `affected-tests --record` pushes on the worker's
   final head, read as `gate-record <head> -- <that command>` reads it.
   A record of the `gate` alone proves no test, so it never counts, and without an `Affected tests:` line no PR has a
@@ -71,7 +71,7 @@ def gatekeeper():
 
 
 def recorded(head: str, point: str) -> tuple[bool, str]:
-    """The pack's queue_recorded: a pass record of loop.md's `Affected tests:` run on `head`'s tree against `point`."""
+    """The pack's queue_recorded: a pass record of .gatekeeper.yml's `checks.affected` run on `head`'s tree against `point`."""
     try:
         return gatekeeper().queue_recorded(head, point)
     except Exception as exc:  # noqa: BLE001 -- a gatekeeper that won't load is no record, so the PR's tests run
@@ -79,7 +79,7 @@ def recorded(head: str, point: str) -> tuple[bool, str]:
 
 
 def unkeyed_checks() -> list[str]:
-    """The pack's queue_unkeyed: the gate's steps gatekeeper.md's `select.unkeyed` lists."""
+    """The pack's queue_unkeyed: the gate's steps .gatekeeper.yml's `select.unkeyed` lists."""
     return gatekeeper().queue_unkeyed()
 
 
@@ -91,7 +91,7 @@ def select(
     pr_head: bool = False,
 ) -> tuple[list[str], list[str]]:
     """The batch's unkeyed checks and its test targets; Refused when both are empty and a PR has no record.
-    `pr_head`: the run is loop.md's `Affected tests:` on a PR head (`check-affected`), not a queue batch. A plain head
+    `pr_head`: the run is .gatekeeper.yml's `checks.affected` on a PR head (`check-affected`), not a queue batch. A plain head
     doesn't split into PRs, and an empty selection there is a pass of that PR's selected tests (there are none), so
     it is no refusal and `affected-tests --record` can record it (#2719)."""
     checks = unkeyed()

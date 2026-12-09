@@ -4,8 +4,8 @@
 # dependencies = ["PyYAML==6.0.3"]
 # ///
 """The gatekeeper (engineering-loop): decides from proof on the forge and the team's policy whether a change may take
-its next step (be built, merge), records that proof, and lands PRs. It reads docs/agents/ from origin/<base>, the ref land merges on
-(so a PR can't loosen its own gate); the checkout's copy only with no origin ref or with GATEKEEPER_POLICY_FROM_WORKING_TREE set, and for queue-config, timeouts and check setup's Mergify drift check. It reaches the tracker, the forge and the evidence only through their ports (github_adapter.py by default).
+its next step (be built, merge), records that proof, and lands PRs. It reads .gatekeeper.yml from origin/<base>, the ref land merges on
+(so a PR can't loosen its own gate); the checkout's copy only with no origin ref or with GATEKEEPER_POLICY_FROM_WORKING_TREE set, for queue-config, timeouts and check setup's Mergify drift check, and for local-ci and affected-tests where origin/<base> has no .gatekeeper.yml yet (the PR that adds it). It reaches the tracker, the forge and the evidence only through their ports (github_adapter.py by default).
 
 Run `uv run scripts/gatekeeper.py <verb> --help` for one verb; the verbs, in one line each:
 
@@ -18,12 +18,11 @@ Run `uv run scripts/gatekeeper.py <verb> --help` for one verb; the verbs, in one
     affected-tests       the tests a head affects; queue-select, rerun-tests, shards, gate-record, durations
     match-hosts          the configured environments that offer what `land.needs` (or --needs) asks; read-only
     queue-config, timeouts, prune-records, heavy: the merge queue's config, derived limits, gate records, heavy runs
-    loop-migrate         loop.md's old script-read lines as a `## Loop settings` block
 
 Exit codes: 0 holds, 1 refused (a line per missing proof), 3 waiting, 4 `check merge` on a PR outside the loop no risk rule holds (OUTSIDE) (`check rerun` exits 0 once it has printed a state; a missing PR or an unloadable policy exits 1). `approvals.py` is this script's name before #614.
 
 Where the rules live:
-    policy.md          every key of the policy block (docs/agents/gatekeeper.md) and what it decides
+    policy.md          every key of the policy file (.gatekeeper.yml) and what it decides
     verbs.md           what each verb checks, writes and refuses, and the full usage lines
     SKILL.md           how the loop uses the gatekeeper; events.md, breakglass.md: the event and breakglass records
     the tests          gatekeeper/tests/ states each rule as a check; a rule that is only in --help is not checked
@@ -85,9 +84,9 @@ CATEGORIES = {BUG, "kind:enhancement", "kind:chore", "kind:documentation"}
 PREFIXES = {"component": "area:", "category": "kind:"}
 SIZE_ORDER = ["size:XS", "size:S", "size:M", "size:L", "size:XL"]
 SIZES = set(SIZE_ORDER)
-TRACKER, LOOP = Path("docs/agents/issue-tracker.md"), Path("docs/agents/loop.md")
-# the gatekeeper's policy, under `## Policy`; loop.md's `## Settings` block is read without it, deprecated
-POLICY = Path("docs/agents/gatekeeper.md")
+# the repo's gatekeeping policy, pure YAML at the repo root beside .mergify.yml: its `checks:` the gate's commands, its
+# `tracker:` the issue tracker's components and board (policy.md has every key)
+POLICY = Path(".gatekeeper.yml")
 POINTS = ("spec", "plan")
 # the plain line atop the merge records `approve merge` writes, by the script, so a person reads off the PR whose go it is
 # (`By: owner` is the wire format of an approver's word, whoever the approver is)
@@ -128,7 +127,7 @@ OUTSIDE = 4
 PASS = re.compile(r"Verifier \((.+?)\), pass (\d+)")
 SAME_FAMILY = re.compile(r"(?<![^\s,])same-family(?![^\s,])", re.IGNORECASE)
 # The cap, the last pass the loop runs on its own (a core finding open after it is the lead's call), is defined once:
-# its default in SKILL.md § The cap, a project's own in loop.md's `cap` setting.
+# its default in SKILL.md § The cap, a project's own in .gatekeeper.yml's `cap` setting.
 CAP_DEFAULT = re.compile(r"^The cap is (\d+) passes\b", re.MULTILINE)
 # the lead's decision at the cap to land with majors open, filed as a follow-up issue, as a PR body line of its own:
 # `Cap: #<follow-up>` (SKILL.md § The cap); a quoted line (`>`, a code span or block) is an example, not the record. ponytail: the gate trusts the number the lead names; fetch the issue and
@@ -323,7 +322,7 @@ def qualified(kind: str, name: str) -> str:
 
 
 def label_names(tracker: str) -> dict[str, set[str]]:
-    """The loop's label rule: each kind's names, the loop's fixed set plus docs/agents/issue-tracker.md's, a
+    """The loop's label rule: each kind's names, the loop's fixed set plus .gatekeeper.yml's `tracker:`, a
     component as `area:<name>` and a category as `kind:<name>`."""
     found = tracker_settings(tracker)
     return {
@@ -368,7 +367,7 @@ def removing(kind: Choice, **gone_names: tuple[str, int, str]) -> Choice:
 
 
 class Number:
-    """A setting that is a whole or a decimal number, such as loop.md's `gate_cost.cores`."""
+    """A setting that is a whole or a decimal number, such as .gatekeeper.yml's `gate_cost.cores`."""
 
 
 class Either(tuple):
@@ -393,14 +392,14 @@ class Rows(Table):
         self.unique = unique
 
 
-# where a gate step may run (loop.md's `gate_steps`): any machine, or only a host, never a cloud session (CLOUD)
+# where a gate step may run (.gatekeeper.yml's `gate_steps`): any machine, or only a host, never a cloud session (CLOUD)
 STEP_PLACES = ("any", "host", "linux")
-# loop.md's settings (SKILL.md § Settings), one section each: each key's type, or a tuple of the values it allows.
+# .gatekeeper.yml's settings (SKILL.md § Settings), one section each: each key's type, or a tuple of the values it allows.
 # A list holds strings; `bot.<login>` is a section per bot.
 STAGES = ("intent", "spec", "plan", "build", "review", "land")
 # the specs `spec.auto` may name: an issue that is a bug, a follow-up an agent raised, a sub-issue of an approved epic
 SPEC_KINDS = ("bug", "follow-up", "sub-issue")
-# the levels the risk rating gives a change, lowest first (gatekeeper.md's `levels`: what each asks of the spec and
+# the levels the risk rating gives a change, lowest first (.gatekeeper.yml's `levels`: what each asks of the spec and
 # the merge); `low` is every change nothing raises
 LEVELS = ("low", "high", "critical")
 # what a level asks of the spec: `policy`, spec.auto decides; `approval`, an explicit approval: the record and `approved:spec`
@@ -414,13 +413,11 @@ MERGE_ACTIONS = ("gates", "go", "approval")
 # candidate unavailable at verifier start (#3132)
 SAME_FAMILY_LIMITS = ("never", "low", "high", "when_unavailable")
 SCHEMA: dict[str, dict[str, Any]] = {
-    "loop": {
-        "cap": int,
-        "required": bool,
-        "local_ci_env": list,
-        "gate_exclude_hosts": list,
+    # the repo's check commands (#4039): what local-ci, affected-tests and land run, read as the settings keys CHECK_KEYS
+    # names, flat beside `loop`'s
+    "checks": {
         "gate": str,
-        "gate_steps": Rows(
+        "steps": Rows(
             name=str,
             command=str,
             where=Choice(STEP_PLACES),
@@ -431,13 +428,27 @@ SCHEMA: dict[str, dict[str, Any]] = {
             optional=("paths", "on_demand", "select"),
         ),
         "machine_exit": int,
+        "required": list,
+        "affected": str,
+        "report": str,
+        "cost": Table(cores=Number, gb=Number, reserve_gb=Number, optional=("reserve_gb",)),
+        "acceptance": Table(
+            tests=str, budget=Table(spec=Number, nightly=Number), optional=("tests", "budget")
+        ),
+        "gate_base": str,
+        "wall_clock_variable": str,
+    },
+    "loop": {
+        "cap": int,
+        "required": bool,
+        "local_ci_env": list,
+        "gate_exclude_hosts": list,
         "forge_remote": str,
         "short_seconds": int,
         "pre_land": str,
         "head_proof": Table(status=str, env=list),
         "pack_staleness": Choice(("warn", "refuse")),
         "stalled_after_hours": int,
-        "required_checks": list,
         "rerun_pusher": str,
         "session_field_id": int,
     },
@@ -551,49 +562,52 @@ SCHEMA: dict[str, dict[str, Any]] = {
         tracker=str, forge=str, evidence=str, optional=("tracker", "forge", "evidence")
     ),
 }
-# docs/agents/issue-tracker.md's settings: in each section every key is a name, its value a description or a new name
+# .gatekeeper.yml's `tracker:` section: in each subsection every key is a name, its value a description or a new name
 TRACKED: dict[str, Any] = dict.fromkeys(
     ("components", "categories", "labels", "renames", "board"), str
 )
-# the settings block: a docs/agents/ file's first fenced `yaml` block, under its `## Settings` (gatekeeper.md: `## Policy`)
-# heading
-SETTINGS = re.compile(r"^```yaml[ \t]*\n(.*?)^```[ \t]*$", re.DOTALL | re.MULTILINE)
 KINDS = {bool: "true or false", int: "a whole number", list: "a list of strings", str: "a string"}
 
 
 class Policy(str):
-    """docs/agents/gatekeeper.md's text, whose block settings() reads under `## Policy`; a plain str is loop.md's,
-    read under `## Settings`."""
+    """.gatekeeper.yml's text, pure YAML, which settings() reads whole."""
 
 
 def source(policy: str | None) -> str:
     """The file the policy was read from, as its messages name it."""
-    return "gatekeeper.md" if isinstance(policy, Policy) else "loop.md"
+    return str(POLICY)
 
 
-def block(
-    text: str, file: str, heading: str = "Settings", body: str | None = None
-) -> dict[str, Any]:
-    """The file's settings block, parsed as YAML; refused without one under `## <heading>`, since a file still on the
-    line form would otherwise lose its settings unnoticed, or when it is no YAML mapping. Only that section is
-    searched, so a YAML example elsewhere in the prose is never read as the settings. A key set twice is refused,
-    since YAML would keep the last one silently."""
-    found = SETTINGS.search(section(text, heading) if body is None else body)
-    if found is None:
-        raise Refused(
-            f"{file} has no ```yaml settings block under ## {heading}: the bullet form is no longer read. Write the "
-            f"policy as a fenced yaml block under ## {heading} in docs/agents/{file} (SKILL.md § Settings has its "
-            "keys) and land that migration on the base before the pin bump, since the policy is read from origin/<base>"
-        )
+@functools.cache
+def yaml12() -> Any:
+    """A safe loader with YAML 1.2 booleans, the loop config's (loop_config.py): only `true` and `false` are booleans,
+    so a bare `on`, `off`, `yes` or `no` stays a string, and typed() refuses it where a boolean is meant."""
+
+    class Loader(yaml.SafeLoader):
+        """YAML 1.2 booleans."""
+
+    Loader.yaml_implicit_resolvers = {
+        ch: [(tag, rx) for tag, rx in rs if tag != "tag:yaml.org,2002:bool"]
+        for ch, rs in yaml.SafeLoader.yaml_implicit_resolvers.items()
+    }
+    Loader.add_implicit_resolver(
+        "tag:yaml.org,2002:bool", re.compile(r"^(?:true|false)$"), list("tf")
+    )
+    return Loader
+
+
+def block(text: str, file: str = str(POLICY)) -> dict[str, Any]:
+    """The policy file's text, parsed whole as YAML 1.2 (yaml12); refused when it is no YAML mapping. A key set twice
+    is refused, since YAML would keep the last one silently."""
     try:
-        once(yaml.compose(found[1], Loader=yaml.SafeLoader), file)
-        data = yaml.safe_load(found[1])
+        once(yaml.compose(text, Loader=yaml12()), file)
+        data = yaml.load(text, Loader=yaml12())
     except yaml.YAMLError as exc:
-        raise Refused(f"{file}'s settings block is not YAML: {exc}") from None
-    if data is None:  # an empty block: no settings
+        raise Refused(f"{file} is not YAML: {exc}") from None
+    if data is None:  # an empty file: no settings
         return {}
     if not isinstance(data, dict):
-        raise Refused(f"{file}'s settings block is not YAML sections of `key: value`, but {data!r}")
+        raise Refused(f"{file} is not YAML sections of `key: value`, but {data!r}")
     return data
 
 
@@ -659,7 +673,9 @@ def unknown(file: str, where: str, key: str, known: Any, kind: str = "setting") 
         )
 
 
-def typed(section: dict[str, Any], schema: Any, name: str, file: str = "loop.md") -> dict[str, Any]:
+def typed(
+    section: dict[str, Any], schema: Any, name: str, file: str = str(POLICY)
+) -> dict[str, Any]:
     """A section's values checked against its schema (a map of keys, or one type for any key), refusing one that
     doesn't match it and naming the key, so a mistyped setting is never read as a rule nobody wrote. Types match
     exactly, which also refuses what YAML 1.1 reads as another type where a name was meant (`no` as false, `1.10` as
@@ -747,9 +763,7 @@ def typed(section: dict[str, Any], schema: Any, name: str, file: str = "loop.md"
             kind is list and not all(isinstance(item, str) for item in value)
         ):
             raise Refused(f"{file}'s {where} must be {KINDS[kind]}, not {value!r}")
-        elif (
-            key == "required_checks" and name == "loop" and not all(item.strip() for item in value)
-        ):
+        elif key == "required" and name == "checks" and not all(item.strip() for item in value):
             raise Refused(
                 f"{file}'s {where} names a blank check: list check names, or drop the entry"
             )
@@ -783,7 +797,7 @@ def removals(loop: str | None) -> list[str]:
     if loop is None:
         return []
     file = source(loop)
-    parsed = block(loop, file, "Policy" if isinstance(loop, Policy) else "Settings")
+    parsed = block(loop, file)
     found: list[str] = []
 
     def values(section: Any, schema: Any, name: str) -> None:
@@ -812,7 +826,7 @@ def removals(loop: str | None) -> list[str]:
 
 
 def settings(loop: str | None, *, strict: bool = False) -> dict[str, Any]:
-    """The policy's block (gatekeeper.md's `## Policy`, a Policy, else loop.md's `## Settings`), checked against
+    """The policy's block (.gatekeeper.yml, read whole), checked against
     SCHEMA: `loop`'s keys at the top level, every other section under its name and `bot` a list of `{login, paths}`;
     {} without either file, which has no rules. A file without the block is refused rather than read as one without
     rules, since a project still on the line form would otherwise lose its risk rules unnoticed. A removed key or
@@ -825,7 +839,7 @@ def settings(loop: str | None, *, strict: bool = False) -> dict[str, Any]:
         raise Gone(found[0])
     file = source(loop)
     data: dict[str, Any] = {}
-    parsed = block(loop, file, "Policy" if isinstance(loop, Policy) else "Settings")
+    parsed = block(loop, file)
     for name, section in sections(parsed, file).items():
         if (section := gone(section, name, file)) is None:
             continue  # a whole section that is gone, such as `carry_over_main`
@@ -844,7 +858,16 @@ def settings(loop: str | None, *, strict: bool = False) -> dict[str, Any]:
                     {"login": login, **typed(bot, SCHEMA["bot"], where, file)}
                 )
         elif name == "loop":
+            for key in section:
+                if key in MOVED_TO_CHECKS:
+                    raise Refused(
+                        f"{file}'s `loop.{key}` is a check: write it as `checks.{MOVED_TO_CHECKS[key]}` (#4039)"
+                    )
             data.update(typed(ignored(section, name, file), SCHEMA["loop"], name, file))
+        elif name == "checks":
+            data.update(checks_flat(typed(section, SCHEMA["checks"], name, file), file))
+        elif name == "tracker":
+            data["tracker"] = tracker_sections(section, file)
         elif name in SCHEMA:
             data[name] = typed(ignored(section, name, file), SCHEMA[name], name, file)
             if name == "land" and "needs" in data[name]:
@@ -981,409 +1004,95 @@ def deprecated(name: str, instead: str = "land batches every landable PR (#650)"
         print(f"deprecated: {name} goes in the next release; {instead}", file=sys.stderr)
 
 
-# ---- loop.md's `## Loop settings` block: every value a script reads, in one fenced `yaml` block read by one loader
-# (policy.md § Loop settings has its keys). The block sits under its own heading, never `## Settings`, the deprecated
-# policy location chosen() looks for. Without the block the lines it replaces keep their meaning (LOOP_LINES); a key set in
-# the block and as its line is refused, naming the key.
-LOOP_HEADING = "Loop settings"
-LOOP_HEAD = re.compile(r"^## Loop settings[ \t]*$", re.MULTILINE)
-FENCE_MARK = re.compile(r"[ \t]*(`{3,}|~{3,})(.*)$")
-
-
-def loop_heads(text: str) -> list[tuple[int, int]]:
-    """The (start, end) offsets of each real `## Loop settings` heading line of `text`: the lines outside fenced code
-    blocks, so an example of the heading inside a fence (under `## Examples`, say) is no section."""
-    heads: list[tuple[int, int]] = []
-    fence: str | None = None
-    pos = 0
-    for line in text.split("\n"):
-        mark = FENCE_MARK.match(line)
-        if fence is not None:
-            if (
-                mark
-                and mark[1][0] == fence[0]
-                and len(mark[1]) >= len(fence)
-                and not mark[2].strip()
-            ):
-                fence = None
-        elif mark:
-            fence = mark[1]
-        elif LOOP_HEAD.fullmatch(line):
-            heads.append((pos, pos + len(line) + 1))
-        pos += len(line) + 1
-    return heads
-
-
-BACKENDS = ("native", "omnigent", "herdr-link")
-LOOP_TOOLS = either("`full` or a list of tools and servers", Choice(("full",)), list)
-LOOP_KEYS: dict[str, Any] = {
-    "affected_tests": str,
-    "test_report": str,
-    "gate": Choice(("full",)),
-    "gate_base": str,
-    "gate_cost": Table(cores=Number, gb=Number, reserve_gb=Number, optional=("reserve_gb",)),
-    "wall_clock_variable": str,
-    "acceptance": Table(
-        tests=str, budget=Table(spec=Number, nightly=Number), optional=("tests", "budget")
-    ),
-    "cloud_worker": either(
-        "`none` or a section of agent, gate and env",
-        Choice(("none",)),
-        Table(agent=str, gate=str, env=str, optional=("agent", "gate", "env")),
-    ),
-    "placement": either(
-        "`same machine`, `CI` or a section holding hosts",
-        Choice(("same machine", "CI")),
-        Table(hosts=list),
-    ),
-    "lead_autocompact": either("a size such as `200k`", str, int),
-    "tools": Table(worker=LOOP_TOOLS, verifier=LOOP_TOOLS, optional=("worker", "verifier")),
-    "verifier_session": Choice(("reuse", "fresh")),
-    "orchestration_backend": Choice(BACKENDS),
+# ---- .gatekeeper.yml's `checks:` section: the repo's check commands, read flat under the settings keys the rest of
+# the gatekeeper has always read (CHECK_KEYS), one reader for every script (check_setting)
+CHECK_KEYS = {
+    "gate": "gate",
+    "steps": "gate_steps",
+    "machine_exit": "machine_exit",
+    "required": "required_checks",
+    "affected": "affected_tests",
+    "report": "test_report",
+    "cost": "gate_cost",
+    "acceptance": "acceptance",
+    "gate_base": "gate_base",
+    "wall_clock_variable": "wall_clock_variable",
 }
-LOOP_SCHEMA = Table(optional=tuple(LOOP_KEYS), **LOOP_KEYS)
-# each key as the line it replaces is labelled (a key read from either place is set in only one: loop_block)
-LOOP_LABELS = {
-    "affected_tests": ("Affected tests",),
-    "test_report": ("Test report",),
-    "gate": ("Gate",),
-    "gate_base": ("Gate base",),
-    "gate_cost": ("Gate cost",),
-    "wall_clock_variable": ("Wall-clock variable",),
-    "acceptance.tests": ("Acceptance tests",),
-    "acceptance.budget": ("Acceptance budget",),
-    "cloud_worker": ("Cloud worker",),
-    "placement": ("Placement", "Verifier hosts"),
-    "lead_autocompact": ("Lead autocompact",),
-    "tools.worker": ("Worker tools",),
-    "tools.verifier": ("Verifier tools",),
-    "verifier_session": ("Verifier session",),
-    "orchestration_backend": ("Orchestration backend",),
+# a check a `loop:` section may no longer hold: refused, naming its `checks:` key, since read as unknown it would drop the gate
+# the keys a command refusal names, as the file spells them (command_line)
+SAID_AS = {"gate": "checks.gate", "pre_land": "loop.pre_land"}
+MOVED_TO_CHECKS = {
+    "gate": "gate",
+    "gate_steps": "steps",
+    "machine_exit": "machine_exit",
+    "required_checks": "required",
 }
 VARIABLE = re.compile(r"[A-Za-z_]\w*")
-# the lines the keys replace, read as they always were: the narrowed mode's command (engineering-loop's references/adopting.md, Adopting the loop), where
-# it writes its JUnit XML report (rerun-tests counts the tests it ran), the opt-out `Gate: full`, the variable a
-# project's affected-tests wall-clock limit is set in (seconds), what one heavy gate run costs (engineering-loop's
-# references/long-runs.md, One heavy gate per host slot: `Gate cost: <cores> cores, <GB> GB`, optionally `, reserve <GB> GB`) and the acceptance budget
-AFFECTED = re.compile(r"^Affected tests:[ \t]*(.+?)[ \t]*$", re.MULTILINE)
-TEST_REPORT = re.compile(r"^Test report:[ \t]*`?(.+?)`?[ \t]*$", re.MULTILINE)
-FULL_GATE = re.compile(r"^Gate:[ \t]*`?full`?[ \t]*$", re.MULTILINE)
-WALL_CLOCK = re.compile(r"^Wall-clock variable:[ \t]*`?([A-Za-z_]\w*)", re.MULTILINE)
-GATE_COST = re.compile(
-    r"^Gate cost:[ \t]*`?(?P<cores>\d+(?:\.\d+)?) cores?,[ \t]*(?P<gb>\d+(?:\.\d+)?) GB"
-    r"(?:,[ \t]*reserve (?P<reserve>\d+(?:\.\d+)?) GB)?`?[ \t]*$"
-)
-BUDGET_LINE = re.compile(r"^\W*Acceptance budget:\s*(.*?)\W*$", re.MULTILINE)
-BUDGET_VALUE = re.compile(r"^(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)$")
 
 
-def strict(data: dict[str, Any], schema: Any, name: str, file: str) -> None:
-    """Refuse a key the schema does not name, at any depth, naming it (and the key it probably meant): a settings
-    block that dropped a misspelt key would read as no setting, so the default would apply unnoticed."""
-    for key, value in data.items():
-        where = f"{name}.{key}" if name else str(key)
-        if key not in schema:
-            near = difflib.get_close_matches(str(key), list(schema), n=1, cutoff=0.6)
-            hint = f": did you mean `{near[0]}`?" if near else ""
-            raise Refused(
-                f"{file} has an unknown setting `{where}` in its ## {LOOP_HEADING} block{hint}"
-            )
-        kind = schema[key]
-        for alternative in kind if isinstance(kind, Either) else (kind,):
-            if isinstance(alternative, dict) and isinstance(value, dict):
-                strict(value, alternative, where, file)
-
-
-def loop_lines(text: str, label: str) -> str | None:
-    """The value of loop.md's line `<label>: <value>`, None without one or with no value."""
-    found = re.search(rf"^{re.escape(label)}:[ \t]*(\S.*?)[ \t]*$", text, re.MULTILINE)
-    return found.group(1) if found else None
-
-
-def comma_list(value: str) -> list[str]:
-    return [item for item in (part.strip() for part in value.split(",")) if item]
-
-
-def legacy_cost(text: str) -> dict[str, Fraction | None] | None:
-    for line in text.splitlines():
-        if not line.startswith("Gate cost:"):
-            continue
-        found = GATE_COST.match(line.rstrip())
-        if found is None or not Fraction(found["cores"]) or not Fraction(found["gb"]):
-            raise Refused(
-                f"loop.md's {line.strip()!r} is not `Gate cost: <cores> cores, <GB> GB`"
-                " (optional `, reserve <GB> GB`), each cost above 0"
-            )
-        reserve = found["reserve"]
-        return {
-            "cores": Fraction(found["cores"]),
-            "gb": Fraction(found["gb"]),
-            "reserve_gb": None if reserve is None else Fraction(reserve),
-        }
-    return None
-
-
-def legacy_budget(text: str) -> tuple[float, float] | None:
-    found = BUDGET_LINE.search(text)
-    if not found:
-        return None
-    value = BUDGET_VALUE.match(found.group(1).strip("` "))
-    if not value:
-        raise Refused(
-            f"`Acceptance budget: {found.group(1)}` is not `<spec minutes>, <nightly minutes>`"
-        )
-    return float(value.group(1)), float(value.group(2))
-
-
-def legacy_cloud(text: str) -> Any:
-    found = re.search(r"^Cloud worker:[ \t]*(.*?)[ \t]*$", text, re.MULTILINE)
-    if not found:
-        return None
-    if re.match(r"none\b", found.group(1), re.IGNORECASE):
-        return "none"
-    agent, *clauses = [c.strip() for c in found.group(1).split(",")]
-    said = dict(c.split(None, 1) for c in clauses if len(c.split(None, 1)) == 2)
-    return {
-        "agent": agent or "claude-cloud",
-        "gate": said.get("gate", ""),
-        "env": said.get("env", ""),
-    }
-
-
-def legacy_placement(text: str) -> Any:
-    if new := loop_lines(text, "Placement"):
-        if new.lower().startswith("hosts:"):
-            return {"hosts": comma_list(new[len("hosts:") :])}
-        return {"ci": "CI", "same machine": "same machine"}.get(new.lower(), new)
-    old = loop_lines(text, "Verifier hosts")
-    return {"hosts": comma_list(old)} if old else None
-
-
-def legacy_tools(label: str) -> Callable[[str], Any]:
-    def read(text: str) -> Any:
-        named = loop_lines(text, label)
-        return None if named is None else "full" if named == "full" else comma_list(named)
-
-    return read
-
-
-def legacy_text(label: str) -> Callable[[str], Any]:
-    return lambda text: loop_lines(text, label)
-
-
-def legacy_regex(pattern: re.Pattern[str], strip: str = "") -> Callable[[str], Any]:
-    def read(text: str) -> Any:
-        found = pattern.search(text)
-        return found.group(1).strip().strip(strip) if found else None
-
-    return read
-
-
-def legacy_tests(text: str) -> str | None:
-    found = loop_lines(text, "Acceptance tests")
-    return found.strip("`").strip() or None if found else None
-
-
-# the old line of each key, read as it always was: the value the key holds, None where there is no line
-LOOP_LINES: dict[str, Callable[[str], Any]] = {
-    "affected_tests": legacy_regex(AFFECTED, "`"),
-    "test_report": legacy_regex(TEST_REPORT),
-    "gate": lambda text: "full" if FULL_GATE.search(text) else None,
-    "gate_base": legacy_regex(re.compile(r"^Gate base:[ \t]*`?([^\s`]+)", re.MULTILINE)),
-    "gate_cost": legacy_cost,
-    "wall_clock_variable": legacy_regex(WALL_CLOCK),
-    "acceptance.tests": legacy_tests,
-    "acceptance.budget": legacy_budget,
-    "cloud_worker": legacy_cloud,
-    "placement": legacy_placement,
-    "lead_autocompact": legacy_text("Lead autocompact"),
-    "tools.worker": legacy_tools("Worker tools"),
-    "tools.verifier": legacy_tools("Verifier tools"),
-    "verifier_session": legacy_text("Verifier session"),
-    "orchestration_backend": legacy_text("Orchestration backend"),
-}
-
-
-def loop_flat(data: dict[str, Any], file: str = "loop.md") -> dict[str, Any]:
-    """The block's checked values as loop_setting returns them, one entry per dotted key."""
+def checks_flat(section: dict[str, Any], file: str) -> dict[str, Any]:
+    """`checks:`'s checked values under the settings keys CHECK_KEYS names: `cost` as Fractions (`reserve_gb` None where
+    unset), `acceptance` as `acceptance.tests` and `acceptance.budget` (spec, nightly minutes)."""
     flat: dict[str, Any] = {}
-    for key, value in data.items():
-        if key == "gate_cost":
-            flat[key] = {
+    for key, value in section.items():
+        if key == "cost":
+            cost = {
                 "cores": Fraction(str(value["cores"])),
                 "gb": Fraction(str(value["gb"])),
                 "reserve_gb": (
                     Fraction(str(value["reserve_gb"])) if "reserve_gb" in value else None
                 ),
             }
-            if (
-                not flat[key]["cores"]
-                or not flat[key]["gb"]
-                or (flat[key]["cores"] < 0 or flat[key]["gb"] < 0)
-            ):
-                raise Refused(f"{file}'s `gate_cost` needs a `cores` and a `gb` above 0")
-            if flat[key]["reserve_gb"] is not None and flat[key]["reserve_gb"] < 0:
-                raise Refused(f"{file}'s `gate_cost.reserve_gb` must be 0 or more")
+            if cost["cores"] <= 0 or cost["gb"] <= 0:
+                raise Refused(f"{file}'s `checks.cost` needs a `cores` and a `gb` above 0")
+            if cost["reserve_gb"] is not None and cost["reserve_gb"] < 0:
+                raise Refused(f"{file}'s `checks.cost.reserve_gb` must be 0 or more")
+            flat["gate_cost"] = cost
         elif key == "acceptance":
             if "tests" in value:
-                flat["acceptance.tests"] = value["tests"].strip("`").strip()
+                flat["acceptance.tests"] = value["tests"].strip().strip("`").strip()
             if "budget" in value:
                 spec, nightly = float(value["budget"]["spec"]), float(value["budget"]["nightly"])
                 if spec < 0 or nightly < 0:
-                    raise Refused(f"{file}'s `acceptance.budget` minutes must be 0 or more")
+                    raise Refused(f"{file}'s `checks.acceptance.budget` minutes must be 0 or more")
                 flat["acceptance.budget"] = (spec, nightly)
-        elif key == "tools":
-            flat.update({f"tools.{role}": item for role, item in value.items()})
-        elif key == "cloud_worker":
-            flat[key] = (
-                value
-                if value == "none"
-                else {
-                    "agent": value.get("agent", "claude-cloud"),
-                    "gate": value.get("gate", ""),
-                    "env": value.get("env", ""),
-                }
-            )
-        elif key == "lead_autocompact":
-            flat[key] = str(value)
-        elif key == "placement" and isinstance(value, dict):
-            flat[key] = {"hosts": list(value["hosts"])}
         else:
             if key in ("gate_base", "wall_clock_variable") and not VARIABLE.fullmatch(value):
-                raise Refused(f"{file}'s `{key}` names {value!r}, which is no variable name")
-            flat[key] = value
+                raise Refused(f"{file}'s `checks.{key}` names {value!r}, which is no variable name")
+            flat[CHECK_KEYS[key]] = value
     return flat
 
 
-@functools.cache
-def loop_block(text: str) -> dict[str, Any]:
-    """The values of loop.md's `## Loop settings` block, checked against LOOP_SCHEMA, one entry per dotted key; {}
-    where `text` has no such heading. Refused, naming the key, for an unknown key, a wrong type, a key set twice, or
-    a key the block sets that its old line sets too. The heading twice is refused, naming it. A heading with no `yaml` block under it is refused."""
-    heads = loop_heads(text)
-    if not heads:
+def check_setting(policy: str | None, key: str) -> Any:
+    """One check value of the policy (settings' flat key: `affected_tests`, `test_report`, `gate_cost`,
+    `acceptance.tests`, `acceptance.budget`, `gate_base`, `wall_clock_variable`, ...), None where it is unset: the one
+    reader of `checks:`, so no script parses the file on its own."""
+    return settings(policy).get(key)
+
+
+def tracker_sections(section: Any, file: str = str(POLICY)) -> dict[str, dict[str, str]]:
+    """`tracker:`'s subsections, checked against TRACKED: each subsection's names with their text. `components` and
+    `categories` name a label bare (`billing`) or in full (`area:billing`)."""
+    if section is None:
         return {}
-    file = "loop.md"
-    # the section is read from the first heading, so a second one would hide a block unread
-    if len(heads) > 1:
-        raise Refused(
-            f"{file} has the ## {LOOP_HEADING} heading more than once: keep one heading holding one ```yaml block"
-        )
-    body = re.match(r"(.*?)(?=^## |\Z)", text[heads[0][1] :], re.DOTALL | re.MULTILINE)
-    body = body[1] if body else ""
-    if SETTINGS.search(body) is None:
-        raise Refused(f"{file} has a ## {LOOP_HEADING} heading but no ```yaml block under it")
-    if len(blocks := SETTINGS.findall(body)) > 1:
-        extra = blocks[1].strip().splitlines()[0] if blocks[1].strip() else "an empty block"
-        raise Refused(
-            f"{file}'s ## {LOOP_HEADING} holds a second ```yaml block (it starts `{extra}`): keep one, as only the first is read"
-        )
-    data = block(text, file, LOOP_HEADING, body)
-    strict(data, LOOP_SCHEMA, "", file)
-    typed(data, LOOP_SCHEMA, "", file)
-    flat = loop_flat(data, file)
-    for key in flat:
-        for label in LOOP_LABELS[key]:
-            if re.search(rf"^[^\w\n]*{re.escape(label)}:", text, re.MULTILINE):
-                raise Refused(
-                    f"{file} sets `{key}` twice: in its ## {LOOP_HEADING} block and as the line `{label}:`: keep one"
-                )
-    return flat
-
-
-def loop_setting(text: str, key: str) -> Any:
-    """The value of one dotted key (LOOP_LABELS) of loop.md's `text`: from its `## Loop settings` block, else from
-    the line that key replaces (LOOP_LINES), as that line was always read; None where neither sets it. The one reader of
-    these values, so a script never reads a line of its own."""
-    held = loop_block(text)
-    return held[key] if key in held else LOOP_LINES[key](text)
-
-
-def loop_dump(values: dict[str, Any]) -> str:
-    """The `## Loop settings` section holding `values` (loop_setting's, by dotted key), in the schema's order."""
-    data: dict[str, Any] = {}
-
-    def number(item: Fraction | float) -> int | float:
-        return int(item) if item == int(item) else float(item)
-
-    for key, value in values.items():
-        if key == "gate_cost":
-            data[key] = {"cores": number(value["cores"]), "gb": number(value["gb"])} | (
-                {} if value["reserve_gb"] is None else {"reserve_gb": number(value["reserve_gb"])}
-            )
-        elif key == "acceptance.budget":
-            data.setdefault("acceptance", {})["budget"] = {
-                "spec": number(value[0]),
-                "nightly": number(value[1]),
-            }
-        elif key == "acceptance.tests":
-            data.setdefault("acceptance", {})["tests"] = value
-        elif "." in key:
-            group, name = key.split(".")
-            data.setdefault(group, {})[name] = value
-        elif key == "cloud_worker" and value != "none":
-            data[key] = {name: item for name, item in value.items() if item}
-        else:
-            data[key] = value
-    ordered = {key: data[key] for key in LOOP_KEYS if key in data}
-    body = yaml.safe_dump(ordered, sort_keys=False, default_flow_style=False, width=1000)
-    return f"## {LOOP_HEADING}\n\n```yaml\n{body}```\n"
-
-
-def loop_migrate(text: str) -> str:
-    """`text` with its script-read lines (LOOP_LABELS) replaced by a `## Loop settings` block holding the same values,
-    inserted before the first `## ` heading (else at the end). Prose lines stay. A `Cloud worker: none` reason is kept
-    as a comment on the block's line. Refused where the text has the heading already, or where a line's value does not
-    fit the block's schema, naming the key; the result is read back and refused unless every key reads the same."""
-    if loop_heads(text):
-        raise Refused(f"loop.md has a ## {LOOP_HEADING} block already: nothing to migrate")
-    values = {key: value for key in LOOP_LABELS if (value := LOOP_LINES[key](text)) is not None}
-    if not values:
-        return text
-    lines = text.splitlines(keepends=True)
-    kept: list[str] = []
-    for at, line in enumerate(lines):
-        if any(
-            re.match(rf"^[^\w\n]*{re.escape(label)}:", line)
-            for key in values
-            for label in LOOP_LABELS[key]
-        ):
-            if kept and not kept[-1].strip() and at + 1 < len(lines) and not lines[at + 1].strip():
-                lines[at + 1] = ""  # the blank line after it goes too: no gap is left behind
-            continue
-        if line or at:
-            kept.append(line)
-    rest = "".join(kept)
-    dump = loop_dump(values)
-    reason = re.search(
-        r"^Cloud worker:[ \t]*none\b[ \t,:.-]*(.*?)[ \t]*$", text, re.MULTILINE | re.IGNORECASE
-    )
-    if reason and reason[1] and values.get("cloud_worker") == "none":
-        dump = dump.replace("cloud_worker: none", f"cloud_worker: none  # {reason[1]}")
-    head = re.search(r"^## ", rest, re.MULTILINE)
-    cut = head.start() if head else len(rest)
-    before, after = rest[:cut].rstrip("\n"), rest[cut:]
-    migrated = f"{before}\n\n{dump}" + (f"\n{after}" if after else "")
-    loop_block.cache_clear()
-    for key, value in values.items():
-        if loop_setting(migrated, key) != value:
-            raise Refused(
-                f"loop-migrate: `{key}` does not read back the same from the block it wrote"
-            )
-    return migrated
+    if not isinstance(section, dict):
+        raise Refused(f"{file}'s `tracker` must be a section")
+    data = {name: {} if value is None else value for name, value in section.items()}
+    for name, value in data.items():
+        if not isinstance(value, dict):
+            raise Refused(f"{file}'s `tracker.{name}` must be a section of names")
+    for name in [name for name in data if name not in TRACKED]:
+        unknown(file, f"`tracker.{name}`", name, TRACKED, "section")
+    return {
+        name: typed(value, TRACKED[name], f"tracker.{name}", file)
+        for name, value in data.items()
+        if name in TRACKED
+    }
 
 
 def tracker_settings(tracker: str) -> dict[str, dict[str, str]]:
-    """docs/agents/issue-tracker.md's settings block, checked against TRACKED: each section's names with their text.
-    `components` and `categories` name a label bare (`billing`) or in full (`area:billing`)."""
-    data = sections(block(tracker, "issue-tracker.md"), "issue-tracker.md")
-    for name in [name for name in data if name not in TRACKED]:
-        unknown("issue-tracker.md", f"`{name}`", name, TRACKED, "section")
-    return {
-        name: typed(section, TRACKED[name], name, "issue-tracker.md")
-        for name, section in data.items()
-        if name in TRACKED
-    }
+    """The policy's `tracker:` section (tracker_sections) of `tracker`, .gatekeeper.yml's text; {} without one."""
+    return tracker_sections(block(tracker).get("tracker"))
 
 
 def is_bot(actor: dict[str, Any] | None) -> bool:
@@ -1406,19 +1115,19 @@ def is_approver(actor: dict[str, Any] | None, label: bool = False) -> bool:
 
 
 def spec_auto(loop: str | None) -> bool:
-    """Whether gatekeeper.md's `spec.auto` is true, under which a risk rule holds the spec instead of the merge."""
+    """Whether .gatekeeper.yml's `spec.auto` is true, under which a risk rule holds the spec instead of the merge."""
     return settings(loop).get("spec", {}).get("auto") is True
 
 
 def spec_kinds(loop: str | None) -> set[str]:
-    """The kinds of spec gatekeeper.md's `spec.auto` list names (SPEC_KINDS), which the policy approves; empty when it
+    """The kinds of spec .gatekeeper.yml's `spec.auto` list names (SPEC_KINDS), which the policy approves; empty when it
     is no list."""
     auto = settings(loop).get("spec", {}).get("auto")
     return {kind for kind in auto if isinstance(kind, str)} if isinstance(auto, list) else set()
 
 
 def spec_paths(loop: str | None) -> list[str]:
-    """The globs of loop.md's `spec.auto` `paths` terms, inside which a spec carrying SCOPED is approved by policy
+    """The globs of .gatekeeper.yml's `spec.auto` `paths` terms, inside which a spec carrying SCOPED is approved by policy
     (scoped); empty without one."""
     auto = settings(loop).get("spec", {}).get("auto")
     terms = [term for term in auto if isinstance(term, dict)] if isinstance(auto, list) else []
@@ -1569,12 +1278,12 @@ def unowed(
 
 
 def exempt(pull: dict[str, Any], loop: str | None) -> bool:
-    """Whether the PR needs no verifier review: a `bot.<name>` section of gatekeeper.md names it (exempting)."""
+    """Whether the PR needs no verifier review: a `bot.<name>` section of .gatekeeper.yml names it (exempting)."""
     return exempting(pull, loop) is not None
 
 
 def exempting(pull: dict[str, Any], loop: str | None) -> dict[str, Any] | None:
-    """The `bot.<name>` section of gatekeeper.md that names the PR and covers every file it changes with one of its
+    """The `bot.<name>` section of .gatekeeper.yml that names the PR and covers every file it changes with one of its
     `paths` (lock and manifest files), or None. A section names a bot by its login, or, with `branch`, a head-branch
     prefix (`renovate/`), for an updater that opens its PRs under a person's token; then the head must be this
     repository's own branch, since a fork's PR may name any branch and only a writer pushes one here. GitHub's GraphQL
@@ -1861,7 +1570,7 @@ def previous(pull: dict[str, Any]) -> dict[str, str] | None:
 def ruled(
     labels: set[str], files: list[str] | None, loop: str | None, judged: str | None = None
 ) -> str | None:
-    """Why gatekeeper.md's `risk` rule holds on these labels and files, or None; paths the gate can't judge for want of the
+    """Why .gatekeeper.yml's `risk` rule holds on these labels and files, or None; paths the gate can't judge for want of the
     files hold, since nothing else would enforce them. `judged` is why the verifier holds the change high (judged()),
     which its `verifier` term reads; None where no verdict is read, such as a spec before the build."""
     terms = settings(loop).get("risk", {})
@@ -1906,7 +1615,7 @@ def critical(pull: dict[str, Any], loop: str | None) -> str | None:
 
 def levels(loop: str | None) -> dict[str, dict[str, Any]]:
     """What each level (LEVELS) asks of the spec (SPEC_ACTIONS) and the merge (MERGE_ACTIONS), and whether its merge
-    needs an independent rerun of the head's selection (`rerun`, rerun_gap): gatekeeper.md's `levels`, each key it
+    needs an independent rerun of the head's selection (`rerun`, rerun_gap): .gatekeeper.yml's `levels`, each key it
     leaves out at its default, which is the rule before levels existed: `low` {policy, gates}; `high` {policy, go}, or
     under `spec.auto: true` {owner, gates}, since there the owner approved the change before it was built; `critical`
     {policy, owner}; `rerun` false at every level (#2472): a repo opts in once it has a workflow that pushes the rerun record
@@ -2189,7 +1898,7 @@ def reruns(held: str) -> list[tuple[str, str]]:
 
 
 def rerun_gap(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) -> str | None:
-    """Why the PR still lacks the independent rerun its level asks (gatekeeper.md's `levels.<level>.rerun`, levels),
+    """Why the PR still lacks the independent rerun its level asks (.gatekeeper.yml's `levels.<level>.rerun`, levels),
     or None. Stated in inputs and results: the head's tree needs a record of its selection run where the worker has no
     control, a rerun record (reruns) that either
     - the forge says the CI's app pushed it (pusher: the newest push to its branch set it to that commit, by the app
@@ -2288,7 +1997,7 @@ def default(pull: dict[str, Any]) -> bool:
 def signoff(
     pull: dict[str, Any], issue: dict[str, Any], loop: str | None
 ) -> tuple[bool, str] | None:
-    """Whether the owner signs the issue's change off in use after it lands, and why; None when gatekeeper.md has no
+    """Whether the owner signs the issue's change off in use after it lands, and why; None when .gatekeeper.yml has no
     `signoff` section, which leaves every link as it was. The rule is judged as the risk rule is (matches), on the
     labels of the PR and this issue and the PR's files, and paths it can't judge hold; with no term matching, the
     spec's own `Sign-off: owner` line asks for it. A spec's `Sign-off: none` never waives a matching rule, since the
@@ -2608,9 +2317,9 @@ def recorded_session_field() -> int | None:
 
 
 def record_session_field(root: Path) -> list[str]:
-    """`check setup`'s record of the `Session` field's REST id in the working tree's gatekeeper.md as
+    """`check setup`'s record of the `Session` field's REST id in the working tree's .gatekeeper.yml as
     `loop.session_field_id`, for a commit: one line saying what it did or why not. Nothing where the policy records
-    an id already or where the repo has no gatekeeper.md; the id is read over GraphQL, else REST off an issue that
+    an id already or where the repo has no .gatekeeper.yml; the id is read over GraphQL, else REST off an issue that
     carries a value, else one line says so."""
     path = root / POLICY
     try:
@@ -2634,17 +2343,13 @@ def record_session_field(root: Path) -> list[str]:
             )
         ]
     text = read(path)
-    match = SETTINGS.search(section(text, "Policy"))
-    if match is None:
-        return []
-    body, entry = (
-        match[1],
-        f"  session_field_id: {found}   # the `{SESSION_FIELD}` issue field's REST id\n",
-    )
-    loop = re.search(r"^loop:[ \t]*\n", body, re.MULTILINE)
-    new = body[: loop.end()] + entry + body[loop.end() :] if loop else f"{body}\nloop:\n{entry}"
-    start = text.index(body, text.index(match[0]))
-    path.write_text(text[:start] + new + text[start + len(body) :], encoding="utf-8")
+    entry = f"  session_field_id: {found}   # the `{SESSION_FIELD}` issue field's REST id\n"
+    loop = re.search(r"^loop:[ \t]*\n", text, re.MULTILINE)
+    if loop:
+        new = text[: loop.end()] + entry + text[loop.end() :]
+    else:
+        new = f"{text.rstrip(chr(10))}\n\nloop:\n{entry}" if text.strip() else f"loop:\n{entry}"
+    path.write_text(new, encoding="utf-8")
     return [
         f"setup: recorded the `{SESSION_FIELD}` field's id {found} as loop.session_field_id in {POLICY}: commit it"
     ]
@@ -2982,7 +2687,7 @@ def hold_verb(number: int, release: bool = False, why: str = "") -> int:
     return 0
 
 
-# issue_lint's settings where gatekeeper.md leaves them unset (policy.md, `issue_lint`)
+# issue_lint's settings where .gatekeeper.yml leaves them unset (policy.md, `issue_lint`)
 ISSUE_LINT_DEFAULTS: dict[str, Any] = {
     "mode": "off",
     "exempt_kinds": [],
@@ -2996,7 +2701,7 @@ ISSUE_LINT_DEFAULTS: dict[str, Any] = {
 
 
 def issue_lint_settings(loop: str | None) -> dict[str, Any]:
-    """gatekeeper.md's `issue_lint` with each unset key at its default, plus `require_signoff`: whether the policy has a
+    """.gatekeeper.yml's `issue_lint` with each unset key at its default, plus `require_signoff`: whether the policy has a
     `signoff` section, which makes a spec say `Sign-off: owner` or `Sign-off: none` (SPEC-004)."""
     found = settings(loop)
     return (
@@ -3671,7 +3376,7 @@ def spec_hold(pull: dict[str, Any], issue: dict[str, Any], loop: str | None) -> 
 
 
 def scoped(pull: dict[str, Any], issue: dict[str, Any], loop: str | None) -> str | None:
-    """Why the issue's SCOPED label doesn't approve its spec, or None when loop.md's `spec.auto` `paths` term
+    """Why the issue's SCOPED label doesn't approve its spec, or None when .gatekeeper.yml's `spec.auto` `paths` term
     (spec_paths) does: the term is set; neither the issue nor the PR carries `risk:high`; the risk rule, the
     verifier's `Risk:` line included once a review is read, doesn't hold on their labels and every path the PR
     touches (touched); its author can write to the repo; and every path the PR touches, a moved file's old name
@@ -3767,7 +3472,7 @@ def events(node: dict[str, Any], kind: str) -> list[dict[str, Any]]:
 
 
 def approver(issue: dict[str, Any]) -> str | None:
-    """Who approved the issue's spec: the person who last added `approved:spec`, or, for a spec gatekeeper.md's policy
+    """Who approved the issue's spec: the person who last added `approved:spec`, or, for a spec .gatekeeper.yml's policy
     approves (no label), the account running the loop, whose policy it is. None for a bot, since an agent is never an
     assignee."""
     added = [
@@ -3799,7 +3504,7 @@ def others(issue: dict[str, Any]) -> str | None:
 
 def closed(pull: dict[str, Any], repo: str, loop: str | None) -> set[int]:
     """The issues of `repo` a PR finishes: GitHub's closing references there and each `#n` after a closing keyword,
-    plus `Implements` where gatekeeper.md has a `signoff` rule, which leaves the issue open only for the owner's sign-off.
+    plus `Implements` where .gatekeeper.yml has a `signoff` rule, which leaves the issue open only for the owner's sign-off.
     `Part of` builds on an issue without finishing it, so two PRs may share one. A reference to another repo's issue
     is a different issue, whatever its number; a body's `#n` is always `repo`'s (CLOSING)."""
     kinds = {CLOSES, IMPLEMENTS} if "signoff" in settings(loop) else {CLOSES}
@@ -3848,7 +3553,7 @@ def duplicates(pull: dict[str, Any], loop: str | None) -> list[str]:
 
 def problems(issues: list[dict[str, Any]], kinds: dict[str, set[str]] | None) -> list[str]:
     """One line per reason an issue the PR closes waits for the owner or lacks a label of `kinds` (label_names;
-    None, without docs/agents/issue-tracker.md, checks no label's shape); empty when none does. A missing
+    None, without .gatekeeper.yml's `tracker:`, checks no label's shape); empty when none does. A missing
     `approved:spec` is proofs()'s line."""
     if not issues:
         return ["the PR names no issue: it needs a `Closes #<issue>` line for an approved spec"]
@@ -3872,9 +3577,11 @@ def problems(issues: list[dict[str, Any]], kinds: dict[str, set[str]] | None) ->
                     f"#{issue['number']} needs exactly one {kind} label ({', '.join(sorted(allowed))}), has {len(labels & allowed)}"
                 )
         if not labels & kinds["component"]:
-            found.append(
-                f"#{issue['number']} needs a component label ({', '.join(sorted(kinds['component'])) or f'{TRACKER} lists none'})"
+            listed = (
+                ", ".join(sorted(kinds["component"]))
+                or f"{POLICY}'s `tracker.components` lists none"
             )
+            found.append(f"#{issue['number']} needs a component label ({listed})")
     return found
 
 
@@ -4519,7 +4226,7 @@ def same_family(
     verdicts: list[tuple[str, int, dict[str, str]]] | str,
 ) -> str | None:
     """Why the newest verifier pass, when every verdict in it is the author's own family (kindred), may not land this
-    PR, or None: gatekeeper.md's `verifier.same_family` (`never`, the default, `low`, `high`, or `when_unavailable`):
+    PR, or None: .gatekeeper.yml's `verifier.same_family` (`never`, the default, `low`, `high`, or `when_unavailable`):
     for a risk level, the highest level (LEVELS) at which such a verdict lands; for `when_unavailable`, it lands at any
     risk level only when the verdict's `Harnesses:` record shows every other-family candidate unavailable at verifier
     start (#3132). A pass with a verdict of another family is never held (#609)."""
@@ -4785,7 +4492,7 @@ def check_siblings(report: Path, found: list[tuple[str, ...]], lines: list[str])
 
 
 def cap(loop: str | None) -> int:
-    """The project's cap: gatekeeper.md's `cap` setting, else this skill's SKILL.md's default."""
+    """The project's cap: .gatekeeper.yml's `cap` setting, else this skill's SKILL.md's default."""
     if (own := settings(loop).get("cap")) is not None:
         return own
     skill = Path(__file__).resolve().parents[1] / "SKILL.md"
@@ -4952,14 +4659,14 @@ def placed(loop: str | None, queue: bool = False) -> Any:
     name = land.get("signing_key_env")
     if not name:
         raise Refused(
-            "land in a cloud session signs with the key in the variable loop.md's `land.signing_key_env` names,"
+            "land in a cloud session signs with the key in the variable .gatekeeper.yml's `land.signing_key_env` names,"
             " and it names none"
         )
     key = os.environ.get(name)
     if key is None:
-        raise Refused(f"the variable {name} (loop.md's `land.signing_key_env`) is not set")
+        raise Refused(f"the variable {name} (.gatekeeper.yml's `land.signing_key_env`) is not set")
     if not key.strip():
-        raise Refused(f"the variable {name} (loop.md's `land.signing_key_env`) is empty")
+        raise Refused(f"the variable {name} (.gatekeeper.yml's `land.signing_key_env`) is empty")
     signers = Path(land["allowed_signers"]).expanduser()
     if not signers.is_file():
         raise Refused(f"no allowed signers file at {signers}")
@@ -4978,12 +4685,12 @@ def placed(loop: str | None, queue: bool = False) -> Any:
         # ssh-keygen's error is not repeated: it is about the key, which stays unprinted
         if public.returncode:
             raise Refused(
-                f"the variable {name} (loop.md's `land.signing_key_env`) holds no SSH private key without a"
+                f"the variable {name} (.gatekeeper.yml's `land.signing_key_env`) holds no SSH private key without a"
                 " passphrase"
             )
         if not listed(public.stdout, signers):
             raise Refused(
-                f"the key in the variable {name} (loop.md's `land.signing_key_env`) is not in {signers}: add its"
+                f"the key in the variable {name} (.gatekeeper.yml's `land.signing_key_env`) is not in {signers}: add its"
                 " public key there"
             )
         SIGNING = [
@@ -5000,7 +4707,7 @@ def placed(loop: str | None, queue: bool = False) -> Any:
 
 
 def signed(loop: str | None) -> tuple[str, Path] | None:
-    """loop.md's `land` section as (branch, signers), None without one."""
+    """.gatekeeper.yml's `land` section as (branch, signers), None without one."""
     land = settings(loop).get("land") or {}
     if "signed_squash_to" not in land:
         return None
@@ -5009,7 +4716,7 @@ def signed(loop: str | None) -> tuple[str, Path] | None:
 
 def merge_method(pull: dict[str, Any], loop: str | None) -> str:
     """How land merges the PR: `merge` (a merge commit, which keeps the head's ancestry) when its head branch matches
-    a pattern of loop.md's `land.merge_commit_heads`, else `squash`. A match with `land.signed_squash_to` set is
+    a pattern of .gatekeeper.yml's `land.merge_commit_heads`, else `squash`. A match with `land.signed_squash_to` set is
     Refused, since a signed squash has no merge-commit form."""
     patterns = (settings(loop).get("land") or {}).get("merge_commit_heads", [])
     head = pull["headRefName"]
@@ -5033,14 +4740,14 @@ def unsignable(pull: dict[str, Any], branch: str, signers: Path) -> str | None:
     if pull["autoMergeRequest"] is not None or pull["isInMergeQueue"]:
         return f"{where}: auto-merge or the merge queue would merge it with GitHub's signature: turn it off"
     # REST can't say whether a PR is queued, nor whether classic branch protection requires a queue (required_checks()
-    # reports only a ruleset's): a cloud session, where only REST answers, takes the project's word in loop.md
+    # reports only a ruleset's): a cloud session, where only REST answers, takes the project's word in .gatekeeper.yml
     if pull["isInMergeQueue"] is None and not (
         in_cloud() and settings(project()[1]).get("land", {}).get("merge_queue") is False
     ):
         return (
             f"{where}: GitHub's REST API doesn't say whether it is in a merge queue, which would merge it with GitHub's"
             " signature: land it where GraphQL answers, or, where the base requires no merge queue, say so with"
-            " `merge_queue: false` in loop.md's `land` section"
+            " `merge_queue: false` in .gatekeeper.yml's `land` section"
         )
     # the URL as configured, before any `insteadOf` rewrite
     origin = subprocess.run(
@@ -5146,10 +4853,10 @@ def signed_squash(pull: dict[str, Any], signers: Path, onto: tuple[str, str] | N
 
 
 def outside(pull: dict[str, Any], loop: str | None) -> str | None:
-    """Why the PR is outside the loop, or None when it left a loop trail or gatekeeper.md lacks `required: false`. A trail
+    """Why the PR is outside the loop, or None when it left a loop trail or .gatekeeper.yml lacks `required: false`. A trail
     is what the loop itself leaves: a verifier review (passes), or on the PR or an issue it links a claim, an
     `Approved: spec` or `Approved: plan` record or a `loop:*` label (trailed); and a `Reverts #<n>` line or a bot PR
-    gatekeeper.md exempts keep a PR in the loop too. A bare `approved:spec` label is no trail, since a team may use it
+    .gatekeeper.yml exempts keep a PR in the loop too. A bare `approved:spec` label is no trail, since a team may use it
     as its own approval whether or not the loop builds (#3218); a spec a policy covers is none either, since under
     `spec.auto: true` every issue is covered, so a person who opted out could never link one."""
     if not opted_out(loop):
@@ -6690,7 +6397,7 @@ DEFAULT_MACHINE_EXIT = getattr(os, "EX_CONFIG", 78)
 
 
 def machine_exit_code() -> int:
-    """The project's `loop.machine_exit` from policy (gatekeeper.md or loop.md), else EX_CONFIG (78)."""
+    """The project's `loop.machine_exit` from policy (.gatekeeper.yml's `checks.machine_exit`), else EX_CONFIG (78)."""
     with contextlib.suppress(Refused, subprocess.CalledProcessError, OSError):
         configured = settings(project()[1]).get("machine_exit")
         if isinstance(configured, int) and 1 <= configured <= 255:
@@ -6945,7 +6652,7 @@ def toplevel() -> Path:
 
 def forge(root: Path | str | None = None) -> str:
     """The remote this checkout's forge is on: the current branch's upstream's, else `forge_remote` in
-    docs/agents/gatekeeper.md, else `origin` (loop_events.forge_remote), so a worktree whose branch tracks a fork
+    .gatekeeper.yml, else `origin` (loop_events.forge_remote), so a worktree whose branch tracks a fork
     judges and fetches from the fork's repo, not the upstream's."""
     prefix = ["-C", str(root)] if root else []
     return loop_events.forge_remote(root, lambda *args: git(*prefix, *args))
@@ -7048,20 +6755,24 @@ def policy_from(base: str | None) -> Any:
 
 
 def project(*, base: str | None = None) -> tuple[str | None, str | None]:
-    """The base's docs/agents/issue-tracker.md and its policy, None for one it lacks: a repo without the files has no
-    rules, and its issues no label shape. Each file is read from `origin/<base>` (policy_base), the ref `land` builds
-    its merge on: `base`, else the one policy_from set, else the default branch, so a PR can't loosen its own gate and a checkout behind its base can't hold an old one; a copy in the
-    working tree that differs gets one stderr line naming the file and both commits, and the base's is used. Without
-    that ref (no origin) the working tree's are read, with one stderr line saying so. The policy is gatekeeper.md's (a
-    Policy), else loop.md's `## Settings` block, read with a deprecation line; a project with both is refused, since
-    two sources of the bar would drift. Settings off their schema are refused here, before any proof is printed or any
-    PR touched."""
+    """The base's .gatekeeper.yml as (tracker, policy), each None where it lacks it: the policy is the file (a Policy),
+    the tracker the same text where it holds a `tracker:` section, so a repo without the file has no rules and its
+    issues no label shape. The file is read from `origin/<base>` (policy_file), the ref `land` builds its merge on:
+    `base`, else the one policy_from set, else the default branch, so a PR can't loosen its own gate and a checkout
+    behind its base can't hold an old one; a copy in the working tree that differs gets one stderr line naming both
+    commits, and the base's is used. Without that ref (no origin) the working tree's is read, with one stderr line
+    saying so. Settings off their schema are refused here, before any proof is printed or any PR touched."""
     root, base = toplevel(), base or POLICY_BASE.get()
-    tracker, loop, policy = (policy_file(root, path, base) for path in (TRACKER, LOOP, POLICY))
-    loop = chosen(loop, policy)
-    if tracker is not None:
-        tracker_settings(tracker)
-    return tracker, loop
+    return split_policy(policy_file(root, POLICY, base))
+
+
+def split_policy(text: str | None) -> tuple[str | None, str | None]:
+    """(tracker, policy) of .gatekeeper.yml's `text` (project): the policy checked against its schema here."""
+    if text is None:
+        return None, None
+    policy = Policy(text)
+    found = settings(policy)
+    return (policy if "tracker" in found else None), policy
 
 
 def policy_file(root: Path, path: Path, base: str | None = None) -> str | None:
@@ -7089,6 +6800,11 @@ def policy_file(root: Path, path: Path, base: str | None = None) -> str | None:
         check=False,
     )
     based = shown.stdout if shown.returncode == 0 else None
+    if based is None and held is not None and BOOTSTRAP.get() and working_tree(root):
+        # the PR that adds the file (a migration to it): the base has no gate to weaken yet, so local-ci and
+        # affected-tests run the checks the PR brings; every merge-judging command keeps the base's (none)
+        bootstrapped(path.as_posix(), ref)
+        return held
     if held != based and working_tree(root):  # with no working tree there is no copy to differ
         head = subprocess.run(
             ["git", "-C", str(root), "rev-parse", "HEAD"],
@@ -7098,6 +6814,33 @@ def policy_file(root: Path, path: Path, base: str | None = None) -> str | None:
         ).stdout.strip()
         differs(path.as_posix(), head or "no commit", ref, tip)
     return based
+
+
+# set by local-ci and affected-tests alone (bootstrap): where `origin/<base>` holds no .gatekeeper.yml and the working
+# tree does, policy_file reads the working tree's, saying so once; a merge-judging command (check merge, check build,
+# land, check rerun) never sets it, so with `origin/<base>` there it reads the base's file or none
+BOOTSTRAP: contextvars.ContextVar[bool] = contextvars.ContextVar("BOOTSTRAP", default=False)
+# the verbs that read the working tree's .gatekeeper.yml where the base has none (BOOTSTRAP)
+BOOTSTRAPPING = ("local-ci", "affected-tests")
+
+
+@contextlib.contextmanager
+def bootstrap() -> Any:
+    """Within the block, a base without .gatekeeper.yml reads the working tree's copy (BOOTSTRAP)."""
+    token = BOOTSTRAP.set(True)
+    try:
+        yield
+    finally:
+        BOOTSTRAP.reset(token)
+
+
+@functools.cache
+def bootstrapped(path: str, ref: str) -> None:
+    """One line per run, however often the policy is read."""
+    print(
+        f"approvals.py: {ref} has no {path} yet, so this run reads the working tree's (the PR that adds it)",
+        file=sys.stderr,
+    )
 
 
 # set to any value, project() reads the working tree's policy files, never `origin/<base>`'s: for tests and previews
@@ -7162,26 +6905,16 @@ def differs(path: str, head: str, ref: str, tip: str) -> None:
     )
 
 
-def chosen(loop: str | None, policy: str | None) -> str | None:
-    """The policy of a loop.md and a gatekeeper.md's texts, None for one missing (project): gatekeeper.md's (a Policy),
-    else loop.md's `## Settings` block, read with a deprecation line; both holding one is refused, since two sources of
-    the bar would drift. Settings off their schema are refused here."""
-    if policy is not None:
-        if loop is not None and SETTINGS.search(section(loop, "Settings")):
-            raise Refused(
-                f"both {POLICY} and {LOOP}'s ## Settings hold a policy: keep it in {POLICY} alone"
-            )
-        loop = Policy(policy)
-    elif loop is not None:
-        moved()
-    settings(loop)
-    return loop
+def chosen(policy: str | None) -> str | None:
+    """.gatekeeper.yml's text as the policy (a Policy), None where there is none; settings off their schema are refused
+    here."""
+    return split_policy(policy)[1]
 
 
 def base_policy(base: str, checkout: str | None) -> str | None:
-    """The policy on `origin/<base>` after a fetch of it, chosen from its files as project() chooses the default
-    branch's, since a branch's own edit of the policy is not the one the owner approved; `checkout`, project()'s, when
-    that ref holds neither file (or no fetch ever made it), today's rule. A failed fetch reads the ref as last fetched."""
+    """The policy on `origin/<base>` after a fetch of it, since a branch's own edit of the policy is not the one the
+    owner approved; `checkout`, project()'s, when that ref holds no .gatekeeper.yml (or no fetch ever made it). A failed
+    fetch reads the ref as last fetched."""
     root = toplevel()
     ref = f"refs/remotes/{forge(root)}/{base}"
     subprocess.run(
@@ -7189,29 +6922,15 @@ def base_policy(base: str, checkout: str | None) -> str | None:
         capture_output=True,
         check=False,
     )
-
-    def shown(path: Path) -> str | None:
-        found = subprocess.run(
-            ["git", "-C", str(root), "show", f"{ref}:{path.as_posix()}"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        return found.stdout if found.returncode == 0 else None
-
-    loop, policy = shown(LOOP), shown(POLICY)
-    if loop is None and policy is None:
-        return checkout
-    return chosen(loop, policy)
-
-
-@functools.cache
-def moved() -> None:
-    """One line per run, however often the policy is read."""
-    print(
-        f"{LOOP}'s ## Settings is deprecated: move the block to {POLICY} under ## Policy (the gatekeeper skill's policy.md)",
-        file=sys.stderr,
+    found = subprocess.run(
+        ["git", "-C", str(root), "show", f"{ref}:{POLICY.as_posix()}"],
+        capture_output=True,
+        text=True,
+        check=False,
     )
+    if found.returncode:
+        return checkout
+    return chosen(found.stdout)
 
 
 def adopted(issues: list[dict[str, Any]], loop: str | None) -> list[dict[str, Any]]:
@@ -7497,7 +7216,7 @@ def rerun_workflow_gap(
     return (
         f"`levels.{level}.rerun` asks an independent rerun, but no workflow under .github/workflows runs"
         " `local-ci --record --rerun` (directly or through a mise task), so the rerun record can't come: add a rerun"
-        f" workflow, or set `levels.{level}.rerun: false` in docs/agents/gatekeeper.md"
+        f" workflow, or set `levels.{level}.rerun: false` in .gatekeeper.yml"
     )
 
 
@@ -7610,9 +7329,9 @@ def issue_forms_drift(root: Path, loop: str | None) -> str | None:
 
 
 # `check setup`'s two groups of findings, and policy.md's section "Where each setting lives" lists the same two: a setting
-# the repo's GitHub holds, and one docs/agents/gatekeeper.md holds. Their names and the allow_auto_merge line are the
+# the repo's GitHub holds, and one .gatekeeper.yml holds. Their names and the allow_auto_merge line are the
 # one text both read (tests/test_approvals_setup_groups.py compares them with policy.md).
-GITHUB_GROUP, POLICY_GROUP = "on GitHub", "in docs/agents/gatekeeper.md"
+GITHUB_GROUP, POLICY_GROUP = "on GitHub", "in .gatekeeper.yml"
 AUTO_MERGE_OFF = (
     "`land` queues a PR through auto-merge where GitHub refuses it GraphQL (a cloud session), and GitHub refuses that"
     " while Allow auto-merge is off, so `land` exits 1 on the PR: turn on Allow auto-merge in the repo's settings to"
@@ -7729,13 +7448,12 @@ def check(point: str, pr: int | None, issue: int | None = None) -> int:
 
 
 def full_check_line() -> None:
-    """The one line `check build` says, on stderr and never fatal, when loop.md has no `Affected tests:` line, so a
-    project running the full check at every gate sees why; nothing with the opt-out `Gate: full`, which chose it."""
+    """The one line `check build` says, on stderr and never fatal, when .gatekeeper.yml has no `checks.affected`, so a
+    project running the full check at every gate sees why."""
     with contextlib.suppress(Refused, OSError, subprocess.CalledProcessError):
-        text = loop_md()
-        if loop_setting(text, "affected_tests") is None and loop_setting(text, "gate") is None:
+        if narrowing() is None:
             print(
-                "loop.md has no `Affected tests:` line, so every gate runs the full check: name the project's"
+                f"{POLICY} has no `checks.affected`, so every gate runs the full check: name the project's"
                 " selector there (engineering-loop's references/adopting.md, Adopting the loop)",
                 file=sys.stderr,
             )
@@ -8096,26 +7814,33 @@ def land_ended(pull: dict[str, Any]) -> None:
         )
 
 
-# loop.md's one line naming the cloud environment's setup script, when it is not one of SETUP_SCRIPTS
-CLOUD_SETUP = re.compile(r"^Cloud setup script:[ \t]*(.+?)[ \t]*$", re.MULTILINE)
-SETUP_SCRIPTS = (".claude/claude-cloud-setup.sh", ".claude/cloud-setup.sh")
+# the repo's operational loop config (loop_config.py's), where `cloud.setup_script` names another setup script
+LOOP_YML = Path(".agents/loop.yml")
+# the cloud environment's setup script, where the repo's .agents/loop.yml names none
+SETUP_SCRIPT = ".agents/scripts/cloud-setup.sh"
+
+
+def loop_yml_at(ref: str) -> dict[str, Any]:
+    """`ref`'s .agents/loop.yml, parsed as YAML 1.2; {} where it has none or it is no mapping (loop_config.py check
+    validates it)."""
+    shown = subprocess.run(
+        ["git", "show", f"{ref}:{LOOP_YML.as_posix()}"], capture_output=True, text=True, check=False
+    )
+    if shown.returncode:
+        return {}
+    try:
+        data = yaml.load(shown.stdout, Loader=yaml12())
+    except yaml.YAMLError:
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def active_setup_script(base_ref: str) -> str:
-    """The setup script the environment runs: loop.md's `Cloud setup script:` line, else the first of SETUP_SCRIPTS
-    that `base_ref` has (the first when it has none), the choice cloud_verifier.py env-sync makes too."""
-    found = CLOUD_SETUP.search(loop_md())
-    if found:
-        return found[1].strip("`")
-    for path in SETUP_SCRIPTS:
-        if (
-            subprocess.run(
-                ["git", "cat-file", "-e", f"{base_ref}:{path}"], capture_output=True, check=False
-            ).returncode
-            == 0
-        ):
-            return path
-    return SETUP_SCRIPTS[0]
+    """The setup script the environment runs: `base_ref`'s .agents/loop.yml `cloud.setup_script`, else SETUP_SCRIPT,
+    the choice cloud_verifier.py env-sync makes too."""
+    cloud = loop_yml_at(base_ref).get("cloud")
+    named = cloud.get("setup_script") if isinstance(cloud, dict) else None
+    return named.strip() if isinstance(named, str) and named.strip() else SETUP_SCRIPT
 
 
 def setup_env_check(pull: dict[str, Any]) -> None:
@@ -8241,7 +7966,7 @@ def land_wait() -> int:
 
 def timeouts(loop: str | None) -> dict[str, int]:
     """The policy's `timeouts` in seconds, each key's default (TIMEOUTS, today's values) where it sets none: `test`,
-    one test's limit, which a project maps onto its runner's own per-test option in its `Affected tests:` command, and
+    one test's limit, which a project maps onto its runner's own per-test option in its `checks.affected` command, and
     `run`, one selection run's, the queue's check included. `file_budget` and `test_budget`, the time one test file and
     one test may take in the nightly's durations (`durations --check`), are there only when the policy sets them."""
     given = {**TIMEOUTS, **settings(loop).get("timeouts", {})}
@@ -8310,20 +8035,16 @@ def tree_policy(root: Path) -> str | None:
     """The working tree's own policy, chosen as project() chooses the base's: what this checkout's own config files
     (`.mergify.yml`, a rendered workflow) must agree with, so a PR that changes `timeouts` and the file together is in
     step."""
-    found = [read(root / path) if (root / path).exists() else None for path in (LOOP, POLICY)]
-    return chosen(*found)
+    return chosen(read(root / POLICY) if (root / POLICY).exists() else None)
 
 
 def tree_removals(root: Path) -> list[str]:
-    """Every removed key, section and value the working tree's policy sets (removals), from the file chosen() would
-    read (gatekeeper.md, else loop.md), whatever else is off its schema there; none where it has no block to read."""
-    loop, policy = (
-        read(root / path) if (root / path).exists() else None for path in (LOOP, POLICY)
-    )
+    """Every removed key, section and value the working tree's .gatekeeper.yml sets (removals), whatever else is off
+    its schema there; none where it has none or it is no YAML."""
     try:
-        return removals(Policy(policy) if policy is not None else loop)
+        return removals(Policy(read(root / POLICY)) if (root / POLICY).exists() else None)
     except Refused:
-        return []  # no block, or no YAML: the loop steps read the base's, whose refusal setup lists
+        return []  # no YAML: the loop steps read the base's, whose refusal setup lists
 
 
 WORKFLOWS = Path(".github/workflows")
@@ -8358,14 +8079,13 @@ def push_paths(text: str) -> list[str]:
 
 def limit_drift(root: Path, loop: str | None) -> list[str]:
     """One line for each limit out of step with `timeouts.run` (#2445), beside `.mergify.yml` (mergify_drift): a marked
-    workflow job's `timeout-minutes`, the variable loop.md's `Wall-clock variable:` names (in seconds), a `land.wait`
+    workflow job's `timeout-minutes`, the variable `checks.wall_clock_variable` names (in seconds), a `land.wait`
     set by hand, and the nightly workflow's push paths against `select.build_inputs`. Each names the file and the
     value the budget gives."""
     out: list[str] = []
     budget, minutes = timeouts(loop)["run"], job_minutes(loop)
     flows = sorted((root / WORKFLOWS).glob("*.y*ml")) if (root / WORKFLOWS).is_dir() else []
-    loop_file = root / LOOP
-    named = loop_setting(read(loop_file), "wall_clock_variable") if loop_file.exists() else None
+    named = settings(loop).get("wall_clock_variable")
     select = settings(loop).get("select", {})
     setting = re.compile(rf"\b{named}\b[\"']?[ \t]*[:=][ \t]*[\"']?(\d+)") if named else None
     files = [(f"{WORKFLOWS}/{flow.name}", read(flow)) for flow in flows]
@@ -8931,7 +8651,7 @@ def sweep_records() -> None:
 
 def landing_run(pr: int | Sequence[int] | None, only: bool = False) -> tuple[int, bool]:
     """Land every landable PR into the base (the first named PR's, else the default branch) through its merge queue,
-    the GitHub merge queue where its rules require one, else the local merge queue, where loop.md lets land run (placed)
+    the GitHub merge queue where its rules require one, else the local merge queue, where .gatekeeper.yml lets land run (placed)
     (`only`: the named PRs alone); the exit, and whether a wait would end it (lock, CI on a head, a queue entry), so
     land --wait runs it again. Every decision is the policy of the base the PRs
     merge onto (policy_from): the named PRs' base is read first (land_base, which changes no open PR, and gives one the GitHub merge queue merged its
@@ -9149,7 +8869,7 @@ RUNNING = tuple(dict.fromkeys((__file__, str(Path(__file__).with_name("gatekeepe
 
 
 def base_drift(base: str, rules: bool = True) -> list[str]:
-    """The running gatekeeper.py and github_adapter.py and the three policy files (tracker, loop.md, gatekeeper.md) whose text here differs from
+    """The running gatekeeper.py and github_adapter.py and the policy file (.gatekeeper.yml) whose text here differs from
     `origin/<base>`'s, as repo paths, since a PR's own edit of the code or rules that judge it must not judge it. Reads
     the ref as fetched (a land has just fetched it); a script inside the checkout that the base lacks (a PR adds or moves it) differs; only one
     installed outside the checkout, or a ref that is missing, has nothing to compare and counts as equal. A policy file
@@ -9173,9 +8893,9 @@ def base_drift(base: str, rules: bool = True) -> list[str]:
         except ValueError:
             pass
     differ = []
-    for path in [*paths, *((TRACKER, LOOP, POLICY) if rules else ())]:
+    for path in [*paths, *((POLICY,) if rules else ())]:
         theirs = shown_at(root, ref, path)
-        if path in (TRACKER, LOOP, POLICY):
+        if path == POLICY:
             ours = policy_bytes(root, path)
         else:
             try:
@@ -9668,7 +9388,7 @@ def late_gaps(pull: dict[str, Any], loop: str | None) -> list[str]:
     if (proof := head_proof(loop)) and not proved(pull["headRefOid"], proof["status"]):
         names = f", with the tier set in {', '.join(proof['env'])}" if proof["env"] else ""
         gone = (
-            f"{where}: its head {pull['headRefOid']} has no green `{proof['status']}` status for its tree (loop.md"
+            f"{where}: its head {pull['headRefOid']} has no green `{proof['status']}` status for its tree (.gatekeeper.yml"
             f" `head_proof`): run `approvals.py local-ci --record --head-proof` on a clean checkout of it{names}"
         )
         return [gone]
@@ -9798,7 +9518,7 @@ def landable(
 ) -> Verdict:
     """A check, which writes nothing to GitHub: whether the PR is a candidate for the batch (every merge proof, gated,
     no local-ci pass asked, since the verifier's record is the proof and no gate runs at land; no owner wait; the base's required
-    checks green on its head; a signed squash possible where loop.md asks for one), or a draft that holds all that and is
+    checks green on its head; a signed squash possible where .gatekeeper.yml asks for one), or a draft that holds all that and is
     ready to mark, or why not, said once on stdout. The PR is judged as `flag` leaves it (a `risk:high` the gate added
     that `unflag` would take off no longer holds it); `land` writes the label and the ready mark itself. The `named` PR
     with a required check missing, red or pending, or a draft, that GitHub reports conflicting prints its CI lines and
@@ -10085,7 +9805,7 @@ def local_queue(
         # no working tree here: the batch is computed in objects
         if settings(loop).get("pre_land"):
             raise Refused(
-                f"loop.md's `pre_land` runs in a checkout of {base}'s tip, and this clone has no working tree:"
+                f".gatekeeper.yml's `pre_land` runs in a checkout of {base}'s tip, and this clone has no working tree:"
                 " land where the files are checked out"
             )
         tip = git("rev-parse", f"refs/remotes/{forge()}/{base}").strip()
@@ -10111,10 +9831,10 @@ def local_queue(
 
 
 def tests_record_words(point: str, head: str | None = None) -> list[str] | None:
-    """The words `gate-record <head> -- <words>` takes for the record of a run of a PR's tests: loop.md's `Affected
+    """The words `gate-record <head> -- <words>` takes for the record of a run of a PR's tests: .gatekeeper.yml's `Affected
     tests:` command narrowed against `point` (narrowed_gate under narrowed_to: the PR's merge base with its base
     branch, the base `affected-tests --record` selects against and keys its record by), its last word `(narrowed)`;
-    None where no narrowed run exists (no `Affected tests:` line, `Gate: full`, `gate_steps`). The one builder of that
+    None where no narrowed run exists (no `checks.affected`, or `checks.steps`). The one builder of that
     key for `land` (head_recorded) and the merge queue's floor (the project's batch selector), so neither drifts from
     the writer. `head` is the PR's head, so the cut (selected) classifies the PR's change, not the checkout's."""
     with narrowed_to(point, head):
@@ -10127,7 +9847,7 @@ def head_recorded(pull: dict[str, Any]) -> bool:
     test, so a merge with neither a queue run nor a record of each PR is refused (engineering-loop SKILL.md, R6),
     naming the missing record and the command that makes it; a named PR left out exits 1 (outcome). The record is the
     one `affected-tests --record` writes (tests_record_words), so a record of the gate alone, which may run no test,
-    lands nothing. A project with no narrowed run (no `Affected tests:` line, `Gate: full`, `gate_steps`) has no such
+    lands nothing. A project with no narrowed run (no `checks.affected`, or `checks.steps`) has no such
     record, and its gate is the run that tests the PR, so there the gate's record (`local-ci --record`) is read, as
     before. A break-glass PR never gets here: landable holds it for the owner's own merge."""
     head = pull["headRefOid"]
@@ -10136,7 +9856,7 @@ def head_recorded(pull: dict[str, Any]) -> bool:
     if narrowing() is not None:
         if (point := merge_base_of(pull["baseRefName"], head)) is None:
             print(
-                f"{where}: no merge base with {forge()}/{pull['baseRefName']}, so no `Affected tests:` record is found"
+                f"{where}: no merge base with {forge()}/{pull['baseRefName']}, so no `checks.affected` record is found"
             )
             return False
         if (narrowed := tests_record_words(point, head)) is not None:
@@ -10174,7 +9894,7 @@ def batch_wait(
     loop: str | None,
     required: set[str],
 ) -> str:
-    """Under the lock, before the batch tree: wait up to `seconds` (loop.md's `batch_wait_seconds`) while another PR is
+    """Under the lock, before the batch tree: wait up to `seconds` (.gatekeeper.yml's `batch_wait_seconds`) while another PR is
     held by nothing but its required checks still running (landable's (WAITING, True), no owner wait behind it, and no
     check that never comes: check_never_comes), so
     it lands in this batch instead of waiting for the next land. Each one that turns landable joins `candidates`
@@ -10378,7 +10098,7 @@ def merged_trees(
 
 
 class PreLand(NamedTuple):
-    """One run of loop.md's `pre_land` on a PR: the command as written, the base's tip it ran at, its exit and its
+    """One run of .gatekeeper.yml's `pre_land` on a PR: the command as written, the base's tip it ran at, its exit and its
     output (stdout and stderr together)."""
 
     command: str
@@ -10392,8 +10112,8 @@ class PreLand(NamedTuple):
 
 
 def pre_land_run(pull: dict[str, Any], work: Path, loop: str | None) -> PreLand | None:
-    """Run loop.md's `pre_land` on the PR in `work`, a checkout of the base's tip, with LAND_HEAD (the PR's head) and
-    LAND_BASE (that tip) set, so the base's tree holds the check that judges a PR, never the PR's own. None when loop.md
+    """Run .gatekeeper.yml's `pre_land` on the PR in `work`, a checkout of the base's tip, with LAND_HEAD (the PR's head) and
+    LAND_BASE (that tip) set, so the base's tree holds the check that judges a PR, never the PR's own. None when .gatekeeper.yml
     sets none, or the head isn't on origin (the check couldn't read it: the caller says so). The one run `land`
     (pre_landed) and `check merge` (pre_land_holds) share, so they can't disagree on what it passes."""
     if not (written := settings(loop).get("pre_land")):
@@ -10414,12 +10134,12 @@ def pre_land_run(pull: dict[str, Any], work: Path, loop: str | None) -> PreLand 
             errors="replace",
         )
     except OSError as exc:
-        raise Refused(f"loop.md's `pre_land` {command!r} can't run: {exc}") from None
+        raise Refused(f".gatekeeper.yml's `pre_land` {command!r} can't run: {exc}") from None
     return PreLand(command, tip, code, output or "")
 
 
 def host_takes_pre_land(loop: str | None) -> None:
-    """Refuse, before `land` starts any step, a loop.md `pre_land` this host's policy file forbids (host_forbids, the
+    """Refuse, before `land` starts any step, a .gatekeeper.yml `pre_land` this host's policy file forbids (host_forbids, the
     check run_heavy makes at each step): the same rule, said up front as a land run in the wrong place, never as a step's
     refusal midway or a machine fault (`machine_exit`)."""
     if not (written := settings(loop).get("pre_land")):
@@ -10427,7 +10147,7 @@ def host_takes_pre_land(loop: str | None) -> None:
     command, words, _ = command_line(written, "pre_land")
     if rule := host_forbids(words):
         raise Refused(
-            f"land runs loop.md's `pre_land` {command!r}, which is on this host's {HOST_COMMANDS} ({rule!r}), so this"
+            f"land runs .gatekeeper.yml's `pre_land` {command!r}, which is on this host's {HOST_COMMANDS} ({rule!r}), so this"
             " host can't land: run land from a cloud session or a host that can take it"
         )
 
@@ -10435,7 +10155,7 @@ def host_takes_pre_land(loop: str | None) -> None:
 def pre_landed(
     pull: dict[str, Any], base: str, work: Path, loop: str | None, failed: set[int]
 ) -> bool:
-    """Whether loop.md's `pre_land` passes the PR (pre_land_run), True without one. Non-zero leaves the PR out of this
+    """Whether .gatekeeper.yml's `pre_land` passes the PR (pre_land_run), True without one. Non-zero leaves the PR out of this
     batch with its output's end printed on every land and said once per head on the PR; it isn't red, so it stays
     ready."""
     ran = pre_land_run(pull, work, loop)
@@ -10473,7 +10193,7 @@ def pre_landed(
 
 
 def pre_land_holds(pull: dict[str, Any], loop: str | None, rest_holds: bool) -> list[str]:
-    """`check merge`'s lines for loop.md's `pre_land`, so it never calls clear a PR `land` would leave out: none
+    """`check merge`'s lines for .gatekeeper.yml's `pre_land`, so it never calls clear a PR `land` would leave out: none
     without one. While something else holds the merge (`rest_holds`), one line that it has not run yet, since land runs
     it only on a candidate; else it runs as land runs it (pre_land_run), in a temporary worktree of the base's tip, and
     a refusal is one line with its output's end. From a clone with no working tree, where land refuses a `pre_land`,
@@ -10567,7 +10287,7 @@ def github_queue(
     reads again."""
     if signed(loop):
         raise Refused(
-            f"{base}'s rules require GitHub's merge queue, which merges with GitHub's signature, but loop.md's"
+            f"{base}'s rules require GitHub's merge queue, which merges with GitHub's signature, but .gatekeeper.yml's"
             " `land.signed_squash_to` asks for this checkout's: unset it, or drop the queue from the ruleset"
         )
     git("fetch", "-q", forge(), f"+refs/heads/{base}:refs/remotes/{forge()}/{base}")
@@ -10884,14 +10604,10 @@ SOLO = "loop:solo"
 
 def whole_suite(pull: dict[str, Any]) -> str | None:
     """Why the project's own selection makes this PR's test run the whole suite, None when it is an affected-tests
-    run: loop.md's opt-out `Gate: full`, a loop.md with no `Affected tests:` selector, or a changed build input under
-    gatekeeper.md's `select.build_inputs_in_queue: full`. Only the project's settings decide, never a path or name
-    the pack knows."""
-    text = loop_md()
-    if loop_setting(text, "gate"):
-        return "loop.md's `Gate: full`"
-    if narrowing(text) is None:
-        return "loop.md names no `Affected tests:` selector"
+    run: a .gatekeeper.yml with no `checks.affected` selector, or a changed build input under its
+    `select.build_inputs_in_queue: full`. Only the project's settings decide, never a path or name the pack knows."""
+    if narrowing() is None:
+        return f"{POLICY} names no `checks.affected` selector"
     select = None
     with contextlib.suppress(Refused):
         select = settings(project()[1]).get("select")
@@ -11592,7 +11308,7 @@ UNREACHABLE_RETRIES = 3
 
 
 def unreachable(pull: dict[str, Any]) -> bool:
-    """Whether no path the PR changes can reach a test, by gatekeeper.md's `select` (selected, the cut `affected-tests`
+    """Whether no path the PR changes can reach a test, by .gatekeeper.yml's `select` (selected, the cut `affected-tests`
     uses): no build input and no `select.checks` command among its files, so a red test on it is the machine's or a
     flaky test's, not the diff's (#2146). False without `select.build_inputs`, or when the change can't be listed."""
     head = pull["headRefOid"]
@@ -11882,7 +11598,7 @@ def merges(
     waited: str = "",
     held: Sequence[str] | None = None,
 ) -> None:
-    """Merge each PR through GitHub in the batch's order, pinned to its head (or, with loop.md's `land` section, as a
+    """Merge each PR through GitHub in the batch's order, pinned to its head (or, with .gatekeeper.yml's `land` section, as a
     signed squash of the tree it lands on the commit before it), stopping at the first one GitHub refuses or leaves
     open, or before the next once the heartbeat lost the lock (`held` emptied; None: no lock). No gate runs on the
     base's new tip. Each landed PR gets a `Landed` comment. Right before its merge call a PR's head gets the `land`
@@ -12616,7 +12332,7 @@ DESCRIBED = 140
 
 
 def gate(passed: list[str] | tuple[str, ...] = ()) -> tuple[str, list[str], dict[str, str]]:
-    """loop.md's `gate` under `loop` (default LOCAL_CI): the command as written, its words, and the variables it sets
+    """.gatekeeper.yml's `gate` under `loop` (default LOCAL_CI): the command as written, its words, and the variables it sets
     in front of them (`GATE_UI_TESTS=0 mise run check:all`). The command alone is the gate: it runs with every name
     `local_ci_env` lists cleared but those it sets, so no host's ambient env changes what it ran. With `passed`, a
     head proof's names (head_proof), each one this process's environment sets is set to that value, over the
@@ -12677,7 +12393,7 @@ def gate_plan(
         ]
     if loop.get("gate"):
         raise Refused(
-            f"{source(project()[1])} sets both `gate` and `gate_steps`: keep `gate_steps`, the gate's steps, and"
+            f"{source(project()[1])} sets both `checks.gate` and `checks.steps`: keep `checks.steps`, the gate's steps, and"
             " drop `gate`"
         )
     plan = []
@@ -12704,7 +12420,7 @@ def gate_plan(
             )  # a shell operator is refused here
     if all(step["on_demand"] for step in plan):
         raise Refused(
-            f"{source(project()[1])}: every `gate_steps` step sets `on_demand: true`, so the gate would have no step"
+            f"{source(project()[1])}: every `checks.steps` step sets `on_demand: true`, so the gate would have no step"
             " and pass every head with no run: list the merge check as a step without `on_demand`"
         )
     if asked := ASKED.get():
@@ -12771,7 +12487,7 @@ def runs_only(left: list[str]) -> str:
 def command_line(
     written: str, key: str, passed: list[str] | tuple[str, ...] = ()
 ) -> tuple[str, list[str], dict[str, str]]:
-    """loop.md's command `key` (`gate`, `pre_land`) as written: its words, and the variables it sets in front of them,
+    """.gatekeeper.yml's command `key` (`gate`, `pre_land`) as written: its words, and the variables it sets in front of them,
     each of `passed` this process's environment sets taking that value (gate). It runs with no shell, so a shell
     operator (`&&`, `;`, `|`) is refused: the words after it would be arguments, never a command."""
     lexer = shlex.shlex(written, posix=True, punctuation_chars=True)
@@ -12791,7 +12507,7 @@ def command_line(
         or re.fullmatch(r"\w*=.*", words[assigned], re.DOTALL)
     ):
         raise Refused(
-            f"loop.md's `{key}` is {written!r}: variables to set, then one command to run, with no shell operator"
+            f".gatekeeper.yml's `{SAID_AS.get(key, key)}` is {written!r}: variables to set, then one command to run, with no shell operator"
             " (put a chain of checks in one task)"
         )
     sets = dict(word.split("=", 1) for word in words[:assigned])
@@ -12906,17 +12622,19 @@ def pr_base_of_head() -> str | None:
 
 
 def gate_base_variable(text: str | None = None) -> str:
-    """The variable loop.md's line `Gate base:` names (of `text`, else the policy's loop.md), else `GATE_BASE`; refused
+    """The variable `checks.gate_base` names (of the policy `text`, else the project's), else `GATE_BASE`; refused
     when it is no variable name."""
-    text = (policy_file(toplevel(), LOOP, POLICY_BASE.get()) or "") if text is None else text
-    variable = loop_setting(text, "gate_base") or "GATE_BASE"
+    text = checks_policy() if text is None else text
+    variable = check_setting(text, "gate_base") or "GATE_BASE"
     if not VARIABLE.fullmatch(variable):
-        raise Refused(f"loop.md's `Gate base:` names {variable!r}, which is no variable name")
+        raise Refused(
+            f"{POLICY}'s `checks.gate_base` names {variable!r}, which is no variable name"
+        )
     return variable
 
 
-# loop.md's narrowed mode (engineering-loop's references/adopting.md, Adopting the loop): its `Affected tests:` command is the whole narrowed check, and
-# the line `Gate: full` opts the project out, so every gate runs the full check as it does without the selector
+# the narrowed mode (engineering-loop's references/adopting.md, Adopting the loop): `checks.affected` is the whole
+# narrowed check; without it every gate runs the full check
 # the end of a narrowed gate's command (narrowed_gate): `(` is a shell operator command_line refuses, and the command it
 # returns is shlex-quoted, so no full gate's command, record or key can ever equal a narrowed one
 NARROWED = " (narrowed)"
@@ -12941,23 +12659,14 @@ ASKED: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar("ASKED",
 KEPT = "rerun record kept, not pushed: "
 
 
-def loop_md() -> str:
-    """loop.md's text as project() reads it: its policy when that is loop.md's (no gatekeeper.md), else the file
-    (policy_file); empty without one. A policy project() refuses is no reason to refuse a line outside it."""
-    with contextlib.suppress(Refused):
-        loop = project()[1]
-        if loop is not None and not isinstance(loop, Policy):
-            return loop
-    return policy_file(toplevel(), LOOP, POLICY_BASE.get()) or ""
+def checks_policy() -> str:
+    """The policy whose `checks:` the gate's commands come from, as project() reads it; empty without one."""
+    return project()[1] or ""
 
 
 def narrowing(text: str | None = None) -> str | None:
-    """loop.md's `Affected tests:` command (of `text`, else loop_md), or None: no line, or the opt-out `Gate: full`."""
-    text = loop_md() if text is None else text
-    found = loop_setting(text, "affected_tests")
-    if found is None or loop_setting(text, "gate"):
-        return None
-    return found
+    """`checks.affected`, the narrowed command (of the policy `text`, else checks_policy), or None without one."""
+    return check_setting(checks_policy() if text is None else text, "affected_tests")
 
 
 @contextlib.contextmanager
@@ -12976,10 +12685,10 @@ def narrowed_gate(
     passed: list[str] | tuple[str, ...] = (),
 ) -> tuple[str, list[str], dict[str, str]] | None:
     """Under narrowed_to a base, in narrowed mode (narrowing) and with no `gate_steps` (whose steps narrow by their
-    `paths`): the `Affected tests:` command (with `passed`, as gate() reads them), with the `Gate base:` variable
+    `paths`): the `checks.affected` command (with `passed`, as gate() reads them), with the `checks.gate_base` variable
     (gate_base_variable) set to the base, as gate() returns a gate; else None. Its command is that variable's
     assignment first, then the rest, then NARROWED, so a record of it is keyed by the command and the base and never
-    stands for a full pass. A change gatekeeper.md's `select` finds no build input in (selected) runs `affected-tests
+    stands for a full pass. A change .gatekeeper.yml's `select` finds no build input in (selected) runs `affected-tests
     --base <base>` instead, which runs only the checks it touches, and its command names those checks (`select.checks:
     <command>...`, or `none`), so a docs or pack-bump head's record is keyed by what ran."""
     base = NARROW_BASE.get()
@@ -13009,7 +12718,7 @@ def narrowed_gate(
         ]
         # the env is the command's own assignment, as gate_record reads it back from the key (command_line)
         return f"{variable}={base} {said}{NARROWED}", words, {variable: base}
-    _, words, sets = command_line(written, "Affected tests", passed)
+    _, words, sets = command_line(written, "checks.affected", passed)
     sets = {variable: base, **{name: value for name, value in sets.items() if name != variable}}
     command = shlex.join([*(f"{name}={value}" for name, value in sets.items()), *words])
     return command + NARROWED, words, sets
@@ -13050,11 +12759,11 @@ def selection_base(given: str | None) -> str | None:
 # vendored skills, the pack's own pin. fnmatch's `*` crosses `/`, so `docs/*` is the whole tree under docs.
 NON_PRODUCT = ("docs/*", "*.md", ".agents/*", ".claude/*", "apm.yml", "apm.lock.yaml")
 # the policy the selection reads: a change to it is a build input, since the base's rule can't judge its own edit
-SELECTION_FILES = (str(POLICY), str(LOOP))
+SELECTION_FILES = (str(POLICY),)
 
 
 def classify(files: list[str], select: dict[str, Any]) -> tuple[list[str], list[str]]:
-    """The narrowed gate's first cut, by gatekeeper.md's `select`: the changed `files` that are build inputs, and the
+    """The narrowed gate's first cut, by .gatekeeper.yml's `select`: the changed `files` that are build inputs, and the
     `checks` commands the rest touch. A file is a build input when it matches `build_inputs`, is the selection's own
     policy (SELECTION_FILES), or matches none of NON_PRODUCT, the project's `non_product` globs (#2511) and a check's
     `paths`: a path whose effect on the build is unclear tests. A path in `non_product` is no build input, so a docs and
@@ -13084,7 +12793,7 @@ def classify(files: list[str], select: dict[str, Any]) -> tuple[list[str], list[
 
 def whole_suite_inputs(inputs: list[str], select: dict[str, Any]) -> list[str]:
     """The build inputs among `inputs` the project declares as selecting the whole test root (`select.whole_suite`),
-    not the ones its `Affected tests:` command narrows (a source dir) or the pack can't judge (classify)."""
+    not the ones its `checks.affected` command narrows (a source dir) or the pack can't judge (classify)."""
     declared = select.get("whole_suite", [])
     return [path for path in inputs if any(fnmatch.fnmatch(path, glob) for glob in declared)]
 
@@ -13118,9 +12827,9 @@ def changed_since(base: str, head: str | None = None) -> list[str] | None:
 
 
 def selected(base: str, head: str | None = None) -> tuple[list[str], list[str]] | None:
-    """classify() of the change from `base` to `head` (else the checkout, changed_since) by gatekeeper.md's `select`:
+    """classify() of the change from `base` to `head` (else the checkout, changed_since) by .gatekeeper.yml's `select`:
     (its build inputs, the checks the rest touch); None without `select.build_inputs`, under a policy that can't be
-    read, or when git can't list the change, since the `Affected tests:` command then tests everything it would have."""
+    read, or when git can't list the change, since the `checks.affected` command then tests everything it would have."""
     select = None
     with contextlib.suppress(Refused):
         select = settings(project()[1]).get("select")
@@ -13132,7 +12841,7 @@ def selected(base: str, head: str | None = None) -> tuple[list[str], list[str]] 
 
 def non_product_run(base: str, root: Path, env: dict[str, str]) -> int | None:
     """affected-tests' cut by `select` (selected): None when the change since `base` holds a build input, or the cut
-    can't tell, so the caller's run goes ahead (the `Affected tests:` command, else the full check); else the exit of the `checks` the change touches, each run in
+    can't tell, so the caller's run goes ahead (the `checks.affected` command, else the full check); else the exit of the `checks` the change touches, each run in
     turn under the gate slot, the first that fails ending the run, 0 when none applies."""
     if (cut := selected(base)) is None:
         return None
@@ -13179,7 +12888,7 @@ def non_product_run(base: str, root: Path, env: dict[str, str]) -> int | None:
             print(
                 f"affected-tests: timed out after `timeouts.run` ({said_span(budget)}) running"
                 f" `{shlex.join(words)}`: a timeout, not a check failure; raise `timeouts.run` in"
-                " gatekeeper.md or fix the check",
+                " .gatekeeper.yml or fix the check",
                 file=sys.stderr,
             )
             return TIMED_OUT
@@ -13194,11 +12903,11 @@ def non_product_run(base: str, root: Path, env: dict[str, str]) -> int | None:
 
 
 def affected_tests(given: str | None = None, record: bool = False, text: str | None = None) -> int:
-    """`affected-tests [--base <rev>]`: the worker's test run on a head, from loop.md's line `Affected tests:
-    <command>` (the command selects and runs the tests a change affects against the base it reads from the variable
-    the line `Gate base:` names, else `GATE_BASE`). The base is `<rev>`, else the merge base (selection_base). Where it
+    """`affected-tests [--base <rev>]`: the worker's test run on a head, from .gatekeeper.yml's `checks.affected`
+    command (it selects and runs the tests a change affects against the base it reads from the variable
+    `checks.gate_base` names, else `GATE_BASE`). The base is `<rev>`, else the merge base (selection_base). Where it
     can't tell exactly, it runs the narrowest set it can still name (#2217): a `<rev>` git can't resolve (all zeros, a
-    new branch) selects against the merge base instead, and a loop.md without the line runs gatekeeper.md's `select`
+    new branch) selects against the merge base instead, and a .gatekeeper.yml without the line runs .gatekeeper.yml's `select`
     cut (non_product_run, whose checks stop at `timeouts.run` together, #2346), then, for a change that cut can't settle, the project's full check, `mise run check`. Zero
     runs only for a change `select` finds only non-product paths in, saying `0 selected: non-product`. The opt-out
     `Gate: full` (narrowing), the project's own choice, runs `mise run check` too, with the variable unset. Either
@@ -13213,70 +12922,65 @@ def affected_tests(given: str | None = None, record: bool = False, text: str | N
     --record` runs one (run_local_ci: a clean checkout, a pass recorded by tree and command, pushed as its
     `loop-gate/<tree>-<key>` branch, publish), so its record is the one record kind, read by `gate-record <head> --
     <command>` and by the merge queue's floor (engineering-loop SKILL.md, R6), and a pass already recorded on the tree
-    is reused, not run again (R1). A run with no `Affected tests:` line, one that fails, the opt-out's full check and a
+    is reused, not run again (R1). A run with no `checks.affected`, one that fails, the opt-out's full check and a
     gate with `gate_steps` (whose steps narrow by their `paths`, so the narrowed gate never runs) record nothing: the
     last says so. Off by default, as `local-ci` records only with `--record`: a record is a pushed branch, and only
     the worker's final head needs one, not each head the push hook runs.
 
-    `text`, when given, is the loop.md the command and its `Gate base:` come from instead of the policy's: a rerun's
+    `text`, when given, is the .gatekeeper.yml the command and its `checks.gate_base` come from instead of the policy's: a rerun's
     (rerun_tests), the red head's own."""
     if record:
         refuse_changes()  # whichever path records: narrowed, a fallback's full check or a stepped gate (#3006)
     root = toplevel()
-    text = loop_md() if text is None else text
+    text = checks_policy() if text is None else text
     written = narrowing(text)
     variable = gate_base_variable(text)
     env = {name: value for name, value in os.environ.items() if name != variable}
     words, sets = [*LOCAL_CI[:-1], "check"], {}
-    if not loop_setting(text, "gate"):
-        if (base := selection_base(given)) is None:
+    if (base := selection_base(given)) is None:
+        print(
+            f"affected-tests: the base {given} is no commit here: it selects against the merge base",
+            file=sys.stderr,
+        )
+        base = selection_base(None)
+    if record and written is not None:
+        if settings(text).get("gate_steps"):
             print(
-                f"affected-tests: the base {given} is no commit here: it selects against the merge base",
-                file=sys.stderr,
-            )
-            base = selection_base(None)
-        if record and written is not None:
-            if settings(project()[1]).get("gate_steps"):
-                print(
-                    "affected-tests --record: the gate has `gate_steps`, whose steps narrow by their `paths`, so the"
-                    " narrowed gate never runs: nothing recorded, and `local-ci --record` records the steps",
-                    file=sys.stderr,
-                )
-            else:
-                with narrowed_to(base):
-                    return local_ci(None, None, False, None)
-        if (code := non_product_run(base, root, env)) is not None:
-            return code
-        if written is None:
-            print(
-                "affected-tests: loop.md names no `Affected tests:` selector, so it can't narrow the change: the"
-                " project's full check runs",
+                "affected-tests --record: the gate has `checks.steps`, whose steps narrow by their `paths`, so the"
+                " narrowed gate never runs: nothing recorded, and `local-ci --record` records the steps",
                 file=sys.stderr,
             )
         else:
-            _, words, sets = command_line(written, "Affected tests")
-            sets = {
-                name: value for name, value in sets.items() if name != variable
-            }  # the base is the run's, not the line's
-            env[variable] = base
+            with narrowed_to(base):
+                return local_ci(None, None, False, None)
+    if (code := non_product_run(base, root, env)) is not None:
+        return code
+    if written is None:
+        print(
+            f"affected-tests: {POLICY} names no `checks.affected` selector, so it can't narrow the change: the"
+            " project's full check runs",
+            file=sys.stderr,
+        )
+    else:
+        _, words, sets = command_line(written, "checks.affected")
+        sets = {
+            name: value for name, value in sets.items() if name != variable
+        }  # the base is the run's, not the line's
+        env[variable] = base
     print(f"affected-tests: {shlex.join(words)}", file=sys.stderr, flush=True)
     budget = run_budget()
-    # ponytail: the pack sees the selection only where it makes it (the whole suite): a project's `Affected tests:`
+    # ponytail: the pack sees the selection only where it makes it (the whole suite): a project's `checks.affected`
     # command picks its tests internally, so no list-only mode yet (#2445's open question) and no estimate for it
     estimate: float | None = None
-    if written is None or loop_setting(text, "gate"):
+    if written is None:
         try:
             shards = shard_count()
         except Refused:
             shards = 1
         estimate, why = read_estimate(root, shards)
-        cause = (
-            "`Gate: full` selects the whole suite"
-            if loop_setting(text, "gate")
-            else "loop.md names no `Affected tests:` selector, so the whole suite"
-        )
+        cause = f"{POLICY} names no `checks.affected` selector, so the whole suite"
     else:
-        why = "the project's `Affected tests:` command picks its tests itself, so the pack has no list to estimate"
+        why = "the project's `checks.affected` command picks its tests itself, so the pack has no list to estimate"
     if estimate is None:
         print(
             f"affected-tests: no estimate available ({why}): `timeouts.run` ({said_span(budget)}) is the only limit",
@@ -13306,9 +13010,11 @@ def affected_tests(given: str | None = None, record: bool = False, text: str | N
     if estimate is not None:  # no estimate, nothing to compare, and no file to dirty a checkout
         note_run(root, estimate, time.monotonic() - started, code)
     if spent is SPENT:
-        whole = "`Gate: full`" if loop_setting(text, "gate") else "no `Affected tests:` line"
         print(
-            over_budget(budget, root, base if written is not None else None, whole), file=sys.stderr
+            over_budget(
+                budget, root, base if written is not None else None, "no `checks.affected`"
+            ),
+            file=sys.stderr,
         )
     return code
 
@@ -13566,9 +13272,11 @@ def run_budget() -> int:
         return fallback
 
 
-def over_budget(budget: int, root: Path, base: str | None, whole: str = "`Gate: full`") -> str:
+def over_budget(
+    budget: int, root: Path, base: str | None, whole: str = "no `checks.affected`"
+) -> str:
     """The one line of a selection run stopped at `timeouts.run`: the budget, the selection's size as far as the verb
-    knows it (the whole suite, its cause named by `whole`: `Gate: full`, or a loop.md with no `Affected tests:` line
+    knows it (the whole suite, its cause named by `whole`: a .gatekeeper.yml with no `checks.affected`
     (#2361); else unknown, since the project's own command selects, with the
     count of files the change touches against `base`, the selector's input), and that it ran unsharded: this verb runs
     the project's one command, so with `select.shards` above 1 the line names the `shards` verb that splits a selection
@@ -13595,16 +13303,16 @@ def over_budget(budget: int, root: Path, base: str | None, whole: str = "`Gate: 
     )
     return (
         f"affected-tests: timed out after `timeouts.run` ({said_span(budget)}) running {size}, {unsharded}: a"
-        f" timeout, not a test failure; raise `timeouts.run` in gatekeeper.md or narrow the run"
+        f" timeout, not a test failure; raise `timeouts.run` in .gatekeeper.yml or narrow the run"
     )
 
 
 def shard_count() -> int:
-    """`select.shards` from gatekeeper.md: how many shards a whole-suite selection splits into; 1 when absent. A value
+    """`select.shards` from .gatekeeper.yml: how many shards a whole-suite selection splits into; 1 when absent. A value
     below 1 is refused, since there is no run with no shard."""
     count = settings(project()[1]).get("select", {}).get("shards", 1)
     if count < 1:  # the schema has refused a value that is no whole number
-        raise Refused(f"gatekeeper.md's select.shards must be at least 1, not {count}")
+        raise Refused(f".gatekeeper.yml's select.shards must be at least 1, not {count}")
     return count
 
 
@@ -13724,7 +13432,7 @@ def record_shard(head: str, shard: int | None, shards: list[list[str]], command:
     """`shards --record <head> --shard <i>`: run shard <i> of `shards` and, when it passes, push R1's record of it
     (see sharded), under the guards `local-ci --record` has (run_local_ci): the checkout must be at `head` and clean
     before the run (checkout_state), and a run that changes it, or moves HEAD (head_moved), records nothing. `command`
-    is read as loop.md's gate is (command_line: variables to set, then one command), and runs in gate_env's
+    is read as .gatekeeper.yml's gate is (command_line: variables to set, then one command), and runs in gate_env's
     environment, with the variables it sets and `GATE_SHARD`, so the record's env is what `--passed` keys it by."""
     if shard is None or not 1 <= shard <= len(shards):
         raise Refused(f"shards --record takes --shard 1 to {len(shards)}")
@@ -13822,7 +13530,7 @@ def queue_pulls(base: str) -> list[QueuePull] | str:
 
 
 def queue_recorded(head: str, point: str) -> tuple[bool, str]:
-    """Whether origin holds the pass record of loop.md's `Affected tests:` command on `head`'s tree, narrowed against
+    """Whether origin holds the pass record of .gatekeeper.yml's `checks.affected` command on `head`'s tree, narrowed against
     `point` (the PR's branch point, the merge base `affected-tests --record` selects against), read as `gate-record
     <head> -- <that command>` reads it (tests_record_words: one key builder for land and the queue); and why. Any
     failure to read it is no record, said, so the PR's own tests run."""
@@ -13831,10 +13539,13 @@ def queue_recorded(head: str, point: str) -> tuple[bool, str]:
         if narrowing() is None:
             return (
                 False,
-                "loop.md has no `Affected tests:` line, so no record of a PR's tests exists",
+                ".gatekeeper.yml has no `checks.affected`, so no record of a PR's tests exists",
             )
         if (words := tests_record_words(point, head)) is None:
-            return False, "the gate has `gate_steps`, which never run the `Affected tests:` command"
+            return (
+                False,
+                "the gate has `checks.steps`, which never run the `checks.affected` command",
+            )
         with contextlib.redirect_stdout(said):
             code = gate_record(head, words)
     except Exception as exc:  # noqa: BLE001
@@ -13843,7 +13554,7 @@ def queue_recorded(head: str, point: str) -> tuple[bool, str]:
 
 
 def queue_unkeyed() -> list[str]:
-    """The commands of the gate's steps gatekeeper.md's `select.unkeyed` lists (gate_plan): their pass is never
+    """The commands of the gate's steps .gatekeeper.yml's `select.unkeyed` lists (gate_plan): their pass is never
     reused, so every batch runs them."""
     return [step["command"] for step in gate_plan() if step["unkeyed"]]
 
@@ -13869,10 +13580,10 @@ def queue_select(
 ) -> int:
     """`queue-select [<base>]`: what a merge queue's batch check runs on the batch checked out at HEAD (R6), one shell
     command per line on stdout, each to pass: the `select.unkeyed` checks, then the floor, `affected-tests --base
-    <point>` for each PR with no record of its `Affected tests:` run (queue_recorded) at that PR's branch point. A PR
+    <point>` for each PR with no record of its `checks.affected` run (queue_recorded) at that PR's branch point. A PR
     with a record runs nothing: its own tests passed on its head. Where the commits don't split into PRs, the batch's
-    `affected-tests --base <base>`. The floor prints with or without an `Affected tests:` line: without one,
-    `affected-tests` runs gatekeeper.md's `select` cut, then the project's full check, the narrowest set it can name
+    `affected-tests --base <base>`. The floor prints with or without an `checks.affected`: without one,
+    `affected-tests` runs .gatekeeper.yml's `select` cut, then the project's full check, the narrowest set it can name
     (#2143 D2, #2362). Refused (exit 1, queue_refusal) when there is nothing to run while a PR has no record; nothing
     to run with a record for every PR passes and says so. Each step's reason goes to stderr, prefixed `queue-select:`.
 
@@ -13998,12 +13709,12 @@ def did_not_run(why: str) -> None:
 
 
 def missing_task(text: str) -> str | None:
-    """The task a `mise run <task>` selection in loop.md's `text` names that mise doesn't define here, else None: mise
+    """The task a `mise run <task>` selection in .gatekeeper.yml's `text` names that mise doesn't define here, else None: mise
     exits 1 for an unknown task, as a red test does, so after a red exit `mise tasks info` tells the two apart."""
     # ponytail: only a `mise run` line is checked; another runner's missing task reads as red again, which R5's
     # "a task the head lacks" covers too. Upgrade: ask that runner for its tasks (#2305).
     written = narrowing(text)
-    words = command_line(written, "Affected tests")[1] if written else [*LOCAL_CI[:-1], "check"]
+    words = command_line(written, "checks.affected")[1] if written else [*LOCAL_CI[:-1], "check"]
     if words[:2] != ["mise", "run"] or len(words) < 3:
         return None
     try:
@@ -14025,15 +13736,15 @@ def tests_in(report: Path) -> int:
 
 
 def rerun(red: str, base: str | None, text: str, red_ran: bool) -> int | None:
-    """The rerun's selection against `base` with the red head's loop.md `text`: its exit, or None when it ran no test
-    (no base, a command that can't start, a `mise run` task that isn't there, or a `Test report:` that shows zero tests
+    """The rerun's selection against `base` with the red head's .gatekeeper.yml `text`: its exit, or None when it ran no test
+    (no base, a command that can't start, a `mise run` task that isn't there, or a `checks.report` that shows zero tests
     where the red run ran some, `red_ran`), having said why (did_not_run). The report is removed before the run, so a
     report an earlier run left is never counted as this one's. Zero tests counts only for a green exit or a report the
     run wrote: a red exit with no report failed before its tests ran (a lint step, a check ahead of the runner), and
     that is red again, as any red rerun is."""
     if base is None:
         return did_not_run("no base to select against")
-    found = loop_setting(text, "test_report")
+    found = check_setting(text, "test_report")
     report = toplevel() / found if found else None
     if report:
         report.unlink(missing_ok=True)
@@ -14045,7 +13756,7 @@ def rerun(red: str, base: str | None, text: str, red_ran: bool) -> int | None:
         return did_not_run(f"the selection command could not start (exit {code})")
     if code and (task := missing_task(text)):
         return did_not_run(
-            f"{red}'s loop.md runs `mise run {task}`, a task mise doesn't define here"
+            f"{red}'s {POLICY} runs `mise run {task}`, a task mise doesn't define here"
         )
     if report and red_ran and (code == 0 or report.exists()) and not tests_in(report):
         return did_not_run("zero tests collected")
@@ -14055,7 +13766,7 @@ def rerun(red: str, base: str | None, text: str, red_ran: bool) -> int | None:
 def rerun_tests(path: str, red: str, given: str | None) -> int:
     """`rerun-tests <failed.json> --red <head> [--base <rev>]`: the one rerun of a red run, from the red run's own
     output (failed_tests_of), its head `red` and its base (`--base`, else the merge base now), recomputing the
-    selection from those inputs: nothing is stored. Under the project's `Affected tests:` line (affected_tests),
+    selection from those inputs: nothing is stored. Under the project's `checks.affected` (affected_tests),
     which gives the same selection in the same order on the same base:
     - the change since the red reselects every failed test (rerun_plan): the selection against `red`, the failed tests
       plus what the change reaches;
@@ -14064,10 +13775,10 @@ def rerun_tests(path: str, red: str, given: str | None) -> int:
       the whole selection exits green (a `Flaky:` issue, the run counted green); a failed test the change did reselect
       is never named one, and a red whole selection is red again, whichever candidates passed: the change caused it. Never the failed tests alone, and never the whole
       suite. One line says which and why; the exit is the run's.
-    The selection is the red run's own, so its command comes from the red head's loop.md, never the base's: a head
+    The selection is the red run's own, so its command comes from the red head's .gatekeeper.yml, never the base's: a head
     behind its base lacks a task the base's line names (ponytail: the R1 record would name the command too, but only a
     pass writes one, so a red head never has one; read it first if a red run ever records). A rerun that ran no test
-    (rerun), its `Test report:` showing zero tests where the red had some included, exits DID_NOT_RUN, never as red
+    (rerun), its `checks.report` showing zero tests where the red had some included, exits DID_NOT_RUN, never as red
     again or as a flake that passed."""
     failed, selected = failed_tests_of(path)
     red_ran = bool(failed or selected)
@@ -14076,9 +13787,9 @@ def rerun_tests(path: str, red: str, given: str | None) -> int:
     except subprocess.CalledProcessError:
         raise Refused(f"rerun-tests: no commit {red} here: fetch the red run's head") from None
     base = selection_base(given)
-    text = (shown_at(toplevel(), red, LOOP) or b"").decode()
-    if narrowing(text) is None and not loop_setting(text, "gate"):
-        did_not_run(f"{red}'s loop.md names no `Affected tests:` selector")
+    text = Policy((shown_at(toplevel(), red, POLICY) or b"").decode())
+    if narrowing(text) is None:
+        did_not_run(f"{red}'s {POLICY} names no `checks.affected` selector")
         return DID_NOT_RUN
     fixed, candidates = rerun_plan(failed, fix_since(red, base))
     # HEAD's own base now, past any rebase: the whole selection is the PR's files, not the ones the base moved
@@ -14123,7 +13834,7 @@ def ran_step(
     """Run one gate step (gate_plan) in its environment (gate_env) under the host gate slot (heavy_slot), in `cwd`
     with its output to `out` when given: its exit, the seconds it ran and the seconds it waited for the slot; `load`,
     when given, gets the host's load at the step's start, once it holds the slot (host_load). A command that isn't
-    there is refused, naming the gate, since loop.md is hand-written. `beat`, when given, is called while the step waits
+    there is refused, naming the gate, since .gatekeeper.yml is hand-written. `beat`, when given, is called while the step waits
     for the slot (heavy_slot) and while it runs, every SLOT_SAY_SECONDS (the gate event, gate_beat)."""
     where = {"cwd": cwd, "stdout": out, "stderr": subprocess.STDOUT} if cwd else {}
     with heavy_slot(step["name"], out, land, **({"beat": beat} if beat else {})) as (slot, waited):
@@ -14137,7 +13848,9 @@ def ran_step(
                 code = run_heavy(step["words"], env=gate_env(step) | {SLOT_HELD: slot}, **where)[0]
         except OSError as exc:
             what = "gate" if step["legacy"] else f"gate step `{step['name']}`"
-            raise Refused(f"loop.md's {what} {step['command']!r} can't run: {exc}") from None
+            raise Refused(
+                f".gatekeeper.yml's {what} {step['command']!r} can't run: {exc}"
+            ) from None
         return code, round(time.monotonic() - began), waited
 
 
@@ -14204,21 +13917,18 @@ def available_memory_mb() -> int | None:
 
 def gate_env(step: dict[str, Any]) -> dict[str, str]:
     """The environment a gate step runs in: this process's, without the names `local_ci_env` lists and without the
-    `Gate base:` variable (gate_base_variable), unless the step's command sets them, or a head proof's `passed` takes
+    `checks.gate_base` variable (gate_base_variable), unless the step's command sets them, or a head proof's `passed` takes
     them from this process's (gate): a caller's base never narrows a plain pass."""
     # the tier's names too (tier): a shell's own `GATE_INCUBATING` would run a reduced gate whose pass is keyed as a full one
     cleared = set(local_ci_env()) | {"GATE_BASE", *INCUBATING_ENV}
     text = ""
-    with contextlib.suppress(Refused, OSError):  # the working tree's loop.md, read with no git call
-        held = toplevel() / LOOP
+    with contextlib.suppress(
+        Refused, OSError
+    ):  # the working tree's .gatekeeper.yml, read with no git call
+        held = toplevel() / POLICY
         text = held.read_text() if held.exists() else ""
-    # a block the loader refuses is not swallowed, which would leave a foreign base set: the gate stops on it
-    named = loop_block(text).get("gate_base")
-    if (
-        named is None
-    ):  # the old line, read as it always was: the name, without the punctuation after it
-        line = re.search(r"^Gate base:[ \t]*`?([A-Za-z_]\w*)\b", text, re.MULTILINE)
-        named = line.group(1) if line else None
+    # a file the loader refuses is not swallowed, which would leave a foreign base set: the gate stops on it
+    named = check_setting(Policy(text), "gate_base") if text else None
     cleared |= {named} if named else set()
     return {name: value for name, value in os.environ.items() if name not in cleared} | step["sets"]
 
@@ -14234,8 +13944,8 @@ def slot_file(name: str) -> str:
     return os.path.join(cache, "engineering-loop", name)
 
 
-# loop.md's line stating what one heavy gate run costs, measured on the project's heaviest gate (engineering-loop's references/long-runs.md, One heavy
-# gate per host slot): `Gate cost: <cores> cores, <GB> GB`, optionally `, reserve <GB> GB`
+# .gatekeeper.yml's line stating what one heavy gate run costs, measured on the project's heaviest gate (engineering-loop's references/long-runs.md, One heavy
+# gate per host slot): `checks.cost: {cores: <cores>, gb: <GB>}`, optionally `reserve_gb: <GB>`
 GIB = 1 << 30
 
 
@@ -14248,7 +13958,7 @@ def slot_rule(
 ) -> tuple[int, str, Fraction | None]:
     """The host's heavy slot count, the limit that set it (`off`, `GATE_SLOTS`, `cores` or `memory`) and the reserve
     it used, from the host's cores and total memory in GB (None when unread), the gate's cost per run (cores, GB; None
-    when loop.md states none), loop.md's reserve (None for the default) and `GATE_SLOTS`. `off` is 0 slots: every run
+    when .gatekeeper.yml states none), .gatekeeper.yml's reserve (None for the default) and `GATE_SLOTS`. `off` is 0 slots: every run
     goes with no lock. A whole number from 1 is the count. Otherwise the smaller of cores ÷ cost cores and (memory −
     reserve) ÷ cost GB, at least 1, a tie being the cores'; with no cost, a third of the cores, at least 1. The reserve
     defaults to a quarter of the memory, at least 4 GB. The template's `gate-slot` follows the same rule, and the
@@ -14282,16 +13992,17 @@ def total_memory() -> Fraction | None:
 
 
 def gate_cost() -> tuple[tuple[Fraction, Fraction] | None, Fraction | None]:
-    """loop.md's `gate_cost` (loop_setting; the old `Gate cost:` line) in the checkout this runs in, as read from its root
-    as the template's `gate-slot` greps it: ((cores, GB), reserve or None), or (None, None) outside a repo or without the line. The root
+    """.gatekeeper.yml's `checks.cost` in the checkout this runs in, as read from its root
+    as the template's `gate-slot` reads it: ((cores, GB), reserve or None), or (None, None) outside a repo or without one. The root
     is the nearest directory up from here holding `.git`, found without running git, since a heavy step's caller may
     run anywhere and this is read on every slot it takes. A line off its form, or a cost of 0, is refused, naming the
     line, since a stated cost ignored would oversubscribe the host."""
     here = Path.cwd()
     top = next((d for d in (here, *here.parents) if (d / ".git").exists()), None)
     with contextlib.suppress(OSError):
-        text = "" if top is None else (top / LOOP).read_text(encoding="utf-8", errors="replace")
-        if (cost := loop_setting(text, "gate_cost")) is not None:
+        held = None if top is None else top / POLICY
+        text = held.read_text(encoding="utf-8", errors="replace") if held and held.exists() else ""
+        if text and (cost := check_setting(Policy(text), "gate_cost")) is not None:
             return (cost["cores"], cost["gb"]), cost["reserve_gb"]
     return None, None
 
@@ -14304,7 +14015,7 @@ def plan_number(value: Fraction | None) -> str:
 def slot_plan() -> tuple[int, str]:
     """The host's heavy slot count (slot_rule on this host) and the line saying it, the same as the template's
     `gate-slot --plan`: `slots <n>: <limit> (<cores> cores, <GB> GB, cost <c> cores <m> GB, reserve <r> GB)`, with
-    `cost none` where loop.md states no cost."""
+    `cost none` where .gatekeeper.yml states no cost."""
     cores = os.cpu_count() or 1
     memory = total_memory()
     cost, reserve = gate_cost()
@@ -15366,7 +15077,7 @@ def run_local_ci(
         )
         if machine:
             raise Refused(
-                f"{command} hit a machine fault (exit {code}, loop.md's `machine_exit`): {nothing}; fix the machine,"
+                f"{command} hit a machine fault (exit {code}, .gatekeeper.yml's `checks.machine_exit`): {nothing}; fix the machine,"
                 f" then run it again{told}"
             )
         if code:
@@ -15743,14 +15454,12 @@ def duration(seconds: int) -> str:
 
 def queue_config(policy: str | None = None) -> str:
     """`queue-config`: the Mergify config a repo under `land.queue: mergify` commits as `.mergify.yml`, the pack's
-    template (mergify.yml) with gatekeeper.md's `land` batching: `batch_size` (1 is one PR per entry) as the queue
+    template (mergify.yml) with .gatekeeper.yml's `land` batching: `batch_size` (1 is one PR per entry) as the queue
     rule's `batch_size`, `batch_wait_seconds` as its `batch_max_wait_time`; a key the policy leaves out keeps the
-    template's value. The policy is the checkout's own (gatekeeper.md, else loop.md's `## Settings`), not the base's,
-    since the file it renders is the checkout's too."""
+    template's value. The policy is the checkout's own .gatekeeper.yml, not the base's, since the file it renders is
+    the checkout's too."""
     if policy is None:
-        root = toplevel()
-        files = [root / path for path in (LOOP, POLICY)]
-        policy = chosen(*(read(path) if path.exists() else None for path in files))
+        policy = tree_policy(toplevel())
     return mergify_rendered(policy)
 
 
@@ -16717,17 +16426,19 @@ def stated(
 
 
 def head_proof(loop: str | None) -> dict[str, Any] | None:
-    """loop.md's `head_proof` (`status`, the commit status `land` requires on each head, and `env`, the names
+    """.gatekeeper.yml's `head_proof` (`status`, the commit status `land` requires on each head, and `env`, the names
     `local-ci --record --head-proof` takes from the caller), or None without it."""
     proof: dict[str, Any] | None = settings(loop).get("head_proof")
     if proof and (
         bad := [name for name in proof["env"] if not re.fullmatch(r"[A-Za-z_]\w*", name)]
     ):
-        raise Refused(f"loop.md's `head_proof.env` names {bad[0]!r}, which is no variable name")
+        raise Refused(
+            f".gatekeeper.yml's `head_proof.env` names {bad[0]!r}, which is no variable name"
+        )
     # a context this script or the approvals workflow posts would let a plain gate pass or a go prove the head
     if proof and proof["status"] in {PUBLISHED, OWNER_GO, *OWN}:
         raise Refused(
-            f"loop.md's `head_proof.status` is {proof['status']!r}, a status the loop already posts for another proof"
+            f".gatekeeper.yml's `head_proof.status` is {proof['status']!r}, a status the loop already posts for another proof"
         )
     return proof
 
@@ -16780,7 +16491,7 @@ def publish(
 ) -> None:
     """Publish a pass this clone holds. Without `proof`: push it to origin as its record branch (push_record), the one
     route by which another clone reuses it (published), then show it as the `gate` status on `head` (shown); each
-    refusal is said, and a refused push leaves the pass in this clone only and ends in Refused (exit 1, #3783), unless KEEP. With `proof`, loop.md's `head_proof`: post
+    refusal is said, and a refused push leaves the pass in this clone only and ends in Refused (exit 1, #3783), unless KEEP. With `proof`, .gatekeeper.yml's `head_proof`: post
     it as the commit status of the proof's `status`, the description naming the values of its `env` (proof_line),
     which `land` reads (proved), unless one already does. Without `show` (a run of named steps, `--step`), the record
     branches are pushed and no `gate` status written."""
@@ -16948,7 +16659,7 @@ CLOUD_RUN_FAILED = (
 
 
 def placed_gate(argv: list[str]) -> int | None:
-    """`local-ci --place`: where the gate goes among loop.md's `Placement: hosts:`, asked of the omnigent-agents
+    """`local-ci --place`: where the gate goes among .gatekeeper.yml's `Placement: hosts:`, asked of the omnigent-agents
     skill's `omnigent_agent.py gate-host` (the chooser `start` uses: `host_capacity`, with the slot state of each
     host), run as a command since skills install separately and neither may import the other. The policy's
     `loop.gate_exclude_hosts` are never chosen. Another host's pick runs this command there (`gate-run`, with no
@@ -17009,7 +16720,7 @@ def local_ci(
     none, and without it refuse then (no_pass). Without a PR: on a
     clean checkout, reuse or run and record a pass on HEAD, for `local-ci <pr>` to reuse; on one with changes, refuse
     at once (Refused, listing the changed files), before the gate plan is read or a host slot taken, since such a run
-    could record nothing (#3006). Either publishes a pass this clone holds (publish). With `proof`, loop.md's
+    could record nothing (#3006). Either publishes a pass this clone holds (publish). With `proof`, .gatekeeper.yml's
     `head_proof` (`--head-proof`, no PR), the gate takes its `env` names from this process (gate), and the pass is
     published as the head proof instead. With `gate_steps`, a step with a pass on the tree is reused and only the
     others run; in a cloud session a `host` step is left for a host, said, and the steps that passed are published,
@@ -17291,7 +17002,7 @@ def pack_behind(script: Path | str) -> str | None:
 
 
 def refuses_stale() -> bool:
-    """Whether the project's `pack_staleness: refuse` (loop.md's `loop` section) makes a stale pack a refusal; a
+    """Whether the project's `pack_staleness: refuse` (.gatekeeper.yml's `loop` section) makes a stale pack a refusal; a
     project without settings, or outside a checkout, only gets the warning."""
     try:
         return settings(project()[1]).get("pack_staleness") == "refuse"
@@ -17476,7 +17187,7 @@ def main(argv: list[str]) -> int:
     selecting = commands.add_parser(
         "affected-tests",
         help="Select, run and optionally record the tests a PR head affects.",
-        description="Run the tests a head affects: loop.md's `Affected tests:` command against --base (else the merge base), the narrowest set when it cannot tell. --record pushes the pass as `record checks --record` does; --local runs a whole-suite selection here.",
+        description="Run the tests a head affects: .gatekeeper.yml's `checks.affected` command against --base (else the merge base), the narrowest set when it cannot tell. --record pushes the pass as `record checks --record` does; --local runs a whole-suite selection here.",
     )
     selecting.add_argument("--base", metavar="REV")
     # --record: a pass is recorded and pushed as narrowed `local-ci --record` records one (the worker's final head)
@@ -17486,16 +17197,8 @@ def main(argv: list[str]) -> int:
     commands.add_parser(
         "queue-config",
         help="Print the Mergify config `.mergify.yml` should hold.",
-        description="Print the Mergify config: the pack's mergify.yml with gatekeeper.md's `land` batch_size and batch_wait_seconds.",
+        description="Print the Mergify config: the pack's mergify.yml with .gatekeeper.yml's `land` batch_size and batch_wait_seconds.",
     )
-    # the `## Loop settings` block written from loop.md's old lines (loop_migrate)
-    migrating = commands.add_parser(
-        "loop-migrate",
-        help="Write loop.md's `## Loop settings` block from its old lines.",
-        description="Print loop.md with its old script-read lines (`Affected tests:`, `Gate cost:`, `Placement:` ...) as a `## Loop settings` yaml block, or rewrite it with --write; refused where a line does not fit the schema or the block is there already.",
-    )
-    migrating.add_argument("path", nargs="?", default=str(LOOP))
-    migrating.add_argument("--write", action="store_true")
     # the batch's base: the queue's target branch tip the batch merges onto
     queueing = commands.add_parser(
         "queue-select",
@@ -17612,6 +17315,11 @@ def main(argv: list[str]) -> int:
 
 def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.ArgumentParser) -> int:
     """The verb `args` names; a refusal raises."""
+    if args.command in BOOTSTRAPPING and not BOOTSTRAP.get():
+        with (
+            bootstrap()
+        ):  # a base with no .gatekeeper.yml yet: the PR that adds it runs its own checks
+            return dispatch(args, argv, parser)
     if stale := next(filter(None, map(pack_behind, RUNNING)), None):
         print(stale, file=sys.stderr)
         if refuses_stale():
@@ -17632,14 +17340,6 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         args.command == "queue-config"
     ):  # the checkout's own policy, so a PR's change to `land` renders with it
         print(queue_config(), end="")
-        return 0
-    if args.command == "loop-migrate":  # a file's text only: no forge, no remote
-        target = Path(args.path)
-        migrated = loop_migrate(target.read_text())
-        if args.write:
-            target.write_text(migrated)
-        else:
-            print(migrated, end="")
         return 0
     if args.command == "prune-records":
         drop_records(args.head)
@@ -17752,7 +17452,9 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
             )
         proof = None
         if args.head_proof and (proof := head_proof(project()[1])) is None:
-            raise Refused("loop.md sets no `head_proof`: --head-proof has no status to publish")
+            raise Refused(
+                f"{POLICY} sets no `loop.head_proof`: --head-proof has no status to publish"
+            )
         if args.head_proof and not args.record:
             raise Refused("--head-proof goes with --record: the head proof is the checkout's")
         if args.rerun and (not args.record or args.head_proof):
@@ -17801,7 +17503,7 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
 
 def asked_steps(args: argparse.Namespace) -> None:
     """Refuse a `local-ci --step` that the gate can't run by name: it goes with `--record` alone (no PR, head proof,
-    rerun or base), and each name must be a step of loop.md's `gate_steps` (#2295)."""
+    rerun or base), and each name must be a step of .gatekeeper.yml's `checks.steps` (#2295)."""
     if not args.record or args.head_proof or args.rerun or args.base:
         raise Refused(
             "local-ci --step goes with --record alone: it runs and records the named gate steps on HEAD"
@@ -17809,8 +17511,8 @@ def asked_steps(args: argparse.Namespace) -> None:
     names = [step["name"] for step in gate_plan(every=True) if not step["legacy"]]
     if unknown := [name for name in args.step if name not in names]:
         raise Refused(
-            f"local-ci --step {unknown[0]}: loop.md's `gate_steps` has no step of that name"
-            + (f" (its steps: {', '.join(names)})" if names else " (it sets no `gate_steps`)")
+            f"local-ci --step {unknown[0]}: .gatekeeper.yml's `checks.steps` has no step of that name"
+            + (f" (its steps: {', '.join(names)})" if names else " (it sets no `checks.steps`)")
         )
 
 

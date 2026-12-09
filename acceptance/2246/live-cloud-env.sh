@@ -2,7 +2,7 @@
 # acceptance: live
 # #2246 live proof, run by hand on a host with an Omnigent server and a claude login holding <base> and
 # <base>-code-mode: one `start claude-cloud --cloud-env <base>-code-mode` from a launch dir of its own, in a project
-# whose loop.md names `env <base>`, runs in the variant; the next plain start from the project's checkout gets <base>.
+# whose loop config names `cloud.env: <base>` (.agents/loop.yml), runs in the variant; the next plain start from the project's checkout gets <base>.
 # Usage: acceptance/2246/live-cloud-env.sh <base> [<log>]   (from a checkout of the project, on a pushed branch)
 set -eu
 base=$1
@@ -13,7 +13,14 @@ branch=$(git rev-parse --abbrev-ref HEAD)
 remote=$(git remote get-url origin)
 mkdir -p "$(dirname "$log")"
 git rev-parse HEAD > "$log"
-grep -q "^Cloud worker:.*env $base" docs/agents/loop.md || { echo "loop.md names no env $base" >> "$log"; exit 2; }
+named=$(uv run -q --with PyYAML==6.0.3 python - "$(dirname "$script")" "$here" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import loop_config
+print(loop_config.cloud_env(loop_config.load_config(sys.argv[2]))[0])
+PY
+)
+[ "$named" = "$base" ] || { echo "the loop config names no cloud.env $base" >> "$log"; exit 2; }
 id=$(python3 - "$script" "$base-code-mode" <<'PY'
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location("oa", sys.argv[1]); m = importlib.util.module_from_spec(spec)

@@ -8,8 +8,8 @@ engineering-loop's lead.md says a lead merges ``origin/main`` into its PR only w
 conflict, since the merge changes the head, voids the verifier's verdict on it and costs another pass,
 and ``land`` merges each head onto main itself. A lead read that and did it anyway, so this is the check
 in code. It reads the tool call's JSON on stdin and refuses (exit 2, the reason on stderr, as Claude
-Code's PreToolUse contract takes it) a ``git push`` run inside a loop repo (one with
-``docs/agents/loop.md``) when either:
+Code's PreToolUse contract takes it) a ``git push`` run inside a gated repo (one with
+``.gatekeeper.yml`` at its root) when either:
 
 - the checked-out HEAD is a merge of two parents, the second reachable from the base
   (``base_ref``: origin's default branch) and the first not, and the first parent merges cleanly
@@ -35,7 +35,14 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from heavy_run_guard import SHELL_DEPTH, loop_repo, repo_root, segments, shell_string, strip_leading
+from heavy_run_guard import (
+    SHELL_DEPTH,
+    gated_repo,
+    repo_root,
+    segments,
+    shell_string,
+    strip_leading,
+)
 
 BYPASS = "LOOP_MERGE_MAIN"
 REFUSAL = (
@@ -375,7 +382,7 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
         elif subcmd == "reset":
             st.pending_base_merge.discard(key)
         elif subcmd == "fetch":
-            if loop_repo(repo_dir) is not None and (base := base_ref(repo_dir)) is not None:
+            if gated_repo(repo_dir) is not None and (base := base_ref(repo_dir)) is not None:
                 st.fetched[key] = _fetch_kind(repo_dir, args, base, branch_head)
         elif subcmd == "merge":
             if "--abort" in args:
@@ -384,7 +391,7 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
             if bypass or (targets := _merge_targets(args)) is None:
                 continue
             if (
-                loop_repo(repo_dir) is not None
+                gated_repo(repo_dir) is not None
                 and (base := base_ref(repo_dir)) is not None
                 and any(
                     _would_cleanly_merge_base(
@@ -402,7 +409,7 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
             if bypass:
                 continue
             if (
-                loop_repo(repo_dir) is not None
+                gated_repo(repo_dir) is not None
                 and (base := base_ref(repo_dir)) is not None
                 and (target := _pull_base_target(args, base))
                 and _would_cleanly_merge_base(
@@ -419,7 +426,7 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
                 continue
             if key in st.pending_base_merge:
                 return CHAINED_REFUSAL
-            if loop_repo(run_in) is not None and clean_base_merge(run_in):
+            if gated_repo(run_in) is not None and clean_base_merge(run_in):
                 return REFUSAL
     return None
 
@@ -484,7 +491,7 @@ def clear_git_env() -> None:
 def git_pre_push(text: str, cwd: Path) -> str:
     """Refusal message for git's ``pre-push`` hook (``--git-pre-push``) when a pushed branch tip is a clean merge of
     the base, by the same check as the PreToolUse mode; "" when allowed."""
-    if os.environ.get(BYPASS, "").strip() or loop_repo(cwd) is None:
+    if os.environ.get(BYPASS, "").strip() or gated_repo(cwd) is None:
         return ""
     for _local_ref, oid, remote_ref in pushed_refs(text, cwd):
         if remote_ref.startswith("refs/heads/") and clean_base_merge(cwd, oid):

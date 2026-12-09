@@ -13,8 +13,8 @@
 Run in the project's checkout. Before any gh call, a read too, it checks every text it was given to post (title,
 body, labels) against the deny list (gatekeeper's denylist.py, HYG-001): a hit exits 1 with nothing posted, whatever the flags,
 since a public repo keeps an issue's first text in its edit history for good. Then it lints the issue as it will
-stand after the write (gatekeeper's issue_lint.py, with docs/agents/issue-tracker.md's labels and
-docs/agents/gatekeeper.md's issue_lint settings, read as lint-issue reads them): an edit or spec reads the issue's
+stand after the write (gatekeeper's issue_lint.py, with .gatekeeper.yml's `tracker:`'s labels and
+.gatekeeper.yml's issue_lint settings, read as lint-issue reads them): an edit or spec reads the issue's
 title, body, labels and comments first and lints the result, and create adds the creation check (LBL-003).
 Each finding is one stderr line. By default they are a nudge: the write still goes through and the exit is 0.
 `--strict` refuses on any lint error, exit 1 and nothing written. `--dry-run` runs both checks and prints the gh

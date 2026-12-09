@@ -207,18 +207,17 @@ def test_land_queue_reads_the_policy_of_the_checkout(tmp_path, monkeypatch):
     import subprocess
 
     subprocess.run(["git", "init", "-q"], check=True)
-    agents = tmp_path / "docs" / "agents"
-    agents.mkdir(parents=True)
+    policy = tmp_path / ".gatekeeper.yml"
     for text, expected in (
         ("land:\n  queue: github\n", "github"),
         ("land:\n  queue: mergify\n", "mergify"),
-        ("loop:\n  gate: x\n", None),
+        ("checks:\n  gate: x\n", None),
     ):
-        (agents / "gatekeeper.md").write_text(f"# Policy\n\n## Policy\n\n```yaml\n{text}```\n")
+        policy.write_text(text)
         queue, note = nightly.land_queue()
         assert queue == expected, note
         assert note.startswith(f"land.queue is {expected or 'unset'}")
-    (agents / "gatekeeper.md").write_text("no block here\n")
+    policy.write_text("land: [no, section\n")
     queue, note = nightly.land_queue()
     assert queue is None and "unreadable" in note and "both queues" in note
 

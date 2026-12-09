@@ -146,6 +146,8 @@ def test_the_three_policy_source_lists_name_the_same_cases():
         assert "GATEKEEPER_POLICY_FROM_WORKING_TREE set" in text
         assert "queue-config" in text and "timeouts" in text
         assert "check setup's Mergify drift check" in text
+        # the one more reader (#4039): the PR that adds the policy file runs its own checks
+        assert "local-ci and affected-tests where origin/<base> has no .gatekeeper.yml yet" in text
     # a warning for a differing copy belongs where the base's copy is read, not to the explicit checkout readers
     assert "where the base's copy is read" in usage
 

@@ -52,7 +52,8 @@ def make_repo(tmp_path: Path, definition: dict | None = DEFINITION, name: str = 
     git("init", "-q", "-b", "main", cwd=root)
     git("remote", "add", "origin", str(bare), cwd=root)
     (root / ".claude").mkdir()
-    (root / ".claude/claude-cloud-setup.sh").write_text(SETUP)
+    (root / ".agents/scripts").mkdir(parents=True)
+    (root / ".agents/scripts/cloud-setup.sh").write_text(SETUP)
     if definition is not None:
         (root / ".claude/claude-cloud-environment.json").write_text(json.dumps(definition))
     git("add", "-A", cwd=root)

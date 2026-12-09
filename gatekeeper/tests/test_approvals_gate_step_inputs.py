@@ -27,7 +27,7 @@ STEP = """import pathlib, sys
 name, runs = sys.argv[1], pathlib.Path(sys.argv[2])
 runs.open("a").write(name + "\\n")
 """
-POLICY = "docs/agents/gatekeeper.md"
+POLICY = ".gatekeeper.yml"
 # each step's paths: `lint` reads app.py, `apple` (a host step) ios/, and `unit` names none, so it reads the tree
 PATHS: dict[str, list[str] | None] = {"lint": ["app.py"], "unit": None, "apple": ["ios/**"]}
 WHERE = {"lint": "any", "unit": "any", "apple": "host"}
@@ -375,7 +375,7 @@ def test_gate_step_paths_must_be_a_list_of_globs(inputs: dict[str, Any]) -> None
             f"    - name: lint\n      command: echo lint\n      where: any\n      {written}\n"
         )
         (inputs["repo"] / POLICY).write_text(text)
-        with pytest.raises(approvals.Refused, match="gate_steps.paths"):
+        with pytest.raises(approvals.Refused, match="checks\\.steps\\.paths"):
             approvals.gate_plan()
 
 

@@ -217,14 +217,14 @@ def test_setup_file_restating_a_pack_rule_is_reported(home, tmp_path):
         f"---\nname: loop-skill\n---\n\n# T\n\n{RULE} Short line.\n"
     )
     co = tmp_path / "checkouts"
-    (co / "repo-a" / "docs" / "agents").mkdir(parents=True)
-    (co / "repo-a" / "docs" / "agents" / "loop.md").write_text(f"- **{RULE.lower()}**\n")
+    (co / "repo-a" / ".agents").mkdir(parents=True)
+    (co / "repo-a" / ".agents" / "loop.md").write_text(f"- **{RULE.lower()}**\n")
     (co / "repo-a" / "CLAUDE.md").write_text("Our own rule: ship on Fridays.\n")
     values(home, "hygiene:\n  repos: [owner-a/repo-a, owner-a/repo-b]\n")
     code, rep = scan(home, "--pack", str(pack), "--checkouts", str(co))
     assert code == 1
     assert len(rep["restate"]) == 1
-    assert "docs/agents/loop.md restates the loop-skill skill" in rep["restate"][0]
+    assert ".agents/loop.md restates the loop-skill skill" in rep["restate"][0]
     assert [r.split()[0] for r in rep["not reached"]] == ["owner-a/repo-b"]
 
 

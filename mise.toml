@@ -152,17 +152,17 @@ run = """apm compile --target codex >/dev/null
 git diff --exit-code -- AGENTS.md || { echo 'error: AGENTS.md differs from what apm compiles from .apm/instructions: edit the source, then run `apm compile --target codex`' >&2; exit 1; }"""
 
 [tasks.check-fast]
-description = "The PR head's check (`qualify`): vendor check, the whole-repo lint (the `lint` task), the changelog.d entry-name check and the changed-file whitespace check (so a strict superset of `lint-changed`, a PR push's own lint-only run: a record of this command proves the lint, #2422) and the Mergify config drift check (the pack template rendered with gatekeeper.md's `land` and `timeouts`), no tests. The tests run once per tree, on the batch (test-batch)."
+description = "The PR head's check (`qualify`): vendor check, the whole-repo lint (the `lint` task), the changelog.d entry-name check and the changed-file whitespace check (so a strict superset of `lint-changed`, a PR push's own lint-only run: a record of this command proves the lint, #2422) and the Mergify config drift check (the pack template rendered with .gatekeeper.yml's `land` and `timeouts`), no tests. The tests run once per tree, on the batch (test-batch)."
 run = """mise run vendor-engineering-check
 mise run lint
 uv run python -m tools.capability_pack.cli changelog-check
 base="${GATE_BASE:-origin/main}"
 if git rev-parse --verify --quiet "$base" >/dev/null; then git diff --check "$base"...HEAD; else echo "check-fast: $base does not resolve, so the changed-file whitespace check is skipped" >&2; fi
 uv run python -m tools.script_docstring_size
-uv run gatekeeper/skills/gatekeeper/scripts/approvals.py queue-config | cmp - .mergify.yml || { echo 'error: .mergify.yml drifted from `approvals.py queue-config`, the pack template rendered with gatekeeper.md'"'"'s land block: write its output to .mergify.yml' >&2; exit 1; }"""
+uv run gatekeeper/skills/gatekeeper/scripts/approvals.py queue-config | cmp - .mergify.yml || { echo 'error: .mergify.yml drifted from `approvals.py queue-config`, the pack template rendered with .gatekeeper.yml'"'"'s land block: write its output to .mergify.yml' >&2; exit 1; }"""
 
 [tasks.check-affected]
-description = "loop.md's `Affected tests:` run on a PR head: check-fast, then the tests tools/affected_tests.py selects against GATE_BASE (test-batch), so the worker's recorded run proves the PR's tests"
+description = ".gatekeeper.yml's `checks.affected` run on a PR head: check-fast, then the tests tools/affected_tests.py selects against GATE_BASE (test-batch), so the worker's recorded run proves the PR's tests"
 # CROSS_CHANGE_PR_HEAD marks a PR head's run, whose empty selection passes and records (#2719); the queue's batch never sets it.
 # The queue's selection under the queue's policy: GATE_IN_QUEUE makes the selector read it (tools/affected_tests.py), and the
 # root conftest.py hides it from the tests, which see the same environment here and in the queue (#2455).

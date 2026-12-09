@@ -4,7 +4,7 @@ tests once per tree, on the batch (#1821).
 `land` posts the `land` status on a landable PR's head and adds `loop:queued`; Mergify must take a PR in only with
 both, squash it, retry a red batch once, split a batch still red until only the failing PR leaves, and mark a PR it
 drops with `loop:dequeued`, which `land` evicts. The base's required CI checks are no line here: Mergify reads them
-from the base's rules, so the file stays repo-neutral: the pack's template rendered with gatekeeper.md's `land`
+from the base's rules, so the file stays repo-neutral: the pack's template rendered with .gatekeeper.yml's `land`
 batching (`approvals.py queue-config`), and a batch merges only on the `queue-run` job (R6's refusal).
 """
 
@@ -58,11 +58,8 @@ def runs(command: str) -> list[dict[str, Any]]:
 
 
 def policy() -> dict[str, Any]:
-    """gatekeeper.md's `## Policy` block."""
-    text = (ROOT / "docs" / "agents" / "gatekeeper.md").read_text()
-    block = re.search(r"## Policy\n\n```yaml\n(.*?)```", text, re.DOTALL)
-    assert block, "gatekeeper.md has no Policy block"
-    found: dict[str, Any] = yaml.safe_load(block[1])
+    """This repo's .gatekeeper.yml."""
+    found: dict[str, Any] = yaml.safe_load((ROOT / ".gatekeeper.yml").read_text())
     return found
 
 
@@ -148,8 +145,8 @@ def test_a_pr_head_runs_only_cheap_checks_and_the_batch_runs_the_tests() -> None
 
 
 def rendered(land: str) -> dict[str, Any]:
-    """queue-config's Mergify config for a gatekeeper.md whose `land` block holds `land`."""
-    policy = approvals.Policy(f"## Policy\n\n```yaml\nland:\n  queue: mergify\n{land}```\n")
+    """queue-config's Mergify config for a .gatekeeper.yml whose `land` section holds `land`."""
+    policy = approvals.Policy(f"land:\n  queue: mergify\n{land}")
     found: dict[str, Any] = yaml.safe_load(approvals.queue_config(policy))
     return found
 
@@ -180,7 +177,7 @@ def test_a_batch_size_under_one_is_refused() -> None:
 
 def test_the_repo_file_is_the_rendered_template_and_the_head_check_catches_drift() -> None:
     """The repo commits queue-config's output, so any difference is drift; check-fast fails on it on every PR head."""
-    policy = approvals.Policy((ROOT / "docs" / "agents" / "gatekeeper.md").read_text())
+    policy = approvals.Policy((ROOT / ".gatekeeper.yml").read_text())
     assert (ROOT / ".mergify.yml").read_text() == approvals.queue_config(policy)
     cheap = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]["check-fast"]["run"]
     assert "approvals.py queue-config | cmp - .mergify.yml" in cheap
@@ -195,9 +192,7 @@ def test_the_rendered_queue_timeout_follows_timeouts_run() -> None:
     )  # beside the nightly's file and test budgets (#1400)
     rule = named(config()["queue_rules"], "default")
     assert rule["checks_timeout"] == "1 hour"
-    policy_text = approvals.Policy(
-        "## Policy\n\n```yaml\nland:\n  queue: mergify\ntimeouts:\n  run: 4h\n```\n"
-    )
+    policy_text = approvals.Policy("land:\n  queue: mergify\ntimeouts:\n  run: 4h\n")
     rendered_rule = named(
         yaml.safe_load(approvals.queue_config(policy_text))["queue_rules"], "default"
     )

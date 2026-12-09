@@ -1,0 +1,139 @@
+# The repo's gatekeeping policy, pure YAML (the gatekeeper skill's policy.md has every key). The gatekeeper reads it
+# from origin/<base>, never the working tree, so a PR can't weaken its own gate; `loop_config.py check` validates it
+# in pre-commit. The loop's operational config (harnesses, cloud worker) is .agents/loop.yml.
+
+spec:
+  auto: true
+
+levels:
+  # this repo has rerun.yml, which pushes the rerun record: a high or critical head merges only on it
+  high:
+    rerun: true
+  critical:
+    rerun: true
+
+checks:
+  # the merge check `local-ci` runs, and `land`'s batch gate where it lands without a queue (with `land.queue: mergify`
+  # below no landing runs it): vendor check, lint and the Mergify template drift check, about a minute, no tests: the
+  # command `qualify` runs on a PR head, so a worker's `local-ci --record` pass of it is the record CI reads and skips on
+  # (tools/pr_head_record.py). The Mergify batch's `qualify` runs the tests its combined diff touches (test-batch) once
+  # per tree; the nightly run covers the full suite.
+  gate: mise run check-fast
+  # qualify exits 78 when a step stops on QUALIFY_TIMEOUT (vendor-engineering-check's own default, mise.toml): the
+  # host's load, not the change
+  machine_exit: 78
+  # check-fast plus the PR's tests tools/affected_tests.py selects against the base: this repo's `affected-tests`
+  # selector, which names its own build inputs in `select` below (#2232)
+  affected: mise run check-affected
+  report: .qualify/junit.xml
+
+incubating:
+  # a feature may append lines to the layer table (every new skill needs its layer, #1288); no waive list: all five
+  append_paths:
+    - docs/layers.md
+
+bot:
+  pack-bump:   # a pack bump (any pack of this repository, `-dev` and old `-next` tags included), which a cloud worker pushes to claude/ready-pack-bump-<tag>
+    branch: claude/ready-pack-bump-
+    paths:
+      - apm.yml
+      - apm.lock.yaml
+      - ".agents/plugins/**"
+      - ".agents/skills/**"
+      - ".claude/**"
+      - ".codex/**"
+  # the Release workflow's PR (#1861, engineering/RELEASING.md): `qualify`'s `cli release-verify` fails it unless its
+  # tree is exactly `cli cut-release` rerun on its branch point, so no verifier reads it. Its commits carry an identity
+  # no GitHub account holds, which a `branch` section counts as the PR author's.
+  release:
+    branch: release/
+    paths:
+      - "*/CHANGELOG.md"
+      - "*/changelog.d/*.md"
+      - "*/apm.yml"
+      - "*/.claude-plugin/plugin.json"
+      - "*/README.md"
+
+land:
+  # PRs into main merge through the Mergify merge queue `.mergify.yml` configures: land posts `land` and adds
+  # `loop:queued` on each landable PR, and Mergify tests each batch as a draft PR in CI and squash-merges it, so no host
+  # runs a landing gate (#1658). GitHub's own queue needs an organisation-owned repo.
+  queue: mergify
+  # the batching `approvals.py queue-config` renders into `.mergify.yml` (check-fast fails on drift): up to 3 PRs per
+  # batch, each batch waiting up to 5 minutes for more
+  batch_size: 3
+  batch_wait_seconds: 300
+
+select:
+  # The files every test reads, or that select the tests: a change to one runs the whole suite (outside the merge queue;
+  # under `build_inputs_in_queue: floor` the queue adds nothing for one, and the nightly workflow runs the suite after
+  # the merge). The selector's own code is one: a change to the selector can't be judged by the selector it changes
+  # (#2232). tools/affected_tests.py's BUILD_INPUTS is this list, and `timeouts --check` fails when the nightly's push
+  # paths differ.
+  build_inputs:
+    - pyproject.toml
+    - uv.lock
+    - mise.toml
+    - conftest.py
+    - tools/affected_tests.py
+    - gatekeeper/skills/gatekeeper/scripts/gatekeeper.py
+  # What a change with no build input runs: this repo's tests read prose and agent config (the skill-reference and
+  # layer tests), so a change to one still runs `checks.affected`.
+  checks:
+    - paths:
+        - "*.md"
+        - docs/*
+        - .claude/*
+        - .agents/*
+        - .gatekeeper.yml
+      command: mise run check-affected
+
+timeouts:
+  test: 60s   # one test: tools/timeouts_plugin.py gives it to pytest-timeout (pyproject.toml sets no limit of its own)
+  run: 60m    # one selection run: .mergify.yml's checks_timeout and the qualify job's timeout-minutes derive from it
+  # What the nightly's durations may take (`durations --check`, #1400): a test file's total and one test. A start from
+  # the first nightly's slowest list; tighten each toward the cheap-test rule in docs/coding-standards.md § Tests.
+  file_budget: 5m
+  test_budget: 30s
+
+breakglass:
+  max_age: 7d   # a run older than this counts for nothing in the owner's break-glass proof
+  max_commits: 20   # nor a head further from the PR's
+  earlier_runs: 2   # green runs of the required check the proof needs from before the red
+
+risk:
+  verifier: true
+  paths:
+    - .github/**
+    - CODEOWNERS
+    - .gatekeeper.yml
+    - .agents/loop.yml
+    - .agents/loop.md
+
+verifier:
+  same_family: when_unavailable
+
+issue_lint:
+  # soft rollout (#3931): `approve spec` and `check build` print each finding and pass; issue-lint.yml keeps one sticky
+  # comment per issue. `enforce` follows after a week or two of real traffic.
+  mode: warn
+
+tracker:
+  # `components` are the `area:` labels, one per plugin plus `ci`; every issue carries at least one. `board` maps the
+  # loop's `Done` to the board's `Closed` column. "Item closed" sets that column for every closed issue: completed, not
+  # planned or duplicate (github.md § Board).
+  components:
+    content: the content plugin, writing-voice and demo-video skills (content/)
+    engineering: the engineering capability pack, its owned and imported skills (engineering/)
+    research: the research plugin, multi-source research orchestration (research/)
+    playwright: the Playwright MCP plugin and its skill (playwright/)
+    experimental: the experimental plugin, skills under iteration (experimental/)
+    utilities: the utilities plugin, standalone skills (utilities/)
+    loop: the loop plugin, the engineering-loop skill (loop/)
+    gatekeeper: the gatekeeper plugin, the merge gate and its proofs (gatekeeper/)
+    github: the github plugin, the GitHub tracker and forge conventions (github/)
+    omnigent: the omnigent plugin, Omnigent as the agent runner (omnigent/)
+    chief-of-staff: the chief-of-staff plugin, supervision over many leads, and its cos-console mod (chief-of-staff/)
+    ci: CI workflows, rulesets, mise tasks, tools/ and the repo's own agent configuration
+  board:
+    Done: Closed

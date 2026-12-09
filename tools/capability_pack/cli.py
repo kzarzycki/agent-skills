@@ -31,7 +31,7 @@ from tools.capability_pack.release import (
 )
 
 # EX_CONFIG: this machine isn't ready. A step that stops on QUALIFY_TIMEOUT failed for the
-# host's load, not the change, so a loop.md naming it as machine_exit has local-ci refuse it as a
+# host's load, not the change, so a .gatekeeper.yml naming it as checks.machine_exit has local-ci refuse it as a
 # machine fault, never a red gate.
 MACHINE_EXIT = 78
 

@@ -203,16 +203,15 @@ or, on a host with no cloud harness, starts on the host and launch dir of the pr
 session elsewhere (``cloud_placement``, read from the server), and exits ``CLOUD_RUN_FAILED`` (125) with the host fallback when the cloud route fails.
 
 Cloud environments (``claude_environments.py`` beside this file, on the host's Claude Code login, whose token goes
-into a request header only, never an argument list, a log or the output). The project's loop.md line ``Cloud worker:
-<agent>, gate <task>[, env <name>]`` names its cloud agent and environment; no line means ``claude-cloud`` with the
-policy's gate, and ``Cloud worker: none`` means host workers (``cloud_worker``). A cloud ``start`` sends the
-environment the loop config's ``cloud.envs.<owner/repo>`` or ``cloud.env`` names (``loop_config.py``), else the line's
-``env``, resolved to its id on this login (``GET /v1/environment_providers``), as ``cloud_environment_id``; a
+into a request header only, never an argument list, a log or the output). The loop config's ``cloud.worker``
+(``.agents/loop.yml``) names the cloud agent; unset means ``claude-cloud`` with the policy's gate, and ``none`` means host
+workers (``cloud_worker``). A cloud ``start`` sends the environment the loop config's ``cloud.envs.<owner/repo>`` or
+``cloud.env`` names (``loop_config.py``), resolved to its id on this login (``GET /v1/environment_providers``), as ``cloud_environment_id``; a
 ``.claude/settings.local.json`` pin is written for the claude CLI, never read back, and a checkout that names none is
 refused (#3751); a ``launch-dir`` given no id pins the one configured, else the one named after the repository. A name the login has no environment for is refused, naming
 ``claude-cloud-env`` (``cloud-env`` still works). ``claude-cloud-env <checkout>`` makes that environment (the configured
-one, else the repository's name) from the checkout's committed ``.claude/claude-cloud-setup.sh`` (the older
-``.claude/cloud-setup.sh`` is still read) and ``.claude/claude-cloud-environment.json``, or brings the one already
+one, else the repository's name) from the checkout's committed ``.agents/scripts/cloud-setup.sh`` (the loop
+config's ``cloud.setup_script`` names another) and ``.claude/claude-cloud-environment.json``, or brings the one already
 there up to them (``POST /v1/environment_providers/<id>``, no ``kind``), leaving the variables they do not name as they
 are. A checkout that pins an environment (its ``.claude/settings.local.json``, else its main checkout's) must pin one of
 that name: another name, or a pin the login has no environment for, fails naming both before anything is made, never
@@ -246,8 +245,8 @@ report are absolute paths there, unchecked here, the brief goes inline in the fi
 its file would be here, and the report is written there, so follow the lead with ``watch``. With ``--pr`` it starts a cloud worker there, whose report ``wait --pr``
 writes here, under ``tmp/loop/`` by its name. A verifier (a ``--role`` whose file is engineering-loop's verifier.md) takes ``--pr`` as the PR it
 reviews, not a report channel, starts on another host's clone however many sessions hold it (it
-works in a worktree of its own), and runs on another host only when the project's loop.md has no
-``Placement: hosts: <name>, <name>`` line (or the old ``Verifier hosts:`` one) or that line lists the host; ``--file`` writes a local
+works in a worktree of its own), and runs on another host only when the loop config sets no
+``placement: {hosts: [<name>, ...]}`` or that list names the host; ``--file`` writes a local
 file (a proof log, the previous report) beside its report there before its brief, and
 ``wait --verdict`` copies its report to ``tmp/loop/`` here and prints that path,
 saying it left the far worktree's tracked changes unchecked, since the file API runs no git.
@@ -325,7 +324,10 @@ NO_ONE_ANSWERS = (
     " Change the approach, or report what you need to the session that started you."
 )
 COLD_START_SECONDS = 20.0  # how long ``start`` waits for a first turn to time (``wait`` has one)
-LOOP_FILE = Path("docs") / "agents" / "loop.md"
+# the repo's gatekeeping policy (the gatekeeper's), read here only for a cheap look at `land.needs`
+GATEKEEPER_FILE = Path(".gatekeeper.yml")
+# the repo's loop config (loop_config.py's), which a far host's session reads through Omnigent
+LOOP_YML = Path(".agents") / "loop.yml"
 COMPACT_ENV = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"  # outranks Claude Code's --autocompact flag
 AGENTS = {"claude": "claude-native-ui", "codex": "codex-native-ui"}
 
@@ -2433,7 +2435,7 @@ class Omnigent:
         self._token = ""
         self.loops: dict[
             tuple[str, str, str], str
-        ] = {}  # loop.md and the repo's loop.yml read on another host, by host, workspace, file
+        ] = {}  # the repo's loop.yml files read on another host, by host, workspace, file
 
     def token(self) -> str:
         code = f"from omnigent.cli_auth import refresh_stored_token as r, load_token as l; print(r({self.base!r}) or l({self.base!r}) or '')"
@@ -2918,21 +2920,21 @@ class Omnigent:
             # the shortcut's relative root may not be the reported workspace: ask the host itself
             return attempt(absolute)
 
-    def loop_text(self, workspace: str, host_id: str | None, rel: Path = LOOP_FILE) -> str:
-        """The project's ``docs/agents/loop.md`` (or another file, ``rel``) on host ``host_id``, which a session started for
+    def loop_text(self, workspace: str, host_id: str | None, rel: Path = LOOP_YML) -> str:
+        """The project's ``.agents/loop.yml`` (or another file, ``rel``) on host ``host_id``, which a session started for
         ``workspace`` there will run on; empty when the checkout there has none, or when ``workspace``
         sits outside a checkout. Read once per host and workspace, through the host's file API.
         The host's folder listing works before any session exists, so the checkout and the file are
         found by listing; the text is read through the host's file route (``read_on_host``), else
         a live session on the host.
         A host or workspace that can't be read is a ``Fail`` naming the host and the path: a silent
-        empty value is how a missing ``Lead autocompact:`` went unnoticed."""
+        empty value is how a missing setting went unnoticed."""
         key = (host_id or "", workspace, str(rel))
         if key not in self.loops:
             self.loops[key] = self.read_loop(workspace, host_id or "", rel)
         return self.loops[key]
 
-    def read_loop(self, workspace: str, host_id: str, rel: Path = LOOP_FILE) -> str:
+    def read_loop(self, workspace: str, host_id: str, rel: Path = LOOP_YML) -> str:
         host = self.hosts().get(host_id, host_id)
 
         def listed(folder: str) -> list[str]:
@@ -3108,33 +3110,7 @@ def read_json(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def project_line(
-    workspace: str, key: str, og: Omnigent | None = None, host_id: str | None = None
-) -> str:
-    """The value of the line ``<key>: <value>`` in the project's ``docs/agents/loop.md`` at the root
-    of ``workspace``'s checkout, else empty: none there, or a workspace outside a checkout. On the
-    host a session will run on: ``host_id``, when it is not this machine's (``og.host_id``), is read
-    through Omnigent (``Omnigent.loop_text``); else here."""
-    if og and host_id and host_id != og.host_id:
-        text = og.loop_text(workspace, host_id)
-    else:
-        root = checkout_root(workspace)
-        try:
-            text = (Path(root) / LOOP_FILE).read_text() if root else ""
-        except FileNotFoundError:
-            return ""
-    return loop_value(text, key)
-
-
-LOOP_BLOCK = re.compile(r"^## Loop settings[ \t]*$", re.MULTILINE)
-# the line each key of loop.md's `## Loop settings` block replaces, by the label project_line is asked for
-LOOP_KEYS = {
-    "Placement": "placement",
-    "Lead autocompact": "lead_autocompact",
-    "Worker tools": "tools.worker",
-    "Verifier tools": "tools.verifier",
-}
-_LOOP_READERS: dict[Any, Any] = {}
+_GATEKEEPERS: dict[Any, Any] = {}
 
 
 def gatekeeper_module(need: str) -> Any:
@@ -3142,76 +3118,31 @@ def gatekeeper_module(need: str) -> Any:
     replaces it gets its own). A `Fail` naming `need`, what reads it, where this skill is installed without the
     gatekeeper package or PyYAML."""
     key = _load_gatekeeper
-    if key not in _LOOP_READERS:
-        _LOOP_READERS[key] = key()
-    if _LOOP_READERS[key] is None:
+    if key not in _GATEKEEPERS:
+        _GATEKEEPERS[key] = key()
+    if _GATEKEEPERS[key] is None:
         raise Fail(f"{need}: install that package (and PyYAML) beside this one")
-    return _LOOP_READERS[key]
-
-
-def loop_reader() -> Any:
-    """The gatekeeper module whose `loop_setting` reads loop.md's `## Loop settings` block, the one parser of it (this
-    script holds none). A `Fail` without it, since a block read as no line would apply every default unnoticed."""
-    return gatekeeper_module(
-        f"{LOOP_FILE} has a `## Loop settings` block, which the gatekeeper package's loader reads"
-    )
-
-
-def loop_setting(text: str, key: str) -> Any:
-    """The value of loop.md's `key` (the gatekeeper's loop_setting) in `text`, which holds a `## Loop settings` block;
-    a refusal of the block is a `Fail` naming the key."""
-    gk = loop_reader()
-    try:
-        return gk.loop_setting(text, key)
-    except gk.Refused as e:
-        raise Fail(f"{LOOP_FILE}: {e}") from e
-
-
-def loop_value(text: str, label: str) -> str:
-    """The value of the line `<label>: <value>` in loop.md's `text`, else empty. Where `text` has a `## Loop settings`
-    block, the block's value for that label, written as its line was (`hosts: a, b`, `a, b`), since the block is the
-    one place its keys are read; a key it does not set reads from its old line, the loader's rule."""
-    if label in LOOP_KEYS and LOOP_BLOCK.search(text):
-        value = loop_setting(text, LOOP_KEYS[label])
-        if isinstance(value, dict):
-            return "hosts: " + ", ".join(value["hosts"])
-        if isinstance(value, list):
-            # a list names additions to the lean set, as the old comma list does (an item `full` names a tool or server
-            # called `full`); only the scalar `full` means every tool, so a list of that one item is joined with a
-            # trailing comma, the old line `full,`, which lean_args reads as a name, not as the scalar
-            return ", ".join(value) + ("," if value == ["full"] else "")
-        return value or ""
-    if label == "Verifier hosts" and LOOP_BLOCK.search(text):
-        return ""  # placement's, read as `Placement`
-    found = re.search(rf"^{re.escape(label)}:[ \t]*(\S.*?)[ \t]*$", text, re.MULTILINE)
-    return found.group(1) if found else ""
+    return _GATEKEEPERS[key]
 
 
 def placement_hosts(workspace: str) -> list[str]:
-    """The hosts the project's ``docs/agents/loop.md`` names for a gate or verifier: those of
-    ``Placement: hosts: <a>, <b>``; none for ``same machine`` (the default when the line is
-    absent) or ``CI``. The old ``Verifier hosts: <a>, <b>`` line reads as the same list and
-    ``Cloud verifier:`` as the same machine; the new line wins. It reads the caller's checkout, never a
-    remote one: the line picks the host, so no target host exists yet to read it from."""
-    new = project_line(workspace, "Placement")
-    if new:
-        value = new[len("hosts:") :] if new.lower().startswith("hosts:") else ""
-    else:
-        value = project_line(workspace, "Verifier hosts")
-    return [h for h in (x.strip() for x in value.split(",")) if h]
+    """The hosts the loop config's ``placement`` names for a gate or verifier (``placement: {hosts: [a, b]}``); none
+    for ``same machine`` (the default when it is unset) or ``CI``. It reads the caller's checkout, never a remote one:
+    the setting picks the host, so no target host exists yet to read it from."""
+    placement, _ = agent_config(workspace).value("placement")
+    hosts = placement.get("hosts") if isinstance(placement, dict) else None
+    return [h.strip() for h in hosts or [] if isinstance(h, str) and h.strip()]
 
 
 NEEDS_LINE = re.compile(r"^[ \t]+needs[ \t]*:", re.MULTILINE)
 
 
 def policy_sets_needs(workspace: Path) -> bool:
-    """Whether the checkout at `workspace` has a policy (`docs/agents/gatekeeper.md`) that sets `land.needs`: a cheap
+    """Whether the checkout at `workspace` has a policy (`.gatekeeper.yml`) that sets `land.needs`: a cheap
     read before `match_hosts` runs the gatekeeper, which reads the base's own copy."""
     root = checkout_root(str(workspace))
     try:
-        return bool(
-            root and NEEDS_LINE.search((Path(root) / "docs/agents/gatekeeper.md").read_text())
-        )
+        return bool(root and NEEDS_LINE.search((Path(root) / GATEKEEPER_FILE).read_text()))
     except OSError:
         return False
 
@@ -3331,26 +3262,28 @@ def cloud_default_host(og: Omnigent, named: list[str]) -> str:
     heavy work should run."""
     if not named:
         raise Fail(
-            "start in a cloud session without --host: loop.md's Placement line names no host; "
+            "start in a cloud session without --host: the loop config's placement names no host; "
             "pass --host <name>"
         )
     online = {h["name"]: h.get("status") == "online" for h in og.call("GET", "/v1/hosts")["hosts"]}
     for name in named:
         if online.get(name):
             return name
-    raise Fail(f"no host loop.md's Placement line names is online: {', '.join(named)}; pass --host")
+    raise Fail(
+        f"no host the loop config's placement names is online: {', '.join(named)}; pass --host"
+    )
 
 
 def lean_args(
     workspace: str, role: str, og: Omnigent | None = None, host_id: str | None = None
 ) -> list[str]:
     """The launch args of a lean Claude ``role`` child (``LEAN_TOOLS``), plus what the project's
-    ``agents.<role>.tools`` (the loop config), else its ``<Role> tools:`` line, names beyond them: a tool, or an MCP
+    ``agents.<role>.tools`` (the loop config) names beyond them, comma-separated: a tool, or an MCP
     server configured for the checkout
     (the user's, the project's ``.mcp.json`` or the checkout's local one), which goes in its own
     ``--mcp-config`` beside Omnigent's. ``full`` there is no args: every configured tool and server."""
     tools, _ = resolve(agent_config(workspace, og, host_id), role, dict)["tools"]
-    named = tools or project_line(workspace, f"{role.capitalize()} tools", og, host_id)
+    named = str(tools or "")
     if named == "full":
         return []
     root = checkout_root(workspace)
@@ -3373,14 +3306,12 @@ def autocompact_args(
 ) -> list[str]:
     """``--autocompact <size>`` for a Claude session of ``role`` (a lead's, a worker's, a verifier's; ``""`` for one
     with no role, which reads the top level) when the loop config's ``agents.<role>.autocompact`` (or
-    ``agents.autocompact``) names a size, else, for a lead only, the project's legacy ``Lead autocompact:`` line, so
+    ``agents.autocompact``) names a size, so
     the session compacts there instead of at the user's window; else none. A size Claude Code refuses fails here, since the CLI would exit before the lead
     starts. ``CLAUDE_CODE_AUTO_COMPACT_WINDOW`` in the user's Claude settings outranks the flag, so
     its presence is reported: set that window as ``autoCompactWindow``. This process's own
     environment is not read, since the lead's comes from the Omnigent runner, not from its caller."""
     size, source = resolve(agent_config(workspace, og, host_id), role, dict)["autocompact"]
-    if not size and role == "lead":
-        size, source = project_line(workspace, "Lead autocompact", og, host_id), str(LOOP_FILE)
     if not size:
         return []
     size = str(size)
@@ -3440,7 +3371,7 @@ SETUP_FLAG: list[str] = [""]
 def agent_config(workspace: str, og: Omnigent | None = None, host_id: str | None = None) -> Any:
     """The loop config (``loop_config.load_config``) for ``workspace``'s checkout: the setup's files here (``--setup``'s
     file, ``SETUP_FLAG``, in place of ~/.agents/loop.yml), the repo's
-    ``.agents/loop.yml`` and ``.agents/loop.local.yml`` on the host a session will run on (as loop.md is read). A file
+    ``.agents/loop.yml`` and ``.agents/loop.local.yml`` on the host a session will run on (as each config file is read). A file
     that does not parse or validate is a ``Fail`` naming it, never no setting."""
     far = bool(og and host_id and host_id != og.host_id)
     root = workspace if far else checkout_root(workspace)
@@ -3453,7 +3384,7 @@ def agent_config(workspace: str, og: Omnigent | None = None, host_id: str | None
     if key not in _CONFIGS:
         if far and og:
             read = lambda rel: og.loop_text(workspace, host_id, rel) or None
-        else:  # the file, else its committed text (a launch dir has no working files), as loop.md is read
+        else:  # the file, else its committed text (a launch dir has no working files), as each config file is read
             read = lambda rel: (
                 (Path(root) / rel).read_text()
                 if (Path(root) / rel).is_file()
@@ -5153,7 +5084,7 @@ def host_load(og: Omnigent, host_id: str) -> float | None:
 def pick_gate_host(
     og: Omnigent, named: list[str], excluded: list[str] | None = None
 ) -> tuple[str | None, list[str]]:
-    """The host a gate goes to among `named` (loop.md's `Placement: hosts:`, `placement_hosts`): the one with a free
+    """The host a gate goes to among `named` (the loop config's `placement.hosts`, `placement_hosts`): the one with a free
     gate slot and the lowest load per core, judged by the same `host_capacity` (`host_limits`, the host's row) a
     `start` is. A host in `excluded` (the policy's hosts that keep priority for other work), an offline one, one whose
     slots or capacity can't be read, and one with no room is skipped, each with its reason. (the chosen host's name,
@@ -5518,32 +5449,24 @@ EVENTS = _load_events()
 
 
 class CloudWorker(NamedTuple):
-    """loop.md's ``Cloud worker:`` line: the cloud agent, its gate task (``""``: the policy's ``gate``) and the
-    claude.ai environment's name (``""``: none named)."""
+    """The loop config's cloud worker: the cloud agent (``cloud.worker``), its gate task (``cloud.gate``, ``""``: the
+    policy's ``checks.gate``) and the claude.ai environment's name (``cloud.env``, ``""``: none named)."""
 
     agent: str
     gate: str
     env: str
 
 
-def cloud_worker(loop: str) -> CloudWorker | None:
-    """The cloud worker a project's loop.md text names, None for host workers. No line means ``claude-cloud`` with
-    the policy's gate; ``Cloud worker: none`` (a reason may follow) means host workers; in a ``## Loop settings`` block it is ``cloud_worker`` (``none``, or a section of ``agent``, ``gate`` and ``env``), read by the gatekeeper's loader; a line keeps the meaning
-    it had, ``<agent>, gate <task>``, and may add ``env <name>``. A clause it doesn't know is left alone."""
-    if LOOP_BLOCK.search(loop):
-        held = loop_setting(loop, "cloud_worker")
-        if held is None:
-            return CloudWorker("claude-cloud", "", "")
-        return None if held == "none" else CloudWorker(held["agent"], held["gate"], held["env"])
-    found = re.search(r"^Cloud worker:[ \t]*(.*?)[ \t]*$", loop, re.MULTILINE)
-    if not found:
-        return CloudWorker("claude-cloud", "", "")
-    value = found.group(1)
-    if re.match(r"none\b", value, re.IGNORECASE):
+def cloud_worker(workspace: str | Path) -> CloudWorker | None:
+    """The cloud worker the loop config of ``workspace``'s checkout names, None for host workers (``cloud.worker: none``).
+    Unset means ``claude-cloud`` with the policy's gate."""
+    config = agent_config(str(workspace))
+    worker, _ = config.value("cloud", "worker")
+    if isinstance(worker, str) and worker.strip().lower() == "none":
         return None
-    agent, *clauses = [c.strip() for c in value.split(",")]
-    said = dict(c.split(None, 1) for c in clauses if len(c.split(None, 1)) == 2)
-    return CloudWorker(agent or "claude-cloud", said.get("gate", ""), said.get("env", ""))
+    gate, _ = config.value("cloud", "gate")
+    env, _ = config.value("cloud", "env")
+    return CloudWorker(str(worker or "claude-cloud"), str(gate or ""), str(env or ""))
 
 
 def committed(root: Path, ref: str, path: str | Path) -> str | None:
@@ -5556,17 +5479,6 @@ def committed(root: Path, ref: str, path: str | Path) -> str | None:
         check=False,
     )
     return done.stdout if done.returncode == 0 else None
-
-
-def project_loop(workspace: Path) -> str:
-    """The project's loop.md at ``workspace``'s checkout: its file, else its committed text (a launch dir)."""
-    root = checkout_root(str(workspace))
-    if not root:
-        return ""
-    try:
-        return (Path(root) / LOOP_FILE).read_text()
-    except FileNotFoundError:
-        return committed(Path(root), "HEAD", LOOP_FILE) or ""
 
 
 def url_repo_name(url: str) -> str:
@@ -5690,7 +5602,7 @@ def unpinned_refusal(workspace: Path) -> str:
     return (
         f"{workspace} names no cloud environment: no --cloud-env, no cloud.envs.<owner/repo> or cloud.env in"
         f" ~/{LOOP_CONFIG.SETUP_FILE}, ~/{LOOP_CONFIG.LOCAL_FILE} or the repo's {LOOP_CONFIG.SETUP_FILE} /"
-        f" {LOOP_CONFIG.LOCAL_FILE}, and loop.md's Cloud worker: line names no env, so the session would land in"
+        f" {LOOP_CONFIG.LOCAL_FILE} names no env, so the session would land in"
         " the account's default environment without the project's tools. Set cloud.env (or cloud.envs.<owner/repo>)"
         f" in a loop.yml, or name one with --cloud-env; {SETTINGS} is only the pin written for the claude CLI,"
         " never read back as config"
@@ -5717,18 +5629,13 @@ def remote_slug(root: Path) -> str:
 
 def configured_env(workspace: Path) -> tuple[str, str]:
     """The cloud environment (a name, or an ``env_`` id) the checkout holding ``workspace`` names, and where: the loop
-    config's ``cloud.envs.<owner/repo>`` or ``cloud.env`` (``loop_config.cloud_env``), else, until loop.md's lines are
-    retired, its ``Cloud worker:`` line's ``env``; ("", "") for none, which the caller refuses. SETTINGS, the pin
+    config's ``cloud.envs.<owner/repo>`` or ``cloud.env`` (``loop_config.cloud_env``); ("", "") for none, which the caller
+    refuses. SETTINGS, the pin
     written for the claude CLI, is never read back here (#3751)."""
     root = checkout_root(str(workspace))
     if not root:
         return "", ""
-    name, source = LOOP_CONFIG.cloud_env(agent_config(root), remote_slug(Path(root)))
-    if name:
-        return name, source
-    if (line := cloud_worker(project_loop(workspace))) and line.env:
-        return line.env, "loop.md's Cloud worker line"
-    return "", ""
+    return LOOP_CONFIG.cloud_env(agent_config(root), remote_slug(Path(root)))
 
 
 def main_worktree(path: Path) -> Path | None:
@@ -5850,7 +5757,7 @@ def launch_dir(
     that briefs and reports use. The folder-trust entry in the user's Claude config (``config``,
     default ``~/.claude.json``) is written only with ``trust``: trust is the user's decision, never
     this script's. With no ``env`` id it pins the environment the loop config names for the repository
-    (``configured_env``: ``cloud.envs.<owner/repo>``, ``cloud.env``, else the branch's loop.md ``Cloud worker:`` line),
+    (``configured_env``: ``cloud.envs.<owner/repo>``, ``cloud.env``),
     else the one named after the repository, never the account's ``Default``,
     resolved on this host's claude login; a name with no environment there removes what was made and
     fails, naming ``cloud-env``. The environment goes into SETTINGS, the claude CLI's pin, which no start reads back;
@@ -5965,16 +5872,16 @@ def refuse_other_pin(root: Path, name: str, source: str) -> None:
     if (other := str(pinned.get("name") or "")) != name:
         raise Fail(
             f"cloud-env: {where} pins environment {other!r} ({pin}), but {source} names {name!r}:"
-            f" add `env {other}` to loop.md's Cloud worker line, or repin {where} to {name!r}'s environment"
+            f" set `cloud.env: {other}` in the loop config, or repin {where} to {name!r}'s environment"
         )
 
 
 def cloud_env(checkout: Path) -> str:
     """Make the claude.ai environment ``checkout``'s cloud sessions run in, or bring it up to the committed
-    ``.claude/claude-cloud-setup.sh`` (the older ``.claude/cloud-setup.sh`` is still read) and, when there is one,
+    ``.agents/scripts/cloud-setup.sh`` (or the loop config's ``cloud.setup_script``) and, when there is one,
     ``.claude/claude-cloud-environment.json``; the line it prints says which. It is ``claude_cloud.py setup``
     without the secrets and the proof, through the same ``ENVS.apply``. The name is ``configured_env``'s (the loop
-    config's ``cloud.envs.<owner/repo>`` or ``cloud.env``, else loop.md's ``Cloud worker:`` line's ``env``), else the
+    config's ``cloud.envs.<owner/repo>`` or ``cloud.env``), else the
     definition's, else the repository's; the script ``cloud.setup_script`` when the config names one. The setup's
     loop config goes in as ``AGENTS_LOOP_YML`` (``loop_config.py export``, base64), for the VM's ~/.agents/loop.yml. A new one has no variables but the definition's; an
     update keeps every other variable (a seeded login), and none of their values is printed. The login's token goes
@@ -5994,9 +5901,9 @@ def cloud_env(checkout: Path) -> str:
         )
     if found is None:
         raise Fail(
-            f"cloud-env: {root} has no {ENVS.SETUP_SCRIPTS[0]} committed at HEAD, and no"
-            f" {ENVS.SETUP_SCRIPTS[1]} committed (the older name): commit the setup script"
-            " the environment should run, since only a committed one is sent"
+            f"cloud-env: {root} has no {ENVS.SETUP_SCRIPT} committed at HEAD: commit the setup script"
+            " the environment should run (or name another in the loop config's cloud.setup_script),"
+            " since only a committed one is sent"
         )
     path, script = found
     try:
@@ -6664,9 +6571,8 @@ def cloud_run_route(
         place = root / "tmp" / "loop" if placed else cloud_run_dir(root, branch, remote, merge)
     except Fail as e:
         raise cloud_run_failed(f"claude-cloud-run: no launch dir: {e}", command) from e
-    line = cloud_worker(project_loop(root))
     worker, _ = agent_config(str(root)).value("cloud", "worker")
-    agent = worker or (line.agent if line else "claude-cloud")
+    agent = worker or "claude-cloud"
     named = cloud_env or configured_env(root)[0]  # --env beats the config
     if not named:
         raise cloud_run_failed(f"claude-cloud-run: {unpinned_refusal(root)}", command)
@@ -7045,7 +6951,7 @@ def start(
         and host_id != og.host_id
         and (top_level or (role and Path(role).stem in LEAN_ROLES))
     ):
-        # the project's loop.md, once, on the host the session runs on: a host that can't be read
+        # the project's .agents/loop.yml, once, on the host the session runs on: a host that can't be read
         # stops the start here, before a session exists
         og.loop_text(workspace or os.getcwd(), host_id)
     # the one read of the loop config, on the host the session runs on, before any session exists
@@ -9405,11 +9311,9 @@ def gate_stall(log: Path, run: str | None) -> float | None:
         return gate_stall_fallback(
             f"{Path.cwd()} is no git checkout, so there is no policy to read"
         )
-    try:  # the policy as the gatekeeper reads it: gatekeeper.md's `## Policy`, else loop.md's `## Settings`
+    try:  # the policy as the gatekeeper reads it: the working tree's .gatekeeper.yml
         return float(gk.timeouts(gk.tree_policy(Path(root)))["run"])
-    except (
-        gk.Refused
-    ) as e:  # no settings block (a bullet-form loop.md) or a malformed one: the default stands
+    except gk.Refused as e:  # a malformed .gatekeeper.yml: the default stands
         return gate_stall_fallback(f"the policy was refused: {e}")
 
 
@@ -17255,7 +17159,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             default="",
             metavar="ID|NAME",
             help="a claude-cloud start's environment: an id (env_...), or a name on this host's claude login;"
-            " default the loop config's cloud.envs.<owner/repo> or cloud.env, else loop.md's Cloud worker: env;"
+            " default the loop config's cloud.envs.<owner/repo> or cloud.env;"
             " a checkout that names none is refused (#3751)",
         )
         p.add_argument(
@@ -17294,7 +17198,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         p.add_argument(
             "--host",
             help="with --top-level, the Omnigent host (name or id) to start the lead, the --pr"
-            " cloud worker, or a verifier (one loop.md's Placement: hosts: line lists) on; without"
+            " cloud worker, or a verifier (one the loop config's placement.hosts lists) on; without"
             " it, the host a cloud agent's run starts on (claude-cloud-run's bridge host)",
         )
         p.add_argument(
@@ -17423,7 +17327,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
     p.add_argument(
         "env",
         nargs="?",
-        help="the claude.ai environment id to pin; default: the one loop.md's Cloud worker line"
+        help="the claude.ai environment id to pin; default: the one the loop config's cloud.env"
         " names (env <name>), else the main checkout's pin, else the repository's (never Default), on this host's claude login",
     )
     p.add_argument("path", type=Path)
@@ -17472,8 +17376,8 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         "claude-cloud-env",
         aliases=["cloud-env"],
         description="make the project's claude.ai environment, or bring it up to date, from the"
-        " checkout's committed .claude/claude-cloud-setup.sh (the older .claude/cloud-setup.sh is"
-        " still read) and .claude/claude-cloud-environment.json: `claude_cloud.py setup` without"
+        " checkout's committed .agents/scripts/cloud-setup.sh (or the loop config's cloud.setup_script)"
+        " and .claude/claude-cloud-environment.json: `claude_cloud.py setup` without"
         " its secrets and proof steps",
     )
     p.add_argument("checkout", type=Path)
@@ -17490,7 +17394,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
     )
     p = sub.add_parser(
         "gate-host",
-        description="print where a gate goes among loop.md's `Placement: hosts:`: `PICK <host> here|far` for the host"
+        description="print where a gate goes among the loop config's `placement.hosts`: `PICK <host> here|far` for the host"
         " with a free gate slot and the lowest load, else `STAY <why>` (none readable: the gate stays where it started)",
     )
     p.add_argument(
@@ -18083,7 +17987,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         if args.cmd == "gate-host":
             picked, why = pick_gate_host(og, placement_hosts(os.getcwd()), args.exclude)
             if picked is None:
-                print("STAY " + ("; ".join(why) or "loop.md's Placement line names no host"))
+                print("STAY " + ("; ".join(why) or "the loop config's placement names no host"))
             else:
                 print(f"PICK {picked} {'here' if picked == host_name(og, og.host_id) else 'far'}")
             return 0
@@ -18398,7 +18302,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 + (
                     "A verifier runs in this VM: `cloud_verifier.py verify --pr N --brief FILE`"
                     " (engineering-loop's references/cloud-worker.md, Cloud worker; `--harness agy` for an agy pass, exit 5 means no login there: use a host); or pass --top-level --host <name> for"
-                    " a host loop.md's Placement line lists"
+                    " a host the loop config's placement lists"
                     if verifier
                     else "Pass --top-level --host <name> to run it on a host, or start a"
                     " claude-cloud agent to run it in its own VM"
@@ -18410,7 +18314,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             allowed = placement_hosts(os.getcwd())
             if allowed and not {args.host, og.hosts().get(og.host(args.host), "")} & set(allowed):
                 raise Fail(
-                    f"--host {args.host} is no verifier host loop.md lists: {', '.join(allowed)}"
+                    f"--host {args.host} is no verifier host the loop config's placement lists: {', '.join(allowed)}"
                 )
         if (
             args.cmd in ("run", "start")
@@ -18588,7 +18492,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 route = (
                     f"; a cloud PR's verifier runs through engineering-loop's cloud_verifier.py"
                     f" (`verify --pr {args.pr}` in the worker's VM, or `thread` from a host, per"
-                    " loop.md's Placement: line; references/cloud-worker.md, Cloud worker)"
+                    " the loop config's placement; references/cloud-worker.md, Cloud worker)"
                 )
             raise Fail(
                 f"--pr {args.pr}: {args.agent} is not a cloud agent; start claude-cloud for a cloud"

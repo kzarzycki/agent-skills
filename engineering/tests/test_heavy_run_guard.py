@@ -132,11 +132,12 @@ LIGHT = [
 
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
-    """A repository that runs the loop with cloud workers: ``.git`` and a loop.md."""
+    """A repository that runs the loop with cloud workers: ``.git``, a ``.gatekeeper.yml`` and a loop config whose
+    ``cloud.worker`` is a cloud agent."""
     (tmp_path / ".git").mkdir()
-    loop = tmp_path / "docs" / "agents" / "loop.md"
-    loop.parent.mkdir(parents=True)
-    loop.write_text("# Loop\n\nCloud worker: claude-cloud, gate test\n")
+    (tmp_path / ".gatekeeper.yml").write_text("checks:\n  gate: mise run check\n")
+    (tmp_path / ".agents").mkdir()
+    (tmp_path / ".agents" / "loop.yml").write_text("cloud:\n  worker: claude-cloud\n  gate: test\n")
     return tmp_path
 
 
@@ -192,11 +193,12 @@ def test_a_cloud_session_is_allowed(repo: Path) -> None:
     assert refused("pytest", repo, {**HOST, "CLAUDE_CODE_REMOTE": "false"}) is not None
 
 
-def test_a_repo_without_loop_md_or_with_host_workers_is_allowed(repo: Path) -> None:
-    loop = repo / "docs" / "agents" / "loop.md"
-    loop.write_text("# Loop\n\nCloud worker: none, the suite needs a device\n")
+def test_a_repo_without_gatekeeper_yml_or_with_host_workers_is_allowed(repo: Path) -> None:
+    (repo / ".agents" / "loop.yml").write_text("cloud:\n  worker: none  # the suite needs a device\n")
     assert refused("pytest", repo) is None
-    loop.unlink()
+    (repo / ".agents" / "loop.yml").unlink()  # unset: the default cloud worker
+    assert refused("pytest", repo) is not None
+    (repo / ".gatekeeper.yml").unlink()
     assert refused("pytest", repo) is None
 
 
@@ -320,13 +322,12 @@ def loop_checkout(path: Path, loop: bool = True) -> Path:
     path.mkdir(parents=True)
     (path / ".git").mkdir()
     if loop:
-        (path / "docs" / "agents").mkdir(parents=True)
-        (path / "docs" / "agents" / "loop.md").write_text("Cloud worker: claude-cloud\n")
+        (path / ".gatekeeper.yml").write_text("checks:\n  gate: mise run check\n")
     return path
 
 
 def test_a_cd_into_another_checkout_is_judged_and_run_there(repo: Path, tmp_path: Path) -> None:
-    """The verifier's M1: the cd's target picks the repo for both the loop.md check and --checkout."""
+    """The verifier's M1: the cd's target picks the repo for both the .gatekeeper.yml check and --checkout."""
     plain = loop_checkout(tmp_path / "plain", loop=False)
     assert refused(f"cd {plain} && uv run pytest", repo) is None
     other = loop_checkout(tmp_path / "other")
@@ -341,8 +342,7 @@ def test_a_cd_into_another_checkout_is_judged_and_run_there(repo: Path, tmp_path
     tree = repo / ".worktrees" / "pr-7"
     tree.mkdir(parents=True)
     (tree / ".git").write_text("gitdir: elsewhere\n")
-    (tree / "docs" / "agents").mkdir(parents=True)
-    (tree / "docs" / "agents" / "loop.md").write_text("Cloud worker: claude-cloud\n")
+    (tree / ".gatekeeper.yml").write_text("checks:\n  gate: mise run check\n")
     reason = refused("cd .worktrees/pr-7 && mise run check", repo)
     assert reason is not None and f"--checkout {tree} -- 'mise run check'" in reason
     # a cd into the checkout's own root goes from the call, as the session runs there
@@ -388,8 +388,7 @@ def test_every_cd_of_the_suggested_command_runs_inside_the_cloud_clone(
     tree = repo / ".worktrees" / "pr-7"
     tree.mkdir(parents=True)
     (tree / ".git").write_text("gitdir: elsewhere\n")
-    (tree / "docs" / "agents").mkdir(parents=True)
-    (tree / "docs" / "agents" / "loop.md").write_text("Cloud worker: claude-cloud\n")
+    (tree / ".gatekeeper.yml").write_text("checks:\n  gate: mise run check\n")
     checkout, cloud = suggested(refused(command.format(other=other), repo))
     assert checkout == str(other if where == "other" else tree)
     assert cloud == run

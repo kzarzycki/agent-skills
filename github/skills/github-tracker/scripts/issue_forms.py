@@ -4,7 +4,7 @@
 # dependencies = ["PyYAML==6.0.3"]
 # ///
 """Issue Form sync (github-tracker): keep the `component` and `category` dropdowns of .github/ISSUE_TEMPLATE/*.yml
-equal to docs/agents/issue-tracker.md's components and categories.
+equal to .gatekeeper.yml's `tracker:`'s components and categories.
 
     uv run scripts/issue_forms.py (--sync | --check) [--root <dir>]
 
@@ -42,7 +42,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _installed import installed
 
 sys.path.insert(0, str(installed("gatekeeper")))
-from gatekeeper import CATEGORIES, TRACKER, Refused, qualified, toplevel, tracker_settings
+from gatekeeper import CATEGORIES, POLICY, Refused, qualified, toplevel, tracker_settings
 
 FORMS = Path(".github/ISSUE_TEMPLATE")
 # the field id a dropdown opts in by, and the tracker section it lists
@@ -218,7 +218,7 @@ def drift(found: list[Any], want: list[str]) -> list[str]:
 
 def run(root: Path, sync: bool) -> int:
     paths = forms(root)
-    tracker = (root / TRACKER).read_text() if (root / TRACKER).is_file() else None
+    tracker = (root / POLICY).read_text() if (root / POLICY).is_file() else None
     want = wanted(tracker)
     drifted = changed = 0
     for path in paths:
@@ -234,7 +234,7 @@ def run(root: Path, sync: bool) -> int:
         for field_id, found in fields.items():
             if not want[field_id]:
                 print(
-                    f"{name}: the {field_id} dropdown has nothing to list: {TRACKER} names no {MANAGED[field_id]}"
+                    f"{name}: the {field_id} dropdown has nothing to list: {POLICY} names no {MANAGED[field_id]}"
                 )
                 drifted, refused = drifted + 1, True
                 continue
@@ -250,7 +250,7 @@ def run(root: Path, sync: bool) -> int:
                     break
                 print(f"{name}: synced {field_id}: {'; '.join(said)}")
             else:
-                print(f"{name}: {field_id} drifts from {TRACKER}: {'; '.join(said)}")
+                print(f"{name}: {field_id} drifts from {POLICY}: {'; '.join(said)}")
                 drifted += 1
         if refused:  # a form is written whole or not at all
             continue
@@ -270,7 +270,7 @@ def run(root: Path, sync: bool) -> int:
             changed += 1
     if not drifted:
         print(
-            f"issue forms: {len(paths)} file(s) in sync with {TRACKER}"
+            f"issue forms: {len(paths)} file(s) in sync with {POLICY}"
             + (f", {changed} rewritten" if changed else "")
         )
     return 1 if drifted else 0

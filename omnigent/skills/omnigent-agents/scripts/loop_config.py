@@ -6,15 +6,17 @@
 """The loop's operational config: one resolver for the `loop.yml` files, with where each value came from.
 
     uv run loop_config.py show   [--repo DIR] [--setup FILE] [--role ROLE [--size S] [--risk R]] [--model ID] [--effort E] [--harness H] [--env NAME]
-    uv run loop_config.py check  [--repo DIR] [--setup FILE]
+    uv run loop_config.py check  [--repo DIR] [--setup FILE] [FILE...]
     uv run loop_config.py export [--repo DIR] [--setup FILE]
 
 Layers, lowest first: the built-in defaults (no model id), `~/.agents/loop.yml` (the setup), `~/.agents/loop.local.yml`
 (this machine), `<repo>/.agents/loop.yml` (the repo), `<repo>/.agents/loop.local.yml` (this checkout), then flags.
 `setup: <file>` in the checkout's file, or `--setup`, replaces the setup file for that checkout. `show` prints the
-effective config with each leaf's source, `check` validates every file strictly (exit 1), `export` prints the setup
+effective config with each leaf's source, `check` validates every file strictly, the repo's .gatekeeper.yml too
+(exit 1; pre-commit runs it), `export` prints the setup
 file without host keys or secret-looking values, for a cloud VM's `~/.agents/loop.yml`. omnigent-agents' SKILL.md has the
-schema; the Python API is `load_config`, `resolve`, `for_harness`, `cloud_env` and `watched_files`.
+schema; the Python API is `load_config`, `resolve`, `for_harness`, `cloud_env`, `watched_files`, and `load_gatekeeper`
+(the repo's .gatekeeper.yml from origin/<base>, GATEKEEPER_SCHEMA).
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 HARNESSES = ("claude", "claude-cloud", "codex", "agy")
+BACKENDS = ("native", "omnigent", "herdr-link")
 ROLES = ("lead", "worker", "verifier", "helper")
 SIZES = ("XS", "S", "M", "L", "XL")
 RISKS = ("low", "medium", "high", "critical")
@@ -44,7 +47,8 @@ LOCAL_FILE = Path(".agents") / "loop.local.yml"
 # repo policy keys: they belong in the repo policy file, never in an operational loop.yml
 POLICY_KEYS = (
     "spec", "levels", "loop", "land", "risk", "select", "timeouts", "breakglass", "bot", "incubating",
-    "signoff", "issue_lint", "tracker", "forge", "adapters", "practice", "plan", "policy",
+    "signoff", "issue_lint", "tracker", "forge", "adapters", "practice", "plan", "policy", "checks", "mutate",
+    "verifier",
 )  # fmt: skip
 SECRET_PREFIXES = (
     "ghp_",
@@ -97,6 +101,18 @@ def _size(where: str, value: Any) -> str | None:
     )
 
 
+def _placement(where: str, value: Any) -> str | None:
+    """Where a gate or verifier runs: `same machine`, `CI`, or a map of `hosts` (a list of host names)."""
+    if value in ("same machine", "CI"):
+        return None
+    hosts = value.get("hosts") if isinstance(value, dict) and list(value) == ["hosts"] else None
+    if isinstance(hosts, list) and hosts and all(isinstance(h, str) and h.strip() for h in hosts):
+        return None
+    return (
+        f"{where}: {value!r} is not `same machine`, `CI` or a map of `hosts` (a list of host names)"
+    )
+
+
 FALLBACK = {"harness": HARNESSES, "model": _text, "effort": _text}
 ENTRY: dict[str, Any] = {
     "harness": HARNESSES,
@@ -110,15 +126,26 @@ ENTRY: dict[str, Any] = {
 ROLE = {**ENTRY, "by_size": ("map", SIZES, ENTRY), "by_risk": ("map", RISKS, ENTRY)}
 SCHEMA: dict[str, Any] = {
     "setup": _text,
+    # the backend that starts and watches the loop's agents (orchestrating-agents)
+    "backend": BACKENDS,
     "agents": {**ENTRY, **dict.fromkeys(ROLES, ROLE)},
+    # where a gate or a verifier runs when no cloud worker takes it
+    "placement": _placement,
     "cloud": {
+        # the cloud agent workers run as (`claude-cloud`), or `none` for host workers
         "worker": _text,
+        # the gate task a cloud worker runs (empty: `checks.gate` in .gatekeeper.yml)
+        "gate": _text,
+        # where a cloud worker's PR is verified: `worker session`, `codex thread`, or both in order
+        "verifier": _text,
         "env": _text,
         "envs": ("map", REPO_SLUG, _text),
+        # the environment's setup script, where it is not .agents/scripts/cloud-setup.sh
         "setup_script": _text,
     },
-    # reserved for the host integration story: maps, checked as maps only
-    "ledger": ("map", None, None),
+    # the loop's ledger: `path`, where it is not docs/ledger.md
+    "ledger": {"path": _text},
+    # reserved for the host integration story: a map, checked as a map only
     "host": ("map", None, None),
 }
 
@@ -176,7 +203,7 @@ def validate(data: Any, where: str, layer: str) -> dict[str, Any]:
     for key, value in data.items():
         if key in POLICY_KEYS:
             errors.append(
-                f"{where}: {key} is a repo policy key: it belongs in the repo policy file, not in an operational loop.yml"
+                f"{where}: {key} is a repo policy key: it belongs in .gatekeeper.yml, not in an operational loop.yml"
             )
         elif key == "setup" and layer != "checkout":
             errors.append(
@@ -191,6 +218,218 @@ def validate(data: Any, where: str, layer: str) -> dict[str, Any]:
     if errors:
         raise ConfigError("\n".join(errors))
     return data
+
+
+# ── .gatekeeper.yml ────────────────────────────────────────────────────────────────────────────────────────────────
+# The repo's gatekeeping policy, pure YAML at the repo root: checked here by key and shape (every key the gatekeeper
+# reads, each with its type), and by the gatekeeper's own loader for what each value means. tests/ hold the two
+# schemas to the same keys.
+GATEKEEPER_FILE = Path(".gatekeeper.yml")
+LEVEL_NAMES = ("low", "high", "critical")
+
+
+def _bool(where: str, value: Any) -> str | None:
+    return None if isinstance(value, bool) else f"{where}: {value!r} is not true or false"
+
+
+def _int(where: str, value: Any) -> str | None:
+    ok = isinstance(value, int) and not isinstance(value, bool)
+    return None if ok else f"{where}: {value!r} is not a whole number"
+
+
+def _number(where: str, value: Any) -> str | None:
+    ok = isinstance(value, (int, float)) and not isinstance(value, bool)
+    return None if ok else f"{where}: {value!r} is not a number"
+
+
+def _strings(where: str, value: Any) -> str | None:
+    ok = isinstance(value, list) and all(isinstance(v, str) and v.strip() for v in value)
+    return None if ok else f"{where}: must be a list of strings"
+
+
+def _auto(where: str, value: Any) -> str | None:
+    """`spec.auto`: true, false, or a list of spec kinds and `paths` terms (a map holding a list of globs)."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, list) and all(
+        isinstance(v, str)
+        or (isinstance(v, dict) and list(v) == ["paths"] and not _strings("", v["paths"]))
+        for v in value
+    ):
+        return None
+    return f"{where}: {value!r} is not true, false or a list of spec kinds and `paths` terms"
+
+
+def _command(where: str, value: Any) -> str | None:
+    return _text(where, value)
+
+
+GATE_STEP = {
+    "name": _text,
+    "command": _command,
+    "where": ("any", "host", "linux"),
+    "paths": _strings,
+    "on_demand": _bool,
+    "select": _text,
+}
+NAMES = ("map", None, _text)
+GATEKEEPER_SCHEMA: dict[str, Any] = {
+    "checks": {
+        "gate": _command,
+        "steps": ("list", GATE_STEP),
+        "machine_exit": _int,
+        "required": _strings,
+        "affected": _command,
+        "report": _text,
+        "cost": {"cores": _number, "gb": _number, "reserve_gb": _number},
+        "acceptance": {"tests": _command, "budget": {"spec": _number, "nightly": _number}},
+        "gate_base": _text,
+        "wall_clock_variable": _text,
+    },
+    "loop": {
+        "cap": _int,
+        "required": _bool,
+        "local_ci_env": _strings,
+        "gate_exclude_hosts": _strings,
+        "forge_remote": _text,
+        "short_seconds": _int,
+        "pre_land": _command,
+        "head_proof": {"status": _text, "env": _strings},
+        "pack_staleness": ("warn", "refuse"),
+        "stalled_after_hours": _int,
+        "rerun_pusher": _text,
+        "session_field_id": _int,
+    },
+    "tracker": dict.fromkeys(("components", "categories", "labels", "renames", "board"), NAMES),
+    "mutate": {"inconclusive_exit": _int},
+    "spec": {"auto": _auto},
+    "practice": dict.fromkeys(("intent", "spec", "plan", "build", "review", "land"), _text),
+    "risk": {
+        "always": _bool,
+        "labels": _strings,
+        "paths": _strings,
+        "verifier": _bool,
+        "critical_paths": _strings,
+        "merge_paths": _strings,
+    },
+    "verifier": {"same_family": ("never", "low", "high", "when_unavailable")},
+    "levels": {level: {"spec": _text, "merge": _text, "rerun": _bool} for level in LEVEL_NAMES},
+    "incubating": {"append_paths": _strings, "waive": _strings},
+    "plan": {"always": _bool, "labels": _strings},
+    "signoff": {"always": _bool, "labels": _strings, "paths": _strings},
+    "issue_lint": {
+        "mode": ("off", "warn", "enforce"),
+        "exempt_kinds": _strings,
+        "exempt_labels": _strings,
+        "require_after_merge": _bool,
+        "require_before_merge_checks": _bool,
+        "public_repo_hygiene": _bool,
+        "since": _text,
+    },
+    "bot": ("map", None, {"paths": _strings, "branch": _text}),
+    "land": {
+        "signed_squash_to": _text,
+        "allowed_signers": _text,
+        "needs": _strings,
+        "signing_key_env": _text,
+        "merge_queue": _bool,
+        "merge_commit_heads": _strings,
+        "batch_wait_seconds": _int,
+        "batch_size": _int,
+        "wait": _text,
+        "queue": ("mergify", "github"),
+    },
+    "select": {
+        "build_inputs": _strings,
+        "non_product": _strings,
+        "checks": ("list", {"paths": _strings, "command": _command}),
+        "unkeyed": _strings,
+        "shards": _int,
+        "build_inputs_in_queue": ("floor", "full"),
+        "whole_suite": _strings,
+    },
+    "timeouts": {"test": _text, "run": _text, "file_budget": _text, "test_budget": _text},
+    "breakglass": {
+        "max_age": _text,
+        "max_commits": _int,
+        "smoke": _text,
+        "earlier_runs": _int,
+        "artifact": _text,
+    },
+    "adapters": {"tracker": _text, "forge": _text, "evidence": _text},
+}
+# operational keys: they belong in .agents/loop.yml, never in the policy file
+OPERATIONAL_KEYS = tuple(k for k in SCHEMA if k not in ("setup",))
+
+
+def validate_gatekeeper(data: Any, where: str, strict: bool = True) -> dict[str, Any]:
+    """`data`, a parsed .gatekeeper.yml, checked against GATEKEEPER_SCHEMA; a `ConfigError` lists every problem, each
+    naming the file and the key. Not `strict` (a read of the base's file by an older pack), an unknown key is let
+    through, so a newer policy on main never stops a branch on an older pack; a wrong type is refused either way."""
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise ConfigError(f"{where}: must hold a map of sections, not {type(data).__name__}")
+    errors: list[str] = []
+    for key, value in data.items():
+        if key in OPERATIONAL_KEYS:
+            errors.append(
+                f"{where}: {key} is an operational key: it belongs in {SETUP_FILE}, not in the policy file"
+            )
+        elif key not in GATEKEEPER_SCHEMA:
+            near = difflib.get_close_matches(str(key), list(GATEKEEPER_SCHEMA), n=1)
+            hint = (
+                f" (did you mean {near[0]}?)"
+                if near
+                else f" (known: {', '.join(GATEKEEPER_SCHEMA)})"
+            )
+            errors.append(f"{where}: {key}: unknown key{hint}")
+        else:
+            _check(GATEKEEPER_SCHEMA[key], value, f"{where}: {key}", errors)
+    if not strict:
+        errors = [e for e in errors if ": unknown key" not in e]
+    if errors:
+        raise ConfigError("\n".join(errors))
+    return data
+
+
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", str(root), *args], capture_output=True, text=True, check=False
+    )
+
+
+def default_base(root: Path) -> str:
+    """origin's default branch as the clone recorded it (`origin/HEAD`), else `main`."""
+    found = _git(
+        root, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"
+    ).stdout.strip()
+    return found.removeprefix("origin/") if found else "main"
+
+
+def load_gatekeeper(
+    repo: str | Path, base: str | None = None, *, working_tree: bool = False, strict: bool = False
+) -> tuple[dict[str, Any], str]:
+    """The repo's .gatekeeper.yml, parsed (YAML 1.2) and validated, and where it was read: from `origin/<base>` (`base`,
+    else the default branch), never the working tree, so a branch can't loosen the policy it is judged by; the working
+    tree's copy only with `working_tree` (a pre-commit check, `check setup`) or where there is no such ref (a clone
+    with no origin). ({}, "") where the ref, or the working tree without one, has no file: no policy."""
+    root = Path(repo)
+    ref = f"origin/{base or default_base(root)}"
+    if (
+        not working_tree
+        and _git(root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").returncode == 0
+    ):
+        shown = _git(root, "show", f"{ref}:{GATEKEEPER_FILE.as_posix()}")
+        if shown.returncode:
+            return {}, ""
+        where = f"{ref}:{GATEKEEPER_FILE}"
+        return validate_gatekeeper(parse(shown.stdout, where), where, strict), where
+    path = root / GATEKEEPER_FILE
+    text = _read_file(path)
+    if text is None:
+        return {}, ""
+    return validate_gatekeeper(parse(text, str(path)), str(path), strict), str(path)
 
 
 # ── parsing ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -528,6 +767,9 @@ def main(argv: list[str] | None = None) -> int:
             "--repo", help="the checkout (default: the one holding the working directory)"
         )
         p.add_argument("--setup", help="a setup file in place of ~/.agents/loop.yml")
+        if name == "check":
+            # the files pre-commit passes: the check covers the whole repo whichever changed
+            p.add_argument("files", nargs="*", help=argparse.SUPPRESS)
         if name == "show":
             p.add_argument("--role", choices=ROLES, help="also print what this role resolves")
             p.add_argument("--size", choices=SIZES)
@@ -561,7 +803,14 @@ def main(argv: list[str] | None = None) -> int:
         return 1 if args.command == "check" else 2
     if args.command == "check":
         read = [f for f in config.files if Path(f).is_file()]
-        print(f"ok: {', '.join(read) if read else 'no loop.yml file'}")
+        if root is not None:
+            try:
+                _, policy = load_gatekeeper(root, working_tree=True, strict=True)
+            except ConfigError as e:
+                print(f"loop_config: {e}", file=sys.stderr)
+                return 1
+            read += [policy] if policy else []
+        print(f"ok: {', '.join(read) if read else 'no loop.yml or .gatekeeper.yml file'}")
         return 0
     if args.command == "export":
         text, dropped = export(config)

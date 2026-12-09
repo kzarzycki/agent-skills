@@ -20,15 +20,10 @@ assert SPEC and SPEC.loader
 issue = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(issue)
 
-TRACKER = """Tracker: GitHub (github-tracker's github.md)
-
-## Settings
-
-```yaml
-components:
-  api: the HTTP service.
-  web: the browser UI.
-```
+TRACKER = """tracker:
+  components:
+    api: the HTTP service.
+    web: the browser UI.
 """
 
 GOOD_SPEC = """## Problem
@@ -424,8 +419,8 @@ def test_the_script_posts_through_gh_and_refuses_a_deny_list_hit_end_to_end(tmp_
     (bin_dir / "gh").write_text(FAKE_GH)
     (bin_dir / "gh").chmod(0o755)
     checkout = tmp_path / "repo"
-    (checkout / "docs" / "agents").mkdir(parents=True)
-    (checkout / "docs" / "agents" / "issue-tracker.md").write_text(TRACKER)
+    checkout.mkdir()
+    (checkout / ".gatekeeper.yml").write_text(TRACKER)
     subprocess.run(["git", "init", "-q", str(checkout)], check=True)
     (tmp_path / "deny").write_text("acme-secret\n")
     log = tmp_path / "gh.log"
