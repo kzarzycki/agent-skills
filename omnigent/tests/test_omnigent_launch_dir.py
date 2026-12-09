@@ -166,6 +166,10 @@ def test_start_from_a_worktree_of_a_trusted_checkout_creates_the_session_and_wri
     real_trust.write_text(entry)
     dest = tmp_path / "launch"
     omnigent_agent.launch_dir(f"file://{bare}", "main", "env_1", dest, here=main)
+    (Path.home() / ".agents").mkdir(
+        exist_ok=True
+    )  # a start reads the environment from the loop config, not the pin
+    (Path.home() / ".agents" / "loop.yml").write_text("cloud:\n  env: env_1\n")
     assert omnigent_agent.main(start_argv(dest)) == 0
     assert len(og.sessions) == 1
     assert real_trust.read_text() == entry
@@ -356,21 +360,25 @@ def test_launch_dir_clone_flag_reaches_the_command(
     assert omnigent_agent.main_worktree(dest) is None
 
 
-def test_launch_dir_takes_the_main_checkouts_pin_when_no_environment_is_named(
+def test_launch_dir_takes_the_environment_the_main_checkouts_config_names(
     tmp_path: Path, bare: Path, real_trust: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A main checkout with a pin, no `env` on the Cloud worker line and no environment named after
-    the repo: the run worktree takes the checkout's pin, not the account's Default."""
+    """A main checkout whose local loop config names an environment, no `env` on the Cloud worker line and no
+    environment named after the repo: the run worktree takes the config's, not the account's Default (#4037)."""
     monkeypatch.setattr(
         omnigent_agent,
         "cloud_environments",
         lambda: [{"environment_id": "env_default", "name": "Default"}],
     )
     main = checkout(bare, tmp_path / "main")
-    pin(main, "env_main")
+    (main / ".agents").mkdir()
+    (main / ".agents" / "loop.local.yml").write_text("cloud:\n  env: env_main\n")
     dest = main / ".worktrees" / "claude-cloud-run-main"
     omnigent_agent.launch_dir(f"file://{bare}", "main", None, dest, here=main)
     assert omnigent_agent.environment_pin(omnigent_agent.own_settings(dest)) == "env_main"
+    assert (
+        omnigent_agent.configured_env(dest)[0] == "env_main"
+    )  # its copy of the checkout's local config
 
 
 def test_repoint_writes_branch_remote_on_launch_branch(tmp_path: Path, bare: Path) -> None:

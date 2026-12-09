@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 from pathlib import Path
 
 import pytest
@@ -41,11 +40,9 @@ def make_repo(
     git("checkout", "-qb", "main", cwd=work)
     commit(work, f"{checkout_name}.txt")
     git("push", "-q", "-u", "origin", "main", cwd=work)
-    if env_pin:
-        (work / ".claude").mkdir(parents=True, exist_ok=True)
-        (work / ".claude" / "settings.local.json").write_text(
-            json.dumps({"remote": {"defaultEnvironmentId": env_pin}}) + "\n"
-        )
+    if env_pin:  # the checkout's own loop config names its environment (#4037: no pin is read back)
+        (work / ".agents").mkdir(parents=True, exist_ok=True)
+        (work / ".agents" / "loop.local.yml").write_text(f"cloud:\n  env: {env_pin}\n")
     return remote, work
 
 
@@ -53,7 +50,9 @@ def setup_helper_config(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ("CLAUDE_CODE_REMOTE", "LOOP_DENY_LIST"):
         monkeypatch.delenv(name, raising=False)
     (Path.home() / ".agents").mkdir(exist_ok=True)
-    (Path.home() / ".agents" / "agents.yml").write_text("helper:\n  model: haiku\n  effort: low\n")
+    (Path.home() / ".agents" / "loop.yml").write_text(
+        "agents:\n  helper:\n    model: haiku\n    effort: low\n"
+    )
 
 
 def test_two_repos_in_same_parent_get_distinct_launch_dirs_and_isolated_envs(
@@ -130,7 +129,11 @@ def test_launch_dir_and_repoint_record_upstream_and_never_send_launch_ref(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     setup_helper_config(monkeypatch)
-    remote, repo = make_repo(tmp_path, "remotes/svc.git", "svc", env_pin="env_svc")
+    with (Path.home() / ".agents" / "loop.yml").open(
+        "a"
+    ) as setup:  # a launch dir has no local config of its own
+        setup.write("cloud:\n  env: svc\n")
+    remote, repo = make_repo(tmp_path, "remotes/svc.git", "svc")
     git("checkout", "-qb", "feat-x", cwd=repo)
     commit(repo, "feat.txt")
     git("push", "-q", "-u", "origin", "feat-x", cwd=repo)
@@ -220,11 +223,13 @@ def test_cloud_run_route_passes_loop_md_env_even_on_remote_bridge(
     assert not (tmp_path / "claude-cloud-run-proj-main").exists()
 
 
-def test_cloud_run_route_forwards_main_worktree_pin_on_remote_bridge(
+def test_cloud_run_route_forwards_the_setups_cloud_envs_entry_for_the_repo_on_remote_bridge(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     setup_helper_config(monkeypatch)
-    _, repo = make_repo(tmp_path, "remotes/wtproj.git", "wtproj", env_pin="env_main_pin")
+    with (Path.home() / ".agents" / "loop.yml").open("a") as setup:
+        setup.write("cloud:\n  env: env_other\n  envs:\n    remotes/wtproj: env_main_pin\n")
+    _, repo = make_repo(tmp_path, "remotes/wtproj.git", "wtproj")
     wt = tmp_path / "wtproj-wt"
     git("worktree", "add", "-q", "-b", "wt-branch", str(wt), "main", cwd=repo)
     git("push", "-q", "-u", "origin", "wt-branch", cwd=wt)

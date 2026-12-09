@@ -421,7 +421,9 @@ def test_claude_cloud_env_and_its_old_name_run_the_shared_code_without_secrets(
             mp.setattr(ENVS, "headers", lambda *a, **k: {"Authorization": "Bearer login"})
             assert omnigent_agent.main([name, str(root)]) == 0
         config = world.envs["env_new"]["config"]
-        assert config["environment"] == {"REGISTRY_USER": "example"}
+        # the definition's variables, and the setup's loop config for the VM (#4037)
+        assert config["environment"].keys() == {"REGISTRY_USER", "AGENTS_LOOP_YML"}
+        assert config["environment"]["REGISTRY_USER"] == "example"
         assert config["network_config"]["allowed_hosts"] == ["pypi.org", HOST, *ENVS.MISE_HOSTS]
         assert not [p for _, p, _ in world.requests if p.startswith(cc.CREDENTIALS)]
 

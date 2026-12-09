@@ -132,11 +132,15 @@ def test_a_script_the_base_lacks_is_never_read_from_the_working_tree(synced) -> 
     assert cv.main(["env-sync", "--env", "env_1", "--script", "ci/absent.sh", "--apply"]) == 2
 
 
-def test_the_declared_setup_script_and_the_pinned_environment_are_resolved_without_arguments(
-    synced, capsys
+def test_the_declared_setup_script_and_the_configured_environment_are_resolved_without_arguments(
+    synced, capsys, tmp_path, monkeypatch
 ) -> None:
-    """F3: loop.md's `Cloud setup script:` line picks the script, the checkout's pin picks the environment."""
+    """F3: loop.md's `Cloud setup script:` line picks the script, the loop config's `cloud.env` the environment; the
+    claude CLI's pin in .claude/settings.local.json is never read back (#4037)."""
     state, calls = synced
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home" / ".agents").mkdir(parents=True)
+    (tmp_path / "home" / ".agents" / "loop.yml").write_text("cloud:\n  env: env_conf\n")
     repo = Path.cwd()
     (repo / "docs" / "agents").mkdir(parents=True)
     (repo / "docs" / "agents" / "loop.md").write_text("Cloud setup script: ci/setup.sh\n")
@@ -148,7 +152,7 @@ def test_the_declared_setup_script_and_the_pinned_environment_are_resolved_witho
     )
     state["config"]["init_script"] = NEW  # matches the default script, not the declared one
     assert cv.main(["env-sync"]) == 1
-    assert calls[0][0].endswith("/env_pin")
+    assert calls[0][0].endswith("/env_conf")
     assert "ci/setup.sh" in capsys.readouterr().out
 
 

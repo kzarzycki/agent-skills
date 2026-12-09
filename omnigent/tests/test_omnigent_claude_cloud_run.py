@@ -48,8 +48,12 @@ def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     )
     for name in ("CLAUDE_CODE_REMOTE", "LOOP_DENY_LIST"):
         monkeypatch.delenv(name, raising=False)
-    (Path.home() / ".agents").mkdir(exist_ok=True)  # the setup's helper: a cheap model
-    (Path.home() / ".agents" / "agents.yml").write_text("helper:\n  model: haiku\n  effort: low\n")
+    (Path.home() / ".agents").mkdir(
+        exist_ok=True
+    )  # the setup's helper: a cheap model; its cloud environment
+    (Path.home() / ".agents" / "loop.yml").write_text(
+        "agents:\n  helper:\n    model: haiku\n    effort: low\ncloud:\n  env: the-env\n"
+    )
     return work
 
 
@@ -212,12 +216,12 @@ def test_a_failed_launch_exits_with_its_own_code_and_prints_the_host_fallback(
     assert "LOOP_HOST_RUN=<reason> mise run check" in err
 
 
-def test_the_projects_agents_yml_names_another_helper_model(
+def test_the_repos_loop_yml_names_another_helper_model(
     checkout: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     og = cloud(monkeypatch, "REPORT\nEXIT: 0")
     (checkout / ".agents").mkdir()
-    (checkout / ".agents" / "agents.yml").write_text("helper:\n  model: sonnet\n")
+    (checkout / ".agents" / "loop.yml").write_text("agents:\n  helper:\n    model: sonnet\n")
     assert cloud_run(checkout, "pytest") == 0
     assert og.overrides["s0"] == "sonnet"
 
@@ -392,3 +396,29 @@ def test_a_host_row_without_harnesses_is_read_from_the_callers_own_session_recor
     launched = launched_argv(monkeypatch)
     assert cloud_run(checkout, "pytest") == 0
     assert "--host" not in launched[1]
+
+
+def test_the_env_flag_names_the_runs_environment_over_the_loop_configs(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4037: `--env` (or `--cloud-env`) beats the setup's `cloud.env` (`the-env` here) for the run's session."""
+    cloud(monkeypatch, "REPORT\nEXIT: 0")
+    monkeypatch.setattr(
+        omnigent_agent, "resolve_environment", lambda env, repo: (f"env_{env}", env)
+    )
+    launched = launched_argv(monkeypatch)
+    assert cloud_run(checkout, "pytest") == 0
+    assert launched[1][launched[1].index("--cloud-env") + 1] == "env_the-env"
+    argv = [
+        "claude-cloud-run",
+        "--checkout",
+        str(checkout),
+        "--timeout",
+        "30",
+        "--env",
+        "flagged",
+        "--",
+        "pytest",
+    ]
+    assert omnigent_agent.main(argv) == 0
+    assert launched[-1][launched[-1].index("--cloud-env") + 1] == "env_flagged"

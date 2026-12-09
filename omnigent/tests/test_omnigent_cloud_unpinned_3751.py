@@ -1,6 +1,7 @@
-"""omnigent_agent.py: a claude-cloud start from a checkout that pins no environment (its own SETTINGS, its main
-checkout's, a Cloud worker line's ``env`` or ``--cloud-env``) refuses before any session exists, and no environment
-lookup falls back to the account's ``Default`` (#3751)."""
+"""omnigent_agent.py: a claude-cloud start from a checkout whose config names no environment (the loop config's
+``cloud.envs.<owner/repo>`` or ``cloud.env``, a Cloud worker line's ``env`` or ``--cloud-env``) refuses before any
+session exists, and no environment lookup falls back to the account's ``Default`` (#3751). The claude CLI's pin in
+SETTINGS is written, never read back as config (#4037)."""
 
 from __future__ import annotations
 
@@ -40,8 +41,8 @@ def test_a_start_from_an_unpinned_checkout_refuses_before_any_session(
     assert og.bodies == []  # no session was made
     assert not (root / SETTINGS).exists()  # and no pin was guessed and written
     err = capsys.readouterr().err
-    assert "pins no cloud environment" in err
-    for fix in ("--workspace", "launch-dir", "defaultEnvironmentId", "--cloud-env"):
+    assert "names no cloud environment" in err
+    for fix in ("cloud.env", "cloud.envs.<owner/repo>", "loop.yml", "--cloud-env"):
         assert fix in err, fix
     assert "Default" not in err
 
@@ -87,14 +88,21 @@ def test_a_cloud_worker_line_naming_an_environment_still_starts(
     assert og.bodies[0]["cloud_environment_id"] == "env_dev"
 
 
-def test_a_worktree_takes_its_main_checkouts_pin(
+def test_a_stale_pin_is_never_read_back_and_the_setups_cloud_env_is(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     direct.no_login(monkeypatch)
-    main = direct.checkout(tmp_path, pin="env_main")
+    main = direct.checkout(tmp_path)
+    (main / ".claude").mkdir()
+    (main / SETTINGS).write_text('{"remote": {"defaultEnvironmentId": "env_stale"}}')
     tree = tmp_path / "tree"
     direct.git("worktree", "add", "-q", "-b", "side", str(tree), cwd=main)
-    assert omnigent_agent.cloud_target(tree)["cloud_environment_id"] == "env_main"
+    for where in (main, tree):
+        with pytest.raises(omnigent_agent.Fail, match="names no cloud environment"):
+            omnigent_agent.refuse_unpinned(where)
+    (Path.home() / ".agents").mkdir(exist_ok=True)
+    (Path.home() / ".agents" / "loop.yml").write_text("cloud:\n  env: env_setup\n")
+    assert omnigent_agent.cloud_target(tree)["cloud_environment_id"] == "env_setup"
     assert not (tree / SETTINGS).exists()
 
 
@@ -112,12 +120,12 @@ def test_a_folder_that_is_no_checkout_is_not_refused(
     assert "cloud_environment_id" not in og.bodies[0]
 
 
-def test_a_subfolder_of_a_pinned_checkout_takes_the_checkouts_pin(
+def test_a_subfolder_of_a_checkout_takes_the_environment_its_config_names(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The pin is read at the checkout's root, as ``start``'s default workspace is the current directory."""
+    """The config is read at the checkout's root, as ``start``'s default workspace is the current directory."""
     direct.no_login(monkeypatch)
-    root = direct.checkout(tmp_path, pin="env_root")
+    root = direct.checkout(tmp_path, env="env_root")
     sub = root / "pkg" / "sub"
     sub.mkdir(parents=True)
     omnigent_agent.refuse_unpinned(sub)
@@ -127,15 +135,19 @@ def test_a_subfolder_of_a_pinned_checkout_takes_the_checkouts_pin(
     assert og.bodies[0]["cloud_environment_id"] == "env_root"
 
 
-def test_a_subfolder_of_a_worktree_with_its_own_pin_takes_that_pin(
+def test_a_subfolder_of_a_worktree_with_its_own_local_config_takes_that_environment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     direct.no_login(monkeypatch)
     main = direct.checkout(tmp_path)
     tree = tmp_path / "tree"
     direct.git("worktree", "add", "-q", "-b", "side", str(tree), cwd=main)
-    (tree / ".claude").mkdir()
-    (tree / SETTINGS).write_text('{"remote": {"defaultEnvironmentId": "env_tree"}}')
+    (Path.home() / ".agents").mkdir(exist_ok=True)
+    (Path.home() / ".agents" / "loop.yml").write_text("cloud:\n  env: env_setup\n")
+    (tree / ".agents").mkdir()
+    (tree / ".agents" / "loop.local.yml").write_text(
+        "cloud:\n  env: env_tree\n"
+    )  # the checkout's own wins
     (tree / "src").mkdir()
     omnigent_agent.refuse_unpinned(tree / "src")
     assert omnigent_agent.cloud_target(tree / "src")["cloud_environment_id"] == "env_tree"
