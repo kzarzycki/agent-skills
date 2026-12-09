@@ -1653,44 +1653,25 @@ Your own session link is the `OMNIGENT_SESSION_LINK=<link>` line atop this brief
 """
 
 
-def installed(skill: str, own_ok: bool = True) -> Path | None:
-    """The scripts folder of `skill`, which another package ships, found by the host's install layout: a sibling
-    skill folder (APM's one skills directory), a sibling plugin's (a marketplace Claude Code loads in place), a
-    native plugin APM deployed to the project's `.agents/plugins/`, else the newest version of a plugin in Claude
-    Code's cache (`<marketplace>/<plugin>/<version>/`, beside the script or in `~/.claude/plugins/cache`) that no
-    update has orphaned. A developer checkout of the pack (a git tree holding the marketplace file) is never
-    searched, since it can sit on any branch: it counts only where AGENT_SKILLS_CHECKOUT is set, as the pack's own
-    tests set it, the checkout is the GITHUB_WORKSPACE of the CI job running there, or this script is the pack's own
-    `omnigent-agents` script running from it (#2670: its siblings are the code it already runs; `own_ok=False` drops that
-    exception, for a caller that asks where a service should run from). None when none holds it."""
-    # ponytail: four layouts, the ones APM and Claude Code use; a host with another adds its glob here.
-    import os
+def _resolver() -> Any:
+    """This folder's `_installed.py`, the one lookup of a skill another package ships, loaded by path under a name of
+    this module's: this script is imported from anywhere, and another skill's copy may already be loaded."""
+    name = f"{__name__}_installed"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(
+            name, Path(__file__).resolve().with_name("_installed.py")
+        )
+        assert spec and spec.loader
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        sys.modules[name] = module
+    return sys.modules[name]
 
-    own = Path(__file__).resolve().parents[1]
-    plugin = own.parent.parent
-    root = plugin.parent
-    checkout = (root / ".git").exists() and (root / ".claude-plugin" / "marketplace.json").is_file()
-    # the pack's own CI runs in the workspace its job checked out: that checkout is the repo it runs in, not a stale clone
-    workspace = os.environ.get("GITHUB_WORKSPACE")
-    laid = (
-        not checkout
-        or bool(os.environ.get("AGENT_SKILLS_CHECKOUT"))
-        or bool(workspace and Path(workspace).resolve() == root)
-        or (own_ok and own.name == "omnigent-agents")
-    )
-    cached = [
-        *(root.parent.glob(f"[!.]*/[!.]*/skills/{skill}") if laid else []),
-        *(Path.home() / ".claude" / "plugins" / "cache").glob(f"[!.]*/[!.]*/[!.]*/skills/{skill}"),
-    ]
-    for folder in [
-        *([own.parent / skill] if laid else []),
-        *(sorted(root.glob(f"[!.]*/skills/{skill}")) if laid else []),
-        *(sorted(root.glob(f".agents/plugins/*/skills/{skill}")) if laid else []),
-        *sorted(cached, key=lambda path: path.stat().st_mtime, reverse=True),
-    ]:
-        if (folder / "SKILL.md").is_file() and not (folder.parents[1] / ".orphaned_at").exists():
-            return folder / "scripts"
-    return None
+
+def installed(skill: str) -> Path | None:
+    """The scripts folder of `skill`, which another package ships, from the tree this script runs from, else from
+    Claude Code's cache when that tree holds none (`_installed.py`); None when neither holds it."""
+    return _resolver().found(skill)
 
 
 def _load_gatekeeper() -> Any:
@@ -16816,12 +16797,11 @@ def service_label(registry: Path) -> str:
 
 def service_script() -> Path:
     """The script a service may run: this one, unless it is a developer checkout of the pack, which sits on any branch
-    and never sees a release (#2761). Where `installed()` (the #2485 test, without its own-script exception) finds this
-    script's own folder it is this one; else the install refuses, naming the installed copy to run it from."""
+    and never sees a release (#2761); then the install refuses, naming Claude Code's installed copy to run it from."""
     me = Path(__file__).resolve()
-    folder = installed("omnigent-agents", own_ok=False)
-    if folder and folder.resolve() == me.parent:
+    if not _resolver().checkout():
         return me
+    folder = _resolver().cached("omnigent-agents")
     raise Fail(
         f"supervise --install is run from a developer checkout ({me}), which a service would run for ever, never"
         " seeing a release: "

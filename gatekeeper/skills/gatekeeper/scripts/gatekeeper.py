@@ -2418,7 +2418,6 @@ def board() -> Any:
         if folder is None:
             raise OSError(
                 "board.py is the `github-tracker` skill's: install the package that ships it"
-                + checkout_note()
             )
         spec = importlib.util.spec_from_file_location("board", folder / "board.py")
         assert spec and spec.loader
@@ -8184,7 +8183,7 @@ def setup_env_check(pull: dict[str, Any]) -> None:
         folder = installed_scripts("engineering-loop")
         if folder is None or not (folder / "cloud_verifier.py").is_file():
             print(
-                f"PR #{pull['number']} changed {script}: the engineering-loop skill is not installed, so the environment's copy was not checked{checkout_note()}"
+                f"PR #{pull['number']} changed {script}: the engineering-loop skill is not installed, so the environment's copy was not checked"
             )
             return
         done = subprocess.run(
@@ -12024,62 +12023,25 @@ def merges(
         land_ended(pull)
 
 
-def skips_checkout() -> bool:
-    """Whether this script runs from a developer checkout of the pack (a git tree holding the marketplace file) whose
-    own skills do not count: it can sit on any branch, so they count only where AGENT_SKILLS_CHECKOUT is set, as the
-    pack's own tests set it, or the checkout is the GITHUB_WORKSPACE of the CI job running there (#2485)."""
-    import os
-
-    root = Path(__file__).resolve().parents[4]
-    checkout = (root / ".git").exists() and (root / ".claude-plugin" / "marketplace.json").is_file()
-    # the pack's own CI runs in the workspace its job checked out: that checkout is the repo it runs in, not a stale clone
-    workspace = os.environ.get("GITHUB_WORKSPACE")
-    return (
-        checkout
-        and not os.environ.get("AGENT_SKILLS_CHECKOUT")
-        and not (workspace and Path(workspace).resolve() == root)
-    )
-
-
-def checkout_note() -> str:
-    """What a "not installed" line adds when the pack checkout it runs from was skipped, so the caller can tell the
-    rule from a missing install (#3600); nothing elsewhere."""
-    return (
-        " (a checkout of the pack counts only with AGENT_SKILLS_CHECKOUT=1)"
-        if skips_checkout()
-        else ""
-    )
+def _resolver() -> ModuleType:
+    """This folder's `_installed.py`, the one lookup of a skill another package ships, loaded by path under a name of
+    this module's: this script is imported from anywhere, and another skill's copy may already be loaded."""
+    name = f"{__name__}_installed"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(
+            name, Path(__file__).resolve().with_name("_installed.py")
+        )
+        assert spec and spec.loader
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        sys.modules[name] = module
+    return sys.modules[name]
 
 
 def installed_scripts(skill: str) -> Path | None:
-    """The scripts folder of `skill`, which another package ships, found by the host's install layout: a sibling
-    skill folder (APM's one skills directory), a sibling plugin's (a marketplace Claude Code loads in place), a
-    native plugin APM deployed to the project's `.agents/plugins/`, else the newest version of a plugin in Claude
-    Code's cache (`<marketplace>/<plugin>/<version>/`, beside the script or in `~/.claude/plugins/cache`) that no
-    update has orphaned, else a user-level install (`~/.agents/skills/<skill>`, `~/.claude/skills/<skill>`). A developer checkout of the pack (a git tree holding the marketplace file) is never
-    searched, since it can sit on any branch: it counts only where AGENT_SKILLS_CHECKOUT is set, as the pack's own
-    tests set it, or the checkout is the GITHUB_WORKSPACE of the CI job running there (skips_checkout). None when none
-    holds it."""
-    # ponytail: four layouts, the ones APM and Claude Code use; a host with another adds its glob here.
-    own = Path(__file__).resolve().parents[1]
-    root = own.parent.parent.parent
-    laid = not skips_checkout()
-    cached = [
-        *(root.parent.glob(f"[!.]*/[!.]*/skills/{skill}") if laid else []),
-        *(Path.home() / ".claude" / "plugins" / "cache").glob(f"[!.]*/[!.]*/[!.]*/skills/{skill}"),
-    ]
-    for folder in [
-        *([own.parent / skill] if laid else []),
-        *(sorted(root.glob(f"[!.]*/skills/{skill}")) if laid else []),
-        *(sorted(root.glob(f".agents/plugins/*/skills/{skill}")) if laid else []),
-        *sorted(cached, key=lambda path: path.stat().st_mtime, reverse=True),
-        # a skill installed at user level, which a checkout's source tree has no sibling for (#2664)
-        Path.home() / ".agents" / "skills" / skill,
-        Path.home() / ".claude" / "skills" / skill,
-    ]:
-        if (folder / "SKILL.md").is_file() and not (folder.parents[1] / ".orphaned_at").exists():
-            return folder / "scripts"
-    return None
+    """The scripts folder of `skill`, which another package ships, from the tree this script runs from, else from
+    Claude Code's cache when that tree holds none (`_installed.py`); None when neither holds it."""
+    return _resolver().found(skill)
 
 
 def agent_script() -> Path:
@@ -12135,9 +12097,7 @@ def archive_workers(number: int) -> None:
     next `reap`'s."""
     script = agent_script()
     if not script.is_file():
-        print(
-            f"PR #{number}: no worker sessions finished: {script.name} is not installed{checkout_note()}"
-        )
+        print(f"PR #{number}: no worker sessions finished: {script.name} is not installed")
         return
     try:
         with tempfile.NamedTemporaryFile(
