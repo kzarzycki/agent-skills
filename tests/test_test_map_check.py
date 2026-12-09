@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -310,3 +311,20 @@ def test_a_scheduled_style_run_leaves_a_map_naming_every_passed_test(tmp_path, m
         "tests/test_bad.py::test_bad",
         "tests/test_nested.py::test_nested",
     } <= contexts_of(root)
+
+
+def test_every_workflow_step_runs_a_gatekeeper_script_through_uv_run() -> None:
+    """#4083: gatekeeper.py imports PyYAML, which the runner's `python3` lacks, so a step that ran it as
+    `python3 gatekeeper.py durations ...` exited 1; `uv run` installs the script's own dependencies."""
+    workflow = yaml.safe_load((ROOT / ".github/workflows/engineering-ci.yml").read_text())
+    runs = [
+        " ".join(s["run"].split())
+        for job in workflow["jobs"].values()
+        for s in job["steps"]
+        if "run" in s
+    ]
+    called = [r for r in runs if re.search(r"\S*gatekeeper/skills/gatekeeper/scripts/\S+\.py", r)]
+    assert any("gatekeeper.py durations --record" in r for r in called), called
+    for run in called:
+        for m in re.finditer(r"(\S+)\s+(gatekeeper/skills/gatekeeper/scripts/\S+\.py)", run):
+            assert m.group(1) == "run" and run[: m.start(1)].rstrip().endswith("uv"), run
