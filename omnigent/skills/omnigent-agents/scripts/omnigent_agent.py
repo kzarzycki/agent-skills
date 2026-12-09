@@ -1466,7 +1466,7 @@ START_FAILURE_CODES = frozenset({"native_terminal_start_failed", "native_termina
 START_FAILURE_WINDOW_SECONDS = 900.0  # failures this close together, on one host, are one outage
 START_FAILURE_MIN_SESSIONS = 2  # one failed session is that session's problem, two are the host's
 CONTEXT_BLOAT_TURNS = 100
-CONTEXT_BLOAT_CACHE_READ = 40_000_000
+CONTEXT_BLOAT_SHARE = 0.6  # of the live context window: cumulative cache reads grow every turn, whatever the size (#3995)
 CONTEXT_BLOAT_POLL_SECONDS = 900.0  # 15m cache for slow /v1/usage/telemetry lookups
 LOCK_FILE_PATH = re.compile(r"(/(?:[\w.@+-]+/)*[\w.@+-]+\.lock)\b")
 HOST_LOCK_WAIT = re.compile(
@@ -16200,7 +16200,7 @@ def supervise_registry(
         )
         say(line, sid, f"wedged-turn:{sid}:{last_progress:.0f}", "wedged-turn")
 
-    bloat_telemetry: dict[str, tuple[int, int]] = {}
+    bloat_telemetry: dict[str, int] = {}
     bloat_telemetry_at = 0.0
 
     def report_moved(sid: str, lead: dict) -> None:
@@ -16236,7 +16236,9 @@ def supervise_registry(
 
     def context_bloat_watch(sid: str, lead: dict) -> None:
         """Emit one deterministic ``context-bloat`` warning when an idle non-direct, non-coordinator
-        followed lead crosses 100 own assistant turns or 40M own cache-read tokens (#3697)."""
+        followed lead crosses 100 own assistant turns (#3697) or its live context fills ``CONTEXT_BLOAT_SHARE`` of its
+        window, from the ``omnigent.last_context_tokens`` and ``omnigent.last_context_window`` labels; a session
+        without both is judged by turns alone (#3995)."""
         nonlocal bloat_telemetry_at
         if lead.get("direct") or lead.get("leads") or lead.get("state") != "idle":
             return
@@ -16256,30 +16258,27 @@ def supervise_registry(
                         rsid = str(row.get("id") or "")
                         if not rsid:
                             continue
-                        rusage = row.get("usage") if isinstance(row.get("usage"), dict) else {}
-                        bloat_telemetry[rsid] = (
-                            int(row.get("turns") or 0),
-                            int(rusage.get("cache_read_input_tokens") or 0),
-                        )
-        if sid in bloat_telemetry:
-            turns, cache_read = bloat_telemetry[sid]
-        else:
-            turns = int(info.get("turns") or 0) or _count_assistant_turns(items)
-            own_usage = info.get("usage") if isinstance(info.get("usage"), dict) else {}
-            cache_read = int(
-                own_usage.get("cache_read_input_tokens")
-                or info.get("own_cache_read_input_tokens")
-                or info.get("cache_read_input_tokens")
-                or 0
-            )
-        if turns < CONTEXT_BLOAT_TURNS and cache_read < CONTEXT_BLOAT_CACHE_READ:
+                        bloat_telemetry[rsid] = int(row.get("turns") or 0)
+        turns = (
+            bloat_telemetry.get(sid) or int(info.get("turns") or 0) or _count_assistant_turns(items)
+        )
+        labels = info.get("labels") or {}
+        try:
+            used = int(labels.get("omnigent.last_context_tokens") or 0)
+            window = int(labels.get("omnigent.last_context_window") or 0)
+        except (TypeError, ValueError):
+            used = window = 0
+        full = bool(used and window) and used / window >= CONTEXT_BLOAT_SHARE
+        if turns < CONTEXT_BLOAT_TURNS and not full:
             return
         head = f"{sid} {lead.get('title') or ''}".rstrip()
         parts = []
         if turns >= CONTEXT_BLOAT_TURNS:
             parts.append(f"{turns} turns")
-        if cache_read >= CONTEXT_BLOAT_CACHE_READ:
-            parts.append(f"{tokens_text(cache_read)} cache-read tokens")
+        if full:
+            parts.append(
+                f"{tokens_text(used)} of {tokens_text(window)} context, {used / window:.0%}"
+            )
         line = (
             f"{head}: context bloat ({', '.join(parts)}):"
             " recommend rotating to a fresh lead session between PRs"
