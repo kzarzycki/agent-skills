@@ -738,9 +738,9 @@ def test_short_cloud_runs_that_each_returned_a_report_raise_no_retry_storm(
     reports = [
         "REPORT\nEXIT: 1\n14 failed",
         "REPORT\nEXIT: 0\n3196 passed",
-        "**EXIT:** 1",
+        "REPORT\n**EXIT:** 1",
         "REPORT\nEXIT: 2\nno tests ran",
-        "**EXIT:** 0",
+        "**REPORT**\n**EXIT:** 0",
     ]
     runs = {f"100-{i}": run_items(text) for i, text in enumerate(reports)}
     assert storm_posts(tmp_path, monkeypatch, runs)[2] == []
@@ -784,6 +784,25 @@ def test_a_cloud_run_whose_report_says_it_never_ran_counts_toward_a_retry_storm(
         "99-2": run_items("working on it", "REPORT\nEXIT: none"),
         "99-3": run_items("REPORT\nEXIT: 0"),
     }
+    posts = storm_posts(tmp_path, monkeypatch, runs)[2]
+    assert len(posts) == 1 and "3 claude-cloud-run attempts with no result" in posts[0]
+
+
+def test_an_exit_line_before_a_run_ended_without_its_report_is_no_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The launcher reads only the run's marked final report, so an exit line in an earlier progress message is no
+    result when the run then stops on its spend limit."""
+    runs = {f"99-{i}": run_items("EXIT: 0", "You've hit your spend limit") for i in range(3)}
+    posts = storm_posts(tmp_path, monkeypatch, runs)[2]
+    assert len(posts) == 1 and "3 claude-cloud-run attempts with no result" in posts[0]
+
+
+def test_a_run_that_ends_on_a_question_is_no_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run that stops to ask has returned no report, even when its question quotes an exit line."""
+    runs = {f"99-{i}": run_items("QUESTION\nEXIT: 0 here, or retry?") for i in range(3)}
     posts = storm_posts(tmp_path, monkeypatch, runs)[2]
     assert len(posts) == 1 and "3 claude-cloud-run attempts with no result" in posts[0]
 

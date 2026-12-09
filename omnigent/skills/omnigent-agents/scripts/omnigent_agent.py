@@ -10139,7 +10139,7 @@ _SUPERVISE_3697_ROUTES: dict[str, tuple[str, str]] = {
     ),
     "retry-storm": (
         "act",
-        "repeated short claude-cloud-run retries in 30m: inspect cloud setup before retrying",
+        "repeated claude-cloud-run attempts with no result in 30m: inspect cloud setup before retrying",
     ),
     "context-bloat": (
         "act",
@@ -16217,10 +16217,11 @@ def supervise_registry(
                     except Exception as e:  # noqa: BLE001 - unread: log and skip for now
                         log(("retry-storm", rsid), f"{rsid}: items not read: {reason(e)}")
                         continue
-                    reported[rsid] = any(
-                        CLOUD_RUN_EXIT.search(text_of(i))
-                        for i in ritems
-                        if i.get("type") == "message" and i.get("role") == "assistant"
+                    # the launcher's own reading: a marked final report naming `EXIT: <n>`, since an exit line in
+                    # an earlier progress message is no result when the run then ends without its report
+                    reply = cloud_reply(ritems)
+                    reported[rsid] = bool(
+                        reply and reply[0] == "report" and CLOUD_RUN_EXIT.search(reply[1])
                     )
                 if not reported[rsid]:
                     short.append((ts, rsid))
