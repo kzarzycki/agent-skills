@@ -21,13 +21,13 @@ concurrency:
 
 jobs:
   lint:
-    # issues only, never a PR's comments; a comment counts only when it is a spec, never the sticky comment itself
-    # (whose edits would loop) nor a bot's
+    # issues only, never a PR's comments; a comment counts when it holds a `## Spec` (after an AI banner or a blank line
+    # too), never the sticky comment itself (whose edits would loop) nor a bot's
     if: >-
       !github.event.issue.pull_request && (
         github.event_name == 'issues' || (
-          startsWith(github.event.comment.body, '## Spec') &&
-          !contains(github.event.comment.body, '<!-- issue-lint -->') &&
+          contains(github.event.comment.body, '## Spec') &&
+          !startsWith(github.event.comment.body, '<!-- issue-lint -->') &&
           github.event.comment.user.type != 'Bot'
         )
       )
