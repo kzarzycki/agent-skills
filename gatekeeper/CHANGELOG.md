@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.31 - 2026-12-09
+
+- Gatekeeper tests: one left at the repository root reads the fixture project's policy, never this repo's live `docs/agents/gatekeeper.md`, so an edit to it no longer breaks them (#3990).
+
 ## 0.37.30 - 2026-12-09
 
 - No changes in this package; bumped in lockstep.
