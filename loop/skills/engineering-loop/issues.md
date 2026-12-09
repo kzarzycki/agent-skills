@@ -8,6 +8,11 @@ project's `docs/agents/issue-tracker.md` names that file in one line,
 (the `gatekeeper` skill's policy.md, Tracker settings: components, extra categories and labels,
 renames, board columns) and Never on GitHub.
 
+On GitHub an issue is filed, edited and specced with `github-tracker`'s `scripts/issue.py` (github.md), which lints
+what it writes, and `uv run <gatekeeper>/scripts/gatekeeper.py lint-issue <n>` checks an issue against the rules here: the
+labels below, and a spec's canonical headings by its size (the `gatekeeper` skill's verbs.md, `lint-issue`). The
+linter is the format's check, so fix what it reports rather than police the format by reading.
+
 ## States
 
 Two labels are an issue's state; the others classify it or record an approval. Every
