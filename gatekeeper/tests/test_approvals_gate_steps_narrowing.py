@@ -27,7 +27,8 @@ WARNING = "so narrowing is off"
 
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """A clone of a bare origin whose main holds loop.md's `Affected tests:` line and a `gate_steps` of `unit` (with
+    """A clone of a bare origin whose main holds loop.md's `Affected tests:` line (or `start(loop=...)`'s loop.md) and a
+    `gate_steps` of `unit` (`where: any` unless `start(where=...)`, keyed by `src/**` under `start(paths=True)`; with
     `lint` too under `start(two=True)`) and the on-demand `reference`, keyed by `ref/**`. `pr(n)` branches PR n off
     main, commits a file and pushes it, leaving HEAD on it; `batch(*prs)` merges them onto a batch branch as a queue
     does (`Merge of PR <n>`); `ran()` lists what ran."""
@@ -42,7 +43,9 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     for name, real in REAL_REFS.items():
         monkeypatch.setattr(approvals, name, real)
 
-    def start(two: bool = False) -> None:
+    def start(
+        two: bool = False, where: str = "any", paths: bool = False, loop: str | None = None
+    ) -> None:
         git_in(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
         git_in(tmp_path, "clone", "-q", str(origin), str(repo))
         git_in(repo, "config", "user.email", "loop@example.com")
@@ -50,13 +53,16 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         git_in(repo, "checkout", "-q", "-b", "main")
         agents = repo / "docs" / "agents"
         agents.mkdir(parents=True)
-        (agents / "loop.md").write_text(f"# Loop\n\nAffected tests: {command} selector\n")
+        (agents / "loop.md").write_text(
+            loop if loop is not None else f"# Loop\n\nAffected tests: {command} selector\n"
+        )
+        keyed = "      paths: [src/**]\n" if paths else ""
         lint = f"    - name: lint\n      command: {command} lint\n      where: any\n" if two else ""
         (agents / "gatekeeper.md").write_text(
             gatekeeper_md(
                 "loop:\n  gate_steps:\n"
                 f"{lint}"
-                f"    - name: unit\n      command: {command} unit\n      where: any\n"
+                f"    - name: unit\n      command: {command} unit\n      where: {where}\n{keyed}"
                 f"    - name: reference\n      command: {command} reference\n      where: any\n"
                 "      paths: [ref/**]\n      on_demand: true\n"
             )
@@ -181,6 +187,72 @@ def test_a_gate_steps_that_narrows_gets_no_warning(
     approvals.main(["check", "setup"])
     captured = capsys.readouterr()
     assert WARNING not in captured.out + captured.err
+
+
+def test_a_host_step_narrowed_in_a_cloud_session_is_left_for_a_host(
+    project: dict[str, Any], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The narrowed run keeps its step's `where: host`, so a cloud session leaves it for a host and records nothing,
+    rather than failing on a pass it never made (#4064); on a host it runs and records."""
+    project["start"](where="host")
+    head = project["pr"](1)
+    point = project["point"]()
+    monkeypatch.setenv(approvals.CLOUD, "true")
+    capsys.readouterr()
+    assert approvals.main(["affected-tests", "--record", "--base", "origin/main"]) == 0
+    assert approvals.main(["local-ci", "--record", "--base", "origin/main"]) == 0
+    out = capsys.readouterr().out
+    assert out.count(f"{head} has no pass on the whole gate yet") == 2, out
+    assert "runs only on a host (`where: host`)" in out and "recorded in" not in out, out
+    assert project["ran"]() == []
+    assert not approvals.queue_recorded(head, point)[0]
+    monkeypatch.delenv(approvals.CLOUD)
+    assert approvals.main(["affected-tests", "--record", "--base", "origin/main"]) == 0
+    assert project["ran"]() == ["selector"]
+    found, said = approvals.queue_recorded(head, point)
+    assert found, said
+
+
+def test_the_narrowed_run_is_keyed_by_the_tree_not_by_its_steps_paths(
+    project: dict[str, Any],
+) -> None:
+    """The step's `paths` key the step's own run (inputs_key); the narrowed run in its place selects against the base, so
+    a change outside them still runs it again (#4064)."""
+    project["start"](paths=True)
+    project["pr"](1)
+    assert approvals.main(["affected-tests", "--record", "--base", "origin/main"]) == 0
+    (Path.cwd() / "ref" / "run.py").write_text("budget = 2\n")  # outside `src/**`
+    git_in(Path.cwd(), "commit", "-qam", "ref only")
+    assert approvals.main(["affected-tests", "--record", "--base", "origin/main"]) == 0
+    assert project["ran"]() == ["selector", "selector"]
+
+
+@pytest.mark.parametrize("two", [False, True], ids=["narrowed", "two-steps"])
+def test_check_merge_asks_for_step_records_only_when_the_gate_does_not_narrow(
+    project: dict[str, Any], two: bool
+) -> None:
+    """`land` reads the narrowed run's record where one step narrows (head_recorded), so `check merge` names no step
+    record there; with two steps it names each (#4064)."""
+    project["start"](two=two)
+    head = project["pr"](1)
+    lines = approvals.gate_step_records(
+        {"number": 1, "headRefOid": head, "baseRefName": "main"}, approvals.project()[1]
+    )
+    assert bool(lines) == two, lines
+
+
+@pytest.mark.parametrize(
+    "loop",
+    ["# Loop\n", "# Loop\n\nAffected tests: true\nGate: full\n"],
+    ids=["no-line", "gate-full"],
+)
+def test_a_gate_steps_that_cant_narrow_gets_no_warning_without_narrowing(
+    project: dict[str, Any], loop: str
+) -> None:
+    """Two steps without `on_demand` cost nothing where loop.md asks for no narrowing (#4064)."""
+    project["start"](two=True, loop=loop)
+    assert approvals.unnarrowed_steps(approvals.project()[1]) == ["lint", "unit"]
+    assert approvals.unnarrowed_line() is None
 
 
 @pytest.mark.parametrize(

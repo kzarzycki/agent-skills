@@ -223,6 +223,21 @@ def test_one_gate_step_beside_an_on_demand_step_is_the_narrowed_gate(repo: dict[
     ]  # unnarrowed: the step itself
 
 
+def test_the_narrowed_run_keeps_its_steps_unkeyed_and_drops_its_paths(repo: dict[str, Any]) -> None:
+    """`select.unkeyed` naming the step keeps the narrowed run in its place unkeyed, as naming `gate` does without
+    `gate_steps`; its `paths` go, since the narrowed run is keyed by the tree and base (#4064)."""
+    repo["loop"](
+        "# Loop\n\nAffected tests: SELECTOR\n\n## Settings\n\n```yaml\nloop:\n  gate_steps:\n"
+        "    - name: unit\n      command: mise run unit\n      where: any\n      paths: [app.py]\n"
+        "    - name: reference\n      command: mise run reference\n      where: any\n      on_demand: true\n"
+        "select:\n  unkeyed: [unit]\n```\n"
+    )
+    with approvals.narrowed_to(repo["base"]()):
+        assert [(step["unkeyed"], step["paths"]) for step in approvals.gate_plan()] == [
+            (True, None)
+        ]
+
+
 # --- land's batch gate ---
 
 

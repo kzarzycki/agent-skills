@@ -12692,7 +12692,8 @@ def gate_plan(
     `where` (`any`, or `host`: never run in a cloud session): the base's policy's `gate_steps` (project(), so a PR's own
     edit of its gate is not the one it is gated by), else the one `gate` command as
     the step WHOLE, `any`, flagged `legacy`, which records, publishes and prints as the one gate always did (a plan
-    from `gate_steps` is stepped whatever its names or length: its steps are not `legacy`). Each step's pass is recorded and reused by itself, keyed by its tree and command (recorded),
+    from `gate_steps` is stepped whatever its names or length: its steps are not `legacy`, but for the narrowed run
+    below). Each step's pass is recorded and reused by itself, keyed by its tree and command (recorded),
     so a step that passed on a tree anywhere is not run again; a project without `gate_steps` keeps one record. A
     policy setting both is refused, since two sources of the gate would drift. A step `on_demand` marks (#2295) is in
     the plan only with `every` (a lookup of its pass, or run_steps, which says it skipped it) or when ASKED names it:
@@ -12767,7 +12768,6 @@ def gate_plan(
                 "legacy": True,
                 "paths": None,
                 "setting": None,
-                "unkeyed": False,
                 "select": None,
             }
             for step in plan
@@ -17146,10 +17146,15 @@ def local_ci(
             gate_event(gate_branch(), "ok", lambda: gate_url(record))
         else:
             record = run_local_ci(None, None, passed)
-            where = (
-                local_ci_dir() if "steps" in record else recorded(record["tree"], record["command"])
-            )
-            print(f"{said} on {head}: recorded in {where}")
+            # no tree: the one step of a gate without steps, or the narrowed run standing in for a `host` step (#4064),
+            # left for a host (whole), so nothing was recorded
+            if "tree" in record:
+                where = (
+                    local_ci_dir()
+                    if "steps" in record
+                    else recorded(record["tree"], record["command"])
+                )
+                print(f"{said} on {head}: recorded in {where}")
         if ASKED.get():
             # each step's record pushed, with no `gate` status, which shows the gate's pass and this is none
             publish(
@@ -17165,7 +17170,7 @@ def local_ci(
                 f"{head} has no pass on the whole gate yet: {runs_only(left)}, where `local-ci` runs it alone"
             )
             # each step by itself, so the `gate` status shows a step's pass, never the whole gate's
-            for one in record["steps"]:
+            for one in record.get("steps", []):
                 if not one.get("published"):
                     publish(head, one)
             return 0
