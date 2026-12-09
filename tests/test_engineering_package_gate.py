@@ -17,11 +17,11 @@ pytestmark = (
 REPOSITORY = Path(__file__).resolve().parents[1]
 
 
-def test_live_agent_gate_requests_both_supported_agents() -> None:
+def test_live_agent_gate_requests_every_supported_agent() -> None:
     task = (REPOSITORY / "mise.toml").read_text()
 
     assert (
-        'run = "CLAUDE_CODE_E2E=1 CODEX_E2E=1 uv run pytest -q -m live_agent engineering/tests/e2e"'
+        'run = "CLAUDE_CODE_E2E=1 CODEX_E2E=1 AGY_E2E=1 uv run pytest -q -m live_agent engineering/tests/e2e"'
     ) in task
 
 

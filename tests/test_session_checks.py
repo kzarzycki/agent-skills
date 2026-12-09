@@ -212,6 +212,7 @@ def test_each_test_that_runs_a_tool_itself_carries_its_mark() -> None:
     apm = ("apm",)
     uv = ("uv",)
     assert marked == {
+        "e2e/test_static_discovery.py::test_antigravity_target_alone_receives_complete_inventory": apm,
         "e2e/test_static_discovery.py::test_apm_targets_receive_complete_canonical_inventory": apm,
         "e2e/test_static_discovery.py::test_complete_inventory_rejects_symmetric_target_mutation": apm,
         "e2e/test_static_discovery.py::test_deployed_relative_references_and_packaged_scripts_resolve": apm,
