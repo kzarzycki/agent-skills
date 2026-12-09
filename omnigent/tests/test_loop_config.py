@@ -125,6 +125,16 @@ def test_precedence_is_layer_first_so_a_lower_by_risk_never_hijacks_a_higher_rol
     assert LC.resolve(config, "worker")["model"] == ("top", "checkout")
 
 
+def test_precedence_by_risk_beats_by_size_when_both_match_in_one_file(repo: Path) -> None:
+    files(
+        Path.home(),
+        repo,
+        setup="agents:\n  worker:\n    by_size: {S: {model: m-size, effort: low}}\n    by_risk: {high: {model: m-risk}}\n",
+    )
+    got = LC.resolve(LC.load_config(repo), "worker", lambda: {"size": "S", "risk": "high"})
+    assert got["model"] == ("m-risk", "setup") and got["effort"] == ("low", "setup")
+
+
 def test_precedence_a_job_is_read_only_where_a_by_entry_could_match(repo: Path) -> None:
     files(Path.home(), repo, setup="agents:\n  lead: {model: m}\n")
     asked: list[int] = []
