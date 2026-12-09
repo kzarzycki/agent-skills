@@ -30,15 +30,23 @@ class HostsError(RuntimeError):
 def _row(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise HostsError(f"a host row must be a mapping, got {raw!r}")
-    caps = raw.get("capabilities") or []
+    caps = raw.get("capabilities")
+    caps = [] if caps is None else caps
     if not isinstance(caps, list) or not all(isinstance(c, str) for c in caps):
         raise HostsError(f"host {raw.get('name')!r}: capabilities must be a list of strings")
+    # missing (an older server): auto; present but neither auto nor manual: refused, never read as auto
+    placement = raw.get("placement")
+    placement = "auto" if placement is None else placement
+    if not (isinstance(placement, str) and placement in ("auto", "manual")):
+        raise HostsError(
+            f"host {raw.get('name')!r}: placement must be auto or manual, not {placement!r}"
+        )
     return {
         "name": str(raw.get("name") or ""),
         "host_id": str(raw.get("host_id") or "").removeprefix("host_"),
         "status": raw.get("status"),
         "capabilities": list(caps),
-        "placement": raw.get("placement") or "auto",
+        "placement": placement,
         "max_load": raw.get("max_load"),
     }
 

@@ -194,3 +194,18 @@ def test_refusals_take_injected_rows():
     bare = omnigent_hosts.parse('{"hosts": [{"name": "plain", "host_id": "p"}]}', "test")
     assert bare[0]["capabilities"] == [] and bare[0]["placement"] == "auto"
     assert start_gate.refusals(values, "a/b", "plain", role="verifier", hosts=bare) == []
+
+
+@pytest.mark.parametrize("placement", ["Manual", "pin", False, 0, ""])
+def test_an_unknown_placement_in_the_registry_is_refused_never_read_as_auto(home, placement):
+    rows = [{"name": "worker-1", "host_id": "id-w1", "status": "online", "placement": placement}]
+    r = gate(home(), "--repo", "a/b", "--host", "worker-1", rows=rows)
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert "placement must be auto or manual" in r.stderr and repr(placement) in r.stderr
+    assert "Traceback" not in r.stderr
+
+
+def test_a_registry_row_without_placement_reads_as_auto(home):
+    rows = [{"name": "worker-1", "host_id": "id-w1", "status": "online"}]
+    r = gate(home(), "--repo", "a/b", "--host", "worker-1", rows=rows)
+    assert r.returncode == 0, r.stdout + r.stderr
