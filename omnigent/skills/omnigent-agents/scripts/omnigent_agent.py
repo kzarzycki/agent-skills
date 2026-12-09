@@ -2277,15 +2277,13 @@ REPORT_LINE = re.compile(r"^[ \t]*[*_-]*[ \t]*Report:")
 
 def report_named(text: str) -> Path | None:
     """The report a message's own ending names: the last ``Report: <path>`` (an absolute path, less trailing
-    punctuation) on a line that opens with ``Report:`` or an ending word, outside code fences, else None. A lead's
+    punctuation) on a line that opens with ``Report:`` or an ending word, outside code fences (``FENCE``), else None. A lead's
     ending names its report on every turn, so a moved report shows there first; a quoted peer's ending (a ``>`` line),
     an example in a fence or a path mentioned mid-prose is not this lead's (#3980)."""
-    found, fenced = None, False
-    for line in (text or "").splitlines():
-        if line.lstrip().startswith("```"):
-            fenced = not fenced
-        elif not fenced and (REPORT_LINE.match(line) or STILL_OR_ENDING.match(line)):
-            found = next(iter(REPORT_NAMED.findall(line)), found)
+    found = None
+    for line in FENCE.sub("", text or "").splitlines():
+        if REPORT_LINE.match(line) or STILL_OR_ENDING.match(line):
+            found = (REPORT_NAMED.findall(line) or [found])[-1]
     return Path(found.rstrip(".,;:)")) if found else None
 
 

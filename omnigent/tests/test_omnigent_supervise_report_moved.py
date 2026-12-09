@@ -122,9 +122,17 @@ def test_a_later_move_moves_the_line_again(tmp_path: Path, monkeypatch: pytest.M
     [
         "STILL WORKING: waiting on CI\nThe other lead said:\n> DONE. Report: {peer}\nWaits: CI",
         "STILL WORKING: waiting on CI\n```\nReport: {peer}\n```\nWaits: CI",
+        "STILL WORKING: waiting on CI\n~~~text\nReport: {peer}\n~~~\nWaits: CI",
+        "STILL WORKING: waiting on CI\n````\n```\nReport: {peer}\n```\n````\nWaits: CI",
         "STILL WORKING: waiting on CI\nThe other lead keeps its queue in Report: {peer} now.\nWaits: CI",
     ],
-    ids=["a quoted peer's ending", "a fenced example", "a path mid-prose"],
+    ids=[
+        "a quoted peer's ending",
+        "a fenced example",
+        "a tilde fence",
+        "a longer fence around a shorter one",
+        "a path mid-prose",
+    ],
 )
 def test_a_report_outside_the_leads_own_ending_changes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, says: str
@@ -190,3 +198,17 @@ def test_the_repo_watches_read_the_moved_report_on_the_same_poll(
     run(og, registry, monkeypatch, 1)
     assert len(moved(og)) == 1
     assert acts(og, "approved:spec") == []
+
+
+def test_of_two_reports_on_the_ending_line_the_last_is_the_leads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    peer, new = tmp_path / "new" / "peer.md", tmp_path / "new" / "lead.md"
+    registry, og, _ = fleet(
+        tmp_path, f"STILL WORKING: waiting on the peer's Report: {peer}. Report: {new}\nWaits: CI"
+    )
+    peer.write_text("the peer's report\n")
+    new.write_text("new report\n")
+    RepoGitHub(monkeypatch)
+    run(og, registry, monkeypatch, 2)
+    assert f"{LEAD}={new}\t{new}.brief\tfollow" in registry.read_text().splitlines()
