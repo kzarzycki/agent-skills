@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.44 - 2026-12-09
+
+- The policy is `.gatekeeper.yml` at the repo root, pure YAML 1.2 (only `true`/`false` are booleans), read whole from `origin/<base>`: `docs/agents/gatekeeper.md`'s `## Policy` block, `docs/agents/issue-tracker.md`'s `## Settings` block and `docs/agents/loop.md` are no longer read. Its `checks:` section holds the repo's check commands (`gate`, `steps`, `machine_exit`, `required`, `affected`, `report`, `cost`, `acceptance`, `gate_base`, `wall_clock_variable`; `loop.gate`, `loop.gate_steps`, `loop.machine_exit` and `loop.required_checks` are refused there, naming their `checks:` key), its `tracker:` section the tracker's `components`, `categories`, `labels`, `renames` and `board`; `check_setting` is the one reader of the checks. The opt-out `Gate: full` is gone: without `checks.affected` every gate runs the full check. `local-ci` and `affected-tests` alone read the working tree's `.gatekeeper.yml` where `origin/<base>` has none yet (the PR that adds it), saying so once; every merge-judging command keeps the base's. The cloud setup script is `.agents/scripts/cloud-setup.sh` unless the base's `.agents/loop.yml` names `cloud.setup_script`. `loop-migrate`, the `## Loop settings` block and every `Key: value` line reader (`Affected tests:`, `Test report:`, `Gate cost:`, `Cloud setup script:` ...) are deleted; `acceptance.py` reads `checks.acceptance.budget` (#4039).
+
 ## 0.37.43 - 2026-12-09
 
 - `gate_steps` with one step beside `on_demand` steps keeps loop.md's `Affected tests:` narrowing: `affected-tests --record` records the narrowed run in that step's place, and `land` and `queue-select` reuse it, so a PR's tests run once, on its head; a `gate_steps` with two or more steps that are not `on_demand` can't narrow, and `check setup` and `check build` now say so in one line (#4060). A `where: host` step's narrowed run in a cloud session is left for a host, as any `host` step is, instead of failing (#4064).

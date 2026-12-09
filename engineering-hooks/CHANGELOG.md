@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.44 - 2026-12-09
+
+- `push_merge_guard.py` and `hold_guard.py` (both their PreToolUse and `--git-pre-push` modes) and `heavy_run_guard.py` treat a repo as gated when `.gatekeeper.yml` is at its root, in place of `docs/agents/loop.md`; `heavy_run_guard.py` reads `cloud.worker` from the loop config (`.agents/loop.local.yml`, `.agents/loop.yml`, then the setup's `~/.agents` files), with PyYAML where it is there and a fail-closed reader of the line form without it (#4039).
+
 ## 0.37.43 - 2026-12-09
 
 - No changes in this package; bumped in lockstep.

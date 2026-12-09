@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.44 - 2026-12-09
+
+- The engineering loop's repo files moved (#4039): the policy and the check commands are `.gatekeeper.yml` (`checks:`), the operational settings `.agents/loop.yml` (`backend`, `agents.lead.autocompact`, `cloud.worker`/`gate`/`env`/`verifier`, `placement`), the runbook `.agents/loop.md` (its `## Verifier brief` section still goes into each brief), the coding standards `docs/coding-standards.md`, and the cloud setup script `.agents/scripts/cloud-setup.sh` (`cloud_verifier.py env-sync` reads `cloud.setup_script` from the base's `.agents/loop.yml`); `docs/agents/` is no longer read. `one_shot.py` counts `.gatekeeper.yml` as gate config and `nightly.py` reads its `land.queue`.
+
 ## 0.37.43 - 2026-12-09
 
 - No changes in this package; bumped in lockstep.
