@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.45 - 2026-12-09
+
+- Where work runs is matched by capability, not listed by host: engineering-loop's SKILL.md, lead.md, cloud-lead.md and references/{placement,cloud-worker,long-runs}.md say a repo's `land.needs` is matched against each host's generic `capabilities` from Omnigent's `GET /v1/hosts` (a host with `placement: manual` or the `orchestration` capability takes only a run that names it), else the `host:` block of `~/.agents/loop.local.yml`; `placement` is `same machine`, `auto` or `CI`, and `placement.hosts`, `~/.agents/host.md` as fleet config and the `${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host` file are gone (`heavy_wrapper` and the admission knobs moved to `host:`). `~/.agents/host.md`'s `Protected:` lines still guard `job.py` (#4040).
+
 ## 0.37.44 - 2026-12-09
 
 - The engineering loop's repo files moved (#4039): the policy and the check commands are `.gatekeeper.yml` (`checks:`), the operational settings `.agents/loop.yml` (`backend`, `agents.lead.autocompact`, `cloud.worker`/`gate`/`env`/`verifier`, `placement`), the runbook `.agents/loop.md` (its `## Verifier brief` section still goes into each brief), the coding standards `docs/coding-standards.md`, and the cloud setup script `.agents/scripts/cloud-setup.sh` (`cloud_verifier.py env-sync` reads `cloud.setup_script` from the base's `.agents/loop.yml`); `docs/agents/` is no longer read. `one_shot.py` counts `.gatekeeper.yml` as gate config and `nightly.py` reads its `land.queue`.
