@@ -83,11 +83,17 @@ def named_tests(coverage: Path) -> tuple[set[str], set[str]]:
 
 def ran_ok(log: Path, failed: set[str], skipped: set[str]) -> set[str]:
     """The tests this run ran and passed: the `call` lines of `durations.log` (`<seconds>s <phase> <node id>`) of a test
-    file the checkout holds, less the failed and the skipped."""
+    file the checkout holds, less the failed and the skipped. A node id with no file part (`::test_x`, a nested pytest's
+    test outside its rootdir) is no file of the checkout: `Path("")` is the working directory, which exists (#4083)."""
     ran = set()
     for line in lines(log):
         words = line.split(None, 2)
-        if len(words) == 3 and words[1] == "call" and Path(words[2].split("::")[0]).exists():
+        if (
+            len(words) == 3
+            and words[1] == "call"
+            and (file := words[2].split("::")[0])
+            and Path(file).exists()
+        ):
             ran.add(words[2])
     return ran - failed - skipped
 
