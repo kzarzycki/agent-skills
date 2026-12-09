@@ -744,7 +744,7 @@ def test_a_script_the_repo_wide_script_scans_read_selects_those_tests(
     names = (
         "gatekeeper/tests/test_approvals_no_bypass.py",
         "loop/tests/test_one_shot.py",
-        "omnigent/tests/test_omnigent_agents_yml_2979.py",
+        "omnigent/tests/test_loop_config.py",
     )
     for name in names:
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)

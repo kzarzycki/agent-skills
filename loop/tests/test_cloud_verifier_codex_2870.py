@@ -102,7 +102,7 @@ def test_a_thread_pass_on_an_unchanged_head_is_refused_before_a_thread_is_made(
     assert head  # a later head is another pass: see earlier_codex_pass's test
 
 
-def test_a_codex_pass_takes_the_model_and_effort_agents_yml_names(
+def test_a_codex_pass_takes_the_model_and_effort_the_loop_config_names(
     checkout,  # noqa: F811
     tmp_path,
     monkeypatch,
@@ -111,7 +111,9 @@ def test_a_codex_pass_takes_the_model_and_effort_agents_yml_names(
     seen["report"] = REPORT
     home = tmp_path / "agents-home"
     (home / ".agents").mkdir(parents=True)
-    (home / ".agents" / "agents.yml").write_text("verifier:\n  model: m-x\n  effort: low\n")
+    (home / ".agents" / "loop.yml").write_text(
+        "agents:\n  verifier:\n    model: m-x\n    effort: low\n"
+    )
     monkeypatch.setenv("HOME", str(home))
     assert cv.command(["verify", "--pr", "7", "--brief", str(brief)]) == 0
     assert seen["cmd"][-5:] == ["-m", "m-x", "-c", "model_reasoning_effort=low", "-"]

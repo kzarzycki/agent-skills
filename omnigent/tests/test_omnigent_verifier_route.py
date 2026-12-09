@@ -527,7 +527,7 @@ def test_worker_start_with_a_pr_is_not_taken_for_a_verifier(
     assert not omnigent_agent.verifier_without_role(args)
 
 
-# --- the setup's default verifier: agents.yml's `verifier:` block ---
+# --- the setup's default verifier: loop.yml's `agents.verifier:` block ---
 
 
 def verifier_start(
@@ -561,12 +561,12 @@ def verifier_start(
     monkeypatch.delenv("OMNIGENT_VERIFIER_ROUTE", raising=False)
     monkeypatch.chdir(tmp_path)
     (Path.home() / ".agents").mkdir(exist_ok=True)
-    (Path.home() / ".agents" / "agents.yml").write_text(values or "")
+    (Path.home() / ".agents" / "loop.yml").write_text(values or "")
     (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     report = "/w/r.md" if host else str(tmp_path / "r.md")
     argv = ["start", "codex", "t", "b.md", report, "--role", role_file("x/verifier.md")]
     argv += ["--top-level", "--workspace", "/w", "--host", "h"] if host else []
-    if host and "gemini" not in (
+    if host and "agy" not in (
         values or ""
     ):  # a far host's codex config is not readable from here (#2838)
         argv += ["--effort", "medium"]
@@ -575,7 +575,10 @@ def verifier_start(
     return created
 
 
-SETTING = "verifier:\n  route: gemini\n  model: setup-model-medium\n  fallback: [codex, claude]\n"
+SETTING = (
+    "agents:\n  verifier:\n    harness: agy\n    model: setup-model-medium\n"
+    "    fallback: [{harness: codex}, {harness: claude}]\n"
+)
 
 
 def test_setting_route_and_model_start_agy_on_that_model_without_flags(
@@ -587,7 +590,7 @@ def test_setting_route_and_model_start_agy_on_that_model_without_flags(
     created = verifier_start(tmp_path, monkeypatch, role_file, SETTING)
     assert created == [("antigravity-native-ui", "setup-model-medium")]
     assert (
-        "verifier route: gemini (from agents.yml) (agents.yml fallback: codex, claude)"
+        "verifier route: gemini (from loop.yml) (loop.yml fallback: codex, claude)"
         in capsys.readouterr().err
     )
 
@@ -595,7 +598,7 @@ def test_setting_route_and_model_start_agy_on_that_model_without_flags(
 def test_no_setting_keeps_the_codex_default(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, role_file: Callable[[str], str]
 ) -> None:
-    for values in (None, "hygiene:\n  repos: [a/b]\n"):
+    for values in (None, "cloud:\n  env: some-env\n"):
         created = verifier_start(tmp_path, monkeypatch, role_file, values)
         assert created == [("codex", None)]  # no setting: Codex's own config decides
 
@@ -608,7 +611,7 @@ def test_flags_and_the_variable_override_the_setting(
         tmp_path,
         monkeypatch,
         role_file,
-        "verifier:\n  route: gemini\n",
+        "agents:\n  verifier:\n    harness: agy\n",
         ["--verifier-route", "claude"],
         host=False,
     )
@@ -620,7 +623,7 @@ def test_flags_and_the_variable_override_the_setting(
     assert created == [("antigravity-native-ui", "flag-model-high")]
     # the variable outranks the setting's route
     monkeypatch.setenv("OMNIGENT_VERIFIER_ROUTE", "codex")
-    (Path.home() / ".agents" / "agents.yml").write_text("verifier:\n  route: gemini\n")
+    (Path.home() / ".agents" / "loop.yml").write_text("agents:\n  verifier:\n    harness: agy\n")
     og = FakeOmnigent()
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
@@ -637,9 +640,9 @@ def test_flags_and_the_variable_override_the_setting(
     assert og.overrides["s0"] != "setup-model-medium"
 
 
-def test_lead_md_names_no_verifier_model_and_points_to_agents_yml() -> None:
+def test_lead_md_names_no_verifier_model_and_points_to_loop_yml() -> None:
     skill = Path(__file__).parents[2] / "loop/skills/engineering-loop"
     assert "(references/placement.md), Verifier routes" in (skill / "lead.md").read_text()
     para = (skill / "references/placement.md").read_text().split("## Verifier routes", 1)[1]
     assert "gemini-" not in para and "agy models" in para
-    assert "agents.yml's `verifier.route`" in para and "values file" not in para
+    assert "loop.yml's `agents.verifier.harness`" in para and "values file" not in para

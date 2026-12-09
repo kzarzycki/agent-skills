@@ -209,11 +209,12 @@ def worktrees(tree: Path) -> int:
     return git("worktree", "list", "--porcelain", cwd=tree).count("worktree ")
 
 
-def test_start_pr_on_a_cloud_agent_reads_the_pin_and_checks_out_nothing_on_the_host(
+def test_start_pr_on_a_cloud_agent_reads_its_config_and_checks_out_nothing_on_the_host(
     tmp_path: Path, bare: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The host keeps only the launch dir (#917): `start --pr` moves its HEAD, reads its pin, and makes no worktree
-    and checks out no file, there or in a checkout given as the workspace, which it leaves as it was."""
+    """The host keeps only the launch dir (#917): `start --pr` moves its HEAD, reads the environment its loop config
+    names (#4037), and makes no worktree and checks out no file, there or in a checkout given as the workspace, which it
+    leaves as it was."""
     og = FakeOmnigent()
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
@@ -228,6 +229,8 @@ def test_start_pr_on_a_cloud_agent_reads_the_pin_and_checks_out_nothing_on_the_h
         '{"remote": {"defaultEnvironmentId": "env_1"}}'
     )
     pin = (dest / ".claude" / "settings.local.json").read_text()
+    (Path.home() / ".agents").mkdir(exist_ok=True)
+    (Path.home() / ".agents" / "loop.yml").write_text("cloud:\n  env: env_1\n")
     for tree in (dest, full):
         argv = [
             "start",

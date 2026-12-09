@@ -5,6 +5,8 @@ tmp/
 tmp/loop/
 .worktrees/
 .claude/settings.local.json
+# a checkout's own loop config overrides (loop_config.py's checkout layer)
+.agents/*.local.*
 .pi/
 __pycache__/
 *.py[cod]

@@ -166,7 +166,17 @@ def test_a_requested_later_than_the_pass_start_is_unknown_never_zero(pass_run) -
 
 def test_requested_reaches_the_pass_from_the_command_line(pass_run) -> None:
     brief, _, _, edits = pass_run
-    argv = ["verify", "--pr", "7", "--brief", str(brief), "--requested", str(time.time() - 4)]
+    argv = [
+        "verify",
+        "--model",
+        "m-test",
+        "--pr",
+        "7",
+        "--brief",
+        str(brief),
+        "--requested",
+        str(time.time() - 4),
+    ]
     assert cv.command(argv) == 0
     assert int(footer(edits[0][1])["start"]) >= 4
 
@@ -201,11 +211,14 @@ def test_no_post_prints_the_report_and_posts_and_edits_nothing(pass_run, capsys)
 
 def test_no_post_reaches_verify_from_the_command_line(pass_run) -> None:
     brief, _, posts, _ = pass_run
-    assert cv.command(["verify", "--pr", "7", "--brief", str(brief), "--no-post"]) == 0
+    assert (
+        cv.command(["verify", "--model", "m-test", "--pr", "7", "--brief", str(brief), "--no-post"])
+        == 0
+    )
     assert not posts
 
 
 def test_without_no_post_a_pass_still_posts(pass_run) -> None:
     brief, _, posts, _ = pass_run
-    assert cv.command(["verify", "--pr", "7", "--brief", str(brief)]) == 0
+    assert cv.command(["verify", "--model", "m-test", "--pr", "7", "--brief", str(brief)]) == 0
     assert len(posts) == 1
