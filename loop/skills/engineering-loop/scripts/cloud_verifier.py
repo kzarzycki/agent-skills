@@ -70,7 +70,7 @@ Claude login (no install, no login step, no seeded variable), and keeps what it 
 message; `--effort` is refused there (exit 2), since the CLI has no such flag. The report is the file the brief's
 `- Report: <path>` line names (approvals.py brief), else the CLI's final message, else the file inside the checkout that message links; one without a `SATISFIED:` line is
 not posted, and a report or question file counts only when this pass wrote it, so an earlier pass's file is never
-posted again and none is deleted. A verifier that stops on a question (`<report>.question`, verifier.md) gets that file posted
+posted again and none is deleted; an untracked one at the brief's path moves to `<name>.earlier<n>.md` before the pass (#4018). A verifier that stops on a question (`<report>.question`, verifier.md) gets that file posted
 instead, headed `## Verifier question`. It returns the checkout to where it was. When the verifier left
 a change outside that folder, the script deletes and restores nothing, since git can't say which leftover hides an
 older file: the checkout stays as it is, the changes are named on stderr, and the exit is 4.
@@ -96,6 +96,7 @@ import base64
 import hashlib
 import importlib.util
 import io
+import itertools
 import json
 import os
 import re
@@ -708,8 +709,24 @@ def ensure_gemini() -> None:
 
 
 def report_path(brief: str) -> Path | None:
+    """The brief's `- Report:` path. A file already there is an earlier pass's (the brief numbers a pass from the
+    verdicts posted, so one not yet posted keeps its number): it moves to the first free `<name>.earlier<n>.md`,
+    so this pass never overwrites it (#4018). A tracked one is the head's, never a pass's, and stays."""
     found = re.search(r"^- Report: (\S+)$", brief, re.MULTILINE)
-    return Path(found[1]) if found else None
+    if not found:
+        return None
+    path = Path(found[1])
+    if path.exists() and not run("git", "ls-files", "--", str(path), check=False).stdout.strip():
+        kept = next(
+            k
+            for n in itertools.count(1)
+            if not (k := path.with_suffix(f".earlier{n}{path.suffix}")).exists()
+        )
+        path.rename(kept)
+        print(
+            f"{path} was an earlier pass's report, not yet posted: kept at {kept}", file=sys.stderr
+        )
+    return path
 
 
 def earlier_codex_pass(
