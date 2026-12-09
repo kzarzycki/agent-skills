@@ -280,11 +280,12 @@ def test_without_an_affected_tests_line_no_pr_has_a_record(project) -> None:
 
 
 def test_a_gate_steps_record_is_no_record_of_the_affected_tests_command(project) -> None:
-    """With `gate_steps`, the narrowed gate never runs (each step narrows by its `paths`), so a step's pass on the
-    head proves no run of the `Affected tests:` command."""
+    """With two `gate_steps` steps that are not `on_demand`, the narrowed gate never runs (each step narrows by its
+    `paths`), so a step's pass on the head proves no run of the `Affected tests:` command (#4060)."""
     Path("docs/agents/gatekeeper.md").write_text(
         "# Gatekeeper\n\n## Policy\n\n```yaml\nloop:\n  gate_steps:\n"
-        "    - name: fast\n      command: mise run check-fast\n      where: any\n```\n"
+        "    - name: fast\n      command: mise run check-fast\n      where: any\n"
+        "    - name: slow\n      command: mise run check-slow\n      where: any\n```\n"
     )
     commit("steps.py")
     git("push", "-q", "origin", "main")
@@ -292,7 +293,10 @@ def test_a_gate_steps_record_is_no_record_of_the_affected_tests_command(project)
     push_record(heads[1], "mise run check-fast", {})
     assert c.recorded(heads[1], tip) == (
         False,
-        "the gate has `gate_steps`, which never run the `Affected tests:` command",
+        (
+            "the gate's `gate_steps` hold two or more steps without `on_demand`, so the `Affected tests:`"
+            " command never runs as the gate"
+        ),
     )
 
 
@@ -397,15 +401,17 @@ def test_without_record_a_passing_run_records_nothing(worker_head) -> None:
 def test_with_gate_steps_affected_tests_record_records_nothing_and_says_so(
     worker_head, capsys
 ) -> None:
-    """With `gate_steps` the narrowed gate never runs, so `--record` would record the steps under the narrowed name."""
+    """With two `gate_steps` steps that are not `on_demand` the narrowed gate never runs, so `--record` would record
+    the steps under the narrowed name (#4060)."""
     g, affected = worker_head
     Path("docs/agents/gatekeeper.md").write_text(
         "# Gatekeeper\n\n## Policy\n\n```yaml\nloop:\n  gate_steps:\n"
-        "    - name: fast\n      command: 'true'\n      where: any\n```\n"
+        "    - name: fast\n      command: 'true'\n      where: any\n"
+        "    - name: slow\n      command: 'echo'\n      where: any\n```\n"
     )
     _point, head = affected("true")
     assert g.main(["affected-tests", "--record"]) == 0
-    assert "the gate has `gate_steps`" in capsys.readouterr().err
+    assert "steps without `on_demand` (fast, slow)" in capsys.readouterr().err
     assert g.main(["gate-record", head, "--", "true"]) == 1
 
 
