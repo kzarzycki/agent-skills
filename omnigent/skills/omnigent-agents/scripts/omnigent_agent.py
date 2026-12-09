@@ -16194,7 +16194,7 @@ def supervise_registry(
         if (
             not new
             or not new.is_file()
-            or not str(old)
+            or not lead.get("report")
             or new.resolve() == old.expanduser().resolve()
         ):
             return
