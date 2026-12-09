@@ -9,6 +9,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+import yaml
 
 pytestmark = (
     pytest.mark.slow
@@ -107,14 +108,11 @@ def test_advertised_package_gate_rejects_marketplace_mutation(
 
 
 def test_the_affected_tests_line_runs_the_selected_tests() -> None:
-    """#2232 row 1: the worker's recorded `Affected tests:` run proves the PR's tests, so the batch floor (#2178) may
-    drop them; a line naming check-fast alone proves lint only."""
-    line = re.search(
-        r"^Affected tests:[ \t]*(.+?)[ \t]*$",
-        (REPOSITORY / "docs" / "agents" / "loop.md").read_text(),
-        re.MULTILINE,
-    )
-    assert line and line[1] == "mise run check-affected"
+    """#2232 row 1: the worker's recorded `checks.affected` run proves the PR's tests, so the batch floor (#2178) may
+    drop them; a selector naming check-fast alone proves lint only. #4039 moved it from docs/agents/loop.md's
+    `Affected tests:` line to .gatekeeper.yml."""
+    policy = yaml.safe_load((REPOSITORY / ".gatekeeper.yml").read_text())
+    assert policy["checks"]["affected"] == "mise run check-affected"
     tasks = tomllib.loads((REPOSITORY / "mise.toml").read_text())["tasks"]
     assert tasks["check-affected"]["run"].splitlines() == [
         "mise run check-fast",
