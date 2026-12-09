@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.34 - 2026-12-09
+
+- omnigent-agents: the --console supervisor follows a lead's moved report: when its ending names another existing `Report:` path, the lead's registry line (report and `.brief`, a missing brief copied) follows it, with one `report-moved` fyi, so a watch never reads a stale report (#3980)
+
 ## 0.37.33 - 2026-12-09
 
 - No changes in this package; bumped in lockstep.
