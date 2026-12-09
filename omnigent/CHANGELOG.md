@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.44 - 2026-12-09
+
+- `loop_config.py check` validates the repo's `.gatekeeper.yml` too (`GATEKEEPER_SCHEMA`: unknown keys, wrong types, a value outside its choices, a required key left out, a key set twice, an operational key in the policy file), and pre-commit runs it; `load_gatekeeper` reads it from `origin/<base>`. `.agents/loop.yml` gains `backend`, `placement`, `cloud.gate`, `cloud.verifier` and `ledger.path`, and refuses `checks`, `mutate` and `verifier` as policy keys. `omnigent_agent.py` reads placement, worker and verifier tools, the lead's autocompact and the cloud worker from the loop config alone: loop.md's `Placement:`, `Worker tools:`, `Verifier tools:`, `Lead autocompact:` and `Cloud worker:` lines and its `## Loop settings` block are no longer read. The cloud environment's setup script is `.agents/scripts/cloud-setup.sh` (or `cloud.setup_script`) (#4039).
+
 ## 0.37.43 - 2026-12-09
 
 - No changes in this package; bumped in lockstep.
