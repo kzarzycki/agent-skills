@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.40 - 2026-12-09
+
+- engineering-loop: `_installed.py` resolves a sibling skill from the tree the script runs from (an APM install, a Claude Code plugin cache entry with the other plugins of its marketplace, or a git checkout of the pack, whose siblings share its commit), and Claude Code's cache under the home directory only when that tree holds none; the environment variable that let a checkout count (#2485) and the `GITHUB_WORKSPACE` case are gone, and a refusal names the skill to install with no checkout note. `one_shot.py` and one-shot-verifier.md describe the new rule (#4021)
+
 ## 0.37.39 - 2026-12-09
 
 - engineering-loop: `cloud_verifier.py` moves an earlier pass's report and question it finds at the brief's path (one not posted yet keeps its number) to `<name>.earlier<n>.md` and its `.question` before the pass, instead of writing over them, and a reused thread checkout sets its earlier files aside instead of deleting them; a report committed on the branch stays where it is (#4018)

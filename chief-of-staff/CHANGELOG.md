@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.40 - 2026-12-09
+
+- chief-of-staff: `cos_page.py` and `pin_update.py` load the shared `_installed.py` from their folder instead of their inline resolvers, so they use the `omnigent-agents` skill of the tree they run from, else Claude Code's cache; SKILL.md states the rule (#4021)
+
 ## 0.37.39 - 2026-12-09
 
 - No changes in this package; bumped in lockstep.
