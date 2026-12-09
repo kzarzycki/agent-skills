@@ -48,13 +48,20 @@ def _find_gatekeeper() -> Path:
         )
     try:
         return installed("gatekeeper")
-    except SystemExit:
+    except SystemExit as refused:
         here = Path(__file__).resolve().parents[1]
+        # the checkout note only when the resolver skipped this checkout, as its own refusal says (#3600)
+        skipped = "AGENT_SKILLS_CHECKOUT" in str(refused.code)
         sys.exit(
             f"one_shot.py needs the `gatekeeper` skill and found none. It looked for a `gatekeeper` skill folder beside "
             f"{here} (`<package>/skills/gatekeeper`, or `.agents/plugins/*/skills/gatekeeper`) and in "
-            "~/.claude/plugins/cache; a pack checkout counts only with AGENT_SKILLS_CHECKOUT=1. "
-            "Extract `gatekeeper/skills/gatekeeper` from the pack beside it, install the package that ships it, "
+            "~/.claude/plugins/cache"
+            + (
+                "; this pack checkout counts only with AGENT_SKILLS_CHECKOUT=1. "
+                if skipped
+                else ". "
+            )
+            + "Extract `gatekeeper/skills/gatekeeper` from the pack beside it, install the package that ships it, "
             "or set AGENT_SKILLS_GATEKEEPER_DIR to that folder (or its scripts folder)."
         )
 

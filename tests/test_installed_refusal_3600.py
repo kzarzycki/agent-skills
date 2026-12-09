@@ -88,3 +88,44 @@ def test_pin_update_names_the_variable_only_in_a_skipped_checkout(
     with pytest.raises(module.PinError) as refused:
         module.installed_omnigent()
     assert (NOTE in str(refused.value)) is checkout
+
+
+@pytest.mark.parametrize(
+    ("layout", "noted"),
+    [("checkout", True), ("installed", False), ("opted-in", False), ("ci", False)],
+)
+def test_one_shot_wrapper_names_the_variable_only_in_a_skipped_checkout(
+    layout: str, noted: bool, tmp_path: Path
+) -> None:
+    """one_shot.py rewords the resolver's refusal, so it is run whole, in each layout, with no gatekeeper anywhere."""
+    import os
+    import shutil
+    import sys
+
+    root = (
+        checkout_with_skill(tmp_path, "absent") if layout != "installed" else tmp_path / "project"
+    )
+    scripts = root / "loop/skills/engineering-loop/scripts"
+    scripts.mkdir(parents=True)
+    for name in ("one_shot.py", "_installed.py"):
+        shutil.copy(REPOSITORY / "loop/skills/engineering-loop/scripts" / name, scripts / name)
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in {"AGENT_SKILLS_CHECKOUT", "GITHUB_WORKSPACE", "AGENT_SKILLS_GATEKEEPER_DIR"}
+    }
+    env["HOME"] = str(tmp_path / "home")
+    if layout == "opted-in":
+        env["AGENT_SKILLS_CHECKOUT"] = "1"
+    if layout == "ci":
+        env["GITHUB_WORKSPACE"] = str(root)
+    run = subprocess.run(
+        [sys.executable, str(scripts / "one_shot.py"), "--help"],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert run.returncode == 1
+    assert "needs the `gatekeeper` skill" in run.stderr
+    assert (NOTE in run.stderr) is noted
