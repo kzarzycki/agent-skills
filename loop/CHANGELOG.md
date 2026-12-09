@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.43 - 2026-12-09
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.42 - 2026-12-09
 
 - `cloud_verifier.py verify --harness agy` replaces `--harness gemini`, which argparse now refuses as an invalid choice: there is no Gemini CLI harness, the pass runs `agy -p` on the loop config's model for agy (its `fallback` entry on `agy`), and signs the brief `agy/<model>/<effort>`. Its helpers are `agy_route`, `ensure_agy` and `AGY_VAR`. placement.md's Verifier routes section is now Verifier harnesses (lead.md's rule `verifier-harnesses`), and cloud-worker.md's agy verifier in the worker's VM names `--harness agy` (#4038).
