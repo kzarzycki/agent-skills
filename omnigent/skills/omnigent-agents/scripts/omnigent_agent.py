@@ -8267,14 +8267,26 @@ def pr_rest_view(pr: int, until: str, timeout: float, repo: str = "") -> dict:
     head = pull["head"]["sha"]
     runs = rest_if_changed(f"repos/{slug}/commits/{head}/check-runs?per_page=100", timeout)[1]
     status = rest_if_changed(f"repos/{slug}/commits/{head}/status", timeout)[1]
-    # a re-run leaves the old run on the commit: only the newest of one check counts (#3956). A check is its app and
-    # its name, since two apps may each name a check `ci` and one's pass never hides the other's failure; not its
-    # suite, since every run of a workflow is a suite of its own and a newer run replaces the old.
-    # ponytail: two workflows of one app with a job of the same name count as one check; telling them apart needs
-    # each run's workflow, one more read per suite
+    # a re-run leaves the old run on the commit: only the newest of one check counts (#3956). A check is its app, its
+    # workflow and its name: two apps or two workflows may each name a check `ci`, and one's pass never hides the
+    # other's failure, while every run of one workflow is a check suite of its own and a newer run replaces the old.
+    # The workflow is read only when two suites hold one app's check of one name, one ETag read of the head's workflow
+    # runs; a suite with no workflow run there stays apart, so what is not known reads red, never green.
+    # ponytail: the first 100 workflow runs of the head; a suite past them stays apart
+    checks = sorted(runs.get("check_runs") or [], key=lambda r: r.get("id") or 0)
+    app = lambda r: (r.get("app") or {}).get("id")
+    suite = lambda r: (r.get("check_suite") or {}).get("id")
+    suites: dict[Any, set] = {}
+    for r in checks:
+        suites.setdefault((app(r), r.get("name")), set()).add(suite(r))
+    workflow: dict[Any, Any] = {}
+    if any(len(ids) > 1 for ids in suites.values()):
+        url = f"repos/{slug}/actions/runs?head_sha={head}&per_page=100"
+        wruns = rest_if_changed(url, timeout)[1].get("workflow_runs") or []
+        workflow = {w.get("check_suite_id"): w.get("workflow_id") for w in wruns}
     newest: dict[Any, dict] = {}
-    for r in sorted(runs.get("check_runs") or [], key=lambda r: r.get("id") or 0):
-        newest[(r.get("app") or {}).get("id"), r.get("name")] = r
+    for r in checks:
+        newest[app(r), workflow.get(suite(r), ("suite", suite(r))), r.get("name")] = r
     data["statusCheckRollup"] = [
         {
             "name": r.get("name"),

@@ -19,8 +19,16 @@ def run(id: int, name: str, conclusion: str, app: int = 1, suite: int = 1) -> di
     }
 
 
-def outcome(monkeypatch: pytest.MonkeyPatch, *runs: dict[str, Any]) -> tuple[int, str] | None:
+def outcome(
+    monkeypatch: pytest.MonkeyPatch, *runs: dict[str, Any], workflows: dict[int, int] | None = None
+) -> tuple[int, str] | None:
+    """``workflows`` maps a check suite to its workflow, as the head's workflow runs list them."""
     answers = rest_answers()
+    answers[f"repos/o/r/actions/runs?head_sha={HEAD}&per_page=100"] = {
+        "workflow_runs": [
+            {"check_suite_id": suite, "workflow_id": wf} for suite, wf in (workflows or {}).items()
+        ]
+    }
     answers[f"repos/o/r/commits/{HEAD}/check-runs?per_page=100"] = {"check_runs": list(runs)}
     answers[f"repos/o/r/commits/{HEAD}/status"] = {"statuses": []}
     GitHub(monkeypatch, answers, {})
@@ -63,6 +71,28 @@ def test_a_newer_run_of_the_workflow_replaces_the_old_in_its_own_suite(
 ) -> None:
     """Every run of a workflow is a check suite of its own, so a newer run replaces the old across suites."""
     got = outcome(
-        monkeypatch, run(10, "push", "cancelled", suite=1), run(20, "push", "success", suite=2)
+        monkeypatch,
+        run(10, "push", "cancelled", suite=1),
+        run(20, "push", "success", suite=2),
+        workflows={1: 7, 2: 7},
     )
     assert got == (0, "PR #5 checks green (1)")
+
+
+@pytest.mark.parametrize(
+    "workflows",
+    [{1: 7, 2: 8}, {}, {1: 7}],
+    ids=["two workflows", "no workflow runs", "one unknown"],
+)
+def test_a_pass_of_another_workflows_check_with_the_same_name_never_hides_a_failure(
+    monkeypatch: pytest.MonkeyPatch, workflows: dict[int, int]
+) -> None:
+    """Two workflows of one app may each name a job `ci`; a suite whose workflow is not known stays apart, so it
+    reads red rather than green."""
+    got = outcome(
+        monkeypatch,
+        run(10, "ci", "failure", suite=1),
+        run(20, "ci", "success", suite=2),
+        workflows=workflows,
+    )
+    assert got == (1, "PR #5 checks red: ci")
