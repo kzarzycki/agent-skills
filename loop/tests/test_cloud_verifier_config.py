@@ -114,7 +114,7 @@ def test_the_pass_takes_the_fallback_entry_on_its_own_harness_and_by_risk_by_the
     seen["report"] = REPORT
     setup(
         home,
-        "agents:\n  verifier:\n    harness: claude\n    model: m-claude\n"
+        "agents:\n  verifier:\n    harness: claude\n    model: m-claude\n    effort: high\n"
         "    by_risk: {low: {model: m-claude-low}}\n    fallback: [{harness: codex, model: m-codex, effort: high}]\n",
     )
     assert verify(brief) == 0  # a codex pass: the fallback entry on codex, with its own effort
