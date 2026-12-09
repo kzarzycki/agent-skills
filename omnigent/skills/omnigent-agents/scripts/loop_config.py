@@ -451,8 +451,8 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
 # operational keys: they belong in .agents/loop.yml, never in the policy file
 OPERATIONAL_KEYS = tuple(k for k in SCHEMA if k not in ("setup",))
 # keys a policy may no longer set, with what replaced each: a strict check (pre-commit, `check`) refuses one, naming
-# it; a read of the base's copy lets it through, since a PR that bumps the pack can't yet change the base's file (the
-# gatekeeper's own loader drops it with one line)
+# it; this loader's read of the base's copy lets it through, since a PR that bumps the pack can't yet change the base's
+# file, while the gatekeeper's own loader refuses it outright (its MOVED_TO_HOSTS), so the base must drop it first
 GATEKEEPER_GONE: dict[str, dict[str, str]] = {
     "loop": {
         "gate_exclude_hosts": "is gone (#4040): a host kept for other work sets `placement: manual` in its Omnigent"

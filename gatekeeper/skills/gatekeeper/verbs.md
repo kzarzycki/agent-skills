@@ -526,7 +526,7 @@ candidates are, with Omnigent, every host row (`LOOP_HOSTS_JSON`'s file, else `o
 order, without it this host as `~/.agents/loop.local.yml`'s `host:` says, then `claude-cloud` (and `LOOP_CLOUD_KIND`'s
 route); a host offline, `placement: manual` or with the `orchestration` capability is never matched. Exit 0 when one
 matches; exit 1 with one line on stderr naming the unmet needs when none does, or with the refusal when a capability,
-the policy, the host file or the host rows are invalid. `omnigent_agent.py start` and `run` ask it to place a session (omnigent-agents).
+the policy, the host file or the host rows are invalid. `omnigent_agent.py start` and `run` place a session themselves, from the same host rows (omnigent-agents).
 
 ## `lint-issue`
 

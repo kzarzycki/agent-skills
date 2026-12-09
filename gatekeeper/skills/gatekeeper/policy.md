@@ -336,7 +336,7 @@ What runs the loop on a machine is not policy, so `.gatekeeper.yml` holds none o
 naming the file it belongs in): omnigent-agents' `.agents/loop.yml` holds it, the gitignored `.agents/loop.local.yml`
 one checkout's own values, and its `loop_config.py` resolves them (omnigent-agents' SKILL.md, Model and effort, has the
 schema): `backend` (the orchestration backend), `agents.<role>` (harness, model, effort, `autocompact`, `tools`, a
-verifier's `session`), `placement` (`same machine`, `CI`, or `hosts:` a list of host names), `cloud.worker`,
+verifier's `session`), `placement` (`same machine`, `CI`, or `auto`), `cloud.worker`,
 `cloud.gate`, `cloud.env`, `cloud.verifier`, `cloud.setup_script` and `ledger.path`. `loop_config.py check`, which
 pre-commit runs, validates both files strictly. `.agents/loop.md` is the loop's prose runbook, which an agent reads
 (`Standing decisions:`, how to judge a finding); no script reads it but for its `## Verifier brief`, which `loop.py brief`
