@@ -144,7 +144,8 @@ or the owner's private network.
   pass with no worker VM to carry it (the PR has no Claude cloud worker, or Claude tokens are short) runs on a Codex Cloud
   thread, driven from the host: `scripts/cloud_verifier.py thread --pr <n> --brief <file> --model M --effort E`. The
   host's own Codex login goes to OpenAI's endpoint only, never to a VM. It starts a thread (a VM that keeps its files and
-  Docker images), checks out the PR's head there, sends the brief as a turn, reads the report back from the thread's
+  Docker images), checks out the PR's head there, writes into that checkout each `- Proof log:` file the brief names by a relative path
+  inside the lead's checkout (a fresh clone has no `tmp/loop/`), sends the brief as a turn, reads the report back from the thread's
   checkout (else the final message) and writes it at the brief's `- Report:` path on the host; the lead posts the
   verdict from it as for a host verifier. It prints the weekly Codex quota before and after, the thread id and its
   environment id; a later pass passes `--thread` and `--env` to run on the same machine. Use the routes in this order:
