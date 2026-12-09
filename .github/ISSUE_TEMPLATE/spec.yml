@@ -1,0 +1,90 @@
+name: Spec
+description: A spec in the canonical size-tiered format, ready for the engineering loop.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The headings below are the spec format `gatekeeper.py lint-issue` checks. Implementation Decisions and Testing Decisions are required for a `size:M` or `size:L` change and optional below; the size label is set at triage.
+        This repo is public: name no private project, product, customer, ticket, host or local path.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      description: Where the change lands (its `area:` label).
+      options:
+        - area:chief-of-staff
+        - area:ci
+        - area:content
+        - area:engineering
+        - area:experimental
+        - area:gatekeeper
+        - area:github
+        - area:loop
+        - area:omnigent
+        - area:playwright
+        - area:research
+        - area:utilities
+    validations:
+      required: true
+  - type: dropdown
+    id: category
+    attributes:
+      label: Category
+      description: The change's `kind:` label.
+      options:
+        - kind:bug
+        - kind:enhancement
+        - kind:chore
+        - kind:documentation
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: The problem, from the user's perspective.
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Solution
+      description: The solution, from the user's perspective.
+    validations:
+      required: true
+  - type: textarea
+    id: implementation-decisions
+    attributes:
+      label: Implementation Decisions
+      description: Modules built or changed, interfaces, architectural decisions. Required for size M or L.
+    validations:
+      required: false
+  - type: textarea
+    id: testing-decisions
+    attributes:
+      label: Testing Decisions
+      description: The test seams, which modules get tested, prior art. Required for size M or L.
+    validations:
+      required: false
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance
+      description: Keep both lists. Each Before merge line ends with its check, or starts with `Manual:` and names its `Evidence:`. After merge lists checks that need the merged default branch, or says none.
+      value: |
+        ### Before merge
+
+        - <the behaviour, its expected result and its reference>. Check: `<test name or acceptance/<issue>/<file>>`.
+
+        ### After merge
+
+        none
+    validations:
+      required: true
+  - type: textarea
+    id: out-of-scope
+    attributes:
+      label: Out of Scope
+      description: What this spec does not cover.
+    validations:
+      required: true
