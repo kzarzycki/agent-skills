@@ -396,6 +396,54 @@ def test_hook_and_check_loop_config_check_refuses_an_invalid_key_naming_file_and
     assert (".gatekeeper.yml" if policy else "loop.yml") in done.stderr
 
 
+@pytest.mark.parametrize(
+    ("policy", "named"),
+    [
+        (
+            "spec:\n  auto: [bugs]\n",
+            "spec.auto: ['bugs'] is not true, false or a list of spec kinds",
+        ),
+        (
+            "levels:\n  high:\n    merge: owners\n",
+            "levels.high.merge: 'owners' is not one of gates, go, approval",
+        ),
+        (
+            "levels:\n  high:\n    spec: gates\n",
+            "levels.high.spec: 'gates' is not one of policy, approval",
+        ),
+        ("checks:\n  cost: {cores: 2}\n", "checks.cost: lacks gb"),
+        ("checks:\n  steps:\n    - {name: a, command: x}\n", "checks.steps[0]: lacks where"),
+        ("bot:\n  dep:\n    branch: deps/\n", "bot.dep: lacks paths"),
+        ("checks:\n  gate: a\n  gate: b\n", "'gate' is set twice"),
+    ],
+    ids=[
+        "spec-kind",
+        "merge-action",
+        "spec-action",
+        "cost-no-gb",
+        "step-no-where",
+        "bot-no-paths",
+        "twice",
+    ],
+)
+def test_hook_and_check_the_pre_commit_check_refuses_what_the_gatekeeper_refuses(
+    tmp_path: Path, policy: str, named: str
+) -> None:
+    """A policy `loop_config.py check` lets through would reach the base and be refused there by every loop step: each
+    of these fails the pre-commit check, naming the file and key, as the gatekeeper's loader refuses it."""
+    repo, home = tmp_path / "repo", tmp_path / "home"
+    repo.mkdir()
+    home.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / ".gatekeeper.yml").write_text(policy)
+    done = run_check(repo, home)
+    assert done.returncode == 1 and named in done.stderr and ".gatekeeper.yml" in done.stderr, (
+        done.stderr
+    )
+    with pytest.raises(gk.Refused):
+        gk.settings(gk.Policy(policy))
+
+
 def test_load_gatekeeper_reads_origins_file_never_the_working_trees(clone: Path) -> None:
     on_main(clone, STRICT)
     (clone / ".gatekeeper.yml").write_text(WEAK)

@@ -150,6 +150,14 @@ SCHEMA: dict[str, Any] = {
 }
 
 
+class Required(dict):
+    """A map node some of whose keys must be set (`required`), as the gatekeeper's `Table` and `Rows` hold them."""
+
+    def __init__(self, *required: str, **keys: Any) -> None:
+        super().__init__(**keys)
+        self.required = required
+
+
 def _check(node: Any, value: Any, where: str, errors: list[str]) -> None:
     if value is None:  # a key with nothing after it (`agents:`) sets nothing
         return
@@ -191,6 +199,9 @@ def _check(node: Any, value: Any, where: str, errors: list[str]) -> None:
                 errors.append(f"{where}.{key}: unknown key{hint}")
             else:
                 _check(node[key], item, f"{where}.{key}", errors)
+        for key in getattr(node, "required", ()):
+            if value.get(key) is None:
+                errors.append(f"{where}: lacks {key}")
 
 
 def validate(data: Any, where: str, layer: str) -> dict[str, Any]:
@@ -247,31 +258,41 @@ def _strings(where: str, value: Any) -> str | None:
     return None if ok else f"{where}: must be a list of strings"
 
 
+SPEC_KINDS = ("bug", "follow-up", "sub-issue")
+
+
 def _auto(where: str, value: Any) -> str | None:
-    """`spec.auto`: true, false, or a list of spec kinds and `paths` terms (a map holding a list of globs)."""
+    """`spec.auto`: true, false, or a list of spec kinds (SPEC_KINDS) and `paths` terms (a map holding a list of
+    globs)."""
     if isinstance(value, bool):
         return None
     if isinstance(value, list) and all(
-        isinstance(v, str)
+        v in SPEC_KINDS
         or (isinstance(v, dict) and list(v) == ["paths"] and not _strings("", v["paths"]))
         for v in value
     ):
         return None
-    return f"{where}: {value!r} is not true, false or a list of spec kinds and `paths` terms"
+    return (
+        f"{where}: {value!r} is not true, false or a list of spec kinds ({', '.join(SPEC_KINDS)}) and"
+        " `paths` terms"
+    )
 
 
 def _command(where: str, value: Any) -> str | None:
     return _text(where, value)
 
 
-GATE_STEP = {
-    "name": _text,
-    "command": _command,
-    "where": ("any", "host", "linux"),
-    "paths": _strings,
-    "on_demand": _bool,
-    "select": _text,
-}
+GATE_STEP = Required(
+    "name",
+    "command",
+    "where",
+    name=_text,
+    command=_command,
+    where=("any", "host", "linux"),
+    paths=_strings,
+    on_demand=_bool,
+    select=_text,
+)
 NAMES = ("map", None, _text)
 GATEKEEPER_SCHEMA: dict[str, Any] = {
     "checks": {
@@ -281,8 +302,11 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
         "required": _strings,
         "affected": _command,
         "report": _text,
-        "cost": {"cores": _number, "gb": _number, "reserve_gb": _number},
-        "acceptance": {"tests": _command, "budget": {"spec": _number, "nightly": _number}},
+        "cost": Required("cores", "gb", cores=_number, gb=_number, reserve_gb=_number),
+        "acceptance": {
+            "tests": _command,
+            "budget": Required("spec", "nightly", spec=_number, nightly=_number),
+        },
         "gate_base": _text,
         "wall_clock_variable": _text,
     },
@@ -294,7 +318,7 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
         "forge_remote": _text,
         "short_seconds": _int,
         "pre_land": _command,
-        "head_proof": {"status": _text, "env": _strings},
+        "head_proof": Required("status", "env", status=_text, env=_strings),
         "pack_staleness": ("warn", "refuse"),
         "stalled_after_hours": _int,
         "rerun_pusher": _text,
@@ -313,7 +337,14 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
         "merge_paths": _strings,
     },
     "verifier": {"same_family": ("never", "low", "high", "when_unavailable")},
-    "levels": {level: {"spec": _text, "merge": _text, "rerun": _bool} for level in LEVEL_NAMES},
+    "levels": {
+        level: {
+            "spec": ("policy", "approval"),
+            "merge": ("gates", "go", "approval"),
+            "rerun": _bool,
+        }
+        for level in LEVEL_NAMES
+    },
     "incubating": {"append_paths": _strings, "waive": _strings},
     "plan": {"always": _bool, "labels": _strings},
     "signoff": {"always": _bool, "labels": _strings, "paths": _strings},
@@ -326,7 +357,7 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
         "public_repo_hygiene": _bool,
         "since": _text,
     },
-    "bot": ("map", None, {"paths": _strings, "branch": _text}),
+    "bot": ("map", None, Required("paths", paths=_strings, branch=_text)),
     "land": {
         "signed_squash_to": _text,
         "allowed_signers": _text,
@@ -342,7 +373,7 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
     "select": {
         "build_inputs": _strings,
         "non_product": _strings,
-        "checks": ("list", {"paths": _strings, "command": _command}),
+        "checks": ("list", Required("paths", "command", paths=_strings, command=_command)),
         "unkeyed": _strings,
         "shards": _int,
         "build_inputs_in_queue": ("floor", "full"),
@@ -439,7 +470,20 @@ def _loader() -> Any:
     import yaml
 
     class Loader(yaml.SafeLoader):
-        """YAML 1.2 booleans: only true/false, so a bare on/off/yes/no stays a string."""
+        """YAML 1.2 booleans: only true/false, so a bare on/off/yes/no stays a string. A key set twice in one map is
+        refused, naming it, since YAML would keep the last one silently (the gatekeeper's loader refuses it too)."""
+
+        def construct_mapping(self, node: Any, deep: bool = False) -> Any:
+            seen: set[Any] = set()
+            for key_node, _ in node.value:
+                key = self.construct_object(key_node, deep=deep)
+                if isinstance(key, str) and key in seen:
+                    raise yaml.constructor.ConstructorError(
+                        None, None, f"{key!r} is set twice", key_node.start_mark
+                    )
+                if isinstance(key, str):
+                    seen.add(key)
+            return super().construct_mapping(node, deep)
 
     Loader.yaml_implicit_resolvers = {
         ch: [(tag, rx) for tag, rx in rs if tag != "tag:yaml.org,2002:bool"]
