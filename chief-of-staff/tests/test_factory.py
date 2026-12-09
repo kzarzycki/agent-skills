@@ -147,13 +147,23 @@ def test_without_server_the_sessions_own_server_is_used(
 
 
 def test_a_missing_omnigent_skill_stops_the_start_with_its_message(tmp_path: Path) -> None:
+    import shutil
+
     (tmp_path / "cos-values.yml").write_text(
         "server: https://a.invalid\ndashboard:\n  repos: {o/r: r}\n  port: 1\n"
     )
-    done = run(
-        home=tmp_path
-    )  # serve; the pack checkout without AGENT_SKILLS_CHECKOUT finds no sibling skill
-    assert done.returncode == 1 and "omnigent-agents" in done.stderr
+    # an install of the chief of staff alone: its tree holds no omnigent-agents skill, nor does the empty home's cache
+    scripts = tmp_path / "project/.agents/skills/chief-of-staff/scripts"
+    shutil.copytree(SCRIPT.parent, scripts, ignore=shutil.ignore_patterns("__pycache__"))
+    (scripts.parent / "SKILL.md").write_text("x")
+    done = subprocess.run(
+        [sys.executable, "-B", str(scripts / SCRIPT.name), f"--home={tmp_path}"],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={"PATH": os.environ["PATH"], "HOME": str(tmp_path / "home")},
+    )
+    assert done.returncode == 1 and "omnigent-agents" in done.stderr, done.stderr
 
 
 def test_configure_reads_every_dashboard_key(tmp_path: Path, factory) -> None:

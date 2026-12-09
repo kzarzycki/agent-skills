@@ -12173,7 +12173,6 @@ def test_the_role_files_detach_runs_here_and_records_its_exit_code(tmp_path: Pat
         ],
         check=True,
         timeout=10,
-        env={**os.environ, "AGENT_SKILLS_CHECKOUT": "1"},
     )
     # start returned while the child is still held: the caller's shell is gone before the run ends
     assert not release.exists()
@@ -13520,7 +13519,10 @@ def test_supervise_install_writes_a_restarting_service_per_registry(
     """The unit and plist run the supervise command less --install and --log, restart it and
     log to the file, in directive forms systemd accepts; each registry gets its own name; only
     the variables the script reads are carried over. Neither systemctl nor launchctl runs."""
-    monkeypatch.setenv("AGENT_SKILLS_CHECKOUT", "1")  # this test runs from the pack's own checkout
+    # this test runs from the pack's own checkout, which a service never runs (#2761): the unit names this script
+    monkeypatch.setattr(
+        omnigent_agent, "service_script", lambda: Path(omnigent_agent.__file__).resolve()
+    )
     one, two = tmp_path / "a.registry", tmp_path / "b.registry"
     log, cwd = tmp_path / "supervise.log", tmp_path / "work dir"
     argv = omnigent_agent.service_argv(
@@ -13646,7 +13648,10 @@ def test_supervise_install_arms_its_pairs_and_uninstall_removes_the_service(
     monkeypatch.setattr(
         omnigent_agent, "_service_call", lambda cmd, check=True: calls.append(cmd) or ""
     )
-    monkeypatch.setenv("AGENT_SKILLS_CHECKOUT", "1")  # this test runs from the pack's own checkout
+    # this test runs from the pack's own checkout, which a service never runs (#2761): the unit names this script
+    monkeypatch.setattr(
+        omnigent_agent, "service_script", lambda: Path(omnigent_agent.__file__).resolve()
+    )
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.chdir(tmp_path)
     registry, log = tmp_path / "r.registry", tmp_path / "s.log"
@@ -16194,8 +16199,6 @@ def _pack_script(tmp_path: Path, git: bool) -> Path:
 
 
 def _service_script_of(script: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    for var in ("AGENT_SKILLS_CHECKOUT", "GITHUB_WORKSPACE"):
-        monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     spec = importlib.util.spec_from_file_location(f"copy_{abs(hash(script))}", script)
     mod = importlib.util.module_from_spec(spec)

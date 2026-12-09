@@ -143,14 +143,16 @@ def loop_repo(cwd: Path) -> Path | None:
 
 
 def gatekeeper_candidates(root: Path | None) -> list[Path]:
-    """Where the gatekeeper script can be, best first: the pack's own copy (a sibling plugin of this hook's, in a
-    checkout, a marketplace or Claude Code's plugin cache), the copies a repository deploys under `.claude`,
-    `.agents` or `gatekeeper/`, then any version of the plugin in Claude Code's cache."""
+    """Where the gatekeeper script can be, best first: the pack's own copy in the tree this hook runs from (a sibling
+    plugin of this hook's in a checkout or a marketplace, the newest version of the plugin beside this one's in a
+    Claude Code plugin cache entry, the skills directory APM deployed this hook beside), then the copies the repository
+    deploys under `.claude`, `.agents` or `gatekeeper/`. Nowhere else: a copy of another tree can be another version
+    (#4021), and with none found the run is cloud-routed, never allowed on a guess."""
     here = Path(__file__).resolve().parent
     up = [*here.parents, *([here] * 3)]
     found = [
         up[1] / "gatekeeper" / GATEKEEPER,
-        *sorted(up[2].glob(f"*/*/{GATEKEEPER}")),
+        *sorted(up[2].glob(f"*/*/{GATEKEEPER}"), key=lambda p: p.stat().st_mtime, reverse=True),
         up[2] / GATEKEEPER,
     ]
     if root is not None:
@@ -159,10 +161,6 @@ def gatekeeper_candidates(root: Path | None) -> list[Path]:
             root / ".agents" / GATEKEEPER,
             root / "gatekeeper" / GATEKEEPER,
         ]
-    cache = Path.home() / ".claude" / "plugins" / "cache"
-    found += sorted(
-        cache.glob(f"[!.]*/[!.]*/[!.]*/{GATEKEEPER}"), key=lambda p: p.stat().st_mtime, reverse=True
-    )
     return found
 
 
