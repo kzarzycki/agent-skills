@@ -2281,6 +2281,16 @@ def report_named(text: str) -> Path | None:
     return Path(found[-1].rstrip(".,;:)")) if found else None
 
 
+def report_move(report: str, text: str) -> tuple[Path, Path] | None:
+    """The registered ``report`` and the other existing report ``text`` names, else None: no registered report, no
+    ``Report:`` path, the same file, or one this host lacks (a cloud lead's VM, a typo) is no move (#3980)."""
+    new = report_named(text)
+    if not report or not new or not new.is_file():
+        return None
+    old = Path(report)
+    return None if new.resolve() == old.expanduser().resolve() else (old, new)
+
+
 def moved_line(line: str, sid: str, old: Path, new: Path) -> str:
     """``line`` with ``sid``'s report ``old`` changed to ``new`` and its ``old`` brief field to ``new``'s, every other
     byte kept; any other line unchanged (#3980)."""
@@ -16190,14 +16200,9 @@ def supervise_registry(
         line now names that report and its ``.brief`` (the old brief copied first when the new one is missing), so
         every watch reads the live report from this poll on, and one fyi names both paths (#3980). A path this host
         lacks (a cloud lead's VM, a typo) changes nothing."""
-        old, new = Path(lead.get("report") or ""), report_named(lead.get("last_text") or "")
-        if (
-            not new
-            or not new.is_file()
-            or not lead.get("report")
-            or new.resolve() == old.expanduser().resolve()
-        ):
+        if not (move := report_move(lead.get("report") or "", lead.get("last_text") or "")):
             return
+        old, new = move
         if brief_of(old).is_file() and not brief_of(new).exists():
             shutil.copy2(brief_of(old), brief_of(new))
         edit_registry(registry, lambda lines: [moved_line(line, sid, old, new) for line in lines])
