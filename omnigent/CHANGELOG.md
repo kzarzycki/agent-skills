@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.30 - 2026-12-09
+
+- The supervisor's `retry-storm` warning counts only `claude-cloud-run` sessions whose report names no `EXIT: <n>` (the run never ran, gave no result or hit a limit). Before, it counted every run under 10 tool calls, so a lead's short proof and gate runs, each with a report, raised a storm (#3944).
+
 ## 0.37.29 - 2026-12-09
 
 - The supervisor's and `wait-for`'s `checks` wait reads only the newest run of each check on a PR's head. Before, a run that a re-run or a newer run replaced (often cancelled) stayed in GitHub's list, so a head whose newest runs all passed was reported as "checks red" (#3956).
