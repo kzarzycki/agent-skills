@@ -704,10 +704,10 @@ def cloud_runs(group: str, ages: list[int], status: str = "idle") -> list[dict]:
     ]
 
 
-def run_items(*texts: str) -> list[dict]:
-    """A short cloud run: four tool calls, then its messages."""
-    calls = [{"type": "function_call", "created_at": time.time() - 100} for _ in range(4)]
-    return calls + [base.ending(t, 50) for t in texts]
+def run_items(*texts: str, calls: int = 4) -> list[dict]:
+    """A cloud run: its tool calls (a short one's four by default), then its messages."""
+    made = [{"type": "function_call", "created_at": time.time() - 100} for _ in range(calls)]
+    return made + [base.ending(t, 50) for t in texts]
 
 
 def storm_posts(
@@ -731,20 +731,32 @@ def test_short_cloud_runs_that_each_returned_a_report_raise_no_retry_storm(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # a proof run is short by nature; a red result is the run working (#3944)
-    reports = ["REPORT\nEXIT: 0\n3196 passed", "REPORT\nEXIT: 1\n14 failed", "**EXIT:** 0"]
-    runs = {f"100-{i}": run_items(reports[i % 3]) for i in range(5)}
+    # three of them red, as many as a storm takes, so a red result counted as no result would raise one
+    reports = [
+        "REPORT\nEXIT: 1\n14 failed",
+        "REPORT\nEXIT: 0\n3196 passed",
+        "**EXIT:** 1",
+        "REPORT\nEXIT: 2\nno tests ran",
+        "**EXIT:** 0",
+    ]
+    runs = {f"100-{i}": run_items(text) for i, text in enumerate(reports)}
     assert storm_posts(tmp_path, monkeypatch, runs)[2] == []
 
 
 def test_three_cloud_runs_with_no_result_in_30m_raise_one_retry_storm(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # long runs, so a tool-call ceiling brought back would miss them; the second carries a user message with an EXIT
+    # line, an instruction and no report, so reading the user's messages too would miss it
     runs = {
         "99-0": run_items(
-            "cloud session: https://example.invalid/s1"
+            "cloud session: https://example.invalid/s1", calls=40
         ),  # the session gave no result
-        "99-1": run_items(),  # it said nothing
-        "99-2": run_items("You've hit your spend limit"),
+        "99-1": [
+            base.told("report as REPORT\nEXIT: 0", 90),
+            *run_items(calls=40),
+        ],  # it said nothing
+        "99-2": run_items("You've hit your spend limit", calls=40),
         "100-0": run_items("REPORT\nEXIT: 0"),
         "100-1": run_items("REPORT\nEXIT: 0"),
         "100-2": run_items("REPORT\nEXIT: 0"),
