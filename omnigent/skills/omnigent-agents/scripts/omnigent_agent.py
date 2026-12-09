@@ -1252,6 +1252,7 @@ def select_verifier_harness(
     author: str | None = None,
     now: float | None = None,
     can_run: Callable[[str], str] | None = None,
+    model: str | None = None,
 ) -> tuple[dict[str, Any], list[tuple[dict[str, Any], str, str]]]:
     """Pick the verifier candidate for this start, and each candidate's state at it.
 
@@ -1259,7 +1260,8 @@ def select_verifier_harness(
     `selected`, `available` or `unavailable`:
     - `requested` (a `--harness` flag, or the positional agent's harness where not Codex's) is the one candidate run:
       its own entry, else the first fallback entry on that harness, else that harness on its own model (added to the
-      record); recorded unavailable at `now` is a `Fail` naming the reason. The others keep their states, so the gate
+      record), on `model` (a `--model` flag) where given, so its availability is the model's that runs (agy's quota
+      bucket); recorded unavailable at `now` is a `Fail` naming the reason. The others keep their states, so the gate
       still sees an other-family candidate that was available.
     - Otherwise walks `candidates` in order, other-family ones before the `author`'s own family, skipping one
       recorded unavailable at `now` (a usage limit, a login refusal, agy's quota bucket for its model), or that
@@ -1277,6 +1279,9 @@ def select_verifier_harness(
                 {"harness": requested, "model": None, "effort": None, "source": "flag"},
             ]
             asked = len(candidates) - 1
+        if model:
+            candidates = [*candidates]
+            candidates[asked] = {**candidates[asked], "model": model}
     states: list[tuple[dict[str, Any], str, str]] = []
     for c in candidates:
         if (unavail := harness_unavailable(c["harness"], c["model"], now)) is not None:
@@ -11455,14 +11460,19 @@ def cloud_agy_pass(args: argparse.Namespace) -> str:
 
 
 def apply_verifier_harness(
-    args: argparse.Namespace, harness: str, explicit: bool = False, mark_same_family: bool = True
+    args: argparse.Namespace,
+    harness: str,
+    explicit: bool = False,
+    mark_same_family: bool = True,
+    model: str | None = None,
 ) -> None:
     """Point a verifier start at the agent of its candidate `harness`, the one switch: `codex` runs Codex, `agy` agy
     (bypass mode, which agy needs to run unattended) and `claude` or `claude-cloud` a fresh Claude session of any
     model, the author's own included, marked same-family unless --author names another family (or `mark_same_family`
     is off: a positional claude agent, where --same-family stays the caller's): a fresh session given only the code and
     the spec is what makes a verifier independent. Refused where the harness can't run, naming the fix, since a
-    verifier started wrong costs a pass. An `explicit` agy start (`--harness agy`) needs --host."""
+    verifier started wrong costs a pass. An `explicit` agy start (`--harness agy`) needs --host. agy's quota is read
+    for the model that runs: --model, else the candidate's `model`."""
     if harness == "agy":
         if os.environ.get("CLAUDE_CODE_REMOTE") == "true":
             if cloud_agy_route(os.environ) != "same machine":
@@ -11475,7 +11485,8 @@ def apply_verifier_harness(
                 )
             # the login is here: the pass runs in this VM, not through an Omnigent session
             raise Fail(cloud_agy_pass(args))
-        if (until := agy_quota_until(time.time(), agy_model_group(args.model))) is not None:
+        runs = args.model or model
+        if (until := agy_quota_until(time.time(), agy_model_group(runs))) is not None:
             raise Fail(
                 "--harness agy: Antigravity's quota is out until"
                 f" {datetime.fromtimestamp(until, timezone.utc):%Y-%m-%d %H:%MZ} (a recorded banner); start the"
@@ -18330,6 +18341,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 verifier_candidates(got),
                 requested,
                 author=args.author,
+                model=args.model,
                 can_run=lambda h: (
                     "no agy on this host: needs --host"
                     if h == "agy" and not args.host and not local_offers_agy(og)
@@ -18339,7 +18351,11 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             # the positional agent's own harness (no --harness) keeps --same-family the caller's break glass
             by_agent = bool(requested) and not args.harness
             apply_verifier_harness(
-                args, pick["harness"], explicit=bool(requested), mark_same_family=not by_agent
+                args,
+                pick["harness"],
+                explicit=bool(requested),
+                mark_same_family=not by_agent,
+                model=pick["model"],
             )
             if pick["harness"] == "codex" and (again := codex_pass_on_head(args.pr)):
                 raise Fail(again)

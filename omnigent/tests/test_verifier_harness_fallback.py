@@ -415,3 +415,62 @@ def test_a_model_set_with_no_harness_runs_on_the_first_default_candidate_only(
     assert start(og, role_file, "v2") == 0
     assert made(og)[-1][0] == "antigravity-native-ui" and made(og)[-1][1] != CODEX_M
     assert record("v2").startswith(f"Harnesses: codex/{CODEX_M}=unavailable (usage limit")
+
+
+# --- agy's quota bucket is read for the model that runs (#4058 F1) ---
+
+
+PARTNER_M = "claude-sonnet-5-5-medium"  # a partner model agy serves, its effort in its id
+
+
+def on_this_host(og: FakeOmnigent) -> None:
+    og.host = lambda n: {"host": og.host_id}[n]  # type: ignore[method-assign]
+    og.listed = [*og.listed, PARTNER_M]
+
+
+def test_a_partner_model_fallback_runs_while_only_the_gemini_bucket_is_out(
+    og, role_file, monkeypatch
+) -> None:
+    on_this_host(og)
+    monkeypatch.setattr(omnigent_agent.time, "time", lambda: T0)
+    loop_yml(
+        f"agents:\n  verifier:\n    harness: codex\n    model: {CODEX_M}\n    effort: high\n"
+        f"    fallback: [{{harness: agy, model: {PARTNER_M}}}]\n"
+    )
+    omnigent_agent.record_harness_unavailable("codex", "usage limit", reset=T0 + 3600, now=T0)
+    omnigent_agent.record_agy_quota(T0 + 7200)  # the gemini bucket only
+    assert start(og, role_file, "v1") == 0
+    assert made(og) == [("antigravity-native-ui", PARTNER_M, None)]
+    assert f"agy/{PARTNER_M}=selected" in record("v1")
+
+
+def test_harness_agy_with_a_partner_model_flag_runs_while_only_the_gemini_bucket_is_out(
+    og, role_file, monkeypatch
+) -> None:
+    on_this_host(og)
+    monkeypatch.setattr(omnigent_agent.time, "time", lambda: T0)
+    omnigent_agent.record_agy_quota(
+        T0 + 7200
+    )  # the gemini bucket; CONFIG's agy entry is a gemini-* model
+    argv = ["--harness", "agy", "--model", PARTNER_M, "--host", "host"]
+    assert start(og, role_file, "v1", *argv) == 0
+    assert made(og) == [("antigravity-native-ui", PARTNER_M, None)]
+    assert f"agy/{PARTNER_M}=selected" in record("v1")
+
+
+def test_harness_agy_with_a_gemini_model_flag_runs_while_only_the_partner_bucket_is_out(
+    og, role_file, monkeypatch, capsys
+) -> None:
+    on_this_host(og)
+    monkeypatch.setattr(omnigent_agent.time, "time", lambda: T0)
+    loop_yml(
+        f"agents:\n  verifier:\n    harness: codex\n    model: {CODEX_M}\n    effort: high\n"
+        f"    fallback: [{{harness: agy, model: {PARTNER_M}}}]\n"
+    )
+    omnigent_agent.record_agy_quota(T0 + 7200, group="partner")
+    argv = ["--harness", "agy", "--model", AGY_M, "--host", "host"]
+    assert start(og, role_file, "v1", *argv) == 0
+    assert made(og) == [("antigravity-native-ui", AGY_M, None)]
+    # and the partner model of the config is still refused while its bucket is out
+    assert start(og, role_file, "v2", "--harness", "agy", "--host", "host") == 1
+    assert "quota is out until" in capsys.readouterr().err
