@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.43 - 2026-12-09
+
+- `gate_steps` with one step beside `on_demand` steps keeps loop.md's `Affected tests:` narrowing: `affected-tests --record` records the narrowed run in that step's place, and `land` and `queue-select` reuse it, so a PR's tests run once, on its head; a `gate_steps` with two or more steps that are not `on_demand` can't narrow, and `check setup` and `check build` now say so in one line (#4060). A `where: host` step's narrowed run in a cloud session is left for a host, as any `host` step is, instead of failing (#4064).
+- `queue-select` reads a PR's record on a squash merge queue too: the queue's one-parent commit is the PR its subject ends `(#<n>)` with, and the record counts only when that PR's head (`refs/pull/<n>/head`) merged onto the commit's parent gives the commit's tree; a rebase queue's batch still runs its affected tests whole, and `queue-select` says why (#4060).
+
 ## 0.37.42 - 2026-12-09
 
 - `verifier.same_family: when_unavailable` reads the verdict's `Harnesses:` record (the launcher's `<report>.harnesses`: each candidate of the loop config's `agents.verifier`, harness and `fallback`, as `<harness>[/<model>]` with its availability) in place of the `Routes:` record and the host config's `verifier_routes` / `verifier_routes_off`, which are no longer read: a same-family verdict lands only when exactly one candidate is `selected`, on the verdict's own harness, and every candidate of another (or an unknown) model family, at least one of them, was `unavailable` (a record of the author's family alone is refused), `agy/gemini-*` being Gemini's family. `VERIFIER_ROUTES`, `route_for_family` and the `agy`/`antigravity` → `gemini` mapping are gone; `gemini` stays the model family `kin()` reads (#4038).
