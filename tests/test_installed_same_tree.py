@@ -194,6 +194,19 @@ def test_the_home_cache_counts_only_when_the_tree_holds_none(tmp_path: Path, hom
     assert module.installed("gatekeeper") == cached(home).resolve()
 
 
+def test_a_checkout_never_resolves_a_checkout_beside_it(tmp_path: Path, home: Path) -> None:
+    """A checkout without the skill takes the home cache's copy, never one in another checkout beside it: only a
+    plugin cache entry reads the folders above its plugin."""
+    checkout(tmp_path / "dev-checkout")
+    root = tmp_path / "pack"
+    (root / ".git").mkdir(parents=True)
+    (root / ".claude-plugin").mkdir()
+    (root / ".claude-plugin" / "marketplace.json").write_text("{}")
+    plugin(root / "loop")
+    module = resolver(root / "loop/skills/engineering-loop/scripts")
+    assert module.installed("gatekeeper") == cached(home).resolve()
+
+
 def test_a_refusal_names_the_skill_to_install_and_no_variable(tmp_path: Path, home: Path) -> None:
     """No tree holds the skill and the home cache has none: the script exits naming the skill to install, the same in
     a checkout as anywhere else."""
