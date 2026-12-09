@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.28 - 2026-12-09
+
+- engineering-loop: the lead files and specs an issue with `github-tracker`'s `scripts/issue.py` and checks a spec with `gatekeeper.py lint-issue <n>` before asking for approval, keeping the sections its size requires; issues.md names both as the format's check (#3931).
+
 ## 0.37.27 - 2026-12-09
 
 - `cloud_verifier.py thread` checks out the PR in the Codex Cloud thread's VM with a detached clone that short execs wait on, up to 15 minutes. Before, one exec ran the clone and the VM killed it after about 10 s with exit 124 and no output, so the pass failed at setup; the empty folder it left made every retry on that thread skip the clone. A folder whose `HEAD` doesn't resolve is now cloned again (#3962).

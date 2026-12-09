@@ -1,5 +1,5 @@
 name: engineering
-version: 0.37.27
+version: 0.37.28
 description: Project-scoped engineering workflows for coding agents
 author: Krzysztof Zarzycki
 targets:
@@ -9,22 +9,22 @@ targets:
 dependencies:
   apm:
   - git: kzarzycki/agent-skills/gatekeeper
-    ref: gatekeeper-v0.37.27-dev
+    ref: gatekeeper-v0.37.28-dev
     skills: [gatekeeper]
   - git: kzarzycki/agent-skills/loop
-    ref: loop-v0.37.27-dev
+    ref: loop-v0.37.28-dev
     skills: [engineering-loop]
   - git: kzarzycki/agent-skills/github
-    ref: github-v0.37.27-dev
+    ref: github-v0.37.28-dev
     skills: [gh-quota, github-tracker]
   - git: kzarzycki/agent-skills/chief-of-staff
-    ref: chief-of-staff-v0.37.27-dev
+    ref: chief-of-staff-v0.37.28-dev
     skills: [chief-of-staff]
   - git: kzarzycki/agent-skills/omnigent
-    ref: omnigent-v0.37.27-dev
+    ref: omnigent-v0.37.28-dev
     skills: [omnigent-agents, omnigent-telemetry, operating-omnigent]
   - git: kzarzycki/agent-skills/engineering-hooks
-    ref: engineering-hooks-v0.37.27-dev
+    ref: engineering-hooks-v0.37.28-dev
   mcp: []
 includes: auto
 scripts: {}

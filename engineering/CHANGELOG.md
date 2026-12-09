@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.28 - 2026-12-09
+
+- to-spec: the spec template uses the canonical size-tiered headings `gatekeeper.py lint-issue` checks: `## Problem` (was `Problem Statement`), `## Solution`, `## Acceptance` with `### Before merge` and `### After merge`, `## Out of Scope`; `## Implementation Decisions` and `## Testing Decisions` required for size M and L only; `## User Stories` and `## Further Notes` optional (#3931).
+
 ## 0.37.27 - 2026-12-09
 
 - No changes in this package; bumped in lockstep.
