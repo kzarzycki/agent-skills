@@ -34,7 +34,11 @@ def function(path: Path) -> tuple[str, str]:
         r"^def (installed(?:_scripts)?)\(.*?(?=^\S|\Z)", path.read_text(), re.MULTILINE | re.DOTALL
     )
     assert found, f"{path}: no resolver"
-    return found.group(1), found.group().rstrip()
+    # the gatekeeper's resolver asks skips_checkout, which its refusals ask too (#3600)
+    helper = re.search(
+        r"^def skips_checkout\(.*?(?=^\S|\Z)", path.read_text(), re.MULTILINE | re.DOTALL
+    )
+    return found.group(1), (helper.group() if helper else "") + found.group().rstrip()
 
 
 def checkout_with_skill(tmp_path: Path, skill: str = "omnigent-agents") -> Path:

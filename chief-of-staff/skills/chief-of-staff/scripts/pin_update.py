@@ -195,11 +195,16 @@ def notify(values: cos_values.Values, line: str, omnigent: str | None) -> None:
 def installed_omnigent() -> Path:
     """The installed ``omnigent-agents`` script, never a developer checkout of the pack."""
     # ponytail: the same layouts cos_page.installed knows; that module runs code on import, so this
-    # keeps a short copy. A checkout counts only where AGENT_SKILLS_CHECKOUT is set.
+    # keeps a short copy. A checkout counts only where AGENT_SKILLS_CHECKOUT is set, or as the CI job's workspace.
     own = Path(__file__).resolve().parents[1]
     root = own.parent.parent.parent
     checkout = (root / ".git").exists() and (root / ".claude-plugin" / "marketplace.json").is_file()
-    laid = not checkout or bool(os.environ.get("AGENT_SKILLS_CHECKOUT"))
+    workspace = os.environ.get("GITHUB_WORKSPACE")
+    laid = (
+        not checkout
+        or bool(os.environ.get("AGENT_SKILLS_CHECKOUT"))
+        or bool(workspace and Path(workspace).resolve() == root)
+    )
     cache = Path.home() / ".claude" / "plugins" / "cache"
     cached = sorted(
         cache.glob("[!.]*/[!.]*/[!.]*/skills/omnigent-agents"),
@@ -213,7 +218,11 @@ def installed_omnigent() -> Path:
     ]:
         if (folder / "scripts" / "omnigent_agent.py").is_file():
             return folder / "scripts" / "omnigent_agent.py"
-    raise PinError("needs the `omnigent-agents` skill: install the package that ships it")
+    raise PinError(
+        "needs the `omnigent-agents` skill: install the package that ships it"
+        # a refusal in a pack checkout names the rule, so the caller can tell it from a missing install (#3600)
+        + (" (this pack checkout counts only with AGENT_SKILLS_CHECKOUT=1)" if not laid else "")
+    )
 
 
 def lock_refs(repo: Path) -> dict[str, tuple[str, str]]:
