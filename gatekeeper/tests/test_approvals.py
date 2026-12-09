@@ -4145,7 +4145,8 @@ def test_a_head_missing_from_origin_is_not_judged_by_pre_land(lands: dict[str, A
 
 def test_a_pre_land_with_a_shell_operator_is_refused() -> None:
     with pytest.raises(
-        approvals.Refused, match=r"\.gatekeeper\.yml's `loop\.pre_land` is 'a && b': variables to set"
+        approvals.Refused,
+        match=r"\.gatekeeper\.yml's `loop\.pre_land` is 'a && b': variables to set",
     ):
         approvals.command_line("a && b", "pre_land")
 

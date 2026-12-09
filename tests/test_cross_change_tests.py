@@ -292,7 +292,9 @@ def test_without_an_affected_tests_line_no_pr_has_a_record(project) -> None:
 def test_a_gate_steps_record_is_no_record_of_the_affected_tests_command(project) -> None:
     """With `checks.steps`, the narrowed gate never runs (each step narrows by its `paths`), so a step's pass on the
     head proves no run of the `checks.affected` command."""
-    set_checks(gate=None, steps=[{"name": "fast", "command": "mise run check-fast", "where": "any"}])
+    set_checks(
+        gate=None, steps=[{"name": "fast", "command": "mise run check-fast", "where": "any"}]
+    )
     commit("steps.py")
     git("push", "-q", "origin", "main")
     tip, heads = draft((1, "x.py"))

@@ -10,7 +10,6 @@ batching (`approvals.py queue-config`), and a batch merges only on the `queue-ru
 
 from __future__ import annotations
 
-import re
 import sys
 import tomllib
 from pathlib import Path

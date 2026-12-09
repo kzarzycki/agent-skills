@@ -194,7 +194,9 @@ def test_a_cloud_session_is_allowed(repo: Path) -> None:
 
 
 def test_a_repo_without_gatekeeper_yml_or_with_host_workers_is_allowed(repo: Path) -> None:
-    (repo / ".agents" / "loop.yml").write_text("cloud:\n  worker: none  # the suite needs a device\n")
+    (repo / ".agents" / "loop.yml").write_text(
+        "cloud:\n  worker: none  # the suite needs a device\n"
+    )
     assert refused("pytest", repo) is None
     (repo / ".agents" / "loop.yml").unlink()  # unset: the default cloud worker
     assert refused("pytest", repo) is not None

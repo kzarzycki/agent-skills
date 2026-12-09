@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import re
 import tomllib
+from pathlib import Path
 
 import yaml
-from pathlib import Path
 
 from tools import affected_tests as a
 

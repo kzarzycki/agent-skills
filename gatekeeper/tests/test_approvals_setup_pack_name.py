@@ -45,7 +45,11 @@ def own_script_files(script: str) -> dict[str, str]:
     flow = (WORKFLOW % "install: false").replace(
         "mise run loop:approvals merge 1", f"python3 {script} --board"
     )
-    return {POLICY: YAML_POLICY, "mise.toml": f'[tasks.own]\nrun = "python3 {script}"\n', FLOW: flow}
+    return {
+        POLICY: YAML_POLICY,
+        "mise.toml": f'[tasks.own]\nrun = "python3 {script}"\n',
+        FLOW: flow,
+    }
 
 
 @pytest.mark.parametrize("script", OWN_SCRIPTS)

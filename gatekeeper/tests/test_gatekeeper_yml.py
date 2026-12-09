@@ -28,7 +28,9 @@ def load(name: str, path: Path) -> Any:
     return module
 
 
-sys.path.insert(0, str(SCRIPTS))  # the tracker scripts import the gatekeeper beside them, as when run
+sys.path.insert(
+    0, str(SCRIPTS)
+)  # the tracker scripts import the gatekeeper beside them, as when run
 gk = load("gatekeeper_yml_gatekeeper", SCRIPTS / "gatekeeper.py")
 labels = load("gatekeeper_yml_labels", TRACKER_SCRIPTS / "labels.py")
 board = load("gatekeeper_yml_board", TRACKER_SCRIPTS / "board.py")
@@ -77,7 +79,11 @@ def clone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
     repo.mkdir()
     git(repo, "init", "-q", "-b", "main")
-    for key, value in (("user.email", "loop@example.com"), ("user.name", "loop"), ("commit.gpgsign", "false")):
+    for key, value in (
+        ("user.email", "loop@example.com"),
+        ("user.name", "loop"),
+        ("commit.gpgsign", "false"),
+    ):
         git(repo, "config", key, value)
     git(repo, "remote", "add", "origin", str(origin))
     (repo / "app.py").write_text("value = 1\n")
@@ -130,7 +136,9 @@ def test_a_pr_editing_the_policy_in_its_working_tree_alone_is_judged_by_origins(
     on_main(clone, STRICT)
     (clone / ".gatekeeper.yml").write_text(WEAK)  # not even committed
     assert gk.project()[1] == STRICT
-    with gk.bootstrap():  # local-ci and affected-tests too: the base has the file, so its checks are the bar
+    with (
+        gk.bootstrap()
+    ):  # local-ci and affected-tests too: the base has the file, so its checks are the bar
         assert gk.project()[1] == STRICT
 
 
@@ -171,7 +179,9 @@ def test_local_ci_record_runs_the_gate_the_bootstrap_file_names(
     assert err.count("origin/main has no .gatekeeper.yml yet") == 1
 
 
-def test_a_merge_check_never_reads_the_bootstrap_file(clone: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_merge_check_never_reads_the_bootstrap_file(
+    clone: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Outside local-ci and affected-tests the base's policy stands: none, so a merge check judges by the defaults and
     never by the rules the PR brings."""
     on_branch(clone, STRICT)
@@ -189,7 +199,10 @@ def test_no_origin_ref_reads_the_working_tree_and_says_so(
     (repo / ".gatekeeper.yml").write_text(STRICT)
     monkeypatch.chdir(repo)
     assert gk.project()[1] == STRICT
-    assert "no origin/<base> ref, so the policy is read from the working tree" in capsys.readouterr().err
+    assert (
+        "no origin/<base> ref, so the policy is read from the working tree"
+        in capsys.readouterr().err
+    )
 
 
 # --- the sections --------------------------------------------------------------------------------------------------
@@ -217,7 +230,13 @@ def test_a_markdown_policy_is_no_policy_file() -> None:
 def test_this_repos_policy_protects_itself_and_the_loop_config_with_its_risk_paths() -> None:
     policy = gk.Policy((ROOT / ".gatekeeper.yml").read_text())
     paths = gk.settings(policy)["risk"]["paths"]
-    for path in (".gatekeeper.yml", ".agents/loop.yml", ".agents/loop.md", ".github/**", "CODEOWNERS"):
+    for path in (
+        ".gatekeeper.yml",
+        ".agents/loop.yml",
+        ".agents/loop.md",
+        ".github/**",
+        "CODEOWNERS",
+    ):
         assert path in paths
     assert gk.matches(gk.settings(policy)["risk"], set(), [".gatekeeper.yml"])
 
@@ -234,7 +253,7 @@ def test_labels_board_and_issue_read_the_tracker_section(
     monkeypatch.setattr(board, "toplevel", lambda: clone)
     assert board.mapping(board.tracker_file()) == {"Done": "Closed"}
     monkeypatch.setenv(gk.WORKING_TREE_POLICY, "1")
-    tracker, policy = issue_cli.context()
+    tracker, _policy = issue_cli.context()
     assert tracker is not None and "area:api" in issue_cli.label_names(tracker)["component"]
 
 
@@ -263,7 +282,9 @@ def run_check(repo: Path, home: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
-def test_hook_and_check_loop_config_check_passes_this_repos_policy_and_loop_config(tmp_path: Path) -> None:
+def test_hook_and_check_loop_config_check_passes_this_repos_policy_and_loop_config(
+    tmp_path: Path,
+) -> None:
     done = run_check(ROOT, tmp_path)
     assert done.returncode == 0, done.stderr
     assert ".gatekeeper.yml" in done.stdout and ".agents/loop.yml" in done.stdout
@@ -273,7 +294,11 @@ def test_hook_and_check_loop_config_check_passes_this_repos_policy_and_loop_conf
     ("policy", "loop", "named"),
     [
         ("checks:\n  gaet: x\n", "", "checks.gaet: unknown key (did you mean gate?)"),
-        ("checks:\n  machine_exit: seventy\n", "", "checks.machine_exit: 'seventy' is not a whole number"),
+        (
+            "checks:\n  machine_exit: seventy\n",
+            "",
+            "checks.machine_exit: 'seventy' is not a whole number",
+        ),
         ("risk:\n  verifier: yes\n", "", "risk.verifier: 'yes' is not true or false"),
         ("agents:\n  lead: {}\n", "", "agents is an operational key"),
         ("polcy: {}\n", "", "polcy: unknown key"),
