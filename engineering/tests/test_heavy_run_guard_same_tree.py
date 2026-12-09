@@ -69,12 +69,12 @@ def test_deployed_by_apm_it_finds_the_skill_apm_deployed_beside_it(tmp_path: Pat
     project = tmp_path / "project"
     module = hook_at(project / ".claude/hooks/engineering-hooks/hooks/heavy_run_guard.py")
     expected = gatekeeper(project / ".claude")
-    assert first(module, project) == expected
+    assert first(module, None) == expected
 
 
 @pytest.mark.parametrize("deploy", [".claude", ".agents", "gatekeeper"])
 def test_it_finds_a_copy_the_repository_deploys(deploy: str, tmp_path: Path) -> None:
-    module = hook_at(tmp_path / "elsewhere/x/hooks/heavy_run_guard.py")
+    module = hook_at(tmp_path / "far/away/elsewhere/x/hooks/heavy_run_guard.py")
     repo = tmp_path / "repo"
     expected = gatekeeper(repo / deploy)
     assert first(module, repo) == expected
@@ -82,5 +82,5 @@ def test_it_finds_a_copy_the_repository_deploys(deploy: str, tmp_path: Path) -> 
 
 def test_with_none_in_its_tree_it_finds_none_and_reads_no_other_trees_cache(tmp_path: Path) -> None:
     """With no gatekeeper found the hook treats the run as cloud-routed, never allowed on a guess."""
-    module = hook_at(tmp_path / "elsewhere/x/hooks/heavy_run_guard.py")
+    module = hook_at(tmp_path / "far/away/elsewhere/x/hooks/heavy_run_guard.py")
     assert first(module, tmp_path / "repo") is None
