@@ -99,6 +99,17 @@ def apm_plugins(base: Path) -> tuple[Path, Path, Path]:
     )
 
 
+def apm_mixed(base: Path) -> tuple[Path, Path, Path]:
+    """A skill APM deployed to `.claude/skills/` whose sibling is a native plugin in the project's `.agents/plugins/`."""
+    project = base / "project"
+    plugin(project / ".agents/plugins/gatekeeper")
+    return (
+        project / ".claude/skills/engineering-loop/scripts",
+        skill(project / ".agents/plugins/gatekeeper/skills/gatekeeper"),
+        project,
+    )
+
+
 def cache_entry(base: Path) -> tuple[Path, Path, Path]:
     """A Claude Code plugin cache entry: the sibling is another plugin of the same marketplace, newest version first,
     and a version an update orphaned never counts."""
@@ -123,7 +134,7 @@ def user_level(base: Path) -> tuple[Path, Path, Path]:
     return skills / "engineering-loop/scripts", skill(skills / "gatekeeper"), skills
 
 
-LAYOUTS = [apm_skills, apm_plugins, cache_entry, user_level]
+LAYOUTS = [apm_skills, apm_plugins, apm_mixed, cache_entry, user_level]
 
 
 def test_checkout_resolves_its_own_siblings(
