@@ -1116,6 +1116,7 @@ def test_a_thread_pass_ships_the_briefs_proof_logs_into_the_vm_before_the_turn(
         + "- Proof log: tmp/loop/proof-1.log (its first line is the head)\n"
         + f"- Proof log: {tmp_path / 'outside.log'}\n- Proof log: ../outside.log\n"
         + "- Proof log: tmp/loop/link.log\n- Proof log: tmp/loop/missing.log\n"
+        + "- Proof log: tmp/../tmp/loop/proof-1.log\n"  # inside, but the spec sends no `..` path
     )
     fake = FakeCloud("Head: abc123\nVERDICT: 0 blocker\nSATISFIED: yes\n")
     monkeypatch.setattr(cv, "WS_URL", fake.url)

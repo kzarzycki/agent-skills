@@ -1709,14 +1709,19 @@ def thread_verify(
 
 def ship_proofs(rpc: Rpc, thread: str, env: str, brief: str, checkout: str) -> None:
     """Write each proof log the brief names into the VM's checkout at the same path, since `tmp/loop/` is ignored
-    by git and a fresh clone lacks the worker's logs (#3954). Only a relative path to a file inside this checkout is
-    sent, so a brief can't carry a file from outside the worktree. The log goes base64, in chunks under the kernel's
+    by git and a fresh clone lacks the worker's logs (#3954). Only a relative path with no `..`, to a file inside this
+    checkout, is sent, so a brief can't carry a file from outside the worktree. The log goes base64, in chunks under the kernel's
     per-argument limit and in frames under 64 KiB, as the thread API has no upload. A failed write is Unusable,
     since a head gets one Codex pass and one that can't read its proof is wasted."""
     here = Path.cwd().resolve()
     for name in re.findall(r"^- Proof log: (\S+)", brief, re.MULTILINE):
         path = Path(name)
-        if path.is_absolute() or not path.is_file() or not path.resolve().is_relative_to(here):
+        if (
+            path.is_absolute()
+            or ".." in path.parts
+            or not path.is_file()
+            or not path.resolve().is_relative_to(here)
+        ):
             continue
         data = base64.b64encode(path.read_bytes()).decode()
         dest = shlex.quote(f"{checkout}/{path.as_posix()}")
