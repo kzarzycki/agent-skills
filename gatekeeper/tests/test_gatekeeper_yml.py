@@ -444,6 +444,32 @@ def test_hook_and_check_the_pre_commit_check_refuses_what_the_gatekeeper_refuses
         gk.settings(gk.Policy(policy))
 
 
+def test_hook_and_check_pre_commit_runs_loop_config_check_on_both_files() -> None:
+    """pre-commit runs `lint:loop-config` when `.gatekeeper.yml` or the loop config changes, and the mise task it calls
+    (so `mise run check:lint` runs it too) is `loop_config.py check` on the whole repo."""
+    import re
+    import tomllib
+
+    import yaml
+
+    hooks = [
+        hook
+        for repo in yaml.safe_load((ROOT / ".pre-commit-config.yaml").read_text())["repos"]
+        for hook in repo["hooks"]
+    ]
+    [hook] = [hook for hook in hooks if hook["id"] == "lint:loop-config"]
+    assert hook["entry"] == "mise run lint:loop-config" and hook["pass_filenames"] is False
+    assert hook.get("stages", ["pre-commit"]) == ["pre-commit"]
+    files = re.compile(hook["files"])
+    for path in (".gatekeeper.yml", ".agents/loop.yml", ".agents/loop.local.yml"):
+        assert files.search(path), path
+    for path in ("docs/gatekeeper.yml", ".agents/loop.md", "x.gatekeeper.yml", ".mergify.yml"):
+        assert not files.search(path), path
+    tasks = tomllib.loads((ROOT / ".mise" / "conf.d" / "loop.toml").read_text())["tasks"]
+    run = tasks["lint:loop-config"]["run"]
+    assert "omnigent/skills/omnigent-agents/scripts/loop_config.py check" in run
+
+
 def test_load_gatekeeper_reads_origins_file_never_the_working_trees(clone: Path) -> None:
     on_main(clone, STRICT)
     (clone / ".gatekeeper.yml").write_text(WEAK)
