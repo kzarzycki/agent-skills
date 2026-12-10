@@ -15671,13 +15671,36 @@ def supervise_registry(
         items = (
             [] if wait in ("unknown", "parked") or wait.startswith("until ") else wait.split(", ")
         )
-        # Prose STILL WORKING may name extra 32-hex ids (e.g. a second worker or a session to
-        # report to): check them for bad/terminal ends without letting them hold ``pending``.
-        extra_named = (
-            []
-            if has_trailer or wait == "parked" or wait.startswith("until ")
-            else [n for n in (lead.get("named") or []) if n not in items]
+        # For prose STILL WORKING without an explicit Waits: trailer:
+        # - If ``items`` holds no structured wait target (session id, PR ref, or run URL), check
+        #   named 32-hex ids for bad/terminal ends without letting them hold ``pending``.
+        # - If ``items`` holds a session id, also check 32-hex ids explicitly conjoined with
+        #   ``and`` / ``&`` (e.g. "worker <id1> and verifier <id2>"), ignoring parenthesized or
+        #   bystander ids ("(it replaces <old>)", "will report to <cos>") (#4105).
+        has_structured = any(
+            re.fullmatch(r"[0-9a-f]{32}", i)
+            or re.fullmatch(r"(?:[\w.-]+/[\w.-]+)?#\d+", i)
+            or re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+/actions/runs/\d+", i)
+            for i in items
         )
+        extra_named: list[str] = []
+        if not has_trailer and wait != "parked" and not wait.startswith("until "):
+            if not has_structured:
+                extra_named = [n for n in (lead.get("named") or []) if n not in items]
+            elif said and any(re.fullmatch(r"[0-9a-f]{32}", i) for i in items):
+                last_txt = text_of(said[-1]).strip()
+                if (st := still_start(last_txt)) >= 0:
+                    para = re.split(r"\n\s*\n", last_txt[st:], maxsplit=1)[0]
+                    # Strip parenthesized asides so "(replaces X and Y)" is never treated as waited.
+                    para = re.sub(r"\([^)]*\)", " ", para)
+                    joined = re.findall(
+                        r"(?:\band\b|&)\s+(?:(?:the|a|an)\s+)?"
+                        r"(?:(?:worker|verifier|lead|session|child|agent)\s+)?"
+                        r"([0-9a-f]{32})(?![0-9a-f])",
+                        para,
+                        re.IGNORECASE,
+                    )
+                    extra_named = [n for n in dict.fromkeys(joined) if n not in items]
         head = f"{sid} {lead['title']}".rstrip()
         done: list[str] = []  # members that ended well
         unblocks: list[int] = []  # issues a member that ended well was recorded as blocking
@@ -15725,6 +15748,7 @@ def supervise_registry(
             seen[other] = (info, over)
             unread_woke = lead.setdefault("unread_terminal_woke", {})
             stamp_key = [over["state"], status, float(info.get("updated_at") or 0)]
+            unread_id = f"|{stamp_key[2]:.0f}"
             if not terminal_info:
                 unread_woke.pop(other, None)
             elif unread_history:
@@ -15734,28 +15758,37 @@ def supervise_registry(
                 # If an earlier tick woke for this exact terminal snapshot with unread history,
                 # keep the same key once history reads so the waiter is not woken twice (#4105).
                 if unread_history or unread_woke.get(other) == stamp_key:
-                    return "|"
+                    return unread_id
                 unread_woke.pop(other, None)
                 return fallback
 
             at = datetime.fromtimestamp(over["turn_at"], timezone.utc).strftime("%H:%MZ")
+            unread_at = (
+                f" at {datetime.fromtimestamp(stamp_key[2], timezone.utc).strftime('%H:%MZ')}"
+                if unread_history and stamp_key[2] > 0
+                else ""
+            )
             if over["state"] == "archived":
                 ended = f" (ended {over['ending']} at {at})" if over["ending"] else ""
                 return (
-                    f"{other} archived{ended}{said_of(over)}",
+                    f"{other} archived{ended}{unread_at}{said_of(over)}",
                     True,
                     terminal_key(end_of(over)),
                 )
             if over["state"] == "failed":
-                return f"{other} failed{said_of(over)}", True, terminal_key(end_of(over))
+                return (
+                    f"{other} failed{unread_at}{said_of(over)}",
+                    True,
+                    terminal_key(end_of(over)),
+                )
             if status in ("stopped", "cancelled") and unread_woke.get(other) == stamp_key:
-                return f"{other} {status}{said_of(over)}", True, "|"
+                return f"{other} {status}{unread_at}{said_of(over)}", True, unread_id
             if over["state"] == "idle" and over["ending"]:
                 line = f"{other} ended {over['ending']} at {at}{said_of(over)}"
                 return line, over["ending"] != "DONE", end_of(over)
             if status in ("stopped", "cancelled"):
                 return (
-                    f"{other} {status}{said_of(over)}",
+                    f"{other} {status}{unread_at}{said_of(over)}",
                     True,
                     terminal_key(f"{over['turn']}|{over['last']}"),
                 )

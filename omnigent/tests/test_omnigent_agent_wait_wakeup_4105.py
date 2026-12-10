@@ -194,7 +194,7 @@ def test_archived_wait_target_wakes_even_when_history_read_fails(
     )
     wakes = _wakes(og)
     assert len(wakes) == 1
-    assert f"{WORKER} archived; your wait names it" in wakes[0]
+    assert f"{WORKER} archived" in wakes[0] and "your wait names it" in wakes[0]
 
 
 @pytest.mark.parametrize(
@@ -355,3 +355,80 @@ def test_explicit_waits_trailer_does_not_wake_on_prose_archived_session(
     monkeypatch.setattr(omnigent_agent, "pr_settled", lambda pr, repo="": None)
     supervised(og, registry, monkeypatch, 2, notify=COS, console=True, fyi="post")
     assert _wakes(og) == []
+
+
+@pytest.mark.parametrize(
+    ("bystander_snap", "bystander_history"),
+    [
+        ({"status": "idle", "archived": True, "updated_at": 1700000000.0}, []),
+        ({"status": "failed", "updated_at": 1700000000.0}, [ending("boom", 30)]),
+        ({"status": "idle", "updated_at": 1700000000.0}, [ending("USER NEEDED: pick", 30)]),
+        ({"status": "idle", "updated_at": 1700000000.0}, [ending("PARKED: quota", 30)]),
+    ],
+)
+def test_ended_bystander_in_prose_neither_wakes_nor_hides_worker_done(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    bystander_snap: dict,
+    bystander_history: list[dict],
+) -> None:
+    """When prose names a waited worker and a bystander session (e.g. '(it replaces <old>)'),
+    the ended bystander must not wake the lead while the worker runs, nor replace the worker's
+    DONE wake once the worker finishes."""
+    registry, og = manager(
+        tmp_path,
+        f"STILL WORKING: waiting on {WORKER} (it replaces {OTHER}). Report: m.md",
+        m={"status": "idle"},
+        **{
+            WORKER: {"status": "running", "updated_at": time.time()},
+            OTHER: dict(bystander_snap),
+        },
+    )
+    og.histories[OTHER] = bystander_history
+    monkeypatch.setattr(og, "kin", lambda sid: {})
+    offset = skewed(monkeypatch)
+    wakes_while_running: list[int] = []
+
+    def between(poll: int) -> None:
+        if poll == 1:
+            wakes_while_running.append(len(_wakes(og)))
+            og.snaps[WORKER] = {"status": "idle", "updated_at": time.time()}
+            og.histories[WORKER] = [ending("DONE: shipped. Report: w.md", 0)]
+        offset[0] += omnigent_agent.PR_POLL_SECONDS + 5.0
+
+    supervised(og, registry, monkeypatch, 3, between, notify=COS, console=True, fyi="post")
+    assert wakes_while_running == [0]
+    wakes = _wakes(og)
+    assert len(wakes) == 1
+    assert WORKER in wakes[0] and "DONE: shipped." in wakes[0]
+
+
+def test_second_unreadable_archived_end_wakes_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If an archived target with unreadable history is revived and archived again with a new
+    updated_at while history still fails to read, the second end must wake the lead again."""
+    registry, og = manager(
+        tmp_path,
+        f"STILL WORKING: waiting on {WORKER}. Report: m.md",
+        m={"status": "idle"},
+        **{WORKER: {"status": "idle", "archived": True, "updated_at": 1700000000.0}},
+    )
+    monkeypatch.setattr(og, "kin", lambda sid: {})
+    real_items = og.items
+
+    def failing_items(sid: str) -> list[dict]:
+        if sid == WORKER:
+            raise omnigent_agent.Fail("HTTP 500: unreadable")
+        return real_items(sid)
+
+    monkeypatch.setattr(og, "items", failing_items)
+    offset = skewed(monkeypatch)
+
+    def between(poll: int) -> None:
+        offset[0] += omnigent_agent.PR_POLL_SECONDS + 5.0
+        if poll == 2:
+            og.snaps[WORKER]["updated_at"] = 1700000500.0
+
+    supervised(og, registry, monkeypatch, 4, between, notify=COS, console=True, fyi="post")
+    assert len(_wakes(og)) == 2
