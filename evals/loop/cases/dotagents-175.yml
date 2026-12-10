@@ -1,0 +1,48 @@
+id: dotagents-175
+repo: kzarzycki/dotagents
+size: XS
+issue:
+  number: 175
+  title: doctor skips generated run workspaces
+  body: '## Problem
+
+    \`dotagents doctor\` (and so \`agent-hygiene\`, which reports its findings) prints \`pack behind:\` for each copy a spike
+    harness makes under \`workspaces/<run>/\` or \`runs/<run>/\`. Those copies are disposable, so nobody can act on the line.
+
+
+    ## Change
+
+    - Prune directories named \`workspaces\` and \`runs\` in the skill-script \`find\`, the way \`tmp\` is pruned. Neither
+    name appears as a real project path in the README or tests.
+
+    - Test: a stale pack under \`x/workspaces/run1/\` and \`x/runs/run1/\` is not reported.
+
+    - README doctor section names the skipped directories.'
+fix_pr: 176
+base: a241e2c90596f66755eee1ab345800f0b9839e3a
+fix_merge: 4ed253c7325ad71a0ad0c7021694fce3b132f681
+hidden:
+  files:
+  - tests/test_doctor.py
+  command: uv run --no-project --with pytest pytest -q -p no:cacheprovider tests/test_doctor.py
+regression: uv run --no-project --with pytest pytest -q -p no:cacheprovider tests
+known_findings: []
+private_terms: []
+pin_fixups:
+# the project's own test pins its manifest's form: one engineering line and a ^X.Y.Z ref; the eval pins every
+# package of the pack at a literal tag, as a person pinning a pre-release by hand would
+- file: tests/test_project_agent_layer.py
+  old: 'text.count("git: kzarzycki/agent-skills/engineering") == 1'
+  new: 'text.count("git: kzarzycki/agent-skills/engineering\n") == 1'
+- file: tests/test_project_agent_layer.py
+  old: 'r"^\s*ref: \^\d+\.\d+\.\d+$"'
+  new: 'r"^\s*ref: (\^\d+\.\d+\.\d+|engineering-v\S+)$"'
+scoring:
+  # dotagents' whole suite: mise run check (test + agent-sync --frozen), mise run test, or a bare pytest
+  full_suite:
+  - 'mise run (check|test)(\s|$|;|&)'
+  - '(^|[;&|]\s*)(uv run )?pytest\s*(-q)?\s*$'
+validated:
+  fix_exit: 0
+  base_exit: 1
+  usable: true
