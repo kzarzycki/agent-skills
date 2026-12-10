@@ -276,6 +276,7 @@ import fcntl
 import hashlib
 import http.client
 import importlib.util
+import io
 import json
 import os
 import plistlib
@@ -290,6 +291,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -2444,10 +2446,11 @@ class Omnigent:
         *,
         owner: bool = False,
         timeout: float | None = None,
-    ) -> dict:
+        raw: bool = False,
+    ) -> Any:
         """One request, each attempt allowed ``timeout`` seconds (``HTTP_SECONDS``); a ``GET`` is retried on a ``TRANSIENT`` error or a ``TRANSIENT_HTTP``
         status. A ``POST`` never is: it may have taken effect. A write to an ``APPROVAL_GATED``
-        path is refused unless the owner makes it (``owner=True``)."""
+        path is refused unless the owner makes it (``owner=True``). ``raw`` returns the body's bytes, not its JSON."""
         if method != "GET" and not owner and APPROVAL_GATED.match(path):
             raise Fail(
                 f"{method} {path}: an approval-gated write is the owner's to make (owner=True);"
@@ -2468,7 +2471,7 @@ class Omnigent:
             )
             try:
                 with urlopen(req, timeout=HTTP_SECONDS if timeout is None else timeout) as resp:
-                    return json.load(resp)
+                    return resp.read() if raw else json.load(resp)
             except HTTPError as e:
                 if e.code == 401 and not refreshed:
                     self._token, refreshed = "", True  # expired mid-run: refresh once
@@ -2495,6 +2498,22 @@ class Omnigent:
 
     def agent_id(self, name: str) -> str:
         return str(self.agent(name)["id"])
+
+    def permission_mode_of(self, agent_id: str) -> str:
+        """The ``permission_mode`` agent ``agent_id``'s downloaded spec declares (``config.yaml`` in
+        ``GET /v1/agents/{id}/download``'s archive), or ``""``: neither the record nor
+        ``/config`` carries it, and the server refuses a ``--permission-mode`` the spec declares no
+        default for."""
+        blob = self.call("GET", f"/v1/agents/{quote(agent_id, safe='')}/download", raw=True)
+        with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tar:
+            for member in tar.getmembers():
+                if member.isfile() and posixpath.basename(member.name) == "config.yaml":
+                    text = (
+                        (tar.extractfile(member) or io.BytesIO()).read().decode("utf-8", "replace")
+                    )
+                    found = re.search(r"^[ \t-]*permission_mode:[ \t]*(\S+)", text, re.MULTILINE)
+                    return found.group(1).strip("'\"") if found else ""
+        return ""
 
     def harness(self, name: str) -> str:
         """Agent ``name``'s harness, looked up once per name: a poll asks it at every look."""
@@ -2545,8 +2564,8 @@ class Omnigent:
         caller's own (``scope=user``, which ``GET /v1/agents`` leaves out), every page of each.
         An alias names the server's native agent, though the UI registers user copies of it.
         Each upload of one spec registers another agent under
-        its name, and an agent record has no host, so copies whose record and config
-        (``GET /v1/agents/{id}/config``) match apart from identity and bookkeeping (``IDENTITY``)
+        its name, and an agent record has no host, so copies whose record, config
+        (``GET /v1/agents/{id}/config``) and spec's permission mode match apart from identity and bookkeeping (``IDENTITY``)
         can't be told
         apart: the name resolves to the highest ``version``, then the newest by ``created_at``
         (a re-registered older definition has the later ``created_at`` but not the higher version). The record carries policies,
@@ -2588,13 +2607,20 @@ class Omnigent:
         if len(named) > 1:
             specs = [
                 [
-                    {k: v for k, v in d.items() if k not in IDENTITY}
-                    for d in (a, self.call("GET", f"/v1/agents/{i}/config"))
+                    *(
+                        {k: v for k, v in d.items() if k not in IDENTITY}
+                        for d in (a, self.call("GET", f"/v1/agents/{i}/config"))
+                    ),
+                    self.permission_mode_of(i),
                 ]
                 for i, a in named.items()
             ]
             if any(spec != specs[0] for spec in specs):
-                raise Fail(f"agents {', '.join(named)} are all called {name}: give the agent's id")
+                modes = ", ".join(
+                    f"{i} (version {a.get('version') or '?'}, permission mode {spec[-1] or 'none'})"
+                    for (i, a), spec in zip(named.items(), specs)
+                )
+                raise Fail(f"agents {modes} are all called {name}: give the agent's id")
         return max(
             named.values(),
             key=lambda a: (a.get("version") or 0, a.get("created_at") or 0, str(a.get("id"))),
