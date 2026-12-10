@@ -46,7 +46,7 @@ cd "$repo" 2>/dev/null || { echo "FAILED: no checkout at $repo" >> "$log"; exit 
 setup_pins "$repo"
 setup_requires "$repo"
 # the files apm deploys and git ignores (.claude/hooks/...): settings.json's Bash hook fails closed without them
-step apm-install mise exec -- apm install --frozen --target claude,codex
+step apm-install mise exec -- apm install --frozen --target claude,codex,antigravity
 step uv-sync mise exec -- uv sync --frozen
 missing=""
 # a pinned tool counts only where mise resolves it, since another copy on PATH (the image's uv) hides

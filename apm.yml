@@ -5,6 +5,7 @@ author: kzarzycki
 targets:
 - claude
 - codex
+- antigravity
 dependencies:
   apm:
   - git: kzarzycki/agent-skills/engineering
