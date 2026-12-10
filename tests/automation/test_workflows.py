@@ -56,7 +56,17 @@ def test_engineering_ci_runs_on_every_pr_and_all_deterministic_gates() -> None:
         batch["if"] == f"{on_a_batch} && steps.read.outputs.red != 'read'"
     )  # a rerun's read of the red skips it
     assert batch["env"]["GATE_BASE"] == "${{ github.event.pull_request.base.sha }}"
-    assert full["if"] == "github.event_name == 'schedule' && steps.tested.outputs.skip != 'true'"
+    # #3260: a dispatch with no `tests` runs the full check too, so it can prove a fix to a red nightly
+    assert full["if"] == (
+        "(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.tests == ''))"
+        " && steps.tested.outputs.skip != 'true'"
+    )
+    # but the test map and durations stay schedule-only: a branch dispatch must not save its map as main's
+    for step in _steps(workflow):
+        if step.get("id") in {"map", "durations"} or step.get("uses", "").startswith(
+            "actions/cache/save"
+        ):
+            assert "workflow_dispatch" not in step["if"]
     for command in (
         "mise install",
         "uv sync --frozen",

@@ -89,6 +89,9 @@ jobs:
         run: mise install
       - if: steps.tested.outputs.skip != 'true'
         run: uv sync --frozen
+      # A dispatch with no `tests` runs the scheduled full run too (#3260): the same `mise run check`, shards and limit, so
+      # `gh workflow run engineering-ci.yml --ref <branch>` proves a fix. The map and durations steps below stay schedule-only:
+      # a dispatch on a branch must not save its map as main's.
       # The test map (tools/affected_tests.py): the newest the nightly saved. Missing, the selector falls back to the name match.
       - if: startsWith(github.head_ref, 'mergify/merge-queue/')
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -176,11 +179,11 @@ jobs:
           mkdir -p .qualify
           python3 -c 'import json,os; print(json.dumps({"failed": os.environ["TESTS"].split()}))' > .qualify/dispatch.json
           uv run gatekeeper/skills/gatekeeper/scripts/approvals.py rerun-tests .qualify/dispatch.json --red "$GITHUB_SHA" --base origin/main
-      - if: github.event_name == 'schedule' && steps.tested.outputs.skip != 'true'
+      - if: (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.tests == '')) && steps.tested.outputs.skip != 'true'
         run: |
           mkdir -p .test-map
           git rev-parse HEAD > .test-map/sha
-      - if: github.event_name == 'schedule' && steps.tested.outputs.skip != 'true'
+      - if: (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.tests == '')) && steps.tested.outputs.skip != 'true'
         env:
           COVERAGE_FILE: .test-map/coverage
           # the tests it skips, which leave no coverage context (tools/test_map_plugin.py)
