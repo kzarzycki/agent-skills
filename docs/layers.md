@@ -78,6 +78,7 @@ skills:
   chatgpt-deep-research: {layer: 1}
   claude-ai-deep-research: {layer: 1}
   claude-ai-import: {layer: 1}
+  bold-spike: {layer: 1}
   deep-research: {layer: 1}
   gemini-deep-research: {layer: 1}
   voice-dna: {layer: 1}
