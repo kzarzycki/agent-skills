@@ -316,10 +316,14 @@ def test_a_refused_queue_command_is_posted_by_the_next_land(
             raise approvals.subprocess.CalledProcessError(1, "gh", stderr="HTTP 502")
         comment(number, body)
 
+    slept: list[float] = []
     with monkeypatch.context() as down:
         down.setattr(approvals, "comment", refusing)
+        # the 502 is tried again after each HAND_OVER_BACKOFF wait: faked, so the test waits no real 42 s (#4087)
+        down.setattr(approvals.time, "sleep", slept.append)
         code, lines = clocked["land"]("7")
     assert code == 1, lines
+    assert slept == list(approvals.HAND_OVER_BACKOFF)
     assert any("GitHub refused the `@mergifyio queue` command" in line for line in lines), lines
     assert "loop:queued" in labels_of(clocked, 7)
     assert notes_on(clocked, 7, approvals.REQUEUE) == []
