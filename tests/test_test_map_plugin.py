@@ -139,6 +139,8 @@ def test_the_durations_file_gets_one_durations_line_per_phase(
     assert listed.read_text() == "1.500s call tests/test_x.py::test_a\n"
 
 
+# slow: it starts a real pytest and the real gatekeeper.py, each its own Python process (#4093)
+@pytest.mark.slow
 def test_a_slow_test_is_named_budget_exempt_in_the_durations_log(tmp_path: Path) -> None:
     """#4087: the nightly's pytest names each `slow` test in its durations log, and `gatekeeper.py durations --record`
     lists exactly those beside the tests' times, which `durations --check` then judges by neither budget."""
@@ -180,7 +182,9 @@ def test_a_slow_test_is_named_budget_exempt_in_the_durations_log(tmp_path: Path)
         check=False,
     )
     assert recorded.returncode == 0, recorded.stdout + recorded.stderr
-    assert json.loads((tmp_path / "t.exempt.json").read_text()) == [exempt[0].split(" ", 1)[1]]
+    assert list(json.loads((tmp_path / "d.exempt.json").read_text())) == [
+        exempt[0].split(" ", 1)[1]
+    ]
     assert set(json.loads((tmp_path / "t.json").read_text())) >= {exempt[0].split(" ", 1)[1]}
 
 
