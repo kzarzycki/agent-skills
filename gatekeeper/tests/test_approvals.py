@@ -8351,6 +8351,44 @@ def test_the_gates_risk_high_comes_off_when_a_later_pass_judges_it_low_and_a_rai
 OLD_HEAD = "b" * 40
 
 
+def test_a_head_no_pass_covers_keeps_the_risk_of_the_passes_on_earlier_heads(
+    gating: tuple[dict[str, Any], list[tuple[int, str]]],
+    capsys: pytest.CaptureFixture[str],
+    added: list[tuple[int, str, bool]],
+) -> None:
+    """#2977: a commit landing after a `Risk: high` verdict keeps the gate's label and the high rating until a pass on
+    the head (a first pass, or `Scope: full`) says `Risk: low`."""
+    state, _ = gating
+    flagged = note(f"{approvals.FLAGGED}, since …", createdAt="2026-10-01T11:00:01Z")
+    high = judging("high — x", commit=OLD_HEAD)
+    state["pull"] = judged_pr(high, labels=("risk:high",))  # the head HEAD has no pass
+    state["pull"]["comments"]["nodes"].append(flagged)
+    assert approvals.judged(state["pull"], VERIFIED) is not None
+    assert approvals.unflaggable(state["pull"], [], VERIFIED) is None
+    assert approvals.rating(state["pull"], [], VERIFIED).level == "high"
+    unlabelled = judged_pr(high)  # the gate's label is gone: the verdict alone still rates it high
+    assert approvals.rating(unlabelled, [], VERIFIED).level == "high"
+    assert approvals.main(["check", "merge", "7"]) != 0
+    assert added == []
+    # a delta pass on the new head saying low does not lower it either
+    state["pull"] = judged_pr(high, later("low", 2, HEAD), labels=("risk:high",))
+    state["pull"]["comments"]["nodes"].append(flagged)
+    assert approvals.unflaggable(state["pull"], [], VERIFIED) is None
+    # a `Scope: full` pass on the new head saying low takes the label off
+    state["pull"] = judged_pr(high, later("low", 2, HEAD, "Scope: full"), labels=("risk:high",))
+    state["pull"]["comments"]["nodes"].append(flagged)
+    assert approvals.unflaggable(state["pull"], [], VERIFIED) is not None
+    assert approvals.unflag(state["pull"], [], VERIFIED) == [
+        "PR #7: removed the `risk:high` the gate added, since the verifier now judges the risk low"
+    ]
+    assert added == [(7, "risk:high", False)]
+    added.clear()
+    # a first pass on the new head saying low (an earlier pass of another family is none) also does
+    state["pull"] = judged_pr(judging("low — whole diff", commit=HEAD), labels=("risk:high",))
+    state["pull"]["comments"]["nodes"].append(flagged)
+    assert approvals.unflaggable(state["pull"], [], VERIFIED) is not None
+
+
 def later(risk: str, number: int, commit: str = HEAD, *extra: str) -> dict[str, Any]:
     """A pass after the first, on `commit`, with the given extra lines (`Logic change:`, `Scope:`)."""
     review = judging(risk, commit=commit, heading=f"Verifier (claude), pass {number}")
