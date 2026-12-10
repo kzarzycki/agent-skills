@@ -85,4 +85,20 @@ def test_a_log_naming_no_exempt_test_records_no_exempt_list(nightly: Path) -> No
     record left beside the tests' file is gone, so it exempts nothing it no longer names."""
     assert record_and_check(nightly, LOG) == 0
     assert record_and_check(nightly, LOG.replace("budget-exempt", "#")) == 1
-    assert sorted(p.name for p in nightly.glob("durations-tests*")) == ["durations-tests.json"]
+    assert not (nightly / "durations.exempt.json").exists()
+
+
+def test_the_file_budget_exempts_without_the_tests_file(
+    nightly: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`durations --check` takes `--tests` as optional: an exempt test's time leaves its file's total either way."""
+    log = (
+        "301.000s call tests/a.py::test_slow\n1.000s call tests/a.py::test_fast\n"
+        "budget-exempt tests/a.py::test_slow\n"
+    )
+    assert record_and_check(nightly, log) == 0
+    assert json.loads((nightly / "durations.exempt.json").read_text()) == {
+        "tests/a.py::test_slow": 301.0
+    }
+    assert durations("--check", str(nightly / "durations.json")) == 0
+    assert "file tests/a.py took" not in capsys.readouterr().out
