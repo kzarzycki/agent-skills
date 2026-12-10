@@ -13096,6 +13096,8 @@ DURATION_LINE = re.compile(r"^\s*([\d.]+)s\s+(?:setup|call|teardown)\s+(\S+)", r
 # a line of the nightly's own durations log (tools/test_map_plugin.py): the node id is the rest of the line, spaces included
 TEST_LINE = re.compile(r"^\s*([\d.]+)s\s+(?:setup|call|teardown)\s+(.+?)\s*$", re.MULTILINE)
 SLOWEST = 10  # the files and tests `durations --check` lists as the slowest
+# a line of the durations log naming a test the budgets exempt: the project's runner writes it, by its own rule (#4087)
+EXEMPT_LINE = re.compile(r"^budget-exempt\s+(.+?)\s*$", re.MULTILINE)
 
 
 def durations_path(root: Path) -> Path:
@@ -13143,6 +13145,13 @@ def parse_test_durations(text: str) -> dict[str, float]:
     return {node: round(seconds, 3) for node, seconds in found.items()}
 
 
+def exempt_path(tests: str | Path) -> Path:
+    """The list of exempt tests `durations --record` writes beside its `--tests-out` file, and `--check` reads beside its
+    `--tests` file: `durations-tests.json` -> `durations-tests.exempt.json`."""
+    tests = Path(tests)
+    return tests.with_name(f"{tests.stem}.exempt.json")
+
+
 def budget_problems(
     files: dict[str, float],
     tests: dict[str, float],
@@ -13171,7 +13180,9 @@ def budget_problems(
 
 def durations_check(root: Path, files_path: str, tests_path: str | None) -> int:
     """`durations --check <durations.json> [--tests <durations-tests.json>]`: print the slowest files and tests, then fail
-    (exit 1) with one line for each file or test over the policy's `timeouts.file_budget` or `timeouts.test_budget`."""
+    (exit 1) with one line for each file or test over the policy's `timeouts.file_budget` or `timeouts.test_budget`. A
+    test listed beside the tests' file (exempt_path) is listed among the slowest but judged by neither budget: its time
+    leaves its file's total too (#4087)."""
     try:
         files = {k: float(v) for k, v in json.loads(Path(files_path).read_text()).items()}
         tests = (
@@ -13179,6 +13190,8 @@ def durations_check(root: Path, files_path: str, tests_path: str | None) -> int:
             if tests_path
             else {}
         )
+        listed = exempt_path(tests_path) if tests_path else None
+        exempt = set(json.loads(listed.read_text())) if listed and listed.exists() else set()
     except (OSError, ValueError, AttributeError, TypeError) as error:
         print(f"durations: can't read the durations: {error}", file=sys.stderr)
         return 1
@@ -13196,7 +13209,17 @@ def durations_check(root: Path, files_path: str, tests_path: str | None) -> int:
             "durations: no `timeouts.file_budget` or `timeouts.test_budget` is set: nothing to check"
         )
         return 0
-    found = budget_problems(files, tests, *budgets)
+    if exempt:
+        print(
+            f"durations: {len(exempt)} tests the runner exempts from the budgets ({listed.name}), judged by neither"
+        )
+    judged = {node: seconds for node, seconds in tests.items() if node not in exempt}
+    fast = dict(files)
+    for node in exempt & tests.keys():
+        file = node.split("::")[0]
+        if file in fast:
+            fast[file] = round(fast[file] - tests[node], 3)
+    found = budget_problems(fast, judged, *budgets)
     if found:
         print("\n".join(found))
         return 1
@@ -13291,7 +13314,8 @@ def durations_verb(
     """`durations --record <junit.xml | durations.txt> [--out <file>] [--setup <seconds>]` turns one run's JUnit XML or
     `--durations=0` output into the durations file `shards --durations` and `affected-tests` read; `--report` prints a
     line for each recorded gate run whose time is far from its estimate (the nightly report). `--tests-out <file>` also
-    writes each test's time (parse_test_durations); `--check <durations.json> [--tests <file>]` is durations_check (#1400)."""
+    writes each test's time (parse_test_durations), and the tests a `budget-exempt <node id>` line of the log names to
+    exempt_path (none: no file); `--check <durations.json> [--tests <file>]` is durations_check (#1400)."""
     root = toplevel()
     if check:
         return durations_check(root, check, tests)
@@ -13307,6 +13331,11 @@ def durations_verb(
             per_test = parse_test_durations(Path(record).read_text())
             Path(tests_out).parent.mkdir(parents=True, exist_ok=True)
             Path(tests_out).write_text(json.dumps(per_test, indent=1, sort_keys=True) + "\n")
+            exempt = sorted(set(EXEMPT_LINE.findall(Path(record).read_text())))
+            if exempt:
+                exempt_path(tests_out).write_text(json.dumps(exempt, indent=1) + "\n")
+            else:  # a list an earlier record left exempts nothing this log no longer names
+                exempt_path(tests_out).unlink(missing_ok=True)
         if setup is not None:
             (root / SETUP_FILE).parent.mkdir(parents=True, exist_ok=True)
             (root / SETUP_FILE).write_text(f"{setup}\n")
