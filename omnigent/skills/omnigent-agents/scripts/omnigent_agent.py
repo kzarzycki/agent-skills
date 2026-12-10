@@ -15658,13 +15658,24 @@ def supervise_registry(
                 "news",
             )
         now = time.time()
-        if now - float(lead.get("news_at") or 0) < PR_POLL_SECONDS:
+        turn = lead.get("turn") or ""
+        if (
+            lead.get("news_turn") == turn
+            and now - float(lead.get("news_at") or 0) < PR_POLL_SECONDS
+        ):
             return
         lead["news_at"] = now
+        lead["news_turn"] = turn
         wait = lead.get("wait") or ""
-        items = (
-            [] if wait in ("unknown", "parked") or wait.startswith("until ") else wait.split(", ")
-        )
+        has_trailer = bool(said and trailer_items(text_of(said[-1]).strip()))
+        if wait == "parked" or wait.startswith("until "):
+            items = []
+        else:
+            items = [] if wait == "unknown" else wait.split(", ")
+            if not has_trailer:
+                for named_sid in lead.get("named") or []:
+                    if named_sid not in items:
+                        items.append(named_sid)
         head = f"{sid} {lead['title']}".rstrip()
         done: list[str] = []  # members that ended well
         unblocks: list[int] = []  # issues a member that ended well was recorded as blocking
@@ -15688,15 +15699,38 @@ def supervise_registry(
             so an old idle session is no news."""
             try:
                 info = og.info(other)
-                over = lead_status(info, og.items(other))
             except Exception as e:  # noqa: BLE001 - unread: not known to have ended
-                log(("kin", other), f"{other}: history not read: {reason(e)}")
+                log(("kin", other), f"{other}: info not read: {reason(e)}")
                 return None
-            log(("kin", other), None)
+            status = str(info.get("status") or "")
+            terminal_info = bool(info.get("archived")) or status in (
+                "failed",
+                "stopped",
+                "cancelled",
+            )
+            try:
+                other_items = og.items(other)
+            except Exception as e:  # noqa: BLE001 - unread: terminal info still wakes its waiter
+                log(("kin", other), f"{other}: history not read: {reason(e)}")
+                if not terminal_info:
+                    return None
+                other_items = []
+            else:
+                log(("kin", other), None)
+            over = lead_status(info, other_items)
             seen[other] = (info, over)
             at = datetime.fromtimestamp(over["turn_at"], timezone.utc).strftime("%H:%MZ")
-            if over["state"] in ("failed", "archived"):
-                return f"{other} {over['state']}", True, end_of(over)
+            if over["state"] == "archived":
+                ended = f" (ended {over['ending']} at {at})" if over["ending"] else ""
+                return f"{other} archived{ended}{said_of(over)}", True, end_of(over)
+            if over["state"] == "failed":
+                return f"{other} failed{said_of(over)}", True, end_of(over)
+            if status in ("stopped", "cancelled"):
+                return (
+                    f"{other} {status}{said_of(over)}",
+                    True,
+                    f"{over['turn']}|{over['last']}",
+                )
             if over["state"] == "idle" and over["ending"]:
                 line = f"{other} ended {over['ending']} at {at}{said_of(over)}"
                 return line, over["ending"] != "DONE", end_of(over)
