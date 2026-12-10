@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.46 - 2026-12-10
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.45 - 2026-12-09
 
 - Where work runs is matched by capability, not listed by host: engineering-loop's SKILL.md, lead.md, cloud-lead.md and references/{placement,cloud-worker,long-runs}.md say a repo's `land.needs` is matched against each host's generic `capabilities` from Omnigent's `GET /v1/hosts` (a host with `placement: manual` or the `orchestration` capability takes only a run that names it), else the `host:` block of `~/.agents/loop.local.yml`; `placement` is `same machine`, `auto` or `CI`, and `placement.hosts`, `~/.agents/host.md` as fleet config and the `${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host` file are gone (`heavy_wrapper` and the admission knobs moved to `host:`). `~/.agents/host.md`'s `Protected:` lines still guard `job.py` (#4040).
