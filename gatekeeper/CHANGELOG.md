@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.46 - 2026-12-10
+
+- `gate-record`, `land` and `check merge` ask a `gate_steps` step's `select` directly against `skip_base` when neither a pass nor a skip record exists (counting exit 10 as not needed, keeping the refusal on any other exit, an `unkeyed` step, or no skip base) (#4099).
+
 ## 0.37.45 - 2026-12-09
 
 - gatekeeper: a host's capabilities and `placement: auto|manual` come from Omnigent's generic host rows (`GET /v1/hosts`, through `omnigent_agent.py hosts --json`, or the file `LOOP_HOSTS_JSON` names) when running with Omnigent, else from the `host:` map of `~/.agents/loop.local.yml`, which also holds `name`, `max_load`, `min_available_mb`, `max_swap_used_mb`, `load_wait_seconds` and `heavy_wrapper`; `land.needs` fails closed naming the missing capability, the host and its source, `match-hosts` never picks an offline, manual or `orchestration` host, a plain capability such as `orchestration` is accepted, `heavy` refuses on a host with the `orchestration` capability, and `${XDG_CONFIG_HOME:-~/.config}/engineering-loop/host` (with its `offers*` keys, `orchestration_host` and `max_load_1m`) is no longer read; `loop.gate_exclude_hosts` is refused, pointing to `placement: manual` or the `orchestration` capability (#4040).
