@@ -17,7 +17,10 @@
   tools/test_map_check.py drops it from the map and the map is of the tests that passed (#1400).
 - With TEST_DURATIONS set (the nightly sets it to `.test-map/durations.log`) each test phase's time is appended as one
   `--durations=0` line, across the nightly's several pytest runs; `gatekeeper.py durations --record` turns the file
-  into the durations file `shards --durations` and `affected-tests`' estimate read (#2445).
+  into the durations file `shards --durations` and `affected-tests`' estimate read (#2445). Each `slow`-marked test also
+  gets a `budget-exempt <node id>` line, so `durations --check` judges only the fast suite against `timeouts.test_budget`
+  and `timeouts.file_budget`: `slow` is this repo's mark for a test allowed to be slow, which the gatekeeper does not know
+  (#4087).
 """
 
 from __future__ import annotations
@@ -32,6 +35,7 @@ CONFIG = "COVERAGE_PROCESS_CONFIG"
 SKIPPED = "TEST_MAP_SKIPPED"
 DURATIONS = "TEST_DURATIONS"
 FAILED = "TEST_MAP_FAILED"
+EXEMPT = "slow"  # the mark whose tests the durations budgets exempt (#4087)
 
 
 def with_context(serialized: str, context: str) -> str | None:
@@ -61,6 +65,12 @@ def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None):
             os.environ[CONFIG] = before
         if addopts is not None:
             os.environ["PYTEST_ADDOPTS"] = addopts
+
+
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    if item.get_closest_marker(EXEMPT) and (path := os.environ.get(DURATIONS)):
+        with open(path, "a") as out:
+            out.write(f"budget-exempt {item.nodeid}\n")
 
 
 def pytest_runtest_logreport(report: pytest.TestReport) -> None:

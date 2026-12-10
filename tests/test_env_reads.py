@@ -13,6 +13,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from tools import test_env
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -106,6 +108,9 @@ def test_the_runner_variables_the_queue_sets_are_cleared() -> None:
     )
 
 
+# slow: a nested pytest of the selector's two whole test files (64 tests, serial), so its time is theirs: over 30 s
+# alone (#4087)
+@pytest.mark.slow
 def test_the_selector_tests_pass_in_the_queues_environment() -> None:
     """#2449: the same two files, run with the queue's variables set, as the queue's CI runs them."""
     env = {**os.environ, "GITHUB_HEAD_REF": "mergify/merge-queue/abc", "GATE_IN_QUEUE": "1"}

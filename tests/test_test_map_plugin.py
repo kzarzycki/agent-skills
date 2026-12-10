@@ -137,3 +137,72 @@ def test_the_durations_file_gets_one_durations_line_per_phase(
     )
     plugin.pytest_runtest_logreport(report)
     assert listed.read_text() == "1.500s call tests/test_x.py::test_a\n"
+
+
+# slow: it starts a real pytest and the real gatekeeper.py, each its own Python process (#4093)
+@pytest.mark.slow
+def test_a_slow_test_is_named_budget_exempt_in_the_durations_log(tmp_path: Path) -> None:
+    """#4087: the nightly's pytest names each `slow` test in its durations log, and `gatekeeper.py durations --record`
+    lists exactly those beside the tests' times, which `durations --check` then judges by neither budget."""
+    (tmp_path / "test_inner.py").write_text(
+        "import pytest\n\n\n@pytest.mark.slow\ndef test_installs():\n    pass\n\n\ndef test_quick():\n    pass\n"
+    )
+    log = tmp_path / "durations.log"
+    ran = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-n", "0"]
+        + [
+            "--rootdir",
+            str(tmp_path),
+            "-c",
+            str(ROOT / "pyproject.toml"),
+            str(tmp_path / "test_inner.py"),
+        ],
+        env={**os.environ, plugin.DURATIONS: str(log)},
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    exempt = [line for line in log.read_text().splitlines() if line.startswith("budget-exempt ")]
+    assert len(exempt) == 1 and exempt[0].endswith("::test_installs"), (
+        exempt
+    )  # the slow test, not test_quick
+    recorded = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "gatekeeper/skills/gatekeeper/scripts/gatekeeper.py"),
+            "durations",
+        ]
+        + ["--record", str(log), "--out", str(tmp_path / "d.json")]
+        + ["--tests-out", str(tmp_path / "t.json")],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert recorded.returncode == 0, recorded.stdout + recorded.stderr
+    assert list(json.loads((tmp_path / "d.exempt.json").read_text())) == [
+        exempt[0].split(" ", 1)[1]
+    ]
+    assert set(json.loads((tmp_path / "t.json").read_text())) >= {exempt[0].split(" ", 1)[1]}
+
+
+class Marked:
+    """A collected test with the marks `marks`, as pytest_runtest_setup sees it."""
+
+    def __init__(self, nodeid: str, *marks: str) -> None:
+        self.nodeid, self.marks = nodeid, marks
+
+    def get_closest_marker(self, name: str) -> pytest.Mark | None:
+        return getattr(pytest.mark, name).mark if name in self.marks else None
+
+
+def test_only_a_slow_test_is_named_budget_exempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listed = tmp_path / "durations.log"
+    monkeypatch.setenv(plugin.DURATIONS, str(listed))
+    plugin.pytest_runtest_setup(Marked("t.py::test_s", "slow"))
+    plugin.pytest_runtest_setup(Marked("t.py::test_f", "timeout"))
+    assert listed.read_text() == "budget-exempt t.py::test_s\n"
