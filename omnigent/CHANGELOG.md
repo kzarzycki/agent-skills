@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.47 - 2026-12-10
+
+- `omnigent-agents`: `--console` supervisor `wait_news` wakes followed leads on the next tick when a waited-on session is already `idle`, `stopped`, `cancelled`, `failed`, or `archived: true` (including multi-session prose waits and unreadable archived histories), includes the worker's final status/summary, and deduplicates across subsequent ticks (#4105).
+
 ## 0.37.46 - 2026-12-10
 
 - No changes in this package; bumped in lockstep.
