@@ -40,6 +40,7 @@ def test_lead_entering_wait_on_already_idle_archived_worker_wakes_next_tick_once
     # Archived workers are not returned by child_sessions / kin.
     monkeypatch.setattr(og, "kin", lambda sid: {})
     offset = skewed(monkeypatch)
+    wakes_after_next_tick: list[int] = []
 
     def between(poll: int) -> None:
         if poll == 1:
@@ -51,11 +52,16 @@ def test_lead_entering_wait_on_already_idle_archived_worker_wakes_next_tick_once
                     "id": "m-turn-2",
                 }
             )
+        elif poll == 2:
+            # Must have woken on poll 2 itself, before PR_POLL_SECONDS elapsed.
+            wakes_after_next_tick.append(len(_wakes(og)))
+            offset[0] += omnigent_agent.PR_POLL_SECONDS + 5.0
         else:
             # Subsequent ticks well past PR_POLL_SECONDS must not double-wake.
             offset[0] += omnigent_agent.PR_POLL_SECONDS + 5.0
 
     supervised(og, registry, monkeypatch, 4, between, notify=COS, console=True, fyi="post")
+    assert wakes_after_next_tick == [1]
     wakes = _wakes(og)
     assert len(wakes) == 1
     assert WORKER in wakes[0]
@@ -103,6 +109,59 @@ def test_lead_waiting_on_stopped_or_cancelled_session_wakes_once(
     assert f"{WORKER} {status}" in wakes[0]
 
 
+def test_done_session_transitioning_to_stopped_does_not_wake_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    snap = {"status": "idle", "updated_at": time.time() - 30}
+    registry, og = manager(
+        tmp_path,
+        f"STILL WORKING: waiting on {WORKER}. Report: m.md",
+        m={"status": "idle"},
+        **{WORKER: snap},
+    )
+    og.histories[WORKER] = [ending("DONE: shipped. Report: w.md", 30)]
+    monkeypatch.setattr(og, "kin", lambda sid: {})
+    offset = skewed(monkeypatch)
+
+    def between(poll: int) -> None:
+        offset[0] += omnigent_agent.PR_POLL_SECONDS + 5.0
+        if poll == 1:
+            og.snaps[WORKER]["status"] = "stopped"
+
+    supervised(og, registry, monkeypatch, 3, between, notify=COS, console=True, fyi="post")
+    wakes = _wakes(og)
+    assert len(wakes) == 1
+    assert "ended DONE at" in wakes[0]
+
+
+def test_failed_wait_target_wakes_once_with_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    snap = {"status": "failed", "updated_at": time.time() - 30}
+    registry, og = manager(
+        tmp_path,
+        f"STILL WORKING: waiting on {WORKER}. Report: m.md",
+        m={"status": "idle"},
+        **{WORKER: snap},
+    )
+    og.histories[WORKER] = [ending("Provider 503 while running tests", 30)]
+    monkeypatch.setattr(og, "kin", lambda sid: {})
+    offset = skewed(monkeypatch)
+    supervised(
+        og,
+        registry,
+        monkeypatch,
+        3,
+        lambda _: offset.__setitem__(0, offset[0] + omnigent_agent.PR_POLL_SECONDS + 5.0),
+        notify=COS,
+        console=True,
+        fyi="post",
+    )
+    wakes = _wakes(og)
+    assert len(wakes) == 1
+    assert f"{WORKER} failed: Provider 503 while running tests" in wakes[0]
+
+
 def test_archived_wait_target_wakes_even_when_history_read_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -138,18 +197,81 @@ def test_archived_wait_target_wakes_even_when_history_read_fails(
     assert f"{WORKER} archived; your wait names it" in wakes[0]
 
 
-def test_prose_wait_naming_multiple_sessions_wakes_on_archived_target(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("snap", "history"),
+    [
+        (
+            {"status": "idle", "archived": True, "updated_at": 1700000000.0},
+            [ending("DONE: shipped. Report: w.md", 30)],
+        ),
+        (
+            {"status": "failed", "updated_at": 1700000000.0},
+            [ending("boom", 30)],
+        ),
+        (
+            {"status": "stopped", "updated_at": 1700000000.0},
+            [ending("STILL WORKING: compiling", 30)],
+        ),
+        (
+            {"status": "stopped", "updated_at": 1700000000.0},
+            [ending("DONE: shipped. Report: w.md", 30)],
+        ),
+    ],
+)
+def test_transient_history_read_failure_on_terminal_target_does_not_wake_twice(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    snap: dict,
+    history: list[dict],
 ) -> None:
-    """When prose STILL WORKING names two session IDs, wait_of does not hold both,
-    so wait_news must still inspect lead['named'] and wake once when one is archived."""
+    """If og.items(other) fails on poll 1 and succeeds on poll 2 for the same terminal
+    snapshot, the supervisor must wake the lead once, not twice."""
     registry, og = manager(
         tmp_path,
-        f"STILL WORKING: waiting on worker {WORKER} and verifier {OTHER}. Report: m.md",
+        f"STILL WORKING: waiting on {WORKER}. Report: m.md",
+        m={"status": "idle"},
+        **{WORKER: dict(snap)},
+    )
+    og.histories[WORKER] = history
+    monkeypatch.setattr(og, "kin", lambda sid: {})
+    real_items = og.items
+    calls = [0]
+
+    def flaky_items(sid: str) -> list[dict]:
+        if sid == WORKER:
+            calls[0] += 1
+            if calls[0] == 1:
+                raise omnigent_agent.Fail("HTTP 500: transient")
+        return real_items(sid)
+
+    monkeypatch.setattr(og, "items", flaky_items)
+    offset = skewed(monkeypatch)
+    supervised(
+        og,
+        registry,
+        monkeypatch,
+        3,
+        lambda _: offset.__setitem__(0, offset[0] + omnigent_agent.PR_POLL_SECONDS + 5.0),
+        notify=COS,
+        console=True,
+        fyi="post",
+    )
+    assert calls[0] >= 2
+    assert len(_wakes(og)) == 1
+
+
+def test_prose_wait_naming_multiple_sessions_wakes_on_second_archived_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When prose STILL WORKING names a running session first and an archived session second,
+    wait_of picks the first id, so wait_news must still inspect extra named ids and wake once."""
+    registry, og = manager(
+        tmp_path,
+        f"STILL WORKING: waiting on worker {OTHER} and verifier {WORKER}. Report: m.md",
         m={"status": "idle"},
         **{
-            WORKER: {"status": "idle", "archived": True, "updated_at": time.time() - 30},
             OTHER: {"status": "running", "updated_at": time.time()},
+            WORKER: {"status": "idle", "archived": True, "updated_at": time.time() - 30},
         },
     )
     og.histories[WORKER] = [ending("DONE: fixed. Report: w.md", 30)]
@@ -168,6 +290,54 @@ def test_prose_wait_naming_multiple_sessions_wakes_on_archived_target(
     wakes = _wakes(og)
     assert len(wakes) == 1
     assert WORKER in wakes[0] and "archived" in wakes[0]
+
+
+@pytest.mark.parametrize(
+    "prose",
+    [
+        f"STILL WORKING: waiting on {WORKER}, will report to {OTHER}. Report: m.md",
+        f"STILL WORKING: waiting on {WORKER} (parent {OTHER}). Report: m.md",
+        f"STILL WORKING: waiting on {WORKER}, commit deadbeefdeadbeefdeadbeefdeadbeef. Report: m.md",
+    ],
+)
+def test_prose_wait_with_extra_running_or_unknown_hex_still_wakes_on_worker_done(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prose: str
+) -> None:
+    """Extra 32-hex ids mentioned in prose must not hold pending and swallow the waited
+    worker's DONE wake."""
+    registry, og = manager(
+        tmp_path,
+        prose,
+        m={"status": "idle"},
+        **{
+            WORKER: {"status": "idle", "updated_at": time.time() - 30},
+            OTHER: {"status": "running", "updated_at": time.time()},
+        },
+    )
+    og.histories[WORKER] = [ending("DONE: shipped. Report: w.md", 30)]
+    monkeypatch.setattr(og, "kin", lambda sid: {OTHER: time.time()})
+    real_info = og.info
+
+    def info_or_404(sid: str) -> dict:
+        if sid == "deadbeefdeadbeefdeadbeefdeadbeef":
+            raise omnigent_agent.Fail("HTTP 404: not a session")
+        return real_info(sid)
+
+    monkeypatch.setattr(og, "info", info_or_404)
+    offset = skewed(monkeypatch)
+    supervised(
+        og,
+        registry,
+        monkeypatch,
+        2,
+        lambda _: offset.__setitem__(0, offset[0] + omnigent_agent.PR_POLL_SECONDS + 5.0),
+        notify=COS,
+        console=True,
+        fyi="post",
+    )
+    wakes = _wakes(og)
+    assert len(wakes) == 1
+    assert WORKER in wakes[0] and "DONE" in wakes[0]
 
 
 def test_explicit_waits_trailer_does_not_wake_on_prose_archived_session(
