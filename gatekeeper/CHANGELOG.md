@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.47 - 2026-12-10
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.46 - 2026-12-10
 
 - `gate-record`, `land` and `check merge` ask a `gate_steps` step's `select` directly against `skip_base` when neither a pass nor a skip record exists (counting exit 10 as not needed, keeping the refusal on any other exit, an `unkeyed` step, or no skip base) (#4099).
