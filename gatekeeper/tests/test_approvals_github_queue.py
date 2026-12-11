@@ -100,6 +100,14 @@ def queue(lands: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, A
         if args[:2] == ("api", "--paginate") and "/check-runs" in args[2]:
             ref = args[2].split("/commits/")[1].split("/")[0]
             return "".join(json.dumps(each) + "\n" for each in state["checks"].get(ref, []))
+        if args[:2] == ("api", "--paginate") and "/actions/runs/" in args[2] and "/jobs" in args[2]:
+            rid = int(args[2].split("/actions/runs/")[1].split("/")[0])
+            jobs = state.get("run_jobs", {}).get(
+                rid, [{"conclusion": "failure", "steps": [{"name": "qualify"}], "runner_id": 1}]
+            )
+            return "".join(json.dumps(each) + "\n" for each in jobs)
+        if args[:2] == ("api", "repos/{owner}/{repo}/actions/permissions"):
+            return json.dumps({"enabled": state.get("actions_enabled", True)})
         if args[0] == "api" and "/compare/" in args[1]:
             if (built := state["built"].get(args[1].split("...")[1], "m0")) is None:
                 raise subprocess.CalledProcessError(1, "gh", stderr="gh: Not Found (HTTP 404)")

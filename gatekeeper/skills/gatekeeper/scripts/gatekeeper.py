@@ -11754,43 +11754,81 @@ def main_red(
     loop: str | None = None,
 ) -> None:
     """Refuse while a check `base` requires (every check, where it requires none) is red on its tip: every queue entry
-    would fail on it, so no removal counts as red and nobody is evicted until it is fixed. A verified `Scope: base`
-    break-glass on `pull` covering every red `infra` check run on `base`'s tip clears it."""
+    would fail on it, so no removal counts as red and nobody is evicted until it is fixed. Every red check on `base`'s
+    tip counts as cleared when (1) its jobs never started (0 steps, no runner) or GitHub Actions is disabled on the
+    repo and `pull` has a recorded local gate pass (no CI evidence), or (2) `pull` carries a verified `Scope: base`
+    break-glass covering that `infra` base run."""
     if not (red := required_state(base, required)[0]):
         return
-    if pull is not None and any(
-        fields(note["body"]).get("scope", "").lower() == "base"
-        for note in proofs_on(pull, pull["headRefOid"])
-    ):
-        checks = commit_checks(base)
-        said: list[str] = []
-        gaps: list[str] = []
-        all_covered = True
-        for name in red:
-            run = checks.get(name) or {}
-            match = re.search(r"/actions/runs/(\d+)", run.get("url", ""))
-            if match is None:
-                all_covered = False
-                break
-            ok, lines, run_gaps = base_breakglass_cover([pull], base, loop, int(match[1]), name)
-            if not ok:
-                all_covered = False
-                gaps.extend(run_gaps)
-                break
-            said.extend(lines)
-        if all_covered:
-            for line in said:
-                print(line)
-            return
-        if gaps:
-            raise Refused(
-                f"{base} itself is red ({', '.join(f'`{name}`' for name in red)} on its tip): no merge-queue removal counts"
-                " as red and nobody is evicted until it is fixed\n" + "\n".join(gaps)
-            )
-    raise Refused(
+    msg = (
         f"{base} itself is red ({', '.join(f'`{name}`' for name in red)} on its tip): no merge-queue removal counts"
         " as red and nobody is evicted until it is fixed"
     )
+    if pull is None:
+        raise Refused(msg)
+    checks = commit_checks(base)
+    has_base_proof = any(
+        fields(note["body"]).get("scope", "").lower() == "base"
+        for note in proofs_on(pull, pull["headRefOid"])
+    )
+    local_pass: bool | None = None
+    actions_disabled: bool | None = None
+
+    def has_local_pass() -> bool:
+        nonlocal local_pass
+        if local_pass is None:
+            local_pass = local_gate_recorded(pull)
+        return local_pass
+
+    def is_actions_disabled() -> bool:
+        nonlocal actions_disabled
+        if actions_disabled is None:
+            actions_disabled = actions_enabled() is False
+        return actions_disabled
+
+    said: list[str] = []
+    gaps: list[str] = []
+    all_cleared = True
+    for name in red:
+        run = checks.get(name) or {}
+        match = re.search(r"/actions/runs/(\d+)", run.get("url", ""))
+        if match is None:
+            all_cleared = False
+            break
+        run_id = int(match[1])
+        try:
+            jobs = run_jobs(run_id)
+        except (Refused, subprocess.CalledProcessError, OSError, ValueError):
+            jobs = None
+        if jobs is not None and pipeline_down(run_id, jobs):
+            never_started = jobs_never_started(jobs)
+            disabled = (not never_started) and is_actions_disabled()
+            if (never_started or disabled) and has_local_pass():
+                why = (
+                    "its jobs never started (0 steps, no runner)"
+                    if never_started
+                    else "GitHub Actions is disabled"
+                )
+                said.append(
+                    f"{base} is red (`{name}`, run {run_id}); {why} — counts as no CI evidence"
+                    " (local gate pass recorded)"
+                )
+                continue
+        if has_base_proof:
+            ok, lines, run_gaps = base_breakglass_cover([pull], base, loop, run_id, name)
+            if ok:
+                said.extend(lines)
+                continue
+            gaps.extend(run_gaps)
+        all_cleared = False
+        break
+    if all_cleared:
+        for line in said:
+            print(line)
+        return
+    if gaps:
+        raise Refused(f"{msg}\n" + "\n".join(gaps))
+    raise Refused(msg)
 
 
 def failing_check(group: str, required: set[str]) -> tuple[str, str, list[str]]:

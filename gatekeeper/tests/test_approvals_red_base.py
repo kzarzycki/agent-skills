@@ -3,11 +3,23 @@ ran, and say nothing of a green one (#2565)."""
 
 from __future__ import annotations
 
+import contextlib
 import subprocess
+from typing import Any
 
 import pytest
-from approvals_harness import LOOP, TRACKER, VERDICT, approvals, approved, pull
+from approvals_harness import (
+    LOOP,
+    TRACKER,
+    VERDICT,
+    approvals,
+    approved,
+    lands,  # noqa: F401
+    pull,
+)
 from test_approvals import in_project
+from test_approvals_github_queue import labels_of, queue, run  # noqa: F401
+from test_approvals_mergify_queue import land_statuses, mergify  # noqa: F401
 
 REAL = approvals.red_base
 URL = "https://github.com/o/r/actions/runs/9/job/1"
@@ -161,14 +173,15 @@ def _base_run(
 
 def _approved_base_breakglass(
     monkeypatch: pytest.MonkeyPatch,
-    pr: dict[str, object],
-    hub: dict[str, list[dict[str, object]]],
+    pr: dict[str, Any],
+    hub: dict[str, list[dict[str, Any]]],
     *,
     run_id: int = 9,
     owner: str = "octocat",
     conclusion: str = "cancelled",
-    jobs: list[dict[str, object]] | None = None,
-    artifact: dict[str, object] | None = None,
+    jobs: list[dict[str, Any]] | None = None,
+    artifact: dict[str, Any] | None = None,
+    override_project: bool = True,
 ) -> None:
     """Wire up a red base infra run and post + approve a `Scope: base` break-glass on `pr`."""
     head = str(pr["headRefOid"])
@@ -187,7 +200,7 @@ def _approved_base_breakglass(
             if jobs is not None
             else [
                 {
-                    "name": "test",
+                    "name": "qualify",
                     "conclusion": conclusion,
                     "steps": [{"name": "pytest"}],
                     "runner_id": 42,
@@ -196,59 +209,76 @@ def _approved_base_breakglass(
         ),
     )
     monkeypatch.setattr(approvals, "run_artifact", lambda _rid, _name: artifact)
-    monkeypatch.setattr(approvals, "pull_request", lambda _n: pr)
-    monkeypatch.setattr(approvals, "project", lambda **_k: (TRACKER, LOOP))
-    import contextlib
+    if override_project:
+        monkeypatch.setattr(approvals, "pull_request", lambda _n: pr)
+        monkeypatch.setattr(approvals, "project", lambda **_k: (TRACKER, LOOP))
+        monkeypatch.setattr(approvals, "policy_from", lambda _base: contextlib.nullcontext())
 
-    monkeypatch.setattr(approvals, "policy_from", lambda _base: contextlib.nullcontext())
+        def _comment(_number: int, body: str) -> str:
+            nodes = pr["comments"]["nodes"]
+            nodes.append({"id": f"c{len(nodes)}", "author": {"login": owner}, "body": body})
+            return f"https://example.test/7#c{len(nodes)}"
 
-    def _comment(_number: int, body: str) -> str:
-        nodes = pr["comments"]["nodes"]  # type: ignore[index]
-        nodes.append({"id": f"c{len(nodes)}", "author": {"login": owner}, "body": body})
-        return f"https://example.test/7#c{len(nodes)}"
-
-    monkeypatch.setattr(approvals, "comment", _comment)
+        monkeypatch.setattr(approvals, "comment", _comment)
     assert approvals.breakglass_proof(7, head, run_id, None, None, [], base_scope=True) == 0
     assert approvals.breakglass(7, head, "base job timed out", "2999-01-01T00:00:00Z") == 0
     hub[head][0]["creator"] = {"login": owner}
 
 
 def test_never_started_base_jobs_count_as_no_ci_evidence_with_local_pass(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    mergify: dict[str, Any],
+    hub: dict[str, list[dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Jobs with 0 steps and no runner (e.g. billing block) count as no CI evidence when a local gate pass is recorded,
-    and still refuse without a local gate pass or when a runner actually ran steps."""
-    merge_ready(monkeypatch)
-    monkeypatch.setattr(approvals, "commit_checks", lambda _ref: checks("FAILURE"))
+    """Jobs with 0 steps and no runner (e.g. billing block) count as no CI evidence in `check merge`, `land` (without
+    pulling in bystanders), and `main_red` when a local gate pass is recorded; refused without a local gate pass, when
+    a runner was assigned (`runner_id` or `runner_name`), or when a runner actually ran steps."""
+    head7 = mergify["opened"](7)
+    head8 = mergify["opened"](8)  # bystander PR: also green & verified, must not be landed
+    pr7 = mergify["pulls"][7]
+    mergify["checks"]["main"] = [run("qualify", "failure", 90)]
     billing_jobs = [{"conclusion": "failure", "steps": [], "runner_id": None, "runner_name": None}]
     monkeypatch.setattr(approvals, "run_jobs", lambda _run: billing_jobs)
 
-    # Without a local gate pass: refused
+    # Without a local gate pass: check merge, land, and main_red all refuse (and neither PR is queued)
     assert approvals.main(["check", "merge", "7"]) == 1
     assert "no test ran" in capsys.readouterr().out
+    code, lines = mergify["land"]("7")
+    assert code == 1 and any("no test ran" in line for line in lines), lines
+    assert land_statuses(hub, head7) == [] and land_statuses(hub, head8) == []
+    with pytest.raises(approvals.Refused, match="itself is red"):
+        approvals.main_red("main", {"qualify"}, pull=pr7)
 
-    # With a recorded local gate pass on the PR head: counts as no CI evidence (advice only)
-    monkeypatch.setattr(approvals, "head_recorded", lambda _pull: True)
+    # With a recorded local gate pass on PR #7's head: counts as no CI evidence (advice only)
+    monkeypatch.setattr(approvals, "head_recorded", lambda p: p["number"] == 7)
     assert approvals.main(["check", "merge", "7"]) == 0
     out = capsys.readouterr().out
     assert "counts as no CI evidence" in out and "0 steps, no runner" in out
 
-    # landing_here proceeds past red_base (and scopes to named PRs)
-    seen_only: list[bool] = []
-    monkeypatch.setattr(approvals, "held_by", lambda _loop, _rules: "mergify")
-    monkeypatch.setattr(
-        approvals,
-        "mergify_queue",
-        lambda named, base, tracker, loop, required, only, worst: (
-            seen_only.append(only) or (0, False)
-        ),
-    )
-    pr = pull(reviews=(VERDICT,), checks=(), files=("app.py",))
-    assert approvals.landing_here([pr], "main", 0, TRACKER, LOOP, rules={"test"}, ready=False) == (
-        0,
-        False,
-    )
-    assert seen_only == [True]
+    # main_red also clears on never-started jobs + local gate pass
+    approvals.main_red("main", {"qualify"}, pull=pr7)
+    assert "counts as no CI evidence" in capsys.readouterr().out
+
+    # CLI `land 7` (without --only) queues PR #7 and leaves bystander PR #8 unqueued
+    code, lines = mergify["land"]("7")
+    assert code == 0, lines
+    assert any("counts as no CI evidence" in line for line in lines), lines
+    assert land_statuses(hub, head7) == [("success", f"Queued for Mergify at {head7}")]
+    assert "loop:queued" in labels_of(mergify, 7)
+    assert land_statuses(hub, head8) == [] and "loop:queued" not in labels_of(mergify, 8)
+
+    # 0 steps WITH a runner assigned (`runner_id` OR `runner_name`) is NOT never-started, even with local pass
+    for assigned_job in (
+        {"conclusion": "cancelled", "steps": [], "runner_id": 5, "runner_name": None},
+        {"conclusion": "cancelled", "steps": [], "runner_id": None, "runner_name": "runner-5"},
+    ):
+        assert approvals.jobs_never_started([assigned_job]) is False
+        monkeypatch.setattr(approvals, "run_jobs", lambda _run, job=assigned_job: [job])
+        assert approvals.main(["check", "merge", "7"]) == 1
+        assert "no test ran" in capsys.readouterr().out
+        with pytest.raises(approvals.Refused, match="itself is red"):
+            approvals.main_red("main", {"qualify"}, pull=pr7)
 
     # Multi-job run where one job ran tests and another was skipped is NOT never-started
     assert (
@@ -272,12 +302,18 @@ def test_never_started_base_jobs_count_as_no_ci_evidence_with_local_pass(
 
 
 def test_actions_disabled_counts_as_no_ci_evidence_with_local_pass(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    mergify: dict[str, Any],
+    hub: dict[str, list[dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """When GitHub Actions is disabled (`enabled: false`), a red pipeline-down base run counts as no CI evidence with a
-    recorded local gate pass; without a local pass or when permissions cannot be read, it fails closed."""
-    merge_ready(monkeypatch)
-    monkeypatch.setattr(approvals, "commit_checks", lambda _ref: checks("CANCELLED"))
+    """When GitHub Actions is disabled (`enabled: false`), a red pipeline-down base run counts as no CI evidence in
+    `check merge`, `land` (without pulling in bystanders), and `main_red` with a recorded local gate pass; without a
+    local pass or when permissions cannot be read, it fails closed."""
+    head7 = mergify["opened"](7)
+    head8 = mergify["opened"](8)  # bystander PR: must not be landed
+    pr7 = mergify["pulls"][7]
+    mergify["checks"]["main"] = [run("qualify", "cancelled", 90)]
     monkeypatch.setattr(
         approvals,
         "run_jobs",
@@ -285,21 +321,39 @@ def test_actions_disabled_counts_as_no_ci_evidence_with_local_pass(
     )
     monkeypatch.setattr(approvals, "actions_enabled", lambda: False)
 
-    # Without local gate pass: still refused
+    # Without local gate pass: check merge, land, and main_red refuse
     assert approvals.main(["check", "merge", "7"]) == 1
     out = capsys.readouterr().out
     assert "GitHub Actions is disabled" in out and "no local gate pass" in out
+    code, lines = mergify["land"]("7")
+    assert code == 1 and any("GitHub Actions is disabled" in line for line in lines), lines
+    assert land_statuses(hub, head7) == [] and land_statuses(hub, head8) == []
+    with pytest.raises(approvals.Refused, match="itself is red"):
+        approvals.main_red("main", {"qualify"}, pull=pr7)
 
-    # With local gate pass: proceeds as no CI evidence
-    monkeypatch.setattr(approvals, "head_recorded", lambda _pull: True)
+    # With local gate pass: check merge, main_red, and CLI `land 7` proceed (bystander #8 stays unqueued)
+    monkeypatch.setattr(approvals, "head_recorded", lambda p: p["number"] == 7)
     assert approvals.main(["check", "merge", "7"]) == 0
     out = capsys.readouterr().out
     assert "GitHub Actions is disabled" in out and "counts as no CI evidence" in out
+
+    approvals.main_red("main", {"qualify"}, pull=pr7)
+    out = capsys.readouterr().out
+    assert "GitHub Actions is disabled" in out and "counts as no CI evidence" in out
+
+    code, lines = mergify["land"]("7")
+    assert code == 0, lines
+    assert any("GitHub Actions is disabled" in line for line in lines), lines
+    assert land_statuses(hub, head7) == [("success", f"Queued for Mergify at {head7}")]
+    assert "loop:queued" in labels_of(mergify, 7)
+    assert land_statuses(hub, head8) == [] and "loop:queued" not in labels_of(mergify, 8)
 
     # Unreadable Actions permissions (None) fails closed even with a local gate pass
     monkeypatch.setattr(approvals, "actions_enabled", lambda: None)
     assert approvals.main(["check", "merge", "7"]) == 1
     assert "no test ran" in capsys.readouterr().out
+    with pytest.raises(approvals.Refused, match="itself is red"):
+        approvals.main_red("main", {"qualify"}, pull=pr7)
 
     # Direct unit test of github_adapter.actions_enabled()
     monkeypatch.setattr(approvals.github, "rest", lambda _path: {"enabled": False})
@@ -317,66 +371,77 @@ def test_actions_disabled_counts_as_no_ci_evidence_with_local_pass(
 
 
 def test_base_breakglass_allows_land_on_infra_red_base(
+    mergify: dict[str, Any],
+    hub: dict[str, list[dict[str, Any]]],
     monkeypatch: pytest.MonkeyPatch,
-    hub: dict[str, list[dict[str, object]]],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """An owner-approved `Scope: base` break-glass lets an all-green PR pass `check merge`, `landing_here` (scoped to
-    covered PRs only), and `main_red` when the base is red from a CI infrastructure timeout/cancellation."""
-    merge_ready(monkeypatch)
-    monkeypatch.setattr(approvals, "required_checks", lambda _base: {"test"})
-    monkeypatch.setattr(approvals, "commit_checks", lambda _ref: checks("CANCELLED"))
-    pr = pull(reviews=(VERDICT,), checks=(("test", "SUCCESS"),), files=("app.py",))
-    pr["closingIssuesReferences"]["nodes"] = [approved(1, "area:web", "kind:bug")]
-    _approved_base_breakglass(monkeypatch, pr, hub, run_id=9, conclusion="cancelled")
+    """An owner-approved `Scope: base` break-glass lets an all-green PR pass `check merge`, CLI `land` (scoped to
+    covered PRs only, leaving bystanders unqueued), and `main_red` when the base is red from a CI infrastructure
+    timeout/cancellation."""
+    head7 = mergify["opened"](7)
+    head8 = mergify["opened"](8)  # bystander PR: uncovered, must not piggyback
+    pr7 = mergify["pulls"][7]
+    mergify["checks"]["main"] = [run("qualify", "cancelled", 90)]
+    monkeypatch.setattr(
+        approvals,
+        "run_jobs",
+        lambda _run: [
+            {
+                "name": "qualify",
+                "conclusion": "cancelled",
+                "steps": [{"name": "pytest"}],
+                "runner_id": 42,
+            }
+        ],
+    )
+
+    # Before break-glass: CLI `land 7` refuses and queues neither PR
+    code, lines = mergify["land"]("7")
+    assert code == 1 and any("no test ran" in line for line in lines), lines
+    assert land_statuses(hub, head7) == [] and land_statuses(hub, head8) == []
+
+    _approved_base_breakglass(
+        monkeypatch, pr7, hub, run_id=9, conclusion="cancelled", override_project=False
+    )
 
     # check merge exits 0 and prints the base break-glass line
     assert approvals.main(["check", "merge", "7"]) == 0
     out = capsys.readouterr().out
     assert "base break-glass approved by the owner" in out and "infra (no failed test ids)" in out
 
-    # landing_here proceeds and forces only=True so uncovered bystander PRs do not piggyback
-    seen_only: list[bool] = []
-    monkeypatch.setattr(approvals, "held_by", lambda _loop, _rules: "mergify")
-    monkeypatch.setattr(
-        approvals,
-        "mergify_queue",
-        lambda named, base, tracker, loop, required, only, worst: (
-            seen_only.append(only) or (0, False)
-        ),
-    )
-    assert approvals.landing_here([pr], "main", 0, TRACKER, LOOP, rules={"test"}, ready=False) == (
-        0,
-        False,
-    )
-    assert seen_only == [True]
+    # CLI `land 7` (without --only) queues PR #7 and leaves uncovered bystander PR #8 unqueued
+    code, lines = mergify["land"]("7")
+    assert code == 0, lines
+    assert any("base break-glass approved by the owner" in line for line in lines), lines
+    assert land_statuses(hub, head7) == [("success", f"Queued for Mergify at {head7}")]
+    assert "loop:queued" in labels_of(mergify, 7)
+    assert land_statuses(hub, head8) == [] and "loop:queued" not in labels_of(mergify, 8)
 
     # main_red in GitHub merge queue also honours the verified Scope: base break-glass
-    approvals.main_red("main", {"test"}, pull=pr, loop=LOOP)
+    approvals.main_red("main", {"qualify"}, pull=pr7)
     assert "base break-glass approved by the owner" in capsys.readouterr().out
 
     # breakglass_landed does NOT post a ruleset-bypass comment for a Scope: base PR merged by land
-    posted: list[str] = []
-    monkeypatch.setattr(approvals, "comment", lambda _n, body: posted.append(body))
-    approvals.breakglass_landed(pr)
-    assert posted == []
+    before = len(mergify["comments"])
+    approvals.breakglass_landed(pr7)
+    assert len(mergify["comments"]) == before
 
 
 def test_base_breakglass_refuses_non_infra_or_pr_own_red_check(
     monkeypatch: pytest.MonkeyPatch,
-    hub: dict[str, list[dict[str, object]]],
+    hub: dict[str, list[dict[str, Any]]],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Base break-glass refuses real test failures (failed test IDs or no CI-down job), refuses `--rerun`, never covers
-    a PR's own red required check, and is voided when the PR head or the base's failing run changes."""
+    """Base break-glass refuses real test failures (failed test IDs or no CI-down job), refuses `--rerun`, refuses runs
+    off base's tip, mismatched `Base:` names, and PR heads with neither green checks nor a local pass; never covers a
+    PR's own red required check; and is voided when the PR head or the base's failing run changes."""
     merge_ready(monkeypatch)
     monkeypatch.setattr(approvals, "required_checks", lambda _base: {"test"})
     monkeypatch.setattr(approvals, "commit_checks", lambda _ref: checks("FAILURE"))
     monkeypatch.setattr(approvals, "writer", lambda login: login == "octocat")
     monkeypatch.setattr(approvals, "utcnow", lambda: approvals.parse_time("2026-10-02T00:00:00Z"))
     monkeypatch.setattr(approvals, "project", lambda **_k: (TRACKER, LOOP))
-    import contextlib
-
     monkeypatch.setattr(approvals, "policy_from", lambda _base: contextlib.nullcontext())
 
     pr = pull(reviews=(VERDICT,), checks=(("test", "SUCCESS"),), files=("app.py",))
@@ -424,9 +489,59 @@ def test_base_breakglass_refuses_non_infra_or_pr_own_red_check(
     assert approvals.breakglass_proof(7, head, 9, None, None, [], base_scope=True) == 1
     assert "shows no job down" in capsys.readouterr().out
 
+    # Run off base's current tip (run 99 when main's tip failed run 9) is refused in breakglass_verify
+    monkeypatch.setattr(
+        approvals,
+        "run_jobs",
+        lambda _rid: [
+            {
+                "name": "test",
+                "conclusion": "timed_out",
+                "steps": [{"name": "pytest"}],
+                "runner_id": 42,
+            }
+        ],
+    )
+    assert approvals.breakglass_proof(7, head, 99, None, None, [], base_scope=True) == 1
+    assert "not a failing check run on `main`'s current tip" in capsys.readouterr().out
+
+    # Proof naming another Base than the PR's base is refused in breakglass_verify
+    wrong_base_proof = {
+        "body": (
+            f"{approvals.BREAKGLASS_PROOF}\n"
+            f"Head: {head}\n"
+            "Scope: base\n"
+            "Base: release\n"
+            "Failed-run: 9\n"
+        )
+    }
+    proved = approvals.breakglass_verify(pr, LOOP, wrong_base_proof)
+    assert any("names base `release`, not `main`" in line for line in proved.why), proved.why
+
+    # PR head with neither green required checks nor a local gate/smoke pass is refused in breakglass_verify
+    red_pr = pull(reviews=(VERDICT,), checks=(("test", "FAILURE"),), files=("app.py",))
+    monkeypatch.setattr(approvals, "pull_request", lambda _n: red_pr)
+    assert approvals.breakglass_proof(7, head, 9, None, None, [], base_scope=True) == 1
+    assert "no green required checks or local gate pass on the PR head" in capsys.readouterr().out
+    monkeypatch.setattr(approvals, "pull_request", lambda _n: pr)
+
     # Now record a valid Scope: base break-glass for run 9
     monkeypatch.setattr(approvals, "commit_checks", lambda _ref: checks("TIMED_OUT"))
-    _approved_base_breakglass(monkeypatch, pr, hub, run_id=9, conclusion="timed_out")
+    _approved_base_breakglass(
+        monkeypatch,
+        pr,
+        hub,
+        run_id=9,
+        conclusion="timed_out",
+        jobs=[
+            {
+                "name": "test",
+                "conclusion": "timed_out",
+                "steps": [{"name": "pytest"}],
+                "runner_id": 42,
+            }
+        ],
+    )
 
     # Scope: base proof NEVER covers the PR's own red required check
     own_red = "PR #7: `test` is FAILURE on the head commit"
