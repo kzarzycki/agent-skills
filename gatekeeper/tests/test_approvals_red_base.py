@@ -507,13 +507,7 @@ def test_base_breakglass_refuses_non_infra_or_pr_own_red_check(
 
     # Proof naming another Base than the PR's base is refused in breakglass_verify
     wrong_base_proof = {
-        "body": (
-            f"{approvals.BREAKGLASS_PROOF}\n"
-            f"Head: {head}\n"
-            "Scope: base\n"
-            "Base: release\n"
-            "Failed-run: 9\n"
-        )
+        "body": (f"{approvals.PROOF}\nHead: {head}\nScope: base\nBase: release\nFailed-run: 9\n")
     }
     proved = approvals.breakglass_verify(pr, LOOP, wrong_base_proof)
     assert any("names base `release`, not `main`" in line for line in proved.why), proved.why
