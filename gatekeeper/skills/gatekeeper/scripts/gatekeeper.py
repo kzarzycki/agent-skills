@@ -5125,44 +5125,180 @@ def base_merges(pull: dict[str, Any], since: str) -> list[tuple[str, str, str]] 
     return found
 
 
-def pipeline_down(run: int) -> bool:
+def jobs_never_started(jobs: list[dict[str, Any]]) -> bool:
+    """Whether every job in an Actions run never started: 0 steps and neither `runner_id` nor `runner_name`
+    (e.g. a billing or spending-limit refusal before any runner was allocated)."""
+    return bool(jobs) and all(
+        not job.get("steps") and not job.get("runner_id") and not job.get("runner_name")
+        for job in jobs
+    )
+
+
+def pipeline_down(run: int, jobs: list[dict[str, Any]] | None = None) -> bool:
     """Whether a job of Actions run `run` shows CI down: cancelled, timed out, never started, or with no steps, so no test
     ran (breakglass_verify's `infra`, and red_base's refusal)."""
     broken = {"cancelled", "timed_out", "startup_failure"}
-    return any(job.get("conclusion") in broken or not job.get("steps") for job in run_jobs(run))
+    listed = run_jobs(run) if jobs is None else jobs
+    return any(job.get("conclusion") in broken or not job.get("steps") for job in listed)
 
 
-def red_base(base: str, loop: str | None = None) -> tuple[list[str], list[str]]:
-    """What `base`'s latest push run, the checks on its tip, tells a lander (#2565): (advice, refusals). A required check
-    that failed is advice, with the run's link, since the lander can stop or fix before stacking more onto a red base and
-    a flaky test must not block every landing. It is a refusal when the run's own jobs show the pipeline down, as
-    breakglass_verify reads them: a job cancelled, timed out or never started, or one with no steps, so no test ran. A
-    forge read that fails is one advice line saying so, never silence and never a refusal, and it leaves the refusals
-    already found."""
+class BaseCheck(tuple):  # type: ignore[type-arg]
+    """red_base's `(advice, refusals)` 2-tuple, carrying whether a PR-scoped override cleared a base refusal so `land`
+    stays scoped to the covered PRs and does not pull in uncovered bystanders."""
+
+    scoped: bool
+
+    def __new__(  # noqa: PYI034
+        cls, advice: list[str], refusals: list[str], scoped: bool = False
+    ) -> BaseCheck:
+        result = super().__new__(cls, (advice, refusals))
+        result.scoped = scoped
+        return result
+
+
+def local_gate_recorded(pull: dict[str, Any]) -> bool:
+    """Whether origin holds a recorded local gate pass on `pull`'s head (head_recorded, quiet and fail-closed)."""
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            return bool(head_recorded(pull))
+    except (Refused, subprocess.CalledProcessError, OSError, ValueError):
+        return False
+
+
+def base_breakglass_cover(
+    pulls: Sequence[dict[str, Any]],
+    base: str,
+    loop: str | None,
+    run_id: int,
+    check_name: str,
+) -> tuple[bool, list[str], list[str]]:
+    """Whether every PR in `pulls` carries a current, verified `Scope: base` break-glass covering `base`'s failing
+    `infra` run `run_id`: returns `(covered, said_lines, gap_lines)`. Avoids extra forge calls when a PR has no
+    `Scope: base` proof comment on its head."""
+    if not pulls:
+        return False, [], []
+    said: list[str] = []
+    gaps: list[str] = []
+    for pull in pulls:
+        head = pull["headRefOid"]
+        if not any(
+            fields(note["body"]).get("scope", "").lower() == "base"
+            for note in proofs_on(pull, head)
+        ):
+            return False, [], gaps
+        stand = standing(pull, loop)
+        if not stand.held:
+            return False, [], gaps
+        if stand.why:
+            gaps.extend(stand.why)
+            return False, [], gaps
+        proof_fields = fields((stand.proof or {}).get("body", ""))
+        if proof_fields.get("scope", "").lower() != "base":
+            return False, [], gaps
+        if proof_fields.get("failed-run", "").strip() != str(run_id):
+            gaps.append(
+                f"PR #{pull['number']}: base break-glass names run"
+                f" {proof_fields.get('failed-run') or 'none'}, not `{base}`'s failing run {run_id}"
+            )
+            return False, [], gaps
+        proved = breakglass_verify(pull, loop, stand.proof or {})
+        if proved.why:
+            gaps.extend(proved.why)
+            return False, [], gaps
+        if not proved.infra:
+            gaps.append(
+                f"PR #{pull['number']}: base break-glass covers CI infrastructure (`infra`) failures only"
+            )
+            return False, [], gaps
+        said.append(
+            f"PR #{pull['number']}: red base `{base}` (`{check_name}`, run {run_id});"
+            f" base break-glass approved by the owner on {head}"
+        )
+        said.extend(proved.lines)
+    return True, said, []
+
+
+def red_base(
+    base: str,
+    loop: str | None = None,
+    pulls: Sequence[dict[str, Any]] = (),
+) -> tuple[list[str], list[str]]:
+    """What `base`'s latest push run, the checks on its tip, tells a lander (#2565, #4092): (advice, refusals). A
+    required check that failed is advice, with the run's link, since the lander can stop or fix before stacking more
+    onto a red base and a flaky test must not block every landing. It is a refusal when the run's own jobs show the
+    pipeline down, as breakglass_verify reads them: a job cancelled, timed out or never started, or one with no steps,
+    so no test ran — unless (1) every job never started (0 steps, no runner) or GitHub Actions is disabled on the repo
+    and every target PR head has a recorded local gate pass (counts as no CI evidence), or (2) every target PR carries
+    a verified owner `Scope: base` break-glass covering that `infra` base run. A forge read that fails is one advice
+    line saying so, never silence and never a refusal, and it leaves the refusals already found."""
     advice: list[str] = []
     refusals: list[str] = []
+    scoped = False
     try:
         checks = commit_checks(base)
         wanted = required_checks(base) - OWN
     except (Refused, subprocess.CalledProcessError, OSError, ValueError) as err:
-        return [
-            f"{base}'s latest push run could not be read from the forge ({err}): check it before landing"
-        ], []
+        return BaseCheck(
+            [
+                f"{base}'s latest push run could not be read from the forge ({err}): check it before landing"
+            ],
+            [],
+        )
+    actions_disabled: bool | None = None
+    local_pass: bool | None = None
+
+    def has_local_pass() -> bool:
+        nonlocal local_pass
+        if local_pass is None:
+            local_pass = bool(pulls) and all(local_gate_recorded(p) for p in pulls)
+        return local_pass
+
+    def is_actions_disabled() -> bool:
+        nonlocal actions_disabled
+        if actions_disabled is None:
+            actions_disabled = actions_enabled() is False
+        return actions_disabled
+
     for name, run in sorted(checks.items()):
         if run["conclusion"] not in RED or name in OWN or (wanted and name not in wanted):
             continue
         where = f"{base} is red: its latest push run failed `{name}`: {run_link(run['url'])}"
         number = re.search(r"/actions/runs/(\d+)", run["url"])
         try:
-            down = number is not None and pipeline_down(int(number[1]))
+            jobs = run_jobs(int(number[1])) if number is not None else []
         except (Refused, subprocess.CalledProcessError, OSError, ValueError) as err:
             advice.append(f"{where}; its jobs could not be read ({err})")
             continue
-        if down:
-            refusals.append(f"{where}; its jobs show the pipeline down, so no test ran")
-        else:
+        down = number is not None and pipeline_down(int(number[1]), jobs)
+        if not down:
             advice.append(f"{where}; fix it or stop before landing more onto it")
-    return advice, refusals
+            continue
+        never_started = jobs_never_started(jobs)
+        disabled = (not never_started) and is_actions_disabled()
+        if (never_started or disabled) and has_local_pass():
+            scoped = True
+            why = (
+                "its jobs never started (0 steps, no runner)"
+                if never_started
+                else "GitHub Actions is disabled"
+            )
+            advice.append(f"{where}; {why} — counts as no CI evidence (local gate pass recorded)")
+            continue
+        assert number is not None
+        covered, said, gaps = base_breakglass_cover(pulls, base, loop, int(number[1]), name)
+        if covered:
+            scoped = True
+            advice.extend(said)
+            continue
+        if disabled:
+            refusals.append(
+                f"{where}; its jobs show the pipeline down, so no test ran"
+                " (GitHub Actions is disabled and no local gate pass is recorded on the PR head)"
+            )
+        else:
+            refusals.append(f"{where}; its jobs show the pipeline down, so no test ran")
+        refusals.extend(gaps)
+    return BaseCheck(advice, refusals, scoped=scoped)
 
 
 def unforced(pull: dict[str, Any]) -> str | None:
@@ -5709,20 +5845,34 @@ def breakglass_proof(
     rerun: int | None,
     smoke: int | None,
     earlier: list[int],
+    base_scope: bool = False,
 ) -> int:
     """breakglass-proof: the proof comment for `head`, which any writer or agent posts. It names run ids, and under
     them what verifying them found (each failed test's classification, with its run links), posted only when every item
-    holds. The owner's record pins its hash, and land reads every item from GitHub's runs again, never from these words."""
+    holds. With `base_scope` (`--base`), records a `Scope: base` proof covering a CI-down (`infra`) push run on the
+    PR's base branch instead of a red check on the PR head. The owner's record pins its hash, and land reads every item
+    from GitHub's runs again, never from these words."""
     pull = breakglass_post(number, head)
     head = pull["headRefOid"]
-    lines = [f"Head: {head}", f"Failed-run: {failed}"]
+    if base_scope and rerun is not None:
+        raise Refused(
+            "breakglass-proof --base does not take --rerun: base break-glass covers CI infrastructure failures only"
+        )
+    lines = [f"Head: {head}"]
+    if base_scope:
+        lines.extend(["Scope: base", f"Base: {pull['baseRefName']}"])
+    lines.append(f"Failed-run: {failed}")
     if rerun is not None:
         lines.append(f"Rerun: {rerun}")
     if smoke is not None:
         lines.append(f"Smoke: {smoke}")
     if earlier:
         lines.append(f"Earlier-runs: {', '.join(map(str, earlier))}")
-    heading = f"Run ids for the break-glass on {head[:7]}; land reads each from GitHub's runs."
+    heading = (
+        f"Run ids for the base break-glass on {head[:7]}; land reads each from GitHub's runs."
+        if base_scope
+        else f"Run ids for the break-glass on {head[:7]}; land reads each from GitHub's runs."
+    )
     # the proof as land will read it, so a refusal is said before the owner is asked to pin it
     with policy_from(pull["baseRefName"]):
         loop = project()[1]
@@ -5931,7 +6081,101 @@ def breakglass_verify(pull: dict[str, Any], loop: str | None, proof: dict[str, A
             job["name"] for job in run_jobs(run["id"]) if job.get("conclusion") == "success"
         }
 
+    base_scope = ids.get("scope", "").lower() == "base"
     try:
+        if base_scope:
+            proof_base = ids.get("base", "")
+            if proof_base != base:
+                why.append(
+                    f"{where}: the base break-glass proof names base `{proof_base or 'none'}`, not `{base}`"
+                )
+            failed = read("failed-run", "failed")
+            if failed is None:
+                return Proved(why, lines)
+            flow = failed.get("workflow_id")
+            if (failed.get("conclusion") or "").lower() not in {
+                "failure",
+                "cancelled",
+                "timed_out",
+                "startup_failure",
+            }:
+                why.append(
+                    f"{where}: base run {failed['id']} is not a failed, cancelled or timed-out run"
+                )
+            required = required_checks(base) - OWN
+            base_checks = commit_checks(base)
+            base_red_runs = {
+                int(match[1])
+                for check_name, run in base_checks.items()
+                if run["conclusion"] in RED
+                and check_name not in OWN
+                and (not required or check_name in required)
+                and (match := re.search(r"/actions/runs/(\d+)", run.get("url", "")))
+            }
+            if failed["id"] not in base_red_runs:
+                why.append(
+                    f"{where}: run {failed['id']} is not a failing check run on `{base}`'s current tip"
+                )
+            got = tests(failed["id"])
+            down = pipeline_down(failed["id"])
+            want = set(got.get("failed", [])) if got else set()
+            infra = not want and down
+            if want:
+                why.append(
+                    f"{where}: base run {failed['id']} failed {len(want)} test(s):"
+                    " base break-glass covers CI infrastructure failures only (no failed test ids)"
+                )
+            elif not down:
+                why.append(
+                    f"{where}: base run {failed['id']} shows no job down"
+                    " (cancelled, timed out, startup failure or no steps):"
+                    " base break-glass covers CI infrastructure failures only"
+                )
+            else:
+                lines.append(
+                    f"{where}: failing base run {link(failed)} on `{base}`: infra (no failed test ids)"
+                )
+            smoke = ids.get("smoke")
+            if smoke:
+                run = read("smoke", "smoke")
+                if run is not None and (
+                    run.get("head_sha") != head
+                    or run.get("conclusion") != "success"
+                    or not full(run, flow, required)
+                ):
+                    why.append(
+                        f"{where}: run {smoke} is not a green full run of the required check on the head {head}"
+                        " (a `workflow_dispatch` run, or one of another workflow, is not one)"
+                    )
+                elif run is not None:
+                    lines.append(f"{where}: smoke run {link(run)}")
+            elif required and not ci(where, pull, required):
+                lines.append(f"{where}: PR head required checks green on {head[:12]}")
+            elif smoke_recorded(head, cfg["smoke"]) or local_gate_recorded(pull):
+                lines.append(f"{where}: smoke: local gate passed on the head's tree")
+            else:
+                why.append(
+                    f"{where}: no green required checks or local gate pass on the PR head {head}"
+                )
+            if ids.get("earlier-runs"):
+                for raw in ids.get("earlier-runs", "").replace(",", " ").split():
+                    if not raw.isdigit():
+                        continue
+                    run = run_info(int(raw))
+                    if (
+                        mine(run)
+                        and fresh(run)
+                        and run.get("conclusion") == "success"
+                        and full(run, flow, required)
+                        and run.get("head_sha") != head
+                        and near(run["head_sha"], head)
+                        and any(
+                            compare(run["head_sha"], onto)["status"] in ("ahead", "identical")
+                            for onto in (head, base)
+                        )
+                    ):
+                        lines.append(f"{where}: earlier green run {link(run)}")
+            return Proved(why, lines, infra)
         failed = read("failed-run", "failed")
         if failed is None:
             return Proved(why, lines)
@@ -6096,6 +6340,17 @@ def breakglass_cover(pull: dict[str, Any], loop: str | None, lines: list[str]) -
         return Covered(lines, [])
     if stand.why:
         return Covered(lines + stand.why, [])
+    if fields((stand.proof or {}).get("body", "")).get("scope", "").lower() == "base":
+        return Covered(
+            lines
+            + [
+                (
+                    f"PR #{pull['number']}: the break-glass proof on {pull['headRefOid']} is for the base branch"
+                    " (`Scope: base`), not the PR's own required checks"
+                )
+            ],
+            [],
+        )
     proved = breakglass_verify(pull, loop, stand.proof or {})
     if proved.why:
         return Covered(lines + proved.why, [])
@@ -6475,6 +6730,7 @@ PORTS = {
         # rules require (None, or no such attribute, without one)
         "default_branch",  # () -> the repository's default branch
         "repo_settings",  # () -> the repository's settings as the forge reads them (`allow_auto_merge`, `private`: True, False, or None when unread)
+        "actions_enabled",  # () -> whether GitHub Actions is enabled on the repository (True, False, or None when unread)
         "viewer",  # () -> the account running this, or None when the forge won't say
         "writer",  # (login) -> whether the account can write to the repo
         "throttle",  # (login=None) -> why the last writer read of login (None: viewer's) went unanswered when the
@@ -6608,6 +6864,7 @@ required_checks, default_branch = (
     through("forge", "default_branch"),
 )
 repo_settings = through("forge", "repo_settings")
+actions_enabled = through("forge", "actions_enabled")
 viewer, writer = through("forge", "viewer"), through("forge", "writer")
 throttle = through("forge", "throttle")
 github_repo, one_repo = through("forge", "github_repo"), through("forge", "one_repo")
@@ -7575,7 +7832,7 @@ def checked(point: str, pull: dict[str, Any]) -> int:
     waiting += pre_land_holds(pull, loop, bool(found or waiting)) if point == "merge" else []
     red: list[str] = []
     if point == "merge":
-        said, red = red_base(pull["baseRefName"], loop)
+        said, red = red_base(pull["baseRefName"], loop, [pull])
         advice += said + gate_step_records(pull, loop)
     for line in (
         missing_holds(holds(pull, issues, loop)) + found + waiting + after + used + advice + red
@@ -8804,12 +9061,15 @@ def landing_here(
     # `loop:approvals`, `gatekeeper` and `land` are the loop's own statuses (OWN), on the proofs land reads itself
     rules = required_checks(base) if rules is None else rules
     required = (rules - OWN) | listed_checks(loop)
-    said, red = red_base(base, loop)
+    base_check = red_base(base, loop, named)
+    said, red = base_check
     for line in said:
         print(line)
     if red:
         mark_base_red(named, base)
         raise Refused("\n".join(red))
+    if getattr(base_check, "scoped", False) and named:
+        only = True
     queue = held_by(loop, rules)  # before readied, so a refused policy touches no PR
     # a draft is ready before the wait for the lock, so the holder's next batch includes it
     if ready:
@@ -9689,6 +9949,12 @@ def breakglass_landed(pull: dict[str, Any]) -> None:
         and record.get("head", "").lower() == head.lower()
     ]
     if not records_on:
+        return
+    latest_record = parsed(records_on[-1]["body"], BREAKGLASS) or {}
+    pinned_proofs = [
+        note for note in proofs_on(pull, head) if proof_hash(note) == latest_record.get("proof")
+    ]
+    if pinned_proofs and fields(pinned_proofs[-1]["body"]).get("scope", "").lower() == "base":
         return
     merged = merged_pull(pull["number"]) or {}
     commit = merged.get("merge_commit_sha") or "unknown"
@@ -11223,7 +11489,7 @@ def queue_step(
         return WAITING, False
     if reason == FAILED_CHECKS:
         try:
-            main_red(base, required)
+            main_red(base, required, pull=pull, loop=loop)
         except Refused:
             mark(pull, "waiting", "base-red")
             raise
@@ -11481,14 +11747,50 @@ def run_link(url: str) -> str:
     return re.sub(r"/job/\d+$", "", url)
 
 
-def main_red(base: str, required: set[str]) -> None:
+def main_red(
+    base: str,
+    required: set[str],
+    pull: dict[str, Any] | None = None,
+    loop: str | None = None,
+) -> None:
     """Refuse while a check `base` requires (every check, where it requires none) is red on its tip: every queue entry
-    would fail on it, so no removal counts as red and nobody is evicted until it is fixed."""
-    if red := required_state(base, required)[0]:
-        raise Refused(
-            f"{base} itself is red ({', '.join(f'`{name}`' for name in red)} on its tip): no merge-queue removal counts"
-            " as red and nobody is evicted until it is fixed"
-        )
+    would fail on it, so no removal counts as red and nobody is evicted until it is fixed. A verified `Scope: base`
+    break-glass on `pull` covering every red `infra` check run on `base`'s tip clears it."""
+    if not (red := required_state(base, required)[0]):
+        return
+    if pull is not None and any(
+        fields(note["body"]).get("scope", "").lower() == "base"
+        for note in proofs_on(pull, pull["headRefOid"])
+    ):
+        checks = commit_checks(base)
+        said: list[str] = []
+        gaps: list[str] = []
+        all_covered = True
+        for name in red:
+            run = checks.get(name) or {}
+            match = re.search(r"/actions/runs/(\d+)", run.get("url", ""))
+            if match is None:
+                all_covered = False
+                break
+            ok, lines, run_gaps = base_breakglass_cover([pull], base, loop, int(match[1]), name)
+            if not ok:
+                all_covered = False
+                gaps.extend(run_gaps)
+                break
+            said.extend(lines)
+        if all_covered:
+            for line in said:
+                print(line)
+            return
+        if gaps:
+            raise Refused(
+                f"{base} itself is red ({', '.join(f'`{name}`' for name in red)} on its tip): no merge-queue removal counts"
+                " as red and nobody is evicted until it is fixed\n" + "\n".join(gaps)
+            )
+    raise Refused(
+        f"{base} itself is red ({', '.join(f'`{name}`' for name in red)} on its tip): no merge-queue removal counts"
+        " as red and nobody is evicted until it is fixed"
+    )
 
 
 def failing_check(group: str, required: set[str]) -> tuple[str, str, list[str]]:
@@ -17371,6 +17673,11 @@ def main(argv: list[str]) -> int:
     proving.add_argument("pr", type=int)
     proving.add_argument("--head", required=True)
     proving.add_argument("--failed-run", type=int, required=True)
+    proving.add_argument(
+        "--base",
+        action="store_true",
+        help="the failed run is on the PR's base branch (CI infrastructure failure), not the PR head",
+    )
     proving.add_argument("--rerun", type=int)
     proving.add_argument("--smoke", type=int)
     proving.add_argument("--earlier", type=int, nargs="*", default=[])
@@ -17662,7 +17969,13 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         return hold_verb(args.number, args.release, args.why)
     if args.command == "breakglass-proof":
         return breakglass_proof(
-            args.pr, args.head, args.failed_run, args.rerun, args.smoke, args.earlier
+            args.pr,
+            args.head,
+            args.failed_run,
+            args.rerun,
+            args.smoke,
+            args.earlier,
+            base_scope=args.base,
         )
     if args.command == "approve":
         if args.by is not None:

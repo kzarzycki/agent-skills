@@ -1687,6 +1687,17 @@ def repo_settings() -> dict[str, Any]:
     return {"allow_auto_merge": found.get("allow_auto_merge"), "private": found.get("private")}
 
 
+def actions_enabled() -> bool | None:
+    """Whether GitHub Actions is enabled on the repository (`GET /repos/{owner}/{repo}/actions/permissions`),
+    None when GitHub refuses or omits the field (e.g. an account without admin access or a read error)."""
+    try:
+        found = rest("repos/{owner}/{repo}/actions/permissions")
+    except (subprocess.CalledProcessError, OSError, ValueError):
+        return None
+    enabled = found.get("enabled") if isinstance(found, dict) else None
+    return enabled if isinstance(enabled, bool) else None
+
+
 def ready(number: int, undo: bool = False) -> None:
     """Mark PR #number ready for review, or with `undo` back to draft: over GraphQL, else the draft routes a cloud
     session's proxy serves."""
@@ -2070,6 +2081,7 @@ forge = Port(
     "required_checks",
     "default_branch",
     "repo_settings",
+    "actions_enabled",
     "viewer",
     "writer",
     "throttle",

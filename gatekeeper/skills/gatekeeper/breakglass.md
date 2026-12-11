@@ -7,9 +7,10 @@ blocks a PR the owner wants landed anyway, or when writing the proof.
 
 ## The verbs
 
-- `approvals.py breakglass-proof <pr> --head <sha> --failed-run <id> [--rerun <id>] [--smoke <id>] [--earlier <id>...]`:
+- `approvals.py breakglass-proof <pr> --head <sha> --failed-run <id> [--base] [--rerun <id>] [--smoke <id>] [--earlier <id>...]`:
   any writer or agent posts the proof comment. It names run ids only. The owner's record pins its hash, so an edit voids
-  the approval.
+  the approval. With `--base`, it records a `Scope: base` proof for a CI infrastructure (`infra`) failure on the PR's
+  base branch instead of a red check on the PR head (`--rerun` is refused).
 - `approvals.py approve breakglass <pr> --head <full-sha> --reason <line> [--expires <ISO time>]`: an approver's
   word. It writes the `breakglass` commit status and an `Approved: breakglass` record (`By`, `Head`, `Proof`, `Expires`,
   `Reason`). `--withdraw` revokes it. A push moves
@@ -49,6 +50,24 @@ run it again on every call. A verified PR is left unmerged: `land` removes `loop
 head to an error (a Mergify queue would merge on it), posts a `Break-glass verified` comment with the proof's link and the
 trailer to paste into the squash message, and ends `needs-owner`. After the owner's merge, `land <pr>` writes the
 `Break-glass land` comment (head, merge commit, the red or missing checks with run links, record and proof links).
+
+## Base branch CI-down override and no CI evidence
+
+`red_base` (and `main_red` in GitHub's merge queue) refuses when the base branch's latest push run shows CI down
+(`cancelled`, `timed_out`, `startup_failure`, or 0 steps). Two narrower cases let an all-green PR proceed without a
+ruleset bypass:
+
+- **No CI evidence**: when every job of the base's failing push run never started (0 steps and neither `runner_id` nor
+  `runner_name`, e.g. a billing or spending-limit refusal) or GitHub Actions is disabled on the repository
+  (`GET /repos/{owner}/{repo}/actions/permissions` returns `enabled: false`), and every target PR head has a recorded
+  local gate pass (`head_recorded`), `red_base` counts the run as no CI evidence (advice only, no refusal). Without a
+  recorded local gate pass, or when Actions permissions cannot be read, it fails closed and refuses.
+- **Base break-glass (`Scope: base`)**: when the base's failing push run is a CI infrastructure timeout or cancellation
+  (`pipeline_down` with no failed test ids — real test failures are refused), `breakglass-proof <pr> --head <sha>
+  --failed-run <base-run-id> --base` followed by `approve breakglass <pr> --head <sha> --reason <line>` lets `check
+  merge` and `land` proceed for that exact PR head and failing base run. `land` merges the all-green PR normally (no
+  ruleset bypass needed) and scopes the batch to the covered PRs so unapproved bystanders do not piggyback. A `Scope:
+  base` proof never covers a PR's own red required check.
 
 ## What the pack's helpers refuse
 

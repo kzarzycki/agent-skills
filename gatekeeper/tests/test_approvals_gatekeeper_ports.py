@@ -81,6 +81,7 @@ class Memory:
             "required_checks": lambda base: {"check", approvals.APPROVALS, approvals.GATEKEEPER},
             "default_branch": lambda: "main",
             "repo_settings": lambda: {"allow_auto_merge": None},
+            "actions_enabled": lambda: True,
             "viewer": lambda: "loop",
             "writer": lambda login: login == "loop",
             "throttle": lambda login=None: None,
