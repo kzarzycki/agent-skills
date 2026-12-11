@@ -21,6 +21,7 @@ uv run scripts/approvals.py check <build|merge> [pr]  # one line per missing pro
     uv run scripts/approvals.py approve <spec|plan> <issue> [--withdraw]  # on a person's word; --withdraw supersedes the approval, removes approved:<point> and restores needs-owner
     uv run scripts/approvals.py approve merge <pr> --head <sha> [--withdraw]  # an approver's go on that head
     uv run scripts/approvals.py approve breakglass <pr> --head <sha> (--reason <why> [--expires <iso>] | --withdraw)  # an approver's word: --head applies to a withdrawal too (breakglass.md)
+    uv run scripts/approvals.py breakglass-proof <pr> --head <sha> --failed-run <id> [--base] [--rerun <id>] [--smoke <id>] [--earlier <id>...]  # proof comment for a PR or (`--base`) CI-down base break-glass (breakglass.md)
     uv run scripts/approvals.py verdict <pr> <report>      # post a verifier report as a PR review
     uv run scripts/approvals.py report <report> [--prior <report>]  # check a verifier report as verdict reads it; posts nothing
     uv run scripts/approvals.py overlap <pr>|--files <path>... [--base <b>]  # other open PRs changing the same files: hunks, and whether the heads merge

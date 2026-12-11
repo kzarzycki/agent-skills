@@ -217,7 +217,7 @@ def reran(monkeypatch: pytest.MonkeyPatch) -> None:
 def green_base(monkeypatch: pytest.MonkeyPatch) -> None:
     """The base's latest push run is green, instead of read from the forge (red_base, #2565); test_approvals_red_base.py
     puts the real read back."""
-    monkeypatch.setattr(approvals, "red_base", lambda _base, _loop=None: ([], []))
+    monkeypatch.setattr(approvals, "red_base", lambda _base, _loop=None, _pulls=(): ([], []))
 
 
 @pytest.fixture
