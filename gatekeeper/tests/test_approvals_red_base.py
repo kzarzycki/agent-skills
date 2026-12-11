@@ -143,6 +143,7 @@ def _base_run(
     conclusion: str = "cancelled",
     head_sha: str = "b" * 40,
     completed_at: str = "2026-10-01T12:00:00Z",
+    repo: str = "kzarzycki/scratch-gate-revert",
 ) -> dict[str, object]:
     return {
         "id": run_id,
@@ -152,9 +153,9 @@ def _base_run(
         "conclusion": conclusion,
         "event": "push",
         "completed_at": completed_at,
-        "html_url": f"https://github.com/o/r/actions/runs/{run_id}",
-        "repository": {"full_name": "o/r"},
-        "head_repository": {"full_name": "o/r"},
+        "html_url": f"https://github.com/{repo}/actions/runs/{run_id}",
+        "repository": {"full_name": repo},
+        "head_repository": {"full_name": repo},
     }
 
 
@@ -364,6 +365,7 @@ def test_base_breakglass_allows_land_on_infra_red_base(
 def test_base_breakglass_refuses_non_infra_or_pr_own_red_check(
     monkeypatch: pytest.MonkeyPatch,
     hub: dict[str, list[dict[str, object]]],
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Base break-glass refuses real test failures (failed test IDs or no CI-down job), refuses `--rerun`, never covers
     a PR's own red required check, and is voided when the PR head or the base's failing run changes."""
@@ -403,6 +405,7 @@ def test_base_breakglass_refuses_non_infra_or_pr_own_red_check(
         approvals, "run_artifact", lambda _rid, _name: {"failed": ["tests/test_a.py::test_fail"]}
     )
     assert approvals.breakglass_proof(7, head, 9, None, None, [], base_scope=True) == 1
+    assert "failed 1 test(s)" in capsys.readouterr().out
 
     # No CI-down job is refused even with no failed test IDs
     monkeypatch.setattr(
@@ -419,6 +422,7 @@ def test_base_breakglass_refuses_non_infra_or_pr_own_red_check(
     )
     monkeypatch.setattr(approvals, "run_artifact", lambda _rid, _name: None)
     assert approvals.breakglass_proof(7, head, 9, None, None, [], base_scope=True) == 1
+    assert "shows no job down" in capsys.readouterr().out
 
     # Now record a valid Scope: base break-glass for run 9
     monkeypatch.setattr(approvals, "commit_checks", lambda _ref: checks("TIMED_OUT"))
