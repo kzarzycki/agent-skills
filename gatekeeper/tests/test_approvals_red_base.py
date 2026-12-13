@@ -99,9 +99,9 @@ def test_check_merge_prints_a_pipeline_down_base_and_still_passes(
     assert approvals.main(["check", "merge", "7"]) == 0
     assert "no test ran" in capsys.readouterr().out
 
-    # A PR whose own required check is red is still refused (blocking stays on PR checks)
+    # A PR whose own required check is red is still held (blocking stays on PR checks)
     merge_ready(monkeypatch, required={"test"}, pr_checks=(("test", "FAILURE"),))
-    assert approvals.main(["check", "merge", "7"]) == 1
+    assert approvals.main(["check", "merge", "7"]) == approvals.WAITING
     out = capsys.readouterr().out
     assert "`test`" in out and "no test ran" in out
 
