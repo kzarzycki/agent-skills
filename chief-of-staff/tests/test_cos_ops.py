@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import json
 import os
 import subprocess
@@ -84,12 +85,29 @@ def test_core_board_decision_registry_and_values_flow(cos_home: Path) -> None:
     ctx.cos_registry_update(action="unfollow", session_id="sess-1")
     assert ctx.cos_registry_list()["entries"] == []
 
+    # Replaceable on-duty async event sink pointer (multi-CoS safe via etag)
+    duty0 = ctx.cos_on_duty_get()
+    assert duty0["exists"] is False
+    assert duty0["session_id"] is None
+    duty1 = ctx.cos_on_duty_set(
+        session_id="cos-sess-a", expected_etag=duty0["etag"], reason="initial takeover"
+    )
+    assert duty1["session_id"] == "cos-sess-a"
+    with pytest.raises(ConflictError, match="on-duty etag mismatch"):
+        ctx.cos_on_duty_set(session_id="cos-sess-b", expected_etag=duty0["etag"])
+    duty2 = ctx.cos_on_duty_set(
+        session_id="cos-sess-b", expected_etag=duty1["etag"], reason="handover"
+    )
+    assert duty2["session_id"] == "cos-sess-b"
+    assert ctx.cos_on_duty_get()["session_id"] == "cos-sess-b"
 
-def test_start_gate_hard_denies_verifier_on_any_host(cos_home: Path) -> None:
+
+def test_start_gate_hard_denies_verifier_and_worker_on_any_host(cos_home: Path) -> None:
     ctx = CosOpsContext(home=cos_home)
-    denied = ctx.cos_start_gate_check(repo="example/repo", host="worker-1", role="verifier")
-    assert denied["allowed"] is False
-    assert any("verifier" in reason.lower() for reason in denied["reasons"])
+    for forbidden_role in ("verifier", "worker"):
+        denied = ctx.cos_start_gate_check(repo="example/repo", host="worker-1", role=forbidden_role)
+        assert denied["allowed"] is False
+        assert any(forbidden_role in reason.lower() for reason in denied["reasons"])
 
     allowed = ctx.cos_start_gate_check(repo="example/repo", host="worker-1", role="lead")
     assert allowed["allowed"] is True
@@ -132,13 +150,13 @@ def test_tracker_tools_allowlist_and_mock_http(cos_home: Path) -> None:
 
     # Disabled by default
     disabled_ctx = CosOpsContext(home=cos_home, enable_tracker=False, http_json=fake_http)
-    assert len(list_tools(disabled_ctx)) == 8
+    assert len(list_tools(disabled_ctx)) == 10
     with pytest.raises(SecurityError, match="disabled"):
         disabled_ctx.cos_tracker_read(repo="example/repo", kind="issue", number=1)
 
     # Enabled in standalone mode
     ctx = CosOpsContext(home=cos_home, enable_tracker=True, http_json=fake_http)
-    assert len(list_tools(ctx)) == 10
+    assert len(list_tools(ctx)) == 12
 
     ctx.cos_tracker_read(repo="example/repo", kind="pr", number=42)
     ctx.cos_tracker_issue(
@@ -166,8 +184,17 @@ def test_tracker_tools_allowlist_and_mock_http(cos_home: Path) -> None:
 def test_source_contains_zero_shell_or_merge_endpoints() -> None:
     for py_file in (COS_OPS_SRC / "cos_ops").glob("*.py"):
         src = py_file.read_text(encoding="utf-8")
-        assert "subprocess" not in src, f"unexpected subprocess in {py_file}"
-        assert "os.system" not in src, f"unexpected os.system in {py_file}"
+        tree = ast.parse(src, filename=str(py_file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert alias.name != "subprocess", f"unexpected subprocess import in {py_file}"
+            elif isinstance(node, ast.ImportFrom):
+                assert node.module != "subprocess", f"unexpected subprocess import in {py_file}"
+            elif isinstance(node, ast.Attribute):
+                assert node.attr not in ("system", "popen"), (
+                    f"unexpected os.{node.attr} in {py_file}"
+                )
         assert "/merge" not in src, f"unexpected merge endpoint in {py_file}"
 
 

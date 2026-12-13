@@ -118,6 +118,29 @@ CORE_TOOL_SCHEMAS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "cos_on_duty_get",
+        "description": "Read the single replaceable on-duty async event sink target pointer and its etag.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "cos_on_duty_set",
+        "description": "Atomically claim, hand off, or clear the on-duty async event sink pointer with optimistic etag locking.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": ["string", "null"]},
+                "expected_etag": {"type": "string"},
+                "reason": {"type": "string"},
+            },
+            "required": ["session_id", "expected_etag"],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 TRACKER_TOOL_SCHEMAS: list[dict[str, Any]] = [

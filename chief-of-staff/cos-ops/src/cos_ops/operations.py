@@ -23,6 +23,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -174,6 +175,9 @@ class CosOpsContext:
             raw = self.home / "leads.registry"
         return _jail_path(Path(raw), self.home)
 
+    def _on_duty_path(self) -> Path:
+        return _jail_path(self.home / "on-duty.json", self.home)
+
     def _github_headers(self) -> dict[str, str]:
         token = os.environ.get(self.github_token_env) or os.environ.get("GH_TOKEN") or ""
         headers = {
@@ -210,8 +214,12 @@ class CosOpsContext:
         hosts_json: str | None = None,
     ) -> dict[str, Any]:
         reasons: list[str] = []
-        if role and Path(str(role)).stem.lower() == "verifier":
-            reasons.append("CoS capability contract hard-denies dispatching verifier sessions.")
+        role_stem = Path(str(role)).stem.lower() if role else ""
+        if role_stem in ("verifier", "worker"):
+            reasons.append(
+                f"CoS capability contract hard-denies dispatching {role_stem} sessions directly "
+                "(leads stay top-level under their Project and spawn their own workers/verifiers)."
+            )
         values = self.load_values()
         hosts: list[dict[str, Any]] | None = None
         if hosts_json:
@@ -395,6 +403,54 @@ class CosOpsContext:
             kept.append(row)
         _atomic_write_text(reg_path, ("\n".join(kept) + "\n") if kept else "")
         return {"action": action, "session_id": cleaned_id, "previously_present": found}
+
+    # ── 8b. cos_on_duty_get / cos_on_duty_set ──────────────────────────────
+
+    def cos_on_duty_get(self) -> dict[str, Any]:
+        path = self._on_duty_path()
+        raw = path.read_text(encoding="utf-8") if path.exists() else ""
+        data = json.loads(raw) if raw.strip() else {}
+        return {
+            "exists": path.exists(),
+            "etag": _sha256_text(raw),
+            "session_id": data.get("session_id"),
+            "updated_at": data.get("updated_at"),
+            "reason": data.get("reason", ""),
+        }
+
+    def cos_on_duty_set(
+        self,
+        *,
+        session_id: str | None,
+        expected_etag: str,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        """Atomically update or clear the single replaceable async event sink target."""
+        path = self._on_duty_path()
+        current_raw = path.read_text(encoding="utf-8") if path.exists() else ""
+        current_etag = _sha256_text(current_raw)
+        if expected_etag != current_etag:
+            raise ConflictError(
+                f"on-duty etag mismatch: expected {expected_etag!r}, current is {current_etag!r}. "
+                "Re-read on-duty state before retrying."
+            )
+        cleaned_id: str | None = None
+        if session_id is not None and session_id.strip():
+            cleaned_id = session_id.strip()
+            if any(ch in cleaned_id for ch in ("\n", "\r", "\t")):
+                raise CosOpsError("Invalid on-duty session_id.")
+        payload = {
+            "session_id": cleaned_id,
+            "updated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "reason": " ".join(reason.split()),
+        }
+        serialized = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+        _atomic_write_text(path, serialized)
+        return {
+            "updated": True,
+            "etag": _sha256_text(serialized),
+            **payload,
+        }
 
     # ── 9. cos_tracker_read (opt-in standalone mode) ───────────────────────
 
