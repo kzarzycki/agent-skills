@@ -1,0 +1,43 @@
+# Portable role capability contract for Chief of Staff (orchestrator-agnostic).
+# Compiled into target-specific structural enforcement by scripts/render_adapter.py.
+schema_version: 1
+role: chief-of-staff
+title: "Chief of Staff"
+description: "Coordinator and control plane. Zero shell, zero code edits, zero PR merges, zero verifier dispatch."
+instructions: ../skills/chief-of-staff/SKILL.md
+
+capabilities:
+  allow:
+    # Coordination & orchestration
+    - orchestration.session.spawn_lead
+    - orchestration.session.message
+    - orchestration.session.observe
+    - orchestration.session.lifecycle
+    - orchestration.host.inspect
+    # Typed CoS state (via cos-ops)
+    - cos.values.read
+    - cos.start_gate.check
+    - cos.board.read
+    - cos.board.write
+    - cos.decisions.read
+    - cos.decisions.append
+    - cos.registry.read_write
+    # Issue tracker (read + issue filing only; optional on air-gapped setups)
+    - tracker.read
+    - tracker.issue.create
+    - tracker.issue.comment
+    # Owner & memory
+    - owner.ask_card
+    - owner.inbox.post
+    - memory.recall
+    - memory.retain
+    - schedule.reminder
+
+  # Hard prohibitions: every adapter MUST enforce these structurally, not only in prose.
+  forbid:
+    - os.shell
+    - fs.write_code
+    - forge.merge_pr
+    - forge.approve_pr
+    - forge.push
+    - orchestration.dispatch_verifier
