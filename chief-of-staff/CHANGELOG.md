@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.49 - 2026-12-13
+
+- Add portable CoS and PM role capability contracts (`chief-of-staff/contracts/{cos,pm}.role.yaml`) and multi-target adapter compiler (`render_adapter.py`) targeting Omnigent, standalone native Claude Code, `antigravity-native` (`agy`), and Codex (#4140).
+
 ## 0.37.48 - 2026-12-13
 
 - No changes in this package; bumped in lockstep.
