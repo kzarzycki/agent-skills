@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 import json
 import subprocess
 import sys
@@ -181,21 +182,58 @@ def test_render_omnigent_emits_valid_spec_and_enforces_all_prohibitions(tmp_path
         assert token in cel_expr
     assert "event.tool_name" not in cel_expr
     assert "event.arguments" not in cel_expr
+    # Dispatch clause must conjoin tool name AND blocked role (kills m23-cel-dispatch-or)
+    assert (
+        '["Agent", "Task", "invoke_subagent", "spawn_agent", "sys_session_create"]) && ('
+        in cel_expr
+    )
 
-    # When omnigent is installed, parse(), validate(), and evaluate the real CEL policy
-    try:
-        from omnigent.policies.builtins.cel import cel_policy as omni_cel_policy
-        from omnigent.spec import parser as omni_parser
-        from omnigent.spec import validator as omni_validator
-    except ImportError:
-        omni_cel_policy = None
-    if omni_cel_policy is not None:
-        bundle_dir = tmp_path / "omni-bundle"
+    # Exercise the rendered Omnigent guard script directly (kills m09 & m15)
+    guard = tmp_path / "chief-of-staff-guard.py"
+    guard.write_text(out["chief-of-staff-guard.py"], encoding="utf-8")
+
+    def run_guard(payload: dict) -> str:
+        proc = subprocess.run(
+            [sys.executable, "-B", str(guard)],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"]
+
+    assert run_guard({"tool_name": "Bash", "tool_input": {"command": "ls"}}) == "deny"
+    assert (
+        run_guard({"tool_name": "sys_session_create", "tool_input": {"role": "verifier"}}) == "deny"
+    )
+    assert (
+        run_guard({"tool_name": "sys_session_create", "tool_input": {"role": "worker"}}) == "deny"
+    )
+    assert run_guard({"tool_name": "sys_session_create", "tool_input": {"role": "lead"}}) == "allow"
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("omnigent.policies") is None,
+    reason="requires omnigent package installed for live AgentSpec/CEL evaluation (#4140)",
+)
+def test_render_omnigent_live_parse_validate_and_cel_evaluation(tmp_path: Path) -> None:
+    from omnigent.policies.builtins.cel import cel_policy as omni_cel_policy
+    from omnigent.spec import parser as omni_parser
+    from omnigent.spec import validator as omni_validator
+
+    for contract_name in ("cos.role.yaml", "pm.role.yaml"):
+        contract = render_adapter.load_contract(CONTRACTS_DIR / contract_name)
+        out = render_adapter.render_adapter(contract, "omnigent")
+        spec = yaml.safe_load(out["config.yaml"])
+        cel_pol = spec["guardrails"]["policies"]["enforce_capability_contract"]
+
+        bundle_dir = tmp_path / f"omni-{contract.role}"
         bundle_dir.mkdir()
         (bundle_dir / "config.yaml").write_text(out["config.yaml"], encoding="utf-8")
         parsed_spec = omni_parser.parse(bundle_dir)
         val_res = omni_validator.validate(parsed_spec)
         assert val_res.valid, val_res.errors
+
         cel_fn = omni_cel_policy(**cel_pol["factory_params"])
         assert cel_fn({"type": "tool_call", "target": "Bash", "data": {}})["result"] == "DENY"
         assert (
@@ -228,29 +266,6 @@ def test_render_omnigent_emits_valid_spec_and_enforces_all_prohibitions(tmp_path
             )["result"]
             == "ALLOW"
         )
-
-    # Exercise the rendered Omnigent guard script directly (kills m09 & m15)
-    guard = tmp_path / "chief-of-staff-guard.py"
-    guard.write_text(out["chief-of-staff-guard.py"], encoding="utf-8")
-
-    def run_guard(payload: dict) -> str:
-        proc = subprocess.run(
-            [sys.executable, "-B", str(guard)],
-            input=json.dumps(payload),
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        return json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"]
-
-    assert run_guard({"tool_name": "Bash", "tool_input": {"command": "ls"}}) == "deny"
-    assert (
-        run_guard({"tool_name": "sys_session_create", "tool_input": {"role": "verifier"}}) == "deny"
-    )
-    assert (
-        run_guard({"tool_name": "sys_session_create", "tool_input": {"role": "worker"}}) == "deny"
-    )
-    assert run_guard({"tool_name": "sys_session_create", "tool_input": {"role": "lead"}}) == "allow"
 
 
 def test_render_claude_code_standalone_scoping_skills_and_guard_hook(tmp_path: Path) -> None:
