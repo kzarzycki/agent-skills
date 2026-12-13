@@ -1,0 +1,477 @@
+"""Typed, path-jailed, shell-less control-plane operations for Chief of Staff.
+
+Security invariants:
+- Zero subprocess, os.system, or shell execution.
+- Every filesystem read/write is jailed under ``cos_home`` via resolved path containment.
+- ``cos_start_gate_check`` unconditionally denies ``role == "verifier"``.
+- ``cos_board_update`` requires an exact sha256 ``expected_etag`` optimistic lock.
+- Optional ``cos_tracker_read`` / ``cos_tracker_issue`` only call allowlisted read and
+  issue create/comment/label REST endpoints; PR merge, PR approval, and git push are
+  structurally impossible.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import sys
+import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+# Import sibling chief-of-staff scripts without requiring package installation.
+_SCRIPTS_DIR = Path(__file__).resolve().parents[3] / "skills" / "chief-of-staff" / "scripts"
+if _SCRIPTS_DIR.is_dir() and str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+import cos_values
+import decisions
+import omnigent_hosts
+import start_gate
+
+BOARD_SIZE_WARNING_BYTES = 4096
+_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_GITHUB_API_BASE = "https://api.github.com"
+
+
+class CosOpsError(ValueError):
+    """Base error for typed cos-ops tool failures."""
+
+
+class SecurityError(CosOpsError):
+    """Raised when a path escapes the jail or a forbidden operation is attempted."""
+
+
+class ConflictError(CosOpsError):
+    """Raised when optimistic etag locking fails on a board update."""
+
+
+def _sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _jail_path(candidate: Path, jail_root: Path) -> Path:
+    """Resolve *candidate* and verify it stays strictly inside *jail_root*."""
+    root = jail_root.resolve()
+    resolved = candidate.resolve()
+    if resolved != root and not resolved.is_relative_to(root):
+        raise SecurityError(f"Path '{candidate}' escapes configured cos_home jail.")
+    return resolved
+
+
+def _validate_repo(repo: str) -> str:
+    cleaned = repo.strip()
+    if not _REPO_RE.match(cleaned) or ".." in cleaned:
+        raise SecurityError(f"Invalid repository identifier {repo!r} (expected 'owner/name').")
+    return cleaned
+
+
+def _atomic_write_text(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+        os.replace(tmp_name, path)
+    except BaseException:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
+
+
+def _extract_markdown_section(text: str, heading: str) -> str | None:
+    pattern = re.compile(rf"^##\s+{re.escape(heading.strip())}\s*$", re.MULTILINE)
+    match = pattern.search(text)
+    if not match:
+        return None
+    start = match.end()
+    next_heading = re.search(r"^##\s+", text[start:], re.MULTILINE)
+    end = start + next_heading.start() if next_heading else len(text)
+    return text[start:end].strip()
+
+
+def _replace_markdown_section(text: str, heading: str, new_body: str) -> str:
+    heading_line = f"## {heading.strip()}"
+    pattern = re.compile(rf"^##\s+{re.escape(heading.strip())}\s*$", re.MULTILINE)
+    match = pattern.search(text)
+    body = new_body.strip()
+    replacement_block = f"{heading_line}\n\n{body}\n" if body else f"{heading_line}\n"
+    if not match:
+        sep = "\n\n" if text.strip() else ""
+        return text.rstrip() + sep + replacement_block
+    next_heading = re.search(r"^##\s+", text[match.end() :], re.MULTILINE)
+    end = match.end() + next_heading.start() if next_heading else len(text)
+    prefix = text[: match.start()]
+    suffix = text[end:]
+    if suffix and not replacement_block.endswith("\n\n"):
+        replacement_block += "\n"
+    return prefix + replacement_block + suffix
+
+
+def _default_http_json(
+    method: str,
+    url: str,
+    *,
+    headers: dict[str, str],
+    body: dict[str, Any] | None = None,
+) -> dict[str, Any] | list[Any]:
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            raw = resp.read().decode("utf-8")
+            return json.loads(raw) if raw.strip() else {}
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:300]
+        raise CosOpsError(
+            f"GitHub API {method} {url} failed with HTTP {exc.code}: {detail}"
+        ) from exc
+    except urllib.error.URLError as exc:
+        raise CosOpsError(f"GitHub API request failed: {exc.reason}") from exc
+
+
+HttpJsonCallable = Callable[..., dict[str, Any] | list[Any]]
+
+
+@dataclass
+class CosOpsContext:
+    home: Path
+    values_file: Path | None = None
+    enable_tracker: bool = False
+    github_token_env: str = "GITHUB_COS_TOKEN"
+    http_json: HttpJsonCallable = _default_http_json
+
+    def load_values(self) -> cos_values.Values:
+        return cos_values.load(self.values_file, home=self.home)
+
+    def _board_path(self, values: cos_values.Values) -> Path:
+        raw = values.path("board")
+        if raw is None:
+            raw = self.home / "chief-of-staff.md"
+        return _jail_path(Path(raw), self.home)
+
+    def _decisions_path(self, values: cos_values.Values) -> Path:
+        raw = values.path("decisions.file")
+        if raw is None:
+            raw = self.home / "decisions.md"
+        return _jail_path(Path(raw), self.home)
+
+    def _registry_path(self, values: cos_values.Values, registry: str | None = None) -> Path:
+        if registry:
+            if "/" in registry or "\\" in registry or ".." in registry:
+                raise SecurityError(f"Invalid registry name {registry!r}.")
+            base = self._registry_path(values, registry=None).parent
+            return _jail_path(base / registry, self.home)
+        raw = values.path("registry")
+        if raw is None:
+            raw = self.home / "leads.registry"
+        return _jail_path(Path(raw), self.home)
+
+    def _github_headers(self) -> dict[str, str]:
+        token = os.environ.get(self.github_token_env) or os.environ.get("GH_TOKEN") or ""
+        headers = {
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "cos-ops/0.1.0",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        if body_content := True:  # pragma: no branch
+            headers["Content-Type"] = "application/json"
+            del body_content
+        return headers
+
+    # ── 1. cos_values_get ──────────────────────────────────────────────────
+
+    def cos_values_get(self, *, key: str | None = None) -> dict[str, Any]:
+        values = self.load_values()
+        if key:
+            return {"key": key, "value": values.get(key), "is_set": values.is_set(key)}
+        return {"values": {name: values.get(name) for name in cos_values.KEYS}}
+
+    # ── 2. cos_start_gate_check ────────────────────────────────────────────
+
+    def cos_start_gate_check(
+        self,
+        *,
+        repo: str,
+        host: str,
+        role: str | None = None,
+        agent: str | None = None,
+        registry: str | None = None,
+        owner_requested: bool = False,
+        hosts_json: str | None = None,
+    ) -> dict[str, Any]:
+        reasons: list[str] = []
+        if role and Path(str(role)).stem.lower() == "verifier":
+            reasons.append("CoS capability contract hard-denies dispatching verifier sessions.")
+        values = self.load_values()
+        hosts: list[dict[str, Any]] | None = None
+        if hosts_json:
+            jailed_hosts = _jail_path(Path(hosts_json), self.home)
+            hosts = omnigent_hosts.rows(None, str(jailed_hosts))
+        elif values.get("server"):
+            hosts = omnigent_hosts.rows(values.get("server"), None)
+        reasons.extend(
+            start_gate.refusals(
+                values,
+                repo=repo,
+                host=host,
+                owner_requested=owner_requested,
+                registry=registry,
+                role=role,
+                agent=agent,
+                hosts=hosts,
+            )
+        )
+        return {"allowed": not reasons, "reasons": reasons}
+
+    # ── 3. cos_board_read ──────────────────────────────────────────────────
+
+    def cos_board_read(
+        self,
+        *,
+        section: str | None = None,
+        include_console_digest: bool = False,
+    ) -> dict[str, Any]:
+        values = self.load_values()
+        board = self._board_path(values)
+        content = board.read_text(encoding="utf-8") if board.exists() else ""
+        etag = _sha256_text(content)
+        result: dict[str, Any] = {
+            "exists": board.exists(),
+            "etag": etag,
+            "size_bytes": len(content.encode("utf-8")),
+            "content": _extract_markdown_section(content, section) if section else content,
+        }
+        if include_console_digest:
+            state_path = _jail_path(
+                self._registry_path(values).with_suffix(".state.json"), self.home
+            )
+            if state_path.exists():
+                result["console_digest"] = json.loads(state_path.read_text(encoding="utf-8"))
+            else:
+                result["console_digest"] = None
+        return result
+
+    # ── 4. cos_board_update ────────────────────────────────────────────────
+
+    def cos_board_update(
+        self,
+        *,
+        content: str,
+        expected_etag: str,
+        section: str | None = None,
+    ) -> dict[str, Any]:
+        values = self.load_values()
+        board = self._board_path(values)
+        current = board.read_text(encoding="utf-8") if board.exists() else ""
+        current_etag = _sha256_text(current)
+        if expected_etag != current_etag:
+            raise ConflictError(
+                f"Board etag mismatch: expected {expected_etag!r}, current is {current_etag!r}. "
+                "Re-read the board before retrying."
+            )
+        updated = _replace_markdown_section(current, section, content) if section else content
+        _atomic_write_text(board, updated)
+        size_bytes = len(updated.encode("utf-8"))
+        warning = (
+            f"Board size ({size_bytes} bytes) exceeds {BOARD_SIZE_WARNING_BYTES} bytes; keep it concise."
+            if size_bytes > BOARD_SIZE_WARNING_BYTES
+            else None
+        )
+        return {
+            "updated": True,
+            "etag": _sha256_text(updated),
+            "size_bytes": size_bytes,
+            "size_warning": warning,
+        }
+
+    # ── 5. cos_decision_log ────────────────────────────────────────────────
+
+    def cos_decision_log(
+        self,
+        *,
+        what: str,
+        why: str,
+        undo: str,
+        by: str = "",
+        ref: str = "",
+    ) -> dict[str, Any]:
+        values = self.load_values()
+        log_path = self._decisions_path(values)
+        entry = decisions.append(log_path, what=what, why=why, undo=undo, by=by, ref=ref)
+        return {
+            "logged": True,
+            "time": entry.time,
+            "what": entry.what,
+            "why": entry.why,
+            "undo": entry.undo,
+        }
+
+    # ── 6. cos_decision_digest ─────────────────────────────────────────────
+
+    def cos_decision_digest(
+        self,
+        *,
+        all_entries: bool = False,
+        mark_sent_via: str | None = None,
+    ) -> dict[str, Any]:
+        values = self.load_values()
+        log_path = self._decisions_path(values)
+        self._board_path(values)
+        draft = decisions.digest(values, include_sent=all_entries)
+        marked = False
+        if mark_sent_via:
+            decisions.mark_sent(log_path, mark_sent_via)
+            marked = True
+        return {"digest": draft, "marked_sent": marked}
+
+    # ── 7. cos_registry_list ───────────────────────────────────────────────
+
+    def cos_registry_list(self, *, registry: str | None = None) -> dict[str, Any]:
+        values = self.load_values()
+        reg_path = self._registry_path(values, registry=registry)
+        entries: list[dict[str, str]] = []
+        if reg_path.exists():
+            for raw_line in reg_path.read_text(encoding="utf-8").splitlines():
+                line = raw_line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                parts = line.split("\t")
+                entries.append(
+                    {
+                        "session_id": parts[0],
+                        "repo": parts[1] if len(parts) > 1 else "",
+                        "title": parts[2] if len(parts) > 2 else "",
+                    }
+                )
+        state_path = _jail_path(reg_path.with_suffix(".state.json"), self.home)
+        state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else None
+        return {"entries": entries, "state": state}
+
+    # ── 8. cos_registry_update ─────────────────────────────────────────────
+
+    def cos_registry_update(
+        self,
+        *,
+        action: str,
+        session_id: str,
+        repo: str = "",
+        title: str = "",
+        registry: str | None = None,
+    ) -> dict[str, Any]:
+        if action not in ("follow", "unfollow"):
+            raise CosOpsError(
+                f"Unsupported registry action {action!r} (expected 'follow' or 'unfollow')."
+            )
+        cleaned_id = session_id.strip()
+        if not cleaned_id or any(ch in cleaned_id for ch in ("\n", "\r", "\t")):
+            raise CosOpsError("Invalid session_id.")
+        values = self.load_values()
+        reg_path = self._registry_path(values, registry=registry)
+        existing_lines = (
+            reg_path.read_text(encoding="utf-8").splitlines() if reg_path.exists() else []
+        )
+        kept: list[str] = []
+        found = False
+        for line in existing_lines:
+            stripped = line.strip()
+            if stripped and not stripped.startswith("#") and stripped.split("\t")[0] == cleaned_id:
+                found = True
+                continue
+            kept.append(line)
+        if action == "follow":
+            clean_repo = " ".join(repo.split())
+            clean_title = " ".join(title.split())
+            row = "\t".join(part for part in (cleaned_id, clean_repo, clean_title) if part)
+            kept.append(row)
+        _atomic_write_text(reg_path, ("\n".join(kept) + "\n") if kept else "")
+        return {"action": action, "session_id": cleaned_id, "previously_present": found}
+
+    # ── 9. cos_tracker_read (opt-in standalone mode) ───────────────────────
+
+    def cos_tracker_read(
+        self,
+        *,
+        repo: str,
+        kind: str,
+        number: int | None = None,
+        query: str | None = None,
+    ) -> dict[str, Any]:
+        if not self.enable_tracker:
+            raise SecurityError("Tracker tools are disabled; start cos-ops with --enable-tracker.")
+        validated_repo = _validate_repo(repo)
+        if kind == "issue":
+            path = (
+                f"/repos/{validated_repo}/issues/{int(number)}"
+                if number
+                else f"/repos/{validated_repo}/issues"
+            )
+        elif kind == "pr":
+            path = (
+                f"/repos/{validated_repo}/pulls/{int(number)}"
+                if number
+                else f"/repos/{validated_repo}/pulls"
+            )
+        elif kind == "checks":
+            if not query:
+                raise CosOpsError("kind='checks' requires 'query' (commit SHA or ref).")
+            safe_ref = urllib.parse.quote(query.strip(), safe="")
+            path = f"/repos/{validated_repo}/commits/{safe_ref}/check-runs"
+        else:
+            raise SecurityError(f"Unsupported read kind {kind!r} (allowed: issue, pr, checks).")
+
+        url = f"{_GITHUB_API_BASE}{path}"
+        if query and kind in ("issue", "pr") and number is None:
+            url = f"{url}?{urllib.parse.urlencode({'state': query.strip()})}"
+        payload = self.http_json("GET", url, headers=self._github_headers())
+        return {"repo": validated_repo, "kind": kind, "data": payload}
+
+    # ── 10. cos_tracker_issue (opt-in standalone mode) ─────────────────────
+
+    def cos_tracker_issue(
+        self,
+        *,
+        action: str,
+        repo: str,
+        number: int | None = None,
+        title: str | None = None,
+        body: str | None = None,
+        labels: list[str] | None = None,
+    ) -> dict[str, Any]:
+        if not self.enable_tracker:
+            raise SecurityError("Tracker tools are disabled; start cos-ops with --enable-tracker.")
+        validated_repo = _validate_repo(repo)
+        # Strictly allowlisted write endpoints ONLY: create issue, comment issue, label issue.
+        if action == "create":
+            if not title or not title.strip():
+                raise CosOpsError("action='create' requires a non-empty 'title'.")
+            url = f"{_GITHUB_API_BASE}/repos/{validated_repo}/issues"
+            req_body: dict[str, Any] = {"title": title.strip(), "body": body or ""}
+            if labels:
+                req_body["labels"] = list(labels)
+        elif action == "comment":
+            if number is None or not body or not body.strip():
+                raise CosOpsError("action='comment' requires 'number' and a non-empty 'body'.")
+            url = f"{_GITHUB_API_BASE}/repos/{validated_repo}/issues/{int(number)}/comments"
+            req_body = {"body": body}
+        elif action == "label":
+            if number is None or not labels:
+                raise CosOpsError("action='label' requires 'number' and non-empty 'labels'.")
+            url = f"{_GITHUB_API_BASE}/repos/{validated_repo}/issues/{int(number)}/labels"
+            req_body = {"labels": list(labels)}
+        else:
+            raise SecurityError(
+                f"Action {action!r} is forbidden (cos_tracker_issue allows only 'create', 'comment', 'label')."
+            )
+
+        payload = self.http_json("POST", url, headers=self._github_headers(), body=req_body)
+        return {"repo": validated_repo, "action": action, "data": payload}
