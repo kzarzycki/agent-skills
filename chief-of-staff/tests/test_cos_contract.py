@@ -22,6 +22,7 @@ REQUIRED_FORBID = {
     "forge.merge_pr",
     "forge.approve_pr",
     "forge.push",
+    "orchestration.dispatch_worker",
     "orchestration.dispatch_verifier",
 }
 
@@ -88,6 +89,10 @@ def test_render_omnigent_enforces_all_prohibitions() -> None:
     gh_cfg = handlers["omnigent.policies.builtins.github.github_policy"]
     assert {"merge_pr", "approve_pr", "push"}.issubset(set(gh_cfg["deny_ops"]))
     assert policy["scripted_host_policy_constraints"]["caller_exclude_agents"] == ["chief-of-staff"]
+    assert policy["scripted_host_policy_constraints"]["excluded_target_roles"] == [
+        "worker",
+        "verifier",
+    ]
 
 
 def test_render_claude_code_standalone_and_guard_hook(tmp_path: Path) -> None:
@@ -101,6 +106,8 @@ def test_render_claude_code_standalone_and_guard_hook(tmp_path: Path) -> None:
         set(frontmatter["disallowedTools"])
     )
     assert "mcp__cos-ops__cos_board_read" in frontmatter["tools"]
+    assert "mcp__cos-ops__cos_on_duty_get" in frontmatter["tools"]
+    assert "mcp__cos-ops__cos_on_duty_set" in frontmatter["tools"]
     assert "mcp__cos-ops__cos_tracker_issue" in frontmatter["tools"]
     assert "Bash" not in frontmatter["tools"]
 
@@ -131,6 +138,12 @@ def test_render_claude_code_standalone_and_guard_hook(tmp_path: Path) -> None:
     )
     assert (
         run_hook(json.dumps({"tool_name": "Agent", "tool_input": {"subagent_type": "verifier"}}))[
+            "permissionDecision"
+        ]
+        == "deny"
+    )
+    assert (
+        run_hook(json.dumps({"tool_name": "Agent", "tool_input": {"subagent_type": "worker"}}))[
             "permissionDecision"
         ]
         == "deny"
@@ -205,7 +218,7 @@ def test_render_codex_enforces_read_only_sandbox() -> None:
     out = render_adapter.render_adapter(contract, "codex")
     toml_text = out["config.toml"]
     assert 'sandbox_mode = "read-only"' in toml_text
-    assert "block_verifier_dispatch = true" in toml_text
+    assert 'blocked_dispatch_roles = ["worker", "verifier"]' in toml_text
     assert '"merge_pr"' in toml_text
 
 

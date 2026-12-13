@@ -40,6 +40,7 @@ KNOWN_ALLOW_CAPABILITIES: frozenset[str] = frozenset(
         "cos.decisions.read",
         "cos.decisions.append",
         "cos.registry.read_write",
+        "cos.on_duty.read_write",
         "tracker.read",
         "tracker.issue.create",
         "tracker.issue.comment",
@@ -58,6 +59,7 @@ KNOWN_FORBID_CAPABILITIES: frozenset[str] = frozenset(
         "forge.merge_pr",
         "forge.approve_pr",
         "forge.push",
+        "orchestration.dispatch_worker",
         "orchestration.dispatch_verifier",
     }
 )
@@ -109,6 +111,10 @@ _COS_OPS_TOOLS: dict[str, tuple[str, ...]] = {
     "cos.registry.read_write": (
         "mcp__cos-ops__cos_registry_list",
         "mcp__cos-ops__cos_registry_update",
+    ),
+    "cos.on_duty.read_write": (
+        "mcp__cos-ops__cos_on_duty_get",
+        "mcp__cos-ops__cos_on_duty_set",
     ),
     "tracker.read": ("mcp__cos-ops__cos_tracker_read",),
     "tracker.issue.create": ("mcp__cos-ops__cos_tracker_issue",),
@@ -260,11 +266,20 @@ def _forge_allow_ops(allow: tuple[str, ...]) -> list[str]:
     return _dedupe(ops)
 
 
+def _blocked_dispatch_roles(forbid: tuple[str, ...]) -> list[str]:
+    roles: list[str] = []
+    if "orchestration.dispatch_worker" in forbid:
+        roles.append("worker")
+    if "orchestration.dispatch_verifier" in forbid:
+        roles.append("verifier")
+    return _dedupe(roles)
+
+
 def _render_pretooluse_guard_script(
     *,
     harness: str,
     forbidden_tools: list[str],
-    block_verifier_dispatch: bool,
+    blocked_dispatch_roles: list[str],
     forbidden_forge_ops: list[str],
 ) -> str:
     """Generate a self-contained fail-closed PreToolUse guard script (zero external deps)."""
@@ -272,7 +287,7 @@ def _render_pretooluse_guard_script(
         {
             "harness": harness,
             "forbidden_tools": forbidden_tools,
-            "block_verifier_dispatch": block_verifier_dispatch,
+            "blocked_dispatch_roles": blocked_dispatch_roles,
             "forbidden_forge_ops": forbidden_forge_ops,
         },
         indent=2,
@@ -339,7 +354,7 @@ def evaluate(payload: dict) -> tuple[str, str]:
     for needle in FORBIDDEN_TOOL_SUBSTRINGS:
         if needle in lowered:
             return "deny", f"Forge mutation tool '{{name}}' is forbidden by the role capability contract."
-    if POLICY["block_verifier_dispatch"] and name in ("Agent", "Task", "invoke_subagent", "sys_session_create"):
+    if POLICY["blocked_dispatch_roles"] and name in ("Agent", "Task", "invoke_subagent", "sys_session_create"):
         role_fields = (
             str(args.get("subagent_type") or ""),
             str(args.get("role") or ""),
@@ -347,8 +362,9 @@ def evaluate(payload: dict) -> tuple[str, str]:
             str(args.get("agent_name") or ""),
             str(args.get("TypeName") or ""),
         )
-        if any("verifier" in field.lower() for field in role_fields):
-            return "deny", "Dispatching a verifier is forbidden by the role capability contract."
+        for blocked_role in POLICY["blocked_dispatch_roles"]:
+            if any(blocked_role in field.lower() for field in role_fields):
+                return "deny", f"Dispatching a {{blocked_role}} is forbidden by the role capability contract."
     return "allow", ""
 
 
@@ -460,10 +476,11 @@ def render_omnigent(contract: RoleContract) -> dict[str, str]:
             }
         }
     }
-    if "orchestration.dispatch_verifier" in contract.forbid:
+    blocked_roles = _blocked_dispatch_roles(contract.forbid)
+    if blocked_roles:
         policy_bundle["scripted_host_policy_constraints"] = {
             "caller_exclude_agents": [contract.role],
-            "excluded_target_roles": ["verifier"],
+            "excluded_target_roles": blocked_roles,
         }
 
     return {
@@ -510,7 +527,7 @@ def render_claude_code(contract: RoleContract) -> dict[str, str]:
     guard_script = _render_pretooluse_guard_script(
         harness="claude-code",
         forbidden_tools=_dedupe(disallowed),
-        block_verifier_dispatch="orchestration.dispatch_verifier" in contract.forbid,
+        blocked_dispatch_roles=_blocked_dispatch_roles(contract.forbid),
         forbidden_forge_ops=_forge_deny_ops(contract.forbid),
     )
 
@@ -564,7 +581,7 @@ def render_agy(contract: RoleContract) -> dict[str, str]:
     guard_script = _render_pretooluse_guard_script(
         harness="agy",
         forbidden_tools=denied,
-        block_verifier_dispatch="orchestration.dispatch_verifier" in contract.forbid,
+        blocked_dispatch_roles=_blocked_dispatch_roles(contract.forbid),
         forbidden_forge_ops=_forge_deny_ops(contract.forbid),
     )
     return {
@@ -591,7 +608,7 @@ def render_codex(contract: RoleContract) -> dict[str, str]:
         "[capabilities]",
         f"forbid = {json.dumps(list(contract.forbid))}",
         f"forbidden_forge_ops = {json.dumps(deny_ops)}",
-        f"block_verifier_dispatch = {'true' if 'orchestration.dispatch_verifier' in contract.forbid else 'false'}",
+        f"blocked_dispatch_roles = {json.dumps(_blocked_dispatch_roles(contract.forbid))}",
         "",
         "[mcp_servers.cos-ops]",
         'command = "cos-ops"',

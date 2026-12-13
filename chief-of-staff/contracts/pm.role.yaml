@@ -22,6 +22,7 @@ capabilities:
     - cos.decisions.read
     - cos.decisions.append
     - cos.registry.read_write
+    - cos.on_duty.read_write
     # Issue tracker (read + issue filing only)
     - tracker.read
     - tracker.issue.create
@@ -39,4 +40,5 @@ capabilities:
     - forge.merge_pr
     - forge.approve_pr
     - forge.push
+    - orchestration.dispatch_worker
     - orchestration.dispatch_verifier
