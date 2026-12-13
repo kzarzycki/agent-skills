@@ -169,8 +169,65 @@ def test_render_omnigent_emits_valid_spec_and_enforces_all_prohibitions(tmp_path
     assert cel_pol["type"] == "function"
     assert cel_pol["handler"] == "omnigent.policies.builtins.cel.cel_policy"
     cel_expr = cel_pol["factory_params"]["expression"]
-    for token in ("Bash", "spawn_agent", "sys_session_create", "worker", "verifier"):
+    for token in (
+        "event.target",
+        "event.data",
+        "Bash",
+        "spawn_agent",
+        "sys_session_create",
+        "worker",
+        "verifier",
+    ):
         assert token in cel_expr
+    assert "event.tool_name" not in cel_expr
+    assert "event.arguments" not in cel_expr
+
+    # When omnigent is installed, parse(), validate(), and evaluate the real CEL policy
+    try:
+        from omnigent.policies.builtins.cel import cel_policy as omni_cel_policy
+        from omnigent.spec import parser as omni_parser
+        from omnigent.spec import validator as omni_validator
+    except ImportError:
+        omni_cel_policy = None
+    if omni_cel_policy is not None:
+        bundle_dir = tmp_path / "omni-bundle"
+        bundle_dir.mkdir()
+        (bundle_dir / "config.yaml").write_text(out["config.yaml"], encoding="utf-8")
+        parsed_spec = omni_parser.parse(bundle_dir)
+        val_res = omni_validator.validate(parsed_spec)
+        assert val_res.valid, val_res.errors
+        cel_fn = omni_cel_policy(**cel_pol["factory_params"])
+        assert cel_fn({"type": "tool_call", "target": "Bash", "data": {}})["result"] == "DENY"
+        assert (
+            cel_fn(
+                {
+                    "type": "tool_call",
+                    "target": "Agent",
+                    "data": {"subagent_type": "verifier"},
+                }
+            )["result"]
+            == "DENY"
+        )
+        assert (
+            cel_fn(
+                {
+                    "type": "tool_call",
+                    "target": "spawn_agent",
+                    "data": {"agent_type": "worker"},
+                }
+            )["result"]
+            == "DENY"
+        )
+        assert (
+            cel_fn(
+                {
+                    "type": "tool_call",
+                    "target": "Agent",
+                    "data": {"subagent_type": "lead"},
+                }
+            )["result"]
+            == "ALLOW"
+        )
 
     # Exercise the rendered Omnigent guard script directly (kills m09 & m15)
     guard = tmp_path / "chief-of-staff-guard.py"
@@ -336,6 +393,32 @@ def test_render_claude_code_standalone_scoping_skills_and_guard_hook(tmp_path: P
                 {
                     "agent_type": cos_agent,
                     "tool_name": "mcp__cos-ops__cos_workflow_status",
+                    "tool_input": {},
+                }
+            )
+        )["permissionDecision"]
+        == "allow"
+    )
+    # cos-ops exemption: even a cos-ops tool whose name contains a forge needle is allowed (kills m04)
+    assert (
+        run_hook(
+            json.dumps(
+                {
+                    "agent_type": cos_agent,
+                    "tool_name": "mcp__cos-ops__cos_merge_pr_status",
+                    "tool_input": {},
+                }
+            )
+        )["permissionDecision"]
+        == "allow"
+    )
+    # Narrow workflow needles: read-only get_workflow_run is allowed (kills m05)
+    assert (
+        run_hook(
+            json.dumps(
+                {
+                    "agent_type": cos_agent,
+                    "tool_name": "mcp__github__get_workflow_run",
                     "tool_input": {},
                 }
             )

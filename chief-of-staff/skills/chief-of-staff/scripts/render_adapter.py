@@ -464,7 +464,7 @@ def render_omnigent(contract: RoleContract) -> dict[str, str]:
         cel_clauses: list[str] = []
         if disallowed:
             tools_lit = json.dumps(disallowed)
-            cel_clauses.append(f"(event.tool_name in {tools_lit})")
+            cel_clauses.append(f"(event.target in {tools_lit})")
         if blocked_roles:
             dispatch_tools = json.dumps(
                 ["Agent", "Task", "invoke_subagent", "spawn_agent", "sys_session_create"]
@@ -476,11 +476,11 @@ def render_omnigent(contract: RoleContract) -> dict[str, str]:
             for r in blocked_roles:
                 role_variants.extend([r, r.capitalize(), r.upper()])
             role_checks = " || ".join(
-                f'string(event.arguments[k]).contains("{v}")' for v in dict.fromkeys(role_variants)
+                f'string(event.data[k]).contains("{v}")' for v in dict.fromkeys(role_variants)
             )
             cel_clauses.append(
-                f"((event.tool_name in {dispatch_tools}) && "
-                f"({role_keys}.exists(k, k in event.arguments && ({role_checks}))))"
+                f"((event.target in {dispatch_tools}) && "
+                f"({role_keys}.exists(k, k in event.data && ({role_checks}))))"
             )
         cel_expr = (
             'event.type == "tool_call" && ('
