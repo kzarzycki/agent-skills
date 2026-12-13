@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.48 - 2026-12-13
+
+- gatekeeper: `red_base` warns on a base push run whose jobs show the pipeline down instead of refusing, leaving hard merge blocking to the PR's own required checks, merge queue, local gate pass, and independent rerun (#4092).
+
 ## 0.37.47 - 2026-12-10
 
 - No changes in this package; bumped in lockstep.
