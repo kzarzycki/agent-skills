@@ -34,12 +34,13 @@ from typing import Any
 from cos_ops import _standalone
 
 # Import sibling chief-of-staff scripts when running inside the plugin tree;
-# fall back cleanly to _standalone when installed as an isolated wheel.
+# fall back to the vendored copies (byte-for-byte synced) + zero-subprocess
+# start_gate_refusals when installed as an isolated wheel.
 _SCRIPTS_DIR = Path(__file__).resolve().parents[3] / "skills" / "chief-of-staff" / "scripts"
-if _SCRIPTS_DIR.is_dir() and str(_SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(_SCRIPTS_DIR))
-
-try:
+_VENDORED_DIR = Path(__file__).resolve().parent / "_vendored"
+if _SCRIPTS_DIR.is_dir():
+    if str(_SCRIPTS_DIR) not in sys.path:
+        sys.path.insert(0, str(_SCRIPTS_DIR))
     import cos_values as _cos_values
     import decisions as _decisions
     import start_gate as _start_gate
@@ -50,13 +51,18 @@ try:
     _APPEND_DECISION = _decisions.append
     _DIGEST_DECISIONS = _decisions.digest
     _MARK_SENT_DECISIONS = _decisions.mark_sent
-except ImportError:
-    _VALUES_KEYS = _standalone.KEYS
-    _LOAD_VALUES = _standalone.load_values
+else:
+    if str(_VENDORED_DIR) not in sys.path:
+        sys.path.insert(0, str(_VENDORED_DIR))
+    import cos_values as _cos_values  # type: ignore[no-redef]
+    import decisions as _decisions  # type: ignore[no-redef]
+
+    _VALUES_KEYS = _cos_values.KEYS
+    _LOAD_VALUES = _cos_values.load
     _START_GATE_REFUSALS = _standalone.start_gate_refusals
-    _APPEND_DECISION = _standalone.append_decision
-    _DIGEST_DECISIONS = _standalone.digest_decisions
-    _MARK_SENT_DECISIONS = _standalone.mark_sent_decisions
+    _APPEND_DECISION = _decisions.append
+    _DIGEST_DECISIONS = _decisions.digest
+    _MARK_SENT_DECISIONS = _decisions.mark_sent
 
 BOARD_SIZE_WARNING_BYTES = 4096
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")

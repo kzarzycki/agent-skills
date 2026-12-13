@@ -535,30 +535,41 @@ def test_stdio_mcp_roundtrip_all_core_tools(cos_home: Path) -> None:
 def test_standalone_fallback_parity_with_in_tree_scripts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """_standalone fallback must match in-tree cos_values/start_gate/decisions behavior."""
+    """Vendored cos_values/decisions are byte-for-byte synced and _standalone start_gate matches."""
     import cos_values as real_values
-    import decisions as real_decisions
     import start_gate as real_gate
     from cos_ops import _standalone
 
-    # 1. Unknown key and managers missing scope must fail closed in BOTH
-    bad_unknown = tmp_path / "bad-unknown"
-    bad_unknown.mkdir()
-    (bad_unknown / "cos.yml").write_text("bogus: 1\n", encoding="utf-8")
-    with pytest.raises(real_values.ValuesError):
-        real_values.load(home=bad_unknown)
-    with pytest.raises(_standalone.ValuesError):
-        _standalone.load_values(home=bad_unknown)
+    scripts_dir = Path(__file__).resolve().parents[1] / "skills" / "chief-of-staff" / "scripts"
+    vendored_dir = COS_OPS_SRC / "cos_ops" / "_vendored"
+    for filename in ("cos_values.py", "decisions.py"):
+        assert (vendored_dir / filename).read_text(encoding="utf-8") == (
+            scripts_dir / filename
+        ).read_text(encoding="utf-8"), f"{filename} drifted between scripts/ and cos_ops/_vendored/"
 
-    bad_mgr = tmp_path / "bad-mgr"
-    bad_mgr.mkdir()
-    (bad_mgr / "cos.yml").write_text("managers:\n  - registry: m.registry\n", encoding="utf-8")
-    with pytest.raises(real_values.ValuesError):
-        real_values.load(home=bad_mgr)
-    with pytest.raises(_standalone.ValuesError):
-        _standalone.load_values(home=bad_mgr)
+    # Full cos_values schema works (including hygiene.repos, parked) and wrong types fail closed
+    rich = tmp_path / "rich"
+    rich.mkdir()
+    (rich / "cos.yml").write_text(
+        "board: chief-of-staff.md\n"
+        "registry: leads.registry\n"
+        "hygiene:\n"
+        "  repos:\n"
+        "    - example/repo\n"
+        "parked:\n"
+        "  - item: deferred\n",
+        encoding="utf-8",
+    )
+    loaded = real_values.load(home=rich)
+    assert loaded.get("hygiene.repos") == ["example/repo"]
 
-    # 2. Valid config: start_gate refusals and digest formatting match exactly
+    bad_type = tmp_path / "bad-type"
+    bad_type.mkdir()
+    (bad_type / "cos.yml").write_text("board: 5\n", encoding="utf-8")
+    with pytest.raises(real_values.ValuesError):
+        real_values.load(home=bad_type)
+
+    # Valid config: _standalone.start_gate_refusals matches real start_gate.refusals
     good = tmp_path / "good"
     good.mkdir()
     (good / "cos.yml").write_text(
@@ -570,11 +581,7 @@ def test_standalone_fallback_parity_with_in_tree_scripts(
         "    board: mgr.md\n",
         encoding="utf-8",
     )
-    (good / "chief-of-staff.md").write_text(
-        "## Needs the owner\n- pick a color\n\n## Other\nx\n", encoding="utf-8"
-    )
     rv = real_values.load(home=good)
-    sv = _standalone.load_values(home=good)
     hosts = [
         {"name": "box", "host_id": "1", "capabilities": ["orchestration"], "placement": "manual"}
     ]
@@ -582,27 +589,18 @@ def test_standalone_fallback_parity_with_in_tree_scripts(
         real_gate.refusals(rv, repo="example/repo", host="box", role="lead", hosts=hosts)
     ) == bool(
         _standalone.start_gate_refusals(
-            sv, repo="example/repo", host="box", role="lead", hosts=hosts
+            rv, repo="example/repo", host="box", role="lead", hosts=hosts
         )
     )
     assert bool(
         real_gate.refusals(rv, repo="example/repo", host="other", role="lead", hosts=hosts)
     ) == bool(
         _standalone.start_gate_refusals(
-            sv, repo="example/repo", host="other", role="lead", hosts=hosts
+            rv, repo="example/repo", host="other", role="lead", hosts=hosts
         )
     )
 
-    log_path = good / "decisions.md"
-    _standalone.append_decision(log_path, "shipped v1", "ready", "revert sha")
-    assert _standalone.digest_decisions(sv) == real_decisions.digest(rv)
-    _standalone.mark_sent_decisions(log_path, "mail")
-    assert _standalone.digest_decisions(sv) == real_decisions.digest(rv)
-    assert _standalone.digest_decisions(sv, include_sent=True) == real_decisions.digest(
-        rv, include_sent=True
-    )
-
-    # 3. _load_hosts forwards Bearer token when OMNIGENT_TOKEN is set
+    # _load_hosts forwards Bearer token when OMNIGENT_TOKEN is set
     seen_headers: list[dict[str, str]] = []
 
     def fake_http(method: str, url: str, *, headers: dict[str, str], body=None):
