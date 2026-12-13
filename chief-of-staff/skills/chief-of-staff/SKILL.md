@@ -546,3 +546,11 @@ its own) is the project's instructions'; without them, the bank of the repo you 
   children; Claude can switch them off for a single session
   (`--settings '{"env":{"HINDSIGHT_DISABLE_HOOKS":"1"}}'`), and Codex through Omnigent cannot
   yet.
+
+## Capability contracts and adapters
+
+Portable role capability contracts live in `contracts/cos.role.yaml` and `contracts/pm.role.yaml`,
+declaring allowed control-plane capabilities and hard prohibitions (`os.shell`, `fs.write_code`,
+`forge.merge_pr`, `forge.approve_pr`, `forge.push`, `orchestration.dispatch_worker`,
+`orchestration.dispatch_verifier`). Compile them into target-native enforcement configs with
+`scripts/render_adapter.py --contract <role.yaml> --target <omnigent|claude-code|agy|codex> [--out <dir>]`.
