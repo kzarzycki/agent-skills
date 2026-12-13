@@ -543,9 +543,25 @@ def test_standalone_fallback_parity_with_in_tree_scripts(
     scripts_dir = Path(__file__).resolve().parents[1] / "skills" / "chief-of-staff" / "scripts"
     vendored_dir = COS_OPS_SRC / "cos_ops" / "_vendored"
     for filename in ("cos_values.py", "decisions.py"):
-        assert (vendored_dir / filename).read_text(encoding="utf-8") == (
-            scripts_dir / filename
-        ).read_text(encoding="utf-8"), f"{filename} drifted between scripts/ and cos_ops/_vendored/"
+        vendored_src = (
+            (vendored_dir / filename)
+            .read_text(encoding="utf-8")
+            .replace(
+                "from datetime import UTC, datetime", "from datetime import datetime, timezone"
+            )
+            .replace("datetime.now(UTC)", "datetime.now(timezone.utc)")
+        )
+        canonical_src = (
+            (scripts_dir / filename)
+            .read_text(encoding="utf-8")
+            .replace(
+                "from datetime import UTC, datetime", "from datetime import datetime, timezone"
+            )
+            .replace("datetime.now(UTC)", "datetime.now(timezone.utc)")
+        )
+        assert vendored_src == canonical_src, (
+            f"{filename} drifted between scripts/ and cos_ops/_vendored/"
+        )
 
     # Full cos_values schema works (including hygiene.repos, parked) and wrong types fail closed
     rich = tmp_path / "rich"
