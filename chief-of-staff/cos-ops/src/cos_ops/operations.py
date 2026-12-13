@@ -326,7 +326,11 @@ class CosOpsContext:
         if not server:
             return None
         url = f"{str(server).rstrip('/')}/v1/hosts"
-        raw = self.http_json("GET", url, headers={"Accept": "application/json"})
+        headers = {"Accept": "application/json"}
+        token = os.environ.get("OMNIGENT_TOKEN") or os.environ.get("OMNIGENT_API_TOKEN") or ""
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        raw = self.http_json("GET", url, headers=headers)
         rows = raw.get("hosts", raw) if isinstance(raw, dict) else raw
         if not isinstance(rows, list):
             raise CosOpsError(f"Unexpected host registry payload from {url}.")

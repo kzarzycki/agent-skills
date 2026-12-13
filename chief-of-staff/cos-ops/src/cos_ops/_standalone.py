@@ -3,12 +3,13 @@
 When running inside the chief-of-staff plugin tree, cos_ops imports the canonical
 ``cos_values``, ``start_gate``, and ``decisions`` scripts directly. When installed as
 an isolated wheel (e.g. ``uv run --isolated --with ./chief-of-staff/cos-ops``), these
-minimal compatible fallbacks keep every tool working with zero external dependencies
-beyond PyYAML.
+compatible fallbacks enforce the same fail-closed validation and digest formatting
+with zero external dependencies beyond PyYAML.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,15 +20,69 @@ import yaml
 KEYS: dict[str, Any] = {
     "server": None,
     "cos_session": None,
-    "board": "chief-of-staff.md",
     "registry": "leads.registry",
-    "decisions.file": "decisions.md",
+    "board": "tmp/loop/chief-of-staff.md",
+    "reports_dir": "tmp/loop",
     "managers": [],
+    "delegation.on": False,
+    "decisions.file": "decisions.md",
 }
+
+_PATH_BASES: dict[str, str] = {
+    "board": "home",
+    "reports_dir": "home",
+    "registry": "board",
+    "decisions.file": "board",
+}
+
+_SENT_RE = re.compile(r"^## sent (\S+) via (.+)$")
+_NO_UNDO = "NO UNDO LINE (add one to the log before sending)"
 
 
 class ValuesError(ValueError):
     """Fallback ValuesError matching cos_values.ValuesError."""
+
+
+def _flatten_keys(mapping: dict[str, Any], prefix: str = "") -> list[str]:
+    found: list[str] = []
+    for k, v in mapping.items():
+        dotted = f"{prefix}.{k}" if prefix else str(k)
+        if isinstance(v, dict) and dotted not in ("managers",):
+            found.extend(_flatten_keys(v, dotted))
+        else:
+            found.append(dotted)
+    return found
+
+
+def _validate_data(data: dict[str, Any], target: Path) -> None:
+    errors: list[str] = []
+    for dotted in _flatten_keys(data):
+        if dotted not in KEYS:
+            errors.append(f"{dotted}: unknown key")
+    if "managers" in data:
+        managers = data["managers"]
+        if not isinstance(managers, list):
+            errors.append("managers: must be a list")
+        else:
+            for idx, entry in enumerate(managers):
+                if not isinstance(entry, dict):
+                    errors.append(f"managers[{idx}]: must be a mapping")
+                    continue
+                scope = entry.get("scope")
+                if (
+                    not isinstance(scope, list)
+                    or not scope
+                    or not all(isinstance(s, str) for s in scope)
+                ):
+                    errors.append(f"managers[{idx}].scope: missing or invalid repo list")
+                reg = entry.get("registry")
+                if not isinstance(reg, str) or not reg.strip():
+                    errors.append(f"managers[{idx}].registry: missing")
+                board = entry.get("board")
+                if not isinstance(board, str) or not board.strip():
+                    errors.append(f"managers[{idx}].board: missing")
+    if errors:
+        raise ValuesError(f"{target}: " + "; ".join(errors))
 
 
 class Values:
@@ -61,7 +116,13 @@ class Values:
         if val is None:
             return None
         p = Path(str(val))
-        return p if p.is_absolute() else self._home / p
+        if p.is_absolute():
+            return p
+        if _PATH_BASES.get(key) == "board":
+            board_path = self.path("board")
+            base = board_path.parent if board_path is not None else self._home
+            return base / p
+        return self._home / p
 
 
 def load_values(path: Path | None = None, *, home: Path | None = None) -> Values:
@@ -76,6 +137,7 @@ def load_values(path: Path | None = None, *, home: Path | None = None) -> Values
         if loaded is not None:
             if not isinstance(loaded, dict):
                 raise ValuesError(f"{target}: expected a YAML mapping")
+            _validate_data(loaded, target)
             data = loaded
     return Values(data, base)
 
@@ -93,8 +155,10 @@ def start_gate_refusals(
     out: list[str] = []
     role_stem = Path(str(role).strip()).stem.lower() if role and str(role).strip() else ""
     manager = role_stem in ("cos", "pm", "manager")
+    bare_host = host.removeprefix("host_")
     row = next(
-        (r for r in (hosts or []) if r.get("name") == host or r.get("host_id") == host), None
+        (r for r in (hosts or []) if r.get("name") == host or r.get("host_id") == bare_host),
+        None,
     )
     if row is not None:
         if row.get("placement") == "manual" and not owner_requested:
@@ -124,8 +188,8 @@ def start_gate_refusals(
 class Entry:
     time: str
     what: str
-    why: str
-    undo: str
+    why: str = ""
+    undo: str = ""
     by: str = ""
     ref: str = ""
 
@@ -145,26 +209,87 @@ def append_decision(
     if entry.ref:
         lines.append(f"- Ref: {entry.ref}")
     path.parent.mkdir(parents=True, exist_ok=True)
-    header = "" if path.exists() and path.stat().st_size else "# Decision log\n"
+    header = (
+        ""
+        if path.exists() and path.stat().st_size
+        else "# Decision log\n\nEach decision taken for the owner, with how to undo it.\n"
+    )
     with path.open("a", encoding="utf-8") as handle:
         handle.write(header + "\n".join(lines) + "\n")
     return entry
 
 
+def _read_decisions(path: Path | None) -> tuple[list[Entry], list[Entry], str | None]:
+    every: list[Entry] = []
+    since: list[Entry] = []
+    last_sent: str | None = None
+    cur: Entry | None = None
+    if path is None or not path.exists():
+        return every, since, last_sent
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if m := _SENT_RE.match(line):
+            since, cur, last_sent = [], None, m.group(1)
+        elif line.startswith("## "):
+            time_str, _, what = line[3:].partition(" ")
+            cur = Entry(time_str, what.strip())
+            every.append(cur)
+            since.append(cur)
+        elif cur and (m := re.match(r"^- (Why|Undo|By|Ref): (.*)$", line)):
+            setattr(cur, m.group(1).lower(), m.group(2).strip())
+    return every, since, last_sent
+
+
+def _needs_the_owner(board: Path | None) -> list[str]:
+    if board is None or not board.is_file():
+        return []
+    m = re.search(
+        r"^## Needs the owner\n(.*?)(?=^## |\Z)",
+        board.read_text(encoding="utf-8"),
+        re.MULTILINE | re.DOTALL,
+    )
+    return [ln[2:].strip() for ln in (m.group(1) if m else "").splitlines() if ln.startswith("- ")]
+
+
 def digest_decisions(values: Any, *, include_sent: bool = False) -> str:
-    log_path = values.path("decisions.file")
-    if log_path is None or not log_path.exists():
-        return "# Morning digest (DRAFT, not sent)\n\n- No decision was taken for you.\n"
-    text = log_path.read_text(encoding="utf-8")
-    if not include_sent and "\n## sent " in text:
-        text = text.rsplit("\n## sent ", 1)[-1]
-    return f"# Morning digest (DRAFT, not sent)\n\n{text.strip()}\n"
+    every, entries, last_sent = _read_decisions(values.path("decisions.file"))
+    if include_sent:
+        entries = every
+    waiting = _needs_the_owner(values.path("board"))
+    session = values.get("cos_session")
+    out = ["# Morning digest (DRAFT, not sent)", ""]
+    out.append(
+        f"Reply in session {session}." if session else "Reply to the chief of staff's own session."
+    )
+    out += ["", "## Decide first", ""]
+    out += [f"- {w}" for w in waiting] or ["- Nothing waits for you."]
+    out += ["", "## Decisions taken", ""]
+    if last_sent and not include_sent:
+        out += [f"Since the digest sent {last_sent}.", ""]
+    for entry in entries:
+        out.append(f"- {entry.what} ({entry.time}" + (f", by {entry.by}" if entry.by else "") + ")")
+        out.append(f"  - Why: {entry.why or '(none)'}")
+        out.append(f"  - Undo: {entry.undo or _NO_UNDO}")
+        if entry.ref:
+            out.append(f"  - Ref: {entry.ref}")
+    if not entries:
+        out.append("- No decision was taken for you.")
+    out += [
+        "",
+        (
+            "Not sent. Send it by hand, then run `decisions.py sent --via <where>`; "
+            "a scheduled send is never used."
+        ),
+    ]
+    return "\n".join(out) + "\n"
 
 
 def mark_sent_decisions(path: Path, via: str) -> str:
+    cleaned = " ".join((via or "").split())
+    if not cleaned:
+        raise ValueError("--via is required")
     if not path.exists():
-        raise ValueError(f"{path}: no decision log to mark as sent")
+        raise ValueError(f"{path}: no decision log, so there is no digest to mark as sent")
     stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%MZ")
     with path.open("a", encoding="utf-8") as handle:
-        handle.write(f"\n## sent {stamp} via {via.strip()}\n")
+        handle.write(f"\n## sent {stamp} via {cleaned}\n")
     return stamp

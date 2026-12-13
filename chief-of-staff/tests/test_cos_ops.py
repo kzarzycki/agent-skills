@@ -135,7 +135,7 @@ def test_core_board_decision_registry_on_duty_and_values_flow(cos_home: Path) ->
     assert ctx.cos_on_duty_get()["session_id"] == "cos-sess-b"
 
 
-def test_concurrent_on_duty_etag_lock_prevents_lost_update(cos_home: Path) -> None:
+def test_concurrent_etag_locks_prevent_lost_updates_on_duty_and_board(cos_home: Path) -> None:
     ctx = CosOpsContext(home=cos_home)
     initial_etag = ctx.cos_on_duty_get()["etag"]
     barrier = threading.Barrier(4)
@@ -152,6 +152,30 @@ def test_concurrent_on_duty_etag_lock_prevents_lost_update(cos_home: Path) -> No
         results = list(pool.map(claim, range(4)))
     assert results.count(True) == 1
     assert results.count(False) == 3
+
+    # Board update lock must also serialize concurrent same-etag writes
+    for trial in range(10):
+        board_etag = ctx.cos_board_read()["etag"]
+        board_barrier = threading.Barrier(4)
+
+        def write_board(
+            idx: int,
+            *,
+            _etag: str = board_etag,
+            _trial: int = trial,
+            _barrier: threading.Barrier = board_barrier,
+        ) -> bool:
+            _barrier.wait()
+            try:
+                ctx.cos_board_update(content=f"## Active\n- t{_trial}-{idx}\n", expected_etag=_etag)
+                return True
+            except ConflictError:
+                return False
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            board_results = list(pool.map(write_board, range(4)))
+        assert board_results.count(True) == 1
+        assert board_results.count(False) == 3
 
 
 def test_start_gate_hard_denies_verifier_and_worker_including_padded_and_http_hosts(
@@ -208,12 +232,33 @@ def test_path_traversal_symlink_and_non_registry_targets_rejected(tmp_path: Path
     with pytest.raises(SecurityError, match="escapes configured cos_home jail"):
         ctx_link.cos_board_read()
 
-    # Registry cannot target cos.yml, board, decisions, '.', or traversal
-    for bad_reg in ("../outside.md", "cos.yml", "chief-of-staff.md", "decisions.md", "."):
+    # Registry allowlist and symlink/dir rejection tested against a VALID cos.yml
+    valid_home = tmp_path / "valid-home"
+    valid_home.mkdir()
+    (valid_home / "cos.yml").write_text(
+        "board: chief-of-staff.md\nregistry: leads.registry\n", encoding="utf-8"
+    )
+    (valid_home / "chief-of-staff.md").write_text("## Active\n", encoding="utf-8")
+    (valid_home / "evil.registry").symlink_to(valid_home / "cos.yml")
+    (valid_home / "dir.registry").mkdir()
+    valid_ctx = CosOpsContext(home=valid_home)
+    for bad_reg in (
+        "../outside.md",
+        "cos.yml",
+        "chief-of-staff.md",
+        "decisions.md",
+        "on-duty.json",
+        ".",
+        "evil.registry",
+        "dir.registry",
+    ):
         with pytest.raises(SecurityError):
-            ctx.cos_registry_list(registry=bad_reg)
+            valid_ctx.cos_registry_list(registry=bad_reg)
         with pytest.raises(SecurityError):
-            ctx.cos_registry_update(action="unfollow", session_id="x", registry=bad_reg)
+            valid_ctx.cos_registry_update(action="unfollow", session_id="x", registry=bad_reg)
+    assert (valid_home / "cos.yml").read_text(encoding="utf-8") == (
+        "board: chief-of-staff.md\nregistry: leads.registry\n"
+    )
 
 
 def test_atomic_write_preserves_original_on_replace_failure(
@@ -248,6 +293,12 @@ def test_tracker_tools_allowlist_validation_and_no_post_redirect(cos_home: Path)
         disabled_ctx.cos_tracker_read(repo="example/repo", kind="issue", number=1)
     with pytest.raises(SecurityError, match="disabled"):
         disabled_ctx.cos_tracker_issue(action="create", repo="example/repo", title="x")
+    with pytest.raises(CosOpsError, match="Unknown or disabled tool"):
+        dispatch_tool(
+            disabled_ctx,
+            "cos_tracker_issue",
+            {"action": "create", "repo": "example/repo", "title": "x"},
+        )
 
     # Enabled in standalone mode
     ctx = CosOpsContext(home=cos_home, enable_tracker=True, http_json=fake_http)
@@ -479,3 +530,87 @@ def test_stdio_mcp_roundtrip_all_core_tools(cos_home: Path) -> None:
     ctx = CosOpsContext(home=cos_home)
     with pytest.raises(CosOpsError, match="Unknown or disabled tool"):
         dispatch_tool(ctx, "cos_tracker_issue", {"action": "create", "repo": "a/b", "title": "x"})
+
+
+def test_standalone_fallback_parity_with_in_tree_scripts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_standalone fallback must match in-tree cos_values/start_gate/decisions behavior."""
+    import cos_values as real_values
+    import decisions as real_decisions
+    import start_gate as real_gate
+    from cos_ops import _standalone
+
+    # 1. Unknown key and managers missing scope must fail closed in BOTH
+    bad_unknown = tmp_path / "bad-unknown"
+    bad_unknown.mkdir()
+    (bad_unknown / "cos.yml").write_text("bogus: 1\n", encoding="utf-8")
+    with pytest.raises(real_values.ValuesError):
+        real_values.load(home=bad_unknown)
+    with pytest.raises(_standalone.ValuesError):
+        _standalone.load_values(home=bad_unknown)
+
+    bad_mgr = tmp_path / "bad-mgr"
+    bad_mgr.mkdir()
+    (bad_mgr / "cos.yml").write_text("managers:\n  - registry: m.registry\n", encoding="utf-8")
+    with pytest.raises(real_values.ValuesError):
+        real_values.load(home=bad_mgr)
+    with pytest.raises(_standalone.ValuesError):
+        _standalone.load_values(home=bad_mgr)
+
+    # 2. Valid config: start_gate refusals and digest formatting match exactly
+    good = tmp_path / "good"
+    good.mkdir()
+    (good / "cos.yml").write_text(
+        "board: chief-of-staff.md\n"
+        "registry: leads.registry\n"
+        "managers:\n"
+        "  - scope: [example/repo]\n"
+        "    registry: mgr.registry\n"
+        "    board: mgr.md\n",
+        encoding="utf-8",
+    )
+    (good / "chief-of-staff.md").write_text(
+        "## Needs the owner\n- pick a color\n\n## Other\nx\n", encoding="utf-8"
+    )
+    rv = real_values.load(home=good)
+    sv = _standalone.load_values(home=good)
+    hosts = [
+        {"name": "box", "host_id": "1", "capabilities": ["orchestration"], "placement": "manual"}
+    ]
+    assert bool(
+        real_gate.refusals(rv, repo="example/repo", host="box", role="lead", hosts=hosts)
+    ) == bool(
+        _standalone.start_gate_refusals(
+            sv, repo="example/repo", host="box", role="lead", hosts=hosts
+        )
+    )
+    assert bool(
+        real_gate.refusals(rv, repo="example/repo", host="other", role="lead", hosts=hosts)
+    ) == bool(
+        _standalone.start_gate_refusals(
+            sv, repo="example/repo", host="other", role="lead", hosts=hosts
+        )
+    )
+
+    log_path = good / "decisions.md"
+    _standalone.append_decision(log_path, "shipped v1", "ready", "revert sha")
+    assert _standalone.digest_decisions(sv) == real_decisions.digest(rv)
+    _standalone.mark_sent_decisions(log_path, "mail")
+    assert _standalone.digest_decisions(sv) == real_decisions.digest(rv)
+    assert _standalone.digest_decisions(sv, include_sent=True) == real_decisions.digest(
+        rv, include_sent=True
+    )
+
+    # 3. _load_hosts forwards Bearer token when OMNIGENT_TOKEN is set
+    seen_headers: list[dict[str, str]] = []
+
+    def fake_http(method: str, url: str, *, headers: dict[str, str], body=None):
+        seen_headers.append(headers)
+        return {"hosts": []}
+
+    (good / "cos.yml").write_text("server: https://orchestrator.example:6767\n", encoding="utf-8")
+    monkeypatch.setenv("OMNIGENT_TOKEN", "test-token-value")
+    ctx = CosOpsContext(home=good, http_json=fake_http)
+    ctx.cos_start_gate_check(repo="example/repo", host="box", role="lead")
+    assert seen_headers[0].get("Authorization") == "Bearer test-token-value"
