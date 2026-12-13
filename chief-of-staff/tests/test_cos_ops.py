@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import ast
+import concurrent.futures
+import hashlib
 import json
 import os
+import stat
 import subprocess
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -14,8 +19,16 @@ PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 COS_OPS_SRC = PLUGIN_ROOT / "cos-ops" / "src"
 
 sys.path.insert(0, str(COS_OPS_SRC))
-from cos_ops.mcp_server import dispatch_tool, list_tools
-from cos_ops.operations import ConflictError, CosOpsContext, SecurityError
+from cos_ops.cli import main as cli_main
+from cos_ops.mcp_server import dispatch_tool, handle_request, list_tools
+from cos_ops.operations import (
+    ConflictError,
+    CosOpsContext,
+    CosOpsError,
+    SecurityError,
+    _atomic_write_text,
+    _default_http_json,
+)
 
 
 @pytest.fixture
@@ -29,14 +42,15 @@ def cos_home(tmp_path: Path) -> Path:
     return home
 
 
-def test_core_board_decision_registry_and_values_flow(cos_home: Path) -> None:
+def test_core_board_decision_registry_on_duty_and_values_flow(cos_home: Path) -> None:
     ctx = CosOpsContext(home=cos_home)
 
     vals = ctx.cos_values_get(key="board")
     assert vals["key"] == "board"
     assert vals["is_set"] is True
 
-    # Board read -> optimistic etag update -> stale etag rejected
+    # Board read -> optimistic etag update -> stale etag rejected + mode preserved
+    board_path = cos_home / "chief-of-staff.md"
     first = ctx.cos_board_read()
     assert first["exists"] is False
     updated = ctx.cos_board_update(
@@ -45,6 +59,7 @@ def test_core_board_decision_registry_and_values_flow(cos_home: Path) -> None:
     )
     assert updated["updated"] is True
     assert updated["size_warning"] is None
+    assert stat.S_IMODE(board_path.stat().st_mode) == 0o644
 
     with pytest.raises(ConflictError, match="etag mismatch"):
         ctx.cos_board_update(content="stale write", expected_etag=first["etag"])
@@ -74,18 +89,36 @@ def test_core_board_decision_registry_and_values_flow(cos_home: Path) -> None:
     assert "Split CoS limits into two PRs" in dig["digest"]
     assert dig["marked_sent"] is True
 
-    # Registry follow / list / unfollow
+    # Real supervisor registry format (<session>=<report>\t<brief>\tfollow) + lock
     ctx.cos_registry_update(
-        action="follow", session_id="sess-1", repo="example/repo", title="Lead 1"
+        action="follow",
+        session_id="sess-1",
+        report="tmp/loop/lead-1.report.md",
+        brief="tmp/loop/lead-1.brief.md",
     )
+    raw_reg = (cos_home / "leads.registry").read_text(encoding="utf-8")
+    assert raw_reg == "sess-1=tmp/loop/lead-1.report.md\ttmp/loop/lead-1.brief.md\tfollow\n"
+    assert (cos_home / "leads.registry.lock").exists()
+
     listed = ctx.cos_registry_list()
     assert listed["entries"] == [
-        {"session_id": "sess-1", "repo": "example/repo", "title": "Lead 1"}
+        {
+            "session_id": "sess-1",
+            "report": "tmp/loop/lead-1.report.md",
+            "brief": "tmp/loop/lead-1.brief.md",
+            "follow": True,
+        }
     ]
-    ctx.cos_registry_update(action="unfollow", session_id="sess-1")
+    unfollowed = ctx.cos_registry_update(action="unfollow", session_id="sess-1")
+    assert unfollowed["previously_present"] is True
     assert ctx.cos_registry_list()["entries"] == []
 
-    # Replaceable on-duty async event sink pointer (multi-CoS safe via etag)
+    # Invalid session_id with control chars or '=' rejected
+    for bad_id in ("bad\nid", "bad\tid", "bad=id", "   "):
+        with pytest.raises(CosOpsError, match="Invalid session_id"):
+            ctx.cos_registry_update(action="follow", session_id=bad_id, report="r.md")
+
+    # Replaceable on-duty async event sink pointer (multi-CoS safe via locked etag)
     duty0 = ctx.cos_on_duty_get()
     assert duty0["exists"] is False
     assert duty0["session_id"] is None
@@ -102,19 +135,60 @@ def test_core_board_decision_registry_and_values_flow(cos_home: Path) -> None:
     assert ctx.cos_on_duty_get()["session_id"] == "cos-sess-b"
 
 
-def test_start_gate_hard_denies_verifier_and_worker_on_any_host(cos_home: Path) -> None:
+def test_concurrent_on_duty_etag_lock_prevents_lost_update(cos_home: Path) -> None:
     ctx = CosOpsContext(home=cos_home)
-    for forbidden_role in ("verifier", "worker"):
+    initial_etag = ctx.cos_on_duty_get()["etag"]
+    barrier = threading.Barrier(4)
+
+    def claim(idx: int) -> bool:
+        barrier.wait()
+        try:
+            ctx.cos_on_duty_set(session_id=f"cos-{idx}", expected_etag=initial_etag)
+            return True
+        except ConflictError:
+            return False
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(claim, range(4)))
+    assert results.count(True) == 1
+    assert results.count(False) == 3
+
+
+def test_start_gate_hard_denies_verifier_and_worker_including_padded_and_http_hosts(
+    cos_home: Path,
+) -> None:
+    http_calls: list[tuple[str, str]] = []
+
+    def fake_http(method: str, url: str, *, headers: dict[str, str], body=None):
+        http_calls.append((method, url))
+        return {
+            "hosts": [
+                {"name": "manual-box", "placement": "manual", "capabilities": ["os:linux"]},
+                {"name": "worker-1", "placement": "auto", "capabilities": ["os:linux"]},
+            ]
+        }
+
+    (cos_home / "cos.yml").write_text(
+        "server: https://orchestrator.example:6767\n", encoding="utf-8"
+    )
+    ctx = CosOpsContext(home=cos_home, http_json=fake_http)
+
+    for forbidden_role in ("verifier", "worker", " verifier ", "\tworker\n"):
         denied = ctx.cos_start_gate_check(repo="example/repo", host="worker-1", role=forbidden_role)
         assert denied["allowed"] is False
-        assert any(forbidden_role in reason.lower() for reason in denied["reasons"])
+        assert any(forbidden_role.strip() in reason.lower() for reason in denied["reasons"])
+
+    # Manual host denied without owner_requested, fetched via HTTP (zero subprocess)
+    manual = ctx.cos_start_gate_check(repo="example/repo", host="manual-box", role="lead")
+    assert manual["allowed"] is False
+    assert http_calls and http_calls[0] == ("GET", "https://orchestrator.example:6767/v1/hosts")
 
     allowed = ctx.cos_start_gate_check(repo="example/repo", host="worker-1", role="lead")
     assert allowed["allowed"] is True
     assert allowed["reasons"] == []
 
 
-def test_path_traversal_and_symlink_escape_rejected(tmp_path: Path) -> None:
+def test_path_traversal_symlink_and_non_registry_targets_rejected(tmp_path: Path) -> None:
     outside = tmp_path / "outside.md"
     outside.write_text("secret", encoding="utf-8")
 
@@ -134,12 +208,31 @@ def test_path_traversal_and_symlink_escape_rejected(tmp_path: Path) -> None:
     with pytest.raises(SecurityError, match="escapes configured cos_home jail"):
         ctx_link.cos_board_read()
 
-    # Registry name traversal
-    with pytest.raises(SecurityError, match="Invalid registry name"):
-        ctx.cos_registry_list(registry="../outside.md")
+    # Registry cannot target cos.yml, board, decisions, '.', or traversal
+    for bad_reg in ("../outside.md", "cos.yml", "chief-of-staff.md", "decisions.md", "."):
+        with pytest.raises(SecurityError):
+            ctx.cos_registry_list(registry=bad_reg)
+        with pytest.raises(SecurityError):
+            ctx.cos_registry_update(action="unfollow", session_id="x", registry=bad_reg)
 
 
-def test_tracker_tools_allowlist_and_mock_http(cos_home: Path) -> None:
+def test_atomic_write_preserves_original_on_replace_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "board.md"
+    target.write_text("original", encoding="utf-8")
+
+    def boom(_src: str, _dst: Path) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", boom)
+    with pytest.raises(OSError, match="disk full"):
+        _atomic_write_text(target, "corrupted")
+    assert target.read_text(encoding="utf-8") == "original"
+    assert list(tmp_path.iterdir()) == [target]
+
+
+def test_tracker_tools_allowlist_validation_and_no_post_redirect(cos_home: Path) -> None:
     calls: list[tuple[str, str, dict[str, Any] | None]] = []
 
     def fake_http(
@@ -148,11 +241,13 @@ def test_tracker_tools_allowlist_and_mock_http(cos_home: Path) -> None:
         calls.append((method, url, body))
         return {"ok": True, "url": url}
 
-    # Disabled by default
+    # Disabled by default for BOTH read and issue tools
     disabled_ctx = CosOpsContext(home=cos_home, enable_tracker=False, http_json=fake_http)
     assert len(list_tools(disabled_ctx)) == 10
     with pytest.raises(SecurityError, match="disabled"):
         disabled_ctx.cos_tracker_read(repo="example/repo", kind="issue", number=1)
+    with pytest.raises(SecurityError, match="disabled"):
+        disabled_ctx.cos_tracker_issue(action="create", repo="example/repo", title="x")
 
     # Enabled in standalone mode
     ctx = CosOpsContext(home=cos_home, enable_tracker=True, http_json=fake_http)
@@ -172,13 +267,85 @@ def test_tracker_tools_allowlist_and_mock_http(cos_home: Path) -> None:
     assert calls[2][1] == "https://api.github.com/repos/example/repo/issues/42/comments"
     assert calls[3][1] == "https://api.github.com/repos/example/repo/issues/42/labels"
 
-    # Forbidden actions & repo injection rejected
+    # String labels rejected instead of iterating characters
+    with pytest.raises(CosOpsError, match="list of non-empty strings"):
+        ctx.cos_tracker_issue(action="create", repo="example/repo", title="x", labels="bug")  # type: ignore[arg-type]
+
+    # Forbidden actions & repo traversal/injection rejected
     for forbidden in ("merge", "merge_pr", "approve", "push", "delete"):
         with pytest.raises(SecurityError, match="forbidden"):
             ctx.cos_tracker_issue(action=forbidden, repo="example/repo", number=42)
 
-    with pytest.raises(SecurityError, match="Invalid repository"):
-        ctx.cos_tracker_read(repo="example/repo/pulls/1/merge", kind="issue")
+    for bad_repo in ("example/repo/pulls/1/merge", "example/..repo", "../repo"):
+        with pytest.raises(SecurityError, match="Invalid repository"):
+            ctx.cos_tracker_read(repo=bad_repo, kind="issue")
+
+    # POST redirect refused rather than downgraded to GET
+    class RedirectHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.send_response(301)
+            self.send_header("Location", "/redirected")
+            self.end_headers()
+
+        def log_message(self, _fmt: str, *_args: object) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), RedirectHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with pytest.raises(CosOpsError, match="Refusing HTTP 301 redirect on POST"):
+            _default_http_json(
+                "POST",
+                f"http://127.0.0.1:{server.server_port}/repos/example/repo/issues",
+                headers={"Content-Type": "application/json"},
+                body={"title": "x"},
+            )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_mcp_server_survives_unexpected_tool_errors_and_cli_subparser_flags(
+    cos_home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def failing_http(_method: str, _url: str, *, headers: dict[str, str], body=None):
+        raise RuntimeError("network unreachable")
+
+    (cos_home / "cos.yml").write_text(
+        "server: https://orchestrator.example:6767\n", encoding="utf-8"
+    )
+    ctx = CosOpsContext(home=cos_home, http_json=failing_http)
+
+    resp1 = handle_request(
+        ctx,
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "cos_start_gate_check", "arguments": {"repo": "a/b", "host": "h1"}},
+        },
+    )
+    assert resp1 is not None and resp1["result"]["isError"] is True
+    assert "network unreachable" in resp1["result"]["content"][0]["text"]
+
+    # Server still handles subsequent requests cleanly
+    resp2 = handle_request(
+        ctx,
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "cos_board_read", "arguments": {}},
+        },
+    )
+    assert resp2 is not None and resp2["result"]["isError"] is False
+
+    # Subparser flags accepted AFTER subcommand (cos-ops tools --home ... --enable-tracker)
+    rc = cli_main(["tools", "--home", str(cos_home), "--enable-tracker"])
+    assert rc == 0
+    tools_out = json.loads(capsys.readouterr().out)
+    assert len(tools_out) == 12
 
 
 def test_source_contains_zero_shell_or_merge_endpoints() -> None:
@@ -198,8 +365,10 @@ def test_source_contains_zero_shell_or_merge_endpoints() -> None:
         assert "/merge" not in src, f"unexpected merge endpoint in {py_file}"
 
 
-def test_stdio_mcp_roundtrip(cos_home: Path) -> None:
+@pytest.mark.slow  # spawns the stdio MCP server subprocess to prove end-to-end JSON-RPC framing
+def test_stdio_mcp_roundtrip_all_core_tools(cos_home: Path) -> None:
     env = {**os.environ, "PYTHONPATH": str(COS_OPS_SRC)}
+    empty_etag = hashlib.sha256(b"").hexdigest()
     requests = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
@@ -208,6 +377,12 @@ def test_stdio_mcp_roundtrip(cos_home: Path) -> None:
             "jsonrpc": "2.0",
             "id": 3,
             "method": "tools/call",
+            "params": {"name": "cos_values_get", "arguments": {"key": "board"}},
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
             "params": {
                 "name": "cos_start_gate_check",
                 "arguments": {"repo": "example/repo", "host": "worker-1", "role": "verifier"},
@@ -215,13 +390,72 @@ def test_stdio_mcp_roundtrip(cos_home: Path) -> None:
         },
         {
             "jsonrpc": "2.0",
-            "id": 4,
+            "id": 5,
             "method": "tools/call",
             "params": {"name": "cos_board_read", "arguments": {}},
         },
+        {
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "cos_board_update",
+                "arguments": {"content": "# Board\n", "expected_etag": empty_etag},
+            },
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "cos_decision_log",
+                "arguments": {"what": "Test decision", "why": "Smoke check", "undo": "Remove"},
+            },
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {"name": "cos_decision_digest", "arguments": {}},
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {
+                "name": "cos_registry_update",
+                "arguments": {"action": "follow", "session_id": "s1", "report": "r.md"},
+            },
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {"name": "cos_registry_list", "arguments": {}},
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {"name": "cos_on_duty_get", "arguments": {}},
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": {
+                "name": "cos_on_duty_set",
+                "arguments": {
+                    "session_id": "cos-1",
+                    "expected_etag": empty_etag,
+                    "reason": "claim",
+                },
+            },
+        },
     ]
+    # Also proves documented subcommand flag placement: `cos-ops mcp --home <dir>`
     proc = subprocess.run(
-        [sys.executable, "-B", "-m", "cos_ops.cli", "--home", str(cos_home), "mcp"],
+        [sys.executable, "-B", "-m", "cos_ops.cli", "mcp", "--home", str(cos_home)],
         input="\n".join(json.dumps(r) for r in requests) + "\n",
         capture_output=True,
         text=True,
@@ -229,20 +463,19 @@ def test_stdio_mcp_roundtrip(cos_home: Path) -> None:
         check=True,
     )
     responses = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
-    assert len(responses) == 4
+    assert len(responses) == 12
     assert responses[0]["result"]["serverInfo"]["name"] == "cos-ops"
     tool_names = [t["name"] for t in responses[1]["result"]["tools"]]
     assert "cos_board_read" in tool_names
-    assert "cos_start_gate_check" in tool_names
+    assert "cos_on_duty_get" in tool_names
     assert "cos_tracker_issue" not in tool_names
+    for resp in responses[2:]:
+        assert resp["result"]["isError"] is False, resp
 
-    gate_result = json.loads(responses[2]["result"]["content"][0]["text"])
+    gate_result = json.loads(responses[3]["result"]["content"][0]["text"])
     assert gate_result["allowed"] is False
-    board_result = json.loads(responses[3]["result"]["content"][0]["text"])
-    assert board_result["exists"] is False
-    assert len(board_result["etag"]) == 64
 
     # Direct dispatch unknown tool fails cleanly
     ctx = CosOpsContext(home=cos_home)
-    with pytest.raises(Exception, match="Unknown or disabled tool"):
+    with pytest.raises(CosOpsError, match="Unknown or disabled tool"):
         dispatch_tool(ctx, "cos_tracker_issue", {"action": "create", "repo": "a/b", "title": "x"})

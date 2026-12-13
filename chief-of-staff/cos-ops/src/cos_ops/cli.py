@@ -11,32 +11,51 @@ from cos_ops.mcp_server import dispatch_tool, list_tools, serve_stdio
 from cos_ops.operations import CosOpsContext, CosOpsError
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="Shell-less typed MCP server and CLI for Chief of Staff."
+def _add_common_flags(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--home",
+        type=Path,
+        default=argparse.SUPPRESS,
+        help="CoS home directory (path jail root)",
     )
     parser.add_argument(
-        "--home", type=Path, default=Path.cwd(), help="CoS home directory (path jail root)"
-    )
-    parser.add_argument(
-        "--values", type=Path, default=None, help="Explicit path to cos.yml / cos-values.yml"
+        "--values",
+        type=Path,
+        default=argparse.SUPPRESS,
+        help="Explicit path to cos.yml / cos-values.yml",
     )
     parser.add_argument(
         "--enable-tracker",
         action="store_true",
+        default=argparse.SUPPRESS,
         help="Enable standalone read+issue-only GitHub tracker tools (cos_tracker_read, cos_tracker_issue)",
     )
+
+
+def main(argv: list[str] | None = None) -> int:
+    common = argparse.ArgumentParser(add_help=False)
+    _add_common_flags(common)
+
+    parser = argparse.ArgumentParser(
+        description="Shell-less typed MCP server and CLI for Chief of Staff.",
+        parents=[common],
+    )
     sub = parser.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("mcp", help="Run JSON-RPC 2.0 stdio MCP server")
-    sub.add_parser("tools", help="Print JSON schema list of enabled tools")
-    call_p = sub.add_parser("call", help="Invoke one typed tool directly and print JSON output")
+    sub.add_parser("mcp", parents=[common], help="Run JSON-RPC 2.0 stdio MCP server")
+    sub.add_parser("tools", parents=[common], help="Print JSON schema list of enabled tools")
+    call_p = sub.add_parser(
+        "call", parents=[common], help="Invoke one typed tool directly and print JSON output"
+    )
     call_p.add_argument("tool_name", help="Tool name (e.g. cos_values_get, cos_board_read)")
     call_p.add_argument(
         "--json", dest="payload", default="{}", help="JSON object of tool arguments"
     )
 
     args = parser.parse_args(argv)
-    ctx = CosOpsContext(home=args.home, values_file=args.values, enable_tracker=args.enable_tracker)
+    home = getattr(args, "home", Path.cwd())
+    values = getattr(args, "values", None)
+    enable_tracker = getattr(args, "enable_tracker", False)
+    ctx = CosOpsContext(home=home, values_file=values, enable_tracker=enable_tracker)
 
     if args.cmd == "mcp":
         return serve_stdio(ctx)
@@ -49,7 +68,7 @@ def main(argv: list[str] | None = None) -> int:
         if not isinstance(parsed_args, dict):
             raise CosOpsError("--json payload must be a JSON object.")
         result = dispatch_tool(ctx, args.tool_name, parsed_args)
-    except (CosOpsError, json.JSONDecodeError, TypeError, ValueError) as exc:
+    except Exception as exc:  # noqa: BLE001 — surface clean CLI error
         print(f"error: {exc}", file=sys.stderr)
         return 1
     print(json.dumps(result, indent=2, sort_keys=True))

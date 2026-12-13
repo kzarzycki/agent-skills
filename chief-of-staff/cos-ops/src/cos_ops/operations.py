@@ -1,41 +1,62 @@
 """Typed, path-jailed, shell-less control-plane operations for Chief of Staff.
 
 Security invariants:
-- Zero subprocess, os.system, or shell execution.
+- Zero shell or child-process execution (never imports or invokes any process launcher).
 - Every filesystem read/write is jailed under ``cos_home`` via resolved path containment.
-- ``cos_start_gate_check`` unconditionally denies ``role == "verifier"``.
-- ``cos_board_update`` requires an exact sha256 ``expected_etag`` optimistic lock.
+- ``cos_start_gate_check`` unconditionally denies ``role == "verifier"`` and ``role == "worker"``.
+- ``cos_board_update`` and ``cos_on_duty_set`` lock and check sha256 ``expected_etag`` atomically.
+- Registry tools only access allowlisted ``*.registry`` files in the real supervisor format,
+  taking ``<registry>.lock`` via ``fcntl.flock``.
 - Optional ``cos_tracker_read`` / ``cos_tracker_issue`` only call allowlisted read and
-  issue create/comment/label REST endpoints; PR merge, PR approval, and git push are
-  structurally impossible.
+  issue create/comment/label REST endpoints with POST redirects refused.
 """
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
 import re
+import stat
 import sys
 import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-# Import sibling chief-of-staff scripts without requiring package installation.
+from cos_ops import _standalone
+
+# Import sibling chief-of-staff scripts when running inside the plugin tree;
+# fall back cleanly to _standalone when installed as an isolated wheel.
 _SCRIPTS_DIR = Path(__file__).resolve().parents[3] / "skills" / "chief-of-staff" / "scripts"
 if _SCRIPTS_DIR.is_dir() and str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-import cos_values
-import decisions
-import omnigent_hosts
-import start_gate
+try:
+    import cos_values as _cos_values
+    import decisions as _decisions
+    import start_gate as _start_gate
+
+    _VALUES_KEYS = _cos_values.KEYS
+    _LOAD_VALUES = _cos_values.load
+    _START_GATE_REFUSALS = _start_gate.refusals
+    _APPEND_DECISION = _decisions.append
+    _DIGEST_DECISIONS = _decisions.digest
+    _MARK_SENT_DECISIONS = _decisions.mark_sent
+except ImportError:
+    _VALUES_KEYS = _standalone.KEYS
+    _LOAD_VALUES = _standalone.load_values
+    _START_GATE_REFUSALS = _standalone.start_gate_refusals
+    _APPEND_DECISION = _standalone.append_decision
+    _DIGEST_DECISIONS = _standalone.digest_decisions
+    _MARK_SENT_DECISIONS = _standalone.mark_sent_decisions
 
 BOARD_SIZE_WARNING_BYTES = 4096
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -51,7 +72,7 @@ class SecurityError(CosOpsError):
 
 
 class ConflictError(CosOpsError):
-    """Raised when optimistic etag locking fails on a board update."""
+    """Raised when optimistic etag locking fails on a board or on-duty update."""
 
 
 def _sha256_text(text: str) -> str:
@@ -74,12 +95,26 @@ def _validate_repo(repo: str) -> str:
     return cleaned
 
 
+@contextlib.contextmanager
+def _file_lock(lock_path: Path) -> Iterator[None]:
+    """Acquire an exclusive advisory lock on *lock_path*."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+", encoding="utf-8") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
 def _atomic_write_text(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o644
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(content)
+        os.chmod(tmp_name, mode)
         os.replace(tmp_name, path)
     except BaseException:
         if os.path.exists(tmp_name):
@@ -116,6 +151,21 @@ def _replace_markdown_section(text: str, heading: str, new_body: str) -> str:
     return prefix + replacement_block + suffix
 
 
+class _NoPostRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse HTTP redirects on POST so a 301/302/303 never silently degrades to GET."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if req.get_method().upper() == "POST":
+            raise CosOpsError(
+                f"Refusing HTTP {code} redirect on POST {req.full_url} -> {newurl}; "
+                "verify repository name before retrying."
+            )
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_HTTP_OPENER = urllib.request.build_opener(_NoPostRedirectHandler())
+
+
 def _default_http_json(
     method: str,
     url: str,
@@ -126,19 +176,45 @@ def _default_http_json(
     data = json.dumps(body).encode("utf-8") if body is not None else None
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with _HTTP_OPENER.open(req, timeout=20) as resp:
             raw = resp.read().decode("utf-8")
             return json.loads(raw) if raw.strip() else {}
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")[:300]
-        raise CosOpsError(
-            f"GitHub API {method} {url} failed with HTTP {exc.code}: {detail}"
-        ) from exc
+        raise CosOpsError(f"HTTP {method} {url} failed with status {exc.code}: {detail}") from exc
     except urllib.error.URLError as exc:
-        raise CosOpsError(f"GitHub API request failed: {exc.reason}") from exc
+        raise CosOpsError(f"HTTP request failed: {exc.reason}") from exc
 
 
 HttpJsonCallable = Callable[..., dict[str, Any] | list[Any]]
+
+
+def _parse_registry_line(line: str) -> dict[str, Any]:
+    """Parse one real supervisor registry line: ``<session>=<report>\\t<brief>...\\tfollow``."""
+    parts = line.split("\t")
+    head = parts[0]
+    if "=" in head:
+        session_id, report = head.split("=", 1)
+    else:
+        session_id, report = head, ""
+    rest = parts[1:]
+    follow = bool(rest and rest[-1] == "follow")
+    meta = rest[:-1] if follow else rest
+    return {
+        "session_id": session_id,
+        "report": report,
+        "brief": meta[0] if meta else "",
+        "follow": follow,
+    }
+
+
+def _format_registry_line(session_id: str, report: str, brief: str) -> str:
+    head = f"{session_id}={report}" if report else f"{session_id}="
+    fields = [head]
+    if brief:
+        fields.append(brief)
+    fields.append("follow")
+    return "\t".join(fields)
 
 
 @dataclass
@@ -149,31 +225,55 @@ class CosOpsContext:
     github_token_env: str = "GITHUB_COS_TOKEN"
     http_json: HttpJsonCallable = _default_http_json
 
-    def load_values(self) -> cos_values.Values:
-        return cos_values.load(self.values_file, home=self.home)
+    def load_values(self) -> Any:
+        return _LOAD_VALUES(self.values_file, home=self.home)
 
-    def _board_path(self, values: cos_values.Values) -> Path:
+    def _board_path(self, values: Any) -> Path:
         raw = values.path("board")
         if raw is None:
             raw = self.home / "chief-of-staff.md"
         return _jail_path(Path(raw), self.home)
 
-    def _decisions_path(self, values: cos_values.Values) -> Path:
+    def _decisions_path(self, values: Any) -> Path:
         raw = values.path("decisions.file")
         if raw is None:
             raw = self.home / "decisions.md"
         return _jail_path(Path(raw), self.home)
 
-    def _registry_path(self, values: cos_values.Values, registry: str | None = None) -> Path:
-        if registry:
-            if "/" in registry or "\\" in registry or ".." in registry:
-                raise SecurityError(f"Invalid registry name {registry!r}.")
-            base = self._registry_path(values, registry=None).parent
-            return _jail_path(base / registry, self.home)
+    def _default_registry_path(self, values: Any) -> Path:
         raw = values.path("registry")
         if raw is None:
             raw = self.home / "leads.registry"
         return _jail_path(Path(raw), self.home)
+
+    def _registry_path(self, values: Any, registry: str | None = None) -> Path:
+        default_reg = self._default_registry_path(values)
+        if not registry:
+            return default_reg
+        cleaned = registry.strip()
+        if (
+            not cleaned
+            or "/" in cleaned
+            or "\\" in cleaned
+            or ".." in cleaned
+            or cleaned in (".", "..")
+        ):
+            raise SecurityError(f"Invalid registry name {registry!r}.")
+        allowed_names = {default_reg.name}
+        for mgr in values.get("managers") or []:
+            if isinstance(mgr, dict) and isinstance(mgr.get("registry"), str):
+                allowed_names.add(Path(mgr["registry"]).name)
+        if not cleaned.endswith(".registry") and cleaned not in allowed_names:
+            raise SecurityError(
+                f"Registry name {registry!r} is forbidden: must end with '.registry' or match a configured registry."
+            )
+        candidate = default_reg.parent / cleaned
+        if candidate.is_symlink():
+            raise SecurityError(f"Registry path '{candidate}' cannot be a symlink.")
+        jailed = _jail_path(candidate, self.home)
+        if jailed.exists() and jailed.is_dir():
+            raise SecurityError(f"Registry path '{candidate}' is a directory.")
+        return jailed
 
     def _on_duty_path(self) -> Path:
         return _jail_path(self.home / "on-duty.json", self.home)
@@ -184,13 +284,30 @@ class CosOpsContext:
             "Accept": "application/vnd.github+json",
             "User-Agent": "cos-ops/0.1.0",
             "X-GitHub-Api-Version": "2022-11-28",
+            "Content-Type": "application/json",
         }
         if token:
             headers["Authorization"] = f"Bearer {token}"
-        if body_content := True:  # pragma: no branch
-            headers["Content-Type"] = "application/json"
-            del body_content
         return headers
+
+    def _load_hosts(self, values: Any, hosts_json: str | None) -> list[dict[str, Any]] | None:
+        """Load host registry rows without spawning any external process."""
+        if hosts_json:
+            jailed = _jail_path(Path(hosts_json), self.home)
+            raw = json.loads(jailed.read_text(encoding="utf-8"))
+            rows = raw.get("hosts", raw) if isinstance(raw, dict) else raw
+            if not isinstance(rows, list):
+                raise CosOpsError("hosts_json must contain a list or {'hosts': [...]} object.")
+            return [r for r in rows if isinstance(r, dict)]
+        server = values.get("server")
+        if not server:
+            return None
+        url = f"{str(server).rstrip('/')}/v1/hosts"
+        raw = self.http_json("GET", url, headers={"Accept": "application/json"})
+        rows = raw.get("hosts", raw) if isinstance(raw, dict) else raw
+        if not isinstance(rows, list):
+            raise CosOpsError(f"Unexpected host registry payload from {url}.")
+        return [r for r in rows if isinstance(r, dict)]
 
     # ── 1. cos_values_get ──────────────────────────────────────────────────
 
@@ -198,7 +315,7 @@ class CosOpsContext:
         values = self.load_values()
         if key:
             return {"key": key, "value": values.get(key), "is_set": values.is_set(key)}
-        return {"values": {name: values.get(name) for name in cos_values.KEYS}}
+        return {"values": {name: values.get(name) for name in _VALUES_KEYS}}
 
     # ── 2. cos_start_gate_check ────────────────────────────────────────────
 
@@ -214,27 +331,23 @@ class CosOpsContext:
         hosts_json: str | None = None,
     ) -> dict[str, Any]:
         reasons: list[str] = []
-        role_stem = Path(str(role)).stem.lower() if role else ""
+        cleaned_role = str(role).strip() if role is not None else ""
+        role_stem = Path(cleaned_role).stem.lower() if cleaned_role else ""
         if role_stem in ("verifier", "worker"):
             reasons.append(
                 f"CoS capability contract hard-denies dispatching {role_stem} sessions directly "
                 "(leads stay top-level under their Project and spawn their own workers/verifiers)."
             )
         values = self.load_values()
-        hosts: list[dict[str, Any]] | None = None
-        if hosts_json:
-            jailed_hosts = _jail_path(Path(hosts_json), self.home)
-            hosts = omnigent_hosts.rows(None, str(jailed_hosts))
-        elif values.get("server"):
-            hosts = omnigent_hosts.rows(values.get("server"), None)
+        hosts = self._load_hosts(values, hosts_json)
         reasons.extend(
-            start_gate.refusals(
+            _START_GATE_REFUSALS(
                 values,
                 repo=repo,
                 host=host,
                 owner_requested=owner_requested,
                 registry=registry,
-                role=role,
+                role=cleaned_role or None,
                 agent=agent,
                 hosts=hosts,
             )
@@ -261,7 +374,7 @@ class CosOpsContext:
         }
         if include_console_digest:
             state_path = _jail_path(
-                self._registry_path(values).with_suffix(".state.json"), self.home
+                self._default_registry_path(values).with_suffix(".state.json"), self.home
             )
             if state_path.exists():
                 result["console_digest"] = json.loads(state_path.read_text(encoding="utf-8"))
@@ -280,15 +393,17 @@ class CosOpsContext:
     ) -> dict[str, Any]:
         values = self.load_values()
         board = self._board_path(values)
-        current = board.read_text(encoding="utf-8") if board.exists() else ""
-        current_etag = _sha256_text(current)
-        if expected_etag != current_etag:
-            raise ConflictError(
-                f"Board etag mismatch: expected {expected_etag!r}, current is {current_etag!r}. "
-                "Re-read the board before retrying."
-            )
-        updated = _replace_markdown_section(current, section, content) if section else content
-        _atomic_write_text(board, updated)
+        lock_path = _jail_path(board.with_name(f".{board.name}.lock"), self.home)
+        with _file_lock(lock_path):
+            current = board.read_text(encoding="utf-8") if board.exists() else ""
+            current_etag = _sha256_text(current)
+            if expected_etag != current_etag:
+                raise ConflictError(
+                    f"Board etag mismatch: expected {expected_etag!r}, current is {current_etag!r}. "
+                    "Re-read the board before retrying."
+                )
+            updated = _replace_markdown_section(current, section, content) if section else content
+            _atomic_write_text(board, updated)
         size_bytes = len(updated.encode("utf-8"))
         warning = (
             f"Board size ({size_bytes} bytes) exceeds {BOARD_SIZE_WARNING_BYTES} bytes; keep it concise."
@@ -315,7 +430,7 @@ class CosOpsContext:
     ) -> dict[str, Any]:
         values = self.load_values()
         log_path = self._decisions_path(values)
-        entry = decisions.append(log_path, what=what, why=why, undo=undo, by=by, ref=ref)
+        entry = _APPEND_DECISION(log_path, what=what, why=why, undo=undo, by=by, ref=ref)
         return {
             "logged": True,
             "time": entry.time,
@@ -335,10 +450,10 @@ class CosOpsContext:
         values = self.load_values()
         log_path = self._decisions_path(values)
         self._board_path(values)
-        draft = decisions.digest(values, include_sent=all_entries)
+        draft = _DIGEST_DECISIONS(values, include_sent=all_entries)
         marked = False
         if mark_sent_via:
-            decisions.mark_sent(log_path, mark_sent_via)
+            _MARK_SENT_DECISIONS(log_path, mark_sent_via)
             marked = True
         return {"digest": draft, "marked_sent": marked}
 
@@ -347,20 +462,13 @@ class CosOpsContext:
     def cos_registry_list(self, *, registry: str | None = None) -> dict[str, Any]:
         values = self.load_values()
         reg_path = self._registry_path(values, registry=registry)
-        entries: list[dict[str, str]] = []
+        entries: list[dict[str, Any]] = []
         if reg_path.exists():
             for raw_line in reg_path.read_text(encoding="utf-8").splitlines():
                 line = raw_line.strip()
                 if not line or line.startswith("#"):
                     continue
-                parts = line.split("\t")
-                entries.append(
-                    {
-                        "session_id": parts[0],
-                        "repo": parts[1] if len(parts) > 1 else "",
-                        "title": parts[2] if len(parts) > 2 else "",
-                    }
-                )
+                entries.append(_parse_registry_line(line))
         state_path = _jail_path(reg_path.with_suffix(".state.json"), self.home)
         state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else None
         return {"entries": entries, "state": state}
@@ -372,36 +480,44 @@ class CosOpsContext:
         *,
         action: str,
         session_id: str,
-        repo: str = "",
-        title: str = "",
+        report: str = "",
+        brief: str = "",
         registry: str | None = None,
     ) -> dict[str, Any]:
         if action not in ("follow", "unfollow"):
             raise CosOpsError(
                 f"Unsupported registry action {action!r} (expected 'follow' or 'unfollow')."
             )
-        cleaned_id = session_id.strip()
-        if not cleaned_id or any(ch in cleaned_id for ch in ("\n", "\r", "\t")):
+        if any(ch in session_id for ch in ("\n", "\r", "\t", "=")):
             raise CosOpsError("Invalid session_id.")
+        cleaned_id = session_id.strip()
+        if not cleaned_id:
+            raise CosOpsError("Invalid session_id.")
+        clean_report = " ".join(report.split())
+        clean_brief = " ".join(brief.split())
+        if action == "follow" and not clean_report:
+            raise CosOpsError("action='follow' requires a non-empty 'report' path.")
+
         values = self.load_values()
         reg_path = self._registry_path(values, registry=registry)
-        existing_lines = (
-            reg_path.read_text(encoding="utf-8").splitlines() if reg_path.exists() else []
-        )
-        kept: list[str] = []
-        found = False
-        for line in existing_lines:
-            stripped = line.strip()
-            if stripped and not stripped.startswith("#") and stripped.split("\t")[0] == cleaned_id:
-                found = True
-                continue
-            kept.append(line)
-        if action == "follow":
-            clean_repo = " ".join(repo.split())
-            clean_title = " ".join(title.split())
-            row = "\t".join(part for part in (cleaned_id, clean_repo, clean_title) if part)
-            kept.append(row)
-        _atomic_write_text(reg_path, ("\n".join(kept) + "\n") if kept else "")
+        lock_path = _jail_path(Path(f"{reg_path}.lock"), self.home)
+        with _file_lock(lock_path):
+            existing_lines = (
+                reg_path.read_text(encoding="utf-8").splitlines() if reg_path.exists() else []
+            )
+            kept: list[str] = []
+            found = False
+            for line in existing_lines:
+                stripped = line.strip()
+                if stripped and not stripped.startswith("#"):
+                    parsed = _parse_registry_line(stripped)
+                    if parsed["session_id"] == cleaned_id:
+                        found = True
+                        continue
+                kept.append(line)
+            if action == "follow":
+                kept.append(_format_registry_line(cleaned_id, clean_report, clean_brief))
+            _atomic_write_text(reg_path, ("\n".join(kept) + "\n") if kept else "")
         return {"action": action, "session_id": cleaned_id, "previously_present": found}
 
     # ── 8b. cos_on_duty_get / cos_on_duty_set ──────────────────────────────
@@ -427,25 +543,28 @@ class CosOpsContext:
     ) -> dict[str, Any]:
         """Atomically update or clear the single replaceable async event sink target."""
         path = self._on_duty_path()
-        current_raw = path.read_text(encoding="utf-8") if path.exists() else ""
-        current_etag = _sha256_text(current_raw)
-        if expected_etag != current_etag:
-            raise ConflictError(
-                f"on-duty etag mismatch: expected {expected_etag!r}, current is {current_etag!r}. "
-                "Re-read on-duty state before retrying."
-            )
+        lock_path = _jail_path(path.with_name(f".{path.name}.lock"), self.home)
         cleaned_id: str | None = None
-        if session_id is not None and session_id.strip():
-            cleaned_id = session_id.strip()
-            if any(ch in cleaned_id for ch in ("\n", "\r", "\t")):
+        if session_id is not None:
+            if any(ch in session_id for ch in ("\n", "\r", "\t")):
                 raise CosOpsError("Invalid on-duty session_id.")
-        payload = {
-            "session_id": cleaned_id,
-            "updated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "reason": " ".join(reason.split()),
-        }
-        serialized = json.dumps(payload, indent=2, sort_keys=True) + "\n"
-        _atomic_write_text(path, serialized)
+            if session_id.strip():
+                cleaned_id = session_id.strip()
+        with _file_lock(lock_path):
+            current_raw = path.read_text(encoding="utf-8") if path.exists() else ""
+            current_etag = _sha256_text(current_raw)
+            if expected_etag != current_etag:
+                raise ConflictError(
+                    f"on-duty etag mismatch: expected {expected_etag!r}, current is {current_etag!r}. "
+                    "Re-read on-duty state before retrying."
+                )
+            payload = {
+                "session_id": cleaned_id,
+                "updated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "reason": " ".join(reason.split()),
+            }
+            serialized = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+            _atomic_write_text(path, serialized)
         return {
             "updated": True,
             "etag": _sha256_text(serialized),
@@ -506,6 +625,11 @@ class CosOpsContext:
         if not self.enable_tracker:
             raise SecurityError("Tracker tools are disabled; start cos-ops with --enable-tracker.")
         validated_repo = _validate_repo(repo)
+        if labels is not None and (
+            not isinstance(labels, list)
+            or not all(isinstance(lbl, str) and lbl.strip() for lbl in labels)
+        ):
+            raise CosOpsError("'labels' must be a list of non-empty strings.")
         # Strictly allowlisted write endpoints ONLY: create issue, comment issue, label issue.
         if action == "create":
             if not title or not title.strip():

@@ -110,8 +110,8 @@ CORE_TOOL_SCHEMAS: list[dict[str, Any]] = [
             "properties": {
                 "action": {"type": "string", "enum": ["follow", "unfollow"]},
                 "session_id": {"type": "string"},
-                "repo": {"type": "string"},
-                "title": {"type": "string"},
+                "report": {"type": "string"},
+                "brief": {"type": "string"},
                 "registry": {"type": "string"},
             },
             "required": ["action", "session_id"],
@@ -229,7 +229,7 @@ def handle_request(ctx: CosOpsContext, message: dict[str, Any]) -> dict[str, Any
                     "isError": False,
                 },
             }
-        except (CosOpsError, TypeError, ValueError) as exc:
+        except Exception as exc:  # noqa: BLE001 — keep MCP server alive on any tool error
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
