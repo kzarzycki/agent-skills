@@ -5127,20 +5127,18 @@ def base_merges(pull: dict[str, Any], since: str) -> list[tuple[str, str, str]] 
 
 def pipeline_down(run: int) -> bool:
     """Whether a job of Actions run `run` shows CI down: cancelled, timed out, never started, or with no steps, so no test
-    ran (breakglass_verify's `infra`, and red_base's refusal)."""
+    ran (breakglass_verify's `infra`, and red_base's warning)."""
     broken = {"cancelled", "timed_out", "startup_failure"}
     return any(job.get("conclusion") in broken or not job.get("steps") for job in run_jobs(run))
 
 
 def red_base(base: str, loop: str | None = None) -> tuple[list[str], list[str]]:
-    """What `base`'s latest push run, the checks on its tip, tells a lander (#2565): (advice, refusals). A required check
-    that failed is advice, with the run's link, since the lander can stop or fix before stacking more onto a red base and
-    a flaky test must not block every landing. It is a refusal when the run's own jobs show the pipeline down, as
-    breakglass_verify reads them: a job cancelled, timed out or never started, or one with no steps, so no test ran. A
-    forge read that fails is one advice line saying so, never silence and never a refusal, and it leaves the refusals
-    already found."""
+    """What `base`'s latest push run, the checks on its tip, tells a lander (#2565, #4092): (advice, refusals). Every
+    failing required check (or any failing check when `base` requires none) is advice, with the run's link — including
+    when its jobs show the pipeline down (cancelled, timed out, startup failure or no steps) — because hard merge
+    blocking lives on the PR's own required checks, merge queue, local gate pass and independent rerun (#4092). A forge
+    read that fails is one advice line saying so, never silence."""
     advice: list[str] = []
-    refusals: list[str] = []
     try:
         checks = commit_checks(base)
         wanted = required_checks(base) - OWN
@@ -5159,10 +5157,10 @@ def red_base(base: str, loop: str | None = None) -> tuple[list[str], list[str]]:
             advice.append(f"{where}; its jobs could not be read ({err})")
             continue
         if down:
-            refusals.append(f"{where}; its jobs show the pipeline down, so no test ran")
+            advice.append(f"{where}; its jobs show the pipeline down, so no test ran")
         else:
             advice.append(f"{where}; fix it or stop before landing more onto it")
-    return advice, refusals
+    return advice, []
 
 
 def unforced(pull: dict[str, Any]) -> str | None:
