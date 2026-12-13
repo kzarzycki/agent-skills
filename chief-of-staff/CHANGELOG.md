@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.50 - 2026-12-13
+
+- Add standalone, shell-less `cos-ops` MCP server and CLI (`chief-of-staff/cos-ops/`) providing typed, path-jailed board, decisions, values, start-gate, registry, on-duty pointer, and optional read+issue-only tracker operations (#4141).
+
 ## 0.37.49 - 2026-12-13
 
 - Add portable CoS and PM role capability contracts (`chief-of-staff/contracts/{cos,pm}.role.yaml`) and multi-target adapter compiler (`render_adapter.py`) targeting Omnigent, standalone native Claude Code, `antigravity-native` (`agy`), and Codex (#4140).
