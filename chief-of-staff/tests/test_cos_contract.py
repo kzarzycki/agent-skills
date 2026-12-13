@@ -128,13 +128,14 @@ def test_contract_validation_fails_closed(tmp_path: Path) -> None:
         render_adapter.render_adapter(synthetic, "codex")
 
 
-def test_render_omnigent_emits_valid_spec_and_enforces_all_prohibitions() -> None:
+def test_render_omnigent_emits_valid_spec_and_enforces_all_prohibitions(tmp_path: Path) -> None:
     contract = render_adapter.load_contract(CONTRACTS_DIR / "cos.role.yaml")
     out = render_adapter.render_adapter(contract, "omnigent")
-    spec = yaml.safe_load(out["chief-of-staff.agent.yaml"])
-    policy = yaml.safe_load(out["chief-of-staff.policy.yaml"])
+    spec = yaml.safe_load(out["config.yaml"])
 
-    assert spec["spec_version"] == "1.0"
+    assert spec["spec_version"] == 1
+    assert spec["executor"]["type"] == "omnigent"
+    assert spec["executor"]["config"]["harness"] == "claude-native"
     assert spec["spawn"] is True
     assert set(spec["tool_groups"].keys()) == set(render_adapter._OMNIGENT_ALL_TOOL_GROUPS)
     assert spec["tool_groups"]["browser"] is False
@@ -154,15 +155,45 @@ def test_render_omnigent_emits_valid_spec_and_enforces_all_prohibitions() -> Non
         "edit_file",
     }.issubset(disallowed)
 
-    assert policy["bundle"] == "cos_control_plane"
-    handlers = {p["handler"]: p.get("config", {}) for p in policy["policies"]}
-    assert "omnigent.policies.builtins.safety.deny_tools" in handlers
-    assert "omnigent.policies.builtins.orchestration.read_only_os" in handlers
-    assert handlers["omnigent.policies.builtins.github.github_policy"] == {
-        "read_all": True,
-        "write_repos": [],
+    policies = spec["guardrails"]["policies"]
+    assert policies["read_only_os"] == {
+        "type": "function",
+        "handler": "omnigent.policies.builtins.orchestration.read_only_os",
     }
-    assert "chief-of-staff-guard.py" in out
+    assert policies["github_read_only"] == {
+        "type": "function",
+        "handler": "omnigent.policies.builtins.github.github_policy",
+        "factory_params": {"read_all": True, "write_repos": []},
+    }
+    cel_pol = policies["enforce_capability_contract"]
+    assert cel_pol["type"] == "function"
+    assert cel_pol["handler"] == "omnigent.policies.builtins.cel.cel_policy"
+    cel_expr = cel_pol["factory_params"]["expression"]
+    for token in ("Bash", "spawn_agent", "sys_session_create", "worker", "verifier"):
+        assert token in cel_expr
+
+    # Exercise the rendered Omnigent guard script directly (kills m09 & m15)
+    guard = tmp_path / "chief-of-staff-guard.py"
+    guard.write_text(out["chief-of-staff-guard.py"], encoding="utf-8")
+
+    def run_guard(payload: dict) -> str:
+        proc = subprocess.run(
+            [sys.executable, "-B", str(guard)],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"]
+
+    assert run_guard({"tool_name": "Bash", "tool_input": {"command": "ls"}}) == "deny"
+    assert (
+        run_guard({"tool_name": "sys_session_create", "tool_input": {"role": "verifier"}}) == "deny"
+    )
+    assert (
+        run_guard({"tool_name": "sys_session_create", "tool_input": {"role": "worker"}}) == "deny"
+    )
+    assert run_guard({"tool_name": "sys_session_create", "tool_input": {"role": "lead"}}) == "allow"
 
 
 def test_render_claude_code_standalone_scoping_skills_and_guard_hook(tmp_path: Path) -> None:
@@ -172,17 +203,25 @@ def test_render_claude_code_standalone_scoping_skills_and_guard_hook(tmp_path: P
     frontmatter = yaml.safe_load(md.split("---", 2)[1])
     settings = json.loads(out["settings.hooks.json"])
 
-    # Preloads chief-of-staff skill so standalone CoS has its instructions without Read
+    # Preloads chief-of-staff skill for CoS, and does NOT strip read-only tools on fs.write_code
     assert frontmatter["skills"] == ["chief-of-staff"]
     assert "Bash" in frontmatter["disallowedTools"]
     assert {"Edit", "Write", "MultiEdit", "NotebookEdit"}.issubset(
         set(frontmatter["disallowedTools"])
     )
+    assert not ({"Read", "Glob", "Grep"} & set(frontmatter["disallowedTools"]))
     assert "mcp__cos-ops__cos_board_read" in frontmatter["tools"]
     assert "mcp__cos-ops__cos_on_duty_get" in frontmatter["tools"]
     assert "mcp__cos-ops__cos_on_duty_set" in frontmatter["tools"]
     assert "mcp__cos-ops__cos_tracker_issue" in frontmatter["tools"]
     assert "Bash" not in frontmatter["tools"]
+
+    # PM contract uses its own instructions path instead of hardcoding chief-of-staff skill
+    pm_contract = render_adapter.load_contract(CONTRACTS_DIR / "pm.role.yaml")
+    pm_out = render_adapter.render_adapter(pm_contract, "claude-code")
+    pm_fm = yaml.safe_load(pm_out["project-manager.md"].split("---", 2)[1])
+    assert "skills" not in pm_fm
+    assert "roles/pm.md" in pm_out["project-manager.md"]
 
     # Project-wide settings MUST NOT strip tools from leads/users; hook matcher is '*'
     assert "permissions" not in settings
@@ -201,12 +240,13 @@ def test_render_claude_code_standalone_scoping_skills_and_guard_hook(tmp_path: P
         )
         return json.loads(proc.stdout)["hookSpecificOutput"]
 
-    # Enforced for chief-of-staff (and when agent_type omitted)
+    # Enforced for chief-of-staff
+    cos_agent = "chief-of-staff"
     assert (
         run_hook(
             json.dumps(
                 {
-                    "agent_type": "chief-of-staff",
+                    "agent_type": cos_agent,
                     "tool_name": "Bash",
                     "tool_input": {"command": "gh pr merge 1"},
                 }
@@ -215,40 +255,62 @@ def test_render_claude_code_standalone_scoping_skills_and_guard_hook(tmp_path: P
         == "deny"
     )
     assert (
-        run_hook(json.dumps({"tool_name": "Write", "tool_input": {"file_path": "a.py"}}))[
-            "permissionDecision"
-        ]
+        run_hook(
+            json.dumps(
+                {
+                    "agent_type": cos_agent,
+                    "tool_name": "Write",
+                    "tool_input": {"file_path": "a.py"},
+                }
+            )
+        )["permissionDecision"]
         == "deny"
     )
-    assert (
-        run_hook(json.dumps({"tool_name": "Agent", "tool_input": {"subagent_type": "verifier"}}))[
-            "permissionDecision"
-        ]
-        == "deny"
-    )
-    assert (
-        run_hook(json.dumps({"tool_name": "Agent", "tool_input": {"subagent_type": "worker"}}))[
-            "permissionDecision"
-        ]
-        == "deny"
-    )
-    for forge_tool in (
-        "mcp__github__merge_pull_request",
-        "mcp__github__pull_request_review_write",
-        "mcp__github__update_ref",
-        "mcp__github__push_files",
-    ):
-        assert (
-            run_hook(json.dumps({"tool_name": forge_tool, "tool_input": {}}))["permissionDecision"]
-            == "deny"
-        )
-
-    # Allowed for chief-of-staff: lead dispatch & cos-ops
     assert (
         run_hook(
             json.dumps(
                 {
-                    "agent_type": "chief-of-staff",
+                    "agent_type": cos_agent,
+                    "tool_name": "Agent",
+                    "tool_input": {"subagent_type": "verifier"},
+                }
+            )
+        )["permissionDecision"]
+        == "deny"
+    )
+    assert (
+        run_hook(
+            json.dumps(
+                {
+                    "agent_type": cos_agent,
+                    "tool_name": "Agent",
+                    "tool_input": {"subagent_type": "worker"},
+                }
+            )
+        )["permissionDecision"]
+        == "deny"
+    )
+    for forge_tool in (
+        "mcp__github__merge_pull_request",
+        "mcp__github__enable_pull_request_auto_merge",
+        "mcp__github__pull_request_review_write",
+        "mcp__github__update_ref",
+        "mcp__github__push_files",
+        "mcp__github__create_workflow_dispatch",
+    ):
+        assert (
+            run_hook(
+                json.dumps({"agent_type": cos_agent, "tool_name": forge_tool, "tool_input": {}})
+            )["permissionDecision"]
+            == "deny"
+        )
+
+    # Allowed for chief-of-staff: lead dispatch & cos-ops (even if name contains 'workflow')
+    assert (
+        run_hook(
+            json.dumps(
+                {
+                    "agent_type": cos_agent,
                     "tool_name": "Agent",
                     "tool_input": {"subagent_type": "lead"},
                 }
@@ -257,13 +319,36 @@ def test_render_claude_code_standalone_scoping_skills_and_guard_hook(tmp_path: P
         == "allow"
     )
     assert (
-        run_hook(json.dumps({"tool_name": "mcp__cos-ops__cos_board_read", "tool_input": {}}))[
-            "permissionDecision"
-        ]
+        run_hook(
+            json.dumps(
+                {
+                    "agent_type": cos_agent,
+                    "tool_name": "mcp__cos-ops__cos_board_read",
+                    "tool_input": {},
+                }
+            )
+        )["permissionDecision"]
+        == "allow"
+    )
+    assert (
+        run_hook(
+            json.dumps(
+                {
+                    "agent_type": cos_agent,
+                    "tool_name": "mcp__cos-ops__cos_workflow_status",
+                    "tool_input": {},
+                }
+            )
+        )["permissionDecision"]
         == "allow"
     )
 
-    # Scoped to role: a lead subagent is NOT blocked from Bash or spawning verifiers
+    # Scoped to role: plain interactive sessions (no agent_type) AND leads keep their tools
+    for tool in ("Bash", "Read", "Edit", "Write"):
+        assert (
+            run_hook(json.dumps({"tool_name": tool, "tool_input": {}}))["permissionDecision"]
+            == "allow"
+        )
     assert (
         run_hook(
             json.dumps(
@@ -285,10 +370,13 @@ def test_render_claude_code_standalone_scoping_skills_and_guard_hook(tmp_path: P
         == "allow"
     )
 
-    # Fail-closed on malformed JSON, non-object JSON, and missing tool_name
+    # Fail-closed on malformed JSON, non-object JSON, and missing tool_name for CoS
     assert run_hook("not-valid-json")["permissionDecision"] == "deny"
     assert run_hook("[1, 2, 3]")["permissionDecision"] == "deny"
-    assert run_hook(json.dumps({"tool_input": {}}))["permissionDecision"] == "deny"
+    assert (
+        run_hook(json.dumps({"agent_type": cos_agent, "tool_input": {}}))["permissionDecision"]
+        == "deny"
+    )
 
 
 def test_render_agy_enforces_real_call_shapes(tmp_path: Path) -> None:
@@ -419,6 +507,11 @@ def test_render_codex_valid_toml_and_pretooluse_guard(tmp_path: Path) -> None:
     assert run_hook({"tool_name": "shell", "tool_input": {"command": "ls"}}) == "deny"
     assert run_hook({"tool_name": "apply_patch", "tool_input": {}}) == "deny"
     assert run_hook({"tool_name": "mcp__github__merge_pull_request", "tool_input": {}}) == "deny"
+    assert (
+        run_hook({"tool_name": "spawn_agent", "tool_input": {"agent_type": "verifier"}}) == "deny"
+    )
+    assert run_hook({"tool_name": "spawn_agent", "tool_input": {"agent_type": "worker"}}) == "deny"
+    assert run_hook({"tool_name": "spawn_agent", "tool_input": {"agent_type": "lead"}}) == "allow"
     assert run_hook({"tool_name": "Agent", "tool_input": {"subagent_type": "verifier"}}) == "deny"
     assert run_hook({"tool_name": "mcp__cos-ops__cos_board_read", "tool_input": {}}) == "allow"
 
