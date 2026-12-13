@@ -288,7 +288,7 @@ from __future__ import annotations
 import json
 import sys
 
-POLICY = {config_json}
+POLICY = json.loads({json.dumps(config_json)})
 
 FORBIDDEN_TOOL_SUBSTRINGS = tuple(
     s
