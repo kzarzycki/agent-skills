@@ -290,6 +290,29 @@ class CosOpsContext:
             headers["Authorization"] = f"Bearer {token}"
         return headers
 
+    @staticmethod
+    def _normalize_host_row(raw: Any) -> dict[str, Any]:
+        if not isinstance(raw, dict):
+            raise CosOpsError(f"Host row must be an object, got {raw!r}.")
+        caps = raw.get("capabilities")
+        caps = [] if caps is None else caps
+        if not isinstance(caps, list) or not all(isinstance(c, str) for c in caps):
+            raise CosOpsError(f"Host {raw.get('name')!r}: capabilities must be a list of strings.")
+        placement = raw.get("placement")
+        placement = "auto" if placement is None else placement
+        if not (isinstance(placement, str) and placement in ("auto", "manual")):
+            raise CosOpsError(
+                f"Host {raw.get('name')!r}: placement must be 'auto' or 'manual', not {placement!r}."
+            )
+        return {
+            "name": str(raw.get("name") or ""),
+            "host_id": str(raw.get("host_id") or "").removeprefix("host_"),
+            "status": raw.get("status"),
+            "capabilities": list(caps),
+            "placement": placement,
+            "max_load": raw.get("max_load"),
+        }
+
     def _load_hosts(self, values: Any, hosts_json: str | None) -> list[dict[str, Any]] | None:
         """Load host registry rows without spawning any external process."""
         if hosts_json:
@@ -298,7 +321,7 @@ class CosOpsContext:
             rows = raw.get("hosts", raw) if isinstance(raw, dict) else raw
             if not isinstance(rows, list):
                 raise CosOpsError("hosts_json must contain a list or {'hosts': [...]} object.")
-            return [r for r in rows if isinstance(r, dict)]
+            return [self._normalize_host_row(r) for r in rows]
         server = values.get("server")
         if not server:
             return None
@@ -307,7 +330,7 @@ class CosOpsContext:
         rows = raw.get("hosts", raw) if isinstance(raw, dict) else raw
         if not isinstance(rows, list):
             raise CosOpsError(f"Unexpected host registry payload from {url}.")
-        return [r for r in rows if isinstance(r, dict)]
+        return [self._normalize_host_row(r) for r in rows]
 
     # ── 1. cos_values_get ──────────────────────────────────────────────────
 
