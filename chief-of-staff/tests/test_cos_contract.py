@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -37,9 +38,10 @@ def test_contracts_validate_and_enforce_required_prohibitions(filename: str) -> 
     assert not (set(contract.allow) & set(contract.forbid))
 
 
-def test_unknown_capability_fails_closed(tmp_path: Path) -> None:
-    bad = tmp_path / "bad.role.yaml"
-    bad.write_text(
+def test_contract_validation_fails_closed(tmp_path: Path) -> None:
+    # Unknown allow capability
+    bad_allow = tmp_path / "bad-allow.yaml"
+    bad_allow.write_text(
         yaml.safe_dump(
             {
                 "schema_version": 1,
@@ -49,13 +51,58 @@ def test_unknown_capability_fails_closed(tmp_path: Path) -> None:
         ),
         encoding="utf-8",
     )
-    with pytest.raises(render_adapter.ContractError, match="unknown allow capabilities"):
-        render_adapter.load_contract(bad)
+    with pytest.raises(render_adapter.ContractError, match="unknown or non-allowable"):
+        render_adapter.load_contract(bad_allow)
 
+    # Unknown or unenforceable forbid capability (e.g. memory.retain in forbid)
+    for bad_cap in ("does.not.exist", "memory.retain"):
+        bad_forbid = tmp_path / f"bad-forbid-{bad_cap}.yaml"
+        bad_forbid.write_text(
+            yaml.safe_dump(
+                {
+                    "schema_version": 1,
+                    "role": "bad-role",
+                    "capabilities": {"allow": ["cos.board.read"], "forbid": [bad_cap]},
+                }
+            ),
+            encoding="utf-8",
+        )
+        with pytest.raises(render_adapter.ContractError, match="unknown or unenforceable"):
+            render_adapter.load_contract(bad_forbid)
 
-def test_overlapping_allow_and_forbid_fails_closed(tmp_path: Path) -> None:
-    bad = tmp_path / "overlap.role.yaml"
-    bad.write_text(
+    # Forbidden capability placed in allow
+    bad_in_allow = tmp_path / "forbid-in-allow.yaml"
+    bad_in_allow.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "role": "bad-role",
+                "capabilities": {"allow": ["os.shell"], "forbid": []},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(render_adapter.ContractError, match="unknown or non-allowable"):
+        render_adapter.load_contract(bad_in_allow)
+
+    # Unsupported schema_version
+    bad_ver = tmp_path / "bad-ver.yaml"
+    bad_ver.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 99,
+                "role": "bad-role",
+                "capabilities": {"allow": [], "forbid": []},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(render_adapter.ContractError, match="unsupported schema_version"):
+        render_adapter.load_contract(bad_ver)
+
+    # Overlap
+    overlap = tmp_path / "overlap.yaml"
+    overlap.write_text(
         yaml.safe_dump(
             {
                 "schema_version": 1,
@@ -66,41 +113,67 @@ def test_overlapping_allow_and_forbid_fails_closed(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     with pytest.raises(render_adapter.ContractError, match="both allowed and forbidden"):
-        render_adapter.load_contract(bad)
+        render_adapter.load_contract(overlap)
+
+    # Renderer fails closed if constructed RoleContract has an unenforceable forbid
+    synthetic = render_adapter.RoleContract(
+        role="x",
+        title="X",
+        description="",
+        instructions="",
+        allow=(),
+        forbid=("custom.unenforceable",),
+    )
+    with pytest.raises(render_adapter.ContractError, match="cannot structurally enforce"):
+        render_adapter.render_adapter(synthetic, "codex")
 
 
-def test_render_omnigent_enforces_all_prohibitions() -> None:
+def test_render_omnigent_emits_valid_spec_and_enforces_all_prohibitions() -> None:
     contract = render_adapter.load_contract(CONTRACTS_DIR / "cos.role.yaml")
     out = render_adapter.render_adapter(contract, "omnigent")
     spec = yaml.safe_load(out["chief-of-staff.agent.yaml"])
     policy = yaml.safe_load(out["chief-of-staff.policy.yaml"])
 
-    assert spec["tool_groups_mode"] == "allowlist"
-    assert spec["require_policy_enforcement"] is True
-    assert spec["executor"]["config"]["allowed_tools"] == []
+    assert spec["spec_version"] == "1.0"
+    assert spec["spawn"] is True
+    assert set(spec["tool_groups"].keys()) == set(render_adapter._OMNIGENT_ALL_TOOL_GROUPS)
+    assert spec["tool_groups"]["browser"] is False
+    assert spec["tool_groups"]["files"] is False
+    assert spec["tool_groups"]["gadgets"] is False
+    assert spec["tool_groups"]["projects"] is True
+
     disallowed = set(spec["executor"]["config"]["disallowed_tools"])
-    assert {"Bash", "run_command", "Write", "Edit", "write_file", "edit_file"}.issubset(disallowed)
-    assert spec["os_env"]["sandbox"]["read_only_root"] is True
+    assert {
+        "Bash",
+        "run_command",
+        "send_command_input",
+        "sys_os_shell",
+        "Write",
+        "Edit",
+        "write_file",
+        "edit_file",
+    }.issubset(disallowed)
 
-    bundle = policy["policy_bundles"]["chief_of_staff_control_plane"]["policies"]
-    handlers = {p["handler"]: p.get("config", {}) for p in bundle}
-    assert "omnigent.policies.builtins.safety.allow_tools" in handlers
+    assert policy["bundle"] == "cos_control_plane"
+    handlers = {p["handler"]: p.get("config", {}) for p in policy["policies"]}
+    assert "omnigent.policies.builtins.safety.deny_tools" in handlers
     assert "omnigent.policies.builtins.orchestration.read_only_os" in handlers
-    gh_cfg = handlers["omnigent.policies.builtins.github.github_policy"]
-    assert {"merge_pr", "approve_pr", "push"}.issubset(set(gh_cfg["deny_ops"]))
-    assert policy["scripted_host_policy_constraints"]["caller_exclude_agents"] == ["chief-of-staff"]
-    assert policy["scripted_host_policy_constraints"]["excluded_target_roles"] == [
-        "worker",
-        "verifier",
-    ]
+    assert handlers["omnigent.policies.builtins.github.github_policy"] == {
+        "read_all": True,
+        "write_repos": [],
+    }
+    assert "chief-of-staff-guard.py" in out
 
 
-def test_render_claude_code_standalone_and_guard_hook(tmp_path: Path) -> None:
+def test_render_claude_code_standalone_scoping_skills_and_guard_hook(tmp_path: Path) -> None:
     contract = render_adapter.load_contract(CONTRACTS_DIR / "cos.role.yaml")
     out = render_adapter.render_adapter(contract, "claude-code")
     md = out["chief-of-staff.md"]
     frontmatter = yaml.safe_load(md.split("---", 2)[1])
+    settings = json.loads(out["settings.hooks.json"])
 
+    # Preloads chief-of-staff skill so standalone CoS has its instructions without Read
+    assert frontmatter["skills"] == ["chief-of-staff"]
     assert "Bash" in frontmatter["disallowedTools"]
     assert {"Edit", "Write", "MultiEdit", "NotebookEdit"}.issubset(
         set(frontmatter["disallowedTools"])
@@ -110,6 +183,10 @@ def test_render_claude_code_standalone_and_guard_hook(tmp_path: Path) -> None:
     assert "mcp__cos-ops__cos_on_duty_set" in frontmatter["tools"]
     assert "mcp__cos-ops__cos_tracker_issue" in frontmatter["tools"]
     assert "Bash" not in frontmatter["tools"]
+
+    # Project-wide settings MUST NOT strip tools from leads/users; hook matcher is '*'
+    assert "permissions" not in settings
+    assert settings["hooks"]["PreToolUse"][0]["matcher"] == "*"
 
     guard = tmp_path / "chief-of-staff-guard.py"
     guard.write_text(out["chief-of-staff-guard.py"], encoding="utf-8")
@@ -124,10 +201,17 @@ def test_render_claude_code_standalone_and_guard_hook(tmp_path: Path) -> None:
         )
         return json.loads(proc.stdout)["hookSpecificOutput"]
 
+    # Enforced for chief-of-staff (and when agent_type omitted)
     assert (
-        run_hook(json.dumps({"tool_name": "Bash", "tool_input": {"command": "gh pr merge 1"}}))[
-            "permissionDecision"
-        ]
+        run_hook(
+            json.dumps(
+                {
+                    "agent_type": "chief-of-staff",
+                    "tool_name": "Bash",
+                    "tool_input": {"command": "gh pr merge 1"},
+                }
+            )
+        )["permissionDecision"]
         == "deny"
     )
     assert (
@@ -148,16 +232,28 @@ def test_render_claude_code_standalone_and_guard_hook(tmp_path: Path) -> None:
         ]
         == "deny"
     )
+    for forge_tool in (
+        "mcp__github__merge_pull_request",
+        "mcp__github__pull_request_review_write",
+        "mcp__github__update_ref",
+        "mcp__github__push_files",
+    ):
+        assert (
+            run_hook(json.dumps({"tool_name": forge_tool, "tool_input": {}}))["permissionDecision"]
+            == "deny"
+        )
+
+    # Allowed for chief-of-staff: lead dispatch & cos-ops
     assert (
-        run_hook(json.dumps({"tool_name": "mcp__github__merge_pull_request", "tool_input": {}}))[
-            "permissionDecision"
-        ]
-        == "deny"
-    )
-    assert (
-        run_hook(json.dumps({"tool_name": "Agent", "tool_input": {"subagent_type": "lead"}}))[
-            "permissionDecision"
-        ]
+        run_hook(
+            json.dumps(
+                {
+                    "agent_type": "chief-of-staff",
+                    "tool_name": "Agent",
+                    "tool_input": {"subagent_type": "lead"},
+                }
+            )
+        )["permissionDecision"]
         == "allow"
     )
     assert (
@@ -166,10 +262,36 @@ def test_render_claude_code_standalone_and_guard_hook(tmp_path: Path) -> None:
         ]
         == "allow"
     )
+
+    # Scoped to role: a lead subagent is NOT blocked from Bash or spawning verifiers
+    assert (
+        run_hook(
+            json.dumps(
+                {"agent_type": "lead", "tool_name": "Bash", "tool_input": {"command": "pytest"}}
+            )
+        )["permissionDecision"]
+        == "allow"
+    )
+    assert (
+        run_hook(
+            json.dumps(
+                {
+                    "agent_type": "lead",
+                    "tool_name": "Agent",
+                    "tool_input": {"subagent_type": "verifier"},
+                }
+            )
+        )["permissionDecision"]
+        == "allow"
+    )
+
+    # Fail-closed on malformed JSON, non-object JSON, and missing tool_name
     assert run_hook("not-valid-json")["permissionDecision"] == "deny"
+    assert run_hook("[1, 2, 3]")["permissionDecision"] == "deny"
+    assert run_hook(json.dumps({"tool_input": {}}))["permissionDecision"] == "deny"
 
 
-def test_render_agy_enforces_permissions_and_pretooluse_hook(tmp_path: Path) -> None:
+def test_render_agy_enforces_real_call_shapes(tmp_path: Path) -> None:
     contract = render_adapter.load_contract(CONTRACTS_DIR / "cos.role.yaml")
     out = render_adapter.render_adapter(contract, "agy")
     settings = json.loads(out["settings.json"])
@@ -177,7 +299,7 @@ def test_render_agy_enforces_permissions_and_pretooluse_hook(tmp_path: Path) -> 
 
     denied = set(settings["permissions"]["deny"])
     assert {"run_command", "write_file", "edit_file", "replace_file_content"}.issubset(denied)
-    assert "PreToolUse" in hooks["hooks"]
+    assert hooks["hooks"]["PreToolUse"][0]["matcher"] == "*"
 
     guard = tmp_path / "chief-of-staff-guard.py"
     guard.write_text(out["chief-of-staff-guard.py"], encoding="utf-8")
@@ -198,28 +320,107 @@ def test_render_agy_enforces_permissions_and_pretooluse_hook(tmp_path: Path) -> 
         ]
         == "deny"
     )
+    # Real agy invoke_subagent Subagents array shape
     assert (
         run_hook(
-            json.dumps({"toolCall": {"name": "invoke_subagent", "args": {"role": "verifier"}}})
+            json.dumps(
+                {
+                    "toolCall": {
+                        "name": "invoke_subagent",
+                        "args": {"Subagents": [{"TypeName": "verifier", "Role": "Reviewer"}]},
+                    }
+                }
+            )
         )["decision"]
         == "deny"
     )
     assert (
-        run_hook(json.dumps({"toolCall": {"name": "mcp__cos-ops__cos_values_get", "args": {}}}))[
-            "decision"
-        ]
+        run_hook(
+            json.dumps(
+                {
+                    "toolCall": {
+                        "name": "invoke_subagent",
+                        "args": {"Subagents": [{"TypeName": "worker"}]},
+                    }
+                }
+            )
+        )["decision"]
+        == "deny"
+    )
+    # Real agy call_mcp_tool shape for forge mutations
+    assert (
+        run_hook(
+            json.dumps(
+                {
+                    "toolCall": {
+                        "name": "call_mcp_tool",
+                        "args": {"ServerName": "github", "ToolName": "merge_pull_request"},
+                    }
+                }
+            )
+        )["decision"]
+        == "deny"
+    )
+    assert (
+        run_hook(
+            json.dumps(
+                {
+                    "toolCall": {
+                        "name": "call_mcp_tool",
+                        "args": {"ServerName": "github", "ToolName": "pull_request_review_write"},
+                    }
+                }
+            )
+        )["decision"]
+        == "deny"
+    )
+    assert (
+        run_hook(
+            json.dumps(
+                {
+                    "toolCall": {
+                        "name": "call_mcp_tool",
+                        "args": {"ServerName": "cos-ops", "ToolName": "cos_values_get"},
+                    }
+                }
+            )
+        )["decision"]
         == "allow"
     )
     assert run_hook("{bad json")["decision"] == "deny"
 
 
-def test_render_codex_enforces_read_only_sandbox() -> None:
+def test_render_codex_valid_toml_and_pretooluse_guard(tmp_path: Path) -> None:
     contract = render_adapter.load_contract(CONTRACTS_DIR / "cos.role.yaml")
     out = render_adapter.render_adapter(contract, "codex")
-    toml_text = out["config.toml"]
-    assert 'sandbox_mode = "read-only"' in toml_text
-    assert 'blocked_dispatch_roles = ["worker", "verifier"]' in toml_text
-    assert '"merge_pr"' in toml_text
+    parsed = tomllib.loads(out["config.toml"])
+
+    assert parsed["sandbox_mode"] == "read-only"
+    assert parsed["approval_policy"] == "never"
+    assert "capabilities" not in parsed  # Codex --strict-config rejects unknown tables
+    assert parsed["mcp_servers"]["cos-ops"]["command"] == "cos-ops"
+
+    hooks = json.loads(out["hooks.json"])
+    assert hooks["hooks"]["PreToolUse"][0]["matcher"] == "*"
+
+    guard = tmp_path / "chief-of-staff-guard.py"
+    guard.write_text(out["chief-of-staff-guard.py"], encoding="utf-8")
+
+    def run_hook(payload: dict) -> str:
+        proc = subprocess.run(
+            [sys.executable, "-B", str(guard)],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"]
+
+    assert run_hook({"tool_name": "shell", "tool_input": {"command": "ls"}}) == "deny"
+    assert run_hook({"tool_name": "apply_patch", "tool_input": {}}) == "deny"
+    assert run_hook({"tool_name": "mcp__github__merge_pull_request", "tool_input": {}}) == "deny"
+    assert run_hook({"tool_name": "Agent", "tool_input": {"subagent_type": "verifier"}}) == "deny"
+    assert run_hook({"tool_name": "mcp__cos-ops__cos_board_read", "tool_input": {}}) == "allow"
 
 
 def test_cli_writes_output_directory(tmp_path: Path) -> None:

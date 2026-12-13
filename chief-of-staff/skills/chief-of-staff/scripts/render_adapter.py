@@ -64,7 +64,11 @@ KNOWN_FORBID_CAPABILITIES: frozenset[str] = frozenset(
     }
 )
 
-ALL_KNOWN_CAPABILITIES: frozenset[str] = KNOWN_ALLOW_CAPABILITIES | KNOWN_FORBID_CAPABILITIES
+# Every target explicitly declares which forbid capabilities it can enforce structurally.
+# A contract forbidding anything outside a target's enforceable set fails closed.
+_TARGET_ENFORCEABLE_FORBIDS: dict[str, frozenset[str]] = {
+    target: KNOWN_FORBID_CAPABILITIES for target in SUPPORTED_TARGETS
+}
 
 # Canonical forbidden tools per capability across harnesses.
 _CLAUDE_FORBIDDEN_TOOLS: dict[str, tuple[str, ...]] = {
@@ -83,13 +87,19 @@ _AGY_FORBIDDEN_TOOLS: dict[str, tuple[str, ...]] = {
     ),
 }
 
+_CODEX_FORBIDDEN_TOOLS: dict[str, tuple[str, ...]] = {
+    "os.shell": ("shell", "Bash", "bash", "exec_command", "write_stdin"),
+    "fs.write_code": ("apply_patch", "Write", "Edit", "write", "edit"),
+}
+
 _OMNIGENT_FORBIDDEN_TOOLS: dict[str, tuple[str, ...]] = {
-    "os.shell": ("Bash", "run_command", "send_command_input", "sys_os_shell"),
+    "os.shell": ("Bash", "bash", "shell", "run_command", "send_command_input", "sys_os_shell"),
     "fs.write_code": (
         "Edit",
         "Write",
         "MultiEdit",
         "NotebookEdit",
+        "apply_patch",
         "write_file",
         "edit_file",
         "write_to_file",
@@ -121,54 +131,28 @@ _COS_OPS_TOOLS: dict[str, tuple[str, ...]] = {
     "tracker.issue.comment": ("mcp__cos-ops__cos_tracker_issue",),
 }
 
-# Capability -> Omnigent tool_groups keys.
-_OMNIGENT_TOOL_GROUPS: dict[str, tuple[str, ...]] = {
-    "orchestration.session.spawn_lead": ("session_control", "projects", "agent_discovery"),
-    "orchestration.session.message": ("session_control",),
-    "orchestration.session.observe": ("session_read",),
-    "orchestration.session.lifecycle": ("session_control",),
-    "orchestration.host.inspect": ("host_inspect",),
+# Canonical Omnigent ToolGroupsConfig keys (all explicitly set so opt-out is deterministic).
+_OMNIGENT_ALL_TOOL_GROUPS: tuple[str, ...] = (
+    "agent_discovery",
+    "browser",
+    "comments",
+    "files",
+    "gadgets",
+    "journal",
+    "memory",
+    "policies",
+    "projects",
+    "scheduled_tasks",
+    "user_inbox",
+)
+
+_OMNIGENT_CAP_TO_GROUPS: dict[str, tuple[str, ...]] = {
+    "orchestration.session.spawn_lead": ("projects", "agent_discovery"),
     "owner.ask_card": ("user_inbox",),
     "owner.inbox.post": ("user_inbox",),
     "memory.recall": ("memory",),
     "memory.retain": ("memory",),
     "schedule.reminder": ("scheduled_tasks",),
-}
-
-# Capability -> Omnigent allow_tools patterns.
-_OMNIGENT_ALLOW_TOOLS: dict[str, tuple[str, ...]] = {
-    "orchestration.session.spawn_lead": (
-        "sys_session_create",
-        "sys_project_list",
-        "sys_agent_list",
-        "sys_list_models",
-    ),
-    "orchestration.session.message": ("sys_session_send", "sys_session_message"),
-    "orchestration.session.observe": (
-        "sys_session_list",
-        "sys_session_get_info",
-        "sys_session_get_history",
-        "sys_session_subscribe",
-        "sys_session_unsubscribe",
-        "sys_session_subscriptions",
-    ),
-    "orchestration.session.lifecycle": (
-        "sys_session_stop",
-        "sys_session_close",
-        "sys_session_rename",
-        "sys_session_keep",
-        "sys_session_link_pr",
-    ),
-    "orchestration.host.inspect": (
-        "sys_host_list",
-        "sys_host_inspect_workspace",
-        "sys_host_read_file",
-    ),
-    "owner.ask_card": ("sys_ask_user_question", "sys_read_answer", "sys_resolve_question"),
-    "owner.inbox.post": ("sys_user_inbox_post", "sys_user_inbox_list"),
-    "memory.recall": ("memory_*",),
-    "memory.retain": ("memory_*",),
-    "schedule.reminder": ("sys_scheduled_task_*", "sys_reminder_set"),
 }
 
 
@@ -214,21 +198,25 @@ def load_contract(path: Path) -> RoleContract:
     allow = tuple(dict.fromkeys(str(c) for c in raw_allow))
     forbid = tuple(dict.fromkeys(str(c) for c in raw_forbid))
 
-    unknown_allow = sorted(set(allow) - ALL_KNOWN_CAPABILITIES)
-    unknown_forbid = sorted(set(forbid) - ALL_KNOWN_CAPABILITIES)
-    if unknown_allow or unknown_forbid:
-        parts = []
-        if unknown_allow:
-            parts.append(f"unknown allow capabilities: {', '.join(unknown_allow)}")
-        if unknown_forbid:
-            parts.append(f"unknown forbid capabilities: {', '.join(unknown_forbid)}")
-        raise ContractError(f"{path}: " + "; ".join(parts))
-
     overlap = sorted(set(allow) & set(forbid))
     if overlap:
         raise ContractError(
             f"{path}: capabilities cannot be both allowed and forbidden: {', '.join(overlap)}"
         )
+
+    unknown_allow = sorted(set(allow) - KNOWN_ALLOW_CAPABILITIES)
+    unknown_forbid = sorted(set(forbid) - KNOWN_FORBID_CAPABILITIES)
+    if unknown_allow or unknown_forbid:
+        parts = []
+        if unknown_allow:
+            parts.append(
+                f"unknown or non-allowable capabilities in allow: {', '.join(unknown_allow)}"
+            )
+        if unknown_forbid:
+            parts.append(
+                f"unknown or unenforceable capabilities in forbid: {', '.join(unknown_forbid)}"
+            )
+        raise ContractError(f"{path}: " + "; ".join(parts))
 
     return RoleContract(
         role=role,
@@ -255,17 +243,6 @@ def _forge_deny_ops(forbid: tuple[str, ...]) -> list[str]:
     return _dedupe(ops)
 
 
-def _forge_allow_ops(allow: tuple[str, ...]) -> list[str]:
-    ops: list[str] = []
-    if "tracker.read" in allow:
-        ops.append("read")
-    if "tracker.issue.create" in allow:
-        ops.append("create_issue")
-    if "tracker.issue.comment" in allow:
-        ops.extend(["comment_issue", "label_issue"])
-    return _dedupe(ops)
-
-
 def _blocked_dispatch_roles(forbid: tuple[str, ...]) -> list[str]:
     roles: list[str] = []
     if "orchestration.dispatch_worker" in forbid:
@@ -278,14 +255,18 @@ def _blocked_dispatch_roles(forbid: tuple[str, ...]) -> list[str]:
 def _render_pretooluse_guard_script(
     *,
     harness: str,
+    role: str,
     forbidden_tools: list[str],
     blocked_dispatch_roles: list[str],
     forbidden_forge_ops: list[str],
+    scope_to_agent_type: bool = False,
 ) -> str:
     """Generate a self-contained fail-closed PreToolUse guard script (zero external deps)."""
     config_json = json.dumps(
         {
             "harness": harness,
+            "role": role,
+            "scope_to_agent_type": scope_to_agent_type,
             "forbidden_tools": forbidden_tools,
             "blocked_dispatch_roles": blocked_dispatch_roles,
             "forbidden_forge_ops": forbidden_forge_ops,
@@ -294,7 +275,7 @@ def _render_pretooluse_guard_script(
         sort_keys=True,
     )
     return f'''#!/usr/bin/env python3
-"""Generated standalone PreToolUse capability guard ({harness}).
+"""Generated standalone PreToolUse capability guard ({harness}, role={role}).
 
 Enforces role contract prohibitions structurally with fail-closed semantics.
 """
@@ -308,24 +289,36 @@ POLICY = json.loads({json.dumps(config_json)})
 FORBIDDEN_TOOL_SUBSTRINGS = tuple(
     s
     for op, needles in (
-        ("merge_pr", ("merge_pull_request", "merge_pr")),
-        ("approve_pr", ("create_pull_request_review", "approve_pr")),
-        ("push", ("push_files", "create_or_update_file", "delete_file", "create_branch")),
+        ("merge_pr", ("merge_pull_request", "merge_pr", "enable_pull_request_auto_merge")),
+        ("approve_pr", ("create_pull_request_review", "pull_request_review_write", "approve_pr")),
+        (
+            "push",
+            (
+                "push_files",
+                "create_or_update_file",
+                "delete_file",
+                "create_branch",
+                "update_ref",
+                "delete_branch",
+            ),
+        ),
+        ("edit_workflow", ("workflow",)),
     )
     if op in POLICY["forbidden_forge_ops"]
     for s in needles
 )
 
 
-def _extract_call(payload: dict) -> tuple[str, dict]:
+def _extract_call(payload: dict) -> tuple[str, dict, str]:
+    agent_type = str(payload.get("agent_type") or "").strip()
     if POLICY["harness"] == "agy":
         tc = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {{}}
         name = str(tc.get("name") or "")
         args = tc.get("args") if isinstance(tc.get("args"), dict) else {{}}
-        return name, args
+        return name, args, agent_type
     name = str(payload.get("tool_name") or "")
     args = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {{}}
-    return name, args
+    return name, args, agent_type
 
 
 def _emit(decision: str, reason: str = "") -> None:
@@ -344,27 +337,68 @@ def _emit(decision: str, reason: str = "") -> None:
     sys.stdout.write(json.dumps(out) + "\\n")
 
 
+def _dispatch_role_fields(args: dict) -> list[str]:
+    fields = [
+        str(args.get("subagent_type") or ""),
+        str(args.get("role") or ""),
+        str(args.get("Role") or ""),
+        str(args.get("agent") or ""),
+        str(args.get("agent_name") or ""),
+        str(args.get("TypeName") or ""),
+    ]
+    subagents = args.get("Subagents")
+    if isinstance(subagents, list):
+        for entry in subagents:
+            if isinstance(entry, dict):
+                fields.extend(
+                    [
+                        str(entry.get("TypeName") or ""),
+                        str(entry.get("Role") or ""),
+                        str(entry.get("role") or ""),
+                        str(entry.get("subagent_type") or ""),
+                    ]
+                )
+    return fields
+
+
 def evaluate(payload: dict) -> tuple[str, str]:
-    name, args = _extract_call(payload)
+    name, args, agent_type = _extract_call(payload)
+    # In project-wide Claude Code hooks, only restrict sessions running as this role
+    # so leads and interactive user sessions keep their own tools.
+    if POLICY["scope_to_agent_type"] and agent_type and agent_type != POLICY["role"]:
+        return "allow", ""
     if not name:
         return "deny", "Missing tool name in PreToolUse payload; failing closed."
-    if name in POLICY["forbidden_tools"]:
-        return "deny", f"Tool '{{name}}' is forbidden by the role capability contract."
-    lowered = name.lower()
-    for needle in FORBIDDEN_TOOL_SUBSTRINGS:
-        if needle in lowered:
-            return "deny", f"Forge mutation tool '{{name}}' is forbidden by the role capability contract."
-    if POLICY["blocked_dispatch_roles"] and name in ("Agent", "Task", "invoke_subagent", "sys_session_create"):
-        role_fields = (
-            str(args.get("subagent_type") or ""),
-            str(args.get("role") or ""),
-            str(args.get("agent") or ""),
-            str(args.get("agent_name") or ""),
-            str(args.get("TypeName") or ""),
-        )
+
+    # Check both outer tool name and agy's call_mcp_tool(ToolName=...) inner name.
+    names_to_check = [name]
+    if name == "call_mcp_tool" and isinstance(args.get("ToolName"), str):
+        names_to_check.append(args["ToolName"])
+
+    for tool_name in names_to_check:
+        if tool_name in POLICY["forbidden_tools"]:
+            return "deny", f"Tool '{{tool_name}}' is forbidden by the role capability contract."
+        lowered = tool_name.lower()
+        for needle in FORBIDDEN_TOOL_SUBSTRINGS:
+            if needle in lowered:
+                return (
+                    "deny",
+                    f"Forge mutation tool '{{tool_name}}' is forbidden by the role capability contract.",
+                )
+
+    if POLICY["blocked_dispatch_roles"] and name in (
+        "Agent",
+        "Task",
+        "invoke_subagent",
+        "sys_session_create",
+    ):
+        role_fields = _dispatch_role_fields(args)
         for blocked_role in POLICY["blocked_dispatch_roles"]:
             if any(blocked_role in field.lower() for field in role_fields):
-                return "deny", f"Dispatching a {{blocked_role}} is forbidden by the role capability contract."
+                return (
+                    "deny",
+                    f"Dispatching a {{blocked_role}} is forbidden by the role capability contract.",
+                )
     return "allow", ""
 
 
@@ -389,108 +423,80 @@ if __name__ == "__main__":
 
 
 def render_omnigent(contract: RoleContract) -> dict[str, str]:
-    """Render Omnigent AgentSpec YAML and control-plane policy bundle."""
-    tool_groups: dict[str, bool] = {}
-    allow_tools: list[str] = []
+    """Render a valid Omnigent AgentSpec YAML and compatible server policy config."""
+    tool_groups: dict[str, bool] = {grp: False for grp in _OMNIGENT_ALL_TOOL_GROUPS}
     for cap in contract.allow:
-        for grp in _OMNIGENT_TOOL_GROUPS.get(cap, ()):
+        for grp in _OMNIGENT_CAP_TO_GROUPS.get(cap, ()):
             tool_groups[grp] = True
-        allow_tools.extend(_OMNIGENT_ALLOW_TOOLS.get(cap, ()))
-
-    uses_cos_ops = any(cap.startswith("cos.") for cap in contract.allow)
-    uses_tracker = any(cap.startswith("tracker.") for cap in contract.allow)
-    if uses_cos_ops:
-        allow_tools.append("mcp__cos-ops__*")
-    if uses_tracker:
-        allow_tools.append("mcp__github-cos__*")
 
     disallowed: list[str] = []
     for cap in contract.forbid:
         disallowed.extend(_OMNIGENT_FORBIDDEN_TOOLS.get(cap, ()))
+    disallowed = _dedupe(disallowed)
 
     agent_spec: dict[str, Any] = {
+        "spec_version": "1.0",
         "name": contract.role,
-        "title": contract.title,
         "description": contract.description,
-        "require_policy_enforcement": True,
-        "tool_groups_mode": "allowlist",
-        "tool_groups": dict(sorted(tool_groups.items())),
+        "spawn": "orchestration.session.spawn_lead" in contract.allow,
+        "tool_groups": tool_groups,
         "executor": {
             "config": {
                 "native_ask_user_question": False,
-                "allowed_tools": [],
-                "disallowed_tools": _dedupe(disallowed),
+                "disallowed_tools": disallowed,
             }
         },
-        "tools": {
-            **({"cos-ops": {"type": "mcp", "transport": "registry"}} if uses_cos_ops else {}),
-            **(
-                {"github-cos": {"type": "mcp", "transport": "registry", "optional": True}}
-                if uses_tracker
-                else {}
-            ),
-        },
-        "policy_bundles": ["base_guardrails", f"{contract.role.replace('-', '_')}_control_plane"],
         "os_env": {
             "sandbox": {
-                "backend": "auto",
-                "read_only_root": "fs.write_code" in contract.forbid,
-                "writable_paths": ["$COS_STATE_DIR"],
+                "type": "linux_bwrap",
+                "write_paths": ["$COS_STATE_DIR"],
             }
         },
     }
 
-    policies: list[dict[str, Any]] = [
-        {
-            "handler": "omnigent.policies.builtins.safety.allow_tools",
-            "config": {
-                "allowed": _dedupe(allow_tools),
-                "deny_reason": (
-                    f"{contract.title} has no raw shell, code-edit, or PR-merge capability; "
-                    "use typed cos-ops or delegate to a lead."
-                ),
-            },
-        }
-    ]
+    policies: list[dict[str, Any]] = []
+    if disallowed:
+        policies.append(
+            {
+                "handler": "omnigent.policies.builtins.safety.deny_tools",
+                "config": {"blocked": disallowed},
+            }
+        )
     if "fs.write_code" in contract.forbid:
         policies.append({"handler": "omnigent.policies.builtins.orchestration.read_only_os"})
 
     deny_ops = _forge_deny_ops(contract.forbid)
-    if deny_ops or uses_tracker:
+    if deny_ops:
         policies.append(
             {
                 "handler": "omnigent.policies.builtins.github.github_policy",
-                "config": {
-                    "read_all": True,
-                    "allowed_ops": _forge_allow_ops(contract.allow),
-                    "deny_ops": deny_ops,
-                },
+                "config": {"read_all": True, "write_repos": []},
             }
         )
 
-    policy_bundle: dict[str, Any] = {
-        "policy_bundles": {
-            f"{contract.role.replace('-', '_')}_control_plane": {
-                "description": f"Compiled capability policy for {contract.role}.",
-                "policies": policies,
-            }
-        }
+    policy_doc: dict[str, Any] = {
+        "bundle": "cos_control_plane",
+        "description": f"Compiled Omnigent policy for {contract.role}.",
+        "policies": policies,
     }
-    blocked_roles = _blocked_dispatch_roles(contract.forbid)
-    if blocked_roles:
-        policy_bundle["scripted_host_policy_constraints"] = {
-            "caller_exclude_agents": [contract.role],
-            "excluded_target_roles": blocked_roles,
-        }
+    guard_script = _render_pretooluse_guard_script(
+        harness="claude-code",
+        role=contract.role,
+        forbidden_tools=disallowed,
+        blocked_dispatch_roles=_blocked_dispatch_roles(contract.forbid),
+        forbidden_forge_ops=deny_ops,
+        scope_to_agent_type=False,
+    )
 
     return {
         f"{contract.role}.agent.yaml": yaml.safe_dump(agent_spec, sort_keys=False),
-        f"{contract.role}.policy.yaml": yaml.safe_dump(policy_bundle, sort_keys=False),
+        f"{contract.role}.policy.yaml": yaml.safe_dump(policy_doc, sort_keys=False),
+        f"{contract.role}-guard.py": guard_script,
     }
 
 
 def render_claude_code(contract: RoleContract) -> dict[str, str]:
-    """Render standalone native Claude Code agent markdown + PreToolUse guard (zero Omnigent)."""
+    """Render standalone native Claude Code agent markdown + role-scoped PreToolUse guard."""
     tools: list[str] = []
     if "orchestration.session.spawn_lead" in contract.allow:
         tools.append("Agent")
@@ -506,31 +512,40 @@ def render_claude_code(contract: RoleContract) -> dict[str, str]:
     disallowed: list[str] = []
     for cap in contract.forbid:
         disallowed.extend(_CLAUDE_FORBIDDEN_TOOLS.get(cap, ()))
+    disallowed = _dedupe(disallowed)
 
+    # Preload the chief-of-staff skill in frontmatter so the agent has its full
+    # instructions without needing Read or Skill tools.
     frontmatter = yaml.safe_dump(
         {
             "name": contract.role,
             "description": contract.description,
+            "skills": ["chief-of-staff"],
             "tools": _dedupe(tools),
-            "disallowedTools": _dedupe(disallowed),
+            "disallowedTools": disallowed,
         },
         sort_keys=False,
     ).strip()
 
     agent_md = (
         f"---\n{frontmatter}\n---\n\n"
-        f"Follow `{contract.instructions}` using the typed `cos-ops` MCP tools for board, "
-        "decisions, start-gate, values, and read+issue-only tracker operations, and native "
-        "`Agent` / `SendMessage` / `Monitor` for lead orchestration.\n"
+        "Your role is preloaded from the `chief-of-staff` skill. Use the typed `cos-ops` MCP tools "
+        "for board, decisions, start-gate, values, on-duty pointer, and read+issue-only tracker "
+        "operations, and native `Agent` / `SendMessage` / `Monitor` for top-level lead orchestration.\n"
     )
 
     guard_script = _render_pretooluse_guard_script(
         harness="claude-code",
-        forbidden_tools=_dedupe(disallowed),
+        role=contract.role,
+        forbidden_tools=disallowed,
         blocked_dispatch_roles=_blocked_dispatch_roles(contract.forbid),
         forbidden_forge_ops=_forge_deny_ops(contract.forbid),
+        scope_to_agent_type=True,
     )
 
+    # Do NOT emit project-wide permissions.deny here: that would strip Bash/Write/Edit
+    # from leads and interactive sessions. Agent frontmatter restricts this agent's tools,
+    # and the PreToolUse hook checks agent_type so only this role is restricted.
     settings_snippet = {
         "hooks": {
             "PreToolUse": [
@@ -544,8 +559,7 @@ def render_claude_code(contract: RoleContract) -> dict[str, str]:
                     ],
                 }
             ]
-        },
-        "permissions": {"deny": _dedupe(disallowed)},
+        }
     }
 
     return {
@@ -580,9 +594,11 @@ def render_agy(contract: RoleContract) -> dict[str, str]:
     }
     guard_script = _render_pretooluse_guard_script(
         harness="agy",
+        role=contract.role,
         forbidden_tools=denied,
         blocked_dispatch_roles=_blocked_dispatch_roles(contract.forbid),
         forbidden_forge_ops=_forge_deny_ops(contract.forbid),
+        scope_to_agent_type=False,
     )
     return {
         "settings.json": json.dumps(settings, indent=2) + "\n",
@@ -592,37 +608,70 @@ def render_agy(contract: RoleContract) -> dict[str, str]:
 
 
 def render_codex(contract: RoleContract) -> dict[str, str]:
-    """Render Codex read-only sandbox config + cos-ops MCP configuration."""
+    """Render valid Codex config.toml + PreToolUse hooks.json + fail-closed guard script."""
     sandbox_mode = (
         "read-only"
         if ("fs.write_code" in contract.forbid or "os.shell" in contract.forbid)
         else "workspace-write"
     )
     approval_policy = "never" if "os.shell" in contract.forbid else "on-request"
-    deny_ops = _forge_deny_ops(contract.forbid)
-    lines = [
-        f"# Generated Codex adapter config for role '{contract.role}'",
-        f'sandbox_mode = "{sandbox_mode}"',
-        f'approval_policy = "{approval_policy}"',
-        "",
-        "[capabilities]",
-        f"forbid = {json.dumps(list(contract.forbid))}",
-        f"forbidden_forge_ops = {json.dumps(deny_ops)}",
-        f"blocked_dispatch_roles = {json.dumps(_blocked_dispatch_roles(contract.forbid))}",
-        "",
-        "[mcp_servers.cos-ops]",
-        'command = "cos-ops"',
-        'args = ["mcp", "--enable-tracker"]',
-        "",
-    ]
-    return {"config.toml": "\n".join(lines)}
+    denied: list[str] = []
+    for cap in contract.forbid:
+        denied.extend(_CODEX_FORBIDDEN_TOOLS.get(cap, ()))
+    denied = _dedupe(denied)
+
+    config_toml = "\n".join(
+        [
+            f"# Generated Codex adapter config for role '{contract.role}'",
+            f'sandbox_mode = "{sandbox_mode}"',
+            f'approval_policy = "{approval_policy}"',
+            "",
+            "[mcp_servers.cos-ops]",
+            'command = "cos-ops"',
+            'args = ["mcp", "--enable-tracker"]',
+            "",
+        ]
+    )
+    hooks = {
+        "hooks": {
+            "PreToolUse": [
+                {
+                    "matcher": "*",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": f"python3 .codex/hooks/{contract.role}-guard.py",
+                        }
+                    ],
+                }
+            ]
+        }
+    }
+    guard_script = _render_pretooluse_guard_script(
+        harness="codex",
+        role=contract.role,
+        forbidden_tools=denied,
+        blocked_dispatch_roles=_blocked_dispatch_roles(contract.forbid),
+        forbidden_forge_ops=_forge_deny_ops(contract.forbid),
+        scope_to_agent_type=False,
+    )
+    return {
+        "config.toml": config_toml,
+        "hooks.json": json.dumps(hooks, indent=2) + "\n",
+        f"{contract.role}-guard.py": guard_script,
+    }
 
 
 def render_adapter(contract: RoleContract, target: str) -> dict[str, str]:
-    """Compile *contract* for *target*, returning a mapping of relative filename -> file text."""
+    """Compile *contract* for *target*, failing closed if any forbid cannot be enforced."""
     if target not in SUPPORTED_TARGETS:
         raise ContractError(
             f"Unsupported target {target!r} (expected one of {', '.join(SUPPORTED_TARGETS)})"
+        )
+    unenforceable = sorted(set(contract.forbid) - _TARGET_ENFORCEABLE_FORBIDS[target])
+    if unenforceable:
+        raise ContractError(
+            f"Target {target!r} cannot structurally enforce forbidden capabilities: {', '.join(unenforceable)}"
         )
     if target == "omnigent":
         return render_omnigent(contract)
@@ -647,7 +696,9 @@ def main(argv: list[str] | None = None) -> int:
         "--target", required=True, choices=SUPPORTED_TARGETS, help="Target harness adapter"
     )
     parser.add_argument(
-        "--out", type=Path, help="Output directory (if omitted, prints JSON bundle to stdout)"
+        "--out",
+        type=Path,
+        help="Output directory (if omitted, prints JSON bundle to stdout)",
     )
     args = parser.parse_args(argv)
 
