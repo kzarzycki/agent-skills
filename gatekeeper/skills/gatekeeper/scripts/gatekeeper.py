@@ -2296,7 +2296,7 @@ def session_link() -> str | None:
     would credit the manager with the lead's work (#4287)."""
     for name in SESSION_LINK_ENVS:
         given = os.environ.get(name, "").strip().rstrip("/")
-        if SESSION_LINK_FORM.fullmatch(given):
+        if SESSION_LINK_FORM.fullmatch(given) and valid_session_url(given):
             return given
     return None
 
@@ -2543,6 +2543,21 @@ def claim(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None =
         if link and (said := session_field(number, link)):
             found.append(Fatal(said) if pinned else said)
         if not owners:
+            if record is not None and record[0].startswith(ASSIGNED):
+                # an early claim wrote its record with no assignee: the assignment made now is the loop's, and says so
+                # (a person who assigned themselves in between is not, and release must keep them)
+                details = f"By: loop\nPR: #{pull['number']}" + (
+                    f"\nSession: {link}" if link else ""
+                )
+                try:
+                    comment(number, fold(f"{ASSIGNED}{login}", details=details))
+                except subprocess.CalledProcessError as exc:
+                    found.append(
+                        Fatal(
+                            f"#{number}: did not assign @{login}: could not record the claim ({(exc.stderr or '').strip() or exc})"
+                        )
+                    )
+                    continue
             try:
                 assign(number, login, add=True)
             except subprocess.CalledProcessError as exc:
@@ -2646,6 +2661,8 @@ def assigned_by_loop(issue: dict[str, Any], login: str) -> bool:
         or newest[0] != f"{ASSIGNED}{login}"
         # the account held the issue before the build: a person's
         or "Preassigned:" in machine(newest[1]["body"])
+        # only the build's own assignment is the loop's: an early claim's record (`By: claim`) assigned no one
+        or not re.search(r"^By: loop$", machine(newest[1]["body"]), re.MULTILINE)
     ):
         return False
     recorded = [newest[1]["createdAt"]]
@@ -3820,6 +3837,13 @@ def session_gap(pull: dict[str, Any]) -> list[str]:
     return [said]
 
 
+def untracked_closed(pull: dict[str, Any], issue: dict[str, Any]) -> bool:
+    """Whether the tracking rules skip `issue`: only a closed issue of an already merged PR (a historical check). On an
+    open PR every closing issue needs its claim, assignee and field, so a closing reference to an issue closed some
+    other way fails closed instead of dropping out of the checks."""
+    return issue.get("state") == "CLOSED" and pull.get("state") == "MERGED"
+
+
 def tracking_gaps(
     pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None
 ) -> list[str]:
@@ -3849,7 +3873,7 @@ def tracking_gaps(
             f"PR #{number}: has no assignee: run `check build`, which gives it its issues' assignees"
         )
     for issue in issues:
-        if issue.get("state") == "CLOSED":
+        if untracked_closed(pull, issue):
             continue
         if claim_record(issue) is None:
             found.append(
@@ -3885,7 +3909,7 @@ def session_tracking_gaps(pull: dict[str, Any], issues: list[dict[str, Any]]) ->
     if port("tracker") is not github.tracker:
         return found
     for issue in issues:
-        if issue.get("state") == "CLOSED":
+        if untracked_closed(pull, issue):
             continue
         try:
             value = rest_issue_field_value(issue["number"], SESSION_FIELD)

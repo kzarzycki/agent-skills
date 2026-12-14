@@ -447,7 +447,9 @@ def test_f1_build_assigns_the_issue_and_the_pr_after_an_early_claim_and_sets_the
     monkeypatch.setenv("LOOP_SESSION_URL", LEAD)
     assert approvals.claim(pull(), [early_claimed()]) == []
     assert (1, "ann", True) in assigned and (7, "ann", True) in assigned
-    assert [call for call in assigned if len(call) == 2] == []  # the record is already there
+    # the early claim's record assigned no one, so the assignment made now is recorded as the loop's
+    records = [call for call in assigned if len(call) == 2]
+    assert len(records) == 1 and records[0][0] == 1 and "\nBy: loop\n" in records[0][1]
     assert ("set", "ISSUE_1", "FIELD", LEAD) in session_fields
 
 
@@ -850,3 +852,87 @@ def test_f11_session_link_a_malformed_active_handover_fails_closed(
         for point in ("session", "merge"):
             code, out = run(monkeypatch, capsys, point, tracked(comments=owned), handed)
             assert code == 1 and "no active lead" in out, out
+
+
+# the pass-3 review's fixes (#4287): a closing issue closed otherwise still needs tracking on an open PR, a person who
+# assigns themselves after an early claim is never the loop's to unassign, one validator picks the env link, and a
+# closed issue's handover leads no one
+
+
+def closed_untracked() -> dict[str, Any]:
+    found = approved(2, "area:web", "kind:bug")
+    found["state"] = "CLOSED"
+    return held(found, events=(labelled("ann"),))
+
+
+@pytest.mark.parametrize("point", ["session", "merge"])
+def test_f12_an_untracked_closed_closing_issue_on_an_open_pr_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    opted_in: dict[int, str | None],
+    point: str,
+) -> None:
+    opted_in[2] = None
+    code, out = run(monkeypatch, capsys, point, tracked(), issue(), closed_untracked())
+    assert code == 1 and "#2: has no active claim" in out and "#2: has no assignee" in out, out
+    assert "#2: its `Session` field is empty" in out or "#2: its `Session`" in out, out
+    # the same under the other real opt-in, and with sessions off
+    monkeypatch.setattr(approvals, "session_opted_in", lambda _loop: False)
+    code, out = run(monkeypatch, capsys, point, tracked(), issue(), closed_untracked())
+    assert code == 1 and "#2: has no active claim" in out, out
+
+
+def test_f12_a_merged_prs_closed_issues_are_a_historical_check() -> None:
+    merged = tracked()
+    merged["state"] = "MERGED"
+    assert approvals.untracked_closed(merged, closed_untracked())
+    assert not approvals.untracked_closed(tracked(), closed_untracked())
+    assert not approvals.untracked_closed(tracked(), issue())
+
+
+def early_issue(*comments: str, owners: tuple[str, ...] = ()) -> dict[str, Any]:
+    found = approved(1)
+    found["comments"]["nodes"] += [note(body) for body in comments]
+    return held(found, *owners, events=(labelled("ann"),))
+
+
+def test_f13_a_person_who_assigns_themselves_after_an_early_claim_is_kept(
+    monkeypatch: pytest.MonkeyPatch, assigned: list[tuple[Any, ...]]
+) -> None:
+    monkeypatch.setenv("LOOP_SESSION_URL", LEAD)
+    early = approvals.fold("Assigned: @ann", details=f"By: claim\nSession: {LEAD}")
+    person = early_issue(early, owners=("ann",))
+    assert approvals.claim(pull(), [person]) == []
+    assert [c for c in assigned if len(c) == 2] == [] and (1, "ann", True) not in assigned
+    assert approvals.assigned_by_loop(person, "ann") is False
+
+
+def test_f13_the_loops_own_assignment_after_an_early_claim_is_recorded_and_released(
+    monkeypatch: pytest.MonkeyPatch, assigned: list[tuple[Any, ...]]
+) -> None:
+    monkeypatch.setenv("LOOP_SESSION_URL", LEAD)
+    early = approvals.fold("Assigned: @ann", details=f"By: claim\nSession: {LEAD}")
+    assert approvals.claim(pull(), [early_issue(early)]) == []
+    written = [c[1] for c in assigned if len(c) == 2]
+    assert len(written) == 1 and (1, "ann", True) in assigned
+    after = early_issue(early, written[0], owners=("ann",))
+    assert approvals.assigned_by_loop(after, "ann") is True
+    assert approvals.assigned_by_loop(early_issue(early), "ann") is False
+
+
+def test_f14_session_link_a_link_the_validator_rejects_is_skipped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in approvals.SESSION_LINK_ENVS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LOOP_SESSION_URL", f"https://host:99999/c/{'1' * 32}")
+    monkeypatch.setenv("OMNIGENT_SESSION_URL", OTHER)
+    assert approvals.session_link() == OTHER
+
+
+def test_f15_a_closed_issues_handover_leads_no_one() -> None:
+    open_a = issue(comments=(claimed(LEAD),))
+    closed_b = issue(comments=(claimed(LEAD), claimed(OTHER, "Handover")))
+    closed_b["state"] = "CLOSED"
+    assert approvals.handover_session([open_a, closed_b]) is None
+    assert approvals.active_lead(tracked(), [open_a, closed_b]) == LEAD

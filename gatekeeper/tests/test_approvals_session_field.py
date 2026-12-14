@@ -507,3 +507,28 @@ def test_check_merge_enforces_session_tracking_under_a_real_policy(
     assert merge(tracked(comments=(note(f"Owner: {OTHER}\n"),)), handed)[0] == 0
     code, out = merge(tracked(comments=owner), handed)
     assert code == 1 and f"not the active lead {OTHER}" in out
+
+
+@pytest.mark.parametrize("policy", POLICIES.values(), ids=POLICIES.keys())
+def test_check_merge_fails_closed_on_an_untracked_closed_issue_of_an_open_pr(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], policy: str
+) -> None:
+    """A second closing reference, closed some other way and never claimed, drops out of no check on an open PR
+    (#4287); an already merged PR's closed issues stay a historical check."""
+    monkeypatch.setattr(approvals, "rest_issue_field_value", lambda number, name: TRACKED_LEAD)
+    monkeypatch.setattr(approvals, "required_checks", lambda _base: {"check"})
+    in_project(monkeypatch)
+    monkeypatch.setattr(approvals, "project", lambda: (TRACKER, loop_md(policy)))
+    second = tracked_issue(comments=(), assignee=False)
+    second["number"], second["state"] = 2, "CLOSED"
+    owner = (note(f"Owner: {TRACKED_LEAD}\n"),)
+    pr = tracked(comments=owner)
+    pr["closingIssuesReferences"]["nodes"] = [tracked_issue(), second]
+    monkeypatch.setattr(approvals, "pull_request", lambda _n: pr)
+    for point in ("session", "merge"):
+        code = approvals.main(["check", point, "7"])
+        out = capsys.readouterr().out
+        assert code == 1 and "#2: has no active claim" in out and "#2: has no assignee" in out, out
+    pr["state"] = "MERGED"
+    gaps = approvals.tracking_gaps(pr, [tracked_issue(), second], "loop")
+    assert all("#2" not in line for line in gaps), gaps
