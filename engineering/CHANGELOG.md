@@ -5,6 +5,30 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.66 - 2026-12-14
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.65 - 2026-12-14
+
+- `orchestrating-agents`: document the five runtime seams (`spawn`, `await`, `watch`, `place`, optional `session_url`), the peer adapter capability matrix (Native Claude/T3code, plain Herdr, Omnigent), and the swappable `flow`-plane contract in `docs/layers.md` (#4289).
+
+## 0.37.64 - 2026-12-14
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.63 - 2026-12-14
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.62 - 2026-12-14
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.61 - 2026-12-14
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.60 - 2026-12-14
 
 - Add owned Layer 1 `property-testing` skill with lazy-loaded per-stack references (`python.md`, `typescript.md`, `swift.md`) and add an invariant prompt sentence to `to-spec` under `## Testing Decisions` (#4226).

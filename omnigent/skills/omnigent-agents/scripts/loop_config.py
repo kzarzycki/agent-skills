@@ -357,6 +357,14 @@ def _auto(where: str, value: Any) -> str | None:
     )
 
 
+def _practice_test(where: str, value: Any) -> str | None:
+    if isinstance(value, str) and value.strip():
+        return None
+    if isinstance(value, list) and value and all(isinstance(v, str) and v.strip() for v in value):
+        return None
+    return f"{where}: must be a non-empty string or a non-empty list of non-empty strings"
+
+
 def _command(where: str, value: Any) -> str | None:
     return _text(where, value)
 
@@ -405,7 +413,10 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
     "tracker": dict.fromkeys(("components", "categories", "labels", "renames", "board"), NAMES),
     "mutate": {"inconclusive_exit": _int},
     "spec": {"auto": _auto},
-    "practice": dict.fromkeys(("intent", "spec", "plan", "build", "review", "land"), _text),
+    "practice": {
+        **dict.fromkeys(("intent", "spec", "plan", "build", "review", "land"), _text),
+        "test": _practice_test,
+    },
     "risk": {
         "always": _bool,
         "labels": _strings,
