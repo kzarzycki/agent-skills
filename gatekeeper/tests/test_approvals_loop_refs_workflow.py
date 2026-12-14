@@ -21,7 +21,22 @@ def test_check_setup_warns_when_loop_refs_workflow_is_missing(
     assert "loop-refs.yml" in out
     assert "refs/loop/" in out
 
-    (repo / LOOP_REFS_FLOW).parent.mkdir(parents=True, exist_ok=True)
+    # An unrelated workflow (missing triggers or missing refs/loop/ move) still warns
+    (repo / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
+    (repo / ".github" / "workflows" / "ci.yml").write_text(
+        "on:\n  push:\n    branches: [main]\njobs:\n  test:\n    runs-on: ubuntu-latest\n"
+        "    steps:\n      - run: echo refs/loop/ignored\n"
+    )
+    code, out = run_setup(capsys)
+    assert code == 0 and "loop-refs.yml" in out
+
+    (repo / ".github" / "workflows" / "partial.yml").write_text(
+        "on:\n  push:\n    branches: [loop-gate/**, loop-event/**]\njobs:\n  noop:\n"
+        "    runs-on: ubuntu-latest\n    steps:\n      - run: echo noop\n"
+    )
+    code, out = run_setup(capsys)
+    assert code == 0 and "loop-refs.yml" in out
+
     (repo / LOOP_REFS_FLOW).write_text(SHIPPED.read_text())
     code, out = run_setup(capsys)
     assert code == 0
@@ -31,12 +46,14 @@ def test_check_setup_warns_when_loop_refs_workflow_is_missing(
 def test_check_setup_skips_loop_refs_warning_for_non_github_forge(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    repo_with(
-        tmp_path,
-        monkeypatch,
-        {POLICY: gatekeeper_md("adapters:\n  forge: custom\n")},
+    repo_with(tmp_path, monkeypatch, {POLICY: gatekeeper_md("spec:\n  auto: true\n")})
+    real_settings = approvals.settings
+    monkeypatch.setattr(
+        approvals,
+        "settings",
+        lambda loop: {**real_settings(loop), "adapters": {"forge": "custom"}},
     )
-    assert approvals.loop_refs_workflow_gap(tmp_path, "adapters:\n  forge: custom\n") is None
+    assert approvals.loop_refs_workflow_gap(tmp_path, "spec:\n  auto: true\n") is None
     code, out = run_setup(capsys)
     assert code == 0
     assert "loop-refs.yml" not in out
