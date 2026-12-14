@@ -371,3 +371,18 @@ def test_heavy_plan_under_none_names_no_probe(host: Path) -> None:
     configure(host, "none")
     count, line = approvals.slot_plan(probe=False)
     assert count == 0 and "host.heavy_wrapper" in line and "not probed" not in line
+
+
+@CLI
+def test_a_step_whose_environment_says_wrapped_runs_with_no_probe_and_no_slot(
+    tmp_path: Path, host: Path
+) -> None:
+    """run_heavy reads LOOP_HEAVY_WRAPPED from the step's environment, as a caller that hands one does: the prefix is
+    neither probed nor run, and the step still carries GATE_SLOTS=off."""
+    configure(host, f"{logging_wrapper(tmp_path)} --scope")
+    env = {**os.environ, approvals.HEAVY_WRAPPED: "1"}
+    code, out = approvals.run_heavy(
+        ["sh", "-c", 'echo "$GATE_SLOTS"'], env=env, stdout=subprocess.PIPE, text=True
+    )
+    assert (code, out) == (0, "off\n")
+    assert not (tmp_path / "wrap.log").exists()
