@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -255,17 +256,33 @@ def test_a_project_pinned_to_engineering_keeps_the_old_script_paths(tmp_path: Pa
         plugin = next((consumer / ".agents/plugins").glob(f"*/skills/{relative}"), None)
         return plugin if plugin and not loose.exists() else loose
 
-    for target in (".claude", ".agents"):
-        skills = consumer / target / "skills"
-        for old, args, new in FORWARDED:
-            was, now = run(skills / old, args), run(deployed(skills, new), args)
-            deprecation = f"{old} is deprecated: run the `{new.split('/')[0]}` skill's {new.split('/', 1)[1]}\n"
-            assert (was.returncode, was.stdout, was.stderr) == (
-                now.returncode,
-                now.stdout,
-                deprecation + now.stderr,
-            ), f"{target}/skills/{old} {' '.join(args)}"
-            assert "deprecated" not in now.stderr
+    # 48 runs, each about 0.5 s of its own CPU (each compiles the 18k-line gatekeeper.py, as a script run as __main__ or
+    # by runpy gets no bytecode cache): serial, they took 19 of this test's 24 s, 33.5 s on a loaded nightly (#4202).
+    # They share nothing, so they run at once; each is still asserted on its own.
+    cases = [
+        (target, old, args, new)
+        for target in (".claude", ".agents")
+        for old, args, new in FORWARDED
+    ]
+    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
+        runs = [
+            (
+                pool.submit(run, consumer / target / "skills" / old, args),
+                pool.submit(run, deployed(consumer / target / "skills", new), args),
+            )
+            for target, old, args, new in cases
+        ]
+    for (target, old, args, new), (was_run, now_run) in zip(cases, runs, strict=True):
+        was, now = was_run.result(), now_run.result()
+        deprecation = (
+            f"{old} is deprecated: run the `{new.split('/')[0]}` skill's {new.split('/', 1)[1]}\n"
+        )
+        assert (was.returncode, was.stdout, was.stderr) == (
+            now.returncode,
+            now.stdout,
+            deprecation + now.stderr,
+        ), f"{target}/skills/{old} {' '.join(args)}"
+        assert "deprecated" not in now.stderr
 
 
 @pytest.mark.parametrize("name", PACKAGES)
