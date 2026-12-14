@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.51 - 2026-12-14
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.50 - 2026-12-13
 
 - Add standalone, shell-less `cos-ops` MCP server and CLI (`chief-of-staff/cos-ops/`) providing typed, path-jailed board, decisions, values, start-gate, registry, on-duty pointer, and optional read+issue-only tracker operations (#4141).
