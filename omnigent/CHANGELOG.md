@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.61 - 2026-12-14
+
+- Add `land.auto_land` to the `.gatekeeper.yml` schema `loop_config.py check` validates, so a policy file that sets it is no longer refused as an unknown key and the two schemas name the same keys again; a blank `auto_land:` is refused there as the gatekeeper refuses it (#4256).
+
 ## 0.37.60 - 2026-12-14
 
 - No changes in this package; bumped in lockstep.
