@@ -242,14 +242,31 @@ def run(cwd: Path, *argv: str) -> subprocess.CompletedProcess:
     return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=8, check=False)
 
 
-def base_ref(cwd: Path) -> str | None:
-    """``origin/<default branch>``: the branch origin says its HEAD is now (``git ls-remote --symref``), else, when
-    origin can't be reached or names none, ``origin/HEAD`` as the clone recorded it, else ``origin/main``; None when
-    no such ref answers. Origin first, since ``git fetch`` never moves the recorded one, so a clone made while the
-    default was another branch would judge against that branch (#3197)."""
+# the bases one guard run has read, by (checkout, remote); a guard's main() turns it on (``{}``), so a run asks a
+# remote for its default branch once however many refs it judges, and a library caller reads afresh each time
+BASES: dict[tuple[str, str], str | None] | None = None
+
+
+def base_ref(cwd: Path, remote: str = "origin") -> str | None:
+    """``<remote>/<default branch>`` of the remote a push goes to (``origin`` unless named): the branch the remote
+    says its HEAD is now (``git ls-remote --symref``), else, when it can't be reached or names none, its ``HEAD`` as
+    the clone recorded it, else its ``main``; the remote-tracking branch of that name, or ``origin``'s where the
+    remote has none (a URL, or a remote never fetched). None when no such ref answers. The remote is asked first,
+    since ``git fetch`` never moves the recorded one, so a clone made while the default was another branch would judge
+    against that branch (#3197). Read once per guard run (``BASES``)."""
+    key = (str(cwd), remote)
+    if BASES is not None and key in BASES:
+        return BASES[key]
+    found = _base_ref(cwd, remote)
+    if BASES is not None:
+        BASES[key] = found
+    return found
+
+
+def _base_ref(cwd: Path, remote: str) -> str | None:
     try:
         said = subprocess.run(
-            ["git", "-C", str(cwd), "ls-remote", "--symref", "origin", "HEAD"],
+            ["git", "-C", str(cwd), "ls-remote", "--symref", remote, "HEAD"],
             capture_output=True,
             text=True,
             timeout=ASK_ORIGIN,
@@ -259,22 +276,30 @@ def base_ref(cwd: Path) -> str | None:
         asked = re.search(r"^ref: refs/heads/(\S+)\tHEAD$", said.stdout, re.MULTILINE)
     except (OSError, subprocess.TimeoutExpired):
         asked = None
+    names = list(dict.fromkeys(r for r in (remote, "origin") if "/" not in r and ":" not in r))
     if asked and said.returncode == 0:
-        return f"origin/{asked[1]}"
-    head = git(cwd, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
-    if head.returncode == 0 and head.stdout.strip():
-        return head.stdout.strip()
-    return (
-        "origin/main"
-        if git(cwd, "rev-parse", "--verify", "-q", "origin/main").returncode == 0
-        else None
-    )
+        branch = asked[1]
+        held = [
+            r
+            for r in names
+            if git(cwd, "rev-parse", "--verify", "-q", f"refs/remotes/{r}/{branch}").returncode == 0
+        ]
+        return f"{(held or names or ['origin'])[0]}/{branch}"
+    for name in names:
+        head = git(cwd, "symbolic-ref", "--short", f"refs/remotes/{name}/HEAD")
+        if head.returncode == 0 and head.stdout.strip():
+            return head.stdout.strip()
+        if git(cwd, "rev-parse", "--verify", "-q", f"refs/remotes/{name}/main").returncode == 0:
+            return f"{name}/main"
+    return None
 
 
-def repo_of(cwd: Path) -> str | None:
-    """``owner/name`` of the checkout's ``origin`` on GitHub, else None."""
-    out = run(cwd, "git", "remote", "get-url", "origin")
-    match = REMOTE.search(out.stdout.strip()) if out.returncode == 0 else None
+def repo_of(cwd: Path, remote: str = "origin") -> str | None:
+    """``owner/name`` on GitHub of the remote a push goes to (``origin`` unless named; a URL is read as itself),
+    else None."""
+    out = run(cwd, "git", "remote", "get-url", remote)
+    url = out.stdout.strip() if out.returncode == 0 else remote
+    match = REMOTE.search(url)
     return match[1] if match else None
 
 
@@ -386,6 +411,98 @@ def _matching(cwd: Path, remote: str) -> list[tuple[str, str, str]]:
     ]
 
 
+class _Push:
+    """A ``git push``'s arguments, read: the remote it names (``--repo`` or the first word), its refspecs, and whether
+    it sends every branch (``--all``, ``--branches``, ``--mirror``), the tags (``--tags``) or deletes (``--delete``)."""
+
+    def __init__(self) -> None:
+        self.remote: str | None = None
+        self.refspecs: list[str] = []
+        self.every = self.tags = self.delete = False
+
+
+def _push_words(args: list[str]) -> _Push:
+    push, words, named, i = _Push(), [], None, 0
+    while i < len(args):
+        word = args[i]
+        if word == "--":
+            words += args[i + 1 :]
+            break
+        flag, eq, value = word.partition("=")
+        if flag in ("--all", "--branches", "--mirror"):
+            push.every = True
+        elif flag == "--tags":
+            push.tags = True
+        elif flag in ("--delete", "-d"):
+            push.delete = True
+        elif flag == "--repo":
+            named = value if eq else (args[i + 1] if i + 1 < len(args) else None)
+        if word in PUSH_VALUED:
+            i += 2
+            continue
+        if not word.startswith("-"):
+            words.append(word)
+        i += 1
+    push.remote = named or (words[0] if words else None)
+    push.refspecs = words if named else words[1:]
+    return push
+
+
+def push_remote(args: list[str], cwd: Path, head: str | None = None) -> str:
+    """The remote ``git push <args>`` sends to: the one it names (``--repo``, its first word), else the checked-out
+    branch's ``pushRemote``, ``remote.pushDefault``, the branch's ``remote``, else ``origin``."""
+    named = _push_words(args).remote
+    if named:
+        return named
+    head = head if head is not None else current_branch(cwd)
+    keys = (f"branch.{head}.pushRemote", "remote.pushDefault", f"branch.{head}.remote")
+    return next(iter(_config(cwd, *keys)), "origin")
+
+
+# the update flags of `git push --porcelain` whose refs a push sends: a fast-forward, a forced update, a new ref
+UPDATES = {" ", "+", "*"}
+
+
+def dry_run_rows(args: list[str], cwd: Path) -> list[tuple[str, str, str]] | None:
+    """The rows ``git push <args>`` would send, as git itself works them out: ``git push --dry-run --porcelain
+    --no-verify`` against the live remote, keeping only branch refs it would update (a fast-forward, a forced update,
+    a new branch) and leaving out what is up to date, rejected, deleted or a tag. None when git gives no answer (the
+    remote unreachable, a timeout), so the caller resolves the push from the arguments instead."""
+    quiet = {"-q", "--quiet", "--dry-run", "-n", "--porcelain", "--no-verify", "--verify"}
+    try:
+        out = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(cwd),
+                "push",
+                "--dry-run",
+                "--porcelain",
+                "--no-verify",
+                *[a for a in args if a not in quiet],
+            ],
+            capture_output=True,
+            text=True,
+            timeout=ASK_ORIGIN,
+            check=False,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    lines = out.stdout.splitlines()
+    if not any(line.startswith("To ") for line in lines) or "Done" not in lines:
+        return None
+    rows = []
+    for line in lines:
+        flag, tab, rest = line[:1], line[1:2], line[2:]
+        if tab != "\t" or flag not in UPDATES:
+            continue
+        src, _, dst = rest.split("\t", 1)[0].partition(":")
+        if dst.startswith("refs/heads/"):
+            rows.append((src, _commit(cwd, src), dst))
+    return rows
+
+
 def resolve_push_targets(
     args: list[str], cwd: Path, checkout: tuple[str | None, str] | None = None
 ) -> list[tuple[str, str, str]] | None:
@@ -400,39 +517,17 @@ def resolve_push_targets(
     branch), and an unnameable destination (``x:HEAD``, a detached ``HEAD``) has the remote ref "". Every row is
     kept, since a remote-tracking branch is a cache that can't prove the remote unchanged. None when ``push.default``
     (``simple``, ``current``) sends the checked-out branch to its own name, which a caller names itself."""
-    words: list[str] = []
-    every = delete = False
-    named: str | None = None
-    i = 0
-    while i < len(args):
-        word = args[i]
-        if word == "--":
-            words += args[i + 1 :]
-            break
-        flag, eq, value = word.partition("=")
-        if flag in ("--all", "--branches", "--mirror"):
-            every = True
-        elif flag in ("--delete", "-d"):
-            delete = True
-        elif flag == "--repo":
-            named = value if eq else (args[i + 1] if i + 1 < len(args) else None)
-        if word in PUSH_VALUED:
-            i += 2
-            continue
-        if not word.startswith("-"):
-            words.append(word)
-        i += 1
-    if delete:
+    parsed = _push_words(args)
+    if parsed.delete:
         return []
     head, head_rev = checkout if checkout is not None else (current_branch(cwd), "HEAD")
-    remote = named or (words[0] if words else None)
-    refspecs = words if named else words[1:]
-    if remote is None:
-        keys = (f"branch.{head}.pushRemote", "remote.pushDefault", f"branch.{head}.remote")
-        remote = next(iter(_config(cwd, *keys)), "origin")
+    remote = push_remote(args, cwd, head)
+    refspecs, every = parsed.refspecs, parsed.every
     rows: list[tuple[str, str, str]] = (
         [(ref, oid, ref) for ref, oid in _local_branches(cwd)] if every else []
     )
+    if not refspecs and not every and parsed.tags:
+        return []  # --tags alone pushes tags, no branch
     if not refspecs and not every:
         refspecs = _config(cwd, f"remote.{remote}.push")
         if not refspecs:
@@ -499,9 +594,12 @@ def resolve_push_targets(
 def push_rows(
     args: list[str], cwd: Path, checkout: tuple[str | None, str] | None = None
 ) -> list[tuple[str, str, str]]:
-    """The ``(local ref, oid, remote ref)`` rows a ``git push <args>`` in ``cwd`` sends (``resolve_push_targets``), and
-    where ``push.default`` sends the checked-out branch (``checkout``, else ``cwd``'s) to its own name, that row (an
-    unnameable "" when detached)."""
+    """The ``(local ref, oid, remote ref)`` rows a ``git push <args>`` in ``cwd`` sends: when ``HEAD`` is the one checked
+    out (no ``checkout`` from an earlier step of the command), git's own answer (``dry_run_rows``); else, or when git
+    can't answer, the rows read from the arguments (``resolve_push_targets``), and where ``push.default`` sends the
+    checked-out branch to its own name, that row (an unnameable "" when detached)."""
+    if checkout is None and (rows := dry_run_rows(args, cwd)) is not None:
+        return rows
     rows = resolve_push_targets(args, cwd, checkout)
     if rows is not None:
         return rows
@@ -514,35 +612,19 @@ def push_rows(
     )
 
 
-def push_branches(
-    args: list[str], cwd: Path, checkout: tuple[str | None, str] | None = None
-) -> list[str | None]:
-    """The branch names a ``git push <args>`` updates (``push_rows``' destinations), None for one it can't name; for a
-    command whose commits don't exist yet (a merge earlier in the same command), so only the names are read."""
-    rows = resolve_push_targets(args, cwd, checkout)
-    if rows is None:
-        head = checkout[0] if checkout is not None else current_branch(cwd)
-        return [head]
-    names: list[str | None] = []
-    for _local, _oid, ref in rows:
-        if not ref:
-            names.append(None)
-        elif ref.startswith("refs/heads/"):
-            names.append(ref.removeprefix("refs/heads/"))
-    return names
-
-
-def checkout_target(subcmd: str, args: list[str]) -> str | None:
-    """The branch or commit ``git checkout`` / ``git switch`` moves HEAD to, or None."""
-    valued = (
-        {"-b", "-B", "--orphan", "--conflict"}
-        if subcmd == "checkout"
-        else {"-c", "-C", "--orphan", "--conflict"}
-    )
+def checkout_target(subcmd: str, args: list[str]) -> tuple[str, str | None] | None:
+    """Where ``git checkout`` / ``git switch`` moves HEAD: ``(branch or commit, None)``, or for a branch it creates
+    (``-b``/``-B``, ``-c``/``-C``) ``(new branch, its start point)``, the start point ``HEAD`` when none is named; None
+    when it moves nowhere it can name."""
+    created = {"-b", "-B"} if subcmd == "checkout" else {"-c", "-C", "--create", "--force-create"}
+    new = next((args[i + 1] for i, a in enumerate(args[:-1]) if a in created), None)
+    valued = created | {"--orphan", "--conflict"}
     pos = positional(args, valued, stop_at_dashdash=True)
+    if new is not None:
+        return new, pos[0] if pos else "HEAD"
     if not pos or pos[0] == "-":
         return None
-    return pos[0]
+    return pos[0], None
 
 
 def positional(args: list[str], valued: set[str], *, stop_at_dashdash: bool = False) -> list[str]:
@@ -566,13 +648,22 @@ def positional(args: list[str], valued: set[str], *, stop_at_dashdash: bool = Fa
     return out
 
 
-def simulated_checkout(cwd: Path, target: str | None) -> tuple[str | None, str]:
-    """``(branch, rev)`` of ``HEAD`` once a command's ``checkout``/``switch`` moved it to ``target``: a local branch by
-    name, a commit with no branch; with no move, the branch checked out in ``cwd``."""
-    if target is None:
+def simulated_checkout(cwd: Path, move: tuple[str, str | None] | None) -> tuple[str | None, str]:
+    """``(branch, rev)`` of ``HEAD`` once a command's ``checkout``/``switch`` made ``move`` (``checkout_target``): a branch
+    it creates at its start point, a local branch by name, one git creates from origin's of that name, a commit with no
+    branch; with no move, the branch checked out in ``cwd``."""
+    if move is None:
         return current_branch(cwd), "HEAD"
+    target, start = move
+    if start is not None:
+        return target, start
     if _commit(cwd, f"refs/heads/{target}"):
         return target, f"refs/heads/{target}"
+    if "/" not in target and _commit(cwd, f"refs/remotes/origin/{target}"):
+        return (
+            target,
+            f"refs/remotes/origin/{target}",
+        )  # git creates the branch from origin's (DWIM)
     return None, target
 
 
@@ -604,15 +695,33 @@ def pushed_refs(text: str, cwd: Path | None = None) -> list[tuple[str, str, str]
 
 def recovered_rows(cwd: Path, exported: tuple[str, str, str]) -> list[tuple[str, str, str]] | None:
     """Every ref the push sends, under pre-commit, which hands a hook only the first (``exported``): the rows of the
-    ancestor ``git push``'s arguments (``ancestor_push_args``, ``resolve_push_targets``). None, so the caller keeps
+    ancestor ``git push``'s arguments (``ancestor_push_args``): git's own dry run of them (``dry_run_rows``), else the
+    rows read from them (``resolve_push_targets``). None, so the caller keeps
     ``exported`` alone, when no ancestor is a ``git push``, its targets depend on ``push.default`` (one ref, the one
     pre-commit exported), or they don't include ``exported``'s destination (that push is not the one this hook runs
     for)."""
     args = ancestor_push_args()
-    rows = resolve_push_targets(args, cwd) if args is not None else None
+    if args is None:
+        return None
+    rows = dry_run_rows(args, cwd)
+    rows = rows if rows is not None else resolve_push_targets(args, cwd)
     if not rows or exported[2] not in {remote_ref for _local, _oid, remote_ref in rows}:
         return None
     return rows
+
+
+def hook_remote(argv: list[str]) -> str:
+    """The remote a ``pre-push`` hook's push goes to: pre-commit's ``PRE_COMMIT_REMOTE_NAME``, else the first argument
+    git hands its hook (``<remote name> <url>``) after the guard's own flags, else ``origin``."""
+    named = os.environ.get("PRE_COMMIT_REMOTE_NAME", "").strip()
+    words = [a for a in argv if not a.startswith("--")]
+    return named or (words[0] if words else "origin")
+
+
+def remember_bases() -> None:
+    """Read each remote's default branch once for the rest of this guard run (``BASES``)."""
+    global BASES
+    BASES = {}
 
 
 def clear_git_env() -> None:

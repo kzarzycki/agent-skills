@@ -164,3 +164,32 @@ def test_engineering_installs_into_a_two_target_project(tmp_path: Path, release:
         and path.parent != guards
     ]
     assert codex_side == []
+
+
+@pytest.mark.needs_tool("apm")
+def test_engineering_installs_into_a_three_target_project(tmp_path: Path) -> None:
+    """Claude, Codex and Antigravity at once (#4238, Before merge 2): every agent gets the gatekeeper's push guards as
+    part of its skill, git's pre-push hook for any agent, and only Claude gets gatekeeper-hooks' wrappers."""
+    from engineering.tests.e2e.conformance import install_fixture
+
+    consumer = install_fixture(tmp_path, ("claude", "codex", "antigravity")).consumer
+    guards = consumer / ".agents" / "skills" / "gatekeeper" / "scripts"
+    assert {"push_merge_guard.py", "hold_guard.py", "_guard_common.py"} <= {
+        p.name for p in guards.iterdir()
+    }
+    wrappers = consumer / ".claude" / "hooks" / "gatekeeper-hooks" / "hooks"
+    assert {
+        "push_merge_guard.py",
+        "hold_guard.py",
+        "heavy_run_guard.py",
+        "secret_env_guard.py",
+    } <= {p.name for p in wrappers.iterdir()}
+    elsewhere = [
+        path
+        for root in (".agents", ".codex", ".gemini", ".agent")
+        if (consumer / root).exists()
+        for path in (consumer / root).rglob("*")
+        if path.is_file()
+        and ("hook" in path.name or path.name in ("heavy_run_guard.py", "secret_env_guard.py"))
+    ]
+    assert elsewhere == []

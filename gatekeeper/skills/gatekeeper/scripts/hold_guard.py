@@ -25,11 +25,14 @@ from _guard_common import (
     checkout_target,
     clear_git_env,
     gated_repo,
+    hook_remote,
     legacy_gated_files,
     legacy_layout_refusal,
     open_pulls,
+    push_remote,
     push_rows,
     pushed_refs,
+    remember_bases,
     repo_of,
     repo_root,
     run,
@@ -72,7 +75,9 @@ def closed_issues(text: str) -> list[int]:
     return [int(n) for n in CLOSES.findall(text or "")]
 
 
-def branch_held(cwd: Path, repo: str, branch: str, oid: str | None = None) -> str:
+def branch_held(
+    cwd: Path, repo: str, branch: str, oid: str | None = None, remote: str = "origin"
+) -> str:
     """The refusal line when ``branch`` of ``repo`` is held: its open PR, an issue that PR's body names, or, before
     any PR exists (the first push of a branch opens it, #2998), an issue a commit the push adds names: the commits
     since the base up to the pushed ``oid`` (``HEAD`` when not given), whichever branch is checked out."""
@@ -82,7 +87,7 @@ def branch_held(cwd: Path, repo: str, branch: str, oid: str | None = None) -> st
         numbers += [int(n) for n in [pull.get("number")] if n] + closed_issues(
             pull.get("body") or ""
         )
-    if base := base_ref(cwd):
+    if base := base_ref(cwd, remote):
         log = run(cwd, "git", "log", "--format=%B", f"{base}..{oid or 'HEAD'}")
         numbers += closed_issues(log.stdout) if log.returncode == 0 else []
     for number in dict.fromkeys(numbers):
@@ -91,7 +96,7 @@ def branch_held(cwd: Path, repo: str, branch: str, oid: str | None = None) -> st
     return ""
 
 
-def pre_push(remote_url: str, lines: list[str]) -> str:
+def pre_push(remote_url: str, lines: list[str], remote: str = "origin") -> str:
     """The git ``pre-push`` hook's check, for an agent that has no Claude Bash hook (Codex, a plain shell): ``lines`` are
     the ``<local ref> <local sha> <remote ref> <remote sha>`` rows git feeds it; a deletion is allowed."""
     cwd = Path.cwd()
@@ -106,26 +111,26 @@ def pre_push(remote_url: str, lines: list[str]) -> str:
         parts = row.split()
         pushed = len(parts) == 4 and parts[2].startswith("refs/heads/") and set(parts[1]) != {"0"}
         branch = parts[2].removeprefix("refs/heads/") if pushed else ""
-        if branch and (line := branch_held(cwd, match[1], branch, parts[1])):
+        if branch and (line := branch_held(cwd, match[1], branch, parts[1], remote)):
             return line
     return ""
 
 
-def git_pre_push(text: str, cwd: Path) -> str:
+def git_pre_push(text: str, cwd: Path, remote: str = "origin") -> str:
     """The refusal line for git's ``pre-push`` hook (``--git-pre-push``) when a pushed branch is held, by the same
     ``branch_held`` check as the PreToolUse mode; the repo is the checkout's ``origin``. "" when allowed."""
     if gated_repo(cwd) is None:
         if legacy := legacy_gated_files(cwd):
             return legacy_layout_refusal("hold_guard", legacy)
         return ""
-    repo = repo_of(cwd)
+    repo = repo_of(cwd, remote)  # the repo the push goes to (a fork's upstream, say)
     if not repo:
         return ""
     for _local_ref, oid, remote_ref in pushed_refs(text, cwd):  # every ref, under pre-commit too
         if not remote_ref.startswith("refs/heads/"):
             continue  # a tag or another ref: no branch, so no PR, is held by it
         branch = remote_ref.removeprefix("refs/heads/")
-        if branch and branch != "HEAD" and (line := branch_held(cwd, repo, branch, oid)):
+        if branch and branch != "HEAD" and (line := branch_held(cwd, repo, branch, oid, remote)):
             return line
     return ""
 
@@ -189,7 +194,12 @@ def create_body(rest: list[str], cwd: Path) -> tuple[bool, str, str | None]:
     return False, "", None
 
 
-def judge(command: str, cwd: Path, depth: int = 0, moved: dict[Path, str] | None = None) -> str:
+def judge(
+    command: str,
+    cwd: Path,
+    depth: int = 0,
+    moved: dict[Path, tuple[str, str | None]] | None = None,
+) -> str:
     """The refusal line when ``command`` pushes a held branch or creates a PR for a held issue, else "". A
     ``checkout``/``switch`` earlier in the command moves the ``HEAD`` a later push sends (``moved``, by checkout)."""
     here: Path | None = cwd
@@ -217,11 +227,13 @@ def judge(command: str, cwd: Path, depth: int = 0, moved: dict[Path, str] | None
                 return legacy_layout_refusal("hold_guard", legacy)
             continue
         if push:
-            repo = repo_of(run_in)
-            checkout = simulated_checkout(run_in, moved.get(repo_root(run_in) or run_in))
+            move = moved.get(repo_root(run_in) or run_in)
+            checkout = simulated_checkout(run_in, move) if move else None
+            remote = push_remote(args, run_in, (checkout or simulated_checkout(run_in, None))[0])
+            repo = repo_of(run_in, remote)
             for _local, oid, ref in push_rows(args, run_in, checkout) if repo else []:
                 branch = ref.removeprefix("refs/heads/") if ref.startswith("refs/heads/") else ""
-                if branch and (line := branch_held(run_in, repo, branch, oid)):
+                if branch and (line := branch_held(run_in, repo, branch, oid, remote)):
                     return line
             continue
         if creates and (repo := named or repo_of(run_in)):
@@ -242,10 +254,11 @@ def verdict(payload: dict) -> tuple[int, str]:
 
 
 def main() -> int:
+    remember_bases()
     if "--git-pre-push" in sys.argv[1:]:
         try:
             clear_git_env()
-            line = git_pre_push(sys.stdin.read(), Path.cwd())
+            line = git_pre_push(sys.stdin.read(), Path.cwd(), hook_remote(sys.argv[1:]))
         except Exception:  # noqa: BLE001  (a parse or network bug must never block a push)
             return 0
         if line:
@@ -255,7 +268,11 @@ def main() -> int:
         "--pre-push"
     ]:  # git's hook: `hold_guard.py --pre-push <remote> <url>`, the refs on stdin
         try:
-            line = pre_push(sys.argv[3] if len(sys.argv) > 3 else "", sys.stdin.read().splitlines())
+            line = pre_push(
+                sys.argv[3] if len(sys.argv) > 3 else "",
+                sys.stdin.read().splitlines(),
+                sys.argv[2] if len(sys.argv) > 2 else "origin",
+            )
         except Exception:  # noqa: BLE001  (a parse or network bug must never block a push)
             return 0
         if line:

@@ -41,6 +41,8 @@ def isolated_git(monkeypatch, tmp_path):
     a test that needs answers puts its own fake first."""
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    # the fixtures' origin is a GitHub ssh URL no test reaches: fail at once rather than wait on the network
+    monkeypatch.setenv("GIT_SSH_COMMAND", "false")
     offline = tmp_path / "offline-bin"
     offline.mkdir()
     (offline / "gh").write_text("#!/bin/sh\nexit 1\n")

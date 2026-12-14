@@ -50,6 +50,8 @@ if state.get("garbage"):
     sys.exit(0)
 path = next((a for a in sys.argv[1:] if a.startswith("repos/")), "")
 fields = dict(a.split("=", 1) for a in sys.argv[1:] if "=" in a and not a.startswith("repos/"))
+if state.get("repo") and not path.startswith("repos/" + state["repo"] + "/"):
+    state = {}  # another repo than the one the state describes: no PRs, no labels
 if re.search(r"/pulls$", path):
     if "raw_pulls" in state:
         print(json.dumps(state["raw_pulls"]))
@@ -138,6 +140,14 @@ def merged_templates(tmp_path_factory):
             merge_main(where)
             built[kind] = root
     return built
+
+
+@pytest.fixture(scope="session")
+def bare_template(tmp_path_factory):
+    """An empty bare repository (default branch main), built once a session; a test copies it as its origin."""
+    root = tmp_path_factory.mktemp("bare") / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(root)], check=True)
+    return root
 
 
 @pytest.fixture(scope="session")
@@ -333,9 +343,9 @@ def test_loop_off_leaves_a_hold_in_force(merged, forge):
 
 
 @pytest.fixture
-def pc(merged, forge, tmp_path):
+def pc(merged, forge, tmp_path, bare_template):
     bare = tmp_path / "origin.git"
-    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
+    shutil.copytree(bare_template, bare)
     git(merged, "config", "remote.origin.pushurl", str(bare))
     git(merged, "push", "-q", "origin", "main")
     (merged / ".pre-commit-config.yaml").write_text(
@@ -684,7 +694,7 @@ def _own_pre_push_hooks() -> list[dict]:
     "installed", [".agents/skills/gatekeeper/scripts", None], ids=["installed", "missing"]
 )
 def test_the_repos_own_pre_push_entries_run_the_gatekeepers_guards(
-    merged, forge, tmp_path, installed
+    merged, forge, tmp_path, installed, bare_template
 ):
     """This repo's `.pre-commit-config.yaml` runs the gatekeeper skill's guards from where the project installed it,
     through the real pre-commit; with no copy anywhere, a gated repo's push fails naming agent:sync (#246)."""
@@ -703,7 +713,7 @@ def test_the_repos_own_pre_push_entries_run_the_gatekeepers_guards(
         yaml.safe_dump({"repos": [{"repo": "local", "hooks": hooks}]}, sort_keys=False)
     )
     bare = tmp_path / "origin.git"
-    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
+    shutil.copytree(bare_template, bare)
     git(merged, "config", "remote.origin.pushurl", str(bare))
     git(merged, "push", "-q", "origin", "main")
     env = {**os.environ, **forge.env, "PRE_COMMIT_HOME": str(tmp_path / "pc-home")}
@@ -824,14 +834,14 @@ def test_a_quoted_opt_out_turns_no_guard_off(merged, forge, tmp_path):
 
 
 @pytest.fixture
-def pushed(merged, forge, tmp_path):
+def pushed(merged, forge, tmp_path, bare_template):
     """``merged``'s ``pr`` (before its merge of ``main``) on a local bare origin as ``pr`` and ``aaa``, and a
     ``pre-commit install -t pre-push`` of this repo's own entries; call it with the hook ids to keep and the refspecs
     to push, it returns the exit code, the output and the remote's ``pr`` and ``aaa``."""
     import yaml
 
     bare = tmp_path / "origin.git"
-    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
+    shutil.copytree(bare_template, bare)
     git(merged, "config", "remote.origin.pushurl", str(bare))
     git(merged, "push", "-q", "origin", "main", "HEAD^1:refs/heads/pr", "HEAD^1:refs/heads/aaa")
     shutil.copytree(GATEKEEPER, merged / ".agents/skills/gatekeeper/scripts")
@@ -980,14 +990,16 @@ def test_the_git_push_a_hook_runs_under_is_read_from_its_argv(argv, expected):
     assert _common().git_push_args(argv) == expected
 
 
-def install_pre_push(where: Path, tmp_path: Path, forge: Forge, ids: list[str]):
+def install_pre_push(
+    where: Path, tmp_path: Path, forge: Forge, ids: list[str], bare_template: Path
+):
     """A local bare origin for ``where`` (main pushed) and a ``pre-commit install -t pre-push`` of this repo's own
     entries ``ids``, with the gatekeeper skill installed where they look; returns ``push(*args)`` -> (code, output,
     the remote's branches)."""
     import yaml
 
     bare = tmp_path / "origin.git"
-    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
+    shutil.copytree(bare_template, bare)
     git(where, "config", "remote.origin.pushurl", str(bare))
     git(where, "push", "-q", "origin", "main")
     shutil.copytree(GATEKEEPER, where / ".agents/skills/gatekeeper/scripts")
@@ -1116,9 +1128,9 @@ def test_a_hold_reads_the_commits_pushed_not_the_checked_out_ones(
     ("checked_out", "pushed_branch", "refused"), [("free", "held", True), ("held", "free", False)]
 )
 def test_pre_commit_holds_the_push_of_a_held_issues_commit(
-    issues, forge, tmp_path, checked_out, pushed_branch, refused
+    issues, forge, tmp_path, checked_out, pushed_branch, refused, bare_template
 ):
-    push = install_pre_push(issues, tmp_path, forge, ["hold_guard"])
+    push = install_pre_push(issues, tmp_path, forge, ["hold_guard"], bare_template)
     git(issues, "checkout", "-q", checked_out)
     code, out, remote = push(pushed_branch)
     assert (code != 0) is refused, out
@@ -1153,6 +1165,8 @@ def test_a_push_resolves_to_the_rows_git_sends(merged, forge):
         ("refs/tags/tip", head, "refs/heads/pr")
     ]
     assert resolve(["origin", "tip"], where) == []
+    assert resolve(["origin", "--tags"], where) == []  # the tags alone, no branch (F7)
+    assert resolve(["origin", "--tags", "pr"], where) == [("refs/heads/pr", head, "refs/heads/pr")]
     for every in ("--all", "--branches", "--mirror"):
         assert {r[2] for r in resolve([every, "origin"], where)} == {
             "refs/heads/main",
@@ -1381,3 +1395,163 @@ def test_a_chained_merge_is_judged_by_what_its_destination_is(
     command = f"git merge --no-edit main && git push origin {destination}"
     code, err = claude(command, fresh, dict(forge.env) if online else {})
     assert (code == 2) is refused, err
+
+
+# --- verifier pass 4: the remote a push goes to (F2), a branch the command creates (F3), a pending merge belongs to
+# its branch (F4), git's own answer for the refs a push updates (F5, F6, F7), one base lookup per run (F9) ---
+
+
+@pytest.mark.slow  # spawns git and the guards; pre-commit installs and a real push
+def test_a_push_to_a_forks_upstream_is_judged_by_upstream(merged, forge, tmp_path, bare_template):
+    """F2: origin is a fork (me/widgets); `git push upstream pr` goes to the project (acme/widgets), whose open, held
+    PR pr is the one asked about."""
+    bare = tmp_path / "upstream.git"
+    shutil.copytree(bare_template, bare)
+    git(merged, "remote", "set-url", "origin", "git@github.com:me/widgets.git")
+    git(merged, "remote", "add", "upstream", "git@github.com:acme/widgets.git")
+    git(merged, "config", "remote.upstream.pushurl", str(bare))
+    git(merged, "push", "-q", "--no-verify", "upstream", "main", "HEAD^1:refs/heads/pr")
+    forge.set(pulls=OPEN_INTO_MAIN, repo="acme/widgets", **HELD)
+    for guard, env in _both(forge, OPEN_INTO_MAIN):
+        forge.set(pulls=OPEN_INTO_MAIN, repo="acme/widgets", **HELD)
+        code, err = claude("git push upstream pr", merged, env)
+        assert code == 2, (guard, err)
+        assert "repos/acme/widgets/" in forge.asked() and "repos/me/widgets/" not in forge.asked()
+    import yaml
+
+    shutil.copytree(GATEKEEPER, merged / ".agents/skills/gatekeeper/scripts")
+    (merged / ".pre-commit-config.yaml").write_text(
+        yaml.safe_dump(
+            {"repos": [{"repo": "local", "hooks": _own_pre_push_hooks()}]}, sort_keys=False
+        )
+    )
+    env = {**os.environ, **forge.env, "PRE_COMMIT_HOME": str(tmp_path / "pc-home")}
+    for name in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "LOOP_MERGE_MAIN", "PRE_COMMIT"):
+        env.pop(name, None)
+    subprocess.run(
+        [*PRE_COMMIT, "install", "-t", "pre-push"],
+        cwd=merged,
+        env=env,
+        check=True,
+        capture_output=True,
+    )
+    forge.set(pulls=OPEN_INTO_MAIN, repo="acme/widgets", **HELD)
+    done = subprocess.run(
+        ["git", "-C", str(merged), "push", "upstream", "pr"],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    out = done.stdout + done.stderr
+    assert done.returncode != 0 and "push_merge_guard: refused" in out and "#7 is held" in out, out
+    assert git(merged, "ls-remote", str(bare), "refs/heads/pr").split()[0] == git(
+        merged, "rev-parse", "HEAD^1"
+    )
+
+
+@pytest.mark.slow  # spawns git and the guards
+@pytest.mark.parametrize(
+    "create",
+    [
+        "git switch -c new",
+        "git checkout -b new",
+        "git switch --create new HEAD",
+        "git checkout -B new pr",
+    ],
+)
+def test_a_branch_the_command_creates_is_its_own_destination(merged, forge, create):
+    """F3: on the held PR's clean base merge, a new branch pushed as HEAD is a spike with no PR and no held issue."""
+    for guard, env in _both(forge, OPEN_INTO_MAIN):
+        assert claude(f"{create} && git push -u origin HEAD", merged, env) == (0, ""), guard
+        assert "head=acme:new" in forge.asked() or guard == "hold"
+
+
+@pytest.mark.slow  # spawns git and the guard
+def test_a_pending_merge_is_judged_on_the_branch_it_lands_on(fresh, forge):
+    """F4: on spike, a merge of the base lands on spike; pushing `ordinary` (an open PR whose own tip is no merge)
+    sends ordinary's tip, while `HEAD:ordinary` sends the merge."""
+    git(fresh, "checkout", "-q", "-b", "spike", "pr")
+    git(fresh, "branch", "ordinary", "pr")
+    forge.set(pulls=[pull(branch="ordinary")])
+    assert claude(
+        "git merge --no-edit origin/main && git push origin ordinary", fresh, dict(forge.env)
+    ) == (0, "")
+    code, err = claude(
+        "git merge --no-edit origin/main && git push origin HEAD:ordinary", fresh, dict(forge.env)
+    )
+    assert code == 2 and "merges the base into a PR branch" in err
+
+
+@pytest.mark.slow  # spawns git and the guards; pre-commit installs and real pushes
+@pytest.mark.parametrize(
+    ("config", "refspecs"),
+    [([], [":"]), ([], ["+:"]), ([("push.default", "matching")], [])],
+    ids=["matching", "forced-matching", "default-matching"],
+)
+def test_a_matching_push_reaches_branches_the_clone_never_tracked(
+    pushed, forge, merged, config, refspecs
+):
+    """F5: the remote has pr, which this clone has no remote-tracking branch for; git's own matching still sends it."""
+    git(merged, "branch", "aaa", "HEAD")
+    git(merged, "update-ref", "-d", "refs/remotes/origin/pr")
+    for key, value in config:
+        git(merged, "config", key, value)
+    command = " ".join(["git push origin", *(f"'{r}'" for r in refspecs)])
+    for guard, env in _both(forge, OPEN_INTO_MAIN):
+        code, err = claude(command, merged, env)
+        assert code == 2, (guard, err)
+    forge.set(pulls=[pull(sha=pushed.tip, labels=["loop:hold"])], **HELD)
+    code, out, remote = pushed(["push_merge_guard", "hold_guard"], *refspecs)
+    assert code != 0, out
+    assert remote["pr"] == pushed.tip  # pr did not move
+
+
+@pytest.mark.slow  # spawns git and the guards; pre-commit installs and a real push
+def test_an_all_branch_push_passes_over_an_unchanged_held_pr(pushed, forge, merged):
+    """F6: the remote's pr already holds the local merge; `--all` only moves the spike aaa, so neither guard
+    refuses."""
+    git(merged, "push", "-q", "--no-verify", "origin", "HEAD:pr")
+    child = git(
+        merged,
+        "commit-tree",
+        "-m",
+        "spike work",
+        git(merged, "rev-parse", "HEAD^1^{tree}"),
+        "-p",
+        "HEAD^1",
+    )
+    git(merged, "branch", "aaa", child)
+    for guard, env in _both(forge, OPEN_INTO_MAIN):
+        assert claude("git push --all origin", merged, env) == (0, ""), guard
+    forge.set(pulls=[pull(sha=git(merged, "rev-parse", "HEAD"), labels=["loop:hold"])], **HELD)
+    code, out, remote = pushed(["push_merge_guard", "hold_guard"], "--all")
+    assert code == 0, out
+    assert remote["aaa"] == child
+
+
+@pytest.mark.slow  # spawns git and the guards
+def test_a_tags_push_sends_no_branch(pushed, forge, merged):
+    """F7: from the held PR's clean merge, `--tags` publishes the tags alone; naming pr beside it sends pr."""
+    git(merged, "tag", "v1", "HEAD")
+    for guard, env in _both(forge, OPEN_INTO_MAIN):
+        assert claude("git push origin --tags", merged, env) == (0, ""), guard
+        assert claude("git push origin --tags pr", merged, env)[0] == 2, guard
+
+
+@pytest.mark.slow  # spawns git and the guard
+@pytest.mark.parametrize("script", ["push_merge_guard.py", "hold_guard.py"])
+def test_one_guard_run_asks_the_remote_for_its_default_branch_once(merged, forge, tmp_path, script):
+    """F9: a refused clean merge reads the base for the merge check and for the PR scope, but asks the remote once."""
+    real = shutil.which("git")
+    spy = tmp_path / "spy"
+    spy.mkdir()
+    log = tmp_path / "git.log"
+    (spy / "git").write_text(f'#!/bin/sh\necho "$*" >> {log}\nexec {real} "$@"\n')
+    (spy / "git").chmod(0o755)
+    forge.set(pulls=OPEN_INTO_MAIN, **HELD)
+    env = {**forge.env, "PATH": f"{spy}:{forge.env['PATH']}"}
+    code, err = run_hook(GATEKEEPER / script, merged, row(merged), env=env)
+    assert code == 1, err
+    asked = [line for line in log.read_text().splitlines() if "ls-remote" in line]
+    assert len(asked) == 1, asked

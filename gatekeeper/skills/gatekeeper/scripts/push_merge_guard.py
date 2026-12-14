@@ -25,14 +25,16 @@ from _guard_common import (
     clear_git_env,
     gated_repo,
     git,
+    hook_remote,
     legacy_gated_files,
     legacy_layout_refusal,
     loop_off,
     open_pulls,
     positional,
-    push_branches,
+    push_remote,
     push_rows,
     pushed_refs,
+    remember_bases,
     repo_of,
     repo_root,
     segments,
@@ -91,11 +93,12 @@ def _is_ancestor(cwd: Path, ancestor: str, descendant: str) -> bool:
     return git(cwd, "merge-base", "--is-ancestor", ancestor, descendant).returncode == 0
 
 
-def clean_base_merge(cwd: Path, rev: str = "HEAD") -> bool:
-    """Whether ``rev`` (HEAD by default) is a bare clean merge of the base into the branch (no text conflict
-    and no semantic-conflict edits beyond the mechanical merge tree)."""
+def clean_base_merge(cwd: Path, rev: str = "HEAD", remote: str = "origin") -> bool:
+    """Whether ``rev`` (HEAD by default) is a bare clean merge of the base (the default branch of ``remote``, the one
+    the push goes to) into the branch (no text conflict and no semantic-conflict edits beyond the mechanical merge
+    tree)."""
     parents = git(cwd, "rev-list", "--parents", "-n", "1", rev).stdout.split()[1:]
-    if len(parents) != 2 or (base := base_ref(cwd)) is None:
+    if len(parents) != 2 or (base := base_ref(cwd, remote)) is None:
         return False
     first, second = parents
     if not _is_ancestor(cwd, second, base) or _is_ancestor(cwd, first, base):
@@ -250,9 +253,11 @@ class _State:
 
     def __init__(self) -> None:
         self.worktrees: dict[Path, tuple[Path, str]] = {}
-        self.checked_out: dict[Path, str] = {}
+        self.checked_out: dict[Path, tuple[str, str | None]] = {}
         self.fetched: dict[Path, str] = {}
-        self.pending_base_merge: set[Path] = set()
+        # the local refs that receive a pending clean merge of the base, by checkout: a later push judges only the
+        # rows those refs send as the merge, and every other row by its own tip
+        self.pending_base_merge: dict[Path, set[str]] = {}
         self.exported_bypass: bool = False
 
     def checkout_key(self, run_in: Path) -> tuple[Path, Path, str]:
@@ -265,17 +270,17 @@ class _State:
         return key, key, "HEAD"
 
 
-def unscoped(cwd: Path, branch: str | None) -> bool:
+def unscoped(cwd: Path, branch: str | None, remote: str = "origin") -> bool:
     """Whether a push of ``branch`` from ``cwd`` is outside the guard's scope: the developer turned the loop off
     (``Engineering loop: off``, ``loop_off``), or the forge answers that ``branch`` has no open PR into the base, every
     PR it lists having a readable base other than the base. A branch it can't name, a repo off GitHub, a ``gh`` that
     is missing, offline or refused, and a reply it can't read keep the guard on, as it was before the scope (#4238):
     the merge check itself needs no network. Asked only once a push would be refused, so an allowed push never waits
-    on the forge."""
+    on the forge. The repo and base are those of ``remote``, the one the push goes to (a fork's upstream, say)."""
     if loop_off(cwd):
         return True
-    repo = repo_of(cwd) if branch else None
-    base = base_ref(cwd) if repo else None
+    repo = repo_of(cwd, remote) if branch else None
+    base = base_ref(cwd, remote) if repo else None
     if not repo or not base or not branch:
         return False
     pulls = open_pulls(cwd, repo, branch)
@@ -292,30 +297,40 @@ def _other_base(pull: object, target: str) -> bool:
     return isinstance(ref, str) and bool(ref) and ref != target
 
 
-def all_unscoped(cwd: Path, branches: list[str | None]) -> bool:
-    """Whether a push to every one of ``branches`` is out of scope (``unscoped``); one it can't name (None) stays
-    guarded, so one spike destination never exempts a PR branch in the same push. A push that updates no branch (a
-    tag or a deletion alone) moves no PR."""
-    return loop_off(cwd) or all(unscoped(cwd, branch) for branch in branches)
-
-
-def refused_row(cwd: Path, oid: str, remote_ref: str) -> bool:
-    """Whether a push of ``oid`` to ``remote_ref`` is a clean base merge in scope: a branch's (or an unnameable
-    destination's, "") tip that merges the base cleanly, whose branch is not out of scope (``unscoped``)."""
+def refused_row(cwd: Path, oid: str, remote_ref: str, remote: str = "origin") -> bool:
+    """Whether a push of ``oid`` to ``remote_ref`` on ``remote`` is a clean base merge in scope: a branch's (or an
+    unnameable destination's, "") tip that merges the base cleanly, whose branch is not out of scope (``unscoped``)."""
     if remote_ref and not remote_ref.startswith("refs/heads/"):
         return False
-    return clean_base_merge(cwd, oid) and not unscoped(
-        cwd, remote_ref.removeprefix("refs/heads/") or None
+    return clean_base_merge(cwd, oid, remote) and not unscoped(
+        cwd, remote_ref.removeprefix("refs/heads/") or None, remote
     )
 
 
-def _checkout(st: _State, key: Path, repo_dir: Path) -> tuple[str | None, str]:
-    """``(branch, rev)`` of ``HEAD`` where a push in this command runs: the branch or commit an earlier
-    ``checkout``/``switch`` in the command moved to (``simulated_checkout``), else the checked-out one; for a worktree
-    the same command made, its start ref with no branch, whose branch can't be read before it exists."""
+def merged_row_in_scope(cwd: Path, remote_ref: str, remote: str) -> bool:
+    """Whether a row that sends a pending clean base merge (a merge earlier in the same command) to ``remote_ref`` on
+    ``remote`` is in scope: a branch, or an unnameable destination (""), that ``unscoped`` does not exempt."""
+    if remote_ref and not remote_ref.startswith("refs/heads/"):
+        return False
+    return not unscoped(cwd, remote_ref.removeprefix("refs/heads/") or None, remote)
+
+
+def _checkout(st: _State, key: Path, repo_dir: Path) -> tuple[str | None, str] | None:
+    """``(branch, rev)`` of ``HEAD`` where a push in this command runs, when an earlier step moved it: the branch or
+    commit a ``checkout``/``switch`` moved to, or a branch it created at its start point (``simulated_checkout``); for
+    a worktree the same command made, its start ref with no branch, whose branch can't be read before it exists. None
+    when nothing in the command moved it, so git itself can be asked what the push sends."""
     if key in st.worktrees:
         return None, st.worktrees[key][1]
-    return simulated_checkout(repo_dir, st.checked_out.get(key))
+    if key in st.checked_out:
+        return simulated_checkout(repo_dir, st.checked_out[key])
+    return None
+
+
+def _merged_ref(st: _State, key: Path, repo_dir: Path) -> str:
+    """The local ref a merge in this command lands on: the branch ``HEAD`` is there, or ``HEAD`` when it has none."""
+    branch = (_checkout(st, key, repo_dir) or simulated_checkout(repo_dir, None))[0]
+    return f"refs/heads/{branch}" if branch else "HEAD"
 
 
 def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) -> str | None:
@@ -346,7 +361,8 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
             continue
         run_in = _resolve_dir(here, where)
         key, repo_dir, default_head = st.checkout_key(run_in)
-        branch_head = st.checked_out.get(key, default_head)
+        move = st.checked_out.get(key)
+        branch_head = (move[1] or move[0]) if move else default_head
 
         if subcmd == "worktree":
             if added := _worktree_add(args, run_in, repo_dir):
@@ -355,15 +371,15 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
         elif subcmd in ("checkout", "switch"):
             if target := checkout_target(subcmd, args):
                 st.checked_out[key] = target
-                st.pending_base_merge.discard(key)
+                st.pending_base_merge.pop(key, None)
         elif subcmd == "reset":
-            st.pending_base_merge.discard(key)
+            st.pending_base_merge.pop(key, None)
         elif subcmd == "fetch":
             if gated_repo(repo_dir) is not None and (base := base_ref(repo_dir)) is not None:
                 st.fetched[key] = _fetch_kind(repo_dir, args, base, branch_head)
         elif subcmd == "merge":
             if "--abort" in args:
-                st.pending_base_merge.discard(key)
+                st.pending_base_merge.pop(key, None)
                 continue
             if bypass or (targets := _merge_targets(args)) is None:
                 continue
@@ -381,7 +397,7 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
                     for t in targets
                 )
             ):
-                st.pending_base_merge.add(key)
+                st.pending_base_merge.setdefault(key, set()).add(_merged_ref(st, key, repo_dir))
         elif subcmd == "pull":
             if bypass:
                 continue
@@ -397,7 +413,7 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
                     fetch_kind="base",
                 )
             ):
-                st.pending_base_merge.add(key)
+                st.pending_base_merge.setdefault(key, set()).add(_merged_ref(st, key, repo_dir))
         elif subcmd == "push":
             if (
                 not any(a in ("--delete", "-d") for a in args)
@@ -407,16 +423,23 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
                 return legacy_layout_refusal("push_merge_guard", legacy)
             if bypass or any(a in ("--delete", "-d") for a in args):
                 continue
-            if key in st.pending_base_merge:
-                if not all_unscoped(
-                    repo_dir, push_branches(args, repo_dir, _checkout(st, key, repo_dir))
-                ):
-                    return CHAINED_REFUSAL
+            checkout = _checkout(st, key, repo_dir)
+            remote = push_remote(
+                args, repo_dir, (checkout or simulated_checkout(repo_dir, None))[0]
+            )
+            if merged := st.pending_base_merge.get(key):
+                # the merge doesn't exist yet: the rows read from the arguments, the merged ref's by name
+                rows = push_rows(args, repo_dir, checkout or simulated_checkout(repo_dir, None))
+                for local, oid, ref in rows:
+                    if local in merged and merged_row_in_scope(repo_dir, ref, remote):
+                        return CHAINED_REFUSAL
+                    if local not in merged and refused_row(repo_dir, oid, ref, remote):
+                        return REFUSAL
                 continue
             if gated_repo(run_in) is None:
                 continue
-            rows = push_rows(args, repo_dir, _checkout(st, key, repo_dir))
-            if any(refused_row(run_in, oid, ref) for _local, oid, ref in rows):
+            rows = push_rows(args, repo_dir, checkout)
+            if any(refused_row(run_in, oid, ref, remote) for _local, oid, ref in rows):
                 return REFUSAL
     return None
 
@@ -432,9 +455,9 @@ def verdict(payload: dict) -> tuple[int, str]:
     return (2, reason) if reason else (0, "")
 
 
-def git_pre_push(text: str, cwd: Path) -> str:
+def git_pre_push(text: str, cwd: Path, remote: str = "origin") -> str:
     """Refusal message for git's ``pre-push`` hook (``--git-pre-push``) when a pushed branch tip is a clean merge of
-    the base, by the same check as the PreToolUse mode; "" when allowed."""
+    the base of ``remote`` (the one the push goes to), by the same check as the PreToolUse mode; "" when allowed."""
     if gated_repo(cwd) is None:
         if legacy := legacy_gated_files(cwd):
             return legacy_layout_refusal("push_merge_guard", legacy)
@@ -442,16 +465,17 @@ def git_pre_push(text: str, cwd: Path) -> str:
     if os.environ.get(BYPASS, "").strip():
         return ""
     for _local_ref, oid, remote_ref in pushed_refs(text, cwd):  # every ref, under pre-commit too
-        if refused_row(cwd, oid, remote_ref):
+        if refused_row(cwd, oid, remote_ref, remote):
             return REFUSAL
     return ""
 
 
 def main() -> int:
+    remember_bases()
     if "--git-pre-push" in sys.argv[1:]:
         try:
             clear_git_env()
-            line = git_pre_push(sys.stdin.read(), Path.cwd())
+            line = git_pre_push(sys.stdin.read(), Path.cwd(), hook_remote(sys.argv[1:]))
         except Exception:  # noqa: BLE001  (a bug or an unreadable input must never block a push)
             return 0
         if line:
