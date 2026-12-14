@@ -260,6 +260,7 @@ it does, and what happens when it is off.
 - `land.queue`: which queue merges the base's PRs (`github`, or `mergify`); off, `land` follows the base's rules, and merges each PR itself where they carry no queue.
 - `land.merge_queue`: `false` tells a cloud session the base requires no merge queue, which a signed squash there needs; off, `land` signs no squash there, since REST can't say.
 - `land.signed_squash_to`: `land` squashes and signs the PR in the checkout instead of merging on GitHub; off, GitHub merges.
+- `land.auto_land`: `true` lets the opt-in `auto-land.yml` workflow (`gatekeeper.py auto-land <pr>`) squash-merge verified `merge: gates` PRs pinned to their head SHA when no `land.queue` is set (`merge: go` and `merge: approval` PRs are never auto-merged); off (`false`), leads run `gatekeeper.py land <pr>`.
 
 The other keys of the file, by section (each is described in this file, under its own heading or in the table that names it; off, the key's default holds):
 

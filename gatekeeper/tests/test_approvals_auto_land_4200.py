@@ -7,7 +7,8 @@ from typing import Any
 
 import pytest
 import yaml
-from approvals_harness import approvals, lands, policy  # noqa: F401
+from approvals_harness import approvals, lands  # noqa: F401
+from test_approvals_batch_wait import policy
 
 SKILL_DIR = Path(__file__).resolve().parents[1] / "skills/gatekeeper"
 

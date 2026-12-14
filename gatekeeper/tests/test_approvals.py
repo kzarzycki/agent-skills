@@ -4210,7 +4210,7 @@ def test_a_high_risk_pr_without_the_owners_go_waits_and_never_merges(
     lands["open"](7, {".github/ci.yml": "on: push\n"})
     lands["pulls"][7]["files"] = {"nodes": [{"path": ".github/ci.yml"}]}
     lands["open"](8, {"8.txt": "8\n"})
-    code, lines = lands["land"]("7")
+    code, lines = lands["land"]("7", "--all")
     assert code == approvals.WAITING
     assert any(line.startswith("PR #7 waits for an approver's go on its head") for line in lines)
     assert lands["merged"]() == ["8"]
@@ -4222,7 +4222,7 @@ def test_a_pr_whose_required_check_is_red_is_no_candidate(
     monkeypatch.setattr(approvals, "required_checks", lambda _base: {"check"})
     lands["open"](7, {"7.txt": "7\n"}, checks=(("check", "FAILURE"),))
     lands["open"](8, {"8.txt": "8\n"})
-    assert lands["land"]("7")[0] == 1
+    assert lands["land"]("7", "--all")[0] == 1
     assert lands["merged"]() == ["8"]
 
 
