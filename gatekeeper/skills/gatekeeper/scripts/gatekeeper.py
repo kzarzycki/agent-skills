@@ -13064,10 +13064,13 @@ def selected(base: str, head: str | None = None) -> tuple[list[str], list[str]] 
     return None if files is None else classify(files, select)
 
 
-def non_product_run(base: str, root: Path, env: dict[str, str]) -> int | None:
+def non_product_run(
+    base: str, root: Path, env: dict[str, str], *, list_only: bool = False
+) -> int | None:
     """affected-tests' cut by `select` (selected): None when the change since `base` holds a build input, or the cut
     can't tell, so the caller's run goes ahead (the `checks.affected` command, else the full check); else the exit of the `checks` the change touches, each run in
-    turn under the gate slot, the first that fails ending the run, 0 when none applies."""
+    turn under the gate slot, the first that fails ending the run, 0 when none applies. Under `list_only`, prints each
+    selected command on stdout and returns 0 without running anything or taking a slot."""
     if (cut := selected(base)) is None:
         return None
     inputs, commands = cut
@@ -13087,17 +13090,20 @@ def non_product_run(base: str, root: Path, env: dict[str, str]) -> int | None:
             return 0
         print("affected-tests: 0 selected: non-product", file=sys.stderr)
         return 0
-    budget = run_budget()
+    budget = 0.0 if list_only else run_budget()
     deadline: float | None = (
         None  # the budget runs from the first check's start, all checks together
     )
     for command in commands:
-        _, words, sets = command_line(command, "select.checks")
+        rendered, words, sets = command_line(command, "select.checks")
         print(
             f"affected-tests: no build input changed: {shlex.join(words)}",
             file=sys.stderr,
             flush=True,
         )
+        if list_only:
+            print(rendered)
+            continue
         try:
             with heavy_slot("affected-tests") as (slot, _):
                 deadline = deadline or time.monotonic() + budget
@@ -13127,7 +13133,12 @@ def non_product_run(base: str, root: Path, env: dict[str, str]) -> int | None:
     return 0
 
 
-def affected_tests(given: str | None = None, record: bool = False, text: str | None = None) -> int:
+def affected_tests(
+    given: str | None = None,
+    record: bool = False,
+    text: str | None = None,
+    list_only: bool = False,
+) -> int:
     """`affected-tests [--base <rev>]`: the worker's test run on a head, from .gatekeeper.yml's `checks.affected`
     command (it selects and runs the tests a change affects against the base it reads from the variable
     `checks.gate_base` names, else `GATE_BASE`). The base is `<rev>`, else the merge base (selection_base). Where it
@@ -13154,6 +13165,10 @@ def affected_tests(given: str | None = None, record: bool = False, text: str | N
 
     `text`, when given, is the .gatekeeper.yml the command and its `checks.gate_base` come from instead of the policy's: a rerun's
     (rerun_tests), the red head's own."""
+    if list_only and record:
+        raise Refused(
+            "`--list` cannot be combined with `--record`: list-only mode runs nothing and writes no record"
+        )
     if record:
         refuse_changes()  # whichever path records: narrowed, a fallback's full check or a stepped gate (#3006)
     root = toplevel()
@@ -13179,7 +13194,7 @@ def affected_tests(given: str | None = None, record: bool = False, text: str | N
         else:
             with narrowed_to(base):
                 return local_ci(None, None, False, None)
-    if (code := non_product_run(base, root, env)) is not None:
+    if (code := non_product_run(base, root, env, list_only=list_only)) is not None:
         return code
     if written is None:
         print(
@@ -13194,6 +13209,20 @@ def affected_tests(given: str | None = None, record: bool = False, text: str | N
         }  # the base is the run's, not the line's
         env[variable] = base
     print(f"affected-tests: {shlex.join(words)}", file=sys.stderr, flush=True)
+    if list_only:
+        if written is None:
+            print(shlex.join(words))
+        else:
+            print(
+                shlex.join(
+                    [
+                        *(f"{name}={value}" for name, value in sets.items()),
+                        f"{variable}={base}",
+                        *words,
+                    ]
+                )
+            )
+        return 0
     budget = run_budget()
     # ponytail: the pack sees the selection only where it makes it (the whole suite): a project's `checks.affected`
     # command picks its tests internally, so no list-only mode yet (#2445's open question) and no estimate for it
@@ -17819,13 +17848,15 @@ def main(argv: list[str]) -> int:
     selecting = commands.add_parser(
         "affected-tests",
         help="Select, run and optionally record the tests a PR head affects.",
-        description="Run the tests a head affects: .gatekeeper.yml's `checks.affected` command against --base (else the merge base), the narrowest set when it cannot tell. --record pushes the pass as `record checks --record` does; --local runs a whole-suite selection here.",
+        description="Run the tests a head affects: .gatekeeper.yml's `checks.affected` command against --base (else the merge base), the narrowest set when it cannot tell. --list prints the selected command(s) and fallback reason without running tests or writing records; --record pushes the pass as `record checks --record` does; --local runs a whole-suite selection here.",
     )
     selecting.add_argument("--base", metavar="REV")
     # --record: a pass is recorded and pushed as narrowed `local-ci --record` records one (the worker's final head)
     selecting.add_argument("--record", action="store_true")
     # --local: run a whole-suite selection here though CI runs it (#2621)
     selecting.add_argument("--local", action="store_true")
+    # --list: print the selected command(s) and fallback reason without running tests or writing records (#4245)
+    selecting.add_argument("--list", dest="list_only", action="store_true")
     commands.add_parser(
         "queue-config",
         help="Print the Mergify config `.mergify.yml` should hold.",
@@ -17962,7 +17993,7 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         if args.local:
             os.environ[LOCAL_VAR] = "1"
         try:
-            return affected_tests(args.base, args.record)
+            return affected_tests(args.base, args.record, list_only=args.list_only)
         finally:
             if args.local:
                 os.environ.pop(LOCAL_VAR, None)

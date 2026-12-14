@@ -5,6 +5,18 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.60 - 2026-12-14
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.59 - 2026-12-14
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.58 - 2026-12-14
+
+- Clarify in `omnigent_agent.py`'s `LEAD_PREAMBLE` that a `gatekeeper.py check merge <pr>` exit-0 pass with `merge: gates` against `origin/<base>`'s `.gatekeeper.yml` is standing repo policy authorization to run `gatekeeper.py land <pr>` without asking on an owner card (#4199).
+
 ## 0.37.57 - 2026-12-14
 
 - No changes in this package; bumped in lockstep.

@@ -441,6 +441,7 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
         "batch_size": _int,
         "wait": _text,
         "queue": ("mergify", "github"),
+        "auto_land": _bool,
     },
     "select": {
         "build_inputs": _strings,
@@ -475,6 +476,10 @@ GATEKEEPER_GONE: dict[str, dict[str, str]] = {
 }
 
 
+# policy-file flags the gatekeeper refuses when present but empty (`auto_land:`, `auto_land: ~`)
+GATEKEEPER_NOT_EMPTY = {"land": ("auto_land",)}
+
+
 def validate_gatekeeper(data: Any, where: str, strict: bool = True) -> dict[str, Any]:
     """`data`, a parsed .gatekeeper.yml, checked against GATEKEEPER_SCHEMA; a `ConfigError` lists every problem, each
     naming the file and the key. Not `strict` (a read of the base's file by an older pack), an unknown key is let
@@ -498,6 +503,14 @@ def validate_gatekeeper(data: Any, where: str, strict: bool = True) -> dict[str,
             )
             errors.append(f"{where}: {key}: unknown key{hint}")
         else:
+            if isinstance(value, dict):
+                # `_check` reads a bare key as "sets nothing", which the operational files rely on; the policy file's
+                # flags are read strictly by the gatekeeper, so a blank one is refused here too
+                errors += [
+                    f"{where}: {key}.{k}: must be true or false, not empty"
+                    for k in GATEKEEPER_NOT_EMPTY.get(key, ())
+                    if k in value and value[k] is None
+                ]
             gone = GATEKEEPER_GONE.get(key, {})
             if gone and isinstance(value, dict):
                 errors += [f"{where}: {key}.{k}: {gone[k]}" for k in value if k in gone and strict]

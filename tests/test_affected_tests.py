@@ -17,6 +17,26 @@ def no_map(tmp_path_factory, monkeypatch) -> None:
     monkeypatch.setattr(a, "MAP", tmp_path_factory.mktemp("no-map"))
 
 
+PARSED: dict[tuple[str, str], frozenset[str]] = {}
+
+
+@pytest.fixture(autouse=True)
+def parse_each_source_once(monkeypatch) -> None:
+    """`targets` on this checkout parses its ~1000 Python files for their imports, about 6 s a call: the six tests that
+    select against the checkout took 35 of this file's 38 s, over 60 s on a loaded nightly (#4202). The real
+    `imports_of` still parses each source, once per path and text it reads, its inputs, so a changed file parses
+    again."""
+    real = a.imports_of
+
+    def imports_of(path: Path) -> set[str]:
+        key = (str(path), path.read_text(errors="ignore"))
+        if key not in PARSED:
+            PARSED[key] = frozenset(real(path))
+        return set(PARSED[key])
+
+    monkeypatch.setattr(a, "imports_of", imports_of)
+
+
 def test_a_skill_prose_change_no_test_reads_runs_only_the_repo_wide_checks(
     tmp_path, monkeypatch
 ) -> None:
