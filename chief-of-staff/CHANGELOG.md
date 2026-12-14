@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.53 - 2026-12-14
+
+- `chief-of-staff`: add generic `--wip` / `--wip-cmd` / `--wip-json` WIP-hygiene checks to `scripts/hygiene.py` detecting stalled draft PRs, orphaned claims/started issues, stale or closed `In progress` board items, and open epics with 100% closed sub-issues (#4153).
+
 ## 0.37.52 - 2026-12-14
 
 - `chief-of-staff`: codify the 3-step interactive Weekly Audit & Planning ritual and `--direct` planning thread brief shape in `SKILL.md` (#4151).
