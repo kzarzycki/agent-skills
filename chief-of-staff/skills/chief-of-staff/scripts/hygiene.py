@@ -78,12 +78,14 @@ WIP_GRAPHQL = """
 query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
     pullRequests(states: OPEN, first: 100) {
+      pageInfo { hasNextPage }
       nodes {
         number title isDraft updatedAt headRefName body
         closingIssuesReferences(first: 20) { nodes { number } }
       }
     }
     issues(states: OPEN, first: 100) {
+      pageInfo { hasNextPage }
       nodes {
         number title updatedAt body
         labels(first: 20) { nodes { name } }
@@ -93,8 +95,10 @@ query($owner: String!, $name: String!) {
       }
     }
     projectsV2(first: 5) {
+      pageInfo { hasNextPage }
       nodes {
         items(first: 100) {
+          pageInfo { hasNextPage }
           nodes {
             fieldValueByName(name: "Status") {
               ... on ProjectV2ItemFieldSingleSelectValue { name }
@@ -486,13 +490,17 @@ def _has_active_lead(
         rf"(?<!\d)#{number}(?!\d)|/(?:issues|pull)/{number}(?!\d)", live_text
     ):
         return True
-    return bool(head_ref and head_ref in live_text)
+    return bool(head_ref and re.search(rf"(?<![\w/-]){re.escape(head_ref)}(?![\w/-])", live_text))
 
 
 def _normalize_graphql_repo(repo_data: dict) -> dict:
     """Convert raw GitHub GraphQL ``data.repository`` into the normalized WIP snapshot."""
+    truncated: list[str] = []
+    pr_conn = repo_data.get("pullRequests") or {}
+    if (pr_conn.get("pageInfo") or {}).get("hasNextPage"):
+        truncated.append("pullRequests")
     prs = []
-    for node in ((repo_data.get("pullRequests") or {}).get("nodes")) or []:
+    for node in pr_conn.get("nodes") or []:
         if not isinstance(node, dict):
             continue
         closing = [
@@ -511,8 +519,11 @@ def _normalize_graphql_repo(repo_data: dict) -> dict:
                 "body": node.get("body") or "",
             }
         )
+    issue_conn = repo_data.get("issues") or {}
+    if (issue_conn.get("pageInfo") or {}).get("hasNextPage"):
+        truncated.append("issues")
     issues = []
-    for node in ((repo_data.get("issues") or {}).get("nodes")) or []:
+    for node in issue_conn.get("nodes") or []:
         if not isinstance(node, dict):
             continue
         labels = [
@@ -542,11 +553,17 @@ def _normalize_graphql_repo(repo_data: dict) -> dict:
                 "body": node.get("body") or "",
             }
         )
+    proj_conn = repo_data.get("projectsV2") or {}
+    if (proj_conn.get("pageInfo") or {}).get("hasNextPage"):
+        truncated.append("projectsV2")
     board_items = []
-    for proj in ((repo_data.get("projectsV2") or {}).get("nodes")) or []:
+    for proj in proj_conn.get("nodes") or []:
         if not isinstance(proj, dict):
             continue
-        for item in ((proj.get("items") or {}).get("nodes")) or []:
+        item_conn = proj.get("items") or {}
+        if (item_conn.get("pageInfo") or {}).get("hasNextPage") and "board_items" not in truncated:
+            truncated.append("board_items")
+        for item in item_conn.get("nodes") or []:
             if not isinstance(item, dict):
                 continue
             status = (item.get("fieldValueByName") or {}).get("name") or ""
@@ -563,7 +580,12 @@ def _normalize_graphql_repo(repo_data: dict) -> dict:
                     "updated_at": content.get("updatedAt"),
                 }
             )
-    return {"pull_requests": prs, "issues": issues, "board_items": board_items}
+    return {
+        "pull_requests": prs,
+        "issues": issues,
+        "board_items": board_items,
+        "truncated": truncated,
+    }
 
 
 def _fetch_wip_gh(repo: str) -> dict:
@@ -744,7 +766,7 @@ def check_wip(
         return [], []
     repos = values.get("hygiene.repos")
     if not repos:
-        return [], []
+        return [], ["wip (no hygiene.repos configured)"]
     try:
         sessions, live_text = _active_leads(_registries(values))
     except OSError as e:
@@ -774,10 +796,15 @@ def check_wip(
                 snap = _fetch_wip_cmd(repo, wip_cmd)
             else:
                 snap = _fetch_wip_gh(repo)
+            found += _eval_repo_wip(repo, snap, today, stale_days, sessions, live_text)
+            truncated = snap.get("truncated") or []
+            if truncated:
+                missed.append(
+                    f"{repo} (truncated: {', '.join(str(t) for t in truncated)} has more than one page)"
+                )
         except (ValueError, TypeError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
             missed.append(f"{repo} ({e})")
             continue
-        found += _eval_repo_wip(repo, snap, today, stale_days, sessions, live_text)
     return found, missed
 
 

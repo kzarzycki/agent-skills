@@ -379,6 +379,12 @@ def test_wip_detects_all_four_drift_classes(home, tmp_path):
                             "updated_at": "2026-11-24T00:00:00Z",
                         },
                         {
+                            "number": 104,
+                            "title": "Exact boundary draft",
+                            "is_draft": True,
+                            "updated_at": "2026-11-22T00:00:00Z",
+                        },
+                        {
                             "number": 103,
                             "title": "Ready PR",
                             "is_draft": False,
@@ -461,6 +467,7 @@ def test_wip_detects_all_four_drift_classes(home, tmp_path):
     assert rep["not reached"] == []
     joined = "\n".join(rep["wip"])
     assert "org/app PR #101 (draft, idle 7d, no active lead): Stalled draft" in joined
+    assert "org/app PR #104 (draft, idle 3d, no active lead): Exact boundary draft" in joined
     assert "#102" not in joined and "#103" not in joined
     assert "org/app issue #201 (orphaned claim, idle 6d, no open PR or active lead)" in joined
     assert "#202" not in joined  # has open PR #103 closing it
@@ -580,3 +587,71 @@ def test_wip_cmd_normalizes_graphql_and_reports_unreachable_repo(home, tmp_path)
 def test_wip_negative_stale_days_exits_two(home):
     r = run(home, "--stale-days", "-1")
     assert r.returncode == 2 and "--stale-days" in r.stderr
+
+
+def test_wip_truncated_graphql_page_is_reported_in_not_reached(home, tmp_path):
+    """M1: a truncated GraphQL connection never looks clean."""
+    pack, co = _setup_wip_repo(home, tmp_path, "org/big")
+    cmd_script = tmp_path / "wip-trunc.py"
+    snap = {
+        "pullRequests": {"pageInfo": {"hasNextPage": False}, "nodes": []},
+        "issues": {"pageInfo": {"hasNextPage": True}, "nodes": []},
+        "projectsV2": {"pageInfo": {"hasNextPage": False}, "nodes": []},
+    }
+    cmd_script.write_text(f"import json; print(json.dumps({snap!r}))\n")
+    code, rep = scan(
+        home,
+        "--pack",
+        str(pack),
+        "--checkouts",
+        str(co),
+        "--wip-cmd",
+        f"{sys.executable} {cmd_script} {{repo}}",
+    )
+    assert code == 1
+    assert rep["wip"] == []
+    assert rep["not reached"] == ["org/big (truncated: issues has more than one page)"]
+
+
+def test_wip_malformed_counts_and_short_branch_and_empty_repos(home, tmp_path):
+    """m1, m2, m4: malformed sub_issues goes to not reached, short head_ref uses token boundaries, empty repos flagged."""
+    # m4: --wip with no hygiene.repos configured
+    code0, rep0 = scan(home, "--wip")
+    assert code0 == 1
+    assert rep0["not reached"] == ["wip (no hygiene.repos configured)"]
+
+    # m1 + m2
+    pack, co = _setup_wip_repo(home, tmp_path, "org/bad", "org/branch")
+    (home / "tmp" / "loop" / "leads.registry").write_text("abc=/r/prefix-report.md\n")
+    wip_file = tmp_path / "wip-edge.json"
+    wip_file.write_text(
+        json.dumps(
+            {
+                "org/bad": {
+                    "issues": [
+                        {
+                            "number": 1,
+                            "title": "bad",
+                            "updated_at": "2026-11-01T00:00:00Z",
+                            "sub_issues": {"total": "x", "completed": "y"},
+                        }
+                    ]
+                },
+                "org/branch": {
+                    "pull_requests": [
+                        {
+                            "number": 9,
+                            "title": "Short branch draft",
+                            "is_draft": True,
+                            "updated_at": "2026-11-01T00:00:00Z",
+                            "head_ref": "fix",
+                        }
+                    ]
+                },
+            }
+        )
+    )
+    code, rep = scan(home, "--pack", str(pack), "--checkouts", str(co), "--wip-json", str(wip_file))
+    assert code == 1
+    assert any(r.startswith("org/bad (") for r in rep["not reached"])
+    assert rep["wip"] == ["org/branch PR #9 (draft, idle 24d, no active lead): Short branch draft"]
