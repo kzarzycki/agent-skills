@@ -11,8 +11,9 @@ import pytest
 import yaml
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
-CONTRACTS_DIR = PLUGIN_ROOT / "contracts"
-SCRIPTS_DIR = PLUGIN_ROOT / "skills" / "chief-of-staff" / "scripts"
+SKILL_DIR = PLUGIN_ROOT / "skills" / "chief-of-staff"
+CONTRACTS_DIR = SKILL_DIR / "contracts"
+SCRIPTS_DIR = SKILL_DIR / "scripts"
 RENDER_SCRIPT = SCRIPTS_DIR / "render_adapter.py"
 
 sys.path.insert(0, str(SCRIPTS_DIR))
@@ -37,6 +38,17 @@ def test_contracts_validate_and_enforce_required_prohibitions(filename: str) -> 
     assert contract.role
     assert REQUIRED_FORBID.issubset(set(contract.forbid))
     assert not (set(contract.allow) & set(contract.forbid))
+
+
+def test_skill_md_contract_references_exist_in_packaged_skill() -> None:
+    """#4177: every contracts/*.role.yaml referenced in SKILL.md must ship inside skills/chief-of-staff/."""
+    import re
+
+    skill_md = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+    refs = sorted(set(re.findall(r"contracts/[A-Za-z0-9_.-]+\.role\.yaml", skill_md)))
+    assert refs == ["contracts/cos.role.yaml", "contracts/pm.role.yaml"]
+    for rel in refs:
+        assert (SKILL_DIR / rel).is_file(), f"packaged skill missing referenced contract: {rel}"
 
 
 def test_contract_validation_fails_closed(tmp_path: Path) -> None:
