@@ -299,3 +299,26 @@ def test_a_record_run_with_no_affected_tests_line_records_nothing(worker: dict[s
     assert git_in(repo, "ls-remote", "--heads", "origin", "refs/loop/gate/*").strip() == ""
     head = git_in(repo, "rev-parse", "HEAD").strip()
     assert approvals.main(["gate-record", head]) == 1
+
+
+def test_affected_tests_exports_gate_jobs_under_heavy_slot(
+    worker: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """#4175: `affected-tests` exports GATE_JOBS = max(1, cores // slots) in the child environment when holding a
+    heavy slot, and leaves GATE_JOBS unset when GATE_SLOTS=off."""
+    out = tmp_path / "seen_jobs.txt"
+    probe = (
+        f"{sys.executable} -c "
+        f"\"import os, pathlib; pathlib.Path({str(out)!r}).write_text(os.environ.get('GATE_JOBS', '<unset>'))\""
+    )
+    worker["set_loop"](f"checks:\n  affected: {probe}\n")
+    monkeypatch.delenv("GATE_JOBS", raising=False)
+    monkeypatch.delenv(approvals.SLOT_HELD, raising=False)
+    monkeypatch.setattr(approvals.os, "cpu_count", lambda: 10)
+    monkeypatch.setenv("GATE_SLOTS", "3")
+    assert approvals.main(["affected-tests"]) == 0
+    assert out.read_text() == "3"
+
+    monkeypatch.setenv("GATE_SLOTS", "off")
+    assert approvals.main(["affected-tests"]) == 0
+    assert out.read_text() == "<unset>"

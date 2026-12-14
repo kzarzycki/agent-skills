@@ -14187,6 +14187,15 @@ def gate_slots() -> int:
     return slot_plan()[0]
 
 
+def slot_jobs() -> int:
+    """The worker count a runner under a heavy gate slot takes as `GATE_JOBS` (#4175): the host's cores divided by
+    `gate_slots()`, at least 1, so N concurrent slots on a C-core host stay within C workers. Under `GATE_SLOTS=off`
+    (0 slots), returns the host's core count."""
+    cores = os.cpu_count() or 1
+    slots = gate_slots()
+    return max(1, cores // slots) if slots >= 1 else cores
+
+
 def slots_off() -> bool:
     """Whether `GATE_SLOTS=off` turns the host gate off: every heavy run, the short lane's too, goes with no lock."""
     return os.environ.get("GATE_SLOTS") == "off"
@@ -15006,6 +15015,11 @@ def run_heavy(
     # held by heavy_slot, which drops it from os.environ: a step nested in it must not wait on its parent's lock
     if LEAD_LOCK not in os.environ:
         run_env.pop(LEAD_LOCK, None)
+    # export GATE_JOBS under a held heavy slot unless the caller already set a positive count (#4175);
+    # under GATE_SLOTS=off (no slot held, SLOT_HELD empty/unset) heavy slots stay completely out of the way
+    jobs = str(run_env.get("GATE_JOBS", ""))
+    if run_env.get(SLOT_HELD) and not (jobs.isdigit() and int(jobs) >= 1):
+        run_env["GATE_JOBS"] = str(slot_jobs())
     if prefix:
         run_env[HEAVY_WRAPPED] = "1"
     argv = [*prefix, *words]
