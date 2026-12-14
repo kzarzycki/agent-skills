@@ -75,6 +75,23 @@ def test_skipped_jobs_without_steps_are_not_pipeline_down(
     assert "main is red" in advice[0] and "no test ran" not in advice[0]
 
 
+@pytest.mark.parametrize(
+    "jobs",
+    [
+        [{"conclusion": "failure", "steps": []}],
+        [{"conclusion": "failure", "steps": []}, {"conclusion": "skipped", "steps": []}],
+        [{"conclusion": "timed_out", "steps": [{"name": "pytest"}]}],
+        [{"conclusion": "startup_failure", "steps": [{"name": "init"}]}],
+    ],
+)
+def test_non_skipped_broken_or_stepless_jobs_are_still_pipeline_down(
+    monkeypatch: pytest.MonkeyPatch, jobs: list[dict[str, object]]
+) -> None:
+    """#4135: failure with no steps (alone or alongside skipped) and broken conclusions with steps still read as down."""
+    monkeypatch.setattr(approvals, "run_jobs", lambda run: jobs)
+    assert approvals.pipeline_down(9) is True
+
+
 def test_an_unreadable_forge_is_said_not_swallowed(monkeypatch: pytest.MonkeyPatch) -> None:
     def down(ref: str) -> dict[str, dict[str, str]]:
         raise subprocess.CalledProcessError(1, "gh")
