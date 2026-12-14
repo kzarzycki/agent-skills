@@ -108,8 +108,8 @@ def test_the_runner_variables_the_queue_sets_are_cleared() -> None:
     )
 
 
-# slow: a nested pytest of the selector's two whole test files (64 tests, serial), so its time is theirs: over 30 s
-# alone (#4087)
+# slow: a nested pytest of the selector's two whole test files (72 tests, serial), so its time is theirs: 31-38 s alone
+# (#4087), 12 s since test_affected_tests.py parses each source once (#4202), over 60 s on a loaded nightly before
 @pytest.mark.slow
 def test_the_selector_tests_pass_in_the_queues_environment() -> None:
     """#2449: the same two files, run with the queue's variables set, as the queue's CI runs them."""
