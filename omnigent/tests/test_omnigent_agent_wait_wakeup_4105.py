@@ -412,7 +412,7 @@ def test_second_unreadable_archived_end_wakes_again(
         tmp_path,
         f"STILL WORKING: waiting on {WORKER}. Report: m.md",
         m={"status": "idle"},
-        **{WORKER: {"status": "idle", "archived": True, "updated_at": 1700000000.0}},
+        **{WORKER: {"status": "idle", "archived": True, "updated_at": time.time() - 600}},
     )
     monkeypatch.setattr(og, "kin", lambda sid: {})
     real_items = og.items
@@ -428,7 +428,7 @@ def test_second_unreadable_archived_end_wakes_again(
     def between(poll: int) -> None:
         offset[0] += omnigent_agent.PR_POLL_SECONDS + 5.0
         if poll == 2:
-            og.snaps[WORKER]["updated_at"] = 1700000500.0
+            og.snaps[WORKER]["updated_at"] = time.time() - 100
 
     supervised(og, registry, monkeypatch, 4, between, notify=COS, console=True, fyi="post")
     assert len(_wakes(og)) == 2
