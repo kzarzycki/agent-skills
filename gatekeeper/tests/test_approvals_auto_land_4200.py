@@ -75,7 +75,8 @@ def test_auto_land_skips_non_gates_draft_and_unready_prs(
     merged = _record_merges(monkeypatch)
 
     # 1. Draft PR
-    lands["open"](7, {"7.txt": "7\n"}, draft=True)
+    lands["open"](7, {"7.txt": "7\n"})
+    lands["pulls"][7]["isDraft"] = True
     assert approvals.main(["auto-land", "7"]) == 0
     assert "draft; skipping auto-land" in capsys.readouterr().out
     assert merged == []
