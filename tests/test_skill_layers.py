@@ -55,22 +55,27 @@ def mention(name: str) -> re.Pattern[str]:
 def problems(root: Path, data: dict) -> list[str]:
     found = skills(root)
     entries = data["skills"]
-    plane = {name: entry.get("plane") for name, entry in entries.items()}
-    out = [f"{name}: no plane in the map" for name in found if name not in entries]
+    plane: dict[str, str | None] = {}
+    out = []
+    for name, entry in entries.items():
+        value = entry.get("plane") if isinstance(entry, dict) else None
+        if isinstance(value, str) and value in ALLOWED:
+            plane[name] = value
+        else:
+            plane[name] = None
+            out.append(f"{name}: unknown plane {value!r}, one of {', '.join(ALLOWED)}")
+        implements = entry.get("implements", []) if isinstance(entry, dict) else []
+        if not isinstance(implements, list) or not all(
+            isinstance(port, str) for port in implements
+        ):
+            out.append(f"{name}: implements is not a list of skill names")
+        elif implements and plane[name] != "adapters":
+            out.append(f"{name}: only an adapter implements a port")
+    out += [f"{name}: no plane in the map" for name in found if name not in entries]
     out += [f"{name}: in the map, but no such skill" for name in entries if name not in found]
-    out += [
-        f"{name}: unknown plane {value!r}, one of {', '.join(ALLOWED)}"
-        for name, value in plane.items()
-        if value not in ALLOWED
-    ]
-    out += [
-        f"{name}: only an adapter implements a port"
-        for name, entry in entries.items()
-        if entry.get("implements") and plane[name] != "adapters"
-    ]
     forbidden: set[str] = set()
     for skill, folder in found.items():
-        if plane.get(skill) not in ALLOWED:
+        if plane.get(skill) is None:
             continue
         barred = [
             name
@@ -87,7 +92,9 @@ def problems(root: Path, data: dict) -> list[str]:
     implemented = {
         f"{name} -> {port}"
         for name, entry in entries.items()
+        if isinstance(entry, dict) and isinstance(entry.get("implements", []), list)
         for port in entry.get("implements", [])
+        if isinstance(port, str)
     }
     out += [f"{pair}: stale implements, remove it" for pair in sorted(implemented - forbidden)]
     forbidden -= implemented
@@ -97,6 +104,65 @@ def problems(root: Path, data: dict) -> list[str]:
     ]
     out += [f"{pair}: stale exception, remove it" for pair in sorted(exceptions.keys() - forbidden)]
     return out
+
+
+# The plane each local plugin's skills belong to, so a skill moved to another plane without a
+# mention to catch it still fails. A named skill that sits in another plane than its plugin is
+# listed with it, since the map alone cannot say why.
+PLUGIN_PLANE = {
+    "gatekeeper": "enforcement",
+    "loop": "flow",
+    "chief-of-staff": "supervision",
+    "github": "adapters",
+    "omnigent": "adapters",
+    "vendoring": "tooling",
+    "engineering": "craft",
+    "research": "craft",
+    "content": "craft",
+    "utilities": "craft",
+    "playwright": "craft",
+    "experimental": "craft",
+}
+SKILL_PLANE = {
+    "overnight-run": "supervision",  # the chief of staff's procedure, shipped in experimental
+    "update-delta-audit": "tooling",  # the vendoring tool's audit, shipped in experimental
+    "github-project-board-setup": "adapters",  # tracker and forge ports, shipped in utilities
+}
+
+
+def misplaced(root: Path, data: dict) -> list[str]:
+    """A skill whose mapped plane is not its plugin's (or its named exception's)."""
+    entries = data["skills"]
+    out = []
+    for name, folder in skills(root).items():
+        plugin = folder.relative_to(root).parts[0]
+        expected = SKILL_PLANE.get(name) or PLUGIN_PLANE.get(plugin)
+        actual = entries.get(name, {}).get("plane") if isinstance(entries.get(name), dict) else None
+        if expected is None:
+            out.append(f"{name}: plugin {plugin} has no expected plane, add it to PLUGIN_PLANE")
+        elif actual != expected:
+            out.append(f"{name}: plane {actual!r} but {plugin} holds {expected!r} skills")
+    return out
+
+
+def section(text: str, heading: str) -> str:
+    match = re.search(
+        rf"^## {re.escape(heading)}\n(.*?)(?=^## |\Z)", text, re.MULTILINE | re.DOTALL
+    )
+    assert match, f"no `## {heading}` section"
+    return match.group(1)
+
+
+def undocumented(root: Path, note: str) -> list[str]:
+    """A top-level package with an apm.yml and no skills (a hooks package) the package map omits."""
+    table = section(note, "Package map")
+    return [
+        f"{path.parent.name}: a package without skills, missing from the package map"
+        for path in sorted(root.glob("*/apm.yml"))
+        if not path.parent.name.startswith(".")
+        and not list(path.parent.glob("skills/*/SKILL.md"))
+        and f"`{path.parent.name}`" not in table
+    ]
 
 
 # a file name a script mentions, outside a path (`docs/agents/loop.md` is the project's)
@@ -134,6 +200,35 @@ def test_no_skill_names_a_plane_it_may_not() -> None:
     assert problems(REPOSITORY, layer_map(NOTE)) == []
 
 
+def test_every_skill_is_in_its_plugins_plane() -> None:
+    data = layer_map(NOTE)
+    assert misplaced(REPOSITORY, data) == []
+    assert SKILL_PLANE.keys() <= skills(REPOSITORY).keys()
+
+
+def test_every_package_without_skills_is_in_the_package_map() -> None:
+    note = NOTE.read_text()
+    assert undocumented(REPOSITORY, note) == []
+    row = next(
+        line for line in section(note, "Package map").splitlines() if "`engineering-hooks`" in line
+    )
+    assert "`adapters`" in row
+    assert "`gatekeeper-hooks`" in row
+
+
+def test_the_note_puts_host_resource_management_in_adapters() -> None:
+    boundary = section(NOTE.read_text(), "Repo policy and machine runtime")
+    assert "`heavy_slot`" in boundary
+    assert "`job.py`" in boundary
+    assert "`adapters`" in boundary
+    assert "`.gatekeeper.yml`" in boundary
+
+
+def test_the_note_lists_the_six_planes() -> None:
+    table = section(NOTE.read_text(), "Planes")
+    assert [p for p in ALLOWED if f"| `{p}` |" not in table] == []
+
+
 def test_a_script_names_the_skill_of_another_skills_file() -> None:
     assert unnamed(REPOSITORY) == []
 
@@ -169,6 +264,17 @@ def tree(root: Path, files: dict[str, str]) -> Path:
 
 PLANES = list(ALLOWED)
 MENTION = "see the `{name}` skill"
+EVERY = {"craft", "enforcement", "adapters", "flow", "supervision", "tooling"}
+# Written out apart from `ALLOWED`, so a change to the table is a change here too: the planes
+# a skill of the key may name besides the port it implements.
+EXPECTED = {
+    "craft": {"craft", "tooling"},
+    "enforcement": {"enforcement", "tooling"},
+    "adapters": {"adapters", "enforcement", "tooling"},
+    "flow": {"flow", "craft", "enforcement", "adapters", "tooling"},
+    "supervision": EVERY,
+    "tooling": {"tooling"},
+}
 
 
 def pair(tmp_path: Path, source: str, target: str, **extra: object) -> list[str]:
@@ -181,60 +287,23 @@ def pair(tmp_path: Path, source: str, target: str, **extra: object) -> list[str]
 MAP = {"skills": {"loop": {"plane": "flow"}, "craft": {"plane": "craft"}}}
 
 
-def test_the_table_matches_the_dag() -> None:
-    assert ALLOWED == {
-        "craft": {"craft", "tooling"},
-        "enforcement": {"enforcement", "tooling"},
-        "adapters": {"adapters", "enforcement", "tooling"},
-        "flow": {"flow", "craft", "enforcement", "adapters", "tooling"},
-        "supervision": {"supervision", "flow", "craft", "enforcement", "adapters", "tooling"},
-        "tooling": {"tooling"},
-    }
+@pytest.mark.parametrize("source", PLANES)
+@pytest.mark.parametrize("target", PLANES)
+def test_an_edge_is_allowed_exactly_where_the_dag_says(
+    tmp_path: Path, source: str, target: str
+) -> None:
+    expect = [] if target in EXPECTED[source] else ["a -> b: names a plane it may not name"]
+    assert pair(tmp_path, source, target) == expect
 
 
-@pytest.mark.parametrize(
-    ("source", "target"),
-    [
-        ("craft", "enforcement"),
-        ("enforcement", "craft"),
-        ("enforcement", "flow"),
-        ("craft", "flow"),
-        ("adapters", "flow"),
-        ("adapters", "craft"),
-        ("craft", "adapters"),
-        ("enforcement", "adapters"),
-        ("flow", "supervision"),
-        ("tooling", "craft"),
-    ],
-)
-def test_a_disallowed_edge_is_flagged(tmp_path: Path, source: str, target: str) -> None:
-    assert pair(tmp_path, source, target) == ["a -> b: names a plane it may not name"]
-
-
-@pytest.mark.parametrize(
-    ("source", "target"),
-    [
-        ("adapters", "enforcement"),
-        ("flow", "craft"),
-        ("flow", "enforcement"),
-        ("flow", "adapters"),
-        ("supervision", "flow"),
-        ("supervision", "adapters"),
-        ("supervision", "craft"),
-        ("supervision", "enforcement"),
-        *[(plane, "tooling") for plane in PLANES if plane != "tooling"],
-        *[(plane, plane) for plane in PLANES if plane != "tooling"],
-    ],
-)
-def test_an_allowed_edge_is_accepted(tmp_path: Path, source: str, target: str) -> None:
-    assert pair(tmp_path, source, target) == []
-
-
-def test_every_edge_follows_the_table(tmp_path: Path) -> None:
-    for source in PLANES:
-        for target in PLANES:
-            expect = [] if target in ALLOWED[source] else ["a -> b: names a plane it may not name"]
-            assert pair(tmp_path, source, target) == expect, (source, target)
+def test_the_dag_has_the_edges_the_spec_names() -> None:
+    forbidden = [("craft", "enforcement"), ("enforcement", "craft"), ("enforcement", "flow")]
+    forbidden += [("craft", "flow"), ("adapters", "flow")]
+    allowed = [("adapters", "enforcement"), ("supervision", "flow"), ("supervision", "adapters")]
+    allowed += [("flow", t) for t in ("craft", "enforcement", "adapters")]
+    allowed += [(p, "tooling") for p in PLANES]
+    assert [e for e in forbidden if e[1] in EXPECTED[e[0]]] == []
+    assert [e for e in allowed if e[1] not in EXPECTED[e[0]]] == []
 
 
 def test_an_upward_mention_is_flagged(tmp_path: Path) -> None:
@@ -371,3 +440,67 @@ def test_a_docstring_literal_of_a_one_word_name_is_not_a_mention(tmp_path: Path)
         {"p/skills/loop/SKILL.md": "", "p/skills/craft/SKILL.md": "With ``loop``, it repeats."},
     )
     assert problems(tmp_path, MAP) == []
+
+
+@pytest.mark.parametrize("bad", [["craft"], {"craft": 1}, None, 3])
+def test_a_malformed_plane_is_a_problem_not_a_crash(tmp_path: Path, bad: object) -> None:
+    tree(tmp_path, {"p/skills/loop/SKILL.md": "", "p/skills/craft/SKILL.md": "the `loop` skill"})
+    data = {"skills": {"loop": {"plane": bad}, "craft": {"plane": "craft"}}}
+    [message] = problems(tmp_path, data)
+    assert message.startswith("loop: unknown plane")
+    assert problems(tmp_path, {"skills": {"loop": "flow", "craft": {"plane": "craft"}}}) == [
+        "loop: unknown plane None, one of " + ", ".join(ALLOWED)
+    ]
+
+
+def test_a_malformed_implements_is_a_problem_not_a_crash(tmp_path: Path) -> None:
+    tree(tmp_path, {"p/skills/a/SKILL.md": "", "p/skills/b/SKILL.md": ""})
+    for bad in ("b", {"b": 1}, [["b"]]):
+        data = {"skills": {"a": {"plane": "adapters", "implements": bad}, "b": {"plane": "flow"}}}
+        assert problems(tmp_path, data) == ["a: implements is not a list of skill names"]
+
+
+def test_a_skill_in_another_plane_than_its_plugin_is_flagged(tmp_path: Path) -> None:
+    tree(
+        tmp_path,
+        {"gatekeeper/skills/gate/SKILL.md": "", "content/skills/voice/SKILL.md": ""},
+    )
+    right = {"skills": {"gate": {"plane": "enforcement"}, "voice": {"plane": "craft"}}}
+    assert misplaced(tmp_path, right) == []
+    moved = {"skills": {"gate": {"plane": "enforcement"}, "voice": {"plane": "supervision"}}}
+    assert misplaced(tmp_path, moved) == [
+        "voice: plane 'supervision' but content holds 'craft' skills"
+    ]
+    assert problems(tmp_path, moved) == []  # no mention catches it: only this check does
+
+
+def test_a_named_exception_keeps_its_plane_and_an_unknown_plugin_is_flagged(tmp_path: Path) -> None:
+    tree(tmp_path, {"experimental/skills/overnight-run/SKILL.md": "", "new/skills/x/SKILL.md": ""})
+    data = {"skills": {"overnight-run": {"plane": "supervision"}, "x": {"plane": "craft"}}}
+    assert misplaced(tmp_path, data) == [
+        "x: plugin new has no expected plane, add it to PLUGIN_PLANE"
+    ]
+    data["skills"]["overnight-run"] = {"plane": "craft"}
+    assert (
+        misplaced(tmp_path, data)[0]
+        == "overnight-run: plane 'craft' but experimental holds 'supervision' skills"
+    )
+
+
+NOTE_TEXT = "## Package map\n\n| `hooks` | `adapters` |\n\n## Next\n\n`other`\n"
+
+
+def test_a_package_without_skills_must_be_in_the_package_map(tmp_path: Path) -> None:
+    tree(
+        tmp_path,
+        {
+            "hooks/apm.yml": "",
+            "other/apm.yml": "",
+            "withskill/apm.yml": "",
+            "withskill/skills/s/SKILL.md": "",
+        },
+    )
+    assert undocumented(tmp_path, NOTE_TEXT) == [
+        "other: a package without skills, missing from the package map"
+    ]
+    assert undocumented(tmp_path, NOTE_TEXT.replace("`hooks`", "`hooks` `other`")) == []
