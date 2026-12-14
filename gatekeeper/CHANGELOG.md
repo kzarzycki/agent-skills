@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.64 - 2026-12-14
+
+- gatekeeper: accept `-dev` and legacy `-next` suffixes in `PACK_TAG` so `pin_target()` and `bot.pack-bump` match `-dev`/`-next` engineering pack bumps autonomously (#4275).
+
 ## 0.37.63 - 2026-12-14
 
 - No changes in this package; bumped in lockstep.
