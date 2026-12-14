@@ -295,11 +295,14 @@ def _base_ref(cwd: Path, remote: str) -> str | None:
 
 
 def repo_of(cwd: Path, remote: str = "origin") -> str | None:
-    """``owner/name`` on GitHub of the remote a push goes to (``origin`` unless named; a URL is read as itself),
-    else None."""
-    out = run(cwd, "git", "remote", "get-url", remote)
-    url = out.stdout.strip() if out.returncode == 0 else remote
-    match = REMOTE.search(url)
+    """``owner/name`` on GitHub of the remote a push goes to (``origin`` unless named): its configured URL, else the URL
+    git uses for it (an ``insteadOf`` shorthand expanded), else the remote itself when the push names a URL; else
+    None."""
+    for argv in (("config", "--get", f"remote.{remote}.url"), ("remote", "get-url", remote)):
+        out = run(cwd, "git", *argv)
+        if out.returncode == 0 and (match := REMOTE.search(out.stdout.strip())):
+            return match[1]
+    match = REMOTE.search(remote)
     return match[1] if match else None
 
 
@@ -465,8 +468,8 @@ UPDATES = {" ", "+", "*"}
 
 def dry_run_rows(args: list[str], cwd: Path) -> list[tuple[str, str, str]] | None:
     """The rows ``git push <args>`` would send, as git itself works them out: ``git push --dry-run --porcelain
-    --no-verify`` against the live remote, keeping only branch refs it would update (a fast-forward, a forced update,
-    a new branch) and leaving out what is up to date, rejected, deleted or a tag. None when git gives no answer (the
+    --no-verify`` against the live remote, keeping only the refs it would update (a fast-forward, a forced update, a
+    new ref) and leaving out what is up to date, rejected or deleted; a caller judges the branches among them. None when git gives no answer (the
     remote unreachable, a timeout), so the caller resolves the push from the arguments instead."""
     quiet = {"-q", "--quiet", "--dry-run", "-n", "--porcelain", "--no-verify", "--verify"}
     try:
@@ -498,8 +501,9 @@ def dry_run_rows(args: list[str], cwd: Path) -> list[tuple[str, str, str]] | Non
         if tab != "\t" or flag not in UPDATES:
             continue
         src, _, dst = rest.split("\t", 1)[0].partition(":")
-        if dst.startswith("refs/heads/"):
-            rows.append((src, _commit(cwd, src), dst))
+        rows.append(
+            (src, _commit(cwd, src), dst)
+        )  # a tag's row too: the guards judge branches alone
     return rows
 
 

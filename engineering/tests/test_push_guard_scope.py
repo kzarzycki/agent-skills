@@ -1555,3 +1555,173 @@ def test_one_guard_run_asks_the_remote_for_its_default_branch_once(merged, forge
     assert code == 1, err
     asked = [line for line in log.read_text().splitlines() if "ls-remote" in line]
     assert len(asked) == 1, asked
+
+
+def _github_upstream(repo: Path, bare: Path) -> None:
+    """``upstream`` named by its GitHub URL (acme/widgets), which git reaches through the local ``bare`` (insteadOf), so
+    the remote answers ``ls-remote`` and pushes while the guards still read which GitHub repo it is."""
+    url = "git@github.com:acme/widgets.git"
+    git(repo, "remote", "add", "upstream", url)
+    git(repo, "config", f"url.{bare}.insteadOf", url)
+
+
+@pytest.mark.slow  # spawns git and the guard
+@pytest.mark.parametrize("tracked_by", ["upstream", "origin"])
+def test_the_base_is_the_default_branch_of_the_remote_pushed_to(
+    fresh, forge, tmp_path, bare_template, tracked_by
+):
+    """upstream's default branch is trunk, one commit ahead of origin's main, and pr merges trunk cleanly: judged on
+    upstream (ls-remote asked there, its tracking branch, else origin's of that name), the merge is refused; judged on
+    origin's main it would be no base merge at all."""
+    bare = tmp_path / "upstream.git"
+    shutil.copytree(bare_template, bare)
+    _github_upstream(fresh, bare)
+    trunk = git(
+        fresh,
+        "commit-tree",
+        "-m",
+        "upstream only",
+        git(fresh, "rev-parse", "main^{tree}"),
+        "-p",
+        "main",
+    )
+    git(
+        fresh,
+        "push",
+        "-q",
+        "--no-verify",
+        "upstream",
+        f"{trunk}:refs/heads/trunk",
+        "pr:refs/heads/pr",
+    )
+    subprocess.run(
+        ["git", "--git-dir", str(bare), "symbolic-ref", "HEAD", "refs/heads/trunk"], check=True
+    )
+    git(fresh, "merge", "-q", "--no-edit", trunk)
+    git(fresh, "update-ref", "-d", "refs/remotes/upstream/pr")
+    if tracked_by == "origin":
+        git(fresh, "update-ref", "-d", "refs/remotes/upstream/trunk")
+        git(fresh, "update-ref", "refs/remotes/origin/trunk", trunk)
+    forge.set(pulls=[pull(base="trunk")], repo="acme/widgets")
+    code, err = claude("git push upstream pr", fresh, dict(forge.env))
+    assert code == 2 and "push_merge_guard: refused" in err, err
+
+
+@pytest.mark.slow  # spawns git and the guard
+def test_a_hold_reads_the_commits_new_to_the_remote_pushed_to(
+    fresh, forge, tmp_path, bare_template
+):
+    """origin's main already has the commit closing held #8; upstream's trunk does not, so pushing it there is held."""
+    bare = tmp_path / "upstream.git"
+    shutil.copytree(bare_template, bare)
+    _github_upstream(fresh, bare)
+    git(fresh, "push", "-q", "--no-verify", "upstream", "main:refs/heads/trunk")
+    subprocess.run(
+        ["git", "--git-dir", str(bare), "symbolic-ref", "HEAD", "refs/heads/trunk"], check=True
+    )
+    closes = git(
+        fresh,
+        "commit-tree",
+        "-m",
+        "Build it\n\nCloses #8",
+        git(fresh, "rev-parse", "main^{tree}"),
+        "-p",
+        "main",
+    )
+    git(fresh, "branch", "held", closes)
+    git(fresh, "update-ref", "refs/remotes/origin/main", closes)
+    forge.set(pulls=[], labels={"8": ["loop:hold"]}, repo="acme/widgets")
+    code, err = claude("git push upstream held", fresh, {**forge.env, "_guard": "hold"})
+    assert code == 2 and "#8 is held" in err, err
+
+
+@pytest.mark.slow  # spawns git and the guards
+def test_a_push_to_a_url_is_judged_by_that_urls_repo(merged, forge):
+    """`git push <GitHub URL> <ref>` names the repo itself: its held PR holds the push, and a spike there passes."""
+    forge.set(pulls=OPEN_INTO_MAIN, repo="acme/widgets", **HELD)
+    git(merged, "remote", "set-url", "origin", "git@github.com:me/widgets.git")
+    code, err = claude(
+        "git push git@github.com:acme/widgets.git pr", merged, {**forge.env, "_guard": "hold"}
+    )
+    assert code == 2 and "#7 is held" in err, err
+    assert claude(
+        "git push git@github.com:acme/widgets.git HEAD:spike", merged, dict(forge.env)
+    ) == (0, "")
+
+
+@pytest.mark.slow  # spawns git and the guard
+def test_a_branch_created_at_a_start_point_sends_that_commit(merged, forge):
+    """`checkout -B new main` puts new at main, no merge, even with an open PR on new."""
+    forge.set(pulls=[pull(branch="new")])
+    assert claude("git checkout -B new main && git push origin HEAD", merged, dict(forge.env)) == (
+        0,
+        "",
+    )
+
+
+@pytest.mark.slow  # spawns git and the guard
+def test_a_merge_on_a_branch_the_command_created_is_pending_there(fresh, forge):
+    """`checkout -b new pr && git merge origin/main` merges the base into new: pushing it to new's open PR is
+    refused."""
+    forge.set(pulls=[pull(branch="new")])
+    command = "git checkout -b new pr && git merge --no-edit origin/main && git push origin HEAD"
+    code, err = claude(command, fresh, dict(forge.env))
+    assert code == 2 and "merges the base into a PR branch" in err, err
+
+
+@pytest.mark.slow  # spawns git and the guard
+def test_a_pending_merge_elsewhere_leaves_another_clean_merge_refused(fresh, forge):
+    """`done` already holds a clean base merge and an open PR; merging on spike and pushing done refuses done's own
+    tip."""
+    git(fresh, "checkout", "-q", "-b", "done", "pr")
+    git(fresh, "merge", "-q", "--no-edit", "main")
+    git(fresh, "checkout", "-q", "-b", "spike", "pr")
+    forge.set(pulls=[pull(branch="done")])
+    code, err = claude(
+        "git merge --no-edit origin/main && git push origin done", fresh, dict(forge.env)
+    )
+    assert code == 2 and "push_merge_guard: refused" in err, err
+
+
+@pytest.mark.slow  # spawns git and the guard
+def test_a_forced_update_git_reports_is_judged(pushed, forge, merged):
+    """git's dry run marks a non-fast-forward `+HEAD:pr` as a forced update (`+`): it is one of the push's rows."""
+    other = git(
+        merged,
+        "commit-tree",
+        "-m",
+        "elsewhere",
+        git(merged, "rev-parse", "main^{tree}"),
+        "-p",
+        "main",
+    )
+    git(merged, "push", "-q", "-f", "--no-verify", "origin", f"{other}:refs/heads/pr")
+    for guard, env in _both(forge, OPEN_INTO_MAIN):
+        code, err = claude("git push origin +HEAD:pr", merged, env)
+        assert code == 2, (guard, err)
+
+
+@pytest.mark.slow  # spawns git and the guard
+@pytest.mark.parametrize("script", ["push_merge_guard.py", "hold_guard.py"])
+def test_git_s_own_hook_judges_the_remote_it_names(merged, forge, tmp_path, bare_template, script):
+    """git hands its pre-push hook `<remote> <url>`: with origin a fork, `upstream` is the repo whose PR is asked."""
+    git(merged, "remote", "set-url", "origin", "git@github.com:me/widgets.git")
+    _github_upstream(merged, bare_template)
+    forge.set(pulls=OPEN_INTO_MAIN, repo="acme/widgets", **HELD)
+    done = subprocess.run(
+        [
+            sys.executable,
+            str(GATEKEEPER / script),
+            "--git-pre-push",
+            "upstream",
+            "git@github.com:acme/widgets.git",
+        ],
+        input=row(merged),
+        capture_output=True,
+        text=True,
+        cwd=merged,
+        env={**os.environ, **forge.env},
+        check=False,
+    )
+    assert done.returncode == 1 and "refused" in done.stderr, done.stderr
+    assert "repos/acme/widgets/" in forge.asked() and "repos/me/widgets/" not in forge.asked()
