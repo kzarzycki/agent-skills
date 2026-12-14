@@ -161,7 +161,6 @@ def test_a_failing_check_fails_the_run(worker: dict[str, Any]) -> None:
         "package.json",
         "Makefile",  # in neither list: unclear, so it tests
         ".github/workflows/ci.yml",
-        ".gatekeeper.yml",  # the selection's own policy
     ],
 )
 def test_a_build_input_or_an_unclear_path_runs_the_selector(
@@ -281,6 +280,7 @@ def test_classify_names_inputs_and_dedupes_checks() -> None:
         ".claude/settings.json",  # .claude/* alone
         "apm.yml",
         "apm.lock.yaml",
+        ".gatekeeper.yml",
     ],
 )
 def test_each_non_product_entry_is_no_build_input_without_checks(path: str) -> None:
@@ -660,3 +660,54 @@ def test_a_diff_touching_a_checks_own_config_still_selects_that_check(
     worker["commit"]("docs/guide.md", ".gitignore", "docker/compose.yml")
     assert approvals.main(["affected-tests"]) == 0
     assert worker["ran"]() == ["docker"]
+
+
+def test_policy_edit_not_in_build_inputs_is_non_product(
+    worker: dict[str, Any], capsys: Any
+) -> None:
+    """#4244: editing .gatekeeper.yml when not in select.build_inputs or any check's paths is non-product."""
+    worker["start"](SELECT)
+    worker["commit"](".gatekeeper.yml")
+    assert approvals.main(["affected-tests"]) == 0
+    assert worker["ran"]() == []
+    assert "affected-tests: 0 selected: non-product" in capsys.readouterr().err
+    assert approvals.classify([".gatekeeper.yml"], {"build_inputs": ["src/*"], "checks": []}) == (
+        [],
+        [],
+    )
+
+
+def test_policy_edit_in_check_paths_runs_only_that_check(
+    worker: dict[str, Any], capsys: Any
+) -> None:
+    """#4244: .gatekeeper.yml in a select.checks step's paths runs only that check, not the fallback."""
+    policy_with_check = SELECT.replace(
+        "    - paths: [apm.yml, apm.lock.yaml, .agents/skills/*, .claude/skills/*]\n",
+        "    - paths: [apm.yml, apm.lock.yaml, .agents/skills/*, .claude/skills/*, .gatekeeper.yml]\n",
+    )
+    worker["start"](policy_with_check)
+    worker["commit"](".gatekeeper.yml")
+    assert approvals.main(["affected-tests"]) == 0
+    assert worker["ran"]() == ["agent-sync"]
+    err = capsys.readouterr().err
+    assert "no build input changed" in err
+    assert "build input .gatekeeper.yml" not in err
+
+
+def test_policy_edit_in_build_inputs_runs_selector(worker: dict[str, Any], capsys: Any) -> None:
+    """#4244: listing .gatekeeper.yml in select.build_inputs still treats it as a build input."""
+    policy_with_input = SELECT.replace(
+        "    - package.json\n",
+        "    - package.json\n    - .gatekeeper.yml\n",
+    )
+    worker["start"](policy_with_input)
+    worker["commit"](".gatekeeper.yml")
+    assert approvals.main(["affected-tests"]) == 0
+    assert worker["ran"]() == ["selector"]
+    assert "affected-tests: build input .gatekeeper.yml: the cut can't settle it" in (
+        capsys.readouterr().err
+    )
+    assert approvals.classify(
+        [".gatekeeper.yml"],
+        {"build_inputs": ["src/*", ".gatekeeper.yml"], "checks": []},
+    ) == ([".gatekeeper.yml"], [])

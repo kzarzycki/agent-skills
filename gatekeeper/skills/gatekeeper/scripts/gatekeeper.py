@@ -12975,19 +12975,19 @@ def selection_base(given: str | None) -> str | None:
         ) from exc
 
 
-# what is never a build input, whatever a project declares (select.build_inputs): docs, prose, an agent's config and
-# vendored skills, the pack's own pin. fnmatch's `*` crosses `/`, so `docs/*` is the whole tree under docs.
-NON_PRODUCT = ("docs/*", "*.md", ".agents/*", ".claude/*", "apm.yml", "apm.lock.yaml")
-# the policy the selection reads: a change to it is a build input, since the base's rule can't judge its own edit
-SELECTION_FILES = (str(POLICY),)
+# what is non-product by default (overridden by select.build_inputs or a select.checks step's paths): docs, prose,
+# an agent's config, vendored skills, the pack's own pin, and the policy file itself (#4244). fnmatch's `*` crosses `/`,
+# so `docs/*` is the whole tree under docs.
+NON_PRODUCT = ("docs/*", "*.md", ".agents/*", ".claude/*", "apm.yml", "apm.lock.yaml", str(POLICY))
 
 
 def classify(files: list[str], select: dict[str, Any]) -> tuple[list[str], list[str]]:
     """The narrowed gate's first cut, by .gatekeeper.yml's `select`: the changed `files` that are build inputs, and the
-    `checks` commands the rest touch. A file is a build input when it matches `build_inputs`, is the selection's own
-    policy (SELECTION_FILES), or matches none of NON_PRODUCT, the project's `non_product` globs (#2511) and a check's
-    `paths`: a path whose effect on the build is unclear tests. A path in `non_product` is no build input, so a docs and
-    config diff selects only the checks its files can fail; a path in `build_inputs` or a check's `paths` still counts. Without `select` every file is one, as before the setting."""
+    `checks` commands the rest touch. A file is a build input when it matches `build_inputs`, or matches none of
+    NON_PRODUCT, the project's `non_product` globs (#2511) and a check's `paths`: a path whose effect on the build is
+    unclear tests. A path in `non_product` (or NON_PRODUCT, including `.gatekeeper.yml`, #4244) is no build input, so a
+    docs, config or policy-only diff selects only the checks its files can fail; a path in `build_inputs` or a check's
+    `paths` still counts. Without `select` every file is one, as before the setting."""
     if "build_inputs" not in (
         select or {}
     ):  # no declaration: every file tests, as before the setting
@@ -13001,10 +13001,8 @@ def classify(files: list[str], select: dict[str, Any]) -> tuple[list[str], list[
             for check in checks
             if any(fnmatch.fnmatch(path, g) for g in check["paths"])
         ]
-        if (
-            path in SELECTION_FILES
-            or any(fnmatch.fnmatch(path, glob) for glob in select["build_inputs"])
-            or not (hit or any(fnmatch.fnmatch(path, glob) for glob in quiet))
+        if any(fnmatch.fnmatch(path, glob) for glob in select["build_inputs"]) or not (
+            hit or any(fnmatch.fnmatch(path, glob) for glob in quiet)
         ):
             inputs.append(path)
         commands += [command for command in hit if command not in commands]
