@@ -45,7 +45,7 @@ to the issue's `Assigned:` record and sets the issue's `Session` issue field to 
 through the issue it closes, leads to its lead and the lead's children. The field is optional: the account's owner
 creates it once, as a text field, in the account's issue settings, since the loop's token can't. An account without
 it uses the gatekeeper unchanged: every command works, the record still carries the link, and the missing field costs
-one lookup and one informational line a run, never an error or a non-zero exit. Outside Omnigent neither is written.
+one lookup and one informational line a run, never an error or a non-zero exit. Where `loop.session_field_id` records the field, a run that has a session link (`LOOP_SESSION_URL`, `OMNIGENT_SESSION_URL` or `OMNIGENT_SESSION_LINK`) must set it, and `check build` fails when that write is refused; a run with no link is not blocked, and only `loop.session_required: true` makes a missing link a refusal. With no link nothing is written.
 Where GitHub refuses GraphQL, REST checks the field exists and sets it, reading the field's id off an issue that
 already carries a value, or reading the id `check setup` recorded as `loop.session_field_id`, since no REST route lists a personal account's fields: with neither, the run says so in its
 one line, and the omnigent-agents supervisor, which runs where GraphQL works, sets the field from the claim's `Session:` line. `check setup` prints its findings under the two groups of policy.md § Where each setting lives (settings on GitHub, and keys in .gatekeeper.yml), and reports a missing field in one line, with the steps to create it on GitHub (Settings >

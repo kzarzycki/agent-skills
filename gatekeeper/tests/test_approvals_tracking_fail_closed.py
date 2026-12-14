@@ -1,6 +1,6 @@
 """A loop PR is tracked fail-closed (#4287): `check session` and `check merge` refuse a body with no `Impl:` line, an
-issue with no active claim or assignee, a PR with no assignee; a repo that opted into sessions (`loop.session_required`
-or `loop.session_field_id`) also needs the session URL, the `Owner:` record and the issue `Session` field. `claim()`
+issue with no active claim or assignee, a PR with no assignee; a repo that opted into sessions (`loop.session_required: true`, the only opt-in;
+`loop.session_field_id` names the write target and requires nothing) also needs the session URL, the `Owner:` record and the issue `Session` field. `claim()`
 records on an issue already assigned and fails closed, `session_link()` never reads the runner's primary session, and
 the check verbs print one JSON document under `--json`, with the verb's exit code."""
 
@@ -805,3 +805,80 @@ def test_f15_a_closed_issues_handover_leads_no_one() -> None:
     closed_b["state"] = "CLOSED"
     assert approvals.handover_session([open_a, closed_b]) is None
     assert approvals.active_lead(tracked(), [open_a, closed_b]) == LEAD
+
+
+# the pass-5 review's fixes (#4287): a refused base policy refuses `check session` too, and a refused second claim
+# record after an early claim leaves nothing assigned
+
+
+BAD_BASE_POLICIES = {
+    "a malformed field id": "loop:\n  session_required: true\n  session_field_id: nope\n",
+    "a quoted boolean": "loop:\n  session_required: 'true'\n",
+    "a duplicate key": "loop:\n  session_required: true\n  session_required: false\n",
+}
+
+
+@pytest.mark.parametrize("text", BAD_BASE_POLICIES.values(), ids=BAD_BASE_POLICIES.keys())
+@pytest.mark.parametrize("flags", [(), ("--json",)])
+@pytest.mark.parametrize("point", ["build", "merge", "session"])
+def test_json_or_check_run_a_refused_base_policy_refuses_every_check(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    point: str,
+    flags: tuple[str, ...],
+    text: str,
+) -> None:
+    """The PR is fine (signature, claim, assignees, no session) and the default branch's policy is valid; only the
+    policy of the PR's own base, which `check` reads under `policy_from`, is refused by the parser."""
+    in_project(monkeypatch)
+    real = approvals.policy_file
+    monkeypatch.setattr(
+        approvals,
+        "policy_file",
+        lambda root, name, base: text if base == "main" else real(root, name, base),
+    )
+    pr = tracked(f"{EVIDENCE}\nImpl: {IMPL}\n")
+    pr["closingIssuesReferences"]["nodes"] = [issue()]
+    monkeypatch.setattr(approvals, "pull_request", lambda _n: pr)
+    monkeypatch.setattr(approvals, "required_checks", lambda _base: {"check"})
+    code = approvals.main(["check", point, "7", *flags])
+    out = capsys.readouterr().out
+    assert code == 1, out
+    if flags:
+        document = one_document(out)
+        assert document["ok"] is False and document["state"] == "refused" and document["exit"] == 1
+        assert document["errors"], document
+
+
+@pytest.mark.parametrize("point", ["session", "merge"])
+def test_json_or_check_run_an_absent_base_policy_still_checks_the_universal_rules(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], point: str
+) -> None:
+    in_project(monkeypatch)
+    real = approvals.project
+    monkeypatch.setattr(approvals, "project", lambda: (real()[0], None))
+    pr = tracked(f"{EVIDENCE}\nImpl: {IMPL}\n")
+    pr["closingIssuesReferences"]["nodes"] = [issue()]
+    monkeypatch.setattr(approvals, "pull_request", lambda _n: pr)
+    monkeypatch.setattr(approvals, "required_checks", lambda _base: {"check"})
+    code = approvals.main(["check", point, "7", "--json"])
+    document = one_document(capsys.readouterr().out)
+    assert code == 0 and document["exit"] == 0 and document["state"] == "allowed", document
+    pr["body"] = EVIDENCE  # and a body with no `Impl:` is still refused
+    assert approvals.main(["check", point, "7"]) == 1
+
+
+def test_f16_a_refused_second_claim_record_after_an_early_claim_assigns_no_one(
+    monkeypatch: pytest.MonkeyPatch, assigned: list[tuple[Any, ...]]
+) -> None:
+    monkeypatch.setenv("LOOP_SESSION_URL", LEAD)
+    early = approvals.fold("Assigned: @ann", details=f"By: claim\nSession: {LEAD}")
+
+    def refuse(number: int, body: str) -> None:
+        raise subprocess.CalledProcessError(1, "gh", stderr="FORBIDDEN")
+
+    monkeypatch.setattr(approvals, "comment", refuse)
+    lines = approvals.claim(pull(), [early_issue(early)])
+    assert lines and all(isinstance(line, approvals.Fatal) for line in lines)
+    assert "FORBIDDEN" in lines[0]
+    assert [call for call in assigned if len(call) == 3] == []  # neither the issue nor the PR

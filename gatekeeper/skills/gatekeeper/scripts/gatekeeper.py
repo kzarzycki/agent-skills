@@ -8333,10 +8333,7 @@ JSON_STATE: dict[str, Any] = {}
 def checked(point: str, pull: dict[str, Any]) -> int:
     JSON_STATE["pr"] = pull["number"]
     if point == "session":
-        try:
-            _, loop = project()
-        except (Refused, OSError, subprocess.CalledProcessError):
-            loop = None  # a draft whose base has no readable policy: the tracking rules need none
+        _, loop = project()  # a base policy that is refused refuses the check; one that is absent is loop None
         if why := outside(pull, loop):
             print(why)
             JSON_STATE["session"] = {"pr": pull["number"], "ok": True, "outside": True}
