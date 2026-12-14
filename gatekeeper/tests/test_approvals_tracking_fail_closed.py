@@ -616,7 +616,7 @@ def run_step(
         "REPO": "owner/repo",
     }
     done = subprocess.run(
-        ["bash", "-c", script], env=env, capture_output=True, text=True, check=False
+        ["bash", "-e", "-c", script], env=env, capture_output=True, text=True, check=False
     )
     payload = json.loads(posted.read_text()) if posted.exists() else None
     return done.returncode, payload, done.stdout + done.stderr
@@ -635,7 +635,7 @@ def real_documents(
     return docs[0], docs[1]
 
 
-def test_f7_the_workflow_step_posts_success_and_failure_and_skips_only_a_verified_outside(
+def test_json_or_check_run_the_workflow_step_posts_success_and_failure_and_skips_only_a_verified_outside(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     good, bad = real_documents(monkeypatch, capsys)
@@ -668,14 +668,14 @@ def test_f7_the_workflow_step_posts_success_and_failure_and_skips_only_a_verifie
         ("{}", 2),
     ],
 )
-def test_f7_the_workflow_step_fails_where_it_has_no_payload_or_an_unexpected_exit(
+def test_json_or_check_run_the_workflow_step_fails_where_it_has_no_payload_or_an_unexpected_exit(
     tmp_path: Path, document: str, exit_code: int
 ) -> None:
     code, payload, said = run_step(tmp_path, document, exit_code)
     assert code != 0 and payload is None, said
 
 
-def test_f7_a_refused_check_run_post_fails_the_step(
+def test_json_or_check_run_a_refused_check_run_post_fails_the_step(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     good, _ = real_documents(monkeypatch, capsys)
@@ -683,6 +683,170 @@ def test_f7_a_refused_check_run_post_fails_the_step(
     assert code != 0
 
 
-def test_f7_the_template_and_the_repos_workflow_are_the_same_file() -> None:
+def test_json_or_check_run_the_template_and_the_repos_workflow_are_the_same_file() -> None:
     template = WORKFLOW.parents[2] / "gatekeeper/skills/gatekeeper/loop-session.yml"
     assert template.read_bytes() == WORKFLOW.read_bytes()
+
+
+# the pass-2 review's fixes (#4287): the JSON boundary holds the whole preflight, a claim's provenance is the active
+# epoch's, a released handover is no lead, and one validator reads every session link
+
+
+@pytest.mark.parametrize("point", ["build", "merge", "session"])
+def test_json_or_check_run_a_preflight_that_fails_is_one_refused_document(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    point: str,
+) -> None:
+    """Origin and upstream with no gh default: `one_repo` refuses before any check runs, as the verb's document."""
+    monkeypatch.chdir(tmp_path)
+    for cmd in (
+        ["init", "-q"],
+        ["remote", "add", "origin", "https://github.com/a/one.git"],
+        ["remote", "add", "upstream", "https://github.com/b/two.git"],
+    ):
+        subprocess.run(["git", *cmd], check=True, capture_output=True)
+    code = approvals.main(["check", point, "7", "--json"])
+    document = one_document(capsys.readouterr().out)
+    assert code == 1 == document["exit"] and document["ok"] is False
+    assert document["state"] == "refused" and document["point"] == point
+    assert any("gh repo set-default" in e for e in document["errors"])
+
+
+@pytest.mark.parametrize("point", ["build", "merge", "session"])
+@pytest.mark.parametrize("raised", ["lookup", "exit", "os"])
+def test_json_or_check_run_a_policy_lookup_or_exit_that_fails_is_one_document(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    point: str,
+    raised: str,
+) -> None:
+    errors = {
+        "lookup": subprocess.CalledProcessError(1, ["gh"], stderr="HTTP 502"),
+        "exit": SystemExit("fatal: no remote"),
+        "os": OSError("no such file"),
+    }
+    in_project(monkeypatch)
+
+    def failing(*_a: Any, **_k: Any) -> Any:
+        raise errors[raised]
+
+    monkeypatch.setattr(approvals, "one_repo", lambda: None)
+    monkeypatch.setattr(approvals, "pull_request", failing)
+    monkeypatch.setattr(approvals, "project", failing)
+    code = approvals.main(["check", point, "7", "--json"])
+    document = one_document(capsys.readouterr().out)
+    assert code == 1 == document["exit"] and document["state"] == "refused"
+    assert document["errors"] and document["ok"] is False
+
+
+def preassigned_issue(*comments: str) -> dict[str, Any]:
+    found = held(approved(1), "ann", events=(labelled("ann"),))
+    found["comments"]["nodes"] += [note(body) for body in comments]
+    return found
+
+
+def test_f6_an_early_claim_over_a_preassigned_issue_is_a_persons_and_release_keeps_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LOOP_SESSION_URL", LEAD)
+    posted: list[str] = []
+    in_project(monkeypatch)
+    monkeypatch.setattr(approvals, "issue_node", lambda _n: preassigned_issue())
+    monkeypatch.setattr(approvals, "comment", lambda _n, body: posted.append(body))
+    monkeypatch.setattr(approvals, "session_field", lambda *_a: None)
+    monkeypatch.setattr(approvals, "viewer", lambda: "ann")
+    assert approvals.claim_verb(1) == 0
+    assert "Preassigned: yes" in approvals.machine(posted[0])
+    # `check build` finds that record and writes none: the issue's provenance stays a person's
+    assert approvals.assigned_by_loop(preassigned_issue(posted[0]), "ann") is False
+
+
+def test_f6_an_early_claim_on_an_unassigned_issue_is_the_loops(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LOOP_SESSION_URL", LEAD)
+    posted: list[str] = []
+    in_project(monkeypatch)
+    monkeypatch.setattr(approvals, "issue_node", lambda _n: held(approved(1)))
+    monkeypatch.setattr(approvals, "comment", lambda _n, body: posted.append(body))
+    monkeypatch.setattr(approvals, "session_field", lambda *_a: None)
+    monkeypatch.setattr(approvals, "viewer", lambda: "ann")
+    assert approvals.claim_verb(1) == 0
+    assert "Preassigned" not in posted[0]
+
+
+def test_f6_an_old_loop_claim_before_a_release_is_not_the_epoch_of_a_later_preassigned_one() -> (
+    None
+):
+    old = approvals.fold("Assigned: @ann", details="By: loop\nPR: #7")
+    released = approvals.fold("Released: @ann", details="By: claim")
+    fresh = approvals.fold("Assigned: @ann", details="By: claim\nPreassigned: yes\nPR: #7")
+    assert approvals.assigned_by_loop(preassigned_issue(old, released, fresh), "ann") is False
+    assert approvals.assigned_by_loop(preassigned_issue(old, released), "ann") is False
+    assert approvals.assigned_by_loop(preassigned_issue(old), "ann") is True
+
+
+def swapped(*comments: str) -> dict[str, Any]:
+    return issue(comments=comments)
+
+
+def test_f10_a_released_handover_is_no_lead_after_a_fresh_claim(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    opted_in: dict[int, str | None],
+) -> None:
+    again = swapped(
+        claimed(LEAD),
+        claimed(OTHER, "Handover"),
+        claimed(OTHER, "Released"),
+        claimed(LEAD),
+    )
+    assert approvals.handover_session([again]) is None
+    owned = (note(f"Owner: {LEAD}\n"),)
+    for point in ("session", "merge"):
+        code, out = run(monkeypatch, capsys, point, tracked(comments=owned), again)
+        assert code == 0, out
+    code, out = run(
+        monkeypatch, capsys, "session", tracked(comments=owned), again, flags=("--json",)
+    )
+    assert one_document(out)["check_run"]["details_url"] == LEAD
+    # Owner and field left at the released B: both fail
+    opted_in[1] = OTHER
+    stale = (note(f"Owner: {OTHER}\n"),)
+    for point in ("session", "merge"):
+        code, out = run(monkeypatch, capsys, point, tracked(comments=stale), again)
+        assert code == 1 and f"not the active lead {LEAD}" in out, out
+
+
+@pytest.mark.parametrize(
+    "bad", ["https://host:bad/c/" + "1" * 32, "https://host:99999/c/" + "1" * 32]
+)
+def test_f11_session_link_an_impl_url_with_a_bad_port_is_never_a_lead(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    opted_in: dict[int, str | None],
+    bad: str,
+) -> None:
+    assert approvals.valid_session_url(LEAD) and not approvals.valid_session_url(bad)
+    body = f"{EVIDENCE}\nImpl: {IMPL} · Session: {bad}\n"
+    assert approvals.impl_parts(tracked(body))[1] is None  # one validator: `Impl:` refuses it too
+    mismatched = (note(f"Owner: {OTHER}\n"),)  # the field holds LEAD, the owner OTHER
+    for point in ("session", "merge"):
+        code, out = run(monkeypatch, capsys, point, tracked(body, comments=mismatched), issue())
+        assert code == 1, out
+
+
+def test_f11_session_link_a_malformed_active_handover_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    opted_in: dict[int, str | None],
+) -> None:
+    for session in (f"https://host:bad/c/{'3' * 32}", ""):
+        handed = swapped(claimed(), claimed(session, "Handover"))
+        assert approvals.active_lead(tracked(), [handed]) is None
+        owned = (note(f"Owner: {LEAD}\n"),)  # the valid `Impl:` session must not stand in
+        for point in ("session", "merge"):
+            code, out = run(monkeypatch, capsys, point, tracked(comments=owned), handed)
+            assert code == 1 and "no active lead" in out, out

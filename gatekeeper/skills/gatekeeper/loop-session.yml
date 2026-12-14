@@ -40,8 +40,9 @@ jobs:
         run: |
           set -uo pipefail
           out="$RUNNER_TEMP/session.json"
-          uv run gatekeeper/skills/gatekeeper/scripts/approvals.py check session "$PR" --json > "$out"
-          code=$?
+          # GitHub's default Linux shell is `bash -e`, which `set -uo pipefail` leaves on: capture the status in an `||` list
+          code=0
+          uv run gatekeeper/skills/gatekeeper/scripts/approvals.py check session "$PR" --json > "$out" || code=$?
           # exit 4 with a document that says `outside` is the one skip; any other exit with no check_run is an error
           if [ "$code" -eq 4 ] && jq -e '.state == "outside"' "$out" > /dev/null 2>&1; then
             echo "PR #$PR is outside the loop: no loop:session run"; exit 0

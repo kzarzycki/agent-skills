@@ -64,6 +64,7 @@ from fractions import Fraction
 from pathlib import Path
 from types import ModuleType
 from typing import Any, NamedTuple, NoReturn
+from urllib.parse import urlsplit
 
 try:
     import yaml
@@ -2635,15 +2636,19 @@ def assigned_by_loop(issue: dict[str, Any], login: str) -> bool:
     assignment, the first of them at or after the record, is the last; a later one is a person claiming it again.
     ponytail: when the assignment itself was refused, a person's later assignment reads as the loop's; claim()
     reported that refusal, and removing the approver on parking is undone by assigning them again."""
-    recorded = [
-        note["createdAt"]
-        for note in notes(issue)
-        if note["body"].strip().split("\n", 1)[0].strip() == f"{ASSIGNED}{login}"
-        and "Preassigned:"
-        not in machine(note["body"])  # the account held the issue before the build: a person's
-    ]
-    if not recorded:
+    newest = None  # only the active claim epoch counts: the newest `Assigned:` or `Released:`, never one before it
+    for note in notes(issue):
+        first = note["body"].strip().split("\n", 1)[0].strip()
+        if first.startswith((ASSIGNED, RELEASED)):
+            newest = (first, note)
+    if (
+        newest is None
+        or newest[0] != f"{ASSIGNED}{login}"
+        # the account held the issue before the build: a person's
+        or "Preassigned:" in machine(newest[1]["body"])
+    ):
         return False
+    recorded = [newest[1]["createdAt"]]
     later = [
         event
         for event in events(issue, "AssignedEvent")
@@ -2716,6 +2721,7 @@ def claim_verb(number: int, takeover: bool = False, release: bool = False) -> in
     if not login:
         raise Refused(f"#{number}: no one to record the claim for: the forge names no account")
     details = "By: claim"
+    owners = assignees(issue)
     mine = holder is not None and holder[1] == link
     if release:
         if holder is None:
@@ -2745,7 +2751,9 @@ def claim_verb(number: int, takeover: bool = False, release: bool = False) -> in
         )
         print(f"#{number}: taken over from session {holder[1]}")
     else:
-        comment(number, fold(f"{ASSIGNED}{login}", details=f"{details}\nSession: {link}"))
+        # an issue already assigned is a person's, whoever wrote the record: release never undoes it (claim() says the same)
+        by = f"{details}\nPreassigned: yes" if owners else details
+        comment(number, fold(f"{ASSIGNED}{login}", details=f"{by}\nSession: {link}"))
         print(f"#{number}: claimed")
     if said := session_field(number, link):  # claim and check build alone write the field (#4287)
         if recorded_session_field() is not None:
@@ -3702,6 +3710,25 @@ IMPL_SESSION = re.compile(
 # link, each validated whole: a token that passes is the token published, never another one of the same line (#4287)
 IMPL_SIGNATURE = re.compile(r"[^/\s·]+/[^/\s·]+/[^/\s·]+")
 IMPL_LINK = re.compile(r"https?://[^\s/]+(?:/[^\s/]+)*/c/[0-9a-f]{32}")
+
+
+def valid_session_url(token: str | None) -> bool:
+    """The one test of a session link, `<server>/c/<session id>` (a trailing slash allowed), for every reader of one
+    (`Impl:`, `Handover:`, `Owner:`, the env): SESSION_LINK_FORM, an http(s) scheme, a host, a port that parses and no
+    whitespace, so a link one reader takes and another refuses cannot switch a check off (#4287)."""
+    if not token or token != token.strip() or any(c.isspace() for c in token):
+        return False
+    link = token.rstrip("/")
+    if not SESSION_LINK_FORM.fullmatch(link):
+        return False
+    try:
+        parts = urlsplit(link)
+        parts.port  # noqa: B018 - raises ValueError for a port that is not one
+    except ValueError:
+        return False
+    return parts.scheme in ("http", "https") and bool(parts.hostname)
+
+
 IMPL_TOKEN = re.compile(r"\bSession:[ \t]*(\S*)")
 
 
@@ -3723,7 +3750,8 @@ def impl_parts(pull: dict[str, Any]) -> tuple[str | None, str | None, int]:
     signature = word if IMPL_SIGNATURE.fullmatch(word) else None
     tokens = IMPL_TOKEN.findall(body)
     link = tokens[0].rstrip("/") if len(tokens) == 1 else None
-    return signature, link if link and IMPL_LINK.fullmatch(link) else None, len(tokens)
+    ok = link is not None and IMPL_LINK.fullmatch(link) and valid_session_url(link)
+    return signature, link if ok else None, len(tokens)
 
 
 def impl_session(pull: dict[str, Any]) -> str | None:
@@ -3738,14 +3766,21 @@ def owner_url(pull: dict[str, Any]) -> str | None:
 
 
 def handover_session(issues: list[dict[str, Any]]) -> str | None:
-    """The session of the newest `Handover:` record on any of `issues`, which took a claim over, else None."""
+    """The session of the newest `Handover:` record still active on `issues`, else None. A handover is active on an
+    issue only while it is the newest `Assigned:`, `Handover:` or `Released:` record there (claim_record's epoch): a
+    release, or a fresh `Assigned:` after it, ends it. An active one with no `Session:` line gives "", which no
+    link is, so it fails closed rather than falling back to the `Impl:` session."""
     kept = []
     for issue in issues:
+        if issue.get("state") == "CLOSED":
+            continue
+        newest = None
         for note in notes(issue):
-            if note["body"].strip().startswith(HANDOVER):
-                found = re.search(r"^Session: (\S+)", machine(note["body"]), re.MULTILINE)
-                if found:
-                    kept.append((note.get("createdAt") or "", found[1]))
+            if note["body"].strip().startswith((ASSIGNED, HANDOVER, RELEASED)):
+                newest = note
+        if newest is not None and newest["body"].strip().startswith(HANDOVER):
+            found = re.search(r"^Session: (\S+)", machine(newest["body"]), re.MULTILINE)
+            kept.append((newest.get("createdAt") or "", found[1] if found else ""))
     return max(kept)[1] if kept else None
 
 
@@ -3753,8 +3788,9 @@ def active_lead(pull: dict[str, Any], issues: list[dict[str, Any]]) -> str | Non
     """The session that leads the PR now, resolved once for every check that names it: the newest `Handover:` session
     where a claim was taken over (the earlier lead is stale), else the session of the `Impl:` line. None where no
     link of the right form names one, so a link that fails SESSION_LINK_FORM is never published."""
-    lead = handover_session(issues) or impl_session(pull)
-    return lead.rstrip("/") if lead and SESSION_LINK_FORM.fullmatch(lead.rstrip("/")) else None
+    handed = handover_session(issues)
+    lead = handed if handed is not None else impl_session(pull)
+    return lead.rstrip("/") if valid_session_url(lead) and lead else None
 
 
 def tracking_exempt(pull: dict[str, Any], loop: str | None) -> bool:
@@ -3836,7 +3872,12 @@ def session_tracking_gaps(pull: dict[str, Any], issues: list[dict[str, Any]]) ->
         found.append(
             f"PR #{number}: has no `Owner:` record: run `check build` with `LOOP_SESSION_URL` set"
         )
-    elif lead is not None and owner.rstrip("/") != lead:
+    if lead is None:
+        found.append(
+            f"PR #{number}: no active lead: the `Impl:` session or the active `Handover:`'s is not a valid"
+            " `<server>/c/<session id>` link, so `Owner:` and the issues' `Session` fields cannot be checked"
+        )
+    elif owner is not None and owner.rstrip("/") != lead:
         found.append(
             f"PR #{number}: its `Owner:` record names {owner}, not the active lead {lead} (the newest `Handover:`'s"
             " session, else its `Impl:` session)"
@@ -8182,20 +8223,38 @@ def check(point: str, pr: int | None, issue: int | None = None) -> int:
         return checked(point, pull)
 
 
-def check_json(point: str, pr: int | None, issue: int | None) -> int:
+JSON_POINTS = ("build", "merge", "session")
+IN_JSON: list[bool] = []  # set while check_json runs, so dispatch's inner pass runs the plain verb
+
+
+def check_json(
+    point: str,
+    pr: int | None,
+    issue: int | None,
+    run: Callable[[], int] | None = None,
+) -> int:
     """`check <point> --json` (build, merge, session): the verb runs as it always does, its lines kept off stdout, then
     stdout holds one JSON document and the exit code is the verb's, `0` allowed, `1` refused, `3` waiting, `4` outside.
-    `session`'s document is session_report's; the others' is {"point", "pr", "ok", "state", "exit", "lines"}."""
+    `session`'s document is session_report's; the others' is {"point", "pr", "ok", "state", "exit", "lines"}.
+    `run` is the whole of dispatch's preflight and check (one_repo, policy and PR lookups), so any failure of it,
+    a `SystemExit` included, is the document too and nothing else reaches stdout."""
     JSON_STATE.clear()
     printed, code, errors = io.StringIO(), 1, []
+    IN_JSON.append(True)
     with contextlib.redirect_stdout(printed):
         try:
-            code = check(point, pr, issue)
+            code = run() if run is not None else check(point, pr, issue)
         except Refused as exc:
             errors.append(str(exc))
+        except SystemExit as exc:
+            errors.append(
+                f"SystemExit: {exc.code if isinstance(exc.code, str) else 'exit ' + str(exc.code)}"
+            )
         except Exception as exc:  # noqa: BLE001 - a forge or lookup error is the refusal's document, not a traceback
             why = (getattr(exc, "stderr", "") or "").strip() or str(exc) or type(exc).__name__
             errors.append(f"{type(exc).__name__}: {why}")
+        finally:
+            IN_JSON.pop()
     lines = [line for line in printed.getvalue().splitlines() if line]
     state = {0: "allowed", 1: "refused", WAITING: "waiting", OUTSIDE: "outside"}.get(
         code, "refused"
@@ -18606,6 +18665,10 @@ def main(argv: list[str]) -> int:
 
 def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.ArgumentParser) -> int:
     """The verb `args` names; a refusal raises."""
+    if (
+        args.command == "check" and args.json and args.point in JSON_POINTS and not IN_JSON
+    ):  # the whole preflight sits inside the one JSON boundary, never ahead of it
+        return check_json(args.point, args.pr, args.issue, run=lambda: dispatch(args, argv, parser))
     if args.command in BOOTSTRAPPING and not BOOTSTRAP.get():
         with (
             bootstrap()
@@ -18677,7 +18740,7 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         if args.json:
             if args.point not in ("build", "merge", "session"):
                 raise Refused("check --json goes with the build, merge and session points")
-            return check_json(args.point, args.pr, args.issue)
+            return check(args.point, args.pr, args.issue)  # inside check_json's boundary
         return check(args.point, args.pr, args.issue)
     if args.command == "claim":
         if args.takeover and args.release:
