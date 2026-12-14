@@ -4121,7 +4121,7 @@ def kin(family: str) -> str:
 # reads, and a skill file apm vendors (`.agents/skills/<skill>/...`, `.claude/skills/<skill>/...`) from the pack's
 # `<virtual_path>/skills/`.
 PACK_REPO = "kzarzycki/agent-skills"
-PACK_TAG = re.compile(r"engineering-v(\d+)\.(\d+)\.(\d+)")
+PACK_TAG = re.compile(r"engineering-v(\d+)\.(\d+)\.(\d+)(?:-dev|-next)?")
 COMMIT_SHA = re.compile(r"[0-9a-f]{40}", re.IGNORECASE)
 PIN_FILES = ("apm.yml", "apm.lock.yaml")
 VENDORED = re.compile(r"\.[^/]+/skills/(.+)")
@@ -4425,14 +4425,18 @@ def deployed_is_tag(
 
 
 def sha_tag(sha: str) -> str | None:
-    """The release tag (PACK_TAG) of PACK_REPO whose commit is `sha`, the highest version when several are, or None
-    when none is: one read of the pack's tag list."""
+    """The release tag (PACK_TAG) of PACK_REPO whose commit is `sha`, the highest version when several are (stable
+    above `-dev`/`-next` on the same version), or None when none is: one read of the pack's tag list."""
     found = [
-        (tuple(int(part) for part in match.groups()), name)
+        (
+            tuple(int(part) for part in match.groups()),
+            not name.endswith(("-dev", "-next")),
+            name,
+        )
         for name, commit in repo_tags(PACK_REPO).items()
         if (match := PACK_TAG.fullmatch(name)) and commit.lower() == sha.lower()
     ]
-    return max(found)[1] if found else None
+    return max(found)[2] if found else None
 
 
 def pinned_pack(lock: str | None) -> tuple[str, str, str, list[str]] | None:
