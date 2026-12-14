@@ -910,3 +910,25 @@ def test_the_documented_hook_config_validates(tmp_path):
         check=False,
     )
     assert done.returncode == 0, done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("script", ["push_merge_guard.py", "hold_guard.py"])
+def test_a_gatekeeper_skill_without_the_guard_leaves_its_wrapper_off(tmp_path, script):
+    """An older gatekeeper skill (its _guard_common.py but not this guard) loads nothing: the wrapper allows and says
+    so, never a blocked Bash call."""
+    project = tmp_path / "project"
+    hooks = project / ".claude" / "hooks" / "gatekeeper-hooks" / "hooks"
+    shutil.copytree(WRAPPERS, hooks, ignore=shutil.ignore_patterns("__pycache__"))
+    skill = project / ".claude" / "skills" / "gatekeeper" / "scripts"
+    shutil.copytree(GATEKEEPER, skill, ignore=shutil.ignore_patterns("__pycache__"))
+    (skill / script).unlink()
+    payload = json.dumps(call("git push origin pr", tmp_path))
+    done = subprocess.run(
+        [sys.executable, str(hooks / script)],
+        input=payload,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0
+    assert f"has no loadable {script}, so its guard is off" in done.stderr
