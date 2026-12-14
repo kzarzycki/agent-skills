@@ -1084,6 +1084,7 @@ def test_pre_commit_sees_a_second_ref_with_its_own_tip(pushed, forge, merged, gu
 def test_the_claude_hooks_judge_every_branch_an_all_branch_push_selects(merged, forge, command):
     """F4: the held, PR'd `pr` is among the branches `--all`, a `*` pattern or `--mirror` pushes."""
     git(merged.main, "branch", "-q", "spike", "main")
+    git(merged, "checkout", "-q", "spike")  # pr is not checked out: only the option selects it
     forge.set(pulls=OPEN_INTO_MAIN, labels={"7": ["loop:hold"]})
     code, err = claude(command, merged, {**forge.env, "_guard": "hold"})
     assert code == 2 and "#7 is held" in err
@@ -1119,6 +1120,10 @@ def test_a_hold_reads_the_commits_pushed_not_the_checked_out_ones(
     assert (code == 1) is refused and (("#8 is held" in err) is refused), err
     code, err = claude(f"git push origin {pushed_branch}", issues, {**forge.env, "_guard": "hold"})
     assert (code == 2) is refused, err
+    code, err = run_hook(
+        HOLD, issues, rows, env=forge.env, flag="--pre-push"
+    )  # the older hook mode
+    assert (code == 1) is refused, err
 
 
 @pytest.mark.slow  # pre-commit installs and real pushes
@@ -1159,9 +1164,47 @@ def test_a_push_resolves_to_the_rows_git_sends(merged, forge):
     assert resolve(["--repo=origin", "HEAD:zzz"], where) == [
         ("refs/heads/pr", head, "refs/heads/zzz")
     ]
+    assert resolve(["-o", "ci.skip", "origin", "HEAD:aaa"], where) == [
+        ("refs/heads/pr", head, "refs/heads/aaa")
+    ]
     assert resolve(["origin"], where) is None  # push.default decides: the checked-out branch
     git(where, "config", "push.default", "matching")
     git(where, "update-ref", "refs/remotes/origin/pr", main)
+    git(where, "branch", "solo", "pr")  # no remote-tracking branch: matching leaves it out
     assert resolve(["origin"], where) == [("refs/heads/pr", head, "refs/heads/pr")]
     git(where, "config", "--add", "remote.origin.push", "HEAD:refs/heads/ccc")
     assert resolve(["origin"], where) == [("refs/heads/pr", head, "refs/heads/ccc")]
+
+
+@pytest.mark.slow  # spawns git and the guard
+@pytest.mark.parametrize(
+    ("command", "refused"),
+    [("git push origin HEAD:refs/for/main", False), ("git push origin HEAD:HEAD", True)],
+)
+def test_a_destination_outside_the_branches_is_judged_by_what_it_is(
+    merged, forge, command, refused
+):
+    """A review ref (refs/for/main) is no branch and no PR's; a destination it can't name (HEAD:HEAD) stays guarded,
+    whatever the forge says of the branches."""
+    forge.set(pulls=[])
+    code, err = claude(command, merged, dict(forge.env))
+    assert (code == 2) is refused, err
+
+
+@pytest.mark.slow  # spawns git for each resolution
+def test_recovered_rows_belong_to_the_push_pre_commit_exported(merged, monkeypatch):
+    """The ancestor `git push` is this hook's only when its rows include the ref pre-commit exported; else the
+    exported ref alone stands."""
+    common = _common()
+    where = Path(merged)
+    head = git(where, "rev-parse", "HEAD")
+    exported = ("refs/heads/pr", head, "refs/heads/aaa")
+    monkeypatch.setattr(common, "ancestor_push_args", lambda: ["origin", "HEAD:aaa", "HEAD:pr"])
+    assert common.recovered_rows(where, exported) == [
+        ("refs/heads/pr", head, "refs/heads/aaa"),
+        ("refs/heads/pr", head, "refs/heads/pr"),
+    ]
+    monkeypatch.setattr(common, "ancestor_push_args", lambda: ["origin", "HEAD:zzz"])
+    assert common.recovered_rows(where, exported) is None
+    monkeypatch.setattr(common, "ancestor_push_args", lambda: None)
+    assert common.recovered_rows(where, exported) is None
