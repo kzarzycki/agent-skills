@@ -459,10 +459,8 @@ def test_planning_verbs_never_write_the_session_field(
     assert assigned == []
 
 
-POLICIES = {
-    "session_required": "loop:\n  session_required: true\n",
-    "session_field_id": "loop:\n  session_field_id: 42\n",
-}
+POLICIES = {"session_required": "loop:\n  session_required: true\n"}
+FIELD_ONLY = "loop:\n  session_field_id: 42\n"  # names the write target; requires no session URL
 
 
 @pytest.mark.parametrize("policy", POLICIES.values(), ids=POLICIES.keys())
@@ -532,3 +530,80 @@ def test_check_merge_fails_closed_on_an_untracked_closed_issue_of_an_open_pr(
     pr["state"] = "MERGED"
     gaps = approvals.tracking_gaps(pr, [tracked_issue(), second], "loop")
     assert all("#2" not in line for line in gaps), gaps
+
+
+# `loop.session_field_id` and `loop.session_required` are two settings: the field id is where a session link is written
+# when a run has one, and only `session_required: true` makes a run without one fail (#4287)
+
+
+def pinned_field(monkeypatch: pytest.MonkeyPatch) -> approvals.Policy:
+    monkeypatch.setattr(approvals, "recorded_session_field", lambda: 42)
+    return approvals.Policy(FIELD_ONLY)
+
+
+def test_a_field_id_without_session_required_lets_a_local_runner_claim_with_no_link(
+    monkeypatch: pytest.MonkeyPatch,
+    assigned: list[tuple[Any, ...]],
+    session_fields: list[tuple[Any, ...]],
+) -> None:
+    loop = pinned_field(monkeypatch)
+    assert approvals.claim(pull(), [free(1)], loop) == []
+    assert assigned == [
+        (1, "Assigned: @ann\nBy: loop\nPR: #7\n"),
+        (1, "ann", True),
+        (7, "ann", True),
+    ]
+    assert [c for c in session_fields if c[0] == "set"] == []
+
+
+@pytest.mark.parametrize("point", ["session", "merge"])
+def test_a_field_id_without_session_required_passes_the_checks_for_a_local_runner(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], point: str
+) -> None:
+    monkeypatch.setattr(approvals, "required_checks", lambda _base: {"check"})
+    in_project(monkeypatch)
+    monkeypatch.setattr(approvals, "project", lambda: (TRACKER, loop_md(FIELD_ONLY)))
+    local = tracked(f"{EVIDENCE}\nImpl: {IMPL}\n")
+    local["closingIssuesReferences"]["nodes"] = [
+        tracked_issue(comments=(approvals.fold("Assigned: @ann", details="By: loop\nPR: #7"),))
+    ]
+    monkeypatch.setattr(approvals, "pull_request", lambda _n: local)
+    assert approvals.main(["check", point, "7"]) == 0, capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("omnigent")
+def test_a_field_id_without_session_required_writes_the_link_where_a_run_has_one(
+    monkeypatch: pytest.MonkeyPatch,
+    assigned: list[tuple[Any, ...]],
+    session_fields: list[tuple[Any, ...]],
+) -> None:
+    loop = pinned_field(monkeypatch)
+    assert approvals.claim(pull(), [free(1)], loop) == []
+    assert assigned[0] == (1, f"Assigned: @ann\nBy: loop\nPR: #7\nSession: {LINK}\n")
+    assert ("set", "ISSUE_1", "FIELD", LINK) in session_fields
+    owners: list[tuple[int, str]] = []
+    monkeypatch.setattr(approvals, "comment", lambda number, body: owners.append((number, body)))
+    assert approvals.owner_record(pull()) == []
+    assert owners == [(7, f"Owner: {LINK}\n")]
+
+    def refuse(issue: str, field: str, text: str) -> None:
+        raise subprocess.CalledProcessError(1, "gh", stderr="FORBIDDEN")
+
+    monkeypatch.setattr(approvals, "set_issue_field", refuse)
+    lines = approvals.claim(pull(), [free(2)], loop)
+    assert lines and all(
+        isinstance(line, approvals.Fatal) for line in lines
+    )  # the named field must be set
+
+
+def test_session_required_refuses_a_claim_with_no_link_before_any_write(
+    monkeypatch: pytest.MonkeyPatch,
+    assigned: list[tuple[Any, ...]],
+    session_fields: list[tuple[Any, ...]],
+) -> None:
+    monkeypatch.setattr(approvals, "recorded_session_field", lambda: None)
+    loop = approvals.Policy(POLICIES["session_required"])
+    lines = approvals.claim(pull(), [free(1)], loop)
+    assert lines and all(isinstance(line, approvals.Fatal) for line in lines)
+    assert "`loop.session_required`" in lines[0]
+    assert assigned == [] and [c for c in session_fields if c[0] == "set"] == []

@@ -2469,13 +2469,14 @@ class Fatal(str):
 
 
 def session_opted_in(loop: str | None) -> bool:
-    """Whether the policy asks for session tracking: `loop.session_required: true` or a recorded
-    `loop.session_field_id`, so a repo with neither (plain Claude Code, a local team) needs no session URL."""
+    """Whether the policy requires a session URL: `loop.session_required: true` and nothing else. A recorded
+    `loop.session_field_id` only names where a session link is written when a run has one, so a repo with it and no
+    `session_required` (plain Claude Code, a local team) still needs no session URL."""
     try:
         found = settings(loop)
     except (Refused, OSError, subprocess.CalledProcessError):
         return False
-    return found.get("session_required") is True or isinstance(found.get("session_field_id"), int)
+    return found.get("session_required") is True
 
 
 def claim_record(issue: dict[str, Any]) -> tuple[str, str] | None:
@@ -2503,17 +2504,18 @@ def claim(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None =
     assignees, its issues'; and, under a session link, the issue's `Session` field (session_field). The record comes
     first, so a refused comment leaves no assignment assigned_by_loop would read as a person's, and a record over
     an assignee the account already held says `Preassigned:`, which release never undoes. A policy that asks for
-    sessions (session_opted_in, or a recorded `session_field_id`) and a run with no link fail before any write. A
+    sessions (session_opted_in: `loop.session_required`) and a run with no link fail before any write; a recorded
+    `session_field_id` alone does not, it only makes a failed `Session` field write fatal when a link exists. A
     write GitHub refuses comes back as a Fatal line, which `check build` fails on; a missing `Session` field is a
     plain line, since an account may not have one."""
     found, held = [], set()
     link = session_link()
     pinned = recorded_session_field() is not None
-    if link is None and (pinned or session_opted_in(loop)):
+    if link is None and session_opted_in(loop):
         return [
             Fatal(
-                "this run names no session, and the policy asks for one (`loop.session_required` or"
-                " `loop.session_field_id`): set `LOOP_SESSION_URL` to the lead's session link"
+                "this run names no session, and the policy asks for one (`loop.session_required`):"
+                " set `LOOP_SESSION_URL` to the lead's session link"
             )
         ]
     for issue in issues:
@@ -3934,8 +3936,7 @@ def session_report(
     pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None
 ) -> dict[str, Any]:
     """`check session --json`'s document: {"pr", "ok", "session_url", "impl", "owner_url", "claimed_issues",
-    "missing"}, plus the PR's `assignees` and `check_run`, the `loop:session` Check Run's payload
-    (session_check_run). `session_url` is the active lead (active_lead), the one link the payload publishes."""
+    "missing", "assignees"}. `session_url` is the active lead (active_lead), the one link the document names."""
     missing = tracking_gaps(pull, issues, loop)
     report: dict[str, Any] = {
         "pr": pull["number"],
@@ -3947,37 +3948,7 @@ def session_report(
         "missing": missing,
         "assignees": sorted(assignees(pull)),
     }
-    report["check_run"] = session_check_run(pull, report)
     return report
-
-
-def session_check_run(pull: dict[str, Any], report: dict[str, Any]) -> dict[str, Any]:
-    """The body of the `loop:session` Check Run (`POST /repos/{owner}/{repo}/check-runs`) for `report`: `details_url`
-    the validated session link (only when there is one), `conclusion` success or failure, `output.summary` the lead
-    session link, the claimed issues, the assignees and the `Impl:` signature."""
-    ok = bool(report["ok"])
-    claimed = ", ".join(f"#{n}" for n in report["claimed_issues"]) or "none"
-    owners = ", ".join(f"@{a}" for a in report["assignees"]) or "none"
-    summary = [
-        f"Lead session: {report['session_url'] or 'none'}",
-        f"Claimed issues: {claimed}",
-        f"Assignees: {owners}",
-        f"Impl: {report['impl'] or 'none'}",
-        *(f"- {line}" for line in report["missing"]),
-    ]
-    run: dict[str, Any] = {
-        "name": "loop:session",
-        "head_sha": pull.get("headRefOid"),
-        "status": "completed",
-        "conclusion": "success" if ok else "failure",
-        "output": {
-            "title": "Session tracking holds" if ok else "Session tracking is incomplete",
-            "summary": "\n".join(summary),
-        },
-    }
-    if report["session_url"]:
-        run["details_url"] = report["session_url"]
-    return run
 
 
 def no_evidence(pull: dict[str, Any]) -> list[str]:
