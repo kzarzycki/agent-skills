@@ -836,7 +836,7 @@ def test_available_memory_mb_reads_meminfo_and_vm_stat(
         (10, 0, 10),  # GATE_SLOTS=off -> returns cores
     ],
 )
-def test_slot_jobs_bounds_workers_per_slot(
+def test_gate_jobs_slot_jobs_bounds_workers_per_slot(
     monkeypatch: pytest.MonkeyPatch, cores: int, slots: int, expected: int
 ) -> None:
     """#4175: slot_jobs() divides cores by gate_slots() (at least 1) so N slots stay within C cores."""
@@ -923,3 +923,25 @@ def test_heavy_command_exports_gate_jobs_under_slot_and_skips_when_slots_off(
     monkeypatch.setenv("GATE_SLOTS", "off")
     assert approvals.heavy(cmd) == 0
     assert out_file.read_text() == "<unset>"
+
+
+def test_local_ci_ran_step_exports_gate_jobs_under_heavy_slot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4175: local-ci steps run through ran_step receive GATE_JOBS = slot_jobs() under a held heavy slot."""
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.delenv(approvals.SLOT_HELD, raising=False)
+    monkeypatch.delenv("GATE_JOBS", raising=False)
+    monkeypatch.setattr(approvals, "orchestration_source", lambda: None)
+    monkeypatch.setattr(approvals.os, "cpu_count", lambda: 12)
+    monkeypatch.setenv("GATE_SLOTS", "3")
+
+    out_file = tmp_path / "local-ci-jobs.txt"
+    words = [
+        sys.executable,
+        "-c",
+        f"import os, pathlib; pathlib.Path({str(out_file)!r}).write_text(os.environ.get('GATE_JOBS', '<unset>'))",
+    ]
+    code, _, _ = approvals.ran_step({"name": "unit", "words": words, "sets": {}}, cwd=tmp_path)
+    assert code == 0
+    assert out_file.read_text() == "4"

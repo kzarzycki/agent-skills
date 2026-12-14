@@ -15114,8 +15114,11 @@ def heavy_slot(
     every SLOT_SAY_SECONDS, so the log shows how many slots the host has and which limit set that. `beat`, when given,
     is called at each of those, so the gate event is rewritten while the step waits."""
     began = time.monotonic()
+    waited_any = False
 
     def say() -> None:
+        nonlocal waited_any
+        waited_any = True
         print(
             f"local-ci: {name}: waiting for the host gate slot: {slot_plan()[1]}",
             file=out or sys.stderr,
@@ -15125,6 +15128,8 @@ def heavy_slot(
             beat()
 
     def say_reason(reason: str) -> None:
+        nonlocal waited_any
+        waited_any = True
         print(f"local-ci: {name}: {reason}", file=out or sys.stderr, flush=True)
         if beat:
             beat()
@@ -15151,7 +15156,7 @@ def heavy_slot(
         finally:
             SLOT_SAY.reset(token)
         try:
-            yield path, 0 if fd is None else round(time.monotonic() - began)
+            yield path, 0 if (fd is None or not waited_any) else round(time.monotonic() - began)
         finally:
             if fd is not None:
                 os.close(fd)
