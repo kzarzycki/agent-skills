@@ -21,6 +21,7 @@ concurrency:
 jobs:
   move:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -33,7 +34,14 @@ jobs:
         run: |
           set -eu
           case "$BRANCH" in
-            loop-gate/*) dest="refs/loop/gate/${BRANCH#loop-gate/}" ;;
+            loop-gate/*)
+              # preserve independent-rerun records as branches so `rerun_gap` can inspect who pushed them via the activity API
+              if git show -s --format=%B "$SHA" | grep -Eq '^Env: \{.*"LOOP_RERUN"[[:space:]]*:'; then
+                echo "$BRANCH is a rerun record: kept as a branch so independent rerun can inspect its pusher"
+                exit 0
+              fi
+              dest="refs/loop/gate/${BRANCH#loop-gate/}"
+              ;;
             loop-event/*) dest="refs/loop/${BRANCH#loop-event/}" ;;
             claude/loop-event/*) dest="refs/loop/${BRANCH#claude/loop-event/}" ;;
             *) echo "not a loop ref: $BRANCH"; exit 0 ;;
