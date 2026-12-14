@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import functools
 import json
 import os
 import re
@@ -29,6 +30,51 @@ VENDIR_LOCK = "vendir.lock.yml"
 ENGINEERING_SOURCE_URL = "https://github.com/mattpocock/skills.git"
 INTAKE_LEDGER = "upstream-intake.yml"
 TIMEOUT_VARIABLE = "QUALIFY_TIMEOUT"
+
+_FALLBACK_GIT_LOCAL_ENV_VARS: frozenset[str] = frozenset(
+    {
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_CONFIG",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_DIR",
+        "GIT_GRAFT_FILE",
+        "GIT_IMPLICIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_NO_REPLACE_OBJECTS",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_PREFIX",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_SHALLOW_FILE",
+        "GIT_WORK_TREE",
+    }
+)
+
+
+@functools.lru_cache(maxsize=1)
+def _git_local_env_vars() -> frozenset[str]:
+    """Repo-local Git env vars that hooks (e.g. pre-push) export and that must not leak into
+    subprocesses operating on unrelated temp repositories or vendir clones."""
+    try:
+        completed = subprocess.run(
+            ["git", "rev-parse", "--local-env-vars"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except OSError, subprocess.SubprocessError:
+        return _FALLBACK_GIT_LOCAL_ENV_VARS
+    parsed = frozenset(line.strip() for line in completed.stdout.splitlines() if line.strip())
+    return parsed | _FALLBACK_GIT_LOCAL_ENV_VARS if parsed else _FALLBACK_GIT_LOCAL_ENV_VARS
+
+
+def _clean_git_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Return a copy of ``base`` (default ``os.environ``) without Git's repo-local env vars."""
+    source = os.environ if base is None else base
+    strip = _git_local_env_vars()
+    return {key: value for key, value in source.items() if key not in strip}
 
 
 class QualificationError(RuntimeError):
@@ -181,8 +227,9 @@ def _require_ported(
 def upstream_deltas(error: PortRequiredError) -> dict[str, str]:
     """Return each pending tuned skill's upstream diff between the two commits."""
     temporary = Path(tempfile.mkdtemp(prefix=".engineering-deltas-"))
+    env = _clean_git_env()
     try:
-        _git_output(["init", "--quiet", str(temporary)])
+        _git_output(["init", "--quiet", str(temporary)], env=env)
         _git_output(
             [
                 "fetch",
@@ -193,12 +240,15 @@ def upstream_deltas(error: PortRequiredError) -> dict[str, str]:
                 error.new_commit,
             ],
             cwd=temporary,
+            env=env,
         )
         span = f"{error.old_commit}..{error.new_commit}"
         return {
-            name: _git_output(["log", "--format=# %h %s", span, "--", path], cwd=temporary)
+            name: _git_output(["log", "--format=# %h %s", span, "--", path], cwd=temporary, env=env)
             + "\n\n"
-            + _git_output(["diff", error.old_commit, error.new_commit, "--", path], cwd=temporary)
+            + _git_output(
+                ["diff", error.old_commit, error.new_commit, "--", path], cwd=temporary, env=env
+            )
             + "\n"
             for name, path in error.skills
         }
@@ -551,7 +601,7 @@ def _apply_patches(stage: Path, repository_root: Path) -> None:
             if not _is_below(destination.resolve(strict=False), root):
                 raise QualificationError(f"unsafe patch path through symlink: {header_path}")
         try:
-            environment = os.environ.copy()
+            environment = _clean_git_env()
             environment["GIT_CEILING_DIRECTORIES"] = str(repository_root)
             subprocess.run(
                 ["git", "apply", "--check", str(patch)],
@@ -692,12 +742,18 @@ def _excluded_skills(config: dict) -> tuple[str, ...]:
     return tuple(sorted(aliases))
 
 
-def _git_output(arguments: list[str], *, cwd: Path | None = None) -> str:
+def _git_output(
+    arguments: list[str],
+    *,
+    cwd: Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> str:
     timeout = _timeout()
     try:
         return subprocess.run(
             ["git", *arguments],
             cwd=cwd,
+            env=env,
             check=True,
             text=True,
             capture_output=True,
@@ -732,8 +788,9 @@ def _reconcile_inventory(
 
     temporary = Path(tempfile.mkdtemp(prefix=".engineering-inventory-"))
     checkout = temporary / "upstream"
+    env = _clean_git_env()
     try:
-        _git_output(["init", "--quiet", str(checkout)])
+        _git_output(["init", "--quiet", str(checkout)], env=env)
         fetch_ref = candidate_commit or ref.removeprefix("origin/")
         _git_output(
             [
@@ -746,14 +803,16 @@ def _reconcile_inventory(
                 fetch_ref,
             ],
             cwd=checkout,
+            env=env,
         )
-        candidate = _git_output(["rev-parse", "FETCH_HEAD^{commit}"], cwd=checkout)
+        candidate = _git_output(["rev-parse", "FETCH_HEAD^{commit}"], cwd=checkout, env=env)
         if candidate_commit is not None and candidate != candidate_commit:
             raise QualificationError("resolved candidate differs from requested release commit")
         upstream_names = set(
             _git_output(
                 ["ls-tree", "-d", "--name-only", f"{candidate}:skills/engineering"],
                 cwd=checkout,
+                env=env,
             ).splitlines()
         )
         upstream_names = {
@@ -768,6 +827,7 @@ def _reconcile_inventory(
                     f"{candidate}:skills/engineering/{name}/SKILL.md",
                 ],
                 cwd=checkout,
+                env=env,
                 check=False,
                 capture_output=True,
                 timeout=30,
@@ -923,6 +983,7 @@ def _timed_out(what: str, timeout: int) -> QualificationTimeoutError:
 def _mirror_sources(config: dict, root: Path, timeout: int) -> None:
     """Point every Git source of ``config`` at a local bare clone in ``root``, made once per URL, so
     vendir's clone per directory (one per imported skill) reads the disk, not the network."""
+    clean_env = _clean_git_env()
     mirrors: dict[str, str] = {}
     for directory in config["directories"]:
         for content in directory["contents"]:
@@ -934,6 +995,7 @@ def _mirror_sources(config: dict, root: Path, timeout: int) -> None:
                 try:
                     subprocess.run(
                         ["git", "clone", "--quiet", "--bare", url, str(mirror)],
+                        env=clean_env,
                         check=True,
                         capture_output=True,
                         timeout=timeout,
@@ -953,6 +1015,7 @@ def _sync_manifest(stage: Path, mode: Literal["update", "locked"]) -> None:
     original = manifest.read_text()
     config = yaml.safe_load(original)
     mirrors = Path(tempfile.mkdtemp(prefix=".vendir-upstream-"))
+    env = _clean_git_env()
     command = ["vendir", "sync"]
     if mode == "locked":
         command.append("--locked")
@@ -960,7 +1023,7 @@ def _sync_manifest(stage: Path, mode: Literal["update", "locked"]) -> None:
     try:
         _mirror_sources(config, mirrors, timeout)
         manifest.write_text(yaml.safe_dump(config, sort_keys=False))
-        subprocess.run(command, check=True, timeout=timeout)
+        subprocess.run(command, env=env, check=True, timeout=timeout)
     except subprocess.TimeoutExpired as error:
         raise _timed_out("vendir sync", timeout) from error
     except (OSError, subprocess.SubprocessError) as error:
