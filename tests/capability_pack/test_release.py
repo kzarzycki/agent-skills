@@ -368,7 +368,7 @@ def test_cli_cut_and_verify(tmp_path: Path, capsys) -> None:
 
 
 def test_an_apm_only_package_is_cut_bumped_and_tagged_in_lockstep(tmp_path: Path) -> None:
-    """`engineering-hooks` has no plugin manifest: a lockstep cut still bumps its `apm.yml`, folds its changelog,
+    """`gatekeeper-hooks` has no plugin manifest: a lockstep cut still bumps its `apm.yml`, folds its changelog,
     tags it alongside every other package on the commit, and passes `release-check` (#2683, #3156)."""
     repo = _repository(tmp_path)
     hooks = repo / "hooks"

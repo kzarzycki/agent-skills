@@ -2,8 +2,9 @@
 
 A release that moves its hooks to another package leaves, after one install, the new entries beside the old ones in
 `.claude/settings.json`, whose scripts the same install deleted. The fixture is the pack before such a move (its
-hooks in `engineering`, wired with the pack's fail-open commands) and after it (the hooks in `engineering-hooks`).
-Every hook command the consumer then holds, stale or new, must let a Bash call through."""
+hooks in `engineering-hooks`, wired with the pack's fail-open commands) and after it (the hooks in
+`gatekeeper-hooks`, which depends on `gatekeeper`, #4238). Every hook command the consumer then holds, stale or new,
+must let a Bash call through, and the new ones find the gatekeeper skill they run."""
 
 from __future__ import annotations
 
@@ -26,8 +27,6 @@ from engineering.tests.test_two_target_install import HOOKS_PACKAGE, _apm
 
 pytestmark = pytest.mark.slow
 
-SCRIPTS = ("heavy_run_guard.py", "secret_env_guard.py")
-
 
 def _tag_new(source: Path, env: dict[str, str]) -> None:
     """Tag each package's version not tagged yet as a release does: `-dev`, which a sibling ref names (#2767), and
@@ -45,13 +44,22 @@ def _tag_new(source: Path, env: dict[str, str]) -> None:
                 _run(["git", "tag", tag], cwd=source, env=env)
 
 
-def _set_version(manifest: Path, version: str, *, drop: str | None = None) -> None:
+def _set_version(
+    manifest: Path, version: str, *, drop: str | None = None, rename: tuple[str, str] | None = None
+) -> None:
     data = yaml.safe_load(manifest.read_text())
     data["version"] = version
+    deps = data["dependencies"]["apm"]
     if drop:
-        data["dependencies"]["apm"] = [
-            d for d in data["dependencies"]["apm"] if drop not in d["git"]
+        deps = [d for d in deps if not d["git"].endswith(f"/{drop}")]
+    if rename:
+        deps = [
+            {**d, "git": d["git"].replace(*rename), "ref": d["ref"].replace(*rename)}
+            if d["git"].endswith(f"/{rename[0]}")
+            else d
+            for d in deps
         ]
+    data["dependencies"]["apm"] = deps
     manifest.write_text(yaml.safe_dump(data, sort_keys=False))
 
 
@@ -64,24 +72,29 @@ def test_one_install_across_the_hook_move_leaves_bash_working(tmp_path: Path, re
     source.mkdir()
     engineering = _copy_package(source)
 
-    # before the move: the guards are engineering's own
-    _set_version(engineering / "apm.yml", "9.0.0", drop="engineering-hooks")
-    (engineering / "hooks").mkdir()
-    for name in SCRIPTS:
-        shutil.copy(HOOKS_PACKAGE / "hooks" / name, engineering / "hooks" / name)
-    commands = json.loads((HOOKS_PACKAGE / "hooks" / "hooks-claude.json").read_text())
-    commands["hooks"]["PreToolUse"][0]["hooks"] = commands["hooks"]["PreToolUse"][0]["hooks"][:2]
-    (engineering / "hooks" / "hooks-claude.json").write_text(json.dumps(commands))
-    shutil.rmtree(source / "engineering-hooks")
+    # before the move: the guards are engineering-hooks', a package that depends on nothing, and loop pulls no hooks
+    _set_version(engineering / "apm.yml", "9.0.0", rename=("gatekeeper-hooks", "engineering-hooks"))
+    loop = source / "loop" / "apm.yml"
+    _set_version(loop, yaml.safe_load(loop.read_text())["version"], drop="gatekeeper-hooks")
+    old = source / "engineering-hooks"
+    shutil.move(source / "gatekeeper-hooks", old)
+    _set_version(
+        old / "apm.yml", yaml.safe_load((old / "apm.yml").read_text())["version"], drop="gatekeeper"
+    )
+    (old / "apm.yml").write_text(
+        (old / "apm.yml").read_text().replace("name: gatekeeper-hooks", "name: engineering-hooks")
+    )
+    hooks_json = old / "hooks" / "hooks-claude.json"
+    hooks_json.write_text(hooks_json.read_text().replace("gatekeeper-hooks:", "engineering-hooks:"))
     _run(["git", "init", "-q"], cwd=source, env=env)
     _run(["git", "add", "."], cwd=source, env=env)
     _run(["git", "commit", "-q", "-m", "before the move"], cwd=source, env=env)
     _tag_new(source, env)
 
-    # after it: the guards are engineering-hooks'
-    shutil.rmtree(engineering / "hooks")
+    # after it: the guards are gatekeeper-hooks', running the gatekeeper's push guards
+    shutil.rmtree(old)
     shutil.copytree(
-        HOOKS_PACKAGE, source / "engineering-hooks", ignore=shutil.ignore_patterns("__pycache__")
+        HOOKS_PACKAGE, source / "gatekeeper-hooks", ignore=shutil.ignore_patterns("__pycache__")
     )
     shutil.copy(PACKAGE / "apm.yml", engineering / "apm.yml")
     _set_version(engineering / "apm.yml", "9.1.0")
@@ -123,8 +136,14 @@ def test_one_install_across_the_hook_move_leaves_bash_working(tmp_path: Path, re
 
     settings = json.loads((consumer / ".claude" / "settings.json").read_text())
     commands = [h["command"] for e in settings["hooks"]["PreToolUse"] for h in e["hooks"]]
-    assert any("/.claude/hooks/engineering-hooks/" in c for c in commands)
-    call = '{"tool_name": "Bash", "tool_input": {"command": "echo hi"}}'
+    new = [c for c in commands if "/.claude/hooks/gatekeeper-hooks/" in c]
+    assert len(new) == 4
+    assert not (
+        consumer / ".claude" / "hooks" / "engineering-hooks" / "hooks" / "heavy_run_guard.py"
+    ).exists()
+    call = json.dumps(
+        {"tool_name": "Bash", "cwd": str(consumer), "tool_input": {"command": "git push"}}
+    )
     for command in commands:  # a stale entry may be left; whatever is left lets the call through
         result = subprocess.run(
             ["sh", "-c", command],
@@ -135,3 +154,5 @@ def test_one_install_across_the_hook_move_leaves_bash_working(tmp_path: Path, re
             check=False,
         )
         assert result.returncode == 0, f"{command}\n{result.stderr}"
+        if command in new:  # the new guards found the gatekeeper skill, so none is off
+            assert result.stderr == "", f"{command}\n{result.stderr}"

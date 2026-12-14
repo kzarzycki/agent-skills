@@ -3,7 +3,8 @@ reach Claude only (#2683).
 
 apm 0.36 removed hook filename routing: every hook file in a package reaches every target the package serves, and an
 install is refused when Codex would newly activate `hooks/hooks-claude.json`. The hooks therefore live in
-`engineering-hooks`, whose `apm.yml` says `target: claude`; `engineering` depends on it."""
+`gatekeeper-hooks`, whose `apm.yml` says `target: claude` and which depends on `gatekeeper`, whose push guards its
+wrappers run (#4238); `engineering` and `loop` depend on it."""
 
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -30,7 +32,7 @@ pytestmark = pytest.mark.slow
 
 # the apm releases consumers pin (their mise.toml) and the newest one, which `uv tool install` resolves
 APM_RELEASES = ["0.30.0", "0.33.0", "latest"]
-HOOKS_PACKAGE = PACKAGE.parent / "engineering-hooks"
+HOOKS_PACKAGE = PACKAGE.parent / "gatekeeper-hooks"
 
 
 def _apm(tmp_path: Path, release: str) -> Path:
@@ -50,12 +52,30 @@ def test_the_hooks_package_serves_claude_only_and_engineering_depends_on_it() ->
     hooks = yaml.safe_load((HOOKS_PACKAGE / "apm.yml").read_text())
     assert hooks["target"] == "claude"
     assert (HOOKS_PACKAGE / "hooks" / "hooks-claude.json").is_file()
+    assert not (
+        HOOKS_PACKAGE / ".claude-plugin"
+    ).exists()  # apm 0.39 would deploy a native plugin, no settings hooks
     engineering = yaml.safe_load((PACKAGE / "apm.yml").read_text())
     assert engineering["targets"] == ["claude", "codex", "antigravity"]
-    assert {
-        "git": "kzarzycki/agent-skills/engineering-hooks",
-        "ref": f"engineering-hooks-v{engineering['version']}-dev",  # the same release's tag (#2767)
-    } in engineering["dependencies"]["apm"]
+    # the hooks depend on the agent-independent gatekeeper, never the reverse (#4238)
+    assert hooks["dependencies"]["apm"] == [
+        {
+            "git": "kzarzycki/agent-skills/gatekeeper",
+            "ref": f"gatekeeper-v{engineering['version']}-dev",
+            "skills": ["gatekeeper"],
+        }
+    ]
+    gatekeeper = yaml.safe_load((PACKAGE.parent / "gatekeeper" / "apm.yml").read_text())
+    assert gatekeeper["dependencies"]["apm"] == []
+    for package in ("engineering", "loop"):
+        manifest = yaml.safe_load((PACKAGE.parent / package / "apm.yml").read_text())
+        assert (
+            {
+                "git": "kzarzycki/agent-skills/gatekeeper-hooks",
+                "ref": f"gatekeeper-hooks-v{engineering['version']}-dev",  # the same release's tag (#2767)
+            }
+            in manifest["dependencies"]["apm"]
+        ), package
     assert not (PACKAGE / "hooks").exists(), (
         "a hook file in engineering would reach Codex on apm 0.36+"
     )
@@ -70,7 +90,7 @@ def test_engineering_installs_into_a_two_target_project(tmp_path: Path, release:
     source.mkdir()
     _copy_package(source)
     if HOOKS_PACKAGE.exists():  # main has none, and the test is red there: its point
-        shutil.copytree(HOOKS_PACKAGE, source / "engineering-hooks", dirs_exist_ok=True)
+        shutil.copytree(HOOKS_PACKAGE, source / "gatekeeper-hooks", dirs_exist_ok=True)
     _publish(tmp_path, env, source)
     version = yaml.safe_load((PACKAGE / "apm.yml").read_text())["version"]
 
@@ -103,7 +123,7 @@ def test_engineering_installs_into_a_two_target_project(tmp_path: Path, release:
         path.parent.name for name in native for path in (source / name).glob("skills/*/SKILL.md")
     }
     assert loose | through_plugins == expected
-    assert "engineering-hooks" not in native  # a native plugin would skip the settings.json hooks
+    assert "gatekeeper-hooks" not in native  # a native plugin would skip the settings.json hooks
     commands = [h["command"] for e in settings["hooks"]["PreToolUse"] for h in e["hooks"]]
     assert sorted(re.search(r"[\w-]+\.py", c).group() for c in commands) == [
         "heavy_run_guard.py",
@@ -111,13 +131,36 @@ def test_engineering_installs_into_a_two_target_project(tmp_path: Path, release:
         "push_merge_guard.py",
         "secret_env_guard.py",
     ]
-    assert all("/.claude/hooks/" in c for c in commands)
-    # hooks reach .claude/ only: no hook file, script or manifest anywhere Codex reads
+    assert all("/.claude/hooks/gatekeeper-hooks/" in c for c in commands)
+    # each installed hook finds the gatekeeper skill APM deployed beside it, so none is off (#4238): a call it allows
+    # says nothing, where a hook without the gatekeeper's _guard_common.py names that on stderr
+    call = json.dumps(
+        {"tool_name": "Bash", "cwd": str(consumer), "tool_input": {"command": "git push"}}
+    )
+    for command in commands:
+        ran = subprocess.run(
+            ["sh", "-c", command],
+            env={"PATH": env["PATH"], "CLAUDE_PROJECT_DIR": str(consumer)},
+            input=call,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert (ran.returncode, ran.stderr) == (0, ""), command
+    # hooks reach .claude/ only: no hook file, script or manifest anywhere Codex reads. The gatekeeper skill's own
+    # push guards are no hooks: they are git's pre-push hook for any agent, so Codex gets them as part of the skill
+    # (#4238)
+    guards = consumer / ".agents" / "skills" / "gatekeeper" / "scripts"
+    assert {"push_merge_guard.py", "hold_guard.py", "_guard_common.py"} <= {
+        p.name for p in guards.iterdir()
+    }
     codex_side = [
         path
         for root in (consumer / ".codex", consumer / ".agents")
         if root.exists()
         for path in root.rglob("*")
-        if path.is_file() and ("hook" in path.name or path.suffix == ".py" and "guard" in path.name)
+        if path.is_file()
+        and ("hook" in path.name or path.suffix == ".py" and "guard" in path.name)
+        and path.parent != guards
     ]
     assert codex_side == []

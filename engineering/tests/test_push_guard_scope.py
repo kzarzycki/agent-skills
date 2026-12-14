@@ -515,3 +515,64 @@ def test_the_gatekeepers_guards_import_only_the_standard_library(script):
         if isinstance(node, ast.ImportFrom) and node.module
     }
     assert imported - {"__future__", "_guard_common"} <= set(sys.stdlib_module_names)
+
+
+def _own_pre_push_hooks() -> list[dict]:
+    import yaml
+
+    config = yaml.safe_load((GATEKEEPER.parents[3] / ".pre-commit-config.yaml").read_text())
+    hooks = [h for repo in config["repos"] for h in repo["hooks"]]
+    return [h for h in hooks if h["id"] in ("push_merge_guard", "hold_guard")]
+
+
+@pytest.mark.parametrize(
+    "installed", [".agents/skills/gatekeeper/scripts", None], ids=["installed", "missing"]
+)
+def test_the_repos_own_pre_push_entries_run_the_gatekeepers_guards(
+    merged, forge, tmp_path, installed
+):
+    """This repo's `.pre-commit-config.yaml` runs the gatekeeper skill's guards from where the project installed it,
+    through the real pre-commit; with no copy anywhere, a gated repo's push fails naming agent:sync (#246)."""
+    import yaml
+
+    hooks = _own_pre_push_hooks()
+    assert [h["id"] for h in hooks] == ["push_merge_guard", "hold_guard"]
+    assert all(
+        "gatekeeper/scripts/" in h["entry"] and "engineering-hooks" not in h["entry"] for h in hooks
+    )
+    if installed:
+        shutil.copytree(
+            GATEKEEPER, merged / installed, ignore=shutil.ignore_patterns("__pycache__")
+        )
+    (merged / ".pre-commit-config.yaml").write_text(
+        yaml.safe_dump({"repos": [{"repo": "local", "hooks": hooks}]}, sort_keys=False)
+    )
+    bare = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
+    git(merged, "config", "remote.origin.pushurl", str(bare))
+    git(merged, "push", "-q", "origin", "main")
+    env = {**os.environ, **forge.env, "PRE_COMMIT_HOME": str(tmp_path / "pc-home")}
+    for name in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "LOOP_MERGE_MAIN"):
+        env.pop(name, None)
+    subprocess.run(
+        [*PRE_COMMIT, "install", "-t", "pre-push"],
+        cwd=merged,
+        env=env,
+        check=True,
+        capture_output=True,
+    )
+    forge.set(pulls=OPEN_INTO_MAIN)
+    done = subprocess.run(
+        ["git", "-C", str(merged), "push", "origin", "pr:pr"],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert done.returncode != 0
+    expected = (
+        "push_merge_guard: refused"
+        if installed
+        else "found no gatekeeper skill holding push_merge_guard.py"
+    )
+    assert expected in done.stdout + done.stderr

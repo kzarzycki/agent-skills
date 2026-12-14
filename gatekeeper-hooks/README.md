@@ -1,14 +1,21 @@
-# engineering-hooks
+# gatekeeper-hooks
 
-The PreToolUse hooks on Bash that the `engineering` pack ships (`hooks/hooks-claude.json`): they refuse a heavy
-test run in a host session with a cloud route, a command that prints the environment or a secret, and a `git push`
-of a merge of the base into a PR that merges cleanly.
+The gatekeeper's Claude Code PreToolUse hooks on Bash (`hooks/hooks-claude.json`): they refuse a `git push` of a merge
+of the base into a PR that merges cleanly, a push or PR for a held (`loop:hold`) PR or issue, a heavy test run in a
+host session with a cloud route, and a command that prints the environment or a secret.
 
-They are a package of their own because APM 0.36 and later send every hook file in a package to every target the
-package serves, and refuse to install a package whose hooks would newly reach Codex. `engineering` serves both
-agents for its skills, so its hooks live here, in a package whose `apm.yml` says `target: claude`: APM deploys them
-into `.claude/` and no Codex file, on every APM from 0.30. A project installs `engineering`, which pulls this in;
-it never names this package.
+The push and hold rules are the gatekeeper's own: `hooks/push_merge_guard.py` and `hooks/hold_guard.py` are thin
+wrappers that run the gatekeeper skill's `scripts/push_merge_guard.py` and `scripts/hold_guard.py`, which git's own
+`pre-push` hook runs too, for any agent or person (the gatekeeper skill's SKILL.md, Push guards). `heavy_run_guard.py`
+and `secret_env_guard.py` use the gatekeeper's shell parser, `scripts/_guard_common.py`. The hooks find the skill
+where APM deployed it beside them (`.claude/skills/gatekeeper/`, `.agents/skills/gatekeeper/` or `apm_modules/`), or
+the sibling `gatekeeper/` package in this repo; without it each hook prints one stderr line and allows.
+
+The dependency runs one way: this package depends on `gatekeeper`, which depends on nothing, so the gatekeeper stays
+usable by people, CI and any agent. It is a package of its own because APM 0.36 and later send every hook file in a
+package to every target the package serves, and refuse to install a package whose hooks would newly reach Codex: its
+`apm.yml` says `target: claude`, so APM deploys the hooks into `.claude/` and no Codex file, on every APM from 0.30.
+`loop` and, for one release line, `engineering` pull it in; a project never names it.
 
 It is an APM package only, with no Claude Code plugin manifest and no marketplace entry: Claude Code never loaded
 `hooks-claude.json` (it is not the plugin hook file's name), and a manifest makes apm 0.39 deploy the package as a
@@ -16,41 +23,22 @@ native plugin, which would skip `.claude/settings.json`, where these hooks belon
 
 The hook scripts run on the consumer's own `python3` (macOS ships 3.9).
 
+## Scope
+
+- `secret_env_guard.py` runs on every Bash call, in every repo.
+- `hold_guard.py` refuses only a push or PR whose PR or issue carries `loop:hold`.
+- `push_merge_guard.py` acts in a gated repo (`.gatekeeper.yml` at its root) and skips a push when the developer
+  turned the loop off (`Engineering loop: off` in `AGENTS.local.md` or `CLAUDE.local.md`), or when the forge answers
+  that the pushed branch has no open PR into the base, so a spike branch is never nagged.
+- `heavy_run_guard.py` acts in a gated repo whose workers run in the cloud, and skips one whose developer turned the
+  loop off. A legacy Markdown-only layout (`docs/agents/gatekeeper.md` or `docs/agents/loop.md` without
+  `.gatekeeper.yml`) still fails closed in every guard but the secret one.
+
 ## As a git `pre-push` hook
 
-`push_merge_guard.py` and `hold_guard.py` also run as git's own `pre-push` hook, for an agent with no Claude Bash
-hook (Codex, a plain shell). Pass `--git-pre-push`: the script reads git's ref rows on stdin
-(`<local ref> <local oid> <remote ref> <remote oid>`), skips a deletion (all-zero local oid) and empty input, runs
-the same check as the PreToolUse mode (the `LOOP_MERGE_MAIN=<reason>` bypass and the skip outside a loop repo,
-one without `.gatekeeper.yml` at its root, included), prints the refusal on stderr and exits 1 to stop the push. Anything it
-can't read, and an offline run (`gh` missing or unreachable), exits 0. It clears git's repository-local variables
-first, so it works in a linked worktree.
-
-```yaml
-# .pre-commit-config.yaml
-repos:
-  - repo: local
-    hooks:
-      - id: push-merge-guard
-        name: push_merge_guard
-        entry: python3 engineering-hooks/hooks/push_merge_guard.py --git-pre-push
-        language: system
-        stages: [pre-push]
-        pass_filenames: false
-        always_run: true
-      - id: hold-guard
-        name: hold_guard
-        entry: python3 engineering-hooks/hooks/hold_guard.py --git-pre-push
-        language: system
-        stages: [pre-push]
-        pass_filenames: false
-        always_run: true
-```
-
-Install it with `pre-commit install --hook-type pre-push`. Where a pre-commit release does not hand the ref rows to
-the hook's stdin, the guard sees no rows and allows; a plain `.git/hooks/pre-push` that runs
-`exec python3 engineering-hooks/hooks/push_merge_guard.py --git-pre-push` gets them from git directly. The Claude PreToolUse mode (JSON on stdin, exit 2) is
-unchanged.
+Point git's `pre-push` hook at the gatekeeper skill's scripts, not these wrappers: the gatekeeper's SKILL.md, Push
+guards, has the `.pre-commit-config.yaml` entries. The wrappers still take `--git-pre-push` and run the same guard, so
+a project wired to `hooks/push_merge_guard.py` keeps working while the gatekeeper skill is installed.
 
 ## A missing script does not block Bash
 
@@ -64,7 +52,7 @@ verify. A PreToolUse hook that exits 2 blocks the call, and `python3 <missing fi
 file a package move deleted refused every Bash call.
 
 `apm install` does not remove the entries a package wrote before it stopped shipping hooks (apm 0.39.1 leaves them
-in `.claude/settings.json` and `.claude/apm-hooks.json`). A consumer that upgraded across the move from `engineering`
-0.35.10 or earlier, to the release that moved the hooks here, still holds entries for
-`.claude/hooks/engineering/hooks/*.py`: delete them from both files. Releases after the move put no such entry in a
-consumer, because their commands skip a missing script.
+in `.claude/settings.json` and `.claude/apm-hooks.json`). A consumer that upgraded across the rename from
+`engineering-hooks` may still hold entries for `.claude/hooks/engineering-hooks/hooks/*.py`, which skip their missing
+scripts: delete them from both files. One that upgraded from `engineering` 0.35.10 or earlier may hold entries for
+`.claude/hooks/engineering/hooks/*.py`: delete those too.
