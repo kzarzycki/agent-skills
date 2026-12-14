@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.54 - 2026-12-14
+
+- Move `cos.role.yaml` and `pm.role.yaml` into `chief-of-staff/skills/chief-of-staff/contracts/` so role capability contracts referenced by `SKILL.md` are deployed with the installed skill package (#4177).
+
 ## 0.37.53 - 2026-12-14
 
 - `chief-of-staff`: add generic `--wip` / `--wip-cmd` / `--wip-json` WIP-hygiene checks to `scripts/hygiene.py` detecting stalled draft PRs, orphaned claims/started issues, stale or closed `In progress` board items, and open epics with 100% closed sub-issues (#4153).
