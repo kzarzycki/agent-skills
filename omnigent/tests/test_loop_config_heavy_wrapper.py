@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import importlib.util
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -46,6 +47,7 @@ def test_the_machine_layer_takes_none_or_a_command_prefix(value: str) -> None:
     [
         ("", "host.heavy_wrapper: must be `none` or a command prefix"),
         ("   ", "host.heavy_wrapper: must be `none` or a command prefix"),
+        ("\u00a0", "host.heavy_wrapper: must be `none` or a command prefix"),
         (5, "host.heavy_wrapper: must be `none` or a command prefix"),
         (["nice", "-n", "10"], "host.heavy_wrapper: must be `none` or a command prefix"),
         (None, "host.heavy_wrapper: must be `none` or a command prefix"),
@@ -75,15 +77,23 @@ def test_every_other_layer_refuses_it(layer: str) -> None:
         LC.validate({"host": {"heavy_wrapper": "none"}}, f"<{layer}>", layer)
 
 
-def check(tmp_path: Path, machine: str) -> subprocess.CompletedProcess[str]:
-    """`loop_config.py check`, the command pre-commit runs, in a fresh repo with `machine` as this machine's
-    ~/.agents/loop.local.yml under a HOME of its own."""
+@pytest.fixture(scope="session")
+def empty_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """One `git init`ed repo for the session, which each `check` copies."""
+    repo = tmp_path_factory.mktemp("template") / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    return repo
+
+
+def check(tmp_path: Path, template: Path, machine: str) -> subprocess.CompletedProcess[str]:
+    """`loop_config.py check`, the command pre-commit runs, in a copy of the empty repo with `machine` as this
+    machine's ~/.agents/loop.local.yml under a HOME of its own."""
     home = tmp_path / "home"
     (home / ".agents").mkdir(parents=True, exist_ok=True)
     (home / ".agents" / "loop.local.yml").write_text(machine)
     repo = tmp_path / "repo"
     if not repo.exists():
-        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        shutil.copytree(template, repo)
     return subprocess.run(
         [sys.executable, str(SCRIPT), "check"],
         cwd=repo,
@@ -107,14 +117,16 @@ def check(tmp_path: Path, machine: str) -> subprocess.CompletedProcess[str]:
     ],
 )
 def test_check_refuses_a_wrapper_off_its_form_in_the_machine_file(
-    tmp_path: Path, line: str, said: str
+    tmp_path: Path, empty_repo: Path, line: str, said: str
 ) -> None:
-    ran = check(tmp_path, f"host:\n  {line}\n")
+    ran = check(tmp_path, empty_repo, f"host:\n  {line}\n")
     assert ran.returncode != 0 and said in ran.stdout + ran.stderr, ran.stdout + ran.stderr
 
 
 @pytest.mark.slow
 @pytest.mark.parametrize("line", ["heavy_wrapper: none", "heavy_wrapper: env --", "max_load: 8"])
-def test_check_passes_none_a_prefix_and_the_key_left_out(tmp_path: Path, line: str) -> None:
-    ran = check(tmp_path, f"host:\n  {line}\n")
+def test_check_passes_none_a_prefix_and_the_key_left_out(
+    tmp_path: Path, empty_repo: Path, line: str
+) -> None:
+    ran = check(tmp_path, empty_repo, f"host:\n  {line}\n")
     assert ran.returncode == 0, ran.stdout + ran.stderr

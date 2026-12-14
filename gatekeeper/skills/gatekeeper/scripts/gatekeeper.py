@@ -12752,7 +12752,7 @@ def heavy(words: list[str], *, check: bool = False, override: str | None = None)
             raise Refused(
                 "heavy --plan takes no command: it prints the host's slot count and runs nothing"
             )
-        print(slot_plan()[1])
+        print(slot_plan(probe=False)[1])
         return 0
     if check:
         if words:
@@ -14352,13 +14352,17 @@ def plan_number(value: Fraction | None) -> str:
     return "?" if value is None else f"{float(value):g}"
 
 
-def slot_plan() -> tuple[int, str]:
+def slot_plan(probe: bool = True) -> tuple[int, str]:
     """The host's heavy slot count (slot_rule on this host) and the line saying it, the same as the template's
     `gate-slot --plan`: `slots <n>: <limit> (<cores> cores, <GB> GB, cost <c> cores <m> GB, reserve <r> GB)`, with
     `cost none` where .gatekeeper.yml states no cost. Where `host.heavy_wrapper` takes the slot's place
-    (wrapper_takes_slot), 0 and a line naming it."""
-    if wrapper_takes_slot():
-        return 0, f"slots 0: {MACHINE_FILE}'s host.heavy_wrapper takes the host slot's place"
+    (wrapper_takes_slot), 0 and a line naming it. Without `probe` the prefix is not run to see whether it can (`heavy
+    --plan` runs nothing), and the line says a prefix that can't run would leave the slot in place."""
+    if wrapper_takes_slot(probe=probe):
+        line = f"slots 0: {MACHINE_FILE}'s host.heavy_wrapper takes the host slot's place"
+        if not probe and heavy_wrapper():
+            line += " (a prefix that can't run leaves it to the slot; not probed here)"
+        return 0, line
     cores = os.cpu_count() or 1
     memory = total_memory()
     cost, reserve = gate_cost()
@@ -14776,11 +14780,18 @@ def heavy_wrapper() -> list[str] | None:
     return [] if words == [WRAPPER_NONE] else words
 
 
-def wrapper_takes_slot() -> bool:
+def wrapper_takes_slot(env: Any = None, probe: bool = True) -> bool:
     """Whether `host.heavy_wrapper` takes the host slot's place: `none`, or a prefix that can run (usable_prefix). A
-    prefix that can't run says so once and leaves the slot to the gatekeeper, so no heavy step runs unthrottled."""
+    prefix that can't run says so once and leaves the slot to the gatekeeper, so no heavy step runs unthrottled. Inside
+    a wrapped step (HEAVY_WRAPPED in `env`, else this process's) the prefix is never run again, not even its probe,
+    since an exclusive wrapper would wait on its own parent; nor without `probe`, for a caller that runs nothing
+    (`heavy --plan`)."""
     words = heavy_wrapper()
-    return words is not None and (not words or usable_prefix(words))
+    if words is None:
+        return False
+    if not words or not probe or (os.environ if env is None else env).get(HEAVY_WRAPPED) == "1":
+        return True
+    return usable_prefix(words)
 
 
 # a host file already said broken in this process (host_settings)
@@ -15267,7 +15278,7 @@ def run_heavy(
         run_env[HEAVY_WRAPPED] = "1"
     # the wrapper owns throttling (`none` or a prefix that runs): a slot taker inside the step (`approvals.py heavy`,
     # the template's gate-slot, mutate.py) takes no slot and makes no slot folder either
-    if wrapper_takes_slot():
+    if wrapper_takes_slot(run_env):
         run_env["GATE_SLOTS"] = "off"
     argv = [*prefix, *words]
     deadline = None if budget is None else time.monotonic() + budget

@@ -18,7 +18,8 @@ from approvals_harness import SCRIPTS, approvals
 
 # this repo's copy of the template's gate-slot, a slot taker a heavy step runs inside it
 GATE_SLOT = Path(__file__).resolve().parents[2] / "scripts" / "gate-slot"
-# each test marked slow starts `approvals.py heavy` (and so a Python and a step) in processes of their own
+# each test marked slow starts processes of its own: `approvals.py heavy` (a Python and a step), a step through
+# run_heavy, or a wrapper's probe
 CLI = pytest.mark.slow
 from test_approvals_gate_steps import steps  # noqa: F401
 
@@ -108,6 +109,7 @@ def locked(path: str) -> bool:
     return False
 
 
+@CLI
 def test_none_runs_a_heavy_step_directly_with_no_slot_and_no_slot_folder(
     tmp_path: Path, host: Path
 ) -> None:
@@ -176,6 +178,7 @@ def test_a_wrapper_takes_no_slot_and_makes_no_slot_folder(tmp_path: Path, host: 
     assert not slot_folder(tmp_path).exists()
 
 
+@CLI
 def test_local_ci_runs_each_gate_step_under_its_own_wrapper_call(
     tmp_path: Path, host: Path, steps: dict[str, Any]
 ) -> None:
@@ -191,6 +194,7 @@ def test_local_ci_runs_each_gate_step_under_its_own_wrapper_call(
     [
         "wrap --p='unclosed",
         "   ",
+        "\u00a0",
         5,
         ["nice", "-n", "10"],
         None,
@@ -280,6 +284,7 @@ def test_another_key_off_its_form_reads_as_no_wrapper_and_keeps_the_slot(
     assert approvals.gate_slots() == 1
 
 
+@CLI
 def test_a_wrapper_that_cant_run_leaves_the_slot_to_the_gatekeeper(
     tmp_path: Path, host: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -317,3 +322,52 @@ def test_the_slot_folder_names_the_gatekeeper_not_the_loop(tmp_path: Path) -> No
         / "omnigent/skills/omnigent-agents/scripts/omnigent_agent.py"
     )
     assert f'GATE_SLOT_FOLDER = "{approvals.SLOT_FOLDER}"' in agent.read_text()
+
+
+# a wrapper holding one exclusive lock for the whole step, as a host's own one-slot runner does: it logs its argv, then
+# runs the step while it holds WRAP_LOCK, so a second call of it from inside the step would wait forever
+EXCLUSIVE = """#!{python}
+import fcntl, os, subprocess, sys
+open(os.environ["WRAP_LOG"], "a").write(" ".join(sys.argv[1:]) + "\\n")
+fd = os.open(os.environ["WRAP_LOCK"], os.O_WRONLY | os.O_CREAT)
+fcntl.flock(fd, fcntl.LOCK_EX)
+sys.exit(subprocess.run(sys.argv[1:]).returncode)
+"""
+
+
+@CLI
+def test_a_heavy_call_inside_a_wrapped_step_never_runs_the_wrapper_again(
+    tmp_path: Path, host: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = tmp_path / "exclusive"
+    script.write_text(EXCLUSIVE.format(python=sys.executable))
+    script.chmod(0o755)
+    monkeypatch.setenv("WRAP_LOCK", str(tmp_path / "wrap.lock"))
+    configure(host, str(script))
+    inner = [sys.executable, str(SCRIPTS / "approvals.py"), "heavy", "echo", "ran"]
+    ran = heavy(*inner, timeout=60)
+    assert (ran.returncode, ran.stdout) == (0, "ran\n"), ran.stderr
+    # the outer process's probe and its step; nothing from the heavy call inside the step, not even a probe
+    assert (tmp_path / "wrap.log").read_text().splitlines() == ["true", " ".join(inner)]
+    assert not slot_folder(tmp_path).exists()
+
+
+@CLI
+def test_heavy_plan_runs_nothing_not_even_the_wrappers_probe(tmp_path: Path, host: Path) -> None:
+    configure(host, f"{logging_wrapper(tmp_path)} --scope")
+    ran = subprocess.run(
+        [sys.executable, str(SCRIPTS / "approvals.py"), "heavy", "--plan"],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert ran.returncode == 0 and ran.stdout.startswith("slots 0: "), ran.stdout + ran.stderr
+    assert "host.heavy_wrapper" in ran.stdout and "not probed" in ran.stdout
+    assert not (tmp_path / "wrap.log").exists()
+
+
+def test_heavy_plan_under_none_names_no_probe(host: Path) -> None:
+    configure(host, "none")
+    count, line = approvals.slot_plan(probe=False)
+    assert count == 0 and "host.heavy_wrapper" in line and "not probed" not in line
