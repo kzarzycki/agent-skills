@@ -42,7 +42,7 @@ def mini_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
         "gatekeeper/skills/gatekeeper/scripts/helper.py": "def helper(): return True\n",
         "tests/test_alpha.py": "from tools.alpha import alpha\ndef test_a(): assert alpha() == 1\n",
         "tests/test_beta.py": "from tools.beta import beta\ndef test_b(): assert beta() == 2\n",
-        "tests/test_skill_layers.py": "def test_layers(): assert True\n",
+        "tests/test_syn_layers.py": "def test_layers(): assert True\n",
         "gatekeeper/tests/test_helper.py": "def test_helper(): assert 'helper'\n",
         **{p: "# Synthetic non-product doc\n" for p in _NON_PRODUCT_PATHS},
     }
@@ -119,14 +119,12 @@ def test_targets_selection_is_monotone_under_file_union(
     assert sel_a <= sel_union
 
 
-def test_affected_tests_selects_pbt_file_only_when_covered_module_changes() -> None:
-    """Acceptance check: changing covered modules selects their PBT file; unrelated changes select neither."""
+def test_affected_tests_selects_pbt_file_for_covered_modules() -> None:
+    """Acceptance check: changing covered modules selects their co-located PBT file."""
     pbt_gk = "gatekeeper/tests/test_pbt_gatekeeper_invariants.py"
     pbt_at = "tests/test_pbt_affected_tests.py"
     assert Path(pbt_gk).is_file()
     assert Path(pbt_at).is_file()
-    unrelated_changelog = _SYN_CHANGELOG
-    unrelated_doc = f"docs/unreferenced-{'probe'}.md"
     with mock.patch.object(at, "load_map", return_value=None):
         sel_pbt_plugin = at.targets(["tools/pbt_plugin.py"], base=None, build_inputs="floor")
         sel_loop_cfg = at.targets(
@@ -140,10 +138,22 @@ def test_affected_tests_selects_pbt_file_only_when_covered_module_changes() -> N
             build_inputs="full",
         )
         sel_at_full = at.targets(["tools/affected_tests.py"], base=None, build_inputs="full")
-        sel_unrelated_changelog = at.targets([unrelated_changelog], base=None, build_inputs="full")
-        sel_unrelated_doc = at.targets([unrelated_doc], base=None, build_inputs="full")
     assert pbt_gk in sel_pbt_plugin
     assert pbt_gk in sel_loop_cfg
     assert sel_gk_full == list(at.ALL) and sel_at_full == list(at.ALL)
-    assert pbt_gk not in sel_unrelated_changelog and pbt_at not in sel_unrelated_changelog
-    assert pbt_gk not in sel_unrelated_doc and pbt_at not in sel_unrelated_doc
+
+
+def test_affected_tests_ignores_unrelated_files_for_pbt() -> None:
+    """Acceptance check: unrelated docs, changelogs, and sibling test files do not select PBT files."""
+    pbt_gk = "gatekeeper/tests/test_pbt_gatekeeper_invariants.py"
+    pbt_at = "tests/test_pbt_affected_tests.py"
+    unrelated_changelog = _SYN_CHANGELOG
+    unrelated_doc = f"docs/unreferenced-{'probe'}.md"
+    unrelated_test = f"tests/test_skill_{'layers'}.py"
+    with mock.patch.object(at, "load_map", return_value=None):
+        sel_unrelated = at.targets(
+            [unrelated_changelog, unrelated_doc, unrelated_test],
+            base=None,
+            build_inputs="floor",
+        )
+    assert pbt_gk not in sel_unrelated and pbt_at not in sel_unrelated

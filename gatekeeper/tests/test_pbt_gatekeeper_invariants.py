@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -28,8 +29,11 @@ from tools import pbt_plugin
 # ---------------------------------------------------------------------------
 
 
-def _run_nested_pytest(test_file: Path, *extra_args: str) -> subprocess.CompletedProcess[str]:
+def _run_nested_pytest(
+    targets: Path | list[Path], *extra_args: str
+) -> subprocess.CompletedProcess[str]:
     env = {k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"}
+    paths = [str(targets)] if isinstance(targets, Path) else [str(p) for p in targets]
     return subprocess.run(
         [
             sys.executable,
@@ -37,13 +41,10 @@ def _run_nested_pytest(test_file: Path, *extra_args: str) -> subprocess.Complete
             "pytest",
             "-c",
             str(ROOT / "pyproject.toml"),
-            "-n",
-            "0",
-            "-s",
             "-p",
             "no:cacheprovider",
             *extra_args,
-            str(test_file),
+            *paths,
         ],
         cwd=ROOT,
         env=env,
@@ -77,42 +78,81 @@ def test_hypothesis_profiles_are_registered_with_pr_default(tmp_path: Path) -> N
         "    assert 50 <= cur.max_examples <= 100\n",
         encoding="utf-8",
     )
-    run = _run_nested_pytest(probe)
+    run = _run_nested_pytest(probe, "-n", "0", "-s")
     assert run.returncode == 0, run.stdout + run.stderr
 
 
-def test_verify_profile_logs_seed_at_start_and_summary_and_replays_identically(
-    tmp_path: Path,
-) -> None:
-    """verify profile assigns a fresh seed, prints replay line at start and summary, and replays identically."""
-    probe = tmp_path / "test_seed_replay_probe.py"
-    probe.write_text(
-        "from hypothesis import given, settings, strategies as st\n"
-        "@settings(max_examples=12)\n"
-        "@given(x=st.integers(min_value=-100000, max_value=100000))\n"
-        "def test_emit(x: int) -> None:\n"
-        "    print(f'VAL:{x}')\n",
-        encoding="utf-8",
-    )
-    first = _run_nested_pytest(probe, "--hypothesis-profile=verify")
-    assert first.returncode == 0, first.stdout + first.stderr
-    replay_re = re.compile(
-        r"PBT profile=verify seed=(\d+) — replay: "
-        r"pytest --hypothesis-profile=verify --hypothesis-seed=(\d+)"
-    )
-    matches = replay_re.findall(first.stdout)
-    # Printed both in pytest_report_header (run start) and pytest_terminal_summary (end).
-    assert len(matches) >= 2, first.stdout
-    seed = matches[0][0]
-    assert all(m == (seed, seed) for m in matches), matches
+_REPLAY_RE = re.compile(
+    r"PBT profile=verify seed=(\d+) — replay: (pytest .+?--hypothesis-seed=\d+)"
+)
 
-    vals_first = re.findall(r"VAL:(-?\d+)", first.stdout)
-    assert len(vals_first) == 12, vals_first
 
-    replay = _run_nested_pytest(probe, "--hypothesis-profile=verify", f"--hypothesis-seed={seed}")
+def _write_seed_probes(tmp_path: Path) -> tuple[list[Path], Path]:
+    probes = [tmp_path / "test_seed_replay_a.py", tmp_path / "test_seed_replay_b.py"]
+    out_file = tmp_path / "drawn.log"
+    for idx, probe in enumerate(probes):
+        probe.write_text(
+            "from pathlib import Path\n"
+            "from hypothesis import given, settings, strategies as st\n"
+            "@settings(max_examples=10)\n"
+            "@given(x=st.integers(min_value=-100000, max_value=100000))\n"
+            f"def test_emit_{idx}(x: int) -> None:\n"
+            f"    with Path({str(out_file)!r}).open('a', encoding='utf-8') as f:\n"
+            f"        f.write(f'{idx}:{{x}}\\n')\n",
+            encoding="utf-8",
+        )
+    return probes, out_file
+
+
+def test_verify_profile_serial_logs_seed_and_replays_identically(tmp_path: Path) -> None:
+    """Serial (-n 0) verify run logs replay command with `-n 0` at start & summary and replays identically."""
+    probes, out_file = _write_seed_probes(tmp_path)
+    serial = _run_nested_pytest(probes, "-n", "0", "--hypothesis-profile=verify")
+    assert serial.returncode == 0, serial.stdout + serial.stderr
+    matches = _REPLAY_RE.findall(serial.stdout)
+    assert len(matches) >= 2, serial.stdout
+    seed, cmd = matches[0]
+    assert all(m == (seed, cmd) for m in matches), matches
+    assert "-n 0" in cmd, cmd
+    vals_1 = out_file.read_text(encoding="utf-8").splitlines()
+    assert len(vals_1) == 20
+
+    out_file.unlink(missing_ok=True)
+    replay = _run_nested_pytest(probes, *shlex.split(cmd)[1:])
     assert replay.returncode == 0, replay.stdout + replay.stderr
-    vals_replay = re.findall(r"VAL:(-?\d+)", replay.stdout)
-    assert vals_replay == vals_first
+    assert out_file.read_text(encoding="utf-8").splitlines() == vals_1
+
+
+def test_verify_profile_xdist_propagates_seed_and_replays_identically(tmp_path: Path) -> None:
+    """Parallel (-n 2) verify run propagates seed via pytest_configure_node and replays identically."""
+    probes, out_file = _write_seed_probes(tmp_path)
+    par = _run_nested_pytest(probes, "-n", "2", "--dist", "loadfile", "--hypothesis-profile=verify")
+    assert par.returncode == 0, par.stdout + par.stderr
+    matches = _REPLAY_RE.findall(par.stdout)
+    assert len(matches) >= 2, par.stdout
+    _, cmd = matches[0]
+    assert "-n 2" in cmd, cmd
+    vals_1 = sorted(out_file.read_text(encoding="utf-8").splitlines())
+    assert len(vals_1) == 20
+
+    out_file.unlink(missing_ok=True)
+    replay = _run_nested_pytest(probes, *shlex.split(cmd)[1:])
+    assert replay.returncode == 0, replay.stdout + replay.stderr
+    assert sorted(out_file.read_text(encoding="utf-8").splitlines()) == vals_1
+
+
+def test_nightly_workflow_wires_nightly_hypothesis_profile_only_on_scheduled_step() -> None:
+    """engineering-ci.yml passes --hypothesis-profile=nightly only in the scheduled/full-dispatch step."""
+    workflow = yaml.safe_load((ROOT / ".github/workflows/engineering-ci.yml").read_text("utf-8"))
+    nightly_steps = []
+    for job in workflow["jobs"].values():
+        for step in job.get("steps", []):
+            addopts = str(step.get("env", {}).get("PYTEST_ADDOPTS", ""))
+            if "--hypothesis-profile=nightly" in addopts:
+                nightly_steps.append(step)
+    assert len(nightly_steps) == 1, nightly_steps
+    cond = str(nightly_steps[0].get("if", ""))
+    assert "schedule" in cond and "workflow_dispatch" in cond, cond
 
 
 # ---------------------------------------------------------------------------

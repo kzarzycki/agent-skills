@@ -74,9 +74,17 @@ def _replay_line(config: pytest.Config) -> str | None:
     if seed is None:
         return None
     profile = getattr(config, "_pbt_profile", "nightly")
+    numprocesses = getattr(config.option, "numprocesses", None)
+    dist = getattr(config.option, "dist", None)
+    if numprocesses in (None, 0, "0"):
+        xdist_flags = "-n 0"
+    elif dist and dist != "no":
+        xdist_flags = f"-n {numprocesses} --dist {dist}"
+    else:
+        xdist_flags = f"-n {numprocesses}"
     return (
         f"PBT profile={profile} seed={seed} — replay: "
-        f"pytest --hypothesis-profile={profile} --hypothesis-seed={seed}"
+        f"pytest {xdist_flags} --hypothesis-profile={profile} --hypothesis-seed={seed}"
     )
 
 
