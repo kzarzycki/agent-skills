@@ -21,9 +21,6 @@ nothing after the head run is refused. A test command that did not run says noth
 head run is refused (exit 2, naming the exit and the command), since a wrong `--test` would otherwise prove every patch;
 on a patch's run, which a patch can break (a collection error, a deleted script), it is `inconclusive: test command did
 not run`.
-A test command whose shell never started, since the host's heavy wrapper exited first (a busy `flock -n`), is
-refused on the head run and `inconclusive: test command did not start` on a patch's, never a kill; a refusal while
-a patch is applied (the wrapper gone, or refused at launch) restores the tree before mutate exits 2.
 It refuses a tracked change or an untracked file that isn't ignored, the check `approvals.py local-ci` makes, so
 patches under a gitignored `tmp/loop/` don't count, and it refuses any patch that doesn't apply before running a test,
 and a head run (below) that leaves a change, which the first patch's restore would take for its own.
