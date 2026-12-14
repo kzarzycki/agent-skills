@@ -42,4 +42,4 @@ Select profiles via `PBT_PROFILE` (defaulting to `"pr"` when unset):
 
 ## Heavy stateful tests
 
-Keep `fc.commands` / model-based properties in `*.nightly.test.ts`, excluded from PR runs via `--exclude '**/*.nightly.test.ts'` (or `test.exclude` in `vitest.config.ts`) and included in nightly runs so fast PR suites stay within the test budget.
+Keep `fc.commands` / model-based properties in `*.nightly.test.ts`, excluded from PR runs via `--exclude '**/*.nightly.test.ts'` and included in nightly runs so fast PR suites stay within the test budget.

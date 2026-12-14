@@ -6,6 +6,7 @@ Register all three profiles once in the repo's `conftest.py` with `pr` as the de
 
 ```python
 import secrets
+import pytest
 from hypothesis import HealthCheck, Verbosity, settings
 
 settings.register_profile(
@@ -46,6 +47,7 @@ def pytest_configure(config) -> None:
     config._pbt_profile = profile
 
 
+@pytest.hookimpl(optionalhook=True)
 def pytest_configure_node(node) -> None:
     seed = getattr(node.config, "_pbt_seed", None)
     if seed is not None:

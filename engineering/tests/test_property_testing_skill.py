@@ -37,6 +37,7 @@ def test_python_reference_snippet_compiles_and_propagates_seed() -> None:
     blocks = re.findall(r"```python\n(.*?)```", text, re.DOTALL)
     assert blocks, "python.md has no python code block"
     compile(blocks[0], "references/python.md", "exec")
+    assert "@pytest.hookimpl(optionalhook=True)" in blocks[0]
     assert "pytest_configure_node" in blocks[0]
     assert "pytest_terminal_summary" in blocks[0]
 
@@ -46,6 +47,7 @@ def test_typescript_and_swift_references_fail_closed_and_keep_valid_literals() -
     ts_text = (PBT_SKILL.parent / "references" / "typescript.md").read_text(encoding="utf-8")
     assert "Unknown PBT_PROFILE" in ts_text
     assert "--exclude '**/*.nightly.test.ts'" in ts_text
+    assert "test.exclude" not in ts_text
     swift_text = (PBT_SKILL.parent / "references" / "swift.md").read_text(encoding="utf-8")
     assert "preconditionFailure" in swift_text
     assert 'Issue.record("Property failed' in swift_text
