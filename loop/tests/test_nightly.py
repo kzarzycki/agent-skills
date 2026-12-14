@@ -325,7 +325,7 @@ def test_a_commit_subject_ending_in_an_issue_number_falls_back_to_commit_lookup_
     }
     project["state"].write_text(json.dumps(data))
 
-    result = nightly(project, red=via_pr, dry_run=True)
+    result = nightly(project, "--dry-run", red=via_pr)
 
     assert result.returncode == 0, result
     rows = listed(result.stdout)
@@ -337,13 +337,13 @@ def test_a_commit_subject_ending_in_an_issue_number_falls_back_to_commit_lookup_
 
 
 def test_non_404_pull_lookup_error_still_fails_loudly(project: dict) -> None:
-    """Only HTTP 404 / Not Found on pulls/<n> falls back; a 500 or rate-limit error still fails the run."""
-    bad = change(project["repo"], "bad.txt", "Some change (#999)")
+    """Only HTTP 404 on pulls/<n> falls back; a 500 error (even when the PR number contains '404') still fails."""
+    bad = change(project["repo"], "bad.txt", "Some change (#1404)")
     data = state(project)
-    data["pull_errors"] = {"999": "HTTP 500: Internal Server Error"}
+    data["pull_errors"] = {"1404": "HTTP 500: Internal Server Error"}
     project["state"].write_text(json.dumps(data))
 
-    result = nightly(project, red=bad, dry_run=True)
+    result = nightly(project, "--dry-run", red=bad)
 
     assert result.returncode == 1
     assert "HTTP 500" in result.stderr
@@ -573,6 +573,7 @@ def test_a_red_commit_that_is_the_last_green_one_lists_none(project: dict) -> No
 def test_a_failed_gh_call_exits_1_and_posts_nothing(project: dict) -> None:
     current = state(project)
     del current["pulls"]["13"]
+    current["pull_errors"] = {"13": "HTTP 500: Internal Server Error"}
     project["state"].write_text(json.dumps(current))
 
     result = nightly(project)
