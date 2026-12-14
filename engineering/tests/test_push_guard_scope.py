@@ -195,7 +195,7 @@ def test_loop_off_in_a_local_file_skips_the_merge_guard(merged, forge, name):
 def test_other_words_in_a_local_file_keep_the_guard_on(merged, forge):
     forge.set(pulls=OPEN_INTO_MAIN)
     (merged.main / "CLAUDE.local.md").write_text(
-        "Engineering loop: on\nI like the loop off on Fridays.\n"
+        "Engineering loop: on\nI like the loop off on Fridays.\nEngineering loop: offline review\n"
     )
     assert run_hook(MERGE, merged, row(merged), env=forge.env)[0] == 1
 
@@ -321,6 +321,36 @@ def test_the_claude_hook_scopes_a_chained_merge_by_the_branch_it_checks_out(tmp_
     assert "head=acme:pr" in forge.asked()  # the branch checked out in the command, not main
     forge.set(pulls=[])
     assert claude(chained, repo, dict(forge.env))[0] == 0
+
+
+def test_a_chained_push_naming_its_destination_is_scoped_by_it(tmp_path, forge):
+    """A refspec names the pushed branch, even from a worktree the command makes, whose own branch can't be read."""
+    repo = make_repo(tmp_path)
+    git(repo, "checkout", "-q", "main")
+    wt = tmp_path / "named-wt"
+    command = f"git worktree add {wt} pr && cd {wt} && git merge --no-edit main && git push origin HEAD:spike"
+    forge.set(pulls=[])
+    assert claude(command, repo, dict(forge.env)) == (0, "")
+    assert "head=acme:spike -f" in forge.asked()
+
+
+def test_a_chained_merge_on_a_detached_commit_stays_guarded(tmp_path, forge):
+    """A checkout of a commit, not a local branch, names no branch to look up, so the guard stays on."""
+    repo = make_repo(tmp_path)
+    sha = git(repo, "rev-parse", "pr")
+    git(repo, "checkout", "-q", "main")
+    forge.set(pulls=[])
+    code, err = claude(
+        f"git checkout -q {sha} && git merge --no-edit main && git push", repo, dict(forge.env)
+    )
+    assert code == 2 and "merges the base" in err
+    assert forge.asked() == ""
+
+
+def test_a_forced_push_is_looked_up_by_the_bare_branch_name(merged, forge):
+    forge.set(pulls=[])
+    assert claude("git push origin +pr", merged, dict(forge.env)) == (0, "")
+    assert "head=acme:pr -f" in forge.asked()
 
 
 def test_a_chained_merge_into_a_worktree_the_command_makes_stays_guarded(tmp_path, forge):
@@ -459,8 +489,16 @@ def test_a_relative_gitdir_is_read_from_the_worktree(gated, tmp_path):
     assert common.main_checkout(wt) is None
     (wt / ".git").write_text("nonsense\n")
     assert common.main_checkout(wt) is None
+    (wt / ".git").write_text(
+        "../gated/.git/worktrees/wt\n"
+    )  # a path with no `gitdir:` is no worktree link
+    assert common.main_checkout(wt) is None
     assert common.main_checkout(gated) is None  # a main checkout's .git is a directory
     assert common.loop_off(tmp_path / "nowhere") is False
+    loose = tmp_path / "loose"  # no checkout: a local file outside one opts nothing out
+    loose.mkdir()
+    (loose / "CLAUDE.local.md").write_text(LOOP_OFF)
+    assert common.loop_off(loose) is False
 
 
 def test_loop_off_keeps_the_legacy_layout_fail_closed(tmp_path):
