@@ -160,11 +160,20 @@ def _wrapper(where: str, value: Any) -> str | None:
     gatekeeper splits as a shell splits it, so a value it can't split is refused here, before a gate reads it."""
     if not isinstance(value, str) or not value.strip():
         return f"{where}: must be `none` or a command prefix, a non-empty string"
+    if "\0" in value:
+        return f"{where}: {value!r} holds a NUL byte, which no command takes"
     try:
-        shlex.split(value)
+        words = shlex.split(value)
     except ValueError as exc:
         return f"{where}: {value!r} can't be split as a command ({exc})"
+    if not words or not words[0]:
+        return f"{where}: {value!r} names no command to run"
     return None
+
+
+# `heavy_wrapper:` with nothing after it is refused, not read as unset, since the gatekeeper refuses it at every heavy
+# step (_check)
+_wrapper.takes_none = True  # type: ignore[attr-defined]
 
 
 # this machine's own facts (`host:`), read only from ~/.agents/loop.local.yml: what it offers, whether automatic
@@ -227,7 +236,8 @@ class Required(dict):
 
 
 def _check(node: Any, value: Any, where: str, errors: list[str]) -> None:
-    if value is None:  # a key with nothing after it (`agents:`) sets nothing
+    # a key with nothing after it (`agents:`) sets nothing, save one whose check takes it (_wrapper)
+    if value is None and not getattr(node, "takes_none", False):
         return
     if callable(node):
         if error := node(where, value):

@@ -15,6 +15,11 @@ from typing import Any
 
 import pytest
 from approvals_harness import SCRIPTS, approvals
+
+# this repo's copy of the template's gate-slot, a slot taker a heavy step runs inside it
+GATE_SLOT = Path(__file__).resolve().parents[2] / "scripts" / "gate-slot"
+# each test marked slow starts `approvals.py heavy` (and so a Python and a step) in processes of their own
+CLI = pytest.mark.slow
 from test_approvals_gate_steps import steps  # noqa: F401
 
 # a wrapper that logs its argv to WRAP_LOG, takes its own leading options as a scope's properties, then runs the step
@@ -117,6 +122,7 @@ def test_none_runs_a_heavy_step_directly_with_no_slot_and_no_slot_folder(
     assert not slot_folder(tmp_path).exists()
 
 
+@CLI
 def test_none_through_the_heavy_command_runs_while_another_process_holds_the_slot(
     tmp_path: Path, host: Path
 ) -> None:
@@ -143,6 +149,7 @@ def test_none_still_takes_the_leads_heavy_lock(
     assert not locked(str(lead)) and not slot_folder(tmp_path).exists()
 
 
+@CLI
 def test_a_wrapper_runs_the_heavy_command_under_it_in_the_slots_place(
     tmp_path: Path, host: Path
 ) -> None:
@@ -181,7 +188,17 @@ def test_local_ci_runs_each_gate_step_under_its_own_wrapper_call(
 
 @pytest.mark.parametrize(
     "value",
-    ["wrap --p='unclosed", "   ", 5, ["nice", "-n", "10"]],
+    [
+        "wrap --p='unclosed",
+        "   ",
+        5,
+        ["nice", "-n", "10"],
+        None,
+        "''",
+        "'' --flag",
+        "\x00",
+        "nice\x00",
+    ],
 )
 def test_a_wrapper_off_its_form_is_refused_naming_the_file_and_runs_nothing(
     tmp_path: Path, host: Path, value: Any
@@ -192,9 +209,56 @@ def test_a_wrapper_off_its_form_is_refused_naming_the_file_and_runs_nothing(
     assert "loop.local.yml" in str(refused.value) and "host.heavy_wrapper" in str(refused.value)
     with pytest.raises(approvals.Refused):
         approvals.take_slot()
+    assert not (tmp_path / "ran").exists() and not slot_folder(tmp_path).exists()
+
+
+@CLI
+@pytest.mark.parametrize("value", ["wrap --p='unclosed", "'' --flag", None])
+def test_the_heavy_command_refuses_a_wrapper_off_its_form_and_runs_nothing(
+    tmp_path: Path, host: Path, value: Any
+) -> None:
+    configure(host, value)
     ran = heavy("sh", "-c", f"touch {tmp_path / 'ran'}")
     assert ran.returncode == 1 and "loop.local.yml's `host.heavy_wrapper`" in ran.stderr, ran.stderr
     assert not (tmp_path / "ran").exists()
+
+
+@CLI
+@pytest.mark.parametrize("mode", ["none", "prefix", "unset"])
+def test_gate_slot_inside_a_heavy_step_takes_a_slot_only_where_the_gatekeeper_does(
+    tmp_path: Path, host: Path, mode: str
+) -> None:
+    """`approvals.py heavy scripts/gate-slot <cmd>`: under `none` or a prefix that runs, the step carries
+    `GATE_SLOTS=off`, so gate-slot takes no lock and makes no folder; unset, gate-slot finds the gatekeeper's slot in
+    its own folder and holds it for the command instead of taking a second one."""
+    if mode == "none":
+        configure(host, "none")
+    elif mode == "prefix":
+        configure(host, "env --")
+    ran = heavy(str(GATE_SLOT), "sh", "-c", 'echo "[$GATE_SLOTS] [$LOOP_GATE_SLOT_HELD]"; exit 7')
+    cache = tmp_path / "cache"
+    made = sorted(path.name for path in cache.iterdir()) if cache.exists() else []
+    assert ran.returncode == 7, ran.stderr
+    if mode == "unset":
+        assert ran.stdout == f"[1] [{slot_folder(tmp_path) / 'gate.1.lock'}]\n"
+        assert made == ["gatekeeper"]
+    else:
+        assert ran.stdout == "[off] []\n"
+        assert "gatekeeper" not in made and "engineering-loop" not in made, made
+
+
+@CLI
+def test_gate_slot_alone_takes_its_slot_in_the_gatekeepers_folder(tmp_path: Path) -> None:
+    ran = subprocess.run(
+        [str(GATE_SLOT), "sh", "-c", 'echo "$LOOP_GATE_SLOT_HELD"'],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert (ran.returncode, ran.stdout) == (0, f"{slot_folder(tmp_path) / 'gate.1.lock'}\n"), (
+        ran.stderr
+    )
 
 
 def test_a_wrapper_off_its_form_is_named_though_another_key_is_off_its_form_too(

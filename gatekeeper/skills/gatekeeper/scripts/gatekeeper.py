@@ -14744,13 +14744,19 @@ def machine_host() -> dict[str, Any]:
 
 def wrapper_words(value: Any, where: str) -> list[str]:
     """`host.heavy_wrapper`'s words, split as a shell splits them and never run through one; WrapperRefused naming
-    `where` for a value that is no string, is blank, or can't be split (an unclosed quote)."""
+    `where` for a value that is no string, is blank, holds a NUL byte, can't be split (an unclosed quote) or names no
+    command (`''`)."""
     if not isinstance(value, str) or not value.strip():
         raise WrapperRefused(f"{where} must be `{WRAPPER_NONE}` or a command prefix, not {value!r}")
+    if "\0" in value:
+        raise WrapperRefused(f"{where} holds a NUL byte, which no command takes: {value!r}")
     try:
-        return shlex.split(value)
+        words = shlex.split(value)
     except ValueError as exc:
         raise WrapperRefused(f"{where} can't be split as a command ({exc}): {value!r}") from None
+    if not words or not words[0]:
+        raise WrapperRefused(f"{where} names no command to run: {value!r}")
+    return words
 
 
 def heavy_wrapper() -> list[str] | None:
@@ -15239,7 +15245,8 @@ def run_heavy(
     stdout (None unless piped). Tracks the process group and any `setsid`-detached descendants through `job.py` so the
     caller's slot stays held until every process of the job has exited, and on timeout (`budget`), stop or exception
     stops the whole group and tracked descendants through `job.py` before returning/raising. A wrapped step's
-    environment carries HEAVY_WRAPPED."""
+    environment carries HEAVY_WRAPPED, and a step whose throttling the wrapper owns (wrapper_takes_slot) carries
+    `GATE_SLOTS=off`."""
     if rule := host_forbids(words):
         raise Refused(
             f"no gate record for this tree: `{shlex.join(words)}` is on this host's {HOST_COMMANDS} ({rule!r}): "
@@ -15258,6 +15265,10 @@ def run_heavy(
         run_env["GATE_JOBS"] = str(slot_jobs())
     if prefix:
         run_env[HEAVY_WRAPPED] = "1"
+    # the wrapper owns throttling (`none` or a prefix that runs): a slot taker inside the step (`approvals.py heavy`,
+    # the template's gate-slot, mutate.py) takes no slot and makes no slot folder either
+    if wrapper_takes_slot():
+        run_env["GATE_SLOTS"] = "off"
     argv = [*prefix, *words]
     deadline = None if budget is None else time.monotonic() + budget
     with stops_raise():

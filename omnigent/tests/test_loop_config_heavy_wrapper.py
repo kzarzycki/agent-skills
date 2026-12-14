@@ -48,10 +48,15 @@ def test_the_machine_layer_takes_none_or_a_command_prefix(value: str) -> None:
         ("   ", "host.heavy_wrapper: must be `none` or a command prefix"),
         (5, "host.heavy_wrapper: must be `none` or a command prefix"),
         (["nice", "-n", "10"], "host.heavy_wrapper: must be `none` or a command prefix"),
+        (None, "host.heavy_wrapper: must be `none` or a command prefix"),
         (
             "wrap --p='unclosed",
             "host.heavy_wrapper: \"wrap --p='unclosed\" can't be split as a command",
         ),
+        ("''", "host.heavy_wrapper: \"''\" names no command to run"),
+        ("'' --flag", "host.heavy_wrapper: \"'' --flag\" names no command to run"),
+        ("\x00", "host.heavy_wrapper: '\\x00' holds a NUL byte"),
+        ("nice\x00 -n 5", "holds a NUL byte"),
     ],
 )
 def test_a_value_off_its_form_is_refused_naming_the_key(value: Any, said: str) -> None:
@@ -60,20 +65,26 @@ def test_a_value_off_its_form_is_refused_naming_the_key(value: Any, said: str) -
     assert said in str(refused.value)
 
 
+def test_a_host_block_without_the_key_is_valid() -> None:
+    assert LC.validate({"host": {"max_load": 8}}, MACHINE, "machine") == {"host": {"max_load": 8}}
+
+
 @pytest.mark.parametrize("layer", ["setup", "repo", "checkout"])
 def test_every_other_layer_refuses_it(layer: str) -> None:
     with pytest.raises(LC.ConfigError, match=r"host: describes one machine"):
         LC.validate({"host": {"heavy_wrapper": "none"}}, f"<{layer}>", layer)
 
 
-def test_check_refuses_an_unsplittable_wrapper_in_the_machine_file(tmp_path: Path) -> None:
-    """`loop_config.py check`, the command pre-commit runs, reads the machine file under HOME."""
+def check(tmp_path: Path, machine: str) -> subprocess.CompletedProcess[str]:
+    """`loop_config.py check`, the command pre-commit runs, in a fresh repo with `machine` as this machine's
+    ~/.agents/loop.local.yml under a HOME of its own."""
     home = tmp_path / "home"
-    (home / ".agents").mkdir(parents=True)
-    (home / ".agents" / "loop.local.yml").write_text('host:\n  heavy_wrapper: "wrap \'unclosed"\n')
+    (home / ".agents").mkdir(parents=True, exist_ok=True)
+    (home / ".agents" / "loop.local.yml").write_text(machine)
     repo = tmp_path / "repo"
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
-    ran = subprocess.run(
+    if not repo.exists():
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    return subprocess.run(
         [sys.executable, str(SCRIPT), "check"],
         cwd=repo,
         env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
@@ -81,16 +92,29 @@ def test_check_refuses_an_unsplittable_wrapper_in_the_machine_file(tmp_path: Pat
         text=True,
         check=False,
     )
-    assert ran.returncode != 0 and "can't be split as a command" in ran.stdout + ran.stderr, (
-        ran.stdout + ran.stderr
-    )
-    (home / ".agents" / "loop.local.yml").write_text("host:\n  heavy_wrapper: none\n")
-    ran = subprocess.run(
-        [sys.executable, str(SCRIPT), "check"],
-        cwd=repo,
-        env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+
+
+# each starts `loop_config.py check` in a process of its own
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("line", "said"),
+    [
+        ('heavy_wrapper: "wrap \'unclosed"', "can't be split as a command"),
+        ("heavy_wrapper: \"''\"", "names no command to run"),
+        ("heavy_wrapper:", "must be `none` or a command prefix"),
+        ("heavy_wrapper: null", "must be `none` or a command prefix"),
+        ("heavy_wrapper: ~", "must be `none` or a command prefix"),
+    ],
+)
+def test_check_refuses_a_wrapper_off_its_form_in_the_machine_file(
+    tmp_path: Path, line: str, said: str
+) -> None:
+    ran = check(tmp_path, f"host:\n  {line}\n")
+    assert ran.returncode != 0 and said in ran.stdout + ran.stderr, ran.stdout + ran.stderr
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("line", ["heavy_wrapper: none", "heavy_wrapper: env --", "max_load: 8"])
+def test_check_passes_none_a_prefix_and_the_key_left_out(tmp_path: Path, line: str) -> None:
+    ran = check(tmp_path, f"host:\n  {line}\n")
     assert ran.returncode == 0, ran.stdout + ran.stderr

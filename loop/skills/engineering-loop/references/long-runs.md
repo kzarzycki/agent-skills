@@ -38,7 +38,9 @@
   (`systemd-run --user --scope --quiet --slice=loop-heavy.slice -p CPUQuota=400% -p MemoryMax=6G --`, or the host's
   own slot runner) runs every heavy step under it in the slot's place: each gate step of `local-ci` and `land`, the
   `pre_land` check, `mutate.py`'s test runs, and any command run as `uv run <gatekeeper>/scripts/approvals.py heavy
-  <cmd>`, while lint steps stay outside it. Without the key every step takes the slot as before; a prefix that can't
+  <cmd>`, each in a call of its own (a lint step listed in `checks.steps` too), while lint run outside the gate
+  (`lint-changed`, pre-commit) stays unwrapped; the step carries `GATE_SLOTS=off`, so a `gate-slot` inside it takes
+  no slot either. Without the key every step takes the slot as before; a prefix that can't
   run (its command not on `PATH`, or `<prefix> true` failing) prints one line and runs the step unwrapped under the
   slot, so the gate never fails for it and nothing runs unthrottled; a prefix that can't be split as a command is
   refused naming the file. A wrapped step carries `LOOP_HEAVY_WRAPPED=1`, so a heavy call under it adds no scope of
