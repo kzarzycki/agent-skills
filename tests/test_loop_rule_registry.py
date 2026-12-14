@@ -74,6 +74,24 @@ RULES: dict[str, tuple[Any, ...]] = {
     # A bare pytest pass took 4,895 s against 223 s through the task (waste audit, finding 2).
     "project-test-task": ({"worker", "verifier"}, ("bare runner", "`pytest`")),
     "proof-log-head": ({"worker", "verifier"}, ("`git rev-parse HEAD`",)),
+    # Network fakes never silently bypass local OS persistence/entitlements (#4150).
+    "no-silent-seam-bypass": (
+        {"worker", "verifier"},
+        ("entitlement",),
+        {
+            "worker.md": (
+                "never silently switch local OS persistence",
+                "relaunch/reload round-trip",
+                "flagless smoke check",
+            ),
+            "verifier.md": (
+                "`#if DEBUG`",
+                "`inMemory`",
+                "**major**",
+                "shipped signing/entitlement",
+            ),
+        },
+    ),
     "mutation-one-at-a-time": ({"worker", "verifier"}, ("condition, branch or value", "mutate.py")),
     "spec-deviations": ({"worker", "lead"}, ("Spec deviations:",)),
     "how-not-whether": ({"worker", "lead"}, ("never whether",)),
