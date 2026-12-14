@@ -179,6 +179,8 @@ RECORD_NAME = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?-[0-9a-f]{12}(?:-[0-9a-f
 # how old a record branch whose tree is no open PR's head must be before land deletes it: a record may be pushed
 # before its PR is opened
 RECORD_AGE = 24 * 60 * 60
+# how long the newest inputs-keyed record per (step, inputs_key) stays reusable while its inputs match (#4176)
+INPUTS_RECORD_AGE = 30 * 24 * 60 * 60
 # a pushed record's author and committer: no person's name or address reaches the repo through it
 RECORDER = {"GIT_AUTHOR_NAME": "loop", "GIT_AUTHOR_EMAIL": "loop@invalid"} | {
     "GIT_COMMITTER_NAME": "loop",
@@ -16620,29 +16622,60 @@ def sha_by_ref_of(listing: str) -> dict[str, str]:
     }
 
 
-def live_input_keys(open_trees: set[str | None] | None) -> set[str]:
+def live_input_keys(open_trees: set[str | None] | None) -> set[str] | None:
     """The `inputs_key` values of every gate step declaring `paths` across the default branch and readable open PRs
-    (#4162): a record carrying one of these `Inputs:` keys remains reusable even after its original PR lands or ages
-    past RECORD_AGE."""
+    (#4162, #4176): a record carrying one of these `Inputs:` keys remains reusable while within INPUTS_RECORD_AGE.
+    Returns None (fail closed) whenever `gate_plan()`, `origin/<default_branch>`, or its `inputs_key` cannot be read
+    for a policy that declares `paths` steps, so `drop_records()` deletes nothing rather than risking data loss."""
     try:
         steps = [step for step in gate_plan() if step.get("paths")]
     except (Refused, subprocess.CalledProcessError, OSError, ValueError):
-        return set()
+        return None
     if not steps:
         return set()
-    trees: set[str] = {tree for tree in (open_trees or set()) if tree}
-    with contextlib.suppress(subprocess.CalledProcessError, OSError, ValueError):
-        if base_tree := tree_of(f"{forge()}/{default_branch()}"):
-            trees.add(base_tree)
-    return {key for tree in trees for step in steps if (key := inputs_key(tree, step)) is not None}
+    try:
+        base_tree = tree_of(f"{forge()}/{default_branch()}")
+    except (subprocess.CalledProcessError, OSError, ValueError):
+        return None
+    if not base_tree:
+        return None
+    trees: set[str] = {base_tree} | {tree for tree in (open_trees or set()) if tree}
+    try:
+        return {
+            key for tree in trees for step in steps if (key := inputs_key(tree, step)) is not None
+        }
+    except (subprocess.CalledProcessError, OSError, ValueError):
+        return None
+
+
+def _record_meta(mirror: str, rest: str) -> tuple[bool, str | None, bool]:
+    """Read a record commit's `(is_rerun, inputs_key, readable)` from `mirror` (#4176). Rerun records (identified by
+    a rerun ref suffix or `RERUN_VAR` in `Env:`) are excluded from inputs-keyed retention overrides."""
+    if "-" in rest:
+        return True, None, True
+    try:
+        msg = git("show", "-s", "--format=%B", mirror)
+    except (subprocess.CalledProcessError, OSError):
+        return False, None, False
+    lines = msg.splitlines()[1:]
+    for line in lines:
+        if line.startswith("Env: "):
+            with contextlib.suppress(json.JSONDecodeError, TypeError):
+                env = json.loads(line[5:])
+                if isinstance(env, dict) and RERUN_VAR in env:
+                    return True, None, True
+    rec_inputs = [line[len(INPUTS) :] for line in lines if line.startswith(INPUTS)]
+    return False, (rec_inputs[0] if rec_inputs else None), True
 
 
 def drop_records(heads: list[str]) -> None:
     """Delete from origin the record branches no head needs any more: each of the trees of `heads`, landed now, and
     each whose tree is no open PR's head tree and whose record is over a day old (RECORD_AGE), a head that was
-    replaced or never landed. The day spares a record pushed before its PR was opened. A step record carrying an
-    `Inputs:` key that still matches the default branch or an open PR is kept (#4162). Only a host deletes, since a
-    cloud session can't delete a ref; a refusal is said, and the branch stays for the next land. The open PRs
+    replaced or never landed. The day spares a record pushed before its PR was opened. For steps declaring `paths`,
+    the single newest non-rerun record per `(step, inputs_key)` within INPUTS_RECORD_AGE whose `Inputs:` key still
+    matches the default branch or an open PR is kept; superseded duplicates and expired records are pruned (#4162,
+    #4176). If the default branch's inputs cannot be read, fail closed and delete nothing. Only a host deletes, since
+    a cloud session can't delete a ref; a refusal is said, and the branch stays for the next land. The open PRs
     unreadable, or an open PR's head tree unknown here (a fork's head this clone can't fetch): only the landed trees'
     branches go, since the unknown tree may be one an old record holds."""
     RECORDS_DROPPED[0] = True
@@ -16654,6 +16687,8 @@ def drop_records(heads: list[str]) -> None:
     if open_trees is not None and None in open_trees:
         open_trees = None
     live_inputs = live_input_keys(open_trees)
+    if live_inputs is None:
+        return  # fail closed when origin/<default_branch> or gate_plan cannot be read (#4176)
     try:
         # both names, each mirrored under its own prefix: a record may be held under either (#2821)
         git(
@@ -16673,25 +16708,41 @@ def drop_records(heads: list[str]) -> None:
         )
     except (subprocess.CalledProcessError, OSError):
         return
-    old = time.time() - RECORD_AGE
-    for mirror, when in (line.split() for line in listed.splitlines() if len(line.split()) == 2):
+    now = time.time()
+    old = now - RECORD_AGE
+    inputs_cutoff = now - INPUTS_RECORD_AGE
+    entries: list[tuple[str, str, str, str, int, bool, str | None, bool]] = []
+    newest_by_key: dict[tuple[str, str], tuple[int, str]] = {}
+    for mirror, when_s in (line.split() for line in listed.splitlines() if len(line.split()) == 2):
         by_ref = mirror.startswith("refs/loop/records-ref/")
         name = mirror.removeprefix("refs/loop/records-ref/" if by_ref else "refs/loop/records/")
         if by_ref and not RECORD_NAME.fullmatch(name):
             continue  # refs/loop/gate/ also holds the gate's loop events, named by their branch
         target = (RECORD_REF if by_ref else RECORD_BRANCH).format(name)
-        held = name.split("-", 1)[0]
-        stale = open_trees is not None and held not in open_trees and int(when) < old
+        held, _, rest = name.partition("-")
+        step_key = rest.split("-", 1)[0]
+        when = int(when_s)
+        is_rerun, rec_input, readable = (
+            _record_meta(mirror, rest) if live_inputs else (False, None, True)
+        )
+        if not is_rerun and rec_input and rec_input in live_inputs and when >= inputs_cutoff:
+            slot = (step_key, rec_input)
+            candidate = (when, mirror)
+            if slot not in newest_by_key or candidate > newest_by_key[slot]:
+                newest_by_key[slot] = candidate
+        entries.append((mirror, target, held, step_key, when, is_rerun, rec_input, readable))
+    for mirror, target, held, step_key, when, is_rerun, rec_input, readable in entries:
+        stale = open_trees is not None and held not in open_trees and when < old
         if held not in landed and not stale:
             continue
-        if live_inputs:
-            with contextlib.suppress(subprocess.CalledProcessError, OSError):
-                msg = git("show", "-s", "--format=%B", mirror)
-                rec_inputs = [
-                    line[len(INPUTS) :] for line in msg.splitlines()[1:] if line.startswith(INPUTS)
-                ]
-                if rec_inputs and rec_inputs[0] in live_inputs:
-                    continue
+        if not readable:
+            continue
+        if (
+            not is_rerun
+            and rec_input
+            and newest_by_key.get((step_key, rec_input)) == (when, mirror)
+        ):
+            continue
         try:
             git("push", "-q", "--no-verify", forge(), f":{target}")
         except subprocess.CalledProcessError as exc:

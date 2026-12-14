@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -630,15 +631,16 @@ def test_drop_records_keeps_inputs_keyed_records_while_inputs_match_and_prunes_o
     lint = approvals.gate_plan()[0]
     key = approvals.inputs_key(a_tree, lint)
     assert key is not None
-    # Backdate the record commit so its committerdate is genuinely older than RECORD_AGE
-    monkeypatch.setenv("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
+    # Backdate the record commit past 1-day RECORD_AGE but within 30-day INPUTS_RECORD_AGE
+    within_retention = int(time.time()) - approvals.RECORD_AGE - 3600
+    monkeypatch.setenv("GIT_COMMITTER_DATE", f"{within_retention} +0000")
     approvals.push_record(
         {
             "head": a_head,
             "tree": a_tree,
             "command": command,
             "env": {},
-            "time": "2026-01-01T00:00:00Z",
+            "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(within_retention)),
             "inputs": key,
         }
     )
@@ -666,5 +668,173 @@ def test_drop_records_keeps_inputs_keyed_records_while_inputs_match_and_prunes_o
     assert len(loop_gate_branches(origin)) == 1
     # Once no open PR holds `key` either, drop_records prunes the stale record
     monkeypatch.setattr(approvals, "open_heads", list)
+    approvals.drop_records([])
+    assert loop_gate_branches(origin) == set()
+
+
+def _make_drop_records_repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str = "true lint"
+) -> tuple[Path, Path, str, str, str]:
+    """Set up a bare origin + working repo with one paths-declaring step and return (origin, work, head, tree, key)."""
+    monkeypatch.setattr(approvals, "record_ref", RECORD_REF)
+    monkeypatch.setattr(approvals, "push_record", PUSH_RECORD)
+    from test_approvals import DROP_RECORDS
+
+    monkeypatch.setattr(approvals, "drop_records", DROP_RECORDS)
+    monkeypatch.setattr(approvals, "open_heads", list)
+    monkeypatch.setattr(approvals, "default_branch", lambda: "main")
+    origin, work = tmp_path / "origin.git", tmp_path / "work"
+    git_in(tmp_path, "init", "-q", "--bare", str(origin))
+    work.mkdir()
+    git_in(work, "init", "-q", "-b", "main")
+    git_in(work, "config", "user.email", "loop@example.com")
+    git_in(work, "config", "user.name", "loop")
+    git_in(work, "remote", "add", "origin", str(origin))
+    text = gatekeeper_md(
+        "checks:\n  steps:\n"
+        f"    - name: lint\n      command: {command}\n      where: any\n      paths: [app.py]\n"
+    )
+    monkeypatch.setattr(approvals, "project", lambda: (None, approvals.Policy(text)))
+    monkeypatch.chdir(work)
+    (work / "app.py").write_text("value = 1\n")
+    git_in(work, "add", "-A")
+    git_in(work, "commit", "-qm", "init")
+    head = git_in(work, "rev-parse", "HEAD").strip()
+    tree = git_in(work, "rev-parse", "HEAD^{tree}").strip()
+    git_in(work, "push", "-q", "origin", "HEAD:refs/heads/main")
+    git_in(work, "fetch", "-q", "origin")
+    key = approvals.inputs_key(tree, approvals.gate_plan()[0])
+    assert key is not None
+    return origin, work, head, tree, key
+
+
+def _iso(ts: int) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
+
+
+def test_drop_records_fails_closed_when_origin_default_branch_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4176: when origin/<default_branch> cannot be read, live_input_keys returns None and drop_records deletes nothing."""
+    from test_approvals import loop_gate_branches
+
+    origin, work, a_head, a_tree, key = _make_drop_records_repo(tmp_path, monkeypatch)
+    approvals.push_record(
+        {
+            "head": a_head,
+            "tree": a_tree,
+            "command": "true lint",
+            "env": {},
+            "time": _iso(int(time.time())),
+            "inputs": key,
+        }
+    )
+    assert len(loop_gate_branches(origin)) == 1
+    # Remove the local tracking ref for origin/main so tree_of("origin/main") fails
+    git_in(work, "update-ref", "-d", "refs/remotes/origin/main")
+    assert approvals.live_input_keys(set()) is None
+    approvals.drop_records([a_head])
+    assert len(loop_gate_branches(origin)) == 1
+
+
+def test_drop_records_keeps_newest_per_step_inputs_and_prunes_superseded_duplicates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4176: among landed records sharing (step, inputs_key) within 30 days, only the newest is kept."""
+    from test_approvals import loop_gate_branches
+
+    origin, work, a_head, a_tree, key = _make_drop_records_repo(tmp_path, monkeypatch)
+    now = int(time.time())
+    older_ts = now - approvals.RECORD_AGE - 7200
+    newer_ts = now - approvals.RECORD_AGE - 3600
+    old_ref = approvals.push_record(
+        {
+            "head": a_head,
+            "tree": a_tree,
+            "command": "true lint",
+            "env": {},
+            "time": _iso(older_ts),
+            "inputs": key,
+        }
+    )
+    (work / "readme.md").write_text("unrelated\n")
+    git_in(work, "add", "-A")
+    git_in(work, "commit", "-qm", "readme")
+    b_head = git_in(work, "rev-parse", "HEAD").strip()
+    b_tree = git_in(work, "rev-parse", "HEAD^{tree}").strip()
+    git_in(work, "push", "-q", "origin", "HEAD:refs/heads/main")
+    git_in(work, "fetch", "-q", "origin")
+    new_ref = approvals.push_record(
+        {
+            "head": b_head,
+            "tree": b_tree,
+            "command": "true lint",
+            "env": {},
+            "time": _iso(newer_ts),
+            "inputs": key,
+        }
+    )
+    assert len(loop_gate_branches(origin)) == 2
+    approvals.drop_records([a_head, b_head])
+    remaining = loop_gate_branches(origin)
+    assert len(remaining) == 1
+    assert new_ref in remaining
+    assert old_ref not in remaining
+
+
+def test_drop_records_excludes_rerun_records_from_inputs_retention(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4176: rerun records (LOOP_RERUN) are never kept by live_inputs and never supersede normal records."""
+    from test_approvals import loop_gate_branches
+
+    origin, _, a_head, a_tree, key = _make_drop_records_repo(tmp_path, monkeypatch)
+    now = int(time.time())
+    normal_ref = approvals.push_record(
+        {
+            "head": a_head,
+            "tree": a_tree,
+            "command": "true lint",
+            "env": {},
+            "time": _iso(now - approvals.RECORD_AGE - 3600),
+            "inputs": key,
+        }
+    )
+    rerun_ref = approvals.push_record(
+        {
+            "head": a_head,
+            "tree": a_tree,
+            "command": "true lint",
+            "env": {approvals.RERUN_VAR: "1"},
+            "time": _iso(now - 60),
+            "inputs": key,
+        }
+    )
+    assert len(loop_gate_branches(origin)) == 2
+    approvals.drop_records([a_head])
+    remaining = loop_gate_branches(origin)
+    assert remaining == {normal_ref}
+    assert rerun_ref not in remaining
+
+
+def test_drop_records_prunes_expired_inputs_records_past_30_days(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4176: an inputs-keyed record older than 30 days (INPUTS_RECORD_AGE) is pruned even if inputs still match."""
+    from test_approvals import loop_gate_branches
+
+    origin, _, a_head, a_tree, key = _make_drop_records_repo(tmp_path, monkeypatch)
+    expired_ts = int(time.time()) - approvals.INPUTS_RECORD_AGE - 3600
+    approvals.push_record(
+        {
+            "head": a_head,
+            "tree": a_tree,
+            "command": "true lint",
+            "env": {},
+            "time": _iso(expired_ts),
+            "inputs": key,
+        }
+    )
+    assert len(loop_gate_branches(origin)) == 1
     approvals.drop_records([])
     assert loop_gate_branches(origin) == set()
