@@ -7,8 +7,18 @@ from typing import Any
 
 import pytest
 import yaml
-from approvals_harness import approvals, lands  # noqa: F401
+from approvals_harness import approvals, git_in, lands, put_policy  # noqa: F401
 from test_approvals_batch_wait import policy
+
+
+def _set_policy(lands: dict[str, Any], text: str) -> None:
+    work = lands["work"]
+    put_policy(work, text)
+    git_in(work, "add", ".gatekeeper.yml")
+    git_in(work, "commit", "-q", "-m", "policy")
+    git_in(work, "push", "-q", "origin", "HEAD:refs/heads/main")
+    git_in(work, "fetch", "-q", "origin")
+
 
 SKILL_DIR = Path(__file__).resolve().parents[1] / "skills/gatekeeper"
 
@@ -68,9 +78,9 @@ def test_auto_land_skips_non_gates_draft_and_unready_prs(
     lands: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """High-risk/critical (`merge: approval`/`go`), drafts, closed, unverified, and queue repos never auto-merge."""
-    policy(
+    _set_policy(
         lands,
-        "land:\n  auto_land: true\nrisk:\n  critical_paths:\n    - critical/**\n  paths:\n    - risky/**",
+        "land:\n  auto_land: true\nrisk:\n  critical_paths:\n    - critical/**\n  paths:\n    - risky/**\n",
     )
     merged = _record_merges(monkeypatch)
 
@@ -90,6 +100,7 @@ def test_auto_land_skips_non_gates_draft_and_unready_prs(
 
     # 3. Critical-path PR (`merge: approval`): never auto-merged even if check merge passes
     lands["open"](9, {"critical/auth.py": "x = 1\n"})
+    lands["pulls"][9]["files"] = {"nodes": [{"path": "critical/auth.py"}]}
     monkeypatch.setattr(approvals, "checked", lambda _point, _pull: 0)
     assert approvals.main(["auto-land", "9"]) == 0
     out = capsys.readouterr().out
@@ -98,6 +109,7 @@ def test_auto_land_skips_non_gates_draft_and_unready_prs(
 
     # 4. High-risk PR (`merge: go`): never auto-merged even if check merge passes
     lands["open"](10, {"risky/pay.py": "x = 1\n"})
+    lands["pulls"][10]["files"] = {"nodes": [{"path": "risky/pay.py"}]}
     assert approvals.main(["auto-land", "10"]) == 0
     out = capsys.readouterr().out
     assert "merge policy is go (not gates)" in out
