@@ -7391,16 +7391,20 @@ def setup_problems(root: Path) -> list[str]:
 
 
 # PBT profile overrides in PR CI workflows that break R1/R5 determinism when `practice.test` enables a PBT skill (#4225)
-PBT_PROFILE_FLAG = re.compile(r"--hypothesis-profile(?:=|\s+)(?P<val>[^\s'\"`]+)")
-PBT_SEED_RANDOM = re.compile(r"--hypothesis-seed(?:=|\s+)random\b")
+PBT_PROFILE_FLAG = re.compile(
+    r"""--hypothesis-profile(?:=|\s+)(?P<q>['"]?)(?P<val>[^'"\s`]+)(?P=q)"""
+)
+PBT_SEED_RANDOM = re.compile(
+    r"""--hypothesis-seed(?:=|\s+)(?P<q>['"]?)random(?P=q)(?=\s|$|;|&|\|)"""
+)
 PBT_ENV_INLINE = re.compile(
-    r"\b(?P<var>HYPOTHESIS_PROFILE|PBT_PROFILE|FC_PROFILE|FAST_CHECK_PROFILE)=(?P<val>[^\s'\"`]+)"
+    r"""\b(?P<var>HYPOTHESIS_PROFILE|PBT_PROFILE|FC_PROFILE|FAST_CHECK_PROFILE)=(?P<q>['"]?)(?P<val>[^'"\s`]+)(?P=q)"""
 )
 PBT_ENV_VARS = ("HYPOTHESIS_PROFILE", "PBT_PROFILE", "FC_PROFILE", "FAST_CHECK_PROFILE")
 NON_PR_EVENT_IF = re.compile(
-    r"github\.event_name\s*==\s*['\"](?:schedule|workflow_dispatch|push)['\"]"
-    r"|github\.event_name\s*!=\s*['\"]pull_request['\"]"
+    r"""^\s*(?:\$\{\{\s*)?github\.event_name\s*==\s*['"](?:schedule|workflow_dispatch|push)['"](?:\s*\}\})?\s*$"""
 )
+PR_BRANCH_EXPR = re.compile(r"""['"]pr['"]""", re.IGNORECASE)
 PR_TRIGGERS = frozenset({"pull_request", "pull_request_target", "merge_group"})
 
 
@@ -7428,25 +7432,45 @@ def _workflow_runs_on_pr(doc: dict[str, Any]) -> bool:
     return False
 
 
+def _is_non_pr_profile_value(val: str) -> bool:
+    """True when `val` statically selects a non-`pr` PBT profile (skipping dynamic shell vars and
+    GitHub Actions expressions that branch to `'pr'`)."""
+    cleaned = val.strip().strip("'\"")
+    if not cleaned or cleaned.lower() == "pr":
+        return False
+    if cleaned.startswith("${{"):
+        return not bool(PR_BRANCH_EXPR.search(cleaned))
+    return not cleaned.startswith("$")
+
+
 def _non_pr_profile_override(env: Any, run: str = "") -> str | None:
     """Return the offending profile/seed override text if `env` or `run` selects a non-`pr` PBT profile."""
     if isinstance(env, dict):
         for var in PBT_ENV_VARS:
             if var in env:
                 val = str(env[var]).strip().strip("'\"")
-                if val and val.lower() != "pr":
+                if _is_non_pr_profile_value(val):
                     return f"{var}={val}"
     for match in PBT_PROFILE_FLAG.finditer(run):
-        val = match.group("val").strip("'\"")
-        if val and val.lower() != "pr":
+        val = match.group("val")
+        if _is_non_pr_profile_value(val):
             return f"--hypothesis-profile={val}"
     if PBT_SEED_RANDOM.search(run):
         return "--hypothesis-seed=random"
     for match in PBT_ENV_INLINE.finditer(run):
-        val = match.group("val").strip("'\"")
-        if val and val.lower() != "pr":
+        val = match.group("val")
+        if _is_non_pr_profile_value(val):
             return f"{match.group('var')}={val}"
     return None
+
+
+def _merged_env(*layers: Any) -> dict[str, Any]:
+    """Merge GitHub Actions `env:` mappings from outermost (workflow) to innermost (step)."""
+    merged: dict[str, Any] = {}
+    for layer in layers:
+        if isinstance(layer, dict):
+            merged.update(layer)
+    return merged
 
 
 def pbt_pr_ci_problems(root: Path, loop: str | None) -> list[str]:
@@ -7464,30 +7488,38 @@ def pbt_pr_ci_problems(root: Path, loop: str | None) -> list[str]:
         if not isinstance(doc, dict) or not _workflow_runs_on_pr(doc):
             continue
         rel = path.relative_to(root)
-        if bad := _non_pr_profile_override(doc.get("env")):
-            found.append(
-                f"{rel}: PR workflow sets `{bad}`, overriding the deterministic `pr` PBT profile (R1/R5): "
-                "keep PR CI on `pr` and run non-deterministic profiles in the nightly workflow"
-            )
+        wf_env = _merged_env(doc.get("env"))
         jobs = doc.get("jobs") or {}
-        if not isinstance(jobs, dict):
+        if not isinstance(jobs, dict) or not jobs:
+            if bad := _non_pr_profile_override(wf_env):
+                found.append(
+                    f"{rel}: PR workflow sets `{bad}`, overriding the deterministic `pr` PBT profile (R1/R5): "
+                    "keep PR CI on `pr` and run non-deterministic profiles in the nightly workflow"
+                )
             continue
         for job, body in jobs.items():
             if not isinstance(body, dict):
                 continue
             if NON_PR_EVENT_IF.search(str(body.get("if", ""))):
                 continue
-            if bad := _non_pr_profile_override(body.get("env")):
-                found.append(
-                    f"{rel}: job `{job}` sets `{bad}`, overriding the deterministic `pr` PBT profile (R1/R5): "
-                    "keep PR CI on `pr` and run non-deterministic profiles in the nightly workflow"
-                )
-            for step in body.get("steps") or []:
-                if not isinstance(step, dict):
-                    continue
+            job_env = _merged_env(wf_env, body.get("env"))
+            steps = [s for s in (body.get("steps") or []) if isinstance(s, dict)]
+            if not steps:
+                if bad := _non_pr_profile_override(job_env):
+                    found.append(
+                        f"{rel}: job `{job}` sets `{bad}`, overriding the deterministic `pr` PBT profile (R1/R5): "
+                        "keep PR CI on `pr` and run non-deterministic profiles in the nightly workflow"
+                    )
+                continue
+            reported: set[str] = set()
+            for step in steps:
                 if NON_PR_EVENT_IF.search(str(step.get("if", ""))):
                     continue
-                if bad := _non_pr_profile_override(step.get("env"), str(step.get("run", ""))):
+                step_env = _merged_env(job_env, step.get("env"))
+                if (
+                    bad := _non_pr_profile_override(step_env, str(step.get("run", "")))
+                ) and bad not in reported:
+                    reported.add(bad)
                     found.append(
                         f"{rel}: job `{job}` sets `{bad}`, overriding the deterministic `pr` PBT profile (R1/R5): "
                         "keep PR CI on `pr` and run non-deterministic profiles in the nightly workflow"

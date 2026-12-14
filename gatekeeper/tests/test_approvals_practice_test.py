@@ -148,6 +148,64 @@ jobs:
     steps:
       - run: PBT_PROFILE=nightly uv run pytest --hypothesis-profile=nightly
 """,
+        # Step-level schedule-only guard
+        """name: ci
+on:
+  pull_request: {}
+  schedule:
+    - cron: '0 3 * * *'
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: uv run pytest
+      - if: github.event_name == 'schedule'
+        run: uv run pytest --hypothesis-profile=nightly
+""",
+        # Event-selected GitHub Actions expression resolving to `pr` on PRs (F2)
+        """name: ci
+on: [pull_request, schedule]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      HYPOTHESIS_PROFILE: ${{ github.event_name == 'schedule' && 'nightly' || 'pr' }}
+    steps:
+      - run: uv run pytest
+""",
+        # Event-selected expression with `pull_request` branch first (F2)
+        """name: ci
+on: [pull_request, schedule]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          HYPOTHESIS_PROFILE: ${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }}
+        run: uv run pytest
+""",
+        # Dynamic shell variable in run (F2)
+        """name: ci
+on: pull_request
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: HYPOTHESIS_PROFILE=$PROFILE uv run pytest
+""",
+        # Workflow-level nightly overridden by job-level `pr` (F4)
+        """name: ci
+on: pull_request
+env:
+  HYPOTHESIS_PROFILE: nightly
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      HYPOTHESIS_PROFILE: pr
+    steps:
+      - run: uv run pytest
+""",
     ],
 )
 def test_check_setup_passes_with_deterministic_pr_ci(
@@ -217,6 +275,114 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: PBT_PROFILE=nightly npm test
+""",
+            "PBT_PROFILE=nightly",
+        ),
+        # Quoted CLI flags and env assignments (F1)
+        (
+            """name: ci
+on: pull_request
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: HYPOTHESIS_PROFILE="nightly" uv run pytest
+""",
+            "HYPOTHESIS_PROFILE=nightly",
+        ),
+        (
+            """name: ci
+on: pull_request
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: export HYPOTHESIS_PROFILE='nightly' && uv run pytest
+""",
+            "HYPOTHESIS_PROFILE=nightly",
+        ),
+        (
+            """name: ci
+on: pull_request
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: uv run pytest --hypothesis-profile='nightly'
+""",
+            "--hypothesis-profile=nightly",
+        ),
+        (
+            """name: ci
+on: pull_request
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: uv run pytest --hypothesis-profile "verify"
+""",
+            "--hypothesis-profile=verify",
+        ),
+        (
+            """name: ci
+on: pull_request
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: uv run pytest --hypothesis-seed="random"
+""",
+            "--hypothesis-seed=random",
+        ),
+        # Non-narrowing `if:` still running on merge_group or pull_request (F3)
+        (
+            """name: ci
+on: [pull_request, merge_group]
+jobs:
+  test:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - run: uv run pytest --hypothesis-profile=nightly
+""",
+            "--hypothesis-profile=nightly",
+        ),
+        (
+            """name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - run: uv run pytest --hypothesis-profile=nightly
+""",
+            "--hypothesis-profile=nightly",
+        ),
+        # Job-level env, step-level env, and pull_request_target (F5)
+        (
+            """name: ci
+on: pull_request_target
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      HYPOTHESIS_PROFILE: nightly
+    steps:
+      - run: uv run pytest
+""",
+            "HYPOTHESIS_PROFILE=nightly",
+        ),
+        (
+            """name: ci
+on: pull_request
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          PBT_PROFILE: nightly
+        run: npm test
 """,
             "PBT_PROFILE=nightly",
         ),
