@@ -6777,7 +6777,12 @@ def test_without_console_the_supervisor_writes_no_state_labels_or_deadline_and_r
         supervised(og, registry, monkeypatch, 1, notify="cos")
     assert posted(og) == ["Supervisor: a t-a: turn ended\nlast message: DONE: shipped"] * 2
     assert og.labels == []
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["b.md", "registry", "registry.lock"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "b.md",
+        "registry",
+        "registry.heartbeat",
+        "registry.lock",
+    ]
 
 
 def state_of(registry: Path) -> dict:
@@ -7564,7 +7569,8 @@ def test_a_reader_never_sees_a_half_written_state(
 
     monkeypatch.setattr(omnigent_agent.os, "replace", replace)
     supervised(og, registry, monkeypatch, 2, console=True)
-    assert set(renames) == {registry.with_suffix(".state.json")} and len(renames) >= 2
+    assert set(renames) == {registry.with_suffix(".state.json"), registry.with_suffix(".heartbeat")}
+    assert len(renames) >= 2
     assert not list(tmp_path.glob("*.tmp"))
 
 
@@ -10959,7 +10965,7 @@ def test_a_failed_state_write_before_the_restart_keeps_the_old_process_until_one
     assert seen_order[-2] == "ok"  # no exec after the failure; one right after a write succeeded
 
 
-def test_the_supervisor_restarts_only_once_its_unposted_lines_are_posted(
+def test_the_supervisor_restarts_with_its_unposted_lines_kept_in_its_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     script = tmp_path / "omnigent_agent.py"
@@ -10968,20 +10974,24 @@ def test_the_supervisor_restarts_only_once_its_unposted_lines_are_posted(
     report = aged(tmp_path / "a.md", 10)
     registry.write_text(f"a={report}\n")
     og = Fleet(a=[told("brief", 60)])
-    og.refuse = 4  # the notify session refuses the posts of the first polls
-    inbox_at_exec: list[list[tuple[str, str]]] = []
+    og.refuse = 40  # the notify session refuses every post: a line stays unposted (#4263)
+    execs: list[str] = []
 
     def execv(path: str, argv: list[str]) -> None:
-        inbox_at_exec.append(list(og.inbox))
+        execs.append(path)
         raise Stop
 
     monkeypatch.setattr(omnigent_agent.os, "execv", execv)
     bump = lambda poll: os.utime(script, ns=(10**18, 10**18)) if poll == 1 else None
     supervised(og, registry, monkeypatch, 10, bump, notify="cos", script=script)
-    assert og.refuse == 0
-    assert inbox_at_exec == [[("cos", f"Supervisor: a t-a: report written: {report}")]]
-    waits = f"{script} changed; the restart waits for its lines to post"
-    assert capsys.readouterr().err.count(waits) == 1  # once, while the posts were refused
+    assert execs == [sys.executable]  # a line that cannot be posted never holds up new code
+    saved = json.loads(registry.with_suffix(".state.json").read_text())["outboxes"][
+        str(registry.absolute())
+    ]
+    assert [row[0] for row in saved] == [
+        f"a t-a: report written: {report}"
+    ]  # it waits in the state
+    assert "lines to post" not in capsys.readouterr().err
 
 
 def test_a_restart_waiting_on_an_event_to_settle_says_so_once(

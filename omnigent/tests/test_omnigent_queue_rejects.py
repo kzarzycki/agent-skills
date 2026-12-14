@@ -90,6 +90,7 @@ class GitHub:
         self.down = ""
         self.pulls_down = False
         self.pull: dict[int, dict] = {}  # a PR's own read, by number
+        self.states: dict[int, str] = {}  # a PR's state (default open), by number
         self.log_limit = 0  # the next log reads refused for the rate limit
         monkeypatch.setattr(omnigent_agent, "gh", self.gh)
 
@@ -110,6 +111,10 @@ class GitHub:
         if own := re.fullmatch(r"repos/o/r/issues/(\d+)/comments\?.*", path):
             rows = self.pr_comments.get(int(own[1]), [])
             out = json.dumps(rows if "page=1" in path else [])
+        elif row := re.fullmatch(
+            r"repos/o/r/issues/(\d+)", path
+        ):  # the issue row: whether the PR is open (#4263)
+            out = json.dumps({"number": int(row[1]), "state": self.states.get(int(row[1]), "open")})
         elif (one := re.fullmatch(r"repos/o/r/pulls/(\d+)", path)) and int(one[1]) in self.pull:
             out = json.dumps(self.pull[int(one[1])])
         elif path.startswith("repos/o/r/pulls?"):
