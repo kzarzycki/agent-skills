@@ -1364,3 +1364,20 @@ def test_a_switch_before_the_push_moves_the_head_it_sends(merged, forge, switch)
         assert (
             code == 2 and ("#7 is held" if guard == "hold" else "push_merge_guard: refused") in err
         ), (guard, err)
+
+
+@pytest.mark.slow  # spawns git and the guard
+@pytest.mark.parametrize(
+    ("destination", "online", "refused"),
+    [("HEAD:HEAD", True, True), ("HEAD:refs/for/main", False, False)],
+    ids=["unnameable", "review-ref"],
+)
+def test_a_chained_merge_is_judged_by_what_its_destination_is(
+    fresh, forge, destination, online, refused
+):
+    """After a merge of the base in the same command, a destination it can't name stays guarded whatever the forge
+    says of the branches, and a review ref (no branch) is never looked up, the forge offline."""
+    forge.set(pulls=[])
+    command = f"git merge --no-edit main && git push origin {destination}"
+    code, err = claude(command, fresh, dict(forge.env) if online else {})
+    assert (code == 2) is refused, err
