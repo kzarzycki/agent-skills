@@ -459,7 +459,7 @@ first, before it starts the run, so a wait that follows it never reads the previ
 changes the exit code. The `gate` commit status stays on the PR head: `wait-for --until gate` reads it and the PR
 page shows it, and no event reader replaces it yet. `land` publishes none on main, since it runs no gate.
 Every pass this clone holds, run or reused, is published one way from every session, host or cloud: pushed to origin
-as the ref `refs/loop/gate/<tree>-<command's key>` (the branch `loop-gate/<tree>-<key>` where origin refuses a ref outside `refs/heads/`, as a cloud session's proxy does: the `loop-refs.yml` workflow moves it and deletes the branch; every reader reads the ref first, then the branch), on a
+as the ref `refs/loop/gate/<tree>-<command's key>` (the branch `loop-gate/<tree>-<key>` where origin refuses a ref outside `refs/heads/`, as a cloud session's proxy does: the shipped `loop-refs.yml` workflow moves it and deletes the branch while preserving independent-rerun branches, and `check setup` warns when a repo lacks it; every reader reads the ref first, then the branch), on a
 commit holding the tree, the commit the pass ran on as its parent, and as its message the line `Tree <tree> on
 <commit's first 12>: <command>` (the command's digest, `sha256 <key>`, when it doesn't fit GitHub's 140 characters)
 and an `Env:` line, then `Seconds: <n>` and `Slot wait seconds: <n>` (a record pushed before them still counts); `local-ci` says which branch. origin refusing the push (a commit not pushed yet) or unreachable is

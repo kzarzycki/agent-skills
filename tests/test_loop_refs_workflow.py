@@ -14,10 +14,19 @@ import pytest
 import yaml
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "loop-refs.yml"
+PACK_WORKFLOW = (
+    Path(__file__).resolve().parents[1] / "gatekeeper" / "skills" / "gatekeeper" / "loop-refs.yml"
+)
 
 
 def workflow() -> dict[str, Any]:
     return yaml.safe_load(WORKFLOW.read_text())
+
+
+def test_the_pack_ships_the_same_loop_refs_workflow() -> None:
+    """#4152: gatekeeper ships loop-refs.yml identical to the repo's own workflow."""
+    assert PACK_WORKFLOW.is_file()
+    assert WORKFLOW.read_text() == PACK_WORKFLOW.read_text()
 
 
 def test_it_runs_on_the_three_branch_families_alone_with_the_write_token() -> None:
@@ -141,3 +150,29 @@ def test_a_late_run_for_an_older_commit_changes_nothing_and_a_run_for_a_gone_bra
     assert git(origin, "for-each-ref", "--format=%(refname)", "refs/heads/") == ""
     run(newer)  # the same run again, the branch gone: no error
     assert git(origin, "rev-parse", "refs/loop/lead/feat/x").strip() == newer
+
+
+def test_rerun_record_branch_is_preserved(tmp_path: Path) -> None:
+    """#4152: a loop-gate/ branch whose commit carries Env with LOOP_RERUN stays a branch so rerun_gap can inspect its pusher."""
+    origin, clone = tmp_path / "origin.git", tmp_path / "clone"
+    git(tmp_path, "init", "-q", "--bare", str(origin))
+    git(tmp_path, "init", "-q", str(clone))
+    git(clone, "remote", "add", "origin", str(origin))
+    ident = ["-c", "user.name=loop", "-c", "user.email=loop@invalid"]
+    msg = 'Tree abc on 1234567890ab: check\n\nEnv: {"LOOP_RERUN": "1"}\n'
+    git(clone, *ident, "commit", "-q", "--allow-empty", "-m", msg)
+    sha = git(clone, "rev-parse", "HEAD").strip()
+    branch = "loop-gate/abc-rerun1234567"
+    git(clone, "push", "-q", "origin", f"{sha}:refs/heads/{branch}")
+    script = next(s for s in workflow()["jobs"]["move"]["steps"] if "run" in s)["run"]
+    done = subprocess.run(
+        ["bash", "-c", script],
+        cwd=clone,
+        check=True,
+        capture_output=True,
+        text=True,
+        env=os.environ | {"BRANCH": branch, "SHA": sha},
+    )
+    assert "rerun record" in done.stdout
+    assert git(origin, "rev-parse", f"refs/heads/{branch}").strip() == sha
+    assert git(origin, "for-each-ref", "--format=%(refname)", "refs/loop/") == ""
