@@ -341,14 +341,20 @@ def emit(
     run(cwd, "update-ref", ref, commit)
     # the ref first; a cloud session's proxy refuses it but takes a branch, which the record workflow moves to the
     # ref and deletes (#2821), so a refused push falls back to the branch
+    fallbacks = branch_refs(kind, branch)
     first: Exception | None = None
-    for target in [ref, *branch_refs(kind, branch)[:1]]:
+    for target in [ref, *fallbacks[:1]]:
         try:
             # the lease is the sha origin holds now: this writer rewrites its own ref, and only a push that races
             # another writer between the two calls is refused
             # ponytail: one ls-remote per beat, not a lease on a remembered sha, so a producer restarted on another
             # host takes the ref over instead of failing for good
-            held = remote_refs(cwd, target).get(target, "")
+            if target == ref:
+                seen = remote_refs(cwd, ref, *fallbacks)
+                held = seen.get(ref, "")
+            else:
+                seen = {}
+                held = remote_refs(cwd, target).get(target, "")
             push(cwd, f"{commit}:{target}", lease=f"{target}:{held}")
         except UNREACHABLE as exc:
             text = str(getattr(exc, "stderr", ""))
@@ -359,6 +365,12 @@ def emit(
                 break
             first = first or exc
             continue
+        if target == ref:
+            # best-effort cleanup of any leftover fallback branch from an earlier failed ref push (#3712)
+            for leftover in fallbacks:
+                if old_sha := seen.get(leftover):
+                    with contextlib.suppress(UNREACHABLE):
+                        push(cwd, f":{leftover}", lease=f"{leftover}:{old_sha}")
         break
     else:
         warn(f"{ref} written here, not pushed", first or RuntimeError("no push made"))
