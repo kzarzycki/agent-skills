@@ -45,12 +45,23 @@ class IssueGitHub(GitHub):
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         super().__init__(monkeypatch)
         self.states: dict[int, str] = {}
+        self.unreadable: dict[
+            int, str
+        ] = {}  # "missing": no state in the row; "down": the read fails
 
     def gh(self, *args: str, timeout: float = 0) -> str:
         path = next((a for a in args if a.startswith("repos/")), "")
         if one := re.fullmatch(r"repos/o/r/issues/(\d+)", path):
             self.calls.append(args)
-            out = json.dumps({"number": int(one[1]), "state": self.states.get(int(one[1]), "open")})
+            n = int(one[1])
+            if self.unreadable.get(n) == "down":
+                raise omnigent_agent.Fail("gh api: timed out")
+            row = (
+                {"number": n}
+                if self.unreadable.get(n) == "missing"
+                else {"number": n, "state": self.states.get(n, "open")}
+            )
+            out = json.dumps(row)
             return f'HTTP/2.0 200 OK\nEtag: "{hash(out)}"\n\n{out}'
         return super().gh(*args, timeout=timeout)
 
@@ -90,16 +101,61 @@ def test_bootstrap_reads_only_the_candidate_prs_once(
     assert not relays(og, 12) and not relays(og, 13)
 
 
-def test_bootstrap_a_failed_open_read_tells_as_before(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("unreadable", ["missing", "down"])
+def test_bootstrap_an_unread_open_state_defers_the_dequeue_until_it_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unreadable: str
 ) -> None:
-    """The open state unread (the plain GitHub fake serves no issue row): the dequeue is told, as before the check."""
+    """The state is unknown (no state in the row, a failed read): the dequeue is neither told nor marked
+    told, and the next sweep that reads it open tells it; one that reads it closed drops it."""
     registry, og = fleet(tmp_path)
     labelled(og, 12)
-    gh = GitHub(monkeypatch)
+    gh = IssueGitHub(monkeypatch)
+    gh.unreadable[12] = unreadable
     gh.comments.append(comment(100, 12, ago=60))
-    run(og, registry, monkeypatch, 3)
+    monkeypatch.setattr(omnigent_agent, "PR_POLL_SECONDS", 0.0)
+
+    def mend(poll: int) -> None:
+        if poll == 2:
+            assert not relays(og, 12)
+            assert not any(
+                e.get("told") for e in state_of(registry)["queue"]["o/r"]["entries"].values()
+            )
+            gh.unreadable.clear()
+
+    run(og, registry, monkeypatch, 5, between=mend)
     assert relays(og, 12)
+
+
+def test_bootstrap_a_reopened_pr_is_told_its_next_dequeue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Closed: its old dequeue is skipped. Reopened and dequeued again: the closed answer has expired, so it is told."""
+    registry, og = fleet(tmp_path)
+    labelled(og, 12)
+    gh = IssueGitHub(monkeypatch)
+    gh.states[12] = "closed"
+    gh.comments.append(comment(100, 12, ago=60))
+    monkeypatch.setattr(omnigent_agent, "PR_POLL_SECONDS", 0.0)
+
+    def reopen(poll: int) -> None:
+        if poll == 2:
+            assert not relays(og, 12)
+            gh.states[12] = "open"
+            gh.comments.append(comment(101, 12, ago=1))
+
+    run(og, registry, monkeypatch, 5, between=reopen)
+    assert relays(og, 12)
+
+
+def test_bootstrap_one_sweep_shares_one_read_of_a_pr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry, og = fleet(tmp_path)
+    gh = IssueGitHub(monkeypatch)
+    gh.states[12] = "closed"
+    gh.comments += [comment(100, 12, ago=60), comment(101, 12, ago=50)]
+    run(og, registry, monkeypatch, 3)
+    assert gh.issue_reads() == ["repos/o/r/issues/12"]
 
 
 @pytest.mark.parametrize("cached_ago", [7 * 86400.0, 0.0])
@@ -125,13 +181,18 @@ def test_bootstrap_reseeds_progress_from_the_live_history_not_the_stale_state(
     assert not [p for p in fyis(og) if "no progress" in p]
 
 
+@pytest.mark.parametrize("trailing", [False, True])
 def test_bootstrap_seeds_a_followed_leads_idle_clock_from_its_last_message(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trailing: bool
 ) -> None:
     """The idle clock of a lead that went idle an hour ago starts an hour back, not at the restart."""
     registry = tmp_path / "registry"
     registry.write_text(f"a={tmp_path / 'a.md'}\t{tmp_path / 'a.md.brief'}\tfollow\n")
     og = Lead(told("brief", 7200), ending("STILL WORKING: waiting", 3600))
+    if trailing:  # a server event after the turn is no turn
+        og.histories["a"].append(
+            {"id": "ev", "type": "resource_event", "created_at": time.time() - 5}
+        )
     og.snap = {"status": "idle"}
     seen: dict = {}
     real = omnigent_agent.follow
@@ -164,8 +225,32 @@ def test_bootstrap_tells_nothing_of_a_worker_that_ended_days_before_the_restart(
     assert news["old"] == [] and news["new"]
 
 
+@pytest.mark.parametrize("kind", ["done", "archived", "failed"])
+def test_bootstrap_an_old_named_session_is_neither_quiet_nor_news(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """A three-day-old DONE, archived or failed session (the last two with no assistant turn) the lead's wait names
+    is dropped from the deadline's quiet list and wakes nobody."""
+    old = time.time() - 3 * 86400
+    wait = f"STILL WORKING: waiting on {OTHER}. Report: m.md"
+    snap = {"status": "idle", "updated_at": old}
+    if kind == "archived":
+        snap = {"status": "idle", "archived": True, "updated_at": old}
+    elif kind == "failed":
+        snap = {"status": "failed", "updated_at": old, "last_task_error": {"message": "boom"}}
+    registry, og = manager(tmp_path, wait, m={"status": "idle"}, **{OTHER: snap})
+    og.histories[OTHER] = (
+        [ending("DONE: all merged. Report: o.md", 3 * 86400)] if kind == "done" else []
+    )
+    supervised(og, registry, monkeypatch, 2, notify=COS, console=True, fyi="post")
+    posts = [t for s, t in og.inbox if s in ("m", COS)]
+    assert not [
+        t for t in posts if OTHER in t and ("ended" in t or "your wait" in t or "quiet" in t)
+    ], posts
+
+
 def beat(registry: Path, **fields: object) -> Path:
-    path = registry.with_suffix(".heartbeat")
+    path = omnigent_agent.heartbeat_path(registry)
     path.write_text(
         json.dumps(
             {
@@ -188,7 +273,7 @@ def test_heartbeat_is_written_atomically_each_poll(
     registry.write_text(f"a={tmp_path / 'a.md'}\n")
     og = Fleet(a=[told("brief", 60)])
     real, renames, stamps = os.replace, [], []
-    path = registry.with_suffix(".heartbeat")
+    path = omnigent_agent.heartbeat_path(registry)
 
     def replace(src: Path, dst: Path) -> None:
         assert (
@@ -236,7 +321,7 @@ def test_heartbeat_start_top_level_lead_fails_closed(
     problem: str,
 ) -> None:
     registry = tmp_path / "leads.registry"
-    path = registry.with_suffix(".heartbeat")
+    path = omnigent_agent.heartbeat_path(registry)
     if problem == "stale":
         beat(registry, written_at=time.time() - 181)
     elif problem == "dead":
@@ -268,6 +353,18 @@ def test_heartbeat_a_beat_from_another_host_stands_on_its_age_alone(tmp_path: Pa
     # a slow poll interval widens the limit: 3 polls of 120 s
     beat(registry, host="elsewhere", written_at=time.time() - 300, poll_seconds=120.0)
     assert omnigent_agent.heartbeat_problem(registry) is None
+
+
+def test_heartbeat_registries_with_one_stem_keep_their_own_beat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``leads.test`` polled says nothing of ``leads.prod``."""
+    test, prod = tmp_path / "leads.test", tmp_path / "leads.prod"
+    assert omnigent_agent.heartbeat_path(test) != omnigent_agent.heartbeat_path(prod)
+    beat(test)
+    assert started(tmp_path, monkeypatch, prod) == 2
+    assert "leads.prod.heartbeat" in capsys.readouterr().err
+    assert started(tmp_path, monkeypatch, test) == 0
 
 
 def test_heartbeat_the_escape_flag_starts_anyway(
@@ -352,3 +449,25 @@ def test_reload_outbox_rows_round_trip() -> None:
     ]
     assert omnigent_agent.outbox_restored(omnigent_agent.outbox_rows(outbox)) == outbox
     assert omnigent_agent.outbox_restored([["bad"], 3]) == []
+
+
+def test_reload_outbox_a_delivered_row_is_not_replayed_by_a_second_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without --console: a row restored by one restart and delivered is removed from the state file (other keys kept),
+    so the next restart posts nothing."""
+    registry = tmp_path / "registry"
+    registry.write_text(f"a={aged(tmp_path / 'a.md', 10)}\n")
+    state = registry.with_suffix(".state.json")
+    row = ["Supervisor line", None, "e1", "a", "news"]
+    state.write_text(
+        json.dumps({**omnigent_agent.fresh_state(), "heads": {"o/r": "abc"}, "outbox": [row]})
+    )
+    og = Fleet(a=[told("brief", 60)])
+    supervised(og, registry, monkeypatch, 2, notify="cos")  # restored, delivered
+    assert [t for s, t in og.inbox if "Supervisor line" in t] == ["Supervisor: Supervisor line"]
+    saved = json.loads(state.read_text())
+    assert saved["outbox"] == [] and saved["heads"] == {"o/r": "abc"}
+    og.inbox.clear()
+    supervised(og, registry, monkeypatch, 2, notify="cos")  # the second restart
+    assert not [t for s, t in og.inbox if "Supervisor line" in t]

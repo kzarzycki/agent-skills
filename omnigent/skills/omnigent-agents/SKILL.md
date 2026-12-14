@@ -576,7 +576,7 @@ question for `run` to return: follow it with `watch <session>`, and once its rep
 archive it with `reap <session>`. `start --top-level --role lead` with neither `--registry` nor
 `$OMNIGENT_SUPERVISE_REGISTRY` exits 2 before any session exists, since no supervisor would follow it
 and a stalled turn would go unseen. Nor does it start while no supervisor polls that registry: each poll of
-`supervise --registry` rewrites `<registry>.heartbeat` (written beside the state file through a temp file and
+`supervise --registry` rewrites `<registry>.heartbeat` (the full registry file name plus `.heartbeat`, so `leads.test` and `leads.prod` keep their own; written beside it through a temp file and
 `os.replace`: JSON `pid`, `written_at`, `script_sha256`, `poll_seconds`, `host`), and a lead start finds it missing,
 unreadable, older than `max(3 * poll_seconds, 180 s)`, or naming a dead pid on this host and exits 2 with the
 `supervise --registry <registry> --console` line to run. `--no-heartbeat-check` starts anyway, for tests and
@@ -808,7 +808,7 @@ again. A line still waiting when the supervisor re-executes itself is kept in `<
 by the restarted run, so a stuck post never holds up new code: the restart follows a change of the script's content
 hash as well as its mtime. A restart that is not a re-execution (a crash) finds a terminal event again, since its
 registry line is still there. A restart replays no history: a `dequeued` comment of a PR that is no longer open is
-not told (one issue read per candidate PR, kept), a followed lead's progress and idle clocks start from its live
+not told (one issue read per candidate PR per `PR_POLL_SECONDS`; a read that fails or gives no state defers the dequeue to the next sweep), a followed lead's progress and idle clocks start from its live
 history, not from the state a stale run wrote, and a worker that ended over a day before the run began is no news. An error reading the registry or a session, or
 posting, goes to stderr once until it clears, and a `--timeout` window with no event logs
 `no event in <n>s: <sessions>`; neither stops it, and one session's error skips no other.

@@ -13148,8 +13148,16 @@ HEARTBEAT_MIN_SECONDS = 180.0  # a heartbeat older than max(3 polls, this) is st
 
 
 def heartbeat_path(registry: Path) -> Path:
-    """The file the supervisor of ``registry`` rewrites each poll, beside its state file."""
-    return registry.with_suffix(".heartbeat")
+    """The file the supervisor of ``registry`` rewrites each poll, beside it: the full file name plus ``.heartbeat``, so
+    ``leads.test`` and ``leads.prod`` never share one."""
+    return registry.with_name(registry.name + ".heartbeat")
+
+
+def stale_end(info: dict, over: dict, cutoff: float) -> bool:
+    """Whether a session ended before ``cutoff``: its last turn, else (no assistant turn: an archived or failed
+    session) the time of its record, is dated and older. A restart tells nothing of one (#4263)."""
+    at = max(float(over["turn_at"] or 0), float(info.get("updated_at") or 0))
+    return 0 < at < cutoff
 
 
 def write_heartbeat(
@@ -13334,10 +13342,11 @@ def supervise_registry(
     """Run until stopped, checking each session ``registry`` lists as ``supervise`` does, re-read
     each poll. When ``script``, this file, is replaced on disk (``reloadable``: a skills sync
     installed a new one), or the values file changes (``values_path``, so a setting takes effect, #3844), or a loop config setup file
-    changes (``loop_config.watched_files``), it re-executes itself in place with the same arguments at the top of a poll with nothing waiting to be posted and
+    changes (``loop_config.watched_files``), it re-executes itself in place with the same arguments at the top of a poll with no event waiting to settle and
     every watched file loading as the new process would read it (``settings``: the start-time settings, with the
     flags it was started with), so one ready file never restarts it into a refused or half-written other, its state written first, so nobody restarts it; while
-    something waits, it logs once that the restart waits and for what. Every line goes to stdout with the local time and, with ``notify``, into that
+    an event waits to settle, it logs once that the restart waits. Lines still waiting to be posted do not hold it up: they are written
+    into the state (``outbox``) and posted by the restarted run, and a script replaced with the same mtime is taken by its content hash. Every line goes to stdout with the local time and, with ``notify``, into that
     session as ``Supervisor: <line>``. A line marked ``follow`` is a lead followed, not owed a
     report: ``follow`` says when it is news, and only ``archived`` drops its line. Lines wait in order until posted, and each poll posts them
     first, stopping at the first failure. A terminal event drops the session's line once its own
@@ -13414,8 +13423,9 @@ def supervise_registry(
     logged: dict[object, str] = {}  # the error last logged per session (or registry, post, drop)
     # Each line not yet posted (None once it is), with what a terminal line drops (its session,
     # report and the instruction its check measured from), its event id, session and kind.
-    # ponytail: in memory, so a restart loses the revive and resume lines waiting in it; a terminal
-    # event keeps its registry line until posted, and the restarted supervisor finds it again.
+    # A re-execution keeps these in ``state.json`` (``outbox``) and the restarted run posts them (#4263); a crash
+    # loses the revive and resume lines waiting in it, while a terminal event keeps its registry line until posted,
+    # and the restarted supervisor finds it again.
     outbox: list[tuple[str | None, tuple[str, Path, float] | None, str, str, str]] = []
     if restored := outbox_restored(
         state.get("outbox") if console else load_state(state_path).get("outbox")
@@ -13426,11 +13436,14 @@ def supervise_registry(
             flush=True,
         )
     state["outbox"] = []
+    # without --console the state file holds only the outbox: the rows it held at the last write, so a drained queue
+    # is written back (an empty one too) and a second restart posts nothing twice (#4263)
+    kept_rows: list[list] = [outbox_rows(restored)] if restored and not console else []
     taken: set[str] = set()  # children whose report or failure is relayed: archived once told
     repos: dict[str, str] = {}  # each followed lead's repo, empty for none; read once
     headed: dict[str, float] = {}  # when each repo's default-branch head was last read
     limited = [0.0]  # monotonic time before which GitHub's rate limit refuses us
-    # a candidate dequeue's PR: (open, read at), one ETag-guarded read each (#4263). A closed one stays closed here.
+    # a candidate dequeue's PR: (open, read at), one ETag-guarded read each per ``PR_POLL_SECONDS`` (#4263).
     pr_open_seen: dict[tuple[str, int], tuple[bool, float]] = {}
     booted: set[str] = (
         set()
@@ -13508,6 +13521,19 @@ def supervise_registry(
         resumed.pop(sid, None)
         unsent.discard(sid)
         return True
+
+    def keep_outbox() -> None:
+        """Without ``--console``, write the outbox back to the state file when a restored row left it, every other key
+        of the file kept."""
+        if console or not kept_rows or (rows := outbox_rows(outbox)) == kept_rows[0]:
+            return
+        try:
+            write_state(state_path, {**load_state(state_path), "outbox": rows})
+        except OSError as e:
+            log("outbox", f"{state_path}: {reason(e)}")
+        else:
+            kept_rows[0] = rows
+            log("outbox", None)
 
     def save(strict: bool = True) -> None:
         """Write the state now: at the end of a poll, and before a small-model call, an action or
@@ -14307,10 +14333,13 @@ def supervise_registry(
             # the first sight in this run: the timestamps come from the live history, not from the state a stale
             # run wrote, so a restart never reports days-old quiet for a session that has since worked (#4263)
             booted.add(sid)
-            dated = [float(i.get("created_at") or 0) for i in items]
             lead["progress_at"] = max(own, default=0.0) or lead.get("progress_at") or time.time()
-            if (idle := idle_since.get(sid)) is not None and dated and dated[-1] > 0:
-                idle_since[sid] = (idle[0], time.monotonic() - max(0.0, time.time() - dated[-1]))
+            turn = last_message(
+                items
+            )  # the message ``observe`` keys on, not a trailing server item
+            turn_at = float(turn.get("created_at") or 0) if turn else 0.0
+            if (idle := idle_since.get(sid)) is not None and turn_at > 0:
+                idle_since[sid] = (idle[0], time.monotonic() - max(0.0, time.time() - turn_at))
         else:
             lead["progress_at"] = max([lead.get("progress_at") or 0.0, *own]) or time.time()
         return lead
@@ -14866,25 +14895,28 @@ def supervise_registry(
                 found |= issue_refs(text, repo, allow_bare=allow_bare)
         return found
 
-    def pr_is_open(repo: str, number: int) -> bool:
+    def pr_is_open(repo: str, number: int) -> bool | None:
         """Whether PR ``number`` of ``repo`` is open, for a dequeue about to be told (#4263): a merged or closed PR's
         dequeue, replayed from the comment history of a restart, is no news. Read only for the candidates, once each
-        (an open answer is kept ``PR_POLL_SECONDS``); a read that fails other than by the rate limit says open, as
-        before this check. ``RateLimited`` raises."""
+        (an answer, open or not, is kept ``PR_POLL_SECONDS``, so a reopened PR is read again); a read that fails or answers
+        no state is None, unknown: the dequeue waits for the next sweep. ``RateLimited`` raises."""
         key = (repo, number)
         seen = pr_open_seen.get(key)
-        if seen and (not seen[0] or time.monotonic() - seen[1] < PR_POLL_SECONDS):
+        if seen and time.monotonic() - seen[1] < PR_POLL_SECONDS:
             return seen[0]
         try:
             # the issues endpoint, not the pull's: the PR-stall sweep and ``pr_clean`` read that one, and this read
             # answers open or closed (a merged PR is closed) from the ETag-guarded issue row alone
             issue = rest_if_changed(f"repos/{repo}/issues/{number}")[1]
-            opened = not isinstance(issue, dict) or issue.get("state", "open") == "open"
+            state_now = issue.get("state") if isinstance(issue, dict) else None
+            if state_now not in ("open", "closed"):
+                raise Fail(f"no open or closed state in the answer ({state_now!r})")
+            opened = state_now == "open"
         except RateLimited:
             raise
-        except Exception as e:  # noqa: BLE001 - unread: told as before
+        except Exception as e:  # noqa: BLE001 - unread: unknown, tried again at the next sweep
             log(("queue-open", repo), f"{repo}#{number}: open state not read: {reason(e)}")
-            return True
+            return None
         log(("queue-open", repo), None)
         pr_open_seen[key] = (opened, time.monotonic())
         return opened
@@ -14929,6 +14961,8 @@ def supervise_registry(
                 limited[0] = time.monotonic() + e.jittered()
                 log(("queue", repo), f"GitHub rate limit: {repo}#{entry['pr']}'s state not read")
                 return
+            if still_open is None:
+                continue  # unknown: neither told nor dropped; read again at the next sweep
             if not still_open:
                 entry["told"] = (
                     True  # merged or closed since: its dequeue is history, not news (#4263)
@@ -15714,16 +15748,22 @@ def supervise_registry(
                 continue
             if alive(other, info):
                 return
-            quiet_named.append(other)
-            if not info.get("runner_online", True):
-                last = max(float(info.get("updated_at") or 0), og.active(other))
-                no_runner[other] = datetime.fromtimestamp(last, timezone.utc).strftime("%H:%MZ")
             try:
                 over = lead_status(info, og.items(other))
             except Exception as e:  # noqa: BLE001 - unread: quiet, as without it
                 log(("named", other), f"{other}: history not read: {reason(e)}")
+                quiet_named.append(other)
+                if not info.get("runner_online", True):
+                    last = max(float(info.get("updated_at") or 0), og.active(other))
+                    no_runner[other] = datetime.fromtimestamp(last, timezone.utc).strftime("%H:%MZ")
                 continue
             log(("named", other), None)
+            if stale_end(info, over, started - BOOT_STALE_SECONDS):
+                continue  # ended days before this run began: history a restart must not replay (#4263)
+            quiet_named.append(other)
+            if not info.get("runner_online", True):
+                last = max(float(info.get("updated_at") or 0), og.active(other))
+                no_runner[other] = datetime.fromtimestamp(last, timezone.utc).strftime("%H:%MZ")
             if over["ending"] == "PARKED" and over["state"] == "idle":
                 parked.append(other)
             if not mutual and not over["ending"] and over["wait"] != "unknown":
@@ -15733,12 +15773,6 @@ def supervise_registry(
                     theirs = not mine and owns(other, sid, og.info(sid))
                     who = sid if mine else other if theirs else f"{sid} and {other}"
                     mutual = f"mutual wait: {sid} ↔ {other}; {who} acts"
-            if (
-                over["ending"]
-                and over["state"] == "idle"
-                and 0 < over["turn_at"] < started - BOOT_STALE_SECONDS
-            ):
-                continue  # ended days before this run began: history a restart must not replay (#4263)
             if over["ending"] and over["state"] == "idle":  # news for its waiter, once per turn
                 at = datetime.fromtimestamp(over["turn_at"], timezone.utc).strftime("%H:%MZ")
                 head = f"{sid} {lead['title']}".rstrip()
@@ -15923,11 +15957,7 @@ def supervise_registry(
             else:
                 log(("kin", other), None)
             over = lead_status(info, other_items)
-            if (
-                over["turn_at"] > 0
-                and max(over["turn_at"], float(info.get("updated_at") or 0))
-                < started - BOOT_STALE_SECONDS
-            ):
+            if stale_end(info, over, started - BOOT_STALE_SECONDS):
                 return None  # ended days before this run began: history a restart must not replay (#4263)
             seen[other] = (info, over)
             unread_woke = lead.setdefault("unread_terminal_woke", {})
@@ -16770,6 +16800,7 @@ def supervise_registry(
     while True:
         overdue_offline.clear()
         flush()
+        keep_outbox()
         # a line still waiting to be posted is written into the state before the restart and restored by it (#4263), so
         # it never holds up new code; only an event whose settling failed does
         waits = [w for w, n in (("events to settle", retry),) if n]
