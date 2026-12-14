@@ -119,8 +119,7 @@ def test_parking_releases_the_early_claim_so_another_session_can_build(
 ) -> None:
     """`release` writes the `Released:` record, so another session's `check build` (held_claims) no longer refuses (#2591)."""
     server, mine, theirs = "https://example.test", "lead", "other"
-    monkeypatch.setenv("RUNNER_SERVER_URL", server)
-    monkeypatch.setenv("OMNIGENT_RUNNER_PRIMARY_SESSION_ID", mine)
+    monkeypatch.setenv("OMNIGENT_SESSION_LINK", f"{server}/c/{mine}")
     claim = note(gk.fold("Assigned: @ann", details=f"By: claim\nSession: {server}/c/{mine}"))
     posted: list[str] = []
     monkeypatch.setattr(gk, "comment", lambda _n, body: posted.append(body))
@@ -128,12 +127,12 @@ def test_parking_releases_the_early_claim_so_another_session_can_build(
     assert (
         gk.held_claims([issue(1, comments=(claim,))], None) == []
     )  # the holder itself is not refused
-    monkeypatch.setenv("OMNIGENT_RUNNER_PRIMARY_SESSION_ID", theirs)
+    monkeypatch.setenv("OMNIGENT_SESSION_LINK", f"{server}/c/{theirs}")
     assert len(gk.held_claims([issue(1, comments=(claim,))], None)) == 1  # before parking: refused
-    monkeypatch.setenv("OMNIGENT_RUNNER_PRIMARY_SESSION_ID", mine)
+    monkeypatch.setenv("OMNIGENT_SESSION_LINK", f"{server}/c/{mine}")
     assert loop.main(["release", "1"]) == 0
     assert [b.split("\n")[0] for b in posted] == ["Released: @loop"]
-    monkeypatch.setenv("OMNIGENT_RUNNER_PRIMARY_SESSION_ID", theirs)
+    monkeypatch.setenv("OMNIGENT_SESSION_LINK", f"{server}/c/{theirs}")
     after = issue(1, comments=(claim, note(posted[0])))
     assert gk.held_claims([after], None) == []  # after parking: passes
     assert "#1: released" in capsys.readouterr().out

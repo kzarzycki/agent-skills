@@ -17,9 +17,8 @@ LINK = f"{SERVER}/c/{LEAD}"
 
 @pytest.fixture
 def omnigent(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A lead's run under Omnigent: the server's URL and the lead's session id."""
-    monkeypatch.setenv("RUNNER_SERVER_URL", f"{SERVER}/")
-    monkeypatch.setenv("OMNIGENT_RUNNER_PRIMARY_SESSION_ID", LEAD)
+    """A lead's run under Omnigent: the session link it was given (the runner's primary session names no lead, #4287)."""
+    monkeypatch.setenv("OMNIGENT_SESSION_LINK", LINK)
 
 
 def free(number: int) -> dict[str, Any]:
@@ -389,3 +388,55 @@ def test_the_adapter_reads_the_field_s_database_id_over_graphql(
     )
     assert approvals.github.issue_field_database_id("Session") == 50381584
     assert approvals.github.issue_field_database_id("Owner") is None
+
+
+@pytest.mark.usefixtures("omnigent")
+def test_a_claim_on_an_issue_the_viewer_already_holds_records_and_sets_the_field(
+    assigned: list[tuple[Any, ...]], session_fields: list[tuple[Any, ...]]
+) -> None:
+    """The issue is assigned to the account running the loop, but no `Assigned:` record exists yet (#4287)."""
+    mine = held(approved(1), "loop", events=(labelled("ann"),))
+    assert approvals.claim(pull(), [mine]) == []
+    assert assigned[0] == (1, f"Assigned: @ann\nBy: loop\nPR: #7\nSession: {LINK}\n")
+    assert ("set", "ISSUE_1", "FIELD", LINK) in session_fields
+
+
+@pytest.mark.usefixtures("omnigent")
+def test_the_claim_verb_sets_the_field_and_fails_where_a_recorded_field_cannot_be_set(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    assigned: list[tuple[Any, ...]],
+    session_fields: list[tuple[Any, ...]],
+) -> None:
+    in_project(monkeypatch)
+    monkeypatch.setattr(approvals, "viewer", lambda: "owner")
+    monkeypatch.setattr(approvals, "issue_node", lambda _n: approved(1, "area:web", "kind:bug"))
+    assert approvals.main(["claim", "1"]) == 0
+    assert ("set", "ISSUE_1", "FIELD", LINK) in session_fields
+    assert "#1: claimed" in capsys.readouterr().out
+
+    def refuse(issue: str, field: str, text: str) -> None:
+        raise subprocess.CalledProcessError(1, "gh", stderr="FORBIDDEN")
+
+    monkeypatch.setattr(approvals, "set_issue_field", refuse)
+    monkeypatch.setattr(approvals, "recorded_session_field", lambda: 42)  # `loop.session_field_id`
+    assert approvals.main(["claim", "1"]) == 1
+    assert "FORBIDDEN" in capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("omnigent")
+def test_planning_verbs_never_write_the_session_field(
+    monkeypatch: pytest.MonkeyPatch,
+    session_fields: list[tuple[Any, ...]],
+    assigned: list[tuple[Any, ...]],
+) -> None:
+    """`approve spec` and `check build --issue` plan; only `claim` and `check build <pr>` set the field (#4287)."""
+    in_project(monkeypatch)
+    monkeypatch.setattr(approvals, "comment", lambda _n, _body: None)
+    monkeypatch.setattr(approvals, "label", lambda _n, _name, add: None)
+    monkeypatch.setattr(approvals, "issue_node", lambda _n: specced(1, "kind:bug", "needs-owner"))
+    assert approvals.main(["approve", "spec", "1"]) == 0
+    monkeypatch.setattr(approvals, "unopened", lambda: pull())
+    approvals.main(["check", "build", "--issue", "1"])
+    assert [call for call in session_fields if call[0] in ("set", "rest set")] == []
+    assert assigned == []

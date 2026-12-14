@@ -84,6 +84,7 @@ Planning > Issue fields > New field, name `Session`, type Text), and exits as it
 - [breakglass.md](breakglass.md): the owner's break-glass land of a head with a red required check, its proof and
   the owner-side bypass setup. Read it when a required check blocks a PR the owner wants landed anyway.
 - [queue-only-ci.yml](queue-only-ci.yml): the CI of mergify.yml's "Gate in the queue only" variant, a gate that runs only on the queue's draft PRs and an always-on `lint` job (changed files, no tests, no build) that stays a required check. Read it when setting up or auditing that variant (#2687).
+- [loop-session.yml](loop-session.yml): opt-in GitHub Actions workflow template that posts a `loop:session` Check Run from `approvals.py check session <pr> --json`, its `details_url` the lead's session link; read it to add the check to a project (needs `checks: write`).
 - [auto-land.yml](auto-land.yml): opt-in GitHub Actions workflow template for forge-side auto-land (`land.auto_land: true` in `.gatekeeper.yml`, off by default), running `gatekeeper.py auto-land <pr>` from the default branch to squash-merge verified `merge: gates` PRs pinned to their head SHA (#4200). Read it when enabling forge-side auto-land in a repo without a merge queue.
 - `scripts/approvals.py`: the gatekeeper's former name, kept for one release line. It runs
   `gatekeeper.py` with today's verbs (`approve`, `verdict`, `local-ci`), so a project's

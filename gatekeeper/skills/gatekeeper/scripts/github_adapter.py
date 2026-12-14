@@ -1424,6 +1424,19 @@ def rest_set_issue_field(number: int, field: int, text: str) -> None:
     )
 
 
+def rest_issue_field_value(number: int, name: str) -> str | None:
+    """The text value of issue `number`'s issue field `name`, read over REST (`issue_field_values` on the issue); None
+    when the issue holds no value for it."""
+    found = json.loads(
+        gh("api", "-X", "GET", "-H", FIELDS_VERSION, f"repos/{{owner}}/{{repo}}/issues/{number}")
+    )
+    for value in found.get("issue_field_values") or []:
+        if value.get("issue_field_name") == name:
+            text = value.get("value")
+            return str(text).strip() or None if text is not None else None
+    return None
+
+
 def minimize(comment_id: str) -> None:
     """Collapse a comment on GitHub as outdated; it stays readable, and the gate still reads it."""
     gh(

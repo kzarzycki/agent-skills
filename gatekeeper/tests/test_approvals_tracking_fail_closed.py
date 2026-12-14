@@ -1,0 +1,423 @@
+"""A loop PR is tracked fail-closed (#4287): `check session` and `check merge` refuse a body with no `Impl:` line, an
+issue with no active claim or assignee, a PR with no assignee; a repo that opted into sessions (`loop.session_required`
+or `loop.session_field_id`) also needs the session URL, the `Owner:` record and the issue `Session` field. `claim()`
+records on an issue already assigned and fails closed, `session_link()` never reads the runner's primary session, and
+the check verbs print one JSON document under `--json`, with the verb's exit code."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from typing import Any
+
+import pytest
+from approvals_harness import VERDICT, approvals, approved, held, labelled, note, pull
+from test_approvals import in_project
+
+TRACKING = True  # the harness's `untracked` stub leaves this module the real rules
+SERVER = "https://example.test"
+LEAD, OTHER = f"{SERVER}/c/{'1' * 32}", f"{SERVER}/c/{'2' * 32}"
+IMPL = "codex/gpt-5/high"  # not the verdict's family, so the verifier rule holds nothing
+SESSION_IMPL = f"Impl: {IMPL} · Session: {LEAD}"
+EVIDENCE = "## Evidence\n\nlog line\n"
+OPTED_IN = "loop:\n  session_required: true\n"
+
+
+def claimed(session: str = LEAD, record: str = "Assigned") -> str:
+    return approvals.fold(f"{record}: @ann", details=f"By: loop\nPR: #7\nSession: {session}")
+
+
+def issue(*, comments: tuple[str, ...] | None = None, assignee: bool = True) -> dict[str, Any]:
+    """Closing issue 1, its spec approved, assigned to ann and claimed by the lead unless a test says otherwise."""
+    found = approved(1, "area:web", "kind:bug")
+    notes = (claimed(),) if comments is None else comments
+    found["comments"]["nodes"] += [note(body) for body in notes]
+    return held(found, *(["ann"] if assignee else []), events=(labelled("ann"),))
+
+
+def free() -> dict[str, Any]:
+    """An approved, categorised issue no one holds and no claim names: what `check build` claims."""
+    return held(approved(1, "area:web", "kind:bug"), events=(labelled("ann"),))
+
+
+def tracked(
+    body: str = f"{EVIDENCE}\n{SESSION_IMPL}\n", assignee: bool = True, **fields: Any
+) -> dict[str, Any]:
+    pr = pull(reviews=(VERDICT,), body=body, **fields)
+    pr["assignees"] = {"nodes": [{"login": "ann"}] if assignee else []}
+    return pr
+
+
+def run(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    point: str,
+    pr: dict[str, Any],
+    *issues: dict[str, Any],
+    flags: tuple[str, ...] = (),
+) -> tuple[int, str]:
+    """`check <point> 7` over `pr` and its closing `issues`, in the fixture project."""
+    in_project(monkeypatch)
+    pr["closingIssuesReferences"]["nodes"] = list(issues)
+    monkeypatch.setattr(approvals, "pull_request", lambda _n: pr)
+    monkeypatch.setattr(approvals, "required_checks", lambda _base: {"check"})
+    code = approvals.main(["check", point, "7", *flags])
+    return code, capsys.readouterr().out
+
+
+@pytest.fixture
+def plain(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A repo with no session tracking: neither `session_required` nor `session_field_id`."""
+    monkeypatch.setattr(approvals, "session_opted_in", lambda _loop: False)
+
+
+@pytest.fixture
+def opted_in(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, str]]:
+    """A repo that asks for sessions; each issue's REST `Session` field is read from the returned list's mapping."""
+    monkeypatch.setattr(approvals, "session_opted_in", lambda _loop: True)
+    values: dict[int, str | None] = {1: LEAD}
+    monkeypatch.setattr(approvals, "rest_issue_field_value", lambda number, name: values[number])
+    return values  # type: ignore[return-value]
+
+
+def test_a_non_session_repo_passes_with_impl_a_claim_and_assignees(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], plain: None
+) -> None:
+    body = f"{EVIDENCE}\nImpl: {IMPL}\n"
+    claim = (
+        approvals.fold("Assigned: @ann", details="By: loop\nPR: #7"),
+    )  # a claim with no session
+    for point in ("session", "merge"):
+        code, out = run(monkeypatch, capsys, point, tracked(body), issue(comments=claim))
+        assert code == 0, out
+
+
+@pytest.mark.parametrize("point", ["session", "merge"])
+def test_a_loop_pr_with_no_impl_line_fails_closed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], plain: None, point: str
+) -> None:
+    code, out = run(monkeypatch, capsys, point, tracked(EVIDENCE), issue())
+    assert code == 1
+    assert "has no `Impl:` line" in out
+
+
+def test_an_outside_pr_keeps_exit_4_and_a_bot_pr_is_left_alone(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], plain: None
+) -> None:
+    monkeypatch.setattr(approvals, "outside", lambda _pull, _loop: "PR #7 is outside the loop")
+    for point in ("session", "merge"):
+        code, _ = run(monkeypatch, capsys, point, pull(body=EVIDENCE))
+        assert code == approvals.OUTSIDE
+
+
+def test_a_bot_pr_a_policy_exempts_is_left_alone(
+    monkeypatch: pytest.MonkeyPatch, plain: None
+) -> None:
+    monkeypatch.setattr(approvals, "exempt", lambda _pull, _loop: True)
+    assert approvals.tracking_gaps(pull(body=EVIDENCE), [], "loop") == []
+    monkeypatch.setattr(approvals, "exempt", lambda _pull, _loop: False)
+    assert (
+        approvals.tracking_gaps(pull(body="Reverts #5\n"), [], "loop") == []
+    )  # an exact revert too
+
+
+@pytest.mark.parametrize(
+    ("pr", "closing", "wanted"),
+    [
+        (tracked(assignee=False), issue(), "PR #7: has no assignee"),
+        (tracked(), issue(comments=()), "#1: has no active claim"),
+        (tracked(), issue(comments=(claimed(record="Released"),)), "#1: has no active claim"),
+        (tracked(), issue(assignee=False), "#1: has no assignee"),
+    ],
+)
+def test_a_missing_claim_or_assignee_fails_check_merge_and_check_session(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    plain: None,
+    pr: dict[str, Any],
+    closing: dict[str, Any],
+    wanted: str,
+) -> None:
+    for point in ("session", "merge"):
+        code, out = run(monkeypatch, capsys, point, dict(pr), closing)
+        assert code == 1 and wanted in out, out
+
+
+def test_a_handover_is_an_active_claim() -> None:
+    kept = issue(comments=(claimed(OTHER), claimed(LEAD, "Handover")))
+    assert approvals.claim_record(kept) == ("Handover: @ann", LEAD)
+    assert approvals.handover_session([kept]) == LEAD
+
+
+def test_with_sessions_required_check_merge_needs_session_owner_and_field(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    opted_in: dict[int, str | None],
+) -> None:
+    owned = (note(f"Owner: {LEAD}\n"),)
+    good = tracked(comments=owned)
+    assert run(monkeypatch, capsys, "merge", good, issue())[0] == 0
+    # `Impl:` with no `Session:` part
+    code, out = run(
+        monkeypatch,
+        capsys,
+        "merge",
+        tracked(f"{EVIDENCE}\nImpl: {IMPL}\n", comments=owned),
+        issue(),
+    )
+    assert code == 1 and "no session part" in out
+    # no `Owner:` record, then one naming another session
+    code, out = run(monkeypatch, capsys, "merge", tracked(), issue())
+    assert code == 1 and "has no `Owner:` record" in out
+    code, out = run(
+        monkeypatch, capsys, "merge", tracked(comments=(note(f"Owner: {OTHER}\n"),)), issue()
+    )
+    assert code == 1 and f"names {OTHER}" in out
+    # the newest `Handover:` session is an owner
+    handed = issue(comments=(claimed(), claimed(OTHER, "Handover")))
+    opted_in[1] = OTHER
+    code, out = run(
+        monkeypatch, capsys, "merge", tracked(comments=(note(f"Owner: {OTHER}\n"),)), handed
+    )
+    assert code == 0, out
+    # an empty or other `Session` field
+    for value, wanted in ((None, "field is empty"), (OTHER, f"holds {OTHER}")):
+        opted_in[1] = value
+        code, out = run(monkeypatch, capsys, "merge", tracked(comments=owned), issue())
+        assert code == 1 and wanted in out, out
+
+
+def test_the_policy_opts_in_by_session_required_or_a_field_id() -> None:
+    policy = approvals.Policy
+    assert approvals.session_opted_in(policy(OPTED_IN)) is True
+    assert approvals.session_opted_in(policy("loop:\n  session_field_id: 7\n")) is True
+    assert approvals.session_opted_in(policy("loop:\n  session_required: false\n")) is False
+    assert approvals.session_opted_in(policy("loop:\n  cap: 3\n")) is False
+    assert approvals.session_opted_in(None) is False
+
+
+# --- claim() ---
+
+
+@pytest.fixture
+def link(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LOOP_SESSION_URL", LEAD)
+
+
+@pytest.mark.usefixtures("link")
+def test_claim_records_and_sets_the_field_on_an_issue_already_assigned(
+    assigned: list[tuple[Any, ...]], session_fields: list[tuple[Any, ...]]
+) -> None:
+    mine = held(approved(1), "loop", events=(labelled("ann"),))
+    assert approvals.claim(pull(), [mine]) == []
+    assert assigned[0] == (1, f"Assigned: @ann\nBy: loop\nPR: #7\nSession: {LEAD}\n")
+    assert ("set", "ISSUE_1", "FIELD", LEAD) in session_fields
+    assert (7, "loop", True) in assigned  # the PR gets the issue's assignee
+
+
+@pytest.mark.usefixtures("link")
+def test_claim_writes_nothing_again_where_an_active_claim_exists(
+    assigned: list[tuple[Any, ...]],
+) -> None:
+    assert approvals.claim(pull(), [issue()]) == []
+    assert [call for call in assigned if len(call) == 2] == []
+
+
+@pytest.mark.usefixtures("link")
+@pytest.mark.parametrize("failing", ["comment", "assign", "field"])
+def test_claim_fails_closed_when_a_write_is_refused(
+    monkeypatch: pytest.MonkeyPatch, failing: str, session_fields: list[tuple[Any, ...]]
+) -> None:
+    refuse = subprocess.CalledProcessError(1, "gh", stderr="FORBIDDEN")
+
+    def boom(*_args: Any, **_kwargs: Any) -> None:
+        raise refuse
+
+    target = {"comment": "comment", "assign": "assign", "field": "set_issue_field"}[failing]
+    monkeypatch.setattr(approvals, target, boom)
+    monkeypatch.setattr(
+        approvals, "recorded_session_field", lambda: 42
+    )  # `loop.session_field_id` is set
+    lines = approvals.claim(pull(), [held(approved(1), events=(labelled("ann"),))])
+    assert lines and all(isinstance(line, approvals.Fatal) for line in lines)
+    assert "FORBIDDEN" in lines[0]
+
+
+@pytest.mark.usefixtures("link")
+def test_check_build_exits_1_when_the_claim_cannot_be_written(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def boom(*_args: Any, **_kwargs: Any) -> None:
+        raise subprocess.CalledProcessError(1, "gh", stderr="FORBIDDEN")
+
+    monkeypatch.setattr(approvals, "comment", boom)
+    monkeypatch.setattr(approvals, "owner_record", lambda _pull: [])
+    code, out = run(monkeypatch, capsys, "build", tracked(), free())
+    assert code == 1 and "could not record the claim" in out
+
+
+@pytest.mark.usefixtures("link")
+def test_a_session_required_build_with_no_session_link_exits_1(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    opted_in: dict[int, str | None],
+) -> None:
+    monkeypatch.delenv("LOOP_SESSION_URL")
+    code, out = run(monkeypatch, capsys, "build", tracked(), free())
+    assert code == 1 and "names no session" in out
+
+
+@pytest.mark.usefixtures("link")
+def test_planning_never_writes_the_session_field(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    assigned: list[tuple[Any, ...]],
+    session_fields: list[tuple[Any, ...]],
+) -> None:
+    in_project(monkeypatch)
+    monkeypatch.setattr(approvals, "issue_node", lambda _n: issue(comments=()))
+    monkeypatch.setattr(approvals, "unopened", lambda: pull())
+    approvals.main(["check", "build", "--issue", "1"])
+    assert [call for call in session_fields if call[0] in ("set", "rest set")] == []
+    assert [call for call in assigned if len(call) == 2] == []
+
+
+# --- session_link() ---
+
+
+def test_session_link_takes_loop_then_omnigent_url_then_the_legacy_link(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in ("LOOP_SESSION_URL", "OMNIGENT_SESSION_URL", "OMNIGENT_SESSION_LINK"):
+        monkeypatch.delenv(name, raising=False)
+    third, second, first = f"{SERVER}/c/legacy", f"{SERVER}/c/url", f"{SERVER}/c/loop"
+    monkeypatch.setenv("OMNIGENT_SESSION_LINK", third)
+    assert approvals.session_link() == third
+    monkeypatch.setenv("OMNIGENT_SESSION_URL", second + "/")
+    assert approvals.session_link() == second
+    monkeypatch.setenv("LOOP_SESSION_URL", first)
+    assert approvals.session_link() == first
+    monkeypatch.setenv("LOOP_SESSION_URL", "not a link")  # a malformed one is skipped
+    assert approvals.session_link() == second
+
+
+def test_session_link_never_falls_back_to_the_runners_primary_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in ("LOOP_SESSION_URL", "OMNIGENT_SESSION_URL", "OMNIGENT_SESSION_LINK"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("OMNIGENT_RUNNER_PRIMARY_SESSION_ID", "manager")
+    monkeypatch.setenv("RUNNER_SERVER_URL", SERVER)
+    assert approvals.session_link() is None
+
+
+# --- --json and the Check Run ---
+
+
+def one_document(out: str) -> dict[str, Any]:
+    assert len(out.strip().splitlines()) == 1, out  # a single document, no human lines beside it
+    found: dict[str, Any] = json.loads(out)
+    return found
+
+
+@pytest.mark.parametrize(
+    ("point", "pr", "closing", "code"),
+    [
+        ("session", tracked(), issue(), 0),
+        ("session", tracked(EVIDENCE), issue(), 1),
+        ("merge", tracked(), issue(), 0),
+        ("merge", tracked(EVIDENCE), issue(), 1),
+        ("build", tracked(), free(), 0),
+        (
+            "build",
+            tracked(),
+            held(approved(1, "area:web"), events=(labelled("ann"),)),
+            1,
+        ),  # no category label: refused
+    ],
+)
+def test_json_or_check_run_documents_carry_the_exit_code(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    plain: None,
+    point: str,
+    pr: dict[str, Any],
+    closing: dict[str, Any],
+    code: int,
+) -> None:
+    monkeypatch.setattr(approvals, "owner_record", lambda _pull: [])
+    got, out = run(monkeypatch, capsys, point, dict(pr), closing, flags=("--json",))
+    document = one_document(out)
+    assert got == code == document["exit"]
+    assert document["ok"] is (code == 0)
+    assert document["pr"] == 7
+
+
+def test_json_or_check_run_waiting_and_outside_keep_their_exit_codes(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], plain: None
+) -> None:
+    monkeypatch.setattr(approvals, "outside", lambda _pull, _loop: "PR #7 is outside the loop")
+    got, out = run(monkeypatch, capsys, "session", pull(body=EVIDENCE), flags=("--json",))
+    assert got == approvals.OUTSIDE and one_document(out)["state"] == "outside"
+    got, out = run(monkeypatch, capsys, "merge", pull(body=EVIDENCE), flags=("--json",))
+    assert got == approvals.OUTSIDE and one_document(out)["exit"] == approvals.OUTSIDE
+
+
+def test_json_or_check_run_session_document_has_the_issues_shape(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    opted_in: dict[int, str | None],
+) -> None:
+    pr = tracked(comments=(note(f"Owner: {LEAD}\n"),))
+    code, out = run(monkeypatch, capsys, "session", pr, issue(), flags=("--json",))
+    document = one_document(out)
+    assert code == 0
+    assert {
+        key: document[key]
+        for key in ("pr", "ok", "session_url", "impl", "owner_url", "claimed_issues", "missing")
+    } == {
+        "pr": 7,
+        "ok": True,
+        "session_url": LEAD,
+        "impl": SESSION_IMPL,
+        "owner_url": LEAD,
+        "claimed_issues": [1],
+        "missing": [],
+    }
+
+
+def test_json_or_check_run_payload_links_the_validated_session(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    opted_in: dict[int, str | None],
+) -> None:
+    owned = (note(f"Owner: {LEAD}\n"),)
+    _, out = run(
+        monkeypatch, capsys, "session", tracked(comments=owned), issue(), flags=("--json",)
+    )
+    check_run = one_document(out)["check_run"]
+    assert check_run["name"] == "loop:session"
+    assert check_run["conclusion"] == "success" and check_run["details_url"] == LEAD
+    assert check_run["head_sha"] == "a" * 40
+    summary = check_run["output"]["summary"]
+    assert f"Lead session: {LEAD}" in summary and "Claimed issues: #1" in summary
+    assert "Assignees: @ann" in summary and f"Impl: {SESSION_IMPL}" in summary
+    # a PR whose `Impl:` names no valid session gets no link, and fails
+    bad = tracked(f"{EVIDENCE}\nImpl: {IMPL} · Session: javascript:alert(1)\n", comments=owned)
+    _, out = run(monkeypatch, capsys, "session", bad, issue(), flags=("--json",))
+    check_run = one_document(out)["check_run"]
+    assert check_run["conclusion"] == "failure" and "details_url" not in check_run
+
+
+def test_json_or_check_run_workflow_posts_the_payload_with_checks_write() -> None:
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    template = root / "gatekeeper/skills/gatekeeper/loop-session.yml"
+    workflow = root / ".github/workflows/loop-session.yml"
+    assert workflow.read_text() == template.read_text()
+    text = template.read_text()
+    assert "checks: write" in text
+    assert "check session" in text and "--json" in text and ".check_run" in text
+    assert "repos/$REPO/check-runs" in text
+    assert "pull_request_target" in text and "default_branch" in text  # never a PR's own code

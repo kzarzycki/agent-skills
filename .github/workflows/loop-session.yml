@@ -1,0 +1,48 @@
+# Opt-in `loop:session` Check Run (#4287): shows the lead's session as a clickable link in a PR's Checks tab.
+# Copy to `.github/workflows/loop-session.yml`. It runs the default branch's copy of `approvals.py check session <pr> --json`
+# (never a PR's code: `pull_request_target`, the checkout pinned to the default branch) and posts its `check_run` body,
+# whose `details_url` is the validated session link and whose `conclusion` is `success` or `failure`. An outside PR
+# (`check session` exits 4) gets no run. The job needs `checks: write`.
+name: loop session
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, edited, ready_for_review, assigned]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+  checks: write
+
+concurrency:
+  group: loop-session-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  session:
+    if: github.event_name == 'pull_request_target' || github.event.issue.pull_request
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - name: Post the loop:session Check Run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number || github.event.issue.number }}
+        run: |
+          set -uo pipefail
+          # exit 1 (a gap) still prints the document; only an error before it leaves it empty
+          uv run gatekeeper/skills/gatekeeper/scripts/approvals.py check session "$PR" --json > "$RUNNER_TEMP/session.json" || true
+          if ! jq -e '.check_run' "$RUNNER_TEMP/session.json" > /dev/null; then
+            echo "no loop:session run for PR #$PR (outside the loop, or check session gave no document)"; exit 0
+          fi
+          jq -c '.check_run' "$RUNNER_TEMP/session.json" |
+            gh api -X POST "repos/$REPO/check-runs" --input - --jq .html_url
