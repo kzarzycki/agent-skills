@@ -1575,6 +1575,8 @@ def test_the_base_is_the_default_branch_of_the_remote_pushed_to(
     origin's main it would be no base merge at all."""
     bare = tmp_path / "upstream.git"
     shutil.copytree(bare_template, bare)
+    # origin is a fork whose URL nothing reaches
+    git(fresh, "remote", "set-url", "origin", "git@github.com:me/widgets.git")
     _github_upstream(fresh, bare)
     trunk = git(
         fresh,
