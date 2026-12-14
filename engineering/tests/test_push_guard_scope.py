@@ -971,3 +971,5 @@ def test_pre_commit_judges_the_prs_a_push_could_move(
     forge.set(pulls=prs(pushed.tip, other), labels={"7": ["loop:hold"]} if held else {})
     code, out, _remote = pushed(ids, *refspecs)
     assert (code != 0) is refused, out
+    if not held:  # an unlabelled PR costs no issue lookup: the PR list's labels already say it is not held
+        assert "/issues/" not in forge.asked()
