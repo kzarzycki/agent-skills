@@ -254,7 +254,7 @@ def test_emit_pushes_under_a_lease_so_a_racing_writer_wins(
     winner = events.emit("lead", "x", "ok", cwd=b)
     assert git(bare, "rev-parse", ref).strip() == winner
     # a's ls-remote answered before b pushed, so its lease names the sha origin no longer holds
-    monkeypatch.setattr(events, "remote_refs", lambda cwd, pattern: {ref: stale})
+    monkeypatch.setattr(events, "remote_refs", lambda cwd, *patterns: {ref: stale})
     capsys.readouterr()
     events.emit("lead", "x", "waiting", cwd=a)
     assert git(bare, "rev-parse", ref).strip() == winner
@@ -341,3 +341,20 @@ def test_the_cli_emits_reads_and_waits_between_clones(
     read = run(b, "read", "--json")
     assert read.returncode == 0 and json.loads(read.stdout)["question"] == "Go?\n"
     assert run(b, "wait", "lead", "b1", "--timeout", "2").returncode == 2
+
+
+def test_emit_deletes_leftover_fallback_branch_when_ref_push_succeeds(
+    clones: tuple[Path, Path, Path],
+) -> None:
+    """#3712: when an earlier beat fell back to `loop-event/...` and a later beat pushes to `refs/loop/...`
+    successfully, `emit()` best-effort deletes the leftover fallback branch."""
+    origin, a, _ = clones
+    fallback = events.branch_refs("lead", "b1")[0]
+    first = events.emit("lead", "b1", "working", url="https://example.test/1", cwd=a)
+    # simulate an earlier fallback branch left behind on origin
+    git(a, "push", "-q", "origin", f"{first}:{fallback}")
+    assert fallback in git(origin, "for-each-ref", "--format=%(refname)")
+
+    second = events.emit("lead", "b1", "done", url="https://example.test/1", cwd=a)
+    assert git(origin, "rev-parse", events.ref_of("lead", "b1")).strip() == second
+    assert fallback not in git(origin, "for-each-ref", "--format=%(refname)")
