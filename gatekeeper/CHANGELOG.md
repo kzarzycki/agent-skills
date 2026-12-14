@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.58 - 2026-12-14
+
+- Default `gatekeeper.py land <pr>...` to landing only the named PR(s) (equivalent to `--only`), keep `--only` backward-compatible, add `--all` for batch-landing with named PRs, and document `merge: gates` as standing repo policy authorization (#4199).
+
 ## 0.37.57 - 2026-12-14
 
 - gatekeeper: export `GATE_JOBS` (`max(1, cores // gate_slots())`) in `run_heavy()` whenever a heavy slot is held (`affected-tests`, `local-ci`, `heavy`, `shards`, `non_product_run`, `mutate.py`) unless a positive integer `GATE_JOBS` is already set; leaves `GATE_JOBS` untouched when heavy slots are disabled (`GATE_SLOTS=off`) (#4175).
