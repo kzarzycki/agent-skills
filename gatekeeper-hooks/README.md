@@ -6,7 +6,7 @@ host session with a cloud route, and a command that prints the environment or a 
 
 The push and hold rules are the gatekeeper's own: `hooks/push_merge_guard.py` and `hooks/hold_guard.py` are thin
 wrappers that run the gatekeeper skill's `scripts/push_merge_guard.py` and `scripts/hold_guard.py`, which git's own
-`pre-push` hook runs too, for any agent or person (the gatekeeper skill's SKILL.md, Push guards). `heavy_run_guard.py`
+`pre-push` hook runs too, for any agent or person (the Push guards section of the gatekeeper skill's SKILL.md). `heavy_run_guard.py`
 and `secret_env_guard.py` use the gatekeeper's shell parser, `scripts/_guard_common.py`. The hooks find the skill
 where APM deployed it beside them (`.claude/skills/gatekeeper/`, `.agents/skills/gatekeeper/` or `apm_modules/`), or
 the sibling `gatekeeper/` package in this repo; without it each hook prints one stderr line and allows.
@@ -36,8 +36,8 @@ The hook scripts run on the consumer's own `python3` (macOS ships 3.9).
 
 ## As a git `pre-push` hook
 
-Point git's `pre-push` hook at the gatekeeper skill's scripts, not these wrappers: the gatekeeper's SKILL.md, Push
-guards, has the `.pre-commit-config.yaml` entries. The wrappers still take `--git-pre-push` and run the same guard, so
+Point git's `pre-push` hook at the gatekeeper skill's scripts, not these wrappers: the Push guards section of the
+gatekeeper's SKILL.md has the `.pre-commit-config.yaml` entries. The wrappers still take `--git-pre-push` and run the same guard, so
 a project wired to `hooks/push_merge_guard.py` keeps working while the gatekeeper skill is installed.
 
 ## A missing script does not block Bash

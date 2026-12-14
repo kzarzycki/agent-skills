@@ -5,7 +5,7 @@ The guard is the gatekeeper's (stdlib only, so git's own ``pre-push`` hook runs 
 ``--git-pre-push``); this file finds it where APM installed the gatekeeper beside these hooks (``heavy_run_guard``'s
 ``gatekeeper_scripts``) and runs it with the same arguments and stdin, so the rule is written once. Without the
 gatekeeper skill it prints one stderr line and allows (exit 0), as a missing hook script does. Its rules are in the
-gatekeeper skill's SKILL.md, Push guards.
+Push guards section of the gatekeeper skill's SKILL.md.
 """
 
 from __future__ import annotations
