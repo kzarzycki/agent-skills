@@ -82,22 +82,101 @@ def test_hypothesis_profiles_are_registered_with_pr_default(tmp_path: Path) -> N
     assert run.returncode == 0, run.stdout + run.stderr
 
 
-_REPLAY_RE = re.compile(r"PBT profile=verify seed=(\d+) — replay: (pytest [^\n]+)")
+_REPLAY_RE = re.compile(
+    r"PBT profile=verify seed=(\d+) — replay: ((?:SHARD_INDEX=\d+ SHARD_COUNT=\d+ )?pytest [^\n]+)"
+)
 
 
 def _run_printed_replay(cmd: str) -> subprocess.CompletedProcess[str]:
-    """Execute the printed replay command unchanged (only swapping leading `pytest` for `sys.executable -m pytest`)."""
+    """Execute the printed replay command unchanged (applying any leading VAR=VAL env assignments)."""
     tokens = shlex.split(cmd)
-    assert tokens[0] == "pytest", tokens
     env = {k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"}
+    idx = 0
+    while idx < len(tokens) and "=" in tokens[idx] and tokens[idx] != "pytest":
+        key, val = tokens[idx].split("=", 1)
+        env[key] = val
+        idx += 1
+    assert tokens[idx] == "pytest", tokens
     return subprocess.run(
-        [sys.executable, "-m", *tokens],
+        [sys.executable, "-m", *tokens[idx:]],
         cwd=ROOT,
         env=env,
         capture_output=True,
         text=True,
         check=False,
     )
+
+
+def test_strip_emitted_flags_drops_all_three_flag_forms() -> None:
+    """_strip_emitted_flags drops space-separated, '='-prefixed, and attached '-n' flags while keeping other args."""
+    args = (
+        "-n",
+        "2",
+        "--numprocesses=4",
+        "-n0",
+        "-nauto",
+        "--dist",
+        "loadfile",
+        "--dist=loadscope",
+        "--hypothesis-profile",
+        "verify",
+        "--hypothesis-profile=nightly",
+        "--hypothesis-seed",
+        "123",
+        "--hypothesis-seed=456",
+        "--no-header",
+        "-k",
+        "foo",
+        "tests/test_example.py",
+    )
+    assert pbt_plugin._strip_emitted_flags(args) == [
+        "--no-header",
+        "-k",
+        "foo",
+        "tests/test_example.py",
+    ]
+
+
+def test_verify_profile_sharded_replay_includes_shard_env_and_replays_identically(
+    tmp_path: Path,
+) -> None:
+    """Sharded (-n 0 + SHARD_INDEX/SHARD_COUNT) verify run prefixes shard env on the replay line and replays identically."""
+    probes, out_file = _write_seed_probes(tmp_path)
+    env = {k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"}
+    env["SHARD_INDEX"] = "0"
+    env["SHARD_COUNT"] = "2"
+    sharded = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-c",
+            str(ROOT / "pyproject.toml"),
+            "-p",
+            "no:cacheprovider",
+            "-n",
+            "0",
+            "--hypothesis-profile=verify",
+            *[str(p) for p in probes],
+        ],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert sharded.returncode == 0, sharded.stdout + sharded.stderr
+    matches = _REPLAY_RE.findall(sharded.stdout)
+    assert len(matches) >= 2, sharded.stdout
+    _, cmd = matches[0]
+    assert cmd.startswith("SHARD_INDEX=0 SHARD_COUNT=2 pytest -n 0 "), cmd
+    vals_1 = out_file.read_text(encoding="utf-8").splitlines()
+    assert len(vals_1) == 10  # shard 0 of 2 runs one of the two equal-sized probe files
+
+    out_file.unlink(missing_ok=True)
+    replay = _run_printed_replay(cmd)
+    assert replay.returncode == 0, replay.stdout + replay.stderr
+    assert out_file.read_text(encoding="utf-8").splitlines() == vals_1
 
 
 def _write_seed_probes(tmp_path: Path) -> tuple[list[Path], Path]:

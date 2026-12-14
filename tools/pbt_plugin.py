@@ -116,7 +116,9 @@ def _replay_line(config: pytest.Config) -> str | None:
             parts.extend(["--dist", str(dist)])
     parts.extend([f"--hypothesis-profile={profile}", f"--hypothesis-seed={seed}"])
     parts.extend(_strip_emitted_flags(config.invocation_params.args))
-    return f"PBT profile={profile} seed={seed} — replay: {shlex.join(parts)}"
+    shard = getattr(config, "stash_shard", None)
+    prefix = f"SHARD_INDEX={shard[0]} SHARD_COUNT={shard[1]} " if shard else ""
+    return f"PBT profile={profile} seed={seed} — replay: {prefix}{shlex.join(parts)}"
 
 
 def pytest_report_header(config: pytest.Config) -> list[str]:
