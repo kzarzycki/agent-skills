@@ -5,6 +5,14 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.64 - 2026-12-14
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.63 - 2026-12-14
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.62 - 2026-12-14
 
 - `loop_config.py`: validate `.gatekeeper.yml` `practice.test` as a non-empty string or non-empty list of non-empty strings (#4225).
