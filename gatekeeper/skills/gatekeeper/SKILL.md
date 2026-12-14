@@ -21,6 +21,7 @@ it exits with one line saying so. It needs Python 3.9 or later and `gh`, logged 
 | `check build\|merge` | whether the change may be built, or merge |
 | `record approval\|verdict\|checks` | records a person's approval, a verifier report as a review, or a check pass on the head |
 | `land [<pr>... [--only\|--all]] [--wait]` | every merge proof, then marks the PR ready and merges it, pinned to the head (named PRs default to `--only`; bare `land` or `--all` batch-lands) |
+| `auto-land <pr> [--dry-run]` | opt-in forge auto-land: squash-merges `<pr>` pinned to its head only when `origin/<base>` sets `land.auto_land: true`, no `land.queue` is set, and `check merge` passes with `merge: gates` |
 | `report [--json]` | reads a verifier report as the gatekeeper does; `--json` prints its facts |
 | `claim <issue> [--takeover\|--release]` | an early claim as a record on the issue naming this session (none for a run with no session), `check build` exits 1 naming the holder when another session holds it, `--takeover` writes a `Handover:` record, `--release` a `Released:` one |
 | `durations --record <log> --out <file> [--tests-out <file>]\|--check <file> [--tests <file>]` | the nightly's per-file (and per-test) durations; `--check` lists the slowest and exits 1 naming each file or test over `timeouts.file_budget` or `timeouts.test_budget`, judging by neither a test the log's `budget-exempt <node id>` lines name |
@@ -83,6 +84,7 @@ Planning > Issue fields > New field, name `Session`, type Text), and exits as it
 - [breakglass.md](breakglass.md): the owner's break-glass land of a head with a red required check, its proof and
   the owner-side bypass setup. Read it when a required check blocks a PR the owner wants landed anyway.
 - [queue-only-ci.yml](queue-only-ci.yml): the CI of mergify.yml's "Gate in the queue only" variant, a gate that runs only on the queue's draft PRs and an always-on `lint` job (changed files, no tests, no build) that stays a required check. Read it when setting up or auditing that variant (#2687).
+- [auto-land.yml](auto-land.yml): opt-in GitHub Actions workflow template for forge-side auto-land (`land.auto_land: true` in `.gatekeeper.yml`, off by default), running `gatekeeper.py auto-land <pr>` from the default branch to squash-merge verified `merge: gates` PRs pinned to their head SHA (#4200). Read it when enabling forge-side auto-land in a repo without a merge queue.
 - `scripts/approvals.py`: the gatekeeper's former name, kept for one release line. It runs
   `gatekeeper.py` with today's verbs (`approve`, `verdict`, `local-ci`), so a project's
   `approvals.py` command keeps working.
