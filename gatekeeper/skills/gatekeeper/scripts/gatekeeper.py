@@ -404,7 +404,7 @@ class Rows(Table):
 STEP_PLACES = ("any", "host", "linux")
 # .gatekeeper.yml's settings (SKILL.md § Settings), one section each: each key's type, or a tuple of the values it allows.
 # A list holds strings; `bot.<login>` is a section per bot.
-STAGES = ("intent", "spec", "plan", "build", "review", "land")
+STAGES = ("intent", "spec", "plan", "build", "review", "test", "land")
 # the specs `spec.auto` may name: an issue that is a bug, a follow-up an agent raised, a sub-issue of an approved epic
 SPEC_KINDS = ("bug", "follow-up", "sub-issue")
 # the levels the risk rating gives a change, lowest first (.gatekeeper.yml's `levels`: what each asks of the spec and
@@ -461,7 +461,10 @@ SCHEMA: dict[str, dict[str, Any]] = {
     },
     "mutate": {"inconclusive_exit": int},
     "spec": {"auto": SPEC_KINDS},
-    "practice": dict.fromkeys(STAGES, str),
+    "practice": {
+        **dict.fromkeys(STAGES, str),
+        "test": either("a skill name or a non-empty list of skill names", str, list),
+    },
     "risk": {
         "always": bool,
         "labels": list,
@@ -879,6 +882,16 @@ def settings(loop: str | None, *, strict: bool = False) -> dict[str, Any]:
             data["tracker"] = tracker_sections(section, file)
         elif name in SCHEMA:
             data[name] = typed(ignored(section, name, file), SCHEMA[name], name, file)
+            if name == "practice" and "test" in data[name]:
+                given = data[name]["test"]
+                if isinstance(given, str):
+                    if not given.strip():
+                        raise Refused(f"{file}'s `practice.test` is empty")
+                elif not given or not all(isinstance(item, str) and item.strip() for item in given):
+                    raise Refused(
+                        f"{file}'s `practice.test` must be a skill name or a non-empty list of non-empty skill names,"
+                        f" not {given!r}"
+                    )
             if name == "land" and "needs" in data[name]:
                 data[name]["needs"] = parse_tags(
                     data[name]["needs"], f"{file}'s `land.needs`", noun="capability tag"
@@ -7377,6 +7390,111 @@ def setup_problems(root: Path) -> list[str]:
     return found
 
 
+# PBT profile overrides in PR CI workflows that break R1/R5 determinism when `practice.test` enables a PBT skill (#4225)
+PBT_PROFILE_FLAG = re.compile(r"--hypothesis-profile(?:=|\s+)(?P<val>[^\s'\"`]+)")
+PBT_SEED_RANDOM = re.compile(r"--hypothesis-seed(?:=|\s+)random\b")
+PBT_ENV_INLINE = re.compile(
+    r"\b(?P<var>HYPOTHESIS_PROFILE|PBT_PROFILE|FC_PROFILE|FAST_CHECK_PROFILE)=(?P<val>[^\s'\"`]+)"
+)
+PBT_ENV_VARS = ("HYPOTHESIS_PROFILE", "PBT_PROFILE", "FC_PROFILE", "FAST_CHECK_PROFILE")
+NON_PR_EVENT_IF = re.compile(
+    r"github\.event_name\s*==\s*['\"](?:schedule|workflow_dispatch|push)['\"]"
+    r"|github\.event_name\s*!=\s*['\"]pull_request['\"]"
+)
+PR_TRIGGERS = frozenset({"pull_request", "pull_request_target", "merge_group"})
+
+
+def _practice_test_uses_pbt(loop: str | None) -> bool:
+    """True when `practice.test` names a property-based testing skill (not unset or `none`)."""
+    raw = settings(loop).get("practice", {}).get("test")
+    if raw is None:
+        return False
+    names = [raw] if isinstance(raw, str) else list(raw)
+    return any(
+        n != "none" and ("property" in n or n == "pbt" or n.endswith("/pbt"))
+        for n in (item.strip().lower() for item in names)
+    )
+
+
+def _workflow_runs_on_pr(doc: dict[str, Any]) -> bool:
+    """True when a GitHub Actions workflow triggers on PR or merge-queue events."""
+    triggers = doc.get("on") if "on" in doc else doc.get(True)
+    if isinstance(triggers, str):
+        return triggers in PR_TRIGGERS
+    if isinstance(triggers, list):
+        return any(str(t) in PR_TRIGGERS for t in triggers)
+    if isinstance(triggers, dict):
+        return any(str(t) in PR_TRIGGERS for t in triggers)
+    return False
+
+
+def _non_pr_profile_override(env: Any, run: str = "") -> str | None:
+    """Return the offending profile/seed override text if `env` or `run` selects a non-`pr` PBT profile."""
+    if isinstance(env, dict):
+        for var in PBT_ENV_VARS:
+            if var in env:
+                val = str(env[var]).strip().strip("'\"")
+                if val and val.lower() != "pr":
+                    return f"{var}={val}"
+    for match in PBT_PROFILE_FLAG.finditer(run):
+        val = match.group("val").strip("'\"")
+        if val and val.lower() != "pr":
+            return f"--hypothesis-profile={val}"
+    if PBT_SEED_RANDOM.search(run):
+        return "--hypothesis-seed=random"
+    for match in PBT_ENV_INLINE.finditer(run):
+        val = match.group("val").strip("'\"")
+        if val and val.lower() != "pr":
+            return f"{match.group('var')}={val}"
+    return None
+
+
+def pbt_pr_ci_problems(root: Path, loop: str | None) -> list[str]:
+    """`check setup`'s light PBT contract check (#4225): when `practice.test` enables a PBT skill, PR CI workflows
+    must keep the deterministic `pr` profile rather than overriding it with a nightly/unseeded profile (R1/R5)."""
+    if not _practice_test_uses_pbt(loop):
+        return []
+    found: list[str] = []
+    workflows = sorted((root / ".github" / "workflows").glob("*.y*ml"))
+    for path in workflows:
+        try:
+            doc = yaml.safe_load(read(path)) or {}
+        except yaml.YAMLError:
+            continue
+        if not isinstance(doc, dict) or not _workflow_runs_on_pr(doc):
+            continue
+        rel = path.relative_to(root)
+        if bad := _non_pr_profile_override(doc.get("env")):
+            found.append(
+                f"{rel}: PR workflow sets `{bad}`, overriding the deterministic `pr` PBT profile (R1/R5): "
+                "keep PR CI on `pr` and run non-deterministic profiles in the nightly workflow"
+            )
+        jobs = doc.get("jobs") or {}
+        if not isinstance(jobs, dict):
+            continue
+        for job, body in jobs.items():
+            if not isinstance(body, dict):
+                continue
+            if NON_PR_EVENT_IF.search(str(body.get("if", ""))):
+                continue
+            if bad := _non_pr_profile_override(body.get("env")):
+                found.append(
+                    f"{rel}: job `{job}` sets `{bad}`, overriding the deterministic `pr` PBT profile (R1/R5): "
+                    "keep PR CI on `pr` and run non-deterministic profiles in the nightly workflow"
+                )
+            for step in body.get("steps") or []:
+                if not isinstance(step, dict):
+                    continue
+                if NON_PR_EVENT_IF.search(str(step.get("if", ""))):
+                    continue
+                if bad := _non_pr_profile_override(step.get("env"), str(step.get("run", ""))):
+                    found.append(
+                        f"{rel}: job `{job}` sets `{bad}`, overriding the deterministic `pr` PBT profile (R1/R5): "
+                        "keep PR CI on `pr` and run non-deterministic profiles in the nightly workflow"
+                    )
+    return found
+
+
 def issue_lint_gaps(loop: str | None) -> list[str]:
     """`check setup`'s read of the `issue_lint` section past its schema (settings() refuses a key, type or mode off it):
     a `since` that is no ISO 8601 date, which every issue's `createdAt` would be compared with as text."""
@@ -7467,6 +7585,8 @@ def setup() -> int:
             policy_lines.append(line)
         if drift := issue_forms_drift(root, loop):
             others.append(drift)
+        for line in pbt_pr_ci_problems(root, tree_policy(root) or loop):
+            others.append(line)
     problems += others
     try:
         if drift := mergify_drift(root, tree_policy(root), whole=False):
