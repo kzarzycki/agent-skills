@@ -708,6 +708,10 @@ def _make_drop_records_repo(
     return origin, work, head, tree, key
 
 
+def _iso(ts: int) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
+
+
 def test_drop_records_fails_closed_when_origin_default_branch_unreadable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -716,7 +720,14 @@ def test_drop_records_fails_closed_when_origin_default_branch_unreadable(
 
     origin, work, a_head, a_tree, key = _make_drop_records_repo(tmp_path, monkeypatch)
     approvals.push_record(
-        {"head": a_head, "tree": a_tree, "command": "true lint", "env": {}, "inputs": key}
+        {
+            "head": a_head,
+            "tree": a_tree,
+            "command": "true lint",
+            "env": {},
+            "time": _iso(int(time.time())),
+            "inputs": key,
+        }
     )
     assert len(loop_gate_branches(origin)) == 1
     # Remove the local tracking ref for origin/main so tree_of("origin/main") fails
@@ -736,9 +747,15 @@ def test_drop_records_keeps_newest_per_step_inputs_and_prunes_superseded_duplica
     now = int(time.time())
     older_ts = now - approvals.RECORD_AGE - 7200
     newer_ts = now - approvals.RECORD_AGE - 3600
-    monkeypatch.setenv("GIT_COMMITTER_DATE", f"{older_ts} +0000")
     old_ref = approvals.push_record(
-        {"head": a_head, "tree": a_tree, "command": "true lint", "env": {}, "inputs": key}
+        {
+            "head": a_head,
+            "tree": a_tree,
+            "command": "true lint",
+            "env": {},
+            "time": _iso(older_ts),
+            "inputs": key,
+        }
     )
     (work / "readme.md").write_text("unrelated\n")
     git_in(work, "add", "-A")
@@ -747,11 +764,16 @@ def test_drop_records_keeps_newest_per_step_inputs_and_prunes_superseded_duplica
     b_tree = git_in(work, "rev-parse", "HEAD^{tree}").strip()
     git_in(work, "push", "-q", "origin", "HEAD:refs/heads/main")
     git_in(work, "fetch", "-q", "origin")
-    monkeypatch.setenv("GIT_COMMITTER_DATE", f"{newer_ts} +0000")
     new_ref = approvals.push_record(
-        {"head": b_head, "tree": b_tree, "command": "true lint", "env": {}, "inputs": key}
+        {
+            "head": b_head,
+            "tree": b_tree,
+            "command": "true lint",
+            "env": {},
+            "time": _iso(newer_ts),
+            "inputs": key,
+        }
     )
-    monkeypatch.delenv("GIT_COMMITTER_DATE")
     assert len(loop_gate_branches(origin)) == 2
     approvals.drop_records([a_head, b_head])
     remaining = loop_gate_branches(origin)
@@ -768,21 +790,26 @@ def test_drop_records_excludes_rerun_records_from_inputs_retention(
 
     origin, _, a_head, a_tree, key = _make_drop_records_repo(tmp_path, monkeypatch)
     now = int(time.time())
-    monkeypatch.setenv("GIT_COMMITTER_DATE", f"{now - approvals.RECORD_AGE - 3600} +0000")
     normal_ref = approvals.push_record(
-        {"head": a_head, "tree": a_tree, "command": "true lint", "env": {}, "inputs": key}
+        {
+            "head": a_head,
+            "tree": a_tree,
+            "command": "true lint",
+            "env": {},
+            "time": _iso(now - approvals.RECORD_AGE - 3600),
+            "inputs": key,
+        }
     )
-    monkeypatch.setenv("GIT_COMMITTER_DATE", f"{now - 60} +0000")
     rerun_ref = approvals.push_record(
         {
             "head": a_head,
             "tree": a_tree,
             "command": "true lint",
             "env": {approvals.RERUN_VAR: "1"},
+            "time": _iso(now - 60),
             "inputs": key,
         }
     )
-    monkeypatch.delenv("GIT_COMMITTER_DATE")
     assert len(loop_gate_branches(origin)) == 2
     approvals.drop_records([a_head])
     remaining = loop_gate_branches(origin)
@@ -798,11 +825,16 @@ def test_drop_records_prunes_expired_inputs_records_past_30_days(
 
     origin, _, a_head, a_tree, key = _make_drop_records_repo(tmp_path, monkeypatch)
     expired_ts = int(time.time()) - approvals.INPUTS_RECORD_AGE - 3600
-    monkeypatch.setenv("GIT_COMMITTER_DATE", f"{expired_ts} +0000")
     approvals.push_record(
-        {"head": a_head, "tree": a_tree, "command": "true lint", "env": {}, "inputs": key}
+        {
+            "head": a_head,
+            "tree": a_tree,
+            "command": "true lint",
+            "env": {},
+            "time": _iso(expired_ts),
+            "inputs": key,
+        }
     )
-    monkeypatch.delenv("GIT_COMMITTER_DATE")
     assert len(loop_gate_branches(origin)) == 1
     approvals.drop_records([])
     assert loop_gate_branches(origin) == set()
