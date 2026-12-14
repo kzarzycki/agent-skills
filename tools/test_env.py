@@ -27,6 +27,12 @@ RUNNER = (
     "AGENT_SKILLS_GATEKEEPER_DIR",  # one_shot.py's pointer at the gatekeeper skill (#3019): a test names it itself
     "REPO",
     "RUN_JSON",
+    # the pre-commit framework's pre-push variables, which the gatekeeper's push guards read in place of git's stdin
+    # rows (#3880): a test run from a pre-push hook must not see the push that started it (#4238)
+    "PRE_COMMIT",
+    "PRE_COMMIT_LOCAL_BRANCH",
+    "PRE_COMMIT_REMOTE_BRANCH",
+    "PRE_COMMIT_TO_REF",
 )
 
 # Which agent session the run is in: an Omnigent session, a cloud VM's marker, the host's model and effort defaults.
