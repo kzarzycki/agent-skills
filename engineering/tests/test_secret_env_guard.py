@@ -339,7 +339,9 @@ def test_the_repo_registers_the_guard_for_its_own_sessions() -> None:
     # agent-sync-frozen, so a PR changing source before a release tag only asserts the deployed file the settings
     # name exists, whichever package name that tag ships the hooks under.
     (command,) = [c for c in own if "secret_env_guard.py" in c]
-    deployed = re.search(r"\$\{CLAUDE_PROJECT_DIR\}/(\.claude/hooks/[\w.-]+/hooks/secret_env_guard\.py)", command)
+    deployed = re.search(
+        r"\$\{CLAUDE_PROJECT_DIR\}/(\.claude/hooks/[\w.-]+/hooks/secret_env_guard\.py)", command
+    )
     assert deployed and (HOOKS.parents[1] / deployed[1]).is_file()
 
 
