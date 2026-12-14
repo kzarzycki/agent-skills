@@ -70,6 +70,7 @@ skills:
   loop-me: {plane: craft}
   orchestrating-agents: {plane: craft}
   pr: {plane: craft}
+  property-testing: {plane: craft}
   prototype: {plane: craft}
   research: {plane: craft}
   retro: {plane: craft}

@@ -660,3 +660,82 @@ def test_a_diff_touching_a_checks_own_config_still_selects_that_check(
     worker["commit"]("docs/guide.md", ".gitignore", "docker/compose.yml")
     assert approvals.main(["affected-tests"]) == 0
     assert worker["ran"]() == ["docker"]
+
+
+def test_list_mode_narrowed_cut_prints_checks_without_running(
+    worker: dict[str, Any], capsys: Any
+) -> None:
+    """#4245: --list on a narrowed select.checks cut prints commands to stdout without executing them."""
+    worker["start"](SELECT)
+    worker["commit"]("apm.yml", "scripts/release.sh")
+    assert approvals.main(["affected-tests", "--list"]) == 0
+    out = capsys.readouterr()
+    assert worker["ran"]() == []
+    lines = out.out.strip().splitlines()
+    assert len(lines) == 2
+    assert "agent-sync" in lines[0]
+    assert "release" in lines[1]
+    assert "affected-tests: no build input changed:" in out.err
+
+
+def test_list_mode_empty_cut_prints_nothing_on_stdout(worker: dict[str, Any], capsys: Any) -> None:
+    """#4245: --list on a non-product-only diff prints nothing on stdout and 0 selected on stderr."""
+    worker["start"](SELECT)
+    worker["commit"]("docs/guide.md")
+    assert approvals.main(["affected-tests", "--list"]) == 0
+    out = capsys.readouterr()
+    assert worker["ran"]() == []
+    assert out.out == ""
+    assert "affected-tests: 0 selected: non-product" in out.err
+
+
+def test_list_mode_build_input_fallback_prints_reason_and_command(
+    worker: dict[str, Any], capsys: Any
+) -> None:
+    """#4245: --list on a build input prints the fallback reason on stderr and selector command on stdout."""
+    worker["start"](SELECT)
+    worker["commit"]("src/app.py")
+    base = base_of_work()
+    assert approvals.main(["affected-tests", "--list"]) == 0
+    out = capsys.readouterr()
+    assert worker["ran"]() == []
+    assert f"GATE_BASE={base}" in out.out
+    assert "selector" in out.out
+    assert "affected-tests: build input src/app.py: the cut can't settle it" in out.err
+
+
+def test_list_mode_without_affected_command_prints_full_check(
+    worker: dict[str, Any], capsys: Any
+) -> None:
+    """#4245: --list falls back to mise run check when checks.affected is not set."""
+    worker["start"](SELECT, selector=False)
+    worker["commit"]("src/app.py")
+    assert approvals.main(["affected-tests", "--list"]) == 0
+    out = capsys.readouterr()
+    assert worker["ran"]() == []
+    assert out.out.strip() == "mise run check"
+    assert "affected-tests: build input src/app.py: the cut can't settle it" in out.err
+    assert "names no `checks.affected` selector" in out.err
+
+
+def test_list_mode_whole_suite_under_ci_prints_ci_reason_and_checks(
+    worker: dict[str, Any], capsys: Any
+) -> None:
+    """#4245: --list on a whole_suite input without --local prints select.checks on stdout and CI reason on stderr."""
+    worker["start"](WHOLE)
+    worker["commit"]("conftest.py", "apm.yml")
+    assert approvals.main(["affected-tests", "--list"]) == 0
+    out = capsys.readouterr()
+    assert worker["ran"]() == []
+    assert len(out.out.strip().splitlines()) == 1
+    assert "agent-sync" in out.out
+    assert "whole suite selected; CI runs it" in out.err
+
+
+def test_list_mode_refuses_record(worker: dict[str, Any], capsys: Any) -> None:
+    """#4245: --list cannot be combined with --record."""
+    worker["start"](SELECT)
+    worker["commit"]("docs/guide.md")
+    assert approvals.main(["affected-tests", "--list", "--record"]) == 1
+    assert worker["ran"]() == []
+    assert "`--list` cannot be combined with `--record`" in capsys.readouterr().out

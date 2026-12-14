@@ -5,6 +5,16 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.59 - 2026-12-14
+
+- gatekeeper: switch `.github/workflows/loop-refs.yml` to `schedule` + `workflow_dispatch` sweeping `loop-gate/*`, `loop-event/*`, and `claude/loop-event/*` from the default branch (preserving `LOOP_RERUN` branches), and best-effort delete leftover fallback branches in `events.py` `emit()` after a successful ref push (#3712).
+- gatekeeper: ship `loop-refs.yml` in the gatekeeper skill (preserving independent-rerun record branches whose `Env:` line sets `LOOP_RERUN`) and warn in `check setup` when a GitHub repo has no workflow moving cloud `loop-gate/` and `loop-event/` branches to `refs/loop/` (#4152).
+- Add opt-in `land.auto_land` policy key (default `false`), `gatekeeper.py auto-land <pr> [--dry-run]` CLI verb, and shipped `auto-land.yml` GitHub Actions workflow template for forge-side squash-merging of verified `merge: gates` PRs pinned to their head SHA (#4200).
+
+## 0.37.58 - 2026-12-14
+
+- Default `gatekeeper.py land <pr>...` to landing only the named PR(s) (equivalent to `--only`), keep `--only` backward-compatible, add `--all` for batch-landing with named PRs, and document `merge: gates` as standing repo policy authorization (#4199).
+
 ## 0.37.57 - 2026-12-14
 
 - gatekeeper: export `GATE_JOBS` (`max(1, cores // gate_slots())`) in `run_heavy()` whenever a heavy slot is held (`affected-tests`, `local-ci`, `heavy`, `shards`, `non_product_run`, `mutate.py`) unless a positive integer `GATE_JOBS` is already set; leaves `GATE_JOBS` untouched when heavy slots are disabled (`GATE_SLOTS=off`) (#4175).

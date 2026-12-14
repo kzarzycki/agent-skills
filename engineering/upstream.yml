@@ -16,6 +16,7 @@ owned_skills:
   - context-extractor
   - demo
   - orchestrating-agents
+  - property-testing
 owned_overlays:
   - source: overlays/skills/ask-matt
     destination: skills/ask-matt
