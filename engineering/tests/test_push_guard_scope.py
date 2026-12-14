@@ -1185,9 +1185,9 @@ def test_a_destination_outside_the_branches_is_judged_by_what_it_is(
     merged, forge, command, refused
 ):
     """A review ref (refs/for/main) is no branch and no PR's; a destination it can't name (HEAD:HEAD) stays guarded,
-    whatever the forge says of the branches."""
+    whatever the forge says of the branches. The review ref passes with the forge offline: it is never looked up."""
     forge.set(pulls=[])
-    code, err = claude(command, merged, dict(forge.env))
+    code, err = claude(command, merged, dict(forge.env) if refused else {})
     assert (code == 2) is refused, err
 
 
