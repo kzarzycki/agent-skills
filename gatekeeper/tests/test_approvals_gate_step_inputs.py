@@ -630,6 +630,8 @@ def test_drop_records_keeps_inputs_keyed_records_while_inputs_match_and_prunes_o
     lint = approvals.gate_plan()[0]
     key = approvals.inputs_key(a_tree, lint)
     assert key is not None
+    # Backdate the record commit so its committerdate is genuinely older than RECORD_AGE
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
     approvals.push_record(
         {
             "head": a_head,
@@ -640,19 +642,29 @@ def test_drop_records_keeps_inputs_keyed_records_while_inputs_match_and_prunes_o
             "inputs": key,
         }
     )
+    monkeypatch.delenv("GIT_COMMITTER_DATE")
     assert len(loop_gate_branches(origin)) == 1
-    # Landing a_head (and ageing past RECORD_AGE) keeps the record while app.py on origin/main still has `key`
+    # Landing a_head keeps the record while app.py on origin/main still has `key`
     approvals.drop_records([a_head])
     assert len(loop_gate_branches(origin)) == 1
     # Unrelated change on origin/main keeps `key` unchanged: record is still kept even when stale by RECORD_AGE
     b_head, _ = commit("docs.md", "# unrelated\n")
     git_in(work, "push", "-q", "origin", "HEAD:refs/heads/main")
     git_in(work, "fetch", "-q", "origin")
-    approvals.drop_records([a_head, b_head])
+    approvals.drop_records([])
     assert len(loop_gate_branches(origin)) == 1
-    # Changing app.py on origin/main invalidates `key`: now drop_records prunes the old record
+    # Branch an open PR whose tree differs from a_tree (extra doc) but still has app.py == value 1 (`key`)
+    git_in(work, "checkout", "-q", "-b", "open-pr", b_head)
+    open_head, _ = commit("notes.md", "open pr\n")
+    git_in(work, "checkout", "-q", "main")
+    # Changing app.py on origin/main changes main's key, but the open PR still needs `key`: kept
     commit("app.py", "value = 2\n")
     git_in(work, "push", "-q", "origin", "HEAD:refs/heads/main")
     git_in(work, "fetch", "-q", "origin")
+    monkeypatch.setattr(approvals, "open_heads", lambda: [open_head])
     approvals.drop_records([a_head])
+    assert len(loop_gate_branches(origin)) == 1
+    # Once no open PR holds `key` either, drop_records prunes the stale record
+    monkeypatch.setattr(approvals, "open_heads", list)
+    approvals.drop_records([])
     assert loop_gate_branches(origin) == set()
