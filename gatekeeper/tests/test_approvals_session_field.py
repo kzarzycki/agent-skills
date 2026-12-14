@@ -9,8 +9,22 @@ from typing import Any
 
 import pytest
 from approvals_harness import approvals, approved, held, labelled, note, pull, specced
-from test_approvals import assigned_event, in_project
+from test_approvals import TRACKER, assigned_event, in_project, loop_md
+from test_approvals_tracking_fail_closed import (
+    EVIDENCE,
+    IMPL,
+    OTHER,
+    claimed,
+    tracked,
+)
+from test_approvals_tracking_fail_closed import LEAD as TRACKED_LEAD
+from test_approvals_tracking_fail_closed import (
+    issue as tracked_issue,
+)
 
+TRACKING = (
+    True  # the merge tests below run the real tracking rules (the harness stubs them by default)
+)
 SERVER, LEAD, WORKER = "https://example.test", "lead-session", "worker-session"
 LINK = f"{SERVER}/c/{LEAD}"
 
@@ -397,7 +411,10 @@ def test_a_claim_on_an_issue_the_viewer_already_holds_records_and_sets_the_field
     """The issue is assigned to the account running the loop, but no `Assigned:` record exists yet (#4287)."""
     mine = held(approved(1), "loop", events=(labelled("ann"),))
     assert approvals.claim(pull(), [mine]) == []
-    assert assigned[0] == (1, f"Assigned: @ann\nBy: loop\nPR: #7\nSession: {LINK}\n")
+    assert assigned[0] == (
+        1,
+        f"Assigned: @ann\nBy: claim\nPreassigned: yes\nPR: #7\nSession: {LINK}\n",
+    )
     assert ("set", "ISSUE_1", "FIELD", LINK) in session_fields
 
 
@@ -440,3 +457,53 @@ def test_planning_verbs_never_write_the_session_field(
     approvals.main(["check", "build", "--issue", "1"])
     assert [call for call in session_fields if call[0] in ("set", "rest set")] == []
     assert assigned == []
+
+
+POLICIES = {
+    "session_required": "loop:\n  session_required: true\n",
+    "session_field_id": "loop:\n  session_field_id: 42\n",
+}
+
+
+@pytest.mark.parametrize("policy", POLICIES.values(), ids=POLICIES.keys())
+def test_check_merge_enforces_session_tracking_under_a_real_policy(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], policy: str
+) -> None:
+    """The actual `.gatekeeper.yml` settings, through `check merge`: `Session:` on `Impl:`, the `Owner:` record, the
+    claim and the issue's `Session` field (#4287)."""
+    fields: dict[int, str | None] = {1: TRACKED_LEAD}
+    monkeypatch.setattr(approvals, "rest_issue_field_value", lambda number, name: fields[number])
+    monkeypatch.setattr(approvals, "required_checks", lambda _base: {"check"})
+    in_project(monkeypatch)
+    monkeypatch.setattr(approvals, "project", lambda: (TRACKER, loop_md(policy)))
+
+    def merge(pr: dict[str, Any], closing: dict[str, Any]) -> tuple[int, str]:
+        pr["closingIssuesReferences"]["nodes"] = [closing]
+        monkeypatch.setattr(approvals, "pull_request", lambda _n: pr)
+        code = approvals.main(["check", "merge", "7"])
+        return code, capsys.readouterr().out
+
+    owner = (note(f"Owner: {TRACKED_LEAD}\n"),)
+    assert merge(tracked(comments=owner), tracked_issue())[0] == 0
+    code, out = merge(tracked(f"{EVIDENCE}\nImpl: {IMPL}\n", comments=owner), tracked_issue())
+    assert code == 1 and "no session part" in out
+    code, out = merge(tracked(), tracked_issue())
+    assert code == 1 and "has no `Owner:` record" in out
+    code, out = merge(tracked(comments=(note(f"Owner: {OTHER}\n"),)), tracked_issue())
+    assert code == 1 and "not the active lead" in out
+    code, out = merge(tracked(comments=owner), tracked_issue(comments=()))
+    assert code == 1 and "no active claim" in out
+    code, out = merge(tracked(comments=owner, assignee=False), tracked_issue())
+    assert code == 1 and "PR #7: has no assignee" in out
+    fields[1] = None
+    code, out = merge(tracked(comments=owner), tracked_issue())
+    assert code == 1 and "`Session` field is empty" in out
+    fields[1] = OTHER
+    code, out = merge(tracked(comments=owner), tracked_issue())
+    assert code == 1 and f"holds {OTHER}" in out
+    # a hand-over moves the lead: the new session must be the owner and the field
+    handed = tracked_issue(comments=(claimed(), claimed(OTHER, "Handover")))
+    fields[1] = OTHER
+    assert merge(tracked(comments=(note(f"Owner: {OTHER}\n"),)), handed)[0] == 0
+    code, out = merge(tracked(comments=owner), handed)
+    assert code == 1 and f"not the active lead {OTHER}" in out

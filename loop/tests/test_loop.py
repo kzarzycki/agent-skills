@@ -210,3 +210,20 @@ def test_repeat_counts_origin_id_must_end_at_a_word_boundary() -> None:
         ],
     }
     assert loop.repeat_counts(pr, 2) == {"F1": 1}
+
+
+def test_release_keeps_an_assignment_the_account_held_before_the_build(
+    monkeypatch: pytest.MonkeyPatch,
+    assigned: list[tuple[Any, ...]],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`check build` over an issue already assigned writes a `Preassigned:` record, which release never undoes (#4287)."""
+    record = note(
+        gk.fold("Assigned: @ann", details="By: claim\nPreassigned: yes\nPR: #7"),
+    )
+    monkeypatch.setattr(gk, "comment", lambda _n, _body: None)
+    found = held(issue(1, comments=(record,)), "ann", events=(assigned_event("ann", PUSHED),))
+    monkeypatch.setattr(gk, "issue_node", lambda _n: found)
+    assert loop.main(["release", "1"]) == 0
+    assert assigned == []
+    assert "#1: kept @ann" in capsys.readouterr().out

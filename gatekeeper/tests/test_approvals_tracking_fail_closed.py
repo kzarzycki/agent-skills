@@ -7,10 +7,14 @@ the check verbs print one JSON document under `--json`, with the verb's exit cod
 from __future__ import annotations
 
 import json
+import os
+import stat
 import subprocess
+from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from approvals_harness import VERDICT, approvals, approved, held, labelled, note, pull
 from test_approvals import in_project
 
@@ -116,9 +120,8 @@ def test_a_bot_pr_a_policy_exempts_is_left_alone(
     monkeypatch.setattr(approvals, "exempt", lambda _pull, _loop: True)
     assert approvals.tracking_gaps(pull(body=EVIDENCE), [], "loop") == []
     monkeypatch.setattr(approvals, "exempt", lambda _pull, _loop: False)
-    assert (
-        approvals.tracking_gaps(pull(body="Reverts #5\n"), [], "loop") == []
-    )  # an exact revert too
+    monkeypatch.setattr(approvals, "reverts", lambda _pull: (5, []))  # a verified exact revert too
+    assert approvals.tracking_gaps(pull(body="Reverts #5\n"), [], "loop") == []
 
 
 @pytest.mark.parametrize(
@@ -210,7 +213,10 @@ def test_claim_records_and_sets_the_field_on_an_issue_already_assigned(
 ) -> None:
     mine = held(approved(1), "loop", events=(labelled("ann"),))
     assert approvals.claim(pull(), [mine]) == []
-    assert assigned[0] == (1, f"Assigned: @ann\nBy: loop\nPR: #7\nSession: {LEAD}\n")
+    assert assigned[0] == (
+        1,
+        f"Assigned: @ann\nBy: claim\nPreassigned: yes\nPR: #7\nSession: {LEAD}\n",
+    )
     assert ("set", "ISSUE_1", "FIELD", LEAD) in session_fields
     assert (7, "loop", True) in assigned  # the PR gets the issue's assignee
 
@@ -421,3 +427,262 @@ def test_json_or_check_run_workflow_posts_the_payload_with_checks_write() -> Non
     assert "check session" in text and "--json" in text and ".check_run" in text
     assert "repos/$REPO/check-runs" in text
     assert "pull_request_target" in text and "default_branch" in text  # never a PR's own code
+
+
+# --- the review's findings (fix round 1) ---
+
+
+def early_claimed() -> dict[str, Any]:
+    """Issue 1 with an early `claim`'s record (no session, no assignee) and no assignee: what `claim <issue>` leaves."""
+    found = approved(1, "area:web", "kind:bug")
+    found["comments"]["nodes"].append(note(approvals.fold("Assigned: @ann", details="By: claim")))
+    return held(found, events=(labelled("ann"),))
+
+
+def test_f1_build_assigns_the_issue_and_the_pr_after_an_early_claim_and_sets_the_field(
+    monkeypatch: pytest.MonkeyPatch,
+    assigned: list[tuple[Any, ...]],
+    session_fields: list[tuple[Any, ...]],
+) -> None:
+    monkeypatch.setenv("LOOP_SESSION_URL", LEAD)
+    assert approvals.claim(pull(), [early_claimed()]) == []
+    assert (1, "ann", True) in assigned and (7, "ann", True) in assigned
+    assert [call for call in assigned if len(call) == 2] == []  # the record is already there
+    assert ("set", "ISSUE_1", "FIELD", LEAD) in session_fields
+
+
+def test_f1_a_policy_that_asks_for_sessions_fails_before_any_write_and_a_retry_repairs(
+    monkeypatch: pytest.MonkeyPatch,
+    assigned: list[tuple[Any, ...]],
+    session_fields: list[tuple[Any, ...]],
+) -> None:
+    monkeypatch.setattr(approvals, "session_opted_in", lambda _loop: True)
+    lines = approvals.claim(pull(), [free()])
+    assert lines and all(isinstance(line, approvals.Fatal) for line in lines)
+    assert "names no session" in lines[0]
+    assert assigned == [] and [c for c in session_fields if c[0] in ("set", "rest set")] == []
+    monkeypatch.setenv("LOOP_SESSION_URL", LEAD)  # the retry, with the link
+    assert approvals.claim(pull(), [free()]) == []
+    assert ("set", "ISSUE_1", "FIELD", LEAD) in session_fields and (1, "ann", True) in assigned
+
+
+def test_f6_a_claim_over_an_assignment_the_account_held_is_never_the_loops_to_undo() -> None:
+    mine = held(approved(1), "loop", events=(labelled("ann"),))
+    assert approvals.claim.__doc__ and "Preassigned" in approvals.claim.__doc__
+    record = approvals.fold("Assigned: @loop", details="By: claim\nPreassigned: yes\nPR: #7")
+    kept = {**mine, "comments": {"nodes": [*mine["comments"]["nodes"], note(record)]}}
+    assert approvals.assigned_by_loop(kept, "loop") is False
+    plain = approvals.fold("Assigned: @loop", details="By: loop\nPR: #7")
+    loops = {**mine, "comments": {"nodes": [*mine["comments"]["nodes"], note(plain)]}}
+    assert approvals.assigned_by_loop(loops, "loop") is True
+
+
+@pytest.mark.parametrize("point", ["build", "merge", "session"])
+def test_f2_a_forge_read_error_is_one_json_document_and_exit_1(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    plain: None,
+    point: str,
+) -> None:
+    in_project(monkeypatch)
+
+    def refuse(_number: int) -> dict[str, Any]:
+        raise subprocess.CalledProcessError(1, "gh", stderr="HTTP 502")
+
+    monkeypatch.setattr(approvals, "pull_request", refuse)
+    code = approvals.main(["check", point, "7", "--json"])
+    document = one_document(capsys.readouterr().out)
+    assert code == 1 == document["exit"] and document["ok"] is False
+    assert document["state"] == "refused" and "HTTP 502" in document["errors"][0]
+
+
+def test_f2_json_or_check_run_a_pending_merge_is_exit_3_and_a_waiting_document(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], plain: None
+) -> None:
+    pr = tracked(checks=(("check", "IN_PROGRESS"),))
+    code, out = run(monkeypatch, capsys, "merge", pr, issue(), flags=("--json",))
+    document = one_document(out)
+    assert code == approvals.WAITING == document["exit"]
+    assert document["state"] == "waiting" and document["ok"] is False
+
+
+def test_f3_after_a_handover_the_new_lead_is_the_link_and_a_stale_owner_or_field_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    opted_in: dict[int, str | None],
+) -> None:
+    handed = issue(comments=(claimed(), claimed(OTHER, "Handover")))
+    new_owner = (note(f"Owner: {OTHER}\n"),)
+    opted_in[1] = OTHER
+    code, out = run(
+        monkeypatch, capsys, "session", tracked(comments=new_owner), handed, flags=("--json",)
+    )
+    document = one_document(out)
+    assert code == 0 and document["session_url"] == OTHER
+    assert document["check_run"]["details_url"] == OTHER
+    assert f"Lead session: {OTHER}" in document["check_run"]["output"]["summary"]
+    # the owner still names the lead before the handover
+    stale = (note(f"Owner: {LEAD}\n"),)
+    code, out = run(monkeypatch, capsys, "merge", tracked(comments=stale), handed)
+    assert code == 1 and f"not the active lead {OTHER}" in out
+    # and so does the issue field
+    opted_in[1] = LEAD
+    code, out = run(monkeypatch, capsys, "merge", tracked(comments=new_owner), handed)
+    assert code == 1 and f"holds {LEAD}, not the active lead {OTHER}" in out
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        " · Session: typo · Session: " + LEAD,
+        " · Session: " + LEAD + " · Session: " + OTHER,
+        " · Session: typo",
+    ],
+)
+def test_f4_only_the_one_validated_session_token_is_published(
+    monkeypatch: pytest.MonkeyPatch, opted_in: dict[int, str | None], tail: str
+) -> None:
+    pr = tracked(f"{EVIDENCE}\nImpl: {IMPL}{tail}\n", comments=(note(f"Owner: {LEAD}\n"),))
+    assert approvals.impl_session(pr) is None
+    report = approvals.session_report(pr, [issue()], "loop")
+    assert report["ok"] is False and report["session_url"] is None
+    assert "details_url" not in report["check_run"]
+    assert any("`Impl:` line has" in line and "Session" in line for line in report["missing"])
+
+
+@pytest.mark.parametrize(
+    "impl", ["Impl:", "Impl: codex", "Impl: codex/gpt", "Impl: codex//high", "Impl: a/b/c/d"]
+)
+@pytest.mark.parametrize("point", ["session", "merge"])
+def test_f5_an_impl_line_needs_harness_model_and_effort(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    plain: None,
+    impl: str,
+    point: str,
+) -> None:
+    code, out = run(monkeypatch, capsys, point, tracked(f"{EVIDENCE}\n{impl}\n"), issue())
+    assert code == 1 and "<harness>/<model>/<effort>" in out
+
+
+def test_f5_a_complete_signature_with_an_unknown_effort_passes(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], plain: None
+) -> None:
+    code, out = run(
+        monkeypatch, capsys, "session", tracked(f"{EVIDENCE}\nImpl: codex/gpt-5/?\n"), issue()
+    )
+    assert code == 0, out
+
+
+@pytest.mark.parametrize("point", ["session", "merge"])
+def test_f8_a_reverts_line_that_is_no_exact_revert_exempts_nothing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], plain: None, point: str
+) -> None:
+    pr = tracked(
+        f"{EVIDENCE}\nReverts other/repo#5\n"
+    )  # no `Impl:`, and a PR of another repository
+    code, out = run(monkeypatch, capsys, point, pr, issue())
+    assert code == 1 and "has no `Impl:` line" in out
+
+
+# the workflow's own step, run with a `uv` that answers a canned document and a `gh` that keeps what it is sent
+WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/loop-session.yml"
+
+
+def run_step(
+    tmp_path: Path, document: str, exit_code: int, gh_fails: bool = False
+) -> tuple[int, dict[str, Any] | None, str]:
+    """The workflow's last step: (its exit, the payload `gh api` was sent or None, its output)."""
+    steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["session"]["steps"]
+    script = next(step["run"] for step in reversed(steps) if "run" in step)
+    bin_dir, work = tmp_path / "bin", tmp_path / "work"
+    bin_dir.mkdir(parents=True)
+    work.mkdir(parents=True)
+    (work / "doc.json").write_text(document)
+    posted = tmp_path / "posted.json"
+    stubs = {
+        "uv": f'#!/bin/sh\ncat "{work}/doc.json"\nexit {exit_code}\n',
+        "gh": f'#!/bin/sh\ncat > "{posted}"\n'
+        + ("exit 1\n" if gh_fails else 'echo "https://example.test/check/1"\n'),
+    }
+    for name, text in stubs.items():
+        (bin_dir / name).write_text(text)
+        (bin_dir / name).chmod(stat.S_IRWXU)
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "RUNNER_TEMP": str(work),
+        "PR": "7",
+        "REPO": "owner/repo",
+    }
+    done = subprocess.run(
+        ["bash", "-c", script], env=env, capture_output=True, text=True, check=False
+    )
+    payload = json.loads(posted.read_text()) if posted.exists() else None
+    return done.returncode, payload, done.stdout + done.stderr
+
+
+def real_documents(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> tuple[str, str]:
+    """`check session --json` documents of a tracked PR and of one with no `Impl:` line, from the real verb."""
+    monkeypatch.setattr(approvals, "session_opted_in", lambda _loop: False)
+    docs = []
+    for body in (f"{EVIDENCE}\nImpl: {IMPL}\n", EVIDENCE):
+        docs.append(
+            run(monkeypatch, capsys, "session", tracked(body), issue(), flags=("--json",))[1]
+        )
+    return docs[0], docs[1]
+
+
+def test_f7_the_workflow_step_posts_success_and_failure_and_skips_only_a_verified_outside(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    good, bad = real_documents(monkeypatch, capsys)
+    code, payload, _ = run_step(tmp_path / "a", good, 0)
+    assert (
+        code == 0
+        and payload
+        and payload["conclusion"] == "success"
+        and payload["name"] == "loop:session"
+    )
+    code, payload, _ = run_step(
+        tmp_path / "b", bad, 1
+    )  # a gap: the failing run is the report, the step passes
+    assert code == 0 and payload and payload["conclusion"] == "failure"
+    outside = json.dumps({"state": "outside", "exit": 4, "ok": False})
+    code, payload, said = run_step(tmp_path / "c", outside, 4)
+    assert code == 0 and payload is None and "outside the loop" in said
+
+
+@pytest.mark.parametrize(
+    ("document", "exit_code"),
+    [
+        ("HTTP 502: a lookup refused, no JSON\n", 1),  # a lookup refused, plain text
+        (
+            '{"state": "refused", "errors": ["CalledProcessError: HTTP 502"], "ok": false}',
+            1,
+        ),  # an error document
+        ("not json", 4),  # exit 4 with no document that says `outside`
+        ('{"state": "refused"}', 4),
+        ("{}", 2),
+    ],
+)
+def test_f7_the_workflow_step_fails_where_it_has_no_payload_or_an_unexpected_exit(
+    tmp_path: Path, document: str, exit_code: int
+) -> None:
+    code, payload, said = run_step(tmp_path, document, exit_code)
+    assert code != 0 and payload is None, said
+
+
+def test_f7_a_refused_check_run_post_fails_the_step(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    good, _ = real_documents(monkeypatch, capsys)
+    code, _, _ = run_step(tmp_path, good, 0, gh_fails=True)
+    assert code != 0
+
+
+def test_f7_the_template_and_the_repos_workflow_are_the_same_file() -> None:
+    template = WORKFLOW.parents[2] / "gatekeeper/skills/gatekeeper/loop-session.yml"
+    assert template.read_bytes() == WORKFLOW.read_bytes()

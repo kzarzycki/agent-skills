@@ -2,7 +2,7 @@
 # Copy to `.github/workflows/loop-session.yml`. It runs the default branch's copy of `approvals.py check session <pr> --json`
 # (never a PR's code: `pull_request_target`, the checkout pinned to the default branch) and posts its `check_run` body,
 # whose `details_url` is the validated session link and whose `conclusion` is `success` or `failure`. An outside PR
-# (`check session` exits 4) gets no run. The job needs `checks: write`.
+# (`check session` exits 4 and says `outside`) gets no run; any other error fails the step. The job needs `checks: write`.
 name: loop session
 
 on:
@@ -39,10 +39,18 @@ jobs:
           PR: ${{ github.event.pull_request.number || github.event.issue.number }}
         run: |
           set -uo pipefail
-          # exit 1 (a gap) still prints the document; only an error before it leaves it empty
-          uv run gatekeeper/skills/gatekeeper/scripts/approvals.py check session "$PR" --json > "$RUNNER_TEMP/session.json" || true
-          if ! jq -e '.check_run' "$RUNNER_TEMP/session.json" > /dev/null; then
-            echo "no loop:session run for PR #$PR (outside the loop, or check session gave no document)"; exit 0
+          out="$RUNNER_TEMP/session.json"
+          uv run gatekeeper/skills/gatekeeper/scripts/approvals.py check session "$PR" --json > "$out"
+          code=$?
+          # exit 4 with a document that says `outside` is the one skip; any other exit with no check_run is an error
+          if [ "$code" -eq 4 ] && jq -e '.state == "outside"' "$out" > /dev/null 2>&1; then
+            echo "PR #$PR is outside the loop: no loop:session run"; exit 0
           fi
-          jq -c '.check_run' "$RUNNER_TEMP/session.json" |
-            gh api -X POST "repos/$REPO/check-runs" --input - --jq .html_url
+          if [ "$code" -ne 0 ] && [ "$code" -ne 1 ]; then
+            echo "::error::check session exited $code for PR #$PR"; cat "$out"; exit 1
+          fi
+          if ! jq -e '.check_run' "$out" > /dev/null; then
+            echo "::error::check session gave no loop:session payload for PR #$PR"; cat "$out"; exit 1
+          fi
+          # exit 1 is a gap: the failing Check Run is its report, so the step posts it and passes
+          jq -c '.check_run' "$out" | gh api -X POST "repos/$REPO/check-runs" --input - --jq .html_url

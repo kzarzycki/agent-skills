@@ -8050,7 +8050,7 @@ def test_building_records_the_claim_where_none_is_and_the_pr_follows(
     assert assigned == [
         (1, "Assigned: @ann\nBy: loop\nPR: #7\n"),
         (1, "ann", True),
-        (2, "Assigned: @ann\nBy: loop\nPR: #7\n"),
+        (2, "Assigned: @ann\nBy: claim\nPreassigned: yes\nPR: #7\n"),
         (7, "ann", True),
     ]
     assigned.clear()
