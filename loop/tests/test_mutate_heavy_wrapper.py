@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+import os
+import shutil
+import signal
 import sys
 from pathlib import Path
 
@@ -102,3 +105,31 @@ def test_the_marker_leaves_the_test_commands_exit_and_output_as_they_were(
     result = mutate(repo, killed, test=f"{sys.executable} test_calc.py")
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"{killed}: exit 1 killed" in log(repo)
+
+
+# a git that runs the real one, then, for a patch's `git apply <patch>` (no --check, no -R), stops mutate.py (its parent)
+# with STOP before it returns: the stop lands while the tree already holds the patch
+STOPS_AFTER_APPLY = """#!/bin/sh
+{git} "$@"
+code=$?
+case " $* " in
+  *" apply --check "*|*" apply -R "*) ;;
+  *" apply "*) kill -{stop} $PPID ;;
+esac
+exit $code
+"""
+
+
+@pytest.mark.parametrize("stop", [signal.SIGTERM, signal.SIGINT])
+def test_a_stop_right_after_git_apply_still_restores_the_tree(
+    repo: Path, tmp_path: Path, stop: signal.Signals
+) -> None:
+    shim = tmp_path / "bin" / "git"
+    shim.parent.mkdir()
+    shim.write_text(STOPS_AFTER_APPLY.format(git=shutil.which("git"), stop=stop.name[3:]))
+    shim.chmod(0o755)
+    killed = patch(repo, "add.patch", "a + b", "a - b")
+    result = mutate(repo, killed, env={"PATH": f"{shim.parent}{os.pathsep}{os.environ['PATH']}"})
+    assert result.returncode == -stop, result.stdout + result.stderr
+    assert f"stopped by {stop.name}" in log(repo)
+    assert clean(repo) and (repo / "calc.py").read_text() == MODULE

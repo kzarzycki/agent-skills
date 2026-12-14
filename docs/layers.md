@@ -152,8 +152,9 @@ Two kinds of setting reach a loop, and they live apart:
   plane: code behind a port that differs per machine, not a merge rule.
 
 A merge gate may need to know a run is heavy; it never decides how a host schedules it.
-Moving today's slot code out of `gatekeeper` is its own story (the `gatekeeper ->
-engineering-loop` exception below is its trace).
+Moving today's slot code out of `gatekeeper` is its own story; the slot folder no longer
+names the loop (#4239), and the `gatekeeper -> engineering-loop` exception below is land's
+env-sync call alone (#4259).
 
 The `playwright` plugin is removed in #616. A package declares the packages it uses, and
 installing it installs them:

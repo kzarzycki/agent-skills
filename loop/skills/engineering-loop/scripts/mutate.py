@@ -55,6 +55,7 @@ library and git, and the gatekeeper skill's approvals.py, to read the policy and
 from __future__ import annotations
 
 import argparse
+import contextlib
 import glob
 import hashlib
 import os
@@ -110,6 +111,19 @@ def on_signal(signum: int, _frame: object) -> None:
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     raise Interrupted(signum)
+
+
+@contextlib.contextmanager
+def signals_held() -> Any:
+    """Hold SIGINT and SIGTERM while a patch is applied and named `current`: a stop that lands mid-apply would kill
+    git there, or leave the patch in the tree unnamed, and no restore would undo it. A stop that came meanwhile is
+    delivered when the block ends, with `current` set."""
+    stops = {signal.SIGINT, signal.SIGTERM}
+    signal.pthread_sigmask(signal.SIG_BLOCK, stops)
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, stops)
 
 
 # the host's gate slots (references/long-runs.md, One heavy gate per host slot): the heavy ones, which approvals.py's take_slot picks
@@ -432,8 +446,9 @@ def main(argv: list[str]) -> int:
             raise Refused(f"the head run left changes in the tree:\n{left}")
         for name, path in patches:
             # applies: --check passed on this same tree, which restore() left clean
-            git("apply", str(path), cwd=top)
-            current = path
+            with signals_held():
+                git("apply", str(path), cwd=top)
+                current = path
             try:
                 code, output, seconds = run_test(args.test, slot, waiting(name, slot))
                 started = True
