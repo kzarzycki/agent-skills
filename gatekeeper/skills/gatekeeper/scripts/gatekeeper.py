@@ -14234,6 +14234,15 @@ def gate_slots() -> int:
     return slot_plan()[0]
 
 
+def slot_jobs() -> int:
+    """The worker count a runner under a heavy gate slot takes as `GATE_JOBS` (#4175): the host's cores divided by
+    `gate_slots()`, at least 1, so N concurrent slots on a C-core host stay within C workers. Under `GATE_SLOTS=off`
+    (0 slots), returns the host's core count."""
+    cores = os.cpu_count() or 1
+    slots = gate_slots()
+    return max(1, cores // slots) if slots >= 1 else cores
+
+
 def slots_off() -> bool:
     """Whether `GATE_SLOTS=off` turns the host gate off: every heavy run, the short lane's too, goes with no lock."""
     return os.environ.get("GATE_SLOTS") == "off"
@@ -15053,6 +15062,11 @@ def run_heavy(
     # held by heavy_slot, which drops it from os.environ: a step nested in it must not wait on its parent's lock
     if LEAD_LOCK not in os.environ:
         run_env.pop(LEAD_LOCK, None)
+    # export GATE_JOBS under a held heavy slot unless the caller already set a positive count (#4175);
+    # under GATE_SLOTS=off (no slot held, SLOT_HELD empty/unset) heavy slots stay completely out of the way
+    jobs = str(run_env.get("GATE_JOBS", ""))
+    if run_env.get(SLOT_HELD) and not (jobs.isdigit() and int(jobs) >= 1):
+        run_env["GATE_JOBS"] = str(slot_jobs())
     if prefix:
         run_env[HEAVY_WRAPPED] = "1"
     argv = [*prefix, *words]
@@ -15147,8 +15161,11 @@ def heavy_slot(
     every SLOT_SAY_SECONDS, so the log shows how many slots the host has and which limit set that. `beat`, when given,
     is called at each of those, so the gate event is rewritten while the step waits."""
     began = time.monotonic()
+    waited_any = False
 
     def say() -> None:
+        nonlocal waited_any
+        waited_any = True
         print(
             f"local-ci: {name}: waiting for the host gate slot: {slot_plan()[1]}",
             file=out or sys.stderr,
@@ -15158,6 +15175,8 @@ def heavy_slot(
             beat()
 
     def say_reason(reason: str) -> None:
+        nonlocal waited_any
+        waited_any = True
         print(f"local-ci: {name}: {reason}", file=out or sys.stderr, flush=True)
         if beat:
             beat()
@@ -15184,7 +15203,7 @@ def heavy_slot(
         finally:
             SLOT_SAY.reset(token)
         try:
-            yield path, 0 if fd is None else round(time.monotonic() - began)
+            yield path, 0 if (fd is None or not waited_any) else round(time.monotonic() - began)
         finally:
             if fd is not None:
                 os.close(fd)
