@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.52 - 2026-12-14
+
+- `chief-of-staff`: codify the 3-step interactive Weekly Audit & Planning ritual and `--direct` planning thread brief shape in `SKILL.md` (#4151).
+
 ## 0.37.51 - 2026-12-14
 
 - No changes in this package; bumped in lockstep.
