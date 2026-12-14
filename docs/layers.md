@@ -95,7 +95,7 @@ skills:
   update-delta-audit: {layer: tooling}
 
 exceptions:
-  gatekeeper -> engineering-loop: {reason: "the gate-slot and host-file folders are named engineering-loop on every host, so every checkout shares one slot", removed_by: "#1069"}
+  gatekeeper -> engineering-loop: {reason: "land runs the loop's cloud_verifier.py env-sync after a landing that touches the cloud setup script (#989); the slot folder no longer names it (#4239)", removed_by: "#1069"}
   omnigent-agents -> demo: {reason: "the brief it writes for a cloud child names the demo skill's recording", removed_by: "#1069"}
   omnigent-agents -> pr: {reason: "its docstrings name the `pr` parameter, which the layer test reads as the skill", removed_by: "#1069"}
   omnigent-agents -> engineering-loop: {reason: "the runner starts the loop's roles and reads its deny list and gate-slot directory", removed_by: "#631"}

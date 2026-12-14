@@ -258,7 +258,7 @@ def test_a_wrapper_that_cant_run_says_so_once_and_the_step_runs_unwrapped(
     assert approvals.run_heavy(["sh", "-c", "exit 6"])[0] == 6
     err = capsys.readouterr().err.splitlines()
     assert len(err) == 1 and err[0].startswith("heavy wrapper unavailable: "), err
-    assert why in err[0] and err[0].endswith("; running unwrapped")
+    assert why in err[0] and err[0].endswith("; running unwrapped under the host slot")
     # only the probe ran the wrapper
     assert wrapped(tmp_path, probes=True) == ([] if "PATH" in why else ["--bad-property true"])
 
@@ -487,7 +487,7 @@ def test_heavy_takes_slot_exports_env_and_nested_heavy_reuses_it(
         check=False,
     )
     assert ran.returncode == 0, ran.stderr
-    expected = str(cache / "engineering-loop" / "gate.1.lock")
+    expected = str(cache / "gatekeeper" / "gate.1.lock")
     assert ran.stdout.strip() == expected
     assert inner_out.read_text(encoding="utf-8") == expected
 
@@ -579,7 +579,7 @@ def test_heavy_holds_slot_until_background_child_exits(
         stderr=subprocess.PIPE,
         text=True,
     )
-    slot_lock = cache / "engineering-loop" / "gate.1.lock"
+    slot_lock = cache / "gatekeeper" / "gate.1.lock"
 
     # Wait until the parent exited after spawning the background child.
     deadline = time.monotonic() + 10.0
@@ -645,7 +645,7 @@ def test_heavy_holds_slot_until_setsid_detached_child_exits(
         stderr=subprocess.PIPE,
         text=True,
     )
-    slot_lock = cache / "engineering-loop" / "gate.1.lock"
+    slot_lock = cache / "gatekeeper" / "gate.1.lock"
     deadline = time.monotonic() + 10.0
     while not parent_done.exists() and time.monotonic() < deadline:
         time.sleep(0.02)

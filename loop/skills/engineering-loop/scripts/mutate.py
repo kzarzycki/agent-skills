@@ -29,8 +29,8 @@ leaves no mutation in the tree. The test command runs with PYTHONDONTWRITEBYTECO
 same second as its source would hide the next same-sized patch of that file.
 
 Each test run takes a host gate slot (references/long-runs.md, One heavy gate per host slot): the heavy slot, an exclusive flock on
-`${XDG_CACHE_HOME:-~/.cache}/engineering-loop/gate.<n>.lock` (the first free one of the host's slots, approvals.py's `heavy --plan`, as a project's gate takes), or the short lane,
-`gate.short.lock` beside it, which waits only for another short job; under `GATE_SLOTS=off` neither, and no lock. Before any patch, the test command runs once on
+`${XDG_CACHE_HOME:-~/.cache}/gatekeeper/gate.<n>.lock` (the first free one of the host's slots, approvals.py's `heavy --plan`, as a project's gate takes), or the short lane,
+`gate.short.lock` beside it, which waits only for another short job; under `GATE_SLOTS=off` or a host heavy wrapper that takes the slot's place neither, and no lock. Before any patch, the test command runs once on
 the unmutated head in the short lane, timed: when it passes within the policy's `short_seconds` (default 120), every
 patch runs in the short lane too, and otherwise, or when it fails, each takes the heavy slot. `short_seconds: 0` runs
 no head run, and neither does a run already under a holder of the heavy slot: every patch takes the heavy slot. A run

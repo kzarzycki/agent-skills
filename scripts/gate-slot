@@ -17,7 +17,7 @@ set -euo pipefail
 [ $# -gt 0 ] || { echo "usage: gate-slot COMMAND [ARG...]" >&2; exit 2; }
 slots="${GATE_SLOTS:-1}"
 [[ "$slots" =~ ^[1-9][0-9]*$ ]] || { echo "gate-slot: GATE_SLOTS=$slots is no positive count" >&2; exit 2; }
-dir="${XDG_CACHE_HOME:-$HOME/.cache}/engineering-loop"
+dir="${XDG_CACHE_HOME:-$HOME/.cache}/gatekeeper"
 mkdir -p "$dir"
 # perl, since macOS ships no flock(1); the lock's descriptor stays open across exec, so the command holds it.
 # GATE_JOBS is sampled once the slot is held, so a gate that waited sizes itself to the host as it is then.

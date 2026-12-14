@@ -3,7 +3,7 @@
 # requires-python = ">=3.9"
 # dependencies = ["PyYAML==6.0.3"]
 # ///
-"""The gatekeeper (engineering-loop): decides from proof on the forge and the team's policy whether a change may take
+"""The gatekeeper: decides from proof on the forge and the team's policy whether a change may take
 its next step (be built, merge), records that proof, and lands PRs. It reads .gatekeeper.yml from origin/<base>, the ref land merges on
 (so a PR can't loosen its own gate); the checkout's copy only with no origin ref or with GATEKEEPER_POLICY_FROM_WORKING_TREE set, for queue-config, timeouts and check setup's Mergify drift check, and for local-ci and affected-tests where origin/<base> has no .gatekeeper.yml yet (the PR that adds it). It reaches the tracker, the forge and the evidence only through their ports (github_adapter.py by default).
 
@@ -1165,7 +1165,7 @@ def matches(terms: dict[str, Any], labels: set[str], paths: list[str] | None) ->
     return None if paths is None and terms.get("paths") else False
 
 
-# an incubating feature's PR and its tracking epic carry this label (engineering-loop's references/incubating.md § Incubating)
+# an incubating feature's PR and its tracking epic carry this label (policy.md, `incubating`)
 INCUBATING = "incubating"
 # the body line naming the epic that tracks the feature an incubating PR belongs to
 INCUBATES = re.compile(r"^[ \t>*-]*Incubates:[ \t]+#(\d+)\b", re.MULTILINE | re.IGNORECASE)
@@ -6435,6 +6435,11 @@ class MachineFault(Refused):
         self.code = machine_exit_code() if code is None else code
 
 
+class WrapperRefused(Refused):
+    """machine_host's refusal of `host.heavy_wrapper` itself, the one host key a heavy step reads strictly
+    (heavy_wrapper), since the wrapper decides whether the step takes a host slot at all."""
+
+
 class Gone(Refused):
     """A strict read of a policy (`check setup`'s of the working tree) names a setting the pack no longer has; every
     other read drops it with an `ignored:` line (settings)."""
@@ -7567,7 +7572,7 @@ def full_check_line() -> None:
         if narrowing() is None:
             print(
                 f"{POLICY} has no `checks.affected`, so every gate runs the full check: name the project's"
-                " selector there (engineering-loop's references/adopting.md, Adopting the loop)",
+                " selector there (policy.md, `checks.affected`)",
                 file=sys.stderr,
             )
 
@@ -10016,7 +10021,7 @@ def tests_record_words(point: str, head: str | None = None) -> list[str] | None:
 
 def head_recorded(pull: dict[str, Any]) -> bool:
     """Whether origin holds the record of a run of the PR's tests on its head (gate_record): the local queue runs no
-    test, so a merge with neither a queue run nor a record of each PR is refused (engineering-loop SKILL.md, R6),
+    test, so a merge with neither a queue run nor a record of each PR is refused (verbs.md, land),
     naming the missing record and the command that makes it; a named PR left out exits 1 (outcome). The record is the
     one `affected-tests --record` writes (tests_record_words), so a record of the gate alone, which may run no test,
     lands nothing. A project with no narrowed run (no `checks.affected`, unnarrowed_steps) has no such
@@ -12827,7 +12832,7 @@ def gate_base_variable(text: str | None = None) -> str:
     return variable
 
 
-# the narrowed mode (engineering-loop's references/adopting.md, Adopting the loop): `checks.affected` is the whole
+# the narrowed mode (policy.md, `checks.affected`): `checks.affected` is the whole
 # narrowed check; without it every gate runs the full check
 # the end of a narrowed gate's command (narrowed_gate): `(` is a shell operator command_line refuses, and the command it
 # returns is shlex-quoted, so no full gate's command, record or key can ever equal a narrowed one
@@ -13140,7 +13145,7 @@ def affected_tests(given: str | None = None, record: bool = False, text: str | N
     With `record`, a narrowed run is the narrowed gate against that base, run and recorded by local_ci as `local-ci
     --record` runs one (run_local_ci: a clean checkout, a pass recorded by tree and command, pushed as its
     `loop-gate/<tree>-<key>` branch, publish), so its record is the one record kind, read by `gate-record <head> --
-    <command>` and by the merge queue's floor (engineering-loop SKILL.md, R6), and a pass already recorded on the tree
+    <command>` and by the merge queue's floor (verbs.md, land), and a pass already recorded on the tree
     is reused, not run again (R1). A run with no `checks.affected`, one that fails, the full check and a
     gate whose `checks.steps` hold two or more steps without `on_demand` (unnarrowed_steps: the narrowed gate never
     runs) record nothing: the last says so. A `checks.steps` with one such step records the narrowed run in its place.
@@ -14234,19 +14239,22 @@ def gate_env(step: dict[str, Any]) -> dict[str, str]:
     return {name: value for name, value in os.environ.items() if name not in cleared} | step["sets"]
 
 
-# the variable naming the host gate slot a run holds, so a gate wrapper under it takes no lock of its own (engineering-loop's
-# references/long-runs.md, One heavy gate per host slot; mutate.py sets it the same way)
+# the variable naming the host gate slot a run holds, so a gate wrapper under it takes no lock of its own (verbs.md,
+# heavy; mutate.py sets it the same way)
 SLOT_HELD = "LOOP_GATE_SLOT_HELD"
+# the folder of the host gate's lock files under the cache (slot_file); omnigent_agent.py's GATE_SLOT_FOLDER matches it
+SLOT_FOLDER = "gatekeeper"
 
 
 def slot_file(name: str) -> str:
-    """A lock file of the host's gate, by name, in the cache every worktree and clone of the host shares."""
+    """A lock file of the host's gate, by name, in the cache every worktree and clone of the host shares:
+    `${XDG_CACHE_HOME:-~/.cache}/gatekeeper/<name>`."""
     cache = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.environ.get("HOME", "~"), ".cache")
-    return os.path.join(cache, "engineering-loop", name)
+    return os.path.join(cache, SLOT_FOLDER, name)
 
 
-# .gatekeeper.yml's line stating what one heavy gate run costs, measured on the project's heaviest gate (engineering-loop's references/long-runs.md, One heavy
-# gate per host slot): `checks.cost: {cores: <cores>, gb: <GB>}`, optionally `reserve_gb: <GB>`
+# .gatekeeper.yml's line stating what one heavy gate run costs, measured on the project's heaviest gate (policy.md,
+# `checks.cost`): `checks.cost: {cores: <cores>, gb: <GB>}`, optionally `reserve_gb: <GB>`
 GIB = 1 << 30
 
 
@@ -14318,7 +14326,10 @@ def plan_number(value: Fraction | None) -> str:
 def slot_plan() -> tuple[int, str]:
     """The host's heavy slot count (slot_rule on this host) and the line saying it, the same as the template's
     `gate-slot --plan`: `slots <n>: <limit> (<cores> cores, <GB> GB, cost <c> cores <m> GB, reserve <r> GB)`, with
-    `cost none` where .gatekeeper.yml states no cost."""
+    `cost none` where .gatekeeper.yml states no cost. Where `host.heavy_wrapper` takes the slot's place
+    (wrapper_takes_slot), 0 and a line naming it."""
+    if wrapper_takes_slot():
+        return 0, f"slots 0: {MACHINE_FILE}'s host.heavy_wrapper takes the host slot's place"
     cores = os.cpu_count() or 1
     memory = total_memory()
     cost, reserve = gate_cost()
@@ -14333,8 +14344,8 @@ def slot_plan() -> tuple[int, str]:
 
 
 def gate_slots() -> int:
-    """How many heavy gates the host runs at once (slot_plan), 0 under `GATE_SLOTS=off`, when every run goes with no
-    lock. A runner under a slot takes at most the host's cores divided by this number as its `GATE_JOBS`, since this
+    """How many heavy gates the host runs at once (slot_plan), 0 under `GATE_SLOTS=off` or a `host.heavy_wrapper`
+    that takes the slot's place, when every run goes with no lock. A runner under a slot takes at most the host's cores divided by this number as its `GATE_JOBS`, since this
     many gates load the host at once and a larger share would oversubscribe it."""
     return slot_plan()[0]
 
@@ -14349,8 +14360,9 @@ def slot_jobs() -> int:
 
 
 def slots_off() -> bool:
-    """Whether `GATE_SLOTS=off` turns the host gate off: every heavy run, the short lane's too, goes with no lock."""
-    return os.environ.get("GATE_SLOTS") == "off"
+    """Whether the host gate is off, by `GATE_SLOTS=off` or a `host.heavy_wrapper` that takes the slot's place
+    (wrapper_takes_slot): every heavy run, the short lane's too, goes with no lock."""
+    return os.environ.get("GATE_SLOTS") == "off" or wrapper_takes_slot()
 
 
 def slot_path(number: int = 1) -> str:
@@ -14544,7 +14556,8 @@ def take_slot(
 ) -> tuple[int | None, str]:
     """Hold the first free heavy slot's exclusive flock and return (its fd, its path); closing the fd frees the lock,
     as does the process dying. A run already under a holder of a slot (held_slot) takes none: (None, that path), since
-    it would wait on its own parent. Under `GATE_SLOTS=off` it takes none either: (None, ""). With every slot held,
+    it would wait on its own parent. Under `GATE_SLOTS=off`, or a `host.heavy_wrapper` that takes the slot's place,
+    it takes none either and makes no slot folder: (None, ""). With every slot held,
     `waiting` is called, again every SLOT_SAY_SECONDS, and the slots are tried again until one frees. Once a slot is
     acquired, waits while the host's 1-minute load exceeds `max_load` (~/.agents/loop.local.yml's `host:`) or, when another slot is held,
     while live available memory/swap is outside `min_available_mb`/`max_swap_used_mb`; if `load_wait_seconds` runs
@@ -14553,7 +14566,7 @@ def take_slot(
     if (held := held_slot()) is not None:
         return None, held
     count = gate_slots()
-    if not count:  # GATE_SLOTS=off: no lock, and no slot named to the run
+    if not count:  # GATE_SLOTS=off or the heavy wrapper's: no lock, and no slot named to the run
         return None, ""
     os.makedirs(os.path.dirname(slot_path()), exist_ok=True)
     mark = os.open(slot_file("gate.land.lock"), os.O_WRONLY | os.O_CREAT, 0o644) if land else None
@@ -14605,9 +14618,12 @@ def take_slot(
     return acquired_fd, acquired_path
 
 
-# the heavy wrapper (engineering-loop's references/long-runs.md, One heavy gate per host slot): a command prefix a host sets in
-# ~/.agents/loop.local.yml's `host.heavy_wrapper`, outside every repo, which every heavy step runs under; a wrapped step carries the variable, so a heavy call under it adds no second one
+# the heavy wrapper (SKILL.md, Host config): ~/.agents/loop.local.yml's `host.heavy_wrapper`, outside every repo. `none`
+# runs every heavy step directly with no host slot; a command prefix runs every heavy step under it in the host slot's
+# place (wrapper_takes_slot); a wrapped step carries the variable, so a heavy call under it adds no second one
 HEAVY_WRAPPED = "LOOP_HEAVY_WRAPPED"
+# the `host.heavy_wrapper` value that runs heavy steps directly, with neither a wrapper nor a host slot
+WRAPPER_NONE = "none"
 # how long `<prefix> true` may take before the wrapper counts as unavailable
 HEAVY_PROBE_SECONDS = 30
 # each prefix probed in this process: why it can't run, or None where it can, so its probe and line come once
@@ -14651,8 +14667,9 @@ def omnigent_config() -> Path:
 
 def machine_host() -> dict[str, Any]:
     """~/.agents/loop.local.yml's `host:` map, checked: {} where the file or the map is absent. Refused, naming the file,
-    where it can't be read, is not YAML, or the map holds an unknown key or a value off its form: `name` and
-    `heavy_wrapper` non-empty strings, `capabilities` a list of capabilities (TAG), `placement` auto or manual,
+    where it can't be read, is not YAML, or the map holds an unknown key or a value off its form: `name` a non-empty
+    string, `heavy_wrapper` `none` or a command a shell splits into words (WrapperRefused, checked first, so it is
+    never hidden behind another key), `capabilities` a list of capabilities (TAG), `placement` auto or manual,
     `max_load` and `min_available_mb` positive numbers, `max_swap_used_mb` and `load_wait_seconds` numbers from 0."""
     path = machine_file()
     try:
@@ -14667,8 +14684,12 @@ def machine_host() -> dict[str, Any]:
         return {}
     if not isinstance(host, dict):
         raise Refused(f"{path}'s `host` must be a map of {', '.join(HOST_KEYS)}, not {host!r}")
+    if "heavy_wrapper" in host:
+        wrapper_words(host["heavy_wrapper"], f"{path}'s `host.heavy_wrapper`")
     for key, value in host.items():
         where = f"{path}'s `host.{key}`"
+        if key == "heavy_wrapper":
+            continue
         if key not in HOST_KEYS:
             raise Refused(
                 f"{path}'s `host` has an unknown key `{key}`: it takes {', '.join(HOST_KEYS)}"
@@ -14680,7 +14701,7 @@ def machine_host() -> dict[str, Any]:
         elif key == "placement":
             if value not in PLACEMENTS:
                 raise Refused(f"{where} must be one of {', '.join(PLACEMENTS)}, not {value!r}")
-        elif key in ("name", "heavy_wrapper"):
+        elif key == "name":
             if not isinstance(value, str) or not value.strip():
                 raise Refused(f"{where} must be a non-empty string, not {value!r}")
         elif type(value) not in (int, float) or not math.isfinite(value):
@@ -14690,6 +14711,41 @@ def machine_host() -> dict[str, Any]:
         elif value < 0:
             raise Refused(f"{where} must be a number from 0, not {value!r}")
     return host
+
+
+def wrapper_words(value: Any, where: str) -> list[str]:
+    """`host.heavy_wrapper`'s words, split as a shell splits them and never run through one; WrapperRefused naming
+    `where` for a value that is no string, is blank, or can't be split (an unclosed quote)."""
+    if not isinstance(value, str) or not value.strip():
+        raise WrapperRefused(f"{where} must be `{WRAPPER_NONE}` or a command prefix, not {value!r}")
+    try:
+        return shlex.split(value)
+    except ValueError as exc:
+        raise WrapperRefused(f"{where} can't be split as a command ({exc}): {value!r}") from None
+
+
+def heavy_wrapper() -> list[str] | None:
+    """~/.agents/loop.local.yml's `host.heavy_wrapper`: None where unset (the host slot as before), [] for `none` (no
+    wrapper and no host slot: a pod or a VM of its own), else the prefix's words. Refused naming the file where the
+    key itself is off its form, since a heavy step must not run outside the slot the host meant; the rest of the file
+    off its form reads as absent, as host_settings reads it."""
+    try:
+        host = machine_host()
+    except WrapperRefused:
+        raise
+    except Refused:
+        host = host_settings()
+    if "heavy_wrapper" not in host:
+        return None
+    words = shlex.split(host["heavy_wrapper"])
+    return [] if words == [WRAPPER_NONE] else words
+
+
+def wrapper_takes_slot() -> bool:
+    """Whether `host.heavy_wrapper` takes the host slot's place: `none`, or a prefix that can run (usable_prefix). A
+    prefix that can't run says so once and leaves the slot to the gatekeeper, so no heavy step runs unthrottled."""
+    words = heavy_wrapper()
+    return words is not None and (not words or usable_prefix(words))
 
 
 # a host file already said broken in this process (host_settings)
@@ -14998,30 +15054,29 @@ def match_hosts(repo: str | None, needs: list[str] | None, as_json: bool) -> int
 
 
 def heavy_prefix(env: Any = None) -> list[str]:
-    """The heavy wrapper's words: ~/.agents/loop.local.yml's `host.heavy_wrapper` (host_settings), split like a shell
-    command; none without it, under a wrapped step (HEAVY_WRAPPED in `env`, else this process's), or where the prefix
-    can't run, which says so on stderr once per process and runs the step unwrapped, since the gate must never fail
-    because of the wrapper."""
+    """The heavy wrapper's words (heavy_wrapper); none where it is unset or `none`, under a wrapped step (HEAVY_WRAPPED
+    in `env`, else this process's), or where the prefix can't run (usable_prefix), which runs the step unwrapped
+    under the host slot instead."""
     if (os.environ if env is None else env).get(HEAVY_WRAPPED) == "1":
         return []
-    line = str(host_settings().get("heavy_wrapper") or "")
-    if not line:
-        return []
-    try:
-        words = shlex.split(line)
-    except ValueError as exc:
-        words, why = [line], f"its line can't be split ({exc})"
-        heavy_probed.setdefault(tuple(words), why)
+    words = heavy_wrapper()
+    return words if words and usable_prefix(words) else []
+
+
+def usable_prefix(words: list[str]) -> bool:
+    """Whether the prefix `words` can run a step (heavy_unusable), probed once per process; one that can't says so on
+    stderr once, and the step runs unwrapped under the host slot, since the gate must never fail because of the
+    wrapper's command."""
     key = tuple(words)
     if key not in heavy_probed:
         heavy_probed[key] = heavy_unusable(words)
         if heavy_probed[key]:
             print(
-                f"heavy wrapper unavailable: {heavy_probed[key]}; running unwrapped",
+                f"heavy wrapper unavailable: {heavy_probed[key]}; running unwrapped under the host slot",
                 file=sys.stderr,
                 flush=True,
             )
-    return [] if heavy_probed[key] else words
+    return not heavy_probed[key]
 
 
 def heavy_unusable(words: list[str]) -> str | None:

@@ -1,0 +1,255 @@
+"""approvals.py: ~/.agents/loop.local.yml's `host.heavy_wrapper` in the host gate slot's place (#4239): `none` runs a
+heavy step directly with no slot and no slot folder, a command prefix runs each heavy step under it with no slot, a
+prefix that can't run leaves the slot to the gatekeeper, a value off its form is refused naming the file, and with the
+key unset the slot holds as before."""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+from approvals_harness import SCRIPTS, approvals
+from test_approvals_gate_steps import steps  # noqa: F401
+
+# a wrapper that logs its argv to WRAP_LOG, takes its own leading options as a scope's properties, then runs the step
+LOGS = '#!/bin/sh\nprintf "%s\\n" "$*" >> "$WRAP_LOG"\nwhile [ "${1#-}" != "$1" ]; do shift; done\nexec "$@"\n'
+
+
+@pytest.fixture(autouse=True)
+def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A fake host: its home, whose ~/.agents/loop.local.yml a test writes (for this process and the scripts it runs),
+    one heavy slot in a cache of its own, and no wrapped run above this one."""
+    home = tmp_path / "home"
+    (home / ".agents").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(approvals, "machine_file", lambda: home / ".agents" / "loop.local.yml")
+    monkeypatch.delenv(approvals.HEAVY_WRAPPED, raising=False)
+    monkeypatch.delenv(approvals.SLOT_HELD, raising=False)
+    monkeypatch.delenv(approvals.LEAD_LOCK, raising=False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("GATE_SLOTS", "1")
+    monkeypatch.setenv("WRAP_LOG", str(tmp_path / "wrap.log"))
+    monkeypatch.setattr(approvals, "heavy_probed", {})
+    return home
+
+
+def configure(host: Path, value: Any) -> None:
+    """The host's ~/.agents/loop.local.yml with `host.heavy_wrapper: <value>` (as JSON, which YAML reads)."""
+    (host / ".agents" / "loop.local.yml").write_text(
+        f"host:\n  heavy_wrapper: {json.dumps(value)}\n"
+    )
+
+
+def logging_wrapper(tmp_path: Path) -> Path:
+    script = tmp_path / "wrap"
+    script.write_text(LOGS)
+    script.chmod(0o755)
+    return script
+
+
+def wrapped(tmp_path: Path) -> list[str]:
+    """What each run of the logging wrapper was handed, its probes (`<options> true`) left out."""
+    log = tmp_path / "wrap.log"
+    lines = log.read_text().splitlines() if log.exists() else []
+    return [line for line in lines if line != "true" and not line.endswith(" true")]
+
+
+def slot_folder(tmp_path: Path) -> Path:
+    return tmp_path / "cache" / "gatekeeper"
+
+
+def heavy(*words: str, timeout: float = 20) -> subprocess.CompletedProcess[str]:
+    """`approvals.py heavy <words>`, the CLI a project's task runs, in a process of its own."""
+    return subprocess.run(
+        [sys.executable, str(SCRIPTS / "approvals.py"), "heavy", *words],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def held_elsewhere(path: str) -> subprocess.Popen[str]:
+    """Another process holding `path`'s flock until its stdin closes."""
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    code = (
+        "import fcntl, os, sys\n"
+        "fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT)\n"
+        "fcntl.flock(fd, fcntl.LOCK_EX)\n"
+        "print('held', flush=True)\n"
+        "sys.stdin.read()\n"
+    )
+    holder = subprocess.Popen(
+        [sys.executable, "-c", code, path], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    )
+    assert holder.stdout is not None and holder.stdout.readline() == "held\n"
+    return holder
+
+
+def locked(path: str) -> bool:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
+def test_none_runs_a_heavy_step_directly_with_no_slot_and_no_slot_folder(
+    tmp_path: Path, host: Path
+) -> None:
+    configure(host, "none")
+    assert approvals.heavy_wrapper() == []
+    assert (approvals.gate_slots(), approvals.slots_off()) == (0, True)
+    assert "host.heavy_wrapper" in approvals.slot_plan()[1]
+    with approvals.heavy_slot("unit") as (path, waited):
+        assert (path, waited) == ("", 0)
+        assert approvals.heavy_argv(["mise", "run", "test"]) == ["mise", "run", "test"]
+        assert approvals.run_heavy(["sh", "-c", 'test -z "$LOOP_HEAVY_WRAPPED"; exit $?'])[0] == 0
+    assert not slot_folder(tmp_path).exists()
+
+
+def test_none_through_the_heavy_command_runs_while_another_process_holds_the_slot(
+    tmp_path: Path, host: Path
+) -> None:
+    configure(host, "none")
+    ran = heavy("sh", "-c", 'echo "[$LOOP_GATE_SLOT_HELD]"; exit 4')
+    assert (ran.returncode, ran.stdout) == (4, "[]\n"), ran.stderr
+    assert not slot_folder(tmp_path).exists()
+    holder = held_elsewhere(approvals.slot_path(1))
+    try:
+        ran = heavy("sh", "-c", "exit 0", timeout=10)
+        assert ran.returncode == 0 and "waiting" not in ran.stderr, ran.stderr
+    finally:
+        holder.communicate("")
+
+
+def test_none_still_takes_the_leads_heavy_lock(
+    tmp_path: Path, host: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(host, "none")
+    lead = tmp_path / "locks" / "heavy-lead.lock"
+    monkeypatch.setenv(approvals.LEAD_LOCK, str(lead))
+    with approvals.heavy_slot("unit") as (path, _):
+        assert path == "" and locked(str(lead))
+    assert not locked(str(lead)) and not slot_folder(tmp_path).exists()
+
+
+def test_a_wrapper_runs_the_heavy_command_under_it_in_the_slots_place(
+    tmp_path: Path, host: Path
+) -> None:
+    script = logging_wrapper(tmp_path)
+    configure(host, f"{script} --scope --p='Memory Max=6G'")
+    holder = held_elsewhere(approvals.slot_path(1))
+    try:
+        ran = heavy(
+            "sh", "-c", 'echo "[$LOOP_GATE_SLOT_HELD] $LOOP_HEAVY_WRAPPED"; exit 5', timeout=10
+        )
+    finally:
+        holder.communicate("")
+    assert (ran.returncode, ran.stdout) == (5, "[] 1\n"), ran.stderr
+    assert "waiting" not in ran.stderr
+    assert wrapped(tmp_path) == [
+        '--scope --p=Memory Max=6G sh -c echo "[$LOOP_GATE_SLOT_HELD] $LOOP_HEAVY_WRAPPED"; exit 5'
+    ]
+
+
+def test_a_wrapper_takes_no_slot_and_makes_no_slot_folder(tmp_path: Path, host: Path) -> None:
+    configure(host, f"{logging_wrapper(tmp_path)} --")
+    assert approvals.take_slot() == (None, "")
+    assert approvals.slots_off() and approvals.gate_slots() == 0
+    assert not slot_folder(tmp_path).exists()
+
+
+def test_local_ci_runs_each_gate_step_under_its_own_wrapper_call(
+    tmp_path: Path, host: Path, steps: dict[str, Any]
+) -> None:
+    configure(host, str(logging_wrapper(tmp_path)))
+    assert approvals.main(["local-ci", "--record"]) == 0
+    assert steps["ran"]() == ["lint", "unit", "apple"]
+    assert wrapped(tmp_path) == [steps["commands"][name] for name in ("lint", "unit", "apple")]
+    assert not slot_folder(tmp_path).exists()
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["wrap --p='unclosed", "   ", 5, ["nice", "-n", "10"]],
+)
+def test_a_wrapper_off_its_form_is_refused_naming_the_file_and_runs_nothing(
+    tmp_path: Path, host: Path, value: Any
+) -> None:
+    configure(host, value)
+    with pytest.raises(approvals.WrapperRefused) as refused:
+        approvals.run_heavy(["sh", "-c", f"touch {tmp_path / 'ran'}"])
+    assert "loop.local.yml" in str(refused.value) and "host.heavy_wrapper" in str(refused.value)
+    with pytest.raises(approvals.Refused):
+        approvals.take_slot()
+    ran = heavy("sh", "-c", f"touch {tmp_path / 'ran'}")
+    assert ran.returncode == 1 and "loop.local.yml's `host.heavy_wrapper`" in ran.stderr, ran.stderr
+    assert not (tmp_path / "ran").exists()
+
+
+def test_a_wrapper_off_its_form_is_named_though_another_key_is_off_its_form_too(
+    host: Path,
+) -> None:
+    (host / ".agents" / "loop.local.yml").write_text(
+        'host:\n  bogus: 1\n  heavy_wrapper: "wrap \'unclosed"\n'
+    )
+    with pytest.raises(approvals.WrapperRefused, match="host.heavy_wrapper"):
+        approvals.heavy_wrapper()
+
+
+def test_another_key_off_its_form_reads_as_no_wrapper_and_keeps_the_slot(
+    host: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (host / ".agents" / "loop.local.yml").write_text("host:\n  bogus: 1\n  heavy_wrapper: none\n")
+    assert approvals.heavy_wrapper() is None
+    assert "read as no host settings" in capsys.readouterr().err
+    assert approvals.gate_slots() == 1
+
+
+def test_a_wrapper_that_cant_run_leaves_the_slot_to_the_gatekeeper(
+    tmp_path: Path, host: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    configure(host, "no-such-heavy-wrapper --scope")
+    assert not approvals.slots_off() and approvals.gate_slots() == 1
+    with approvals.heavy_slot("unit") as (path, _):
+        assert path == approvals.slot_path(1) and locked(path)
+        assert approvals.run_heavy(["sh", "-c", "exit 6"])[0] == 6
+    err = capsys.readouterr().err
+    assert err.count("heavy wrapper unavailable:") == 1 and "under the host slot" in err
+
+
+@pytest.mark.parametrize("text", [None, "host:\n  max_load: 8\n"])
+def test_unset_keeps_the_host_slot_as_before(tmp_path: Path, host: Path, text: str | None) -> None:
+    if text is not None:
+        (host / ".agents" / "loop.local.yml").write_text(text)
+    assert approvals.heavy_wrapper() is None and not approvals.slots_off()
+    with approvals.heavy_slot("unit") as (path, _):
+        assert path == str(slot_folder(tmp_path) / "gate.1.lock") and locked(path)
+        assert approvals.heavy_argv(["true"]) == ["true"]
+
+
+def test_gate_slots_off_still_turns_the_slot_off_with_the_key_unset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GATE_SLOTS", "off")
+    assert approvals.take_slot() == (None, "")
+    assert not slot_folder(tmp_path).exists()
+
+
+def test_the_slot_folder_names_the_gatekeeper_not_the_loop(tmp_path: Path) -> None:
+    assert approvals.slot_path(2) == str(slot_folder(tmp_path) / "gate.2.lock")
+    agent = (
+        Path(__file__).resolve().parents[2]
+        / "omnigent/skills/omnigent-agents/scripts/omnigent_agent.py"
+    )
+    assert f'GATE_SLOT_FOLDER = "{approvals.SLOT_FOLDER}"' in agent.read_text()

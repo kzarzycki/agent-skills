@@ -1956,7 +1956,7 @@ def job_log(job: int) -> str:
 
 
 def flaky_issue_ids() -> set[str]:
-    """The test ids of the open issues titled `Flaky: <test id>` (engineering-loop's Flaky tests): the loop's own
+    """The test ids of the open issues titled `Flaky: <test id>`: the loop's own
     record of a test that passed only on a retry."""
     out = gh(
         "issue", "list", "--state", "open", "--search", "Flaky: in:title",

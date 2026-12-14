@@ -26,6 +26,7 @@ import difflib
 import json
 import math
 import re
+import shlex
 import subprocess
 import sys
 from collections.abc import Callable
@@ -154,6 +155,18 @@ def _limit(least: float, strictly: bool) -> Callable[[str, Any], str | None]:
     return check
 
 
+def _wrapper(where: str, value: Any) -> str | None:
+    """`host.heavy_wrapper`: `none` (heavy steps run with no wrapper and no host slot) or a command prefix the
+    gatekeeper splits as a shell splits it, so a value it can't split is refused here, before a gate reads it."""
+    if not isinstance(value, str) or not value.strip():
+        return f"{where}: must be `none` or a command prefix, a non-empty string"
+    try:
+        shlex.split(value)
+    except ValueError as exc:
+        return f"{where}: {value!r} can't be split as a command ({exc})"
+    return None
+
+
 # this machine's own facts (`host:`), read only from ~/.agents/loop.local.yml: what it offers, whether automatic
 # placement may pick it, and its capacity limits; with Omnigent its host record says the same
 HOST: dict[str, Any] = {
@@ -164,7 +177,7 @@ HOST: dict[str, Any] = {
     "min_available_mb": _limit(0, True),
     "max_swap_used_mb": _limit(0, False),
     "load_wait_seconds": _limit(0, False),
-    "heavy_wrapper": _text,  # a command prefix for heavy runs, split as a shell splits it
+    "heavy_wrapper": _wrapper,  # `none`, or a command prefix heavy runs go under in the host slot's place
 }
 
 

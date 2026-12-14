@@ -238,7 +238,7 @@ def test_built_runs_a_head_run_under_a_holder_of_the_heavy_slot_too(
 ) -> None:
     ignore_build(repo)
     patched = patch(repo, "add.patch", "a + b", "a - b")
-    held = tmp_path / "cache" / "engineering-loop" / "gate.1.lock"
+    held = tmp_path / "cache" / "gatekeeper" / "gate.1.lock"
     held.parent.mkdir(parents=True)
     env = {
         **os.environ,
@@ -307,7 +307,7 @@ def test_a_heavy_lane_head_run_that_never_ran_is_refused_too(
     env = None
     if held:
         # the slot must be a gate.<n>.lock in the slot directory, or the run isn't under a holder and takes the short lane
-        slot = tmp_path / "cache" / "engineering-loop" / "gate.1.lock"
+        slot = tmp_path / "cache" / "gatekeeper" / "gate.1.lock"
         slot.parent.mkdir(parents=True)
         env = {
             **os.environ,
