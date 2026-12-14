@@ -575,7 +575,12 @@ it parks a question is its role's (`--role`; under the engineering loop, `lead.m
 question for `run` to return: follow it with `watch <session>`, and once its report is in,
 archive it with `reap <session>`. `start --top-level --role lead` with neither `--registry` nor
 `$OMNIGENT_SUPERVISE_REGISTRY` exits 2 before any session exists, since no supervisor would follow it
-and a stalled turn would go unseen.
+and a stalled turn would go unseen. Nor does it start while no supervisor polls that registry: each poll of
+`supervise --registry` rewrites `<registry>.heartbeat` (the full registry file name plus `.heartbeat`, so `leads.test` and `leads.prod` keep their own; written beside it through a temp file and
+`os.replace`: JSON `pid`, `written_at`, `script_sha256`, `poll_seconds`, `host`), and a lead start finds it missing,
+unreadable, older than `max(3 * poll_seconds, 180 s)`, or naming a dead pid on this host and exits 2 with the
+`supervise --registry <registry> --console` line to run. `--no-heartbeat-check` starts anyway, for tests and
+debugging; the lead is then unwatched. Only a lead (`--role lead`) is checked.
 A followed lead that moves its report (a new worktree) needs no registry edit: when its last message names
 another `Report: <path>` that exists on this host, the `--console` supervisor rewrites that lead's line to it and
 its `.brief` (copying the old brief there when none exists), keeps every other line as it was, and posts one
@@ -799,8 +804,13 @@ notify session whose runner was reaped is revived first, since a message to it w
 arrive. Lines wait in order until posted, and each poll posts them first, so a failed post
 delays a line but loses none. A terminal event (report written, asked, blocked, failed, gave
 up) drops the session's line once its own line is posted; until then the session is not checked
-again. A restart loses the revive and resume lines still waiting, but finds a terminal event
-again, since its registry line is still there. An error reading the registry or a session, or
+again. A line still waiting when the supervisor re-executes itself is kept in `<registry>.state.json` (`outboxes`, a map from the registry's full path to its lines, so registries
+that share a stem never read or clear each other's) and posted
+by the restarted run, so a stuck post never holds up new code: the restart follows a change of the script's content
+hash as well as its mtime. A restart that is not a re-execution (a crash) finds a terminal event again, since its
+registry line is still there. A restart replays no history: a `dequeued` comment of a PR that is no longer open is
+not told (one issue read per candidate PR per `PR_POLL_SECONDS`; a read that fails or gives no state defers the dequeue to the next sweep), a followed lead's progress and idle clocks start from its live
+history, not from the state a stale run wrote, and a worker that ended over a day before the run began is no news. An error reading the registry or a session, or
 posting, goes to stderr once until it clears, and a `--timeout` window with no event logs
 `no event in <n>s: <sessions>`; neither stops it, and one session's error skips no other.
 
