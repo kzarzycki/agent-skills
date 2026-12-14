@@ -1,6 +1,6 @@
 """approvals.py: ~/.agents/loop.local.yml's `host.heavy_wrapper` in the host gate slot's place (#4239): `none` runs a
 heavy step directly with no slot and no slot folder, a command prefix runs each heavy step under it with no slot, a
-prefix that can't run leaves the slot to the gatekeeper, a value off its form is refused naming the file, and with the
+prefix whose command is missing leaves the slot to the gatekeeper, a busy or refusing prefix never lets its step run, a value off its form is refused naming the file, and with the
 key unset the slot holds as before."""
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from approvals_harness import SCRIPTS, approvals
 # this repo's copy of the template's gate-slot, a slot taker a heavy step runs inside it
 GATE_SLOT = Path(__file__).resolve().parents[2] / "scripts" / "gate-slot"
 # each test marked slow starts processes of its own: `approvals.py heavy` (a Python and a step), a step through
-# run_heavy, or a wrapper's probe
+# run_heavy, or a wrapper
 CLI = pytest.mark.slow
 from test_approvals_gate_steps import steps  # noqa: F401
 
@@ -347,13 +347,13 @@ def test_a_heavy_call_inside_a_wrapped_step_never_runs_the_wrapper_again(
     inner = [sys.executable, str(SCRIPTS / "approvals.py"), "heavy", "echo", "ran"]
     ran = heavy(*inner, timeout=60)
     assert (ran.returncode, ran.stdout) == (0, "ran\n"), ran.stderr
-    # the outer process's probe and its step; nothing from the heavy call inside the step, not even a probe
-    assert (tmp_path / "wrap.log").read_text().splitlines() == ["true", " ".join(inner)]
+    # the outer step alone; nothing from the heavy call inside the step
+    assert (tmp_path / "wrap.log").read_text().splitlines() == [" ".join(inner)]
     assert not slot_folder(tmp_path).exists()
 
 
 @CLI
-def test_heavy_plan_runs_nothing_not_even_the_wrappers_probe(tmp_path: Path, host: Path) -> None:
+def test_heavy_plan_runs_nothing_not_even_the_wrapper(tmp_path: Path, host: Path) -> None:
     configure(host, f"{logging_wrapper(tmp_path)} --scope")
     ran = subprocess.run(
         [sys.executable, str(SCRIPTS / "approvals.py"), "heavy", "--plan"],
@@ -363,14 +363,14 @@ def test_heavy_plan_runs_nothing_not_even_the_wrappers_probe(tmp_path: Path, hos
         check=False,
     )
     assert ran.returncode == 0 and ran.stdout.startswith("slots 0: "), ran.stdout + ran.stderr
-    assert "host.heavy_wrapper" in ran.stdout and "not probed" in ran.stdout
+    assert "host.heavy_wrapper" in ran.stdout
     assert not (tmp_path / "wrap.log").exists()
 
 
-def test_heavy_plan_under_none_names_no_probe(host: Path) -> None:
+def test_heavy_plan_under_none_names_the_wrapper(host: Path) -> None:
     configure(host, "none")
-    count, line = approvals.slot_plan(probe=False)
-    assert count == 0 and "host.heavy_wrapper" in line and "not probed" not in line
+    count, line = approvals.slot_plan()
+    assert count == 0 and "host.heavy_wrapper" in line
 
 
 @CLI
@@ -378,7 +378,7 @@ def test_a_step_whose_environment_says_wrapped_runs_with_no_probe_and_no_slot(
     tmp_path: Path, host: Path
 ) -> None:
     """run_heavy reads LOOP_HEAVY_WRAPPED from the step's environment, as a caller that hands one does: the prefix is
-    neither probed nor run, and the step still carries GATE_SLOTS=off."""
+    not run, and the step still carries GATE_SLOTS=off."""
     configure(host, f"{logging_wrapper(tmp_path)} --scope")
     env = {**os.environ, approvals.HEAVY_WRAPPED: "1"}
     code, out = approvals.run_heavy(
@@ -386,3 +386,105 @@ def test_a_step_whose_environment_says_wrapped_runs_with_no_probe_and_no_slot(
     )
     assert (code, out) == (0, "off\n")
     assert not (tmp_path / "wrap.log").exists()
+
+
+# a wrapper holding one exclusive lock (WRAP_LOCK) for its step, as `flock -n <lock>` does: a busy lock exits 1, never
+# running the step
+NONBLOCKING = """#!{python}
+import fcntl, os, subprocess, sys
+open(os.environ["WRAP_LOG"], "a").write(" ".join(sys.argv[1:]) + "\\n")
+fd = os.open(os.environ["WRAP_LOCK"], os.O_WRONLY | os.O_CREAT)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(1)
+sys.exit(subprocess.run(sys.argv[1:]).returncode)
+"""
+
+
+def lock_wrapper(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str) -> Path:
+    script = tmp_path / "locking"
+    script.write_text(body.format(python=sys.executable))
+    script.chmod(0o755)
+    monkeypatch.setenv("WRAP_LOCK", str(tmp_path / "wrap.lock"))
+    return script
+
+
+@CLI
+@pytest.mark.parametrize("gate_slots", ["1", "off"])
+def test_a_busy_wrapper_never_lets_its_step_run(
+    tmp_path: Path, host: Path, monkeypatch: pytest.MonkeyPatch, gate_slots: str
+) -> None:
+    monkeypatch.setenv("GATE_SLOTS", gate_slots)
+    configure(host, str(lock_wrapper(tmp_path, monkeypatch, NONBLOCKING)))
+    holder = held_elsewhere(str(tmp_path / "wrap.lock"))
+    try:
+        ran = heavy("sh", "-c", f"touch {tmp_path / 'ran'}")
+    finally:
+        holder.communicate("")
+    assert ran.returncode == 1, ran.stderr
+    assert not (tmp_path / "ran").exists() and "unavailable" not in ran.stderr
+    assert not slot_folder(tmp_path).exists()
+
+
+@CLI
+def test_a_blocking_wrapper_holds_its_step_until_the_lock_frees(
+    tmp_path: Path, host: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(host, str(lock_wrapper(tmp_path, monkeypatch, EXCLUSIVE)))
+    holder = held_elsewhere(str(tmp_path / "wrap.lock"))
+    step = subprocess.Popen(
+        [
+            sys.executable,
+            str(SCRIPTS / "approvals.py"),
+            "heavy",
+            "sh",
+            "-c",
+            f"touch {tmp_path / 'ran'}",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            step.communicate(timeout=3)
+        assert not (tmp_path / "ran").exists()
+    finally:
+        holder.communicate("")
+    _, err = step.communicate(timeout=30)
+    assert step.returncode == 0 and (tmp_path / "ran").exists(), err
+
+
+@CLI
+def test_a_free_wrapper_runs_its_step_with_no_slot(
+    tmp_path: Path, host: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(host, str(lock_wrapper(tmp_path, monkeypatch, NONBLOCKING)))
+    ran = heavy("sh", "-c", 'echo "[$GATE_SLOTS] [$LOOP_GATE_SLOT_HELD]"; exit 3')
+    assert (ran.returncode, ran.stdout) == (3, "[off] []\n"), ran.stderr
+    assert not slot_folder(tmp_path).exists()
+
+
+@CLI
+def test_a_missing_wrapper_falls_back_to_the_host_slot(tmp_path: Path, host: Path) -> None:
+    configure(host, "no-such-binary-xyz --scope")
+    ran = heavy("sh", "-c", 'echo "$LOOP_GATE_SLOT_HELD"')
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout == f"{slot_folder(tmp_path) / 'gate.1.lock'}\n"
+    assert "heavy wrapper unavailable: `no-such-binary-xyz` is no executable on PATH" in ran.stderr
+
+
+@CLI
+def test_a_wrapper_that_cant_be_started_is_refused_and_its_step_never_runs(
+    tmp_path: Path, host: Path
+) -> None:
+    script = tmp_path / "noexec"
+    script.write_text("echo no interpreter line\n")  # executable, but exec refuses it (ENOEXEC)
+    script.chmod(0o755)
+    configure(host, f"{script} --scope")
+    ran = heavy("sh", "-c", f"touch {tmp_path / 'ran'}")
+    said = ran.stdout + ran.stderr  # the heavy verb prints a refusal as its outcome
+    assert ran.returncode == 1 and "host.heavy_wrapper" in said and "can't be started" in said
+    assert "did not run" in said and not (tmp_path / "ran").exists()
+    assert not slot_folder(tmp_path).exists()

@@ -12752,7 +12752,7 @@ def heavy(words: list[str], *, check: bool = False, override: str | None = None)
             raise Refused(
                 "heavy --plan takes no command: it prints the host's slot count and runs nothing"
             )
-        print(slot_plan(probe=False)[1])
+        print(slot_plan()[1])
         return 0
     if check:
         if words:
@@ -14352,17 +14352,13 @@ def plan_number(value: Fraction | None) -> str:
     return "?" if value is None else f"{float(value):g}"
 
 
-def slot_plan(probe: bool = True) -> tuple[int, str]:
+def slot_plan() -> tuple[int, str]:
     """The host's heavy slot count (slot_rule on this host) and the line saying it, the same as the template's
     `gate-slot --plan`: `slots <n>: <limit> (<cores> cores, <GB> GB, cost <c> cores <m> GB, reserve <r> GB)`, with
     `cost none` where .gatekeeper.yml states no cost. Where `host.heavy_wrapper` takes the slot's place
-    (wrapper_takes_slot), 0 and a line naming it. Without `probe` the prefix is not run to see whether it can (`heavy
-    --plan` runs nothing), and the line says a prefix that can't run would leave the slot in place."""
-    if wrapper_takes_slot(probe=probe):
-        line = f"slots 0: {MACHINE_FILE}'s host.heavy_wrapper takes the host slot's place"
-        if not probe and heavy_wrapper():
-            line += " (a prefix that can't run leaves it to the slot; not probed here)"
-        return 0, line
+    (wrapper_takes_slot, which runs nothing), 0 and a line naming it."""
+    if wrapper_takes_slot():
+        return 0, f"slots 0: {MACHINE_FILE}'s host.heavy_wrapper takes the host slot's place"
     cores = os.cpu_count() or 1
     memory = total_memory()
     cost, reserve = gate_cost()
@@ -14657,9 +14653,7 @@ def take_slot(
 HEAVY_WRAPPED = "LOOP_HEAVY_WRAPPED"
 # the `host.heavy_wrapper` value that runs heavy steps directly, with neither a wrapper nor a host slot
 WRAPPER_NONE = "none"
-# how long `<prefix> true` may take before the wrapper counts as unavailable
-HEAVY_PROBE_SECONDS = 30
-# each prefix probed in this process: why it can't run, or None where it can, so its probe and line come once
+# each prefix looked up in this process: why it can't be launched, or None where it can, so its line comes once
 heavy_probed: dict[tuple[str, ...], str | None] = {}
 
 
@@ -14780,18 +14774,12 @@ def heavy_wrapper() -> list[str] | None:
     return [] if words == [WRAPPER_NONE] else words
 
 
-def wrapper_takes_slot(env: Any = None, probe: bool = True) -> bool:
-    """Whether `host.heavy_wrapper` takes the host slot's place: `none`, or a prefix that can run (usable_prefix). A
-    prefix that can't run says so once and leaves the slot to the gatekeeper, so no heavy step runs unthrottled. Inside
-    a wrapped step (HEAVY_WRAPPED in `env`, else this process's) the prefix is never run again, not even its probe,
-    since an exclusive wrapper would wait on its own parent; nor without `probe`, for a caller that runs nothing
-    (`heavy --plan`)."""
+def wrapper_takes_slot() -> bool:
+    """Whether `host.heavy_wrapper` takes the host slot's place: `none`, or a prefix whose command can be launched
+    (usable_prefix, which runs nothing). A prefix whose command isn't there says so once and leaves the slot to the
+    gatekeeper, so no heavy step runs unthrottled."""
     words = heavy_wrapper()
-    if words is None:
-        return False
-    if not words or not probe or (os.environ if env is None else env).get(HEAVY_WRAPPED) == "1":
-        return True
-    return usable_prefix(words)
+    return words is not None and (not words or usable_prefix(words))
 
 
 # a host file already said broken in this process (host_settings)
@@ -15110,9 +15098,9 @@ def heavy_prefix(env: Any = None) -> list[str]:
 
 
 def usable_prefix(words: list[str]) -> bool:
-    """Whether the prefix `words` can run a step (heavy_unusable), probed once per process; one that can't says so on
-    stderr once, and the step runs unwrapped under the host slot, since the gate must never fail because of the
-    wrapper's command."""
+    """Whether the prefix `words` can be launched (heavy_unusable), looked up once per process; one that can't says
+    so on stderr once, and the step runs unwrapped under the host slot, since the gate must never fail because the
+    wrapper's command is missing."""
     key = tuple(words)
     if key not in heavy_probed:
         heavy_probed[key] = heavy_unusable(words)
@@ -15126,28 +15114,12 @@ def usable_prefix(words: list[str]) -> bool:
 
 
 def heavy_unusable(words: list[str]) -> str | None:
-    """Why the prefix `words` can't run a step: its command is not on PATH, or `<prefix> true` fails or outlasts
-    HEAVY_PROBE_SECONDS (a bad property makes systemd-run exit before it runs anything); None when it can."""
-    if not words or not shutil.which(words[0]):
-        return f"`{words[0] if words else ''}` is not on PATH"
-    try:
-        probe = subprocess.Popen(
-            [*words, "true"],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-    except OSError as exc:
-        return f"`{shlex.join(words)} true` can't run: {exc}"
-    try:
-        code = probe.wait(timeout=HEAVY_PROBE_SECONDS)
-    except subprocess.TimeoutExpired:
-        with contextlib.suppress(OSError):
-            os.killpg(probe.pid, signal.SIGKILL)
-        probe.wait()
-        return f"`{shlex.join(words)} true` took over {HEAVY_PROBE_SECONDS} s"
-    return f"`{shlex.join(words)} true` exited {code}" if code else None
+    """Why the prefix `words` can't be launched: its command is no executable on PATH (or at the path it names);
+    None when it can. The prefix is never run to find out: a wrapper that is busy (its exclusive lock held by another
+    job) or refuses would read as missing, and the step would then run beside the job that holds it."""
+    if not shutil.which(words[0]):
+        return f"`{words[0]}` is no executable on PATH"
+    return None
 
 
 def heavy_argv(words: Sequence[str], env: Any = None) -> list[str]:
@@ -15257,7 +15229,8 @@ def run_heavy(
     caller's slot stays held until every process of the job has exited, and on timeout (`budget`), stop or exception
     stops the whole group and tracked descendants through `job.py` before returning/raising. A wrapped step's
     environment carries HEAVY_WRAPPED, and a step whose throttling the wrapper owns (wrapper_takes_slot) carries
-    `GATE_SLOTS=off`."""
+    `GATE_SLOTS=off`. The wrapper's own exit is the step's: one that refuses or is busy never lets the step run
+    unwrapped, and one that can't be started at all (an OSError launching it) is refused, the step not run."""
     if rule := host_forbids(words):
         raise Refused(
             f"no gate record for this tree: `{shlex.join(words)}` is on this host's {HOST_COMMANDS} ({rule!r}): "
@@ -15278,7 +15251,7 @@ def run_heavy(
         run_env[HEAVY_WRAPPED] = "1"
     # the wrapper owns throttling (`none` or a prefix that runs): a slot taker inside the step (`approvals.py heavy`,
     # the template's gate-slot, mutate.py) takes no slot and makes no slot folder either
-    if wrapper_takes_slot(run_env):
+    if wrapper_takes_slot():
         run_env["GATE_SLOTS"] = "off"
     argv = [*prefix, *words]
     deadline = None if budget is None else time.monotonic() + budget
@@ -15286,7 +15259,16 @@ def run_heavy(
         step = None
         record: dict[str, Any] | None = None
         try:
-            step = subprocess.Popen(argv, env=run_env, start_new_session=True, **popen)
+            try:
+                step = subprocess.Popen(argv, env=run_env, start_new_session=True, **popen)
+            except OSError as exc:
+                if not prefix:
+                    raise
+                # the wrapper decides whether the step runs; one that can't even start never hands it over unwrapped
+                raise Refused(
+                    f"{MACHINE_FILE}'s host.heavy_wrapper `{shlex.join(prefix)}` can't be started ({exc}):"
+                    f" `{shlex.join(words)}` did not run"
+                ) from None
             record = job_helper.make_record(
                 step.pid,
                 argv,

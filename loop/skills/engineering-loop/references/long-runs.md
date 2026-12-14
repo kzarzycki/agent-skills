@@ -40,10 +40,12 @@
   `pre_land` check, `mutate.py`'s test runs, and any command run as `uv run <gatekeeper>/scripts/approvals.py heavy
   <cmd>`, each in a call of its own (a lint step listed in `checks.steps` too), while lint run outside the gate
   (`lint-changed`, pre-commit) stays unwrapped; the step carries `GATE_SLOTS=off`, so a `gate-slot` inside it takes
-  no slot either. Without the key every step takes the slot as before; a prefix that can't
-  run (its command not on `PATH`, or `<prefix> true` failing) prints one line and runs the step unwrapped under the
-  slot, so the gate never fails for it and nothing runs unthrottled; a prefix that can't be split as a command is
-  refused naming the file. A wrapped step carries `LOOP_HEAVY_WRAPPED=1`, so a heavy call under it adds no scope of
+  no slot either. Without the key every step takes the slot as before; a prefix whose
+  command is missing (no executable on `PATH`) prints one line and runs the step unwrapped under the slot, so the
+  gate never fails for it and nothing runs unthrottled. Otherwise the prefix decides and is never run to probe it:
+  its exit is the step's, so a busy wrapper (`flock -n <lock>` while another job holds it) or one that refuses never
+  lets the step run, and one that can't be started at all (an exec error) is refused, the step not run. A prefix
+  that can't be split as a command is refused naming the file. A wrapped step carries `LOOP_HEAVY_WRAPPED=1`, so a heavy call under it adds no scope of
   its own. Limits given on the scope cap each step alone; `systemctl --user set-property
   loop-heavy.slice CPUQuota=… MemoryMax=…` caps all of them together. A database server's backend runs in the
   server's own cgroup, so wrapping its client caps only the client. The block's other keys (the `orchestration`

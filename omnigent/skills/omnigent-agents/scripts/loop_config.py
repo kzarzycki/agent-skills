@@ -171,11 +171,6 @@ def _wrapper(where: str, value: Any) -> str | None:
     return None
 
 
-# `heavy_wrapper:` with nothing after it is refused, not read as unset, since the gatekeeper refuses it at every heavy
-# step (_check)
-_wrapper.takes_none = True  # type: ignore[attr-defined]
-
-
 # this machine's own facts (`host:`), read only from ~/.agents/loop.local.yml: what it offers, whether automatic
 # placement may pick it, and its capacity limits; with Omnigent its host record says the same
 HOST: dict[str, Any] = {
@@ -236,8 +231,9 @@ class Required(dict):
 
 
 def _check(node: Any, value: Any, where: str, errors: list[str]) -> None:
-    # a key with nothing after it (`agents:`) sets nothing, save one whose check takes it (_wrapper)
-    if value is None and not getattr(node, "takes_none", False):
+    # a key with nothing after it (`agents:`) sets nothing, save `host.heavy_wrapper:`, which the gatekeeper refuses at
+    # every heavy step, so `check` refuses it too
+    if value is None and node is not _wrapper:
         return
     if callable(node):
         if error := node(where, value):
