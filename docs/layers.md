@@ -221,10 +221,38 @@ a port for one tool.
 | forge | the PR for a branch, its head SHA, reviews on the head, checks, mark ready, merge pinned to the head |
 | evidence | approvals, verdicts and check passes, keyed by head SHA |
 | checks | run `changed`, `check`, `all`: an exit code and a log; no adapter, the commands themselves |
-| runner | start, message, wait, watch, list, close an agent |
+| runner | five runtime seams: `spawn` (start, message, list, close), `await` (child completion or failure wakeup), `watch` (external PR, CI, queue, or timer wakeup), `place` (capability matching against host/cloud offers), and optional `session_url` (generic `LOOP_SESSION_URL` -> `OMNIGENT_SESSION_URL`) |
 
-GitHub implements tracker, forge and evidence (`github`); Omnigent implements runner
-(`omnigent`), and `orchestrating-agents`' native backend is the runner with no adapter.
+GitHub implements tracker, forge and evidence (`github`). The runner port has peer
+implementations with graceful degradation:
+
+| Seam | Native Claude / T3code (`orchestrating-agents` native) | Plain Herdr (CLI / managed sessions) | Omnigent (host & cloud `omnigent-agents`) |
+|---|---|---|---|
+| `spawn` | Native background subagents (same harness/family) | Managed multi-harness CLI sessions (Claude Code, Codex, etc.) | Host & cloud sessions across harnesses |
+| `await` | In-session subagent turn-end notification (lost if parent exits) | Session peer list / turn completion while host is running | Host turn-end subscriptions; today `supervise --registry` bridges cloud turn-end recovery (target: native server-side cloud coverage in `kzarzycki/omnigent#3375`) |
+| `watch` | Foreground wait or manual resume (a closed local CLI cannot wake hours later) | Local foreground wait or user-triggered resume | Today bridged by `supervise --registry` polling PR checks, queue evictions, and timed waits (target: native server-side PR/event watches in `kzarzycki/omnigent#3379`) |
+| `place` | Single local host (matched against `~/.agents/loop.local.yml` `host:`) | Local host(s) managed by Herdr | Capability matching across online hosts (`GET /v1/hosts`) and cloud environments |
+| `session_url` | None — cannot satisfy a project policy requiring a session URL | Optional (`LOOP_SESSION_URL` if a hosted wrapper exports it) | Canonical per-session URL (`OMNIGENT_SESSION_URL` / `LOOP_SESSION_URL`) |
+
+## Swappable flow plane
+
+The `flow` plane (`engineering-loop`) is an orchestrator, not a privilege boundary. Two
+execution modes share the exact same `enforcement`, `craft`, and `adapters` contracts:
+
+- **Mode A — Conversational lead (`engineering-loop`):** an agent session sequences intent,
+  spec, worker, verifier, and land turns, waking on `await` and `watch` through its runner
+  adapter.
+- **Mode B — External deterministic workflow engine:** a state-machine or DAG workflow
+  runner drives the same steps programmatically by calling `gatekeeper` (`check build`,
+  `check merge`, and `check session` via exit codes `0`/`1`/`3`, with `--json` planned in
+  `#4287`; `report --json` and `land --json` already emit structured JSON), passing the
+  `craft` role briefs and contracts to `spawn` / `await`, and reacting to forge events
+  directly.
+
+All durable workflow state (claims, approvals, verdicts, check records, holds, labels)
+lives on the forge under `enforcement`, never in a runner-local supervisor file. A team can
+move between Mode A and Mode B — or swap runner adapters — without rewriting repo policy,
+gates, or `craft` skills.
 
 ## Policy keys
 
