@@ -102,8 +102,9 @@ def test_bootstrap_a_failed_open_read_tells_as_before(
     assert relays(og, 12)
 
 
+@pytest.mark.parametrize("cached_ago", [7 * 86400.0, 0.0])
 def test_bootstrap_reseeds_progress_from_the_live_history_not_the_stale_state(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cached_ago: float
 ) -> None:
     """A state file a week old holds a lead's progress from then; the lead wrote an item ten minutes ago. The
     restarted supervisor takes the live time and raises no multi-hour 'no progress'."""
@@ -115,10 +116,12 @@ def test_bootstrap_reseeds_progress_from_the_live_history_not_the_stale_state(
     kw = {"notify": "cos", "console": True, "fyi": "post"}
     supervised(og, registry, monkeypatch, 1, **kw)
     state = state_of(registry)
-    state["leads"]["a"]["progress_at"] = time.time() - 7 * 86400
+    state["leads"]["a"]["progress_at"] = time.time() - cached_ago
     registry.with_suffix(".state.json").write_text(json.dumps(state))
     supervised(og, registry, monkeypatch, 2, **kw)  # the restart
-    assert state_of(registry)["leads"]["a"]["progress_at"] == pytest.approx(recent["created_at"])
+    assert state_of(registry)["leads"]["a"]["progress_at"] == pytest.approx(
+        recent["created_at"], abs=1
+    )
     assert not [p for p in fyis(og) if "no progress" in p]
 
 
