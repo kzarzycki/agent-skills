@@ -17611,12 +17611,21 @@ def main(argv: list[str]) -> int:
     recording.add_argument("--step", action="append", metavar="NAME")
     merging = commands.add_parser(
         "land",
-        help="Land every landable PR through the base's merge queue; exit 0, 1 or 3.",
-        description="Land every landable PR through the base's merge queue. Name PRs to mark drafts ready and land those; --only makes the named PRs the only candidates; --wait waits for the queue. Exit 0 merged (or enqueued), 1 refused, 3 waiting.",
+        help="Land named PR(s) (or every landable PR when none are named or --all is passed) through the base's merge queue; exit 0, 1 or 3.",
+        description="Land PRs through the base's merge queue. Naming PRs marks drafts ready and defaults to landing only those PRs (equivalent to --only); omit PRs or pass --all to batch-land every landable PR; --wait waits for the queue. Exit 0 merged (or enqueued), 1 refused, 3 waiting.",
     )
     merging.add_argument("pr", type=int, nargs="*")
     merging.add_argument("--wait", action="store_true")
-    merging.add_argument("--only", action="store_true")
+    merging.add_argument(
+        "--only",
+        action="store_true",
+        help="restrict candidates to the named PRs (default when PRs are named; kept for compatibility)",
+    )
+    merging.add_argument(
+        "--all",
+        action="store_true",
+        help="batch-land every landable PR even when specific PRs are named",
+    )
     merging.add_argument(
         "--json", action="store_true", help="after the usual output, one JSON line per PR judged"
     )
@@ -17941,7 +17950,10 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
     if args.command == "land":
         if args.only and not args.pr:
             parser.error("land --only needs a PR: there is nothing to restrict to")
-        return land(args.pr or None, args.wait, args.only, args.json)
+        if args.only and args.all:
+            parser.error("land --only and --all cannot be combined")
+        only = bool(args.pr) and not args.all
+        return land(args.pr or None, args.wait, only, args.json)
     if args.command == "overlap":
         if (args.pr is None) == (args.files is None):
             raise Refused("overlap takes a PR number, or --files <path>... for a story with no PR")
