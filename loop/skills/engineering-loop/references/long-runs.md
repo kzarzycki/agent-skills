@@ -41,7 +41,7 @@
   <cmd>`, each in a call of its own (a lint step listed in `checks.steps` too), while lint run outside the gate
   (`lint-changed`, pre-commit) stays unwrapped; the step carries `GATE_SLOTS=off`, so a `gate-slot` inside it takes
   no slot either. Without the key every step takes the slot as before; a prefix whose
-  command is missing (no executable on `PATH`) prints one line and runs the step unwrapped under the slot, so the
+  command is missing (no executable on `PATH`) prints one line and runs the step unwrapped under the normal host slot settings (the slot, so the
   gate never fails for it and nothing runs unthrottled. Otherwise the prefix decides and is never run to probe it:
   its exit is the step's, so a busy wrapper (`flock -n <lock>` while another job holds it) or one that refuses never
   lets the step run, and one that can't be started at all (an exec error) is refused, the step not run. A prefix

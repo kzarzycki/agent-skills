@@ -60,10 +60,9 @@ def logging_wrapper(tmp_path: Path) -> Path:
 
 
 def wrapped(tmp_path: Path) -> list[str]:
-    """What each run of the logging wrapper was handed, its probes (`<options> true`) left out."""
+    """What each run of the logging wrapper was handed, one line each."""
     log = tmp_path / "wrap.log"
-    lines = log.read_text().splitlines() if log.exists() else []
-    return [line for line in lines if line != "true" and not line.endswith(" true")]
+    return log.read_text().splitlines() if log.exists() else []
 
 
 def slot_folder(tmp_path: Path) -> Path:
@@ -294,7 +293,7 @@ def test_a_wrapper_that_cant_run_leaves_the_slot_to_the_gatekeeper(
         assert path == approvals.slot_path(1) and locked(path)
         assert approvals.run_heavy(["sh", "-c", "exit 6"])[0] == 6
     err = capsys.readouterr().err
-    assert err.count("heavy wrapper unavailable:") == 1 and "under the host slot" in err
+    assert err.count("heavy wrapper unavailable:") == 1 and "normal host slot settings" in err
 
 
 @pytest.mark.parametrize("text", [None, "host:\n  max_load: 8\n"])
@@ -330,7 +329,12 @@ EXCLUSIVE = """#!{python}
 import fcntl, os, subprocess, sys
 open(os.environ["WRAP_LOG"], "a").write(" ".join(sys.argv[1:]) + "\\n")
 fd = os.open(os.environ["WRAP_LOCK"], os.O_WRONLY | os.O_CREAT)
-fcntl.flock(fd, fcntl.LOCK_EX)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    if os.environ.get("WRAP_WAITING"):  # a FIFO the test reads: the wrapper has reached the busy lock
+        open(os.environ["WRAP_WAITING"], "w").write("waiting\\n")
+    fcntl.flock(fd, fcntl.LOCK_EX)
 sys.exit(subprocess.run(sys.argv[1:]).returncode)
 """
 
@@ -432,6 +436,9 @@ def test_a_blocking_wrapper_holds_its_step_until_the_lock_frees(
     tmp_path: Path, host: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     configure(host, str(lock_wrapper(tmp_path, monkeypatch, EXCLUSIVE)))
+    waiting = tmp_path / "waiting"
+    os.mkfifo(waiting)
+    monkeypatch.setenv("WRAP_WAITING", str(waiting))
     holder = held_elsewhere(str(tmp_path / "wrap.lock"))
     step = subprocess.Popen(
         [
@@ -447,8 +454,8 @@ def test_a_blocking_wrapper_holds_its_step_until_the_lock_frees(
         text=True,
     )
     try:
-        with pytest.raises(subprocess.TimeoutExpired):
-            step.communicate(timeout=3)
+        # opening the FIFO blocks until the wrapper, past its failed try of the lock, writes to it
+        assert waiting.read_text() == "waiting\n"
         assert not (tmp_path / "ran").exists()
     finally:
         holder.communicate("")
@@ -487,4 +494,20 @@ def test_a_wrapper_that_cant_be_started_is_refused_and_its_step_never_runs(
     said = ran.stdout + ran.stderr  # the heavy verb prints a refusal as its outcome
     assert ran.returncode == 1 and "host.heavy_wrapper" in said and "can't be started" in said
     assert "did not run" in said and not (tmp_path / "ran").exists()
+    assert not slot_folder(tmp_path).exists()
+
+
+@CLI
+@pytest.mark.parametrize("setting", ["none", "env --"])
+def test_gate_slot_under_a_wrapper_still_exports_gate_jobs(
+    tmp_path: Path, host: Path, monkeypatch: pytest.MonkeyPatch, setting: str
+) -> None:
+    """A gate command `approvals.py heavy scripts/gate-slot pytest -n "$GATE_JOBS"` under `none` or a prefix: the step
+    carries GATE_SLOTS=off, so gate-slot takes no lock and makes no folder, yet still exports a positive GATE_JOBS."""
+    monkeypatch.delenv("GATE_JOBS", raising=False)
+    configure(host, setting)
+    ran = heavy(str(GATE_SLOT), "sh", "-c", 'echo "$GATE_JOBS [$LOOP_GATE_SLOT_HELD]"')
+    assert ran.returncode == 0, ran.stderr
+    jobs, held = ran.stdout.split()
+    assert jobs.isdigit() and int(jobs) >= 1 and held == "[]", ran.stdout
     assert not slot_folder(tmp_path).exists()

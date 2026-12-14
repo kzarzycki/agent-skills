@@ -15090,7 +15090,7 @@ def match_hosts(repo: str | None, needs: list[str] | None, as_json: bool) -> int
 def heavy_prefix(env: Any = None) -> list[str]:
     """The heavy wrapper's words (heavy_wrapper); none where it is unset or `none`, under a wrapped step (HEAVY_WRAPPED
     in `env`, else this process's), or where the prefix can't run (usable_prefix), which runs the step unwrapped
-    under the host slot instead."""
+    under the normal host slot settings instead."""
     if (os.environ if env is None else env).get(HEAVY_WRAPPED) == "1":
         return []
     words = heavy_wrapper()
@@ -15099,14 +15099,15 @@ def heavy_prefix(env: Any = None) -> list[str]:
 
 def usable_prefix(words: list[str]) -> bool:
     """Whether the prefix `words` can be launched (heavy_unusable), looked up once per process; one that can't says
-    so on stderr once, and the step runs unwrapped under the host slot, since the gate must never fail because the
+    so on stderr once, and the step runs unwrapped under the normal host slot settings (a slot, none under
+    `GATE_SLOTS=off`), since the gate must never fail because the
     wrapper's command is missing."""
     key = tuple(words)
     if key not in heavy_probed:
         heavy_probed[key] = heavy_unusable(words)
         if heavy_probed[key]:
             print(
-                f"heavy wrapper unavailable: {heavy_probed[key]}; running unwrapped under the host slot",
+                f"heavy wrapper unavailable: {heavy_probed[key]}; running unwrapped under the normal host slot settings",
                 file=sys.stderr,
                 flush=True,
             )

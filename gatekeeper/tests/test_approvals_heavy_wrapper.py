@@ -26,8 +26,6 @@ LOGS = '#!/bin/sh\nprintf "%s\\n" "$*" >> "$WRAP_LOG"\nwhile [ "${1#-}" != "$1" 
 EXECS = LOGS + 'exec "$@"\n'
 # the same, but it keeps running beside the step, a child of its own in its group, as one that forks would
 FORKS = LOGS + '"$@" &\nwait\n'
-# a wrapper that would never end if it were run without a step
-HANGS = "#!/bin/sh\nexec sleep 30\n"
 # a runner of one heavy step, stopped by the test: `default` leaves SIGTERM and SIGHUP as they are, `stopped` handles
 # them as land does (SystemExit, further stops ignored) and `interrupted` as mutate.py does (an exception of its own)
 RUNNER = """
@@ -99,17 +97,10 @@ def wrapper(tmp_path: Path, body: str = EXECS, name: str = "wrap") -> Path:
     return script
 
 
-def wrapped(tmp_path: Path, probes: bool = False) -> list[str]:
-    """What each run of a fake wrapper was handed, one line each, without its probes (`<options> true`) unless
-    `probes`."""
+def wrapped(tmp_path: Path) -> list[str]:
+    """What each run of a fake wrapper was handed, one line each."""
     log = tmp_path / "wrap.log"
-    lines = log.read_text().splitlines() if log.exists() else []
-    return [
-        line
-        for line in lines
-        if probes
-        or not (line.split()[-1:] == ["true"] and all(w.startswith("-") for w in line.split()[:-1]))
-    ]
+    return log.read_text().splitlines() if log.exists() else []
 
 
 @pytest.mark.parametrize("text", [None, "", "\n  \n", "# off for now\n\n   # still off\n"])
@@ -252,7 +243,7 @@ def test_a_wrapper_whose_command_is_missing_says_so_once_and_the_step_runs_unwra
     err = capsys.readouterr().err.splitlines()
     assert len(err) == 1 and err[0].startswith("heavy wrapper unavailable: "), err
     assert "`no-such-heavy-wrapper` is no executable on PATH" in err[0]
-    assert err[0].endswith("; running unwrapped under the host slot")
+    assert err[0].endswith("; running unwrapped under the normal host slot settings")
 
 
 def test_a_wrapper_that_refuses_the_step_gives_its_exit_and_the_step_never_runs(
@@ -263,16 +254,15 @@ def test_a_wrapper_that_refuses_the_step_gives_its_exit_and_the_step_never_runs(
     assert approvals.run_heavy(["sh", "-c", f"touch {tmp_path / 'ran'}"])[0] == 1
     assert not (tmp_path / "ran").exists()
     assert "unavailable" not in capsys.readouterr().err
-    assert wrapped(tmp_path, probes=True) == [f"--bad-property sh -c touch {tmp_path / 'ran'}"]
+    assert wrapped(tmp_path) == [f"--bad-property sh -c touch {tmp_path / 'ran'}"]
 
 
 def test_the_wrapper_is_never_run_to_see_whether_it_can(tmp_path: Path, host: Path) -> None:
-    script = wrapper(tmp_path, HANGS)
-    configure(host, f"{script}\n")
-    began = time.monotonic()
-    assert approvals.heavy_argv(["true"]) == [str(script), "true"]
+    script = wrapper(tmp_path)
+    configure(host, f"{script} --scope\n")
+    assert approvals.heavy_argv(["true"]) == [str(script), "--scope", "true"]
     assert approvals.wrapper_takes_slot()
-    assert time.monotonic() - began < 5
+    assert wrapped(tmp_path) == []  # looked up, never run
 
 
 def test_a_heavy_step_leaves_each_stop_handler_as_it_found_it() -> None:
@@ -370,7 +360,7 @@ def test_a_stop_reaches_a_step_the_wrapper_forked(
     )
     assert code == (99 if mode == "interrupted" else 128 + sig)
     assert gone(pgid), "a process of the step's group outlived the stopped run"
-    assert len(wrapped(tmp_path, probes=True)) == 1  # the step, and no probe
+    assert len(wrapped(tmp_path)) == 1  # the step, and no probe
 
 
 def test_a_stop_reaches_an_unwrapped_steps_group(tmp_path: Path, host: Path) -> None:

@@ -17,11 +17,10 @@ set -euo pipefail
 [ $# -gt 0 ] || { echo "usage: gate-slot COMMAND [ARG...]" >&2; exit 2; }
 slots="${GATE_SLOTS:-1}"
 # GATE_SLOTS=off (set by hand, or by the gatekeeper around a step whose throttling a host.heavy_wrapper owns): no
-# lock and no slot folder, the command runs as it is
-[ "$slots" = off ] && exec "$@"
-[[ "$slots" =~ ^[1-9][0-9]*$ ]] || { echo "gate-slot: GATE_SLOTS=$slots is no positive count" >&2; exit 2; }
+# lock, no slot folder and no LOOP_GATE_SLOT_HELD, but GATE_JOBS still exported, since the command may read it
+[ "$slots" = off ] || [[ "$slots" =~ ^[1-9][0-9]*$ ]] || { echo "gate-slot: GATE_SLOTS=$slots is no positive count" >&2; exit 2; }
 dir="${XDG_CACHE_HOME:-$HOME/.cache}/gatekeeper"
-mkdir -p "$dir"
+[ "$slots" = off ] || mkdir -p "$dir"
 # perl, since macOS ships no flock(1); the lock's descriptor stays open across exec, so the command holds it.
 # GATE_JOBS is sampled once the slot is held, so a gate that waited sizes itself to the host as it is then.
 exec perl -MFcntl=:flock -e '
@@ -31,7 +30,7 @@ exec perl -MFcntl=:flock -e '
   # Repeated slashes count as one on both sides: the loop builds the path with os.path.join, which writes no
   # "//" for an XDG_CACHE_HOME or HOME ending in a slash, as this script would.
   my ($want, $named) = map { (my $path = $_) =~ s{/+}{/}g; $path } $dir, $ENV{LOOP_GATE_SLOT_HELD} // "";
-  $held = 1 if $named =~ m{\A\Q$want\E/gate\.[0-9]+\.lock\z};
+  $held = 1 if $named =~ m{\A\Q$want\E/gate\.[0-9]+\.lock\z} or $slots eq "off";
   until ($held) {
     for my $i (1 .. $slots) {
       open(my $fh, ">>", "$dir/gate.$i.lock") or die "gate-slot: $dir/gate.$i.lock: $!\n";
