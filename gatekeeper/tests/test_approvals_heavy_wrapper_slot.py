@@ -511,3 +511,46 @@ def test_gate_slot_under_a_wrapper_still_exports_gate_jobs(
     jobs, held = ran.stdout.split()
     assert jobs.isdigit() and int(jobs) >= 1 and held == "[]", ran.stdout
     assert not slot_folder(tmp_path).exists()
+
+
+# every optional host key but the wrapper left with no value, which loop_config.py reads as unset
+BLANK_SIBLINGS = (
+    "  name:\n  capabilities:\n  placement:\n  max_load: null\n  min_available_mb: null\n"
+    "  max_swap_used_mb: ~\n  load_wait_seconds:\n"
+)
+
+
+@CLI
+@pytest.mark.parametrize("gate_slots", ["1", "off"])
+def test_blank_sibling_keys_leave_the_wrapper_in_charge(
+    tmp_path: Path, host: Path, monkeypatch: pytest.MonkeyPatch, gate_slots: str
+) -> None:
+    monkeypatch.setenv("GATE_SLOTS", gate_slots)
+    (host / ".agents" / "loop.local.yml").write_text(
+        f"host:\n{BLANK_SIBLINGS}  heavy_wrapper: \"sh -c 'exit 19' --\"\n"
+    )
+    ran = heavy("sh", "-c", f"touch {tmp_path / 'ran'}")
+    assert ran.returncode == 19, ran.stdout + ran.stderr
+    assert not (tmp_path / "ran").exists() and not slot_folder(tmp_path).exists()
+    assert "read as no host settings" not in ran.stderr
+
+
+@CLI
+def test_blank_sibling_keys_keep_none_slotless(tmp_path: Path, host: Path) -> None:
+    (host / ".agents" / "loop.local.yml").write_text(
+        f"host:\n{BLANK_SIBLINGS}  heavy_wrapper: none\n"
+    )
+    holder = held_elsewhere(approvals.slot_path(1))
+    try:
+        ran = heavy("sh", "-c", 'echo "[$LOOP_GATE_SLOT_HELD]"', timeout=10)
+    finally:
+        holder.communicate("")
+    assert (ran.returncode, ran.stdout) == (0, "[]\n"), ran.stderr
+    assert "read as no host settings" not in ran.stderr
+
+
+def test_a_blank_sibling_key_reads_as_unset(host: Path) -> None:
+    (host / ".agents" / "loop.local.yml").write_text(
+        f"host:\n{BLANK_SIBLINGS}  heavy_wrapper: none\n"
+    )
+    assert approvals.machine_host() == {"heavy_wrapper": "none"}

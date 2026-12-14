@@ -130,3 +130,18 @@ def test_check_passes_none_a_prefix_and_the_key_left_out(
 ) -> None:
     ran = check(tmp_path, empty_repo, f"host:\n  {line}\n")
     assert ran.returncode == 0, ran.stdout + ran.stderr
+
+
+BLANK_SIBLINGS = (
+    "  name:\n  capabilities:\n  placement:\n  max_load: null\n  min_available_mb: null\n"
+    "  max_swap_used_mb: ~\n  load_wait_seconds:\n"
+)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("wrapper", ["\"sh -c 'exit 19' --\"", "none"])
+def test_check_passes_blank_sibling_keys_beside_the_wrapper(
+    tmp_path: Path, empty_repo: Path, wrapper: str
+) -> None:
+    ran = check(tmp_path, empty_repo, f"host:\n{BLANK_SIBLINGS}  heavy_wrapper: {wrapper}\n")
+    assert ran.returncode == 0, ran.stdout + ran.stderr

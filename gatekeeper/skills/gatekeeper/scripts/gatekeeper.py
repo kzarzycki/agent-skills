@@ -14699,7 +14699,8 @@ def machine_host() -> dict[str, Any]:
     where it can't be read, is not YAML, or the map holds an unknown key or a value off its form: `name` a non-empty
     string, `heavy_wrapper` `none` or a command a shell splits into words (WrapperRefused, checked first, so it is
     never hidden behind another key), `capabilities` a list of capabilities (TAG), `placement` auto or manual,
-    `max_load` and `min_available_mb` positive numbers, `max_swap_used_mb` and `load_wait_seconds` numbers from 0."""
+    `max_load` and `min_available_mb` positive numbers, `max_swap_used_mb` and `load_wait_seconds` numbers from 0. A key
+    other than `heavy_wrapper` with no value (`max_load:`, `null`) is left out, as `loop_config.py check` reads it."""
     path = machine_file()
     try:
         text = path.read_text(encoding="utf-8")
@@ -14723,6 +14724,9 @@ def machine_host() -> dict[str, Any]:
             raise Refused(
                 f"{path}'s `host` has an unknown key `{key}`: it takes {', '.join(HOST_KEYS)}"
             )
+        # `max_load:` with nothing after it sets nothing, as loop_config.py reads it
+        if value is None:
+            continue
         if key == "capabilities":
             if not isinstance(value, list):
                 raise Refused(f"{where} must be a list of capabilities, not {value!r}")
@@ -14739,7 +14743,7 @@ def machine_host() -> dict[str, Any]:
             raise Refused(f"{where} must be a positive number, not {value!r}")
         elif value < 0:
             raise Refused(f"{where} must be a number from 0, not {value!r}")
-    return host
+    return {key: value for key, value in host.items() if value is not None}
 
 
 def wrapper_words(value: Any, where: str) -> list[str]:

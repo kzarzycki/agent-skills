@@ -10,30 +10,49 @@ import pytest
 from approvals_harness import approvals
 
 
-def test_two_gate_events_at_once_are_written_one_after_the_other(
+class Watched:
+    """gate_event_lock, telling the test when a writer has reached it."""
+
+    def __init__(self, lock: Any) -> None:
+        self.lock, self.reached = lock, threading.Semaphore(0)
+
+    def __enter__(self) -> None:
+        self.reached.release()
+        self.lock.acquire()
+
+    def __exit__(self, *_: object) -> None:
+        self.lock.release()
+
+
+def test_a_second_gate_event_waits_for_the_first_to_be_written(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    inside, most = [0], [0]
-    second_in = threading.Event()
+    lock = Watched(approvals.gate_event_lock)
+    monkeypatch.setattr(approvals, "gate_event_lock", lock)
+    calls: list[str] = []
+    inside, entered, release = [0], threading.Event(), threading.Event()
+    overlapped = [False]
 
     def emit(kind: str, branch: str, state: str, **_: Any) -> str:
         inside[0] += 1
-        most[0] = max(most[0], inside[0])
-        if inside[0] > 1:
-            second_in.set()
-        else:
-            # the first writer holds on until a second one gets in beside it, or for 1 s when none can
-            second_in.wait(1)
+        overlapped[0] |= inside[0] > 1
+        calls.append(state)
+        entered.set()
+        release.wait(10)  # the first writer holds on until the test lets it go
         inside[0] -= 1
         return "c" * 40
 
     monkeypatch.setattr(approvals.loop_events, "emit", emit)
-    writers = [
-        threading.Thread(target=approvals.gate_event, args=("claude/x", "waiting"))
-        for _ in range(2)
-    ]
-    for writer in writers:
-        writer.start()
-    for writer in writers:
-        writer.join(10)
-    assert most[0] == 1
+    first = threading.Thread(target=approvals.gate_event, args=("claude/x", "waiting"))
+    first.start()
+    assert entered.wait(10)
+    second = threading.Thread(target=approvals.gate_event, args=("claude/x", "waiting"))
+    second.start()
+    assert lock.reached.acquire(timeout=10) and lock.reached.acquire(
+        timeout=10
+    )  # both writers reached the lock
+    assert calls == ["waiting"]  # the second waits at it while the first writes
+    release.set()
+    first.join(10)
+    second.join(10)
+    assert calls == ["waiting", "waiting"] and not overlapped[0]
