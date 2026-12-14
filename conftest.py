@@ -1,5 +1,4 @@
 import os
-import secrets
 import shutil
 import subprocess
 import sys
@@ -15,34 +14,12 @@ sys.dont_write_bytecode = True
 os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 
 import pytest
-from hypothesis import HealthCheck, Verbosity, settings
-
-settings.register_profile(
-    "pr",
-    max_examples=75,
-    derandomize=True,
-    deadline=None,
-    suppress_health_check=[HealthCheck.too_slow],
-)
-settings.register_profile(
-    "verify",
-    max_examples=250,
-    derandomize=False,
-    deadline=None,
-    print_blob=True,
-)
-settings.register_profile(
-    "nightly",
-    max_examples=1000,
-    derandomize=False,
-    deadline=None,
-    print_blob=True,
-    verbosity=Verbosity.normal,
-)
-settings.load_profile("pr")
 
 from tools import test_env
 from tools.gh_trap import install_trap, without_trap
+from tools.pbt_plugin import register_profiles
+
+register_profiles()
 
 # the gatekeeper's test harness, whose fixtures every package's tests run under, and the Omnigent driver's tests
 for package in (
@@ -77,41 +54,9 @@ from approvals_harness import (  # noqa: F401
 _made_trap: list[Path] = []
 
 
-@pytest.hookimpl(tryfirst=True)
 def pytest_configure(config: pytest.Config) -> None:
     if made := install_trap(os.environ):
         _made_trap.append(made)
-    profile = getattr(config.option, "hypothesis_profile", None) or "pr"
-    if profile not in ("verify", "nightly"):
-        return
-    seed = getattr(config.option, "hypothesis_seed", None)
-    if seed is None:
-        workerinput = getattr(config, "workerinput", None)
-        seed = (
-            workerinput["pbt_seed"]
-            if workerinput and "pbt_seed" in workerinput
-            else secrets.randbits(64)
-        )
-        config.option.hypothesis_seed = seed
-    config._pbt_seed = seed
-    config._pbt_profile = profile
-
-
-@pytest.hookimpl(optionalhook=True)
-def pytest_configure_node(node: Any) -> None:
-    seed = getattr(node.config, "_pbt_seed", None)
-    if seed is not None:
-        node.workerinput["pbt_seed"] = seed
-
-
-def pytest_terminal_summary(terminalreporter: Any, exitstatus: int, config: pytest.Config) -> None:
-    seed = getattr(config, "_pbt_seed", None)
-    if seed is not None:
-        profile = getattr(config, "_pbt_profile", "nightly")
-        terminalreporter.write_line(
-            f"PBT profile={profile} seed={seed} — replay: "
-            f"pytest --hypothesis-profile={profile} --hypothesis-seed={seed}"
-        )
 
 
 def pytest_unconfigure(config: pytest.Config) -> None:
