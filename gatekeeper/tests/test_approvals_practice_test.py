@@ -206,6 +206,46 @@ jobs:
     steps:
       - run: uv run pytest
 """,
+        # Compound non-PR guards (G1)
+        """name: ci
+on: [pull_request, schedule, workflow_dispatch]
+jobs:
+  nightly-or:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - run: uv run pytest --hypothesis-profile=nightly
+  nightly-and:
+    if: ${{ github.event_name == 'schedule' && github.repository == 'o/r' }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: uv run pytest --hypothesis-profile=nightly
+  nightly-cron:
+    if: github.event.schedule == '0 3 * * *'
+    runs-on: ubuntu-latest
+    steps:
+      - run: uv run pytest --hypothesis-profile=nightly
+""",
+        # != 'pull_request' on [push, pull_request] without merge_group (G1 sibling)
+        """name: ci
+on: [push, pull_request]
+jobs:
+  push-only:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - run: uv run pytest --hypothesis-profile=nightly
+""",
+        # Inline event-selected expression in run: (G3)
+        """name: ci
+on: [pull_request, schedule]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: uv run pytest --hypothesis-profile=${{ github.event_name == 'schedule' && 'nightly' || 'pr' }}
+      - run: HYPOTHESIS_PROFILE=${{ github.event_name == 'schedule' && 'nightly' || 'pr' }} uv run pytest
+""",
     ],
 )
 def test_check_setup_passes_with_deterministic_pr_ci(
@@ -385,6 +425,59 @@ jobs:
         run: npm test
 """,
             "PBT_PROFILE=nightly",
+        ),
+        # Expressions containing 'pr' that evaluate to 'nightly' on PR or merge_group (G2)
+        (
+            """name: ci
+on: [pull_request, merge_group]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      HYPOTHESIS_PROFILE: ${{ github.event_name != 'pull_request' && 'nightly' || 'pr' }}
+    steps:
+      - run: uv run pytest
+""",
+            "HYPOTHESIS_PROFILE=nightly",
+        ),
+        (
+            """name: ci
+on: [pull_request, schedule]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      HYPOTHESIS_PROFILE: ${{ github.event_name == 'pull_request' && 'nightly' || 'pr' }}
+    steps:
+      - run: uv run pytest
+""",
+            "HYPOTHESIS_PROFILE=nightly",
+        ),
+        (
+            """name: ci
+on: [pull_request, merge_group]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      HYPOTHESIS_PROFILE: ${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }}
+    steps:
+      - run: uv run pytest
+""",
+            "HYPOTHESIS_PROFILE=nightly",
+        ),
+        # Non-PR branch OR'd with unknown condition still runs on PR (G4)
+        (
+            """name: ci
+on: [pull_request, push]
+jobs:
+  test:
+    if: always() || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - run: uv run pytest --hypothesis-profile=nightly
+""",
+            "--hypothesis-profile=nightly",
         ),
     ],
 )

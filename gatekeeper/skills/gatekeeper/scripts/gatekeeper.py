@@ -7391,21 +7391,20 @@ def setup_problems(root: Path) -> list[str]:
 
 
 # PBT profile overrides in PR CI workflows that break R1/R5 determinism when `practice.test` enables a PBT skill (#4225)
-PBT_PROFILE_FLAG = re.compile(
-    r"""--hypothesis-profile(?:=|\s+)(?P<q>['"]?)(?P<val>[^'"\s`]+)(?P=q)"""
-)
+_PBT_VAL = r"""(?P<expr>\$\{\{[^}]*\}\})|(?P<q>['"]?)(?P<val>[^'"\s`]+)(?P=q)"""
+PBT_PROFILE_FLAG = re.compile(rf"""--hypothesis-profile(?:=|\s+)(?:{_PBT_VAL})""")
 PBT_SEED_RANDOM = re.compile(
     r"""--hypothesis-seed(?:=|\s+)(?P<q>['"]?)random(?P=q)(?=\s|$|;|&|\|)"""
 )
 PBT_ENV_INLINE = re.compile(
-    r"""\b(?P<var>HYPOTHESIS_PROFILE|PBT_PROFILE|FC_PROFILE|FAST_CHECK_PROFILE)=(?P<q>['"]?)(?P<val>[^'"\s`]+)(?P=q)"""
+    rf"""\b(?P<var>HYPOTHESIS_PROFILE|PBT_PROFILE|FC_PROFILE|FAST_CHECK_PROFILE)=(?:{_PBT_VAL})"""
 )
 PBT_ENV_VARS = ("HYPOTHESIS_PROFILE", "PBT_PROFILE", "FC_PROFILE", "FAST_CHECK_PROFILE")
-NON_PR_EVENT_IF = re.compile(
-    r"""^\s*(?:\$\{\{\s*)?github\.event_name\s*==\s*['"](?:schedule|workflow_dispatch|push)['"](?:\s*\}\})?\s*$"""
+PR_TRIGGERS = ("pull_request", "pull_request_target", "merge_group")
+EVENT_CMP = re.compile(r"""github\.event_name\s*(?P<op>==|!=)\s*['"](?P<ev>[^'"]+)['"]""")
+TERNARY_EXPR = re.compile(
+    r"""^\s*\$\{\{\s*(?P<cond>.+?)\s*&&\s*['"](?P<yes>[^'"]+)['"]\s*\|\|\s*['"](?P<no>[^'"]+)['"]\s*\}\}\s*$"""
 )
-PR_BRANCH_EXPR = re.compile(r"""['"]pr['"]""", re.IGNORECASE)
-PR_TRIGGERS = frozenset({"pull_request", "pull_request_target", "merge_group"})
 
 
 def _practice_test_uses_pbt(loop: str | None) -> bool:
@@ -7420,47 +7419,81 @@ def _practice_test_uses_pbt(loop: str | None) -> bool:
     )
 
 
-def _workflow_runs_on_pr(doc: dict[str, Any]) -> bool:
-    """True when a GitHub Actions workflow triggers on PR or merge-queue events."""
+def _workflow_pr_events(doc: dict[str, Any]) -> list[str]:
+    """PR/merge-queue events a GitHub Actions workflow triggers on, in PR_TRIGGERS order."""
     triggers = doc.get("on") if "on" in doc else doc.get(True)
     if isinstance(triggers, str):
-        return triggers in PR_TRIGGERS
-    if isinstance(triggers, list):
-        return any(str(t) in PR_TRIGGERS for t in triggers)
-    if isinstance(triggers, dict):
-        return any(str(t) in PR_TRIGGERS for t in triggers)
+        names = {triggers}
+    elif isinstance(triggers, (list, dict)):
+        names = {str(t) for t in triggers}
+    else:
+        return []
+    return [ev for ev in PR_TRIGGERS if ev in names]
+
+
+def _if_runs_for_event(cond: str, event: str) -> bool:
+    """Conservatively evaluate a GitHub Actions `if:` condition for `event`: False only when every
+    OR-branch is provably false for `event` (e.g. `event_name == 'schedule'` or `event.schedule`)."""
+    text = cond.strip()
+    if not text:
+        return True
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2].strip()
+    for or_branch in text.split("||"):
+        branch_ok = True
+        for term in or_branch.split("&&"):
+            t = term.strip().strip("()")
+            if "github.event.schedule" in t:
+                branch_ok = False
+                break
+            if match := EVENT_CMP.search(t):
+                op, target = match.group("op"), match.group("ev")
+                if (op == "==" and event != target) or (op == "!=" and event == target):
+                    branch_ok = False
+                    break
+        if branch_ok:
+            return True
     return False
 
 
-def _is_non_pr_profile_value(val: str) -> bool:
-    """True when `val` statically selects a non-`pr` PBT profile (skipping dynamic shell vars and
-    GitHub Actions expressions that branch to `'pr'`)."""
-    cleaned = val.strip().strip("'\"")
-    if not cleaned or cleaned.lower() == "pr":
+def _resolved_profile_value(val: str, event: str) -> str:
+    """Resolve a literal or `${{ cond && 'a' || 'b' }}` profile value for `event`."""
+    cleaned = val.strip()
+    if match := TERNARY_EXPR.match(cleaned):
+        return (
+            match.group("yes")
+            if _if_runs_for_event(match.group("cond"), event)
+            else match.group("no")
+        )
+    return cleaned.strip("'\"")
+
+
+def _is_non_pr_profile_value(val: str, event: str) -> bool:
+    """True when `val` resolves to a non-`pr` PBT profile for `event` (skipping dynamic shell vars)."""
+    resolved = _resolved_profile_value(val, event)
+    if not resolved or resolved.lower() == "pr":
         return False
-    if cleaned.startswith("${{"):
-        return not bool(PR_BRANCH_EXPR.search(cleaned))
-    return not cleaned.startswith("$")
+    return not resolved.startswith("$")
 
 
-def _non_pr_profile_override(env: Any, run: str = "") -> str | None:
-    """Return the offending profile/seed override text if `env` or `run` selects a non-`pr` PBT profile."""
+def _non_pr_profile_override(env: Any, run: str, event: str) -> str | None:
+    """Return the offending profile/seed override text if `env` or `run` selects a non-`pr` PBT profile for `event`."""
     if isinstance(env, dict):
         for var in PBT_ENV_VARS:
             if var in env:
-                val = str(env[var]).strip().strip("'\"")
-                if _is_non_pr_profile_value(val):
-                    return f"{var}={val}"
+                raw = str(env[var]).strip()
+                if _is_non_pr_profile_value(raw, event):
+                    return f"{var}={_resolved_profile_value(raw, event)}"
     for match in PBT_PROFILE_FLAG.finditer(run):
-        val = match.group("val")
-        if _is_non_pr_profile_value(val):
-            return f"--hypothesis-profile={val}"
+        raw = match.group("expr") or match.group("val")
+        if _is_non_pr_profile_value(raw, event):
+            return f"--hypothesis-profile={_resolved_profile_value(raw, event)}"
     if PBT_SEED_RANDOM.search(run):
         return "--hypothesis-seed=random"
     for match in PBT_ENV_INLINE.finditer(run):
-        val = match.group("val")
-        if _is_non_pr_profile_value(val):
-            return f"{match.group('var')}={val}"
+        raw = match.group("expr") or match.group("val")
+        if _is_non_pr_profile_value(raw, event):
+            return f"{match.group('var')}={_resolved_profile_value(raw, event)}"
     return None
 
 
@@ -7471,6 +7504,13 @@ def _merged_env(*layers: Any) -> dict[str, Any]:
         if isinstance(layer, dict):
             merged.update(layer)
     return merged
+
+
+def _pbt_finding(rel: Path, scope: str, bad: str) -> str:
+    return (
+        f"{rel}: {scope} sets `{bad}`, overriding the deterministic `pr` PBT profile (R1/R5): "
+        "keep PR CI on `pr` and run non-deterministic profiles in the nightly workflow"
+    )
 
 
 def pbt_pr_ci_problems(root: Path, loop: str | None) -> list[str]:
@@ -7485,45 +7525,49 @@ def pbt_pr_ci_problems(root: Path, loop: str | None) -> list[str]:
             doc = yaml.safe_load(read(path)) or {}
         except yaml.YAMLError:
             continue
-        if not isinstance(doc, dict) or not _workflow_runs_on_pr(doc):
+        if not isinstance(doc, dict):
+            continue
+        pr_events = _workflow_pr_events(doc)
+        if not pr_events:
             continue
         rel = path.relative_to(root)
         wf_env = _merged_env(doc.get("env"))
         jobs = doc.get("jobs") or {}
         if not isinstance(jobs, dict) or not jobs:
-            if bad := _non_pr_profile_override(wf_env):
-                found.append(
-                    f"{rel}: PR workflow sets `{bad}`, overriding the deterministic `pr` PBT profile (R1/R5): "
-                    "keep PR CI on `pr` and run non-deterministic profiles in the nightly workflow"
-                )
+            for ev in pr_events:
+                if bad := _non_pr_profile_override(wf_env, "", ev):
+                    found.append(_pbt_finding(rel, "PR workflow", bad))
+                    break
             continue
         for job, body in jobs.items():
             if not isinstance(body, dict):
                 continue
-            if NON_PR_EVENT_IF.search(str(body.get("if", ""))):
+            job_if = str(body.get("if", ""))
+            job_events = [ev for ev in pr_events if _if_runs_for_event(job_if, ev)]
+            if not job_events:
                 continue
             job_env = _merged_env(wf_env, body.get("env"))
             steps = [s for s in (body.get("steps") or []) if isinstance(s, dict)]
-            if not steps:
-                if bad := _non_pr_profile_override(job_env):
-                    found.append(
-                        f"{rel}: job `{job}` sets `{bad}`, overriding the deterministic `pr` PBT profile (R1/R5): "
-                        "keep PR CI on `pr` and run non-deterministic profiles in the nightly workflow"
-                    )
-                continue
             reported: set[str] = set()
+            if not steps:
+                for ev in job_events:
+                    if (bad := _non_pr_profile_override(job_env, "", ev)) and bad not in reported:
+                        reported.add(bad)
+                        found.append(_pbt_finding(rel, f"job `{job}`", bad))
+                continue
             for step in steps:
-                if NON_PR_EVENT_IF.search(str(step.get("if", ""))):
+                step_if = str(step.get("if", ""))
+                step_events = [ev for ev in job_events if _if_runs_for_event(step_if, ev)]
+                if not step_events:
                     continue
                 step_env = _merged_env(job_env, step.get("env"))
-                if (
-                    bad := _non_pr_profile_override(step_env, str(step.get("run", "")))
-                ) and bad not in reported:
-                    reported.add(bad)
-                    found.append(
-                        f"{rel}: job `{job}` sets `{bad}`, overriding the deterministic `pr` PBT profile (R1/R5): "
-                        "keep PR CI on `pr` and run non-deterministic profiles in the nightly workflow"
-                    )
+                run_text = str(step.get("run", ""))
+                for ev in step_events:
+                    if (
+                        bad := _non_pr_profile_override(step_env, run_text, ev)
+                    ) and bad not in reported:
+                        reported.add(bad)
+                        found.append(_pbt_finding(rel, f"job `{job}`", bad))
     return found
 
 
