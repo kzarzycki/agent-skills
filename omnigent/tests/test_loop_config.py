@@ -815,3 +815,31 @@ def test_no_literal_model_the_acceptance_script_runs_test_env_reads_whole() -> N
     runs = [line for line in script.read_text().splitlines() if line.startswith("uv run pytest")]
     assert any(line.endswith("tests/test_env_reads.py") for line in runs)
     assert not [line for line in runs if "test_env_reads.py" in line and " -k " in line]
+
+
+# ── .gatekeeper.yml's land.auto_land (#4256) ────────────────────────────────────────────────────────────────────────
+
+
+def test_validation_auto_land_is_a_known_boolean_land_key() -> None:
+    """The gatekeeper's `land.auto_land` (#4200) passes this schema; a non-boolean is refused naming the file and key."""
+    assert LC.validate_gatekeeper({"land": {"auto_land": True}}, ".gatekeeper.yml") == {
+        "land": {"auto_land": True}
+    }
+    with pytest.raises(LC.ConfigError, match=r"\.gatekeeper\.yml: land\.auto_land"):
+        LC.validate_gatekeeper({"land": {"auto_land": "yes"}}, ".gatekeeper.yml")
+
+
+def test_validation_auto_land_check_accepts_true_and_refuses_a_string(
+    repo: Path, tmp_path: Path
+) -> None:
+    """`loop_config.py check`, as pre-commit runs it, reads the checkout's .gatekeeper.yml."""
+    home = tmp_path / "home"
+    home.mkdir()
+    policy = repo / ".gatekeeper.yml"
+    policy.write_text("land:\n  auto_land: true\n")
+    ok = cli("check", home=home, cwd=repo)
+    assert ok.returncode == 0, ok.stderr
+    policy.write_text('land:\n  auto_land: "yes"\n')
+    bad = cli("check", home=home, cwd=repo)
+    assert bad.returncode == 1
+    assert "land.auto_land" in bad.stderr
