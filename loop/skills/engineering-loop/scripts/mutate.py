@@ -227,10 +227,6 @@ class NotStarted(Exception):
         self.code, self.output = code, output
 
 
-# the variable naming the file the test command's shell touches first, so a run can tell it started
-STARTED = "LOOP_MUTATE_STARTED"
-
-
 def run_test(
     command: str, slot: str, waiting: Callable[[], None] = lambda: None
 ) -> tuple[int, str, float]:
@@ -300,10 +296,19 @@ def lane(
 
 def run_command(command: str, slot: str, marker: Path | None = None) -> tuple[int, str]:
     # a heavy step (approvals.run_heavy): the shell's argv as shell=True builds it, under the host's heavy wrapper, in a
-    # session of its own, so stopping it (Interrupted) reaches every process the shell started; with `marker` the
-    # shell touches it first (STARTED), so the caller can tell a wrapper's own exit from the test command's
-    script = command if marker is None else f': > "${STARTED}"\n{command}'
-    started = {} if marker is None else {STARTED: str(marker)}
+    # session of its own, so stopping it (Interrupted) reaches every process the shell started; with `marker`, touch the
+    # quoted path and export PYTHONDONTWRITEBYTECODE and SLOT_HELD inside the shell too so an `env -i` wrapper cannot
+    # clear them (a same-second .pyc would hide the next same-sized patch, and a missing marker would misread a real run
+    # as a wrapper refusal)
+    script = (
+        command
+        if marker is None
+        else (
+            f": > {shlex.quote(str(marker))}\n"
+            f"export PYTHONDONTWRITEBYTECODE=1 {SLOT_HELD}={shlex.quote(slot)}\n"
+            f"{command}"
+        )
+    )
     try:
         return approvals().run_heavy(
             ["/bin/sh", "-c", script],
@@ -313,7 +318,7 @@ def run_command(command: str, slot: str, marker: Path | None = None) -> tuple[in
             encoding="utf-8",
             errors="replace",
             # a .pyc written in the same second as its source hides the next same-sized patch of it
-            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", SLOT_HELD: slot, **started},
+            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", SLOT_HELD: slot},
         )
     except (
         approvals().Refused

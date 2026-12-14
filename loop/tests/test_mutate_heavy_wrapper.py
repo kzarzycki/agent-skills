@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import fcntl
 import os
+import shlex
 import shutil
 import signal
 import sys
@@ -132,4 +134,58 @@ def test_a_stop_right_after_git_apply_still_restores_the_tree(
     result = mutate(repo, killed, env={"PATH": f"{shim.parent}{os.pathsep}{os.environ['PATH']}"})
     assert result.returncode == -stop, result.stdout + result.stderr
     assert f"stopped by {stop.name}" in log(repo)
+    assert clean(repo) and (repo / "calc.py").read_text() == MODULE
+
+
+@pytest.mark.parametrize("short_seconds", [120, 0])
+def test_a_wrapper_that_clears_the_environment_still_kills_mutants(
+    repo: Path,
+    host: Path,
+    tmp_path: Path,
+    short_seconds: int,
+) -> None:
+    if short_seconds == 0:
+        policy(repo, 0)
+    lock = tmp_path / "admit.lock"
+    wrapper = f"flock -n {shlex.quote(str(lock))} env -i PATH=/bin:/usr/bin"
+    (host / ".agents" / "loop.local.yml").write_text(f"host:\n  heavy_wrapper: {wrapper!r}\n")
+    weird_tmp = tmp_path / "tmp 'with space'"
+    weird_tmp.mkdir()
+    killed = patch(repo, "add.patch", "a + b", "a - b")
+    result = mutate(
+        repo,
+        killed,
+        test=f"{shlex.quote(sys.executable)} test_calc.py",
+        env={"TMPDIR": str(weird_tmp)},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"{killed}: exit 1 killed" in log(repo)
+    assert clean(repo) and (repo / "calc.py").read_text() == MODULE
+
+
+@pytest.mark.parametrize(
+    ("short_seconds", "expected_code"),
+    [(120, 2), (0, 3)],
+)
+def test_a_clean_env_wrapper_with_a_held_lock_still_refuses_and_restores(
+    repo: Path,
+    host: Path,
+    tmp_path: Path,
+    short_seconds: int,
+    expected_code: int,
+) -> None:
+    if short_seconds == 0:
+        policy(repo, 0)
+    lock = tmp_path / "admit.lock"
+    wrapper = f"flock -n {shlex.quote(str(lock))} env -i PATH=/bin:/usr/bin"
+    (host / ".agents" / "loop.local.yml").write_text(f"host:\n  heavy_wrapper: {wrapper!r}\n")
+    killed = patch(repo, "add.patch", "a + b", "a - b")
+    with lock.open("w") as held:
+        fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        result = mutate(repo, killed, test=f"{shlex.quote(sys.executable)} test_calc.py")
+    assert result.returncode == expected_code, result.stdout + result.stderr
+    if expected_code == 2:
+        assert "heavy wrapper refused it" in result.stderr
+    else:
+        assert f"{killed}: exit 1 inconclusive: test command did not start" in "\n".join(log(repo))
     assert clean(repo) and (repo / "calc.py").read_text() == MODULE
