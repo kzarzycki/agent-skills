@@ -17,7 +17,7 @@ uv run scripts/approvals.py check <build|merge> [pr]  # one line per missing pro
     uv run scripts/approvals.py check ready <pr>                # the author's step before the verifier: the PR body's `## Evidence` (and demo form) alone, the check merge runs; exit 0 or 1
     uv run scripts/approvals.py check session <pr>              # the PR body's `Impl:` line must carry `Session: <server>/c/<id>` (check merge runs it too); a body with no `Impl:` line passes; exit 0 or 1
     uv run scripts/approvals.py check stalled              # every open PR land would take that its queue does not hold, or verified (a satisfied verdict on the head, or an unsatisfied one at the cap) and idle past loop.stalled_after_hours with no go or record: one line each, exit 1; one not judged here: its line, which changes no exit
-    uv run scripts/approvals.py land [<pr>... [--only]] [--wait] [--json]  # land every landable PR through the base's merge queue; exit 0, 1 or 3
+    uv run scripts/approvals.py land [<pr>... [--only|--all]] [--wait] [--json]  # land named PR(s) (default --only) or every landable PR (bare or --all); exit 0, 1 or 3
     uv run scripts/approvals.py approve <spec|plan> <issue> [--withdraw]  # on a person's word; --withdraw supersedes the approval, removes approved:<point> and restores needs-owner
     uv run scripts/approvals.py approve merge <pr> --head <sha> [--withdraw]  # an approver's go on that head
     uv run scripts/approvals.py approve breakglass <pr> --head <sha> (--reason <why> [--expires <iso>] | --withdraw)  # an approver's word: --head applies to a withdrawal too (breakglass.md)
@@ -163,7 +163,7 @@ risk term: `labels`, `always`, `critical_paths`) or carries `risk:high` exits 1,
 `approved:merge` after the head's last push, the same label rule as a feature branch's merge: a later push voids it,
 and a bot's label never counts. `check build` is unchanged. A spec a policy covers is no trail, since under
 `spec.auto: true` every issue is covered.
-`land [<pr>... [--only]]` is the one way an agent merges. It lands every landable PR into one base, the first named PR's or else the
+`land [<pr>... [--only|--all]]` is the one way an agent merges. With PR numbers, it defaults to landing only those named PRs (same as `--only`); with no PR numbers (or with `--all`), it lands every landable PR into one base, the first named PR's or else the
 repository's default branch, through one of three merge queues, picked by the base's rules (`required_checks`) and the
 policy: the GitHub merge queue where the rules carry a `merge_queue` rule, else the Mergify queue where the policy's
 `land.queue` is `mergify` (below), else the local merge queue, the path for a project without a queue (held_by).
@@ -203,9 +203,7 @@ risk, and has the checks the base requires on GitHub (`required_checks`, but `lo
 own output) green on its head. With the policy's `loop.head_proof`, the head also carries its head proof (below), else it is no candidate and `land`
 names the command that records it. `land <pr>` on a draft marks it ready, never on a missing proof, since ready starts CI, and does so before it
 waits for the lock, so the holder's next batch includes it; while the checks that starts are required, it waits (exit 3).
-`land` takes several PRs: each named draft is marked ready the same way, and the named PRs land in one batch with the other
-candidates. `land <pr>... --only` (with or without `--wait`) makes the named PRs the only candidates: every other PR is left untouched (not
-marked ready, commented on, evicted or merged), and the rest is as without the flag; `--only` without a PR exits 2.
+`land` takes several PRs: each named draft is marked ready the same way, and by default only the named PRs are candidates (leaving every other PR untouched: not marked ready, commented on, evicted or merged). `--only` is accepted for backward compatibility (and without a PR exits 2); pass `--all` (or omit PR numbers) to batch-land every landable PR into the base (`--only` and `--all` together exit 2).
 The check of each PR (`landable`) writes nothing to GitHub: `land`'s own path marks a ready draft ready and adds `risk:high`, so a probe that only reads never readies a draft.
 A named PR that is no candidate (or is closed, or targets another base than the first's) is left out and says why, and the rest still land: a missing proof exits 1,
 a wait for the owner or a pending required check 3, a red required check 1; with several PRs named the exit is the worst of them, 1 over 3 over 0.
@@ -216,7 +214,7 @@ would never come.
 it waits up to that long while another open PR into the same base is held by nothing but its required checks still
 running (its proofs and any owner go already hold: a red check, a draft, a proof gap or an owner wait never counts),
 polling every QUEUE_POLL seconds; each such PR that turns landable joins the batch. It stops
-when none is pending or the time is up, so a lone PR lands at once; with PRs named by `--only` it never reads or waits
+when none is pending or the time is up, so a lone PR lands at once; when restricted to named PRs (the default for `land <pr>...`, or `--only`) it never reads or waits
 on other PRs. It prints the wait and who joined, and the `Landed` comment's `Batch:` line adds `(waited N s, joined:
 ...)`. The key is optional in `land`, which asks for signing keys only where `signed_squash_to` is set.
    In a temporary worktree of `origin/<base>` under the git common dir, removed after, it first runs the policy's
@@ -461,7 +459,7 @@ first, before it starts the run, so a wait that follows it never reads the previ
 changes the exit code. The `gate` commit status stays on the PR head: `wait-for --until gate` reads it and the PR
 page shows it, and no event reader replaces it yet. `land` publishes none on main, since it runs no gate.
 Every pass this clone holds, run or reused, is published one way from every session, host or cloud: pushed to origin
-as the ref `refs/loop/gate/<tree>-<command's key>` (the branch `loop-gate/<tree>-<key>` where origin refuses a ref outside `refs/heads/`, as a cloud session's proxy does: the `loop-refs.yml` workflow moves it and deletes the branch; every reader reads the ref first, then the branch), on a
+as the ref `refs/loop/gate/<tree>-<command's key>` (the branch `loop-gate/<tree>-<key>` where origin refuses a ref outside `refs/heads/`, as a cloud session's proxy does: the shipped `loop-refs.yml` workflow moves it and deletes the branch while preserving independent-rerun branches, and `check setup` warns when a repo lacks it; every reader reads the ref first, then the branch), on a
 commit holding the tree, the commit the pass ran on as its parent, and as its message the line `Tree <tree> on
 <commit's first 12>: <command>` (the command's digest, `sha256 <key>`, when it doesn't fit GitHub's 140 characters)
 and an `Env:` line, then `Seconds: <n>` and `Slot wait seconds: <n>` (a record pushed before them still counts); `local-ci` says which branch. origin refusing the push (a commit not pushed yet) or unreachable is

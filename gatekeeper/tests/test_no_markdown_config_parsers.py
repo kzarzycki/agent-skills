@@ -77,10 +77,20 @@ def test_no_markdown_parser_is_left_by_name(path: Path) -> None:
     assert sorted(names(path) & set(GONE_NAMES)) == []
 
 
+# Only the two existence-check path constants (#4188) may name legacy docs/agents/{gatekeeper,loop}.md
+LEGACY_CONSTANTS = re.compile(
+    r"LEGACY_(?:POLICY|GATEKEEPER)_FILES\s*=\s*\(\s*"
+    r'Path\("docs/agents/gatekeeper\.md"\),\s*'
+    r'Path\("docs/agents/loop\.md"\),?\s*'
+    r"\)"
+)
+
+
 @pytest.mark.parametrize("path", READERS, ids=lambda p: p.name)
 def test_no_script_reads_docs_agents_or_a_markdown_settings_heading(path: Path) -> None:
     code = path.read_text()
-    assert "docs/agents" not in code and '"docs" / "agents"' not in code
+    stripped = LEGACY_CONSTANTS.sub("", code)
+    assert "docs/agents" not in stripped and '"docs" / "agents"' not in stripped
     for heading in ("## Loop settings", "## Settings", "## Policy"):
         assert heading not in code, heading
     # no regex reading a loop.md line: `Affected tests:`, `Gate: full`, `Cloud worker:` ...

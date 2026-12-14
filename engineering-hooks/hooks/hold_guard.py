@@ -27,7 +27,15 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from heavy_run_guard import SHELL_DEPTH, gated_repo, segments, shell_string, strip_leading
+from heavy_run_guard import (
+    SHELL_DEPTH,
+    gated_repo,
+    legacy_gated_files,
+    legacy_layout_refusal,
+    segments,
+    shell_string,
+    strip_leading,
+)
 from push_merge_guard import base_ref, clear_git_env, pushed_refs
 
 HOLD = "loop:hold"
@@ -115,11 +123,13 @@ def branch_held(cwd: Path, repo: str, branch: str) -> str:
 def pre_push(remote_url: str, lines: list[str]) -> str:
     """The git ``pre-push`` hook's check, for an agent that has no Claude Bash hook (Codex, a plain shell): ``lines`` are
     the ``<local ref> <local sha> <remote ref> <remote sha>`` rows git feeds it; a deletion is allowed."""
-    match = REMOTE.search(remote_url.strip())
-    if not match:
-        return ""
     cwd = Path.cwd()
     if gated_repo(cwd) is None:
+        if legacy := legacy_gated_files(cwd):
+            return legacy_layout_refusal("hold_guard", legacy)
+        return ""
+    match = REMOTE.search(remote_url.strip())
+    if not match:
         return ""
     for row in lines:
         parts = row.split()
@@ -133,6 +143,8 @@ def git_pre_push(text: str, cwd: Path) -> str:
     """The refusal line for git's ``pre-push`` hook (``--git-pre-push``) when a pushed branch is held, by the same
     ``branch_held`` check as the PreToolUse mode; the repo is the checkout's ``origin``. "" when allowed."""
     if gated_repo(cwd) is None:
+        if legacy := legacy_gated_files(cwd):
+            return legacy_layout_refusal("hold_guard", legacy)
         return ""
     repo = repo_of(cwd)
     if not repo:
@@ -212,7 +224,12 @@ def judge(command: str, cwd: Path, depth: int = 0) -> str:
             continue
         push, where = pushing(rest)
         run_in = (where if where and where.is_absolute() else here / where) if where else here
+        creates, body, named = (False, "", None) if push else create_body(rest, run_in)
+        if not push and not creates:
+            continue
         if gated_repo(run_in) is None:
+            if legacy := legacy_gated_files(run_in):
+                return legacy_layout_refusal("hold_guard", legacy)
             continue
         if push:
             repo, branch = repo_of(run_in), push_branch(rest, run_in)
@@ -221,7 +238,6 @@ def judge(command: str, cwd: Path, depth: int = 0) -> str:
             if line := branch_held(run_in, repo, branch):
                 return line
             continue
-        creates, body, named = create_body(rest, run_in)
         if creates and (repo := named or repo_of(run_in)):
             for number in closed_issues(body):
                 if line := held(run_in, repo, number):

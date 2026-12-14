@@ -19,7 +19,7 @@ def test_a_gap_on_another_open_pr_names_that_pr(lands: dict[str, Any]) -> None:
     lands["open"](7, {"7.txt": "7\n"})
     lands["open"](8, {"8.txt": "8\n"})
     lands["pulls"][8]["closingIssuesReferences"]["nodes"] = []  # #8 closes no issue
-    _code, lines = lands["land"]("7")
+    _code, lines = lands["land"]("7", "--all")
     gaps = [line for line in lines if "names no issue" in line]
     assert gaps == [
         "PR #8: the PR names no issue: it needs a `Closes #<issue>` line for an approved spec"

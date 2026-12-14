@@ -5,6 +5,15 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.57 - 2026-12-14
+
+- gatekeeper: export `GATE_JOBS` (`max(1, cores // gate_slots())`) in `run_heavy()` whenever a heavy slot is held (`affected-tests`, `local-ci`, `heavy`, `shards`, `non_product_run`, `mutate.py`) unless a positive integer `GATE_JOBS` is already set; leaves `GATE_JOBS` untouched when heavy slots are disabled (`GATE_SLOTS=off`) (#4175).
+- gatekeeper: fail closed in `policy_file()` and `check setup` when legacy `docs/agents/gatekeeper.md` or `docs/agents/loop.md` exists without `.gatekeeper.yml`, naming the migration path in `policy.md` (#4188).
+
+## 0.37.56 - 2026-12-14
+
+- `durations --check` judges only a project's fast tests: a test the durations log names on a `budget-exempt <node id>` line, which the project's runner writes, is still listed among the slowest but is over neither `timeouts.test_budget` nor its file's `timeouts.file_budget`. `durations --record` writes those tests and their seconds to `<out stem>.exempt.json`, which `--check` reads with or without `--tests`, and writes its two files as before (#4087).
+
 ## 0.37.55 - 2026-12-14
 
 - Make `drop_records()` fail closed when `origin/<default_branch>` inputs cannot be read, and enforce the full inputs-keyed retention contract: keep the newest non-rerun record per `(step, inputs_key)` for 30 days, exclude rerun records, and prune superseded duplicates and expired records (#4176).

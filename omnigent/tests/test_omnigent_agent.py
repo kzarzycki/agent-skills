@@ -12164,6 +12164,17 @@ def test_the_lead_preamble_points_heavy_runs_to_the_placement_rule() -> None:
     assert "\n## Where work runs\n" in skill  # the section the line names
 
 
+def test_lead_preamble_recognizes_merge_gates_as_standing_policy() -> None:
+    """LEAD_PREAMBLE clarifies that check merge exit 0 with merge: gates authorizes land without a card (#4199)."""
+    text = omnigent_agent.LEAD_PREAMBLE.format(report="r.md", role="")
+    assert "gatekeeper.py check merge <pr>" in text
+    assert "`merge: gates`" in text
+    assert "origin/<base>" in text
+    assert ".gatekeeper.yml" in text
+    assert "gatekeeper.py land <pr>" in text
+    assert "`merge: go`" in text and "`merge: approval`" in text
+
+
 def test_the_lead_preamble_asks_for_the_ending_line_with_the_report_path() -> None:
     """One ending contract: the ending word and the report path on one line, which routes as is."""
     text = omnigent_agent.LEAD_PREAMBLE.format(report="r.md", role="")

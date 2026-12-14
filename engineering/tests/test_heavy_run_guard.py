@@ -479,3 +479,43 @@ def test_the_refusal_placeholder_names_the_omnigent_agents_skill(
 ) -> None:
     monkeypatch.setattr(guard, "__file__", str(repo / "x" / "hooks" / "heavy_run_guard.py"))
     assert guard.launcher(repo) == "<omnigent-agents>/scripts/omnigent_agent.py"
+
+
+@pytest.mark.parametrize(
+    "legacy_file",
+    ["docs/agents/gatekeeper.md", "docs/agents/loop.md"],
+)
+def test_legacy_layout_without_gatekeeper_yml_fails_closed(
+    tmp_path: Path, legacy_file: str
+) -> None:
+    """#4188: legacy docs/agents/{gatekeeper,loop}.md without .gatekeeper.yml fails closed on heavy/poll commands."""
+    legacy = tmp_path / "legacy"
+    (legacy / ".git").mkdir(parents=True)
+    target = legacy / legacy_file
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("# legacy\n")
+
+    code, stderr = guard.verdict(
+        {"tool_name": "Bash", "tool_input": {"command": "pytest"}, "cwd": str(legacy)},
+        {guard.RUNNER: "http://example.invalid"},
+    )
+    assert code == 2, stderr
+    assert legacy_file in stderr and ".gatekeeper.yml" in stderr
+
+    code_poll, stderr_poll = guard.verdict(
+        {"tool_name": "Bash", "tool_input": {"command": "sleep 60"}, "cwd": str(legacy)},
+        {},
+    )
+    assert code_poll == 2, stderr_poll
+    assert legacy_file in stderr_poll and ".gatekeeper.yml" in stderr_poll
+
+
+def test_genuinely_ungated_repo_stays_allowed(tmp_path: Path) -> None:
+    """#4188: a repo with neither .gatekeeper.yml nor legacy docs/agents/{gatekeeper,loop}.md exits 0."""
+    ungated = tmp_path / "ungated"
+    (ungated / ".git").mkdir(parents=True)
+    code, stderr = guard.verdict(
+        {"tool_name": "Bash", "tool_input": {"command": "pytest"}, "cwd": str(ungated)},
+        {guard.RUNNER: "http://example.invalid"},
+    )
+    assert code == 0 and stderr == ""

@@ -87,6 +87,12 @@ SIZES = set(SIZE_ORDER)
 # the repo's gatekeeping policy, pure YAML at the repo root beside .mergify.yml: its `checks:` the gate's commands, its
 # `tracker:` the issue tracker's components and board (policy.md has every key)
 POLICY = Path(".gatekeeper.yml")
+# legacy Markdown policy files no longer read since v0.37.44 (#4039, #4188): their presence without `.gatekeeper.yml`
+# fails closed so a repo bumping its pack pin without migrating never silently runs ungated
+LEGACY_POLICY_FILES = (
+    Path("docs/agents/gatekeeper.md"),
+    Path("docs/agents/loop.md"),
+)
 POINTS = ("spec", "plan")
 # the plain line atop the merge records `approve merge` writes, by the script, so a person reads off the PR whose go it is
 # (`By: owner` is the wire format of an approver's word, whoever the approver is)
@@ -6785,6 +6791,38 @@ def split_policy(text: str | None) -> tuple[str | None, str | None]:
     return (policy if "tracker" in found else None), policy
 
 
+def legacy_policy_files(root: Path, tip: str | None) -> list[Path]:
+    """Legacy Markdown policy files present when `.gatekeeper.yml` is absent (#4188): checked in the working tree
+    when one exists, else in `tip` (the base ref of a clone with no working tree)."""
+    if working_tree(root):
+        return [p for p in LEGACY_POLICY_FILES if (root / p).is_file()]
+    if tip is None:
+        return []
+    found = []
+    for p in LEGACY_POLICY_FILES:
+        if (
+            subprocess.run(
+                ["git", "-C", str(root), "cat-file", "-e", f"{tip}:./{p.as_posix()}"],
+                capture_output=True,
+                check=False,
+            ).returncode
+            == 0
+        ):
+            found.append(p)
+    return found
+
+
+def legacy_layout_refusal(files: list[Path]) -> str:
+    """Fail-closed refusal naming the legacy Markdown policy files and the migration path (#4188)."""
+    found = ", ".join(p.as_posix() for p in files)
+    return (
+        f"found legacy policy file(s) ({found}) without `{POLICY}`: since v0.37.44 the pack reads policy only from"
+        " `.gatekeeper.yml` and `.agents/loop.yml`, so this repo would otherwise run ungated (fail-open)."
+        " Migrate to `.gatekeeper.yml` + `.agents/loop.yml` (update via Copier from project-templates >="
+        " v0.21.0-dev.3, or follow gatekeeper's policy.md migration steps) and remove the legacy Markdown files."
+    )
+
+
 def policy_file(root: Path, path: Path, base: str | None = None) -> str | None:
     """`path` as project() reads it: from `origin/<base>` (policy_base), None where the base lacks it, printing
     `differs` once when the working tree's copy is another; from the working tree, printing `unbased` once, when there
@@ -6801,6 +6839,8 @@ def policy_file(root: Path, path: Path, base: str | None = None) -> str | None:
                 " policy to read: fetch that base, or run where the files are checked out"
             )
         unbased(str(root))
+        if path == POLICY and held is None and (legacy := legacy_policy_files(root, None)):
+            raise Refused(legacy_layout_refusal(legacy))
         return held
     ref, tip = found
     shown = subprocess.run(
@@ -6815,6 +6855,13 @@ def policy_file(root: Path, path: Path, base: str | None = None) -> str | None:
         # affected-tests run the checks the PR brings; every merge-judging command keeps the base's (none)
         bootstrapped(path.as_posix(), ref)
         return held
+    if (
+        path == POLICY
+        and based is None
+        and held is None
+        and (legacy := legacy_policy_files(root, tip))
+    ):
+        raise Refused(legacy_layout_refusal(legacy))
     if held != based and working_tree(root):  # with no working tree there is no copy to differ
         head = subprocess.run(
             ["git", "-C", str(root), "rev-parse", "HEAD"],
@@ -7230,6 +7277,53 @@ def rerun_workflow_gap(
     )
 
 
+def loop_refs_workflow_gap(root: Path, loop: str | None) -> str | None:
+    """A line, or None: the GitHub forge adapter is active, and no workflow under .github/workflows moves cloud
+    `loop-gate/` and `loop-event/` branches to `refs/loop/` (#4152). A warning in `check setup`, not a refusal."""
+    if settings(loop).get("adapters", {}).get("forge", "github") != "github":
+        return None
+    workflows = root / ".github" / "workflows"
+    if workflows.is_dir():
+        for path in sorted(workflows.glob("*.y*ml")):
+            try:
+                doc = yaml.safe_load(path.read_text()) or {}
+            except (OSError, yaml.YAMLError):
+                continue
+            if not isinstance(doc, dict):
+                continue
+            triggers = doc.get(True) if True in doc else doc.get("on")
+            if not isinstance(triggers, dict):
+                continue
+            push = triggers.get("push")
+            branches = push.get("branches") if isinstance(push, dict) else None
+            push_matches = isinstance(branches, list) and (
+                any(str(b).startswith("loop-gate/") for b in branches)
+                and any(str(b).startswith("loop-event/") for b in branches)
+            )
+            scheduled_sweep = bool(triggers.get("schedule"))
+            if not (push_matches or scheduled_sweep):
+                continue
+            jobs = doc.get("jobs") or {}
+            if not isinstance(jobs, dict):
+                continue
+            for body in jobs.values():
+                if not isinstance(body, dict):
+                    continue
+                runs = "\n".join(
+                    str(step.get("run", ""))
+                    for step in (body.get("steps") or [])
+                    if isinstance(step, dict)
+                )
+                if "refs/loop/" in runs and (
+                    push_matches or ("loop-gate/" in runs and "loop-event/" in runs)
+                ):
+                    return None
+    return (
+        "no workflow under .github/workflows moves cloud `loop-gate/` and `loop-event/` branches to `refs/loop/`:"
+        " copy gatekeeper's `loop-refs.yml` to `.github/workflows/loop-refs.yml`"
+    )
+
+
 def setup_problems(root: Path) -> list[str]:
     """Where the repo's own loop steps would exit non-zero for a reason the policy parse can't show: a pack script run
     by a bare python in a mise config or workflow (no PyYAML), and a workflow job that runs one through a mise task
@@ -7397,6 +7491,8 @@ def setup() -> int:
         for level in levels(loop):
             if line := rerun_workflow_gap(root, loop, level):
                 policy_lines.append(line)
+        if line := loop_refs_workflow_gap(root, loop):  # a warning too (#4152)
+            policy_lines.append(line)
         if line := unnarrowed_line():  # a warning too (#4060)
             policy_lines.append(line)
     except (Refused, OSError, subprocess.CalledProcessError):
@@ -14187,6 +14283,15 @@ def gate_slots() -> int:
     return slot_plan()[0]
 
 
+def slot_jobs() -> int:
+    """The worker count a runner under a heavy gate slot takes as `GATE_JOBS` (#4175): the host's cores divided by
+    `gate_slots()`, at least 1, so N concurrent slots on a C-core host stay within C workers. Under `GATE_SLOTS=off`
+    (0 slots), returns the host's core count."""
+    cores = os.cpu_count() or 1
+    slots = gate_slots()
+    return max(1, cores // slots) if slots >= 1 else cores
+
+
 def slots_off() -> bool:
     """Whether `GATE_SLOTS=off` turns the host gate off: every heavy run, the short lane's too, goes with no lock."""
     return os.environ.get("GATE_SLOTS") == "off"
@@ -15006,6 +15111,11 @@ def run_heavy(
     # held by heavy_slot, which drops it from os.environ: a step nested in it must not wait on its parent's lock
     if LEAD_LOCK not in os.environ:
         run_env.pop(LEAD_LOCK, None)
+    # export GATE_JOBS under a held heavy slot unless the caller already set a positive count (#4175);
+    # under GATE_SLOTS=off (no slot held, SLOT_HELD empty/unset) heavy slots stay completely out of the way
+    jobs = str(run_env.get("GATE_JOBS", ""))
+    if run_env.get(SLOT_HELD) and not (jobs.isdigit() and int(jobs) >= 1):
+        run_env["GATE_JOBS"] = str(slot_jobs())
     if prefix:
         run_env[HEAVY_WRAPPED] = "1"
     argv = [*prefix, *words]
@@ -15100,8 +15210,11 @@ def heavy_slot(
     every SLOT_SAY_SECONDS, so the log shows how many slots the host has and which limit set that. `beat`, when given,
     is called at each of those, so the gate event is rewritten while the step waits."""
     began = time.monotonic()
+    waited_any = False
 
     def say() -> None:
+        nonlocal waited_any
+        waited_any = True
         print(
             f"local-ci: {name}: waiting for the host gate slot: {slot_plan()[1]}",
             file=out or sys.stderr,
@@ -15111,6 +15224,8 @@ def heavy_slot(
             beat()
 
     def say_reason(reason: str) -> None:
+        nonlocal waited_any
+        waited_any = True
         print(f"local-ci: {name}: {reason}", file=out or sys.stderr, flush=True)
         if beat:
             beat()
@@ -15137,7 +15252,7 @@ def heavy_slot(
         finally:
             SLOT_SAY.reset(token)
         try:
-            yield path, 0 if fd is None else round(time.monotonic() - began)
+            yield path, 0 if (fd is None or not waited_any) else round(time.monotonic() - began)
         finally:
             if fd is not None:
                 os.close(fd)
@@ -17545,12 +17660,21 @@ def main(argv: list[str]) -> int:
     recording.add_argument("--step", action="append", metavar="NAME")
     merging = commands.add_parser(
         "land",
-        help="Land every landable PR through the base's merge queue; exit 0, 1 or 3.",
-        description="Land every landable PR through the base's merge queue. Name PRs to mark drafts ready and land those; --only makes the named PRs the only candidates; --wait waits for the queue. Exit 0 merged (or enqueued), 1 refused, 3 waiting.",
+        help="Land named PR(s) (or every landable PR when none are named or --all is passed) through the base's merge queue; exit 0, 1 or 3.",
+        description="Land PRs through the base's merge queue. Naming PRs marks drafts ready and defaults to landing only those PRs (equivalent to --only); omit PRs or pass --all to batch-land every landable PR; --wait waits for the queue. Exit 0 merged (or enqueued), 1 refused, 3 waiting.",
     )
     merging.add_argument("pr", type=int, nargs="*")
     merging.add_argument("--wait", action="store_true")
-    merging.add_argument("--only", action="store_true")
+    merging.add_argument(
+        "--only",
+        action="store_true",
+        help="restrict candidates to the named PRs (default when PRs are named; kept for compatibility)",
+    )
+    merging.add_argument(
+        "--all",
+        action="store_true",
+        help="batch-land every landable PR even when specific PRs are named",
+    )
     merging.add_argument(
         "--json", action="store_true", help="after the usual output, one JSON line per PR judged"
     )
@@ -17875,7 +17999,10 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
     if args.command == "land":
         if args.only and not args.pr:
             parser.error("land --only needs a PR: there is nothing to restrict to")
-        return land(args.pr or None, args.wait, args.only, args.json)
+        if args.only and args.all:
+            parser.error("land --only and --all cannot be combined")
+        only = bool(args.pr) and not args.all
+        return land(args.pr or None, args.wait, only, args.json)
     if args.command == "overlap":
         if (args.pr is None) == (args.files is None):
             raise Refused("overlap takes a PR number, or --files <path>... for a story with no PR")

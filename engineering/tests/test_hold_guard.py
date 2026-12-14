@@ -206,3 +206,79 @@ def test_the_commits_judged_before_a_pr_are_those_since_the_branch_origin_names(
     monkeypatch.setattr(guard, "held", lambda cwd, repo, number: asked.append(number) or "")
     assert guard.branch_held(repo, "acme/widgets", "claude/work") == ""
     assert asked == [5]
+
+
+@pytest.mark.parametrize(
+    "legacy_file",
+    ["docs/agents/gatekeeper.md", "docs/agents/loop.md"],
+)
+def test_legacy_layout_without_gatekeeper_yml_fails_closed(
+    tmp_path: Path, legacy_file: str
+) -> None:
+    """#4188: legacy docs/agents/{gatekeeper,loop}.md without .gatekeeper.yml fails closed on every entry point."""
+    repo = tmp_path / "legacy"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    target = repo / legacy_file
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("# legacy\n")
+
+    # --git-pre-push exits 1
+    pre_push = subprocess.run(
+        [sys.executable, str(SCRIPT), "--git-pre-push"],
+        input=f"refs/heads/feat {'a' * 40} refs/heads/feat {'0' * 40}\n",
+        capture_output=True,
+        text=True,
+        cwd=repo,
+        check=False,
+    )
+    assert pre_push.returncode == 1, pre_push.stderr
+    assert legacy_file in pre_push.stderr and ".gatekeeper.yml" in pre_push.stderr
+
+    # --pre-push exits 1
+    old_pre_push = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--pre-push",
+            "origin",
+            "https://github.com/acme/widgets.git",
+        ],
+        input=f"refs/heads/feat {'a' * 40} refs/heads/feat {'0' * 40}\n",
+        capture_output=True,
+        text=True,
+        cwd=repo,
+        check=False,
+    )
+    assert old_pre_push.returncode == 1, old_pre_push.stderr
+    assert legacy_file in old_pre_push.stderr and ".gatekeeper.yml" in old_pre_push.stderr
+
+    # PreToolUse git push exits 2
+    payload = json.dumps(
+        {"tool_name": "Bash", "tool_input": {"command": "git push origin feat"}, "cwd": str(repo)}
+    )
+    hook = subprocess.run(
+        [sys.executable, str(SCRIPT)],
+        input=payload,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert hook.returncode == 2, hook.stderr
+    assert legacy_file in hook.stderr and ".gatekeeper.yml" in hook.stderr
+
+
+def test_genuinely_ungated_repo_stays_allowed(tmp_path: Path) -> None:
+    """#4188: a repo with neither .gatekeeper.yml nor legacy docs/agents/{gatekeeper,loop}.md exits 0."""
+    repo = tmp_path / "ungated"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    pre_push = subprocess.run(
+        [sys.executable, str(SCRIPT), "--git-pre-push"],
+        input=f"refs/heads/feat {'a' * 40} refs/heads/feat {'0' * 40}\n",
+        capture_output=True,
+        text=True,
+        cwd=repo,
+        check=False,
+    )
+    assert pre_push.returncode == 0, pre_push.stderr

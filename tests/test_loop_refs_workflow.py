@@ -15,10 +15,19 @@ import pytest
 import yaml
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "loop-refs.yml"
+PACK_WORKFLOW = (
+    Path(__file__).resolve().parents[1] / "gatekeeper" / "skills" / "gatekeeper" / "loop-refs.yml"
+)
 
 
 def workflow() -> dict[str, Any]:
     return yaml.safe_load(WORKFLOW.read_text())
+
+
+def test_the_pack_ships_the_same_loop_refs_workflow() -> None:
+    """#4152: gatekeeper ships loop-refs.yml identical to the repo's own workflow."""
+    assert PACK_WORKFLOW.is_file()
+    assert PACK_WORKFLOW.read_text() == WORKFLOW.read_text()
 
 
 def test_it_runs_on_schedule_and_workflow_dispatch_with_the_write_token() -> None:
