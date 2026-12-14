@@ -37,9 +37,10 @@ def init_repo(tmp_path: Path, files: dict[str, str], *, with_origin: bool = True
     git(work, "commit", "-q", "--allow-empty", "-m", "init")
     if with_origin:
         origin = tmp_path / "origin.git"
-        git(tmp_path, "init", "-q", "--bare", str(origin))
+        git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
         git(work, "remote", "add", "origin", str(origin))
         git(work, "push", "-q", "-u", "origin", "main")
+        git(work, "remote", "set-head", "origin", "main")
     return work
 
 
@@ -92,3 +93,21 @@ def test_check_setup_does_not_fail_migration_pr_adding_gatekeeper_yml(tmp_path: 
         check=False,
     )
     assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_check_setup_fails_closed_in_no_checkout_clone(tmp_path: Path) -> None:
+    """#4188: a --no-checkout clone of a legacy repo (no working-tree files) still fails closed."""
+    init_repo(tmp_path, {"docs/agents/gatekeeper.md": "# legacy\n"}, with_origin=True)
+    bare_clone = tmp_path / "no-checkout"
+    git(tmp_path, "clone", "-q", "--no-checkout", str(tmp_path / "origin.git"), str(bare_clone))
+    done = subprocess.run(
+        [sys.executable, str(GATEKEEPER), "check", "setup"],
+        cwd=bare_clone,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    out = done.stdout + done.stderr
+    assert done.returncode == 1, out
+    assert "docs/agents/gatekeeper.md" in out
+    assert ".gatekeeper.yml" in out

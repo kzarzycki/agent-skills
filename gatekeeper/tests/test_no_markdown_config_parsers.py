@@ -77,21 +77,20 @@ def test_no_markdown_parser_is_left_by_name(path: Path) -> None:
     assert sorted(names(path) & set(GONE_NAMES)) == []
 
 
-# scripts that fail closed on the presence of legacy docs/agents/{gatekeeper,loop}.md without .gatekeeper.yml (#4188):
-# they check file existence only, never parse Markdown blocks or settings headings
-LEGACY_EXISTENCE_GUARDS = {
-    GATEKEEPER,
-    ROOT / "engineering-hooks" / "hooks" / "heavy_run_guard.py",
-    ROOT / "engineering-hooks" / "hooks" / "hold_guard.py",
-    ROOT / "engineering-hooks" / "hooks" / "push_merge_guard.py",
-}
+# Only the two existence-check path constants (#4188) may name legacy docs/agents/{gatekeeper,loop}.md
+LEGACY_CONSTANTS = re.compile(
+    r"LEGACY_(?:POLICY|GATEKEEPER)_FILES\s*=\s*\(\s*"
+    r'Path\("docs/agents/gatekeeper\.md"\),\s*'
+    r'Path\("docs/agents/loop\.md"\),?\s*'
+    r"\)"
+)
 
 
 @pytest.mark.parametrize("path", READERS, ids=lambda p: p.name)
 def test_no_script_reads_docs_agents_or_a_markdown_settings_heading(path: Path) -> None:
     code = path.read_text()
-    if path not in LEGACY_EXISTENCE_GUARDS:
-        assert "docs/agents" not in code and '"docs" / "agents"' not in code
+    stripped = LEGACY_CONSTANTS.sub("", code)
+    assert "docs/agents" not in stripped and '"docs" / "agents"' not in stripped
     for heading in ("## Loop settings", "## Settings", "## Policy"):
         assert heading not in code, heading
     # no regex reading a loop.md line: `Affected tests:`, `Gate: full`, `Cloud worker:` ...

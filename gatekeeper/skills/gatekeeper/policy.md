@@ -401,9 +401,12 @@ To migrate a repository:
    which writes `.gatekeeper.yml` and `.agents/loop.yml` and removes the legacy Markdown config files.
 2. **By hand:**
    - Move the YAML block from `docs/agents/gatekeeper.md` (`## Policy`) into `.gatekeeper.yml` at the repo root,
-     moving check commands (`gate`, `steps`, `machine_exit`, `required`, `affected`, `report`, `cost`, `acceptance`,
-     `gate_base`) under `checks:` and tracker settings from `docs/agents/issue-tracker.md` under `tracker:`.
-   - Move operational loop settings (`cloud.worker`, `cloud.env`, `cloud.setup_script`, `orchestration`, `autocompact`,
-     etc.) from `docs/agents/loop.md` into `.agents/loop.yml`, and move any remaining agent prose to `.agents/loop.md`.
+     moving check commands from `docs/agents/gatekeeper.md` and `docs/agents/loop.md` (`gate`, `steps` — renamed from
+     `gate_steps`, `machine_exit`, `required` — renamed from `required_checks`, `affected`, `report`, `cost`,
+     `acceptance`, `gate_base`) under `checks:` and tracker settings from `docs/agents/issue-tracker.md` under
+     `tracker:`.
+   - Move operational loop settings (`backend`, `agents.<role>.autocompact`, `cloud.worker`, `cloud.env`,
+     `cloud.setup_script`, etc.) from `docs/agents/loop.md` into `.agents/loop.yml`, and move any remaining agent
+     prose to `.agents/loop.md`.
    - Remove `docs/agents/gatekeeper.md`, `docs/agents/loop.md` and `docs/agents/issue-tracker.md`.
 3. **Verify:** run `uv run --python '>=3.11' <gatekeeper>/scripts/gatekeeper.py check setup` and confirm it exits `0`.

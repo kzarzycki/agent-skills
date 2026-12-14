@@ -424,13 +424,17 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
             ):
                 st.pending_base_merge.add(key)
         elif subcmd == "push":
+            if (
+                not any(a in ("--delete", "-d") for a in args)
+                and gated_repo(run_in) is None
+                and (legacy := legacy_gated_files(run_in))
+            ):
+                return legacy_layout_refusal("push_merge_guard", legacy)
             if bypass or any(a in ("--delete", "-d") for a in args):
                 continue
             if key in st.pending_base_merge:
                 return CHAINED_REFUSAL
             if gated_repo(run_in) is None:
-                if legacy := legacy_gated_files(run_in):
-                    return legacy_layout_refusal("push_merge_guard", legacy)
                 continue
             if clean_base_merge(run_in):
                 return REFUSAL

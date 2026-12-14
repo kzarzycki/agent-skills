@@ -412,6 +412,10 @@ def test_legacy_layout_without_gatekeeper_yml_fails_closed(
     assert code == 2, stderr
     assert legacy_file in stderr and ".gatekeeper.yml" in stderr
 
+    bypass_code, bypass_stderr = ask(repo, "LOOP_MERGE_MAIN=1 git push origin main")
+    assert bypass_code == 2, bypass_stderr
+    assert legacy_file in bypass_stderr and ".gatekeeper.yml" in bypass_stderr
+
 
 def test_genuinely_ungated_repo_stays_allowed(tmp_path: Path) -> None:
     """#4188: a repo with neither .gatekeeper.yml nor legacy docs/agents/{gatekeeper,loop}.md exits 0."""
