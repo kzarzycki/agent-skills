@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.58 - 2026-12-14
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.57 - 2026-12-14
 
 - engineering-hooks: fail closed in `hold_guard.py`, `push_merge_guard.py` and `heavy_run_guard.py` when legacy `docs/agents/gatekeeper.md` or `docs/agents/loop.md` exists without `.gatekeeper.yml`, naming the migration path (#4188).
