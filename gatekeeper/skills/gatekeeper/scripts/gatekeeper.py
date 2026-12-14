@@ -7764,6 +7764,8 @@ landed_ok: set[str] = set()
 beating_for: list[dict[str, Any]] = []
 # one writer at a time, so a beat in flight cannot land its `waiting` after the `ok` of the same branch
 event_lock = threading.Lock()
+# one `gate` event writer at a time: a step's first beat and its repeating beat would otherwise read the same seq
+gate_event_lock = threading.Lock()
 
 
 # events.py beside this script: the loop's event writer, which needs only git
@@ -15583,7 +15585,7 @@ def gate_event(branch: str | None, state: str, url: str | Callable[[], str] = ""
     if state != "waiting":
         ENDED["state"] = state
     # ponytail: emit's one "not pushed" warning is dropped here, since publish() already says when origin is unreachable
-    with contextlib.suppress(Exception), contextlib.redirect_stderr(io.StringIO()):
+    with gate_event_lock, contextlib.suppress(Exception), contextlib.redirect_stderr(io.StringIO()):
         loop_events.emit("gate", branch, state, url=url() if callable(url) else url)
 
 
