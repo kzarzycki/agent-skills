@@ -55,6 +55,26 @@ def test_a_run_that_failed_before_any_test_ran_is_advice(
     assert refusals == [] and len(advice) == 1 and "no test ran" in advice[0]
 
 
+def test_skipped_jobs_without_steps_are_not_pipeline_down(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#4135: a run with a failed job plus downstream skipped jobs (no steps) is red, not pipeline down."""
+    monkeypatch.setattr(approvals, "commit_checks", lambda ref: checks("FAILURE"))
+    monkeypatch.setattr(
+        approvals,
+        "run_jobs",
+        lambda run: [
+            {"conclusion": "success", "steps": [{"name": "lint"}]},
+            {"conclusion": "failure", "steps": [{"name": "pytest"}]},
+            {"conclusion": "skipped", "steps": []},
+        ],
+    )
+    assert approvals.pipeline_down(9) is False
+    advice, refusals = approvals.red_base("main")
+    assert refusals == [] and len(advice) == 1
+    assert "main is red" in advice[0] and "no test ran" not in advice[0]
+
+
 def test_an_unreadable_forge_is_said_not_swallowed(monkeypatch: pytest.MonkeyPatch) -> None:
     def down(ref: str) -> dict[str, dict[str, str]]:
         raise subprocess.CalledProcessError(1, "gh")

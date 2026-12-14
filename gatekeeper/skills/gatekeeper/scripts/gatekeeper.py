@@ -5127,9 +5127,13 @@ def base_merges(pull: dict[str, Any], since: str) -> list[tuple[str, str, str]] 
 
 def pipeline_down(run: int) -> bool:
     """Whether a job of Actions run `run` shows CI down: cancelled, timed out, never started, or with no steps, so no test
-    ran (breakglass_verify's `infra`, and red_base's warning)."""
+    ran (breakglass_verify's `infra`, and red_base's warning). Skipped jobs have no steps by design (#4135)."""
     broken = {"cancelled", "timed_out", "startup_failure"}
-    return any(job.get("conclusion") in broken or not job.get("steps") for job in run_jobs(run))
+    return any(
+        job.get("conclusion") != "skipped"
+        and (job.get("conclusion") in broken or not job.get("steps"))
+        for job in run_jobs(run)
+    )
 
 
 def red_base(base: str, loop: str | None = None) -> tuple[list[str], list[str]]:
