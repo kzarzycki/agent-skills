@@ -554,3 +554,19 @@ def test_a_blank_sibling_key_reads_as_unset(host: Path) -> None:
         f"host:\n{BLANK_SIBLINGS}  heavy_wrapper: none\n"
     )
     assert approvals.machine_host() == {"heavy_wrapper": "none"}
+
+
+@CLI
+@pytest.mark.parametrize("second", ['"wrap \'unclosed"', "false"])
+def test_heavy_wrapper_set_twice_is_refused_and_the_step_never_runs(
+    tmp_path: Path, host: Path, second: str
+) -> None:
+    (host / ".agents" / "loop.local.yml").write_text(
+        f"host:\n  heavy_wrapper: none\n  heavy_wrapper: {second}\n"
+    )
+    with pytest.raises(approvals.WrapperRefused, match="host.heavy_wrapper"):
+        approvals.heavy_wrapper()
+    ran = heavy("sh", "-c", f"touch {tmp_path / 'ran'}")
+    said = ran.stdout + ran.stderr
+    assert ran.returncode == 1 and "host.heavy_wrapper` is set twice" in said, said
+    assert not (tmp_path / "ran").exists()

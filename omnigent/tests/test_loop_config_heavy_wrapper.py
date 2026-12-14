@@ -145,3 +145,12 @@ def test_check_passes_blank_sibling_keys_beside_the_wrapper(
 ) -> None:
     ran = check(tmp_path, empty_repo, f"host:\n{BLANK_SIBLINGS}  heavy_wrapper: {wrapper}\n")
     assert ran.returncode == 0, ran.stdout + ran.stderr
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("second", ['"wrap \'unclosed"', "false"])
+def test_check_refuses_heavy_wrapper_set_twice(
+    tmp_path: Path, empty_repo: Path, second: str
+) -> None:
+    ran = check(tmp_path, empty_repo, f"host:\n  heavy_wrapper: none\n  heavy_wrapper: {second}\n")
+    assert ran.returncode != 0 and "set twice" in ran.stdout + ran.stderr, ran.stdout + ran.stderr

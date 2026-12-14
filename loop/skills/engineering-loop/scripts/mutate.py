@@ -21,6 +21,9 @@ nothing after the head run is refused. A test command that did not run says noth
 head run is refused (exit 2, naming the exit and the command), since a wrong `--test` would otherwise prove every patch;
 on a patch's run, which a patch can break (a collection error, a deleted script), it is `inconclusive: test command did
 not run`.
+A test command whose shell never started, since the host's heavy wrapper exited first (a busy `flock -n`), is
+refused on the head run and `inconclusive: test command did not start` on a patch's, never a kill; a refusal while
+a patch is applied (the wrapper gone, or refused at launch) restores the tree before mutate exits 2.
 It refuses a tracked change or an untracked file that isn't ignored, the check `approvals.py local-ci` makes, so
 patches under a gitignored `tmp/loop/` don't count, and it refuses any patch that doesn't apply before running a test,
 and a head run (below) that leaves a change, which the first patch's restore would take for its own.
@@ -62,6 +65,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -204,20 +208,37 @@ def take_short(path: str, waiting: Callable[[], None]) -> int | None:
     return fd
 
 
+class NotStarted(Exception):
+    """The test command never started: the host's heavy wrapper exited first (a busy `flock -n`), with `code`."""
+
+    def __init__(self, code: int, output: str) -> None:
+        super().__init__(code)
+        self.code, self.output = code, output
+
+
+# the variable naming the file the test command's shell touches first, so a run can tell it started
+STARTED = "LOOP_MUTATE_STARTED"
+
+
 def run_test(
     command: str, slot: str, waiting: Callable[[], None] = lambda: None
 ) -> tuple[int, str, float]:
     """The test command's exit code, output and seconds (the wait for the slot not counted), run under the gate slot
     whose lock file is `slot`, the short lane's, else the first free heavy slot (approvals.take_slot); on a signal its
-    whole process group is stopped first."""
+    whole process group is stopped first. NotStarted when its shell never ran, since a heavy wrapper that refuses
+    admission exits before it, and that exit says nothing about the tests."""
     if slot == slot_path(SHORT):
         fd = take_short(slot, waiting)
     else:
         fd, slot = approvals().take_slot(waiting)
     try:
-        began = time.monotonic()
-        code, output = run_command(command, slot)
-        return code, output, time.monotonic() - began
+        with tempfile.TemporaryDirectory(prefix="mutate-") as folder:
+            marker = Path(folder) / "started"
+            began = time.monotonic()
+            code, output = run_command(command, slot, marker)
+            if not marker.exists():
+                raise NotStarted(code, output)
+            return code, output, time.monotonic() - began
     finally:
         if fd is not None:
             os.close(fd)
@@ -228,8 +249,13 @@ NOT_RUN = (126, 127, 5)
 
 
 def head_run(command: str, slot: str, waiting: Callable[[], None]) -> tuple[int, str, float]:
-    """The unmutated head's run, refused when the test command did not run (NOT_RUN)."""
-    code, output, seconds = run_test(command, slot, waiting)
+    """The unmutated head's run, refused when the test command did not run (NOT_RUN) or never started (NotStarted)."""
+    try:
+        code, output, seconds = run_test(command, slot, waiting)
+    except NotStarted as never:
+        raise Refused(
+            f"the head run exited {never.code} before `{command}` started: the host's heavy wrapper refused it"
+        ) from None
     if code in NOT_RUN:
         raise Refused(
             f"the head run exited {code}, so `{command}` did not run any test: check --test"
@@ -261,19 +287,22 @@ def lane(
     return heavy, f"heavy: head run {seconds:.1f} s > {limit} s", output
 
 
-def run_command(command: str, slot: str) -> tuple[int, str]:
+def run_command(command: str, slot: str, marker: Path | None = None) -> tuple[int, str]:
     # a heavy step (approvals.run_heavy): the shell's argv as shell=True builds it, under the host's heavy wrapper, in a
-    # session of its own, so stopping it (Interrupted) reaches every process the shell started
+    # session of its own, so stopping it (Interrupted) reaches every process the shell started; with `marker` the
+    # shell touches it first (STARTED), so the caller can tell a wrapper's own exit from the test command's
+    script = command if marker is None else f': > "${STARTED}"\n{command}'
+    started = {} if marker is None else {STARTED: str(marker)}
     try:
         return approvals().run_heavy(
-            ["/bin/sh", "-c", command],
+            ["/bin/sh", "-c", script],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             # a test may print bytes that aren't UTF-8; strict decoding would raise with the patch still applied
             encoding="utf-8",
             errors="replace",
             # a .pyc written in the same second as its source hides the next same-sized patch of it
-            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", SLOT_HELD: slot},
+            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", SLOT_HELD: slot, **started},
         )
     except (
         approvals().Refused
@@ -367,7 +396,8 @@ def main(argv: list[str]) -> int:
     signal.signal(signal.SIGINT, on_signal)
     signal.signal(signal.SIGTERM, on_signal)
     survived = inconclusive = False
-    current: Path | None = None
+    current: Path | None = None  # the patch applied to the tree, only while it is
+    restoring = False
     try:
         dirty = changes()
         if dirty:
@@ -404,12 +434,18 @@ def main(argv: list[str]) -> int:
         if left:
             raise Refused(f"the head run left changes in the tree:\n{left}")
         for name, path in patches:
-            current = path
             # applies: --check passed on this same tree, which restore() left clean
             git("apply", str(path), cwd=top)
-            code, output, seconds = run_test(args.test, slot, waiting(name, slot))
+            current = path
+            try:
+                code, output, seconds = run_test(args.test, slot, waiting(name, slot))
+                started = True
+            except NotStarted as never:
+                code, output, seconds, started = never.code, never.output, 0.0, False
             # a setup failure, or a build that left the output as the head's, says nothing about the patch
-            if code == reserved:
+            if not started:
+                verdict = "inconclusive: test command did not start (the heavy wrapper refused it)"
+            elif code == reserved:
                 verdict = "inconclusive: setup failed, no verdict"
             elif code in NOT_RUN:
                 verdict = "inconclusive: test command did not run"
@@ -425,7 +461,9 @@ def main(argv: list[str]) -> int:
                 say(f"{name}: overrun: {seconds:.1f} s > {limit} s in the short lane")
             outputs += ["", f"== {name} ==", output.rstrip("\n")]
             write_log()
+            restoring = True
             restore(top, path)
+            restoring = False
             current = None
     except Interrupted as stop:
         if current:
@@ -439,7 +477,13 @@ def main(argv: list[str]) -> int:
         os.kill(os.getpid(), stop.signum)
         return 128 + stop.signum
     except Refused as refusal:
-        # nothing is applied here: git apply is all or nothing, and a failed restore names what it left
+        # a refusal while a patch is applied (the wrapper gone, or refused at launch) undoes it first; a failed
+        # restore names what it left, and git apply is all or nothing
+        if current and not restoring:
+            try:
+                restore(top, current)
+            except Refused as also:
+                return refused(Refused(f"{refusal}\n{also}"))
         return refused(refusal)
     except BaseException:
         # any other failure still undoes the applied patch, since the next gate or push runs in this tree

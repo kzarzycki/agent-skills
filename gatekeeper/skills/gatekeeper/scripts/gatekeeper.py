@@ -14708,7 +14708,13 @@ def machine_host() -> dict[str, Any]:
         return {}
     except (OSError, UnicodeDecodeError) as exc:
         raise Refused(f"{path} can't be read ({getattr(exc, 'strerror', None) or exc})") from None
-    data = block(text, str(path))
+    try:
+        data = block(text, str(path))
+    except Refused as exc:
+        # `heavy_wrapper` set twice decides the slot as surely as one off its form, so it is refused as one
+        if "`host.heavy_wrapper`" in str(exc):
+            raise WrapperRefused(str(exc)) from None
+        raise
     host = data.get("host")
     if host is None:
         return {}
@@ -14782,8 +14788,8 @@ def heavy_wrapper() -> list[str] | None:
 
 def wrapper_takes_slot() -> bool:
     """Whether `host.heavy_wrapper` takes the host slot's place: `none`, or a prefix whose command can be launched
-    (usable_prefix, which runs nothing). A prefix whose command isn't there says so once and leaves the slot to the
-    gatekeeper, so no heavy step runs unthrottled."""
+    (usable_prefix, which runs nothing). A prefix whose command isn't there says so once and leaves the step to the
+    normal host slot settings: the slot as without the key, or none under `GATE_SLOTS=off`."""
     words = heavy_wrapper()
     return words is not None and (not words or usable_prefix(words))
 
