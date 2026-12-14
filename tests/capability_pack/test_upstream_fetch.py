@@ -147,3 +147,142 @@ def test_package_tests_default_to_300_seconds_and_read_qualify_timeout(
         qualify._run_package_tests(tmp_path)
 
     assert limits == [300, 900]
+
+
+def test_clean_git_env_strips_repo_local_vars_and_keeps_others() -> None:
+    sample = {
+        "PATH": "/usr/bin:/bin",
+        "QUALIFY_TIMEOUT": "120",
+        "GIT_AUTHOR_NAME": "Tester",
+        "GIT_DIR": "/repo/.git/worktrees/wt",
+        "GIT_WORK_TREE": "/repo-wt",
+        "GIT_COMMON_DIR": "/repo/.git",
+        "GIT_INDEX_FILE": "/repo/.git/worktrees/wt/index",
+        "GIT_PREFIX": "subdir/",
+    }
+
+    cleaned = qualify._clean_git_env(sample)
+
+    assert cleaned == {
+        "PATH": "/usr/bin:/bin",
+        "QUALIFY_TIMEOUT": "120",
+        "GIT_AUTHOR_NAME": "Tester",
+    }
+
+
+def test_git_local_env_vars_falls_back_when_git_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    qualify._git_local_env_vars.cache_clear()
+    try:
+
+        def fail(*args, **kwargs):
+            raise OSError("git unavailable")
+
+        monkeypatch.setattr(qualify.subprocess, "run", fail)
+        assert qualify._git_local_env_vars() == qualify._FALLBACK_GIT_LOCAL_ENV_VARS
+    finally:
+        qualify._git_local_env_vars.cache_clear()
+
+
+def _linked_worktree_git_dir(tmp_path: Path) -> Path:
+    """Create a real repo with an ``origin`` remote and a linked worktree; return the worktree's GIT_DIR."""
+    repo = tmp_path / "caller-repo"
+    subprocess.run(["git", "init", "--quiet", "-b", "main", str(repo)], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "remote", "add", "origin", "https://example.invalid/repo.git"],
+        check=True,
+    )
+    (repo / "README.md").write_text("hi\n")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "--quiet",
+            "-m",
+            "init",
+        ],
+        check=True,
+    )
+    worktree = tmp_path / "caller-worktree"
+    subprocess.run(
+        ["git", "-C", str(repo), "worktree", "add", "--quiet", "-b", "wt", str(worktree)],
+        check=True,
+    )
+    git_dir = subprocess.run(
+        ["git", "-C", str(worktree), "rev-parse", "--absolute-git-dir"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    return Path(git_dir)
+
+
+def test_sync_manifest_isolates_vendir_from_hook_git_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    remote = _remote(tmp_path)
+    stage = _stage(tmp_path, str(remote), skills=1)
+    worktree_git_dir = _linked_worktree_git_dir(tmp_path)
+    vendir_clone = tmp_path / "vendir-clone"
+    env_dump = tmp_path / "vendir-env.txt"
+    # Simulate vendir's own `git init` + `git remote add origin` inside a temp dir, which fails
+    # with "remote origin already exists" if the caller hook's GIT_DIR leaks into vendir.
+    _bin(
+        tmp_path,
+        monkeypatch,
+        "#!/bin/sh\n"
+        "set -eu\n"
+        f"env > {shlex.quote(str(env_dump))}\n"
+        f"mkdir -p {shlex.quote(str(vendir_clone))}\n"
+        f"git -C {shlex.quote(str(vendir_clone))} init --quiet\n"
+        f"git -C {shlex.quote(str(vendir_clone))} remote add origin {shlex.quote(str(remote))}\n",
+    )
+    monkeypatch.setenv("GIT_DIR", str(worktree_git_dir))
+    monkeypatch.setenv("GIT_COMMON_DIR", str(worktree_git_dir.parents[1]))
+    monkeypatch.setenv("GIT_PREFIX", "")
+
+    qualify._sync_manifest(stage, "update")
+
+    seen_keys = {line.split("=", 1)[0] for line in env_dump.read_text().splitlines() if "=" in line}
+    assert "GIT_DIR" not in seen_keys
+    assert "GIT_COMMON_DIR" not in seen_keys
+    assert "GIT_PREFIX" not in seen_keys
+
+
+def test_real_vendir_sync_succeeds_with_linked_worktree_git_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if shutil.which("vendir") is None:
+        pytest.skip("vendir not installed")
+    remote = _remote(tmp_path)
+    stage = _stage(tmp_path, str(remote), skills=1)
+    worktree_git_dir = _linked_worktree_git_dir(tmp_path)
+    monkeypatch.setenv("GIT_DIR", str(worktree_git_dir))
+    monkeypatch.setenv("GIT_COMMON_DIR", str(worktree_git_dir.parents[1]))
+    monkeypatch.setenv("GIT_PREFIX", "")
+
+    qualify._sync_manifest(stage, "update")
+
+    assert (stage / "vendir.lock.yml").is_file()
+    assert (stage / "skills" / "s0").is_dir()
+
+
+def test_reconcile_inventory_ignores_hook_git_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    remote = _remote(tmp_path)
+    stage = _stage(tmp_path, str(remote), skills=1)
+    config = yaml.safe_load((stage / "vendir.yml").read_text())
+    worktree_git_dir = _linked_worktree_git_dir(tmp_path)
+    monkeypatch.setenv("GIT_DIR", str(worktree_git_dir))
+    monkeypatch.setenv("GIT_COMMON_DIR", str(worktree_git_dir.parents[1]))
+
+    updated, _ = qualify._reconcile_inventory(stage, config, owned=())
+
+    assert updated["directories"]
