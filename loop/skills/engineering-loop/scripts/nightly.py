@@ -188,8 +188,13 @@ class GitHub:
         self.issues.setdefault(parent["number"], parent)
         return parent
 
-    def pull(self, number: int) -> dict[str, Any]:
-        return gh(f"repos/{self.repo}/pulls/{number}")
+    def pull(self, number: int) -> dict[str, Any] | None:
+        try:
+            return gh(f"repos/{self.repo}/pulls/{number}")
+        except Refused as exc:
+            if "404" in str(exc) or "Not Found" in str(exc):
+                return None
+            raise
 
     def made(self, sha: str) -> int | None:
         """The PR whose merge made commit `sha`, by GitHub's commit-to-PR lookup."""
@@ -256,9 +261,13 @@ def line(hub: GitHub, sha: str, subject: str, parents: int) -> str:
     short = sha[:SHORT]
     found = SQUASHED.search(subject) or MERGED.match(subject)
     number = int(found.group(1)) if found else hub.made(sha)
-    if number is None:
+    pull = hub.pull(number) if number is not None else None
+    if pull is None and found:
+        # subject ended in an issue number (not a PR), so fall back to GitHub's commit-to-PR lookup (#1527)
+        number = hub.made(sha)
+        pull = hub.pull(number) if number is not None else None
+    if pull is None or number is None:
         return f"- `{short}` {subject} (no PR: a direct push)"
-    pull = hub.pull(number)
     how = "merge" if parents > 1 else "squash"
     text = f"- #{number} {pull.get('title', '')} ({how} `{short}`)"
     linked = []
