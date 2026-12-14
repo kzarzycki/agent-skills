@@ -234,10 +234,13 @@ def run_test(
     whose lock file is `slot`, the short lane's, else the first free heavy slot (approvals.take_slot); on a signal its
     whole process group is stopped first. NotStarted when its shell never ran, since a heavy wrapper that refuses
     admission exits before it, and that exit says nothing about the tests."""
-    if slot == slot_path(SHORT):
-        fd = take_short(slot, waiting)
-    else:
-        fd, slot = approvals().take_slot(waiting)
+    try:
+        if slot == slot_path(SHORT):
+            fd = take_short(slot, waiting)
+        else:
+            fd, slot = approvals().take_slot(waiting)
+    except approvals().Refused as refusal:
+        raise Refused(str(refusal)) from refusal
     try:
         with tempfile.TemporaryDirectory(prefix="mutate-") as folder:
             marker = Path(folder) / "started"

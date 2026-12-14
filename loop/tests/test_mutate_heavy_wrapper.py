@@ -247,3 +247,24 @@ def test_a_host_forbidden_test_command_is_refused_before_running_and_restores_th
     assert "echo example" in result.stderr
     assert not ran.exists()
     assert clean(repo) and (repo / "calc.py").read_text() == MODULE
+
+
+@pytest.mark.parametrize("gate_slots", ["1", "off"])
+@pytest.mark.parametrize("short_seconds", [120, 0])
+def test_a_malformed_heavy_wrapper_is_refused_in_every_lane_never_a_survivor(
+    repo: Path,
+    host: Path,
+    gate_slots: str,
+    short_seconds: int,
+) -> None:
+    if short_seconds == 0:
+        policy(repo, 0)
+    (host / ".agents" / "loop.local.yml").write_text(
+        'host:\n  heavy_wrapper: "wrap \'unterminated"\n'
+    )
+    killed = patch(repo, "add.patch", "a + b", "a - b")
+    result = mutate(repo, killed, env={"GATE_SLOTS": gate_slots})
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "loop.local.yml" in result.stderr and "host.heavy_wrapper" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert clean(repo) and (repo / "calc.py").read_text() == MODULE
