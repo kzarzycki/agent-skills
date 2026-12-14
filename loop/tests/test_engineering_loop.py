@@ -192,3 +192,12 @@ def test_no_loop_file_sorts_work_into_heavy_and_light_runs() -> None:
         assert old_name not in text, path
         assert "A heavy run is any of these" not in text, path
         assert "The light work stays where the lead is" not in text, path
+
+
+def test_one_shot_verifier_flags_silent_test_mode_seam_bypasses() -> None:
+    """#4150: one-shot verifier checklist also flags production test-mode bypasses as P1."""
+    text = " ".join((LOOP / "one-shot-verifier.md").read_text().split())
+    assert "`#if DEBUG`" in text
+    assert "`inMemory`" in text
+    assert "P1" in text
+    assert "shipped signing/entitlement profile" in text
