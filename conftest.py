@@ -17,6 +17,9 @@ import pytest
 
 from tools import test_env
 from tools.gh_trap import install_trap, without_trap
+from tools.pbt_plugin import register_profiles
+
+register_profiles()
 
 # the gatekeeper's test harness, whose fixtures every package's tests run under, and the Omnigent driver's tests
 for package in (
@@ -44,6 +47,7 @@ from approvals_harness import (  # noqa: F401
     required,
     reran,
     session_fields,
+    untracked,
 )
 
 # No test reaches GitHub through the real `gh` (tools/gh_trap.py, #2035); the trap folder this process made is removed
