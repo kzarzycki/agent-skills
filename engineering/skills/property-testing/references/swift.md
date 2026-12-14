@@ -5,10 +5,15 @@ Target modern Swift 6+ (`Sendable`, strict concurrency) with Apple's `swift-test
 ## Seeded `Sendable` helper
 
 ```swift
+import Foundation
 import Testing
 
 public enum PbtProfile: String, Sendable {
     case pr, verify, nightly
+
+    public static var current: PbtProfile {
+        ProcessInfo.processInfo.environment["PBT_PROFILE"].flatMap(PbtProfile.init(rawValue:)) ?? .pr
+    }
 
     public var iterations: Int {
         switch self {
@@ -36,25 +41,45 @@ public struct SplitMix64: RandomNumberGenerator, Sendable {
 }
 
 public func checkProperty<T: Sendable>(
-    profile: PbtProfile = .pr,
+    profile: PbtProfile = .current,
     seed overrideSeed: UInt64? = nil,
     generate: (inout SplitMix64) -> T,
     shrink: (T) -> [T] = { _ in [] },
     check: (T) throws -> Bool
-) throws {
-    let seed = overrideSeed ?? profile.fixedSeed ?? UInt64.random(in: 1...UInt64.max)
+) {
+    let envSeed = ProcessInfo.processInfo.environment["PBT_SEED"].flatMap(UInt64.init)
+    let seed = overrideSeed ?? envSeed ?? profile.fixedSeed ?? UInt64.random(in: 1...UInt64.max)
     var rng = SplitMix64(seed: seed)
+
+    func fails(_ value: T) -> (failed: Bool, error: (any Error)?) {
+        do {
+            return (try !check(value), nil)
+        } catch {
+            return (true, error)
+        }
+    }
+
     for i in 0..<profile.iterations {
         let candidate = generate(&rng)
-        if try !check(candidate) {
+        var outcome = fails(candidate)
+        if outcome.failed {
             var smallest = candidate
             shrinkLoop: while true {
                 for next in shrink(smallest) {
-                    if try !check(next) { smallest = next; continue shrinkLoop }
+                    let nextOutcome = fails(next)
+                    if nextOutcome.failed {
+                        smallest = next
+                        outcome = nextOutcome
+                        continue shrinkLoop
+                    }
                 }
                 break
             }
-            Issue.record("Property failed on iteration \(i) (seed: \(seed)); shrunk: \(smallest). Replay with seed: \(seed)")
+            let detail = outcome.error.map { " threw \($0)" } ?? ""
+            Issue.record(
+                "Property failed on iteration \(i)\(detail) (seed: \(seed)); shrunk: \(smallest). "
+                + "Replay: PBT_PROFILE=\(profile.rawValue) PBT_SEED=\(seed) swift test"
+            )
             return
         }
     }
@@ -63,6 +88,7 @@ public func checkProperty<T: Sendable>(
 
 ## Replay and permanent regressions
 
-- Replay any failure by passing `seed: <seed>` to `checkProperty(...)`.
+- Run profiles via `PBT_PROFILE` (`swift test` defaults to `pr`; `PBT_PROFILE=verify swift test --filter <suite>` for verifier probes; `PBT_PROFILE=nightly swift test` for nightly).
+- Replay any failure in one command with `PBT_PROFILE=<profile> PBT_SEED=<seed> swift test --filter <test>`.
 - Commit every shrunk counterexample as a permanent `@Test` (or `@Test(arguments: [...])`) beside the property so it runs on every future PR.
 - Gate heavy stateful properties behind a nightly-only test trait/tag so PR runs stay fast and deterministic.

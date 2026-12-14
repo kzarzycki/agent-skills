@@ -1,10 +1,11 @@
 # Python (`pytest` + `Hypothesis`)
 
-## Profiles in `conftest.py`
+## Profiles and seed logging in `conftest.py`
 
-Register all three profiles once in the repo's `conftest.py` with `pr` as the default when unset (`derandomize=True` keeps PR CI flake-free):
+Register all three profiles once in the repo's `conftest.py` with `pr` as the default when unset (`derandomize=True` keeps PR CI flake-free), and assign + log a fresh replayable seed whenever `verify` or `nightly` runs without an explicit `--hypothesis-seed`:
 
 ```python
+import secrets
 from hypothesis import HealthCheck, Verbosity, settings
 
 settings.register_profile(
@@ -30,16 +31,32 @@ settings.register_profile(
     verbosity=Verbosity.normal,
 )
 settings.load_profile("pr")
+
+
+def pytest_configure(config) -> None:
+    profile = getattr(config.option, "hypothesis_profile", None) or "pr"
+    if profile in ("verify", "nightly") and not getattr(config.option, "hypothesis_seed", None):
+        seed = secrets.randbits(64)
+        config.option.hypothesis_seed = seed
+        config._pbt_seed_banner = (
+            f"PBT profile={profile} seed={seed} — replay: "
+            f"pytest --hypothesis-profile={profile} --hypothesis-seed={seed}"
+        )
+
+
+def pytest_report_header(config) -> list[str]:
+    banner = getattr(config, "_pbt_seed_banner", None)
+    return [banner] if banner else []
 ```
 
 Select profiles via pytest flags (avoiding ad-hoc environment reads):
-- PR / local default: `pytest` (loads `pr`)
+- PR / local fast run: `pytest -m "not slow"` (loads `pr` by default)
 - Verifier fresh-seed probe (PR property files only): `pytest --hypothesis-profile=verify <pbt_files>`
-- Nightly deep run: `pytest --hypothesis-profile=nightly`
+- Nightly deep run (including heavy stateful tests): `pytest --hypothesis-profile=nightly`
 
 ## Replay and permanent regressions
 
-- Replay any failing run with the printed seed: `pytest --hypothesis-seed=<seed> <test_file>::<test_name>`.
+- Replay any failing `verify` or `nightly` run with the logged seed banner: `pytest --hypothesis-profile=<profile> --hypothesis-seed=<seed> <test_file>::<test_name>`.
 - Pin every shrunk counterexample as a permanent `@example(...)` right above `@given(...)` so it executes on every future PR regardless of seed:
 
 ```python
@@ -51,4 +68,4 @@ def test_roundtrip(raw: str) -> None:
 
 ## Heavy stateful tests
 
-Mark `RuleBasedStateMachine` or slow model-based properties with `@pytest.mark.slow` (with a short reason) so fast PR runs skip them and nightly runs exercise them.
+Register the `slow` marker in `pyproject.toml` (`markers = ["slow: heavy stateful or nightly-only tests"]`) and mark `RuleBasedStateMachine` or slow model-based properties with `@pytest.mark.slow` (with a short reason). Pass `-m "not slow"` on PR runs so fast PR suites skip them, and run without `-m "not slow"` in nightly so nightly exercises them.
