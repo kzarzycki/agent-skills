@@ -16616,10 +16616,28 @@ def sha_by_ref_of(listing: str) -> dict[str, str]:
     }
 
 
+def live_input_keys(open_trees: set[str | None] | None) -> set[str]:
+    """The `inputs_key` values of every gate step declaring `paths` across the default branch and readable open PRs
+    (#4162): a record carrying one of these `Inputs:` keys remains reusable even after its original PR lands or ages
+    past RECORD_AGE."""
+    try:
+        steps = [step for step in gate_plan() if step.get("paths")]
+    except (Refused, subprocess.CalledProcessError, OSError, ValueError):
+        return set()
+    if not steps:
+        return set()
+    trees: set[str] = {tree for tree in (open_trees or set()) if tree}
+    with contextlib.suppress(subprocess.CalledProcessError, OSError, ValueError):
+        if base_tree := tree_of(f"{forge()}/{default_branch()}"):
+            trees.add(base_tree)
+    return {key for tree in trees for step in steps if (key := inputs_key(tree, step)) is not None}
+
+
 def drop_records(heads: list[str]) -> None:
     """Delete from origin the record branches no head needs any more: each of the trees of `heads`, landed now, and
     each whose tree is no open PR's head tree and whose record is over a day old (RECORD_AGE), a head that was
-    replaced or never landed. The day spares a record pushed before its PR was opened. Only a host deletes, since a
+    replaced or never landed. The day spares a record pushed before its PR was opened. A step record carrying an
+    `Inputs:` key that still matches the default branch or an open PR is kept (#4162). Only a host deletes, since a
     cloud session can't delete a ref; a refusal is said, and the branch stays for the next land. The open PRs
     unreadable, or an open PR's head tree unknown here (a fork's head this clone can't fetch): only the landed trees'
     branches go, since the unknown tree may be one an old record holds."""
@@ -16631,6 +16649,7 @@ def drop_records(heads: list[str]) -> None:
         open_trees = None
     if open_trees is not None and None in open_trees:
         open_trees = None
+    live_inputs = live_input_keys(open_trees)
     try:
         # both names, each mirrored under its own prefix: a record may be held under either (#2821)
         git(
@@ -16661,6 +16680,14 @@ def drop_records(heads: list[str]) -> None:
         stale = open_trees is not None and held not in open_trees and int(when) < old
         if held not in landed and not stale:
             continue
+        if live_inputs:
+            with contextlib.suppress(subprocess.CalledProcessError, OSError):
+                msg = git("show", "-s", "--format=%B", mirror)
+                rec_inputs = [
+                    line[len(INPUTS) :] for line in msg.splitlines()[1:] if line.startswith(INPUTS)
+                ]
+                if rec_inputs and rec_inputs[0] in live_inputs:
+                    continue
         try:
             git("push", "-q", "--no-verify", forge(), f":{target}")
         except subprocess.CalledProcessError as exc:

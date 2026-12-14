@@ -587,3 +587,72 @@ def test_local_records_are_shared_by_every_worktree_of_the_clone(
     assert approvals.main(["local-ci", "--record"]) == 0
     assert inputs["ran"]()[ran:] == []
     assert "Reused by tree" in capsys.readouterr().out
+
+
+def test_drop_records_keeps_inputs_keyed_records_while_inputs_match_and_prunes_once_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4162: `drop_records` keeps an inputs-keyed step record across landing and past RECORD_AGE while its declared
+    inputs still match origin/main, and prunes it once those declared inputs change."""
+    monkeypatch.setattr(approvals, "record_ref", RECORD_REF)
+    monkeypatch.setattr(approvals, "push_record", PUSH_RECORD)
+    from test_approvals import DROP_RECORDS, loop_gate_branches
+
+    monkeypatch.setattr(approvals, "drop_records", DROP_RECORDS)
+    monkeypatch.setattr(approvals, "open_heads", list)
+    monkeypatch.setattr(approvals, "default_branch", lambda: "main")
+    origin, work = tmp_path / "origin.git", tmp_path / "work"
+    git_in(tmp_path, "init", "-q", "--bare", str(origin))
+    work.mkdir()
+    git_in(work, "init", "-q", "-b", "main")
+    git_in(work, "config", "user.email", "loop@example.com")
+    git_in(work, "config", "user.name", "loop")
+    git_in(work, "remote", "add", "origin", str(origin))
+    command = "true lint"
+    text = gatekeeper_md(
+        "checks:\n  steps:\n"
+        f"    - name: lint\n      command: {command}\n      where: any\n      paths: [app.py]\n"
+    )
+    monkeypatch.setattr(approvals, "project", lambda: (None, approvals.Policy(text)))
+    monkeypatch.chdir(work)
+
+    def commit(name: str, body: str) -> tuple[str, str]:
+        (work / name).write_text(body)
+        git_in(work, "add", "-A")
+        git_in(work, "commit", "-qm", name)
+        return git_in(work, "rev-parse", "HEAD").strip(), git_in(
+            work, "rev-parse", "HEAD^{tree}"
+        ).strip()
+
+    a_head, a_tree = commit("app.py", "value = 1\n")
+    git_in(work, "push", "-q", "origin", "HEAD:refs/heads/main")
+    git_in(work, "fetch", "-q", "origin")
+    lint = approvals.gate_plan()[0]
+    key = approvals.inputs_key(a_tree, lint)
+    assert key is not None
+    approvals.push_record(
+        {
+            "head": a_head,
+            "tree": a_tree,
+            "command": command,
+            "env": {},
+            "time": "2026-01-01T00:00:00Z",
+            "inputs": key,
+        }
+    )
+    assert len(loop_gate_branches(origin)) == 1
+    # Landing a_head (and ageing past RECORD_AGE) keeps the record while app.py on origin/main still has `key`
+    approvals.drop_records([a_head])
+    assert len(loop_gate_branches(origin)) == 1
+    # Unrelated change on origin/main keeps `key` unchanged: record is still kept even when stale by RECORD_AGE
+    b_head, _ = commit("docs.md", "# unrelated\n")
+    git_in(work, "push", "-q", "origin", "HEAD:refs/heads/main")
+    git_in(work, "fetch", "-q", "origin")
+    approvals.drop_records([a_head, b_head])
+    assert len(loop_gate_branches(origin)) == 1
+    # Changing app.py on origin/main invalidates `key`: now drop_records prunes the old record
+    commit("app.py", "value = 2\n")
+    git_in(work, "push", "-q", "origin", "HEAD:refs/heads/main")
+    git_in(work, "fetch", "-q", "origin")
+    approvals.drop_records([a_head])
+    assert loop_gate_branches(origin) == set()
