@@ -246,6 +246,44 @@ jobs:
       - run: uv run pytest --hypothesis-profile=${{ github.event_name == 'schedule' && 'nightly' || 'pr' }}
       - run: HYPOTHESIS_PROFILE=${{ github.event_name == 'schedule' && 'nightly' || 'pr' }} uv run pytest
 """,
+        # Parenthesized guards, reversed operands, inputs/!schedule ternaries, matrix pr, and step-scoped event narrowing (H1/H3/H4/H6)
+        """name: ci
+on: [pull_request, merge_group, schedule]
+jobs:
+  paren-guards:
+    if: github.event_name == 'schedule' && (github.repository == 'a/b' || github.repository == 'c/d')
+    runs-on: ubuntu-latest
+    steps:
+      - run: uv run pytest --hypothesis-profile=nightly
+  paren-right:
+    if: (github.ref == 'x' || github.ref == 'y') && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - run: uv run pytest --hypothesis-profile=nightly
+  reversed-cmp:
+    if: "'schedule' == github.event_name"
+    runs-on: ubuntu-latest
+    steps:
+      - run: uv run pytest --hypothesis-profile=nightly
+  pr-safe-exprs:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        profile: [pr]
+    env:
+      HYPOTHESIS_PROFILE: ${{ matrix.profile }}
+    steps:
+      - env:
+          PBT_PROFILE: ${{ inputs.deep && 'nightly' || 'pr' }}
+          FC_PROFILE: ${{ !github.event.schedule && 'pr' || 'nightly' }}
+        run: uv run pytest
+  step-narrowed-by-job:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - if: github.event_name == 'merge_group'
+        run: uv run pytest --hypothesis-profile=nightly
+""",
     ],
 )
 def test_check_setup_passes_with_deterministic_pr_ci(
@@ -478,6 +516,161 @@ jobs:
       - run: uv run pytest --hypothesis-profile=nightly
 """,
             "--hypothesis-profile=nightly",
+        ),
+        # Non-ternary expressions resolving to nightly on PR (H1)
+        (
+            """name: ci
+on: pull_request
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        profile: [nightly]
+    env:
+      HYPOTHESIS_PROFILE: ${{ matrix.profile }}
+    steps:
+      - run: uv run pytest
+""",
+            "HYPOTHESIS_PROFILE=nightly",
+        ),
+        (
+            """name: ci
+on: pull_request
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      HYPOTHESIS_PROFILE: ${{ github.event_name != 'schedule' && 'nightly' || '' }}
+    steps:
+      - run: uv run pytest
+""",
+            "HYPOTHESIS_PROFILE=nightly",
+        ),
+        (
+            """name: ci
+on: pull_request
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      HYPOTHESIS_PROFILE: ${{ github.event_name != 'schedule' && 'nightly' }}
+    steps:
+      - run: uv run pytest
+""",
+            "HYPOTHESIS_PROFILE=nightly",
+        ),
+        (
+            """name: ci
+on: pull_request
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      HYPOTHESIS_PROFILE: ${{ 'nightly' }}
+    steps:
+      - run: uv run pytest
+""",
+            "HYPOTHESIS_PROFILE=nightly",
+        ),
+        # Negated / empty schedule guards still run on PRs (H2)
+        (
+            """name: ci
+on: [pull_request, schedule]
+jobs:
+  test:
+    if: github.event.schedule != '0 3 * * *'
+    runs-on: ubuntu-latest
+    steps:
+      - run: uv run pytest --hypothesis-profile=nightly
+""",
+            "--hypothesis-profile=nightly",
+        ),
+        (
+            """name: ci
+on: [pull_request, schedule]
+jobs:
+  test:
+    if: ${{ !github.event.schedule }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: uv run pytest --hypothesis-profile=nightly
+""",
+            "--hypothesis-profile=nightly",
+        ),
+        (
+            """name: ci
+on: [pull_request, schedule]
+jobs:
+  test:
+    if: github.event.schedule == ''
+    runs-on: ubuntu-latest
+    steps:
+      - run: uv run pytest --hypothesis-profile=nightly
+""",
+            "--hypothesis-profile=nightly",
+        ),
+        (
+            """name: ci
+on: [pull_request, schedule]
+jobs:
+  test:
+    if: ${{ !(github.event_name == 'schedule') }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: uv run pytest --hypothesis-profile=nightly
+""",
+            "--hypothesis-profile=nightly",
+        ),
+        # Unknown / falsy ternary conditions picking nightly on PR (H3)
+        (
+            """name: ci
+on: pull_request
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      HYPOTHESIS_PROFILE: ${{ github.ref == 'refs/heads/main' && 'pr' || 'nightly' }}
+    steps:
+      - run: uv run pytest
+""",
+            "HYPOTHESIS_PROFILE=nightly",
+        ),
+        (
+            """name: ci
+on: pull_request
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      HYPOTHESIS_PROFILE: ${{ inputs.quick && 'pr' || 'nightly' }}
+    steps:
+      - run: uv run pytest
+""",
+            "HYPOTHESIS_PROFILE=nightly",
+        ),
+        # Quoted inline expressions in run: (H5)
+        (
+            """name: ci
+on: [pull_request, schedule]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: uv run pytest --hypothesis-profile="${{ github.event_name != 'schedule' && 'nightly' || 'pr' }}"
+""",
+            "--hypothesis-profile=nightly",
+        ),
+        (
+            """name: ci
+on: [pull_request, schedule]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: HYPOTHESIS_PROFILE="${{ github.event_name != 'schedule' && 'nightly' || 'pr' }}" uv run pytest
+""",
+            "HYPOTHESIS_PROFILE=nightly",
         ),
     ],
 )
