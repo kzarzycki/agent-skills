@@ -64,6 +64,7 @@ skills:
   loop-me: {layer: 1}
   orchestrating-agents: {layer: 1}
   pr: {layer: 1}
+  property-testing: {layer: 1}
   prototype: {layer: 1}
   research: {layer: 1}
   retro: {layer: 1}
