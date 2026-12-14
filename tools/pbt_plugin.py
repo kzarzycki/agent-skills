@@ -69,11 +69,23 @@ def pytest_configure_node(node: Any) -> None:
         node.workerinput["pbt_seed"] = seed
 
 
-def pytest_terminal_summary(terminalreporter: Any, exitstatus: int, config: pytest.Config) -> None:
+def _replay_line(config: pytest.Config) -> str | None:
     seed = getattr(config, "_pbt_seed", None)
-    if seed is not None:
-        profile = getattr(config, "_pbt_profile", "nightly")
-        terminalreporter.write_line(
-            f"PBT profile={profile} seed={seed} — replay: "
-            f"pytest --hypothesis-profile={profile} --hypothesis-seed={seed}"
-        )
+    if seed is None:
+        return None
+    profile = getattr(config, "_pbt_profile", "nightly")
+    return (
+        f"PBT profile={profile} seed={seed} — replay: "
+        f"pytest --hypothesis-profile={profile} --hypothesis-seed={seed}"
+    )
+
+
+def pytest_report_header(config: pytest.Config) -> list[str]:
+    line = _replay_line(config)
+    return [line] if line is not None else []
+
+
+def pytest_terminal_summary(terminalreporter: Any, exitstatus: int, config: pytest.Config) -> None:
+    line = _replay_line(config)
+    if line is not None:
+        terminalreporter.write_line(line)

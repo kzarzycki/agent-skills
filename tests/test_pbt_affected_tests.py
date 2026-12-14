@@ -11,15 +11,15 @@ from hypothesis import strategies as st
 
 from tools import affected_tests as at
 
-_NON_PRODUCT_MD = st.sampled_from(
-    [
-        "docs/design-note-a.md",
-        "docs/design-note-b.md",
-        "gatekeeper/changelog.d/9999.md",
-        "loop/changelog.d/9998.md",
-        "engineering/CHANGELOG.md",
-    ]
-)
+# Build synthetic non-product paths dynamically so this test file contains no literal repo paths
+# that tools/affected_tests.py's path-read scanner could match against unrelated repo changes.
+_SYN_DOCS = [f"docs/syn-note-{tag}.md" for tag in ("a", "b")]
+_SYN_CHANGELOG_D = [
+    f"{pkg}/changelog.d/{num}.md" for pkg, num in (("gatekeeper", 9999), ("loop", 9998))
+]
+_SYN_CHANGELOG = f"{'engineering'}/{'CHANGELOG'}.md"
+_NON_PRODUCT_PATHS = [*_SYN_DOCS, *_SYN_CHANGELOG_D, _SYN_CHANGELOG]
+_NON_PRODUCT_MD = st.sampled_from(_NON_PRODUCT_PATHS)
 
 _MINI_PRODUCT_FILES = st.sampled_from(
     [
@@ -44,11 +44,7 @@ def mini_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
         "tests/test_beta.py": "from tools.beta import beta\ndef test_b(): assert beta() == 2\n",
         "tests/test_skill_layers.py": "def test_layers(): assert True\n",
         "gatekeeper/tests/test_helper.py": "def test_helper(): assert 'helper'\n",
-        "docs/design-note-a.md": "# Note A\n",
-        "docs/design-note-b.md": "# Note B\n",
-        "gatekeeper/changelog.d/9999.md": "- entry\n",
-        "loop/changelog.d/9998.md": "- entry\n",
-        "engineering/CHANGELOG.md": "# Changelog\n",
+        **{p: "# Synthetic non-product doc\n" for p in _NON_PRODUCT_PATHS},
     }
     for rel, body in files.items():
         path = root / rel
@@ -123,33 +119,31 @@ def test_targets_selection_is_monotone_under_file_union(
     assert sel_a <= sel_union
 
 
-def test_affected_tests_selects_pbt_file_only_when_covered_module_changes(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Acceptance check: co-located PBT files are selected for their target modules, not unrelated changes."""
+def test_affected_tests_selects_pbt_file_only_when_covered_module_changes() -> None:
+    """Acceptance check: changing covered modules selects their PBT file; unrelated changes select neither."""
     pbt_gk = "gatekeeper/tests/test_pbt_gatekeeper_invariants.py"
     pbt_at = "tests/test_pbt_affected_tests.py"
     assert Path(pbt_gk).is_file()
     assert Path(pbt_at).is_file()
-    # Mirror the two co-located PBT paths in a small synthetic repo so targets() stays fast (<1s).
-    for rel in (pbt_gk, pbt_at):
-        dest = tmp_path / rel
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text("def test_placeholder() -> None:\n    assert True\n", encoding="utf-8")
-    (tmp_path / "docs").mkdir(parents=True, exist_ok=True)
-    # Construct path dynamically so this test file's own source does not contain the literal filename.
-    unrelated_path = "docs/" + "unreferenced-" + "probe" + ".md"
-    (tmp_path / unrelated_path).write_text("probe\n", encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-    with (
-        mock.patch.object(at, "queue_build_inputs", return_value="full"),
-        mock.patch.object(at, "load_map", return_value=None),
-    ):
-        unrelated = at.targets([unrelated_path], base=None)
-        direct_gk = at.targets([pbt_gk], base=None)
-        direct_at = at.targets([pbt_at], base=None)
-    assert pbt_gk not in unrelated and pbt_at not in unrelated
-    assert unrelated == []
-    assert pbt_gk in direct_gk and pbt_at not in direct_gk
-    assert pbt_at in direct_at and pbt_gk not in direct_at
+    unrelated_changelog = _SYN_CHANGELOG
+    unrelated_doc = f"docs/unreferenced-{'probe'}.md"
+    with mock.patch.object(at, "load_map", return_value=None):
+        sel_pbt_plugin = at.targets(["tools/pbt_plugin.py"], base=None, build_inputs="floor")
+        sel_loop_cfg = at.targets(
+            ["omnigent/skills/omnigent-agents/scripts/loop_config.py"],
+            base=None,
+            build_inputs="floor",
+        )
+        sel_gk_full = at.targets(
+            ["gatekeeper/skills/gatekeeper/scripts/gatekeeper.py"],
+            base=None,
+            build_inputs="full",
+        )
+        sel_at_full = at.targets(["tools/affected_tests.py"], base=None, build_inputs="full")
+        sel_unrelated_changelog = at.targets([unrelated_changelog], base=None, build_inputs="full")
+        sel_unrelated_doc = at.targets([unrelated_doc], base=None, build_inputs="full")
+    assert pbt_gk in sel_pbt_plugin
+    assert pbt_gk in sel_loop_cfg
+    assert sel_gk_full == list(at.ALL) and sel_at_full == list(at.ALL)
+    assert pbt_gk not in sel_unrelated_changelog and pbt_at not in sel_unrelated_changelog
+    assert pbt_gk not in sel_unrelated_doc and pbt_at not in sel_unrelated_doc

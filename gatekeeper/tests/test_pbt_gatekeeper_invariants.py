@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import re
+import subprocess
 import sys
 import tempfile
 from datetime import timedelta
@@ -18,14 +21,41 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import gatekeeper as gk
+from tools import pbt_plugin
 
 # ---------------------------------------------------------------------------
 # Hypothesis profile registration contract
 # ---------------------------------------------------------------------------
 
 
-def test_hypothesis_profiles_are_registered_with_pr_default() -> None:
-    """conftest.py registers pr (deterministic default), verify, and nightly profiles."""
+def _run_nested_pytest(test_file: Path, *extra_args: str) -> subprocess.CompletedProcess[str]:
+    env = {k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"}
+    return subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-c",
+            str(ROOT / "pyproject.toml"),
+            "-n",
+            "0",
+            "-s",
+            "-p",
+            "no:cacheprovider",
+            *extra_args,
+            str(test_file),
+        ],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_hypothesis_profiles_are_registered_with_pr_default(tmp_path: Path) -> None:
+    """tools/pbt_plugin.py registers pr (active default), verify, and nightly profiles."""
+    assert callable(pbt_plugin.register_profiles)
     pr = settings.get_profile("pr")
     verify = settings.get_profile("verify")
     nightly = settings.get_profile("nightly")
@@ -36,6 +66,53 @@ def test_hypothesis_profiles_are_registered_with_pr_default() -> None:
     assert 200 <= verify.max_examples <= 300
     assert nightly.derandomize is False
     assert nightly.max_examples >= 500
+
+    # Verify `pr` is actually the active default in a fresh pytest process with no profile flag.
+    probe = tmp_path / "test_default_profile_probe.py"
+    probe.write_text(
+        "from hypothesis import settings\n"
+        "def test_active_default() -> None:\n"
+        "    cur = settings()\n"
+        "    assert cur.derandomize is True\n"
+        "    assert 50 <= cur.max_examples <= 100\n",
+        encoding="utf-8",
+    )
+    run = _run_nested_pytest(probe)
+    assert run.returncode == 0, run.stdout + run.stderr
+
+
+def test_verify_profile_logs_seed_at_start_and_summary_and_replays_identically(
+    tmp_path: Path,
+) -> None:
+    """verify profile assigns a fresh seed, prints replay line at start and summary, and replays identically."""
+    probe = tmp_path / "test_seed_replay_probe.py"
+    probe.write_text(
+        "from hypothesis import given, settings, strategies as st\n"
+        "@settings(max_examples=12)\n"
+        "@given(x=st.integers(min_value=-100000, max_value=100000))\n"
+        "def test_emit(x: int) -> None:\n"
+        "    print(f'VAL:{x}')\n",
+        encoding="utf-8",
+    )
+    first = _run_nested_pytest(probe, "--hypothesis-profile=verify")
+    assert first.returncode == 0, first.stdout + first.stderr
+    replay_re = re.compile(
+        r"PBT profile=verify seed=(\d+) — replay: "
+        r"pytest --hypothesis-profile=verify --hypothesis-seed=(\d+)"
+    )
+    matches = replay_re.findall(first.stdout)
+    # Printed both in pytest_report_header (run start) and pytest_terminal_summary (end).
+    assert len(matches) >= 2, first.stdout
+    seed = matches[0][0]
+    assert all(m == (seed, seed) for m in matches), matches
+
+    vals_first = re.findall(r"VAL:(-?\d+)", first.stdout)
+    assert len(vals_first) == 12, vals_first
+
+    replay = _run_nested_pytest(probe, "--hypothesis-profile=verify", f"--hypothesis-seed={seed}")
+    assert replay.returncode == 0, replay.stdout + replay.stderr
+    vals_replay = re.findall(r"VAL:(-?\d+)", replay.stdout)
+    assert vals_replay == vals_first
 
 
 # ---------------------------------------------------------------------------
