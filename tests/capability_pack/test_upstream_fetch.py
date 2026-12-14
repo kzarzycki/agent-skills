@@ -277,12 +277,30 @@ def test_reconcile_inventory_ignores_hook_git_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     remote = _remote(tmp_path)
-    stage = _stage(tmp_path, str(remote), skills=1)
-    config = yaml.safe_load((stage / "vendir.yml").read_text())
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    config = {
+        "apiVersion": "vendir.k14s.io/v1alpha1",
+        "kind": "Config",
+        "directories": [
+            {
+                "path": "skills/alpha",
+                "contents": [
+                    {
+                        "path": ".",
+                        "git": {"url": str(remote), "ref": "origin/main"},
+                        "newRootPath": "skills/engineering/alpha",
+                    }
+                ],
+            }
+        ],
+    }
     worktree_git_dir = _linked_worktree_git_dir(tmp_path)
     monkeypatch.setenv("GIT_DIR", str(worktree_git_dir))
     monkeypatch.setenv("GIT_COMMON_DIR", str(worktree_git_dir.parents[1]))
 
     updated, _ = qualify._reconcile_inventory(stage, config, owned=())
 
-    assert updated["directories"]
+    paths = {directory["path"] for directory in updated["directories"]}
+    assert "skills/alpha" in paths
+    assert "skills/setup-matt-pocock-skills" in paths
