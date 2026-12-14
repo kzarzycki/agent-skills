@@ -21,21 +21,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _guard_common import (
     SHELL_DEPTH,
     base_ref,
+    checkout_target,
     clear_git_env,
-    current_branch,
     gated_repo,
     git,
     legacy_gated_files,
     legacy_layout_refusal,
     loop_off,
     open_pulls,
-    push_destinations,
+    positional,
+    push_branches,
     push_rows,
     pushed_refs,
     repo_of,
     repo_root,
     segments,
     shell_string,
+    simulated_checkout,
     strip_leading,
 )
 
@@ -123,27 +125,6 @@ def _git_subcommand(rest: list[str]) -> tuple[str | None, list[str], Path | None
     return rest[i], rest[i + 1 :], where
 
 
-def _positional(args: list[str], valued: set[str], *, stop_at_dashdash: bool = False) -> list[str]:
-    """Positional arguments in ``args``, skipping flags and the values of options in ``valued``."""
-    out: list[str] = []
-    i = 0
-    while i < len(args):
-        arg = args[i]
-        if arg == "--":
-            if not stop_at_dashdash:
-                out.extend(args[i + 1 :])
-            break
-        if arg in valued:
-            i += 2
-            continue
-        if arg.startswith("-"):
-            i += 1
-            continue
-        out.append(arg)
-        i += 1
-    return out
-
-
 def _resolve_dir(here: Path, where: Path | None) -> Path:
     raw = (where if where.is_absolute() else here / where) if where else here
     return Path(os.path.normpath(raw))
@@ -155,7 +136,7 @@ def _worktree_add(args: list[str], run_in: Path, repo_dir: Path) -> tuple[Path, 
         return None
     valued = {"-b", "-B", "--orphan", "--reason"}
     creates_branch = any(a in ("-b", "-B") for a in args[1:])
-    pos = _positional(args[1:], valued)
+    pos = positional(args[1:], valued)
     if not pos:
         return None
     wt_path = _resolve_dir(run_in, Path(pos[0]))
@@ -171,19 +152,6 @@ def _worktree_add(args: list[str], run_in: Path, repo_dir: Path) -> tuple[Path, 
     else:
         start_ref = "HEAD"
     return wt_path, start_ref
-
-
-def _checkout_target(subcmd: str, args: list[str]) -> str | None:
-    """The branch or commit ``git checkout`` / ``git switch`` moves HEAD to, or None."""
-    valued = (
-        {"-b", "-B", "--orphan", "--conflict"}
-        if subcmd == "checkout"
-        else {"-c", "-C", "--orphan", "--conflict"}
-    )
-    pos = _positional(args, valued, stop_at_dashdash=True)
-    if not pos or pos[0] == "-":
-        return None
-    return pos[0]
 
 
 def _base_names(base: str) -> set[str]:
@@ -246,7 +214,7 @@ def _merge_targets(args: list[str]) -> list[str] | None:
     """Targets of ``git merge``, or None when flags rule out creating a merge commit."""
     if any(a in ("--abort", "--continue", "--quit", "--ff-only") for a in args):
         return None
-    return _positional(args, _MERGE_VALUED)
+    return positional(args, _MERGE_VALUED)
 
 
 def _pull_base_target(args: list[str], base: str) -> str | None:
@@ -256,7 +224,7 @@ def _pull_base_target(args: list[str], base: str) -> str | None:
             return None
         if a.startswith("--rebase=") and a.split("=", 1)[1].lower() != "false":
             return None
-    pos = _positional(args, _PULL_VALUED)
+    pos = positional(args, _PULL_VALUED)
     if len(pos) < 2:
         return None
     names = _base_names(base)
@@ -265,7 +233,7 @@ def _pull_base_target(args: list[str], base: str) -> str | None:
 
 def _fetch_kind(repo_dir: Path, args: list[str], base: str, branch_head: str) -> str:
     """``"base"`` when ``git fetch`` fetches ``base``, else ``"other"``."""
-    pos = _positional(args, _FETCH_VALUED)
+    pos = positional(args, _FETCH_VALUED)
     if len(pos) >= 2:
         names = _base_names(base)
         return "base" if any(r.split(":", 1)[0].lstrip("+") in names for r in pos[1:]) else "other"
@@ -341,16 +309,13 @@ def refused_row(cwd: Path, oid: str, remote_ref: str) -> bool:
     )
 
 
-def _chained_head(st: _State, key: Path, repo_dir: Path) -> str | None:
-    """The branch checked out where a push chained after a merge runs: the branch an earlier ``checkout``/``switch``
-    in the command moved to, else the checked-out one; None for a worktree the same command made, whose branch can't
-    be read before it exists, or a checkout of something other than a local branch."""
+def _checkout(st: _State, key: Path, repo_dir: Path) -> tuple[str | None, str]:
+    """``(branch, rev)`` of ``HEAD`` where a push in this command runs: the branch or commit an earlier
+    ``checkout``/``switch`` in the command moved to (``simulated_checkout``), else the checked-out one; for a worktree
+    the same command made, its start ref with no branch, whose branch can't be read before it exists."""
     if key in st.worktrees:
-        return None
-    if (target := st.checked_out.get(key)) is not None:
-        local = git(repo_dir, "rev-parse", "--verify", "-q", f"refs/heads/{target}")
-        return target if local.returncode == 0 else None
-    return current_branch(repo_dir)
+        return None, st.worktrees[key][1]
+    return simulated_checkout(repo_dir, st.checked_out.get(key))
 
 
 def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) -> str | None:
@@ -388,7 +353,7 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
                 wt_path, start_ref = added
                 st.worktrees[wt_path] = (repo_dir, start_ref)
         elif subcmd in ("checkout", "switch"):
-            if target := _checkout_target(subcmd, args):
+            if target := checkout_target(subcmd, args):
                 st.checked_out[key] = target
                 st.pending_base_merge.discard(key)
         elif subcmd == "reset":
@@ -444,13 +409,14 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
                 continue
             if key in st.pending_base_merge:
                 if not all_unscoped(
-                    repo_dir, push_destinations(args, _chained_head(st, key, repo_dir))
+                    repo_dir, push_branches(args, repo_dir, _checkout(st, key, repo_dir))
                 ):
                     return CHAINED_REFUSAL
                 continue
             if gated_repo(run_in) is None:
                 continue
-            if any(refused_row(run_in, oid, ref) for _local, oid, ref in push_rows(args, run_in)):
+            rows = push_rows(args, repo_dir, _checkout(st, key, repo_dir))
+            if any(refused_row(run_in, oid, ref) for _local, oid, ref in rows):
                 return REFUSAL
     return None
 

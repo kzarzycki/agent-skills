@@ -48,8 +48,6 @@ ZERO_OID = "0" * 40
 REMOTE = re.compile(r"github\.com[:/]+([^/\s]+/[^/\s]+?)(?:\.git)?/?$")
 # `git push` options that take the next word as their value, so it is no remote or refspec
 PUSH_VALUED = {"-o", "--push-option", "--repo", "--receive-pack", "--exec", "--upload-pack"}
-# `git push` options that send refs beyond the ones its refspecs name
-PUSH_UNNAMED = {"--all", "--branches", "--mirror", "--repo"}
 # git's options that come before its subcommand and take the next word as their value
 GIT_VALUED = {
     "-C",
@@ -304,41 +302,6 @@ def current_branch(cwd: Path) -> str | None:
     return (out.stdout.strip() or None) if out.returncode == 0 else None
 
 
-def push_destinations(args: list[str], head: str | None) -> list[str | None]:
-    """The branches ``git push <args>`` updates, one per refspec: ``<src>:<dst>``'s ``dst``, a bare ``<name>``, and
-    ``HEAD`` as ``head`` (the branch checked out where the push runs); with no refspec, ``head``. A tag or a deletion
-    (``:<dst>``) updates no branch and is left out. None stands for a destination it can't name: ``--all``,
-    ``--mirror`` or ``--repo``, a glob, ``HEAD`` on a detached checkout, or a ref outside ``refs/heads/``. The values of
-    the options in ``PUSH_VALUED`` (``-o ci.skip``) are skipped, so none is read as the remote or a refspec."""
-    words: list[str] = []
-    i = 0
-    while i < len(args):
-        word = args[i]
-        if word == "--":
-            words += args[i + 1 :]
-            break
-        if word.split("=", 1)[0] in PUSH_UNNAMED:
-            return [None]
-        i += 2 if word in PUSH_VALUED else 1
-        if not word.startswith("-"):
-            words.append(word)
-    if len(words) < 2:
-        return [head]
-    out: list[str | None] = []
-    for spec in words[1:]:
-        src, colon, dst = spec.lstrip("+").partition(":")
-        dst = dst if colon else src
-        if not src or not dst or dst.startswith("refs/tags/"):
-            continue  # a deletion (``:<dst>``) or a tag
-        if dst == "HEAD":
-            out.append(None if colon else head)
-        elif "*" in dst or (dst.startswith("refs/") and not dst.startswith("refs/heads/")):
-            out.append(None)
-        else:
-            out.append(dst.removeprefix("refs/heads/"))
-    return out
-
-
 def git_push_args(argv: list[str]) -> list[str] | None:
     """The arguments after ``push`` when ``argv`` runs ``git push`` (past git's own options), else None."""
     if not argv or Path(argv[0]).name != "git":
@@ -406,16 +369,37 @@ def _full(name: str) -> str:
     return name if name.startswith("refs/") else f"refs/heads/{name}"
 
 
-def resolve_push_targets(args: list[str], cwd: Path) -> list[tuple[str, str, str]] | None:
+def _commit(cwd: Path, rev: str) -> str:
+    """The commit ``rev`` names here, else ""."""
+    return git(cwd, "rev-parse", "--verify", "-q", f"{rev}^{{commit}}").stdout.strip()
+
+
+def _matching(cwd: Path, remote: str) -> list[tuple[str, str, str]]:
+    """The rows of a matching push (the refspec ``:``, ``push.default=matching``): each local branch the remote has by
+    name, read from its remote-tracking branches (their names only: a cached commit says nothing of the remote now)."""
+    out = git(cwd, "for-each-ref", "--format=%(refname)", f"refs/remotes/{remote}")
+    tracked = {ref.split("/", 3)[3] for ref in out.stdout.split() if ref.count("/") >= 3}
+    return [
+        (ref, oid, ref)
+        for ref, oid in _local_branches(cwd)
+        if ref.removeprefix("refs/heads/") in tracked
+    ]
+
+
+def resolve_push_targets(
+    args: list[str], cwd: Path, checkout: tuple[str | None, str] | None = None
+) -> list[tuple[str, str, str]] | None:
     """``(local ref, local oid, remote ref)`` for each branch ``git push <args>`` run in ``cwd`` updates, as git's own
-    ``pre-push`` rows name them: each refspec (``<src>:<dst>``, a bare ``<name>``, ``HEAD`` as the checked-out branch,
-    a ``*`` pattern over the local branches), ``--all``/``--branches``/``--mirror`` as every local branch, and with no
-    refspec the remote's ``push`` refspecs or ``push.default=matching``. A deletion, a tag and ``--delete`` update no
-    branch; a source that names no commit keeps its branch with the oid "" (git's push fails there, and a Claude hook
-    judging the command before it runs still names the branch). An unnameable destination (``x:HEAD``)
-    has the remote ref "". A ref the remote-tracking branch already holds at that commit is up to date and left out,
-    as git leaves it out of its rows. None when it depends on ``push.default`` (the checked-out branch alone, which
-    a caller names itself) or a value can't be read."""
+    ``pre-push`` rows name them: each refspec (``<src>:<dst>``, a bare ``<name>``, ``HEAD``, ``:`` for the matching
+    branches, a ``*`` pattern over the local branches), ``--all``/``--branches``/``--mirror`` as every local branch,
+    and with no refspec the remote's ``push`` refspecs, else ``push.default`` (``matching``; ``upstream`` to the
+    branch's configured merge ref). ``checkout`` is ``(branch, rev)`` of what ``HEAD`` is, for a command that switches
+    first; by default the branch checked out in ``cwd``. A deletion (``:<dst>``), a destination among the tags and
+    ``--delete`` update no branch, whatever the source (a tag may update a branch); a source naming no commit keeps
+    its branch with the oid "" (git's push fails there; a Claude hook judging the command first still names the
+    branch), and an unnameable destination (``x:HEAD``, a detached ``HEAD``) has the remote ref "". Every row is
+    kept, since a remote-tracking branch is a cache that can't prove the remote unchanged. None when ``push.default``
+    (``simple``, ``current``) sends the checked-out branch to its own name, which a caller names itself."""
     words: list[str] = []
     every = delete = False
     named: str | None = None
@@ -440,45 +424,58 @@ def resolve_push_targets(args: list[str], cwd: Path) -> list[tuple[str, str, str
         i += 1
     if delete:
         return []
-    head = current_branch(cwd)
+    head, head_rev = checkout if checkout is not None else (current_branch(cwd), "HEAD")
     remote = named or (words[0] if words else None)
     refspecs = words if named else words[1:]
     if remote is None:
-        remote = next(
-            iter(
-                _config(
-                    cwd, f"branch.{head}.pushRemote", "remote.pushDefault", f"branch.{head}.remote"
-                )
-            ),
-            "origin",
-        )
-    branches = _local_branches(cwd) if every or any("*" in s for s in refspecs) else []
-    rows: list[tuple[str, str, str]] = [(ref, oid, ref) for ref, oid in branches] if every else []
+        keys = (f"branch.{head}.pushRemote", "remote.pushDefault", f"branch.{head}.remote")
+        remote = next(iter(_config(cwd, *keys)), "origin")
+    rows: list[tuple[str, str, str]] = (
+        [(ref, oid, ref) for ref, oid in _local_branches(cwd)] if every else []
+    )
     if not refspecs and not every:
         refspecs = _config(cwd, f"remote.{remote}.push")
         if not refspecs:
-            if (_config(cwd, "push.default") or ["simple"])[0] != "matching":
+            mode = (_config(cwd, "push.default") or ["simple"])[0]
+            if mode == "nothing":
+                return []
+            if mode == "matching":
+                refspecs = [":"]
+            elif mode in ("upstream", "tracking"):
+                merge = next(iter(_config(cwd, f"branch.{head}.merge")), "") if head else ""
+                local = f"refs/heads/{head}" if head else "HEAD"
+                return [
+                    (
+                        local,
+                        _commit(cwd, head_rev),
+                        merge if merge.startswith("refs/heads/") else "",
+                    )
+                ]
+            else:
                 return None
-            tracked = {
-                r.split("/", 3)[3]
-                for r in git(
-                    cwd, "for-each-ref", "--format=%(refname)", f"refs/remotes/{remote}"
-                ).stdout.split()
-            }
-            rows = [
-                (ref, oid, ref)
-                for ref, oid in _local_branches(cwd)
-                if ref.removeprefix("refs/heads/") in tracked
-            ]
     for spec in refspecs:
-        src, colon, dst = spec.lstrip("+").partition(":")
-        dst = dst if colon else src
-        if not src or dst.startswith("refs/tags/") or src.startswith("refs/tags/"):
-            continue  # a deletion (``:<dst>``) or a tag
+        bare = spec.lstrip("+")
+        if bare == ":":
+            rows += _matching(cwd, remote)
+            continue
+        src, colon, dst = bare.partition(":")
+        if not src:
+            continue  # a deletion
+        if not colon:
+            short_tag = (
+                not src.startswith("refs/")
+                and src != "HEAD"
+                and not _commit(cwd, f"refs/heads/{src}")
+            )
+            if short_tag and _commit(cwd, f"refs/tags/{src}"):
+                continue  # `git push origin v1` pushes the tag v1
+            dst = src
+        if dst.startswith("refs/tags/"):
+            continue
         if "*" in src:
             before, _, after = _full(src).partition("*")
             dst_before, _, dst_after = _full(dst).partition("*")
-            for ref, oid in branches or _local_branches(cwd):
+            for ref, oid in _local_branches(cwd):
                 if (
                     ref.startswith(before)
                     and ref.endswith(after)
@@ -487,39 +484,96 @@ def resolve_push_targets(args: list[str], cwd: Path) -> list[tuple[str, str, str
                     middle = ref[len(before) : len(ref) - len(after)]
                     rows.append((ref, oid, f"{dst_before}{middle}{dst_after}"))
             continue
-        oid = git(cwd, "rev-parse", "--verify", "-q", f"{src}^{{commit}}").stdout.strip()
-        local = f"refs/heads/{head}" if src == "HEAD" and head else _full(src)
+        if src == "HEAD":
+            local, oid = (f"refs/heads/{head}" if head else "HEAD"), _commit(cwd, head_rev)
+        else:
+            local, oid = _full(src), _commit(cwd, src)
         if dst == "HEAD":
             remote_ref = "" if colon or not head else f"refs/heads/{head}"
         else:
             remote_ref = _full(dst)
         rows.append((local, oid, remote_ref))
-    tracking = f"refs/remotes/{remote}/"
-    return [
-        (local, oid, remote_ref)
-        for local, oid, remote_ref in rows
-        if not oid
-        or not remote_ref.startswith("refs/heads/")
-        or git(
-            cwd, "rev-parse", "--verify", "-q", tracking + remote_ref.removeprefix("refs/heads/")
-        ).stdout.strip()
-        != oid
-    ]
+    return rows
 
 
-def push_rows(args: list[str], cwd: Path) -> list[tuple[str, str, str]]:
+def push_rows(
+    args: list[str], cwd: Path, checkout: tuple[str | None, str] | None = None
+) -> list[tuple[str, str, str]]:
     """The ``(local ref, oid, remote ref)`` rows a ``git push <args>`` in ``cwd`` sends (``resolve_push_targets``), and
-    where that depends on ``push.default``, the checked-out branch to its own name (an unnameable "" when detached)."""
-    rows = resolve_push_targets(args, cwd)
+    where ``push.default`` sends the checked-out branch (``checkout``, else ``cwd``'s) to its own name, that row (an
+    unnameable "" when detached)."""
+    rows = resolve_push_targets(args, cwd, checkout)
     if rows is not None:
         return rows
-    head = current_branch(cwd)
-    oid = git(cwd, "rev-parse", "--verify", "-q", "HEAD^{commit}").stdout.strip()
+    head, head_rev = checkout if checkout is not None else (current_branch(cwd), "HEAD")
+    oid = _commit(cwd, head_rev)
     return (
         [(f"refs/heads/{head}" if head else "HEAD", oid, f"refs/heads/{head}" if head else "")]
         if oid
         else []
     )
+
+
+def push_branches(
+    args: list[str], cwd: Path, checkout: tuple[str | None, str] | None = None
+) -> list[str | None]:
+    """The branch names a ``git push <args>`` updates (``push_rows``' destinations), None for one it can't name; for a
+    command whose commits don't exist yet (a merge earlier in the same command), so only the names are read."""
+    rows = resolve_push_targets(args, cwd, checkout)
+    if rows is None:
+        head = checkout[0] if checkout is not None else current_branch(cwd)
+        return [head]
+    names: list[str | None] = []
+    for _local, _oid, ref in rows:
+        if not ref:
+            names.append(None)
+        elif ref.startswith("refs/heads/"):
+            names.append(ref.removeprefix("refs/heads/"))
+    return names
+
+
+def checkout_target(subcmd: str, args: list[str]) -> str | None:
+    """The branch or commit ``git checkout`` / ``git switch`` moves HEAD to, or None."""
+    valued = (
+        {"-b", "-B", "--orphan", "--conflict"}
+        if subcmd == "checkout"
+        else {"-c", "-C", "--orphan", "--conflict"}
+    )
+    pos = positional(args, valued, stop_at_dashdash=True)
+    if not pos or pos[0] == "-":
+        return None
+    return pos[0]
+
+
+def positional(args: list[str], valued: set[str], *, stop_at_dashdash: bool = False) -> list[str]:
+    """Positional arguments in ``args``, skipping flags and the values of options in ``valued``."""
+    out: list[str] = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            if not stop_at_dashdash:
+                out.extend(args[i + 1 :])
+            break
+        if arg in valued:
+            i += 2
+            continue
+        if arg.startswith("-"):
+            i += 1
+            continue
+        out.append(arg)
+        i += 1
+    return out
+
+
+def simulated_checkout(cwd: Path, target: str | None) -> tuple[str | None, str]:
+    """``(branch, rev)`` of ``HEAD`` once a command's ``checkout``/``switch`` moved it to ``target``: a local branch by
+    name, a commit with no branch; with no move, the branch checked out in ``cwd``."""
+    if target is None:
+        return current_branch(cwd), "HEAD"
+    if _commit(cwd, f"refs/heads/{target}"):
+        return target, f"refs/heads/{target}"
+    return None, target
 
 
 def pushed_refs(text: str, cwd: Path | None = None) -> list[tuple[str, str, str]]:

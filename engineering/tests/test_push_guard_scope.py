@@ -140,6 +140,23 @@ def merged_templates(tmp_path_factory):
     return built
 
 
+@pytest.fixture(scope="session")
+def fresh_template(tmp_path_factory):
+    """The repo ``fresh`` copies, built once a session: ``make_repo``'s ``pr`` one commit ahead of ``main``, no merge."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+        mp.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        return make_repo(tmp_path_factory.mktemp("fresh"))
+
+
+@pytest.fixture
+def fresh(fresh_template, tmp_path):
+    """A copy of ``fresh_template`` of this test's own."""
+    repo = tmp_path / "fresh" / "repo"
+    shutil.copytree(fresh_template, repo, symlinks=True)
+    return repo
+
+
 @pytest.fixture(params=["checkout", "worktree"])
 def merged(request, merged_templates, tmp_path):
     """A copy of a ``merged_templates`` repo of this test's own, its worktree link repaired to the copy."""
@@ -239,9 +256,9 @@ def test_a_repo_off_github_is_never_looked_up(merged, forge):
 
 
 @pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
-def test_a_clean_push_never_asks_the_forge(tmp_path, forge):
+def test_a_clean_push_never_asks_the_forge(fresh, tmp_path, forge):
     """The PR lookup runs only once a push would be refused, so an allowed push never waits on the network."""
-    repo = make_repo(tmp_path)
+    repo = fresh
     assert run_hook(MERGE, repo, row(repo), env=forge.env)[0] == 0
     assert forge.asked() == ""
 
@@ -402,8 +419,8 @@ def test_the_claude_hook_lets_a_spike_branch_through(merged, forge):
 
 
 @pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
-def test_the_claude_hook_scopes_a_chained_merge_by_the_branch_it_checks_out(tmp_path, forge):
-    repo = make_repo(tmp_path)
+def test_the_claude_hook_scopes_a_chained_merge_by_the_branch_it_checks_out(fresh, tmp_path, forge):
+    repo = fresh
     git(repo, "checkout", "-q", "main")
     chained = "git checkout pr && git merge --no-edit main && git push"
     forge.set(pulls=OPEN_INTO_MAIN)
@@ -415,9 +432,9 @@ def test_the_claude_hook_scopes_a_chained_merge_by_the_branch_it_checks_out(tmp_
 
 
 @pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
-def test_a_chained_push_naming_its_destination_is_scoped_by_it(tmp_path, forge):
+def test_a_chained_push_naming_its_destination_is_scoped_by_it(fresh, tmp_path, forge):
     """A refspec names the pushed branch, even from a worktree the command makes, whose own branch can't be read."""
-    repo = make_repo(tmp_path)
+    repo = fresh
     git(repo, "checkout", "-q", "main")
     wt = tmp_path / "named-wt"
     command = f"git worktree add {wt} pr && cd {wt} && git merge --no-edit main && git push origin HEAD:spike"
@@ -427,9 +444,9 @@ def test_a_chained_push_naming_its_destination_is_scoped_by_it(tmp_path, forge):
 
 
 @pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
-def test_a_chained_merge_on_a_detached_commit_stays_guarded(tmp_path, forge):
+def test_a_chained_merge_on_a_detached_commit_stays_guarded(fresh, tmp_path, forge):
     """A checkout of a commit, not a local branch, names no branch to look up, so the guard stays on."""
-    repo = make_repo(tmp_path)
+    repo = fresh
     sha = git(repo, "rev-parse", "pr")
     git(repo, "checkout", "-q", "main")
     forge.set(pulls=[])
@@ -448,8 +465,8 @@ def test_a_forced_push_is_looked_up_by_the_bare_branch_name(merged, forge):
 
 
 @pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
-def test_a_chained_merge_into_a_worktree_the_command_makes_stays_guarded(tmp_path, forge):
-    repo = make_repo(tmp_path)
+def test_a_chained_merge_into_a_worktree_the_command_makes_stays_guarded(fresh, tmp_path, forge):
+    repo = fresh
     git(repo, "checkout", "-q", "main")
     forge.set(pulls=[])
     wt = tmp_path / "new-wt"
@@ -720,39 +737,6 @@ def test_the_repos_own_pre_push_entries_run_the_gatekeepers_guards(
 # config (F2) ---
 
 
-@pytest.mark.parametrize(
-    ("args", "head", "expected"),
-    [
-        ([], "pr", ["pr"]),
-        (["origin"], "pr", ["pr"]),
-        (["origin"], None, [None]),
-        (["origin", "pr"], "x", ["pr"]),
-        (["-u", "origin", "HEAD:aaa", "HEAD:pr"], "x", ["aaa", "pr"]),
-        (["origin", "+pr", "refs/heads/spike", "x:refs/heads/y"], "z", ["pr", "spike", "y"]),
-        (["origin", "HEAD"], "pr", ["pr"]),
-        (["origin", "HEAD"], None, [None]),
-        (["origin", "x:HEAD"], "pr", [None]),
-        (["-o", "ci.skip", "origin", "pr"], "x", ["pr"]),
-        (["--push-option", "a", "--receive-pack", "r", "--exec", "e", "origin", "pr"], "x", ["pr"]),
-        (["--push-option=a", "origin", "pr"], "x", ["pr"]),
-        (["origin", ":gone", "v1:refs/tags/v1", "pr"], "x", ["pr"]),
-        (["origin", "refs/heads/*:refs/heads/*"], "x", [None]),
-        (["origin", "x:refs/for/main"], "x", [None]),
-        (["--all", "origin"], "x", [None]),
-        (["--mirror", "origin"], "x", [None]),
-        (["--repo=origin", "pr"], "x", [None]),
-        (["origin", "--", "pr"], "x", ["pr"]),
-    ],
-)
-def test_a_push_names_each_branch_it_updates(args, head, expected):
-    sys.path.insert(0, str(GATEKEEPER))
-    try:
-        from _guard_common import push_destinations
-    finally:
-        sys.path.remove(str(GATEKEEPER))
-    assert push_destinations(args, head) == expected
-
-
 @pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
 def test_a_raw_pre_push_checks_every_row(merged, forge):
     """git's own hook sees every ref: a spike first never exempts the PR branch after it."""
@@ -795,8 +779,8 @@ def test_the_claude_hook_lets_a_push_to_spikes_alone_through(merged, forge):
 
 
 @pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
-def test_a_chained_merge_pushed_to_a_spike_and_a_pr_is_refused(tmp_path, forge):
-    repo = make_repo(tmp_path)
+def test_a_chained_merge_pushed_to_a_spike_and_a_pr_is_refused(fresh, tmp_path, forge):
+    repo = fresh
     git(repo, "checkout", "-q", "main")
     forge.set(pulls=OPEN_INTO_MAIN)
     chained = "git checkout pr && git merge --no-edit main && git push origin HEAD:aaa HEAD:pr"
@@ -1079,6 +1063,7 @@ def test_pre_commit_sees_a_second_ref_with_its_own_tip(pushed, forge, merged, gu
         "git push --all origin",
         "git push origin 'refs/heads/*:refs/heads/*'",
         "git push --mirror origin",
+        "git push --branches origin",
     ],
 )
 def test_the_claude_hooks_judge_every_branch_an_all_branch_push_selects(merged, forge, command):
@@ -1093,9 +1078,9 @@ def test_the_claude_hooks_judge_every_branch_an_all_branch_push_selects(merged, 
 
 
 @pytest.fixture
-def issues(tmp_path, forge):
+def issues(fresh, tmp_path, forge):
     """Two branches with no PR, `free` and `held`; only `held` adds a commit closing #8, which carries `loop:hold`."""
-    repo = make_repo(tmp_path)
+    repo = fresh
     git(repo, "checkout", "-q", "-b", "free", "main")
     commit(repo, "free.txt", "free\n")
     git(repo, "checkout", "-q", "-b", "held", "main")
@@ -1154,26 +1139,73 @@ def test_a_push_resolves_to_the_rows_git_sends(merged, forge):
     ]
     assert resolve(["origin", "x:HEAD"], where) == [("refs/heads/x", "", "")]
     assert resolve(["origin", "HEAD"], where) == [("refs/heads/pr", head, "refs/heads/pr")]
+    assert resolve(["origin", "+pr", "refs/heads/main:refs/heads/y"], where) == [
+        ("refs/heads/pr", head, "refs/heads/pr"),
+        ("refs/heads/main", main, "refs/heads/y"),
+    ]
     assert resolve(["--delete", "origin", "pr"], where) == []
-    assert resolve(["origin", ":gone", "main:refs/tags/v1"], where) == []
-    assert resolve(["origin", "main"], where) == []  # origin/main already holds it: up to date
-    assert {r[2] for r in resolve(["--all", "origin"], where)} == {"refs/heads/pr"}
+    assert resolve(["origin", ":gone", "main:refs/tags/v1"], where) == []  # a deletion, a tag
+    # a cached remote-tracking tip proves nothing of the remote: origin/main's row stays (F3)
+    assert resolve(["origin", "main"], where) == [("refs/heads/main", main, "refs/heads/main")]
+    # a tag may update a branch; a tag's short name pushes the tag (F4)
+    git(where, "tag", "tip", "HEAD")
+    assert resolve(["origin", "refs/tags/tip:refs/heads/pr"], where) == [
+        ("refs/tags/tip", head, "refs/heads/pr")
+    ]
+    assert resolve(["origin", "tip"], where) == []
+    for every in ("--all", "--branches", "--mirror"):
+        assert {r[2] for r in resolve([every, "origin"], where)} == {
+            "refs/heads/main",
+            "refs/heads/pr",
+        }
     assert {r[2] for r in resolve(["origin", "refs/heads/p*:refs/heads/q*"], where)} == {
         "refs/heads/qr"
     }
+    assert resolve(["origin", "x*:y*"], where) == []  # a pattern matching no branch
     assert resolve(["--repo=origin", "HEAD:zzz"], where) == [
         ("refs/heads/pr", head, "refs/heads/zzz")
     ]
-    assert resolve(["-o", "ci.skip", "origin", "HEAD:aaa"], where) == [
+    assert resolve(["--repo", "origin", "HEAD:zzz"], where) == [
+        ("refs/heads/pr", head, "refs/heads/zzz")
+    ]
+    assert resolve(["-o", "ci.skip", "--push-option", "a", "origin", "HEAD:aaa"], where) == [
         ("refs/heads/pr", head, "refs/heads/aaa")
     ]
+    assert resolve(["origin", "--", "pr"], where) == [("refs/heads/pr", head, "refs/heads/pr")]
+    # a command that switched first: HEAD is the branch it moved to, by name and by commit (F6)
+    assert resolve(["origin", "HEAD"], where, ("main", "refs/heads/main")) == [
+        ("refs/heads/main", main, "refs/heads/main")
+    ]
+    assert resolve(["origin", "HEAD"], where, (None, main)) == [("HEAD", main, "")]
+    # the matching refspec `:` (and `+:`) sends each branch the remote has by name, never deletes (F2)
+    git(where, "branch", "solo", "pr")  # no remote-tracking branch: not matched
+    assert (
+        resolve(["origin", ":"], where)
+        == resolve(["origin", "+:"], where)
+        == [("refs/heads/main", main, "refs/heads/main")]
+    )
     assert resolve(["origin"], where) is None  # push.default decides: the checked-out branch
+    git(where, "config", "push.default", "nothing")
+    assert resolve(["origin"], where) == []
     git(where, "config", "push.default", "matching")
     git(where, "update-ref", "refs/remotes/origin/pr", main)
-    git(where, "branch", "solo", "pr")  # no remote-tracking branch: matching leaves it out
-    assert resolve(["origin"], where) == [("refs/heads/pr", head, "refs/heads/pr")]
+    assert resolve(["origin"], where) == [
+        ("refs/heads/main", main, "refs/heads/main"),
+        ("refs/heads/pr", head, "refs/heads/pr"),
+    ]
+    # push.default=upstream sends the branch to its configured merge ref, whatever its own name (F5)
+    git(where, "config", "push.default", "upstream")
+    git(where, "config", "branch.pr.merge", "refs/heads/review")
+    assert resolve(["origin"], where) == [("refs/heads/pr", head, "refs/heads/review")]
+    git(where, "config", "--unset", "branch.pr.merge")
+    assert resolve(["origin"], where) == [("refs/heads/pr", head, "")]
     git(where, "config", "--add", "remote.origin.push", "HEAD:refs/heads/ccc")
     assert resolve(["origin"], where) == [("refs/heads/pr", head, "refs/heads/ccc")]
+    git(where, "config", "--replace-all", "remote.origin.push", ":")
+    assert resolve(["origin"], where) == [
+        ("refs/heads/main", main, "refs/heads/main"),
+        ("refs/heads/pr", head, "refs/heads/pr"),
+    ]
 
 
 @pytest.mark.slow  # spawns git and the guard
@@ -1208,3 +1240,127 @@ def test_recovered_rows_belong_to_the_push_pre_commit_exported(merged, monkeypat
     assert common.recovered_rows(where, exported) is None
     monkeypatch.setattr(common, "ancestor_push_args", lambda: None)
     assert common.recovered_rows(where, exported) is None
+
+
+# --- verifier pass 3: the matching refspec (F2), no stale-cache skip (F3), tags (F4), push.default=upstream and
+# remote.<r>.push (F5), a switch before the push (F6) ---
+
+HELD = {"labels": {"7": ["loop:hold"]}}
+
+
+def _both(forge, pulls):
+    """Each guard with the forge answering ``pulls`` (held for the hold guard): ``[(guard, env)]``."""
+    forge.set(pulls=pulls, **HELD)
+    return [("push", dict(forge.env)), ("hold", {**forge.env, "_guard": "hold"})]
+
+
+@pytest.mark.slow  # spawns git and the guard
+@pytest.mark.parametrize(
+    ("setup", "command"),
+    [
+        ([], "git push origin :"),  # F2: the matching refspec
+        ([], "git push origin +:"),
+        ([("config", "remote.origin.push", ":")], "git push origin"),
+        (
+            [("update-ref", "refs/remotes/origin/pr", "HEAD")],
+            "git push origin aaa HEAD:pr",
+        ),  # F3: a stale cache
+        (
+            [("tag", "tip", "HEAD")],
+            "git push origin aaa refs/tags/tip:refs/heads/pr",
+        ),  # F4: a tag updates pr
+    ],
+    ids=["matching", "forced-matching", "configured-matching", "stale-tracking", "tag-source"],
+)
+def test_the_claude_hooks_judge_every_ref_git_sends(merged, forge, setup, command):
+    """aaa (no PR) and pr (an open, held PR) both hold the clean base merge; whatever spells the push, pr's row is
+    judged."""
+    git(merged, "branch", "aaa", "HEAD")
+    git(merged, "update-ref", "refs/remotes/origin/aaa", "HEAD^1")
+    git(merged, "update-ref", "refs/remotes/origin/pr", "HEAD^1")
+    for step in setup:
+        git(merged, *step)
+    for guard, env in _both(forge, OPEN_INTO_MAIN):
+        code, err = claude(command, merged, env)
+        assert (
+            code == 2 and ("#7 is held" if guard == "hold" else "push_merge_guard: refused") in err
+        ), (guard, err)
+
+
+@pytest.mark.slow  # pre-commit installs and real pushes
+@pytest.mark.parametrize(
+    ("setup", "refspecs"),
+    [
+        ([], [":"]),
+        ([], ["+:"]),
+        ([("config", "remote.origin.push", ":")], []),
+        ([("update-ref", "refs/remotes/origin/pr", "HEAD")], ["aaa", "HEAD:pr"]),
+        ([("tag", "tip", "HEAD")], ["aaa", "refs/tags/tip:refs/heads/pr"]),
+    ],
+    ids=["matching", "forced-matching", "configured-matching", "stale-tracking", "tag-source"],
+)
+@pytest.mark.parametrize("guard", ["push_merge_guard", "hold_guard"])
+def test_pre_commit_judges_every_ref_git_sends(pushed, forge, merged, setup, refspecs, guard):
+    git(merged, "branch", "aaa", "HEAD")
+    for step in setup:
+        git(merged, *step)
+    labels = ["loop:hold"] if guard == "hold_guard" else []
+    forge.set(pulls=[pull(sha=pushed.tip, labels=labels)], labels={"7": labels})
+    code, out, remote = pushed([guard], *refspecs)
+    assert code != 0, out
+    assert remote["pr"] == pushed.tip and remote["aaa"] == pushed.tip  # nothing moved
+
+
+@pytest.mark.slow  # spawns git and the guard; pre-commit installs and a real push
+def test_a_push_to_a_tag_holds_nothing(pushed, forge, merged):
+    """F4: `pr:refs/tags/v1` updates a tag, not the held branch pr."""
+    forge.set(pulls=OPEN_INTO_MAIN, **HELD)
+    assert claude("git push origin pr:refs/tags/v1", merged, {**forge.env, "_guard": "hold"}) == (
+        0,
+        "",
+    )
+    code, out, _remote = pushed(["hold_guard"], "pr:refs/tags/v1")
+    assert code == 0, out
+
+
+@pytest.mark.slow  # spawns git and the guard
+@pytest.mark.parametrize(
+    "config",
+    [
+        [("push.default", "upstream")],
+        [("push.default", "simple"), ("remote.origin.push", "HEAD:refs/heads/pr")],
+    ],
+    ids=["upstream", "remote-push"],
+)
+def test_a_bare_push_is_judged_by_where_git_sends_it(merged, forge, config):
+    """F5: local `spike` tracks origin's `pr`; a bare `git push origin` updates pr, and so does one chained after a
+    merge of the base (which the merge guard judges by name, the commit not existing yet)."""
+    git(merged, "checkout", "-q", "-b", "spike", "HEAD^1")
+    git(merged, "config", "branch.spike.remote", "origin")
+    git(merged, "config", "branch.spike.merge", "refs/heads/pr")
+    for key, value in config:
+        git(merged, "config", key, value)
+    for command in (
+        "git merge --no-edit main && git push origin",
+        "git merge --no-edit main && git push",
+    ):
+        for guard, env in _both(forge, OPEN_INTO_MAIN):
+            code, err = claude(command, merged, env)
+            assert code == 2, (guard, command, err)
+    git(merged, "merge", "-q", "--no-edit", "main")
+    for guard, env in _both(forge, OPEN_INTO_MAIN):
+        code, err = claude("git push origin", merged, env)
+        assert code == 2, (guard, err)
+        assert "head=acme:pr" in forge.asked() and "head=acme:spike" not in forge.asked()
+
+
+@pytest.mark.slow  # spawns git and the guard
+@pytest.mark.parametrize("switch", ["git switch pr", "git checkout pr", "git -C . switch pr"])
+def test_a_switch_before_the_push_moves_the_head_it_sends(merged, forge, switch):
+    """F6: from a checkout of main, `git switch pr && git push origin HEAD` sends pr's clean base merge to pr."""
+    git(merged, "checkout", "-q", "--detach", "main")
+    for guard, env in _both(forge, OPEN_INTO_MAIN):
+        code, err = claude(f"{switch} && git push origin HEAD", merged, env)
+        assert (
+            code == 2 and ("#7 is held" if guard == "hold" else "push_merge_guard: refused") in err
+        ), (guard, err)

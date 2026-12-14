@@ -22,6 +22,7 @@ from _guard_common import (
     SHELL_DEPTH,
     api,
     base_ref,
+    checkout_target,
     clear_git_env,
     gated_repo,
     legacy_gated_files,
@@ -30,9 +31,11 @@ from _guard_common import (
     push_rows,
     pushed_refs,
     repo_of,
+    repo_root,
     run,
     segments,
     shell_string,
+    simulated_checkout,
     strip_leading,
 )
 
@@ -118,18 +121,19 @@ def git_pre_push(text: str, cwd: Path) -> str:
     repo = repo_of(cwd)
     if not repo:
         return ""
-    for local_ref, oid, remote_ref in pushed_refs(text, cwd):  # every ref, under pre-commit too
-        branch = (remote_ref if remote_ref.startswith("refs/heads/") else local_ref).removeprefix(
-            "refs/heads/"
-        )
+    for _local_ref, oid, remote_ref in pushed_refs(text, cwd):  # every ref, under pre-commit too
+        if not remote_ref.startswith("refs/heads/"):
+            continue  # a tag or another ref: no branch, so no PR, is held by it
+        branch = remote_ref.removeprefix("refs/heads/")
         if branch and branch != "HEAD" and (line := branch_held(cwd, repo, branch, oid)):
             return line
     return ""
 
 
-def pushing(rest: list[str]) -> tuple[bool, Path | None]:
+def git_call(rest: list[str]) -> tuple[str | None, list[str], Path | None]:
+    """``(subcommand, its arguments, -C dir)`` when ``rest`` runs git, else ``(None, [], None)``."""
     if not rest or Path(rest[0]).name != "git":
-        return False, None
+        return None, [], None
     i, where = 1, None
     while i < len(rest) and rest[i].startswith("-"):
         if rest[i] == "-C" and i + 1 < len(rest):
@@ -137,8 +141,12 @@ def pushing(rest: list[str]) -> tuple[bool, Path | None]:
             i += 2
         else:
             i += 2 if rest[i] in ("-c", "--git-dir", "--work-tree") else 1
-    args = rest[i + 1 :]
-    return rest[i : i + 1] == ["push"] and not any(a in ("--delete", "-d") for a in args), where
+    return (rest[i], rest[i + 1 :], where) if i < len(rest) else (None, [], where)
+
+
+def pushing(rest: list[str]) -> tuple[bool, Path | None]:
+    subcmd, args, where = git_call(rest)
+    return subcmd == "push" and not any(a in ("--delete", "-d") for a in args), where
 
 
 def create_body(rest: list[str], cwd: Path) -> tuple[bool, str, str | None]:
@@ -181,15 +189,23 @@ def create_body(rest: list[str], cwd: Path) -> tuple[bool, str, str | None]:
     return False, "", None
 
 
-def judge(command: str, cwd: Path, depth: int = 0) -> str:
+def judge(command: str, cwd: Path, depth: int = 0, moved: dict[Path, str] | None = None) -> str:
+    """The refusal line when ``command`` pushes a held branch or creates a PR for a held issue, else "". A
+    ``checkout``/``switch`` earlier in the command moves the ``HEAD`` a later push sends (``moved``, by checkout)."""
     here: Path | None = cwd
+    moved = {} if moved is None else moved
     for words in segments(command):
         rest, _, here = strip_leading(words, here)
         if here is None or not rest:
             continue
         if (inner := shell_string(rest)) is not None:
-            if depth < SHELL_DEPTH and (line := judge(inner, here, depth + 1)):
+            if depth < SHELL_DEPTH and (line := judge(inner, here, depth + 1, moved)):
                 return line
+            continue
+        subcmd, args, where = git_call(rest)
+        if subcmd in ("checkout", "switch") and (target := checkout_target(subcmd, args)):
+            spot = (where if where.is_absolute() else here / where) if where else here
+            moved[repo_root(spot) or spot] = target
             continue
         push, where = pushing(rest)
         run_in = (where if where and where.is_absolute() else here / where) if where else here
@@ -202,8 +218,8 @@ def judge(command: str, cwd: Path, depth: int = 0) -> str:
             continue
         if push:
             repo = repo_of(run_in)
-            args = rest[rest.index("push") + 1 :]
-            for _local, oid, ref in push_rows(args, run_in) if repo else []:
+            checkout = simulated_checkout(run_in, moved.get(repo_root(run_in) or run_in))
+            for _local, oid, ref in push_rows(args, run_in, checkout) if repo else []:
                 branch = ref.removeprefix("refs/heads/") if ref.startswith("refs/heads/") else ""
                 if branch and (line := branch_held(run_in, repo, branch, oid)):
                     return line

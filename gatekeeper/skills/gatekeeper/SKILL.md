@@ -118,9 +118,12 @@ the `pre-commit` framework, `PRE_COMMIT_LOCAL_BRANCH`, `PRE_COMMIT_REMOTE_BRANCH
 deletion, clears git's repository-local variables first (so it works in a linked worktree) and exits 1 with the
 refusal on stderr. The `pre-commit` framework reads git's rows itself and hands a hook only the push's first ref, so
 under it a guard reads the arguments of the `git push` it runs under (its ancestor process, from `/proc` or `ps`) and
-judges every ref they send: refspecs, `*` patterns, `--all`, `--mirror`, and with no refspec the remote's `push`
-refspecs or `push.default=matching`; when that push sends just the checked-out branch, or no ancestor is a
-`git push`, pre-commit's one ref is the push. The Claude mode resolves a push's refs the same way. Without
+judges every ref they send: refspecs (a tag may update a branch; a tag destination is no branch), `:` for the matching
+branches, `*` patterns, `--all`, `--branches`, `--mirror`, and with no refspec the remote's `push` refspecs or
+`push.default` (`matching`; `upstream` to the branch's merge ref). A remote-tracking branch is a cache, so it never
+marks a ref up to date. When that push sends just the checked-out branch to its own name, or no ancestor is a
+`git push`, pre-commit's one ref is the push. The Claude mode resolves a push's refs the same way, `HEAD` being the
+branch a `checkout` or `switch` earlier in the command moved to. Without
 `--git-pre-push`, it is a Claude Code PreToolUse hook on Bash: the tool call's JSON on stdin, exit 2 to
 refuse, following a merge and a push chained in one command; gatekeeper-hooks' `hooks/` wrappers run it so. Anything
 either can't read exits 0. Wire the pre-push mode with `pre-commit install --hook-type pre-push` and a local hook per
