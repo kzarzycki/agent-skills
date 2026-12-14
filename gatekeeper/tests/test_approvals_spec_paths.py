@@ -319,7 +319,7 @@ def test_land_lands_a_spec_paths_pr_inside_the_paths_and_refuses_one_crossing_th
     changes(lands["pulls"][7], INSIDE)
     changes(lands["pulls"][8], INSIDE, crossing)
     renames["old"] = {crossing[0]: crossing[2]} if crossing[2] else {}
-    code, lines = lands["land"]("8")
+    code, lines = lands["land"]("8", "--all")
     assert code == 1
     assert (
         "#108: its spec is the owner's to approve, though it carries `spec:paths`, since the PR changes"
