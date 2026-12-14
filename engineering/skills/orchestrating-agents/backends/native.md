@@ -18,9 +18,9 @@ subagents: zero external server or setup required.
   resume when the user returns.
 - **`place`:** single local host; match capability requirements against the `host:` block
   of `~/.agents/loop.local.yml`.
-- **`session_url`:** none (unset). Repos used primarily with native subagents leave
-  session-URL policy checks off so tracking requires only `Impl: <harness>/<model>/<effort>`
-  and forge claims/assignees.
+- **`session_url`:** none (unset). A native subagent session exposes no session URL and
+  therefore cannot satisfy a project policy that requires one; whether a session URL is
+  required is the consuming project's own policy decision.
 
 ## A child of another model family
 

@@ -229,10 +229,10 @@ implementations with graceful degradation:
 | Seam | Native Claude / T3code (`orchestrating-agents` native) | Plain Herdr (CLI / managed sessions) | Omnigent (host & cloud `omnigent-agents`) |
 |---|---|---|---|
 | `spawn` | Native background subagents (same harness/family) | Managed multi-harness CLI sessions (Claude Code, Codex, etc.) | Host & cloud sessions across harnesses |
-| `await` | In-session subagent turn-end notification (lost if parent exits) | Session peer list / turn completion while host is running | Durable server-side turn-end subscriptions (survives idle reap & cloud VM stop) |
-| `watch` | Foreground wait or manual resume (a closed local CLI cannot wake hours later) | Local foreground wait or user-triggered resume | Server-side external event watches (PR checks, queue evictions, timers) |
+| `await` | In-session subagent turn-end notification (lost if parent exits) | Session peer list / turn completion while host is running | Host turn-end subscriptions; today `supervise --registry` bridges cloud turn-end recovery (target: native server-side cloud coverage in `kzarzycki/omnigent#3375`) |
+| `watch` | Foreground wait or manual resume (a closed local CLI cannot wake hours later) | Local foreground wait or user-triggered resume | Today bridged by `supervise --registry` polling PR checks, queue evictions, and timed waits (target: native server-side PR/event watches in `kzarzycki/omnigent#3379`) |
 | `place` | Single local host (matched against `~/.agents/loop.local.yml` `host:`) | Local host(s) managed by Herdr | Capability matching across online hosts (`GET /v1/hosts`) and cloud environments |
-| `session_url` | None (omit `loop.session_required` / `loop.session_field_id` in `.gatekeeper.yml`) | Optional (`LOOP_SESSION_URL` if a hosted wrapper exports it) | Canonical per-session URL (`OMNIGENT_SESSION_URL` / `LOOP_SESSION_URL`) |
+| `session_url` | None — cannot satisfy a project policy requiring a session URL | Optional (`LOOP_SESSION_URL` if a hosted wrapper exports it) | Canonical per-session URL (`OMNIGENT_SESSION_URL` / `LOOP_SESSION_URL`) |
 
 ## Swappable flow plane
 
@@ -244,9 +244,10 @@ execution modes share the exact same `enforcement`, `craft`, and `adapters` cont
   adapter.
 - **Mode B — External deterministic workflow engine:** a state-machine or DAG workflow
   runner drives the same steps programmatically by calling `gatekeeper` (`check build`,
-  `check merge`, `check session`, `report`, `land` with `--json` and exit codes `0`/`1`/`3`),
-  passing the `craft` role briefs and contracts to `spawn` / `await`, and reacting to forge
-  events directly.
+  `check merge`, and `check session` via exit codes `0`/`1`/`3`, with `--json` planned in
+  `#4287`; `report --json` and `land --json` already emit structured JSON), passing the
+  `craft` role briefs and contracts to `spawn` / `await`, and reacting to forge events
+  directly.
 
 All durable workflow state (claims, approvals, verdicts, check records, holds, labels)
 lives on the forge under `enforcement`, never in a runner-local supervisor file. A team can
