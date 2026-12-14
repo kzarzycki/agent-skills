@@ -225,7 +225,7 @@ def test_bootstrap_tells_nothing_of_a_worker_that_ended_days_before_the_restart(
     assert news["old"] == [] and news["new"]
 
 
-@pytest.mark.parametrize("kind", ["done", "archived", "failed"])
+@pytest.mark.parametrize("kind", ["done", "archived", "failed", "archived-unread", "failed-unread"])
 def test_bootstrap_an_old_named_session_is_neither_quiet_nor_news(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
@@ -234,14 +234,22 @@ def test_bootstrap_an_old_named_session_is_neither_quiet_nor_news(
     old = time.time() - 3 * 86400
     wait = f"STILL WORKING: waiting on {OTHER}. Report: m.md"
     snap = {"status": "idle", "updated_at": old}
-    if kind == "archived":
+    if kind.startswith("archived"):
         snap = {"status": "idle", "archived": True, "updated_at": old}
-    elif kind == "failed":
+    elif kind.startswith("failed"):
         snap = {"status": "failed", "updated_at": old, "last_task_error": {"message": "boom"}}
     registry, og = manager(tmp_path, wait, m={"status": "idle"}, **{OTHER: snap})
     og.histories[OTHER] = (
         [ending("DONE: all merged. Report: o.md", 3 * 86400)] if kind == "done" else []
     )
+    if kind.endswith("-unread"):  # its snapshot reads, its history times out
+
+        def unreadable(sid: str) -> list[dict]:
+            if sid == OTHER:
+                raise omnigent_agent.Fail("HTTP 504: timed out")
+            return Fleet.items(og, sid)
+
+        monkeypatch.setattr(og, "items", unreadable)
     supervised(og, registry, monkeypatch, 2, notify=COS, console=True, fyi="post")
     posts = [t for s, t in og.inbox if s in ("m", COS)]
     assert not [
@@ -471,3 +479,79 @@ def test_reload_outbox_a_delivered_row_is_not_replayed_by_a_second_restart(
     og.inbox.clear()
     supervised(og, registry, monkeypatch, 2, notify="cos")  # the second restart
     assert not [t for s, t in og.inbox if "Supervisor line" in t]
+
+
+def refused_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry: Path, console: bool
+) -> tuple[Path, list]:
+    """Run ``registry``'s supervisor with every post refused and its script replaced: it re-executes, its report line
+    kept in the state file. Returns the report and the file's outbox."""
+    script = tmp_path / "omnigent_agent.py"
+    script.write_text("x = 1\n")
+    report = aged(tmp_path / "a.md", 10)
+    registry.write_text(f"a={report}\n")
+    og = Fleet(a=[told("brief", 60)])
+    og.refuse = 100
+    monkeypatch.setattr(omnigent_agent.os, "execv", lambda *a: (_ for _ in ()).throw(Stop()))
+    bump = lambda poll: os.utime(script, ns=(10**18, 10**18)) if poll == 1 else None
+    supervised(
+        og,
+        registry,
+        monkeypatch,
+        10,
+        bump,
+        notify="cos",
+        script=script,
+        console=console,
+        fyi="post",
+    )
+    return report, json.loads(registry.with_suffix(".state.json").read_text())["outbox"]
+
+
+def test_reload_outbox_a_registry_never_delivers_or_clears_another_with_its_stem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``leads.test`` and ``leads.prod`` share ``leads.state.json``: the queue ``leads.test`` left is its own."""
+    test, prod = tmp_path / "leads.test", tmp_path / "leads.prod"
+    report, rows = refused_restart(tmp_path, monkeypatch, test, console=True)
+    assert rows
+    prod.write_text("")
+    og = Fleet()
+    supervised(og, prod, monkeypatch, 3, notify="other", console=True, fyi="post")
+    line = f"Supervisor: a t-a: report written: {report}"
+    assert line not in [t for s, t in og.inbox]  # not delivered by prod
+    after = json.loads(test.with_suffix(".state.json").read_text())
+    assert after["outbox"] == rows  # nor cleared
+    og2 = Fleet(a=[told("brief", 60)])
+    supervised(og2, test, monkeypatch, 2, notify="cos", console=True, fyi="post")
+    assert [t for s, t in og2.inbox if t == line]  # its owner still delivers it
+
+
+def test_reload_outbox_a_non_console_exec_keeps_the_state_already_in_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = tmp_path / "registry"
+    registry.write_text("")
+    state = registry.with_suffix(".state.json")
+    state.write_text(json.dumps({**omnigent_agent.fresh_state(), "heads": {"o/r": "abc"}}))
+    _, rows = refused_restart(tmp_path, monkeypatch, registry, console=False)
+    saved = json.loads(state.read_text())
+    assert rows and saved["heads"] == {"o/r": "abc"}
+
+
+def test_bootstrap_five_dequeues_of_one_pr_make_one_failed_read_per_sweep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry, og = fleet(tmp_path)
+    gh = IssueGitHub(monkeypatch)
+    gh.unreadable[12] = "down"
+    gh.comments += [comment(100 + n, 12, ago=60 - n) for n in range(5)]
+    monkeypatch.setattr(omnigent_agent, "PR_POLL_SECONDS", 0.0)
+    sweeps: list[int] = []
+
+    def between(poll: int) -> None:
+        sweeps.append(len(gh.issue_reads()))
+
+    run(og, registry, monkeypatch, 3, between=between)
+    assert sweeps[0] == 1  # five entries, one read in the first sweep
+    assert sweeps[1] == 2  # the next sweep reads again

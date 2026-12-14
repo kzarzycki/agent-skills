@@ -13322,6 +13322,14 @@ def outbox_restored(rows: object) -> list[tuple]:
     return found
 
 
+def outbox_fields(rows: list[list], owner: str, foreign: dict) -> dict:
+    """The state keys that hold the outbox: ``rows`` owned by the registry at ``owner`` (its full path), or, with none
+    and a queue another registry left in the file, that queue as it was, so a registry never clears another's (#4263)."""
+    if not rows and foreign:
+        return {"outbox": foreign["rows"], "outbox_owner": foreign["owner"]}
+    return {"outbox": rows, "outbox_owner": owner}
+
+
 def supervise_registry(
     og: Omnigent,
     registry: Path,
@@ -13427,15 +13435,23 @@ def supervise_registry(
     # loses the revive and resume lines waiting in it, while a terminal event keeps its registry line until posted,
     # and the restarted supervisor finds it again.
     outbox: list[tuple[str | None, tuple[str, Path, float] | None, str, str, str]] = []
-    if restored := outbox_restored(
-        state.get("outbox") if console else load_state(state_path).get("outbox")
-    ):
+    owner = str(registry.absolute())
+    held = state if console else load_state(state_path)
+    # a queue written by another registry sharing this state file (``leads.test`` and ``leads.prod`` both name
+    # ``leads.state.json``) is neither delivered nor cleared here; one with no owner (an older file) is ours
+    foreign = (
+        {"rows": held.get("outbox"), "owner": held.get("outbox_owner")}
+        if held.get("outbox") and held.get("outbox_owner") not in (None, owner)
+        else {}
+    )
+    if restored := outbox_restored(None if foreign else held.get("outbox")):
         outbox.extend(restored)  # what the process before this one had not yet posted (#4263)
         print(
             f"{time.strftime('%Y-%m-%d %H:%M:%S')} restored {len(restored)} line(s) waiting to be posted",
             flush=True,
         )
     state["outbox"] = []
+    state["outbox_owner"] = owner
     # without --console the state file holds only the outbox: the rows it held at the last write, so a drained queue
     # is written back (an empty one too) and a second restart posts nothing twice (#4263)
     kept_rows: list[list] = [outbox_rows(restored)] if restored and not console else []
@@ -13445,6 +13461,9 @@ def supervise_registry(
     limited = [0.0]  # monotonic time before which GitHub's rate limit refuses us
     # a candidate dequeue's PR: (open, read at), one ETag-guarded read each per ``PR_POLL_SECONDS`` (#4263).
     pr_open_seen: dict[tuple[str, int], tuple[bool, float]] = {}
+    unread_this_sweep: set[tuple[str, int]] = (
+        set()
+    )  # PRs whose open state failed to read in this ``queue_round``
     booted: set[str] = (
         set()
     )  # followed sessions whose timestamps this run has re-read from their history (#4263)
@@ -13528,7 +13547,9 @@ def supervise_registry(
         if console or not kept_rows or (rows := outbox_rows(outbox)) == kept_rows[0]:
             return
         try:
-            write_state(state_path, {**load_state(state_path), "outbox": rows})
+            write_state(
+                state_path, {**load_state(state_path), **outbox_fields(rows, owner, foreign)}
+            )
         except OSError as e:
             log("outbox", f"{state_path}: {reason(e)}")
         else:
@@ -13540,9 +13561,8 @@ def supervise_registry(
         a post, so a crash after it spends no budget twice. A failed write is logged and, when
         ``strict`` (a side effect waits on it), raised, so the side effect does not happen."""
         state["written_at"] = int(time.time())
-        state["outbox"] = outbox_rows(
-            outbox
-        )  # what a restart posts, if this process ends before it does (#4263)
+        # what a restart posts, if this process ends before it does (#4263)
+        state.update(outbox_fields(outbox_rows(outbox), owner, foreign))
         try:
             write_state(state_path, state)
         except OSError as e:
@@ -14901,6 +14921,8 @@ def supervise_registry(
         (an answer, open or not, is kept ``PR_POLL_SECONDS``, so a reopened PR is read again); a read that fails or answers
         no state is None, unknown: the dequeue waits for the next sweep. ``RateLimited`` raises."""
         key = (repo, number)
+        if key in unread_this_sweep:
+            return None  # one failed read per sweep, whatever the number of its dequeues; the next sweep reads again
         seen = pr_open_seen.get(key)
         if seen and time.monotonic() - seen[1] < PR_POLL_SECONDS:
             return seen[0]
@@ -14916,6 +14938,7 @@ def supervise_registry(
             raise
         except Exception as e:  # noqa: BLE001 - unread: unknown, tried again at the next sweep
             log(("queue-open", repo), f"{repo}#{number}: open state not read: {reason(e)}")
+            unread_this_sweep.add(key)
             return None
         log(("queue-open", repo), None)
         pr_open_seen[key] = (opened, time.monotonic())
@@ -14928,6 +14951,7 @@ def supervise_registry(
         none). A rate limit, a failed read or an unread session list is logged and keeps the state: the next poll
         reads again, and a dequeue not yet sent is sent then."""
         memo = state["queue"].setdefault(repo, {})
+        unread_this_sweep.clear()
         try:
             queue_read(repo, memo)
         except RateLimited as e:
@@ -15752,6 +15776,8 @@ def supervise_registry(
                 over = lead_status(info, og.items(other))
             except Exception as e:  # noqa: BLE001 - unread: quiet, as without it
                 log(("named", other), f"{other}: history not read: {reason(e)}")
+                if stale_end(info, {"turn_at": 0}, started - BOOT_STALE_SECONDS):
+                    continue  # its record is days old: history a restart must not replay (#4263)
                 quiet_named.append(other)
                 if not info.get("runner_online", True):
                     last = max(float(info.get("updated_at") or 0), og.active(other))
@@ -16831,9 +16857,9 @@ def supervise_registry(
                         write_state(
                             state_path,
                             {
-                                **fresh_state(),
+                                **load_state(state_path),
                                 "written_at": int(time.time()),
-                                "outbox": outbox_rows(outbox),
+                                **outbox_fields(outbox_rows(outbox), owner, foreign),
                             },
                         )
                     except OSError as e:
