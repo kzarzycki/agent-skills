@@ -18,16 +18,20 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _guard_common import (
+    PAGE,
     REMOTE,
     SHELL_DEPTH,
     api,
     base_ref,
     clear_git_env,
+    current_branch,
+    descends,
+    from_git_stdin,
     gated_repo,
     legacy_gated_files,
     legacy_layout_refusal,
     open_pulls,
-    push_branch,
+    push_destinations,
     pushed_refs,
     repo_of,
     run,
@@ -116,11 +120,35 @@ def git_pre_push(text: str, cwd: Path) -> str:
     repo = repo_of(cwd)
     if not repo:
         return ""
-    for local_ref, _oid, remote_ref in pushed_refs(text, cwd):
+    whole = from_git_stdin(text)  # git's own rows, every ref; else pre-commit's first one alone
+    for local_ref, oid, remote_ref in pushed_refs(text, cwd):
         branch = (remote_ref if remote_ref.startswith("refs/heads/") else local_ref).removeprefix(
             "refs/heads/"
         )
         if branch and branch != "HEAD" and (line := branch_held(cwd, repo, branch)):
+            return line
+        if not whole and (line := held_descendant(cwd, repo, oid)):
+            return line
+    return ""
+
+
+def held_descendant(cwd: Path, repo: str, oid: str) -> str:
+    """The refusal line when an open, held PR of ``repo`` has a head the pushed commit ``oid`` descends from, so the
+    push could move its branch: for a push pre-commit hands on as its first ref alone, whose other destinations the
+    hook never sees. "" when none does, or the PRs can't be read (a hold check fails open)."""
+    pulls = api(cwd, f"repos/{repo}/pulls", "-f", "state=open", "-f", f"per_page={PAGE}")
+    for pull in pulls if isinstance(pulls, list) else []:
+        labels = pull.get("labels") if isinstance(pull, dict) else None
+        names = (
+            {str(x.get("name")) for x in labels if isinstance(x, dict)}
+            if isinstance(labels, list)
+            else set()
+        )
+        if (
+            HOLD in names
+            and descends(cwd, pull, repo, oid)
+            and (line := held(cwd, repo, int(pull["number"])))
+        ):
             return line
     return ""
 
@@ -199,11 +227,11 @@ def judge(command: str, cwd: Path, depth: int = 0) -> str:
                 return legacy_layout_refusal("hold_guard", legacy)
             continue
         if push:
-            repo, branch = repo_of(run_in), push_branch(rest[rest.index("push") + 1 :], run_in)
-            if not repo or not branch:
-                continue
-            if line := branch_held(run_in, repo, branch):
-                return line
+            repo = repo_of(run_in)
+            args = rest[rest.index("push") + 1 :]
+            for branch in push_destinations(args, current_branch(run_in)) if repo else []:
+                if branch and (line := branch_held(run_in, repo, branch)):
+                    return line
             continue
         if creates and (repo := named or repo_of(run_in)):
             for number in closed_issues(body):

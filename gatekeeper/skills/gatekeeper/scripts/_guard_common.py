@@ -23,7 +23,8 @@ LEGACY_GATEKEEPER_FILES = (
 # a developer's own instructions at the repo root; the line `Engineering loop: off` in one keeps the loop's guards
 # off their work (the loop line every loop repo's AGENTS.md starts with names the same files)
 LOCAL_INSTRUCTIONS = ("AGENTS.local.md", "CLAUDE.local.md")
-LOOP_OFF = re.compile(r"Engineering loop:[ \t]*off\b", re.IGNORECASE)
+# the opt-out is a line of its own: a mention of it inside a sentence (``Never set `Engineering loop: off` ...``) is none
+LOOP_OFF = re.compile(r"^[ \t]*Engineering loop:[ \t]*off[ \t]*$", re.IGNORECASE | re.MULTILINE)
 HOST_RUN = "LOOP_HOST_RUN"
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 SEPARATORS = {"&&", "||", ";", "|", "&", "|&", ";;", "(", ")", "\n"}
@@ -45,6 +46,12 @@ SHELL_DEPTH = 3  # nested ``sh -c`` strings judged; deeper ones are allowed
 ASK_ORIGIN = 4
 ZERO_OID = "0" * 40
 REMOTE = re.compile(r"github\.com[:/]+([^/\s]+/[^/\s]+?)(?:\.git)?/?$")
+# `git push` options that take the next word as their value, so it is no remote or refspec
+PUSH_VALUED = {"-o", "--push-option", "--repo", "--receive-pack", "--exec", "--upload-pack"}
+# `git push` options that send refs beyond the ones its refspecs name
+PUSH_UNNAMED = {"--all", "--branches", "--mirror", "--repo"}
+# the most open PRs one `gh api` page lists; a full page may hide more, so a guard reading it stays on
+PAGE = 100
 
 
 def repo_root(cwd: Path) -> Path | None:
@@ -280,22 +287,68 @@ def open_pulls(cwd: Path, repo: str, branch: str):
     return api(cwd, f"repos/{repo}/pulls", "-f", f"head={owner}:{branch}", "-f", "state=open")
 
 
-def refspec_branch(args: list[str]) -> str | None:
-    """The destination branch of the first refspec in ``git push <args>`` (``<remote> <src>:<dst>``), else None."""
-    words = [a for a in args if not a.startswith("-")]
-    if len(words) >= 2:
-        dst = words[1].split(":")[-1].lstrip("+").removeprefix("refs/heads/")
-        if dst and dst != "HEAD":
-            return dst
-    return None
-
-
-def push_branch(args: list[str], cwd: Path) -> str | None:
-    """The branch a ``git push <args>`` sends: the destination of its refspec, else the checked-out branch."""
-    if named := refspec_branch(args):
-        return named
+def current_branch(cwd: Path) -> str | None:
+    """The branch checked out in ``cwd``; None when HEAD is detached or unreadable."""
     out = git(cwd, "symbolic-ref", "--short", "HEAD")
     return (out.stdout.strip() or None) if out.returncode == 0 else None
+
+
+def push_destinations(args: list[str], head: str | None) -> list[str | None]:
+    """The branches ``git push <args>`` updates, one per refspec: ``<src>:<dst>``'s ``dst``, a bare ``<name>``, and
+    ``HEAD`` as ``head`` (the branch checked out where the push runs); with no refspec, ``head``. A tag or a deletion
+    (``:<dst>``) updates no branch and is left out. None stands for a destination it can't name: ``--all``,
+    ``--mirror`` or ``--repo``, a glob, ``HEAD`` on a detached checkout, or a ref outside ``refs/heads/``. The values of
+    the options in ``PUSH_VALUED`` (``-o ci.skip``) are skipped, so none is read as the remote or a refspec."""
+    words: list[str] = []
+    i = 0
+    while i < len(args):
+        word = args[i]
+        if word == "--":
+            words += args[i + 1 :]
+            break
+        if word.split("=", 1)[0] in PUSH_UNNAMED:
+            return [None]
+        i += 2 if word in PUSH_VALUED else 1
+        if not word.startswith("-"):
+            words.append(word)
+    if len(words) < 2:
+        return [head]
+    out: list[str | None] = []
+    for spec in words[1:]:
+        src, colon, dst = spec.lstrip("+").partition(":")
+        dst = dst if colon else src
+        if not src or not dst or dst.startswith("refs/tags/"):
+            continue  # a deletion (``:<dst>``) or a tag
+        if dst == "HEAD":
+            out.append(None if colon else head)
+        elif "*" in dst or (dst.startswith("refs/") and not dst.startswith("refs/heads/")):
+            out.append(None)
+        else:
+            out.append(dst.removeprefix("refs/heads/"))
+    return out
+
+
+def from_git_stdin(text: str) -> bool:
+    """Whether git's own ``pre-push`` rows reached the hook on stdin: then it sees every ref the push sends. Under the
+    ``pre-commit`` framework it sees none, and only the first pushed ref, which pre-commit exports (``pushed_refs``)."""
+    return any(len(line.split()) == 4 for line in text.splitlines())
+
+
+def descends(cwd: Path, pull: object, repo: str, oid: str) -> bool | None:
+    """Whether the pushed commit ``oid`` descends from (or is) the head of the open PR ``pull`` of ``repo`` (a ``gh
+    api`` pull), so a push of it could move that PR's branch: True or False, None when that can't be read (no head
+    sha, or the commit not here). A PR from a fork is False: a push to ``repo`` can't move its branch."""
+    head = pull.get("head") if isinstance(pull, dict) else None
+    if not isinstance(head, dict):
+        return None
+    home = head.get("repo")
+    if isinstance(home, dict) and str(home.get("full_name", "")).lower() != repo.lower():
+        return False
+    sha = head.get("sha")
+    if not isinstance(sha, str) or not sha:
+        return None
+    code = git(cwd, "merge-base", "--is-ancestor", sha, oid).returncode
+    return True if code == 0 else False if code == 1 else None
 
 
 def pushed_refs(text: str, cwd: Path | None = None) -> list[tuple[str, str, str]]:

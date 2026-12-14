@@ -19,18 +19,22 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _guard_common import (
+    PAGE,
     SHELL_DEPTH,
+    api,
     base_ref,
     clear_git_env,
+    current_branch,
+    descends,
+    from_git_stdin,
     gated_repo,
     git,
     legacy_gated_files,
     legacy_layout_refusal,
     loop_off,
     open_pulls,
-    push_branch,
+    push_destinations,
     pushed_refs,
-    refspec_branch,
     repo_of,
     repo_root,
     segments,
@@ -298,10 +302,11 @@ class _State:
 
 def unscoped(cwd: Path, branch: str | None) -> bool:
     """Whether a push of ``branch`` from ``cwd`` is outside the guard's scope: the developer turned the loop off
-    (``Engineering loop: off``, ``loop_off``), or the forge answers that ``branch`` has no open PR into the base. A
-    branch it can't name, a repo off GitHub, and a ``gh`` that is missing, offline or refused keep the guard on, as it
-    was before the scope (#4238): the merge check itself needs no network. Asked only once a push would be refused,
-    so an allowed push never waits on the forge."""
+    (``Engineering loop: off``, ``loop_off``), or the forge answers that ``branch`` has no open PR into the base, every
+    PR it lists having a readable base other than the base. A branch it can't name, a repo off GitHub, a ``gh`` that
+    is missing, offline or refused, and a reply it can't read keep the guard on, as it was before the scope (#4238):
+    the merge check itself needs no network. Asked only once a push would be refused, so an allowed push never waits
+    on the forge."""
     if loop_off(cwd):
         return True
     repo = repo_of(cwd) if branch else None
@@ -312,24 +317,63 @@ def unscoped(cwd: Path, branch: str | None) -> bool:
     if not isinstance(pulls, list):
         return False
     target = base.split("/", 1)[1]
-    return not any(
-        not isinstance(pull, dict) or (pull.get("base") or {}).get("ref", target) == target
-        for pull in pulls
+    return all(_other_base(pull, target) for pull in pulls)
+
+
+def _other_base(pull: object, target: str) -> bool:
+    """Whether the listed PR ``pull`` readably targets a base other than ``target``; a malformed entry does not."""
+    base = pull.get("base") if isinstance(pull, dict) else None
+    ref = base.get("ref") if isinstance(base, dict) else None
+    return isinstance(ref, str) and bool(ref) and ref != target
+
+
+def all_unscoped(cwd: Path, branches: list[str | None]) -> bool:
+    """Whether a push to every one of ``branches`` is out of scope (``unscoped``); a push to none it can name, or to
+    one it can't (None), stays guarded, so one spike destination never exempts a PR branch in the same push."""
+    if loop_off(cwd):
+        return True
+    return bool(branches) and all(unscoped(cwd, branch) for branch in branches)
+
+
+def unscoped_unseen(cwd: Path, branch: str, oid: str) -> bool:
+    """``unscoped`` for a push the hook sees one ref of: the ``pre-commit`` framework reads git's rows itself and
+    exports only the first pushed ref, so the same push may send ``oid`` to a PR branch it never names. Out of scope
+    only when that ref's branch is, and no open PR into the base of this repo has a head ``oid`` descends from (one
+    the push could move); a full page of PRs, or one whose head can't be read here, keeps the guard on. A guard run as
+    git's own hook sees every row and asks ``unscoped`` of each."""
+    if loop_off(cwd):
+        return True
+    if not unscoped(cwd, branch):
+        return False
+    repo, base = repo_of(cwd), base_ref(cwd)
+    if not repo or not base:
+        return False
+    target = base.split("/", 1)[1]
+    pulls = api(
+        cwd,
+        f"repos/{repo}/pulls",
+        "-f",
+        f"base={target}",
+        "-f",
+        "state=open",
+        "-f",
+        f"per_page={PAGE}",
     )
+    if not isinstance(pulls, list) or len(pulls) >= PAGE:
+        return False
+    return all(descends(cwd, pull, repo, oid) is False for pull in pulls)
 
 
-def _chained_branch(st: _State, key: Path, args: list[str], repo_dir: Path) -> str | None:
-    """The branch a push chained after a merge sends: its refspec's destination, else the branch an earlier
-    ``checkout``/``switch`` in the command moved to, else the checked-out one; None for a worktree the same command
-    made, whose branch can't be read before it exists, or a checkout of something other than a local branch."""
-    if named := refspec_branch(args):
-        return named
+def _chained_head(st: _State, key: Path, repo_dir: Path) -> str | None:
+    """The branch checked out where a push chained after a merge runs: the branch an earlier ``checkout``/``switch``
+    in the command moved to, else the checked-out one; None for a worktree the same command made, whose branch can't
+    be read before it exists, or a checkout of something other than a local branch."""
     if key in st.worktrees:
         return None
     if (target := st.checked_out.get(key)) is not None:
         local = git(repo_dir, "rev-parse", "--verify", "-q", f"refs/heads/{target}")
         return target if local.returncode == 0 else None
-    return push_branch(args, repo_dir)
+    return current_branch(repo_dir)
 
 
 def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) -> str | None:
@@ -422,12 +466,16 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
             if bypass or any(a in ("--delete", "-d") for a in args):
                 continue
             if key in st.pending_base_merge:
-                if not unscoped(repo_dir, _chained_branch(st, key, args, repo_dir)):
+                if not all_unscoped(
+                    repo_dir, push_destinations(args, _chained_head(st, key, repo_dir))
+                ):
                     return CHAINED_REFUSAL
                 continue
             if gated_repo(run_in) is None:
                 continue
-            if clean_base_merge(run_in) and not unscoped(run_in, push_branch(args, run_in)):
+            if clean_base_merge(run_in) and not all_unscoped(
+                run_in, push_destinations(args, current_branch(run_in))
+            ):
                 return REFUSAL
     return None
 
@@ -452,12 +500,12 @@ def git_pre_push(text: str, cwd: Path) -> str:
         return ""
     if os.environ.get(BYPASS, "").strip():
         return ""
+    whole = from_git_stdin(text)  # git's own rows, every ref; else pre-commit's first one alone
     for _local_ref, oid, remote_ref in pushed_refs(text, cwd):
-        if (
-            remote_ref.startswith("refs/heads/")
-            and clean_base_merge(cwd, oid)
-            and not unscoped(cwd, remote_ref.removeprefix("refs/heads/"))
-        ):
+        if not remote_ref.startswith("refs/heads/") or not clean_base_merge(cwd, oid):
+            continue
+        branch = remote_ref.removeprefix("refs/heads/")
+        if not (unscoped(cwd, branch) if whole else unscoped_unseen(cwd, branch, oid)):
             return REFUSAL
     return ""
 

@@ -34,8 +34,10 @@ COMMANDS = {
     for entry in json.loads((WRAPPERS / "hooks-claude.json").read_text())["hooks"]["PreToolUse"]
     for hook in entry["hooks"]
 }
-# a gh that logs each call and answers from a state file: `pulls` for a PR list (`fail` makes it exit 1, `garbage`
-# prints no JSON), the labels of an issue or PR, and one `labeled` event by @boss
+# a gh that logs each call and answers from a state file, as the forge does: a PR list is the open PRs in `pulls`
+# whose head branch (`-f head=<owner>:<branch>`) and base (`-f base=<ref>`) match the query, or `raw_pulls` verbatim
+# for any PR list (a reply the guards must not trust); `fail` makes it exit 1, `garbage` prints no JSON; an issue or
+# PR answers its labels, and its events one `labeled` by @boss
 FAKE_GH = """#!/usr/bin/env python3
 import json, os, re, sys
 open(os.environ["FAKE_GH_LOG"], "a").write(" ".join(sys.argv[1:]) + "\\n")
@@ -46,15 +48,38 @@ if state.get("garbage"):
     print("not json")
     sys.exit(0)
 path = next((a for a in sys.argv[1:] if a.startswith("repos/")), "")
+fields = dict(a.split("=", 1) for a in sys.argv[1:] if "=" in a and not a.startswith("repos/"))
 if re.search(r"/pulls$", path):
-    print(json.dumps(state.get("pulls", [])))
+    if "raw_pulls" in state:
+        print(json.dumps(state["raw_pulls"]))
+        sys.exit(0)
+    pulls = state.get("pulls", [])
+    if "head" in fields:
+        pulls = [p for p in pulls if p["head"]["ref"] == fields["head"].split(":", 1)[1]]
+    if "base" in fields:
+        pulls = [p for p in pulls if p["base"]["ref"] == fields["base"]]
+    print(json.dumps(pulls))
 elif path.endswith("/events"):
     print(json.dumps([{"event": "labeled", "label": {"name": "loop:hold"}, "actor": {"login": "boss"}}]))
 else:
     n = path.rsplit("/", 1)[-1]
     print(json.dumps({"labels": [{"name": x} for x in state.get("labels", {}).get(n, [])]}))
 """
-OPEN_INTO_MAIN = [{"number": 7, "body": "", "base": {"ref": "main"}}]
+
+
+def pull(number=7, branch="pr", base="main", sha=None, labels=(), repo="acme/widgets"):
+    """One open PR as `gh api .../pulls` lists it: head branch, head commit (None: one this checkout doesn't have),
+    base, labels and the repo its head lives in."""
+    return {
+        "number": number,
+        "body": "",
+        "base": {"ref": base},
+        "head": {"ref": branch, "sha": sha or "f" * 40, "repo": {"full_name": repo}},
+        "labels": [{"name": name} for name in labels],
+    }
+
+
+OPEN_INTO_MAIN = [pull()]
 LOOP_OFF = "# mine\n\nEngineering loop: off\n"
 
 
@@ -93,17 +118,41 @@ class Checkout(Path):
     main: Path
 
 
+@pytest.fixture(scope="session")
+def merged_templates(tmp_path_factory):
+    """The two repos ``merged`` copies, built once a session: ``pr`` holding a clean merge of ``main``, in the main
+    checkout or in a linked worktree of it."""
+    built = {}
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+        mp.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        for kind in ("checkout", "worktree"):
+            root = tmp_path_factory.mktemp(f"merged-{kind}")
+            repo = make_repo(root)
+            where = repo
+            if kind == "worktree":
+                git(repo, "checkout", "-q", "main")
+                where = root / "wt"
+                git(repo, "worktree", "add", "-q", str(where), "pr")
+            merge_main(where)
+            built[kind] = root
+    return built
+
+
 @pytest.fixture(params=["checkout", "worktree"])
-def merged(request, tmp_path):
-    """``pr`` holding a clean merge of ``main``, in the main checkout or a linked worktree of it."""
-    repo = make_repo(tmp_path)
-    if request.param == "checkout":
-        where = repo
-    else:
-        git(repo, "checkout", "-q", "main")
-        where = tmp_path / "wt"
-        git(repo, "worktree", "add", "-q", str(where), "pr")
-    merge_main(where)
+def merged(request, merged_templates, tmp_path):
+    """A copy of a ``merged_templates`` repo of this test's own, its worktree link repaired to the copy."""
+    root = tmp_path / "copy"
+    shutil.copytree(merged_templates[request.param], root, symlinks=True)
+    repo = root / "repo"
+    where = repo
+    if (
+        request.param == "worktree"
+    ):  # point the copy's two worktree links at each other, not at the template
+        where = root / "wt"
+        link = repo / ".git" / "worktrees" / "wt"
+        (where / ".git").write_text(f"gitdir: {link}\n")
+        (link / "gitdir").write_text(f"{where / '.git'}\n")
     checkout = Checkout(where)
     checkout.main = repo
     return checkout
@@ -125,9 +174,9 @@ def test_a_branch_with_an_open_pr_into_the_base_is_still_refused(merged, forge):
 
 
 def test_an_open_pr_into_another_base_is_not_the_guards(merged, forge):
-    forge.set(pulls=[{"number": 8, "base": {"ref": "release"}}])
+    forge.set(pulls=[pull(8, base="release")])
     assert run_hook(MERGE, merged, row(merged), env=forge.env)[0] == 0
-    forge.set(pulls=[{"number": 8, "base": {"ref": "release"}}, *OPEN_INTO_MAIN])
+    forge.set(pulls=[pull(8, base="release"), *OPEN_INTO_MAIN])
     assert run_hook(MERGE, merged, row(merged), env=forge.env)[0] == 1
 
 
@@ -136,16 +185,38 @@ def test_an_open_pr_into_another_base_is_not_the_guards(merged, forge):
     [
         {"fail": True},  # gh refused or offline
         {"garbage": True},  # no JSON
-        {"pulls": {"message": "Not Found"}},  # no list
-        {"pulls": [{"number": 7}]},  # a PR whose base it can't read
-        {"pulls": ["?"]},  # an entry it can't read
+        {"raw_pulls": {"message": "Not Found"}},  # no list
+        {"raw_pulls": [{"number": 7}]},  # a PR whose base it can't read
+        {"raw_pulls": ["?"]},  # an entry it can't read
+        {"raw_pulls": [None]},
+        {"raw_pulls": [{"number": 7, "base": None}]},
+        {"raw_pulls": [{"number": 7, "base": "release"}]},  # a base that is no object
+        {"raw_pulls": [{"number": 7, "base": {"ref": None}}]},
+        {"raw_pulls": [{"number": 7, "base": {"ref": ""}}]},
+        {"raw_pulls": [{"number": 7, "base": {"ref": 5}}]},
+        {"raw_pulls": [{"number": 8, "base": {"ref": "release"}}, {"number": 7, "base": {}}]},
     ],
-    ids=["offline", "garbage", "not-a-list", "no-base", "unreadable-entry"],
+    ids=[
+        "offline",
+        "garbage",
+        "not-a-list",
+        "no-base",
+        "unreadable-entry",
+        "null-entry",
+        "null-base",
+        "string-base",
+        "null-ref",
+        "empty-ref",
+        "number-ref",
+        "one-good-one-bad",
+    ],
 )
 def test_an_answer_the_guard_cannot_read_keeps_it_on(merged, forge, state):
     forge.set(**state)
     code, err = run_hook(MERGE, merged, row(merged), env=forge.env)
     assert code == 1 and "push_merge_guard: refused" in err
+    code, err = claude("git push origin pr", merged, dict(forge.env))
+    assert code == 2 and "push_merge_guard: refused" in err
 
 
 def test_a_missing_gh_keeps_it_on(merged):
@@ -266,11 +337,15 @@ def pc(merged, forge, tmp_path):
     return push
 
 
+# pre-commit installs and real pushes take a second or more each: slow, run by acceptance/4238 and `mise run test-slow`
+@pytest.mark.slow
 def test_pre_commit_lets_a_spike_branch_push_a_clean_base_merge(pc, forge):
     forge.set(pulls=[])
     assert pc()[0] == 0
 
 
+# pre-commit installs and real pushes take a second or more each: slow, run by acceptance/4238 and `mise run test-slow`
+@pytest.mark.slow
 def test_pre_commit_still_refuses_it_on_a_pr_branch(pc, forge):
     forge.set(pulls=OPEN_INTO_MAIN)
     code, out = pc()
@@ -563,6 +638,7 @@ def _own_pre_push_hooks() -> list[dict]:
     return [h for h in hooks if h["id"] in ("push_merge_guard", "hold_guard")]
 
 
+@pytest.mark.slow  # a pre-commit install and real pushes
 @pytest.mark.parametrize(
     "installed", [".agents/skills/gatekeeper/scripts", None], ids=["installed", "missing"]
 )
@@ -614,3 +690,223 @@ def test_the_repos_own_pre_push_entries_run_the_gatekeepers_guards(
         else "found no gatekeeper skill holding push_merge_guard.py"
     )
     assert expected in done.stdout + done.stderr
+
+
+# --- every destination of a push (verifier pass 1, F3), the opt-out as a line of its own (F4), the documented hook
+# config (F2) ---
+
+
+@pytest.mark.parametrize(
+    ("args", "head", "expected"),
+    [
+        ([], "pr", ["pr"]),
+        (["origin"], "pr", ["pr"]),
+        (["origin"], None, [None]),
+        (["origin", "pr"], "x", ["pr"]),
+        (["-u", "origin", "HEAD:aaa", "HEAD:pr"], "x", ["aaa", "pr"]),
+        (["origin", "+pr", "refs/heads/spike", "x:refs/heads/y"], "z", ["pr", "spike", "y"]),
+        (["origin", "HEAD"], "pr", ["pr"]),
+        (["origin", "HEAD"], None, [None]),
+        (["origin", "x:HEAD"], "pr", [None]),
+        (["-o", "ci.skip", "origin", "pr"], "x", ["pr"]),
+        (["--push-option", "a", "--receive-pack", "r", "--exec", "e", "origin", "pr"], "x", ["pr"]),
+        (["--push-option=a", "origin", "pr"], "x", ["pr"]),
+        (["origin", ":gone", "v1:refs/tags/v1", "pr"], "x", ["pr"]),
+        (["origin", "refs/heads/*:refs/heads/*"], "x", [None]),
+        (["origin", "x:refs/for/main"], "x", [None]),
+        (["--all", "origin"], "x", [None]),
+        (["--mirror", "origin"], "x", [None]),
+        (["--repo=origin", "pr"], "x", [None]),
+        (["origin", "--", "pr"], "x", ["pr"]),
+    ],
+)
+def test_a_push_names_each_branch_it_updates(args, head, expected):
+    sys.path.insert(0, str(GATEKEEPER))
+    try:
+        from _guard_common import push_destinations
+    finally:
+        sys.path.remove(str(GATEKEEPER))
+    assert push_destinations(args, head) == expected
+
+
+def test_a_raw_pre_push_checks_every_row(merged, forge):
+    """git's own hook sees every ref: a spike first never exempts the PR branch after it."""
+    forge.set(pulls=[pull(labels=["loop:hold"])], labels={"7": ["loop:hold"]})
+    oid = git(merged, "rev-parse", "HEAD")
+    rows = f"refs/heads/pr {oid} refs/heads/aaa {'0' * 40}\n" + row(merged)
+    code, err = run_hook(MERGE, merged, rows, env=forge.env)
+    assert code == 1 and "push_merge_guard: refused" in err
+    assert "head=acme:aaa" in forge.asked() and "head=acme:pr" in forge.asked()
+    code, err = run_hook(HOLD, merged, rows, env=forge.env)
+    assert code == 1 and "#7 is held" in err
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git push origin HEAD:aaa HEAD:pr",
+        "git push origin HEAD:pr HEAD:aaa",
+        "git push -o ci.skip origin pr",
+        "git push --push-option=ci.skip origin HEAD:aaa pr",
+        "git push --all origin",
+    ],
+)
+def test_the_claude_hook_guards_a_push_any_of_whose_destinations_is_a_pr(merged, forge, command):
+    forge.set(pulls=OPEN_INTO_MAIN)
+    code, err = claude(command, merged, dict(forge.env))
+    assert code == 2 and "push_merge_guard: refused" in err
+    assert "head=acme:origin" not in forge.asked() and "head=acme:ci.skip" not in forge.asked()
+
+
+def test_the_claude_hook_lets_a_push_to_spikes_alone_through(merged, forge):
+    forge.set(pulls=OPEN_INTO_MAIN)
+    assert claude("git push -o ci.skip origin HEAD:aaa HEAD:bbb", merged, dict(forge.env)) == (
+        0,
+        "",
+    )
+    assert "head=acme:aaa" in forge.asked() and "head=acme:bbb" in forge.asked()
+
+
+def test_a_chained_merge_pushed_to_a_spike_and_a_pr_is_refused(tmp_path, forge):
+    repo = make_repo(tmp_path)
+    git(repo, "checkout", "-q", "main")
+    forge.set(pulls=OPEN_INTO_MAIN)
+    chained = "git checkout pr && git merge --no-edit main && git push origin HEAD:aaa HEAD:pr"
+    code, err = claude(chained, repo, dict(forge.env))
+    assert code == 2 and "merges the base into a PR branch" in err
+    assert claude(chained.replace("HEAD:pr", "HEAD:bbb"), repo, dict(forge.env)) == (0, "")
+
+
+@pytest.mark.parametrize(
+    "command", ["git push origin HEAD:aaa HEAD:pr", "git push -o ci.skip origin pr"]
+)
+def test_the_claude_hold_hook_checks_every_destination(merged, forge, command):
+    forge.set(pulls=OPEN_INTO_MAIN, labels={"7": ["loop:hold"]})
+    code, err = claude(command, merged, {**forge.env, "_guard": "hold"})
+    assert code == 2 and "#7 is held" in err
+
+
+QUOTED = "Engineering loop: on\nNever set `Engineering loop: off` in this checkout.\n"
+
+
+def test_a_quoted_opt_out_turns_no_guard_off(merged, forge, tmp_path):
+    (merged.main / "AGENTS.local.md").write_text(QUOTED)
+    forge.set(pulls=OPEN_INTO_MAIN, labels={"7": ["loop:hold"]})
+    assert run_hook(MERGE, merged, row(merged), env=forge.env)[0] == 1
+    assert claude("git push origin pr", merged, dict(forge.env))[0] == 2
+    assert run_hook(HOLD, merged, row(merged), env=forge.env)[0] == 1
+    gated = tmp_path / "gated"
+    (gated / ".git").mkdir(parents=True)
+    (gated / ".gatekeeper.yml").write_text("checks:\n  gate: mise run check\n")
+    (gated / "CLAUDE.local.md").write_text(QUOTED)
+    assert HEAVY.verdict(call("pytest", gated), HOST)[0] == 2
+    (merged.main / "AGENTS.local.md").write_text(
+        "Engineering loop: on\n  Engineering loop: off  \n"
+    )
+    assert run_hook(MERGE, merged, row(merged), env=forge.env) == (
+        0,
+        "",
+    )  # a line of its own, however indented
+
+
+@pytest.fixture
+def pushed(merged, forge, tmp_path):
+    """``merged``'s ``pr`` (before its merge of ``main``) on a local bare origin as ``pr`` and ``aaa``, and a
+    ``pre-commit install -t pre-push`` of this repo's own entries; call it with the hook ids to keep and the refspecs
+    to push, it returns the exit code, the output and the remote's ``pr`` and ``aaa``."""
+    import yaml
+
+    bare = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
+    git(merged, "config", "remote.origin.pushurl", str(bare))
+    git(merged, "push", "-q", "origin", "main", "HEAD^1:refs/heads/pr", "HEAD^1:refs/heads/aaa")
+    shutil.copytree(GATEKEEPER, merged / ".agents/skills/gatekeeper/scripts")
+    env = {**os.environ, **forge.env, "PRE_COMMIT_HOME": str(tmp_path / "pc-home")}
+    for name in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "LOOP_MERGE_MAIN"):
+        env.pop(name, None)
+
+    def push(ids, *refspecs):
+        hooks = [h for h in _own_pre_push_hooks() if h["id"] in ids]
+        (merged / ".pre-commit-config.yaml").write_text(
+            yaml.safe_dump({"repos": [{"repo": "local", "hooks": hooks}]}, sort_keys=False)
+        )
+        subprocess.run(
+            [*PRE_COMMIT, "install", "-t", "pre-push"],
+            cwd=merged,
+            env=env,
+            check=True,
+            capture_output=True,
+        )
+        done = subprocess.run(
+            ["git", "-C", str(merged), "push", "origin", *refspecs],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        remote = {
+            ref.rsplit("/", 1)[1]: oid
+            for oid, ref in (
+                line.split() for line in git(merged, "ls-remote", str(bare)).splitlines()
+            )
+            if ref.startswith("refs/heads/")
+        }
+        return done.returncode, done.stdout + done.stderr, remote
+
+    push.tip = git(merged, "rev-parse", "HEAD^1")
+    return push
+
+
+# pre-commit installs and real pushes take a second or more each: slow, run by acceptance/4238 and `mise run test-slow`
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("guard", "labels", "says"),
+    [
+        ("push_merge_guard", [], "push_merge_guard: refused"),
+        ("hold_guard", ["loop:hold"], "#7 is held"),
+    ],
+)
+def test_pre_commit_refuses_a_spike_destination_beside_a_pr_branch(
+    pushed, forge, guard, labels, says
+):
+    """pre-commit hands the hook only the first ref (aaa): the PR branch pushed beside it still stops the push."""
+    forge.set(pulls=[pull(sha=pushed.tip, labels=labels)], labels={"7": labels})
+    code, out, remote = pushed([guard], "HEAD:aaa", "HEAD:pr")
+    assert code != 0 and says in out, out
+    assert remote["pr"] == remote["aaa"] == pushed.tip  # neither moved
+
+
+@pytest.mark.slow  # a pre-commit install and real pushes
+def test_pre_commit_lets_a_spike_through_beside_prs_it_cannot_move(pushed, forge, merged):
+    """An open PR into the base whose head the pushed commit does not descend from, or one from a fork, can't be
+    moved by the push, so a spike's clean base merge goes through."""
+    tree = git(merged, "rev-parse", "main^{tree}")
+    unrelated = git(merged, "commit-tree", tree, "-p", "main", "-m", "elsewhere")
+    forge.set(pulls=[pull(9, "other", sha=unrelated), pull(10, "forked", repo="someone/widgets")])
+    code, out, remote = pushed(["push_merge_guard", "hold_guard"], "HEAD:aaa")
+    assert code == 0, out
+    assert remote["aaa"] == git(merged, "rev-parse", "HEAD")
+
+
+@pytest.mark.slow  # runs pre-commit
+def test_the_documented_hook_config_validates(tmp_path):
+    """The Push guards section of the gatekeeper's SKILL.md shows a config pre-commit accepts, with both guards."""
+    import re
+
+    import yaml
+
+    text = (GATEKEEPER.parent / "SKILL.md").read_text()
+    section = text[text.index("## Push guards") :]
+    example = re.search(r"```yaml\n(.*?)```", section, re.DOTALL)[1]
+    ids = [h["id"] for repo in yaml.safe_load(example)["repos"] for h in repo["hooks"]]
+    assert ids == ["push_merge_guard", "hold_guard"]
+    (tmp_path / ".pre-commit-config.yaml").write_text(example)
+    done = subprocess.run(
+        [*PRE_COMMIT, "validate-config", ".pre-commit-config.yaml"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PRE_COMMIT_HOME": str(tmp_path / "pc-home")},
+        check=False,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr

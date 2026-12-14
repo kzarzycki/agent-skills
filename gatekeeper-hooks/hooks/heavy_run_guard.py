@@ -158,6 +158,29 @@ UV_VALUED = {
 LAUNCHER = Path("skills") / "omnigent-agents" / "scripts" / "omnigent_agent.py"
 
 
+def run_gatekeeper_guard(name: str) -> int:
+    """Run the gatekeeper skill's ``<name>.py`` guard (``SCRIPTS_DIR``) with this process's arguments and stdin, for
+    the thin hook wrappers beside this file, so its rule is written once; exit 0 with one stderr line when it is
+    missing or fails to load, as a missing hook script does. It lives here because every APM copies this file (a
+    hook command names it), where a helper module no command names may not be copied."""
+    import importlib.util
+
+    try:
+        spec = importlib.util.spec_from_file_location(
+            f"gatekeeper_{name}", SCRIPTS_DIR / f"{name}.py"
+        )
+        assert spec and spec.loader
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+    except Exception:  # noqa: BLE001  (a gatekeeper without this guard, or one that fails to load, never blocks)
+        print(
+            f"gatekeeper-hooks: the gatekeeper skill has no loadable {name}.py, so its guard is off",
+            file=sys.stderr,
+        )
+        return 0
+    return guard.main()
+
+
 def loop_repo(cwd: Path) -> Path | None:
     """The repository root when it runs the loop with cloud workers: it is gated (``.gatekeeper.yml``), the developer
     has not turned the loop off (``Engineering loop: off`` in ``AGENTS.local.md`` or ``CLAUDE.local.md``, #4238) and its
