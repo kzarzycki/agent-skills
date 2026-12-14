@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.60 - 2026-12-14
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.59 - 2026-12-14
 
 - gatekeeper: switch `.github/workflows/loop-refs.yml` to `schedule` + `workflow_dispatch` sweeping `loop-gate/*`, `loop-event/*`, and `claude/loop-event/*` from the default branch (preserving `LOOP_RERUN` branches), and best-effort delete leftover fallback branches in `events.py` `emit()` after a successful ref push (#3712).
