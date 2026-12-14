@@ -404,7 +404,7 @@ class Rows(Table):
 STEP_PLACES = ("any", "host", "linux")
 # .gatekeeper.yml's settings (SKILL.md § Settings), one section each: each key's type, or a tuple of the values it allows.
 # A list holds strings; `bot.<login>` is a section per bot.
-STAGES = ("intent", "spec", "plan", "build", "review", "land")
+STAGES = ("intent", "spec", "plan", "build", "review", "test", "land")
 # the specs `spec.auto` may name: an issue that is a bug, a follow-up an agent raised, a sub-issue of an approved epic
 SPEC_KINDS = ("bug", "follow-up", "sub-issue")
 # the levels the risk rating gives a change, lowest first (.gatekeeper.yml's `levels`: what each asks of the spec and
@@ -461,7 +461,10 @@ SCHEMA: dict[str, dict[str, Any]] = {
     },
     "mutate": {"inconclusive_exit": int},
     "spec": {"auto": SPEC_KINDS},
-    "practice": dict.fromkeys(STAGES, str),
+    "practice": {
+        **dict.fromkeys(STAGES, str),
+        "test": either("a skill name or a non-empty list of skill names", str, list),
+    },
     "risk": {
         "always": bool,
         "labels": list,
@@ -881,6 +884,16 @@ def settings(loop: str | None, *, strict: bool = False) -> dict[str, Any]:
             data["tracker"] = tracker_sections(section, file)
         elif name in SCHEMA:
             data[name] = typed(ignored(section, name, file), SCHEMA[name], name, file)
+            if name == "practice" and "test" in data[name]:
+                given = data[name]["test"]
+                if isinstance(given, str):
+                    if not given.strip():
+                        raise Refused(f"{file}'s `practice.test` is empty")
+                elif not given or not all(isinstance(item, str) and item.strip() for item in given):
+                    raise Refused(
+                        f"{file}'s `practice.test` must be a skill name or a non-empty list of non-empty skill names,"
+                        f" not {given!r}"
+                    )
             if name == "land" and "needs" in data[name]:
                 data[name]["needs"] = parse_tags(
                     data[name]["needs"], f"{file}'s `land.needs`", noun="capability tag"
@@ -7382,6 +7395,336 @@ def setup_problems(root: Path) -> list[str]:
     return found
 
 
+# PBT profile overrides in PR CI workflows that break R1/R5 determinism when `practice.test` enables a PBT skill (#4225)
+_PBT_VAL = r"""(?P<q>['"]?)(?P<val>\$\{\{[^}]*\}\}|[^'"\s`]+)(?P=q)"""
+PBT_PROFILE_FLAG = re.compile(rf"""--hypothesis-profile(?:=|\s+){_PBT_VAL}""")
+PBT_SEED_RANDOM = re.compile(
+    r"""--hypothesis-seed(?:=|\s+)(?P<q>['"]?)random(?P=q)(?=\s|$|;|&|\|)"""
+)
+PBT_ENV_INLINE = re.compile(
+    rf"""\b(?P<var>HYPOTHESIS_PROFILE|PBT_PROFILE|FC_PROFILE|FAST_CHECK_PROFILE)={_PBT_VAL}"""
+)
+PBT_ENV_VARS = ("HYPOTHESIS_PROFILE", "PBT_PROFILE", "FC_PROFILE", "FAST_CHECK_PROFILE")
+PR_TRIGGERS = ("pull_request", "pull_request_target", "merge_group")
+GHA_TOKEN = re.compile(
+    r"""\s*(?:(?P<op>\|\||&&|==|!=|[!()])|'(?P<sq>(?:''|[^'])*)'|"(?P<dq>[^"]*)"|(?P<id>[A-Za-z0-9_.*-]+))"""
+)
+_GHA_UNKNOWN = object()
+
+
+def _practice_test_uses_pbt(loop: str | None) -> bool:
+    """True when `practice.test` names a property-based testing skill (not unset or `none`)."""
+    raw = settings(loop).get("practice", {}).get("test")
+    if raw is None:
+        return False
+    names = [raw] if isinstance(raw, str) else list(raw)
+    return any(
+        n != "none" and ("property" in n or n == "pbt" or n.endswith("/pbt"))
+        for n in (item.strip().lower() for item in names)
+    )
+
+
+def _workflow_pr_events(doc: dict[str, Any]) -> list[str]:
+    """PR/merge-queue events a GitHub Actions workflow triggers on, in PR_TRIGGERS order."""
+    triggers = doc.get("on") if "on" in doc else doc.get(True)
+    if isinstance(triggers, str):
+        names = {triggers}
+    elif isinstance(triggers, (list, dict)):
+        names = {str(t) for t in triggers}
+    else:
+        return []
+    return [ev for ev in PR_TRIGGERS if ev in names]
+
+
+def _gha_truthy(val: Any) -> bool | None:
+    """Three-valued GitHub Actions truthiness: True, False, or None (unknown)."""
+    if val is _GHA_UNKNOWN:
+        return None
+    if isinstance(val, bool):
+        return val
+    if val is None or val == "":
+        return False
+    return bool(val)
+
+
+def _gha_eval_expr(text: str, event: str, matrix: dict[str, list[Any]] | None = None) -> list[Any]:
+    """Small recursive-descent tokenizer + 3-valued GitHub Actions expression evaluator shared by both
+    `if:` guards and `${{ ... }}` profile values. Returns the list of possible values on `event`."""
+    expr = text.strip()
+    if expr.startswith("${{") and expr.endswith("}}"):
+        expr = expr[3:-2].strip()
+    if not expr:
+        return [True]
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    while pos < len(expr):
+        match = GHA_TOKEN.match(expr, pos)
+        if not match:
+            return [_GHA_UNKNOWN]
+        pos = match.end()
+        if match.group("op") is not None:
+            tokens.append(("op", match.group("op")))
+        elif match.group("sq") is not None:
+            tokens.append(("str", match.group("sq").replace("''", "'")))
+        elif match.group("dq") is not None:
+            tokens.append(("str", match.group("dq")))
+        elif match.group("id") is not None:
+            tokens.append(("id", match.group("id")))
+    idx = 0
+
+    def peek() -> tuple[str, str] | None:
+        return tokens[idx] if idx < len(tokens) else None
+
+    def take() -> tuple[str, str]:
+        nonlocal idx
+        tok = tokens[idx]
+        idx += 1
+        return tok
+
+    def dedup(vals: list[Any]) -> list[Any]:
+        out: list[Any] = []
+        for v in vals:
+            if not any(type(v) is type(o) and v == o for o in out):
+                out.append(v)
+        return out
+
+    def parse_or() -> list[Any]:
+        left = parse_and()
+        while peek() == ("op", "||"):
+            take()
+            right = parse_and()
+            out: list[Any] = []
+            for lv in left:
+                t = _gha_truthy(lv)
+                if t is True:
+                    out.append(lv)
+                elif t is False:
+                    out.extend(right)
+                else:
+                    out.append(lv)
+                    out.extend(right)
+            left = dedup(out)
+        return left
+
+    def parse_and() -> list[Any]:
+        left = parse_cmp()
+        while peek() == ("op", "&&"):
+            take()
+            right = parse_cmp()
+            out: list[Any] = []
+            for lv in left:
+                t = _gha_truthy(lv)
+                if t is False:
+                    out.append(lv)
+                elif t is True:
+                    out.extend(right)
+                else:
+                    out.append(False)
+                    out.extend(right)
+            left = dedup(out)
+        return left
+
+    def parse_cmp() -> list[Any]:
+        left = parse_unary()
+        if peek() in (("op", "=="), ("op", "!=")):
+            op = take()[1]
+            right = parse_unary()
+            out: list[Any] = []
+            for lv in left:
+                for rv in right:
+                    if lv is _GHA_UNKNOWN or rv is _GHA_UNKNOWN:
+                        out.append(_GHA_UNKNOWN)
+                    else:
+                        eq = str(lv).lower() == str(rv).lower()
+                        out.append(eq if op == "==" else not eq)
+            return dedup(out)
+        return left
+
+    def parse_unary() -> list[Any]:
+        if peek() == ("op", "!"):
+            take()
+            vals = parse_unary()
+            return dedup([_GHA_UNKNOWN if (t := _gha_truthy(v)) is None else (not t) for v in vals])
+        if peek() == ("op", "("):
+            take()
+            vals = parse_or()
+            if peek() == ("op", ")"):
+                take()
+            return vals
+        tok = peek()
+        if tok is None:
+            return [_GHA_UNKNOWN]
+        kind, val = take()
+        if kind == "str":
+            return [val]
+        if kind == "id":
+            # Consume optional function call arguments `fn(...)` as unknown
+            if peek() == ("op", "("):
+                depth = 0
+                while (t := peek()) is not None:
+                    take()
+                    if t == ("op", "("):
+                        depth += 1
+                    elif t == ("op", ")"):
+                        depth -= 1
+                        if depth == 0:
+                            break
+                return [_GHA_UNKNOWN]
+            low = val.lower()
+            if low == "true":
+                return [True]
+            if low == "false":
+                return [False]
+            if low == "null":
+                return [""]
+            if low == "github.event_name":
+                return [event]
+            if low == "github.event.schedule" or low.startswith("inputs."):
+                return [""]
+            if low.startswith("matrix.") and matrix:
+                key = val.split(".", 1)[1]
+                if matrix.get(key):
+                    return list(matrix[key])
+            return [_GHA_UNKNOWN]
+        return [_GHA_UNKNOWN]
+
+    result = parse_or()
+    return result if idx == len(tokens) else [_GHA_UNKNOWN]
+
+
+def _if_runs_for_event(cond: str, event: str, matrix: dict[str, list[Any]] | None = None) -> bool:
+    """True when `if:` condition can be truthy (True or unknown) on `event`."""
+    if not cond.strip():
+        return True
+    return any(_gha_truthy(v) is not False for v in _gha_eval_expr(cond, event, matrix))
+
+
+def _non_pr_profile_values(
+    val: str, event: str, matrix: dict[str, list[Any]] | None = None
+) -> str | None:
+    """Return a non-`pr` profile literal that `val` can evaluate to on `event`, else None."""
+    cleaned = val.strip()
+    if cleaned.startswith("${{") and cleaned.endswith("}}"):
+        for candidate in _gha_eval_expr(cleaned, event, matrix):
+            if isinstance(candidate, str):
+                s = candidate.strip()
+                if s and s.lower() != "pr":
+                    return s
+        return None
+    unquoted = cleaned.strip("'\"")
+    if not unquoted or unquoted.lower() == "pr" or unquoted.startswith("$"):
+        return None
+    return unquoted
+
+
+def _non_pr_profile_override(
+    env: Any, run: str, event: str, matrix: dict[str, list[Any]] | None = None
+) -> str | None:
+    """Return the offending profile/seed override text if `env` or `run` selects a non-`pr` PBT profile for `event`."""
+    if isinstance(env, dict):
+        for var in PBT_ENV_VARS:
+            if var in env and (bad := _non_pr_profile_values(str(env[var]), event, matrix)):
+                return f"{var}={bad}"
+    for match in PBT_PROFILE_FLAG.finditer(run):
+        if bad := _non_pr_profile_values(match.group("val"), event, matrix):
+            return f"--hypothesis-profile={bad}"
+    if PBT_SEED_RANDOM.search(run):
+        return "--hypothesis-seed=random"
+    for match in PBT_ENV_INLINE.finditer(run):
+        if bad := _non_pr_profile_values(match.group("val"), event, matrix):
+            return f"{match.group('var')}={bad}"
+    return None
+
+
+def _job_matrix(body: dict[str, Any]) -> dict[str, list[Any]]:
+    """Extract literal list values from a job's `strategy.matrix`."""
+    strategy = body.get("strategy")
+    if not isinstance(strategy, dict) or not isinstance(strategy.get("matrix"), dict):
+        return {}
+    return {
+        str(k): [str(item) for item in v]
+        for k, v in strategy["matrix"].items()
+        if isinstance(v, list)
+    }
+
+
+def _merged_env(*layers: Any) -> dict[str, Any]:
+    """Merge GitHub Actions `env:` mappings from outermost (workflow) to innermost (step)."""
+    merged: dict[str, Any] = {}
+    for layer in layers:
+        if isinstance(layer, dict):
+            merged.update(layer)
+    return merged
+
+
+def _pbt_finding(rel: Path, scope: str, bad: str) -> str:
+    return (
+        f"{rel}: {scope} sets `{bad}`, overriding the deterministic `pr` PBT profile (R1/R5): "
+        "keep PR CI on `pr` and run non-deterministic profiles in the nightly workflow"
+    )
+
+
+def pbt_pr_ci_problems(root: Path, loop: str | None) -> list[str]:
+    """`check setup`'s light PBT contract check (#4225): when `practice.test` enables a PBT skill, PR CI workflows
+    must keep the deterministic `pr` profile rather than overriding it with a nightly/unseeded profile (R1/R5)."""
+    if not _practice_test_uses_pbt(loop):
+        return []
+    found: list[str] = []
+    workflows = sorted((root / ".github" / "workflows").glob("*.y*ml"))
+    for path in workflows:
+        try:
+            doc = yaml.safe_load(read(path)) or {}
+        except yaml.YAMLError:
+            continue
+        if not isinstance(doc, dict):
+            continue
+        pr_events = _workflow_pr_events(doc)
+        if not pr_events:
+            continue
+        rel = path.relative_to(root)
+        wf_env = _merged_env(doc.get("env"))
+        jobs = doc.get("jobs") or {}
+        if not isinstance(jobs, dict) or not jobs:
+            for ev in pr_events:
+                if bad := _non_pr_profile_override(wf_env, "", ev):
+                    found.append(_pbt_finding(rel, "PR workflow", bad))
+                    break
+            continue
+        for job, body in jobs.items():
+            if not isinstance(body, dict):
+                continue
+            matrix = _job_matrix(body)
+            job_if = str(body.get("if", ""))
+            job_events = [ev for ev in pr_events if _if_runs_for_event(job_if, ev, matrix)]
+            if not job_events:
+                continue
+            job_env = _merged_env(wf_env, body.get("env"))
+            steps = [s for s in (body.get("steps") or []) if isinstance(s, dict)]
+            reported: set[str] = set()
+            if not steps:
+                for ev in job_events:
+                    if (
+                        bad := _non_pr_profile_override(job_env, "", ev, matrix)
+                    ) and bad not in reported:
+                        reported.add(bad)
+                        found.append(_pbt_finding(rel, f"job `{job}`", bad))
+                continue
+            for step in steps:
+                step_if = str(step.get("if", ""))
+                step_events = [ev for ev in job_events if _if_runs_for_event(step_if, ev, matrix)]
+                if not step_events:
+                    continue
+                step_env = _merged_env(job_env, step.get("env"))
+                run_text = str(step.get("run", ""))
+                for ev in step_events:
+                    if (
+                        bad := _non_pr_profile_override(step_env, run_text, ev, matrix)
+                    ) and bad not in reported:
+                        reported.add(bad)
+                        found.append(_pbt_finding(rel, f"job `{job}`", bad))
+    return found
+
+
 def issue_lint_gaps(loop: str | None) -> list[str]:
     """`check setup`'s read of the `issue_lint` section past its schema (settings() refuses a key, type or mode off it):
     a `since` that is no ISO 8601 date, which every issue's `createdAt` would be compared with as text."""
@@ -7472,6 +7815,8 @@ def setup() -> int:
             policy_lines.append(line)
         if drift := issue_forms_drift(root, loop):
             others.append(drift)
+        for line in pbt_pr_ci_problems(root, tree_policy(root) or loop):
+            others.append(line)
     problems += others
     try:
         if drift := mergify_drift(root, tree_policy(root), whole=False):
@@ -13059,10 +13404,13 @@ def selected(base: str, head: str | None = None) -> tuple[list[str], list[str]] 
     return None if files is None else classify(files, select)
 
 
-def non_product_run(base: str, root: Path, env: dict[str, str]) -> int | None:
+def non_product_run(
+    base: str, root: Path, env: dict[str, str], *, list_only: bool = False
+) -> int | None:
     """affected-tests' cut by `select` (selected): None when the change since `base` holds a build input, or the cut
     can't tell, so the caller's run goes ahead (the `checks.affected` command, else the full check); else the exit of the `checks` the change touches, each run in
-    turn under the gate slot, the first that fails ending the run, 0 when none applies."""
+    turn under the gate slot, the first that fails ending the run, 0 when none applies. Under `list_only`, prints each
+    selected command on stdout and returns 0 without running anything or taking a slot."""
     if (cut := selected(base)) is None:
         return None
     inputs, commands = cut
@@ -13082,17 +13430,20 @@ def non_product_run(base: str, root: Path, env: dict[str, str]) -> int | None:
             return 0
         print("affected-tests: 0 selected: non-product", file=sys.stderr)
         return 0
-    budget = run_budget()
+    budget = 0.0 if list_only else run_budget()
     deadline: float | None = (
         None  # the budget runs from the first check's start, all checks together
     )
     for command in commands:
-        _, words, sets = command_line(command, "select.checks")
+        rendered, words, sets = command_line(command, "select.checks")
         print(
             f"affected-tests: no build input changed: {shlex.join(words)}",
             file=sys.stderr,
             flush=True,
         )
+        if list_only:
+            print(rendered)
+            continue
         try:
             with heavy_slot("affected-tests") as (slot, _):
                 deadline = deadline or time.monotonic() + budget
@@ -13122,7 +13473,12 @@ def non_product_run(base: str, root: Path, env: dict[str, str]) -> int | None:
     return 0
 
 
-def affected_tests(given: str | None = None, record: bool = False, text: str | None = None) -> int:
+def affected_tests(
+    given: str | None = None,
+    record: bool = False,
+    text: str | None = None,
+    list_only: bool = False,
+) -> int:
     """`affected-tests [--base <rev>]`: the worker's test run on a head, from .gatekeeper.yml's `checks.affected`
     command (it selects and runs the tests a change affects against the base it reads from the variable
     `checks.gate_base` names, else `GATE_BASE`). The base is `<rev>`, else the merge base (selection_base). Where it
@@ -13149,6 +13505,10 @@ def affected_tests(given: str | None = None, record: bool = False, text: str | N
 
     `text`, when given, is the .gatekeeper.yml the command and its `checks.gate_base` come from instead of the policy's: a rerun's
     (rerun_tests), the red head's own."""
+    if list_only and record:
+        raise Refused(
+            "`--list` cannot be combined with `--record`: list-only mode runs nothing and writes no record"
+        )
     if record:
         refuse_changes()  # whichever path records: narrowed, a fallback's full check or a stepped gate (#3006)
     root = toplevel()
@@ -13174,7 +13534,7 @@ def affected_tests(given: str | None = None, record: bool = False, text: str | N
         else:
             with narrowed_to(base):
                 return local_ci(None, None, False, None)
-    if (code := non_product_run(base, root, env)) is not None:
+    if (code := non_product_run(base, root, env, list_only=list_only)) is not None:
         return code
     if written is None:
         print(
@@ -13189,6 +13549,20 @@ def affected_tests(given: str | None = None, record: bool = False, text: str | N
         }  # the base is the run's, not the line's
         env[variable] = base
     print(f"affected-tests: {shlex.join(words)}", file=sys.stderr, flush=True)
+    if list_only:
+        if written is None:
+            print(shlex.join(words))
+        else:
+            print(
+                shlex.join(
+                    [
+                        *(f"{name}={value}" for name, value in sets.items()),
+                        f"{variable}={base}",
+                        *words,
+                    ]
+                )
+            )
+        return 0
     budget = run_budget()
     # ponytail: the pack sees the selection only where it makes it (the whole suite): a project's `checks.affected`
     # command picks its tests internally, so no list-only mode yet (#2445's open question) and no estimate for it
@@ -17764,13 +18138,15 @@ def main(argv: list[str]) -> int:
     selecting = commands.add_parser(
         "affected-tests",
         help="Select, run and optionally record the tests a PR head affects.",
-        description="Run the tests a head affects: .gatekeeper.yml's `checks.affected` command against --base (else the merge base), the narrowest set when it cannot tell. --record pushes the pass as `record checks --record` does; --local runs a whole-suite selection here.",
+        description="Run the tests a head affects: .gatekeeper.yml's `checks.affected` command against --base (else the merge base), the narrowest set when it cannot tell. --list prints the selected command(s) and fallback reason without running tests or writing records; --record pushes the pass as `record checks --record` does; --local runs a whole-suite selection here.",
     )
     selecting.add_argument("--base", metavar="REV")
     # --record: a pass is recorded and pushed as narrowed `local-ci --record` records one (the worker's final head)
     selecting.add_argument("--record", action="store_true")
     # --local: run a whole-suite selection here though CI runs it (#2621)
     selecting.add_argument("--local", action="store_true")
+    # --list: print the selected command(s) and fallback reason without running tests or writing records (#4245)
+    selecting.add_argument("--list", dest="list_only", action="store_true")
     commands.add_parser(
         "queue-config",
         help="Print the Mergify config `.mergify.yml` should hold.",
@@ -17907,7 +18283,7 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         if args.local:
             os.environ[LOCAL_VAR] = "1"
         try:
-            return affected_tests(args.base, args.record)
+            return affected_tests(args.base, args.record, list_only=args.list_only)
         finally:
             if args.local:
                 os.environ.pop(LOCAL_VAR, None)

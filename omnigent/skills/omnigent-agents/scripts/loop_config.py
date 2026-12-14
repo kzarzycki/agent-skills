@@ -338,6 +338,14 @@ def _auto(where: str, value: Any) -> str | None:
     )
 
 
+def _practice_test(where: str, value: Any) -> str | None:
+    if isinstance(value, str) and value.strip():
+        return None
+    if isinstance(value, list) and value and all(isinstance(v, str) and v.strip() for v in value):
+        return None
+    return f"{where}: must be a non-empty string or a non-empty list of non-empty strings"
+
+
 def _command(where: str, value: Any) -> str | None:
     return _text(where, value)
 
@@ -386,7 +394,10 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
     "tracker": dict.fromkeys(("components", "categories", "labels", "renames", "board"), NAMES),
     "mutate": {"inconclusive_exit": _int},
     "spec": {"auto": _auto},
-    "practice": dict.fromkeys(("intent", "spec", "plan", "build", "review", "land"), _text),
+    "practice": {
+        **dict.fromkeys(("intent", "spec", "plan", "build", "review", "land"), _text),
+        "test": _practice_test,
+    },
     "risk": {
         "always": _bool,
         "labels": _strings,
@@ -428,6 +439,7 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
         "batch_size": _int,
         "wait": _text,
         "queue": ("mergify", "github"),
+        "auto_land": _bool,
     },
     "select": {
         "build_inputs": _strings,
@@ -462,6 +474,10 @@ GATEKEEPER_GONE: dict[str, dict[str, str]] = {
 }
 
 
+# policy-file flags the gatekeeper refuses when present but empty (`auto_land:`, `auto_land: ~`)
+GATEKEEPER_NOT_EMPTY = {"land": ("auto_land",)}
+
+
 def validate_gatekeeper(data: Any, where: str, strict: bool = True) -> dict[str, Any]:
     """`data`, a parsed .gatekeeper.yml, checked against GATEKEEPER_SCHEMA; a `ConfigError` lists every problem, each
     naming the file and the key. Not `strict` (a read of the base's file by an older pack), an unknown key is let
@@ -485,6 +501,14 @@ def validate_gatekeeper(data: Any, where: str, strict: bool = True) -> dict[str,
             )
             errors.append(f"{where}: {key}: unknown key{hint}")
         else:
+            if isinstance(value, dict):
+                # `_check` reads a bare key as "sets nothing", which the operational files rely on; the policy file's
+                # flags are read strictly by the gatekeeper, so a blank one is refused here too
+                errors += [
+                    f"{where}: {key}.{k}: must be true or false, not empty"
+                    for k in GATEKEEPER_NOT_EMPTY.get(key, ())
+                    if k in value and value[k] is None
+                ]
             gone = GATEKEEPER_GONE.get(key, {})
             if gone and isinstance(value, dict):
                 errors += [f"{where}: {key}.{k}: {gone[k]}" for k in value if k in gone and strict]
