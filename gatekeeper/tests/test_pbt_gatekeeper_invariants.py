@@ -82,9 +82,22 @@ def test_hypothesis_profiles_are_registered_with_pr_default(tmp_path: Path) -> N
     assert run.returncode == 0, run.stdout + run.stderr
 
 
-_REPLAY_RE = re.compile(
-    r"PBT profile=verify seed=(\d+) — replay: (pytest .+?--hypothesis-seed=\d+)"
-)
+_REPLAY_RE = re.compile(r"PBT profile=verify seed=(\d+) — replay: (pytest [^\n]+)")
+
+
+def _run_printed_replay(cmd: str) -> subprocess.CompletedProcess[str]:
+    """Execute the printed replay command unchanged (only swapping leading `pytest` for `sys.executable -m pytest`)."""
+    tokens = shlex.split(cmd)
+    assert tokens[0] == "pytest", tokens
+    env = {k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"}
+    return subprocess.run(
+        [sys.executable, "-m", *tokens],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
 
 
 def _write_seed_probes(tmp_path: Path) -> tuple[list[Path], Path]:
@@ -105,7 +118,7 @@ def _write_seed_probes(tmp_path: Path) -> tuple[list[Path], Path]:
 
 
 def test_verify_profile_serial_logs_seed_and_replays_identically(tmp_path: Path) -> None:
-    """Serial (-n 0) verify run logs replay command with `-n 0` at start & summary and replays identically."""
+    """Serial (-n 0) verify run logs exact replay command (with -n 0 and paths) and replays identically unchanged."""
     probes, out_file = _write_seed_probes(tmp_path)
     serial = _run_nested_pytest(probes, "-n", "0", "--hypothesis-profile=verify")
     assert serial.returncode == 0, serial.stdout + serial.stderr
@@ -113,30 +126,32 @@ def test_verify_profile_serial_logs_seed_and_replays_identically(tmp_path: Path)
     assert len(matches) >= 2, serial.stdout
     seed, cmd = matches[0]
     assert all(m == (seed, cmd) for m in matches), matches
-    assert "-n 0" in cmd, cmd
+    assert "-n 0" in cmd and str(probes[0]) in cmd and str(probes[1]) in cmd, cmd
     vals_1 = out_file.read_text(encoding="utf-8").splitlines()
     assert len(vals_1) == 20
 
     out_file.unlink(missing_ok=True)
-    replay = _run_nested_pytest(probes, *shlex.split(cmd)[1:])
+    replay = _run_printed_replay(cmd)
     assert replay.returncode == 0, replay.stdout + replay.stderr
     assert out_file.read_text(encoding="utf-8").splitlines() == vals_1
 
 
 def test_verify_profile_xdist_propagates_seed_and_replays_identically(tmp_path: Path) -> None:
-    """Parallel (-n 2) verify run propagates seed via pytest_configure_node and replays identically."""
+    """Parallel (-n 2 --dist loadscope) verify run propagates seed via pytest_configure_node and replays unchanged."""
     probes, out_file = _write_seed_probes(tmp_path)
-    par = _run_nested_pytest(probes, "-n", "2", "--dist", "loadfile", "--hypothesis-profile=verify")
+    par = _run_nested_pytest(
+        probes, "-n", "2", "--dist", "loadscope", "--hypothesis-profile=verify"
+    )
     assert par.returncode == 0, par.stdout + par.stderr
     matches = _REPLAY_RE.findall(par.stdout)
     assert len(matches) >= 2, par.stdout
     _, cmd = matches[0]
-    assert "-n 2" in cmd, cmd
+    assert "-n 2" in cmd and "--dist loadscope" in cmd and str(probes[0]) in cmd, cmd
     vals_1 = sorted(out_file.read_text(encoding="utf-8").splitlines())
     assert len(vals_1) == 20
 
     out_file.unlink(missing_ok=True)
-    replay = _run_nested_pytest(probes, *shlex.split(cmd)[1:])
+    replay = _run_printed_replay(cmd)
     assert replay.returncode == 0, replay.stdout + replay.stderr
     assert sorted(out_file.read_text(encoding="utf-8").splitlines()) == vals_1
 

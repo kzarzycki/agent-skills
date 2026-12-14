@@ -8,6 +8,7 @@ registered before Hypothesis parses `--hypothesis-profile`.
 from __future__ import annotations
 
 import secrets
+import shlex
 from typing import Any
 
 import pytest
@@ -69,6 +70,36 @@ def pytest_configure_node(node: Any) -> None:
         node.workerinput["pbt_seed"] = seed
 
 
+_VALUE_FLAGS = frozenset(
+    {"-n", "--numprocesses", "--dist", "--hypothesis-profile", "--hypothesis-seed"}
+)
+_PREFIX_FLAGS = (
+    "--numprocesses=",
+    "--dist=",
+    "--hypothesis-profile=",
+    "--hypothesis-seed=",
+)
+
+
+def _strip_emitted_flags(args: tuple[str, ...]) -> list[str]:
+    """Drop flags that _replay_line emits explicitly so the replay command preserves all other args without duplicates."""
+    out: list[str] = []
+    skip_next = False
+    for arg in args:
+        if skip_next:
+            skip_next = False
+            continue
+        if arg in _VALUE_FLAGS:
+            skip_next = True
+            continue
+        if arg.startswith(_PREFIX_FLAGS):
+            continue
+        if arg.startswith("-n") and len(arg) > 2 and not arg.startswith("--"):
+            continue
+        out.append(arg)
+    return out
+
+
 def _replay_line(config: pytest.Config) -> str | None:
     seed = getattr(config, "_pbt_seed", None)
     if seed is None:
@@ -76,16 +107,16 @@ def _replay_line(config: pytest.Config) -> str | None:
     profile = getattr(config, "_pbt_profile", "nightly")
     numprocesses = getattr(config.option, "numprocesses", None)
     dist = getattr(config.option, "dist", None)
+    parts = ["pytest"]
     if numprocesses in (None, 0, "0"):
-        xdist_flags = "-n 0"
-    elif dist and dist != "no":
-        xdist_flags = f"-n {numprocesses} --dist {dist}"
+        parts.extend(["-n", "0"])
     else:
-        xdist_flags = f"-n {numprocesses}"
-    return (
-        f"PBT profile={profile} seed={seed} — replay: "
-        f"pytest {xdist_flags} --hypothesis-profile={profile} --hypothesis-seed={seed}"
-    )
+        parts.extend(["-n", str(numprocesses)])
+        if dist and dist != "no":
+            parts.extend(["--dist", str(dist)])
+    parts.extend([f"--hypothesis-profile={profile}", f"--hypothesis-seed={seed}"])
+    parts.extend(_strip_emitted_flags(config.invocation_params.args))
+    return f"PBT profile={profile} seed={seed} — replay: {shlex.join(parts)}"
 
 
 def pytest_report_header(config: pytest.Config) -> list[str]:
