@@ -19,14 +19,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _guard_common import (
-    PAGE,
     SHELL_DEPTH,
-    api,
     base_ref,
     clear_git_env,
     current_branch,
-    descends,
-    from_git_stdin,
     gated_repo,
     git,
     legacy_gated_files,
@@ -34,6 +30,7 @@ from _guard_common import (
     loop_off,
     open_pulls,
     push_destinations,
+    push_rows,
     pushed_refs,
     repo_of,
     repo_root,
@@ -334,33 +331,14 @@ def all_unscoped(cwd: Path, branches: list[str | None]) -> bool:
     return loop_off(cwd) or all(unscoped(cwd, branch) for branch in branches)
 
 
-def unscoped_unseen(cwd: Path, branch: str, oid: str) -> bool:
-    """``unscoped`` for a push the hook sees one ref of: the ``pre-commit`` framework reads git's rows itself and
-    exports only the first pushed ref, so the same push may send ``oid`` to a PR branch it never names. Out of scope
-    only when that ref's branch is, and no open PR into the base of this repo has a head ``oid`` descends from (one
-    the push could move); a full page of PRs, or one whose head can't be read here, keeps the guard on. A guard run as
-    git's own hook sees every row and asks ``unscoped`` of each."""
-    if loop_off(cwd):
-        return True
-    if not unscoped(cwd, branch):
+def refused_row(cwd: Path, oid: str, remote_ref: str) -> bool:
+    """Whether a push of ``oid`` to ``remote_ref`` is a clean base merge in scope: a branch's (or an unnameable
+    destination's, "") tip that merges the base cleanly, whose branch is not out of scope (``unscoped``)."""
+    if remote_ref and not remote_ref.startswith("refs/heads/"):
         return False
-    repo, base = repo_of(cwd), base_ref(cwd)
-    if not repo or not base:
-        return False
-    target = base.split("/", 1)[1]
-    pulls = api(
-        cwd,
-        f"repos/{repo}/pulls",
-        "-f",
-        f"base={target}",
-        "-f",
-        "state=open",
-        "-f",
-        f"per_page={PAGE}",
+    return clean_base_merge(cwd, oid) and not unscoped(
+        cwd, remote_ref.removeprefix("refs/heads/") or None
     )
-    if not isinstance(pulls, list) or len(pulls) >= PAGE:
-        return False
-    return all(descends(cwd, pull, repo, oid) is False for pull in pulls)
 
 
 def _chained_head(st: _State, key: Path, repo_dir: Path) -> str | None:
@@ -472,9 +450,7 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
                 continue
             if gated_repo(run_in) is None:
                 continue
-            if clean_base_merge(run_in) and not all_unscoped(
-                run_in, push_destinations(args, current_branch(run_in))
-            ):
+            if any(refused_row(run_in, oid, ref) for _local, oid, ref in push_rows(args, run_in)):
                 return REFUSAL
     return None
 
@@ -499,12 +475,8 @@ def git_pre_push(text: str, cwd: Path) -> str:
         return ""
     if os.environ.get(BYPASS, "").strip():
         return ""
-    whole = from_git_stdin(text)  # git's own rows, every ref; else pre-commit's first one alone
-    for _local_ref, oid, remote_ref in pushed_refs(text, cwd):
-        if not remote_ref.startswith("refs/heads/") or not clean_base_merge(cwd, oid):
-            continue
-        branch = remote_ref.removeprefix("refs/heads/")
-        if not (unscoped(cwd, branch) if whole else unscoped_unseen(cwd, branch, oid)):
+    for _local_ref, oid, remote_ref in pushed_refs(text, cwd):  # every ref, under pre-commit too
+        if refused_row(cwd, oid, remote_ref):
             return REFUSAL
     return ""
 

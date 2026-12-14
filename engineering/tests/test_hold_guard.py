@@ -168,7 +168,9 @@ def test_git_pre_push_hook_refuses_a_held_branch_for_an_agent_with_no_claude_hoo
     set_state, call = world
     branch_with_commit(call, "Closes #5")
     set_state({"5": ["loop:hold"]}, pulls=[])
-    refs = "refs/heads/claude/work " + "1" * 40 + " refs/heads/claude/work " + "0" * 40 + "\n"
+    # the pushed commit, whose log names #5: the hold reads the commits pushed (#4238)
+    oid = call.run("rev-parse", "HEAD").stdout.decode().strip()
+    refs = f"refs/heads/claude/work {oid} refs/heads/claude/work " + "0" * 40 + "\n"
 
     def run():
         return subprocess.run(

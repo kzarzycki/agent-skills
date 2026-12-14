@@ -105,19 +105,22 @@ without `.gatekeeper.yml` refuses, naming the migration (#4188).
   semantic-conflict fix, and a push of no merge pass. When `land` would fail on the merged tree, prefix the push with
   `LOOP_MERGE_MAIN=<why>`. It skips a push when the developer turned the loop off (the line `Engineering loop: off`
   on its own in `AGENTS.local.md` or `CLAUDE.local.md` at the repo root, or at a linked worktree's main checkout), or
-  when `gh api` answers that no branch the push updates has an open PR into the base (#4238): every destination is
-  asked, so a spike destination never exempts a PR branch in the same push. A branch it can't name, a repo off
+  when `gh api` answers that no branch the push updates has an open PR into the base (#4238): each destination is
+  judged by the commit pushed to it, so a spike destination never exempts a PR branch in the same push. A branch it can't name, a repo off
   GitHub, a reply it can't read and a missing or offline `gh` keep it on, since the merge check needs no network.
 - `hold_guard.py` refuses a push of a branch whose open PR carries `loop:hold`, or closes an issue that does (or,
-  before a PR exists, an issue a commit on the branch names), and a PR created for a held issue (#2998). `hold <n>`
+  before a PR exists, an issue a pushed commit names, whichever branch is checked out), and a PR created for a held
+  issue (#2998). `hold <n>`
   sets the label; the guard reads it on every call, so removing it lifts the hold. A missing or offline `gh` allows.
 
 Each runs in two modes. With `--git-pre-push` it is git's `pre-push` hook: it reads git's ref rows on stdin (or, under
 the `pre-commit` framework, `PRE_COMMIT_LOCAL_BRANCH`, `PRE_COMMIT_REMOTE_BRANCH` and `PRE_COMMIT_TO_REF`), skips a
 deletion, clears git's repository-local variables first (so it works in a linked worktree) and exits 1 with the
-refusal on stderr. The `pre-commit` framework hands a hook only the push's first ref: there, `push_merge_guard.py`
-also stays on when the pushed commit descends from the head of any open PR into the base (another destination of the
-same push could move it), and `hold_guard.py` also refuses when it descends from a held PR's head. Without
+refusal on stderr. The `pre-commit` framework reads git's rows itself and hands a hook only the push's first ref, so
+under it a guard reads the arguments of the `git push` it runs under (its ancestor process, from `/proc` or `ps`) and
+judges every ref they send: refspecs, `*` patterns, `--all`, `--mirror`, and with no refspec the remote's `push`
+refspecs or `push.default=matching`; when that push sends just the checked-out branch, or no ancestor is a
+`git push`, pre-commit's one ref is the push. The Claude mode resolves a push's refs the same way. Without
 `--git-pre-push`, it is a Claude Code PreToolUse hook on Bash: the tool call's JSON on stdin, exit 2 to
 refuse, following a merge and a push chained in one command; gatekeeper-hooks' `hooks/` wrappers run it so. Anything
 either can't read exits 0. Wire the pre-push mode with `pre-commit install --hook-type pre-push` and a local hook per

@@ -50,8 +50,19 @@ REMOTE = re.compile(r"github\.com[:/]+([^/\s]+/[^/\s]+?)(?:\.git)?/?$")
 PUSH_VALUED = {"-o", "--push-option", "--repo", "--receive-pack", "--exec", "--upload-pack"}
 # `git push` options that send refs beyond the ones its refspecs name
 PUSH_UNNAMED = {"--all", "--branches", "--mirror", "--repo"}
-# the most open PRs one `gh api` page lists; a full page may hide more, so a guard reading it stays on
-PAGE = 100
+# git's options that come before its subcommand and take the next word as their value
+GIT_VALUED = {
+    "-C",
+    "-c",
+    "--git-dir",
+    "--work-tree",
+    "--namespace",
+    "--config-env",
+    "--exec-path",
+    "--super-prefix",
+}
+# how far up the process tree a hook run under pre-commit looks for the `git push` that started it
+PARENT_HOPS = 16
 
 
 def repo_root(cwd: Path) -> Path | None:
@@ -328,27 +339,187 @@ def push_destinations(args: list[str], head: str | None) -> list[str | None]:
     return out
 
 
-def from_git_stdin(text: str) -> bool:
-    """Whether git's own ``pre-push`` rows reached the hook on stdin: then it sees every ref the push sends. Under the
-    ``pre-commit`` framework it sees none, and only the first pushed ref, which pre-commit exports (``pushed_refs``)."""
-    return any(len(line.split()) == 4 for line in text.splitlines())
+def git_push_args(argv: list[str]) -> list[str] | None:
+    """The arguments after ``push`` when ``argv`` runs ``git push`` (past git's own options), else None."""
+    if not argv or Path(argv[0]).name != "git":
+        return None
+    i = 1
+    while i < len(argv) and argv[i].startswith("-"):
+        i += 2 if argv[i] in GIT_VALUED else 1
+    return argv[i + 1 :] if argv[i : i + 1] == ["push"] else None
 
 
-def descends(cwd: Path, pull: object, repo: str, oid: str) -> bool | None:
-    """Whether the pushed commit ``oid`` descends from (or is) the head of the open PR ``pull`` of ``repo`` (a ``gh
-    api`` pull), so a push of it could move that PR's branch: True or False, None when that can't be read (no head
-    sha, or the commit not here). A PR from a fork is False: a push to ``repo`` can't move its branch."""
-    head = pull.get("head") if isinstance(pull, dict) else None
-    if not isinstance(head, dict):
+def _parent(pid: int) -> tuple[int, list[str]] | None:
+    """``(parent pid, argv)`` of process ``pid``: from ``/proc`` on Linux, else ``ps`` (whose argv loses its quoting);
+    None when neither can tell."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        argv = Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace").split("\0")
+        return int(stat.rsplit(")", 1)[1].split()[1]), [a for a in argv if a]
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        out = subprocess.run(
+            ["ps", "-o", "ppid=,args=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            timeout=4,
+            check=False,
+        )
+        ppid, _, args = out.stdout.strip().partition(" ")
+        return (int(ppid), args.split()) if out.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
-    home = head.get("repo")
-    if isinstance(home, dict) and str(home.get("full_name", "")).lower() != repo.lower():
-        return False
-    sha = head.get("sha")
-    if not isinstance(sha, str) or not sha:
-        return None
-    code = git(cwd, "merge-base", "--is-ancestor", sha, oid).returncode
-    return True if code == 0 else False if code == 1 else None
+
+
+def ancestor_push_args() -> list[str] | None:
+    """The arguments of the ``git push`` this process runs under, found up its parent processes (pre-commit, the hook's
+    shell): the push a ``pre-push`` hook under pre-commit judges, whose ref rows pre-commit read and kept. None
+    when no ancestor within ``PARENT_HOPS`` is a ``git push``."""
+    pid = os.getppid()
+    for _ in range(PARENT_HOPS):
+        if pid <= 1 or (found := _parent(pid)) is None:
+            return None
+        parent, argv = found
+        if (args := git_push_args(argv)) is not None:
+            return args
+        pid = parent
+    return None
+
+
+def _config(cwd: Path, *keys: str) -> list[str]:
+    """Every value of the first of git config ``keys`` that is set here."""
+    for key in keys:
+        out = git(cwd, "config", "--get-all", key)
+        if out.returncode == 0 and out.stdout.strip():
+            return out.stdout.split("\n")[:-1]
+    return []
+
+
+def _local_branches(cwd: Path) -> list[tuple[str, str]]:
+    """``(refname, oid)`` of every local branch."""
+    out = git(cwd, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads")
+    return [tuple(line.split(" ", 1)) for line in out.stdout.splitlines() if " " in line]  # type: ignore[misc]
+
+
+def _full(name: str) -> str:
+    return name if name.startswith("refs/") else f"refs/heads/{name}"
+
+
+def resolve_push_targets(args: list[str], cwd: Path) -> list[tuple[str, str, str]] | None:
+    """``(local ref, local oid, remote ref)`` for each branch ``git push <args>`` run in ``cwd`` updates, as git's own
+    ``pre-push`` rows name them: each refspec (``<src>:<dst>``, a bare ``<name>``, ``HEAD`` as the checked-out branch,
+    a ``*`` pattern over the local branches), ``--all``/``--branches``/``--mirror`` as every local branch, and with no
+    refspec the remote's ``push`` refspecs or ``push.default=matching``. A deletion, a tag and ``--delete`` update no
+    branch; a source that names no commit keeps its branch with the oid "" (git's push fails there, and a Claude hook
+    judging the command before it runs still names the branch). An unnameable destination (``x:HEAD``)
+    has the remote ref "". A ref the remote-tracking branch already holds at that commit is up to date and left out,
+    as git leaves it out of its rows. None when it depends on ``push.default`` (the checked-out branch alone, which
+    a caller names itself) or a value can't be read."""
+    words: list[str] = []
+    every = delete = False
+    named: str | None = None
+    i = 0
+    while i < len(args):
+        word = args[i]
+        if word == "--":
+            words += args[i + 1 :]
+            break
+        flag, eq, value = word.partition("=")
+        if flag in ("--all", "--branches", "--mirror"):
+            every = True
+        elif flag in ("--delete", "-d"):
+            delete = True
+        elif flag == "--repo":
+            named = value if eq else (args[i + 1] if i + 1 < len(args) else None)
+        if word in PUSH_VALUED:
+            i += 2
+            continue
+        if not word.startswith("-"):
+            words.append(word)
+        i += 1
+    if delete:
+        return []
+    head = current_branch(cwd)
+    remote = named or (words[0] if words else None)
+    refspecs = words if named else words[1:]
+    if remote is None:
+        remote = next(
+            iter(
+                _config(
+                    cwd, f"branch.{head}.pushRemote", "remote.pushDefault", f"branch.{head}.remote"
+                )
+            ),
+            "origin",
+        )
+    branches = _local_branches(cwd) if every or any("*" in s for s in refspecs) else []
+    rows: list[tuple[str, str, str]] = [(ref, oid, ref) for ref, oid in branches] if every else []
+    if not refspecs and not every:
+        refspecs = _config(cwd, f"remote.{remote}.push")
+        if not refspecs:
+            if (_config(cwd, "push.default") or ["simple"])[0] != "matching":
+                return None
+            tracked = {
+                r.split("/", 3)[3]
+                for r in git(
+                    cwd, "for-each-ref", "--format=%(refname)", f"refs/remotes/{remote}"
+                ).stdout.split()
+            }
+            rows = [
+                (ref, oid, ref)
+                for ref, oid in _local_branches(cwd)
+                if ref.removeprefix("refs/heads/") in tracked
+            ]
+    for spec in refspecs:
+        src, colon, dst = spec.lstrip("+").partition(":")
+        dst = dst if colon else src
+        if not src or dst.startswith("refs/tags/") or src.startswith("refs/tags/"):
+            continue  # a deletion (``:<dst>``) or a tag
+        if "*" in src:
+            before, _, after = _full(src).partition("*")
+            dst_before, _, dst_after = _full(dst).partition("*")
+            for ref, oid in branches or _local_branches(cwd):
+                if (
+                    ref.startswith(before)
+                    and ref.endswith(after)
+                    and len(ref) >= len(before) + len(after)
+                ):
+                    middle = ref[len(before) : len(ref) - len(after)]
+                    rows.append((ref, oid, f"{dst_before}{middle}{dst_after}"))
+            continue
+        oid = git(cwd, "rev-parse", "--verify", "-q", f"{src}^{{commit}}").stdout.strip()
+        local = f"refs/heads/{head}" if src == "HEAD" and head else _full(src)
+        if dst == "HEAD":
+            remote_ref = "" if colon or not head else f"refs/heads/{head}"
+        else:
+            remote_ref = _full(dst)
+        rows.append((local, oid, remote_ref))
+    tracking = f"refs/remotes/{remote}/"
+    return [
+        (local, oid, remote_ref)
+        for local, oid, remote_ref in rows
+        if not oid
+        or not remote_ref.startswith("refs/heads/")
+        or git(
+            cwd, "rev-parse", "--verify", "-q", tracking + remote_ref.removeprefix("refs/heads/")
+        ).stdout.strip()
+        != oid
+    ]
+
+
+def push_rows(args: list[str], cwd: Path) -> list[tuple[str, str, str]]:
+    """The ``(local ref, oid, remote ref)`` rows a ``git push <args>`` in ``cwd`` sends (``resolve_push_targets``), and
+    where that depends on ``push.default``, the checked-out branch to its own name (an unnameable "" when detached)."""
+    rows = resolve_push_targets(args, cwd)
+    if rows is not None:
+        return rows
+    head = current_branch(cwd)
+    oid = git(cwd, "rev-parse", "--verify", "-q", "HEAD^{commit}").stdout.strip()
+    return (
+        [(f"refs/heads/{head}" if head else "HEAD", oid, f"refs/heads/{head}" if head else "")]
+        if oid
+        else []
+    )
 
 
 def pushed_refs(text: str, cwd: Path | None = None) -> list[tuple[str, str, str]]:
@@ -373,7 +544,21 @@ def pushed_refs(text: str, cwd: Path | None = None) -> list[tuple[str, str, str]
         oid = git(cwd, "rev-parse", "--verify", "-q", f"{local_ref}^{{commit}}").stdout.strip()
     if not oid or set(oid) == {"0"}:
         return []
-    return [(local_ref, oid, remote_ref or local_ref)]
+    exported = (local_ref, oid, remote_ref or local_ref)
+    return (recovered_rows(cwd, exported) if cwd is not None else None) or [exported]
+
+
+def recovered_rows(cwd: Path, exported: tuple[str, str, str]) -> list[tuple[str, str, str]] | None:
+    """Every ref the push sends, under pre-commit, which hands a hook only the first (``exported``): the rows of the
+    ancestor ``git push``'s arguments (``ancestor_push_args``, ``resolve_push_targets``). None, so the caller keeps
+    ``exported`` alone, when no ancestor is a ``git push``, its targets depend on ``push.default`` (one ref, the one
+    pre-commit exported), or they don't include ``exported``'s destination (that push is not the one this hook runs
+    for)."""
+    args = ancestor_push_args()
+    rows = resolve_push_targets(args, cwd) if args is not None else None
+    if not rows or exported[2] not in {remote_ref for _local, _oid, remote_ref in rows}:
+        return None
+    return rows
 
 
 def clear_git_env() -> None:

@@ -18,20 +18,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _guard_common import (
-    PAGE,
     REMOTE,
     SHELL_DEPTH,
     api,
     base_ref,
     clear_git_env,
-    current_branch,
-    descends,
-    from_git_stdin,
     gated_repo,
     legacy_gated_files,
     legacy_layout_refusal,
     open_pulls,
-    push_destinations,
+    push_rows,
     pushed_refs,
     repo_of,
     run,
@@ -73,9 +69,10 @@ def closed_issues(text: str) -> list[int]:
     return [int(n) for n in CLOSES.findall(text or "")]
 
 
-def branch_held(cwd: Path, repo: str, branch: str) -> str:
+def branch_held(cwd: Path, repo: str, branch: str, oid: str | None = None) -> str:
     """The refusal line when ``branch`` of ``repo`` is held: its open PR, an issue that PR's body names, or, before
-    any PR exists (the first push of a branch opens it, #2998), an issue a commit the branch adds names."""
+    any PR exists (the first push of a branch opens it, #2998), an issue a commit the push adds names: the commits
+    since the base up to the pushed ``oid`` (``HEAD`` when not given), whichever branch is checked out."""
     pulls = open_pulls(cwd, repo, branch)
     numbers: list[int] = []
     for pull in pulls if isinstance(pulls, list) else []:
@@ -83,7 +80,7 @@ def branch_held(cwd: Path, repo: str, branch: str) -> str:
             pull.get("body") or ""
         )
     if base := base_ref(cwd):
-        log = run(cwd, "git", "log", "--format=%B", f"{base}..HEAD")
+        log = run(cwd, "git", "log", "--format=%B", f"{base}..{oid or 'HEAD'}")
         numbers += closed_issues(log.stdout) if log.returncode == 0 else []
     for number in dict.fromkeys(numbers):
         if line := held(cwd, repo, number):
@@ -105,7 +102,8 @@ def pre_push(remote_url: str, lines: list[str]) -> str:
     for row in lines:
         parts = row.split()
         pushed = len(parts) == 4 and parts[2].startswith("refs/heads/") and set(parts[1]) != {"0"}
-        if pushed and (line := branch_held(cwd, match[1], parts[2].removeprefix("refs/heads/"))):
+        branch = parts[2].removeprefix("refs/heads/") if pushed else ""
+        if branch and (line := branch_held(cwd, match[1], branch, parts[1])):
             return line
     return ""
 
@@ -120,35 +118,11 @@ def git_pre_push(text: str, cwd: Path) -> str:
     repo = repo_of(cwd)
     if not repo:
         return ""
-    whole = from_git_stdin(text)  # git's own rows, every ref; else pre-commit's first one alone
-    for local_ref, oid, remote_ref in pushed_refs(text, cwd):
+    for local_ref, oid, remote_ref in pushed_refs(text, cwd):  # every ref, under pre-commit too
         branch = (remote_ref if remote_ref.startswith("refs/heads/") else local_ref).removeprefix(
             "refs/heads/"
         )
-        if branch and branch != "HEAD" and (line := branch_held(cwd, repo, branch)):
-            return line
-        if not whole and (line := held_descendant(cwd, repo, oid)):
-            return line
-    return ""
-
-
-def held_descendant(cwd: Path, repo: str, oid: str) -> str:
-    """The refusal line when an open, held PR of ``repo`` has a head the pushed commit ``oid`` descends from, so the
-    push could move its branch: for a push pre-commit hands on as its first ref alone, whose other destinations the
-    hook never sees. "" when none does, or the PRs can't be read (a hold check fails open)."""
-    pulls = api(cwd, f"repos/{repo}/pulls", "-f", "state=open", "-f", f"per_page={PAGE}")
-    for pull in pulls if isinstance(pulls, list) else []:
-        labels = pull.get("labels") if isinstance(pull, dict) else None
-        names = (
-            {str(x.get("name")) for x in labels if isinstance(x, dict)}
-            if isinstance(labels, list)
-            else set()
-        )
-        if (
-            HOLD in names
-            and descends(cwd, pull, repo, oid)
-            and (line := held(cwd, repo, int(pull["number"])))
-        ):
+        if branch and branch != "HEAD" and (line := branch_held(cwd, repo, branch, oid)):
             return line
     return ""
 
@@ -229,8 +203,9 @@ def judge(command: str, cwd: Path, depth: int = 0) -> str:
         if push:
             repo = repo_of(run_in)
             args = rest[rest.index("push") + 1 :]
-            for branch in push_destinations(args, current_branch(run_in)) if repo else []:
-                if branch and (line := branch_held(run_in, repo, branch)):
+            for _local, oid, ref in push_rows(args, run_in) if repo else []:
+                branch = ref.removeprefix("refs/heads/") if ref.startswith("refs/heads/") else ""
+                if branch and (line := branch_held(run_in, repo, branch, oid)):
                     return line
             continue
         if creates and (repo := named or repo_of(run_in)):

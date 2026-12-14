@@ -19,6 +19,7 @@ from engineering.tests.test_git_pre_push import (  # noqa: F401  (isolated_git i
     HOLD,
     MERGE,
     PRE_COMMIT,
+    commit,
     git,
     hook_entry,
     isolated_git,
@@ -161,18 +162,21 @@ def merged(request, merged_templates, tmp_path):
 # --- push_merge_guard --git-pre-push: the open-PR scope ---
 
 
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
 def test_a_branch_the_forge_says_has_no_open_pr_is_not_guarded(merged, forge):
     forge.set(pulls=[])
     assert run_hook(MERGE, merged, row(merged), env=forge.env) == (0, "")
     assert "pulls -f head=acme:pr -f state=open" in forge.asked()
 
 
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
 def test_a_branch_with_an_open_pr_into_the_base_is_still_refused(merged, forge):
     forge.set(pulls=OPEN_INTO_MAIN)
     code, err = run_hook(MERGE, merged, row(merged), env=forge.env)
     assert code == 1 and "push_merge_guard: refused" in err
 
 
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
 def test_an_open_pr_into_another_base_is_not_the_guards(merged, forge):
     forge.set(pulls=[pull(8, base="release")])
     assert run_hook(MERGE, merged, row(merged), env=forge.env)[0] == 0
@@ -180,6 +184,7 @@ def test_an_open_pr_into_another_base_is_not_the_guards(merged, forge):
     assert run_hook(MERGE, merged, row(merged), env=forge.env)[0] == 1
 
 
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
 @pytest.mark.parametrize(
     "state",
     [
@@ -219,11 +224,13 @@ def test_an_answer_the_guard_cannot_read_keeps_it_on(merged, forge, state):
     assert code == 2 and "push_merge_guard: refused" in err
 
 
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
 def test_a_missing_gh_keeps_it_on(merged):
     env = {"PATH": "/usr/bin:/bin"}  # no gh at all
     assert run_hook(MERGE, merged, row(merged), env=env)[0] == 1
 
 
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
 def test_a_repo_off_github_is_never_looked_up(merged, forge):
     git(merged, "remote", "set-url", "origin", "https://example.com/acme/widgets.git")
     forge.set(pulls=[])
@@ -231,6 +238,7 @@ def test_a_repo_off_github_is_never_looked_up(merged, forge):
     assert forge.asked() == ""
 
 
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
 def test_a_clean_push_never_asks_the_forge(tmp_path, forge):
     """The PR lookup runs only once a push would be refused, so an allowed push never waits on the network."""
     repo = make_repo(tmp_path)
@@ -238,6 +246,7 @@ def test_a_clean_push_never_asks_the_forge(tmp_path, forge):
     assert forge.asked() == ""
 
 
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
 def test_the_scope_is_looked_up_for_the_destination_branch(merged, forge):
     forge.set(pulls=[])
     oid = git(merged, "rev-parse", "HEAD")
@@ -253,6 +262,7 @@ def test_the_scope_is_looked_up_for_the_destination_branch(merged, forge):
 # --- the developer's loop opt-out ---
 
 
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
 @pytest.mark.parametrize("name", ["CLAUDE.local.md", "AGENTS.local.md"])
 def test_loop_off_in_a_local_file_skips_the_merge_guard(merged, forge, name):
     forge.set(pulls=OPEN_INTO_MAIN)
@@ -263,6 +273,7 @@ def test_loop_off_in_a_local_file_skips_the_merge_guard(merged, forge, name):
     assert forge.asked() == ""
 
 
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
 def test_other_words_in_a_local_file_keep_the_guard_on(merged, forge):
     forge.set(pulls=OPEN_INTO_MAIN)
     (merged.main / "CLAUDE.local.md").write_text(
@@ -271,6 +282,7 @@ def test_other_words_in_a_local_file_keep_the_guard_on(merged, forge):
     assert run_hook(MERGE, merged, row(merged), env=forge.env)[0] == 1
 
 
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
 def test_loop_off_never_lifts_the_legacy_layout_refusal(tmp_path):
     repo = tmp_path / "legacy"
     (repo / "docs" / "agents").mkdir(parents=True)
@@ -289,6 +301,7 @@ def test_loop_off_never_lifts_the_legacy_layout_refusal(tmp_path):
     assert done.returncode == 1 and "docs/agents/loop.md" in done.stderr
 
 
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
 def test_loop_off_leaves_a_hold_in_force(merged, forge):
     """A hold is the owner's stop, not the loop's process: hold_guard reads only the label (#4238 leaves it as is)."""
     (merged.main / "CLAUDE.local.md").write_text(LOOP_OFF)
@@ -374,18 +387,21 @@ def claude(command: str, cwd: Path, env: dict[str, str], plugin_root: Path = WRA
     return done.returncode, done.stderr
 
 
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
 def test_the_claude_hook_refuses_a_clean_base_merge_on_a_pr_branch(merged, forge):
     forge.set(pulls=OPEN_INTO_MAIN)
     code, err = claude("git push origin pr", merged, dict(forge.env))
     assert code == 2 and "push_merge_guard: refused" in err
 
 
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
 def test_the_claude_hook_lets_a_spike_branch_through(merged, forge):
     forge.set(pulls=[])
     assert claude("git push origin pr", merged, dict(forge.env)) == (0, "")
     assert "head=acme:pr" in forge.asked()
 
 
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
 def test_the_claude_hook_scopes_a_chained_merge_by_the_branch_it_checks_out(tmp_path, forge):
     repo = make_repo(tmp_path)
     git(repo, "checkout", "-q", "main")
@@ -398,6 +414,7 @@ def test_the_claude_hook_scopes_a_chained_merge_by_the_branch_it_checks_out(tmp_
     assert claude(chained, repo, dict(forge.env))[0] == 0
 
 
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
 def test_a_chained_push_naming_its_destination_is_scoped_by_it(tmp_path, forge):
     """A refspec names the pushed branch, even from a worktree the command makes, whose own branch can't be read."""
     repo = make_repo(tmp_path)
@@ -409,6 +426,7 @@ def test_a_chained_push_naming_its_destination_is_scoped_by_it(tmp_path, forge):
     assert "head=acme:spike -f" in forge.asked()
 
 
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
 def test_a_chained_merge_on_a_detached_commit_stays_guarded(tmp_path, forge):
     """A checkout of a commit, not a local branch, names no branch to look up, so the guard stays on."""
     repo = make_repo(tmp_path)
@@ -422,12 +440,14 @@ def test_a_chained_merge_on_a_detached_commit_stays_guarded(tmp_path, forge):
     assert forge.asked() == ""
 
 
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
 def test_a_forced_push_is_looked_up_by_the_bare_branch_name(merged, forge):
     forge.set(pulls=[])
     assert claude("git push origin +pr", merged, dict(forge.env)) == (0, "")
     assert "head=acme:pr -f" in forge.asked()
 
 
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
 def test_a_chained_merge_into_a_worktree_the_command_makes_stays_guarded(tmp_path, forge):
     repo = make_repo(tmp_path)
     git(repo, "checkout", "-q", "main")
@@ -438,12 +458,14 @@ def test_a_chained_merge_into_a_worktree_the_command_makes_stays_guarded(tmp_pat
     assert code == 2 and "merges the base" in err  # its branch can't be read before it exists
 
 
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
 def test_the_claude_hook_names_a_hold(merged, forge):
     forge.set(pulls=OPEN_INTO_MAIN, labels={"7": ["loop:hold"]})
     code, err = claude("git push origin pr", merged, {**forge.env, "_guard": "hold"})
     assert code == 2 and "#7 is held" in err
 
 
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
 @pytest.mark.parametrize("script", ["push_merge_guard.py", "hold_guard.py"])
 def test_a_wrapper_run_as_git_pre_push_is_the_gatekeepers_guard(merged, forge, script):
     """The wrapper keeps `--git-pre-push`, so a project wired to the hooks package's path keeps its guard."""
@@ -452,6 +474,7 @@ def test_a_wrapper_run_as_git_pre_push_is_the_gatekeepers_guard(merged, forge, s
     assert code == 1 and "refused" in err
 
 
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
 @pytest.mark.parametrize(
     "script", ["push_merge_guard.py", "hold_guard.py", "heavy_run_guard.py", "secret_env_guard.py"]
 )
@@ -586,6 +609,7 @@ def test_loop_off_keeps_the_legacy_layout_fail_closed(tmp_path):
     assert code == 2 and "docs/agents/gatekeeper.md" in err
 
 
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
 def test_the_secret_guard_ignores_the_opt_out(gated):
     (gated / "CLAUDE.local.md").write_text(LOOP_OFF)
     payload = json.dumps(call("env", gated))
@@ -729,6 +753,7 @@ def test_a_push_names_each_branch_it_updates(args, head, expected):
     assert push_destinations(args, head) == expected
 
 
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
 def test_a_raw_pre_push_checks_every_row(merged, forge):
     """git's own hook sees every ref: a spike first never exempts the PR branch after it."""
     forge.set(pulls=[pull(labels=["loop:hold"])], labels={"7": ["loop:hold"]})
@@ -741,6 +766,7 @@ def test_a_raw_pre_push_checks_every_row(merged, forge):
     assert code == 1 and "#7 is held" in err
 
 
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
 @pytest.mark.parametrize(
     "command",
     [
@@ -758,6 +784,7 @@ def test_the_claude_hook_guards_a_push_any_of_whose_destinations_is_a_pr(merged,
     assert "head=acme:origin" not in forge.asked() and "head=acme:ci.skip" not in forge.asked()
 
 
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
 def test_the_claude_hook_lets_a_push_to_spikes_alone_through(merged, forge):
     forge.set(pulls=OPEN_INTO_MAIN)
     assert claude("git push -o ci.skip origin HEAD:aaa HEAD:bbb", merged, dict(forge.env)) == (
@@ -767,6 +794,7 @@ def test_the_claude_hook_lets_a_push_to_spikes_alone_through(merged, forge):
     assert "head=acme:aaa" in forge.asked() and "head=acme:bbb" in forge.asked()
 
 
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
 def test_a_chained_merge_pushed_to_a_spike_and_a_pr_is_refused(tmp_path, forge):
     repo = make_repo(tmp_path)
     git(repo, "checkout", "-q", "main")
@@ -777,6 +805,7 @@ def test_a_chained_merge_pushed_to_a_spike_and_a_pr_is_refused(tmp_path, forge):
     assert claude(chained.replace("HEAD:pr", "HEAD:bbb"), repo, dict(forge.env)) == (0, "")
 
 
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
 @pytest.mark.parametrize(
     "command", ["git push origin HEAD:aaa HEAD:pr", "git push -o ci.skip origin pr"]
 )
@@ -789,6 +818,7 @@ def test_the_claude_hold_hook_checks_every_destination(merged, forge, command):
 QUOTED = "Engineering loop: on\nNever set `Engineering loop: off` in this checkout.\nNor write Engineering loop: off\n"
 
 
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
 def test_a_quoted_opt_out_turns_no_guard_off(merged, forge, tmp_path):
     (merged.main / "AGENTS.local.md").write_text(QUOTED)
     forge.set(pulls=OPEN_INTO_MAIN, labels={"7": ["loop:hold"]})
@@ -912,6 +942,7 @@ def test_the_documented_hook_config_validates(tmp_path):
     assert done.returncode == 0, done.stdout + done.stderr
 
 
+@pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
 @pytest.mark.parametrize("script", ["push_merge_guard.py", "hold_guard.py"])
 def test_a_gatekeeper_skill_without_the_guard_leaves_its_wrapper_off(tmp_path, script):
     """An older gatekeeper skill (its _guard_common.py but not this guard) loads nothing: the wrapper allows and says
@@ -934,43 +965,203 @@ def test_a_gatekeeper_skill_without_the_guard_leaves_its_wrapper_off(tmp_path, s
     assert f"has no loadable {script}, so its guard is off" in done.stderr
 
 
+# --- verifier pass 2: the exact refs of the push under pre-commit (F2, F3), every branch an all-branch push selects
+# (F4), the pushed commits a hold reads (F5) ---
+
+
+def _common():
+    sys.path.insert(0, str(GATEKEEPER))
+    try:
+        import _guard_common
+    finally:
+        sys.path.remove(str(GATEKEEPER))
+    return _guard_common
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        (["git", "push", "origin", "HEAD:aaa"], ["origin", "HEAD:aaa"]),
+        (
+            ["/usr/bin/git", "-C", "dir", "-c", "a=b", "--no-pager", "push", "-u", "origin"],
+            ["-u", "origin"],
+        ),
+        (["git", "--git-dir", "x", "--work-tree", "y", "push"], []),
+        (["git", "fetch", "origin"], None),
+        (["python3", "push"], None),
+        ([], None),
+    ],
+)
+def test_the_git_push_a_hook_runs_under_is_read_from_its_argv(argv, expected):
+    assert _common().git_push_args(argv) == expected
+
+
+def install_pre_push(where: Path, tmp_path: Path, forge: Forge, ids: list[str]):
+    """A local bare origin for ``where`` (main pushed) and a ``pre-commit install -t pre-push`` of this repo's own
+    entries ``ids``, with the gatekeeper skill installed where they look; returns ``push(*args)`` -> (code, output,
+    the remote's branches)."""
+    import yaml
+
+    bare = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
+    git(where, "config", "remote.origin.pushurl", str(bare))
+    git(where, "push", "-q", "origin", "main")
+    shutil.copytree(GATEKEEPER, where / ".agents/skills/gatekeeper/scripts")
+    hooks = [h for h in _own_pre_push_hooks() if h["id"] in ids]
+    (where / ".pre-commit-config.yaml").write_text(
+        yaml.safe_dump({"repos": [{"repo": "local", "hooks": hooks}]}, sort_keys=False)
+    )
+    env = {**os.environ, **forge.env, "PRE_COMMIT_HOME": str(tmp_path / "pc-home")}
+    for name in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "LOOP_MERGE_MAIN", "PRE_COMMIT"):
+        env.pop(name, None)
+    subprocess.run(
+        [*PRE_COMMIT, "install", "-t", "pre-push"],
+        cwd=where,
+        env=env,
+        check=True,
+        capture_output=True,
+    )
+
+    def push(*args):
+        done = subprocess.run(
+            ["git", "-C", str(where), "push", "origin", *args],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        listed = git(where, "ls-remote", "--heads", str(bare)).splitlines()
+        return (
+            done.returncode,
+            done.stdout + done.stderr,
+            {r.split()[1].rsplit("/", 1)[1]: r.split()[0] for r in listed},
+        )
+
+    return push
+
+
+# pre-commit installs and real pushes take a second or more each: slow, run by acceptance/4238 and `mise run test-slow`
+@pytest.mark.slow
+def test_pre_commit_lets_a_spike_stacked_on_a_held_pr_through(pushed, forge, merged):
+    """F2: `aaa` (no PR) holds a clean base merge whose first parent is `pr`, an open, held PR: pushing `aaa` alone
+    moves `aaa` only, so neither guard refuses it, and `pr` stays where it was."""
+    forge.set(pulls=[pull(sha=pushed.tip, labels=["loop:hold"])], labels={"7": ["loop:hold"]})
+    code, out, remote = pushed(["push_merge_guard", "hold_guard"], "HEAD:aaa")
+    assert code == 0, out
+    assert remote["aaa"] == git(merged, "rev-parse", "HEAD") and remote["pr"] == pushed.tip
+
+
 @pytest.mark.slow  # pre-commit installs and real pushes
 @pytest.mark.parametrize(
-    ("ids", "refspecs", "prs", "held", "refused"),
+    ("guard", "labels", "says"),
     [
-        # a same-repo PR into the base whose head this checkout lacks: the push might move it
-        (["push_merge_guard"], ["HEAD:aaa"], lambda tip, other: [pull(9, "other")], False, True),
-        # a full page of PRs may hide one the push moves
-        (
-            ["push_merge_guard"],
-            ["HEAD:aaa"],
-            lambda tip, other: [pull(n, f"f{n}", repo="someone/widgets") for n in range(100)],
-            False,
-            True,
-        ),
-        # pre-commit's one ref is itself a PR branch, whatever its listed head
-        (["push_merge_guard"], ["HEAD:pr"], lambda tip, other: [pull(sha=other)], False, True),
-        # a held PR the push can't move holds nothing here
-        (
-            ["hold_guard"],
-            ["HEAD:aaa"],
-            lambda tip, other: [pull(sha=other, labels=["loop:hold"])],
-            True,
-            False,
-        ),
-        # a PR the push moves holds nothing unless it carries the label
-        (["hold_guard"], ["HEAD:aaa", "HEAD:pr"], lambda tip, other: [pull(sha=tip)], False, False),
+        ("push_merge_guard", [], "push_merge_guard: refused"),
+        ("hold_guard", ["loop:hold"], "#7 is held"),
     ],
-    ids=["unknown-head", "full-page", "first-ref-is-a-pr", "held-elsewhere", "moved-but-unheld"],
 )
-def test_pre_commit_judges_the_prs_a_push_could_move(
-    pushed, forge, merged, ids, refspecs, prs, held, refused
+def test_pre_commit_sees_a_second_ref_with_its_own_tip(pushed, forge, merged, guard, labels, says):
+    """F3: `spike:bbb HEAD:pr` sends two different commits; pre-commit exports only the first (a plain child of main),
+    yet the clean merge, or the hold, on `pr` stops the push, and neither branch moves."""
+    child = git(
+        merged, "commit-tree", "-m", "spike", git(merged, "rev-parse", "main^{tree}"), "-p", "main"
+    )
+    git(merged, "branch", "spike", child)
+    forge.set(pulls=[pull(sha=pushed.tip, labels=labels)], labels={"7": labels})
+    code, out, remote = pushed([guard], "spike:bbb", "HEAD:pr")
+    assert code != 0 and says in out, out
+    assert remote["pr"] == pushed.tip and "bbb" not in remote
+
+
+@pytest.mark.slow  # spawns git and the guard
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git push --all origin",
+        "git push origin 'refs/heads/*:refs/heads/*'",
+        "git push --mirror origin",
+    ],
+)
+def test_the_claude_hooks_judge_every_branch_an_all_branch_push_selects(merged, forge, command):
+    """F4: the held, PR'd `pr` is among the branches `--all`, a `*` pattern or `--mirror` pushes."""
+    git(merged.main, "branch", "-q", "spike", "main")
+    forge.set(pulls=OPEN_INTO_MAIN, labels={"7": ["loop:hold"]})
+    code, err = claude(command, merged, {**forge.env, "_guard": "hold"})
+    assert code == 2 and "#7 is held" in err
+    code, err = claude(command, merged, dict(forge.env))
+    assert code == 2 and "push_merge_guard: refused" in err
+
+
+@pytest.fixture
+def issues(tmp_path, forge):
+    """Two branches with no PR, `free` and `held`; only `held` adds a commit closing #8, which carries `loop:hold`."""
+    repo = make_repo(tmp_path)
+    git(repo, "checkout", "-q", "-b", "free", "main")
+    commit(repo, "free.txt", "free\n")
+    git(repo, "checkout", "-q", "-b", "held", "main")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "Build it\n\nCloses #8")
+    forge.set(pulls=[], labels={"8": ["loop:hold"]})
+    return repo
+
+
+@pytest.mark.slow  # spawns git and the guard
+@pytest.mark.parametrize(
+    ("checked_out", "pushed_branch", "refused"), [("free", "held", True), ("held", "free", False)]
+)
+def test_a_hold_reads_the_commits_pushed_not_the_checked_out_ones(
+    issues, forge, checked_out, pushed_branch, refused
 ):
-    tree = git(merged, "rev-parse", "main^{tree}")
-    other = git(merged, "commit-tree", tree, "-p", "main", "-m", "elsewhere")
-    forge.set(pulls=prs(pushed.tip, other), labels={"7": ["loop:hold"]} if held else {})
-    code, out, _remote = pushed(ids, *refspecs)
+    """F5: the issue a pushed commit closes holds the push, whichever branch is checked out, in git's hook and the
+    Claude hook."""
+    git(issues, "checkout", "-q", checked_out)
+    oid = git(issues, "rev-parse", pushed_branch)
+    rows = f"refs/heads/{pushed_branch} {oid} refs/heads/{pushed_branch} {'0' * 40}\n"
+    code, err = run_hook(HOLD, issues, rows, env=forge.env)
+    assert (code == 1) is refused and (("#8 is held" in err) is refused), err
+    code, err = claude(f"git push origin {pushed_branch}", issues, {**forge.env, "_guard": "hold"})
+    assert (code == 2) is refused, err
+
+
+@pytest.mark.slow  # pre-commit installs and real pushes
+@pytest.mark.parametrize(
+    ("checked_out", "pushed_branch", "refused"), [("free", "held", True), ("held", "free", False)]
+)
+def test_pre_commit_holds_the_push_of_a_held_issues_commit(
+    issues, forge, tmp_path, checked_out, pushed_branch, refused
+):
+    push = install_pre_push(issues, tmp_path, forge, ["hold_guard"])
+    git(issues, "checkout", "-q", checked_out)
+    code, out, remote = push(pushed_branch)
     assert (code != 0) is refused, out
-    # an unlabelled PR costs no issue lookup: the PR list's labels already say it is not held
-    if not held:
-        assert "/issues/" not in forge.asked()
+    assert (pushed_branch in remote) is not refused
+
+
+@pytest.mark.slow  # spawns git for each resolution
+def test_a_push_resolves_to_the_rows_git_sends(merged, forge):
+    """resolve_push_targets: the refs git's own pre-push rows name, for the forms a push takes."""
+    common = _common()
+    where = Path(merged)
+    head = git(where, "rev-parse", "HEAD")
+    main = git(where, "rev-parse", "main")
+    resolve = common.resolve_push_targets
+    assert resolve(["origin", "HEAD:aaa", "main:bbb"], where) == [
+        ("refs/heads/pr", head, "refs/heads/aaa"),
+        ("refs/heads/main", main, "refs/heads/bbb"),
+    ]
+    assert resolve(["origin", "x:HEAD"], where) == [("refs/heads/x", "", "")]
+    assert resolve(["origin", "HEAD"], where) == [("refs/heads/pr", head, "refs/heads/pr")]
+    assert resolve(["--delete", "origin", "pr"], where) == []
+    assert resolve(["origin", ":gone", "main:refs/tags/v1"], where) == []
+    assert resolve(["origin", "main"], where) == []  # origin/main already holds it: up to date
+    assert {r[2] for r in resolve(["--all", "origin"], where)} == {"refs/heads/pr"}
+    assert {r[2] for r in resolve(["origin", "refs/heads/p*:refs/heads/q*"], where)} == {
+        "refs/heads/qr"
+    }
+    assert resolve(["--repo=origin", "HEAD:zzz"], where) == [
+        ("refs/heads/pr", head, "refs/heads/zzz")
+    ]
+    assert resolve(["origin"], where) is None  # push.default decides: the checked-out branch
+    git(where, "config", "push.default", "matching")
+    git(where, "update-ref", "refs/remotes/origin/pr", main)
+    assert resolve(["origin"], where) == [("refs/heads/pr", head, "refs/heads/pr")]
+    git(where, "config", "--add", "remote.origin.push", "HEAD:refs/heads/ccc")
+    assert resolve(["origin"], where) == [("refs/heads/pr", head, "refs/heads/ccc")]
