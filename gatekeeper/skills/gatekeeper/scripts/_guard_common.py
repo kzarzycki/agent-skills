@@ -267,11 +267,13 @@ def _base_ref(cwd: Path, remote: str) -> str | None:
     try:
         said = subprocess.run(
             ["git", "-C", str(cwd), "ls-remote", "--symref", remote, "HEAD"],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=ASK_ORIGIN,
             check=False,
-            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+            start_new_session=True,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "SSH_ASKPASS_REQUIRE": "never"},
         )
         asked = re.search(r"^ref: refs/heads/(\S+)\tHEAD$", said.stdout, re.MULTILINE)
     except (OSError, subprocess.TimeoutExpired):
@@ -484,11 +486,13 @@ def dry_run_rows(args: list[str], cwd: Path) -> list[tuple[str, str, str]] | Non
                 "--no-verify",
                 *[a for a in args if a not in quiet],
             ],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=ASK_ORIGIN,
             check=False,
-            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+            start_new_session=True,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "SSH_ASKPASS_REQUIRE": "never"},
         )
     except (OSError, subprocess.TimeoutExpired):
         return None

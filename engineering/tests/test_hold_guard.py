@@ -68,7 +68,12 @@ def world(tmp_path):
         )
 
     def call(command):
-        env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "FAKE_GH_STATE": str(state)}
+        env = {
+            **os.environ,
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "FAKE_GH_STATE": str(state),
+            "GIT_SSH_COMMAND": "false",
+        }
         payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(repo)}
         done = subprocess.run(
             [sys.executable, str(SCRIPT)],
@@ -90,6 +95,7 @@ def world(tmp_path):
         **os.environ,
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "FAKE_GH_STATE": str(state),
+        "GIT_SSH_COMMAND": "false",
     }
     return set_state, call
 
