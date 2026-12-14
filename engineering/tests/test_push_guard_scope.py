@@ -259,9 +259,10 @@ def test_a_missing_gh_keeps_it_on(merged):
 
 @pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
 def test_a_repo_off_github_is_never_looked_up(merged, forge):
-    git(merged, "remote", "set-url", "origin", "https://example.com/acme/widgets.git")
+    url = "https://example.com/acme/widgets.git"
+    git(merged, "remote", "set-url", "origin", url)
     forge.set(pulls=[])
-    assert run_hook(MERGE, merged, row(merged), env=forge.env)[0] == 1
+    assert run_hook(MERGE, merged, row(merged), env=forge.env, url=url)[0] == 1
     assert forge.asked() == ""
 
 
@@ -1727,3 +1728,198 @@ def test_git_s_own_hook_judges_the_remote_it_names(merged, forge, tmp_path, bare
     )
     assert done.returncode == 1 and "refused" in done.stderr, done.stderr
     assert "repos/acme/widgets/" in forge.asked() and "repos/me/widgets/" not in forge.asked()
+
+
+# --- verifier pass 5: the probe's arguments, the push URL, when the remote is asked, chained moves ---
+
+
+@pytest.mark.parametrize(
+    ("args", "probe"),
+    [
+        (["--no-dry-run", "origin", "pr"], None),
+        (["--receive-pack=/bin/true", "origin", "pr"], None),
+        (["--exec", "/bin/true", "origin", "pr"], None),
+        (["-fu", "origin", "pr"], None),  # a bundle of short options is never unpacked: unknown
+        (
+            ["-u", "--force", "-q", "origin", "pr"],
+            ["--force", "--dry-run", "--porcelain", "--no-verify", "--", "origin", "pr"],
+        ),
+        (
+            ["--all", "--force-with-lease=pr:abc", "origin"],
+            [
+                "--all",
+                "--force-with-lease=pr:abc",
+                "--dry-run",
+                "--porcelain",
+                "--no-verify",
+                "--",
+                "origin",
+            ],
+        ),
+        (
+            ["--repo", "origin", "--all", "-o", "ci.skip", "--push-option=x"],
+            ["--all", "--dry-run", "--porcelain", "--no-verify", "--", "origin"],
+        ),
+        (
+            ["--repo=upstream", ":"],
+            ["--dry-run", "--porcelain", "--no-verify", "--", "upstream", ":"],
+        ),
+        (
+            ["origin", "--", "-odd"],
+            ["--dry-run", "--porcelain", "--no-verify", "--", "origin", "-odd"],
+        ),
+    ],
+)
+def test_a_probe_passes_on_only_the_options_it_knows(args, probe):
+    """F1: the dry run replays only the ref-choosing options it knows, its own options before the ``--`` that ends
+    them; any other option means no probe, since ``--no-dry-run`` after ``--dry-run`` would push for real."""
+    assert _common().probe_args(args) == probe
+
+
+@pytest.mark.slow  # spawns git and the guards; pre-commit installs and a real push
+@pytest.mark.parametrize(
+    "command", ["git push --no-dry-run origin pr", "git push --no-dry-run --all origin"]
+)
+def test_a_no_dry_run_push_never_pushes_from_the_guard(pushed, forge, merged, tmp_path, command):
+    """F1: pr (an open, held PR) holds a clean base merge the remote lacks; neither guard's probe sends it, both refuse,
+    and so does git's own pre-push hook."""
+    for guard, env in _both(forge, OPEN_INTO_MAIN):
+        code, err = claude(command, merged, env)
+        assert code == 2, (guard, err)
+        assert (
+            git(merged, "ls-remote", str(tmp_path / "origin.git"), "refs/heads/pr").split()[0]
+            == pushed.tip
+        ), guard
+    forge.set(pulls=[pull(sha=pushed.tip, labels=["loop:hold"])], **HELD)
+    code, out, remote = pushed(["push_merge_guard", "hold_guard"], "--no-dry-run", "pr")
+    assert code == 1, out
+    assert remote["pr"] == pushed.tip
+
+
+DEST = "git@github.com:acme/dest.git"
+
+
+@pytest.mark.slow  # spawns git and the guards
+def test_the_claude_hooks_ask_about_the_repo_a_push_lands_in(merged, forge):
+    """F2: origin fetches acme/source but pushes to acme/dest (``pushurl``): the open, held PR asked about is dest's."""
+    git(merged, "remote", "set-url", "origin", "git@github.com:acme/source.git")
+    git(merged, "config", "remote.origin.pushurl", DEST)
+    for guard, env in _both(forge, OPEN_INTO_MAIN):
+        forge.set(pulls=OPEN_INTO_MAIN, repo="acme/dest", **HELD)
+        code, err = claude("git push origin pr", merged, env)
+        assert code == 2, (guard, err)
+        assert "repos/acme/dest/" in forge.asked() and "repos/acme/source/" not in forge.asked(), (
+            guard
+        )
+
+
+@pytest.mark.slow  # spawns git and the guard
+@pytest.mark.parametrize("script", ["push_merge_guard.py", "hold_guard.py"])
+@pytest.mark.parametrize("told", ["pushurl", "hook-url", "pre-commit-url"])
+def test_git_s_own_hook_asks_about_the_repo_a_push_lands_in(merged, forge, script, told):
+    """F2: git hands its hook the URL it pushes to; with origin fetching acme/source, the PR asked about is acme/dest's,
+    whether the clone configures that URL as ``pushurl``, git names it alone (a ``pushInsteadOf``, say), or pre-commit
+    exports it."""
+    git(merged, "remote", "set-url", "origin", "git@github.com:acme/source.git")
+    if told == "pushurl":
+        git(merged, "config", "remote.origin.pushurl", DEST)
+    argv = ["--git-pre-push"] if told == "pre-commit-url" else ["--git-pre-push", "origin", DEST]
+    env = {**os.environ, **forge.env}
+    if told == "pre-commit-url":
+        env |= {"PRE_COMMIT_REMOTE_NAME": "origin", "PRE_COMMIT_REMOTE_URL": DEST}
+    forge.set(pulls=OPEN_INTO_MAIN, repo="acme/dest", **HELD)
+    done = subprocess.run(
+        [sys.executable, str(GATEKEEPER / script), *argv],
+        input=row(merged),
+        capture_output=True,
+        text=True,
+        cwd=merged,
+        env=env,
+        check=False,
+    )
+    assert done.returncode == 1 and done.stderr, done.stderr
+    assert "repos/acme/dest/" in forge.asked() and "repos/acme/source/" not in forge.asked()
+
+
+def _slow_remote(tmp_path: Path, env: dict[str, str]) -> tuple[dict[str, str], Path]:
+    """``env`` with a git that logs each call and takes 150 ms over every one that reaches a remote (``push``,
+    ``ls-remote``, ``fetch``), and the log."""
+    real = shutil.which("git")
+    spy = tmp_path / "slow-git"
+    spy.mkdir(parents=True)
+    log = tmp_path / "slow-git.log"
+    (spy / "git").write_text(
+        "#!/bin/sh\n"
+        f'echo "$*" >> {log}\n'
+        'case " $* " in *" push "*|*" ls-remote "*|*" fetch "*) sleep 0.15;; esac\n'
+        f'exec {real} "$@"\n'
+    )
+    (spy / "git").chmod(0o755)
+    return {**env, "PATH": f"{spy}:{env['PATH']}"}, log
+
+
+@pytest.mark.slow  # spawns git and the guards
+def test_an_opted_out_push_asks_no_remote(merged, forge, tmp_path):
+    """F3: with the loop off, the merge guard returns before it reads the base, the push's rows or the forge."""
+    (merged.main / "CLAUDE.local.md").write_text(LOOP_OFF)
+    env, log = _slow_remote(tmp_path, dict(forge.env))
+    forge.set(pulls=OPEN_INTO_MAIN)
+    assert claude("git push --all origin", merged, env) == (0, "")
+    assert claude("git push origin pr", merged, dict(env)) == (0, "")
+    assert run_hook(MERGE, merged, row(merged), env=env) == (0, "")
+    assert not [
+        line
+        for line in log.read_text().splitlines()
+        if "push" in line.split() or "ls-remote" in line
+    ]
+    assert forge.asked() == ""
+
+
+@pytest.mark.slow  # spawns git and the guards
+def test_a_push_naming_its_branch_never_probes_the_remote(merged, forge, tmp_path):
+    """F3: ``git push origin pr`` sends what its arguments say; only a push whose refs depend on the remote's (every
+    branch, matching) runs git's dry run."""
+    for guard, env in _both(forge, OPEN_INTO_MAIN):
+        env, log = _slow_remote(tmp_path / guard, env)
+        assert claude("git push origin pr", merged, dict(env))[0] == 2, guard
+        assert "--dry-run" not in log.read_text(), guard
+        assert claude("git push --all origin", merged, dict(env))[0] == 2, guard
+        assert "--dry-run" in log.read_text(), guard
+
+
+@pytest.mark.slow  # spawns git and the guard
+@pytest.mark.parametrize("move", ["switch", "checkout"])
+def test_a_pending_merge_stays_on_its_branch_after_a_switch(fresh, forge, move):
+    """F4: a merge of the base on pr is pr's whatever is checked out after it: pushing pr is refused, pushing other
+    (an open PR with no merge) is not."""
+    git(fresh, "branch", "other", "pr")
+    forge.set(pulls=[pull(branch="pr"), pull(number=8, branch="other")])
+    merge = f"git merge --no-edit origin/main && git {move} other"
+    code, err = claude(f"{merge} && git push origin pr", fresh, dict(forge.env))
+    assert code == 2 and "merges the base into a PR branch" in err, err
+    assert claude(f"{merge} && git push origin other", fresh, dict(forge.env)) == (0, "")
+
+
+@pytest.mark.slow  # spawns git and the guards
+@pytest.mark.parametrize(
+    ("change", "push", "guards"),
+    [
+        ("git commit -q --allow-empty -m change", "git push origin pr", ["hold"]),
+        ("git commit -q --allow-empty -m change", "git push --all origin", ["hold"]),
+        ("sh -c 'git commit -q --allow-empty -m change'", "git push --all origin", ["hold"]),
+        ("git commit -q --amend --no-edit", "git push --all origin", ["push", "hold"]),
+    ],
+    ids=["named", "all", "all-nested", "amended-merge"],
+)
+def test_a_tip_the_command_moves_is_judged_without_a_probe(
+    pushed, forge, merged, change, push, guards
+):
+    """F5: pr (an open, held PR) holds a clean base merge and is up to date on the remote, so a probe now would skip
+    it; a commit earlier in the command moves its tip, so the push is judged from its arguments."""
+    git(merged, "push", "-q", "--no-verify", "origin", "HEAD:pr")
+    for guard, env in _both(forge, OPEN_INTO_MAIN):
+        if guard not in guards:
+            continue
+        code, err = claude(f"{change} && {push}", merged, env)
+        assert code == 2, (guard, err)
+        assert guard == "push" or "#7 is held" in err, err

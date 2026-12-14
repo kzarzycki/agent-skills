@@ -20,12 +20,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _guard_common import (
     REMOTE,
     SHELL_DEPTH,
+    TIP_CHANGERS,
     api,
     base_ref,
     checkout_target,
     clear_git_env,
     gated_repo,
     hook_remote,
+    hook_url,
     legacy_gated_files,
     legacy_layout_refusal,
     open_pulls,
@@ -76,7 +78,12 @@ def closed_issues(text: str) -> list[int]:
 
 
 def branch_held(
-    cwd: Path, repo: str, branch: str, oid: str | None = None, remote: str = "origin"
+    cwd: Path,
+    repo: str,
+    branch: str,
+    oid: str | None = None,
+    remote: str = "origin",
+    url: str | None = None,
 ) -> str:
     """The refusal line when ``branch`` of ``repo`` is held: its open PR, an issue that PR's body names, or, before
     any PR exists (the first push of a branch opens it, #2998), an issue a commit the push adds names: the commits
@@ -87,7 +94,7 @@ def branch_held(
         numbers += [int(n) for n in [pull.get("number")] if n] + closed_issues(
             pull.get("body") or ""
         )
-    if base := base_ref(cwd, remote):
+    if base := base_ref(cwd, remote, url):
         log = run(cwd, "git", "log", "--format=%B", f"{base}..{oid or 'HEAD'}")
         numbers += closed_issues(log.stdout) if log.returncode == 0 else []
     for number in dict.fromkeys(numbers):
@@ -111,26 +118,32 @@ def pre_push(remote_url: str, lines: list[str], remote: str = "origin") -> str:
         parts = row.split()
         pushed = len(parts) == 4 and parts[2].startswith("refs/heads/") and set(parts[1]) != {"0"}
         branch = parts[2].removeprefix("refs/heads/") if pushed else ""
-        if branch and (line := branch_held(cwd, match[1], branch, parts[1], remote)):
+        if branch and (line := branch_held(cwd, match[1], branch, parts[1], remote, remote_url)):
             return line
     return ""
 
 
-def git_pre_push(text: str, cwd: Path, remote: str = "origin") -> str:
+def git_pre_push(text: str, cwd: Path, remote: str = "origin", url: str | None = None) -> str:
     """The refusal line for git's ``pre-push`` hook (``--git-pre-push``) when a pushed branch is held, by the same
     ``branch_held`` check as the PreToolUse mode; the repo is the checkout's ``origin``. "" when allowed."""
     if gated_repo(cwd) is None:
         if legacy := legacy_gated_files(cwd):
             return legacy_layout_refusal("hold_guard", legacy)
         return ""
-    repo = repo_of(cwd, remote)  # the repo the push goes to (a fork's upstream, say)
+    repo = repo_of(
+        cwd, remote, url
+    )  # the repo the push goes to: its push URL, a fork's upstream, say
     if not repo:
         return ""
     for _local_ref, oid, remote_ref in pushed_refs(text, cwd):  # every ref, under pre-commit too
         if not remote_ref.startswith("refs/heads/"):
             continue  # a tag or another ref: no branch, so no PR, is held by it
         branch = remote_ref.removeprefix("refs/heads/")
-        if branch and branch != "HEAD" and (line := branch_held(cwd, repo, branch, oid, remote)):
+        if (
+            branch
+            and branch != "HEAD"
+            and (line := branch_held(cwd, repo, branch, oid, remote, url))
+        ):
             return line
     return ""
 
@@ -199,20 +212,23 @@ def judge(
     cwd: Path,
     depth: int = 0,
     moved: dict[Path, tuple[str, str | None]] | None = None,
+    ran: set[str] | None = None,
 ) -> str:
     """The refusal line when ``command`` pushes a held branch or creates a PR for a held issue, else "". A
     ``checkout``/``switch`` earlier in the command moves the ``HEAD`` a later push sends (``moved``, by checkout)."""
     here: Path | None = cwd
     moved = {} if moved is None else moved
+    ran = set() if ran is None else ran  # the git subcommands run so far, in nested shells too
     for words in segments(command):
         rest, _, here = strip_leading(words, here)
         if here is None or not rest:
             continue
         if (inner := shell_string(rest)) is not None:
-            if depth < SHELL_DEPTH and (line := judge(inner, here, depth + 1, moved)):
+            if depth < SHELL_DEPTH and (line := judge(inner, here, depth + 1, moved, ran)):
                 return line
             continue
         subcmd, args, where = git_call(rest)
+        ran.add(subcmd or "")
         if subcmd in ("checkout", "switch") and (target := checkout_target(subcmd, args)):
             spot = (where if where.is_absolute() else here / where) if where else here
             moved[repo_root(spot) or spot] = target
@@ -231,7 +247,8 @@ def judge(
             checkout = simulated_checkout(run_in, move) if move else None
             remote = push_remote(args, run_in, (checkout or simulated_checkout(run_in, None))[0])
             repo = repo_of(run_in, remote)
-            for _local, oid, ref in push_rows(args, run_in, checkout) if repo else []:
+            rows = push_rows(args, run_in, checkout, fresh=not ran & TIP_CHANGERS) if repo else []
+            for _local, oid, ref in rows:
                 branch = ref.removeprefix("refs/heads/") if ref.startswith("refs/heads/") else ""
                 if branch and (line := branch_held(run_in, repo, branch, oid, remote)):
                     return line
@@ -258,7 +275,9 @@ def main() -> int:
     if "--git-pre-push" in sys.argv[1:]:
         try:
             clear_git_env()
-            line = git_pre_push(sys.stdin.read(), Path.cwd(), hook_remote(sys.argv[1:]))
+            line = git_pre_push(
+                sys.stdin.read(), Path.cwd(), hook_remote(sys.argv[1:]), hook_url(sys.argv[1:])
+            )
         except Exception:  # noqa: BLE001  (a parse or network bug must never block a push)
             return 0
         if line:

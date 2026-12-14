@@ -104,10 +104,10 @@ without `.gatekeeper.yml` refuses, naming the migration (#4188).
   base changes the head, voiding the verifier's verdict on it. A merge that resolved a conflict, one carrying a
   semantic-conflict fix, and a push of no merge pass. When `land` would fail on the merged tree, prefix the push with
   `LOOP_MERGE_MAIN=<why>`. It skips a push when the developer turned the loop off (the line `Engineering loop: off`
-  on its own in `AGENTS.local.md` or `CLAUDE.local.md` at the repo root, or at a linked worktree's main checkout), or
-  when `gh api` answers that no branch the push updates has an open PR into the base (#4238): each destination is
+  on its own in `AGENTS.local.md` or `CLAUDE.local.md` at the repo root, or at a linked worktree's main checkout, read
+  before anything reaches the network), or when `gh api` answers that no branch the push updates has an open PR into the base (#4238): each destination is
   judged by the commit pushed to it, so a spike destination never exempts a PR branch in the same push, and a merge
-  of the base earlier in the same command counts only for the refs it lands on. A branch it can't name, a repo off
+  of the base earlier in the same command counts only for the refs it lands on, whatever is checked out after it. A branch it can't name, a repo off
   GitHub, a reply it can't read and a missing or offline `gh` keep it on, since the merge check needs no network.
 - `hold_guard.py` refuses a push of a branch whose open PR carries `loop:hold`, or closes an issue that does (or,
   before a PR exists, an issue a pushed commit names, whichever branch is checked out), and a PR created for a held
@@ -119,16 +119,21 @@ the `pre-commit` framework, `PRE_COMMIT_LOCAL_BRANCH`, `PRE_COMMIT_REMOTE_BRANCH
 deletion, clears git's repository-local variables first (so it works in a linked worktree) and exits 1 with the
 refusal on stderr. The `pre-commit` framework reads git's rows itself and hands a hook only the push's first ref, so
 under it a guard reads the arguments of the `git push` it runs under (its ancestor process, from `/proc` or `ps`) and
-asks git which refs they update (`git push --dry-run --porcelain --no-verify`): the branches it would create, move or
-force, never one already up to date or a tag. When the remote can't be reached, it reads them from the arguments
-instead: refspecs (a tag may update a branch; a tag destination is no branch), `:` for the matching branches, `*`
-patterns, `--all`, `--branches`, `--mirror`, `--tags` alone as no branch, and with no refspec the remote's `push`
-refspecs or `push.default` (`matching`; `upstream` to the branch's merge ref), never treating a remote-tracking
-branch's cached tip as up to date. When that push sends just the checked-out branch to its own name, or no ancestor
-is a `git push`, pre-commit's one ref is the push. The Claude mode asks git the same way, and reads the arguments
-when an earlier step of the command moved `HEAD` (a `checkout` or `switch`, a branch it creates with `-b`/`-c` at its
-start point). Both judge each ref on the remote it goes to, its repo's PRs and its default branch (a fork's
-`upstream`, say), and ask that remote for its default branch once a run. Without
+works out from them which refs it updates: refspecs (a tag may update a branch; a tag destination is no branch), `*`
+patterns, `--tags` alone as no branch, and with no refspec the remote's `push` refspecs or `push.default` (`upstream`
+to the branch's merge ref), never treating a remote-tracking branch's cached tip as up to date. Only a push whose refs
+depend on the remote's (`--all`, `--branches`, `--mirror`, the matching `:`, or no refspec where the remote's `push`
+refspec or `push.default` is matching) asks git which refs it updates (`git push --dry-run --porcelain --no-verify`):
+the branches it would create, move or force, never one already up to date or a tag. That probe passes on only the
+ref-choosing options it knows (`--all`, `--force`, `--force-with-lease`, ...) and runs not at all for a push carrying
+any other, since one such as `--no-dry-run` would turn it into a real push; with no probe, or the remote unreachable,
+the arguments decide. When that push sends just the checked-out branch to its own
+name, or no ancestor is a `git push`, pre-commit's one ref is the push. The Claude mode reads the push the same way,
+and never probes when an earlier step of the command moved `HEAD` (a `checkout` or `switch`, a branch it creates with
+`-b`/`-c` at its start point) or a branch tip (`commit`, `merge`, `pull`, `rebase`, `cherry-pick`, `revert`, `reset`,
+`am`). Both judge each ref on the remote it goes to, by the URL it pushes to (git's `<url>` argument or
+`PRE_COMMIT_REMOTE_URL`, else the remote's `pushurl`, else its URL): that repo's PRs and that remote's default branch
+(a fork's `upstream`, say), asked once a run. Without
 `--git-pre-push`, it is a Claude Code PreToolUse hook on Bash: the tool call's JSON on stdin, exit 2 to
 refuse, following a merge and a push chained in one command; gatekeeper-hooks' `hooks/` wrappers run it so. Anything
 either can't read exits 0. Wire the pre-push mode with `pre-commit install --hook-type pre-push` and a local hook per

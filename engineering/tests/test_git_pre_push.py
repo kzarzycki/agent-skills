@@ -108,14 +108,16 @@ def merge_main(where, conflict=False):
         git(where, "merge", "-q", "--no-edit", "main")
 
 
-def run_hook(script, where, rows, env=None, flag="--git-pre-push"):
+def run_hook(
+    script, where, rows, env=None, flag="--git-pre-push", url="git@github.com:acme/widgets.git"
+):
     # git exports GIT_DIR and friends to a hook; the guard must not trust them
     git_env = {
         "GIT_DIR": str(git(where, "rev-parse", "--absolute-git-dir")),
         "GIT_INDEX_FILE": "bogus",
     }
     done = subprocess.run(
-        [sys.executable, str(script), flag, "origin", "git@github.com:acme/widgets.git"],
+        [sys.executable, str(script), flag, "origin", url],
         input=rows,
         capture_output=True,
         text=True,

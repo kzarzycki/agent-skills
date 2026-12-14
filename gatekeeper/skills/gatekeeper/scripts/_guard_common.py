@@ -247,26 +247,29 @@ def run(cwd: Path, *argv: str) -> subprocess.CompletedProcess:
 BASES: dict[tuple[str, str], str | None] | None = None
 
 
-def base_ref(cwd: Path, remote: str = "origin") -> str | None:
+def base_ref(cwd: Path, remote: str = "origin", url: str | None = None) -> str | None:
     """``<remote>/<default branch>`` of the remote a push goes to (``origin`` unless named): the branch the remote
     says its HEAD is now (``git ls-remote --symref``), else, when it can't be reached or names none, its ``HEAD`` as
     the clone recorded it, else its ``main``; the remote-tracking branch of that name, or ``origin``'s where the
     remote has none (a URL, or a remote never fetched). None when no such ref answers. The remote is asked first,
     since ``git fetch`` never moves the recorded one, so a clone made while the default was another branch would judge
-    against that branch (#3197). Read once per guard run (``BASES``)."""
-    key = (str(cwd), remote)
+    against that branch (#3197). The remote is asked where pushes go: ``url`` (the one git hands a hook), else its
+    ``pushurl``, else the remote itself. Read once per guard run (``BASES``)."""
+    key = (str(cwd), f"{remote} {url or ''}")
     if BASES is not None and key in BASES:
         return BASES[key]
-    found = _base_ref(cwd, remote)
+    found = _base_ref(
+        cwd, remote, url or next(iter(_config(cwd, f"remote.{remote}.pushurl")), None)
+    )
     if BASES is not None:
         BASES[key] = found
     return found
 
 
-def _base_ref(cwd: Path, remote: str) -> str | None:
+def _base_ref(cwd: Path, remote: str, target: str | None = None) -> str | None:
     try:
         said = subprocess.run(
-            ["git", "-C", str(cwd), "ls-remote", "--symref", remote, "HEAD"],
+            ["git", "-C", str(cwd), "ls-remote", "--symref", target or remote, "HEAD"],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -296,11 +299,18 @@ def _base_ref(cwd: Path, remote: str) -> str | None:
     return None
 
 
-def repo_of(cwd: Path, remote: str = "origin") -> str | None:
-    """``owner/name`` on GitHub of the remote a push goes to (``origin`` unless named): its configured URL, else the URL
-    git uses for it (an ``insteadOf`` shorthand expanded), else the remote itself when the push names a URL; else
-    None."""
-    for argv in (("config", "--get", f"remote.{remote}.url"), ("remote", "get-url", remote)):
+def repo_of(cwd: Path, remote: str = "origin", url: str | None = None) -> str | None:
+    """``owner/name`` on GitHub of the remote a push goes to (``origin`` unless named), where its pushes land: ``url``
+    (the one git hands a hook), else its configured ``pushurl``, the push URL git uses (``insteadOf`` expanded), its
+    configured URL, the URL git uses; else the remote itself when the push names a URL; else None."""
+    if url and (match := REMOTE.search(url.strip())):
+        return match[1]
+    for argv in (
+        ("config", "--get", f"remote.{remote}.pushurl"),
+        ("remote", "get-url", "--push", remote),
+        ("config", "--get", f"remote.{remote}.url"),
+        ("remote", "get-url", remote),
+    ):
         out = run(cwd, "git", *argv)
         if out.returncode == 0 and (match := REMOTE.search(out.stdout.strip())):
             return match[1]
@@ -468,24 +478,108 @@ def push_remote(args: list[str], cwd: Path, head: str | None = None) -> str:
 UPDATES = {" ", "+", "*"}
 
 
+# `git push` options a probe may pass on: they choose the refs a push sends
+PROBE_SELECT = {
+    "--all",
+    "--branches",
+    "--mirror",
+    "--tags",
+    "--follow-tags",
+    "-f",
+    "--force",
+    "--force-if-includes",
+}
+# `git push` options a probe reads and drops: they change no ref a push sends, nor where it goes
+PROBE_DROP = {
+    "-u",
+    "--set-upstream",
+    "-q",
+    "--quiet",
+    "-v",
+    "--verbose",
+    "--porcelain",
+    "--dry-run",
+    "-n",
+    "--no-verify",
+    "--verify",
+    "--prune",
+    "--atomic",
+    "--no-atomic",
+    "--signed",
+    "--no-signed",
+    "--progress",
+    "--no-progress",
+    "-4",
+    "--ipv4",
+    "-6",
+    "--ipv6",
+}
+
+
+def probe_args(args: list[str]) -> list[str] | None:
+    """The arguments of a ``git push --dry-run`` that asks what ``git push <args>`` sends and can't send anything
+    itself: the ref-choosing options among ``args`` (``PROBE_SELECT``, ``--force-with-lease``), then ``--dry-run
+    --porcelain --no-verify``, then ``--`` and the remote and refspecs, so git reads none of them as an option. None
+    when ``args`` hold an option outside the known ones (``--no-dry-run``, ``--receive-pack``, a typo), which a probe
+    never passes on."""
+    select: list[str] = []
+    words: list[str] = []
+    named: str | None = None
+    i = 0
+    while i < len(args):
+        word = args[i]
+        flag, eq, value = word.partition("=")
+        if word == "--":
+            words += args[i + 1 :]
+            break
+        if word in PROBE_SELECT or flag == "--force-with-lease":
+            select.append(word)
+        elif word in PROBE_DROP:
+            pass
+        elif flag == "--repo" or word in ("-o", "--push-option") or flag == "--push-option":
+            if flag == "--repo":
+                named = value if eq else (args[i + 1] if i + 1 < len(args) else None)
+            i += 1 if eq else 2
+            continue
+        elif word.startswith("-"):
+            return None
+        else:
+            words.append(word)
+        i += 1
+    if named:
+        words = [named, *words]
+    return [*select, "--dry-run", "--porcelain", "--no-verify", "--", *words]
+
+
+def needs_remote(args: list[str], cwd: Path) -> bool:
+    """Whether which refs ``git push <args>`` sends depends on the remote's refs: every branch (``--all``,
+    ``--branches``, ``--mirror``), the matching refspec (``:``, ``+:``), or no refspec where the remote's ``push``
+    refspec is ``:`` or ``push.default`` is ``matching``. A push naming its branches doesn't, and is read from the
+    arguments with no network."""
+    parsed = _push_words(args)
+    if parsed.every or any(spec.lstrip("+") == ":" for spec in parsed.refspecs):
+        return True
+    if parsed.refspecs:
+        return False
+    remote = push_remote(args, cwd)
+    configured = _config(cwd, f"remote.{remote}.push")
+    if configured:
+        return any(spec.lstrip("+") == ":" for spec in configured)
+    return (_config(cwd, "push.default") or ["simple"])[0] == "matching"
+
+
 def dry_run_rows(args: list[str], cwd: Path) -> list[tuple[str, str, str]] | None:
-    """The rows ``git push <args>`` would send, as git itself works them out: ``git push --dry-run --porcelain
-    --no-verify`` against the live remote, keeping only the refs it would update (a fast-forward, a forced update, a
-    new ref) and leaving out what is up to date, rejected or deleted; a caller judges the branches among them. None when git gives no answer (the
-    remote unreachable, a timeout), so the caller resolves the push from the arguments instead."""
-    quiet = {"-q", "--quiet", "--dry-run", "-n", "--porcelain", "--no-verify", "--verify"}
+    """The rows ``git push <args>`` would send, as git itself works them out: a ``git push --dry-run --porcelain
+    --no-verify`` (``probe_args``, which never passes on an option it doesn't know) against the live remote, keeping
+    only the refs it would update (a fast-forward, a forced update, a new ref) and leaving out what is up to date,
+    rejected or deleted; a caller judges the branches among them. None when the arguments hold an unknown option or
+    git gives no answer (the remote unreachable, a timeout), so the caller resolves the push from the arguments."""
+    probe = probe_args(args)
+    if probe is None:
+        return None
     try:
         out = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(cwd),
-                "push",
-                "--dry-run",
-                "--porcelain",
-                "--no-verify",
-                *[a for a in args if a not in quiet],
-            ],
+            ["git", "-C", str(cwd), "push", *probe],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -600,13 +694,18 @@ def resolve_push_targets(
 
 
 def push_rows(
-    args: list[str], cwd: Path, checkout: tuple[str | None, str] | None = None
+    args: list[str],
+    cwd: Path,
+    checkout: tuple[str | None, str] | None = None,
+    fresh: bool = True,
 ) -> list[tuple[str, str, str]]:
-    """The ``(local ref, oid, remote ref)`` rows a ``git push <args>`` in ``cwd`` sends: when ``HEAD`` is the one checked
-    out (no ``checkout`` from an earlier step of the command), git's own answer (``dry_run_rows``); else, or when git
-    can't answer, the rows read from the arguments (``resolve_push_targets``), and where ``push.default`` sends the
-    checked-out branch to its own name, that row (an unnameable "" when detached)."""
-    if checkout is None and (rows := dry_run_rows(args, cwd)) is not None:
+    """The ``(local ref, oid, remote ref)`` rows a ``git push <args>`` in ``cwd`` sends: git's own answer
+    (``dry_run_rows``) when it depends on the remote's refs (``needs_remote``) and the refs are as they stand now (no
+    ``checkout`` and no tip-changing step earlier in the command: ``fresh``); else, or when git can't answer, the rows
+    read from the arguments (``resolve_push_targets``), and where ``push.default`` sends the checked-out branch to its
+    own name, that row (an unnameable "" when detached)."""
+    probe = checkout is None and fresh and needs_remote(args, cwd)
+    if probe and (rows := dry_run_rows(args, cwd)) is not None:
         return rows
     rows = resolve_push_targets(args, cwd, checkout)
     if rows is not None:
@@ -711,7 +810,7 @@ def recovered_rows(cwd: Path, exported: tuple[str, str, str]) -> list[tuple[str,
     args = ancestor_push_args()
     if args is None:
         return None
-    rows = dry_run_rows(args, cwd)
+    rows = dry_run_rows(args, cwd) if needs_remote(args, cwd) else None
     rows = rows if rows is not None else resolve_push_targets(args, cwd)
     if not rows or exported[2] not in {remote_ref for _local, _oid, remote_ref in rows}:
         return None
@@ -724,6 +823,19 @@ def hook_remote(argv: list[str]) -> str:
     named = os.environ.get("PRE_COMMIT_REMOTE_NAME", "").strip()
     words = [a for a in argv if not a.startswith("--")]
     return named or (words[0] if words else "origin")
+
+
+def hook_url(argv: list[str]) -> str | None:
+    """The URL a ``pre-push`` hook's push goes to: pre-commit's ``PRE_COMMIT_REMOTE_URL``, else the second argument git
+    hands its hook (``<remote name> <url>``) after the guard's own flags; None when neither says."""
+    named = os.environ.get("PRE_COMMIT_REMOTE_URL", "").strip()
+    words = [a for a in argv if not a.startswith("--")]
+    return named or (words[1] if len(words) > 1 else None)
+
+
+# the git commands that move a branch tip: after one earlier in a command, the refs a later push sends are no longer
+# what they are now, so it is read from its arguments, never from a probe of the current refs
+TIP_CHANGERS = {"commit", "merge", "pull", "rebase", "cherry-pick", "revert", "reset", "am"}
 
 
 def remember_bases() -> None:
