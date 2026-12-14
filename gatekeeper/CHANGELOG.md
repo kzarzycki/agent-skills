@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.52 - 2026-12-14
+
+- gatekeeper: `drop_records()` preserves origin pass records whose `Inputs:` key still matches a `checks.steps` declared `paths` key on the default branch or an open PR, and prunes them once those declared inputs change (#4162).
+
 ## 0.37.51 - 2026-12-14
 
 - gatekeeper: `pipeline_down()` ignores jobs with `conclusion == "skipped"` (which have no steps by design) so an ordinary red run with skipped downstream jobs is not reported as pipeline down (#4135).
