@@ -786,7 +786,7 @@ def test_the_claude_hold_hook_checks_every_destination(merged, forge, command):
     assert code == 2 and "#7 is held" in err
 
 
-QUOTED = "Engineering loop: on\nNever set `Engineering loop: off` in this checkout.\n"
+QUOTED = "Engineering loop: on\nNever set `Engineering loop: off` in this checkout.\nNor write Engineering loop: off\n"
 
 
 def test_a_quoted_opt_out_turns_no_guard_off(merged, forge, tmp_path):
@@ -932,3 +932,42 @@ def test_a_gatekeeper_skill_without_the_guard_leaves_its_wrapper_off(tmp_path, s
     )
     assert done.returncode == 0
     assert f"has no loadable {script}, so its guard is off" in done.stderr
+
+
+@pytest.mark.slow  # pre-commit installs and real pushes
+@pytest.mark.parametrize(
+    ("ids", "refspecs", "prs", "held", "refused"),
+    [
+        # a same-repo PR into the base whose head this checkout lacks: the push might move it
+        (["push_merge_guard"], ["HEAD:aaa"], lambda tip, other: [pull(9, "other")], False, True),
+        # a full page of PRs may hide one the push moves
+        (
+            ["push_merge_guard"],
+            ["HEAD:aaa"],
+            lambda tip, other: [pull(n, f"f{n}", repo="someone/widgets") for n in range(100)],
+            False,
+            True,
+        ),
+        # pre-commit's one ref is itself a PR branch, whatever its listed head
+        (["push_merge_guard"], ["HEAD:pr"], lambda tip, other: [pull(sha=other)], False, True),
+        # a held PR the push can't move holds nothing here
+        (
+            ["hold_guard"],
+            ["HEAD:aaa"],
+            lambda tip, other: [pull(sha=other, labels=["loop:hold"])],
+            True,
+            False,
+        ),
+        # a PR the push moves holds nothing unless it carries the label
+        (["hold_guard"], ["HEAD:aaa", "HEAD:pr"], lambda tip, other: [pull(sha=tip)], False, False),
+    ],
+    ids=["unknown-head", "full-page", "first-ref-is-a-pr", "held-elsewhere", "moved-but-unheld"],
+)
+def test_pre_commit_judges_the_prs_a_push_could_move(
+    pushed, forge, merged, ids, refspecs, prs, held, refused
+):
+    tree = git(merged, "rev-parse", "main^{tree}")
+    other = git(merged, "commit-tree", tree, "-p", "main", "-m", "elsewhere")
+    forge.set(pulls=prs(pushed.tip, other), labels={"7": ["loop:hold"]} if held else {})
+    code, out, _remote = pushed(ids, *refspecs)
+    assert (code != 0) is refused, out

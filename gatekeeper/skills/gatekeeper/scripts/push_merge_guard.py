@@ -328,11 +328,10 @@ def _other_base(pull: object, target: str) -> bool:
 
 
 def all_unscoped(cwd: Path, branches: list[str | None]) -> bool:
-    """Whether a push to every one of ``branches`` is out of scope (``unscoped``); a push to none it can name, or to
-    one it can't (None), stays guarded, so one spike destination never exempts a PR branch in the same push."""
-    if loop_off(cwd):
-        return True
-    return bool(branches) and all(unscoped(cwd, branch) for branch in branches)
+    """Whether a push to every one of ``branches`` is out of scope (``unscoped``); one it can't name (None) stays
+    guarded, so one spike destination never exempts a PR branch in the same push. A push that updates no branch (a
+    tag or a deletion alone) moves no PR."""
+    return loop_off(cwd) or all(unscoped(cwd, branch) for branch in branches)
 
 
 def unscoped_unseen(cwd: Path, branch: str, oid: str) -> bool:
