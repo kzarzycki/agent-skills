@@ -7294,15 +7294,16 @@ def loop_refs_workflow_gap(root: Path, loop: str | None) -> str | None:
             if not isinstance(doc, dict):
                 continue
             triggers = doc.get(True) if True in doc else doc.get("on")
-            push = triggers.get("push") if isinstance(triggers, dict) else None
-            branches = push.get("branches") if isinstance(push, dict) else None
-            if not isinstance(branches, list):
+            if not isinstance(triggers, dict):
                 continue
-            names = [str(b) for b in branches]
-            if not (
-                any(b.startswith("loop-gate/") for b in names)
-                and any(b.startswith("loop-event/") for b in names)
-            ):
+            push = triggers.get("push")
+            branches = push.get("branches") if isinstance(push, dict) else None
+            push_matches = isinstance(branches, list) and (
+                any(str(b).startswith("loop-gate/") for b in branches)
+                and any(str(b).startswith("loop-event/") for b in branches)
+            )
+            scheduled_sweep = bool(triggers.get("schedule"))
+            if not (push_matches or scheduled_sweep):
                 continue
             jobs = doc.get("jobs") or {}
             if not isinstance(jobs, dict):
@@ -7315,7 +7316,9 @@ def loop_refs_workflow_gap(root: Path, loop: str | None) -> str | None:
                     for step in (body.get("steps") or [])
                     if isinstance(step, dict)
                 )
-                if "refs/loop/" in runs:
+                if "refs/loop/" in runs and (
+                    push_matches or ("loop-gate/" in runs and "loop-event/" in runs)
+                ):
                     return None
     return (
         "no workflow under .github/workflows moves cloud `loop-gate/` and `loop-event/` branches to `refs/loop/`:"
