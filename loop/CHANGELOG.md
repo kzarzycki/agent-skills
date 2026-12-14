@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.59 - 2026-12-14
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.58 - 2026-12-14
 
 - Document in `engineering-loop` (`lead.md`, `references/approvals-and-merge.md`) that `land <pr>` defaults to landing only `<pr>` and that `check merge` exit 0 with `merge: gates` against `origin/<base>`'s `.gatekeeper.yml` is standing repo policy authorization to run `land <pr>` without an owner card (#4199).
