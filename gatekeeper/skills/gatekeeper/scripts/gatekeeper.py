@@ -505,6 +505,7 @@ SCHEMA: dict[str, dict[str, Any]] = {
         batch_size=int,
         wait=str,
         queue=Choice(("mergify", "github")),
+        auto_land=bool,
         together=("signed_squash_to", "allowed_signers"),
         optional=(
             "signed_squash_to",
@@ -517,6 +518,7 @@ SCHEMA: dict[str, dict[str, Any]] = {
             "batch_size",
             "wait",
             "queue",
+            "auto_land",
         ),
     ),
     # the narrowed gate's first cut (classify): the project's build inputs, and the checks a non-product path still gets
@@ -7993,6 +7995,49 @@ def land(
         WANT_JSON[0] = False
     print_outcomes()
     return code
+
+
+def auto_land(pr: int, dry_run: bool = False) -> int:
+    """Opt-in forge auto-land (#4200): evaluate `check merge <pr>` against `origin/<base>`'s `.gatekeeper.yml`
+    and squash-merge pinned to the verified head SHA only when `land.auto_land` is true, no `land.queue` is set,
+    the PR is open and not a draft, `check merge` exits 0, and the evaluated merge action is `gates` (never
+    `go` or `approval`). Exits 0 when merged or safely skipped."""
+    toplevel()
+    pull = pull_request(pr)
+    state = pull.get("state")
+    if state != "OPEN":
+        print(f"PR #{pr}: state is {state}, not OPEN; skipping auto-land")
+        return 0
+    if pull.get("isDraft"):
+        print(f"PR #{pr}: draft; skipping auto-land")
+        return 0
+    with policy_from(pull["baseRefName"]):
+        _, loop = project()
+        land_cfg = settings(loop).get("land", {})
+        if not land_cfg.get("auto_land", False):
+            print(f"PR #{pr}: land.auto_land is disabled in {POLICY}; skipping auto-land")
+            return 0
+        if queue_name := land_cfg.get("queue"):
+            print(f"PR #{pr}: land.queue is {queue_name}; skipping direct auto-land")
+            return 0
+        code = checked("merge", pull)
+        if code != 0:
+            print(f"PR #{pr}: check merge exited {code}; skipping auto-land")
+            return 0
+        issues = adopted(closing_issues(pull), loop)
+        rated = rating(pull, issues, loop)
+        if rated.merge != "gates":
+            print(
+                f"PR #{pr}: merge policy is {rated.merge} (not gates); requires explicit approval, skipping auto-land"
+            )
+            return 0
+        head = pull["headRefOid"]
+        if dry_run:
+            print(f"PR #{pr}: dry-run: would squash-merge at {head} (merge: gates)")
+            return 0
+        port("forge").merge(pr, "squash", head)
+        print(f"PR #{pr}: auto-landed (squash) at {head}")
+        return 0
 
 
 def land_run(pr: int | Sequence[int] | None, wait: bool = False, only: bool = False) -> int:
@@ -17629,6 +17674,17 @@ def main(argv: list[str]) -> int:
     merging.add_argument(
         "--json", action="store_true", help="after the usual output, one JSON line per PR judged"
     )
+    auto_landing = commands.add_parser(
+        "auto-land",
+        help="Opt-in forge auto-land: squash-merge <pr> pinned to its head when origin/<base>'s land.auto_land is true and check merge passes with merge: gates.",
+        description="Evaluate check merge <pr> against origin/<base>'s .gatekeeper.yml and squash-merge pinned to the verified head SHA only when land.auto_land is true, no land.queue is set, the PR is open and ready, check merge exits 0, and merge: gates holds. Exits 0 when merged or safely skipped.",
+    )
+    auto_landing.add_argument("pr", type=int)
+    auto_landing.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="evaluate gates and print what would merge without merging",
+    )
     overlapping = commands.add_parser(
         "overlap",
         help="List other open PRs that change the same files, and whether the heads merge.",
@@ -17954,6 +18010,8 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
             parser.error("land --only and --all cannot be combined")
         only = bool(args.pr) and not args.all
         return land(args.pr or None, args.wait, only, args.json)
+    if args.command == "auto-land":
+        return auto_land(args.pr, args.dry_run)
     if args.command == "overlap":
         if (args.pr is None) == (args.files is None):
             raise Refused("overlap takes a PR number, or --files <path>... for a story with no PR")
