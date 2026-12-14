@@ -30,10 +30,18 @@ checks:
   affected: mise run check-affected
   report: .qualify/junit.xml
 
+<<<<<<< before updating
 incubating:
   # a feature may append lines to the layer table (every new skill needs its layer, #1288); no waive list: all five
   append_paths:
     - docs/layers.md
+=======
+issue_lint:
+  # how the gatekeeper holds an issue and its spec to the Issue & Spec Standard: off lints nothing, warn reports each
+  # finding and blocks nothing, enforce refuses to approve or build a spec with an error. Existing repos adopting enforce
+  # can add `since: "YYYY-MM-DD"` (quoted so YAML keeps it a string) to grandfather older issues.
+  mode: enforce
+>>>>>>> after updating
 
 bot:
   pack-bump:   # a pack bump (any pack of this repository, `-dev` and old `-next` tags included), which a cloud worker pushes to claude/ready-pack-bump-<tag>
