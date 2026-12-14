@@ -5,6 +5,18 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.66 - 2026-12-14
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.65 - 2026-12-14
+
+- `orchestrating-agents`: document the five runtime seams (`spawn`, `await`, `watch`, `place`, optional `session_url`), the peer adapter capability matrix (Native Claude/T3code, plain Herdr, Omnigent), and the swappable `flow`-plane contract in `docs/layers.md` (#4289).
+
+## 0.37.64 - 2026-12-14
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.63 - 2026-12-14
 
 - No changes in this package; bumped in lockstep.

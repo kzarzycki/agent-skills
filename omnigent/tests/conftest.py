@@ -79,3 +79,15 @@ def fresh_configs(monkeypatch: pytest.MonkeyPatch) -> None:
     agent = sys.modules.get("omnigent_agent")
     if agent is not None:
         monkeypatch.setattr(agent, "_CONFIGS", {})
+
+
+@pytest.fixture(autouse=True)
+def lead_start_needs_no_heartbeat(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`start --top-level --role lead` refuses when no supervisor's heartbeat is fresh (#4263); a test that starts a lead
+    runs no supervisor, so the check finds one. A module that tests the check sets `CHECKS_HEARTBEAT = True`."""
+    agent = sys.modules.get("omnigent_agent")
+    if agent is None or getattr(request.module, "CHECKS_HEARTBEAT", False):
+        return
+    monkeypatch.setattr(agent, "heartbeat_problem", lambda *_, **__: None)

@@ -5,6 +5,18 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.66 - 2026-12-14
+
+- Harden the `omnigent_agent.py` supervisor's restart: it replays no `loop:dequeued` comment of a merged or closed PR, re-seeds a lead's progress and idle clocks from its live history, and ignores a worker that ended days earlier; it rewrites `<registry>.heartbeat` each poll, which `start --top-level --role lead` now requires fresh (exit 2 otherwise; `--no-heartbeat-check` for tests and debugging); and it reloads when the script's content hash changes, keeping any unposted line in `<registry>.state.json` so a stuck post never blocks an upgrade (#4263).
+
+## 0.37.65 - 2026-12-14
+
+- No changes in this package; bumped in lockstep.
+
+## 0.37.64 - 2026-12-14
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.63 - 2026-12-14
 
 - No changes in this package; bumped in lockstep.
