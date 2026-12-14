@@ -482,6 +482,14 @@ buys nothing, but a lead missing from the board is one a successor never finds:
   state, since that is what the file saves; read one only when a lead's notice or the
   owner's question needs it.
 
+## Weekly audit and planning
+
+Spawn a dedicated interactive planning thread with `start --top-level --direct` (Adopted sessions). Keep its brief short: name the target repo(s), the project manager's board path, and this 3-step ritual:
+
+1. **Evidence-first "What's there now" audit.** Before proposing new work, inspect live GitHub PRs, issues, epics, project boards, and the PM's live board. Separate clearly: (a) truly finished and closed, (b) merged to the default branch waiting only on owner/hardware sign-off, and (c) started-but-unfinished or stalled PRs, orphaned claims, unclosed completed epics, and CI/test/board drift.
+2. **Interactive alignment via focused decision cards.** Post one crisp decision per Inbox card (`sys_ask_user_question`, never blocking tools), recommended option first, with clickable links (weekly focus waves, stalled-PR disposition, epic structure, key UX calls). For every repo-level bug or gap uncovered, check whether it reflects a generic cross-project process issue (such as silent test-mode bypasses, unenforced spec lint, or stalled PRs/unclosed epics) and escalate those to the coordinator/shared pack instead of patching one repo locally.
+3. **Ordered-wave plan reviewed before PM dispatch.** Assemble one plan separating standing rules, ordered execution waves (finish started work and stabilize first, then product themes), owner-only actions, and cross-project coordinator handoffs. Wait for explicit owner approval on the final plan, then relay it to the project PM for autonomous execution and to the coordinator for cross-project process improvements.
+
 ## Hygiene scan
 
 `scripts/factory.py` serves the Factory Dashboard, one self-updating page per setup: what needs the owner, every repo's epics and PRs with their stage and sessions, the backlog and what was completed recently. It reads `server`, `board` and the `dashboard.*` keys, and calls no model. Read `references/factory-dashboard.md` when setting it up.
