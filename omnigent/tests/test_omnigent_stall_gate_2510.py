@@ -34,7 +34,7 @@ def test_a_gate_run_silent_past_300s_but_within_the_gate_timeout_is_not_killed(
     age(log, 400)  # silent past the old fixed 300 s, within timeouts.run
     argv = ["wait-for", "--log", str(log), "--pid", str(pidfile), "--budget", "0.5"]
     assert omnigent_agent.main(argv) == omnigent_agent.LIMIT
-    assert not gone(pid)
+    assert omnigent_agent.alive(pid, group=True)  # once: `not gone` polled 6 s to say so (#4087)
     age(log, 4000)  # past the gate timeout: hung after all
     assert omnigent_agent.main(argv) == 1
     assert gone(pid)
@@ -217,7 +217,7 @@ def test_a_gate_step_silent_past_300s_is_not_killed_with_the_real_policy(
     age(log, 5)
     argv = ["wait-for", "--log", str(log), "--pid", str(pidfile), "--budget", "0.5"]
     assert omnigent_agent.main(argv) == omnigent_agent.LIMIT
-    assert not gone(pid)
+    assert omnigent_agent.alive(pid, group=True)  # once: `not gone` polled 6 s to say so (#4087)
     subprocess.run(["pkill", "-g", str(pid)], check=False)
 
 
@@ -251,7 +251,9 @@ def test_a_real_uncontended_job_start_lock_run_keeps_the_gate_timeout(
         argv = ["wait-for", "--log", str(log), "--pid", str(pidfile), "--budget", "0.5"]
         assert omnigent_agent.main(argv) == omnigent_agent.LIMIT
         assert "still running" in capsys.readouterr().out
-        assert not gone(pid)
+        assert omnigent_agent.alive(
+            pid, group=True
+        )  # once: `not gone` polled 6 s to say so (#4087)
     finally:
         subprocess.run(
             [sys.executable, str(JOB), "stop", "--record", str(record)],
