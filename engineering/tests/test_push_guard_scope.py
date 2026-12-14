@@ -1487,8 +1487,13 @@ def test_a_pending_merge_is_judged_on_the_branch_it_lands_on(fresh, forge):
 @pytest.mark.slow  # spawns git and the guards; pre-commit installs and real pushes
 @pytest.mark.parametrize(
     ("config", "refspecs"),
-    [([], [":"]), ([], ["+:"]), ([("push.default", "matching")], [])],
-    ids=["matching", "forced-matching", "default-matching"],
+    [
+        ([], [":"]),
+        ([], ["+:"]),
+        ([("push.default", "matching")], []),
+        ([("remote.origin.push", ":")], []),
+    ],
+    ids=["matching", "forced-matching", "default-matching", "configured-matching"],
 )
 def test_a_matching_push_reaches_branches_the_clone_never_tracked(
     pushed, forge, merged, config, refspecs
@@ -1908,8 +1913,9 @@ def test_a_pending_merge_stays_on_its_branch_after_a_switch(fresh, forge, move):
         ("git commit -q --allow-empty -m change", "git push --all origin", ["hold"]),
         ("sh -c 'git commit -q --allow-empty -m change'", "git push --all origin", ["hold"]),
         ("git commit -q --amend --no-edit", "git push --all origin", ["push", "hold"]),
+        ("sh -c 'git commit -q --amend --no-edit'", "git push --all origin", ["push"]),
     ],
-    ids=["named", "all", "all-nested", "amended-merge"],
+    ids=["named", "all", "all-nested", "amended-merge", "amended-merge-nested"],
 )
 def test_a_tip_the_command_moves_is_judged_without_a_probe(
     pushed, forge, merged, change, push, guards
@@ -1923,3 +1929,63 @@ def test_a_tip_the_command_moves_is_judged_without_a_probe(
         code, err = claude(f"{change} && {push}", merged, env)
         assert code == 2, (guard, err)
         assert guard == "push" or "#7 is held" in err, err
+
+
+@pytest.mark.slow  # spawns git and the guards
+@pytest.mark.parametrize("told", ["hook-url", "pushurl"])
+@pytest.mark.parametrize("guard", ["push", "hold"])
+def test_the_base_is_read_at_the_url_a_push_goes_to(
+    fresh, forge, tmp_path, bare_template, guard, told
+):
+    """F2: origin's fetch URL can't be reached and recorded main as its default; the URL pushed to (git's hook <url>
+    or ``pushurl``) answers trunk. Judged against trunk, pr's merge of main is no base merge (push), and the commit
+    closing held #9, already on trunk, is not pushed (hold); judged against main, each is refused."""
+    bare = tmp_path / "dest.git"
+    shutil.copytree(bare_template, bare)
+    if guard == "push":
+        git(fresh, "merge", "-q", "--no-edit", "main")
+        trunk = git(fresh, "rev-parse", "main^")
+        forge.set(pulls=[pull(base="trunk"), pull(number=8, base="main")])
+    else:
+        git(fresh, "commit", "-q", "--allow-empty", "-m", "fix\n\nCloses #9")
+        trunk = git(fresh, "rev-parse", "HEAD")
+        git(fresh, "commit", "-q", "--allow-empty", "-m", "more")
+        forge.set(pulls=[], labels={"9": ["loop:hold"]})
+    git(fresh, "push", "-q", "--no-verify", str(bare), "main", f"{trunk}:refs/heads/trunk")
+    subprocess.run(["git", "-C", str(bare), "symbolic-ref", "HEAD", "refs/heads/trunk"], check=True)
+    git(fresh, "update-ref", "refs/remotes/origin/trunk", trunk)
+    script = GATEKEEPER / f"{'push_merge' if guard == 'push' else 'hold'}_guard.py"
+    env = {**forge.env, "_guard": guard}
+    if told == "hook-url":
+        assert run_hook(script, fresh, row(fresh), env=forge.env, url=str(bare)) == (0, "")
+        assert (
+            run_hook(script, fresh, row(fresh), env=forge.env)[0] == 1
+        )  # the fetch URL's recorded main
+    else:
+        assert (
+            claude("git push origin pr", fresh, dict(env))[0] == 2
+        )  # no pushurl: the recorded main
+        git(fresh, "config", "remote.origin.pushurl", str(bare))
+        assert claude("git push origin pr", fresh, dict(env)) == (0, "")
+
+
+@pytest.mark.slow  # pre-commit installs and real pushes
+def test_pre_commit_probes_only_a_push_the_remote_decides(fresh, forge, tmp_path, bare_template):
+    """F3: under pre-commit the guards read ``git push origin main pr`` from its arguments; ``--all`` asks git."""
+    log = (
+        tmp_path / "git-trace.log"
+    )  # git runs a hook with its own exec-path first on PATH: a git spy never sees it
+    forge.env = {**forge.env, "GIT_TRACE": str(log)}
+    forge.set(pulls=[])
+    push = install_pre_push(
+        fresh, tmp_path, forge, ["push_merge_guard", "hold_guard"], bare_template
+    )
+    log.write_text("")
+    assert push("main", "pr")[0] == 0
+    assert "--dry-run" not in log.read_text()
+    tree = git(fresh, "rev-parse", "main^{tree}")
+    git(fresh, "branch", "aaa", git(fresh, "commit-tree", "-m", "spike", tree, "-p", "main"))
+    assert (
+        push("--all")[0] == 0
+    )  # aaa holds a commit the remote lacks, so pre-commit runs the guards
+    assert "--dry-run" in log.read_text()
