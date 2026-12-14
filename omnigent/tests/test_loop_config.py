@@ -819,27 +819,43 @@ def test_no_literal_model_the_acceptance_script_runs_test_env_reads_whole() -> N
 
 # ── .gatekeeper.yml's land.auto_land (#4256) ────────────────────────────────────────────────────────────────────────
 
+BLANK_AUTO_LAND = ("auto_land:", "auto_land: ~", "auto_land: null")
+
 
 def test_validation_auto_land_is_a_known_boolean_land_key() -> None:
     """The gatekeeper's `land.auto_land` (#4200) passes this schema; a non-boolean is refused naming the file and key."""
     assert LC.validate_gatekeeper({"land": {"auto_land": True}}, ".gatekeeper.yml") == {
         "land": {"auto_land": True}
     }
+    assert LC.validate_gatekeeper({"land": {}}, ".gatekeeper.yml") == {"land": {}}
     with pytest.raises(LC.ConfigError, match=r"\.gatekeeper\.yml: land\.auto_land"):
         LC.validate_gatekeeper({"land": {"auto_land": "yes"}}, ".gatekeeper.yml")
 
 
-def test_validation_auto_land_check_accepts_true_and_refuses_a_string(
+@pytest.mark.parametrize("line", BLANK_AUTO_LAND)
+def test_validation_auto_land_blank_is_refused_as_the_gatekeeper_refuses_it(line: str) -> None:
+    """A blank `auto_land:` is no setting for the operational files, but the gatekeeper cannot load it."""
+    data = LC.parse(f"land:\n  {line}\n", ".gatekeeper.yml")
+    with pytest.raises(LC.ConfigError, match=r"land\.auto_land: must be true or false, not empty"):
+        LC.validate_gatekeeper(data, ".gatekeeper.yml")
+
+
+@pytest.mark.slow  # runs `loop_config.py check` as a subprocess through uv, as pre-commit does: real checkout discovery, stderr and exit codes
+def test_validation_auto_land_check_accepts_true_and_refuses_a_string_and_a_blank(
     repo: Path, tmp_path: Path
 ) -> None:
     """`loop_config.py check`, as pre-commit runs it, reads the checkout's .gatekeeper.yml."""
     home = tmp_path / "home"
     home.mkdir()
     policy = repo / ".gatekeeper.yml"
-    policy.write_text("land:\n  auto_land: true\n")
-    ok = cli("check", home=home, cwd=repo)
-    assert ok.returncode == 0, ok.stderr
-    policy.write_text('land:\n  auto_land: "yes"\n')
-    bad = cli("check", home=home, cwd=repo)
-    assert bad.returncode == 1
-    assert "land.auto_land" in bad.stderr
+    for text, code in (
+        ("land:\n  auto_land: true\n", 0),
+        ("land:\n  needs: [env:x]\n", 0),
+        ('land:\n  auto_land: "yes"\n', 1),
+        *((f"land:\n  {line}\n", 1) for line in BLANK_AUTO_LAND),
+    ):
+        policy.write_text(text)
+        run = cli("check", home=home, cwd=repo)
+        assert run.returncode == code, (text, run.stderr)
+        if code:
+            assert "land.auto_land" in run.stderr, text
