@@ -1,28 +1,12 @@
 #!/usr/bin/env python3
-"""A Claude Code PreToolUse hook on Bash: refuse a ``git push`` of a merge of the base into a PR
-branch that merges cleanly (#2602), including when the merge and push are chained in one Bash
-command (such as ``git merge origin/main && git push`` or inside a worktree created in the same
-command, #3615).
+"""The gatekeeper's push guard: refuse a ``git push`` of a clean merge of the base into a PR branch (#2602), as
+git's ``pre-push`` hook (``--git-pre-push``) or as a Claude Code PreToolUse hook on Bash (the tool call's JSON on
+stdin, exit 2), where it also follows a merge and push chained in one command (#3615). gatekeeper-hooks' wrapper
+runs it in that mode. Stdlib only, Python 3.9+.
 
-engineering-loop's lead.md says a lead merges ``origin/main`` into its PR only when ``land`` reports a
-conflict, since the merge changes the head, voids the verifier's verdict on it and costs another pass,
-and ``land`` merges each head onto main itself. A lead read that and did it anyway, so this is the check
-in code. It reads the tool call's JSON on stdin and refuses (exit 2, the reason on stderr, as Claude
-Code's PreToolUse contract takes it) a ``git push`` run inside a gated repo (one with
-``.gatekeeper.yml`` at its root) when either:
-
-- the checked-out HEAD is a merge of two parents, the second reachable from the base
-  (``base_ref``: origin's default branch) and the first not, and the first parent merges cleanly
-  with the second (``git merge-tree --write-tree``, exit 0); or
-- an earlier segment in the same command merges the base into a non-base branch of the same
-  checkout or a worktree created in that command, and that merge is clean.
-
-The one bypass, for the case where ``land`` would fail on the merged tree (by a text conflict or
-by a failing check needing a fix on top of the merge): prefix the push with
-``LOOP_MERGE_MAIN=<reason>`` (naming which). A merge that resolved a text conflict, a merge commit
-whose tree carries edits beyond the mechanical merge (a semantic-conflict fix), and a push that is
-no merge of the base, pass. Anything it can't read or parse is allowed (exit 0), so a bug here never
-blocks work.
+Its rules, the ``LOOP_MERGE_MAIN=<reason>`` bypass and the scope (a gated repo, the developer's loop opt-out, a
+branch with an open PR into the base) are in the gatekeeper skill's SKILL.md, Push guards. Anything it can't read
+or parse is allowed (exit 0), so a bug here never blocks work.
 """
 
 from __future__ import annotations
@@ -30,16 +14,24 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from heavy_run_guard import (
+from _guard_common import (
     SHELL_DEPTH,
+    base_ref,
+    clear_git_env,
     gated_repo,
+    git,
     legacy_gated_files,
     legacy_layout_refusal,
+    loop_off,
+    open_pulls,
+    push_branch,
+    pushed_refs,
+    refspec_branch,
+    repo_of,
     repo_root,
     segments,
     shell_string,
@@ -50,7 +42,7 @@ BYPASS = "LOOP_MERGE_MAIN"
 REFUSAL = (
     "push_merge_guard: refused, HEAD merges the base into this PR branch, and the PR merges cleanly "
     "into it. `land` merges the head onto main itself, and a merge of main changes the head, which "
-    "voids the verifier's verdict and costs another pass (lead.md, step 8). Push without the merge "
+    "voids the verifier's verdict and costs another pass (engineering-loop's lead.md, step 8). Push without the merge "
     "(reset to the commit before it). If `land` would fail on the merged tree — either by a text "
     "conflict (`Conflicts in the landing batch`) or by a failing check needing a fix on top of the "
     f"merge — prefix the push with `{BYPASS}=<why>` (naming which) to bypass this check."
@@ -58,7 +50,7 @@ REFUSAL = (
 CHAINED_REFUSAL = (
     "push_merge_guard: refused, this command merges the base into a PR branch that merges cleanly "
     "into it and pushes. `land` merges the head onto main itself, and a merge of main changes the "
-    "head, which voids the verifier's verdict and costs another pass (lead.md, step 8). Drop the "
+    "head, which voids the verifier's verdict and costs another pass (engineering-loop's lead.md, step 8). Drop the "
     "merge from the command and push the PR branch as is. If `land` would fail on the merged tree — "
     "either by a text conflict (`Conflicts in the landing batch`) or by a failing check needing a "
     f"fix on top of the merge — prefix the push with `{BYPASS}=<why>` (naming which) to bypass this check."
@@ -90,45 +82,6 @@ _FETCH_VALUED = {
     "--refmap",
 }
 _PULL_VALUED = _MERGE_VALUED | _FETCH_VALUED
-
-
-def git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=8, check=False
-    )
-
-
-# seconds origin may take to say its default branch, inside the hook's 10 s budget
-ASK_ORIGIN = 4
-
-
-def base_ref(cwd: Path) -> str | None:
-    """``origin/<default branch>``: the branch origin says its HEAD is now (``git ls-remote --symref``), else, when
-    origin can't be reached or names none, ``origin/HEAD`` as the clone recorded it, else ``origin/main``; None when
-    no such ref answers. Origin first, since ``git fetch`` never moves the recorded one, so a clone made while the
-    default was another branch would judge against that branch (#3197). hold_guard reads its base here too."""
-    try:
-        said = subprocess.run(
-            ["git", "-C", str(cwd), "ls-remote", "--symref", "origin", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=ASK_ORIGIN,
-            check=False,
-            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
-        )
-        asked = re.search(r"^ref: refs/heads/(\S+)\tHEAD$", said.stdout, re.MULTILINE)
-    except (OSError, subprocess.TimeoutExpired):
-        asked = None
-    if asked and said.returncode == 0:
-        return f"origin/{asked[1]}"
-    head = git(cwd, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
-    if head.returncode == 0 and head.stdout.strip():
-        return head.stdout.strip()
-    return (
-        "origin/main"
-        if git(cwd, "rev-parse", "--verify", "-q", "origin/main").returncode == 0
-        else None
-    )
 
 
 def _is_ancestor(cwd: Path, ancestor: str, descendant: str) -> bool:
@@ -343,6 +296,42 @@ class _State:
         return key, key, "HEAD"
 
 
+def unscoped(cwd: Path, branch: str | None) -> bool:
+    """Whether a push of ``branch`` from ``cwd`` is outside the guard's scope: the developer turned the loop off
+    (``Engineering loop: off``, ``loop_off``), or the forge answers that ``branch`` has no open PR into the base. A
+    branch it can't name, a repo off GitHub, and a ``gh`` that is missing, offline or refused keep the guard on, as it
+    was before the scope (#4238): the merge check itself needs no network. Asked only once a push would be refused,
+    so an allowed push never waits on the forge."""
+    if loop_off(cwd):
+        return True
+    repo = repo_of(cwd) if branch else None
+    base = base_ref(cwd) if repo else None
+    if not repo or not base or not branch:
+        return False
+    pulls = open_pulls(cwd, repo, branch)
+    if not isinstance(pulls, list):
+        return False
+    target = base.split("/", 1)[1]
+    return not any(
+        not isinstance(pull, dict) or (pull.get("base") or {}).get("ref", target) == target
+        for pull in pulls
+    )
+
+
+def _chained_branch(st: _State, key: Path, args: list[str], repo_dir: Path) -> str | None:
+    """The branch a push chained after a merge sends: its refspec's destination, else the branch an earlier
+    ``checkout``/``switch`` in the command moved to, else the checked-out one; None for a worktree the same command
+    made, whose branch can't be read before it exists, or a checkout of something other than a local branch."""
+    if named := refspec_branch(args):
+        return named
+    if key in st.worktrees:
+        return None
+    if (target := st.checked_out.get(key)) is not None:
+        local = git(repo_dir, "rev-parse", "--verify", "-q", f"refs/heads/{target}")
+        return target if local.returncode == 0 else None
+    return push_branch(args, repo_dir)
+
+
 def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) -> str | None:
     """Refusal message when ``command`` pushes a clean base merge (existing or chained), else None."""
     here: Path | None = cwd
@@ -433,10 +422,12 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
             if bypass or any(a in ("--delete", "-d") for a in args):
                 continue
             if key in st.pending_base_merge:
-                return CHAINED_REFUSAL
+                if not unscoped(repo_dir, _chained_branch(st, key, args, repo_dir)):
+                    return CHAINED_REFUSAL
+                continue
             if gated_repo(run_in) is None:
                 continue
-            if clean_base_merge(run_in):
+            if clean_base_merge(run_in) and not unscoped(run_in, push_branch(args, run_in)):
                 return REFUSAL
     return None
 
@@ -452,52 +443,6 @@ def verdict(payload: dict) -> tuple[int, str]:
     return (2, reason) if reason else (0, "")
 
 
-ZERO_OID = "0" * 40
-
-
-def pushed_refs(text: str, cwd: Path | None = None) -> list[tuple[str, str, str]]:
-    """``(local ref, local oid, remote ref)`` for each row git's ``pre-push`` hook feeds on stdin
-    (``<local ref> <local oid> <remote ref> <remote oid>``), skipping deletions (an all-zero local oid) and
-    anything malformed. Run through the ``pre-commit`` framework, which eats that stdin and exports
-    ``PRE_COMMIT_LOCAL_BRANCH``, ``PRE_COMMIT_REMOTE_BRANCH`` and (not on a new-branch push)
-    ``PRE_COMMIT_TO_REF`` instead, the one pushed ref comes from those (#3880)."""
-    rows = []
-    for line in text.splitlines():
-        parts = line.split()
-        if len(parts) == 4 and set(parts[1]) != {"0"}:
-            rows.append((parts[0], parts[1], parts[2]))
-    if rows or not os.environ.get("PRE_COMMIT"):
-        return rows
-    local_ref = os.environ.get("PRE_COMMIT_LOCAL_BRANCH", "").strip()
-    remote_ref = os.environ.get("PRE_COMMIT_REMOTE_BRANCH", "").strip()
-    oid = os.environ.get("PRE_COMMIT_TO_REF", "").strip()
-    if not local_ref:
-        return []
-    if not oid and cwd is not None:
-        oid = git(cwd, "rev-parse", "--verify", "-q", f"{local_ref}^{{commit}}").stdout.strip()
-    if not oid or set(oid) == {"0"}:
-        return []
-    return [(local_ref, oid, remote_ref or local_ref)]
-
-
-def clear_git_env() -> None:
-    """Drop the repository-local variables git exports to a hook (``GIT_DIR``, ``GIT_INDEX_FILE``, ...), so
-    a linked worktree's hook run neither corrupts nor misreads the main checkout."""
-    try:
-        out = subprocess.run(
-            ["git", "rev-parse", "--local-env-vars"],
-            capture_output=True,
-            text=True,
-            timeout=8,
-            check=False,
-        )
-        names = out.stdout.split() if out.returncode == 0 else []
-    except (OSError, subprocess.TimeoutExpired):
-        names = []
-    for name in names or ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"):
-        os.environ.pop(name, None)
-
-
 def git_pre_push(text: str, cwd: Path) -> str:
     """Refusal message for git's ``pre-push`` hook (``--git-pre-push``) when a pushed branch tip is a clean merge of
     the base, by the same check as the PreToolUse mode; "" when allowed."""
@@ -508,7 +453,11 @@ def git_pre_push(text: str, cwd: Path) -> str:
     if os.environ.get(BYPASS, "").strip():
         return ""
     for _local_ref, oid, remote_ref in pushed_refs(text, cwd):
-        if remote_ref.startswith("refs/heads/") and clean_base_merge(cwd, oid):
+        if (
+            remote_ref.startswith("refs/heads/")
+            and clean_base_merge(cwd, oid)
+            and not unscoped(cwd, remote_ref.removeprefix("refs/heads/"))
+        ):
             return REFUSAL
     return ""
 

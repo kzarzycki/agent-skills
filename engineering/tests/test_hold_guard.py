@@ -1,4 +1,4 @@
-"""The engineering pack's PreToolUse hook refuses a push to a held PR's branch and a PR created for a held issue,
+"""The gatekeeper's hold_guard.py refuses a push to a held PR's branch and a PR created for a held issue,
 and allows both once the `loop:hold` label is off (#2998). A fake `gh` on PATH answers from a JSON state file."""
 
 import importlib.util
@@ -11,7 +11,14 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[2] / "engineering-hooks" / "hooks" / "hold_guard.py"
+SCRIPT = (
+    Path(__file__).resolve().parents[2]
+    / "gatekeeper"
+    / "skills"
+    / "gatekeeper"
+    / "scripts"
+    / "hold_guard.py"
+)
 FAKE_GH = """#!/usr/bin/env python3
 import json, os, re, sys
 state = json.load(open(os.environ["FAKE_GH_STATE"]))

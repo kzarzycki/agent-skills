@@ -1,20 +1,11 @@
 #!/usr/bin/env python3
-"""A Claude Code PreToolUse hook on Bash: refuse a ``git push`` to a held PR's branch and a PR created for a held
-issue (#2998).
+"""The gatekeeper's hold guard: refuse a ``git push`` to a held PR's branch and a PR created for a held issue
+(#2998), as git's ``pre-push`` hook (``--git-pre-push``) or as a Claude Code PreToolUse hook on Bash (the tool
+call's JSON on stdin, exit 2). gatekeeper-hooks' wrapper runs it in that mode. Stdlib only, Python 3.9+.
 
-A hold or stop sent to a lead mid-turn is read only after the turn in flight ends, so a hold that lives in a message
-loses the race: the lead still pushes or opens a PR. A hold is the ``loop:hold`` label on the PR or issue, which
-gatekeeper's ``hold <n>`` sets (the manager's stop or hold command), and this hook is the check in code. It reads the
-tool call's JSON on stdin and refuses (exit 2, the reason on stderr, as Claude Code's PreToolUse contract takes it),
-inside a gated repo (one with ``.gatekeeper.yml`` at its root):
-
-- a ``git push`` (not a deletion) of a branch whose open PR carries ``loop:hold``, or whose PR body closes an issue
-  that carries it;
-- a PR created (``gh pr create``, or a POST to ``.../pulls``) whose body closes an issue that carries it.
-
-The refusal names the hold and who set it (the label's last ``labeled`` event). Removing the label lifts it: the next
-call reads the label again, so nothing is cached. The label is read with ``gh api``; anything the hook can't read or
-parse is allowed (exit 0), so a bug or an offline run never blocks work.
+A hold is the ``loop:hold`` label on the PR or issue, which gatekeeper's ``hold <n>`` sets; the guard reads it with
+``gh api`` on every call, so removing the label lifts it. Its rules are in the gatekeeper skill's SKILL.md, Push
+guards. Anything it can't read or parse, and an offline run, is allowed (exit 0), so a bug never blocks work.
 """
 
 from __future__ import annotations
@@ -22,44 +13,34 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from heavy_run_guard import (
+from _guard_common import (
+    REMOTE,
     SHELL_DEPTH,
+    api,
+    base_ref,
+    clear_git_env,
     gated_repo,
     legacy_gated_files,
     legacy_layout_refusal,
+    open_pulls,
+    push_branch,
+    pushed_refs,
+    repo_of,
+    run,
     segments,
     shell_string,
     strip_leading,
 )
-from push_merge_guard import base_ref, clear_git_env, pushed_refs
 
 HOLD = "loop:hold"
-# the words that tie a PR or a commit to the issue it builds: the closing keywords and the loop's `Implements #n` (lead.md)
+# the words that tie a PR or a commit to the issue it builds: the closing keywords and the loop's `Implements #n` (engineering-loop's lead.md)
 CLOSES = re.compile(
     r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|implement(?:s|ed)?)[ \t]+#(\d+)", re.IGNORECASE
 )
-REMOTE = re.compile(r"github\.com[:/]+([^/\s]+/[^/\s]+?)(?:\.git)?/?$")
-
-
-def run(cwd: Path, *argv: str) -> subprocess.CompletedProcess:
-    return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=8, check=False)
-
-
-def repo_of(cwd: Path) -> str | None:
-    """``owner/name`` of the checkout's ``origin``, else None."""
-    out = run(cwd, "git", "remote", "get-url", "origin")
-    match = REMOTE.search(out.stdout.strip()) if out.returncode == 0 else None
-    return match[1] if match else None
-
-
-def api(cwd: Path, path: str, *fields: str):
-    out = run(cwd, "gh", "api", "-X", "GET", path, *fields)
-    return json.loads(out.stdout) if out.returncode == 0 else None
 
 
 def setter(cwd: Path, repo: str, number: int) -> str:
@@ -88,24 +69,10 @@ def closed_issues(text: str) -> list[int]:
     return [int(n) for n in CLOSES.findall(text or "")]
 
 
-def push_branch(rest: list[str], cwd: Path) -> str | None:
-    """The branch a ``git push`` sends: the destination of its refspec, else the checked-out branch."""
-    args = rest[rest.index("push") + 1 :]
-    words = [a for a in args if not a.startswith("-")]
-    if len(words) >= 2:
-        dst = words[1].split(":")[-1]
-        dst = dst.removeprefix("refs/heads/")
-        if dst and dst != "HEAD":
-            return dst
-    out = run(cwd, "git", "symbolic-ref", "--short", "HEAD")
-    return out.stdout.strip() or None if out.returncode == 0 else None
-
-
 def branch_held(cwd: Path, repo: str, branch: str) -> str:
     """The refusal line when ``branch`` of ``repo`` is held: its open PR, an issue that PR's body names, or, before
     any PR exists (the first push of a branch opens it, #2998), an issue a commit the branch adds names."""
-    owner = repo.split("/")[0]
-    pulls = api(cwd, f"repos/{repo}/pulls", "-f", f"head={owner}:{branch}", "-f", "state=open")
+    pulls = open_pulls(cwd, repo, branch)
     numbers: list[int] = []
     for pull in pulls if isinstance(pulls, list) else []:
         numbers += [int(n) for n in [pull.get("number")] if n] + closed_issues(
@@ -232,7 +199,7 @@ def judge(command: str, cwd: Path, depth: int = 0) -> str:
                 return legacy_layout_refusal("hold_guard", legacy)
             continue
         if push:
-            repo, branch = repo_of(run_in), push_branch(rest, run_in)
+            repo, branch = repo_of(run_in), push_branch(rest[rest.index("push") + 1 :], run_in)
             if not repo or not branch:
                 continue
             if line := branch_held(run_in, repo, branch):

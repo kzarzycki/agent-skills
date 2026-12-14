@@ -11,9 +11,12 @@ from pathlib import Path
 
 import pytest
 
-HOOKS = Path(__file__).resolve().parents[2] / "engineering-hooks" / "hooks"
-MERGE = HOOKS / "push_merge_guard.py"
-HOLD = HOOKS / "hold_guard.py"
+ROOT = Path(__file__).resolve().parents[2]
+# the guards are the gatekeeper's (#4238): git's pre-push hook runs these files, gatekeeper-hooks' wrappers too
+GATEKEEPER = ROOT / "gatekeeper" / "skills" / "gatekeeper" / "scripts"
+MERGE = GATEKEEPER / "push_merge_guard.py"
+HOLD = GATEKEEPER / "hold_guard.py"
+WRAPPERS = ROOT / "gatekeeper-hooks" / "hooks"
 ZERO = "0" * 40
 FAKE_GH = """#!/usr/bin/env python3
 import json, os, re, sys
@@ -32,10 +35,17 @@ else:
 
 
 @pytest.fixture(autouse=True)
-def isolated_git(monkeypatch):
-    """No global git config (an `init.templateDir` would install hooks into the temp repos)."""
+def isolated_git(monkeypatch, tmp_path):
+    """No global git config (an `init.templateDir` would install hooks into the temp repos), and an offline `gh` first
+    on PATH, so the merge guard's open-PR scope (#4238) never asks the real forge about the fixture's `acme/widgets`;
+    a test that needs answers puts its own fake first."""
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    offline = tmp_path / "offline-bin"
+    offline.mkdir()
+    (offline / "gh").write_text("#!/bin/sh\nexit 1\n")
+    (offline / "gh").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{offline}:{os.environ['PATH']}")
 
 
 def git(repo, *args):
@@ -367,11 +377,11 @@ def pre_commit_env(monkeypatch):
 
 
 def refs(text="", cwd=None):
-    sys.path.insert(0, str(HOOKS))
+    sys.path.insert(0, str(GATEKEEPER))
     try:
-        from push_merge_guard import pushed_refs
+        from _guard_common import pushed_refs
     finally:
-        sys.path.remove(str(HOOKS))
+        sys.path.remove(str(GATEKEEPER))
     return pushed_refs(text, cwd)
 
 

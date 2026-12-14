@@ -88,6 +88,45 @@ Planning > Issue fields > New field, name `Session`, type Text), and exits as it
 - `scripts/approvals.py`: the gatekeeper's former name, kept for one release line. It runs
   `gatekeeper.py` with today's verbs (`approve`, `verdict`, `local-ci`), so a project's
   `approvals.py` command keeps working.
+- `scripts/push_merge_guard.py`, `scripts/hold_guard.py` and the helpers they share, `scripts/_guard_common.py`: the
+  push guards, git's `pre-push` hook for any agent or person and gatekeeper-hooks' Claude Code PreToolUse hooks. Push
+  guards below says what they refuse and how to wire them; read the scripts to change a rule.
+
+## Push guards
+
+Two stdlib-only scripts (Python 3.9+, no `uv`, no PyYAML) guard a push in a gated repo, one with `.gatekeeper.yml` at
+its root; outside one they allow everything, except that legacy `docs/agents/gatekeeper.md` or `docs/agents/loop.md`
+without `.gatekeeper.yml` refuses, naming the migration (#4188).
+
+- `push_merge_guard.py` refuses a push of a branch tip that is a clean merge of the base (origin's default branch)
+  into a PR branch: the merge's second parent is on the base and its first is not, they merge with no conflict, and
+  the tip's tree is that mechanical merge (#2602). `land` merges each head onto the base itself, and a merge of the
+  base changes the head, voiding the verifier's verdict on it. A merge that resolved a conflict, one carrying a
+  semantic-conflict fix, and a push of no merge pass. When `land` would fail on the merged tree, prefix the push with
+  `LOOP_MERGE_MAIN=<why>`. It skips a push when the developer turned the loop off (`Engineering loop: off` in
+  `AGENTS.local.md` or `CLAUDE.local.md` at the repo root, or at a linked worktree's main checkout), or when
+  `gh api` answers that the pushed branch has no open PR into the base (#4238); a branch it can't name, a repo off
+  GitHub and a missing or offline `gh` keep it on, since the merge check needs no network.
+- `hold_guard.py` refuses a push of a branch whose open PR carries `loop:hold`, or closes an issue that does (or,
+  before a PR exists, an issue a commit on the branch names), and a PR created for a held issue (#2998). `hold <n>`
+  sets the label; the guard reads it on every call, so removing it lifts the hold. A missing or offline `gh` allows.
+
+Each runs in two modes. With `--git-pre-push` it is git's `pre-push` hook: it reads git's ref rows on stdin (or, under
+the `pre-commit` framework, `PRE_COMMIT_LOCAL_BRANCH`, `PRE_COMMIT_REMOTE_BRANCH` and `PRE_COMMIT_TO_REF`), skips a
+deletion, clears git's repository-local variables first (so it works in a linked worktree) and exits 1 with the
+refusal on stderr. Without it, it is a Claude Code PreToolUse hook on Bash: the tool call's JSON on stdin, exit 2 to
+refuse, following a merge and a push chained in one command; gatekeeper-hooks' `hooks/` wrappers run it so. Anything
+either can't read exits 0. Wire the pre-push mode with `pre-commit install --hook-type pre-push` and a local hook per
+guard, the path being wherever the project installed this skill:
+
+```yaml
+- id: push_merge_guard
+  entry: bash -c 'unset $(git rev-parse --local-env-vars); exec python3 .agents/skills/gatekeeper/scripts/push_merge_guard.py --git-pre-push'
+  language: system
+  stages: [pre-push]
+  pass_filenames: false
+  always_run: true
+```
 
 ## Host config
 
