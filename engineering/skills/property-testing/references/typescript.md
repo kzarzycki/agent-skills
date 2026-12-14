@@ -2,7 +2,7 @@
 
 ## Profile helper
 
-Centralize `numRuns` and `seed` in one small test helper so PR runs stay deterministic (`pr` default) while `verify` and `nightly` draw fresh logged seeds and support one-command replay via `PBT_PROFILE` / `PBT_SEED`:
+Centralize `numRuns` and `seed` in one small test helper so PR runs stay deterministic (`pr` default), unknown `PBT_PROFILE` values fail closed instead of silently running `pr`, and `verify`/`nightly` draw fresh logged seeds with one-command replay via `PBT_PROFILE` / `PBT_SEED`:
 
 ```ts
 import fc from "fast-check";
@@ -15,20 +15,25 @@ const PROFILES: Record<PbtProfile, { numRuns: number; fixedSeed?: number }> = {
   nightly: { numRuns: 1000 },
 };
 
-export function pbtParams(
-  profile: PbtProfile = (process.env.PBT_PROFILE as PbtProfile) ?? "pr",
-): fc.Parameters<unknown> {
-  const cfg = PROFILES[profile] ?? PROFILES.pr;
+export function pbtParams(profile?: PbtProfile): fc.Parameters<unknown> {
+  const raw = profile ?? process.env.PBT_PROFILE ?? "pr";
+  if (!(raw in PROFILES)) {
+    throw new Error(`Unknown PBT_PROFILE=${JSON.stringify(raw)}; expected one of: ${Object.keys(PROFILES).join(", ")}`);
+  }
+  const cfg = PROFILES[raw as PbtProfile];
   const envSeed = process.env.PBT_SEED ? Number(process.env.PBT_SEED) : undefined;
+  if (envSeed !== undefined && !Number.isInteger(envSeed)) {
+    throw new Error(`Invalid PBT_SEED=${process.env.PBT_SEED}; expected an integer`);
+  }
   const seed = envSeed ?? cfg.fixedSeed ?? Date.now();
   return { numRuns: cfg.numRuns, seed, endOnFailure: false };
 }
 ```
 
 Select profiles via `PBT_PROFILE` (defaulting to `"pr"` when unset):
-- PR / local default: `vitest run` (fixed seed `42`, `numRuns: 75`).
+- PR / local fast run: `vitest run --exclude '**/*.nightly.test.ts'` (fixed seed `42`, `numRuns: 75`, skips heavy stateful files).
 - Verifier probe (PR property files only): `PBT_PROFILE=verify vitest run <pbt_files>` (fresh seed, `numRuns: 250`).
-- Nightly deep run: `PBT_PROFILE=nightly vitest run` (fresh seed, `numRuns: 1000`).
+- Nightly deep run (including heavy stateful tests): `PBT_PROFILE=nightly vitest run` (fresh seed, `numRuns: 1000`).
 
 ## Replay and permanent regressions
 
@@ -37,4 +42,4 @@ Select profiles via `PBT_PROFILE` (defaulting to `"pr"` when unset):
 
 ## Heavy stateful tests
 
-Keep `fc.commands` / model-based properties in `*.nightly.test.ts` (excluded from the default PR test glob and included in the nightly command) so fast PR suites stay within the test budget.
+Keep `fc.commands` / model-based properties in `*.nightly.test.ts`, excluded from PR runs via `--exclude '**/*.nightly.test.ts'` (or `test.exclude` in `vitest.config.ts`) and included in nightly runs so fast PR suites stay within the test budget.

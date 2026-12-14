@@ -2,7 +2,7 @@
 
 ## Profiles and seed logging in `conftest.py`
 
-Register all three profiles once in the repo's `conftest.py` with `pr` as the default when unset (`derandomize=True` keeps PR CI flake-free), and assign + log a fresh replayable seed whenever `verify` or `nightly` runs without an explicit `--hypothesis-seed`:
+Register all three profiles once in the repo's `conftest.py` with `pr` as the default when unset (`derandomize=True` keeps PR CI flake-free). When `verify` or `nightly` runs without an explicit `--hypothesis-seed`, generate one seed on the controller, propagate it to any `pytest-xdist` workers via `pytest_configure_node`, and print the one-command replay in `pytest_terminal_summary` (which `-q` keeps):
 
 ```python
 import secrets
@@ -35,18 +35,31 @@ settings.load_profile("pr")
 
 def pytest_configure(config) -> None:
     profile = getattr(config.option, "hypothesis_profile", None) or "pr"
-    if profile in ("verify", "nightly") and not getattr(config.option, "hypothesis_seed", None):
-        seed = secrets.randbits(64)
+    if profile not in ("verify", "nightly"):
+        return
+    seed = getattr(config.option, "hypothesis_seed", None)
+    if seed is None:
+        workerinput = getattr(config, "workerinput", None)
+        seed = workerinput["pbt_seed"] if workerinput and "pbt_seed" in workerinput else secrets.randbits(64)
         config.option.hypothesis_seed = seed
-        config._pbt_seed_banner = (
+    config._pbt_seed = seed
+    config._pbt_profile = profile
+
+
+def pytest_configure_node(node) -> None:
+    seed = getattr(node.config, "_pbt_seed", None)
+    if seed is not None:
+        node.workerinput["pbt_seed"] = seed
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus, config) -> None:
+    seed = getattr(config, "_pbt_seed", None)
+    if seed is not None:
+        profile = getattr(config, "_pbt_profile", "nightly")
+        terminalreporter.write_line(
             f"PBT profile={profile} seed={seed} — replay: "
             f"pytest --hypothesis-profile={profile} --hypothesis-seed={seed}"
         )
-
-
-def pytest_report_header(config) -> list[str]:
-    banner = getattr(config, "_pbt_seed_banner", None)
-    return [banner] if banner else []
 ```
 
 Select profiles via pytest flags (avoiding ad-hoc environment reads):
@@ -56,7 +69,7 @@ Select profiles via pytest flags (avoiding ad-hoc environment reads):
 
 ## Replay and permanent regressions
 
-- Replay any failing `verify` or `nightly` run with the logged seed banner: `pytest --hypothesis-profile=<profile> --hypothesis-seed=<seed> <test_file>::<test_name>`.
+- Replay any failing `verify` or `nightly` run with the logged seed line: `pytest --hypothesis-profile=<profile> --hypothesis-seed=<seed> <test_file>::<test_name>`.
 - Pin every shrunk counterexample as a permanent `@example(...)` right above `@given(...)` so it executes on every future PR regardless of seed:
 
 ```python

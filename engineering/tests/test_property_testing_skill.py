@@ -29,3 +29,24 @@ def test_property_testing_skill_is_thin_and_routes_three_stacks() -> None:
     assert 25 <= len(lines) <= 55, f"expected ~35-50 lines, got {len(lines)}"
     for ref in ("references/python.md", "references/typescript.md", "references/swift.md"):
         assert re.search(re.escape(ref), text), f"SKILL.md missing link to {ref}"
+
+
+def test_python_reference_snippet_compiles_and_propagates_seed() -> None:
+    """The Python reference conftest snippet is valid Python and propagates seeds to xdist workers."""
+    text = (PBT_SKILL.parent / "references" / "python.md").read_text(encoding="utf-8")
+    blocks = re.findall(r"```python\n(.*?)```", text, re.DOTALL)
+    assert blocks, "python.md has no python code block"
+    compile(blocks[0], "references/python.md", "exec")
+    assert "pytest_configure_node" in blocks[0]
+    assert "pytest_terminal_summary" in blocks[0]
+
+
+def test_typescript_and_swift_references_fail_closed_and_keep_valid_literals() -> None:
+    """TS and Swift references fail closed on unknown PBT_PROFILE and avoid invalid Issue.record concatenation."""
+    ts_text = (PBT_SKILL.parent / "references" / "typescript.md").read_text(encoding="utf-8")
+    assert "Unknown PBT_PROFILE" in ts_text
+    assert "--exclude '**/*.nightly.test.ts'" in ts_text
+    swift_text = (PBT_SKILL.parent / "references" / "swift.md").read_text(encoding="utf-8")
+    assert "preconditionFailure" in swift_text
+    assert 'Issue.record("Property failed' in swift_text
+    assert '+ "Replay:' not in swift_text

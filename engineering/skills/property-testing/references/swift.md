@@ -12,7 +12,13 @@ public enum PbtProfile: String, Sendable {
     case pr, verify, nightly
 
     public static var current: PbtProfile {
-        ProcessInfo.processInfo.environment["PBT_PROFILE"].flatMap(PbtProfile.init(rawValue:)) ?? .pr
+        guard let raw = ProcessInfo.processInfo.environment["PBT_PROFILE"], !raw.isEmpty else {
+            return .pr
+        }
+        guard let parsed = PbtProfile(rawValue: raw) else {
+            preconditionFailure("Unknown PBT_PROFILE=\(raw); expected pr, verify, or nightly")
+        }
+        return parsed
     }
 
     public var iterations: Int {
@@ -47,7 +53,15 @@ public func checkProperty<T: Sendable>(
     shrink: (T) -> [T] = { _ in [] },
     check: (T) throws -> Bool
 ) {
-    let envSeed = ProcessInfo.processInfo.environment["PBT_SEED"].flatMap(UInt64.init)
+    let envSeed: UInt64?
+    if let rawSeed = ProcessInfo.processInfo.environment["PBT_SEED"], !rawSeed.isEmpty {
+        guard let parsed = UInt64(rawSeed) else {
+            preconditionFailure("Invalid PBT_SEED=\(rawSeed); expected UInt64")
+        }
+        envSeed = parsed
+    } else {
+        envSeed = nil
+    }
     let seed = overrideSeed ?? envSeed ?? profile.fixedSeed ?? UInt64.random(in: 1...UInt64.max)
     var rng = SplitMix64(seed: seed)
 
@@ -76,10 +90,7 @@ public func checkProperty<T: Sendable>(
                 break
             }
             let detail = outcome.error.map { " threw \($0)" } ?? ""
-            Issue.record(
-                "Property failed on iteration \(i)\(detail) (seed: \(seed)); shrunk: \(smallest). "
-                + "Replay: PBT_PROFILE=\(profile.rawValue) PBT_SEED=\(seed) swift test"
-            )
+            Issue.record("Property failed on iteration \(i)\(detail) (seed: \(seed)); shrunk: \(smallest). Replay: PBT_PROFILE=\(profile.rawValue) PBT_SEED=\(seed) swift test")
             return
         }
     }
