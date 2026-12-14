@@ -296,7 +296,7 @@ def test_a_wrapper_that_cant_run_leaves_the_slot_to_the_gatekeeper(
     assert err.count("heavy wrapper unavailable:") == 1 and "normal host slot settings" in err
 
 
-@pytest.mark.parametrize("text", [None, "host:\n  max_load: 8\n"])
+@pytest.mark.parametrize("text", [None, "host:\n  name: build-1\n"])
 def test_unset_keeps_the_host_slot_as_before(tmp_path: Path, host: Path, text: str | None) -> None:
     if text is not None:
         (host / ".agents" / "loop.local.yml").write_text(text)
