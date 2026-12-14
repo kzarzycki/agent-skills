@@ -7277,6 +7277,50 @@ def rerun_workflow_gap(
     )
 
 
+def loop_refs_workflow_gap(root: Path, loop: str | None) -> str | None:
+    """A line, or None: the GitHub forge adapter is active, and no workflow under .github/workflows moves cloud
+    `loop-gate/` and `loop-event/` branches to `refs/loop/` (#4152). A warning in `check setup`, not a refusal."""
+    if settings(loop).get("adapters", {}).get("forge", "github") != "github":
+        return None
+    workflows = root / ".github" / "workflows"
+    if workflows.is_dir():
+        for path in sorted(workflows.glob("*.y*ml")):
+            try:
+                doc = yaml.safe_load(path.read_text()) or {}
+            except (OSError, yaml.YAMLError):
+                continue
+            if not isinstance(doc, dict):
+                continue
+            triggers = doc.get(True) if True in doc else doc.get("on")
+            push = triggers.get("push") if isinstance(triggers, dict) else None
+            branches = push.get("branches") if isinstance(push, dict) else None
+            if not isinstance(branches, list):
+                continue
+            names = [str(b) for b in branches]
+            if not (
+                any(b.startswith("loop-gate/") for b in names)
+                and any(b.startswith("loop-event/") for b in names)
+            ):
+                continue
+            jobs = doc.get("jobs") or {}
+            if not isinstance(jobs, dict):
+                continue
+            for body in jobs.values():
+                if not isinstance(body, dict):
+                    continue
+                runs = "\n".join(
+                    str(step.get("run", ""))
+                    for step in (body.get("steps") or [])
+                    if isinstance(step, dict)
+                )
+                if "refs/loop/" in runs:
+                    return None
+    return (
+        "no workflow under .github/workflows moves cloud `loop-gate/` and `loop-event/` branches to `refs/loop/`:"
+        " copy gatekeeper's `loop-refs.yml` to `.github/workflows/loop-refs.yml`"
+    )
+
+
 def setup_problems(root: Path) -> list[str]:
     """Where the repo's own loop steps would exit non-zero for a reason the policy parse can't show: a pack script run
     by a bare python in a mise config or workflow (no PyYAML), and a workflow job that runs one through a mise task
@@ -7444,6 +7488,8 @@ def setup() -> int:
         for level in levels(loop):
             if line := rerun_workflow_gap(root, loop, level):
                 policy_lines.append(line)
+        if line := loop_refs_workflow_gap(root, loop):  # a warning too (#4152)
+            policy_lines.append(line)
         if line := unnarrowed_line():  # a warning too (#4060)
             policy_lines.append(line)
     except (Refused, OSError, subprocess.CalledProcessError):
