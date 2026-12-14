@@ -9,17 +9,30 @@ from typing import Any
 
 import pytest
 from approvals_harness import approvals, approved, held, labelled, note, pull, specced
-from test_approvals import assigned_event, in_project
+from test_approvals import TRACKER, assigned_event, in_project, loop_md
+from test_approvals_tracking_fail_closed import (
+    EVIDENCE,
+    IMPL,
+    OTHER,
+    claimed,
+    tracked,
+)
+from test_approvals_tracking_fail_closed import LEAD as TRACKED_LEAD
+from test_approvals_tracking_fail_closed import (
+    issue as tracked_issue,
+)
 
+TRACKING = (
+    True  # the merge tests below run the real tracking rules (the harness stubs them by default)
+)
 SERVER, LEAD, WORKER = "https://example.test", "lead-session", "worker-session"
 LINK = f"{SERVER}/c/{LEAD}"
 
 
 @pytest.fixture
 def omnigent(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A lead's run under Omnigent: the server's URL and the lead's session id."""
-    monkeypatch.setenv("RUNNER_SERVER_URL", f"{SERVER}/")
-    monkeypatch.setenv("OMNIGENT_RUNNER_PRIMARY_SESSION_ID", LEAD)
+    """A lead's run under Omnigent: the session link it was given (the runner's primary session names no lead, #4287)."""
+    monkeypatch.setenv("OMNIGENT_SESSION_LINK", LINK)
 
 
 def free(number: int) -> dict[str, Any]:
@@ -389,3 +402,208 @@ def test_the_adapter_reads_the_field_s_database_id_over_graphql(
     )
     assert approvals.github.issue_field_database_id("Session") == 50381584
     assert approvals.github.issue_field_database_id("Owner") is None
+
+
+@pytest.mark.usefixtures("omnigent")
+def test_a_claim_on_an_issue_the_viewer_already_holds_records_and_sets_the_field(
+    assigned: list[tuple[Any, ...]], session_fields: list[tuple[Any, ...]]
+) -> None:
+    """The issue is assigned to the account running the loop, but no `Assigned:` record exists yet (#4287)."""
+    mine = held(approved(1), "loop", events=(labelled("ann"),))
+    assert approvals.claim(pull(), [mine]) == []
+    assert assigned[0] == (
+        1,
+        f"Assigned: @ann\nBy: claim\nPreassigned: yes\nPR: #7\nSession: {LINK}\n",
+    )
+    assert ("set", "ISSUE_1", "FIELD", LINK) in session_fields
+
+
+@pytest.mark.usefixtures("omnigent")
+def test_the_claim_verb_sets_the_field_and_fails_where_a_recorded_field_cannot_be_set(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    assigned: list[tuple[Any, ...]],
+    session_fields: list[tuple[Any, ...]],
+) -> None:
+    in_project(monkeypatch)
+    monkeypatch.setattr(approvals, "viewer", lambda: "owner")
+    monkeypatch.setattr(approvals, "issue_node", lambda _n: approved(1, "area:web", "kind:bug"))
+    assert approvals.main(["claim", "1"]) == 0
+    assert ("set", "ISSUE_1", "FIELD", LINK) in session_fields
+    assert "#1: claimed" in capsys.readouterr().out
+
+    def refuse(issue: str, field: str, text: str) -> None:
+        raise subprocess.CalledProcessError(1, "gh", stderr="FORBIDDEN")
+
+    monkeypatch.setattr(approvals, "set_issue_field", refuse)
+    monkeypatch.setattr(approvals, "recorded_session_field", lambda: 42)  # `loop.session_field_id`
+    assert approvals.main(["claim", "1"]) == 1
+    assert "FORBIDDEN" in capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("omnigent")
+def test_planning_verbs_never_write_the_session_field(
+    monkeypatch: pytest.MonkeyPatch,
+    session_fields: list[tuple[Any, ...]],
+    assigned: list[tuple[Any, ...]],
+) -> None:
+    """`approve spec` and `check build --issue` plan; only `claim` and `check build <pr>` set the field (#4287)."""
+    in_project(monkeypatch)
+    monkeypatch.setattr(approvals, "comment", lambda _n, _body: None)
+    monkeypatch.setattr(approvals, "label", lambda _n, _name, add: None)
+    monkeypatch.setattr(approvals, "issue_node", lambda _n: specced(1, "kind:bug", "needs-owner"))
+    assert approvals.main(["approve", "spec", "1"]) == 0
+    monkeypatch.setattr(approvals, "unopened", lambda: pull())
+    approvals.main(["check", "build", "--issue", "1"])
+    assert [call for call in session_fields if call[0] in ("set", "rest set")] == []
+    assert assigned == []
+
+
+POLICIES = {"session_required": "loop:\n  session_required: true\n"}
+FIELD_ONLY = "loop:\n  session_field_id: 42\n"  # names the write target; requires no session URL
+
+
+@pytest.mark.parametrize("policy", POLICIES.values(), ids=POLICIES.keys())
+def test_check_merge_enforces_session_tracking_under_a_real_policy(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], policy: str
+) -> None:
+    """The actual `.gatekeeper.yml` settings, through `check merge`: `Session:` on `Impl:`, the `Owner:` record, the
+    claim and the issue's `Session` field (#4287)."""
+    fields: dict[int, str | None] = {1: TRACKED_LEAD}
+    monkeypatch.setattr(approvals, "rest_issue_field_value", lambda number, name: fields[number])
+    monkeypatch.setattr(approvals, "required_checks", lambda _base: {"check"})
+    in_project(monkeypatch)
+    monkeypatch.setattr(approvals, "project", lambda: (TRACKER, loop_md(policy)))
+
+    def merge(pr: dict[str, Any], closing: dict[str, Any]) -> tuple[int, str]:
+        pr["closingIssuesReferences"]["nodes"] = [closing]
+        monkeypatch.setattr(approvals, "pull_request", lambda _n: pr)
+        code = approvals.main(["check", "merge", "7"])
+        return code, capsys.readouterr().out
+
+    owner = (note(f"Owner: {TRACKED_LEAD}\n"),)
+    assert merge(tracked(comments=owner), tracked_issue())[0] == 0
+    code, out = merge(tracked(f"{EVIDENCE}\nImpl: {IMPL}\n", comments=owner), tracked_issue())
+    assert code == 1 and "no session part" in out
+    code, out = merge(tracked(), tracked_issue())
+    assert code == 1 and "has no `Owner:` record" in out
+    code, out = merge(tracked(comments=(note(f"Owner: {OTHER}\n"),)), tracked_issue())
+    assert code == 1 and "not the active lead" in out
+    code, out = merge(tracked(comments=owner), tracked_issue(comments=()))
+    assert code == 1 and "no active claim" in out
+    code, out = merge(tracked(comments=owner, assignee=False), tracked_issue())
+    assert code == 1 and "PR #7: has no assignee" in out
+    fields[1] = None
+    code, out = merge(tracked(comments=owner), tracked_issue())
+    assert code == 1 and "`Session` field is empty" in out
+    fields[1] = OTHER
+    code, out = merge(tracked(comments=owner), tracked_issue())
+    assert code == 1 and f"holds {OTHER}" in out
+    # a hand-over moves the lead: the new session must be the owner and the field
+    handed = tracked_issue(comments=(claimed(), claimed(OTHER, "Handover")))
+    fields[1] = OTHER
+    assert merge(tracked(comments=(note(f"Owner: {OTHER}\n"),)), handed)[0] == 0
+    code, out = merge(tracked(comments=owner), handed)
+    assert code == 1 and f"not the active lead {OTHER}" in out
+
+
+@pytest.mark.parametrize("policy", POLICIES.values(), ids=POLICIES.keys())
+def test_check_merge_fails_closed_on_an_untracked_closed_issue_of_an_open_pr(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], policy: str
+) -> None:
+    """A second closing reference, closed some other way and never claimed, drops out of no check on an open PR
+    (#4287); an already merged PR's closed issues stay a historical check."""
+    monkeypatch.setattr(approvals, "rest_issue_field_value", lambda number, name: TRACKED_LEAD)
+    monkeypatch.setattr(approvals, "required_checks", lambda _base: {"check"})
+    in_project(monkeypatch)
+    monkeypatch.setattr(approvals, "project", lambda: (TRACKER, loop_md(policy)))
+    second = tracked_issue(comments=(), assignee=False)
+    second["number"], second["state"] = 2, "CLOSED"
+    owner = (note(f"Owner: {TRACKED_LEAD}\n"),)
+    pr = tracked(comments=owner)
+    pr["closingIssuesReferences"]["nodes"] = [tracked_issue(), second]
+    monkeypatch.setattr(approvals, "pull_request", lambda _n: pr)
+    for point in ("session", "merge"):
+        code = approvals.main(["check", point, "7"])
+        out = capsys.readouterr().out
+        assert code == 1 and "#2: has no active claim" in out and "#2: has no assignee" in out, out
+    pr["state"] = "MERGED"
+    gaps = approvals.tracking_gaps(pr, [tracked_issue(), second], "loop")
+    assert all("#2" not in line for line in gaps), gaps
+
+
+# `loop.session_field_id` and `loop.session_required` are two settings: the field id is where a session link is written
+# when a run has one, and only `session_required: true` makes a run without one fail (#4287)
+
+
+def pinned_field(monkeypatch: pytest.MonkeyPatch) -> approvals.Policy:
+    monkeypatch.setattr(approvals, "recorded_session_field", lambda: 42)
+    return approvals.Policy(FIELD_ONLY)
+
+
+def test_a_field_id_without_session_required_lets_a_local_runner_claim_with_no_link(
+    monkeypatch: pytest.MonkeyPatch,
+    assigned: list[tuple[Any, ...]],
+    session_fields: list[tuple[Any, ...]],
+) -> None:
+    loop = pinned_field(monkeypatch)
+    assert approvals.claim(pull(), [free(1)], loop) == []
+    assert assigned == [
+        (1, "Assigned: @ann\nBy: loop\nPR: #7\n"),
+        (1, "ann", True),
+        (7, "ann", True),
+    ]
+    assert [c for c in session_fields if c[0] == "set"] == []
+
+
+@pytest.mark.parametrize("point", ["session", "merge"])
+def test_a_field_id_without_session_required_passes_the_checks_for_a_local_runner(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], point: str
+) -> None:
+    monkeypatch.setattr(approvals, "required_checks", lambda _base: {"check"})
+    in_project(monkeypatch)
+    monkeypatch.setattr(approvals, "project", lambda: (TRACKER, loop_md(FIELD_ONLY)))
+    local = tracked(f"{EVIDENCE}\nImpl: {IMPL}\n")
+    local["closingIssuesReferences"]["nodes"] = [
+        tracked_issue(comments=(approvals.fold("Assigned: @ann", details="By: loop\nPR: #7"),))
+    ]
+    monkeypatch.setattr(approvals, "pull_request", lambda _n: local)
+    assert approvals.main(["check", point, "7"]) == 0, capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("omnigent")
+def test_a_field_id_without_session_required_writes_the_link_where_a_run_has_one(
+    monkeypatch: pytest.MonkeyPatch,
+    assigned: list[tuple[Any, ...]],
+    session_fields: list[tuple[Any, ...]],
+) -> None:
+    loop = pinned_field(monkeypatch)
+    assert approvals.claim(pull(), [free(1)], loop) == []
+    assert assigned[0] == (1, f"Assigned: @ann\nBy: loop\nPR: #7\nSession: {LINK}\n")
+    assert ("set", "ISSUE_1", "FIELD", LINK) in session_fields
+    owners: list[tuple[int, str]] = []
+    monkeypatch.setattr(approvals, "comment", lambda number, body: owners.append((number, body)))
+    assert approvals.owner_record(pull()) == []
+    assert owners == [(7, f"Owner: {LINK}\n")]
+
+    def refuse(issue: str, field: str, text: str) -> None:
+        raise subprocess.CalledProcessError(1, "gh", stderr="FORBIDDEN")
+
+    monkeypatch.setattr(approvals, "set_issue_field", refuse)
+    lines = approvals.claim(pull(), [free(2)], loop)
+    assert lines and all(
+        isinstance(line, approvals.Fatal) for line in lines
+    )  # the named field must be set
+
+
+def test_session_required_refuses_a_claim_with_no_link_before_any_write(
+    monkeypatch: pytest.MonkeyPatch,
+    assigned: list[tuple[Any, ...]],
+    session_fields: list[tuple[Any, ...]],
+) -> None:
+    monkeypatch.setattr(approvals, "recorded_session_field", lambda: None)
+    loop = approvals.Policy(POLICIES["session_required"])
+    lines = approvals.claim(pull(), [free(1)], loop)
+    assert lines and all(isinstance(line, approvals.Fatal) for line in lines)
+    assert "`loop.session_required`" in lines[0]
+    assert assigned == [] and [c for c in session_fields if c[0] == "set"] == []
