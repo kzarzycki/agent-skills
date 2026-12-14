@@ -295,6 +295,14 @@ def lane(
 
 
 def run_command(command: str, slot: str, marker: Path | None = None) -> tuple[int, str]:
+    # check the caller's test command against the host's forbidden-commands policy before prepending any marker
+    # preamble, and separate preamble statements with ` ; ` so run_heavy's own shlex check sees `command` as its own
+    # segment too
+    if rule := approvals().host_forbids(["/bin/sh", "-c", command]):
+        raise Refused(
+            f"no gate record for this tree: `{command}` is on this host's {approvals().HOST_COMMANDS} ({rule!r}): "
+            "gate it on an allowed host or in claude-cloud"
+        )
     # a heavy step (approvals.run_heavy): the shell's argv as shell=True builds it, under the host's heavy wrapper, in a
     # session of its own, so stopping it (Interrupted) reaches every process the shell started; with `marker`, touch the
     # quoted path and export PYTHONDONTWRITEBYTECODE and SLOT_HELD inside the shell too so an `env -i` wrapper cannot
@@ -304,8 +312,8 @@ def run_command(command: str, slot: str, marker: Path | None = None) -> tuple[in
         command
         if marker is None
         else (
-            f": > {shlex.quote(str(marker))}\n"
-            f"export PYTHONDONTWRITEBYTECODE=1 {SLOT_HELD}={shlex.quote(slot)}\n"
+            f": > {shlex.quote(str(marker))} ; "
+            f"export PYTHONDONTWRITEBYTECODE=1 {SLOT_HELD}={shlex.quote(slot)} ;\n"
             f"{command}"
         )
     )

@@ -24,6 +24,9 @@ class Watched:
         self.lock.release()
 
 
+# coordinates two real writer threads with events, a semaphore, and timed joins so the second reaches the lock while
+# the first still holds it
+@pytest.mark.slow
 def test_a_second_gate_event_waits_for_the_first_to_be_written(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -216,3 +216,34 @@ def test_a_clean_env_wrapper_with_a_held_lock_still_refuses_and_restores(
         assert f"{killed}: exit 1 inconclusive: test command did not start" in "\n".join(log(repo))
     assert not admitted.exists()
     assert clean(repo) and (repo / "calc.py").read_text() == MODULE
+
+
+@pytest.mark.parametrize("wrapper_setting", [None, "none", "env --"])
+@pytest.mark.parametrize("short_seconds", [120, 0])
+def test_a_host_forbidden_test_command_is_refused_before_running_and_restores_the_tree(
+    repo: Path,
+    host: Path,
+    tmp_path: Path,
+    wrapper_setting: str | None,
+    short_seconds: int,
+) -> None:
+    if short_seconds == 0:
+        policy(repo, 0)
+    if wrapper_setting is not None:
+        (host / ".agents" / "loop.local.yml").write_text(
+            f"host:\n  heavy_wrapper: {wrapper_setting!r}\n"
+        )
+    forbids = tmp_path / "host-commands"
+    forbids.write_text("echo example\n")
+    ran = repo / "ran"
+    killed = patch(repo, "add.patch", "a + b", "a - b")
+    result = mutate(
+        repo,
+        killed,
+        test="echo example > ran",
+        env={"AGENT_HOST_COMMANDS": str(forbids)},
+    )
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "echo example" in result.stderr
+    assert not ran.exists()
+    assert clean(repo) and (repo / "calc.py").read_text() == MODULE
