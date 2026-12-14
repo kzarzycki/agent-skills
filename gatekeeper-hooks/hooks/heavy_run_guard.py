@@ -40,6 +40,7 @@ from pathlib import Path
 # the gatekeeper skill's scripts folder, which holds _guard_common.py: in this pack's own repo the sibling package, in
 # an install the skill APM deployed beside these hooks (gatekeeper-hooks depends on gatekeeper), first match wins
 GATEKEEPER_SCRIPTS = Path("skills") / "gatekeeper" / "scripts"
+APM_SOURCE = Path("apm_modules") / "kzarzycki" / "agent-skills" / "gatekeeper" / GATEKEEPER_SCRIPTS
 MISSING = (
     "gatekeeper-hooks: found no gatekeeper skill (its scripts/_guard_common.py) beside these hooks, so their guards"
     " are off; install the gatekeeper package (gatekeeper-hooks depends on it)"
@@ -58,12 +59,7 @@ def gatekeeper_scripts(here: Path) -> Path | None:
         candidates += [
             up[2] / GATEKEEPER_SCRIPTS,
             up[3] / ".agents" / GATEKEEPER_SCRIPTS,
-            up[3]
-            / "apm_modules"
-            / "kzarzycki"
-            / "agent-skills"
-            / "gatekeeper"
-            / GATEKEEPER_SCRIPTS,
+            up[3] / APM_SOURCE,
         ]
     if len(up) > 1:
         candidates.append(up[1] / "gatekeeper" / GATEKEEPER_SCRIPTS)
