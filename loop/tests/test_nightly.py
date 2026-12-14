@@ -77,7 +77,14 @@ if method == "POST" and (m := re.fullmatch(r"issues/(\d+)/comments", path)):
     save()
     answer(comment)
 if m := re.fullmatch(r"pulls/(\d+)", path):
-    answer(state["pulls"][m.group(1)])
+    found = state["pulls"].get(m.group(1))
+    if found is None:
+        if m.group(1) in state.get("pull_errors", {}):
+            print(state["pull_errors"][m.group(1)], file=sys.stderr)
+            raise SystemExit(1)
+        print("HTTP 404: Not Found", file=sys.stderr)
+        raise SystemExit(1)
+    answer(found)
 if m := re.fullmatch(r"commits/([0-9a-f]+)/pulls", path):
     answer(
         [
@@ -301,6 +308,45 @@ def test_a_red_night_opens_one_issue_listing_exactly_the_three_merges_with_their
     )
     # each PR came from its commit's subject, with no commit-to-PR lookup
     assert not [call for call in calls(project) if "/commits/" in call[1]]
+
+
+def test_a_commit_subject_ending_in_an_issue_number_falls_back_to_commit_lookup_or_direct_push(
+    project: dict,
+) -> None:
+    """#1527 / #4155: a subject ending in `(#<issue>)` gets 404 on pulls/<n> and falls back to commits/<sha>/pulls or direct push."""
+    direct = change(project["repo"], "direct.txt", "Selector self-check covers base lookups (#486)")
+    via_pr = change(project["repo"], "via.txt", "Follow up on issue (#487)")
+    data = state(project)
+    data["pulls"]["55"] = {
+        "number": 55,
+        "title": "Land follow up",
+        "body": "Closes #23",
+        "merge_commit_sha": via_pr,
+    }
+    project["state"].write_text(json.dumps(data))
+
+    result = nightly(project, "--dry-run", red=via_pr)
+
+    assert result.returncode == 0, result
+    rows = listed(result.stdout)
+    assert (
+        f"- `{direct[:7]}` Selector self-check covers base lookups (#486) (no PR: a direct push)"
+        in rows
+    )
+    assert f"- #55 Land follow up (squash `{via_pr[:7]}`): closes #23" in rows
+
+
+def test_non_404_pull_lookup_error_still_fails_loudly(project: dict) -> None:
+    """Only HTTP 404 on pulls/<n> falls back; a 500 error (even when the PR number contains '404') still fails."""
+    bad = change(project["repo"], "bad.txt", "Some change (#1404)")
+    data = state(project)
+    data["pull_errors"] = {"1404": "HTTP 500: Internal Server Error"}
+    project["state"].write_text(json.dumps(data))
+
+    result = nightly(project, "--dry-run", red=bad)
+
+    assert result.returncode == 1
+    assert "HTTP 500" in result.stderr
 
 
 def test_run_again_after_a_fourth_merge_it_comments_on_that_issue_with_only_the_new_merge(
@@ -527,6 +573,7 @@ def test_a_red_commit_that_is_the_last_green_one_lists_none(project: dict) -> No
 def test_a_failed_gh_call_exits_1_and_posts_nothing(project: dict) -> None:
     current = state(project)
     del current["pulls"]["13"]
+    current["pull_errors"] = {"13": "HTTP 500: Internal Server Error"}
     project["state"].write_text(json.dumps(current))
 
     result = nightly(project)
