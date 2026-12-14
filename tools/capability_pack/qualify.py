@@ -980,16 +980,10 @@ def _timed_out(what: str, timeout: int) -> QualificationTimeoutError:
     )
 
 
-def _mirror_sources(
-    config: dict,
-    root: Path,
-    timeout: int,
-    *,
-    env: Mapping[str, str] | None = None,
-) -> None:
+def _mirror_sources(config: dict, root: Path, timeout: int) -> None:
     """Point every Git source of ``config`` at a local bare clone in ``root``, made once per URL, so
     vendir's clone per directory (one per imported skill) reads the disk, not the network."""
-    clean_env = _clean_git_env() if env is None else env
+    clean_env = _clean_git_env()
     mirrors: dict[str, str] = {}
     for directory in config["directories"]:
         for content in directory["contents"]:
@@ -1027,7 +1021,7 @@ def _sync_manifest(stage: Path, mode: Literal["update", "locked"]) -> None:
         command.append("--locked")
     command.extend(["--chdir", str(stage)])
     try:
-        _mirror_sources(config, mirrors, timeout, env=env)
+        _mirror_sources(config, mirrors, timeout)
         manifest.write_text(yaml.safe_dump(config, sort_keys=False))
         subprocess.run(command, env=env, check=True, timeout=timeout)
     except subprocess.TimeoutExpired as error:
