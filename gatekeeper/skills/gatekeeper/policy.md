@@ -386,3 +386,24 @@ from this route, since a worker's hand-pushed record is then that account's push
 leave such a repo on the verifier's `Rerun:` line. With no CI, a verifier pass is a review by the shared
 account, so the gatekeeper trusts the verifier's `Rerun:` line as it trusts its `SATISFIED:` line. Signed attestations
 are #2143's Not now.
+
+## Migrating from `docs/agents/*.md`
+
+Since `v0.37.44`, the pack reads policy only from `.gatekeeper.yml` and operational settings from `.agents/loop.yml`;
+`docs/agents/gatekeeper.md`, `docs/agents/loop.md` and `docs/agents/issue-tracker.md` are no longer read. When
+`docs/agents/gatekeeper.md` or `docs/agents/loop.md` exists without `.gatekeeper.yml`, `gatekeeper.py` (including
+`check setup`) and the hooks (`hold_guard.py`, `push_merge_guard.py`, `heavy_run_guard.py`) fail closed so a repo
+never silently loses gating on a pack bump (#4188).
+
+To migrate a repository:
+
+1. **Via Copier (recommended):** update from `kzarzycki/project-templates >= v0.21.0-dev.3` (`copier update --trust`),
+   which writes `.gatekeeper.yml` and `.agents/loop.yml` and removes the legacy Markdown config files.
+2. **By hand:**
+   - Move the YAML block from `docs/agents/gatekeeper.md` (`## Policy`) into `.gatekeeper.yml` at the repo root,
+     moving check commands (`gate`, `steps`, `machine_exit`, `required`, `affected`, `report`, `cost`, `acceptance`,
+     `gate_base`) under `checks:` and tracker settings from `docs/agents/issue-tracker.md` under `tracker:`.
+   - Move operational loop settings (`cloud.worker`, `cloud.env`, `cloud.setup_script`, `orchestration`, `autocompact`,
+     etc.) from `docs/agents/loop.md` into `.agents/loop.yml`, and move any remaining agent prose to `.agents/loop.md`.
+   - Remove `docs/agents/gatekeeper.md`, `docs/agents/loop.md` and `docs/agents/issue-tracker.md`.
+3. **Verify:** run `uv run --python '>=3.11' <gatekeeper>/scripts/gatekeeper.py check setup` and confirm it exits `0`.

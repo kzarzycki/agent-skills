@@ -38,6 +38,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from heavy_run_guard import (
     SHELL_DEPTH,
     gated_repo,
+    legacy_gated_files,
+    legacy_layout_refusal,
     repo_root,
     segments,
     shell_string,
@@ -426,7 +428,11 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
                 continue
             if key in st.pending_base_merge:
                 return CHAINED_REFUSAL
-            if gated_repo(run_in) is not None and clean_base_merge(run_in):
+            if gated_repo(run_in) is None:
+                if legacy := legacy_gated_files(run_in):
+                    return legacy_layout_refusal("push_merge_guard", legacy)
+                continue
+            if clean_base_merge(run_in):
                 return REFUSAL
     return None
 
@@ -491,7 +497,11 @@ def clear_git_env() -> None:
 def git_pre_push(text: str, cwd: Path) -> str:
     """Refusal message for git's ``pre-push`` hook (``--git-pre-push``) when a pushed branch tip is a clean merge of
     the base, by the same check as the PreToolUse mode; "" when allowed."""
-    if os.environ.get(BYPASS, "").strip() or gated_repo(cwd) is None:
+    if gated_repo(cwd) is None:
+        if legacy := legacy_gated_files(cwd):
+            return legacy_layout_refusal("push_merge_guard", legacy)
+        return ""
+    if os.environ.get(BYPASS, "").strip():
         return ""
     for _local_ref, oid, remote_ref in pushed_refs(text, cwd):
         if remote_ref.startswith("refs/heads/") and clean_base_merge(cwd, oid):

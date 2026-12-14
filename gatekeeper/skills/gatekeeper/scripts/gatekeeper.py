@@ -87,6 +87,12 @@ SIZES = set(SIZE_ORDER)
 # the repo's gatekeeping policy, pure YAML at the repo root beside .mergify.yml: its `checks:` the gate's commands, its
 # `tracker:` the issue tracker's components and board (policy.md has every key)
 POLICY = Path(".gatekeeper.yml")
+# legacy Markdown policy files no longer read since v0.37.44 (#4039, #4188): their presence without `.gatekeeper.yml`
+# fails closed so a repo bumping its pack pin without migrating never silently runs ungated
+LEGACY_POLICY_FILES = (
+    Path("docs/agents/gatekeeper.md"),
+    Path("docs/agents/loop.md"),
+)
 POINTS = ("spec", "plan")
 # the plain line atop the merge records `approve merge` writes, by the script, so a person reads off the PR whose go it is
 # (`By: owner` is the wire format of an approver's word, whoever the approver is)
@@ -6785,6 +6791,38 @@ def split_policy(text: str | None) -> tuple[str | None, str | None]:
     return (policy if "tracker" in found else None), policy
 
 
+def legacy_policy_files(root: Path, tip: str | None) -> list[Path]:
+    """Legacy Markdown policy files present when `.gatekeeper.yml` is absent (#4188): checked in the working tree
+    when one exists, else in `tip` (the base ref of a clone with no working tree)."""
+    if working_tree(root):
+        return [p for p in LEGACY_POLICY_FILES if (root / p).is_file()]
+    if tip is None:
+        return []
+    found = []
+    for p in LEGACY_POLICY_FILES:
+        if (
+            subprocess.run(
+                ["git", "-C", str(root), "cat-file", "-e", f"{tip}:./{p.as_posix()}"],
+                capture_output=True,
+                check=False,
+            ).returncode
+            == 0
+        ):
+            found.append(p)
+    return found
+
+
+def legacy_layout_refusal(files: list[Path]) -> str:
+    """Fail-closed refusal naming the legacy Markdown policy files and the migration path (#4188)."""
+    found = ", ".join(p.as_posix() for p in files)
+    return (
+        f"found legacy policy file(s) ({found}) without `{POLICY}`: since v0.37.44 the pack reads policy only from"
+        " `.gatekeeper.yml` and `.agents/loop.yml`, so this repo would otherwise run ungated (fail-open)."
+        " Migrate to `.gatekeeper.yml` + `.agents/loop.yml` (update via Copier from project-templates >="
+        " v0.21.0-dev.3, or follow gatekeeper's policy.md migration steps) and remove the legacy Markdown files."
+    )
+
+
 def policy_file(root: Path, path: Path, base: str | None = None) -> str | None:
     """`path` as project() reads it: from `origin/<base>` (policy_base), None where the base lacks it, printing
     `differs` once when the working tree's copy is another; from the working tree, printing `unbased` once, when there
@@ -6801,6 +6839,8 @@ def policy_file(root: Path, path: Path, base: str | None = None) -> str | None:
                 " policy to read: fetch that base, or run where the files are checked out"
             )
         unbased(str(root))
+        if path == POLICY and held is None and (legacy := legacy_policy_files(root, None)):
+            raise Refused(legacy_layout_refusal(legacy))
         return held
     ref, tip = found
     shown = subprocess.run(
@@ -6815,6 +6855,13 @@ def policy_file(root: Path, path: Path, base: str | None = None) -> str | None:
         # affected-tests run the checks the PR brings; every merge-judging command keeps the base's (none)
         bootstrapped(path.as_posix(), ref)
         return held
+    if (
+        path == POLICY
+        and based is None
+        and held is None
+        and (legacy := legacy_policy_files(root, tip))
+    ):
+        raise Refused(legacy_layout_refusal(legacy))
     if held != based and working_tree(root):  # with no working tree there is no copy to differ
         head = subprocess.run(
             ["git", "-C", str(root), "rev-parse", "HEAD"],

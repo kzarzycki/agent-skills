@@ -36,6 +36,12 @@ from pathlib import Path
 
 # a gated repository: the gatekeeper's policy at its root, which the git hooks and these guards activate on
 GATEKEEPER_FILE = Path(".gatekeeper.yml")
+# legacy Markdown policy files that are no longer read since v0.37.44 (#4039, #4188): their presence without
+# `.gatekeeper.yml` fails closed so a consumer bumping its pin without migrating never silently loses gating
+LEGACY_GATEKEEPER_FILES = (
+    Path("docs/agents/gatekeeper.md"),
+    Path("docs/agents/loop.md"),
+)
 # the loop config (omnigent-agents' loop_config.py), whose `cloud.worker` says whether workers run in the cloud
 LOOP_YML = Path(".agents") / "loop.yml"
 LOCAL_YML = Path(".agents") / "loop.local.yml"
@@ -131,6 +137,27 @@ def gated_repo(cwd: Path) -> Path | None:
     """The repository root when it is gated: it has ``.gatekeeper.yml`` at its root; else None."""
     root = repo_root(cwd)
     return root if root is not None and (root / GATEKEEPER_FILE).is_file() else None
+
+
+def legacy_gated_files(cwd: Path) -> list[Path]:
+    """Legacy Markdown policy files present at ``cwd``'s repo root when ``.gatekeeper.yml`` is absent (#4188)."""
+    root = repo_root(cwd)
+    if root is None or (root / GATEKEEPER_FILE).is_file():
+        return []
+    return [p for p in LEGACY_GATEKEEPER_FILES if (root / p).is_file()]
+
+
+def legacy_layout_refusal(guard: str, files: list[Path]) -> str:
+    """Fail-closed refusal naming the legacy Markdown files and the migration path (#4188)."""
+    found = ", ".join(p.as_posix() for p in files)
+    return (
+        f"{guard}: refused, found legacy policy file(s) ({found}) without `{GATEKEEPER_FILE}`: "
+        "since v0.37.44 the pack reads policy only from `.gatekeeper.yml` and `.agents/loop.yml`, "
+        "so this repo would otherwise run ungated (fail-open). "
+        "Migrate to `.gatekeeper.yml` + `.agents/loop.yml` (update via Copier from "
+        "project-templates >= v0.21.0-dev.3, or follow gatekeeper's policy.md migration steps) "
+        "and remove the legacy Markdown files."
+    )
 
 
 def loop_repo(cwd: Path) -> Path | None:
@@ -414,7 +441,7 @@ def find_heavy(command: str, cwd: Path, depth: int = 0) -> Path | None:
             if depth < SHELL_DEPTH and (found := find_heavy(inner, here, depth + 1)):
                 return found
             continue
-        if heavy(rest, here) and loop_repo(here) is not None:
+        if heavy(rest, here) and (loop_repo(here) is not None or legacy_gated_files(here)):
             return here
     return None
 
@@ -571,16 +598,23 @@ def verdict(payload: dict, env: dict[str, str]) -> tuple[int, str]:
     if not isinstance(command, str) or not command.strip():
         return 0, ""
     cwd = Path(payload.get("cwd") or os.getcwd())
-    if loop_repo(cwd) and poll_loop(command):  # a cloud session too: its waits are where this hangs
-        return 2, POLL_REFUSAL
+    if poll_loop(command):  # a cloud session too: its waits are where this hangs
+        if loop_repo(cwd):
+            return 2, POLL_REFUSAL
+        if legacy := legacy_gated_files(cwd):
+            return 2, legacy_layout_refusal("heavy_run_guard", legacy)
     if env.get("CLAUDE_CODE_REMOTE") == "true":
         return 0, ""
     parts = segments(command)
     if parts and parts[0][0].startswith(HOST_RUN + "=") and parts[0][0].partition("=")[2].strip():
         return 0, ""  # the whole command starts with the fallback prefix
     place = find_heavy(command, cwd)
-    root = loop_repo(place) if place else None
+    if place is None:
+        return 0, ""
+    root = loop_repo(place)
     if root is None:
+        if legacy := legacy_gated_files(place):
+            return 2, legacy_layout_refusal("heavy_run_guard", legacy)
         return 0, ""
     if not env.get(RUNNER):
         return 0, NOTICE

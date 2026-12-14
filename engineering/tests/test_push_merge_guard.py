@@ -5,6 +5,7 @@ import ast
 import importlib.util
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -379,3 +380,51 @@ def test_chained_merge_of_non_base_branch_or_different_repo_is_allowed(make_pre_
 
     other = make_pre_merge_repo(False, name="other")
     assert ask(repo, f"git merge origin/main && git -C {other} push origin pr")[0] == 0
+
+
+@pytest.mark.parametrize(
+    "legacy_file",
+    ["docs/agents/gatekeeper.md", "docs/agents/loop.md"],
+)
+def test_legacy_layout_without_gatekeeper_yml_fails_closed(
+    tmp_path: Path, legacy_file: str
+) -> None:
+    """#4188: legacy docs/agents/{gatekeeper,loop}.md without .gatekeeper.yml fails closed."""
+    repo = tmp_path / "legacy"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    target = repo / legacy_file
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("# legacy\n")
+
+    pre_push = subprocess.run(
+        [sys.executable, str(SCRIPT), "--git-pre-push"],
+        input=f"refs/heads/feat {'a' * 40} refs/heads/feat {'0' * 40}\n",
+        capture_output=True,
+        text=True,
+        cwd=repo,
+        check=False,
+    )
+    assert pre_push.returncode == 1, pre_push.stderr
+    assert legacy_file in pre_push.stderr and ".gatekeeper.yml" in pre_push.stderr
+
+    code, stderr = ask(repo, "git push origin feat")
+    assert code == 2, stderr
+    assert legacy_file in stderr and ".gatekeeper.yml" in stderr
+
+
+def test_genuinely_ungated_repo_stays_allowed(tmp_path: Path) -> None:
+    """#4188: a repo with neither .gatekeeper.yml nor legacy docs/agents/{gatekeeper,loop}.md exits 0."""
+    repo = tmp_path / "ungated"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    pre_push = subprocess.run(
+        [sys.executable, str(SCRIPT), "--git-pre-push"],
+        input=f"refs/heads/feat {'a' * 40} refs/heads/feat {'0' * 40}\n",
+        capture_output=True,
+        text=True,
+        cwd=repo,
+        check=False,
+    )
+    assert pre_push.returncode == 0, pre_push.stderr
+    assert ask(repo, "git push origin feat")[0] == 0
