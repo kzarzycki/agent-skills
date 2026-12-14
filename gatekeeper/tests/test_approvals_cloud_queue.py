@@ -223,7 +223,7 @@ def test_a_cloud_land_enqueues_through_auto_merge_with_the_queues_method_and_the
     ]
     assert (cloud_queue["tips"](), cloud_queue["runs"](), cloud_queue["merged"]()) == ([], 0, [])
     # in the queue now, by their timelines: left alone
-    assert cloud_queue["land"]("7") == (
+    assert cloud_queue["land"]("7", "--all") == (
         0,
         [
             f"PR #7 is in the merge queue at {seven}, position None",
