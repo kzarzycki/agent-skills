@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.62 - 2026-12-14
+
+- `.gatekeeper.yml` `practice.test`: accept a swappable testing skill name (or `none`) or a non-empty list of skill names, and add a light `check setup` check verifying PR CI workflows keep the deterministic `pr` PBT profile when a property-based testing skill is configured (#4225).
+
 ## 0.37.61 - 2026-12-14
 
 - No changes in this package; bumped in lockstep.

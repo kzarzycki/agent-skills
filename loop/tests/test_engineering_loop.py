@@ -201,3 +201,24 @@ def test_one_shot_verifier_flags_silent_test_mode_seam_bypasses() -> None:
     assert "`inMemory`" in text
     assert "P1" in text
     assert "shipped signing/entitlement profile" in text
+
+
+def test_practice_test_and_pbt_role_hooks() -> None:
+    """#4227: engineering-loop wires Test stage to practice.test and keeps PBT role hooks skill-agnostic."""
+    skill = " ".join((LOOP / "SKILL.md").read_text().split())
+    lead = " ".join((LOOP / "lead.md").read_text().split())
+    standards = " ".join((LOOP / "coding-standards.md").read_text().split())
+    worker = " ".join((LOOP / "worker.md").read_text().split())
+    verifier = " ".join((LOOP / "verifier.md").read_text().split())
+
+    assert "practice.test" in skill and "| Test," in skill
+    assert "financial/math/aggregation" in lead and "sync/merge/idempotency" in lead
+    assert "priorities-<pr>.md" in lead and "critical spec invariants" in lead
+    assert "checks.affected" in standards and "timeouts.test_budget" in standards
+    assert "shrunk counterexample" in standards
+    assert "practice.test" in worker and "`pr` profile" in worker and "mutate.py" in worker
+    assert "spec-declared invariant" in verifier and "`verify` profile" in verifier
+    for name in ("SKILL.md", "lead.md", "coding-standards.md", "worker.md", "verifier.md"):
+        body = (LOOP / name).read_text().lower()
+        for tool in ("hypothesis", "fast-check", "swiftcheck"):
+            assert tool not in body, f"{name} must stay skill-agnostic (found {tool})"
