@@ -575,14 +575,14 @@ def test_heavy_wrapper_set_twice_is_refused_and_the_step_never_runs(
 
 @CLI
 def test_a_clean_env_wrapper_forwarding_control_vars_keeps_nested_heavy_and_gate_slot_slotless(
-    tmp_path: Path, host: Path
+    tmp_path: Path, host: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Documented clean-environment pattern: `env -i` forwarding LOOP_HEAVY_WRAPPED=1 and GATE_SLOTS=off lets a nested
-    `approvals.py heavy` run without deadlocking on the parent's `flock -n` lock, and lets a nested `scripts/gate-slot`
+    `approvals.py heavy` run without deadlocking on the parent's exclusive lock, and lets a nested `scripts/gate-slot`
     export positive GATE_JOBS without taking a slot or creating a slot folder."""
-    lock = tmp_path / "admit.lock"
+    locker = lock_wrapper(tmp_path, monkeypatch, NONBLOCKING)
     wrapper = (
-        f"flock -n {shlex.quote(str(lock))} env -i PATH={shlex.quote(os.environ['PATH'])} "
+        f"{shlex.quote(str(locker))} env -i PATH={shlex.quote(os.environ['PATH'])} "
         f"HOME={shlex.quote(str(host))} XDG_CACHE_HOME={shlex.quote(str(tmp_path / 'cache'))} "
         "LOOP_HEAVY_WRAPPED=1 GATE_SLOTS=off"
     )
@@ -609,3 +609,5 @@ def test_a_clean_env_wrapper_forwarding_control_vars_keeps_nested_heavy_and_gate
     assert int(parts["jobs"]) >= 1
     assert parts["held"] == "[]" and parts["slots"] == "[off]"
     assert not slot_folder(tmp_path).exists()
+    # Both outer heavy calls entered the wrapper once; neither nested call re-entered it
+    assert len(wrapped(tmp_path)) == 2

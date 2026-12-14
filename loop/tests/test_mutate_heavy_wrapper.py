@@ -137,6 +137,33 @@ def test_a_stop_right_after_git_apply_still_restores_the_tree(
     assert clean(repo) and (repo / "calc.py").read_text() == MODULE
 
 
+# portable non-blocking lock wrapper (fcntl.flock, no flock(1) binary needed on macOS) that logs each admission
+NONBLOCKING_LOCK = """#!{python}
+import fcntl, os, subprocess, sys
+fd = os.open({lock!r}, os.O_WRONLY | os.O_CREAT, 0o644)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(1)
+with open({admitted!r}, "a") as handle:
+    handle.write("admitted\\n")
+sys.exit(subprocess.run(sys.argv[1:]).returncode)
+"""
+
+
+def clean_env_lock_wrapper(host: Path, tmp_path: Path) -> tuple[Path, Path]:
+    lock = tmp_path / "admit.lock"
+    admitted = tmp_path / "admitted.log"
+    locker = tmp_path / "locker"
+    locker.write_text(
+        NONBLOCKING_LOCK.format(python=sys.executable, lock=str(lock), admitted=str(admitted))
+    )
+    locker.chmod(0o755)
+    wrapper = f"{shlex.quote(str(locker))} env -i PATH=/bin:/usr/bin"
+    (host / ".agents" / "loop.local.yml").write_text(f"host:\n  heavy_wrapper: {wrapper!r}\n")
+    return lock, admitted
+
+
 @pytest.mark.parametrize("short_seconds", [120, 0])
 def test_a_wrapper_that_clears_the_environment_still_kills_mutants(
     repo: Path,
@@ -146,9 +173,7 @@ def test_a_wrapper_that_clears_the_environment_still_kills_mutants(
 ) -> None:
     if short_seconds == 0:
         policy(repo, 0)
-    lock = tmp_path / "admit.lock"
-    wrapper = f"flock -n {shlex.quote(str(lock))} env -i PATH=/bin:/usr/bin"
-    (host / ".agents" / "loop.local.yml").write_text(f"host:\n  heavy_wrapper: {wrapper!r}\n")
+    _lock, admitted = clean_env_lock_wrapper(host, tmp_path)
     weird_tmp = tmp_path / "tmp 'with space'"
     weird_tmp.mkdir()
     killed = patch(repo, "add.patch", "a + b", "a - b")
@@ -160,6 +185,9 @@ def test_a_wrapper_that_clears_the_environment_still_kills_mutants(
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"{killed}: exit 1 killed" in log(repo)
+    assert admitted.read_text().splitlines() == (
+        ["admitted"] if short_seconds == 0 else ["admitted", "admitted"]
+    )
     assert clean(repo) and (repo / "calc.py").read_text() == MODULE
 
 
@@ -176,9 +204,7 @@ def test_a_clean_env_wrapper_with_a_held_lock_still_refuses_and_restores(
 ) -> None:
     if short_seconds == 0:
         policy(repo, 0)
-    lock = tmp_path / "admit.lock"
-    wrapper = f"flock -n {shlex.quote(str(lock))} env -i PATH=/bin:/usr/bin"
-    (host / ".agents" / "loop.local.yml").write_text(f"host:\n  heavy_wrapper: {wrapper!r}\n")
+    lock, admitted = clean_env_lock_wrapper(host, tmp_path)
     killed = patch(repo, "add.patch", "a + b", "a - b")
     with lock.open("w") as held:
         fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -188,4 +214,5 @@ def test_a_clean_env_wrapper_with_a_held_lock_still_refuses_and_restores(
         assert "heavy wrapper refused it" in result.stderr
     else:
         assert f"{killed}: exit 1 inconclusive: test command did not start" in "\n".join(log(repo))
+    assert not admitted.exists()
     assert clean(repo) and (repo / "calc.py").read_text() == MODULE
