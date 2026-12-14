@@ -8,6 +8,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -570,3 +571,41 @@ def test_heavy_wrapper_set_twice_is_refused_and_the_step_never_runs(
     said = ran.stdout + ran.stderr
     assert ran.returncode == 1 and "host.heavy_wrapper` is set twice" in said, said
     assert not (tmp_path / "ran").exists()
+
+
+@CLI
+def test_a_clean_env_wrapper_forwarding_control_vars_keeps_nested_heavy_and_gate_slot_slotless(
+    tmp_path: Path, host: Path
+) -> None:
+    """Documented clean-environment pattern: `env -i` forwarding LOOP_HEAVY_WRAPPED=1 and GATE_SLOTS=off lets a nested
+    `approvals.py heavy` run without deadlocking on the parent's `flock -n` lock, and lets a nested `scripts/gate-slot`
+    export positive GATE_JOBS without taking a slot or creating a slot folder."""
+    lock = tmp_path / "admit.lock"
+    wrapper = (
+        f"flock -n {shlex.quote(str(lock))} env -i PATH={shlex.quote(os.environ['PATH'])} "
+        f"HOME={shlex.quote(str(host))} XDG_CACHE_HOME={shlex.quote(str(tmp_path / 'cache'))} "
+        "LOOP_HEAVY_WRAPPED=1 GATE_SLOTS=off"
+    )
+    configure(host, wrapper)
+    nested_heavy = heavy(
+        sys.executable,
+        str(SCRIPTS / "approvals.py"),
+        "heavy",
+        "sh",
+        "-c",
+        'echo "nested-ok [$LOOP_HEAVY_WRAPPED] [$GATE_SLOTS]"',
+    )
+    assert nested_heavy.returncode == 0, nested_heavy.stdout + nested_heavy.stderr
+    assert nested_heavy.stdout == "nested-ok [1] [off]\n"
+
+    nested_slot = heavy(
+        str(GATE_SLOT),
+        "sh",
+        "-c",
+        'echo "jobs=$GATE_JOBS held=[$LOOP_GATE_SLOT_HELD] slots=[$GATE_SLOTS]"',
+    )
+    assert nested_slot.returncode == 0, nested_slot.stdout + nested_slot.stderr
+    parts = dict(token.split("=", 1) for token in nested_slot.stdout.strip().split())
+    assert int(parts["jobs"]) >= 1
+    assert parts["held"] == "[]" and parts["slots"] == "[off]"
+    assert not slot_folder(tmp_path).exists()

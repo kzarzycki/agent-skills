@@ -143,7 +143,9 @@ host:
 its lock files in the gatekeeper folder of `${XDG_CACHE_HOME:-~/.cache}` (`gate-host` reads the same folder; a host
 where an older pack still names the folder after the loop shares no slot with this one until both run one
 release); `none`, every heavy run starts directly, with no slot (a pod or a VM of its own); a command prefix, which
-`check` refuses unless a shell could split it, runs each heavy step as `<prefix> <command>` with no slot.
+`check` refuses unless a shell could split it, runs each heavy step as `<prefix> <command>` with no slot. A custom
+wrapper must forward `LOOP_HEAVY_WRAPPED` and `GATE_SLOTS` to the step (so a wrapper that clears the environment sets
+them explicitly, e.g. `flock -n /tmp/admit.lock env -i PATH=/bin:/usr/bin HOME=/home/me LOOP_HEAVY_WRAPPED=1 GATE_SLOTS=off`).
 
 A `placement: {hosts: [...]}` list is refused, naming what replaced it: each host's capabilities and the repo's
 `land.needs` in `.gatekeeper.yml`, with `placement: auto`. So is `.gatekeeper.yml`'s `loop.gate_exclude_hosts` on a

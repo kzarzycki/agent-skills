@@ -15129,7 +15129,7 @@ def heavy_wrapper() -> list[str] | None:
         host = host_settings()
     if "heavy_wrapper" not in host:
         return None
-    words = shlex.split(host["heavy_wrapper"])
+    words = wrapper_words(host["heavy_wrapper"], f"{machine_file()}'s `host.heavy_wrapper`")
     return [] if words == [WRAPPER_NONE] else words
 
 
