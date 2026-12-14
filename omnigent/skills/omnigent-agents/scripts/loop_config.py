@@ -390,6 +390,7 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
         "stalled_after_hours": _int,
         "rerun_pusher": _text,
         "session_field_id": _int,
+        "session_required": _bool,
     },
     "tracker": dict.fromkeys(("components", "categories", "labels", "renames", "board"), NAMES),
     "mutate": {"inconclusive_exit": _int},
