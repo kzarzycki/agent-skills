@@ -804,7 +804,8 @@ notify session whose runner was reaped is revived first, since a message to it w
 arrive. Lines wait in order until posted, and each poll posts them first, so a failed post
 delays a line but loses none. A terminal event (report written, asked, blocked, failed, gave
 up) drops the session's line once its own line is posted; until then the session is not checked
-again. A line still waiting when the supervisor re-executes itself is kept in `<registry>.state.json` (`outbox`) and posted
+again. A line still waiting when the supervisor re-executes itself is kept in `<registry>.state.json` (`outboxes`, a map from the registry's full path to its lines, so registries
+that share a stem never read or clear each other's) and posted
 by the restarted run, so a stuck post never holds up new code: the restart follows a change of the script's content
 hash as well as its mtime. A restart that is not a re-execution (a crash) finds a terminal event again, since its
 registry line is still there. A restart replays no history: a `dequeued` comment of a PR that is no longer open is

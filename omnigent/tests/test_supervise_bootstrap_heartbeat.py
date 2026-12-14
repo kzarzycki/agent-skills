@@ -441,13 +441,13 @@ def test_reload_outbox_a_line_that_cannot_be_posted_keeps_in_the_state_and_goes_
         og, registry, monkeypatch, 10, bump, notify="cos", script=script, console=True, fyi="post"
     )
     assert execs == [sys.executable]  # the stuck line did not hold it
-    rows = json.loads(registry.with_suffix(".state.json").read_text())["outbox"]
+    rows = queued(registry)
     assert [r[0] for r in rows] == [f"a t-a: report written: {report}"]
     og.refuse = 0
     og.inbox.clear()
     supervised(og, registry, monkeypatch, 2, notify="cos", console=True, fyi="post")  # the restart
     assert f"Supervisor: a t-a: report written: {report}" in [t for s, t in og.inbox if s == "cos"]
-    assert json.loads(registry.with_suffix(".state.json").read_text())["outbox"] == []
+    assert queued(registry) == []
 
 
 def test_reload_outbox_rows_round_trip() -> None:
@@ -481,6 +481,12 @@ def test_reload_outbox_a_delivered_row_is_not_replayed_by_a_second_restart(
     assert not [t for s, t in og.inbox if "Supervisor line" in t]
 
 
+def queued(registry: Path) -> list:
+    """The rows ``registry`` keeps in the state file it shares with registries of its stem."""
+    saved = json.loads(registry.with_suffix(".state.json").read_text())
+    return (saved.get("outboxes") or {}).get(str(registry.absolute()), [])
+
+
 def refused_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry: Path, console: bool
 ) -> tuple[Path, list]:
@@ -505,7 +511,7 @@ def refused_restart(
         console=console,
         fyi="post",
     )
-    return report, json.loads(registry.with_suffix(".state.json").read_text())["outbox"]
+    return report, queued(registry)
 
 
 def test_reload_outbox_a_registry_never_delivers_or_clears_another_with_its_stem(
@@ -520,8 +526,7 @@ def test_reload_outbox_a_registry_never_delivers_or_clears_another_with_its_stem
     supervised(og, prod, monkeypatch, 3, notify="other", console=True, fyi="post")
     line = f"Supervisor: a t-a: report written: {report}"
     assert line not in [t for s, t in og.inbox]  # not delivered by prod
-    after = json.loads(test.with_suffix(".state.json").read_text())
-    assert after["outbox"] == rows  # nor cleared
+    assert queued(test) == rows  # nor cleared
     og2 = Fleet(a=[told("brief", 60)])
     supervised(og2, test, monkeypatch, 2, notify="cos", console=True, fyi="post")
     assert [t for s, t in og2.inbox if t == line]  # its owner still delivers it
@@ -555,3 +560,134 @@ def test_bootstrap_five_dequeues_of_one_pr_make_one_failed_read_per_sweep(
     run(og, registry, monkeypatch, 3, between=between)
     assert sweeps[0] == 1  # five entries, one read in the first sweep
     assert sweeps[1] == 2  # the next sweep reads again
+
+
+def exec_with_refused_post(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry: Path, console: bool, report: str
+) -> None:
+    """``registry``'s supervisor, its one session ``a`` ended with ``report`` and every post refused, re-executes."""
+    script = tmp_path / f"{registry.name}.py"
+    script.write_text("x = 1\n")
+    path = aged(tmp_path / f"{report}.md", 10)
+    registry.write_text(f"a={path}\n")
+    og = Fleet(a=[told("brief", 60)])
+    og.refuse = 100
+    monkeypatch.setattr(omnigent_agent.os, "execv", lambda *a: (_ for _ in ()).throw(Stop()))
+    bump = lambda poll: os.utime(script, ns=(10**18, 10**18)) if poll == 1 else None
+    supervised(
+        og,
+        registry,
+        monkeypatch,
+        10,
+        bump,
+        notify="cos",
+        script=script,
+        console=console,
+        fyi="post",
+    )
+
+
+def posts_of(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry: Path, console: bool
+) -> list[str]:
+    """What ``registry``'s restarted supervisor posts when posting works again."""
+    og = Fleet(a=[told("brief", 60)])
+    supervised(og, registry, monkeypatch, 2, notify="cos", console=console, fyi="post")
+    return [t for s, t in og.inbox if t.startswith("Supervisor: a t-a")]
+
+
+@pytest.mark.parametrize("console", [True, False])
+def test_reload_outbox_two_registries_with_one_stem_keep_both_queues(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, console: bool
+) -> None:
+    """Both ``leads.test`` and ``leads.prod`` re-execute with a refused post, in the one ``leads.state.json``: each
+    keeps its own queue, and a restart delivers its own post alone and clears only its own entry."""
+    test, prod = tmp_path / "leads.test", tmp_path / "leads.prod"
+    exec_with_refused_post(tmp_path, monkeypatch, test, console, "test-report")
+    exec_with_refused_post(tmp_path, monkeypatch, prod, console, "prod-report")
+    boxes = json.loads(test.with_suffix(".state.json").read_text())["outboxes"]
+    assert set(boxes) == {str(test.absolute()), str(prod.absolute())}
+    assert "test-report" in boxes[str(test.absolute())][0][0]
+    assert "prod-report" in boxes[str(prod.absolute())][0][0]
+    got = posts_of(tmp_path, monkeypatch, test, console)
+    assert any("test-report" in t for t in got) and not any("prod-report" in t for t in got)
+    assert queued(test) == [] and queued(prod) != []  # only its own entry cleared
+    assert (
+        str(test.absolute())
+        not in json.loads(test.with_suffix(".state.json").read_text())["outboxes"]
+    )
+    got = posts_of(tmp_path, monkeypatch, prod, console)
+    assert any("prod-report" in t for t in got) and not any("test-report" in t for t in got)
+    assert queued(prod) == []
+
+
+def test_reload_outbox_a_non_console_save_is_not_consumed_by_a_registry_with_an_empty_queue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    test, prod = tmp_path / "leads.test", tmp_path / "leads.prod"
+    exec_with_refused_post(tmp_path, monkeypatch, test, False, "test-report")
+    saved = queued(test)
+    assert saved
+    prod.write_text("")
+    og = Fleet()
+    supervised(og, prod, monkeypatch, 3, notify="other", console=False)
+    assert not og.inbox and queued(test) == saved  # the other registry delivers and clears nothing
+    assert any("test-report" in t for t in posts_of(tmp_path, monkeypatch, test, False))
+
+
+@pytest.mark.parametrize("console", [True, False])
+def test_reload_outbox_a_partly_drained_legacy_queue_moves_to_its_registrys_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, console: bool
+) -> None:
+    """An older file's top-level ``outbox`` (no owner) of two rows: ``leads.test`` restores both, delivers one and
+    keeps retrying the other. The legacy keys are cleared and the kept row is in ``leads.test``'s entry, which
+    ``leads.prod`` never takes and ``leads.test`` delivers later."""
+    test, prod = tmp_path / "leads.test", tmp_path / "leads.prod"
+    test.write_text("")
+    prod.write_text("")
+    rows = [["first line", None, "e1", "a", "news"], ["second line", None, "e2", "a", "news"]]
+    state = test.with_suffix(".state.json")
+    state.write_text(json.dumps({**omnigent_agent.fresh_state(), "outbox": rows}))
+    og = Fleet(a=[told("brief", 60)])
+    posted = [0]
+    real = og.send
+
+    def send(sid: str, text: str) -> None:
+        if text == "Supervisor: second line":
+            raise omnigent_agent.Fail("HTTP 503")  # the second row keeps failing
+        posted[0] += 1
+        real(sid, text)
+
+    og.send = send  # type: ignore[method-assign]
+    supervised(og, test, monkeypatch, 3, notify="cos", console=console, fyi="post")
+    saved = json.loads(state.read_text())
+    assert [t for s, t in og.inbox if t == "Supervisor: first line"] == ["Supervisor: first line"]
+    assert not saved["outbox"] and saved.get("outbox_owner") is None  # the legacy keys are cleared
+    assert [r[0] for r in queued(test)] == ["second line"]
+    other = Fleet(a=[told("brief", 60)])
+    supervised(other, prod, monkeypatch, 3, notify="cos", console=console, fyi="post")
+    assert not [t for s, t in other.inbox if "second line" in t]  # prod never takes it
+    later = Fleet(a=[told("brief", 60)])
+    supervised(later, test, monkeypatch, 2, notify="cos", console=console, fyi="post")
+    assert "Supervisor: second line" in [t for s, t in later.inbox]
+    assert queued(test) == []
+
+
+def test_reload_outbox_another_registrys_legacy_queue_is_left_as_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A top-level ``outbox`` an older file names another registry's is neither restored nor cleared."""
+    test, prod = tmp_path / "leads.test", tmp_path / "leads.prod"
+    test.write_text("")
+    row = ["theirs", None, "e1", "a", "news"]
+    state = test.with_suffix(".state.json")
+    state.write_text(
+        json.dumps(
+            {**omnigent_agent.fresh_state(), "outbox": [row], "outbox_owner": str(prod.absolute())}
+        )
+    )
+    og = Fleet()
+    supervised(og, test, monkeypatch, 3, notify="cos", console=True, fyi="post")
+    assert not [t for s, t in og.inbox if "theirs" in t]
+    saved = json.loads(state.read_text())
+    assert saved["outbox"] == [row] and saved["outbox_owner"] == str(prod.absolute())

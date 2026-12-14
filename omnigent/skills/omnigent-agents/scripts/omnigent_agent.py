@@ -12129,7 +12129,8 @@ def fresh_state() -> dict:
         "cloud_run_reported": {},  # finished claude-cloud-run sid -> whether its report named an exit code (#3944)
         "retry_storms": {},  # group -> last alerted 30m window bucket (#3697)
         "start_failures": {},  # host_id -> newest start failure an alarm already covers (#3805)
-        "outbox": [],  # lines waiting to be posted when the supervisor re-executed itself (#4263)
+        "outbox": [],  # an older file's lines waiting to be posted by a restart; now each registry's are in ``outboxes``
+        "outboxes": {},  # full registry path -> the lines it had waiting to be posted when it re-executed (#4263)
         "verifier_starts": {},  # ``<repo>#<pr>`` -> head -> the verifier the supervisor started for it (#3721)
     }
 
@@ -13322,12 +13323,39 @@ def outbox_restored(rows: object) -> list[tuple]:
     return found
 
 
-def outbox_fields(rows: list[list], owner: str, foreign: dict) -> dict:
-    """The state keys that hold the outbox: ``rows`` owned by the registry at ``owner`` (its full path), or, with none
-    and a queue another registry left in the file, that queue as it was, so a registry never clears another's (#4263)."""
-    if not rows and foreign:
-        return {"outbox": foreign["rows"], "outbox_owner": foreign["owner"]}
-    return {"outbox": rows, "outbox_owner": owner}
+def disk_state(path: Path) -> dict:
+    """What ``path`` holds now, as a dict (empty when it is absent, unreadable or not an object): a reader of the
+    outboxes another registry sharing the file keeps, which this one never reads from its own start-time copy."""
+    try:
+        found = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def outbox_fields(disk: dict, rows: list[list], owner: str) -> dict:
+    """The state keys that hold the outboxes after the registry at ``owner`` (its full path) writes ``rows``: the
+    file's ``outboxes`` (a map from each registry's full path to its rows) as ``disk`` holds it, with only ``owner``'s
+    entry set (or dropped when ``rows`` is empty), so two registries sharing a state file (``leads.test`` and
+    ``leads.prod`` both name ``leads.state.json``) never overwrite each other's queue. The one top-level ``outbox``
+    an older file keeps is this registry's own, and so migrated into its entry, when it names no owner or this one;
+    another registry's stays as it is (#4263)."""
+    boxes = {k: v for k, v in (disk.get("outboxes") or {}).items() if k != owner and v}
+    if rows:
+        boxes[owner] = rows
+    fields: dict = {"outboxes": boxes, "outbox": [], "outbox_owner": None}
+    if disk.get("outbox") and disk.get("outbox_owner") not in (None, owner):
+        fields.update(outbox=disk["outbox"], outbox_owner=disk["outbox_owner"])
+    return fields
+
+
+def outbox_held(held: dict, owner: str) -> list[list]:
+    """The rows ``owner`` left in the state ``held``: its entry in ``outboxes``, then, from an older file, the top-level
+    ``outbox`` when it names no owner or this one."""
+    rows = list((held.get("outboxes") or {}).get(owner) or [])
+    if held.get("outbox") and held.get("outbox_owner") in (None, owner):
+        rows += [r for r in held["outbox"] if r not in rows]
+    return rows
 
 
 def supervise_registry(
@@ -13437,21 +13465,14 @@ def supervise_registry(
     outbox: list[tuple[str | None, tuple[str, Path, float] | None, str, str, str]] = []
     owner = str(registry.absolute())
     held = state if console else load_state(state_path)
-    # a queue written by another registry sharing this state file (``leads.test`` and ``leads.prod`` both name
-    # ``leads.state.json``) is neither delivered nor cleared here; one with no owner (an older file) is ours
-    foreign = (
-        {"rows": held.get("outbox"), "owner": held.get("outbox_owner")}
-        if held.get("outbox") and held.get("outbox_owner") not in (None, owner)
-        else {}
-    )
-    if restored := outbox_restored(None if foreign else held.get("outbox")):
+    # only this registry's own queue is restored: another that shares the state file (``leads.test`` and
+    # ``leads.prod`` both name ``leads.state.json``) keeps its entry, which is neither delivered nor cleared here
+    if restored := outbox_restored(outbox_held(held, owner)):
         outbox.extend(restored)  # what the process before this one had not yet posted (#4263)
         print(
             f"{time.strftime('%Y-%m-%d %H:%M:%S')} restored {len(restored)} line(s) waiting to be posted",
             flush=True,
         )
-    state["outbox"] = []
-    state["outbox_owner"] = owner
     # without --console the state file holds only the outbox: the rows it held at the last write, so a drained queue
     # is written back (an empty one too) and a second restart posts nothing twice (#4263)
     kept_rows: list[list] = [outbox_rows(restored)] if restored and not console else []
@@ -13547,9 +13568,8 @@ def supervise_registry(
         if console or not kept_rows or (rows := outbox_rows(outbox)) == kept_rows[0]:
             return
         try:
-            write_state(
-                state_path, {**load_state(state_path), **outbox_fields(rows, owner, foreign)}
-            )
+            disk = disk_state(state_path)
+            write_state(state_path, {**load_state(state_path), **outbox_fields(disk, rows, owner)})
         except OSError as e:
             log("outbox", f"{state_path}: {reason(e)}")
         else:
@@ -13562,7 +13582,7 @@ def supervise_registry(
         ``strict`` (a side effect waits on it), raised, so the side effect does not happen."""
         state["written_at"] = int(time.time())
         # what a restart posts, if this process ends before it does (#4263)
-        state.update(outbox_fields(outbox_rows(outbox), owner, foreign))
+        state.update(outbox_fields(disk_state(state_path), outbox_rows(outbox), owner))
         try:
             write_state(state_path, state)
         except OSError as e:
@@ -16859,7 +16879,7 @@ def supervise_registry(
                             {
                                 **load_state(state_path),
                                 "written_at": int(time.time()),
-                                **outbox_fields(outbox_rows(outbox), owner, foreign),
+                                **outbox_fields(disk_state(state_path), outbox_rows(outbox), owner),
                             },
                         )
                     except OSError as e:

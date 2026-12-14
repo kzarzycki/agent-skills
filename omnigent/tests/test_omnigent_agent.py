@@ -10985,7 +10985,9 @@ def test_the_supervisor_restarts_with_its_unposted_lines_kept_in_its_state(
     bump = lambda poll: os.utime(script, ns=(10**18, 10**18)) if poll == 1 else None
     supervised(og, registry, monkeypatch, 10, bump, notify="cos", script=script)
     assert execs == [sys.executable]  # a line that cannot be posted never holds up new code
-    saved = json.loads(registry.with_suffix(".state.json").read_text())["outbox"]
+    saved = json.loads(registry.with_suffix(".state.json").read_text())["outboxes"][
+        str(registry.absolute())
+    ]
     assert [row[0] for row in saved] == [
         f"a t-a: report written: {report}"
     ]  # it waits in the state
