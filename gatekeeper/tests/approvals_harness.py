@@ -89,6 +89,7 @@ AUTOUSE = (
     "merging",
     "reran",
     "green_base",
+    "untracked",
 )
 
 
@@ -214,6 +215,14 @@ def reran(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def untracked(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every loop PR holds the tracking rules (`Impl:`, an active claim, assignees, tracking_gaps, #4287), instead of
+    the fixtures carrying them; a module of those rules sets `TRACKING = True` and gets the real check."""
+    if not getattr(request.module, "TRACKING", False):
+        monkeypatch.setattr(approvals, "tracking_gaps", lambda _pull, _issues, _loop: [])
+
+
+@pytest.fixture
 def green_base(monkeypatch: pytest.MonkeyPatch) -> None:
     """The base's latest push run is green, instead of read from the forge (red_base, #2565); test_approvals_red_base.py
     puts the real read back."""
@@ -294,6 +303,8 @@ def session_fields(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
     GitHub."""
     calls: list[tuple[Any, ...]] = []
     for name in (
+        "LOOP_SESSION_URL",
+        "OMNIGENT_SESSION_URL",
         "OMNIGENT_RUNNER_PRIMARY_SESSION_ID",
         "OMNIGENT_SESSION_ID",
         "OMNIGENT_SESSION_LINK",
@@ -403,6 +414,7 @@ __all__ = [
     "session_fields",
     "specced",
     "status",
+    "untracked",
     "verdict_on",
     "writers",
 ]

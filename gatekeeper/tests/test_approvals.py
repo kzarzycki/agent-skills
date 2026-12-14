@@ -3994,7 +3994,7 @@ def refuse_merge_method(lands: dict[str, Any], mp: pytest.MonkeyPatch) -> str:
 
 def refuse_session(lands: dict[str, Any], mp: pytest.MonkeyPatch) -> str:
     said = "PR #7: its `Impl:` line has no session part"
-    mp.setattr(approvals, "session_gap", lambda _pull: [said])
+    mp.setattr(approvals, "tracking_gaps", lambda _pull, _issues, _loop: [said])
     return said
 
 
@@ -8040,19 +8040,30 @@ def test_being_assigned_is_no_go_ahead() -> None:
     ]
 
 
-def test_building_assigns_the_approver_only_when_no_one_is_and_the_pr_follows(
+def test_building_records_the_claim_where_none_is_and_the_pr_follows(
     assigned: list[tuple[Any, ...]],
 ) -> None:
+    """A record on each issue with no active claim, assigned or not (#4287); an assignee only where the issue has none."""
     free = held(approved(1), events=(labelled("ann"),))
     claimed = held(approved(2), "ann", events=(labelled("ann"),))
     assert approvals.claim(pull(), [free, claimed]) == []
     assert assigned == [
         (1, "Assigned: @ann\nBy: loop\nPR: #7\n"),
         (1, "ann", True),
+        (2, "Assigned: @ann\nBy: claim\nPreassigned: yes\nPR: #7\n"),
         (7, "ann", True),
     ]
     assigned.clear()
-    assert approvals.claim(held(pull(), "ann"), [claimed]) == []
+    recorded = {
+        **claimed,
+        "comments": {
+            "nodes": [
+                *claimed["comments"]["nodes"],
+                note(approvals.fold("Assigned: @ann", details="By: loop\nPR: #7")),
+            ]
+        },
+    }
+    assert approvals.claim(held(pull(), "ann"), [recorded]) == []
     assert assigned == []
 
 
@@ -10285,10 +10296,14 @@ def test_in_a_cloud_session_each_command_completes_with_no_graphql_call_past_the
     out = capsys.readouterr().out
     assert "has no `Approved: spec`" not in out and "verifier" not in out.lower(), out
     posted = [path for path, _data in cloud.writes]
-    assert posted == [
-        "repos/{owner}/{repo}/issues/7/comments",  # local-ci's pass
-        "repos/{owner}/{repo}/pulls/7/reviews",  # verdict's review
-    ]
+    assert (
+        posted
+        == [
+            "repos/{owner}/{repo}/issues/1/comments",  # check build's `Assigned:` record, which names the claim (#4287)
+            "repos/{owner}/{repo}/issues/7/comments",  # local-ci's pass
+            "repos/{owner}/{repo}/pulls/7/reviews",  # verdict's review
+        ]
+    )
 
 
 def test_without_graphql_check_merge_still_fails_a_missing_proof(
