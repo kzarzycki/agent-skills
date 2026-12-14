@@ -5,6 +5,9 @@
 spec:
   auto: true
 
+practice:
+  test: property-testing
+
 levels:
   # this repo has rerun.yml, which pushes the rerun record: a high or critical head merges only on it
   high:
