@@ -17,6 +17,9 @@ import pytest
 
 from tools import test_env
 from tools.gh_trap import install_trap, without_trap
+from tools.pbt_plugin import register_profiles
+
+register_profiles()
 
 # the gatekeeper's test harness, whose fixtures every package's tests run under, and the Omnigent driver's tests
 for package in (

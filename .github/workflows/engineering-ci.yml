@@ -195,7 +195,7 @@ jobs:
           GATE_TEST_PARALLEL: "0" # serial: under xdist --cov-context=test records no per-test contexts, so the map would name no test (#1610)
           TEST_SHARDS: "4" # one serial pytest per runner core, each on its share of the test files: the whole suite in a quarter of the time (#2804)
           # --dist no: pyproject's addopts set `--dist loadfile`, which pytest-cov reads as an xdist run even under -n 0 and then records no per-test context (#4083)
-          PYTEST_ADDOPTS: -n 0 --dist no --cov --cov-context=test --cov-append --cov-report= # bare --cov: the packages are pyproject.toml's [tool.coverage.run] source, the one list tests/test_packages.py checks (#1400)
+          PYTEST_ADDOPTS: -n 0 --dist no --cov --cov-context=test --cov-append --cov-report= --hypothesis-profile=nightly # bare --cov: the packages are pyproject.toml's [tool.coverage.run] source, the one list tests/test_packages.py checks (#1400)
         run: mise run check
       # The nightly's per-test durations (#2445): the file `shards --durations` reads, kept beside the test map. Nothing in
       # this repo's CI reads it yet: `affected-tests`' estimate reads it from GATE_DURATIONS where that verb runs, and this
