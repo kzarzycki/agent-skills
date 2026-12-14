@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.51 - 2026-12-14
+
+- engineering-loop: `nightly.py red` falls back to `commits/<sha>/pulls` (or direct push) on HTTP 404 when a commit subject ends in an issue number `(#<n>)` rather than a PR number (#1527, #4155).
+- `engineering-loop`: forbid silent local OS persistence/entitlement bypasses under network-fake flags, require real storage seam + relaunch round-trips and packaged-artifact smoke checks in `worker.md`, and flag production `#if DEBUG` / test-flag / `inMemory` seam bypasses as major/P1 in `verifier.md` and `one-shot-verifier.md` (#4150).
+
 ## 0.37.50 - 2026-12-13
 
 - No changes in this package; bumped in lockstep.
