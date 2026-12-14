@@ -12129,6 +12129,7 @@ def fresh_state() -> dict:
         "cloud_run_reported": {},  # finished claude-cloud-run sid -> whether its report named an exit code (#3944)
         "retry_storms": {},  # group -> last alerted 30m window bucket (#3697)
         "start_failures": {},  # host_id -> newest start failure an alarm already covers (#3805)
+        "outbox": [],  # lines waiting to be posted when the supervisor re-executed itself (#4263)
         "verifier_starts": {},  # ``<repo>#<pr>`` -> head -> the verifier the supervisor started for it (#3721)
     }
 
@@ -13132,6 +13133,77 @@ def supervise_settings(
     return direct_idle, tuple(queue_duty) if queue_duty is not None else queue_duty_setting()
 
 
+def file_sha256(path: Path) -> str | None:
+    """``path``'s content hash, None when it cannot be read (a file an install is replacing)."""
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+BOOT_STALE_SECONDS = (
+    24 * 3600.0
+)  # a worker that ended this long before the run began is history (#4263)
+HEARTBEAT_MIN_SECONDS = 180.0  # a heartbeat older than max(3 polls, this) is stale (#4263)
+
+
+def heartbeat_path(registry: Path) -> Path:
+    """The file the supervisor of ``registry`` rewrites each poll, beside its state file."""
+    return registry.with_suffix(".heartbeat")
+
+
+def write_heartbeat(
+    registry: Path, script_sha: str | None, poll_seconds: float = POLL_SECONDS
+) -> None:
+    """Write ``registry``'s heartbeat atomically (a temp file in the same directory, then ``os.replace``), so a reader
+    sees the old file or the new one, never half of one: this process's pid, the time, the hash of the script it runs
+    and its poll interval."""
+    path = heartbeat_path(registry)
+    tmp = path.with_name(path.name + ".tmp")
+    beat = {
+        "pid": os.getpid(),
+        "written_at": time.time(),
+        "script_sha256": script_sha,
+        "poll_seconds": poll_seconds,
+        "host": socket.gethostname(),
+    }
+    tmp.write_text(json.dumps(beat) + "\n")
+    os.replace(tmp, path)
+
+
+def heartbeat_problem(registry: Path, now: float | None = None) -> str | None:
+    """Why no live supervisor polls ``registry`` (None when one does): the heartbeat file is missing or unreadable, or
+    it is stale: its ``written_at`` is older than
+    ``max(3 * poll_seconds, HEARTBEAT_MIN_SECONDS)`` (a wedged supervisor polls nothing), or, when it was written on
+    this host, its pid is dead."""
+    path = heartbeat_path(registry)
+    fix = (
+        f" start it with `omnigent_agent.py supervise --registry {registry} --console`"
+        " (or restart its service), or pass --no-heartbeat-check to start without one"
+    )
+    try:
+        beat = json.loads(path.read_text())
+        written = float(beat["written_at"])
+        poll = float(beat.get("poll_seconds") or POLL_SECONDS)
+        pid = int(beat["pid"])
+    except FileNotFoundError:
+        return f"{path}: no heartbeat: no supervisor is polling {registry};{fix}"
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return f"{path}: heartbeat unreadable ({reason(e)});{fix}"
+    now = time.time() if now is None else now
+    limit = max(3 * poll, HEARTBEAT_MIN_SECONDS)
+    if now - written > limit:
+        return f"{path}: heartbeat stale ({now - written:.0f}s old, limit {limit:.0f}s): no supervisor is polling {registry};{fix}"
+    if pid != os.getpid() and beat.get("host") == socket.gethostname():
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return f"{path}: heartbeat's supervisor (pid {pid}) is not running;{fix}"
+        except OSError:
+            pass  # another user's, or another host's pid: the fresh time stands
+    return None
+
+
 def reloadable(script: Path, seen: dict[str, int], load: Callable[[Path], None] = compiles) -> bool:
     """Whether ``script`` was replaced on disk and is ready to run: changed since ``seen["ran"]``
     (the version this process runs), unchanged for one look (``seen["last"]``), so a file still
@@ -13143,15 +13215,23 @@ def reloadable(script: Path, seen: dict[str, int], load: Callable[[Path], None] 
         now = script.stat().st_mtime_ns
     except OSError:
         return False
-    if now != seen["last"]:
+    digest = file_sha256(script)
+    if digest is None:
+        return False
+    # the content counts as well as the mtime: an install that keeps the old mtime still replaces the code (#4263).
+    # A ``seen`` with no ``sha`` (a caller that keeps mtimes only) compares mtimes alone.
+    unseen = digest != seen.get("last_sha", digest)
+    seen["last_sha"] = digest
+    if now != seen["last"] or unseen:
         seen["last"] = now
         return False
-    if now == seen["ran"]:
+    if now == seen["ran"] and digest == seen.get("sha", digest):
         return False
     try:
         load(script)
     except (OSError, SyntaxError, ValueError, Fail) as e:
         seen["ran"], seen["refused"] = now, 1
+        seen["sha"] = digest
         print(
             f"{script} changed but does not load ({reason(e)}); keeping the running one",
             file=sys.stderr,
@@ -13208,6 +13288,30 @@ class Sweep:
             os.killpg(self.proc.pid, signal.SIGKILL)
         self.proc.wait()
         self.out.close()
+
+
+def outbox_rows(outbox: list) -> list[list]:
+    """``outbox``'s entries as JSON rows (``[line, [session, report, since] | None, event id, session, kind]``), for
+    the state file a restart reads (#4263)."""
+    return [
+        [line, [e[0], str(e[1]), e[2]] if e else None, eid, sid, kind]
+        for line, e, eid, sid, kind in outbox
+    ]
+
+
+def outbox_restored(rows: object) -> list[tuple]:
+    """The outbox entries ``outbox_rows`` wrote; a malformed row is skipped (its terminal event is found again)."""
+    found = []
+    for row in rows if isinstance(rows, list) else []:
+        try:
+            line, e, eid, sid, kind = row
+            event = (str(e[0]), Path(e[1]), float(e[2])) if e else None
+            found.append(
+                (None if line is None else str(line), event, str(eid), str(sid), str(kind))
+            )
+        except (TypeError, ValueError, IndexError):
+            continue
+    return found
 
 
 def supervise_registry(
@@ -13313,10 +13417,24 @@ def supervise_registry(
     # ponytail: in memory, so a restart loses the revive and resume lines waiting in it; a terminal
     # event keeps its registry line until posted, and the restarted supervisor finds it again.
     outbox: list[tuple[str | None, tuple[str, Path, float] | None, str, str, str]] = []
+    if restored := outbox_restored(
+        state.get("outbox") if console else load_state(state_path).get("outbox")
+    ):
+        outbox.extend(restored)  # what the process before this one had not yet posted (#4263)
+        print(
+            f"{time.strftime('%Y-%m-%d %H:%M:%S')} restored {len(restored)} line(s) waiting to be posted",
+            flush=True,
+        )
+    state["outbox"] = []
     taken: set[str] = set()  # children whose report or failure is relayed: archived once told
     repos: dict[str, str] = {}  # each followed lead's repo, empty for none; read once
     headed: dict[str, float] = {}  # when each repo's default-branch head was last read
     limited = [0.0]  # monotonic time before which GitHub's rate limit refuses us
+    # a candidate dequeue's PR: (open, read at), one ETag-guarded read each (#4263). A closed one stays closed here.
+    pr_open_seen: dict[tuple[str, int], tuple[bool, float]] = {}
+    booted: set[str] = (
+        set()
+    )  # followed sessions whose timestamps this run has re-read from their history (#4263)
     window = time.monotonic()
     started = time.time()  # a lead first seen in this run reports no turn end from before it
     # an end written after the last poll of the run before is news, though it predates this run's start
@@ -13333,7 +13451,10 @@ def supervise_registry(
     # the script, the values file and the loop config's setup files (``loop_config.watched_files``), each with the
     # version this process runs (``reloadable``): an edit that does not validate never restarts it
     watched = {
-        p: (load, {"ran": mtime(p), "last": mtime(p)})
+        p: (
+            load,
+            {"ran": mtime(p), "last": mtime(p), "sha": file_sha256(p), "last_sha": file_sha256(p)},
+        )
         for p, load in (
             (script, compiles),
             (values, lambda _: settings()),
@@ -13393,6 +13514,9 @@ def supervise_registry(
         a post, so a crash after it spends no budget twice. A failed write is logged and, when
         ``strict`` (a side effect waits on it), raised, so the side effect does not happen."""
         state["written_at"] = int(time.time())
+        state["outbox"] = outbox_rows(
+            outbox
+        )  # what a restart posts, if this process ends before it does (#4263)
         try:
             write_state(state_path, state)
         except OSError as e:
@@ -14179,7 +14303,16 @@ def supervise_registry(
             looked[sid] = time.monotonic()  # its children too, one read a minute
             own.append(active(sid))
         # with no activity at all, progress counts from now
-        lead["progress_at"] = max([lead.get("progress_at") or 0.0, *own]) or time.time()
+        if sid not in booted:
+            # the first sight in this run: the timestamps come from the live history, not from the state a stale
+            # run wrote, so a restart never reports days-old quiet for a session that has since worked (#4263)
+            booted.add(sid)
+            dated = [float(i.get("created_at") or 0) for i in items]
+            lead["progress_at"] = max(own, default=0.0) or lead.get("progress_at") or time.time()
+            if (idle := idle_since.get(sid)) is not None and dated and dated[-1] > 0:
+                idle_since[sid] = (idle[0], time.monotonic() - max(0.0, time.time() - dated[-1]))
+        else:
+            lead["progress_at"] = max([lead.get("progress_at") or 0.0, *own]) or time.time()
         return lead
 
     def from_report(sid: str, lead: dict, items: list[dict]) -> None:
@@ -14733,6 +14866,29 @@ def supervise_registry(
                 found |= issue_refs(text, repo, allow_bare=allow_bare)
         return found
 
+    def pr_is_open(repo: str, number: int) -> bool:
+        """Whether PR ``number`` of ``repo`` is open, for a dequeue about to be told (#4263): a merged or closed PR's
+        dequeue, replayed from the comment history of a restart, is no news. Read only for the candidates, once each
+        (an open answer is kept ``PR_POLL_SECONDS``); a read that fails other than by the rate limit says open, as
+        before this check. ``RateLimited`` raises."""
+        key = (repo, number)
+        seen = pr_open_seen.get(key)
+        if seen and (not seen[0] or time.monotonic() - seen[1] < PR_POLL_SECONDS):
+            return seen[0]
+        try:
+            # the issues endpoint, not the pull's: the PR-stall sweep and ``pr_clean`` read that one, and this read
+            # answers open or closed (a merged PR is closed) from the ETag-guarded issue row alone
+            issue = rest_if_changed(f"repos/{repo}/issues/{number}")[1]
+            opened = not isinstance(issue, dict) or issue.get("state", "open") == "open"
+        except RateLimited:
+            raise
+        except Exception as e:  # noqa: BLE001 - unread: told as before
+            log(("queue-open", repo), f"{repo}#{number}: open state not read: {reason(e)}")
+            return True
+        log(("queue-open", repo), None)
+        pr_open_seen[key] = (opened, time.monotonic())
+        return opened
+
     def queue_round(repo: str, sid: str) -> None:
         """At the PR poll: read ``repo``'s new Mergify queue entries (``queue_read``), send each new dequeue to the
         lead that owns its PR (``pr_lead``) as a ``dequeued`` event, else raise it for the manager, and raise the
@@ -14766,6 +14922,21 @@ def supervise_registry(
                 continue
             if entry["pr"] in (state["pr_stalls"].get(repo) or {}).get("held", []):
                 entry["told"] = True  # parked on purpose: its drop is no news (#2316)
+                continue
+            try:
+                still_open = pr_is_open(repo, entry["pr"])
+            except RateLimited as e:
+                limited[0] = time.monotonic() + e.jittered()
+                log(("queue", repo), f"GitHub rate limit: {repo}#{entry['pr']}'s state not read")
+                return
+            if not still_open:
+                entry["told"] = (
+                    True  # merged or closed since: its dequeue is history, not news (#4263)
+                )
+                print(
+                    stamp(f"{repo}#{entry['pr']} left the merge queue and is no longer open"),
+                    flush=True,
+                )
                 continue
             if sessions is None:
                 try:
@@ -15562,6 +15733,12 @@ def supervise_registry(
                     theirs = not mine and owns(other, sid, og.info(sid))
                     who = sid if mine else other if theirs else f"{sid} and {other}"
                     mutual = f"mutual wait: {sid} ↔ {other}; {who} acts"
+            if (
+                over["ending"]
+                and over["state"] == "idle"
+                and 0 < over["turn_at"] < started - BOOT_STALE_SECONDS
+            ):
+                continue  # ended days before this run began: history a restart must not replay (#4263)
             if over["ending"] and over["state"] == "idle":  # news for its waiter, once per turn
                 at = datetime.fromtimestamp(over["turn_at"], timezone.utc).strftime("%H:%MZ")
                 head = f"{sid} {lead['title']}".rstrip()
@@ -15746,6 +15923,12 @@ def supervise_registry(
             else:
                 log(("kin", other), None)
             over = lead_status(info, other_items)
+            if (
+                over["turn_at"] > 0
+                and max(over["turn_at"], float(info.get("updated_at") or 0))
+                < started - BOOT_STALE_SECONDS
+            ):
+                return None  # ended days before this run began: history a restart must not replay (#4263)
             seen[other] = (info, over)
             unread_woke = lead.setdefault("unread_terminal_woke", {})
             stamp_key = [over["state"], status, float(info.get("updated_at") or 0)]
@@ -16587,7 +16770,15 @@ def supervise_registry(
     while True:
         overdue_offline.clear()
         flush()
-        waits = [w for w, n in (("lines to post", outbox), ("events to settle", retry)) if n]
+        # a line still waiting to be posted is written into the state before the restart and restored by it (#4263), so
+        # it never holds up new code; only an event whose settling failed does
+        waits = [w for w, n in (("events to settle", retry),) if n]
+        try:
+            write_heartbeat(registry, watched[script][1].get("sha"), POLL_SECONDS)
+        except OSError as e:
+            log("heartbeat", f"{heartbeat_path(registry)}: {reason(e)}")
+        else:
+            log("heartbeat", None)
         changed = [
             p for p, (_, seen) in watched.items() if waits and mtime(p) not in (0, seen["ran"])
         ]
@@ -16604,6 +16795,18 @@ def supervise_registry(
             try:
                 if console:
                     save()  # an unsaved state would be lost: keep running, try next poll
+                elif outbox:
+                    try:
+                        write_state(
+                            state_path,
+                            {
+                                **fresh_state(),
+                                "written_at": int(time.time()),
+                                "outbox": outbox_rows(outbox),
+                            },
+                        )
+                    except OSError as e:
+                        raise Fail(f"{state_path} not written: {reason(e)}") from e
                 print(stamp(f"restarting: {ready[0]} changed"), flush=True)
                 os.execv(sys.executable, [sys.executable, str(script), *sys.argv[1:]])
             except Fail:
@@ -17310,6 +17513,12 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             " the supervisor --console raises no deadline on its wait on its leads while every lead in it shows life",
         )
         p.add_argument(
+            "--no-heartbeat-check",
+            action="store_true",
+            help="with --top-level --role lead, start although no supervisor's <registry>.heartbeat is fresh"
+            " (tests and debugging only: the lead is then unwatched)",
+        )
+        p.add_argument(
             "--direct",
             action="store_true",
             help="with --top-level and a registry, mark the lead as driven by the owner in its own"
@@ -17926,6 +18135,19 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 "start --top-level of a lead needs --registry or $OMNIGENT_SUPERVISE_REGISTRY:"
                 " without one no supervisor follows it"
             )
+            usage.code = 2
+            raise usage
+        if (
+            args.cmd == "start"
+            and args.top_level
+            and args.role
+            and Path(args.role).stem == "lead"
+            and registry
+            and not getattr(args, "no_heartbeat_check", False)
+            and (problem := heartbeat_problem(Path(registry)))
+        ):
+            # a registry nobody polls leaves the lead unwatched: it stalls unseen, as with none (#4263)
+            usage = Fail(f"start --top-level of a lead: {problem}")
             usage.code = 2
             raise usage
         if args.cmd == "direct":
