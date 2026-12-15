@@ -653,3 +653,51 @@ def test_orchestration_override_carries_into_nested_heavy_under_every_wrapper_mo
     )
     assert nested.returncode == 0, nested.stdout + nested.stderr
     assert nested.stdout == "nested-admitted\n"
+
+
+@CLI
+@pytest.mark.parametrize("gate_slots", ["1", "off"])
+def test_clean_env_forwarding_wrapper_preserves_orchestration_override_and_keeps_direct_refused(
+    tmp_path: Path, host: Path, monkeypatch: pytest.MonkeyPatch, gate_slots: str
+) -> None:
+    """Documented clean-environment forwarding script: strips unrelated env vars via `env -i`, forwards
+    LOOP_HEAVY_WRAPPED, GATE_SLOTS, and inherited LOOP_HEAVY_ADMITTED, keeps direct orchestration calls refused (78),
+    and lets an outer `--override` carry into nested `approvals.py heavy` and `scripts/gate-slot` without re-entering
+    the lock or taking a built-in slot."""
+    monkeypatch.setenv("GATE_SLOTS", gate_slots)
+    locker = lock_wrapper(tmp_path, monkeypatch, NONBLOCKING)
+    clean_forward = tmp_path / "clean-forward.sh"
+    clean_forward.write_text(
+        "#!/bin/sh\n"
+        f"exec env -i PATH={shlex.quote(os.environ['PATH'])} "
+        f"HOME={shlex.quote(str(host))} "
+        f"XDG_CACHE_HOME={shlex.quote(str(tmp_path / 'cache'))} "
+        '${LOOP_HEAVY_WRAPPED:+"LOOP_HEAVY_WRAPPED=$LOOP_HEAVY_WRAPPED"} '
+        '${GATE_SLOTS:+"GATE_SLOTS=$GATE_SLOTS"} '
+        '${LOOP_HEAVY_ADMITTED:+"LOOP_HEAVY_ADMITTED=$LOOP_HEAVY_ADMITTED"} '
+        '"$@"\n'
+    )
+    clean_forward.chmod(0o755)
+    wrapper = f"{shlex.quote(str(locker))} {shlex.quote(str(clean_forward))}"
+    (host / ".agents" / "loop.local.yml").write_text(
+        f"host:\n  capabilities: [orchestration]\n  heavy_wrapper: {json.dumps(wrapper)}\n"
+    )
+    direct = heavy("true")
+    assert direct.returncode == 78, direct.stdout + direct.stderr
+    assert wrapped(tmp_path) == []
+
+    nested = heavy(
+        "--override",
+        "one-off",
+        sys.executable,
+        str(SCRIPTS / "approvals.py"),
+        "heavy",
+        str(GATE_SLOT),
+        "sh",
+        "-c",
+        'echo "RAN [$LOOP_HEAVY_WRAPPED] [$GATE_SLOTS] [$LOOP_GATE_SLOT_HELD]"',
+    )
+    assert nested.returncode == 0, nested.stdout + nested.stderr
+    assert nested.stdout == "RAN [1] [off] []\n"
+    assert len(wrapped(tmp_path)) == 1
+    assert not slot_folder(tmp_path).exists()
