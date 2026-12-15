@@ -291,9 +291,10 @@ head, from the `Timed out in the merge queue` records land comments (#2308). Eit
 head, a ready-again (as its reds' count does) or a changed `timeouts.run`, which the `Timed out twice in the merge
 queue` record each leaves at the head names (`Run:`). Mergify records its first timeout too, so a budget raised between
 the two makes the next a fresh first; the GitHub queue records only its stop, so both timeouts count. The count lives in GitHub's timeline, so any land applies it and `land` keeps no
-state. A PR enqueued or already queued exits 0, naming its queue position and head, and `land` ends: `--wait` on a GitHub-queue base
-is the same as no flag (#1287), so it sleeps and reads nothing after the enqueue, whatever the queue takes (the entry's
-removal is read by the next `land <pr>`, above). Under `land.queue: mergify` `land <pr> --wait` still waits on until
+state. A PR enqueued or already queued exits 0, naming its queue position and head, and `land` ends. With `--wait`, a PR this
+land enqueues is the same (#1287: it sleeps and reads nothing after the enqueue), but a PR already in a GitHub queue when
+the wait began is waited on until it merges (exit 0) or leaves the queue, whose removal that round then reads (#4335),
+polling its state and queue entry each QUEUE_WATCH seconds (60). Under `land.queue: mergify` `land <pr> --wait` waits on until
 Mergify merges it or dequeues it (#2101), reading between rounds, each QUEUE_WATCH seconds (60), only the PR's state and labels. Exit 3 stays for a PR whose conflict GitHub is still
 working out, or a base still running its checks: nothing was enqueued yet. Without `--wait`, who tells the lead of a merge or a removal
 is the project's watcher, not `land`.
