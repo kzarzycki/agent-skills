@@ -422,3 +422,38 @@ def test_the_env_flag_names_the_runs_environment_over_the_loop_configs(
     ]
     assert omnigent_agent.main(argv) == 0
     assert launched[-1][launched[-1].index("--cloud-env") + 1] == "env_flagged"
+
+
+LOG_LINES = 'FAILED tests/test_a.py::test_x - assert 1 == 2\n  | a line with `ticks` and "quotes" {braces}\nE   AssertionError'
+
+
+def test_the_log_tail_in_the_report_comes_back_verbatim_next_to_the_exit_code(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#4337: the failing output reaches the caller as the session copied it, not as a summary of it."""
+    og = cloud(monkeypatch, f"REPORT\nEXIT: 1\nLOG-TAIL-BEGIN\n{LOG_LINES}\nLOG-TAIL-END\nnote")
+    assert cloud_run(checkout, "uv run pytest -q") == 1
+    out = capsys.readouterr().out
+    assert LOG_LINES in out
+    assert out.index(LOG_LINES) < out.index("exited 1 on")  # the exit line follows the log
+    brief = omnigent_agent.text_of(og.sessions["s0"][1])
+    assert "LOG-TAIL-BEGIN" in brief and "LOG-TAIL-END" in brief
+    assert f"last {omnigent_agent.CLOUD_RUN_TAIL} lines" in brief
+
+
+def test_a_report_with_no_log_tail_says_so_and_keeps_the_commands_exit_code(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cloud(monkeypatch, "REPORT\nEXIT: 2\n3 passed, 1 failed")
+    assert cloud_run(checkout, "pytest") == 2
+    captured = capsys.readouterr()
+    assert "carries no LOG-TAIL block" in captured.err and "LOG-TAIL" not in captured.out
+
+
+def test_the_last_log_tail_block_wins_when_a_report_holds_two(tmp_path: Path) -> None:
+    report = tmp_path / "r.md"
+    assert omnigent_agent.cloud_run_log(report) is None
+    report.write_text(
+        "EXIT: 1\nLOG-TAIL-BEGIN\nold\nLOG-TAIL-END\nLOG-TAIL-BEGIN\nnew\nLOG-TAIL-END\n"
+    )
+    assert omnigent_agent.cloud_run_log(report) == "new\n"
