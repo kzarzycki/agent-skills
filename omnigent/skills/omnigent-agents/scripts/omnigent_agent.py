@@ -200,8 +200,7 @@ command or a heavy-slot wait) is stuck: ``status`` and ``watch`` report it once 
 leave its patch applied); a running session with recent activity stays kept.
 
 ``claude-cloud-run`` runs one shell command in a Claude cloud session on the checkout's HEAD and exits with
-its report's ``EXIT:`` code, writing beside the report a proof log stamped with the head (line 1) and the
-command (line 2) for ``loop.py brief --proof`` (#4426); it refuses tracked changes and an unpushed HEAD before any session exists,
+its report's ``EXIT:`` code (its proof log: ``cloud_run_proof``); it refuses tracked changes and an unpushed HEAD before any session exists,
 reuses ``claude-cloud-run-<repo>-<branch>`` (repo-checked, digest on collision) beside its worktree,
 or, on a host with no cloud harness, starts on the host and launch dir of the project's newest cloud
 session elsewhere (``cloud_placement``, read from the server), and exits ``CLOUD_RUN_FAILED`` (125) with the host fallback when the cloud route fails.
