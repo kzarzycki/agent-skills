@@ -1246,14 +1246,16 @@ def test_recovered_rows_belong_to_the_push_pre_commit_exported(merged, monkeypat
     where = Path(merged)
     head = git(where, "rev-parse", "HEAD")
     exported = ("refs/heads/pr", head, "refs/heads/aaa")
-    monkeypatch.setattr(common, "ancestor_push_args", lambda: ["origin", "HEAD:aaa", "HEAD:pr"])
+    monkeypatch.setattr(
+        common, "ancestor_push_call", lambda: ([], ["origin", "HEAD:aaa", "HEAD:pr"])
+    )
     assert common.recovered_rows(where, exported) == [
         ("refs/heads/pr", head, "refs/heads/aaa"),
         ("refs/heads/pr", head, "refs/heads/pr"),
     ]
-    monkeypatch.setattr(common, "ancestor_push_args", lambda: ["origin", "HEAD:zzz"])
+    monkeypatch.setattr(common, "ancestor_push_call", lambda: ([], ["origin", "HEAD:zzz"]))
     assert common.recovered_rows(where, exported) is None
-    monkeypatch.setattr(common, "ancestor_push_args", lambda: None)
+    monkeypatch.setattr(common, "ancestor_push_call", lambda: None)
     assert common.recovered_rows(where, exported) is None
 
 
@@ -2186,3 +2188,107 @@ def test_created_or_reset_branch_pushed_by_name_uses_simulated_tip(
         )
         assert code == 2, (guard, create_cmd, source_ref, err)
         assert guard == "push" or "#7 is held" in err, err
+
+
+@pytest.mark.slow  # pre-commit installs and real pushes
+@pytest.mark.parametrize("guard", ["push_merge_guard", "hold_guard"])
+@pytest.mark.parametrize("via", ["cli_override_stored_simple", "env_git_config_count"])
+def test_pre_commit_command_and_env_push_default_overrides_stored_config(
+    merged, forge, tmp_path, bare_template, guard, via
+):
+    """Pass 8 F3 & F4: ``-c push.default=matching`` overrides a stored ``push.default=simple`` (effective last value
+    wins, not first from ``--get-all``), and inherited ``GIT_CONFIG_COUNT``/``GIT_CONFIG_KEY_0``/``GIT_CONFIG_VALUE_0``
+    survives ``.pre-commit-config.yaml``'s shell wrapper until Python's ``clear_git_env()`` snapshots it."""
+    parent = git(merged, "rev-parse", "pr^")
+    tree = git(merged, "rev-parse", "main^{tree}")
+    aaa_old = git(merged, "commit-tree", "-m", "spike-old", tree, "-p", "main")
+    aaa_new = git(merged, "commit-tree", "-m", "spike-new", tree, "-p", aaa_old)
+    git(merged, "branch", "aaa", aaa_new)
+    if via == "cli_override_stored_simple":
+        git(merged, "config", "push.default", "simple")
+    forge.set(pulls=OPEN_INTO_MAIN, labels={"7": ["loop:hold"]})
+    install_pre_push(merged, tmp_path / guard, forge, [guard], bare_template)
+    pushurl = git(merged, "config", "--get", "remote.origin.pushurl")
+    git(
+        merged,
+        "push",
+        "-q",
+        "--no-verify",
+        "origin",
+        f"{aaa_old}:refs/heads/aaa",
+        f"{parent}:refs/heads/pr",
+    )
+    env = {
+        **os.environ,
+        **forge.env,
+        "PRE_COMMIT_HOME": str(tmp_path / guard / "pc-home"),
+    }
+    if via == "env_git_config_count":
+        env.update(
+            {
+                "GIT_CONFIG_COUNT": "1",
+                "GIT_CONFIG_KEY_0": "push.default",
+                "GIT_CONFIG_VALUE_0": "matching",
+            }
+        )
+        cmd = ["git", "-C", str(merged), "push", "origin"]
+    else:
+        cmd = ["git", "-C", str(merged), "-c", "push.default=matching", "push", "origin"]
+    done = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False)
+    assert done.returncode != 0, (guard, via, done.stdout, done.stderr)
+    assert git(merged, "ls-remote", pushurl, "refs/heads/pr").split()[0] == parent
+
+
+@pytest.mark.slow  # spawns git and the guards
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git -c remote.origin.pushurl=git@github.com:acme/dest.git push origin pr",
+        "git merge origin/main && git -c remote.origin.pushurl=git@github.com:acme/dest.git push origin pr",
+    ],
+)
+def test_claude_command_level_pushurl_queries_destination_repo(merged, forge, command):
+    """Pass 8 F5: ``git -c remote.origin.pushurl=git@github.com:acme/dest.git push origin pr`` (and chained merges)
+    resolves ``acme/dest`` for ``repo_of`` and ``base_ref`` in both ``hold_guard`` and ``push_merge_guard``, refusing
+    when the open/held PR lives only in ``acme/dest`` (not fetch repo ``acme/widgets``)."""
+    # Only acme/dest has the open held PR #7; fetch repo acme/widgets has no PRs.
+    if "merge origin/main" in command:
+        git(merged, "reset", "--hard", "-q", "pr^")
+    for guard, env in _both(forge, []):
+        forge.set(
+            repo="acme/dest",
+            pulls=OPEN_INTO_MAIN,
+            labels={"7": ["loop:hold"]},
+        )
+        code, err = claude(command, merged, dict(env))
+        assert code == 2, (guard, command, err, forge.asked())
+        assert "repos/acme/dest/pulls" in forge.asked(), (guard, forge.asked())
+        assert "repos/acme/widgets/pulls" not in forge.asked(), (guard, forge.asked())
+
+
+@pytest.mark.slow  # spawns python3 -S directly
+def test_pre_push_local_fast_path_uses_pure_stdlib_without_uv(merged, tmp_path):
+    """Pass 8 F2: the local non-network fast path (non-merge push in ``push_merge_guard`` and non-gated checkout in
+    both guards) runs directly under ``python3 -S`` with zero third-party imports, zero ``uv`` overhead, and stays
+    well within the fast-path budget (measuring median startup + local check separately from forge/remote lookups)."""
+    import time
+
+    main_oid = git(merged, "rev-parse", "main")
+    row = f"refs/heads/main {main_oid} refs/heads/main {main_oid}\n"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    times = []
+    for _ in range(3):
+        t0 = time.monotonic()
+        done = subprocess.run(
+            [sys.executable, "-S", str(GATEKEEPER / "push_merge_guard.py"), "--git-pre-push"],
+            cwd=merged,
+            input=row,
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        times.append(time.monotonic() - t0)
+        assert done.returncode == 0, done.stderr
+    # Generous CI ceiling (500 ms) so loaded runners never flake while still proving no uv/network stall
+    assert sorted(times)[1] < 0.5, f"median local fast-path took {sorted(times)[1] * 1000:.1f}ms"

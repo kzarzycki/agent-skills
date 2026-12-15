@@ -282,10 +282,7 @@ PRE_COMMIT = [shutil.which("pre-commit")] if shutil.which("pre-commit") else ["u
 
 
 def hook_entry(script):
-    return (
-        "bash -c 'unset $(git rev-parse --local-env-vars); "
-        f"exec {sys.executable} {script} --git-pre-push'"
-    )
+    return f"{sys.executable} {script} --git-pre-push"
 
 
 @pytest.fixture

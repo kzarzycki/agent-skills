@@ -98,13 +98,17 @@ def _is_ancestor(cwd: Path, ancestor: str, descendant: str) -> bool:
 
 
 def clean_base_merge(
-    cwd: Path, rev: str = "HEAD", remote: str = "origin", url: str | None = None
+    cwd: Path,
+    rev: str = "HEAD",
+    remote: str = "origin",
+    url: str | None = None,
+    cfg_opts: tuple[str, ...] | list[str] = (),
 ) -> bool:
     """Whether ``rev`` (HEAD by default) is a bare clean merge of the base (the default branch of ``remote``, the one
     the push goes to) into the branch (no text conflict and no semantic-conflict edits beyond the mechanical merge
     tree)."""
     parents = git(cwd, "rev-list", "--parents", "-n", "1", rev).stdout.split()[1:]
-    if len(parents) != 2 or (base := base_ref(cwd, remote, url)) is None:
+    if len(parents) != 2 or (base := base_ref(cwd, remote, url, cfg_opts=cfg_opts)) is None:
         return False
     first, second = parents
     if not _is_ancestor(cwd, second, base) or _is_ancestor(cwd, first, base):
@@ -265,7 +269,13 @@ class _State:
         return key, key, "HEAD"
 
 
-def unscoped(cwd: Path, branch: str | None, remote: str = "origin", url: str | None = None) -> bool:
+def unscoped(
+    cwd: Path,
+    branch: str | None,
+    remote: str = "origin",
+    url: str | None = None,
+    cfg_opts: tuple[str, ...] | list[str] = (),
+) -> bool:
     """Whether a push of ``branch`` from ``cwd`` is outside the guard's scope: the developer turned the loop off
     (``Engineering loop: off``, ``loop_off``), or the forge answers that ``branch`` has no open PR into the base, every
     PR it lists having a readable base other than the base. A branch it can't name, a repo off GitHub, a ``gh`` that
@@ -274,8 +284,8 @@ def unscoped(cwd: Path, branch: str | None, remote: str = "origin", url: str | N
     on the forge. The repo and base are those of ``remote``, the one the push goes to (a fork's upstream, say)."""
     if loop_off(cwd):
         return True
-    repo = repo_of(cwd, remote, url) if branch else None
-    base = base_ref(cwd, remote, url) if repo else None
+    repo = repo_of(cwd, remote, url, cfg_opts=cfg_opts) if branch else None
+    base = base_ref(cwd, remote, url, cfg_opts=cfg_opts) if repo else None
     if not repo or not base or not branch:
         return False
     pulls = open_pulls(cwd, repo, branch)
@@ -293,23 +303,35 @@ def _other_base(pull: object, target: str) -> bool:
 
 
 def refused_row(
-    cwd: Path, oid: str, remote_ref: str, remote: str = "origin", url: str | None = None
+    cwd: Path,
+    oid: str,
+    remote_ref: str,
+    remote: str = "origin",
+    url: str | None = None,
+    cfg_opts: tuple[str, ...] | list[str] = (),
 ) -> bool:
     """Whether a push of ``oid`` to ``remote_ref`` on ``remote`` is a clean base merge in scope: a branch's (or an
     unnameable destination's, "") tip that merges the base cleanly, whose branch is not out of scope (``unscoped``)."""
     if remote_ref and not remote_ref.startswith("refs/heads/"):
         return False
-    return clean_base_merge(cwd, oid, remote, url) and not unscoped(
-        cwd, remote_ref.removeprefix("refs/heads/") or None, remote, url
+    return clean_base_merge(cwd, oid, remote, url, cfg_opts=cfg_opts) and not unscoped(
+        cwd, remote_ref.removeprefix("refs/heads/") or None, remote, url, cfg_opts=cfg_opts
     )
 
 
-def merged_row_in_scope(cwd: Path, remote_ref: str, remote: str) -> bool:
+def merged_row_in_scope(
+    cwd: Path,
+    remote_ref: str,
+    remote: str,
+    cfg_opts: tuple[str, ...] | list[str] = (),
+) -> bool:
     """Whether a row that sends a pending clean base merge (a merge earlier in the same command) to ``remote_ref`` on
     ``remote`` is in scope: a branch, or an unnameable destination (""), that ``unscoped`` does not exempt."""
     if remote_ref and not remote_ref.startswith("refs/heads/"):
         return False
-    return not unscoped(cwd, remote_ref.removeprefix("refs/heads/") or None, remote)
+    return not unscoped(
+        cwd, remote_ref.removeprefix("refs/heads/") or None, remote, cfg_opts=cfg_opts
+    )
 
 
 def _checkout(st: _State, key: Path, repo_dir: Path) -> tuple[str | None, str] | None:
@@ -376,7 +398,7 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
             if (
                 not loop_off(repo_dir)
                 and gated_repo(repo_dir) is not None
-                and (base := base_ref(repo_dir)) is not None
+                and (base := base_ref(repo_dir, cfg_opts=git_config_opts(rest))) is not None
             ):
                 st.fetched[key] = _fetch_kind(repo_dir, args, base, branch_head)
         elif subcmd == "merge":
@@ -387,7 +409,7 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
                 continue
             if (
                 gated_repo(repo_dir) is not None
-                and (base := base_ref(repo_dir)) is not None
+                and (base := base_ref(repo_dir, cfg_opts=git_config_opts(rest))) is not None
                 and any(
                     _would_cleanly_merge_base(
                         repo_dir,
@@ -405,7 +427,7 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
                 continue
             if (
                 gated_repo(repo_dir) is not None
-                and (base := base_ref(repo_dir)) is not None
+                and (base := base_ref(repo_dir, cfg_opts=git_config_opts(rest))) is not None
                 and (target := _pull_base_target(args, base))
                 and _would_cleanly_merge_base(
                     repo_dir,
@@ -444,15 +466,22 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
                     cfg_opts=cfg_opts,
                 )
                 for local, oid, ref in rows:
-                    if local in merged and merged_row_in_scope(repo_dir, ref, remote):
+                    if local in merged and merged_row_in_scope(
+                        repo_dir, ref, remote, cfg_opts=cfg_opts
+                    ):
                         return CHAINED_REFUSAL
-                    if local not in merged and refused_row(repo_dir, oid, ref, remote):
+                    if local not in merged and refused_row(
+                        repo_dir, oid, ref, remote, cfg_opts=cfg_opts
+                    ):
                         return REFUSAL
                 continue
             if gated_repo(run_in) is None:
                 continue
             rows = push_rows(args, repo_dir, checkout, fresh=not st.tip_changed, cfg_opts=cfg_opts)
-            if any(refused_row(run_in, oid, ref, remote) for _local, oid, ref in rows):
+            if any(
+                refused_row(run_in, oid, ref, remote, cfg_opts=cfg_opts)
+                for _local, oid, ref in rows
+            ):
                 return REFUSAL
     return None
 

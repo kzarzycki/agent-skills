@@ -251,34 +251,48 @@ def run(cwd: Path, *argv: str) -> subprocess.CompletedProcess:
     return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=8, check=False)
 
 
-# the bases one guard run has read, by (checkout, remote); a guard's main() turns it on (``{}``), so a run asks a
-# remote for its default branch once however many refs it judges, and a library caller reads afresh each time
-BASES: dict[tuple[str, str], str | None] | None = None
+# the bases one guard run has read, by (checkout, remote, cfg_opts); a guard's main() turns it on (``{}``), so a run
+# asks a remote for its default branch once however many refs it judges, and a library caller reads afresh each time
+BASES: dict[tuple[str, str, tuple[str, ...]], str | None] | None = None
 
 
-def base_ref(cwd: Path, remote: str = "origin", url: str | None = None) -> str | None:
+def base_ref(
+    cwd: Path,
+    remote: str = "origin",
+    url: str | None = None,
+    cfg_opts: tuple[str, ...] | list[str] = (),
+) -> str | None:
     """``<remote>/<default branch>`` of the remote a push goes to (``origin`` unless named): the branch the remote
     says its HEAD is now (``git ls-remote --symref``), else, when it can't be reached or names none, its ``HEAD`` as
     the clone recorded it, else its ``main``; the remote-tracking branch of that name, or ``origin``'s where the
     remote has none (a URL, or a remote never fetched). None when no such ref answers. The remote is asked first,
     since ``git fetch`` never moves the recorded one, so a clone made while the default was another branch would judge
     against that branch (#3197). The remote is asked where pushes go: ``url`` (the one git hands a hook), else its
-    ``pushurl``, else the remote itself. Read once per guard run (``BASES``)."""
-    key = (str(cwd), f"{remote} {url or ''}")
+    ``pushurl`` (honouring safe ``-c`` ``cfg_opts``), else the remote itself. Read once per guard run (``BASES``)."""
+    opts = tuple(cfg_opts)
+    key = (str(cwd), f"{remote} {url or ''}", opts)
     if BASES is not None and key in BASES:
         return BASES[key]
     found = _base_ref(
-        cwd, remote, url or next(iter(_config(cwd, f"remote.{remote}.pushurl")), None)
+        cwd,
+        remote,
+        url or _config_get(cwd, f"remote.{remote}.pushurl", cfg_opts=opts),
+        cfg_opts=opts,
     )
     if BASES is not None:
         BASES[key] = found
     return found
 
 
-def _base_ref(cwd: Path, remote: str, target: str | None = None) -> str | None:
+def _base_ref(
+    cwd: Path,
+    remote: str,
+    target: str | None = None,
+    cfg_opts: tuple[str, ...] | list[str] = (),
+) -> str | None:
     try:
         said = subprocess.run(
-            ["git", "-C", str(cwd), "ls-remote", "--symref", target or remote, "HEAD"],
+            ["git", "-C", str(cwd), *cfg_opts, "ls-remote", "--symref", target or remote, "HEAD"],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -308,10 +322,16 @@ def _base_ref(cwd: Path, remote: str, target: str | None = None) -> str | None:
     return None
 
 
-def repo_of(cwd: Path, remote: str = "origin", url: str | None = None) -> str | None:
+def repo_of(
+    cwd: Path,
+    remote: str = "origin",
+    url: str | None = None,
+    cfg_opts: tuple[str, ...] | list[str] = (),
+) -> str | None:
     """``owner/name`` on GitHub of the remote a push goes to (``origin`` unless named), where its pushes land: ``url``
     (the one git hands a hook), else its configured ``pushurl``, the push URL git uses (``insteadOf`` expanded), its
-    configured URL, the URL git uses; else the remote itself when the push names a URL; else None."""
+    configured URL, the URL git uses (all honouring safe ``-c`` ``cfg_opts``); else the remote itself when the push
+    names a URL; else None."""
     if url and (match := REMOTE.search(url.strip())):
         return match[1]
     for argv in (
@@ -320,7 +340,7 @@ def repo_of(cwd: Path, remote: str = "origin", url: str | None = None) -> str | 
         ("config", "--get", f"remote.{remote}.url"),
         ("remote", "get-url", remote),
     ):
-        out = run(cwd, "git", *argv)
+        out = run(cwd, "git", *cfg_opts, *argv)
         if out.returncode == 0 and (match := REMOTE.search(out.stdout.strip())):
             return match[1]
     match = REMOTE.search(remote)
@@ -443,22 +463,19 @@ def ancestor_push_call() -> tuple[list[str], list[str]] | None:
     return None
 
 
-def ancestor_push_config() -> list[str]:
-    """Safe push-selection ``-c`` options of the ancestor ``git push`` (``ancestor_push_call``), else []."""
-    call = ancestor_push_call()
-    return call[0] if call is not None else []
-
-
-def ancestor_push_args() -> list[str] | None:
-    """The arguments of the ``git push`` this process runs under, found up its parent processes (pre-commit, the hook's
-    shell): the push a ``pre-push`` hook under pre-commit judges, whose ref rows pre-commit read and kept. None
-    when no ancestor within ``PARENT_HOPS`` is a ``git push``."""
-    call = ancestor_push_call()
-    return call[1] if call is not None else None
+def _config_get(cwd: Path, *keys: str, cfg_opts: tuple[str, ...] | list[str] = ()) -> str | None:
+    """Git's effective (last-wins) value of the first set scalar config key in ``keys``, honouring safe ``-c``
+    ``cfg_opts`` so command-line overrides win over stored repository config."""
+    for key in keys:
+        out = git(cwd, *cfg_opts, "config", "--get", key)
+        if out.returncode == 0 and out.stdout.strip():
+            return out.stdout.strip()
+    return None
 
 
 def _config(cwd: Path, *keys: str, cfg_opts: tuple[str, ...] | list[str] = ()) -> list[str]:
-    """Every value of the first of git config ``keys`` that is set here (honouring safe ``-c`` ``cfg_opts``)."""
+    """Every value of the first multi-valued git config key in ``keys`` that is set here (honouring safe ``-c``
+    ``cfg_opts``)."""
     for key in keys:
         out = git(cwd, *cfg_opts, "config", "--get-all", key)
         if out.returncode == 0 and out.stdout.strip():
@@ -559,7 +576,7 @@ def push_remote(
         return named
     head = head if head is not None else current_branch(cwd)
     keys = (f"branch.{head}.pushRemote", "remote.pushDefault", f"branch.{head}.remote")
-    return next(iter(_config(cwd, *keys, cfg_opts=cfg_opts)), "origin")
+    return _config_get(cwd, *keys, cfg_opts=cfg_opts) or "origin"
 
 
 # the update flags of `git push --porcelain` whose refs a push sends: a fast-forward, a forced update, a new ref
@@ -653,7 +670,7 @@ def needs_remote(args: list[str], cwd: Path, cfg_opts: tuple[str, ...] | list[st
         remote = push_remote(args, cwd, cfg_opts=cfg_opts)
         specs = _config(cwd, f"remote.{remote}.push", cfg_opts=cfg_opts)
         if not specs:
-            return (_config(cwd, "push.default", cfg_opts=cfg_opts) or ["simple"])[0] == "matching"
+            return (_config_get(cwd, "push.default", cfg_opts=cfg_opts) or "simple") == "matching"
     if len(specs) > 1:
         return True
     return any(spec.lstrip("+") == ":" or "*" in spec for spec in specs)
@@ -736,14 +753,14 @@ def resolve_push_targets(
     if not refspecs and not every:
         refspecs = _config(cwd, f"remote.{remote}.push", cfg_opts=cfg_opts)
         if not refspecs:
-            mode = (_config(cwd, "push.default", cfg_opts=cfg_opts) or ["simple"])[0]
+            mode = _config_get(cwd, "push.default", cfg_opts=cfg_opts) or "simple"
             if mode == "nothing":
                 return []
             if mode == "matching":
                 refspecs = [":"]
             elif mode in ("upstream", "tracking"):
                 merge = (
-                    next(iter(_config(cwd, f"branch.{head}.merge", cfg_opts=cfg_opts)), "")
+                    _config_get(cwd, f"branch.{head}.merge", cfg_opts=cfg_opts) or ""
                     if head
                     else ""
                 )
@@ -893,7 +910,7 @@ def _dwim_remote_ref(cwd: Path, target: str) -> str | None:
     if len(matches) == 1:
         return matches[0][1]
     if len(matches) > 1:
-        default = next(iter(_config(cwd, "checkout.defaultRemote")), "")
+        default = _config_get(cwd, "checkout.defaultRemote") or ""
         return next((ref for r, ref in matches if r == default), None)
     return None
 
@@ -947,10 +964,10 @@ def recovered_rows(cwd: Path, exported: tuple[str, str, str]) -> list[tuple[str,
     caller keeps ``exported`` alone, when no ancestor is a ``git push``, its targets depend on ``push.default`` (one
     ref, the one pre-commit exported), or they don't include ``exported``'s destination (that push is not the one this
     hook runs for)."""
-    args = ancestor_push_args()
-    if args is None:
+    call = ancestor_push_call()
+    if call is None:
         return None
-    argv_cfg = ancestor_push_config()
+    argv_cfg, args = call
     cfg_opts = [*INHERITED_COUNT_CONFIG, *(argv_cfg or INHERITED_PARAM_CONFIG)]
     rows = (
         dry_run_rows(args, cwd, cfg_opts=cfg_opts)
@@ -1022,6 +1039,8 @@ def clear_git_env() -> None:
     a linked worktree's hook run neither corrupts nor misreads the main checkout; snapshots safe push-selection
     config first so pre-commit row recovery honours command-level ``-c`` push settings."""
     _capture_inherited_push_config()
+    if not any(k.startswith("GIT_") for k in os.environ):
+        return
     try:
         out = subprocess.run(
             ["git", "rev-parse", "--local-env-vars"],

@@ -147,14 +147,14 @@ repos:
     hooks:
       - id: push_merge_guard
         name: push_merge_guard
-        entry: bash -c 'unset $(git rev-parse --local-env-vars); exec python3 .agents/skills/gatekeeper/scripts/push_merge_guard.py --git-pre-push'
+        entry: python3 .agents/skills/gatekeeper/scripts/push_merge_guard.py --git-pre-push
         language: system
         stages: [pre-push]
         pass_filenames: false
         always_run: true
       - id: hold_guard
         name: hold_guard
-        entry: bash -c 'unset $(git rev-parse --local-env-vars); exec python3 .agents/skills/gatekeeper/scripts/hold_guard.py --git-pre-push'
+        entry: python3 .agents/skills/gatekeeper/scripts/hold_guard.py --git-pre-push
         language: system
         stages: [pre-push]
         pass_filenames: false

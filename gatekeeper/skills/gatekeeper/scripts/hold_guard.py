@@ -86,6 +86,7 @@ def branch_held(
     oid: str | None = None,
     remote: str = "origin",
     url: str | None = None,
+    cfg_opts: tuple[str, ...] | list[str] = (),
 ) -> str:
     """The refusal line when ``branch`` of ``repo`` is held: its open PR, an issue that PR's body names, or, before
     any PR exists (the first push of a branch opens it, #2998), an issue a commit the push adds names: the commits
@@ -96,7 +97,7 @@ def branch_held(
         numbers += [int(n) for n in [pull.get("number")] if n] + closed_issues(
             pull.get("body") or ""
         )
-    if base := base_ref(cwd, remote, url):
+    if base := base_ref(cwd, remote, url, cfg_opts=cfg_opts):
         log = run(cwd, "git", "log", "--format=%B", f"{base}..{oid or 'HEAD'}")
         numbers += closed_issues(log.stdout) if log.returncode == 0 else []
     for number in dict.fromkeys(numbers):
@@ -243,7 +244,7 @@ def judge(
                 (checkout or simulated_checkout(run_in, None))[0],
                 cfg_opts=cfg_opts,
             )
-            repo = repo_of(run_in, remote)
+            repo = repo_of(run_in, remote, cfg_opts=cfg_opts)
             rows = (
                 push_rows(args, run_in, checkout, fresh=not ran & TIP_CHANGERS, cfg_opts=cfg_opts)
                 if repo
@@ -251,7 +252,9 @@ def judge(
             )
             for _local, oid, ref in rows:
                 branch = ref.removeprefix("refs/heads/") if ref.startswith("refs/heads/") else ""
-                if branch and (line := branch_held(run_in, repo, branch, oid, remote)):
+                if branch and (
+                    line := branch_held(run_in, repo, branch, oid, remote, cfg_opts=cfg_opts)
+                ):
                     return line
             continue
         if creates and (repo := named or repo_of(run_in)):
