@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.71 - 2026-12-15
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.70 - 2026-12-15
 
 - The `pr` skill's template carries a plain `Spec deviations: none` line, kept on a rewrite, so a body written from it has one (#3967).

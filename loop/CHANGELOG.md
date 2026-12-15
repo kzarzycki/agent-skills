@@ -5,6 +5,12 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.71 - 2026-12-15
+
+- `loop.py brief` takes `--pass <n>`, which writes that pass and points `Previous report:` at pass n-1's report where the PR's reviews can't count it, and `--same-family`, which adds the `verifier: same family` line, so a lead running a later pass edits no brief by hand (#2407).
+- The lead records a go for a level asking `approval` from its own question card, with `approve merge --question-id <id>` once `sys_read_answer` reads it `answered`, since that level takes only a card-verified go (#4454).
+- `nightly.py red` still reports a red night when the last green commit is no longer an ancestor of the red one (main's history rewritten under it): it lists the merges since the newer of the two commits' merge base and the newest commit of the red's history dated on or before the last green, else the red's whole history, and names that fallback in the issue or comment, instead of exiting 2 and posting nothing (#4472).
+
 ## 0.37.70 - 2026-12-15
 
 - `loop.py brief` reads the PR body's `Spec deviations:` line in bold or as a bullet, stops at an inline `none` (a list after it is the body's, never a deviation), and each refusal says the line belongs in the PR body and that an amendment the owner re-approved is `none`; `loop.py deviations <pr>` checks the live body as `brief` will. worker.md and lead.md say the line lives in the PR body, kept on a rewrite, measured against the spec as last approved (#3967).
