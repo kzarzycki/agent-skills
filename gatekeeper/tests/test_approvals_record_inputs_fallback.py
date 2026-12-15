@@ -3,6 +3,8 @@ on one tree with other inputs push side by side, and record_ref reads either (#4
 
 from __future__ import annotations
 
+import importlib.util
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -17,11 +19,13 @@ INPUTS_A = "a" * 64
 INPUTS_B = "b" * 64
 
 
-@pytest.fixture
-def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    origin, clone = tmp_path / "origin.git", tmp_path / "repo"
-    git_in(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
-    git_in(tmp_path, "clone", "-q", str(origin), str(clone))
+@pytest.fixture(scope="session")
+def template(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """An origin and its clone with one commit on main, built once and copied into each test."""
+    root = tmp_path_factory.mktemp("record-inputs")
+    origin, clone = root / "origin.git", root / "repo"
+    git_in(root, "init", "-q", "--bare", "-b", "main", str(origin))
+    git_in(root, "clone", "-q", str(origin), str(clone))
     git_in(clone, "config", "user.email", "loop@example.com")
     git_in(clone, "config", "user.name", "loop")
     git_in(clone, "checkout", "-q", "-b", "main")
@@ -29,6 +33,14 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     git_in(clone, "add", "-A")
     git_in(clone, "commit", "-qm", "base")
     git_in(clone, "push", "-q", "-u", "origin", "main")
+    return root
+
+
+@pytest.fixture
+def repo(template: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    shutil.copytree(template, tmp_path, dirs_exist_ok=True, symlinks=True)
+    clone = tmp_path / "repo"
+    git_in(clone, "remote", "set-url", "origin", str(tmp_path / "origin.git"))
     monkeypatch.chdir(clone)
     monkeypatch.setattr(approvals, "push_record", REAL_PUSH)
     monkeypatch.setattr(approvals, "record_ref", REAL_READ)
@@ -130,3 +142,62 @@ def test_an_inputs_tail_is_no_rerun_to_drop_records(repo: Path) -> None:
         True,
     )
     assert approvals._record_meta("refs/loop/records/x", f"{key}-12345678")[0] is True
+
+
+def host_push(repo: Path, rec: dict[str, Any]) -> str:
+    """A host's push of `rec` to its refs/loop/gate/ name, which a cloud session's proxy refuses."""
+    ref = approvals.RECORD_REF.format(approvals.record_name(rec["tree"], rec["command"]))
+    git_in(repo, "push", "-q", "origin", f"{approvals.record_commit(rec)}:{ref}")
+    return ref
+
+
+@pytest.mark.usefixtures("proxy")
+def test_a_host_record_with_other_inputs_on_another_head_does_not_stop_the_fallback(
+    repo: Path,
+) -> None:
+    host_push(repo, record(repo, inputs=INPUTS_A))
+    git_in(repo, "commit", "-q", "--allow-empty", "-m", "same tree, other head")
+    ref = approvals.push_record(record(repo, inputs=INPUTS_B, time="2026-01-01T00:00:09Z"))
+    assert ref.startswith("refs/heads/loop-gate/") and ref.endswith(f"-{INPUTS_B[:12]}")
+
+
+@pytest.mark.usefixtures("proxy")
+def test_a_host_record_with_other_inputs_on_the_same_head_is_not_this_pass(repo: Path) -> None:
+    primary = host_push(repo, record(repo, inputs=INPUTS_A))
+    ref = approvals.push_record(record(repo, inputs=INPUTS_B, time="2026-01-01T00:00:09Z"))
+    assert ref != primary and ref.endswith(f"-{INPUTS_B[:12]}")
+    assert ref in origin_refs(repo)
+
+
+def test_input_candidates_finds_an_inputs_tailed_fallback_branch(repo: Path) -> None:
+    rec = record(repo, inputs=INPUTS_A)
+    name = approvals.record_name(rec["tree"], rec["command"])
+    git_in(
+        repo,
+        "push",
+        "-q",
+        "origin",
+        f"{approvals.record_commit(rec)}:refs/heads/loop-gate/{name}-{INPUTS_A[:12]}",
+    )
+    assert approvals.input_candidates(rec["command"], INPUTS_A) == [rec["tree"]]
+
+
+@pytest.mark.usefixtures("proxy")
+def test_record_ref_with_inputs_skips_a_newer_pass_with_other_inputs(repo: Path) -> None:
+    approvals.push_record(record(repo, inputs=INPUTS_A))
+    git_in(repo, "commit", "-q", "--allow-empty", "-m", "same tree, other head")
+    approvals.push_record(record(repo, inputs=INPUTS_B, time="2026-01-01T00:00:09Z"))
+    rec = record(repo)
+    found = approvals.record_ref(rec["tree"], rec["command"], {}, inputs=INPUTS_A)
+    assert found is not None and found["inputs"] == INPUTS_A
+
+
+def test_events_reads_an_inputs_tailed_record_as_no_event() -> None:
+    path = Path(approvals.__file__).with_name("events.py")
+    spec = importlib.util.spec_from_file_location("loop_events_4373", path)
+    assert spec is not None and spec.loader is not None
+    events = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(events)
+    name = "f" * 40 + "-" + "0" * 12 + "-" + INPUTS_A[:12]
+    assert events.RECORD_NAME.pattern == approvals.RECORD_NAME.pattern
+    assert events.RECORD_NAME.fullmatch(name)
