@@ -228,6 +228,10 @@ def _format_registry_line(session_id: str, report: str, brief: str) -> str:
     return "\t".join(fields)
 
 
+# what cos_registry_list returns of the supervisor's state file unless asked for its history
+_REGISTRY_STATE_LIVE = ("cards", "attention")
+
+
 def _omnigent_auth_tokens_path() -> Path:
     data_dir = os.environ.get("OMNIGENT_DATA_DIR")
     base = Path(data_dir).expanduser() if data_dir else Path.home() / ".omnigent"
@@ -432,12 +436,15 @@ class CosOpsContext:
             return None
         url = f"{str(server).rstrip('/')}/v1/hosts"
         headers = {"Accept": "application/json"}
+        # OMNIGENT_RUNNER_TOKEN is the token the runner gives a session, the only one a
+        # restricted session holds: it has no login of its own in auth_tokens.json (#4400)
         token = (
             os.environ.get("OMNIGENT_TOKEN")
             or os.environ.get("OMNIGENT_API_TOKEN")
+            or os.environ.get("OMNIGENT_RUNNER_TOKEN")
             or _load_omnigent_stored_token(str(server), self.auth_tokens_path)
             or ""
-        )
+        ).strip()
         if token:
             headers["Authorization"] = f"Bearer {token}"
         raw = self.http_json("GET", url, headers=headers)
@@ -597,7 +604,13 @@ class CosOpsContext:
 
     # ── 7. cos_registry_list ───────────────────────────────────────────────
 
-    def cos_registry_list(self, *, registry: str | None = None) -> dict[str, Any]:
+    def cos_registry_list(
+        self, *, registry: str | None = None, include_history: bool = False
+    ) -> dict[str, Any]:
+        """The registry's entries and its live state. By default the state is only its open
+        ``cards`` and its ``attention`` queue: the full file, with its ``events`` history, can
+        run to about 1 MB, past what an MCP tool result carries (#4400). ``include_history``
+        returns the whole state file."""
         values = self.load_values()
         reg_path = self._registry_path(values, registry=registry)
         entries: list[dict[str, Any]] = []
@@ -609,6 +622,8 @@ class CosOpsContext:
                 entries.append(_parse_registry_line(line))
         state_path = _jail_path(reg_path.with_suffix(".state.json"), self.home)
         state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else None
+        if isinstance(state, dict) and not include_history:
+            state = {key: state[key] for key in _REGISTRY_STATE_LIVE if key in state}
         return {"entries": entries, "state": state}
 
     # ── 8. cos_registry_update ─────────────────────────────────────────────
