@@ -217,6 +217,7 @@ def test_bot_lane_waive_preserves_guardrails_and_risk(monkeypatch: pytest.Monkey
         "number": 99,
         "body": "spec body",
         "state": "OPEN",
+        "repository": {"nameWithOwner": "owner/repo"},
         "labels": {"nodes": [{"name": approvals.NEEDS_OWNER}]},
         "comments": {"nodes": []},
         "timelineItems": {"nodes": []},
@@ -228,9 +229,6 @@ def test_bot_lane_waive_preserves_guardrails_and_risk(monkeypatch: pytest.Monkey
         assert f"#99 waits for the owner ({approvals.NEEDS_OWNER})" in found
 
     # 9. Required CI checks still hold the merge in waits()
-    monkeypatch.setattr(
-        approvals, "unmerged", lambda _pull, _loop: ["required check `ci-gate` is pending"]
-    )
     waiting = approvals.waits(
         _bot_pr("uv.lock"), [], loop, checks=["required check `ci-gate` is pending"]
     )
