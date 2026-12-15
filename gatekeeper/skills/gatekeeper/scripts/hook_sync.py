@@ -163,19 +163,27 @@ class Sync:
         before = len(self.changes)
         index = 0
         while index < len(lines):
-            gone = missing(self.root, lines[index])
+            # a comment is no hook: a path it names is neither rewritten nor a reason to remove anything
+            code, comment = split_comment(lines[index])
+            gone = missing(self.root, code)
             dropped = False
             for stale in gone:
                 found = candidates(self.root, stale)
                 if len(found) == 1:
-                    lines[index] = lines[index].replace(stale, found[0])
+                    code = code.replace(stale, found[0])
+                    lines[index] = code + comment
                     self.changes.append(f"{PRE_COMMIT}:{index + 1}: rewrote {stale} -> {found[0]}")
                 elif found:
                     self.unresolved.append(
                         f"{PRE_COMMIT}:{index + 1}: {stale} is missing and {', '.join(found)} all ship it: edit the hook"
                     )
+                elif (span := item(lines, index)) is None:
+                    self.unresolved.append(
+                        f"{PRE_COMMIT}:{index + 1}: {stale} is missing and no package ships it, outside a hook item"
+                        " under `hooks:`: edit the file"
+                    )
                 else:
-                    start, end = item(lines, index)
+                    start, end = span
                     self.changes.append(
                         f"{PRE_COMMIT}:{start + 1}: removed the hook naming {stale} (no package ships it)"
                     )
@@ -192,21 +200,56 @@ def indent(line: str) -> int:
     return len(line) - len(line.lstrip(" "))
 
 
-def item(lines: list[str], at: int) -> tuple[int, int]:
-    """The `[start, end)` lines of the YAML list item holding line `at`: from the nearest `- ` line above it, indented
-    no deeper, to the next line as shallow as that dash."""
+def split_comment(line: str) -> tuple[str, str]:
+    """A YAML line as its code and its comment: a `#` at the line's start or after a space, outside quotes."""
+    quote = ""
+    for n, char in enumerate(line):
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in "\"'":
+            quote = char
+        elif char == "#" and (n == 0 or line[n - 1] in " \t"):
+            return line[:n], line[n:]
+    return line, ""
+
+
+def blank(line: str) -> bool:
+    return not split_comment(line)[0].strip()
+
+
+def item(lines: list[str], at: int) -> tuple[int, int] | None:
+    """The `[start, end)` lines of the hook item holding line `at`: from the nearest `- ` line above it, indented no
+    deeper, to the next code line as shallow as that dash. None unless that item sits in a `hooks:` list, so nothing
+    but a hook, never a `- repo:` block, is removed. Comment-only and blank lines never start or end an item."""
     start = at
     while start >= 0 and not (
-        lines[start].lstrip(" ").startswith("- ") and indent(lines[start]) <= indent(lines[at])
+        not blank(lines[start])
+        and lines[start].lstrip(" ").startswith("- ")
+        and indent(lines[start]) <= indent(lines[at])
     ):
         start -= 1
     if start < 0:
-        return at, at + 1
+        return None
+    parent = next(
+        (
+            lines[n]
+            for n in range(start - 1, -1, -1)
+            if not blank(lines[n])
+            and indent(lines[n]) < indent(lines[start])
+            or not blank(lines[n])
+            and indent(lines[n]) == indent(lines[start])
+            and not lines[n].lstrip(" ").startswith("- ")
+        ),
+        "",
+    )
+    if not re.fullmatch(r"\s*(?:- )?hooks:\s*", split_comment(parent)[0].rstrip("\n")):
+        return None
     end = start + 1
-    while end < len(lines) and (
-        not lines[end].strip() or indent(lines[end]) > indent(lines[start])
-    ):
+    while end < len(lines) and (blank(lines[end]) or indent(lines[end]) > indent(lines[start])):
         end += 1
+    # trailing comment and blank lines belong to what follows, not to the removed hook
+    while end > start + 1 and blank(lines[end - 1]):
+        end -= 1
     return start, end
 
 
@@ -216,7 +259,7 @@ def emptied(lines: list[str]) -> list[str]:
     for n, line in enumerate(lines):
         if re.fullmatch(r"\s*(?:- )?hooks:\s*", line.rstrip("\n")):
             key = indent(line) + (2 if line.lstrip(" ").startswith("- ") else 0)
-            following = next((x for x in lines[n + 1 :] if x.strip()), "")
+            following = next((x for x in lines[n + 1 :] if not blank(x)), "")
             listed = bool(following) and (
                 indent(following) > key
                 or (indent(following) == key and following.lstrip(" ").startswith("- "))

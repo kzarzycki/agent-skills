@@ -214,3 +214,55 @@ def test_a_script_two_packages_ship_is_named_and_left(tmp_path: Path) -> None:
     assert done.returncode == 1
     assert f"{OLD}/hold_guard.py is missing" in done.stderr and "other-hooks" in done.stderr
     assert any(f"{OLD}/hold_guard.py" in c for c in pack_commands(root))
+
+
+OWN_ONLY = """\
+repos:
+  - repo: local
+    hooks:
+      - id: own
+        name: own
+        # replaced .claude/hooks/engineering/hooks/heavy_run_guard.py
+        entry: python3 tools/own_hook.py  # was .claude/hooks/engineering/hooks/heavy_run_guard.py
+        language: system
+      # - id: old_guard
+      #   entry: python3 .claude/hooks/engineering/hooks/heavy_run_guard.py
+      # - id: renamed_guard
+      #   entry: python3 .claude/hooks/engineering-hooks/hooks/hold_guard.py
+"""
+
+
+def test_pre_commit_comments_naming_a_missing_path_change_nothing(tmp_path: Path) -> None:
+    """A comment is no hook: one naming a pruned or renamed path leaves the file as it is (verifier F1, pass 1)."""
+    root = consumer(tmp_path)
+    (root / ".pre-commit-config.yaml").write_text(OWN_ONLY)
+    done = sync(root)
+    assert done.returncode == 0, done.stderr
+    assert (root / ".pre-commit-config.yaml").read_text() == OWN_ONLY
+    assert ".pre-commit-config.yaml" not in done.stdout
+
+
+def test_a_pruned_path_outside_a_hook_item_is_named_and_nothing_is_removed(tmp_path: Path) -> None:
+    root = consumer(tmp_path)
+    text = "repos:\n  - repo: .claude/hooks/engineering/hooks/gone\n    rev: v1\n    hooks:\n      - id: x\n"
+    (root / ".pre-commit-config.yaml").write_text(text)
+    done = sync(root)
+    assert done.returncode == 1 and "outside a hook item" in done.stderr
+    assert (root / ".pre-commit-config.yaml").read_text() == text
+
+
+def test_removing_the_last_hook_keeps_the_repo_and_the_comments_after_it(tmp_path: Path) -> None:
+    root = consumer(tmp_path)
+    (root / ".pre-commit-config.yaml").write_text(
+        "repos:\n  - repo: local\n    hooks:\n      - id: gone\n"
+        "        entry: python3 .claude/hooks/engineering/hooks/gone_guard.py\n"
+        "      # a note about the next repo\n  - repo: other\n    hooks:\n      - id: y\n"
+    )
+    assert sync(root).returncode == 0
+    text = (root / ".pre-commit-config.yaml").read_text()
+    config = yaml.safe_load(text)
+    assert config["repos"] == [
+        {"repo": "local", "hooks": []},
+        {"repo": "other", "hooks": [{"id": "y"}]},
+    ]
+    assert "# a note about the next repo" in text
