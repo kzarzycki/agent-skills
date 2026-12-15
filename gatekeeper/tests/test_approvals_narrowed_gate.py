@@ -79,6 +79,12 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     }
 
 
+def merge_base(repo: dict[str, Any]) -> str:
+    """The commit `--base origin/main` selects against: its merge base with HEAD, not main's tip (#4334). `loop`
+    commits the policy on `main` and `work` apart, so the two differ here."""
+    return git_in(repo["work"], "merge-base", repo["base"](), "HEAD").strip()
+
+
 def pull(repo: dict[str, Any]) -> dict[str, Any]:
     return {"number": 7, "headRefOid": repo["head"](), "baseRefName": "main"}
 
@@ -119,9 +125,9 @@ def test_a_base_variable_written_on_the_line_never_overrides_the_narrowed_base(
     repo: dict[str, Any],
 ) -> None:
     repo["loop"]("checks:\n  affected: GATE_BASE=elsewhere SELECTOR\n")
-    base = repo["base"]()
-    assert approvals.main(["affected-tests", "--base", base]) == 0
-    assert repo["ran"]() == [f"selected app.py against {base}"]
+    base = merge_base(repo)
+    assert approvals.main(["affected-tests", "--base", repo["base"]()]) == 0
+    assert repo["ran"]() == [f"selected .gatekeeper.yml app.py against {base}"]
     with approvals.narrowed_to(base):
         assert approvals.gate()[2] == {"GATE_BASE": base}
 
@@ -283,8 +289,8 @@ def test_a_narrowed_record_against_a_base_is_found_by_status(
     repo: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
     repo["loop"]("checks:\n  affected: SELECTOR\n")
-    base = repo["base"]()
-    assert approvals.main(["local-ci", "--record", "--base", base]) == 0
+    base = merge_base(repo)
+    assert approvals.main(["local-ci", "--record", "--base", repo["base"]()]) == 0
     head = repo["head"]()
     # the files a detached run leaves (detach): its exit and the commands it had to pass
     _, _, exit_file = approvals.run_files(head)
@@ -301,7 +307,7 @@ def test_with_ci_a_record_without_base_stays_full(repo: dict[str, Any]) -> None:
     assert approvals.main(["local-ci", "--record"]) == 0
     assert repo["ran"]() == ["mise run check:all base=unset"]
     assert approvals.main(["local-ci", "--record", "--base", repo["base"]()]) == 0
-    assert repo["ran"]()[-1] == f"selected app.py against {repo['base']()}"
+    assert repo["ran"]()[-1] == f"selected .gatekeeper.yml app.py against {merge_base(repo)}"
 
 
 def test_a_record_against_a_base_git_cannot_resolve_says_it_runs_the_full_check(
