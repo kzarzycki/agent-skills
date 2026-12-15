@@ -17634,10 +17634,48 @@ def record_ref(
     }
 
 
+# where a checkout carries the gatekeeper, which main's `gate-record` reads records with (the pack's own repo, a vendored copy)
+GATEKEEPER_COPIES = (
+    "gatekeeper/skills/gatekeeper/scripts/gatekeeper.py",
+    ".agents/skills/gatekeeper/scripts/gatekeeper.py",
+    ".claude/skills/gatekeeper/scripts/gatekeeper.py",
+)
+RECORD_NAMES = re.compile(r'^(RECORD_BRANCH|RECORD_REF) = "([^"\n]*)"', re.MULTILINE)
+
+
+def stale_copy() -> str | None:
+    """Why this running copy must not write a record: the gatekeeper `origin/main` carries names its records
+    (RECORD_REF, RECORD_BRANCH) differently, so a pass written here lands where main's `gate-record` does not read it
+    and a green run is lost without a word (#4329). A cloud VM may hold an older copy preinstalled in its image.
+    None when no copy is in origin/main's tree, none can be read, or the names agree: the check refuses only on a
+    difference it read. ponytail: it compares names, not versions, so a copy that differs in anything else passes."""
+    try:
+        top = toplevel()
+        mine = dict(RECORD_NAMES.findall(Path(__file__).read_text()))
+        for path in GATEKEEPER_COPIES:
+            try:
+                theirs = dict(
+                    RECORD_NAMES.findall(git("-C", str(top), "show", f"origin/main:{path}"))
+                )
+            except subprocess.CalledProcessError:
+                continue
+            if theirs and any(mine.get(key) != value for key, value in theirs.items()):
+                return (
+                    f"this copy of the gatekeeper names its records {mine}, but origin/main's {path} names them"
+                    f" {theirs}: a record written here would not be read by main's gate-record. Run the checkout's"
+                    " own copy (or a current pack clone) instead of an older preinstalled one"
+                )
+    except (OSError, subprocess.CalledProcessError, Refused):
+        return None
+    return None
+
+
 def push_record(record: dict[str, Any]) -> str:
     """Push a pass to origin as its record branch (RECORD_BRANCH) on a commit holding its tree, its parent the commit
     it ran on, its message the status description and env (record_message), and return the ref. The commit's author,
     committer and dates are fixed, so pushing a pass again pushes the same commit. Refused: CalledProcessError."""
+    if why := stale_copy():
+        raise Refused(why)
     name = record_name(record["tree"], record["command"])
     if RERUN_VAR in (
         record.get("env") or {}
