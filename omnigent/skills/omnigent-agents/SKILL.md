@@ -136,8 +136,16 @@ host:
   min_available_mb: 2048
   max_swap_used_mb: 0
   load_wait_seconds: 60
-  heavy_wrapper: nice -n 10        # a command prefix for heavy runs
+  heavy_wrapper: none              # or a command prefix heavy runs go under; unset: the host gate slot
 ```
+
+`heavy_wrapper` is how heavy runs are throttled here, in the host gate slot's place: unset, the slot as before,
+its lock files in the gatekeeper folder of `${XDG_CACHE_HOME:-~/.cache}` (`gate-host` reads the same folder; a host
+where an older pack still names the folder after the loop shares no slot with this one until both run one
+release); `none`, every heavy run starts directly, with no slot (a pod or a VM of its own); a command prefix, which
+`check` refuses unless a shell could split it, runs each heavy step as `<prefix> <command>` with no slot. A custom
+wrapper must forward `LOOP_HEAVY_WRAPPED`, `GATE_SLOTS`, and (when set) `LOOP_HEAVY_ADMITTED` to the step (so a wrapper
+that clears the environment uses a small script that forwards them, e.g. `exec env -i PATH=/bin:/usr/bin HOME="$HOME" ${LOOP_HEAVY_WRAPPED:+"LOOP_HEAVY_WRAPPED=$LOOP_HEAVY_WRAPPED"} ${GATE_SLOTS:+"GATE_SLOTS=$GATE_SLOTS"} ${LOOP_HEAVY_ADMITTED:+"LOOP_HEAVY_ADMITTED=$LOOP_HEAVY_ADMITTED"} "$@"`).
 
 A `placement: {hosts: [...]}` list is refused, naming what replaced it: each host's capabilities and the repo's
 `land.needs` in `.gatekeeper.yml`, with `placement: auto`. So is `.gatekeeper.yml`'s `loop.gate_exclude_hosts` on a

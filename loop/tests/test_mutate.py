@@ -459,7 +459,7 @@ sys.exit(0)
 
 
 def slot(tmp_path: Path) -> Path:
-    return tmp_path / "cache" / "engineering-loop" / "gate.1.lock"
+    return tmp_path / "cache" / "gatekeeper" / "gate.1.lock"
 
 
 def slot_env(tmp_path: Path) -> dict[str, str]:
@@ -630,7 +630,7 @@ def test_the_hosts_slot_held_by_another_process_is_not_waited_on(
 ) -> None:
     # a fake host: its cache is where a run without the fixture's XDG_CACHE_HOME would look for the slot
     host = tmp_path / "host"
-    host_slot = host / ".cache" / "engineering-loop" / "gate.1.lock"
+    host_slot = host / ".cache" / "gatekeeper" / "gate.1.lock"
     monkeypatch.setenv("HOME", str(host))
     assert os.environ["XDG_CACHE_HOME"] == str(tmp_path / "cache")
     assert "LOOP_GATE_SLOT_HELD" not in os.environ
@@ -650,7 +650,7 @@ def test_the_hosts_slot_held_by_another_process_is_not_waited_on(
 
 # the short lane (#978)
 def short(tmp_path: Path) -> Path:
-    return tmp_path / "cache" / "engineering-loop" / "gate.short.lock"
+    return tmp_path / "cache" / "gatekeeper" / "gate.short.lock"
 
 
 def recording(record: Path, then: str = TESTS) -> str:

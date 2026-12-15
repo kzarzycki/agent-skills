@@ -167,7 +167,7 @@ def test_a_run_under_a_held_slot_takes_at_least_its_share_of_the_cores_whatever_
     """The 1-minute load still counts the run that held the slot a moment ago (a gate right after another one got
     one worker on a 4-core host); the slot is what reserves this run its cores."""
     monkeypatch.delenv("GATE_JOBS", raising=False)
-    monkeypatch.setenv(gate_workers.SLOT_HELD, "/cache/engineering-loop/gate.1.lock")
+    monkeypatch.setenv(gate_workers.SLOT_HELD, "/cache/gatekeeper/gate.1.lock")
     monkeypatch.setattr(os, "process_cpu_count", lambda: 8)
     monkeypatch.setattr(os, "getloadavg", lambda: (7.5, 0.0, 0.0))
     monkeypatch.setattr(gate_workers, "host_slots", lambda: slots)
@@ -185,7 +185,7 @@ def test_a_run_under_no_slot_takes_the_free_cores_alone(monkeypatch: pytest.Monk
 
 def test_gate_jobs_wins_over_the_slot_share(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GATE_JOBS", "3")
-    monkeypatch.setenv(gate_workers.SLOT_HELD, "/cache/engineering-loop/gate.1.lock")
+    monkeypatch.setenv(gate_workers.SLOT_HELD, "/cache/gatekeeper/gate.1.lock")
     monkeypatch.setattr(os, "process_cpu_count", lambda: 8)
     monkeypatch.setattr(gate_workers, "host_slots", lambda: 1)
     assert gate_workers.pytest_xdist_auto_num_workers(None) == 3  # type: ignore[arg-type]
