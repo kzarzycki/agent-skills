@@ -2,210 +2,210 @@ apiVersion: vendir.k14s.io/v1alpha1
 directories:
 - contents:
   - git:
-      commitTitle: 'Merge pull request #1416 from mattpocock/software-factory-task-wording...'
-      sha: 5863806dd4e15c63174bee4e7515a4256792ecfa
+      commitTitle: Rename the chief-of-staff skill to ea (#1612)...
+      sha: 4cf254eb8ad1036500595515332f8b3030c25cce
       tags:
-      - v1.3.2-5-g5863806
+      - v1.3.2-65-g4cf254e
     path: .
   path: skills/ask-matt
 - contents:
   - git:
-      commitTitle: 'Merge pull request #1416 from mattpocock/software-factory-task-wording...'
-      sha: 5863806dd4e15c63174bee4e7515a4256792ecfa
+      commitTitle: Rename the chief-of-staff skill to ea (#1612)...
+      sha: 4cf254eb8ad1036500595515332f8b3030c25cce
       tags:
-      - v1.3.2-5-g5863806
+      - v1.3.2-65-g4cf254e
     path: .
   path: skills/claude-handoff
 - contents:
   - git:
-      commitTitle: 'Merge pull request #1416 from mattpocock/software-factory-task-wording...'
-      sha: 5863806dd4e15c63174bee4e7515a4256792ecfa
+      commitTitle: Rename the chief-of-staff skill to ea (#1612)...
+      sha: 4cf254eb8ad1036500595515332f8b3030c25cce
       tags:
-      - v1.3.2-5-g5863806
+      - v1.3.2-65-g4cf254e
     path: .
   path: skills/code-review
 - contents:
   - git:
-      commitTitle: 'Merge pull request #1416 from mattpocock/software-factory-task-wording...'
-      sha: 5863806dd4e15c63174bee4e7515a4256792ecfa
+      commitTitle: Rename the chief-of-staff skill to ea (#1612)...
+      sha: 4cf254eb8ad1036500595515332f8b3030c25cce
       tags:
-      - v1.3.2-5-g5863806
+      - v1.3.2-65-g4cf254e
     path: .
   path: skills/codebase-design
 - contents:
   - git:
-      commitTitle: 'Merge pull request #1416 from mattpocock/software-factory-task-wording...'
-      sha: 5863806dd4e15c63174bee4e7515a4256792ecfa
+      commitTitle: Rename the chief-of-staff skill to ea (#1612)...
+      sha: 4cf254eb8ad1036500595515332f8b3030c25cce
       tags:
-      - v1.3.2-5-g5863806
+      - v1.3.2-65-g4cf254e
     path: .
   path: skills/diagnosing-bugs
 - contents:
   - git:
-      commitTitle: 'Merge pull request #1416 from mattpocock/software-factory-task-wording...'
-      sha: 5863806dd4e15c63174bee4e7515a4256792ecfa
+      commitTitle: Rename the chief-of-staff skill to ea (#1612)...
+      sha: 4cf254eb8ad1036500595515332f8b3030c25cce
       tags:
-      - v1.3.2-5-g5863806
+      - v1.3.2-65-g4cf254e
     path: .
   path: skills/domain-modeling
 - contents:
   - git:
-      commitTitle: 'Merge pull request #1416 from mattpocock/software-factory-task-wording...'
-      sha: 5863806dd4e15c63174bee4e7515a4256792ecfa
+      commitTitle: Rename the chief-of-staff skill to ea (#1612)...
+      sha: 4cf254eb8ad1036500595515332f8b3030c25cce
       tags:
-      - v1.3.2-5-g5863806
+      - v1.3.2-65-g4cf254e
     path: .
   path: skills/grill-with-docs
 - contents:
   - git:
-      commitTitle: 'Merge pull request #1416 from mattpocock/software-factory-task-wording...'
-      sha: 5863806dd4e15c63174bee4e7515a4256792ecfa
+      commitTitle: Rename the chief-of-staff skill to ea (#1612)...
+      sha: 4cf254eb8ad1036500595515332f8b3030c25cce
       tags:
-      - v1.3.2-5-g5863806
+      - v1.3.2-65-g4cf254e
     path: .
   path: skills/grilling
 - contents:
   - git:
-      commitTitle: 'Merge pull request #1416 from mattpocock/software-factory-task-wording...'
-      sha: 5863806dd4e15c63174bee4e7515a4256792ecfa
+      commitTitle: Rename the chief-of-staff skill to ea (#1612)...
+      sha: 4cf254eb8ad1036500595515332f8b3030c25cce
       tags:
-      - v1.3.2-5-g5863806
+      - v1.3.2-65-g4cf254e
     path: .
   path: skills/handoff
 - contents:
   - git:
-      commitTitle: 'Merge pull request #1416 from mattpocock/software-factory-task-wording...'
-      sha: 5863806dd4e15c63174bee4e7515a4256792ecfa
+      commitTitle: Rename the chief-of-staff skill to ea (#1612)...
+      sha: 4cf254eb8ad1036500595515332f8b3030c25cce
       tags:
-      - v1.3.2-5-g5863806
+      - v1.3.2-65-g4cf254e
     path: .
   path: skills/implement
 - contents:
   - git:
-      commitTitle: 'Merge pull request #1416 from mattpocock/software-factory-task-wording...'
-      sha: 5863806dd4e15c63174bee4e7515a4256792ecfa
+      commitTitle: Rename the chief-of-staff skill to ea (#1612)...
+      sha: 4cf254eb8ad1036500595515332f8b3030c25cce
       tags:
-      - v1.3.2-5-g5863806
+      - v1.3.2-65-g4cf254e
     path: .
   path: skills/implement-spec
 - contents:
   - git:
-      commitTitle: 'Merge pull request #1416 from mattpocock/software-factory-task-wording...'
-      sha: 5863806dd4e15c63174bee4e7515a4256792ecfa
+      commitTitle: Rename the chief-of-staff skill to ea (#1612)...
+      sha: 4cf254eb8ad1036500595515332f8b3030c25cce
       tags:
-      - v1.3.2-5-g5863806
+      - v1.3.2-65-g4cf254e
     path: .
   path: skills/improve-codebase-architecture
 - contents:
   - git:
-      commitTitle: 'Merge pull request #1416 from mattpocock/software-factory-task-wording...'
-      sha: 5863806dd4e15c63174bee4e7515a4256792ecfa
+      commitTitle: Rename the chief-of-staff skill to ea (#1612)...
+      sha: 4cf254eb8ad1036500595515332f8b3030c25cce
       tags:
-      - v1.3.2-5-g5863806
+      - v1.3.2-65-g4cf254e
     path: .
   path: skills/loop-me
 - contents:
   - git:
-      commitTitle: 'Merge pull request #1416 from mattpocock/software-factory-task-wording...'
-      sha: 5863806dd4e15c63174bee4e7515a4256792ecfa
+      commitTitle: Rename the chief-of-staff skill to ea (#1612)...
+      sha: 4cf254eb8ad1036500595515332f8b3030c25cce
       tags:
-      - v1.3.2-5-g5863806
+      - v1.3.2-65-g4cf254e
     path: .
   path: skills/pr
 - contents:
   - git:
-      commitTitle: 'Merge pull request #1416 from mattpocock/software-factory-task-wording...'
-      sha: 5863806dd4e15c63174bee4e7515a4256792ecfa
+      commitTitle: Rename the chief-of-staff skill to ea (#1612)...
+      sha: 4cf254eb8ad1036500595515332f8b3030c25cce
       tags:
-      - v1.3.2-5-g5863806
+      - v1.3.2-65-g4cf254e
     path: .
   path: skills/prototype
 - contents:
   - git:
-      commitTitle: 'Merge pull request #1416 from mattpocock/software-factory-task-wording...'
-      sha: 5863806dd4e15c63174bee4e7515a4256792ecfa
+      commitTitle: Rename the chief-of-staff skill to ea (#1612)...
+      sha: 4cf254eb8ad1036500595515332f8b3030c25cce
       tags:
-      - v1.3.2-5-g5863806
+      - v1.3.2-65-g4cf254e
     path: .
   path: skills/research
 - contents:
   - git:
-      commitTitle: 'Merge pull request #1416 from mattpocock/software-factory-task-wording...'
-      sha: 5863806dd4e15c63174bee4e7515a4256792ecfa
+      commitTitle: Rename the chief-of-staff skill to ea (#1612)...
+      sha: 4cf254eb8ad1036500595515332f8b3030c25cce
       tags:
-      - v1.3.2-5-g5863806
+      - v1.3.2-65-g4cf254e
     path: .
   path: skills/retro
 - contents:
   - git:
-      commitTitle: 'Merge pull request #1416 from mattpocock/software-factory-task-wording...'
-      sha: 5863806dd4e15c63174bee4e7515a4256792ecfa
+      commitTitle: Rename the chief-of-staff skill to ea (#1612)...
+      sha: 4cf254eb8ad1036500595515332f8b3030c25cce
       tags:
-      - v1.3.2-5-g5863806
+      - v1.3.2-65-g4cf254e
     path: .
   path: skills/tdd
 - contents:
   - git:
-      commitTitle: 'Merge pull request #1416 from mattpocock/software-factory-task-wording...'
-      sha: 5863806dd4e15c63174bee4e7515a4256792ecfa
+      commitTitle: Rename the chief-of-staff skill to ea (#1612)...
+      sha: 4cf254eb8ad1036500595515332f8b3030c25cce
       tags:
-      - v1.3.2-5-g5863806
+      - v1.3.2-65-g4cf254e
     path: .
   path: skills/teach
 - contents:
   - git:
-      commitTitle: 'Merge pull request #1416 from mattpocock/software-factory-task-wording...'
-      sha: 5863806dd4e15c63174bee4e7515a4256792ecfa
+      commitTitle: Rename the chief-of-staff skill to ea (#1612)...
+      sha: 4cf254eb8ad1036500595515332f8b3030c25cce
       tags:
-      - v1.3.2-5-g5863806
+      - v1.3.2-65-g4cf254e
     path: .
   path: skills/to-spec
 - contents:
   - git:
-      commitTitle: 'Merge pull request #1416 from mattpocock/software-factory-task-wording...'
-      sha: 5863806dd4e15c63174bee4e7515a4256792ecfa
+      commitTitle: Rename the chief-of-staff skill to ea (#1612)...
+      sha: 4cf254eb8ad1036500595515332f8b3030c25cce
       tags:
-      - v1.3.2-5-g5863806
+      - v1.3.2-65-g4cf254e
     path: .
   path: skills/to-tickets
 - contents:
   - git:
-      commitTitle: 'Merge pull request #1416 from mattpocock/software-factory-task-wording...'
-      sha: 5863806dd4e15c63174bee4e7515a4256792ecfa
+      commitTitle: Rename the chief-of-staff skill to ea (#1612)...
+      sha: 4cf254eb8ad1036500595515332f8b3030c25cce
       tags:
-      - v1.3.2-5-g5863806
+      - v1.3.2-65-g4cf254e
     path: .
   path: skills/triage
 - contents:
   - git:
-      commitTitle: 'Merge pull request #1416 from mattpocock/software-factory-task-wording...'
-      sha: 5863806dd4e15c63174bee4e7515a4256792ecfa
+      commitTitle: Rename the chief-of-staff skill to ea (#1612)...
+      sha: 4cf254eb8ad1036500595515332f8b3030c25cce
       tags:
-      - v1.3.2-5-g5863806
+      - v1.3.2-65-g4cf254e
     path: .
   path: skills/wait-what
 - contents:
   - git:
-      commitTitle: 'Merge pull request #1416 from mattpocock/software-factory-task-wording...'
-      sha: 5863806dd4e15c63174bee4e7515a4256792ecfa
+      commitTitle: Rename the chief-of-staff skill to ea (#1612)...
+      sha: 4cf254eb8ad1036500595515332f8b3030c25cce
       tags:
-      - v1.3.2-5-g5863806
+      - v1.3.2-65-g4cf254e
     path: .
   path: skills/wayfinder
 - contents:
   - git:
-      commitTitle: 'Merge pull request #1416 from mattpocock/software-factory-task-wording...'
-      sha: 5863806dd4e15c63174bee4e7515a4256792ecfa
+      commitTitle: Rename the chief-of-staff skill to ea (#1612)...
+      sha: 4cf254eb8ad1036500595515332f8b3030c25cce
       tags:
-      - v1.3.2-5-g5863806
+      - v1.3.2-65-g4cf254e
     path: .
   path: skills/wizard
 - contents:
   - git:
-      commitTitle: 'Merge pull request #1416 from mattpocock/software-factory-task-wording...'
-      sha: 5863806dd4e15c63174bee4e7515a4256792ecfa
+      commitTitle: Rename the chief-of-staff skill to ea (#1612)...
+      sha: 4cf254eb8ad1036500595515332f8b3030c25cce
       tags:
-      - v1.3.2-5-g5863806
+      - v1.3.2-65-g4cf254e
     path: .
   path: LICENSES/mattpocock-skills
 kind: LockConfig
