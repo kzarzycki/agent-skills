@@ -138,7 +138,13 @@ def test_approve_spec_under_warn_prints_each_finding_and_approves(checkout, caps
     checkout["issue"] = spec_issue(BAD)
     code, _out, err = approve(capsys)
     assert code == 0 and lint_lines(err) == [MISSING]
-    assert [w[0] for w in checkout["writes"]] == ["comment", "label", "label"]
+    # spec_issue() already carries approved:spec, so approve spec refreshes it: removed, then added (#4350)
+    assert [w[0] for w in checkout["writes"]] == ["comment", "label", "label", "label"]
+    assert [w[1:] for w in checkout["writes"][1:]] == [
+        (1, "approved:spec", False),
+        (1, "approved:spec", True),
+        (1, "needs-owner", False),
+    ]
 
 
 def test_approve_spec_under_enforce_refuses_naming_each_rule_and_posts_nothing(
