@@ -17038,7 +17038,8 @@ def write_pending(numbers: Sequence[int] = ()) -> int:
 
 
 def gate_record(head: str, words: list[str]) -> int:
-    """`gate-record <head> [-- <command>]`: whether origin holds a pass record (record_ref) of the gate, each step of
+    """`gate-record <head> [-- <command>]`: whether origin holds a pass record (record_ref) of the gate (with no command under
+    `checks.affected`, of the narrowed run the selector picks, naming its exact command, #4338), each step of
     `gate_steps` (gate_plan), or of `<command>`, on `head`'s tree, so the verifier reads it instead of running the
     same tests again. A step its `select` did not pick for the head counts by its skip record, or by asking its
     `select` directly against `skip_base` when neither a pass nor a skip record exists (origin_skip, #3745, #4099).
@@ -17058,6 +17059,13 @@ def gate_record(head: str, words: list[str]) -> int:
     # steps it needs)
     steps = {step["command"]: step for step in gate_plan(every=True)}
     # a narrowed command (narrowed_gate) is the words of its run, then NARROWED, which shlex.join would quote
+    if not words and narrowing() is not None and (base := base_branch(None)) is not None:
+        # no command: the narrowed run the selector picks, the record `affected-tests --record` writes and `land` reads
+        # (head_recorded), never the whole gate, which no narrowed pass records (#4338)
+        point = merge_base_of(base, head)
+        if point is not None and (narrowed := tests_record_words(point, head)) is not None:
+            words = narrowed
+            print(f"reading the narrowed record: gate-record {head} -- {shlex.join(words)}")
     if words[-1:] == [NARROWED.strip()]:
         commands = [shlex.join(words[:-1]) + NARROWED]
     else:
