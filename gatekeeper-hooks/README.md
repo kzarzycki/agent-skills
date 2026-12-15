@@ -53,7 +53,8 @@ verify. A PreToolUse hook that exits 2 blocks the call, and `python3 <missing fi
 file a package move deleted refused every Bash call.
 
 `apm install` does not remove the entries a package wrote before it stopped shipping hooks (apm 0.39.1 leaves them
-in `.claude/settings.json` and `.claude/apm-hooks.json`). A consumer that upgraded across the rename from
-`engineering-hooks` may still hold entries for `.claude/hooks/engineering-hooks/hooks/*.py`, which skip their missing
-scripts: delete them from both files. One that upgraded from `engineering` 0.35.10 or earlier may hold entries for
-`.claude/hooks/engineering/hooks/*.py`: delete those too.
+in `.claude/settings.json` and `.claude/apm-hooks.json`), and a `.pre-commit-config.yaml` keeps naming the old path. The
+gatekeeper skill's `scripts/hook_sync.py`, which a project's agent sync runs after `apm install`, rewrites or drops
+each such entry in the same run: across the rename from `engineering-hooks` its paths move to `gatekeeper-hooks`, and
+`engineering` 0.35.10's `.claude/hooks/engineering/hooks/*.py` entries go (#4113). A project whose agent sync predates
+it runs `python3 .agents/skills/gatekeeper/scripts/hook_sync.py` (or `.claude/skills/...`) once after its install.

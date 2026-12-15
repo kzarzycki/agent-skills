@@ -91,6 +91,11 @@ Planning > Issue fields > New field, name `Session`, type Text), and exits as it
 - `scripts/push_merge_guard.py`, `scripts/hold_guard.py` and the helpers they share, `scripts/_guard_common.py`: the
   push guards, git's `pre-push` hook for any agent or person and gatekeeper-hooks' Claude Code PreToolUse hooks. Push
   guards below says what they refuse and how to wire them; read the scripts to change a rule.
+- `scripts/hook_sync.py`: run by a project's agent sync after `apm install` (stdlib, no `uv`), it rewrites or drops, in
+  one pass, each entry in `.claude/settings.json`, `.claude/apm-hooks.json` and `.pre-commit-config.yaml` naming a
+  pack hook or skill script the install moved (a package rename) or pruned, so a missing PreToolUse script refuses no
+  Bash call (#4113); entries naming no pack path stay. Its docstring has the rules; run it with `--check` to see what
+  it would change.
 
 ## Push guards
 
