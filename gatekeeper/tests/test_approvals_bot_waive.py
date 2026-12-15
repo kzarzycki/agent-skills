@@ -44,7 +44,7 @@ def _bot_pr(
         "baseRefName": "main",
         "isCrossRepository": False,
         "state": "OPEN",
-        "baseRepository": {"nameWithOwner": "owner/repo"},
+        "baseRepository": {"nameWithOwner": "owner/repo", "defaultBranchRef": {"name": "main"}},
         "author": {"login": login, "__typename": typename},
         "labels": {"nodes": [{"name": name} for name in (labels or [])]},
         "files": {"totalCount": len(files), "nodes": [{"path": path} for path in files]},
