@@ -1,0 +1,74 @@
+id: dotagents-172
+repo: kzarzycki/dotagents
+size: S
+issue:
+  number: 172
+  title: 'host-commands: a rule matches the command behind uv run / python and a path to the script'
+  body: '## Problem
+
+
+    `home/.claude/hooks/omnigent-only.py` `host_forbidden` matches a `~/.agents/host-commands` rule against the command''s
+    words from the start, whole word by whole word. A rule such as `approvals.py local-ci` therefore never catches `uv run
+    /any/path/approvals.py local-ci` or `python3 scripts/approvals.py local-ci`: the launcher words come first, and the script
+    is named by a path. Seen: a full gate ran on a host whose rules forbid it.
+
+
+    ## Proposed fix
+
+
+    - Before matching, strip a leading launcher: `uv run`, `uv run python`, `uv run python3`, `python`, `python3` (beside
+    the existing `swiftly run`).
+
+    - Compare a word that is a path by its basename, so a rule `approvals.py local-ci` matches every path to it.
+
+    - The documented negatives still pass: `echo swift test` and `grep swiftc` are not caught.
+
+    - Cases in `tests/test_host_commands.py` for each launcher and a path, and for the negatives.
+
+    '
+fix_pr: 173
+base: 8432581f0cdfbe09836635e3a065355a42f07393
+fix_merge: c0dc7b6e2f0d2f83e9ab397f0b7b1a4d3b31b946
+hidden:
+  files:
+  - tests/test_host_commands.py
+  command: uv run --no-project --with pytest pytest -q -p no:cacheprovider tests/test_host_commands.py
+regression: uv run --no-project --with pytest pytest -q -p no:cacheprovider tests
+known_findings:
+- '**Verifier (claude/sonnet/?, same-family), pass 1 · F1** (minor): launcher forms still missed are listed only as `--with
+  x`
+
+
+  Allowed, though the rule `approvals.py local-ci` forbids what they run:
+
+  - `uv run --no-project approvals.py local-ci`
+
+  - `uv run -- approvals.py local-ci`
+
+  - `python3 -u approvals.py local-ci`
+
+  - `python3.12 approvals.py local-ci`
+
+  - `uvx approvals.py local-ci`
+
+  - `sh approvals.py local-ci` / `bash scripts/approvals.py local-ci`
+
+
+  Spec #172 lists exact launchers, so these are outside it. The entry does say "a launcher carries its own options", which
+  covers the first three. `py'
+private_terms: []
+pin_fixups:
+# the project's own test pins its manifest's form: one engineering line and a ^X.Y.Z ref; the eval pins every
+# package of the pack at a literal tag, as a person pinning a pre-release by hand would
+- file: tests/test_project_agent_layer.py
+  old: 'text.count("git: kzarzycki/agent-skills/engineering") == 1'
+  new: 'text.count("git: kzarzycki/agent-skills/engineering\n") == 1'
+- file: tests/test_project_agent_layer.py
+  old: 'r"^\s*ref: \^\d+\.\d+\.\d+$"'
+  new: 'r"^\s*ref: (\^\d+\.\d+\.\d+|engineering-v\S+)$"'
+scoring:
+  full_suite: []
+validated:
+  fix_exit: 0
+  base_exit: 1
+  usable: true

@@ -1,0 +1,43 @@
+# The eval harness's choices (eval_loop.py reads only this file; a flag names another).
+# Mirrors are private repos under this account, named <mirror_prefix>-<case>-<arm>-<run>-s<seed>, so sweep finds them.
+owner: kzarzycki
+mirror_prefix: loop-eval
+# where each run keeps its mirrors' clones, logs, collected data and scorecards (outside the repo)
+runs_dir: ~/.cache/loop-evals
+pack_repo: kzarzycki/agent-skills
+# every package of the pack, each pinned at the arm's ref: engineering's own pins are semver ranges, which would
+# resolve the other packages to the newest stable or -dev tag instead of the arm's commit
+packages: [engineering, gatekeeper, loop, github, chief-of-staff, omnigent, engineering-hooks]
+# the apm a mirror without an agent-sync task installs with
+apm: "github:microsoft/apm@0.39.2"
+lead:
+  agent: claude
+  # unset: the arm's agents.yml decides, else the harness default; both arms run the same
+  model: null
+  effort: null
+  # no person is there to answer a held tool call
+  permission_mode: bypassPermissions
+# the blind judge, of the other family than the leads
+judge:
+  agent: codex
+limits:
+  wall_hours: 6
+  poll_seconds: 60
+  # the owner stand-in's answers before the arm stops as stuck
+  owner_answers: 8
+  # Omnigent's burn fence per session tree; the arm stops at burn_stop_fraction of it
+  burn_usd: 5
+  burn_window_minutes: 10
+  burn_stop_fraction: 0.8
+# the scorers' defaults (score.py); a case's own scoring block overrides each key
+scoring:
+  # the gatekeeper's default cap; a case whose project sets its own says so
+  cap: 3
+  # whether the project's policy leaves the spec to the owner (true) or approves it itself
+  spec_needs_owner: true
+  # the pack's gate runs: each matching command in any transcript is one run of the kind its first group names
+  gate_patterns:
+    - 'approvals\.py\b[^\n]*\b(local-ci|affected-tests)\b'
+    - 'gatekeeper\.py\b[^\n]*\b(record checks)\b'
+  # commands that run the project's whole suite; a case names its own
+  full_suite: []

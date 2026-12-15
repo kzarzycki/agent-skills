@@ -1,0 +1,3 @@
+# The pilot: one XS case, both arms, one seed.
+cases:
+  - ../cases/dotagents-175.yml

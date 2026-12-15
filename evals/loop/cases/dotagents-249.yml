@@ -1,0 +1,103 @@
+id: dotagents-249
+repo: kzarzycki/dotagents
+size: S
+issue:
+  number: 249
+  title: Print a diff when the install rewrites a file under ~/.claude or ~/.codex
+  body: '> 🤖 AI
+
+
+    ## Why
+
+
+    The install rewrites files under `~/.claude` and `~/.codex`, `settings.json` above all, and prints nothing about what
+    changed. A hygiene round can switch a setting off (code mode was switched off this way) and leave no trace, so the regression
+    goes unseen until something breaks.
+
+
+    ## What
+
+
+    - When the install rewrites a file under `~/.claude` or `~/.codex`, it prints a unified diff of the change. JSON files
+    are compared with sorted keys, so a change in key order alone doesn''t show.
+
+    - A file that didn''t change prints nothing.
+
+    - The diffs go to the install''s standard output, so a caller such as a nightly hygiene round can put them in its report.
+
+
+    ## Acceptance
+
+
+    - [ ] A test install that changes one key in a `settings.json` prints a unified diff showing that key''s old and new values.
+
+    - [ ] Reordering the keys of a `settings.json` without changing values prints no diff.
+
+    - [ ] An unchanged file prints nothing.
+
+    - [ ] The diff is on standard output, separate from progress lines (one header line per file naming it).
+
+    - [ ] `mise run check` passes.
+
+    '
+fix_pr: 251
+base: 1f6d19d68efa9fb134c84fd3137bfc8ac1ad99d7
+fix_merge: 23a6ed4d770f0d7510add1b9870c74da14b2b6df
+hidden:
+  files:
+  - tests/test_sandbox_roots.py
+  - tests/test_settings_merge.py
+  command: uv run --no-project --with pytest pytest -q -p no:cacheprovider tests/test_sandbox_roots.py tests/test_settings_merge.py
+regression: uv run --no-project --with pytest pytest -q -p no:cacheprovider tests
+known_findings:
+- '**F1 (major / P1): Reordered-keys test does not exercise the `jq -S` diff path (mutation survives)**
+
+
+  This only reverses top-level keys of `settings.json`, but `bin/dotagents` merges with `($h[0] // {}) as $h | $h + .`, which
+  preserves the host''s top-level key order in `$tmp`. As a result, `$tmp` is byte-identical to `$USER_SETTINGS`, `cmp -s
+  "$tmp" "$USER_SETTINGS"` short-circuits, and the new `jq -S` comparison block (`bin/dotagents:1017-1028`) is never executed.
+  Reverting the entire `jq -S` hunk back to plain `diff -u "$USER_SETTINGS" "$tmp"` still passes both `test_install_prints_a_sorted_'
+- '**Verifier (agy/gemini-4-neon-medium), pass 1 · F1** (major): P1 Reordered-keys test does not exercise the `jq -S` diff
+  path (mutation survives)
+
+
+  The test only reverses top-level keys of `settings.json`, but `bin/dotagents` merges with `($h[0] // {}) as $h | $h + .`,
+  which preserves the host''s top-level key order in `$tmp`. As a result, `$tmp` is byte-identical to `$USER_SETTINGS`, `cmp
+  -s "$tmp" "$USER_SETTINGS"` short-circuits, and the new `jq -S` comparison block (`bin/dotagents:1017-1028`) is never executed.
+  Reverting the entire `jq -S` hunk back to plain `diff -u "$USER_SETTINGS" "$tmp"` '
+- '> 🤖 AI
+
+
+  Addressed in commit cb71599 and verified in pass-2 verdict on head cb715995b779933a4fb9b6f5b06335b79a6befe2 (SATISFIED:
+  yes, 0 blocker, 0 major, 0 minor).'
+- '> 🤖 AI
+
+
+  Addressed in commit cb71599 and verified in pass-2 verdict on head cb715995b779933a4fb9b6f5b06335b79a6befe2 (SATISFIED:
+  yes, 0 blocker, 0 major, 0 minor).'
+- '> 🤖 AI
+
+
+  Addressed in commit cb71599 and verified in pass-2 verdict on head cb715995b779933a4fb9b6f5b06335b79a6befe2 (SATISFIED:
+  yes, 0 blocker, 0 major, 0 minor).'
+- '> 🤖 AI
+
+
+  Addressed in commit cb71599 and verified in pass-2 verdict on head cb715995b779933a4fb9b6f5b06335b79a6befe2 (SATISFIED:
+  yes, 0 blocker, 0 major, 0 minor).'
+private_terms: []
+pin_fixups:
+# the project's own test pins its manifest's form: one engineering line and a ^X.Y.Z ref; the eval pins every
+# package of the pack at a literal tag, as a person pinning a pre-release by hand would
+- file: tests/test_project_agent_layer.py
+  old: 'text.count("git: kzarzycki/agent-skills/engineering") == 1'
+  new: 'text.count("git: kzarzycki/agent-skills/engineering\n") == 1'
+- file: tests/test_project_agent_layer.py
+  old: 'r"^\s*ref: \^\d+\.\d+\.\d+$"'
+  new: 'r"^\s*ref: (\^\d+\.\d+\.\d+|engineering-v\S+)$"'
+scoring:
+  full_suite: []
+validated:
+  fix_exit: 0
+  base_exit: 1
+  usable: true

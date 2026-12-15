@@ -1,0 +1,11 @@
+# Every public case: sizes XS, S, M and one that hit the pass cap. A full run adds the private set by path:
+#   --cases public,<private case repo>/sets/private.yml
+cases:
+  - ../cases/dotagents-175.yml   # XS
+  - ../cases/claude-mods-25.yml  # XS
+  - ../cases/dotagents-172.yml   # S
+  - ../cases/dotagents-249.yml   # S
+  - ../cases/claude-mods-79.yml  # S
+  - ../cases/dotagents-248.yml   # M
+  - ../cases/claude-mods-75.yml  # M
+  - ../cases/dotagents-124.yml   # cap: its real PR took 3 verifier passes
