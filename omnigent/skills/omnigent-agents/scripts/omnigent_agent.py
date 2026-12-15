@@ -2801,7 +2801,7 @@ class Omnigent:
             data["sender_session_id"] = sender
         if self.expires:
             data["expires_at"] = int(time.time() + self.expires * 60)
-        mode = self.delivery if delivery is None else delivery
+        mode = getattr(self, "delivery", None) if delivery is None else delivery
         if mode is not None:
             if mode not in ("steer", "queue_on_idle"):
                 raise Fail(f"unknown delivery mode {mode!r}; expected 'steer' or 'queue_on_idle'")
