@@ -1758,10 +1758,13 @@ def thread_checkout(rpc: Rpc, thread: str, env: str, pr: int, repo: str, sha: st
     run = shlex.quote(f"{{ {script}; }} >{log} 2>&1; echo $? >{own}.tmp && mv {own}.tmp {done}")
     # an earlier attempt is stopped first, and only while its pid still runs a checkout of this PR: a finished one's
     # pid may since belong to another process. If it won't stop, this one doesn't start, so two never write at once.
+    # It has stopped once no process of its group, or the pid itself, is left but a zombie: `kill -0` counts a zombie,
+    # and a VM whose PID 1 never reaps orphans (a claude-cloud VM's) keeps one for good (#4204).
     stop = (
         f'p=$(cat {pid} 2>/dev/null); if test -n "$p" && ps -o args= -p "$p" 2>/dev/null | grep -q "\\.{d}\\.checkout\\."; '
         f'then kill -- -"$p" 2>/dev/null || kill "$p" 2>/dev/null; i=0; '
-        f'while kill -0 -- -"$p" 2>/dev/null || kill -0 "$p" 2>/dev/null; do i=$((i+1)); '
+        f"while ps -A -o pgid= -o pid= -o stat= 2>/dev/null | "
+        f"awk -v p=\"$p\" '($1==p||$2==p)&&$3!~/^Z/{{f=1}}END{{exit !f}}'; do i=$((i+1)); "
         f'test $i -gt {int(CHECKOUT_STOP * 10)} && {{ echo "an earlier checkout (pid $p) did not stop"; exit 1; }}; '
         f"sleep 0.1; done; fi; "
     )

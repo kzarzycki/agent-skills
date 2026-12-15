@@ -275,7 +275,10 @@ def test_an_eviction_with_the_status_refused_still_leaves_the_queue(
     code, lines = refused["land"]("7")
     assert code == 1, lines
     assert f"PR #7 was dequeued by Mergify at {head}: evicted" in lines
-    assert f"the `land` status on {head} was not written, GitHub refused it: {PROXY_403}" in lines
+    assert (
+        f"the `land` status on {head} was not written, GitHub refused it: {PROXY_403}"
+        f"{approvals.refused_carry('land')}"
+    ) in lines
     assert labels_of(refused, 7) & {"loop:queued", "loop:dequeued"} == set()
     assert refused["pulls"][7]["isDraft"] is True
 
