@@ -426,7 +426,7 @@ that merge base and counts exit 10 as not needed. A cloud session runs no `host`
 the rest, says
 which step it left and exits 0, with no head proof and no pass on the whole gate, which `local-ci <pr>` needs
 and refuses there. Each step that runs, or the one gate, holds the host gate slot (an exclusive flock on
-`${XDG_CACHE_HOME:-~/.cache}/engineering-loop/gate.<n>.lock`, n up to the host's slot count) for its run only, with `LOOP_GATE_SLOT_HELD` set to that
+`${XDG_CACHE_HOME:-~/.cache}/gatekeeper/gate.<n>.lock`, n up to the host's slot count; none where `host.heavy_wrapper` takes the slot's place, SKILL.md, Host config) for its run only, with `LOOP_GATE_SLOT_HELD` set to that
 path so a wrapper in it takes no lock of its own, and none when this process already runs under it. The count is `GATE_SLOTS`
 when it is a whole number from 1; else, where the policy sets `checks.cost` (`cores`, `gb` and optional
 `reserve_gb`, by default a quarter of the host's total memory, at least 4 GB), the smaller of the cores ÷ the

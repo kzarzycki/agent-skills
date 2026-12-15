@@ -5060,7 +5060,7 @@ def unchecked(name: str, why: str) -> str:
 
 
 # the gate's slot lock files, `gate.<k>.lock`, in this folder under a host's cache (the gatekeeper's slot_file)
-GATE_SLOT_FOLDER = "engineering-loop"
+GATE_SLOT_FOLDER = "gatekeeper"
 GATE_SLOT_FILE = re.compile(r"gate\.(\d+)\.lock")
 
 
