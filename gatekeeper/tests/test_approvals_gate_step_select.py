@@ -44,7 +44,7 @@ def picked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refs: dict[str, dict[str, Any]]
 ) -> dict[str, Any]:
     """A clean checkout whose first commit, the base every head is judged against (skip_base), holds the policy and
-    the selector `tools/select.py`; `commit(files)` commits on top and returns the new head."""
+    the selector `tools/pick.py`; `commit(files)` commits on top and returns the new head."""
     repo, runs, asked, script = (
         tmp_path / "repo",
         tmp_path / "runs.log",
@@ -54,7 +54,7 @@ def picked(
     script.write_text(STEP)
     committed(repo)
     commands = {name: f"{sys.executable} {script} {name} {runs}" for name in ("lint", "build")}
-    select = f"{sys.executable} tools/select.py {asked}"
+    select = f"{sys.executable} tools/pick.py {asked}"
 
     def commit(files: dict[str, str]) -> str:
         for name, text in files.items():
@@ -73,7 +73,7 @@ def picked(
         {
             "app/main.py": "value = 1\n",
             "docs/readme.md": "# app\n",
-            "tools/select.py": SELECT,
+            "tools/pick.py": SELECT,
             POLICY: policy(commands, select),
         }
     )
@@ -188,9 +188,7 @@ def test_the_selector_runs_from_the_base_never_the_head(
     picked: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A head that rewrites its selector to skip everything, and changes app/, still runs the step: the base's runs."""
-    picked["commit"](
-        {"tools/select.py": "import sys\nsys.exit(10)\n", "app/main.py": "value = 3\n"}
-    )
+    picked["commit"]({"tools/pick.py": "import sys\nsys.exit(10)\n", "app/main.py": "value = 3\n"})
     assert approvals.main(["local-ci", "--record", "--step", "build"]) == 0
     assert picked["ran"]() == ["build"]
     assert "build: selected for" in capsys.readouterr().out
@@ -388,7 +386,7 @@ def test_gate_record_keeps_refusal_when_select_picks_fails_unkeyed_or_no_base(
     assert not HEAD_RECORDED({**pull(), "number": 10, "headRefOid": picked_head})
     # 2. Head that rewrites its selector to exit 10 while changing app/: base's selector runs, still exit 1
     tampered = picked["commit"](
-        {"tools/select.py": "import sys\nsys.exit(10)\n", "app/main.py": "value = 11\n"}
+        {"tools/pick.py": "import sys\nsys.exit(10)\n", "app/main.py": "value = 11\n"}
     )
     assert (
         approvals.main(["gate-record", tampered, "--", *picked["commands"]["build"].split()]) == 1
