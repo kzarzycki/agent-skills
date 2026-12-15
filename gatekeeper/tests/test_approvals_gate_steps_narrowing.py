@@ -4,6 +4,7 @@ in `check setup` and `check build` (#4060)."""
 
 from __future__ import annotations
 
+import shlex
 import sys
 from pathlib import Path
 from typing import Any
@@ -262,3 +263,52 @@ def test_unnarrowed_steps_counts_only_the_steps_the_gate_needs(
 ) -> None:
     monkeypatch.setattr(approvals, "settings", lambda _loop: {"gate_steps": steps} if steps else {})
     assert approvals.unnarrowed_steps(None) == blocking
+
+
+def test_a_record_gated_after_main_moved_is_found_under_the_prs_branch_point(
+    project: dict[str, Any],
+) -> None:
+    """`--base origin/main` after main moved selects and keys against the merge base, the point the queue reads (#4334)."""
+    project["start"]()
+    head = project["pr"](1)
+    point = project["point"]()
+    repo = Path.cwd()
+    git_in(repo, "checkout", "-q", "main")
+    (repo / "src" / "moved.py").write_text("moved = 1\n")
+    git_in(repo, "add", "-A")
+    git_in(repo, "commit", "-qm", "main moves")
+    git_in(repo, "push", "-q", "origin", "main")
+    git_in(repo, "checkout", "-q", "pr1")
+    tip = git_in(repo, "rev-parse", "origin/main").strip()
+    assert tip != point
+    assert approvals.main(["affected-tests", "--record", "--base", "origin/main"]) == 0
+    found, said = approvals.queue_recorded(head, point)
+    assert found, said
+
+
+def test_queue_names_the_record_it_missed_when_one_exists_under_another_key(
+    project: dict[str, Any],
+) -> None:
+    """A record on the head's tree under another base is said, with the key looked for, not a quiet `none` (#4334)."""
+    project["start"]()
+    head = project["pr"](1)
+    point = project["point"]()
+    repo = Path.cwd()
+    assert approvals.main(["affected-tests", "--record", "--base", "origin/main"]) == 0
+    found, said = approvals.queue_recorded(head, point)
+    assert found, said
+    git_in(repo, "checkout", "-q", "main")
+    (repo / "src" / "moved.py").write_text("moved = 1\n")
+    git_in(repo, "add", "-A")
+    git_in(repo, "commit", "-qm", "main moves")
+    moved = git_in(repo, "rev-parse", "HEAD").strip()
+    found, said = approvals.queue_recorded(head, moved)
+    tree = approvals.tree_of(head)
+
+    def key(base: str) -> str:
+        words = approvals.tests_record_words(base, head)
+        return approvals.record_name(tree, shlex.join(words[:-1]) + approvals.NARROWED)
+
+    assert not found and key(moved) != key(point)
+    assert f"under another key: refs/loop/gate/{key(point)}" in said, said
+    assert f"looked for {key(moved)}" in said, said
