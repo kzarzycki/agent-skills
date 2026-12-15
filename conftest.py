@@ -16,6 +16,11 @@ os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 import pytest
 
 from tools import test_env
+
+# A git hook's repository variables (#4355): dropped on import, before any fixture or collection runs `git`, so no test
+# reaches the pushing repo (a session fixture runs before the per-test clearing of test_env.RUNNER below).
+for _var in test_env.GIT_REPO:
+    os.environ.pop(_var, None)
 from tools.gh_trap import install_trap, without_trap
 from tools.pbt_plugin import register_profiles
 
