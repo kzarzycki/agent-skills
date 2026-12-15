@@ -13760,7 +13760,7 @@ def narrowed_base(command: str) -> str | None:
     return shlex.split(command[: -len(NARROWED)])[0].split("=", 1)[1]
 
 
-def selection_base(given: str | None) -> str | None:
+def selection_base(given: str | None, merge: bool = True) -> str | None:
     """The commit a narrowed run selects against: `given` (`--base`) resolved to its merge base with HEAD, else `git merge-base origin/<base>
     HEAD`, `<base>` being the base of the open PR for the checked-out branch, else the default branch, a shallow clone
     deepened first (deepened). None, with one line saying so, for a `given` git can't resolve (all zeros, the push of
@@ -13771,6 +13771,8 @@ def selection_base(given: str | None) -> str | None:
         except subprocess.CalledProcessError:
             print(f"the base {given} is no commit here", file=sys.stderr)
             return None
+        if not merge:  # rerun's red base: the rev as given, for fix_since's own comparison
+            return commit
         # the merge base, not the tip: a record is keyed by the base it selected against and the merge queue reads it
         # under the PR's branch point, so `--base origin/main` after main moved must key where the queue looks (#4334)
         try:
@@ -14693,24 +14695,27 @@ def queue_recorded(head: str, point: str) -> tuple[bool, str]:
     except Exception as exc:  # noqa: BLE001
         return False, f"the record could not be read: {exc}"
     line = " ".join(said.getvalue().split())[:300]
-    if code != 0 and (others := queue_other_keys(head, words)):
-        line += f" -- BUT origin holds a record of this tree under another key: {others} (looked for {record_name(tree_of(head) or '', shlex.join(words[:-1]) + NARROWED)}): the gate selected against another base (#4334)"
+    if code != 0 and (found := queue_other_keys(head, words)):
+        wanted, others = found
+        line += (
+            f" -- BUT origin holds a record of this tree under another key: {others} (looked for {wanted}): the gate"
+            " ran another base or another command (#4334)"
+        )
     return code == 0, line
 
 
-def queue_other_keys(head: str, words: list[str]) -> str:
-    """The record branches origin holds on `head`'s tree under a key other than `words`' (a gate that selected against
-    another base, or ran another command), for queue_recorded to name when it finds none; empty when none or unreadable."""
+def queue_other_keys(head: str, words: list[str]) -> tuple[str, str] | None:
+    """(the record name `words` asks for, the records origin holds on `head`'s tree under any other name), for
+    queue_recorded to say when it finds none; None where there is none or origin can't be read. Names are compared
+    across both ref forms (record_listing), so a record at the asked name is never reported as another."""
     try:
         if (held := tree_of(head)) is None:
-            return ""
-        own = RECORD_REF.format(record_name(held, shlex.join(words[:-1]) + NARROWED))
-        listed = git(
-            "ls-remote", forge(), RECORD_REF.format(f"{held}-*"), RECORD_BRANCH.format(f"{held}-*")
-        ).split()[1::2]
+            return None
+        wanted = record_name(held, shlex.join(words[:-1]) + NARROWED)
+        others = [ref for _, ref in record_listing(f"{held}-*") if not ref.endswith(f"/{wanted}")]
     except (subprocess.CalledProcessError, OSError):
-        return ""
-    return ", ".join(ref for ref in listed if ref != own)
+        return None
+    return (wanted, ", ".join(others)) if others else None
 
 
 def queue_unkeyed() -> list[str]:
@@ -14947,7 +14952,9 @@ def rerun_tests(path: str, red: str, given: str | None) -> int:
         git("rev-parse", "--verify", "--quiet", f"{red}^{{commit}}")
     except subprocess.CalledProcessError:
         raise Refused(f"rerun-tests: no commit {red} here: fetch the red run's head") from None
-    base = selection_base(given)
+    base = selection_base(
+        given, merge=False
+    )  # fix_since reads the red run's own base, not this branch's
     text = Policy((shown_at(toplevel(), red, POLICY) or b"").decode())
     if narrowing(text) is None:
         did_not_run(f"{red}'s {POLICY} names no `checks.affected` selector")
