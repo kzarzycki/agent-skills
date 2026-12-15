@@ -207,3 +207,82 @@ def test_the_base_is_the_branch_origin_names_over_a_stale_origin_head(
     """The setup script is read from origin's default branch, trunk, not the clone's stale record of main (#3197)."""
     monkeypatch.chdir(stale_head.repo)
     assert cv.base_ref() == "origin/trunk"
+
+
+def test_env_sync_dry_run_and_diff_flag_print_unified_diff_and_refuse_diff_with_apply(
+    synced, capsys
+) -> None:
+    """#4309: dry-run and --diff print a unified diff between live and base scripts; --diff with --apply is refused."""
+    state, calls = synced
+    for extra in ([], ["--diff"]):
+        assert cv.main(["env-sync", "--env", "env_1", *extra]) == 1
+        out = capsys.readouterr().out
+        assert "--- live:dev (env_1)" in out
+        assert f"+++ main:{PATH}" in out
+        assert "-echo old" in out
+        assert "+echo new" in out
+        assert "environment setup is stale" in out
+        assert state["config"]["init_script"] == OLD
+    assert all(body is None for _, body in calls)
+
+    assert cv.main(["env-sync", "--env", "env_1", "--diff", "--apply"]) == 2
+    assert "--diff and --apply cannot be used together" in capsys.readouterr().err
+    assert all(body is None for _, body in calls)
+
+
+def test_env_sync_guards_incubating_template_script_unless_forced(synced, capsys) -> None:
+    """#4309: an uncustomized incubating template shows the diff without suggesting --apply, refuses --apply without
+    --force, and applies only with --apply --force; a later body comment mentioning incubating is not guarded."""
+    state, calls = synced
+    repo = Path.cwd()
+    template = (
+        "#!/bin/bash\n# claude-cloud setup script (incubating: not proven yet).\necho template\n"
+    )
+    (repo / PATH).write_text(template)
+    commit(repo, PATH)
+
+    assert cv.main(["env-sync", "--env", "env_1"]) == 1
+    out = capsys.readouterr().out
+    assert "--- live:dev (env_1)" in out
+    assert "-echo old" in out
+    assert "+echo template" in out
+    assert "marked incubating" in out
+    assert "apply it with:" not in out
+    assert all(body is None for _, body in calls)
+
+    assert cv.main(["env-sync", "--env", "env_1", "--apply"]) == 2
+    assert "marked incubating" in capsys.readouterr().err
+    assert "--force" in (
+        cv.main(["env-sync", "--env", "env_1", "--apply"]) and capsys.readouterr().err
+    )
+    assert state["config"]["init_script"] == OLD
+    assert all(body is None for _, body in calls)
+
+    assert cv.main(["env-sync", "--env", "env_1", "--apply", "--force"]) == 0
+    assert capsys.readouterr().out.startswith("applied")
+    assert state["config"]["init_script"] == template
+
+    # A script with `incubating:` only after a command is not an incubating template
+    assert not cv.is_incubating_script("#!/bin/bash\nset -e\n# incubating: body note\n")
+
+
+@pytest.mark.parametrize("setting", ["null", "none"])
+def test_env_sync_respects_cloud_setup_script_opt_out(synced, capsys, setting: str) -> None:
+    """#4309: cloud.setup_script: null|none skips env-sync dry-run with no API call and refuses --apply without
+    --script; passing --script overrides the opt-out."""
+    _, calls = synced
+    repo = Path.cwd()
+    (repo / cv.LOOP_YML).write_text(f"cloud:\n  setup_script: {setting}\n")
+    commit(repo, cv.LOOP_YML)
+
+    assert cv.main(["env-sync", "--env", "env_1"]) == 0
+    assert "skipped: cloud.setup_script is disabled" in capsys.readouterr().out
+    assert calls == []
+
+    assert cv.main(["env-sync", "--env", "env_1", "--apply"]) == 2
+    assert "cloud.setup_script is disabled" in capsys.readouterr().err
+    assert calls == []
+
+    # Explicit --script still works when opted out
+    assert cv.main(["env-sync", "--env", "env_1", "--script", PATH]) == 1
+    assert "--- live:dev (env_1)" in capsys.readouterr().out
