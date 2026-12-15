@@ -486,11 +486,20 @@ def test_a_forced_push_is_looked_up_by_the_bare_branch_name(merged, forge):
 def test_a_chained_merge_into_a_worktree_the_command_makes_stays_guarded(fresh, tmp_path, forge):
     repo = fresh
     git(repo, "checkout", "-q", "main")
-    forge.set(pulls=[])
     wt = tmp_path / "new-wt"
-    command = f"git worktree add {wt} pr && cd {wt} && git merge --no-edit main && git push"
-    code, err = claude(command, repo, dict(forge.env))
-    assert code == 2 and "merges the base" in err  # its branch can't be read before it exists
+    # a detached worktree has no branch, so it stays fail-closed even when no open PR is found
+    forge.set(pulls=[])
+    detached = (
+        f"git worktree add --detach {wt} pr && cd {wt} && git merge --no-edit main && git push"
+    )
+    code, err = claude(detached, repo, dict(forge.env))
+    assert code == 2 and "merges the base" in err
+    # a worktree checking out an existing local branch knows its branch name and scopes against the forge
+    on_branch = f"git worktree add {wt} pr && cd {wt} && git merge --no-edit main && git push"
+    assert claude(on_branch, repo, dict(forge.env)) == (0, "")
+    forge.set(pulls=OPEN_INTO_MAIN)
+    code2, err2 = claude(on_branch, repo, dict(forge.env))
+    assert code2 == 2 and "merges the base" in err2
 
 
 @pytest.mark.slow  # spawns git and the guard (coding-standards: a test that spawns a process)
