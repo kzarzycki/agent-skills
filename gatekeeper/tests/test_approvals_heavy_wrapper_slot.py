@@ -701,3 +701,40 @@ def test_clean_env_forwarding_wrapper_preserves_orchestration_override_and_keeps
     assert nested.stdout == "RAN [1] [off] []\n"
     assert len(wrapped(tmp_path)) == 1
     assert not slot_folder(tmp_path).exists()
+
+
+@CLI
+def test_gate_slot_with_slots_off_works_without_home_or_xdg_cache_home(
+    tmp_path: Path, host: Path
+) -> None:
+    """Under `env -i PATH=... GATE_SLOTS=off` (no HOME, no XDG_CACHE_HOME), both standalone `scripts/gate-slot` and a
+    nested `scripts/gate-slot` under `approvals.py heavy` succeed without failing on `HOME: unbound variable`."""
+    standalone = subprocess.run(
+        [
+            str(GATE_SLOT),
+            "sh",
+            "-c",
+            'echo "jobs=$GATE_JOBS held=[$LOOP_GATE_SLOT_HELD]"',
+        ],
+        env={"PATH": os.environ["PATH"], "GATE_SLOTS": "off"},
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert standalone.returncode == 0, standalone.stdout + standalone.stderr
+    parts = dict(token.split("=", 1) for token in standalone.stdout.strip().split())
+    assert int(parts["jobs"]) >= 1 and parts["held"] == "[]"
+
+    wrapper = f"env -i PATH={shlex.quote(os.environ['PATH'])} LOOP_HEAVY_WRAPPED=1 GATE_SLOTS=off"
+    configure(host, wrapper)
+    nested = heavy(
+        str(GATE_SLOT),
+        "sh",
+        "-c",
+        'echo "jobs=$GATE_JOBS held=[$LOOP_GATE_SLOT_HELD]"',
+    )
+    assert nested.returncode == 0, nested.stdout + nested.stderr
+    nparts = dict(token.split("=", 1) for token in nested.stdout.strip().split())
+    assert int(nparts["jobs"]) >= 1 and nparts["held"] == "[]"
+    assert not slot_folder(tmp_path).exists()

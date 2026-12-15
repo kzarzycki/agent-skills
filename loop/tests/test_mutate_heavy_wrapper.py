@@ -268,3 +268,32 @@ def test_a_malformed_heavy_wrapper_is_refused_in_every_lane_never_a_survivor(
     assert "loop.local.yml" in result.stderr and "host.heavy_wrapper" in result.stderr
     assert "Traceback" not in result.stderr
     assert clean(repo) and (repo / "calc.py").read_text() == MODULE
+
+
+@pytest.mark.parametrize("wrapper_setting", ["none", "env --", None])
+def test_short_lane_clears_slot_held_when_wrapper_takes_the_slot_and_keeps_it_when_unset(
+    repo: Path,
+    host: Path,
+    tmp_path: Path,
+    wrapper_setting: str | None,
+) -> None:
+    if wrapper_setting is not None:
+        (host / ".agents" / "loop.local.yml").write_text(
+            f"host:\n  heavy_wrapper: {wrapper_setting!r}\n"
+        )
+    seen = tmp_path / "held.log"
+    killed = patch(repo, "add.patch", "a + b", "a - b")
+    result = mutate(
+        repo,
+        killed,
+        test=f'printf "%s\\n" "$LOOP_GATE_SLOT_HELD" >> {shlex.quote(str(seen))} && {TESTS}',
+        env={"XDG_CACHE_HOME": str(tmp_path / "cache"), "GATE_SLOTS": "1"},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = seen.read_text().splitlines()
+    assert len(lines) == 2  # head + mutant
+    if wrapper_setting is None:
+        assert all(line.endswith("/gatekeeper/gate.short.lock") for line in lines), lines
+    else:
+        assert lines == ["", ""], lines
+        assert not (tmp_path / "cache" / "gatekeeper").exists()

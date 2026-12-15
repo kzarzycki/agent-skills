@@ -19,8 +19,11 @@ slots="${GATE_SLOTS:-1}"
 # GATE_SLOTS=off (set by hand, or by the gatekeeper around a step whose throttling a host.heavy_wrapper owns): no
 # lock, no slot folder and no LOOP_GATE_SLOT_HELD, but GATE_JOBS still exported, since the command may read it
 [ "$slots" = off ] || [[ "$slots" =~ ^[1-9][0-9]*$ ]] || { echo "gate-slot: GATE_SLOTS=$slots is no positive count" >&2; exit 2; }
-dir="${XDG_CACHE_HOME:-$HOME/.cache}/gatekeeper"
-[ "$slots" = off ] || mkdir -p "$dir"
+dir=""
+if [ "$slots" != off ]; then
+  dir="${XDG_CACHE_HOME:-$HOME/.cache}/gatekeeper"
+  mkdir -p "$dir"
+fi
 # perl, since macOS ships no flock(1); the lock's descriptor stays open across exec, so the command holds it.
 # GATE_JOBS is sampled once the slot is held, so a gate that waited sizes itself to the host as it is then.
 exec perl -MFcntl=:flock -e '

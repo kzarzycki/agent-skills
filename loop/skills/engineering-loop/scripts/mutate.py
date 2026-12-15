@@ -203,12 +203,15 @@ def digest(paths: list[str], head: bool = False) -> str:
     return whole.hexdigest()
 
 
-def take_short(path: str, waiting: Callable[[], None]) -> int | None:
-    """Hold the short lane's exclusive flock and return its fd (closing it frees the lock, as does the process dying);
-    None when this run already runs under a holder of that same path, or under `GATE_SLOTS=off`, which takes no lock.
+def take_short(path: str, waiting: Callable[[], None]) -> tuple[int | None, str]:
+    """Hold the short lane's exclusive flock and return (its fd, its path); closing the fd frees the lock, as does the
+    process dying. Returns (None, path) when this run already runs under a holder of that same path, and (None, "")
+    under `GATE_SLOTS=off` or a host heavy wrapper that takes the slot's place (matching approvals.take_slot).
     `waiting` is called when the wait begins and again every approvals.SLOT_SAY_SECONDS."""
-    if os.environ.get(SLOT_HELD) == path or approvals().slots_off():
-        return None
+    if os.environ.get(SLOT_HELD) == path:
+        return None, path
+    if approvals().slots_off():
+        return None, ""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o644)
     try:
@@ -216,7 +219,7 @@ def take_short(path: str, waiting: Callable[[], None]) -> int | None:
     except BaseException:
         os.close(fd)
         raise
-    return fd
+    return fd, path
 
 
 class NotStarted(Exception):
@@ -236,7 +239,7 @@ def run_test(
     admission exits before it, and that exit says nothing about the tests."""
     try:
         if slot == slot_path(SHORT):
-            fd = take_short(slot, waiting)
+            fd, slot = take_short(slot, waiting)
         else:
             fd, slot = approvals().take_slot(waiting)
     except approvals().Refused as refusal:
