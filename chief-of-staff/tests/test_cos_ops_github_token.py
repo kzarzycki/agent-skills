@@ -107,3 +107,21 @@ def test_the_hosts_file_is_found_where_gh_keeps_it(monkeypatch: pytest.MonkeyPat
     assert _gh_hosts_path() == Path("/xdg/gh/hosts.yml")
     monkeypatch.delenv("XDG_CONFIG_HOME")
     assert _gh_hosts_path() == Path.home() / ".config" / "gh" / "hosts.yml"
+
+
+def test_a_hosts_file_that_is_no_utf_8_counts_as_none(tmp_path: Path, no_env_token: None) -> None:
+    ctx, sent = context(tmp_path, "")
+    assert ctx.gh_hosts_path is not None
+    ctx.gh_hosts_path.write_bytes(b"github.com:\n  oauth_token: \xff\xfe\n")
+    with pytest.raises(CosOpsError, match="No GitHub token"):
+        create(ctx)
+    assert sent == []
+
+
+def test_cos_ops_parses_on_the_oldest_python_its_package_takes() -> None:
+    """The wheel declares requires-python >=3.11: no syntax newer than that (a PEP 758 except) may ship."""
+    import ast
+
+    src = Path(__file__).resolve().parents[1] / "cos-ops" / "src" / "cos_ops"
+    for module in src.rglob("*.py"):
+        ast.parse(module.read_text(encoding="utf-8"), str(module), feature_version=(3, 11))

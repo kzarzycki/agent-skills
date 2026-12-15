@@ -284,7 +284,11 @@ def _load_gh_hosts_token(path: Path | None = None, host: str = "github.com") -> 
     path = path if path is not None else _gh_hosts_path()
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except OSError, yaml.YAMLError:
+    except (
+        OSError,
+        UnicodeDecodeError,
+        yaml.YAMLError,
+    ):  # missing, unreadable, not UTF-8 or no YAML
         return ""
     entry = raw.get(host) if isinstance(raw, dict) else None
     if not isinstance(entry, dict):
