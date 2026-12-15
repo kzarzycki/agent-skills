@@ -4316,14 +4316,27 @@ FAMILY_NODE = (
 )
 
 
+# the repository name right before a bare `#N`, as in `agent-skills#12`: GitHub's own short form within an owner
+REPO_NAME_BEFORE = re.compile(r"(?<![\w./-])([\w.-]+)$")
+
+
 def issue_refs(text: str, repo: str, allow_bare: bool = True) -> set[int]:
-    """The issue and PR numbers ``text`` names in ``repo``: ``#N``, ``repo#N`` or a GitHub URL;
-    another repository's are left out, and a bare ``#N`` too unless ``allow_bare``."""
-    return {
-        int(m[2] or m[4])
-        for m in ISSUE_REF.finditer(text)
-        if (m[1] or m[3] or "").lower() == repo.lower() or (allow_bare and not (m[1] or m[3]))
-    }
+    """The issue and PR numbers ``text`` names in ``repo``: ``#N``, ``repo#N``, ``<repo's name>#N`` or a GitHub URL;
+    another repository's are left out, and a bare ``#N`` too unless ``allow_bare`` or it continues a list a ref of
+    ``repo`` opened (``o/r#101 & #102``, ``#101/#102``, ``#101, #102``), since a multi-issue title names its repo
+    once (#4431)."""
+    repo, name = repo.lower(), repo.lower().rsplit("/", 1)[-1]
+    found: set[int] = set()
+    after = ""  # the repo the last qualified ref named, which the bare refs after it continue
+    for m in ISSUE_REF.finditer(text):
+        qualified = (m[1] or m[3] or "").lower()
+        if not qualified and (short := REPO_NAME_BEFORE.search(text, 0, m.start())):
+            qualified = repo if short[1].lower() == name else ""
+        if qualified:
+            after = qualified
+        if qualified == repo or (not qualified and (allow_bare or after == repo)):
+            found.add(int(m[2] or m[4]))
+    return found
 
 
 def off_request(og: Omnigent, sid: str, text: str) -> str:
@@ -9140,6 +9153,46 @@ def pr_linked_issues(pr: dict, repo: str) -> set[int]:
     return found
 
 
+# a closing keyword GitHub honours, and `Implements`, the loop's link for an issue left open for its sign-off
+CLOSING_WORD = r"(?:clos(?:e|es|ed)|fix(?:es|ed)?|resolv(?:e|es|ed)|implements)"
+
+
+def pr_builds(events: list[dict], repo: str, n: int) -> bool:
+    """Whether issue ``n``'s REST timeline ``events`` show a PR of ``repo`` building it (#4431): an open PR, a draft
+    too, that references it (as an open PR's `#n` anywhere counts for the listing, ``pr_linked_issues``), a merged PR
+    whose title or body closes it with a closing keyword or `Implements` (the issue stays open for its sign-off after
+    the build merged), or a PR linked by hand in GitHub's Development panel (`connected`, until `disconnected`), which
+    no text names. A merged PR that only mentions it (`Found while #n`) or a closed unmerged one builds nothing."""
+    closes = re.compile(
+        rf"\b{CLOSING_WORD}:?\s+(?:(?:{re.escape(repo)}|{re.escape(repo.rsplit('/', 1)[-1])})?#|"
+        rf"https://github\.com/{re.escape(repo)}/issues/){n}\b",
+        re.IGNORECASE,
+    )
+    connected = 0
+    for event in events:
+        kind = event.get("event")
+        if kind == "connected":
+            connected += 1
+        elif kind == "disconnected":
+            connected = max(0, connected - 1)
+        if kind != "cross-referenced":
+            continue
+        source = (event.get("source") or {}).get("issue") or {}
+        pull = source.get("pull_request")
+        if not pull:
+            continue
+        home = str((source.get("repository") or {}).get("full_name") or repo)
+        if home.lower() != repo.lower():
+            continue
+        if source.get("state") == "open":
+            return True
+        if pull.get("merged_at") and closes.search(
+            f"{source.get('title') or ''}\n{source.get('body') or ''}"
+        ):
+            return True
+    return connected > 0
+
+
 def nightly_reds(
     repo: str, memo: dict, *, issues: list[dict] | None = None
 ) -> list[tuple[str, str]]:
@@ -9207,11 +9260,13 @@ def approved_specs(
     active_issues: set[int] | frozenset[int] = frozenset(),
     builds: Callable[[dict], bool] = lambda row: True,
     owned: Callable[[int], bool] = lambda n: False,
+    built: Callable[[int], bool] = lambda n: False,
 ) -> list[tuple[str, str]]:
     """``(id, line)`` for each open issue of ``repo`` carrying ``APPROVED_SPEC_LABEL`` that the loop may build
     (``builds``, given the issue's REST row) with no open PR that closes or names it and no active lead on it, once
     per issue (#3195, #3824), and none whose spec approval or claim a registered lead's session recorded (``owned``,
-    asked only of an issue about to be raised, #3970). ``memo['told']`` keeps the issue numbers already raised while they stay open, approved and
+    asked only of an issue about to be raised, #3970), nor one a PR builds that the open listing misses (``built``: a
+    merged PR that closes it, an open draft linked by hand, asked last, #4431). ``memo['told']`` keeps the issue numbers already raised while they stay open, approved and
     unworked; an issue that closes, loses the label or goes in progress leaves it, so it is raised again only once its
     state changes. ``memo['others']`` is the approved issues ``builds`` refused, for the caller's digest line, and ``memo['raises']``
     counts the repo's raises, for fresh event ids. The line
@@ -9242,7 +9297,7 @@ def approved_specs(
     told -= linked
     events: list[tuple[str, str]] = []
     for n in mine:
-        if n in told or n in linked or n in active_issues or owned(n):
+        if n in told or n in linked or n in active_issues or owned(n) or built(n):
             continue
         told.add(n)
         # a raise after the issue's state changed (a build stopped, a label put back, a close and reopen) needs an id no
@@ -15068,6 +15123,7 @@ def supervise_registry(
                         active_issues=active_lead_issues(repo),
                         builds=loop_builds(),
                         owned=lead_owned(repo),
+                        built=pr_built(repo),
                     ):
                         say(line, sid, eid, "approved-spec")
                     others = memo.get("others") or []
@@ -15173,6 +15229,27 @@ def supervise_registry(
             return any(reaches(sid, leads, sessions) for sid in named)
 
         return owned
+
+    def pr_built(repo: str) -> Callable[[int], bool]:
+        """Whether a PR builds issue ``n`` of ``repo`` by its timeline (``pr_builds``, #4431): asked only of an issue about
+        to be raised, read with its ETag. A timeline that can't be read waits for a later poll, logged, as ``owned``
+        does, so the watch never raises an issue a merged or draft PR may hold."""
+
+        def built(n: int) -> bool:
+            try:
+                return pr_builds(
+                    rest_pages(f"repos/{repo}/issues/{n}/timeline?per_page=100"), repo, n
+                )
+            except RateLimited:
+                raise
+            except Exception as e:  # noqa: BLE001 - read again at the next PR_STALL_POLL
+                log(
+                    ("approved-spec-pr", repo),
+                    f"{repo}: #{n} not raised yet, its timeline not read: {reason(e)}",
+                )
+                return True
+
+        return built
 
     def active_lead_issues(repo: str) -> set[int]:
         """Issue numbers in ``repo`` that an active (non-direct, non-archived) lead in the
