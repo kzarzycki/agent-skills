@@ -55,7 +55,7 @@ BYPASS = "LOOP_MERGE_MAIN"
 REFUSAL = (
     "push_merge_guard: refused, HEAD merges the base into this PR branch, and the PR merges cleanly "
     "into it. `land` merges the head onto main itself, and a merge of main changes the head, which "
-    "voids the verifier's verdict and costs another pass (engineering-loop's lead.md, step 8). Push without the merge "
+    "voids the verifier's verdict and costs another pass (gatekeeper's SKILL.md, Push guards). Push without the merge "
     "(reset to the commit before it). If `land` would fail on the merged tree — either by a text "
     "conflict (`Conflicts in the landing batch`) or by a failing check needing a fix on top of the "
     f"merge — prefix the push with `{BYPASS}=<why>` (naming which) to bypass this check."
@@ -63,7 +63,7 @@ REFUSAL = (
 CHAINED_REFUSAL = (
     "push_merge_guard: refused, this command merges the base into a PR branch that merges cleanly "
     "into it and pushes. `land` merges the head onto main itself, and a merge of main changes the "
-    "head, which voids the verifier's verdict and costs another pass (engineering-loop's lead.md, step 8). Drop the "
+    "head, which voids the verifier's verdict and costs another pass (gatekeeper's SKILL.md, Push guards). Drop the "
     "merge from the command and push the PR branch as is. If `land` would fail on the merged tree — "
     "either by a text conflict (`Conflicts in the landing batch`) or by a failing check needing a "
     f"fix on top of the merge — prefix the push with `{BYPASS}=<why>` (naming which) to bypass this check."
@@ -134,28 +134,59 @@ def _resolve_dir(here: Path, where: Path | None) -> Path:
     return Path(os.path.normpath(raw))
 
 
-def _worktree_add(args: list[str], run_in: Path, repo_dir: Path) -> tuple[Path, str] | None:
-    """``(worktree_path, start_ref)`` for ``git worktree add``, else None."""
+def _worktree_add(
+    args: list[str], run_in: Path, repo_dir: Path
+) -> tuple[Path, str | None, str] | None:
+    """``(worktree_path, branch, start_ref)`` for ``git worktree add``, else None."""
     if not args or args[0] != "add":
         return None
     valued = {"-b", "-B", "--orphan", "--reason"}
-    creates_branch = any(a in ("-b", "-B") for a in args[1:])
+    created_branch: str | None = None
+    detach = False
+    i = 1
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            break
+        if a in ("-d", "--detach"):
+            detach = True
+        elif a in ("-b", "-B", "--orphan") and i + 1 < len(args):
+            created_branch = args[i + 1]
+            i += 1
+        elif a.startswith("--orphan="):
+            created_branch = a.split("=", 1)[1]
+        i += 1
     pos = positional(args[1:], valued)
     if not pos:
         return None
     wt_path = _resolve_dir(run_in, Path(pos[0]))
     if len(pos) >= 2:
         start_ref = pos[1]
-    elif not creates_branch:
-        # `git worktree add <path>` with no branch/commit checks out a branch matching the basename if it exists
+        if created_branch is not None:
+            branch: str | None = created_branch
+        elif detach:
+            branch = None
+        elif (
+            git(repo_dir, "rev-parse", "--verify", "-q", f"refs/heads/{start_ref}").returncode == 0
+        ):
+            branch = start_ref
+        else:
+            branch = None
+    elif created_branch is not None:
+        start_ref = "HEAD"
+        branch = created_branch
+    elif detach:
+        start_ref = "HEAD"
+        branch = None
+    else:
+        # `git worktree add <path>` with no branch/commit checks out or creates a branch matching the basename
         candidate = wt_path.name
         exists = (
             git(repo_dir, "rev-parse", "--verify", "-q", f"refs/heads/{candidate}").returncode == 0
         )
         start_ref = candidate if exists else "HEAD"
-    else:
-        start_ref = "HEAD"
-    return wt_path, start_ref
+        branch = candidate
+    return wt_path, branch, start_ref
 
 
 def _base_names(base: str) -> set[str]:
@@ -253,7 +284,7 @@ class _State:
     """Per-command state carried across chained segments and nested shells."""
 
     def __init__(self) -> None:
-        self.worktrees: dict[Path, tuple[Path, str]] = {}
+        self.worktrees: dict[Path, tuple[Path, str | None, str]] = {}
         self.checked_out: dict[Path, tuple[str | None, str]] = {}
         self.fetched: dict[Path, str] = {}
         # the local refs that receive a pending clean merge of the base, by checkout: a later push judges only the
@@ -265,7 +296,7 @@ class _State:
 
     def checkout_key(self, run_in: Path) -> tuple[Path, Path, str]:
         """``(state_key, git_repo_dir, default_head)`` for ``run_in`` (normalising subdirectories to their root)."""
-        for wt_path, (parent_repo, start_ref) in self.worktrees.items():
+        for wt_path, (parent_repo, _branch, start_ref) in self.worktrees.items():
             if run_in == wt_path or wt_path in run_in.parents:
                 return wt_path, parent_repo, start_ref
         root = repo_root(run_in)
@@ -341,12 +372,13 @@ def merged_row_in_scope(
 def _checkout(st: _State, key: Path, repo_dir: Path) -> tuple[str | None, str] | None:
     """``(branch, rev)`` of ``HEAD`` where a push in this command runs, when an earlier step moved it: the branch or
     commit a ``checkout``/``switch`` moved to, or a branch it created at its start point (``advance_checkout``); for
-    a worktree the same command made, its start ref with no branch, whose branch can't be read before it exists. None
+    a worktree the same command made, the branch it checks out (or None when detached) and its start ref. None
     when nothing in the command moved it, so git itself can be asked what the push sends."""
-    if key in st.worktrees:
-        return None, st.worktrees[key][1]
     if key in st.checked_out:
         return st.checked_out[key]
+    if key in st.worktrees:
+        _, branch, start_ref = st.worktrees[key]
+        return branch, start_ref
     return None
 
 
@@ -391,8 +423,8 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
             st.tip_changed = True
         if subcmd == "worktree":
             if added := _worktree_add(args, run_in, repo_dir):
-                wt_path, start_ref = added
-                st.worktrees[wt_path] = (repo_dir, start_ref)
+                wt_path, branch, start_ref = added
+                st.worktrees[wt_path] = (repo_dir, branch, start_ref)
         elif subcmd in ("checkout", "switch"):
             if target := checkout_target(subcmd, args):
                 prev_ref = _merged_ref(st, key, repo_dir)
@@ -480,8 +512,8 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
         elif subcmd == "push":
             if (
                 not any(a in ("--delete", "-d") for a in args)
-                and gated_repo(run_in) is None
-                and (legacy := legacy_gated_files(run_in))
+                and gated_repo(repo_dir) is None
+                and (legacy := legacy_gated_files(repo_dir))
             ):
                 return legacy_layout_refusal("push_merge_guard", legacy)
             if bypass or any(a in ("--delete", "-d") for a in args):
@@ -515,11 +547,11 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
                     ):
                         return REFUSAL
                 continue
-            if gated_repo(run_in) is None:
+            if gated_repo(repo_dir) is None:
                 continue
             rows = push_rows(args, repo_dir, checkout, fresh=not st.tip_changed, cfg_opts=cfg_opts)
             if any(
-                refused_row(run_in, oid, ref, remote, cfg_opts=cfg_opts)
+                refused_row(repo_dir, oid, ref, remote, cfg_opts=cfg_opts)
                 for _local, oid, ref in rows
             ):
                 return REFUSAL

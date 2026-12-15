@@ -2804,3 +2804,82 @@ def test_raw_tag_destination_row_with_held_commit_makes_no_forge_lookup(fresh, f
     tag_row = f"refs/heads/pr {oid} refs/tags/v1 {'0' * 40}\n"
     assert run_hook(HOLD, fresh, tag_row, env=forge.env) == (0, "")
     assert forge.asked() == "", forge.asked()
+
+
+def test_repo_checkout_gatekeeper_scripts_prefers_sibling_over_global_agents(tmp_path):
+    """Pass 14 F1: a checkout two levels under ``$HOME`` (e.g. ``~/dev/repo/gatekeeper-hooks/hooks``) resolves its
+    sibling ``gatekeeper/`` package rather than a user-level ``~/.agents/skills/gatekeeper/scripts``, and fails open
+    (``None``) when the sibling is absent."""
+    global_scripts = tmp_path / ".agents" / "skills" / "gatekeeper" / "scripts"
+    global_scripts.mkdir(parents=True)
+    (global_scripts / "_guard_common.py").write_text("# stale global copy\n")
+
+    repo = tmp_path / "dev" / "repo"
+    hooks = repo / "gatekeeper-hooks" / "hooks"
+    hooks.mkdir(parents=True)
+    sibling = repo / "gatekeeper" / "skills" / "gatekeeper" / "scripts"
+    sibling.mkdir(parents=True)
+    (sibling / "_guard_common.py").write_text("# sibling checkout copy\n")
+
+    assert HEAVY.gatekeeper_scripts(hooks) == sibling
+    (sibling / "_guard_common.py").unlink()
+    assert HEAVY.gatekeeper_scripts(hooks) is None
+
+
+@pytest.mark.slow  # spawns git and the guard
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "git -C .. switch pr && git push origin HEAD",
+        "git switch pr && git -C .. push origin HEAD",
+    ],
+)
+def test_hold_guard_normalizes_git_dash_c_across_chained_switch_and_push(fresh, forge, cmd):
+    """Pass 14 F2: ``git -C ..`` from a subdirectory normalises to the same checkout key as the subdirectory so
+    chained ``switch``/``checkout`` and ``push`` share simulated checkout state in ``hold_guard``."""
+    sub = fresh / "sub"
+    sub.mkdir()
+    git(fresh, "checkout", "-q", "main")
+    forge.set(pulls=OPEN_INTO_MAIN, labels={"7": ["loop:hold"]})
+    code, err = claude(cmd, sub, {**forge.env, "_guard": "hold"})
+    assert code == 2 and "#7 is held" in err, (cmd, code, err, forge.asked())
+
+
+@pytest.mark.slow  # spawns git and the guard
+def test_push_merge_guard_chained_worktree_add_blocks_merge_and_existing_merged_tip(
+    fresh, merged, forge
+):
+    """Pass 14 F3: ``git worktree add ../wt pr && cd ../wt && ... && git push origin pr`` tracks the worktree's
+    branch for pending merges and checks ``gated_repo``/``refused_row`` against the parent repo when ``../wt`` does
+    not exist yet."""
+    forge.set(pulls=OPEN_INTO_MAIN)
+    git(fresh, "checkout", "-q", "main")
+    code, err = claude(
+        "git worktree add ../wt pr && cd ../wt && git merge origin/main && git push origin pr",
+        fresh,
+        {**forge.env, "_guard": "push"},
+    )
+    assert code == 2 and "push_merge_guard: refused" in err, (code, err)
+
+    git(merged, "checkout", "-q", "--detach", "main")
+    code2, err2 = claude(
+        "git worktree add ../wt-check pr && cd ../wt-check && git push origin pr",
+        merged,
+        {**forge.env, "_guard": "push"},
+    )
+    assert code2 == 2 and "push_merge_guard: refused" in err2, (code2, err2)
+
+
+@pytest.mark.slow  # spawns git and the guard
+def test_hold_guard_switch_detach_clears_simulated_branch(fresh, forge):
+    """Pass 14 F6: ``git switch --detach pr && git push origin HEAD`` leaves simulated ``HEAD`` detached rather than
+    treating it as ``refs/heads/pr``."""
+    git(fresh, "checkout", "-q", "main")
+    forge.set(pulls=OPEN_INTO_MAIN, labels={"7": ["loop:hold"]})
+    code, err = claude(
+        "git switch --detach pr && git push origin HEAD",
+        fresh,
+        {**forge.env, "_guard": "hold"},
+    )
+    assert code == 0 and err == "", (code, err, forge.asked())
+    assert "head=acme:pr" not in forge.asked(), forge.asked()

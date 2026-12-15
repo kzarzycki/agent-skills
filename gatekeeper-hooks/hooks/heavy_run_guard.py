@@ -55,14 +55,14 @@ def gatekeeper_scripts(here: Path) -> Path | None:
     ``_guard_common.py``."""
     up = list(here.parents)  # [package, .claude/hooks or the repo, .claude, project, ...]
     candidates = []
-    if len(up) > 3:
+    if len(up) > 1:
+        candidates.append(up[1] / "gatekeeper" / GATEKEEPER_SCRIPTS)
+    if len(up) > 3 and up[1].name == "hooks" and up[2].name == ".claude":
         candidates += [
             up[2] / GATEKEEPER_SCRIPTS,
             up[3] / ".agents" / GATEKEEPER_SCRIPTS,
             up[3] / APM_SOURCE,
         ]
-    if len(up) > 1:
-        candidates.append(up[1] / "gatekeeper" / GATEKEEPER_SCRIPTS)
     return next((c for c in candidates if (c / "_guard_common.py").is_file()), None)
 
 

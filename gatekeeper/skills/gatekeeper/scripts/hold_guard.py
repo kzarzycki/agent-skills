@@ -50,7 +50,7 @@ from _guard_common import (
 )
 
 HOLD = "loop:hold"
-# the words that tie a PR or a commit to the issue it builds: the closing keywords and the loop's `Implements #n` (engineering-loop's lead.md)
+# the words that tie a PR or a commit to the issue it builds: the closing keywords and `Implements #n` (gatekeeper's SKILL.md)
 CLOSES = re.compile(
     r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|implement(?:s|ed)?)[ \t]+#(\d+)", re.IGNORECASE
 )
@@ -204,6 +204,16 @@ def create_body(rest: list[str], cwd: Path) -> tuple[bool, str, str | None]:
     return False, "", None
 
 
+def _resolve_dir(here: Path, where: Path | None) -> Path:
+    raw = (where if where.is_absolute() else here / where) if where else here
+    return Path(os.path.normpath(raw))
+
+
+def _checkout_key(path: Path) -> Path:
+    root = repo_root(path)
+    return Path(os.path.normpath(root)) if root is not None else path
+
+
 def judge(
     command: str,
     cwd: Path,
@@ -239,15 +249,17 @@ def judge(
         subcmd, args, where = git_call(rest)
         ran.add(subcmd or "")
         if subcmd in ("checkout", "switch") and (target := checkout_target(subcmd, args)):
-            spot = (where if where.is_absolute() else here / where) if where else here
-            key = repo_root(spot) or spot
+            spot = _resolve_dir(here, where)
+            key = _checkout_key(spot)
             resolved = advance_checkout(spot, moved.get(key), target)
+            if any(a in ("-d", "--detach") for a in args) and target[1] is None:
+                resolved = (None, resolved[1])
             moved[key] = resolved
             if checkout_mutates_refs(target, resolved):
                 ran.add("commit")
             continue
         push, where = pushing(rest)
-        run_in = (where if where and where.is_absolute() else here / where) if where else here
+        run_in = _resolve_dir(here, where)
         creates, body, named = (False, "", None) if push else create_body(rest, run_in)
         if not push and not creates:
             continue
@@ -257,7 +269,7 @@ def judge(
             continue
         if push:
             cfg_opts = git_config_opts(rest)
-            checkout = moved.get(repo_root(run_in) or run_in)
+            checkout = moved.get(_checkout_key(run_in))
             remote = push_remote(
                 args,
                 run_in,
