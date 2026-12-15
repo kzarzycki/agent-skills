@@ -78,8 +78,9 @@ epic's sub-issues.
   is only told about, and stops to ask the owner. A pack script the brief names is the copy
   installed in the lead's repo (`.claude/skills/…` or `.agents/skills/…`), else your own
   installed copy, never a developer checkout of the pack: one can sit on any branch, and a
-  stale `approvals.py` there fails every land. The pack's scripts themselves resolve the installed copy and never search a checkout, unless
-  `AGENT_SKILLS_CHECKOUT` is set, which only the pack's own tests do. State the outcome, scope, limits and the evidence
+  stale `approvals.py` there fails every land. Each pack script uses the sibling skills of the tree it runs
+  from (the lead's install, Claude Code's plugin cache entry, or a checkout, whose siblings share its commit), and
+  Claude Code's cache only when that tree holds none. State the outcome, scope, limits and the evidence
   of done, and leave the method to the lead: a command is a starting hint, the lead works through
   ordinary obstacles itself and comes back only for a decision, a permission or a limit it would
   have to cross, and you course-correct from your wider context, not by dictating steps.
@@ -224,7 +225,7 @@ with where it was said, and at most one line of yours, marked as yours. Never pa
 the owner. A lead acts on the owner's quoted words; your line is a colleague's note. Nudges,
 and the line to a lead that waits on another's result, go the same way. A message for every
 lead at once goes through `broadcast <message-file> --stop` instead (`--dry-run`
-first lists who gets it), which relays to them all concurrently, and only for a stop order, which cannot wait. A rule change (a temporary rule, "pause to save tokens") is written with `broadcast <message-file> --decisions <path>` to the file the project's loop.md names on its `Standing decisions:` line, under `## Chief of staff decisions` (never the owner's `## Standing decisions`, which routing treats as their authority), and posted to no session: each live post is a wake turn re-reading about 150k tokens of context per lead, and a lead reads that file with `git show origin/<default branch>:<path>` on its next real turn. Commit and push it to the default branch, through the project's own branch rule (a PR where it lands only through PRs), since a lead sees only what it fetches; a project with no such line gets stop orders only.
+first lists who gets it), which relays to them all concurrently, and only for a stop order, which cannot wait. A rule change (a temporary rule, "pause to save tokens") is written with `broadcast <message-file> --decisions <path>` to the file the project's `.agents/loop.md` names on its `Standing decisions:` line, under `## Chief of staff decisions` (never the owner's `## Standing decisions`, which routing treats as their authority), and posted to no session: each live post is a wake turn re-reading about 150k tokens of context per lead, and a lead reads that file with `git show origin/<default branch>:<path>` on its next real turn. Commit and push it to the default branch, through the project's own branch rule (a PR where it lands only through PRs), since a lead sees only what it fetches; a project with no such line gets stop orders only.
 
 It returns at once, on this host or another, and its exit says what happened, so run it in
 the foreground and never poll the lead afterwards:
@@ -485,21 +486,24 @@ buys nothing, but a lead missing from the board is one a successor never finds:
 
 `scripts/factory.py` serves the Factory Dashboard, one self-updating page per setup: what needs the owner, every repo's epics and PRs with their stage and sessions, the backlog and what was completed recently. It reads `server`, `board` and the `dashboard.*` keys, and calls no model. Read `references/factory-dashboard.md` when setting it up.
 
-`scripts/hygiene.py` is the nightly scan, run as the account that owns the setup and reading `hygiene.repos`, the registries and the board through the values file. It reports the board when it is over 4 KB (never rewriting it, since the board is the owner's), archives a report older than 14 days that no registry or state file names (a live lead's report is never moved), names a `budget`, `parked` or `models.tiers` entry past its end date or with none, names each host whose installed package is behind the pack's latest release, and names a setup file that copies a pack sentence. It ends with the hosts and repos it did not reach, because a skipped one looks the same as a clean one. Read it when setting up or reading the nightly run; its header holds the options.
+`scripts/hygiene.py` is the nightly scan, run as the account that owns the setup and reading `hygiene.repos`, the registries and the board through the values file. It reports the board when it is over 4 KB (never rewriting it, since the board is the owner's), archives a report older than 14 days that no registry or state file names (a live lead's report is never moved), names a `budget` or `parked` entry past its end date or with none, names each host of Omnigent's host registry whose installed package is behind the pack's latest release, and names a setup file that copies a pack sentence. It ends with the hosts and repos it did not reach, because a skipped one looks the same as a clean one. Read it when setting up or reading the nightly run; its header holds the options.
 
 ## Values file
 
-A setup's own settings (server, sessions, hosts, delegation, models, budgets, hygiene) live in one YAML file, `cos-values.yml`, in the setup's home folder: never in a
+A setup's own settings (server, sessions, managers, delegation, budgets, hygiene, dashboard) live in one YAML file, `cos.yml`, in the setup's home folder: never in a
 project repo, which holds no coordinator instructions. It holds only what differs from the pack's
 defaults, and a setup with no file runs on them. `scripts/cos_values.py` is the one loader every
 pack script imports (`load()`, then `get(key)` or `require(key)`); `check` validates a file and
 names each unknown or mistyped key, `keys` lists every key with its default and meaning. The file is found by
-`--file`, else `$COS_VALUES`, else `cos-values.yml` in the home folder. Read
+`--file`, else `$COS_VALUES`, else `cos.yml` in the home folder (an older `cos-values.yml` loads when named). Read
 `references/values-first-setup.yml` (a home of its own with project managers) or
 `references/values-second-setup.yml` (delegation, a decision log and nightly jobs) when writing a
 setup's file; both hold placeholder values only. A key the loader does not list is an error, never
 a default, so a typo is caught; a value that is a secret goes in the harness's credential store,
-never in this file.
+never in this file. Two kinds of setting live in other layers, and the loader refuses them naming where:
+the model each agent runs is a loop.yml `agents:` entry, resolved with omnigent-agents' `loop_config.py show
+--role <role>` (never `models.tiers`), and a host's `capabilities`, `placement: manual` and `max_load` are
+Omnigent's host registry's (`GET /v1/hosts`, `omnigent_agent.py hosts --json`; never `hosts.*`).
 
 ## Pin updater
 
@@ -515,7 +519,7 @@ business. Read it when setting up or debugging a repo's pin updates.
 
 ## Start gate
 
-Before starting a lead, run `python3 <this skill's folder>/scripts/start_gate.py check --repo <repo> --host <host> [--owner-requested] [--registry <name>] [--role <role>] [--agent <agent>]`; exit 0 allows the start and exit 1 refuses it, printing each reason. It reads `hosts.table`, `hosts.owner_requested_only`, `hosts.orchestration` and `managers` and refuses a host the table does not list for the repo, an owner-requested-only host when the owner did not ask, a managed repo started outside its manager's registry, any verifier on `hosts.orchestration`, and any `agy` (`antigravity`) start on `hosts.orchestration` outside the `manager` role. With no table it allows any host; the capacity check (`omnigent_agent.py capacity`) still judges memory and CPU.
+Before starting a lead, run `python3 <this skill's folder>/scripts/start_gate.py check --repo <repo> --host <host> [--owner-requested] [--registry <name>] [--role <role>] [--agent <agent>]`; exit 0 allows the start, exit 1 refuses it, printing each reason, and exit 2 is a bad values file or a host registry it could not read. It reads `managers` from the values file and the host's `capabilities` and `placement` from Omnigent's host registry at `server` (`--hosts-json <file>` supplies the rows instead), and refuses a host with `placement: manual` when the owner did not ask (`--owner-requested`), any verifier on a host whose capabilities include `orchestration`, any `agy` (`antigravity`) start on such a host outside a manager role, and a managed repo started outside its manager's registry. A setup with no `server`, or a host the registry does not list, gets no host rule; which repo runs where is its `land.needs` against host capabilities, judged by the gatekeeper and omnigent-agents, and the capacity check (`omnigent_agent.py capacity`) still judges memory, CPU and `max_load`.
 
 ## Memory
 

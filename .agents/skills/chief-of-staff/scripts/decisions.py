@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["pyyaml"]
+# ///
 """The chief of staff's decision log and morning digest (SKILL.md, "A tree of coordinators").
 
 While the owner is away, each decision taken for them goes in the decision log with how to undo

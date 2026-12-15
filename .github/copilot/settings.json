@@ -1,5 +1,3 @@
 {
-  "enabledPlugins": {
-    "gatekeeper@apm-p-521170af": false
-  }
+  "enabledPlugins": {}
 }
