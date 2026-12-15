@@ -23,7 +23,7 @@ class Vm:
     output, a process it started detached living on."""
 
     def __init__(self, home: Path, bin_dir: Path) -> None:
-        self.home, self.bin, self.execs = home, bin_dir, []
+        self.home, self.bin, self.execs, self.limit = home, bin_dir, [], LIMIT
 
     def call(self, method: str, params: dict) -> dict:
         assert method == "command/exec"
@@ -35,7 +35,7 @@ class Vm:
                 capture_output=True,
                 text=True,
                 env=env,
-                timeout=LIMIT,
+                timeout=self.limit,
                 check=False,
             )
         except subprocess.TimeoutExpired:
@@ -125,6 +125,7 @@ def test_an_earlier_checkout_that_does_not_stop_keeps_the_next_from_starting(
     vm, monkeypatch
 ) -> None:
     rpc, sha = vm
+    rpc.limit = 3.0  # the stop script (two waits, ps calls) must not race the fake exec's 0.3 s cut
     monkeypatch.setattr(cv, "CHECKOUT_STOP", 0.1)
     stuck = subprocess.Popen(  # its arguments name the checkout, as a real attempt's do
         ["bash", "-c", "trap '' TERM; while :; do sleep 0.05; done", "~/.pr7.checkout.old"],
