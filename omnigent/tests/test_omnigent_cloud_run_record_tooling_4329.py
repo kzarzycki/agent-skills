@@ -3,7 +3,7 @@ preinstalled in the VM's environment, whose older ref namespace loses a gate rec
 
 from __future__ import annotations
 
-from test_omnigent_agent import omnigent_agent  # noqa: F401
+from test_omnigent_agent import omnigent_agent
 
 
 def test_the_run_brief_names_where_record_tooling_comes_from() -> None:
