@@ -17650,12 +17650,12 @@ def push_record(record: dict[str, Any]) -> str:
         git("push", "-q", "--no-verify", forge(), f"{commit}:{ref}")
     except (
         subprocess.CalledProcessError
-    ) as refused:  # a cloud session's proxy refuses a ref outside refs/heads/ (#2821)
+    ):  # a cloud session's proxy refuses a ref outside refs/heads/ (#2821)
         if record_held(ref, record):
             print(f"record already in origin as {ref}: nothing to push")
             return ref
         if ref in git("ls-remote", forge(), ref).split()[1::2]:
-            raise refused  # origin holds the ref with other content: the branch name is no way round it
+            raise  # origin holds the ref with other content: the branch name is no way round it
         ref = RECORD_BRANCH.format(name)
         try:
             git("push", "-q", "--no-verify", forge(), f"{commit}:{ref}")
