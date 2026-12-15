@@ -49,3 +49,29 @@ def test_a_read_error_in_queue_recorded_says_unreadable(monkeypatch: pytest.Monk
     monkeypatch.setattr(approvals, "tests_record_words", boom)
     found, why = approvals.queue_recorded("a" * 40, "b" * 40)
     assert not found and approvals.UNREADABLE in why and "HTTP 403" in why
+
+
+def test_a_long_narrowed_command_still_reads_as_unreadable(
+    project: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reason is cut to 300 characters, so detection runs on the whole line (the verifier's F1)."""
+    project["start"]()
+    head = project["pr"](1)
+    long_words = [
+        "mise",
+        "run",
+        "test:changed",
+        *[f"tests/test_feature_{n}.py" for n in range(12)],
+        "(narrowed)",
+    ]
+    monkeypatch.setattr(approvals, "tests_record_words", lambda point, head=None: long_words)
+
+    def unreadable(held: str, command: str, env: Any, why: list[str] | None = None) -> None:
+        assert why is not None
+        why.append(
+            f"origin's record branch refs/loop/gate/{held}-0123456789abcdef {approvals.UNREADABLE}: HTTP 403"
+        )
+
+    monkeypatch.setattr(approvals, "record_ref", unreadable)
+    found, why = approvals.queue_recorded(head, project["point"]())
+    assert not found and approvals.UNREADABLE in why

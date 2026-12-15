@@ -14665,7 +14665,11 @@ def queue_recorded(head: str, point: str) -> tuple[bool, str]:
             code = gate_record(head, words)
     except Exception as exc:  # noqa: BLE001
         return False, f"the record {UNREADABLE}: {exc}"
-    return code == 0, " ".join(said.getvalue().split())[:300]
+    full = " ".join(said.getvalue().split())
+    # detect on the whole line: a long narrowed command pushes UNREADABLE past the display limit (#4340)
+    if code != 0 and UNREADABLE in full:
+        return False, f"the record {UNREADABLE}: {full}"[:300]
+    return code == 0, full[:300]
 
 
 def queue_unkeyed() -> list[str]:
