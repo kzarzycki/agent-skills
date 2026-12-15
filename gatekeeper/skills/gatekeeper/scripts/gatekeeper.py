@@ -429,6 +429,11 @@ MERGE_ACTIONS = ("gates", "go", "approval")
 SAME_FAMILY_LIMITS = ("never", "low", "high", "when_unavailable")
 # the body/spec requirements `bot.<login>.waive` may explicitly opt out of (bot_waives): empty by default
 BOT_WAIVABLE = ("issue", "evidence")
+# what `bot.<login>.verifier` asks of a matching lane's verifier review (laning, exempting; #4459): `exempt`, the
+# default, needs none; `required` still needs a satisfied verdict on the head, so a lane may waive its body checks and
+# keep the review; `tag-pin` needs none only for a pin to a released tag byte for byte (pin_target), never on the
+# commit check alone, and so needs `branch`
+BOT_VERIFIER = ("exempt", "required", "tag-pin")
 SCHEMA: dict[str, dict[str, Any]] = {
     # the repo's check commands (#4039): what local-ci, affected-tests and land run, read as the settings keys CHECK_KEYS
     # names, flat beside `loop`'s
@@ -508,7 +513,7 @@ SCHEMA: dict[str, dict[str, Any]] = {
         "public_repo_hygiene": bool,
         "since": str,
     },
-    "bot": {"paths": list, "branch": str, "waive": list},
+    "bot": {"paths": list, "branch": str, "waive": list, "verifier": Choice(BOT_VERIFIER)},
     "land": Table(
         signed_squash_to=str,
         allowed_signers=str,
@@ -911,6 +916,12 @@ def read_sections(parsed: dict[str, Any], file: str) -> dict[str, Any]:
                 ]:
                     raise Refused(
                         f"{file}'s `{where}.waive` names {', '.join(unwaivable)}; it may name {', '.join(BOT_WAIVABLE)}"
+                    )
+                # a tag pin is proven only on a `branch` lane (pin_target), so a login lane would never match
+                if entry.get("verifier") == "tag-pin" and "branch" not in entry:
+                    raise Refused(
+                        f"{file}'s `{where}.verifier` is `tag-pin`, which needs `branch`: only a branch lane's PR is"
+                        " proven a pin to a released tag"
                     )
                 data.setdefault("bot", []).append(entry)
         elif name == "loop":
@@ -1444,12 +1455,21 @@ def exempt(pull: dict[str, Any], loop: str | None) -> bool:
 
 def bot_waives(pull: dict[str, Any], loop: str | None) -> set[str]:
     """The body/spec requirements a matching `bot.<name>` section explicitly waives (`waive`: `issue`, `evidence`).
-    Empty unless `exempting()` matches the PR (paths, author/branch, no `verify` label, no unverified commits/moves)."""
-    bot = exempting(pull, loop)
+    Empty unless `laning()` matches the PR (paths, author/branch, no `verify` label, no unverified commits/moves),
+    whatever its `verifier` asks: a `required` lane waives them and still needs its review (#4459)."""
+    bot = laning(pull, loop)
     return set(bot.get("waive", ())) if bot is not None else set()
 
 
 def exempting(pull: dict[str, Any], loop: str | None) -> dict[str, Any] | None:
+    """The `bot.<name>` section that names the PR (laning) when it exempts the PR from verifier review, or None: a
+    lane whose `verifier` is `required` names the PR for its waivers and the tracking rules, yet still needs a
+    satisfied verdict on the head (#4459)."""
+    bot = laning(pull, loop)
+    return bot if bot is not None and bot.get("verifier", "exempt") != "required" else None
+
+
+def laning(pull: dict[str, Any], loop: str | None) -> dict[str, Any] | None:
     """The `bot.<name>` section of .gatekeeper.yml that names the PR and covers every file it changes with one of its
     `paths` (lock and manifest files), or None. A section names a bot by its login, or, with `branch`, a head-branch
     prefix (`renovate/`), for an updater that opens its PRs under a person's token; then the head must be this
@@ -1467,7 +1487,9 @@ def exempting(pull: dict[str, Any], loop: str | None) -> dict[str, Any] | None:
     reads: no exemption. Under a `branch` section a pack bump whose files are a released tag's byte for byte
     (pin_target) needs neither the commit check nor the move check: a cloud agent commits as an address GitHub may
     tie to a stranger's account (`noreply@anthropic.com` is the user `claude`'s), so who committed proves nothing,
-    while the branch (only a writer pushes it) and the release's own bytes do, and the tag proves its moves too."""
+    while the branch (only a writer pushes it) and the release's own bytes do, and the tag proves its moves too. A
+    section whose `verifier` is `tag-pin` names the PR only on that proof, never on the commit check alone, since a
+    pack bump's own author and committer prove nothing about its bytes (#4459)."""
     labels = {label["name"] for label in pull["labels"]["nodes"]}
     if "verify" in labels:
         return None
@@ -1529,7 +1551,11 @@ def exempting(pull: dict[str, Any], loop: str | None) -> dict[str, Any] | None:
             for bot in settings(loop).get("bot", [])
             if names(bot)
             and all(any(fnmatch.fnmatch(path, glob) for glob in bot["paths"]) for path in files)
-            and ((not moved and by(bot)) or proven(bot))
+            and (
+                proven(bot)
+                if bot.get("verifier") == "tag-pin"
+                else ((not moved and by(bot)) or proven(bot))
+            )
         ),
         None,
     )
@@ -3974,8 +4000,8 @@ def active_lead(pull: dict[str, Any], issues: list[dict[str, Any]]) -> str | Non
 def tracking_exempt(pull: dict[str, Any], loop: str | None) -> bool:
     """Whether the tracking rules (tracking_gaps) leave the PR alone: a bot PR the policy exempts, an exact revert
     (reverts' verified answer, as `check merge` reads it: a `Reverts` line alone exempts nothing), a mechanical pack
-    bump, none of which an agent session built."""
-    if exempt(pull, loop) or reverts(pull)[0] is not None:
+    bump, none of which an agent session built. A bot lane names the PR whatever its `verifier` asks (laning)."""
+    if laning(pull, loop) is not None or reverts(pull)[0] is not None:
         return True
     return loop is not None and "number" in pull and mechanical(pull, loop) is None
 
@@ -5435,7 +5461,7 @@ def outside(pull: dict[str, Any], loop: str | None) -> str | None:
     if not opted_out(loop):
         return None
     found = passes(pull)
-    if (isinstance(found, str) or found) or exempt(pull, loop):
+    if (isinstance(found, str) or found) or laning(pull, loop) is not None:
         return None
     if REVERTS.search(QUOTED.sub("", pull["body"] or "")):
         return None
@@ -7808,7 +7834,7 @@ def closes_nothing(
     if pin_target(pull) is not None:  # a verified release pin bump has no issue to close
         return []
     # a bot's PR, the release fold among them, finishes no issue of its own
-    if exempting(pull, loop) is not None:
+    if laning(pull, loop) is not None:
         return []
     return [
         (

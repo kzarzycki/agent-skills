@@ -114,9 +114,10 @@ def test_an_outside_pr_keeps_exit_4_and_a_bot_pr_is_left_alone(
 def test_a_bot_pr_a_policy_exempts_is_left_alone(
     monkeypatch: pytest.MonkeyPatch, plain: None
 ) -> None:
-    monkeypatch.setattr(approvals, "exempt", lambda _pull, _loop: True)
+    # a bot lane names it, whatever its `verifier` asks (laning, #4459)
+    monkeypatch.setattr(approvals, "laning", lambda _pull, _loop: {"login": "bot"})
     assert approvals.tracking_gaps(pull(body=EVIDENCE), [], "loop") == []
-    monkeypatch.setattr(approvals, "exempt", lambda _pull, _loop: False)
+    monkeypatch.setattr(approvals, "laning", lambda _pull, _loop: None)
     monkeypatch.setattr(approvals, "reverts", lambda _pull: (5, []))  # a verified exact revert too
     assert approvals.tracking_gaps(pull(body="Reverts #5\n"), [], "loop") == []
 
