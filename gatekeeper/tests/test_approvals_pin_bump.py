@@ -346,3 +346,92 @@ def test_a_stale_file_the_tag_dropped_is_no_pin_target(monkeypatch: pytest.Monke
     placed = {VENDORED: ("100644", BLOB), stale: ("100644", "a" * 40)}
     files = bump(monkeypatch, placed=placed)
     assert refused(gate(MID, files, monkeypatch))
+
+
+LOOP_VENDORED = ".claude/skills/engineering-loop/scripts/loop.py"
+LOOP_SOURCE = "loop/skills/engineering-loop/scripts/loop.py"
+
+
+def transitive_lock(commit: str = TAGGED, loop_commit: str | None = None) -> str:
+    """A lock where `engineering` deploys its own skill and `loop` (a transitive package at the same pin) deploys
+    engineering-loop through its own entry (#4347)."""
+    return f"""\
+lockfile_version: '4'
+dependencies:
+- repo_url: kzarzycki/agent-skills
+  name: engineering
+  host: github.com
+  resolved_commit: {commit}
+  resolved_ref: {TAG}
+  virtual_path: engineering
+  deployed_files:
+  - .claude/skills/browsing
+  - .claude/skills/browsing/SKILL.md
+- repo_url: kzarzycki/agent-skills
+  name: loop
+  host: github.com
+  resolved_commit: {loop_commit or commit}
+  resolved_ref: loop-v0.99.0
+  virtual_path: loop
+  deployed_files:
+  - .claude/skills/engineering-loop
+  - {LOOP_VENDORED}
+"""
+
+
+def transitive_bump(monkeypatch: pytest.MonkeyPatch, **more: Any) -> tuple[str, ...]:
+    changed = [change("apm.lock.yaml"), change("apm.yml"), change(LOOP_VENDORED, BLOB)]
+    monkeypatch.setattr(approvals, "pr_changes", lambda _n: changed)
+    text = more.get("lock") or transitive_lock()
+    monkeypatch.setattr(
+        approvals,
+        "file_at",
+        lambda at, path, repo=None: {
+            "apm.lock.yaml": text if at == HEAD else transitive_lock("f" * 40),
+            "apm.yml": manifest(),
+        }.get(path),
+    )
+    tagged = {
+        LOOP_SOURCE: ("100644", BLOB),
+        "engineering/skills/browsing/SKILL.md": ("100644", "a" * 40),
+    }
+    monkeypatch.setattr(approvals, "tag_tree", lambda _repo, _tag: (TAGGED, tagged))
+    monkeypatch.setattr(
+        approvals,
+        "tree",
+        lambda _sha: {
+            LOOP_VENDORED: ("100644", more.get("blob", BLOB)),
+            ".claude/skills/browsing/SKILL.md": ("100644", "a" * 40),
+        },
+    )
+    monkeypatch.setattr(approvals, "repo_tags", lambda _repo: {TAG: TAGGED})
+    return tuple(found["filename"] for found in changed)
+
+
+def test_a_skill_deployed_through_a_transitive_package_is_a_pin_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert gate(MID, transitive_bump(monkeypatch), monkeypatch) == []
+
+
+def test_a_transitive_packages_edited_file_is_no_pin_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert refused(gate(MID, transitive_bump(monkeypatch, blob="1" * 40), monkeypatch))
+
+
+def test_pinned_pack_pairs_each_entry_with_its_package() -> None:
+    ref, commit, deployed = approvals.pinned_pack(transitive_lock()) or ("", "", [])
+    assert (ref, commit) == (TAG, TAGGED)
+    assert ("loop", LOOP_VENDORED) in deployed
+    assert ("engineering", ".claude/skills/browsing/SKILL.md") in deployed
+
+
+def test_deployed_is_tag_reads_each_entry_against_its_own_package() -> None:
+    tagged = {LOOP_SOURCE: ("100644", BLOB)}
+    placed = {LOOP_VENDORED: ("100644", BLOB)}
+    pairs = [("loop", ".claude/skills/engineering-loop"), ("loop", LOOP_VENDORED)]
+    assert approvals.deployed_is_tag(pairs, tagged, placed)
+    assert not approvals.deployed_is_tag(
+        [("engineering", p) for _, p in pairs], tagged, placed
+    )
