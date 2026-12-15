@@ -195,6 +195,11 @@ IGNORE_CASES = [
     ("loop:\n  ignore_branches: [spike/*\n", False),  # no YAML: unread, so guarded
     ("loop:\n  ignore_branches: [true]\n", False),  # not a name
     ("loop: [spike/*]\n", False),
+    ("loop: {ignore_branches: spike/*}\n", False),  # not a list
+    (
+        "loop:\n  ignore_branches: [spike/*, true]\n",
+        False,
+    ),  # one item no name: the whole list unread
     ("", False),
 ]
 
@@ -238,6 +243,10 @@ def test_the_stdlib_ignore_reader_agrees_with_yaml_or_reads_nothing(
 ) -> None:
     by_line = common._ignore_branches_by_line(text)
     by_yaml = common.ignore_branches_of(text)
+    if (
+        by_yaml is common.UNREAD
+    ):  # what YAML can't take as a list of names, the line reader takes as nothing either
+        assert by_line is common.UNREAD, text
     if by_line is common.UNREAD:
         return  # guarded: never looser than YAML
     assert by_line == (by_yaml if by_yaml is not common.UNREAD else by_line)
@@ -262,10 +271,31 @@ def test_the_highest_layer_that_sets_the_list_wins(tmp_path: Path, no_setup: Pat
         "loop:\n  ignore_branches: [project/*]\n"
     )  # this checkout's
     assert guard.loop_repo(repo) == repo
-    (repo / ".agents" / "loop.local.yml").write_text(
-        "loop:\n  ignore_branches: [spike/*\n"
-    )  # unreadable: guarded
-    assert guard.loop_repo(repo) == repo
+    for unread in (
+        "loop:\n  ignore_branches: [spike/*\n",
+        "loop: [spike/*]\n",
+        "loop:\n  ignore_branches: x\n",
+    ):
+        (repo / ".agents" / "loop.local.yml").write_text(
+            unread
+        )  # unreadable: guarded, never a lower layer's
+        assert guard.loop_repo(repo) == repo, unread
+
+
+def test_without_pyyaml_an_unreadable_higher_layer_still_keeps_the_guard_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "yaml", None)
+    repo = repo_with(tmp_path, "cloud:\n  worker: claude-cloud\n" + IGNORE)
+    on_branch(repo, "spike/try")
+    assert guard.loop_repo(repo) is None
+    for unread in (
+        "loop:\n  ignore_branches: spike/*\n",
+        "loop: {ignore_branches: spike/*}\n",
+        "loop: [x]\n",
+    ):
+        (repo / ".agents" / "loop.local.yml").write_text(unread)
+        assert guard.loop_repo(repo) == repo, unread
 
 
 def test_a_detached_head_and_a_non_ignored_branch_stay_guarded(tmp_path: Path) -> None:
@@ -291,6 +321,11 @@ def test_a_detached_head_and_a_non_ignored_branch_stay_guarded(tmp_path: Path) -
     assert guard.loop_repo(repo) == repo
     subprocess.run(["git", "-C", str(repo), "checkout", "-q", "--detach"], check=True)
     assert common.head_branch(repo) is None and guard.loop_repo(repo) == repo
+    (repo / ".agents" / "loop.local.yml").write_text("loop:\n  ignore_branches: ['*']\n")
+    assert (
+        guard.loop_repo(repo) == repo
+    )  # even a glob that names every branch names no detached HEAD
+    (repo / ".agents" / "loop.local.yml").unlink()
     on_branch(repo, "project/acme")
     assert guard.loop_repo(repo) is None
 
