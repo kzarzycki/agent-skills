@@ -193,8 +193,13 @@ def test_approved_spec_skips_epic_containers() -> None:
     assert memo["told"] == [503]
 
 
-def test_omnigent_send_delivery_queue_on_idle(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_omnigent_send_delivery_queue_on_idle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """#4327: Omnigent.send forwards optional delivery='queue_on_idle' and omits it when unset."""
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text("host:\n  host_id: test-host\n")
+    monkeypatch.setattr(omnigent_agent, "CONFIG", cfg)
     posted: list[tuple[str, str, dict]] = []
     og = omnigent_agent.Omnigent("https://example.invalid")
     monkeypatch.setattr(
