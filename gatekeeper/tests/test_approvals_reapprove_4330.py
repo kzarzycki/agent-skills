@@ -56,3 +56,13 @@ def test_another_sessions_claim_does_not_block_the_re_approval(
     state, _ = wired(monkeypatch, ["kind:bug", "area:web", "approved:spec"], [CLAIM])
     assert approvals.main(["approve", "spec", "1"]) == 0
     assert any(c["body"].startswith("Approved: spec") for c in state["comments"]["nodes"])
+
+
+def test_adopting_an_approvers_label_leaves_their_label_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # F1 of the pass-1 verdict: `seen` marks an approval given on the tracker, whose label must stay as it is
+    _, calls = wired(monkeypatch, ["kind:bug", "area:web", "approved:spec"])
+    value = approvals.texted(approvals.spec_holder(approvals.issue_node(1)))
+    assert approvals.approve("spec", 1, value) == 0
+    assert [c for c in calls if c[0] == "approved:spec"] == [("approved:spec", True)]
