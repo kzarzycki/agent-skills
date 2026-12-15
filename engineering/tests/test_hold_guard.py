@@ -1,4 +1,4 @@
-"""The engineering pack's PreToolUse hook refuses a push to a held PR's branch and a PR created for a held issue,
+"""The gatekeeper's hold_guard.py refuses a push to a held PR's branch and a PR created for a held issue,
 and allows both once the `loop:hold` label is off (#2998). A fake `gh` on PATH answers from a JSON state file."""
 
 import importlib.util
@@ -11,7 +11,14 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[2] / "engineering-hooks" / "hooks" / "hold_guard.py"
+SCRIPT = (
+    Path(__file__).resolve().parents[2]
+    / "gatekeeper"
+    / "skills"
+    / "gatekeeper"
+    / "scripts"
+    / "hold_guard.py"
+)
 FAKE_GH = """#!/usr/bin/env python3
 import json, os, re, sys
 state = json.load(open(os.environ["FAKE_GH_STATE"]))
@@ -61,7 +68,12 @@ def world(tmp_path):
         )
 
     def call(command):
-        env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "FAKE_GH_STATE": str(state)}
+        env = {
+            **os.environ,
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "FAKE_GH_STATE": str(state),
+            "GIT_SSH_COMMAND": "false",
+        }
         payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(repo)}
         done = subprocess.run(
             [sys.executable, str(SCRIPT)],
@@ -83,6 +95,7 @@ def world(tmp_path):
         **os.environ,
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "FAKE_GH_STATE": str(state),
+        "GIT_SSH_COMMAND": "false",
     }
     return set_state, call
 
@@ -161,7 +174,9 @@ def test_git_pre_push_hook_refuses_a_held_branch_for_an_agent_with_no_claude_hoo
     set_state, call = world
     branch_with_commit(call, "Closes #5")
     set_state({"5": ["loop:hold"]}, pulls=[])
-    refs = "refs/heads/claude/work " + "1" * 40 + " refs/heads/claude/work " + "0" * 40 + "\n"
+    # the pushed commit, whose log names #5: the hold reads the commits pushed (#4238)
+    oid = call.run("rev-parse", "HEAD").stdout.decode().strip()
+    refs = f"refs/heads/claude/work {oid} refs/heads/claude/work " + "0" * 40 + "\n"
 
     def run():
         return subprocess.run(

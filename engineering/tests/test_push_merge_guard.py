@@ -1,5 +1,5 @@
-"""The engineering pack's PreToolUse hook refuses a push of a merge of the base into a PR branch that
-merges cleanly, and allows one that resolved a conflict or carries the bypass (#2602, #3615)."""
+"""The gatekeeper's push_merge_guard.py, as a PreToolUse hook, refuses a push of a merge of the base into a PR branch
+that merges cleanly, and allows one that resolved a conflict or carries the bypass (#2602, #3615)."""
 
 import ast
 import importlib.util
@@ -10,7 +10,14 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[2] / "engineering-hooks" / "hooks" / "push_merge_guard.py"
+SCRIPT = (
+    Path(__file__).resolve().parents[2]
+    / "gatekeeper"
+    / "skills"
+    / "gatekeeper"
+    / "scripts"
+    / "push_merge_guard.py"
+)
 spec = importlib.util.spec_from_file_location("push_merge_guard", SCRIPT)
 assert spec and spec.loader
 guard = importlib.util.module_from_spec(spec)

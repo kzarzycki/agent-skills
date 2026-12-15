@@ -88,19 +88,21 @@ repos:
         pass_filenames: false
         always_run: true
         stages: [pre-push]
-      # The engineering pack's push guards. unset clears the repo-local git variables so a linked worktree never
-      # leaks GIT_DIR or GIT_INDEX_FILE. In a repo with .gatekeeper.yml a missing guard fails the push and names
-      # agent:sync, since a guard that exits 0 unseen guards nothing (#246); without .gatekeeper.yml it stays quiet.
+      # The gatekeeper's push guards (stdlib, so git runs them with no uv): the installed skill's copy, else this
+      # repo's own gatekeeper package. Each guard's clear_git_env() captures safe inherited push-selection config
+      # (GIT_CONFIG_COUNT / GIT_CONFIG_PARAMETERS) before dropping repo-local git variables (GIT_DIR, GIT_INDEX_FILE),
+      # so the shell must not unset them beforehand. In a repo with .gatekeeper.yml a missing guard fails the push and
+      # names agent:sync, since a guard that exits 0 unseen guards nothing (#246); without .gatekeeper.yml it stays quiet.
       - id: push_merge_guard
         name: push_merge_guard
-        entry: bash -c 'unset $(git rev-parse --local-env-vars); f=.claude/hooks/engineering-hooks/hooks/push_merge_guard.py; if [ ! -f "$f" ]; then [ -f .gatekeeper.yml ] || exit 0; echo "push_merge_guard found no $f, so this push goes unguarded; run mise run agent:sync and commit its output" >&2; exit 1; fi; exec python3 "$f" --git-pre-push'
+        entry: bash -c 'for f in .agents/skills/gatekeeper/scripts/push_merge_guard.py .claude/skills/gatekeeper/scripts/push_merge_guard.py gatekeeper/skills/gatekeeper/scripts/push_merge_guard.py; do [ -f "$f" ] && exec python3 "$f" --git-pre-push; done; [ -f .gatekeeper.yml ] || exit 0; echo "push_merge_guard found no gatekeeper skill holding push_merge_guard.py, so this push goes unguarded; run mise run agent:sync and commit its output" >&2; exit 1'
         language: system
         pass_filenames: false
         always_run: true
         stages: [pre-push]
       - id: hold_guard
         name: hold_guard
-        entry: bash -c 'unset $(git rev-parse --local-env-vars); f=.claude/hooks/engineering-hooks/hooks/hold_guard.py; if [ ! -f "$f" ]; then [ -f .gatekeeper.yml ] || exit 0; echo "hold_guard found no $f, so this push goes unguarded; run mise run agent:sync and commit its output" >&2; exit 1; fi; exec python3 "$f" --git-pre-push'
+        entry: bash -c 'for f in .agents/skills/gatekeeper/scripts/hold_guard.py .claude/skills/gatekeeper/scripts/hold_guard.py gatekeeper/skills/gatekeeper/scripts/hold_guard.py; do [ -f "$f" ] && exec python3 "$f" --git-pre-push; done; [ -f .gatekeeper.yml ] || exit 0; echo "hold_guard found no gatekeeper skill holding hold_guard.py, so this push goes unguarded; run mise run agent:sync and commit its output" >&2; exit 1'
         language: system
         pass_filenames: false
         always_run: true

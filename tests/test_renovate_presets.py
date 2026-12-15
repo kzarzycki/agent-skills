@@ -29,7 +29,7 @@ TAGS = [
     "gatekeeper-v0.1.16",
     "loop-v0.1.9-dev",
     "loop-v0.1.10",
-    "engineering-hooks-v0.1.0-dev",
+    "gatekeeper-hooks-v0.1.0-dev",
     "github-v0.2.0",
     "github-v0.2.1-next",
 ]
@@ -85,7 +85,7 @@ PINS = [
     ("engineering", "0.35.10"),
     ("gatekeeper", "0.1.16"),
     ("loop", "0.1.10"),
-    ("engineering-hooks", "0.1.0"),
+    ("gatekeeper-hooks", "0.1.0"),
 ]
 
 
@@ -103,9 +103,9 @@ def test_any_package_pin_is_extracted(line, package, current):
 
 
 def test_dev_pin_of_a_package_with_only_dev_tags():
-    assert extract("stable", "engineering-hooks-v0.1.0-dev", "engineering-hooks") is None
-    m = extract("dev", "engineering-hooks-v0.1.0-dev", "engineering-hooks")
-    assert m["package"] == "engineering-hooks"
+    assert extract("stable", "gatekeeper-hooks-v0.1.0-dev", "gatekeeper-hooks") is None
+    m = extract("dev", "gatekeeper-hooks-v0.1.0-dev", "gatekeeper-hooks")
+    assert m["package"] == "gatekeeper-hooks"
     assert m["currentValue"] == "0.1.0-dev"
 
 
@@ -113,11 +113,11 @@ def test_package_newest_tags_per_line():
     assert newest("stable", "gatekeeper") == newest("dev", "gatekeeper") == "0.1.16"
     assert newest("stable", "loop") == "0.1.10"
     assert newest("dev", "loop") == "0.1.10"  # the stable release sorts above its own -dev
-    assert newest("stable", "engineering-hooks") is None  # only a -dev tag exists
-    assert newest("dev", "engineering-hooks") == "0.1.0-dev"
+    assert newest("stable", "gatekeeper-hooks") is None  # only a -dev tag exists
+    assert newest("dev", "gatekeeper-hooks") == "0.1.0-dev"
     assert (
         newest("dev", "engineering") == "0.36.1-dev"
-    )  # engineering-hooks tags are not engineering's
+    )  # gatekeeper-hooks tags are not engineering's
 
 
 @pytest.mark.parametrize("suffix", ["-dev", "-next"])

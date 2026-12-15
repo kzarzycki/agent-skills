@@ -130,7 +130,7 @@ exceptions:
 | `loop` | `flow` | `engineering-loop` with its lead, worker and verifier roles and `loop.py` (`brief`, `release`); the skill keeps its name, so every `AGENTS.md` line and brief naming it keeps working |
 | `gatekeeper` | `enforcement` | `gatekeeper`: the gatekeeper CLI and its GitHub adapter |
 | `engineering` | `craft` | every craft skill above under `engineering/`, `orchestrating-agents` with its native backend, `browsing` |
-| `engineering-hooks` | `adapters` | no skill: the pack's Claude Code hooks, an APM-only package (`target: claude`); it becomes `gatekeeper-hooks` when the hooks story moves the hook scripts |
+| `gatekeeper-hooks` | `adapters` | no skill: the pack's Claude Code hooks (renamed from `engineering-hooks` in #4238), an APM-only package (`target: claude`) depending on `gatekeeper` |
 | `omnigent` | `adapters` | `omnigent-agents` (the runner backend and its driver), `operating-omnigent`, `omnigent-telemetry` |
 | `github` | `adapters` | `github-tracker` (`github.md`, `board.py`, `labels.py`), `gh-quota` (the logging gh shim and its report); `github-project-board-setup` joins it from `utilities` in #616 |
 | `vendoring` | `tooling` | the capability-pack tool, `ROUTINE.md`, `update-delta-audit` |

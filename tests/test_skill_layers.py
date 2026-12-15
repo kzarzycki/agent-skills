@@ -210,10 +210,9 @@ def test_every_package_without_skills_is_in_the_package_map() -> None:
     note = NOTE.read_text()
     assert undocumented(REPOSITORY, note) == []
     row = next(
-        line for line in section(note, "Package map").splitlines() if "`engineering-hooks`" in line
+        line for line in section(note, "Package map").splitlines() if "`gatekeeper-hooks`" in line
     )
     assert "`adapters`" in row
-    assert "`gatekeeper-hooks`" in row
 
 
 def test_the_note_puts_host_resource_management_in_adapters() -> None:
