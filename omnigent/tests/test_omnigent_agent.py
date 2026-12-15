@@ -13603,6 +13603,46 @@ def test_a_far_verifier_starts_on_a_clone_other_sessions_hold_and_others_are_sti
     assert "is in use on host h by live session" in err and "M lead" in err
 
 
+@pytest.mark.parametrize(
+    ("status", "archived", "refused"),
+    [("idle", False, False), ("idle", True, False), ("running", False, True)],
+)
+def test_a_stopped_verifier_releases_its_worktree_and_a_running_one_still_holds_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    status: str,
+    archived: bool,
+    refused: bool,
+) -> None:
+    """#4442: a verifier whose turn was stopped (idle) or archived no longer holds its worktree, so a rerun starts in
+    the same one; a verifier still running there is refused, as before."""
+    monkeypatch.setattr(omnigent_agent, "check_out_head", lambda *a: None)  # no remote here
+    og = far_verifier(tmp_path, monkeypatch, "")
+    og.others = [
+        {
+            "id": "V",
+            "title": "verify-7",
+            "host_id": "h",
+            "workspace": str(tmp_path),
+            "status": status,
+            "archived": archived,
+            "labels": {"omni.role": "verifier", "omni.pr": "7"},
+        }
+    ]
+    here = [*VERIFY_FAR]
+    here[here.index("mac")] = "h"
+    here[here.index("/there/repo")] = str(tmp_path)
+    here[1], here[4] = "u", str(tmp_path / "tmp/loop/pr7-v2.md")
+    del here[here.index("--effort") : here.index("--effort") + 2]
+    monkeypatch.setattr(
+        omnigent_agent, "running_twin", lambda *a: None
+    )  # the workspace check alone
+    assert omnigent_agent.main(here) == (1 if refused else 0)
+    err = capsys.readouterr().err
+    assert ("is in use on host h by live session V verify-7" in err) is refused
+
+
 def test_supervise_install_writes_a_restarting_service_per_registry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
