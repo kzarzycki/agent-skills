@@ -8125,6 +8125,24 @@ AUTO_MERGE_OFF = (
 )
 
 
+def policy_check() -> int:
+    """`check policy`: whether this pack reads the base's policy, as every loop step reads it (project()), and nothing
+    else, so a session started on a pack newer than the repo's pin stops at its start, not at `land` after a build and a
+    verifier pass (#4364). Exit 0 naming what it read, else 1 with the refusal (a legacy Markdown layout, a key or value
+    off this pack's schema), which `land` would print the same."""
+    try:
+        policy = project()[1]
+    except Refused as refusal:
+        print(f"policy: {refusal}")
+        return 1
+    print(
+        f"policy: this pack reads the base's {POLICY}"
+        if policy is not None
+        else f"policy: the base has no {POLICY}, so the loop's steps judge by the defaults"
+    )
+    return 0
+
+
 def setup() -> int:
     """`check setup`, the gate a consumer runs on a pack upgrade: reads the policy as the loop steps do
     (project(): refused when it is the bullet form or off its schema; a removed key there is only an `ignored:` line),
@@ -18578,10 +18596,11 @@ def main(argv: list[str]) -> int:
     checking = commands.add_parser(
         "check",
         help="Check that a point's proofs are on GitHub: one line per missing proof, exit 1 (waiting: exit 3; `rerun`: exit 0 once it has printed a state, 1 for a missing PR or an unloadable policy).",
-        description="Check the proofs a point needs. Points: build (the issue's spec approval, labels and claim; --issue <n> before the PR exists), merge (the PR's verdict, evidence, keyword and landing rules), ready (the PR body's evidence only), session (the Impl: line's session link), setup (a pack upgrade's gate), stalled (open PRs land would take that its queue does not hold and that are eligible to land, or verified and idle past loop.stalled_after_hours with no go or gate record, where verified is a satisfied verdict on the head, or an unsatisfied one once the cap is reached) and rerun (prints `rerun: needed`, `rerun: done` or `rerun: not needed (<why>)`, and exits 0 once it has printed a state; a missing PR or an unloadable policy exits 1). For the other points it prints one line per missing proof: exit 0 when none, 1 when a proof is missing, 3 when it only waits.",
+        description="Check the proofs a point needs. Points: build (the issue's spec approval, labels and claim; --issue <n> before the PR exists), merge (the PR's verdict, evidence, keyword and landing rules), ready (the PR body's evidence only), session (the Impl: line's session link), setup (a pack upgrade's gate), policy (whether this pack reads the base's policy at all: a session's first check, exit 1 with the refusal `land` would print), stalled (open PRs land would take that its queue does not hold and that are eligible to land, or verified and idle past loop.stalled_after_hours with no go or gate record, where verified is a satisfied verdict on the head, or an unsatisfied one once the cap is reached) and rerun (prints `rerun: needed`, `rerun: done` or `rerun: not needed (<why>)`, and exits 0 once it has printed a state; a missing PR or an unloadable policy exits 1). For the other points it prints one line per missing proof: exit 0 when none, 1 when a proof is missing, 3 when it only waits.",
     )
     checking.add_argument(
-        "point", choices=("build", "merge", "ready", "session", "rerun", "setup", "stalled")
+        "point",
+        choices=("build", "merge", "ready", "session", "rerun", "setup", "policy", "stalled"),
     )
     checking.add_argument("pr", type=int, nargs="?")
     checking.add_argument("--issue", type=int)
@@ -18951,6 +18970,8 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         args.command == "check" and args.point == "setup"
     ):  # reads the policy itself, to list it beside the rest
         return setup()
+    if args.command == "check" and args.point == "policy":  # reads the policy alone, needing no PR
+        return policy_check()
     if (
         args.command == "lint-issue"
     ):  # a file needs no forge; an issue number reaches it itself (one_repo)
