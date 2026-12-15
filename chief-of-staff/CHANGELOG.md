@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.67 - 2026-12-15
+
+- chief-of-staff: add stateless forge-driven GitHub intake and event dispatcher (`scripts/intake_dispatcher.py`) with swappable Seam 2 runtime port, deterministic cooldown deduplication, `--bootstrap`, `--dry-run --json`, and optional `managers[].session` in `cos.yml` (#4327).
+- `cos-ops` finds its GitHub token in `GITHUB_COS_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, then gh's own hosts file (`GH_CONFIG_DIR`, else `$XDG_CONFIG_HOME/gh` or `~/.config/gh`), so a stdio MCP server whose runner exports no token still authenticates; a `cos_tracker_issue` write with no token anywhere refuses with what to set instead of sending a request GitHub answers 401. It still starts no process, so a token gh keeps in the OS keyring is named in the refusal, not read ([#4351](https://github.com/kzarzycki/agent-skills/issues/4351)).
+
 ## 0.37.66 - 2026-12-14
 
 - No changes in this package; bumped in lockstep.

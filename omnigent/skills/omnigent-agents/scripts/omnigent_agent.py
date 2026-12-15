@@ -6200,6 +6200,8 @@ Run one command on commit {head} of branch `{branch}` and report its result. Cha
 {command}
 {fence}
 
+   Where the command runs the gatekeeper's record tooling (`gatekeeper.py`, `approvals.py`, `local-ci`, `gate-record`), run the copy in the checkout you just made, or the pack clone your preamble names, never a copy preinstalled in the VM's environment or image: an older copy writes records under a ref namespace the checkout's `gate-record` does not read, which loses a green run silently.
+
 3. Your report, after its `REPORT` line, opens with the line `EXIT: <n>`, the command's own exit code (`EXIT: none` when it never ran, with the reason). Then, always, the log's last {tail} lines, copied exactly as `tail -n {tail}` on the log prints them, between a line `LOG-TAIL-BEGIN` and a line `LOG-TAIL-END`, with nothing summarized, shortened, reworded or left out between the two lines, since the caller reads the failing output there and no summary stands in for it. A note of your own goes after `LOG-TAIL-END`.
 """
 CLOUD_RUN_TAIL = 200  # lines of the command's log the report carries verbatim between LOG-TAIL-BEGIN and LOG-TAIL-END
