@@ -50,7 +50,7 @@ class Release:
 
 def packages(root: Path) -> list[Path]:
     """The released packages: top-level directories with `changelog.d/` and `apm.yml`. A Claude Code plugin manifest is optional: an APM-only
-    package (`engineering-hooks`) has none, and its `apm.yml` alone carries the version."""
+    package (`gatekeeper-hooks`) has none, and its `apm.yml` alone carries the version."""
     return sorted(
         path
         for path in root.iterdir()

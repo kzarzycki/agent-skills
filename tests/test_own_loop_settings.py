@@ -5,6 +5,8 @@ fails here instead of refusing every land in this repo (#548, #613)."""
 from __future__ import annotations
 
 import importlib.util
+import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -66,7 +68,11 @@ def test_this_repos_policy_and_tracker_settings_parse(copy: str, monkeypatch) ->
 def test_hook_script_the_settings_name_is_tracked() -> None:
     """A fresh checkout must hold the script settings.json runs, or every Bash call fails (#1432)."""
     root = Path(__file__).resolve().parents[1]
-    script = ".claude/hooks/engineering-hooks/hooks/heavy_run_guard.py"
+    settings = json.loads((root / ".claude" / "settings.json").read_text())
+    commands = [h["command"] for e in settings["hooks"]["PreToolUse"] for h in e["hooks"]]
+    # the hooks package the pinned release ships them under (engineering-hooks, later gatekeeper-hooks)
+    named = [re.search(r"(\.claude/hooks/[\w.-]+/hooks/heavy_run_guard\.py)", c) for c in commands]
+    (script,) = [m[1] for m in named if m]
     tracked = subprocess.run(
         ["git", "ls-files", script], cwd=root, capture_output=True, text=True, check=True
     )

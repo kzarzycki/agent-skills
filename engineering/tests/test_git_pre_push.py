@@ -11,9 +11,12 @@ from pathlib import Path
 
 import pytest
 
-HOOKS = Path(__file__).resolve().parents[2] / "engineering-hooks" / "hooks"
-MERGE = HOOKS / "push_merge_guard.py"
-HOLD = HOOKS / "hold_guard.py"
+ROOT = Path(__file__).resolve().parents[2]
+# the guards are the gatekeeper's (#4238): git's pre-push hook runs these files, gatekeeper-hooks' wrappers too
+GATEKEEPER = ROOT / "gatekeeper" / "skills" / "gatekeeper" / "scripts"
+MERGE = GATEKEEPER / "push_merge_guard.py"
+HOLD = GATEKEEPER / "hold_guard.py"
+WRAPPERS = ROOT / "gatekeeper-hooks" / "hooks"
 ZERO = "0" * 40
 FAKE_GH = """#!/usr/bin/env python3
 import json, os, re, sys
@@ -32,10 +35,19 @@ else:
 
 
 @pytest.fixture(autouse=True)
-def isolated_git(monkeypatch):
-    """No global git config (an `init.templateDir` would install hooks into the temp repos)."""
+def isolated_git(monkeypatch, tmp_path):
+    """No global git config (an `init.templateDir` would install hooks into the temp repos), and an offline `gh` first
+    on PATH, so the merge guard's open-PR scope (#4238) never asks the real forge about the fixture's `acme/widgets`;
+    a test that needs answers puts its own fake first."""
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    # the fixtures' origin is a GitHub ssh URL no test reaches: fail at once rather than wait on the network
+    monkeypatch.setenv("GIT_SSH_COMMAND", "false")
+    offline = tmp_path / "offline-bin"
+    offline.mkdir()
+    (offline / "gh").write_text("#!/bin/sh\nexit 1\n")
+    (offline / "gh").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{offline}:{os.environ['PATH']}")
 
 
 def git(repo, *args):
@@ -96,14 +108,16 @@ def merge_main(where, conflict=False):
         git(where, "merge", "-q", "--no-edit", "main")
 
 
-def run_hook(script, where, rows, env=None, flag="--git-pre-push"):
+def run_hook(
+    script, where, rows, env=None, flag="--git-pre-push", url="git@github.com:acme/widgets.git"
+):
     # git exports GIT_DIR and friends to a hook; the guard must not trust them
     git_env = {
         "GIT_DIR": str(git(where, "rev-parse", "--absolute-git-dir")),
         "GIT_INDEX_FILE": "bogus",
     }
     done = subprocess.run(
-        [sys.executable, str(script), flag, "origin", "git@github.com:acme/widgets.git"],
+        [sys.executable, str(script), flag, "origin", url],
         input=rows,
         capture_output=True,
         text=True,
@@ -268,10 +282,7 @@ PRE_COMMIT = [shutil.which("pre-commit")] if shutil.which("pre-commit") else ["u
 
 
 def hook_entry(script):
-    return (
-        "bash -c 'unset $(git rev-parse --local-env-vars); "
-        f"exec {sys.executable} {script} --git-pre-push'"
-    )
+    return f"{sys.executable} {script} --git-pre-push"
 
 
 @pytest.fixture
@@ -279,7 +290,9 @@ def pc(where, tmp_path):
     """A real `pre-commit install -t pre-push` in `where` whose `origin` is a local bare repo standing in for GitHub."""
     bare = tmp_path / "origin.git"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
-    git(where, "config", "remote.origin.pushurl", str(bare))  # origin's URL stays GitHub's
+    git(
+        where, "config", f"url.{bare}.insteadOf", "git@github.com:acme/widgets.git"
+    )  # origin's URL stays GitHub's
     git(where, "push", "-q", "origin", "main")  # the default branch origin names
     git(where, "update-ref", "refs/remotes/origin/main", "main")
     bin_dir = tmp_path / "bin"
@@ -367,11 +380,11 @@ def pre_commit_env(monkeypatch):
 
 
 def refs(text="", cwd=None):
-    sys.path.insert(0, str(HOOKS))
+    sys.path.insert(0, str(GATEKEEPER))
     try:
-        from push_merge_guard import pushed_refs
+        from _guard_common import pushed_refs
     finally:
-        sys.path.remove(str(HOOKS))
+        sys.path.remove(str(GATEKEEPER))
     return pushed_refs(text, cwd)
 
 

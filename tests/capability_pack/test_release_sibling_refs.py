@@ -153,7 +153,7 @@ def test_a_dependency_outside_the_pack_keeps_its_ref(tmp_path: Path) -> None:
 
 
 def test_sibling_tag_names_the_dev_tag_of_the_release() -> None:
-    assert sibling_tag("engineering-hooks", "0.37.1") == "engineering-hooks-v0.37.1-dev"
+    assert sibling_tag("gatekeeper-hooks", "0.37.1") == "gatekeeper-hooks-v0.37.1-dev"
 
 
 def test_the_repos_own_packages_pin_their_siblings_at_the_newest_release_tag() -> None:

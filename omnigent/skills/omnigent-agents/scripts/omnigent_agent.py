@@ -4701,7 +4701,7 @@ def broadcast(
 def hold_prs(og: Omnigent, targets: list[tuple[str, str]]) -> list[str]:
     """Put ``HOLD_LABEL`` on every PR the stopped sessions in ``targets`` own (their ``PR_LABEL``), one line each, before
     the stop message goes out (#2998): a message sent mid-turn is read only after the turn in flight ends, so the label,
-    which the push and PR-create checks of engineering-hooks refuse on, is what stops a lead that has not read it yet.
+    which the push and PR-create checks of the gatekeeper's hold_guard refuse on, is what stops a lead that has not read it yet.
     A PR that can't be labelled is a line saying so, never a failure of the stop. Lift it with ``gatekeeper.py hold <n> --release``."""
     lines = []
     for sid, _label in targets:

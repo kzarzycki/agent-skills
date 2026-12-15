@@ -39,6 +39,19 @@ RUNNER = (
     "AGENT_SKILLS_GATEKEEPER_DIR",  # one_shot.py's pointer at the gatekeeper skill (#3019): a test names it itself
     "REPO",
     "RUN_JSON",
+    # the pre-commit framework's pre-push variables, which the gatekeeper's push guards read in place of git's stdin
+    # rows (#3880): a test run from a pre-push hook must not see the push that started it (#4238)
+    "PRE_COMMIT",
+    "PRE_COMMIT_LOCAL_BRANCH",
+    "PRE_COMMIT_REMOTE_BRANCH",
+    "PRE_COMMIT_TO_REF",
+    "PRE_COMMIT_REMOTE_NAME",  # the remote the push goes to, read as the destination of every pushed ref (#4238)
+    "PRE_COMMIT_REMOTE_URL",  # its push URL, which names the repo the guards ask about (#4238)
+    # command-level git `-c` env exports captured before clear_git_env() pops them during pre-commit recovery (#4238)
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
+    # gh CLI's target repository override, read by hold_guard for `gh pr create` (#4238)
+    "GH_REPO",
 )
 RUNNER += GIT_REPO
 

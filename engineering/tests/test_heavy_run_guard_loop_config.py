@@ -13,7 +13,7 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-HOOK = ROOT / "engineering-hooks" / "hooks" / "heavy_run_guard.py"
+HOOK = ROOT / "gatekeeper-hooks" / "hooks" / "heavy_run_guard.py"
 
 
 def load(name: str, path: Path) -> object:

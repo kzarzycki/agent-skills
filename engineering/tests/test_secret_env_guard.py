@@ -1,9 +1,10 @@
-"""The engineering pack's PreToolUse hook refuses a command that prints the whole environment or a
+"""The gatekeeper-hooks PreToolUse hook refuses a command that prints the whole environment or a
 secret variable's value, and passes ordinary uses (#2359)."""
 
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -11,7 +12,7 @@ from pathlib import Path
 import pytest
 
 PACKAGE = Path(__file__).resolve().parents[1]
-HOOKS = Path(__file__).resolve().parents[2] / "engineering-hooks" / "hooks"
+HOOKS = Path(__file__).resolve().parents[2] / "gatekeeper-hooks" / "hooks"
 SCRIPT = HOOKS / "secret_env_guard.py"
 sys.path.insert(0, str(HOOKS))
 spec = importlib.util.spec_from_file_location("secret_env_guard", SCRIPT)
@@ -334,10 +335,14 @@ def test_the_repo_registers_the_guard_for_its_own_sessions() -> None:
     settings = json.loads((HOOKS.parents[1] / ".claude" / "settings.json").read_text())
     own = [h["command"] for e in settings["hooks"]["PreToolUse"] for h in e["hooks"]]
     assert any("secret_env_guard.py" in c for c in own)
-    # `.claude/hooks/engineering-hooks/` is installed by apm from the pinned package tag and checked by
-    # agent-sync-frozen, so a PR changing source before a release tag only asserts the deployed file exists.
-    deployed = HOOKS.parents[1] / ".claude/hooks/engineering-hooks/hooks/secret_env_guard.py"
-    assert deployed.is_file()
+    # `.claude/hooks/<the hooks package>/` is installed by apm from the pinned package tag and checked by
+    # agent-sync-frozen, so a PR changing source before a release tag only asserts the deployed file the settings
+    # name exists, whichever package name that tag ships the hooks under.
+    (command,) = [c for c in own if "secret_env_guard.py" in c]
+    deployed = re.search(
+        r"\$\{CLAUDE_PROJECT_DIR\}/(\.claude/hooks/[\w.-]+/hooks/secret_env_guard\.py)", command
+    )
+    assert deployed and (HOOKS.parents[1] / deployed[1]).is_file()
 
 
 def test_script_file_with_env_dump_is_refused(tmp_path: Path) -> None:

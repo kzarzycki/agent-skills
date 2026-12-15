@@ -2804,7 +2804,7 @@ def claim_verb(number: int, takeover: bool = False, release: bool = False) -> in
 
 def hold_verb(number: int, release: bool = False, why: str = "") -> int:
     """`hold <n>`: put the `loop:hold` label on issue or PR `n` with a comment saying who and why, or take it off
-    with `--release` (#2998). The label is the hold: the pre-push hook and the PR-create check of engineering-hooks'
+    with `--release` (#2998). The label is the hold: the pre-push hook and the PR-create check of this skill's
     hold_guard refuse a push or a PR for a held number, so a lead told to stop mid-turn is stopped by code, whether or
     not it has read the message yet. The manager's stop or hold command is this verb, so no separate step sets it."""
     try:
