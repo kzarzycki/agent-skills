@@ -50,8 +50,11 @@ CLOUD = "CLAUDE_CODE_REMOTE"
 # it refuses `refs/loop/` (events.md, Cloud sessions). `emit` writes the first prefix, the bare one a probe from a
 # cloud VM found the proxy accepts; `read`, `wait` and `clear` take both, so a `claude/loop-event/` branch counts too
 BRANCH_PREFIXES = ("loop-event", "claude/loop-event")
-# a gate record's name under refs/loop/gate/, `<tree>-<gate key>`, which no event's branch is
-RECORD_NAME = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?-[0-9a-f]{12}(?:-[0-9a-f]{8})?")
+# a gate record's name under refs/loop/gate/, `<tree>-<gate key>`, which no event's branch is, maybe with a rerun's
+# `-<8 hex>` or an inputs-keyed fallback's `-<12 hex>` tail (gatekeeper.py's RECORD_NAME, #4373)
+RECORD_NAME = re.compile(
+    r"[0-9a-f]{40}(?:[0-9a-f]{24})?-[0-9a-f]{12}(?:-[0-9a-f]{8}|-[0-9a-f]{12})?"
+)
 # the seen-sha file `read` keeps, in the git dir: {ref: {"sha": ..., "changed": <epoch seconds>}}
 SEEN = "loop-events-seen.json"
 # seconds one git call that reaches origin may take before it counts as a failed push or read

@@ -182,7 +182,12 @@ RECORD_BRANCH = "refs/heads/loop-gate/{}"
 # first, then the branch, and `drop_records` sweeps both.
 RECORD_REF = "refs/loop/gate/{}"
 # a record's name, `<tree>-<gate key>`: refs/loop/gate/ also holds the gate's loop events, named by their branch
-RECORD_NAME = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?-[0-9a-f]{12}(?:-[0-9a-f]{8})?")
+# (a rerun's ends `-<8 hex>`, push_record's fallback branch of an inputs-keyed step `-<12 hex>` of its inputs key)
+RECORD_NAME = re.compile(
+    r"[0-9a-f]{40}(?:[0-9a-f]{24})?-[0-9a-f]{12}(?:-[0-9a-f]{8}|-[0-9a-f]{12})?"
+)
+# the tail push_record's fallback branch name adds for an inputs-keyed pass: the inputs key's first 12 digits (#4373)
+INPUTS_TAIL = re.compile(r"-([0-9a-f]{12})")
 # how old a record branch whose tree is no open PR's head must be before land deletes it: a record may be pushed
 # before its PR is opened
 RECORD_AGE = 24 * 60 * 60
@@ -1894,12 +1899,13 @@ def risk(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) -
     return None
 
 
-def record_listing(tail: str) -> list[tuple[str, str]]:
-    """Origin's records whose name matches the glob `tail` (`<tree>-*`, `*-<key>`), under refs/loop/gate/ and as
-    `loop-gate/` branches, as (commit, ref); a name held under both forms is listed once, as refs/loop/gate/. Raises
-    what `ls-remote` raises."""
+def record_listing(*tails: str) -> list[tuple[str, str]]:
+    """Origin's records whose name matches one of the globs `tails` (`<tree>-*`, `*-<key>`), under refs/loop/gate/
+    and as `loop-gate/` branches, as (commit, ref); a name held under both forms is listed once, as refs/loop/gate/.
+    Raises what `ls-remote` raises."""
     found: dict[str, tuple[str, str]] = {}
-    out = git("ls-remote", forge(), RECORD_REF.format(tail), RECORD_BRANCH.format(tail))
+    patterns = [form.format(tail) for tail in tails for form in (RECORD_REF, RECORD_BRANCH)]
+    out = git("ls-remote", forge(), *patterns)
     for line in out.splitlines():
         commit, _, ref = line.partition("\t")
         name = ref.rsplit("/", 1)[-1]
@@ -17571,7 +17577,7 @@ def origin_input_pass(
     one, or None. With `why` as record_ref's."""
     command, env = step["command"], step["sets"]
     for tree in input_candidates(command, key, why):
-        record = record_ref(tree, command, env, why)
+        record = record_ref(tree, command, env, why, inputs=key)
         if record is not None and inputs_key(tree, step) == key:
             return record | step_field(step)
     return None
@@ -17582,7 +17588,9 @@ def input_candidates(command: str, key: str, why: list[str] | None = None) -> li
     each still to be read as record_ref reads one; origin unreachable: none, with the reason appended to `why`."""
     trees = []
     try:
-        listed = [[commit, ref] for commit, ref in record_listing(f"*-{gate_key(command)}")]
+        # an inputs-keyed pass a cloud session pushed holds `-<inputs>` after the key (fallback_name, #4373)
+        key_of = gate_key(command)
+        listed = [[commit, ref] for commit, ref in record_listing(f"*-{key_of}", f"*-{key_of}-*")]
         if not listed:
             return []
         names = {ref: ref.rsplit("/", 1)[1] for _, ref in listed}
@@ -17595,8 +17603,9 @@ def input_candidates(command: str, key: str, why: list[str] | None = None) -> li
         )
         for commit, ref in listed:
             message = git("cat-file", "commit", commit).partition("\n\n")[2]
-            if f"{INPUTS}{key}" in message.splitlines()[1:]:
-                trees.append(names[ref].split("-", 1)[0])
+            tree = names[ref].split("-", 1)[0]
+            if f"{INPUTS}{key}" in message.splitlines()[1:] and tree not in trees:
+                trees.append(tree)
     except (subprocess.CalledProcessError, OSError, ValueError) as exc:
         if why is not None:
             cause = " ".join((getattr(exc, "stderr", None) or str(exc)).split())
@@ -17669,7 +17678,11 @@ def record_message(record: dict[str, Any]) -> str:
 
 
 def record_ref(
-    held: str, command: str, env: dict[str, str], why: list[str] | None = None
+    held: str,
+    command: str,
+    env: dict[str, str],
+    why: list[str] | None = None,
+    inputs: str | None = None,
 ) -> dict[str, Any] | None:
     """A pass of `command` under `env` on tree `held` pushed to origin as its record branch (push_record), as a
     record, or None. Only origin is read, the repo `land` pushes its lock to, so a branch on a PR's fork never counts:
@@ -17677,24 +17690,63 @@ def record_ref(
     its description names, and the env line `env`, so a record whose content is not what its name says counts for
     nothing. origin unreachable: None, so `local-ci <pr>` refuses unless it is given `--run`. With `why`, a line
     naming the branch found and why it was rejected (or that origin could not be read) is appended to it, so the
-    refusal says what to push."""
+    refusal says what to push. Its names: `<tree>-<key>` under refs/loop/gate/ and as a branch, and the branch a cloud
+    session's push falls back to for an inputs-keyed pass, `<tree>-<key>-<inputs>` (fallback_name), or that name
+    under refs/loop/gate/ once the record workflow moves it, whose `Inputs:` line must start with that tail (#4373).
+    Of the sound ones, the newest; with `inputs`, the newest whose `Inputs:` line says it, so a newer pass of the
+    command on `held` with other inputs does not hide it."""
     name = record_name(held, command)
-    ref = RECORD_REF.format(name)
+    patterns = [
+        form.format(tail) for tail in (name, f"{name}-*") for form in (RECORD_REF, RECORD_BRANCH)
+    ]
     try:
-        listed = git("ls-remote", forge(), ref, RECORD_BRANCH.format(name)).split()
-        if ref not in listed[1::2]:
-            ref = RECORD_BRANCH.format(
-                name
-            )  # a cloud session's push, before the record workflow moves it
-        if ref not in listed[1::2]:
-            return None
-        git("fetch", "-q", "--no-tags", forge(), f"+{ref}:refs/loop/records/{name}")
-        body = git("cat-file", "commit", listed[listed.index(ref) - 1])
+        listed = git("ls-remote", forge(), *patterns).split()
     except (subprocess.CalledProcessError, OSError) as exc:
         if why is not None:
             cause = " ".join((getattr(exc, "stderr", None) or str(exc)).split())
-            why.append(f"origin's record branch {ref} could not be read: {cause}")
+            why.append(
+                f"origin's record branch {RECORD_REF.format(name)} could not be read: {cause}"
+            )
         return None
+    held_refs = dict(zip(listed[1::2], listed[0::2]))
+    # the exact names first, as before #4373, then the inputs-tailed ones; a rerun's tail is not this pass
+    candidates = [form.format(name) for form in (RECORD_REF, RECORD_BRANCH)]
+    candidates += sorted(
+        ref
+        for ref in held_refs
+        if ref not in candidates and INPUTS_TAIL.fullmatch(ref.rsplit("/", 1)[1][len(name) :])
+    )
+    found: list[dict[str, Any]] = []
+    rejected: list[str] = []
+    for ref in (ref for ref in candidates if ref in held_refs):
+        record, cause = read_record(ref, held_refs[ref], held, command, env)
+        if record is not None and inputs is not None and record.get("inputs") != inputs:
+            rejected.append(
+                f"origin holds the record branch {ref}, but its inputs key is not {inputs}"
+            )
+        elif record is not None:
+            found.append(record)
+        else:
+            rejected.append(cause)
+    if found:
+        return max(found, key=lambda record: record["time"])
+    if why is not None:
+        why.extend(rejected)
+    return None
+
+
+def read_record(
+    ref: str, commit: str, held: str, command: str, env: dict[str, str]
+) -> tuple[dict[str, Any] | None, str]:
+    """record_ref's reading of origin's `ref` at `commit`: the record, or None and the line saying why it is not
+    this pass of `command` under `env` on `held` (or that it could not be read)."""
+    tail = ref.rsplit("/", 1)[1]
+    try:
+        git("fetch", "-q", "--no-tags", forge(), f"+{ref}:refs/loop/records/{tail}")
+        body = git("cat-file", "commit", commit)
+    except (subprocess.CalledProcessError, OSError) as exc:
+        cause = " ".join((getattr(exc, "stderr", None) or str(exc)).split())
+        return None, f"origin's record branch {ref} could not be read: {cause}"
     header, _, message = body.partition("\n\n")
     fields = [line.split(" ", 1) for line in header.splitlines()]
     trees = [value for key, value in fields if key == "tree"]
@@ -17715,10 +17767,14 @@ def record_ref(
         rejected = "its commit names no committer, so its time is unknown"
     else:
         rejected = ""
+    inputs = [line[len(INPUTS) :] for line in lines[1:] if line.startswith(INPUTS)]
+    inputs_tail = tail[len(record_name(held, command)) + 1 :]
+    if not rejected and inputs_tail and not (inputs and inputs[0].startswith(inputs_tail)):
+        rejected = (
+            f"its name ends in the inputs key {inputs_tail}, which its `Inputs:` line does not say"
+        )
     if rejected:
-        if why is not None:
-            why.append(f"origin holds the record branch {ref}, but it is not this pass: {rejected}")
-        return None
+        return None, f"origin holds the record branch {ref}, but it is not this pass: {rejected}"
     when = int(committed[0].rsplit(" ", 2)[1])
     # a record pushed before #940 names no seconds: still a pass, with its seconds unknown
     timed = {
@@ -17734,7 +17790,6 @@ def record_ref(
                 with contextlib.suppress(ValueError):
                     value = float(line[len(prefix) :])
                     loaded[key] = int(value) if key == "swap_used_mb" else value
-    inputs = [line[len(INPUTS) :] for line in lines[1:] if line.startswith(INPUTS)]
     return {
         "head": parents[0],
         "tree": held,
@@ -17747,7 +17802,7 @@ def record_ref(
         **({"inputs": inputs[0]} if inputs else {}),
         "published": True,
         "ref": ref,
-    }
+    }, ""
 
 
 # where a checkout carries the gatekeeper, which main's `gate-record` reads records with (the pack's own repo, a vendored copy)
@@ -17792,7 +17847,8 @@ def stale_copy() -> str | None:
 def record_held(ref: str, record: dict[str, Any]) -> bool:
     """Whether origin's `ref` already holds `record`: a commit on the record's tree, its parent the commit the pass
     ran on, its message the same status description and Env line. The commit's time may differ (a second pass's
-    `now()`), which is why a plain push of it is refused as non-fast-forward though nothing differs (#4336)."""
+    `now()`), which is why a plain push of it is refused as non-fast-forward though nothing differs (#4336). Its
+    `Inputs:` line must match too, since a pass with other inputs is another record (#4373)."""
     try:
         listed = git("ls-remote", forge(), ref).split()
         if ref not in listed[1::2]:
@@ -17811,6 +17867,9 @@ def record_held(ref: str, record: dict[str, Any]) -> bool:
         and bool(lines)
         and lines[0] == wanted[0]
         and f"Env: {json.dumps(record.get('env', gate()[2]), sort_keys=True)}" in lines[1:]
+        # a pass with other inputs on the same tree and head is another record (#4373)
+        and [line for line in lines[1:] if line.startswith(INPUTS)]
+        == [line for line in wanted[1:] if line.startswith(INPUTS)]
     )
 
 
@@ -17837,9 +17896,10 @@ def push_record(record: dict[str, Any]) -> str:
         if record_held(ref, record):
             print(f"record already in origin as {ref}: nothing to push")
             return ref
-        if ref in git("ls-remote", forge(), ref).split()[1::2]:
-            raise  # origin holds the ref with other content: the branch name is no way round it
-        ref = RECORD_BRANCH.format(name)
+        fallback = fallback_name(name, record)
+        if fallback == name and ref in git("ls-remote", forge(), ref).split()[1::2]:
+            raise  # origin holds the ref with other content and the branch has its name: no way round it
+        ref = RECORD_BRANCH.format(fallback)
         try:
             git("push", "-q", "--no-verify", forge(), f"{commit}:{ref}")
         except subprocess.CalledProcessError:
@@ -17848,6 +17908,16 @@ def push_record(record: dict[str, Any]) -> str:
                 return ref
             raise
     return ref
+
+
+def fallback_name(name: str, record: dict[str, Any]) -> str:
+    """The name push_record's fallback branch (RECORD_BRANCH) takes for `record` named `name`: with an inputs key
+    (inputs_key) and no rerun tail, `name` plus `-<the key's first 12 digits>` (INPUTS_TAIL), so two passes of one
+    command on one tree with other inputs are two branches, not a non-fast-forward refusal (#4373); else `name`."""
+    inputs = record.get("inputs")
+    if isinstance(inputs, str) and re.fullmatch(r"[0-9a-f]{12,}", inputs) and name.count("-") == 1:
+        return f"{name}-{inputs[:12]}"
+    return name
 
 
 def record_commit(record: dict[str, Any]) -> str:
@@ -18043,8 +18113,12 @@ def live_input_keys(open_trees: set[str | None] | None) -> set[str] | None:
 def _record_meta(mirror: str, rest: str) -> tuple[bool, str | None, bool]:
     """Read a record commit's `(is_rerun, inputs_key, readable)` from `mirror` (#4176). Rerun records (identified by
     a rerun ref suffix or `RERUN_VAR` in `Env:`) are excluded from inputs-keyed retention overrides."""
-    if "-" in rest:
-        return True, None, True
+    if "-" in rest and not INPUTS_TAIL.fullmatch(rest[rest.index("-") :]):
+        return (
+            True,
+            None,
+            True,
+        )  # a rerun's name ends in a run id; an inputs tail (#4373) is no rerun
     try:
         msg = git("show", "-s", "--format=%B", mirror)
     except (subprocess.CalledProcessError, OSError):
