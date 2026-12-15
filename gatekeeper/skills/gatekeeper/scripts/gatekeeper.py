@@ -17038,7 +17038,8 @@ def write_pending(numbers: Sequence[int] = ()) -> int:
 
 
 def gate_record(head: str, words: list[str]) -> int:
-    """`gate-record <head> [-- <command>]`: whether origin holds a pass record (record_ref) of the gate, each step of
+    """`gate-record <head> [-- <command>]`: whether origin holds a pass record (record_ref) of the gate (with no command under
+    `checks.affected`, of the narrowed run the selector picks, naming its exact command, #4338), each step of
     `gate_steps` (gate_plan), or of `<command>`, on `head`'s tree, so the verifier reads it instead of running the
     same tests again. A step its `select` did not pick for the head counts by its skip record, or by asking its
     `select` directly against `skip_base` when neither a pass nor a skip record exists (origin_skip, #3745, #4099).
@@ -17058,6 +17059,13 @@ def gate_record(head: str, words: list[str]) -> int:
     # steps it needs)
     steps = {step["command"]: step for step in gate_plan(every=True)}
     # a narrowed command (narrowed_gate) is the words of its run, then NARROWED, which shlex.join would quote
+    if not words and narrowing() is not None and (base := base_branch(None)) is not None:
+        # no command: the narrowed run the selector picks, the record `affected-tests --record` writes and `land` reads
+        # (head_recorded), never the whole gate, which no narrowed pass records (#4338)
+        point = merge_base_of(base, head)
+        if point is not None and (narrowed := tests_record_words(point, head)) is not None:
+            words = narrowed
+            print(f"reading the narrowed record: gate-record {head} -- {shlex.join(words)}")
     if words[-1:] == [NARROWED.strip()]:
         commands = [shlex.join(words[:-1]) + NARROWED]
     else:
@@ -17670,10 +17678,37 @@ def stale_copy() -> str | None:
     return None
 
 
+def record_held(ref: str, record: dict[str, Any]) -> bool:
+    """Whether origin's `ref` already holds `record`: a commit on the record's tree, its parent the commit the pass
+    ran on, its message the same status description and Env line. The commit's time may differ (a second pass's
+    `now()`), which is why a plain push of it is refused as non-fast-forward though nothing differs (#4336)."""
+    try:
+        listed = git("ls-remote", forge(), ref).split()
+        if ref not in listed[1::2]:
+            return False
+        git("fetch", "-q", "--no-tags", forge(), f"+{ref}:refs/loop/records/held")
+        body = git("cat-file", "commit", listed[listed.index(ref) - 1])
+    except (subprocess.CalledProcessError, OSError):
+        return False
+    header, _, message = body.partition("\n\n")
+    fields = [line.split(" ", 1) for line in header.splitlines() if " " in line]
+    lines = message.splitlines()
+    wanted = record_message(record).splitlines()
+    return (
+        [v for k, v in fields if k == "tree"] == [record["tree"]]
+        and [v for k, v in fields if k == "parent"] == [record["head"]]
+        and bool(lines)
+        and lines[0] == wanted[0]
+        and f"Env: {json.dumps(record.get('env', gate()[2]), sort_keys=True)}" in lines[1:]
+    )
+
+
 def push_record(record: dict[str, Any]) -> str:
     """Push a pass to origin as its record branch (RECORD_BRANCH) on a commit holding its tree, its parent the commit
     it ran on, its message the status description and env (record_message), and return the ref. The commit's author,
-    committer and dates are fixed, so pushing a pass again pushes the same commit. Refused: CalledProcessError."""
+    committer and dates are fixed, so pushing a pass again pushes the same commit. A ref origin already holds with the
+    same tree, parent, description and env is success, said in a line, though its time differs (#4336); one holding
+    anything else stays refused. Refused: CalledProcessError."""
     if why := stale_copy():
         raise Refused(why)
     name = record_name(record["tree"], record["command"])
@@ -17688,8 +17723,19 @@ def push_record(record: dict[str, Any]) -> str:
     except (
         subprocess.CalledProcessError
     ):  # a cloud session's proxy refuses a ref outside refs/heads/ (#2821)
+        if record_held(ref, record):
+            print(f"record already in origin as {ref}: nothing to push")
+            return ref
+        if ref in git("ls-remote", forge(), ref).split()[1::2]:
+            raise  # origin holds the ref with other content: the branch name is no way round it
         ref = RECORD_BRANCH.format(name)
-        git("push", "-q", "--no-verify", forge(), f"{commit}:{ref}")
+        try:
+            git("push", "-q", "--no-verify", forge(), f"{commit}:{ref}")
+        except subprocess.CalledProcessError:
+            if record_held(ref, record):
+                print(f"record already in origin as {ref}: nothing to push")
+                return ref
+            raise
     return ref
 
 
