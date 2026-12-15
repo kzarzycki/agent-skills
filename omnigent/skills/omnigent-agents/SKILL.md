@@ -585,7 +585,7 @@ archive it with `reap <session>`. `start --top-level --role lead` with neither `
 `$OMNIGENT_SUPERVISE_REGISTRY` exits 2 before any session exists, since no supervisor would follow it
 and a stalled turn would go unseen. Nor does it start while no supervisor polls that registry: each poll of
 `supervise --registry` rewrites `<registry>.heartbeat` (the full registry file name plus `.heartbeat`, so `leads.test` and `leads.prod` keep their own; written beside it through a temp file and
-`os.replace`: JSON `pid`, `written_at`, `script_sha256`, `poll_seconds`, `host`), and a lead start finds it missing,
+`os.replace`: JSON `pid`, `written_at`, `script_sha256`, `poll_seconds`, `host`; a poll still running rewrites it each minute, up to 30 minutes, so a slow sweep keeps it fresh and a wedged one does not), and a lead start finds it missing,
 unreadable, older than `max(3 * poll_seconds, 180 s)`, or naming a dead pid on this host and exits 2 with the
 `supervise --registry <registry> --console` line to run. `--no-heartbeat-check` starts anyway, for tests and
 debugging; the lead is then unwatched. Only a lead (`--role lead`) is checked.
