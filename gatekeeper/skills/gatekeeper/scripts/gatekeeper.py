@@ -13778,17 +13778,25 @@ def narrowed_base(command: str) -> str | None:
     return shlex.split(command[: -len(NARROWED)])[0].split("=", 1)[1]
 
 
-def selection_base(given: str | None) -> str | None:
-    """The commit a narrowed run selects against: `given` (`--base`) resolved, else `git merge-base origin/<base>
+def selection_base(given: str | None, merge: bool = True) -> str | None:
+    """The commit a narrowed run selects against: `given` (`--base`) resolved to its merge base with HEAD, else `git merge-base origin/<base>
     HEAD`, `<base>` being the base of the open PR for the checked-out branch, else the default branch, a shallow clone
     deepened first (deepened). None, with one line saying so, for a `given` git can't resolve (all zeros, the push of
     a new branch)."""
     if given is not None:
         try:
-            return git("rev-parse", "--verify", "--quiet", f"{given}^{{commit}}").strip()
+            commit = git("rev-parse", "--verify", "--quiet", f"{given}^{{commit}}").strip()
         except subprocess.CalledProcessError:
             print(f"the base {given} is no commit here", file=sys.stderr)
             return None
+        if not merge:  # rerun's red base: the rev as given, for fix_since's own comparison
+            return commit
+        # the merge base, not the tip: a record is keyed by the base it selected against and the merge queue reads it
+        # under the PR's branch point, so `--base origin/main` after main moved must key where the queue looks (#4334)
+        try:
+            return git("merge-base", commit, "HEAD").strip()
+        except subprocess.CalledProcessError:
+            return commit
     base = pr_base_of_head() or base_branch(None)
     if base is None:
         raise Refused("no default branch to select the affected tests against: fetch origin")
@@ -13958,6 +13966,7 @@ def affected_tests(
     record: bool = False,
     text: str | None = None,
     list_only: bool = False,
+    exact: bool = False,
 ) -> int:
     """`affected-tests [--base <rev>]`: the worker's test run on a head, from .gatekeeper.yml's `checks.affected`
     command (it selects and runs the tests a change affects against the base it reads from the variable
@@ -13997,7 +14006,7 @@ def affected_tests(
     variable = gate_base_variable(text)
     env = {name: value for name, value in os.environ.items() if name != variable}
     words, sets = [*LOCAL_CI[:-1], "check"], {}
-    if (base := selection_base(given)) is None:
+    if (base := selection_base(given, merge=not exact)) is None:
         print(
             f"affected-tests: the base {given} is no commit here: it selects against the merge base",
             file=sys.stderr,
@@ -14713,7 +14722,28 @@ def queue_recorded(head: str, point: str) -> tuple[bool, str]:
     # detect on the whole line: a long narrowed command pushes UNREADABLE past the display limit (#4340)
     if code != 0 and UNREADABLE in full:
         return False, f"the record {UNREADABLE}: {full}"[:300]
-    return code == 0, full[:300]
+    line = full[:300]
+    if code != 0 and (found := queue_other_keys(head, words)):
+        wanted, others = found
+        line += (
+            f" -- BUT origin holds a record of this tree under another key: {others} (looked for {wanted}): the gate"
+            " ran another base or another command (#4334)"
+        )
+    return code == 0, line
+
+
+def queue_other_keys(head: str, words: list[str]) -> tuple[str, str] | None:
+    """(the record name `words` asks for, the records origin holds on `head`'s tree under any other name), for
+    queue_recorded to say when it finds none; None where there is none or origin can't be read. Names are compared
+    across both ref forms (record_listing), so a record at the asked name is never reported as another."""
+    try:
+        if (held := tree_of(head)) is None:
+            return None
+        wanted = record_name(held, shlex.join(words[:-1]) + NARROWED)
+        others = [ref for _, ref in record_listing(f"{held}-*") if not ref.endswith(f"/{wanted}")]
+    except (subprocess.CalledProcessError, OSError):
+        return None
+    return (wanted, ", ".join(others)) if others else None
 
 
 def queue_unkeyed() -> list[str]:
@@ -14914,7 +14944,7 @@ def tests_in(report: Path) -> int:
         return 0
 
 
-def rerun(red: str, base: str | None, text: str, red_ran: bool) -> int | None:
+def rerun(red: str, base: str | None, text: str, red_ran: bool, exact: bool = False) -> int | None:
     """The rerun's selection against `base` with the red head's .gatekeeper.yml `text`: its exit, or None when it ran no test
     (no base, a command that can't start, a `mise run` task that isn't there, or a `checks.report` that shows zero tests
     where the red run ran some, `red_ran`), having said why (did_not_run). The report is removed before the run, so a
@@ -14928,7 +14958,7 @@ def rerun(red: str, base: str | None, text: str, red_ran: bool) -> int | None:
     if report:
         report.unlink(missing_ok=True)
     try:
-        code = affected_tests(base, text=text)
+        code = affected_tests(base, text=text, exact=exact)
     except Refused as exc:
         return did_not_run(str(exc))
     if code in NOT_STARTED:
@@ -14965,7 +14995,9 @@ def rerun_tests(path: str, red: str, given: str | None) -> int:
         git("rev-parse", "--verify", "--quiet", f"{red}^{{commit}}")
     except subprocess.CalledProcessError:
         raise Refused(f"rerun-tests: no commit {red} here: fetch the red run's head") from None
-    base = selection_base(given)
+    base = selection_base(
+        given, merge=False
+    )  # fix_since reads the red run's own base, not this branch's
     text = Policy((shown_at(toplevel(), red, POLICY) or b"").decode())
     if narrowing(text) is None:
         did_not_run(f"{red}'s {POLICY} names no `checks.affected` selector")
@@ -14979,7 +15011,9 @@ def rerun_tests(path: str, red: str, given: str | None) -> int:
             " reaches run",
             file=sys.stderr,
         )
-        code = rerun(red, red, text, red_ran)
+        # the red SHA itself, not its merge base with HEAD: after a rewrite red is no longer an ancestor, and a file the
+        # fix restored to its old contents would vanish from the diff, so a failed test would go unrun (#4334)
+        code = rerun(red, red, text, red_ran, exact=True)
         return DID_NOT_RUN if code is None else code
     for test in candidates:
         print(f"rerun-tests: flake candidate: {test}", file=sys.stderr)
