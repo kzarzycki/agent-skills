@@ -84,6 +84,9 @@ def test_start_prints_the_mode_the_session_record_names_not_the_one_it_asked_for
             "bypassPermissions",
         ),
         ({"terminal_launch_args": ["--dangerously-skip-permissions"]}, "bypassPermissions"),
+        ({"permission_mode": "skip"}, "bypassPermissions"),
+        ({"labels": {"omnigent.acp.permission_mode": "skip"}}, "bypassPermissions"),
+        ({"metadata": {"omnigent.acp.permission_mode": "skip"}}, "bypassPermissions"),
         ({}, "not named in the session record (the harness default)"),
     ],
 )
@@ -146,3 +149,22 @@ def test_an_unread_record_reports_its_mode_unknown(
     og.info = unreadable  # type: ignore[method-assign]
     omnigent_agent.start(og, "claude-cloud", "t", "do X", tmp_path / "r.md", None, 0)
     assert "permission mode unknown (its record could not be read)" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("record", "mode"),
+    [
+        ({"harness": "antigravity-native", "permission_mode": "skip"}, "bypassPermissions"),
+        ({"harness": "antigravity-native", "permission_mode": "default"}, "auto"),
+    ],
+)
+def test_a_skip_mode_starter_gives_its_cloud_child_bypass_not_auto(
+    monkeypatch: pytest.MonkeyPatch, record: dict, mode: str
+) -> None:
+    """#4362: antigravity-native's skip is a bypass grant, so its cloud child is not cut to auto."""
+    monkeypatch.setenv("OMNIGENT_SESSION_ID", "me")
+    og = cloud()
+    og.info = lambda s: {"id": s, **record}  # type: ignore[method-assign]
+    got, source = omnigent_agent.starter_mode(og, cloud=True)
+    assert got == mode
+    assert source.startswith("me")
