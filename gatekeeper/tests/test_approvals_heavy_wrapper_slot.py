@@ -611,3 +611,45 @@ def test_a_clean_env_wrapper_forwarding_control_vars_keeps_nested_heavy_and_gate
     assert not slot_folder(tmp_path).exists()
     # Both outer heavy calls entered the wrapper once; neither nested call re-entered it
     assert len(wrapped(tmp_path)) == 2
+
+
+@CLI
+@pytest.mark.parametrize("capabilities", [None, ["orchestration"]])
+@pytest.mark.parametrize("bad_value", ['"wrap \'unclosed"', "null"])
+def test_heavy_check_refuses_malformed_heavy_wrapper_even_on_orchestration_host(
+    host: Path, capabilities: list[str] | None, bad_value: str
+) -> None:
+    caps_line = f"  capabilities: {json.dumps(capabilities)}\n" if capabilities else ""
+    (host / ".agents" / "loop.local.yml").write_text(
+        f"host:\n{caps_line}  heavy_wrapper: {bad_value}\n"
+    )
+    ran = heavy("--check")
+    said = ran.stdout + ran.stderr
+    assert ran.returncode == 1 and "loop.local.yml's `host.heavy_wrapper`" in said, said
+
+
+@CLI
+@pytest.mark.parametrize("mode", ["env --", "none", None])
+def test_orchestration_override_carries_into_nested_heavy_under_every_wrapper_mode(
+    host: Path, mode: str | None
+) -> None:
+    wrapper_line = f"  heavy_wrapper: {json.dumps(mode)}\n" if mode is not None else ""
+    (host / ".agents" / "loop.local.yml").write_text(
+        f"host:\n  capabilities: [orchestration]\n{wrapper_line}"
+    )
+    # Direct standalone call without --override is still refused with machine_exit (78)
+    direct = heavy("true")
+    assert direct.returncode == 78, direct.stdout + direct.stderr
+    # Outer --override admits both itself and a nested `approvals.py heavy`
+    nested = heavy(
+        "--override",
+        "one-off",
+        sys.executable,
+        str(SCRIPTS / "approvals.py"),
+        "heavy",
+        "sh",
+        "-c",
+        "echo nested-admitted",
+    )
+    assert nested.returncode == 0, nested.stdout + nested.stderr
+    assert nested.stdout == "nested-admitted\n"

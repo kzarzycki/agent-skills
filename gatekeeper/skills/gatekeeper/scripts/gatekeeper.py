@@ -13108,6 +13108,7 @@ def heavy(words: list[str], *, check: bool = False, override: str | None = None)
     if check:
         if words:
             raise Refused("heavy --check takes no command: it preflights the host and runs nothing")
+        heavy_wrapper()
         if marked := orchestration_source():
             if override is not None:
                 print(
@@ -13131,7 +13132,11 @@ def heavy(words: list[str], *, check: bool = False, override: str | None = None)
             f"no gate record for this tree: `{shlex.join(words)}` is on this host's {HOST_COMMANDS} ({rule!r}): "
             "gate it on an allowed host or in claude-cloud"
         )
-    if held_slot() is None and (marked := orchestration_source()):
+    if (
+        held_slot() is None
+        and os.environ.get(HEAVY_ADMITTED) != "1"
+        and (marked := orchestration_source())
+    ):
         if override is not None:
             print(
                 f"heavy: orchestration host override: {override.strip()}",
@@ -13148,7 +13153,7 @@ def heavy(words: list[str], *, check: bool = False, override: str | None = None)
             return machine_exit_code()
     try:
         with heavy_slot(words[0]) as (slot, _waited):
-            run_env = {**os.environ, SLOT_HELD: slot} if slot else None
+            run_env = {**os.environ, HEAVY_ADMITTED: "1", **({SLOT_HELD: slot} if slot else {})}
             try:
                 code = run_heavy(words, env=run_env)[0]
             except OSError as exc:
@@ -15000,6 +15005,9 @@ def take_slot(
 # runs every heavy step directly with no host slot; a command prefix runs every heavy step under it in the host slot's
 # place (wrapper_takes_slot); a wrapped step carries the variable, so a heavy call under it adds no second one
 HEAVY_WRAPPED = "LOOP_HEAVY_WRAPPED"
+# set by `approvals.py heavy` on its child so nested `heavy` calls keep an outer orchestration override even when
+# `host.heavy_wrapper` (or `GATE_SLOTS=off`) leaves no flock slot in `LOOP_GATE_SLOT_HELD` (#4239)
+HEAVY_ADMITTED = "LOOP_HEAVY_ADMITTED"
 # the `host.heavy_wrapper` value that runs heavy steps directly, with neither a wrapper nor a host slot
 WRAPPER_NONE = "none"
 # each prefix looked up in this process: why it can't be launched, or None where it can, so its line comes once

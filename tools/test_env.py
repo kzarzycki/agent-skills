@@ -36,6 +36,7 @@ SESSION = (
     "OMNIGENT_SESSION_LINK",  # gatekeeper.session_link() reads it first, through a constant (#3879)
     "OMNIGENT_TERMINAL_LAUNCH_SESSION_ID",
     "LOOP_HEAVY_LOCK",
+    "LOOP_HEAVY_ADMITTED",
     "OMNIGENT_PERMISSION_MODE",
     "OMNIGENT_RUNNER_TOKEN",  # cloud_verifier.py reads it; main's own test_env_reads was red on it (#2804)
     "CLAUDE_CODE_REMOTE",
