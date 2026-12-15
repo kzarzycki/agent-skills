@@ -6455,7 +6455,7 @@ def cloud_run_exit(report: Path) -> int | None:
 
 
 # A command that writes a gate record to the forge (`affected-tests --record`, `local-ci --record`, a gatekeeper
-# `record`): a small model refuses it, so it runs at the configured helper model whatever --model says (#4377).
+# `record`): a small model refuses it (#4377), so it runs at the worker's model (`cloud_run_recorder`, #4482).
 CLOUD_RUN_RECORDS = re.compile(
     r"(?:^|\s)--record(?:\s|=|$)|\b(?:gatekeeper|approvals)\.py\s+(?:[^\s;&|]+\s+)*?record(?:\s|$)"
 )
@@ -6463,8 +6463,20 @@ CLOUD_RUN_REPORT_TAIL = 20  # lines of a report with no EXIT: line shown under t
 
 
 def cloud_run_records(command: str) -> bool:
-    """Whether ``command`` writes a gate record, which runs at the configured helper model (#4377)."""
+    """Whether ``command`` writes a gate record, which runs at the worker's model (#4377, #4482)."""
     return bool(CLOUD_RUN_RECORDS.search(command))
+
+
+def cloud_run_recorder(config: Any) -> tuple[str, str | None] | None:
+    """The model and effort a recording run takes: ``agents.worker``'s for a Claude harness (its own, else its
+    ``fallback`` entry on one), since the worker is the role that records its own head and a setup may make the
+    helper its small model, which refuses a record (#4482). None where the worker names no Claude model."""
+    worker = resolve(config, "worker", dict)
+    for harness in ("claude-cloud", "claude"):
+        model, effort, _ = LOOP_CONFIG.for_harness(worker, harness)
+        if model:
+            return str(model), effort
+    return None
 
 
 def cloud_run_recorded(root: Path, remote: str, head: str) -> bool | None:
@@ -6542,21 +6554,27 @@ def cloud_run(
     own ``run`` (``command``'s argv), which writes the session's report to the report path. The session runs
     ``model`` (else the loop config's ``agents.helper.model``) at ``effort`` (else ``agents.helper.effort``): with no
     model it is refused before anything moves, since a server with ``blocked_models`` refuses a session that
-    names none (#3757). A command that writes a gate record runs at ``agents.helper.model`` whatever ``model`` says,
-    since a small model refuses it (#4377); its brief asks for the record's push in place of "push nothing", and a
-    forge with no record on HEAD's tree after exit 0 is said (``cloud_run_recorded``, #4393)."""
+    names none (#3757). A command that writes a gate record, which a small model refuses (#4377), runs at the
+    worker's model (``cloud_run_recorder``), never the helper's, which a setup may make small (#4482): a ``model``
+    is kept unless it is the helper's own and the worker's differs, since the code can't rank two models and the
+    caller's choice stands. Its brief asks for the record's push in place of "push nothing", and a forge with no
+    record on HEAD's tree after exit 0 is said (``cloud_run_recorded``, #4393)."""
     root, branch, remote, merge, head = run_head(checkout, command, pr)
     config = agent_config(str(root))
-    if model and cloud_run_records(command):
-        configured = resolve(config, "helper", dict)["model"][0]
-        if configured and configured != model:
-            print(
-                f"claude-cloud-run: warning: --model {model} ignored: the command writes a gate record, so it"
-                f" runs at the configured helper model {configured} (agents.helper.model)",
-                file=sys.stderr,
-            )
-            model = None
-    helper = resolve(config, "helper", dict, {"model": model, "effort": effort})
+    flags = {"model": model, "effort": effort}
+    recorder = cloud_run_recorder(config) if cloud_run_records(command) else None
+    if recorder and recorder[0] != model:
+        small = resolve(config, "helper", dict)["model"][0]
+        if not model or model == small:
+            if model:
+                print(
+                    f"claude-cloud-run: warning: --model {model} ignored: it is the helper's model"
+                    f" (agents.helper.model) and the command writes a gate record, so it runs at the"
+                    f" worker's model {recorder[0]} (agents.worker.model)",
+                    file=sys.stderr,
+                )
+            flags = {"model": recorder[0], "effort": effort or recorder[1]}
+    helper = resolve(config, "helper", dict, flags)
     if not helper["model"][0]:
         raise cloud_run_failed(
             "claude-cloud-run: no model: pass --model, or set agents.helper.model in ~/.agents/loop.yml"
