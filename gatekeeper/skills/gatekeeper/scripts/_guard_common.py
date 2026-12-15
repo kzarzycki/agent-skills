@@ -63,7 +63,7 @@ GIT_VALUED = {
 PARENT_HOPS = 16
 # git `-c` / env config entries that only affect which remote/refs a push selects (never run external programs/hooks)
 SAFE_PUSH_CONFIG = re.compile(
-    r"^(?:push\.default|remote\.pushdefault|remote\.[^=]+\.(?:push|pushurl|url)"
+    r"^(?:push\.default|remote\.pushdefault|remote\.[^=]+\.(?:push|pushurl|url|mirror)"
     r"|branch\.[^=]+\.(?:remote|pushremote|merge))=",
     re.IGNORECASE,
 )
@@ -334,12 +334,26 @@ def repo_of(
     names a URL; else None."""
     if url and (match := REMOTE.search(url.strip())):
         return match[1]
-    for argv in (
-        ("config", "--get", f"remote.{remote}.pushurl"),
-        ("remote", "get-url", "--push", remote),
-        ("config", "--get", f"remote.{remote}.url"),
-        ("remote", "get-url", remote),
-    ):
+    pat = rf"^remote\.{re.escape(remote)}\.(?:push)?url$"
+    out = run(cwd, "git", *cfg_opts, "config", "--get-regexp", pat)
+    pushurl = fetchurl = None
+    if out.returncode == 0 and out.stdout.strip():
+        for line in out.stdout.splitlines():
+            key, _, val = line.partition(" ")
+            low = key.lower()
+            if low.endswith(".pushurl"):
+                pushurl = val.strip()
+            elif low.endswith(".url"):
+                fetchurl = val.strip()
+    if pushurl and (match := REMOTE.search(pushurl)):
+        return match[1]
+    if pushurl:
+        out = run(cwd, "git", *cfg_opts, "remote", "get-url", "--push", remote)
+        if out.returncode == 0 and (match := REMOTE.search(out.stdout.strip())):
+            return match[1]
+    if fetchurl and (match := REMOTE.search(fetchurl)):
+        return match[1]
+    for argv in (("remote", "get-url", "--push", remote), ("remote", "get-url", remote)):
         out = run(cwd, "git", *cfg_opts, *argv)
         if out.returncode == 0 and (match := REMOTE.search(out.stdout.strip())):
             return match[1]
@@ -656,18 +670,51 @@ def probe_args(args: list[str]) -> list[str] | None:
     return [*select, "--dry-run", "--porcelain", "--no-verify", "--", *words]
 
 
+def _is_mirror(cwd: Path, remote: str, cfg_opts: tuple[str, ...] | list[str] = ()) -> bool:
+    """Whether ``remote.<remote>.mirror`` is effectively true (honouring safe ``-c`` ``cfg_opts``)."""
+    out = git(cwd, *cfg_opts, "config", "--bool", "--get", f"remote.{remote}.mirror")
+    return out.returncode == 0 and out.stdout.strip().lower() == "true"
+
+
+def _map_remote_push(full_src: str, push_specs: list[str]) -> list[str]:
+    """Remote destinations mapped from ``full_src`` by configured ``remote.<r>.push`` refspecs (exact or ``*``
+    wildcard), matching Git's rule when a command names a source without ``:<dst>`` (e.g. ``git push origin aaa`` with
+    ``remote.origin.push=refs/heads/aaa:refs/heads/pr``)."""
+    mapped: list[str] = []
+    for spec in push_specs:
+        bare = spec.lstrip("+")
+        psrc, pcolon, pdst = bare.partition(":")
+        if not pcolon or not psrc or not pdst:
+            continue
+        if "*" in psrc and "*" in pdst:
+            pbefore, _, pafter = _full(psrc).partition("*")
+            dbefore, _, dafter = _full(pdst).partition("*")
+            if (
+                full_src.startswith(pbefore)
+                and full_src.endswith(pafter)
+                and len(full_src) >= len(pbefore) + len(pafter)
+            ):
+                middle = full_src[len(pbefore) : len(full_src) - len(pafter)]
+                mapped.append(f"{dbefore}{middle}{dafter}")
+        elif "*" not in psrc and "*" not in pdst and _full(psrc) == full_src:
+            mapped.append(_full(pdst))
+    return mapped
+
+
 def needs_remote(args: list[str], cwd: Path, cfg_opts: tuple[str, ...] | list[str] = ()) -> bool:
     """Whether which refs ``git push <args>`` actually updates depends on the remote's refs: every branch (``--all``,
-    ``--branches``, ``--mirror``), a matching or wildcard refspec (``:``, ``+:``, ``*``), multiple refspecs (where one
-    named branch may already match the remote while another advances), or no refspec where the remote's ``push``
-    refspec has ``:``/``*``/multiple entries or ``push.default`` is ``matching``. A single named branch push doesn't,
-    and is read from the arguments with no network."""
+    ``--branches``, ``--mirror``, or ``remote.<r>.mirror=true``), a matching or wildcard refspec (``:``, ``+:``,
+    ``*``), multiple refspecs (where one named branch may already match the remote while another advances), or no
+    refspec where the remote's ``push`` refspec has ``:``/``*``/multiple entries or ``push.default`` is ``matching``.
+    A single named branch push doesn't, and is read from the arguments with no network."""
     parsed = _push_words(args)
     if parsed.every:
         return True
     specs = parsed.refspecs
     if not specs:
         remote = push_remote(args, cwd, cfg_opts=cfg_opts)
+        if _is_mirror(cwd, remote, cfg_opts=cfg_opts):
+            return True
         specs = _config(cwd, f"remote.{remote}.push", cfg_opts=cfg_opts)
         if not specs:
             return (_config_get(cwd, "push.default", cfg_opts=cfg_opts) or "simple") == "matching"
@@ -741,6 +788,8 @@ def resolve_push_targets(
     sim_oid = _commit(cwd, head_rev) if sim_branch is not None else ""
     remote = push_remote(args, cwd, head, cfg_opts=cfg_opts)
     refspecs, every = parsed.refspecs, parsed.every
+    if not refspecs and not every and _is_mirror(cwd, remote, cfg_opts=cfg_opts):
+        every = True
     if every:
         branches = dict(_local_branches(cwd))
         if sim_branch is not None:
@@ -750,8 +799,10 @@ def resolve_push_targets(
         rows = []
     if not refspecs and not every and parsed.tags:
         return []  # --tags alone pushes tags, no branch
+    remote_push: list[str] | None = None
     if not refspecs and not every:
-        refspecs = _config(cwd, f"remote.{remote}.push", cfg_opts=cfg_opts)
+        remote_push = _config(cwd, f"remote.{remote}.push", cfg_opts=cfg_opts)
+        refspecs = remote_push
         if not refspecs:
             mode = _config_get(cwd, "push.default", cfg_opts=cfg_opts) or "simple"
             if mode == "nothing":
@@ -785,15 +836,36 @@ def resolve_push_targets(
         if not src:
             continue  # a deletion
         if not colon:
-            is_sim = sim_branch is not None and src == head
+            is_sim = sim_branch is not None and src in (head, sim_branch)
             short_tag = (
                 not is_sim
                 and not src.startswith("refs/")
                 and src != "HEAD"
                 and not _commit(cwd, f"refs/heads/{src}")
+                and bool(_commit(cwd, f"refs/tags/{src}"))
             )
-            if short_tag and _commit(cwd, f"refs/tags/{src}"):
-                continue  # `git push origin v1` pushes the tag v1
+            if "*" not in src:
+                if src == "HEAD":
+                    local_ref = f"refs/heads/{head}" if head else "HEAD"
+                    oid = _commit(cwd, head_rev)
+                elif is_sim and sim_branch is not None:
+                    local_ref, oid = sim_branch, sim_oid
+                elif short_tag:
+                    local_ref, oid = f"refs/tags/{src}", _commit(cwd, f"refs/tags/{src}")
+                else:
+                    local_ref, oid = _full(src), _commit(cwd, src)
+                if parsed.refspecs and local_ref.startswith("refs/"):
+                    if remote_push is None:
+                        remote_push = _config(cwd, f"remote.{remote}.push", cfg_opts=cfg_opts)
+                    if mapped := _map_remote_push(local_ref, remote_push):
+                        for target_ref in mapped:
+                            if target_ref.startswith("refs/heads/"):
+                                rows.append((local_ref, oid, target_ref))
+                        continue
+                if short_tag:
+                    continue  # unmapped `git push origin v1` pushes the tag v1
+            elif short_tag:
+                continue
             dst = src
         if dst.startswith("refs/tags/"):
             continue

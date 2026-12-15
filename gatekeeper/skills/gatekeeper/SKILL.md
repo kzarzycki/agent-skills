@@ -119,9 +119,11 @@ the `pre-commit` framework, `PRE_COMMIT_LOCAL_BRANCH`, `PRE_COMMIT_REMOTE_BRANCH
 deletion, clears git's repository-local variables first (so it works in a linked worktree) and exits 1 with the
 refusal on stderr. The `pre-commit` framework reads git's rows itself and hands a hook only the push's first ref, so
 under it a guard reads the arguments of the `git push` it runs under (its ancestor process, from `/proc` or `ps`) and
-works out from them which refs it updates: refspecs (a tag may update a branch; a tag destination is no branch), `*`
-patterns, `--tags` alone as no branch, and with no refspec the remote's `push` refspecs or `push.default` (`upstream`
-to the branch's merge ref), never treating a remote-tracking branch's cached tip as up to date. Only a push whose refs depend on the remote's (`--all`, `--branches`, `--mirror`, the matching `:`, a `*` wildcard
+works out from them which refs it updates: refspecs (a tag may update a branch; a tag destination is no branch; a
+source without `:<dst>` honours configured `remote.<r>.push` mappings), `*`
+patterns, `--tags` alone as no branch, and with no refspec `remote.<r>.mirror=true`, the remote's `push` refspecs or
+`push.default` (`upstream`
+to the branch's merge ref), never treating a remote-tracking branch's cached tip as up to date. Only a push whose refs depend on the remote's (`--all`, `--branches`, `--mirror`, `remote.<r>.mirror=true`, the matching `:`, a `*` wildcard
 refspec, multiple explicit refspecs such as `git push origin aaa pr`, or no refspec where the remote's `push` refspec
 uses `:`, `*`, or multiple entries, or `push.default` is `matching`, including command-level `-c` push-selection
 settings) asks git which refs it updates (`git push --dry-run --porcelain --no-verify`):

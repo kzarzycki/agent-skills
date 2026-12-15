@@ -2266,29 +2266,161 @@ def test_claude_command_level_pushurl_queries_destination_repo(merged, forge, co
         assert "repos/acme/widgets/pulls" not in forge.asked(), (guard, forge.asked())
 
 
-@pytest.mark.slow  # spawns python3 -S directly
-def test_pre_push_local_fast_path_uses_pure_stdlib_without_uv(merged, tmp_path):
-    """Pass 8 F2: the local non-network fast path (non-merge push in ``push_merge_guard`` and non-gated checkout in
-    both guards) runs directly under ``python3 -S`` with zero third-party imports, zero ``uv`` overhead, and stays
-    well within the fast-path budget (measuring median startup + local check separately from forge/remote lookups)."""
+@pytest.mark.slow  # pre-commit installs and real pushes
+@pytest.mark.parametrize("guard", ["push_merge_guard", "hold_guard"])
+@pytest.mark.parametrize("via", ["stored", "cli_flag"])
+def test_remote_mirror_config_guards_all_pushed_branches(
+    merged, forge, tmp_path, bare_template, guard, via
+):
+    """Pass 9 F2: ``remote.origin.mirror=true`` (stored or via ``-c remote.origin.mirror=true``) sends every local
+    branch on ``git push origin`` just like ``--mirror``; both ``push_merge_guard`` and ``hold_guard`` refuse when
+    ``pr`` advances alongside spike ``aaa``, in both real pre-commit and Claude hooks across checkouts and worktrees."""
+    parent = git(merged, "rev-parse", "pr^")
+    tree = git(merged, "rev-parse", "main^{tree}")
+    aaa_old = git(merged, "commit-tree", "-m", "spike-old", tree, "-p", "main")
+    aaa_new = git(merged, "commit-tree", "-m", "spike-new", tree, "-p", aaa_old)
+    git(merged, "branch", "aaa", aaa_new)
+    git(merged, "checkout", "-q", "aaa")
+    forge.set(pulls=OPEN_INTO_MAIN, labels={"7": ["loop:hold"]})
+    install_pre_push(merged, tmp_path / guard, forge, [guard], bare_template)
+    pushurl = git(merged, "config", "--get", "remote.origin.pushurl")
+    git(
+        merged,
+        "push",
+        "-q",
+        "--no-verify",
+        "origin",
+        f"{aaa_old}:refs/heads/aaa",
+        f"{parent}:refs/heads/pr",
+    )
+    if via == "stored":
+        git(merged, "config", "remote.origin.mirror", "true")
+    # Real pre-commit hook must refuse and leave pr unchanged on remote
+    env = {
+        **os.environ,
+        **forge.env,
+        "PRE_COMMIT_HOME": str(tmp_path / guard / "pc-home"),
+    }
+    git_opts = ["-c", "remote.origin.mirror=true"] if via == "cli_flag" else []
+    done = subprocess.run(
+        ["git", "-C", str(merged), *git_opts, "push", "origin"],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert done.returncode != 0, (guard, via, done.stdout, done.stderr)
+    assert git(merged, "ls-remote", pushurl, "refs/heads/pr").split()[0] == parent
+    # Shipped Claude hook must refuse the same command too
+    claude_guard = "push" if guard == "push_merge_guard" else "hold"
+    cmd = "git -c remote.origin.mirror=true push origin" if via == "cli_flag" else "git push origin"
+    code, err = claude(cmd, merged, {**forge.env, "_guard": claude_guard})
+    assert code == 2, (guard, via, cmd, err)
+    assert claude_guard == "push" or "#7 is held" in err, err
+
+
+@pytest.mark.slow  # spawns git and the guards
+@pytest.mark.parametrize(
+    ("mapping", "local_branch", "ref_arg"),
+    [
+        ("refs/heads/aaa:refs/heads/pr", "aaa", "aaa"),
+        ("refs/heads/aaa:refs/heads/pr", "aaa", "refs/heads/aaa"),
+        ("refs/heads/aaa:refs/heads/pr", "aaa", "HEAD"),
+        ("refs/heads/feature/*:refs/heads/*", "feature/pr", "feature/pr"),
+    ],
+)
+def test_claude_named_branch_push_applies_remote_push_refspec_mapping(
+    merged, forge, mapping, local_branch, ref_arg
+):
+    """Pass 9 F3: when ``remote.origin.push`` remaps a local branch (e.g. ``refs/heads/aaa:refs/heads/pr`` or
+    ``refs/heads/feature/*:refs/heads/*``), an explicit single-source push without ``:<dst>`` (``git push origin aaa``,
+    ``refs/heads/aaa``, ``HEAD``, or ``feature/pr``) resolves to ``refs/heads/pr`` in both ``push_merge_guard`` and
+    ``hold_guard`` across checkouts and linked worktrees."""
+    pr_tip = git(merged, "rev-parse", "pr")
+    git(merged, "branch", local_branch, pr_tip)
+    git(merged, "checkout", "-q", local_branch)
+    git(merged, "config", "remote.origin.push", mapping)
+    for guard, env in _both(forge, OPEN_INTO_MAIN):
+        code, err = claude(f"git push origin {ref_arg}", merged, dict(env))
+        assert code == 2, (guard, mapping, ref_arg, err, forge.asked())
+        assert "head=acme:pr" in forge.asked(), (guard, mapping, ref_arg, forge.asked())
+        assert guard == "push" or "#7 is held" in err, err
+
+
+@pytest.mark.slow  # spawns python3 -S for both guards and entry points
+@pytest.mark.parametrize("script_name", ["push_merge_guard.py", "hold_guard.py"])
+def test_both_guards_and_entry_points_pure_stdlib_local_budget(merged, tmp_path, script_name):
+    """Pass 9 F1: verify both ``push_merge_guard`` and ``hold_guard`` across both entry points (``--git-pre-push`` and
+    Claude ``PreToolUse``), separating pure local in-process guard time (<50 ms budget, zero external lookup) from
+    cold ``python3 -S`` stdlib subprocess startup (zero ``uv`` / PyYAML dependency)."""
+    import importlib.util
     import time
 
+    script = GATEKEEPER / script_name
+    spec = importlib.util.spec_from_file_location(f"_bench_{script.stem}", script)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    nongated = tmp_path / "nongated"
+    nongated.mkdir()
+    git(nongated, "init", "-q", "-b", "main")
+    (nongated / "a.txt").write_text("a\n")
+    git(nongated, "add", "a.txt")
+    git(nongated, "commit", "-q", "-m", "init")
     main_oid = git(merged, "rev-parse", "main")
-    row = f"refs/heads/main {main_oid} refs/heads/main {main_oid}\n"
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    times = []
-    for _ in range(3):
+    non_push_payload = {
+        "tool_name": "Bash",
+        "cwd": str(merged),
+        "tool_input": {"command": "echo hi"},
+    }
+    nongated_row = (
+        f"refs/heads/main {git(nongated, 'rev-parse', 'HEAD')} refs/heads/main {'0' * 40}\n"
+    )
+
+    # 1. In-process local processing budget (<50 ms median, strictly separated from external gh/ls-remote lookups)
+    claude_times = []
+    prepush_times = []
+    for _ in range(5):
         t0 = time.monotonic()
+        assert mod.verdict(non_push_payload) == (0, "")
+        claude_times.append(time.monotonic() - t0)
+        t0 = time.monotonic()
+        if script_name == "push_merge_guard.py":
+            assert (
+                mod.git_pre_push(f"refs/heads/main {main_oid} refs/heads/main {main_oid}\n", merged)
+                == ""
+            )
+        else:
+            assert mod.git_pre_push(nongated_row, nongated) == ""
+        prepush_times.append(time.monotonic() - t0)
+    assert sorted(claude_times)[2] < 0.050, (
+        f"{script_name} Claude local median {sorted(claude_times)[2] * 1000:.1f}ms"
+    )
+    assert sorted(prepush_times)[2] < 0.050, (
+        f"{script_name} pre-push local median {sorted(prepush_times)[2] * 1000:.1f}ms"
+    )
+
+    # 2. Pure-stdlib cold subprocess (`python3 -S`, no uv / site-packages / PyYAML) on both entry points
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    for mode, args, cwd, stdin_text in (
+        ("claude", [], merged, json.dumps(non_push_payload)),
+        (
+            "git-pre-push",
+            ["--git-pre-push"],
+            merged if script_name == "push_merge_guard.py" else nongated,
+            f"refs/heads/main {main_oid} refs/heads/main {main_oid}\n"
+            if script_name == "push_merge_guard.py"
+            else nongated_row,
+        ),
+    ):
         done = subprocess.run(
-            [sys.executable, "-S", str(GATEKEEPER / "push_merge_guard.py"), "--git-pre-push"],
-            cwd=merged,
-            input=row,
+            [sys.executable, "-S", str(script), *args],
+            cwd=cwd,
+            input=stdin_text,
             capture_output=True,
             text=True,
             env=env,
             check=False,
         )
-        times.append(time.monotonic() - t0)
-        assert done.returncode == 0, done.stderr
-    # Generous CI ceiling (500 ms) so loaded runners never flake while still proving no uv/network stall
-    assert sorted(times)[1] < 0.5, f"median local fast-path took {sorted(times)[1] * 1000:.1f}ms"
+        assert done.returncode == 0, (script_name, mode, done.stderr)
