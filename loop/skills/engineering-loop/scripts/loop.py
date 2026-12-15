@@ -5,7 +5,7 @@
 # ///
 """The loop's own operations, which decide nothing, so they are not the gatekeeper's.
 
-    uv run scripts/loop.py brief <pr> [--priorities <file>] [--proof <log>]... [--far <dir>] [--allow-conflict]  # a verifier pass's brief
+    uv run scripts/loop.py brief <pr> [--pass <n>] [--same-family] [--priorities <file>] [--proof <log>]... [--far <dir>] [--allow-conflict]  # a verifier pass's brief
     uv run scripts/loop.py deviations <pr>            # the PR body's `Spec deviations:` line, checked as `brief` will
     uv run scripts/loop.py release <issue>            # parked or dropped: release the early claim, remove the assignee the loop added
     uv run scripts/loop.py stamp <report> --pass <n> [--signature S] [--same-family] [--qualifier Q]  # a verifier report's lines
@@ -385,6 +385,8 @@ def brief(
     proofs: list[Path],
     far: Path | None = None,
     allow_conflict: bool = False,
+    number: int | None = None,
+    same_family: bool = False,
 ) -> int:
     """Print a verifier pass's brief (lead.md step 7) with its facts read from the PR, so none is a previous pass's: the
     verifier role, the base (the merge-base with the PR's own base branch), the head, the spec, the pass (one after the
@@ -397,7 +399,14 @@ def brief(
     absolute path there holding a clone of the repo) its paths are that host's: it fetches the head and makes its own
     detached worktree under `far`'s `tmp/loop/` first, the role is read there, and the report, the previous report and
     the proof logs are in `far`'s `tmp/loop/`, where the lead's `start --file` writes the last two, as are the previous
-    pass's repros, each named by its path there from the copy of that report `wait` brought to `tmp/loop/` here."""
+    pass's repros, each named by its path there from the copy of that report `wait` brought to `tmp/loop/` here.
+    `number` sets the pass where the PR's reviews can't count it (a verdict posted as a comment, say), so no lead edits
+    the brief by hand: from pass 2 the `Previous report:` line names pass `number - 1`'s report, with its head where a
+    review of that pass is on the PR. `same_family` adds the `verifier: same family` line, which tells the verifier to
+    stamp its report `--same-family` (verifier.md), and says nothing of who wrote the code (SKILL.md, Independent
+    verification)."""
+    if number is not None and number < 1:
+        raise gatekeeper.Refused(f"PR #{pr}: --pass {number}: a pass is numbered from 1")
     pull = gatekeeper.pull_request(pr)
     with gatekeeper.policy_from(pull["baseRefName"]):
         _, loop = gatekeeper.project()
@@ -437,7 +446,8 @@ def brief(
     reviewed = gatekeeper.passes(pull)
     if isinstance(reviewed, str):
         raise gatekeeper.Refused(f"PR #{pr} {reviewed}")
-    number = max((n for _, n, _ in reviewed), default=0) + 1
+    if number is None:
+        number = max((n for _, n, _ in reviewed), default=0) + 1
     if over := gatekeeper.over_cap(pull, number, policy):
         raise gatekeeper.Refused(f"PR #{pr}: {over}")
     # the PR's own base, so a stacked PR gets its real base and not the default branch's
@@ -466,6 +476,10 @@ def brief(
         f"- Spec: {', '.join(f'#{n}' for n in issues) or 'none linked'}",
         gate_line,
     ]
+    if same_family:
+        lines.append(
+            "- verifier: same family: stamp your report with `loop.py stamp --same-family`"
+        )
     # the command the worker ran for each spec's checks, so the verifier runs the same one (references/check-rules.md, Acceptance checks)
     command = gatekeeper.check_setting(policy, "acceptance.tests") or (
         f"uv run {runner if far else os.path.relpath(runner)}"
@@ -493,11 +507,17 @@ def brief(
         " write the report with what you checked and what you did not, and say so on a `Budget:` line"
     )
     lines.append(f"- Report: {loop_dir / f'pr{pr}-v{number}.md'}")
-    if reviewed:
-        newest = next(commit for commit, n, _ in reversed(reviewed) if n == number - 1)
+    if number > 1:
+        # pass number - 1's newest review, absent where the reviews can't count it and --pass named the pass
+        newest = next((commit for commit, n, _ in reversed(reviewed) if n == number - 1), None)
         lines.append(
-            f"- Previous report: {loop_dir / f'pr{pr}-v{number - 1}.md'}, on {newest}: review the diff since that head"
-            " and rerun its repros"
+            f"- Previous report: {loop_dir / f'pr{pr}-v{number - 1}.md'}"
+            + (
+                f", on {newest}: review the diff since that head"
+                if newest
+                else ": review the diff since its head"
+            )
+            + " and rerun its repros"
         )
         # the findings themselves, since the previous report stays on the lead's host and a cloud verifier can't read it
         if prior := gatekeeper.previous_findings(pull, number - 1):
@@ -576,6 +596,9 @@ def main(argv: list[str]) -> int:
     briefing.add_argument("--priorities", type=Path)
     briefing.add_argument("--allow-conflict", action="store_true")
     briefing.add_argument("--proof", type=Path, action="append", default=[])
+    # the pass where the PR's reviews can't count it, and a verifier of the author's own family
+    briefing.add_argument("--pass", dest="number", type=int)
+    briefing.add_argument("--same-family", action="store_true")
     checking = commands.add_parser("deviations")
     checking.add_argument("pr", type=int)
     releasing = commands.add_parser("release")
@@ -598,7 +621,15 @@ def main(argv: list[str]) -> int:
     try:
         gatekeeper.one_repo()
         if args.command == "brief":
-            return brief(args.pr, args.priorities, args.proof, args.far, args.allow_conflict)
+            return brief(
+                args.pr,
+                args.priorities,
+                args.proof,
+                args.far,
+                args.allow_conflict,
+                args.number,
+                args.same_family,
+            )
         if args.command == "deviations":
             return deviations(args.pr)
         return release(args.issue)
