@@ -290,7 +290,9 @@ def pc(where, tmp_path):
     """A real `pre-commit install -t pre-push` in `where` whose `origin` is a local bare repo standing in for GitHub."""
     bare = tmp_path / "origin.git"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
-    git(where, "config", "remote.origin.pushurl", str(bare))  # origin's URL stays GitHub's
+    git(
+        where, "config", f"url.{bare}.insteadOf", "git@github.com:acme/widgets.git"
+    )  # origin's URL stays GitHub's
     git(where, "push", "-q", "origin", "main")  # the default branch origin names
     git(where, "update-ref", "refs/remotes/origin/main", "main")
     bin_dir = tmp_path / "bin"

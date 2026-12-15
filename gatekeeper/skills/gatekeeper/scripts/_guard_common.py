@@ -256,6 +256,35 @@ def run(cwd: Path, *argv: str) -> subprocess.CompletedProcess:
 BASES: dict[tuple[str, str, tuple[str, ...]], str | None] | None = None
 
 
+def _raw_remote_urls(
+    cwd: Path, remote: str, cfg_opts: tuple[str, ...] | list[str] = ()
+) -> tuple[str | None, str | None]:
+    """Raw configured ``(pushurl, url)`` for ``remote`` from git config (honouring safe ``-c`` ``cfg_opts``)."""
+    # POSIX ERE (git config --get-regexp does not accept Python's non-capturing `(?:...)`)
+    escaped = re.sub(r"([.^$*+?()[\]{}|\\])", r"\\\1", remote)
+    pat = rf"^remote\.{escaped}\.(push)?url$"
+    out = run(cwd, "git", *cfg_opts, "config", "--get-regexp", pat)
+    pushurl = fetchurl = None
+    if out.returncode == 0 and out.stdout.strip():
+        for line in out.stdout.splitlines():
+            key, _, val = line.partition(" ")
+            low = key.lower()
+            if low.endswith(".pushurl"):
+                pushurl = val.strip()
+            elif low.endswith(".url"):
+                fetchurl = val.strip()
+    return pushurl, fetchurl
+
+
+def _effective_url(
+    cwd: Path, remote: str, *, push: bool, cfg_opts: tuple[str, ...] | list[str] = ()
+) -> str | None:
+    """Git's effective URL for ``remote`` (expanding ``insteadOf`` / ``pushInsteadOf`` and honouring ``cfg_opts``)."""
+    argv = ("remote", "get-url", "--push", remote) if push else ("remote", "get-url", remote)
+    out = run(cwd, "git", *cfg_opts, *argv)
+    return (out.stdout.strip() or None) if out.returncode == 0 else None
+
+
 def base_ref(
     cwd: Path,
     remote: str = "origin",
@@ -267,18 +296,15 @@ def base_ref(
     the clone recorded it, else its ``main``; the remote-tracking branch of that name, or ``origin``'s where the
     remote has none (a URL, or a remote never fetched). None when no such ref answers. The remote is asked first,
     since ``git fetch`` never moves the recorded one, so a clone made while the default was another branch would judge
-    against that branch (#3197). The remote is asked where pushes go: ``url`` (the one git hands a hook), else its
-    ``pushurl`` (honouring safe ``-c`` ``cfg_opts``), else the remote itself. Read once per guard run (``BASES``)."""
+    against that branch (#3197). The remote is asked where pushes go: ``url`` (the one git hands a hook), else git's
+    effective push URL (``pushurl`` / ``pushInsteadOf`` / ``-c``), else the remote itself. Read once per guard run
+    (``BASES``)."""
     opts = tuple(cfg_opts)
     key = (str(cwd), f"{remote} {url or ''}", opts)
     if BASES is not None and key in BASES:
         return BASES[key]
-    found = _base_ref(
-        cwd,
-        remote,
-        url or _config_get(cwd, f"remote.{remote}.pushurl", cfg_opts=opts),
-        cfg_opts=opts,
-    )
+    target = url or _effective_url(cwd, remote, push=True, cfg_opts=opts)
+    found = _base_ref(cwd, remote, target, cfg_opts=opts)
     if BASES is not None:
         BASES[key] = found
     return found
@@ -329,36 +355,32 @@ def repo_of(
     cfg_opts: tuple[str, ...] | list[str] = (),
 ) -> str | None:
     """``owner/name`` on GitHub of the remote a push goes to (``origin`` unless named), where its pushes land: ``url``
-    (the one git hands a hook), else its configured ``pushurl``, the push URL git uses (``insteadOf`` expanded), its
-    configured URL, the URL git uses (all honouring safe ``-c`` ``cfg_opts``); else the remote itself when the push
-    names a URL; else None."""
-    if url and (match := REMOTE.search(url.strip())):
-        return match[1]
-    # POSIX ERE (git config --get-regexp does not accept Python's non-capturing `(?:...)`)
-    escaped = re.sub(r"([.^$*+?()[\]{}|\\])", r"\\\1", remote)
-    pat = rf"^remote\.{escaped}\.(push)?url$"
-    out = run(cwd, "git", *cfg_opts, "config", "--get-regexp", pat)
-    pushurl = fetchurl = None
-    if out.returncode == 0 and out.stdout.strip():
-        for line in out.stdout.splitlines():
-            key, _, val = line.partition(" ")
-            low = key.lower()
-            if low.endswith(".pushurl"):
-                pushurl = val.strip()
-            elif low.endswith(".url"):
-                fetchurl = val.strip()
-    if pushurl and (match := REMOTE.search(pushurl)):
-        return match[1]
-    if pushurl:
-        out = run(cwd, "git", *cfg_opts, "remote", "get-url", "--push", remote)
-        if out.returncode == 0 and (match := REMOTE.search(out.stdout.strip())):
+    (the one git hands a hook), else git's effective push URL (``pushurl`` / ``pushInsteadOf`` / ``insteadOf`` /
+    ``-c``), falling back to the raw configured URL only when ``insteadOf`` rewrote the same GitHub URL rather than a
+    push-only override pointing at a non-GitHub destination; else the remote itself when the push names a URL; else
+    None."""
+    if url:
+        cleaned = url.strip()
+        if match := REMOTE.search(cleaned):
             return match[1]
+        pushurl, fetchurl = _raw_remote_urls(cwd, remote, cfg_opts=cfg_opts)
+        if pushurl:
+            return match[1] if (match := REMOTE.search(pushurl)) else None
+        eff_fetch = _effective_url(cwd, remote, push=False, cfg_opts=cfg_opts)
+        if eff_fetch and eff_fetch == cleaned and fetchurl and (match := REMOTE.search(fetchurl)):
+            return match[1]
+        return None
+    eff_push = _effective_url(cwd, remote, push=True, cfg_opts=cfg_opts)
+    if eff_push and (match := REMOTE.search(eff_push)):
+        return match[1]
+    pushurl, fetchurl = _raw_remote_urls(cwd, remote, cfg_opts=cfg_opts)
+    if pushurl:
+        return match[1] if (match := REMOTE.search(pushurl)) else None
+    eff_fetch = _effective_url(cwd, remote, push=False, cfg_opts=cfg_opts)
+    if eff_push and eff_fetch and eff_push != eff_fetch:
+        return None  # pushInsteadOf redirected push to a non-GitHub target
     if fetchurl and (match := REMOTE.search(fetchurl)):
         return match[1]
-    for argv in (("remote", "get-url", "--push", remote), ("remote", "get-url", remote)):
-        out = run(cwd, "git", *cfg_opts, *argv)
-        if out.returncode == 0 and (match := REMOTE.search(out.stdout.strip())):
-            return match[1]
     match = REMOTE.search(remote)
     return match[1] if match else None
 
@@ -856,7 +878,7 @@ def resolve_push_targets(
                     local_ref, oid = f"refs/tags/{src}", _commit(cwd, f"refs/tags/{src}")
                 else:
                     local_ref, oid = _full(src), _commit(cwd, src)
-                if parsed.refspecs and local_ref.startswith("refs/"):
+                if parsed.refspecs and src != "HEAD" and local_ref.startswith("refs/"):
                     if remote_push is None:
                         remote_push = _config(cwd, f"remote.{remote}.push", cfg_opts=cfg_opts)
                     if mapped := _map_remote_push(local_ref, remote_push):
@@ -987,6 +1009,30 @@ def _dwim_remote_ref(cwd: Path, target: str) -> str | None:
         default = _config_get(cwd, "checkout.defaultRemote") or ""
         return next((ref for r, ref in matches if r == default), None)
     return None
+
+
+def advance_checkout(
+    cwd: Path, prev: tuple[str | None, str] | None, move: tuple[str, str | None]
+) -> tuple[str | None, str]:
+    """Update a command's simulated ``(branch, rev)`` checkout after another ``checkout``/``switch`` ``move``:
+    a checkout or new branch whose implicit or explicit start point names ``HEAD`` (or the previous simulated branch
+    name) starts at ``prev``'s simulated commit rather than on-disk ``HEAD``."""
+    target, start = move
+    if prev is not None:
+        prev_names = {"HEAD"}
+        if prev[0]:
+            prev_names.update((prev[0], f"refs/heads/{prev[0]}"))
+        if start is not None:
+            if start in prev_names:
+                start = prev[1]
+            elif start.startswith("HEAD") and len(start) > 4 and start[4] in "^~":
+                start = prev[1] + start[4:]
+        else:
+            if target in prev_names:
+                return prev
+            if target.startswith("HEAD") and len(target) > 4 and target[4] in "^~":
+                return None, prev[1] + target[4:]
+    return simulated_checkout(cwd, (target, start))
 
 
 def simulated_checkout(cwd: Path, move: tuple[str, str | None] | None) -> tuple[str | None, str]:

@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _guard_common import (
     SHELL_DEPTH,
     TIP_CHANGERS,
+    advance_checkout,
     base_ref,
     checkout_target,
     clear_git_env,
@@ -250,7 +251,7 @@ class _State:
 
     def __init__(self) -> None:
         self.worktrees: dict[Path, tuple[Path, str]] = {}
-        self.checked_out: dict[Path, tuple[str, str | None]] = {}
+        self.checked_out: dict[Path, tuple[str | None, str]] = {}
         self.fetched: dict[Path, str] = {}
         # the local refs that receive a pending clean merge of the base, by checkout: a later push judges only the
         # rows those refs send as the merge, and every other row by its own tip
@@ -336,13 +337,13 @@ def merged_row_in_scope(
 
 def _checkout(st: _State, key: Path, repo_dir: Path) -> tuple[str | None, str] | None:
     """``(branch, rev)`` of ``HEAD`` where a push in this command runs, when an earlier step moved it: the branch or
-    commit a ``checkout``/``switch`` moved to, or a branch it created at its start point (``simulated_checkout``); for
+    commit a ``checkout``/``switch`` moved to, or a branch it created at its start point (``advance_checkout``); for
     a worktree the same command made, its start ref with no branch, whose branch can't be read before it exists. None
     when nothing in the command moved it, so git itself can be asked what the push sends."""
     if key in st.worktrees:
         return None, st.worktrees[key][1]
     if key in st.checked_out:
-        return simulated_checkout(repo_dir, st.checked_out[key])
+        return st.checked_out[key]
     return None
 
 
@@ -381,7 +382,7 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
         run_in = _resolve_dir(here, where)
         key, repo_dir, default_head = st.checkout_key(run_in)
         move = st.checked_out.get(key)
-        branch_head = (move[1] or move[0]) if move else default_head
+        branch_head = move[1] if move else default_head
 
         if subcmd in TIP_CHANGERS:
             st.tip_changed = True
@@ -391,7 +392,8 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
                 st.worktrees[wt_path] = (repo_dir, start_ref)
         elif subcmd in ("checkout", "switch"):
             if target := checkout_target(subcmd, args):
-                st.checked_out[key] = target  # a pending merge stays on the ref it lands on
+                # a pending merge stays on the ref it lands on
+                st.checked_out[key] = advance_checkout(repo_dir, st.checked_out.get(key), target)
         elif subcmd == "reset":
             st.pending_base_merge.pop(key, None)
         elif subcmd == "fetch":

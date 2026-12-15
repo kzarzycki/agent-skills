@@ -347,7 +347,7 @@ def test_loop_off_leaves_a_hold_in_force(merged, forge):
 def pc(merged, forge, tmp_path, bare_template):
     bare = tmp_path / "origin.git"
     shutil.copytree(bare_template, bare)
-    git(merged, "config", "remote.origin.pushurl", str(bare))
+    git(merged, "config", f"url.{bare}.insteadOf", "git@github.com:acme/widgets.git")
     git(merged, "push", "-q", "origin", "main")
     (merged / ".pre-commit-config.yaml").write_text(
         "repos:\n  - repo: local\n    hooks:\n      - id: push-merge\n        name: push-merge\n"
@@ -715,7 +715,7 @@ def test_the_repos_own_pre_push_entries_run_the_gatekeepers_guards(
     )
     bare = tmp_path / "origin.git"
     shutil.copytree(bare_template, bare)
-    git(merged, "config", "remote.origin.pushurl", str(bare))
+    git(merged, "config", f"url.{bare}.insteadOf", "git@github.com:acme/widgets.git")
     git(merged, "push", "-q", "origin", "main")
     env = {**os.environ, **forge.env, "PRE_COMMIT_HOME": str(tmp_path / "pc-home")}
     for name in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "LOOP_MERGE_MAIN"):
@@ -843,7 +843,7 @@ def pushed(merged, forge, tmp_path, bare_template):
 
     bare = tmp_path / "origin.git"
     shutil.copytree(bare_template, bare)
-    git(merged, "config", "remote.origin.pushurl", str(bare))
+    git(merged, "config", f"url.{bare}.insteadOf", "git@github.com:acme/widgets.git")
     git(merged, "push", "-q", "origin", "main", "HEAD^1:refs/heads/pr", "HEAD^1:refs/heads/aaa")
     shutil.copytree(GATEKEEPER, merged / ".agents/skills/gatekeeper/scripts")
     env = {**os.environ, **forge.env, "PRE_COMMIT_HOME": str(tmp_path / "pc-home")}
@@ -1001,7 +1001,7 @@ def install_pre_push(
 
     bare = tmp_path / "origin.git"
     shutil.copytree(bare_template, bare)
-    git(where, "config", "remote.origin.pushurl", str(bare))
+    git(where, "config", f"url.{bare}.insteadOf", "git@github.com:acme/widgets.git")
     git(where, "push", "-q", "origin", "main")
     shutil.copytree(GATEKEEPER, where / ".agents/skills/gatekeeper/scripts")
     hooks = [h for h in _own_pre_push_hooks() if h["id"] in ids]
@@ -1412,7 +1412,7 @@ def test_a_push_to_a_forks_upstream_is_judged_by_upstream(merged, forge, tmp_pat
     shutil.copytree(bare_template, bare)
     git(merged, "remote", "set-url", "origin", "git@github.com:me/widgets.git")
     git(merged, "remote", "add", "upstream", "git@github.com:acme/widgets.git")
-    git(merged, "config", "remote.upstream.pushurl", str(bare))
+    git(merged, "config", f"url.{bare}.insteadOf", "git@github.com:acme/widgets.git")
     git(merged, "push", "-q", "--no-verify", "upstream", "main", "HEAD^1:refs/heads/pr")
     forge.set(pulls=OPEN_INTO_MAIN, repo="acme/widgets", **HELD)
     for guard, env in _both(forge, OPEN_INTO_MAIN):
@@ -1939,10 +1939,18 @@ def test_the_base_is_read_at_the_url_a_push_goes_to(
     closing held #9, already on trunk, is not pushed (hold); judged against main, each is refused."""
     bare = tmp_path / "dest.git"
     shutil.copytree(bare_template, bare)
+    dest_url = "git@github.com:acme/dest.git"
+    git(fresh, "config", f"url.{bare}.insteadOf", dest_url)
     if guard == "push":
         git(fresh, "merge", "-q", "--no-edit", "main")
         trunk = git(fresh, "rev-parse", "main^")
-        forge.set(pulls=[pull(base="trunk"), pull(number=8, base="main")])
+        forge.set(
+            pulls=[
+                pull(base="trunk", repo="acme/dest"),
+                pull(number=8, base="main", repo="acme/widgets"),
+                pull(number=9, base="main", repo="acme/dest"),
+            ]
+        )
     else:
         git(fresh, "commit", "-q", "--allow-empty", "-m", "fix\n\nCloses #9")
         trunk = git(fresh, "rev-parse", "HEAD")
@@ -1954,7 +1962,9 @@ def test_the_base_is_read_at_the_url_a_push_goes_to(
     script = GATEKEEPER / f"{'push_merge' if guard == 'push' else 'hold'}_guard.py"
     env = {**forge.env, "_guard": guard}
     if told == "hook-url":
-        assert run_hook(script, fresh, row(fresh), env=forge.env, url=str(bare)) == (0, "")
+        assert run_hook(script, fresh, row(fresh), env=forge.env, url=dest_url) == (0, "")
+        if guard == "hold":
+            assert "repos/acme/dest/pulls" in forge.asked()
         assert (
             run_hook(script, fresh, row(fresh), env=forge.env)[0] == 1
         )  # the fetch URL's recorded main
@@ -1962,8 +1972,10 @@ def test_the_base_is_read_at_the_url_a_push_goes_to(
         assert (
             claude("git push origin pr", fresh, dict(env))[0] == 2
         )  # no pushurl: the recorded main
-        git(fresh, "config", "remote.origin.pushurl", str(bare))
+        git(fresh, "config", "remote.origin.pushurl", dest_url)
         assert claude("git push origin pr", fresh, dict(env)) == (0, "")
+        if guard == "hold":
+            assert "repos/acme/dest/pulls" in forge.asked()
 
 
 @pytest.mark.slow  # pre-commit installs and real pushes
@@ -2012,7 +2024,7 @@ def test_wildcard_tag_source_push_into_pr_branch_is_refused(
         git(merged, "tag", "v1", head)
     forge.set(pulls=[pull(number=7, branch="pr1", base="main")], labels={"7": ["loop:hold"]})
     push = install_pre_push(merged, tmp_path / guard, forge, [guard], bare_template)
-    pushurl = git(merged, "config", "--get", "remote.origin.pushurl")
+    pushurl = git(merged, "remote", "get-url", "--push", "origin")
     git(merged, "push", "-q", "--no-verify", "origin", f"{parent}:refs/heads/pr1")
     code, _out, err = push("aaa", "refs/tags/v*:refs/heads/pr*")
     assert code != 0, (guard, err)
@@ -2063,7 +2075,7 @@ def test_multi_ref_push_with_unchanged_pr_allows_spike(
     git(merged, "branch", "aaa", spike)
     forge.set(pulls=OPEN_INTO_MAIN, labels={"7": ["loop:hold"]})
     push = install_pre_push(merged, tmp_path / guard, forge, [guard], bare_template)
-    pushurl = git(merged, "config", "--get", "remote.origin.pushurl")
+    pushurl = git(merged, "remote", "get-url", "--push", "origin")
     git(merged, "push", "-q", "--no-verify", "origin", "pr")  # pr synced on remote
     code, _out, err = push("aaa", "pr")
     assert code == 0, (guard, err)
@@ -2123,7 +2135,7 @@ def test_pre_commit_preserves_command_level_push_config(
     git(merged, "branch", "aaa", aaa_new)
     forge.set(pulls=OPEN_INTO_MAIN, labels={"7": ["loop:hold"]})
     install_pre_push(merged, tmp_path / guard, forge, [guard], bare_template)
-    pushurl = git(merged, "config", "--get", "remote.origin.pushurl")
+    pushurl = git(merged, "remote", "get-url", "--push", "origin")
     git(
         merged,
         "push",
@@ -2208,7 +2220,7 @@ def test_pre_commit_command_and_env_push_default_overrides_stored_config(
         git(merged, "config", "push.default", "simple")
     forge.set(pulls=OPEN_INTO_MAIN, labels={"7": ["loop:hold"]})
     install_pre_push(merged, tmp_path / guard, forge, [guard], bare_template)
-    pushurl = git(merged, "config", "--get", "remote.origin.pushurl")
+    pushurl = git(merged, "remote", "get-url", "--push", "origin")
     git(
         merged,
         "push",
@@ -2283,7 +2295,7 @@ def test_remote_mirror_config_guards_all_pushed_branches(
     git(merged, "checkout", "-q", "aaa")
     forge.set(pulls=OPEN_INTO_MAIN, labels={"7": ["loop:hold"]})
     install_pre_push(merged, tmp_path / guard, forge, [guard], bare_template)
-    pushurl = git(merged, "config", "--get", "remote.origin.pushurl")
+    pushurl = git(merged, "remote", "get-url", "--push", "origin")
     git(
         merged,
         "push",
@@ -2325,7 +2337,6 @@ def test_remote_mirror_config_guards_all_pushed_branches(
     [
         ("refs/heads/aaa:refs/heads/pr", "aaa", "aaa"),
         ("refs/heads/aaa:refs/heads/pr", "aaa", "refs/heads/aaa"),
-        ("refs/heads/aaa:refs/heads/pr", "aaa", "HEAD"),
         ("refs/heads/feature/*:refs/heads/*", "feature/pr", "feature/pr"),
     ],
 )
@@ -2334,7 +2345,7 @@ def test_claude_named_branch_push_applies_remote_push_refspec_mapping(
 ):
     """Pass 9 F3: when ``remote.origin.push`` remaps a local branch (e.g. ``refs/heads/aaa:refs/heads/pr`` or
     ``refs/heads/feature/*:refs/heads/*``), an explicit single-source push without ``:<dst>`` (``git push origin aaa``,
-    ``refs/heads/aaa``, ``HEAD``, or ``feature/pr``) resolves to ``refs/heads/pr`` in both ``push_merge_guard`` and
+    ``refs/heads/aaa``, or ``feature/pr``) resolves to ``refs/heads/pr`` in both ``push_merge_guard`` and
     ``hold_guard`` across checkouts and linked worktrees."""
     pr_tip = git(merged, "rev-parse", "pr")
     git(merged, "branch", local_branch, pr_tip)
@@ -2347,14 +2358,117 @@ def test_claude_named_branch_push_applies_remote_push_refspec_mapping(
         assert guard == "push" or "#7 is held" in err, err
 
 
+@pytest.mark.slow  # spawns git and the guards
+def test_claude_bare_head_push_ignores_branch_remote_push_mapping(
+    merged, forge, tmp_path, bare_template
+):
+    """Pass 10 F3: unlike named-branch pushes, ``git push origin HEAD`` pushes to ``refs/heads/<current>`` rather
+    than applying ``remote.origin.push=refs/heads/aaa:refs/heads/pr`` (matching ``git push --dry-run --porcelain
+    origin HEAD``): when ``aaa`` is checked out, both guards judge ``aaa`` (refusing when ``aaa`` has an open/held
+    PR, allowing when only ``pr`` has an open/held PR)."""
+    bare = tmp_path / "origin.git"
+    shutil.copytree(bare_template, bare)
+    pr_tip = git(merged, "rev-parse", "pr")
+    git(merged, "branch", "aaa", pr_tip)
+    git(merged, "checkout", "-q", "aaa")
+    git(merged, "config", f"url.{bare}.insteadOf", "git@github.com:acme/widgets.git")
+    git(merged, "config", "remote.origin.push", "refs/heads/aaa:refs/heads/pr")
+    git(merged, "push", "-q", "--no-verify", "origin", "main")
+    # Confirm Git itself pushes HEAD -> refs/heads/aaa, not refs/heads/pr
+    dry = git(merged, "push", "--dry-run", "--porcelain", "origin", "HEAD")
+    assert "HEAD:refs/heads/aaa" in dry and "refs/heads/pr" not in dry, dry
+    # When only `pr` has an open/held PR, pushing HEAD (which targets `aaa`) must be allowed by both guards
+    for guard, env in _both(forge, OPEN_INTO_MAIN):
+        code, err = claude("git push origin HEAD", merged, dict(env))
+        assert code == 0, (guard, err, forge.asked())
+        assert "head=acme:pr" not in forge.asked(), (guard, forge.asked())
+    # When `aaa` has an open/held PR, pushing HEAD must be refused by both guards
+    for guard, env in _both(forge, [pull(number=7, branch="aaa", base="main")]):
+        code, err = claude("git push origin HEAD", merged, dict(env))
+        assert code == 2, (guard, err, forge.asked())
+        assert "head=acme:aaa" in forge.asked(), (guard, forge.asked())
+        assert guard == "push" or "#7 is held" in err, err
+
+
+@pytest.mark.slow  # spawns git and the guards
+def test_pushinsteadof_targets_destination_repo_for_both_guards(merged, forge):
+    """Pass 10 F2: ``url.git@github.com:acme/dest.git.pushInsteadOf = git@github.com:acme/widgets.git`` redirects
+    pushes from fetch repo ``acme/widgets`` to ``acme/dest``; both ``push_merge_guard`` and ``hold_guard`` query
+    ``acme/dest`` (not ``acme/widgets``) and refuse when the open/held PR lives only in ``acme/dest``."""
+    git(
+        merged,
+        "config",
+        "url.git@github.com:acme/dest.git.pushInsteadOf",
+        "git@github.com:acme/widgets.git",
+    )
+    for guard, env in _both(forge, []):
+        forge.set(repo="acme/dest", pulls=OPEN_INTO_MAIN, labels={"7": ["loop:hold"]})
+        code, err = claude("git push origin pr", merged, dict(env))
+        assert code == 2, (guard, err, forge.asked())
+        assert "repos/acme/dest/pulls" in forge.asked(), (guard, forge.asked())
+        assert "repos/acme/widgets/pulls" not in forge.asked(), (guard, forge.asked())
+
+
+@pytest.mark.slow  # spawns git and the guards
+def test_non_github_pushurl_does_not_conflate_with_fetch_repo(
+    merged, forge, tmp_path, bare_template
+):
+    """Pass 10 F2: an explicit non-GitHub ``remote.origin.pushurl`` (e.g. a local/non-GitHub mirror) never falls
+    back to fetch repo ``acme/widgets``; ``hold_guard`` makes zero API queries to ``acme/widgets`` and allows the
+    push in both raw pre-push hook and Claude hook modes."""
+    bare = tmp_path / "mirror.git"
+    shutil.copytree(bare_template, bare)
+    git(merged, "config", "remote.origin.pushurl", str(bare))
+    forge.set(repo="acme/widgets", pulls=OPEN_INTO_MAIN, labels={"7": ["loop:hold"]})
+    # Raw --git-pre-push hook (receives git's rewritten push <url>)
+    assert run_hook(HOLD, merged, row(merged), env=forge.env, url=str(bare)) == (0, "")
+    assert forge.asked() == ""
+    # Claude PreToolUse hook
+    assert claude("git push origin pr", merged, {**forge.env, "_guard": "hold"}) == (0, "")
+    assert forge.asked() == ""
+
+
+@pytest.mark.slow  # spawns git and the guards
+def test_chained_switch_and_checkout_preserve_simulated_head(merged, fresh, forge):
+    """Pass 10 F4: chained ``git switch <ref> && git switch -c <new> && git push origin HEAD:refs/heads/pr`` and
+    ``git checkout <ref> && git checkout -b <next> && git push origin HEAD:refs/heads/pr`` preserve the first move's
+    simulated ``HEAD`` commit instead of falling back to on-disk ``HEAD``."""
+    # 1. push_merge_guard: start on detached clean `main`; `feature` holds the clean base merge
+    pr_tip = git(merged, "rev-parse", "pr")
+    git(merged, "branch", "feature", pr_tip)
+    git(merged, "checkout", "-q", "--detach", "main")
+    forge.set(pulls=OPEN_INTO_MAIN)
+    code, err = claude(
+        "git switch feature && git switch -c new && git push origin HEAD:refs/heads/pr",
+        merged,
+        {**forge.env, "_guard": "push"},
+    )
+    assert code == 2, err
+    assert "push_merge_guard: refused" in err, err
+    # 2. hold_guard: start on clean `main`; `held-src` closes held issue #9
+    git(fresh, "commit", "-q", "--allow-empty", "-m", "work\n\nCloses #9")
+    git(fresh, "branch", "held-src", "HEAD")
+    git(fresh, "checkout", "-q", "main")
+    forge.set(pulls=[], labels={"9": ["loop:hold"]})
+    code, err = claude(
+        "git checkout held-src && git checkout -b next && git push origin HEAD:refs/heads/pr",
+        fresh,
+        {**forge.env, "_guard": "hold"},
+    )
+    assert code == 2, err
+    assert "#9 is held" in err, err
+
+
 @pytest.mark.slow  # spawns python3 -S for both guards and entry points
 @pytest.mark.parametrize("script_name", ["push_merge_guard.py", "hold_guard.py"])
-def test_both_guards_and_entry_points_pure_stdlib_local_budget(merged, tmp_path, script_name):
-    """Pass 9 F1: verify both ``push_merge_guard`` and ``hold_guard`` across both entry points (``--git-pre-push`` and
-    Claude ``PreToolUse``), separating pure local in-process guard time (<50 ms budget, zero external lookup) from
-    cold ``python3 -S`` stdlib subprocess startup (zero ``uv`` / PyYAML dependency)."""
+def test_both_guards_and_entry_points_pure_stdlib_local_budget(
+    merged, tmp_path, monkeypatch, script_name
+):
+    """Pass 9/10 F1: verify both ``push_merge_guard`` and ``hold_guard`` across both entry points
+    (``--git-pre-push`` and Claude ``PreToolUse``), asserting deterministic local work counts (zero subprocesses on
+    Claude non-push and non-gated/opted-out pre-push; at most one local ``git`` call and zero network/``gh`` calls on
+    a non-merge push) plus cold ``python3 -S`` stdlib execution (zero ``uv`` / PyYAML dependency)."""
     import importlib.util
-    import time
 
     script = GATEKEEPER / script_name
     spec = importlib.util.spec_from_file_location(f"_bench_{script.stem}", script)
@@ -2378,28 +2492,35 @@ def test_both_guards_and_entry_points_pure_stdlib_local_budget(merged, tmp_path,
         f"refs/heads/main {git(nongated, 'rev-parse', 'HEAD')} refs/heads/main {'0' * 40}\n"
     )
 
-    # 1. In-process local processing budget (<50 ms median, strictly separated from external gh/ls-remote lookups)
-    claude_times = []
-    prepush_times = []
-    for _ in range(5):
-        t0 = time.monotonic()
-        assert mod.verdict(non_push_payload) == (0, "")
-        claude_times.append(time.monotonic() - t0)
-        t0 = time.monotonic()
-        if script_name == "push_merge_guard.py":
-            assert (
-                mod.git_pre_push(f"refs/heads/main {main_oid} refs/heads/main {main_oid}\n", merged)
-                == ""
-            )
-        else:
-            assert mod.git_pre_push(nongated_row, nongated) == ""
-        prepush_times.append(time.monotonic() - t0)
-    assert sorted(claude_times)[2] < 0.050, (
-        f"{script_name} Claude local median {sorted(claude_times)[2] * 1000:.1f}ms"
-    )
-    assert sorted(prepush_times)[2] < 0.050, (
-        f"{script_name} pre-push local median {sorted(prepush_times)[2] * 1000:.1f}ms"
-    )
+    # 1. Deterministic local work counts (no wall-clock flakes; zero network/gh calls on local fast paths)
+    calls: list[list[str]] = []
+    real_run = subprocess.run
+
+    def spy_run(argv, *args, **kwargs):
+        calls.append([str(a) for a in argv])
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", spy_run)
+    assert mod.verdict(non_push_payload) == (0, "")
+    assert calls == [], f"{script_name} non-push Claude spawned subprocesses: {calls}"
+
+    calls.clear()
+    if script_name == "push_merge_guard.py":
+        # Non-merge fast path on a gated repo: at most 1 local git rev-list call, 0 gh / network calls
+        assert (
+            mod.git_pre_push(f"refs/heads/main {main_oid} refs/heads/main {main_oid}\n", merged)
+            == ""
+        )
+        assert len(calls) <= 1, calls
+        assert all(c[0] == "git" and "ls-remote" not in c and "push" not in c for c in calls), calls
+        # Non-gated / opted-out pre-push fast path: 0 subprocesses at all
+        calls.clear()
+        assert mod.git_pre_push(nongated_row, nongated) == ""
+        assert calls == [], f"{script_name} non-gated pre-push spawned subprocesses: {calls}"
+    else:
+        assert mod.git_pre_push(nongated_row, nongated) == ""
+        assert calls == [], f"{script_name} non-gated pre-push spawned subprocesses: {calls}"
+    monkeypatch.undo()
 
     # 2. Pure-stdlib cold subprocess (`python3 -S`, no uv / site-packages / PyYAML) on both entry points
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}

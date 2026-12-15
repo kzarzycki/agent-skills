@@ -21,6 +21,7 @@ from _guard_common import (
     REMOTE,
     SHELL_DEPTH,
     TIP_CHANGERS,
+    advance_checkout,
     api,
     base_ref,
     checkout_target,
@@ -203,7 +204,7 @@ def judge(
     command: str,
     cwd: Path,
     depth: int = 0,
-    moved: dict[Path, tuple[str, str | None]] | None = None,
+    moved: dict[Path, tuple[str | None, str]] | None = None,
     ran: set[str] | None = None,
 ) -> str:
     """The refusal line when ``command`` pushes a held branch or creates a PR for a held issue, else "". A
@@ -223,7 +224,8 @@ def judge(
         ran.add(subcmd or "")
         if subcmd in ("checkout", "switch") and (target := checkout_target(subcmd, args)):
             spot = (where if where.is_absolute() else here / where) if where else here
-            moved[repo_root(spot) or spot] = target
+            key = repo_root(spot) or spot
+            moved[key] = advance_checkout(spot, moved.get(key), target)
             continue
         push, where = pushing(rest)
         run_in = (where if where and where.is_absolute() else here / where) if where else here
@@ -236,8 +238,7 @@ def judge(
             continue
         if push:
             cfg_opts = git_config_opts(rest)
-            move = moved.get(repo_root(run_in) or run_in)
-            checkout = simulated_checkout(run_in, move) if move else None
+            checkout = moved.get(repo_root(run_in) or run_in)
             remote = push_remote(
                 args,
                 run_in,
