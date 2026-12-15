@@ -635,6 +635,9 @@ No gatekeeper runs: the gatekeeper's own matching asks `hosts --json`. A `start 
 `--host` goes the same way to the qualifying host with the most `memory_available_mb`, never the bridge's own host;
 with none it is refused naming why each host was passed over and `--host`.
 
+`question <id>` prints an owner question card (`sys_ask_user_question`) as `GET /v1/questions/<id>` holds it, as JSON,
+and exits 1 with one line when it can't be read: the gatekeeper's `approve merge --question-id` reads the card through it.
+
 `--host <name|id>` starts the lead on another Omnigent host (`GET /v1/hosts` lists them).
 It needs `--top-level`, since Omnigent runs a child on its parent's runner. On a host other
 than this one, `--workspace` is required, and it and the report are absolute paths on that host, never resolved or checked here; the brief goes inline

@@ -5848,13 +5848,25 @@ def go_waits(
     why = rated.because
     carry, sole = carried_go(pull, loop), why if rated.merge == "approval" else None
     by = carry[0] if isinstance(carry, tuple) else None
+    if sole and by and isinstance(carry, tuple) and not card_question(pull, carry[1]):
+        # a go with no verified card may be a delegate's word (#4454): `approval` takes the owner's card alone
+        return [
+            (
+                f"{where} waits for the owner's card-verified go on its head (`approve merge {pull['number']} --head"
+                f" {pull['headRefOid']} --question-id <id>`), since {sole}: the go on {carry[1]} names no answered"
+                " question card, so it may be a delegate's"
+            )
+        ]
     if by == "owner" or by and not sole:
         return found
     command = f"`approve merge {pull['number']} --head {pull['headRefOid']}`"
     if sole:
-        # no label, into any branch: the path takes an approver's go on the head alone
+        # no label, into any branch: the path takes the owner's card-verified go on the head alone
         return [
-            f"{where} waits for an approver's go on its head ({command}; `{MERGE_LABEL}` is no go), since {sole}"
+            (
+                f"{where} waits for the owner's card-verified go on its head ({command[:-1]} --question-id <id>`;"
+                f" `{MERGE_LABEL}` is no go), since {sole}"
+            )
         ]
     # why the go on an earlier head stops short of this one, so the lead knows what a new verdict could fix
     stale = [f"{where}: {carry}"] if isinstance(carry, str) else []
@@ -6090,12 +6102,123 @@ def refused_carry(context: str) -> str:
     return ""
 
 
-def go(number: int, head: str, withdraw: bool = False) -> int:
+# A card-verified go (#4454): the owner chose an approving answer on an Omnigent question card
+# (`sys_ask_user_question`) that names the PR and its head, and `approve merge --question-id <id>` read the card
+# `answered` before it wrote the record, which then carries these two lines. A `merge: approval` level (by default a
+# `risk.critical_paths` change) takes only such a go, since a go recorded without one may be a delegate's word.
+QUESTION, CARD = "Question", "Card"
+CARD_ANSWERED = "answered"
+# how long the card read (`omnigent_agent.py question <id>`) may take before it counts as unreadable
+CARD_SECONDS = 60
+# an approving answer opens with one of these words, so `Hold` or `Don't approve` is no go
+CARD_APPROVES = re.compile(r"\s*approve[ds]?\b", re.IGNORECASE)
+
+
+def question_card(question_id: str) -> dict[str, Any] | str:
+    """The question card `question_id` as Omnigent holds it (`/v1/questions/<id>`), read through the omnigent-agents
+    skill's `omnigent_agent.py question`, since skills install separately and that script holds the Omnigent login; a
+    string names why it can't be read (no skill, no server, an error, no JSON), which every caller refuses on."""
+    script = agent_script()
+    if not script.is_file():
+        return f"the omnigent-agents skill's {script.name} is not installed here, so no card can be read"
+    try:
+        ran = subprocess.run(
+            [sys.executable, str(script), "question", question_id],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=CARD_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"reading it failed: {exc}"
+    if ran.returncode:
+        said = (ran.stderr.strip().splitlines() or [f"exit {ran.returncode}"])[-1]
+        return f"Omnigent can't be read: {said}"
+    try:
+        found = json.loads(ran.stdout)
+    except ValueError:
+        return "Omnigent answered no JSON"
+    return found if isinstance(found, dict) else "Omnigent answered no card"
+
+
+def card_answers(card: dict[str, Any]) -> list[str]:
+    """The answers the owner chose on a card: the strings under its `answers` or `answer` (a list, a
+    `{question: answer}` map, or answer objects with an `answer`, `label` or `value`), never the options offered."""
+    found: list[str] = []
+
+    def take(value: Any) -> None:
+        if isinstance(value, str):
+            found.append(value)
+        elif isinstance(value, list):
+            for item in value:
+                take(item)
+        elif isinstance(value, dict):
+            picked = [value[key] for key in ("answer", "label", "value") if key in value]
+            for item in picked or list(value.values()):
+                take(item)
+
+    for key in ("answers", "answer"):
+        take(card.get(key))
+    return found
+
+
+def card_refusal(
+    card: dict[str, Any] | str, question_id: str, number: int, head: str
+) -> str | None:
+    """Why card `question_id` is no owner's go on PR #number's `head`, or None: Omnigent reads it `answered` (the owner
+    chose on the card; `resolved_by_session`, `waiting`, `dismissed` or `unknown` is not their choice), the card names
+    `#<number>` and the head (its first 12 characters at least), so an answer to another question is no go here, and
+    every answer it records opens with `Approve`. Fail-closed: an unreadable card is a refusal."""
+    where = f"question {question_id}"
+    if isinstance(card, str):
+        return f"{where} can't be verified: {card}"
+    status = str(card.get("status") or "unknown").strip().lower()
+    if status != CARD_ANSWERED:
+        return f"{where} is `{status}`, not `{CARD_ANSWERED}`: only an answer the owner chose on the card is their go"
+    if card.get("resolved_by"):
+        return (
+            f"{where} was resolved by {card['resolved_by']}, not answered by the owner on the card"
+        )
+    asked = json.dumps(
+        {key: value for key, value in card.items() if key not in ("answers", "answer")}
+    )
+    if not re.search(rf"#{number}\b", asked) or head[:12].lower() not in asked.lower():
+        return f"{where} does not name PR #{number} and its head {head[:12]}: ask about this PR's head on the card"
+    answers = card_answers(card)
+    if not answers:
+        return f"{where} records no answer"
+    if refused := [answer for answer in answers if not CARD_APPROVES.match(answer)]:
+        return f"{where}'s answer {refused[0]!r} is no go: an approving answer opens with `Approve`"
+    return None
+
+
+def card_question(pull: dict[str, Any], head: str) -> str | None:
+    """The question id of the card-verified go (go with a question) on `head`, or None: the newest `Approved: merge`
+    or `Withdrawn: merge` record naming the head, by an approver (approver_note), is an `Approved: merge` that carries
+    `Question:` and `Card: answered`. A later go recorded without a card, or a withdrawal, leaves the head with none."""
+    for note in reversed(notes(pull)):
+        if not approver_note(note):
+            continue
+        found = parsed(note["body"], "merge")
+        withdrawn = parsed_withdrawn(note["body"], "merge")
+        record = found if found is not None else withdrawn
+        if record is None or record.get("head", "").lower() != head.lower():
+            continue
+        if found is None:
+            return None
+        question = found.get(QUESTION.lower(), "")
+        return question if question and found.get(CARD.lower()) == CARD_ANSWERED else None
+    return None
+
+
+def go(number: int, head: str, withdraw: bool = False, question_id: str | None = None) -> int:
     """approve merge: the go on `head`, the PR's head the approver was shown, on their word; the status OWNER_GO on that
     commit and a record naming it, whose first line says whose go it is; with `withdraw`, a newer failing status and
     record that take it back. The script writes every word, so no agent's description of the change travels with it. A
     head that moved is refused, since the approver saw the one they were asked about. Whether the go counts is
-    decided where it is read (go_on): by who wrote it (is_approver)."""
+    decided where it is read (go_on): by who wrote it (is_approver). With `question_id`, the go is card-verified: the
+    card is read first (question_card) and anything but the owner's approving answer about this head refuses before a
+    word is written (card_refusal), and the record carries the question."""
     pull = pull_request(number)
     if pull["state"] != "OPEN":
         raise Refused(f"PR #{number} is {pull['state'].lower()}: nothing to approve")
@@ -6104,6 +6227,10 @@ def go(number: int, head: str, withdraw: bool = False) -> int:
             f"PR #{number}'s head is {pull['headRefOid']}, not {head}: ask about the head it has now"
         )
     head = pull["headRefOid"]
+    if question_id is not None and (
+        why := card_refusal(question_card(question_id), question_id, number, head)
+    ):
+        raise Refused(f"PR #{number}: no go recorded: {why}")
     if withdraw:
         # the label off too, since into a feature branch it is a go of its own
         label(number, MERGE_LABEL, add=False)
@@ -6125,12 +6252,16 @@ def go(number: int, head: str, withdraw: bool = False) -> int:
             VOICED["owner"],
             f"Go to merge {head[:7]}.",
             f"Approved: merge\nBy: owner\nHead: {head}"
+            + (f"\n{QUESTION}: {question_id}\n{CARD}: {CARD_ANSWERED}" if question_id else "")
             + (f"\n{UNSTATUSED}" if refused is not None else ""),
         ),
     )
     if refused is not None:
         print(f"PR #{number}: the record alone carries the go on {head}")
-    print(f"PR #{number}: the approver's go is on {head}")
+    print(
+        f"PR #{number}: the approver's go is on {head}"
+        + (f", card-verified (question {question_id})" if question_id else "")
+    )
     if NEEDS_OWNER in names(pull):
         # an approver's go names this PR, so the hold it waited on is theirs to lift
         label(number, NEEDS_OWNER, add=False)
@@ -19127,6 +19258,8 @@ def main(argv: list[str]) -> int:
     # merge only: the head the approver was shown, and their go taken back
     approving.add_argument("--head")
     approving.add_argument("--withdraw", action="store_true")
+    # merge only: the Omnigent question card the owner answered, verified `answered` before the go is written (#4454)
+    approving.add_argument("--question-id")
     # spec only: the verdict findings this approval closes, `F1 of the pass-2 verdict on <sha>` (closing)
     approving.add_argument("--closes")
     # breakglass only: why, and when the approval lapses (ISO 8601; default two days on)
@@ -19493,8 +19626,12 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
             raise Refused("--closes belongs to `approve spec`")
         if args.point == "merge" and not args.head:
             raise Refused("approve merge needs --head <sha>: the head the approver was shown")
+        if args.question_id is not None and (args.point != "merge" or args.withdraw):
+            raise Refused(
+                "--question-id belongs to `approve merge` without --withdraw: the card a go is verified by"
+            )
         return (
-            go(args.number, args.head, args.withdraw)
+            go(args.number, args.head, args.withdraw, args.question_id)
             if args.point == "merge"
             else approve(args.point, args.number, None, args.closes, withdraw=args.withdraw)
         )

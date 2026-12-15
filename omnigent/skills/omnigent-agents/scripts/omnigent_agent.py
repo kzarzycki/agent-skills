@@ -3380,6 +3380,25 @@ def print_hosts(server: str, as_json: bool) -> int:
     return 0
 
 
+def print_question(server: str, question_id: str) -> int:
+    """`question`: the question card `question_id` as Omnigent's ``GET /v1/questions/<id>`` returns it, printed as
+    JSON for the gatekeeper's `approve merge --question-id`, which judges it; exit 1 with one line on stderr when
+    the server can't be read, so that caller fails closed."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", question_id):
+        print(f"question: {question_id!r} is no question id", file=sys.stderr)
+        return 1
+    try:
+        found = (Omnigent(server) if server else Omnigent()).call(
+            "GET", f"/v1/questions/{question_id}"
+        )
+    except (Fail, OSError, KeyError, TypeError, ValueError) as e:
+        said = " ".join(str(e).split()) or type(e).__name__
+        print(f"question: {question_id} can't be read: {said}", file=sys.stderr)
+        return 1
+    print(json.dumps(found))
+    return 0
+
+
 def lean_args(
     workspace: str, role: str, og: Omnigent | None = None, host_id: str | None = None
 ) -> list[str]:
@@ -18182,6 +18201,12 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         "--json", action="store_true", help='print {"hosts": [...]} instead, one object a host'
     )
     p = sub.add_parser(
+        "question",
+        description="print a question card (`sys_ask_user_question`) as Omnigent's /v1/questions/<id> holds it,"
+        " as JSON; exit 1 with one line on stderr when the server can't be read",
+    )
+    p.add_argument("question_id")
+    p = sub.add_parser(
         "gate-run",
         description="run one gate command on --host, in --checkout's path there; exit with its code",
     )
@@ -18535,6 +18560,10 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
     args = ap.parse_args(argv)
     if args.cmd == "hosts":  # read by other skills' scripts: its output is the JSON alone
         return print_hosts(args.server, args.json)
+    if (
+        args.cmd == "question"
+    ):  # read by the gatekeeper's `approve merge --question-id`: the JSON alone
+        return print_question(args.server, args.question_id)
     # one setup file for every config read of this run (agent_config); a relative path is the caller's
     SETUP_FLAG[0] = (
         str(Path(args.setup).expanduser().resolve()) if getattr(args, "setup", None) else ""

@@ -33,8 +33,8 @@ GO_ON_MAIN = (
     " `approved:merge` is no go), since it is "
 )
 OWNER_ONLY = (
-    f"PR #7 waits for an approver's go on its head (`approve merge 7 --head {HEAD}`; `approved:merge` is"
-    " no go), since "
+    f"PR #7 waits for the owner's card-verified go on its head (`approve merge 7 --head {HEAD} --question-id <id>`;"
+    " `approved:merge` is no go), since "
 )
 
 
@@ -52,7 +52,11 @@ def check_merge(capsys: pytest.CaptureFixture[str]) -> tuple[int, list[str], lis
 
 def given_go(pr: dict[str, Any], hub: dict[str, list[dict[str, Any]]]) -> None:
     """The owner's go on the PR's head, as `approve merge` leaves it."""
-    pr["comments"]["nodes"].append(note(record("merge", "owner", head=pr["headRefOid"])))
+    pr["comments"]["nodes"].append(
+        note(
+            record("merge", "owner", head=pr["headRefOid"], question="question_1", card="answered")
+        )
+    )
     hub.setdefault(pr["headRefOid"], []).insert(
         0, status("owner", f"The owner's go on {HEAD[:12]}")
     )
