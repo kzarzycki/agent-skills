@@ -42,6 +42,10 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(gk, "one_repo", lambda: None)
     monkeypatch.setattr(gk, "viewer", lambda: "loop")
     monkeypatch.setattr(gk, "toplevel", Path.cwd)
+    for name in (
+        gk.SESSION_LINK_ENVS
+    ):  # a test that wants a session sets its own; the runner's must not leak in
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture
