@@ -26,6 +26,7 @@ from _guard_common import (
     checkout_target,
     clear_git_env,
     gated_repo,
+    git_subcommand,
     hook_remote,
     hook_url,
     legacy_gated_files,
@@ -148,18 +149,7 @@ def git_pre_push(text: str, cwd: Path, remote: str = "origin", url: str | None =
     return ""
 
 
-def git_call(rest: list[str]) -> tuple[str | None, list[str], Path | None]:
-    """``(subcommand, its arguments, -C dir)`` when ``rest`` runs git, else ``(None, [], None)``."""
-    if not rest or Path(rest[0]).name != "git":
-        return None, [], None
-    i, where = 1, None
-    while i < len(rest) and rest[i].startswith("-"):
-        if rest[i] == "-C" and i + 1 < len(rest):
-            where = Path(rest[i + 1])
-            i += 2
-        else:
-            i += 2 if rest[i] in ("-c", "--git-dir", "--work-tree") else 1
-    return (rest[i], rest[i + 1 :], where) if i < len(rest) else (None, [], where)
+git_call = git_subcommand
 
 
 def pushing(rest: list[str]) -> tuple[bool, Path | None]:

@@ -342,14 +342,27 @@ def current_branch(cwd: Path) -> str | None:
     return (out.stdout.strip() or None) if out.returncode == 0 else None
 
 
+def git_subcommand(rest: list[str]) -> tuple[str | None, list[str], Path | None]:
+    """``(subcommand, args, -C dir)`` when ``rest`` runs ``git``, else ``(None, [], None)``."""
+    if not rest or Path(rest[0]).name != "git":
+        return None, [], None
+    i, where = 1, None
+    while i < len(rest) and rest[i].startswith("-"):
+        if rest[i] == "-C" and i + 1 < len(rest):
+            nxt = Path(rest[i + 1])
+            where = nxt if where is None or nxt.is_absolute() else where / nxt
+            i += 2
+        else:
+            i += 2 if rest[i] in GIT_VALUED else 1
+    if i >= len(rest):
+        return None, [], where
+    return rest[i], rest[i + 1 :], where
+
+
 def git_push_args(argv: list[str]) -> list[str] | None:
     """The arguments after ``push`` when ``argv`` runs ``git push`` (past git's own options), else None."""
-    if not argv or Path(argv[0]).name != "git":
-        return None
-    i = 1
-    while i < len(argv) and argv[i].startswith("-"):
-        i += 2 if argv[i] in GIT_VALUED else 1
-    return argv[i + 1 :] if argv[i : i + 1] == ["push"] else None
+    subcmd, args, _where = git_subcommand(argv)
+    return args if subcmd == "push" else None
 
 
 def _parent(pid: int) -> tuple[int, list[str]] | None:
@@ -399,10 +412,26 @@ def _config(cwd: Path, *keys: str) -> list[str]:
     return []
 
 
+def _refs(cwd: Path, prefix: str = "refs/heads") -> list[tuple[str, str]]:
+    """``(refname, commit oid)`` of every ref under ``prefix`` that resolves to a commit (peeling annotated tags)."""
+    out = git(
+        cwd,
+        "for-each-ref",
+        "--format=%(refname) %(if)%(*objectname)%(then)%(*objectname)%(else)%(objectname)%(end) "
+        "%(if)%(*objecttype)%(then)%(*objecttype)%(else)%(objecttype)%(end)",
+        prefix,
+    )
+    rows: list[tuple[str, str]] = []
+    for line in out.stdout.splitlines():
+        parts = line.split(" ")
+        if len(parts) == 3 and parts[2] == "commit":
+            rows.append((parts[0], parts[1]))
+    return rows
+
+
 def _local_branches(cwd: Path) -> list[tuple[str, str]]:
     """``(refname, oid)`` of every local branch."""
-    out = git(cwd, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads")
-    return [tuple(line.split(" ", 1)) for line in out.stdout.splitlines() if " " in line]  # type: ignore[misc]
+    return _refs(cwd, "refs/heads")
 
 
 def _full(name: str) -> str:
@@ -552,20 +581,23 @@ def probe_args(args: list[str]) -> list[str] | None:
 
 
 def needs_remote(args: list[str], cwd: Path) -> bool:
-    """Whether which refs ``git push <args>`` sends depends on the remote's refs: every branch (``--all``,
-    ``--branches``, ``--mirror``), the matching refspec (``:``, ``+:``), or no refspec where the remote's ``push``
-    refspec is ``:`` or ``push.default`` is ``matching``. A push naming its branches doesn't, and is read from the
-    arguments with no network."""
+    """Whether which refs ``git push <args>`` actually updates depends on the remote's refs: every branch (``--all``,
+    ``--branches``, ``--mirror``), a matching or wildcard refspec (``:``, ``+:``, ``*``), multiple refspecs (where one
+    named branch may already match the remote while another advances), or no refspec where the remote's ``push``
+    refspec has ``:``/``*``/multiple entries or ``push.default`` is ``matching``. A single named branch push doesn't,
+    and is read from the arguments with no network."""
     parsed = _push_words(args)
-    if parsed.every or any(spec.lstrip("+") == ":" for spec in parsed.refspecs):
+    if parsed.every:
         return True
-    if parsed.refspecs:
-        return False
-    remote = push_remote(args, cwd)
-    configured = _config(cwd, f"remote.{remote}.push")
-    if configured:
-        return any(spec.lstrip("+") == ":" for spec in configured)
-    return (_config(cwd, "push.default") or ["simple"])[0] == "matching"
+    specs = parsed.refspecs
+    if not specs:
+        remote = push_remote(args, cwd)
+        specs = _config(cwd, f"remote.{remote}.push")
+        if not specs:
+            return (_config(cwd, "push.default") or ["simple"])[0] == "matching"
+    if len(specs) > 1:
+        return True
+    return any(spec.lstrip("+") == ":" or "*" in spec for spec in specs)
 
 
 def dry_run_rows(args: list[str], cwd: Path) -> list[tuple[str, str, str]] | None:
@@ -640,6 +672,8 @@ def resolve_push_targets(
                 refspecs = [":"]
             elif mode in ("upstream", "tracking"):
                 merge = next(iter(_config(cwd, f"branch.{head}.merge")), "") if head else ""
+                if not merge and head and head_rev.startswith("refs/remotes/"):
+                    merge = f"refs/heads/{head}"
                 local = f"refs/heads/{head}" if head else "HEAD"
                 return [
                     (
@@ -672,14 +706,19 @@ def resolve_push_targets(
         if "*" in src:
             before, _, after = _full(src).partition("*")
             dst_before, _, dst_after = _full(dst).partition("*")
-            for ref, oid in _local_branches(cwd):
+            if not dst_before.startswith("refs/heads/") and dst_before not in ("refs/", "refs"):
+                continue
+            scope = before.rsplit("/", 1)[0] if "/" in before else "refs/heads"
+            for ref, oid in _refs(cwd, scope or "refs"):
                 if (
                     ref.startswith(before)
                     and ref.endswith(after)
                     and len(ref) >= len(before) + len(after)
                 ):
                     middle = ref[len(before) : len(ref) - len(after)]
-                    rows.append((ref, oid, f"{dst_before}{middle}{dst_after}"))
+                    target_ref = f"{dst_before}{middle}{dst_after}"
+                    if target_ref.startswith("refs/heads/"):
+                        rows.append((ref, oid, target_ref))
             continue
         if src == "HEAD":
             local, oid = (f"refs/heads/{head}" if head else "HEAD"), _commit(cwd, head_rev)
@@ -755,10 +794,31 @@ def positional(args: list[str], valued: set[str], *, stop_at_dashdash: bool = Fa
     return out
 
 
+def _dwim_remote_ref(cwd: Path, target: str) -> str | None:
+    """The remote-tracking ref git's ``switch``/``checkout`` DWIM creates local branch ``target`` from (matching
+    slashes in branch names too): the unique ``refs/remotes/<remote>/<target>``, or ``checkout.defaultRemote``'s when
+    more than one remote carries it. None when ``target`` already resolves locally (e.g. a tag, SHA, or
+    ``origin/...``) or no unique match exists."""
+    if not target or target == "HEAD" or _commit(cwd, target):
+        return None
+    remotes = [r for r in git(cwd, "remote").stdout.splitlines() if r] or ["origin"]
+    matches = [
+        (r, f"refs/remotes/{r}/{target}")
+        for r in remotes
+        if _commit(cwd, f"refs/remotes/{r}/{target}")
+    ]
+    if len(matches) == 1:
+        return matches[0][1]
+    if len(matches) > 1:
+        default = next(iter(_config(cwd, "checkout.defaultRemote")), "")
+        return next((ref for r, ref in matches if r == default), None)
+    return None
+
+
 def simulated_checkout(cwd: Path, move: tuple[str, str | None] | None) -> tuple[str | None, str]:
     """``(branch, rev)`` of ``HEAD`` once a command's ``checkout``/``switch`` made ``move`` (``checkout_target``): a branch
-    it creates at its start point, a local branch by name, one git creates from origin's of that name, a commit with no
-    branch; with no move, the branch checked out in ``cwd``."""
+    it creates at its start point, a local branch by name, one git creates from a remote-tracking branch of that name
+    (DWIM, including names with ``/``), a commit with no branch; with no move, the branch checked out in ``cwd``."""
     if move is None:
         return current_branch(cwd), "HEAD"
     target, start = move
@@ -766,11 +826,8 @@ def simulated_checkout(cwd: Path, move: tuple[str, str | None] | None) -> tuple[
         return target, start
     if _commit(cwd, f"refs/heads/{target}"):
         return target, f"refs/heads/{target}"
-    if "/" not in target and _commit(cwd, f"refs/remotes/origin/{target}"):
-        return (
-            target,
-            f"refs/remotes/origin/{target}",
-        )  # git creates the branch from origin's (DWIM)
+    if (remote_ref := _dwim_remote_ref(cwd, target)) is not None:
+        return target, remote_ref
     return None, target
 
 

@@ -26,6 +26,7 @@ from _guard_common import (
     clear_git_env,
     gated_repo,
     git,
+    git_subcommand,
     hook_remote,
     hook_url,
     legacy_gated_files,
@@ -116,20 +117,7 @@ def clean_base_merge(
     return head_tree.stdout.strip() == merged.stdout.split()[0]
 
 
-def _git_subcommand(rest: list[str]) -> tuple[str | None, list[str], Path | None]:
-    """``(subcommand, args, -C dir)`` when ``rest`` runs ``git``, else ``(None, [], None)``."""
-    if not rest or Path(rest[0]).name != "git":
-        return None, [], None
-    i, where = 1, None
-    while i < len(rest) and rest[i].startswith("-"):
-        if rest[i] == "-C" and i + 1 < len(rest):
-            where = Path(rest[i + 1])
-            i += 2
-        else:
-            i += 2 if rest[i] in ("-c", "--git-dir", "--work-tree") else 1
-    if i >= len(rest):
-        return None, [], where
-    return rest[i], rest[i + 1 :], where
+_git_subcommand = git_subcommand
 
 
 def _resolve_dir(here: Path, where: Path | None) -> Path:
@@ -384,13 +372,17 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
         elif subcmd == "reset":
             st.pending_base_merge.pop(key, None)
         elif subcmd == "fetch":
-            if gated_repo(repo_dir) is not None and (base := base_ref(repo_dir)) is not None:
+            if (
+                not loop_off(repo_dir)
+                and gated_repo(repo_dir) is not None
+                and (base := base_ref(repo_dir)) is not None
+            ):
                 st.fetched[key] = _fetch_kind(repo_dir, args, base, branch_head)
         elif subcmd == "merge":
             if "--abort" in args:
                 st.pending_base_merge.pop(key, None)
                 continue
-            if bypass or (targets := _merge_targets(args)) is None:
+            if bypass or loop_off(repo_dir) or (targets := _merge_targets(args)) is None:
                 continue
             if (
                 gated_repo(repo_dir) is not None
@@ -408,7 +400,7 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
             ):
                 st.pending_base_merge.setdefault(key, set()).add(_merged_ref(st, key, repo_dir))
         elif subcmd == "pull":
-            if bypass:
+            if bypass or loop_off(repo_dir):
                 continue
             if (
                 gated_repo(repo_dir) is not None
@@ -432,7 +424,7 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
                 return legacy_layout_refusal("push_merge_guard", legacy)
             if bypass or any(a in ("--delete", "-d") for a in args):
                 continue
-            if loop_off(run_in):
+            if loop_off(repo_dir):
                 continue  # the developer turned the loop off: no probe, no forge
             checkout = _checkout(st, key, repo_dir)
             remote = push_remote(

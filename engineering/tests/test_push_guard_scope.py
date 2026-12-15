@@ -1846,19 +1846,14 @@ def test_git_s_own_hook_asks_about_the_repo_a_push_lands_in(merged, forge, scrip
     assert "repos/acme/dest/" in forge.asked() and "repos/acme/source/" not in forge.asked()
 
 
-def _slow_remote(tmp_path: Path, env: dict[str, str]) -> tuple[dict[str, str], Path]:
-    """``env`` with a git that logs each call and takes 150 ms over every one that reaches a remote (``push``,
-    ``ls-remote``, ``fetch``), and the log."""
+def _git_spy(tmp_path: Path, env: dict[str, str]) -> tuple[dict[str, str], Path]:
+    """``env`` with a git wrapper that logs every invocation (no artificial sleep), and the log path."""
     real = shutil.which("git")
-    spy = tmp_path / "slow-git"
+    spy = tmp_path / "spy-git"
     spy.mkdir(parents=True)
-    log = tmp_path / "slow-git.log"
-    (spy / "git").write_text(
-        "#!/bin/sh\n"
-        f'echo "$*" >> {log}\n'
-        'case " $* " in *" push "*|*" ls-remote "*|*" fetch "*) sleep 0.15;; esac\n'
-        f'exec {real} "$@"\n'
-    )
+    log = tmp_path / "spy-git.log"
+    log.write_text("")
+    (spy / "git").write_text(f'#!/bin/sh\necho "$*" >> {log}\nexec {real} "$@"\n')
     (spy / "git").chmod(0o755)
     return {**env, "PATH": f"{spy}:{env['PATH']}"}, log
 
@@ -1867,7 +1862,7 @@ def _slow_remote(tmp_path: Path, env: dict[str, str]) -> tuple[dict[str, str], P
 def test_an_opted_out_push_asks_no_remote(merged, forge, tmp_path):
     """F3: with the loop off, the merge guard returns before it reads the base, the push's rows or the forge."""
     (merged.main / "CLAUDE.local.md").write_text(LOOP_OFF)
-    env, log = _slow_remote(tmp_path, dict(forge.env))
+    env, log = _git_spy(tmp_path, dict(forge.env))
     forge.set(pulls=OPEN_INTO_MAIN)
     assert claude("git push --all origin", merged, env) == (0, "")
     assert claude("git push origin pr", merged, dict(env)) == (0, "")
@@ -1883,9 +1878,9 @@ def test_an_opted_out_push_asks_no_remote(merged, forge, tmp_path):
 @pytest.mark.slow  # spawns git and the guards
 def test_a_push_naming_its_branch_never_probes_the_remote(merged, forge, tmp_path):
     """F3: ``git push origin pr`` sends what its arguments say; only a push whose refs depend on the remote's (every
-    branch, matching) runs git's dry run."""
+    branch, matching, wildcard, or multiple refspecs) runs git's dry run."""
     for guard, env in _both(forge, OPEN_INTO_MAIN):
-        env, log = _slow_remote(tmp_path / guard, env)
+        env, log = _git_spy(tmp_path / guard, env)
         assert claude("git push origin pr", merged, dict(env))[0] == 2, guard
         assert "--dry-run" not in log.read_text(), guard
         assert claude("git push --all origin", merged, dict(env))[0] == 2, guard
@@ -1971,7 +1966,8 @@ def test_the_base_is_read_at_the_url_a_push_goes_to(
 
 @pytest.mark.slow  # pre-commit installs and real pushes
 def test_pre_commit_probes_only_a_push_the_remote_decides(fresh, forge, tmp_path, bare_template):
-    """F3: under pre-commit the guards read ``git push origin main pr`` from its arguments; ``--all`` asks git."""
+    """F3/F4: under pre-commit a single explicit branch push ``git push origin pr`` skips ``--dry-run``; multi-ref
+    and ``--all`` pushes probe git so already-synced branches are not falsely refused."""
     log = (
         tmp_path / "git-trace.log"
     )  # git runs a hook with its own exec-path first on PATH: a git spy never sees it
@@ -1981,11 +1977,123 @@ def test_pre_commit_probes_only_a_push_the_remote_decides(fresh, forge, tmp_path
         fresh, tmp_path, forge, ["push_merge_guard", "hold_guard"], bare_template
     )
     log.write_text("")
-    assert push("main", "pr")[0] == 0
+    assert push("pr")[0] == 0
     assert "--dry-run" not in log.read_text()
     tree = git(fresh, "rev-parse", "main^{tree}")
     git(fresh, "branch", "aaa", git(fresh, "commit-tree", "-m", "spike", tree, "-p", "main"))
+    log.write_text("")
+    assert push("aaa", "pr")[0] == 0
+    assert "--dry-run" in log.read_text()
+    git(fresh, "branch", "aab", git(fresh, "commit-tree", "-m", "spike2", tree, "-p", "main"))
+    log.write_text("")
     assert (
         push("--all")[0] == 0
-    )  # aaa holds a commit the remote lacks, so pre-commit runs the guards
+    )  # aab holds a commit the remote lacks, so pre-commit runs the guards
     assert "--dry-run" in log.read_text()
+
+
+@pytest.mark.slow  # pre-commit installs and real pushes
+@pytest.mark.parametrize("guard", ["push_merge_guard", "hold_guard"])
+@pytest.mark.parametrize("annotated", [False, True])
+def test_wildcard_tag_source_push_into_pr_branch_is_refused(
+    merged, forge, tmp_path, bare_template, guard, annotated
+):
+    """Pass 6 F2: ``git push origin aaa 'refs/tags/v*:refs/heads/pr*'`` updates held/clean-merge ``pr1`` from a tag
+    source (lightweight or annotated); both guards refuse under real pre-commit, Claude hooks, and offline fallback."""
+    head = git(merged, "rev-parse", "pr")
+    parent = git(merged, "rev-parse", "pr^")
+    tree = git(merged, "rev-parse", "main^{tree}")
+    git(merged, "branch", "aaa", git(merged, "commit-tree", "-m", "spike", tree, "-p", "main"))
+    if annotated:
+        git(merged, "tag", "-a", "v1", "-m", "rel", head)
+    else:
+        git(merged, "tag", "v1", head)
+    forge.set(pulls=[pull(number=7, branch="pr1", base="main")], labels={"7": ["loop:hold"]})
+    push = install_pre_push(merged, tmp_path / guard, forge, [guard], bare_template)
+    pushurl = git(merged, "config", "--get", "remote.origin.pushurl")
+    git(merged, "push", "-q", "--no-verify", "origin", f"{parent}:refs/heads/pr1")
+    code, _out, err = push("aaa", "refs/tags/v*:refs/heads/pr*")
+    assert code != 0, (guard, err)
+    assert git(merged, "ls-remote", pushurl, "refs/heads/pr1").split()[0] == parent
+    claude_guard = "push" if guard == "push_merge_guard" else "hold"
+    env = {**forge.env, "_guard": claude_guard}
+    code, err = claude("git push origin aaa 'refs/tags/v*:refs/heads/pr*'", merged, env)
+    assert code == 2, (guard, err)
+    # Offline fallback (resolve_push_targets directly) must also expand tag wildcards into refs/heads/
+    rows = _common().resolve_push_targets(["origin", "aaa", "refs/tags/v*:refs/heads/pr*"], merged)
+    assert rows is not None
+    assert any(dst == "refs/heads/pr1" and oid == head for _src, oid, dst in rows), rows
+
+
+@pytest.mark.slow  # spawns git and the guards
+@pytest.mark.parametrize("move", ["switch", "checkout"])
+def test_switch_or_checkout_remote_only_slashed_branch_is_guarded(merged, forge, move):
+    """Pass 6 F3: ``git switch feature/pr && git push origin HEAD`` (and ``checkout``) DWIM-creates local
+    ``feature/pr`` from ``refs/remotes/origin/feature/pr``; both guards keep the branch name and tip."""
+    head = git(merged, "rev-parse", "pr")
+    git(merged, "update-ref", "refs/remotes/origin/feature/pr", head)
+    git(merged, "checkout", "-q", "--detach", "main")
+    for guard, env in _both(forge, [pull(number=7, branch="feature/pr", base="main")]):
+        code, err = claude(f"git {move} feature/pr && git push origin HEAD", merged, dict(env))
+        assert code == 2, (guard, move, err)
+        assert guard == "push" or "#7 is held" in err, err
+    # Control: an explicit remote-tracking ref `origin/feature/pr` detaches HEAD (no local branch named origin/feature/pr)
+    common = _common()
+    assert common.simulated_checkout(merged, ("feature/pr", None)) == (
+        "feature/pr",
+        "refs/remotes/origin/feature/pr",
+    )
+    assert common.simulated_checkout(merged, ("origin/feature/pr", None)) == (
+        None,
+        "origin/feature/pr",
+    )
+
+
+@pytest.mark.slow  # pre-commit installs and real pushes
+@pytest.mark.parametrize("guard", ["push_merge_guard", "hold_guard"])
+def test_multi_ref_push_with_unchanged_pr_allows_spike(
+    merged, forge, tmp_path, bare_template, guard
+):
+    """Pass 6 F4: ``git push origin aaa pr`` when ``pr`` already matches the remote only updates spike ``aaa``;
+    both guards allow it under real pre-commit and Claude hooks, while still refusing when ``pr`` also advances."""
+    tree = git(merged, "rev-parse", "main^{tree}")
+    spike = git(merged, "commit-tree", "-m", "spike", tree, "-p", "main")
+    git(merged, "branch", "aaa", spike)
+    forge.set(pulls=OPEN_INTO_MAIN, labels={"7": ["loop:hold"]})
+    push = install_pre_push(merged, tmp_path / guard, forge, [guard], bare_template)
+    pushurl = git(merged, "config", "--get", "remote.origin.pushurl")
+    git(merged, "push", "-q", "--no-verify", "origin", "pr")  # pr synced on remote
+    code, _out, err = push("aaa", "pr")
+    assert code == 0, (guard, err)
+    assert git(merged, "ls-remote", pushurl, "refs/heads/aaa").split()[0] == spike
+    # Claude hook on synced pr + moving aaa also allows
+    claude_guard = "push" if guard == "push_merge_guard" else "hold"
+    git(merged, "branch", "-f", "aaa", git(merged, "commit-tree", "-m", "s2", tree, "-p", spike))
+    assert claude("git push origin aaa pr", merged, {**forge.env, "_guard": claude_guard}) == (
+        0,
+        "",
+    )
+    # Sibling: when pr is behind on remote (so both aaa and pr advance), the guard refuses
+    parent = git(merged, "rev-parse", "pr^")
+    git(merged, "push", "-q", "--no-verify", "origin", f"{parent}:refs/heads/pr", "--force")
+    code, _out, err = push("aaa", "pr")
+    assert code != 0, (guard, err)
+
+
+@pytest.mark.slow  # spawns git and the guard
+@pytest.mark.parametrize(
+    "prefix",
+    ["git fetch origin", "git merge origin/main", "git pull origin main"],
+)
+def test_opted_out_chained_fetch_merge_pull_push_makes_no_network_calls(
+    merged, forge, tmp_path, prefix
+):
+    """Pass 6 F5: with ``Engineering loop: off`` in ``AGENTS.local.md``, chained fetch/merge/pull + push checks
+    opt-out before calling ``base_ref`` (zero ``ls-remote`` or ``push`` calls in normal clones and linked worktrees)."""
+    (merged.main / "AGENTS.local.md").write_text(LOOP_OFF)
+    env, log = _git_spy(tmp_path, dict(forge.env))
+    forge.set(pulls=OPEN_INTO_MAIN)
+    assert claude(f"{prefix} && git push origin pr", merged, env) == (0, "")
+    ran = log.read_text().splitlines()
+    assert not [line for line in ran if "ls-remote" in line or "push" in line.split()], ran
+    assert forge.asked() == ""
