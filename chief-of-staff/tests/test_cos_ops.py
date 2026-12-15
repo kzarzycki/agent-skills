@@ -443,7 +443,10 @@ def test_atomic_write_preserves_original_on_replace_failure(
     assert list(tmp_path.iterdir()) == [target]
 
 
-def test_tracker_tools_allowlist_validation_and_no_post_redirect(cos_home: Path) -> None:
+def test_tracker_tools_allowlist_validation_and_no_post_redirect(
+    cos_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GH_TOKEN", "t")  # a tracker write refuses with no token (#4351)
     calls: list[tuple[str, str, dict[str, Any] | None]] = []
 
     def fake_http(
