@@ -4462,6 +4462,20 @@ PACK_TAG = re.compile(r"engineering-v(\d+)\.(\d+)\.(\d+)(?:-dev|-next)?")
 COMMIT_SHA = re.compile(r"[0-9a-f]{40}", re.IGNORECASE)
 PIN_FILES = ("apm.yml", "apm.lock.yaml")
 VENDORED = re.compile(r"\.[^/]+/skills/(.+)")
+# a file apm deploys under a harness root namespaced by its package (`.claude/hooks/<virtual_path>/hooks/x.py`), from
+# the pack's `<virtual_path>/`: a package with no skill, such as a hooks-only one (#4419); tag_source() reads it
+PACKAGED = re.compile(r"\.[^/]+/[^/]+/([^/]+)/(.+)")
+
+
+def tag_source(virtual: str, deployed: str) -> str | None:
+    """The path in the pack's tag that the package folder `virtual` deploys at `deployed`: a skill file (VENDORED) from
+    `<virtual>/skills/`, a package-namespaced file (PACKAGED, its namespace `virtual`) from `<virtual>/`; None for any
+    other layout, which no pin bump may then touch."""
+    if found := VENDORED.fullmatch(deployed):
+        return f"{virtual}/skills/{found[1]}"
+    if (found := PACKAGED.fullmatch(deployed)) and found[1] == virtual:
+        return f"{virtual}/{found[2]}"
+    return None
 
 
 def harness_word(name: str | None) -> str:
@@ -4659,7 +4673,11 @@ def pin_target(pull: dict[str, Any]) -> str | None:
     one REST gives: None, so main's rule judges, as before."""
     shaped = touched(pull)
     if shaped is not None and (
-        not shaped or any(path not in PIN_FILES and not VENDORED.fullmatch(path) for path in shaped)
+        not shaped
+        or any(
+            path not in PIN_FILES and not (VENDORED.fullmatch(path) or PACKAGED.fullmatch(path))
+            for path in shaped
+        )
     ):
         return None  # most PRs, and one changing nothing: no call beyond the PR node
     try:
@@ -4700,9 +4718,8 @@ def pin_target(pull: dict[str, Any]) -> str | None:
     vendored = owned | {path: v for v, path in deployed}
 
     def source(path: str, removed: bool = False) -> str | None:
-        found = VENDORED.fullmatch(path)
         virtual = (owned if removed else vendored).get(path)
-        return f"{virtual}/skills/{found[1]}" if found and virtual else None
+        return tag_source(virtual, path) if virtual else None
 
     for change in changes:
         path, status = change["filename"], change.get("status")
@@ -4736,7 +4753,19 @@ def deployed_is_tag(
     when it has no entries (a lock that empties a package's `deployed_files` fails): the pack's skills live in the tag under the folder of the package that deploys
     them (`engineering/`, `loop/`, `gatekeeper/`...), so each entry is read against its own package's folder, and a
     package the lock does not list is none of the check's concern. `tagged` is tag_tree()'s files, `placed` tree()'s.
-    An entry outside the pack's skills is none of its files and is skipped."""
+    A package-namespaced entry (PACKAGED: a hooks-only package's `.claude/hooks/<package>/...`, which has no SKILL.md)
+    is read the same way against `<package>/` in the tag (tag_source), with no completeness check, since apm
+    deploys only the files its manifests name there (#4419). Any other entry is none of the pack's files and is
+    skipped."""
+    for virtual, entry in deployed:
+        if VENDORED.fullmatch(entry) or tag_source(virtual, entry) is None:
+            continue
+        here = [p for p in placed if p == entry or p.startswith(f"{entry}/")]
+        if not here or any(
+            (want := tag_source(virtual, path)) not in tagged or tagged[want][1] != placed[path][1]
+            for path in here
+        ):
+            return False
     entries = [(v, d, found) for v, d in deployed if (found := VENDORED.fullmatch(d))]
     roots: dict[
         tuple[str, str], set[str]
