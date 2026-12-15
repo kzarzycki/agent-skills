@@ -17823,7 +17823,8 @@ def stale_copy() -> str | None:
     difference it read. ponytail: it compares names, not versions, so a copy that differs in anything else passes."""
     try:
         top = toplevel()
-        mine = dict(RECORD_NAMES.findall(Path(__file__).read_text()))
+        # its own globals, not __file__: approvals.py runs this source in its namespace, where __file__ is the shim
+        mine = {"RECORD_BRANCH": RECORD_BRANCH, "RECORD_REF": RECORD_REF}
         for path in GATEKEEPER_COPIES:
             try:
                 theirs = dict(

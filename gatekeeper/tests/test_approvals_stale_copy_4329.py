@@ -11,19 +11,23 @@ from approvals_harness import approvals, writers  # noqa: F401
 
 PATH = approvals.GATEKEEPER_COPIES[0]
 MAIN = 'RECORD_BRANCH = "refs/heads/loop-gate/{}"\nRECORD_REF = "refs/loop/gate/{}"\n'
-OLD = 'RECORD_BRANCH = "refs/heads/loop-gate/{}"\nRECORD_REF = "refs/heads/loop-gate/{}"\n'
 
 
-def main_has(monkeypatch: pytest.MonkeyPatch, text: str | None) -> None:
+def older(monkeypatch: pytest.MonkeyPatch, module: object) -> None:
+    """An older copy: its RECORD_REF is the one main renamed."""
+    monkeypatch.setattr(module, "RECORD_REF", "refs/heads/loop-gate/{}")
+
+
+def main_has(monkeypatch: pytest.MonkeyPatch, text: str | None, module: object = approvals) -> None:
     def git(*args: str) -> str:
         if text is None or args[-1] != f"origin/main:{PATH}":
             raise subprocess.CalledProcessError(128, "git")
         return text
 
-    monkeypatch.setattr(approvals, "git", git)
-    monkeypatch.setattr(approvals, "forge", lambda *_a: "origin")
-    monkeypatch.setattr(approvals, "default_branch", lambda: "main")
-    monkeypatch.setattr(approvals, "toplevel", lambda: approvals.Path("."))
+    monkeypatch.setattr(module, "git", git)
+    monkeypatch.setattr(module, "forge", lambda *_a: "origin")
+    monkeypatch.setattr(module, "default_branch", lambda: "main")
+    monkeypatch.setattr(module, "toplevel", lambda: approvals.Path("."))
 
 
 def test_a_copy_whose_names_match_mains_may_write(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -33,14 +37,14 @@ def test_a_copy_whose_names_match_mains_may_write(monkeypatch: pytest.MonkeyPatc
 
 def test_an_older_copy_refuses_and_names_both(monkeypatch: pytest.MonkeyPatch) -> None:
     main_has(monkeypatch, MAIN)
-    monkeypatch.setattr(approvals.Path, "read_text", lambda _self: OLD)
+    older(monkeypatch, approvals)
     why = approvals.stale_copy()
     assert why and "default branch" in why and "gate-record" in why
 
 
 def test_no_copy_in_main_refuses_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     main_has(monkeypatch, None)
-    monkeypatch.setattr(approvals.Path, "read_text", lambda _self: OLD)
+    older(monkeypatch, approvals)
     assert approvals.stale_copy() is None
 
 
@@ -70,6 +74,29 @@ def test_a_default_branch_other_than_main_is_read(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(approvals, "forge", lambda *_a: "upstream")
     monkeypatch.setattr(approvals, "default_branch", lambda: "master")
     monkeypatch.setattr(approvals, "toplevel", lambda: approvals.Path("."))
-    monkeypatch.setattr(approvals.Path, "read_text", lambda _self: OLD)
+    older(monkeypatch, approvals)
     assert approvals.stale_copy()
     assert seen[0] == f"upstream/master:{PATH}"
+
+
+def shim() -> object:
+    """approvals.py loaded by path, as `approvals.py ... --record` runs: it execs gatekeeper.py in its own globals."""
+    path = approvals.Path(approvals.__file__).with_name("approvals.py")
+    spec = importlib.util.spec_from_file_location("approvals_shim", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_approvals_shim_with_mains_names_may_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    # #4406: the names were read from __file__, the shim's, which defines none, so every --record through it refused
+    module = shim()
+    main_has(monkeypatch, MAIN, module)
+    assert module.stale_copy() is None
+
+
+def test_the_approvals_shim_still_refuses_an_older_copy(monkeypatch: pytest.MonkeyPatch) -> None:
+    module = shim()
+    main_has(monkeypatch, MAIN, module)
+    older(monkeypatch, module)
+    assert module.stale_copy()
