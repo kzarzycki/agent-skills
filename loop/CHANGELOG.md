@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.73 - 2026-12-15
+
+- `references/approvals-and-merge.md`'s `bot.<login>` line names `verifier: required` (waivers kept, a satisfied verdict still needed) and `verifier: tag-pin` (no review only for a released tag byte for byte) beside the default `exempt` (#4505).
+
 ## 0.37.72 - 2026-12-15
 
 - No changes in this package; bumped in lockstep.
