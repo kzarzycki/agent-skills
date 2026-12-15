@@ -242,7 +242,7 @@ def test_the_stdlib_ignore_reader_agrees_with_yaml_or_reads_nothing(
     text: str, ignored: bool | None
 ) -> None:
     by_line = common._ignore_branches_by_line(text)
-    by_yaml = common.ignore_branches_of(text)
+    by_yaml = common.ignore_branches_of(text, yaml.safe_load)
     if (
         by_yaml is common.UNREAD
     ):  # what YAML can't take as a list of names, the line reader takes as nothing either

@@ -190,9 +190,19 @@ def loop_repo(cwd: Path) -> Path | None:
     branch checked out there is not one ``loop.ignore_branches`` names (branch_ignored, #4240) and its loop config's
     ``cloud.worker`` is not ``none``; else None."""
     root = gated_repo(cwd)
-    if root is None or loop_off(root) or branch_ignored(root) or on_hosts(root):
+    if root is None or loop_off(root) or branch_ignored(root, load=yaml_load()) or on_hosts(root):
         return None
     return root
+
+
+def yaml_load():
+    """PyYAML's ``safe_load`` where it is installed, for the loop config's reads; None without it, where the stdlib
+    readers read the forms a person writes and leave every other one unread (the guard stays on)."""
+    try:
+        import yaml  # optional: the hook stays stdlib only without it
+    except ImportError:
+        return None
+    return yaml.safe_load
 
 
 def loop_files(root: Path) -> list[Path]:

@@ -41,11 +41,7 @@ The gatekeeper's policy is `.gatekeeper.yml` at the repo root, pure YAML, read o
 
 ### Scopes
 
-Three scopes, each set where its owner changes it (the gatekeeper skill's policy.md, Three scopes):
-
-- **Hygiene**, every branch: the hold guard and the secret guard, which no opt-out turns off.
-- **Workflow**, per developer and branch: `Engineering loop: off` turns the loop off for a checkout; a branch `loop.ignore_branches` names (globs such as `spike/*` or `project/*`, in `.agents/loop.yml` or a `.local` or home layer, the highest layer that sets it winning) is outside the loop for work on it: no step is forced there, and the pack's push-merge and heavy-run hooks stand down.
-- **Merge authority**, per base: a PR into a base meets that base's `.gatekeeper.yml` read from `origin/<base>`, with its `targets:` entry, whatever branch it comes from. Under `loop.spec_required: false` it needs no approved spec but every other step's proof (the gates, the verifier, triage, landing) as a loop PR does, so promoting a spike or a `project/*` branch is a PR the loop verifies and lands from Verify on; under `loop.required: false` it may stay outside the loop (references/approvals-and-merge.md, Opting out with required: false).
+Hygiene (the hold and secret guards) holds on every branch. The workflow is per developer (`Engineering loop: off`) and per branch: on a branch `loop.ignore_branches` names (`spike/*`) no step is forced, and the pack's push-merge and heavy-run hooks stand down. Merge authority is per base: a PR meets its base's `.gatekeeper.yml` and `targets:` entry; under `loop.spec_required: false` it needs no approved spec but every other proof, so a promoted spike is verified and landed from Verify on (the gatekeeper skill's policy.md, Three scopes).
 
 ## A check runs only if it can fail because of the change
 

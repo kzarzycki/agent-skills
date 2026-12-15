@@ -185,16 +185,16 @@ def head_branch(root: Path) -> str | None:
     return head[len(prefix) :] if head.startswith(prefix) and len(head) > len(prefix) else None
 
 
-def ignore_branches_of(text: str):
+def ignore_branches_of(text: str, load=None):
     """``loop.ignore_branches`` in a loop.yml's ``text``: its list of globs, None where it sets none, UNREAD where it
-    can't be read for sure (the guard stays on). PyYAML where it is installed, else ``_ignore_branches_by_line``."""
-    try:
-        import yaml  # optional: the guards stay stdlib only without it
-    except ImportError:
+    can't be read for sure (the guard stays on). Read by ``load``, a YAML loader the caller brings (heavy_run_guard's
+    PyYAML, where it is installed), else by ``_ignore_branches_by_line``, so this module imports only the standard
+    library."""
+    if load is None:
         return _ignore_branches_by_line(text)
     try:
-        data = yaml.safe_load(text)
-    except yaml.YAMLError:
+        data = load(text)
+    except Exception:  # noqa: BLE001  (no YAML, or a loader's own error: unread, so the guard stays on)
         return UNREAD
     if data is None:
         return None
@@ -287,33 +287,34 @@ def _ignore_branches_by_line(text: str):
     return None
 
 
-def ignore_patterns(root: Path) -> list[str]:
+def ignore_patterns(root: Path, load=None) -> list[str]:
     """``loop.ignore_branches`` as the highest layer that sets it gives it (``[]`` in a higher layer clears a lower
     one's list); none when no layer sets it, or when a file the guard reads can't be read for sure (fails closed: a
-    loop guard stays on rather than going off on a guess)."""
+    loop guard stays on rather than going off on a guess). ``load`` as ignore_branches_of takes it."""
     for path in loop_layers(root):
         try:
             text = path.read_text(errors="replace")
         except OSError:
             continue
-        found = ignore_branches_of(text)
+        found = ignore_branches_of(text, load)
         if found is None:
             continue
         return [] if found is UNREAD else list(found)
     return []
 
 
-def branch_ignored(cwd: Path, branch: str | None = None) -> bool:
+def branch_ignored(cwd: Path, branch: str | None = None, load=None) -> bool:
     """Whether the loop config's ``loop.ignore_branches`` (ignore_patterns) names ``branch``, by default the one
     checked out where ``cwd`` is (head_branch), as a ``fnmatch`` glob (``spike/*``): the loop's own guards
-    (heavy_run_guard, push_merge_guard) leave work on such a branch alone. A detached HEAD is never ignored."""
+    (heavy_run_guard, push_merge_guard) leave work on such a branch alone. A detached HEAD is never ignored. ``load``
+    as ignore_branches_of takes it."""
     root = repo_root(cwd)
     if root is None:
         return False
     name = branch if branch is not None else head_branch(root)
     if not name:
         return False
-    return any(fnmatch.fnmatchcase(name, pattern) for pattern in ignore_patterns(root))
+    return any(fnmatch.fnmatchcase(name, pattern) for pattern in ignore_patterns(root, load))
 
 
 def drop_heredocs(command: str) -> str:
