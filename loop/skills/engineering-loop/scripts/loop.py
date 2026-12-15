@@ -6,10 +6,11 @@
 """The loop's own operations, which decide nothing, so they are not the gatekeeper's.
 
     uv run scripts/loop.py brief <pr> [--priorities <file>] [--proof <log>]... [--far <dir>] [--allow-conflict]  # a verifier pass's brief
+    uv run scripts/loop.py deviations <pr>            # the PR body's `Spec deviations:` line, checked as `brief` will
     uv run scripts/loop.py release <issue>            # parked or dropped: release the early claim, remove the assignee the loop added
     uv run scripts/loop.py stamp <report> --pass <n> [--signature S] [--same-family] [--qualifier Q]  # a verifier report's lines
 
-`brief` and `release` read the PR or the issue through the `gatekeeper` skill's gatekeeper.py and its ports, found
+`brief`, `deviations` and `release` read the PR or the issue through the `gatekeeper` skill's gatekeeper.py and its ports, found
 where the host installed that skill (`installed` below); `stamp` reads the report and the checkout. Each exits as
 gatekeeper.py does: 0 done, 1 refused with the reason.
 """
@@ -271,28 +272,67 @@ def fid(text: str) -> str:
     return (re.match(r"\**Verifier \([^)]*\), pass \d+ · (\S+?)\*\*", text) or [None, ""])[1]
 
 
+# the label, plain or in the template's other labels' styles: a list bullet, and bold or underscore around the label with
+# its colon inside or outside (`- **Spec deviations:** none`), so a body written in either reads the same (#3967)
+DEVIATIONS_LABEL = re.compile(
+    r"^(?P<indent>[ \t]*)(?P<bullet>[-*][ \t]+)?"
+    r"(?:(?P<mark>\*\*|__)Spec deviations(?::(?P=mark)|(?P=mark):)|Spec deviations:)[ \t]*(?P<value>.*?)[ \t]*$",
+    re.IGNORECASE,
+)
+FENCE = re.compile(r"^[ \t]*(?:```|~~~)")
+DEVIATIONS_FIX = (
+    "write the plain line `Spec deviations: none` in the PR body, or each deviation with a link to the owner's"
+    " decision; deviations are measured against the spec as last approved, so an amendment the owner re-approved is"
+    " `none`"
+)
+
+
 def deviations_gap(body: str) -> str | None:
     """Why the PR body's `Spec deviations:` line (lead.md step 7) can't start a verifier, else None: the line is absent,
     or a deviation it lists (inline, or as the `- ` bullets under it) carries no link to the owner's decision (a URL or
-    `#n`). `none` alone is fine."""
-    lines = NOISE.sub("", body).splitlines()
+    `#n`), read outside fenced code blocks. `none` inline is fine, and ends the line: a list after it is the body's, never a deviation. A label in a
+    bullet reads only the bullets nested under it. Each refusal names the PR body, since a report's line never counts
+    (#3967)."""
+    lines, fenced = NOISE.sub("", body).splitlines(), False
     for at, line in enumerate(lines):
-        if found := re.match(r"\s*Spec deviations:[ \t]*(.*?)[ \t]*$", line):
+        if FENCE.match(
+            line
+        ):  # a code block quotes text, as a diff of the template does: never the body's line
+            fenced = not fenced
+        elif not fenced and (found := DEVIATIONS_LABEL.match(line)):
             break
     else:
-        return "the body has no `Spec deviations:` line: write `none`, or each deviation with a link to the owner's decision"
-    items = [found[1]] if found[1] else []
+        return f"the PR body has no `Spec deviations:` line (the report's line doesn't count): {DEVIATIONS_FIX}"
+    value = found["value"].strip()
+    if value.strip("`*_ .").lower() == "none":
+        return None
+    nested = len(found["indent"].expandtabs()) if found["bullet"] else -1
+    items = [value] if value.strip("`*_ ") else []
     for line in lines[at + 1 :]:
-        if not line.lstrip().startswith(("- ", "* ")):
+        stripped = line.lstrip()
+        if not stripped.startswith(("- ", "* ")) or len(line) - len(stripped) <= nested:
             break
-        items.append(line.strip()[2:])
+        items.append(stripped[2:])
     if items and [item.strip("`*_ .").lower() for item in items] == ["none"]:
         return None
     if not items:
-        return "the `Spec deviations:` line lists nothing: write `none`, or each deviation with a link to the owner's decision"
+        return f"the PR body's `Spec deviations:` line lists nothing: {DEVIATIONS_FIX}"
     if bare := [item for item in items if not re.search(r"https?://|(?<![\w&])#\d+", item)]:
-        return f"the `Spec deviations:` line lists a deviation with no link to the owner's decision: {bare[0]}"
+        return (
+            f"the PR body's `Spec deviations:` line lists a deviation with no link to the owner's decision: {bare[0]}"
+            " (a change the owner re-approved in the spec is no deviation: write `none`)"
+        )
     return None
+
+
+def deviations(pr: int) -> int:
+    """Check the live PR body's `Spec deviations:` line as `brief` will (`deviations_gap`), so a worker or lead fixes it
+    before a pass is asked for: 0 when it holds, 1 refused with the reason (#3967)."""
+    body = gatekeeper.pull_request(pr)["body"] or ""
+    if problem := deviations_gap(body):
+        raise gatekeeper.Refused(f"PR #{pr}: {problem}")
+    print(f"PR #{pr}: the body's `Spec deviations:` line holds")
+    return 0
 
 
 def gates_line(head: str) -> str:
@@ -526,6 +566,8 @@ def main(argv: list[str]) -> int:
     briefing.add_argument("--priorities", type=Path)
     briefing.add_argument("--allow-conflict", action="store_true")
     briefing.add_argument("--proof", type=Path, action="append", default=[])
+    checking = commands.add_parser("deviations")
+    checking.add_argument("pr", type=int)
     releasing = commands.add_parser("release")
     releasing.add_argument("issue", type=int)
     stamping = commands.add_parser("stamp")
@@ -547,6 +589,8 @@ def main(argv: list[str]) -> int:
         gatekeeper.one_repo()
         if args.command == "brief":
             return brief(args.pr, args.priorities, args.proof, args.far, args.allow_conflict)
+        if args.command == "deviations":
+            return deviations(args.pr)
         return release(args.issue)
     except gatekeeper.Refused as exc:
         print(exc)
