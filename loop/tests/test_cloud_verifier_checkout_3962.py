@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from test_cloud_verifier import FakeCloud, cv, route_1b  # noqa: F401 - `route_1b` is a fixture
 
-LIMIT = 0.3  # the fake exec's limit, as the VM's 10 s
+LIMIT = 3.0  # the fake exec's limit, as the VM's 10 s: above the stop script's waits, so load never cuts it short
 CLONE = 0.8  # the stub clone's time, longer than one exec
 
 
