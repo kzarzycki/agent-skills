@@ -300,6 +300,13 @@ def test_an_issue_linked_into_a_spec_free_base_needs_no_approval_but_keeps_its_o
     )  # the issue's own state still holds it
     strict = approvals.gated("merge", linked, None, policy("main"))[0]
     assert spec_lines(strict), strict  # main asks the issue's approval
+    auto = TOPOLOGY.replace("loop:\n  cap: 3\n", "loop:\n  cap: 3\nspec:\n  auto: true\n")
+    assert (
+        approvals.holds(linked, [issue], policy("dev", auto)) == []
+    )  # no spec is anyone's to approve
+    assert approvals.holds(
+        linked, [issue], policy("main", auto)
+    )  # its author can't write: the owner's
 
 
 def test_check_build_skips_the_spec_lint_on_a_spec_free_base(
@@ -315,6 +322,21 @@ def test_check_build_skips_the_spec_lint_on_a_spec_free_base(
     monkeypatch.setattr(approvals, "problems", lambda _issues, _kinds: [])
     assert approvals.unbuilt(7, None, policy("dev")) == 0 and linted == []
     assert approvals.unbuilt(7, None, policy("main")) == 1 and linted == [1]
+
+
+def test_check_build_on_a_pr_skips_the_spec_lint_on_a_spec_free_base(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    linted: list[int] = []
+    monkeypatch.setattr(approvals, "spec_gate", lambda issues, _t, _l: linted.append(1) or ["lint"])
+    monkeypatch.setattr(approvals, "gated", lambda _point, _pull, _t, _l: ([], []))
+    monkeypatch.setattr(approvals, "held_claims", lambda _issues, _loop: [])
+    monkeypatch.setattr(approvals, "claim", lambda _pull, _issues, _loop: [])
+    monkeypatch.setattr(approvals, "owner_record", lambda _pull: [])
+    for base, code, calls in (("dev", 0, []), ("main", 1, [1])):
+        loop = policy(base)
+        monkeypatch.setattr(approvals, "project", lambda loop=loop: (None, loop))
+        assert approvals.checked("build", pr(base, "app.py")) == code and linted == calls
 
 
 def test_a_pr_into_a_project_branch_with_required_false_is_outside_the_loop_as_before() -> None:

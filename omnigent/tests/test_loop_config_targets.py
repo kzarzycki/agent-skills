@@ -256,3 +256,29 @@ def test_the_cli_check_validates_both_files(tmp_path: Path, repo: Path) -> None:
     (repo / ".agents" / "loop.yml").write_text("loop:\n  ignore_branches: spike/*\n")
     done = run()
     assert done.returncode == 1 and "loop.yml: loop.ignore_branches: must be a list" in done.stderr
+
+
+def test_target_policy_shares_nothing_with_its_input() -> None:
+    data = check(TOPOLOGY)
+    plain, _ = LC.target_policy(data, "feature/x")
+    plain["loop"]["cap"] = 0
+    dev, _ = LC.target_policy(data, "dev")
+    dev["risk"]["paths"].append("x")
+    assert data["loop"]["cap"] == 3 and data["risk"]["paths"] == [".github/**"]
+
+
+def test_land_needs_placement_reads_the_default_branchs_target_entry(tmp_path: Path) -> None:
+    """`omnigent_agent.py`'s `policy_needs`, which places a lead by `land.needs`, applies the default branch's entry."""
+    from test_omnigent_agent import omnigent_agent
+
+    subprocess.run(["git", "init", "-q", "-b", "main", str(tmp_path)], check=True)
+    (tmp_path / ".gatekeeper.yml").write_text(
+        "land:\n  needs: [env:loop-work]\ntargets:\n  main:\n    land: {needs: [net:forge-direct]}\n"
+    )
+    needs, where = omnigent_agent.policy_needs(tmp_path)
+    assert needs == ["net:forge-direct"] and where.endswith("(targets.main)")
+    (tmp_path / ".gatekeeper.yml").write_text(
+        "land:\n  needs: [env:loop-work]\ntargets:\n  dev:\n    land: {needs: [net:forge-direct]}\n"
+    )
+    needs, where = omnigent_agent.policy_needs(tmp_path)
+    assert needs == ["env:loop-work"] and "targets" not in where

@@ -223,9 +223,18 @@ def test_without_pyyaml_the_ignore_list_is_read_the_same_or_guarded(
     assert (guard.loop_repo(repo) is None) == ignored
 
 
-@pytest.mark.parametrize(("text", "ignored"), IGNORE_CASES)
+# texts YAML reads one way and the line reader leaves to it (UNREAD): a key set twice, which YAML keeps the last of
+AGREEMENT_ONLY = [
+    ("loop:\n  ignore_branches: [x]\nloop:\n  ignore_branches: [spike/*]\n", None),
+    ("loop:\n  ignore_branches: [a: b]\n", None),
+    ("loop:\n  ignore_branches:\n    - *alias\n", None),
+    ("loop:\n  ignore_branches:\n    - x\n    -\n", None),
+]
+
+
+@pytest.mark.parametrize(("text", "ignored"), IGNORE_CASES + AGREEMENT_ONLY)
 def test_the_stdlib_ignore_reader_agrees_with_yaml_or_reads_nothing(
-    text: str, ignored: bool
+    text: str, ignored: bool | None
 ) -> None:
     by_line = common._ignore_branches_by_line(text)
     by_yaml = common.ignore_branches_of(text)
