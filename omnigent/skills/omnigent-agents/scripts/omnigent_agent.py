@@ -6393,6 +6393,31 @@ def cloud_run_exit(report: Path) -> int | None:
     return int(found.group(1)) if found else None
 
 
+# A command that writes a gate record to the forge (`affected-tests --record`, `local-ci --record`, a gatekeeper
+# `record`): a small model refuses it, so it runs at the configured helper model whatever --model says (#4377).
+CLOUD_RUN_RECORDS = re.compile(
+    r"(?:^|\s)--record(?:\s|=|$)|\b(?:gatekeeper|approvals)\.py\s+(?:[^\s;&|]+\s+)*?record(?:\s|$)"
+)
+CLOUD_RUN_REPORT_TAIL = 20  # lines of a report with no EXIT: line shown under the failure
+
+
+def cloud_run_records(command: str) -> bool:
+    """Whether ``command`` writes a gate record, which runs at the configured helper model (#4377)."""
+    return bool(CLOUD_RUN_RECORDS.search(command))
+
+
+def cloud_run_report_tail(report: Path) -> str:
+    """The last ``CLOUD_RUN_REPORT_TAIL`` lines of ``report`` (the session's last message), so a refusal or a
+    question that named no ``EXIT:`` line is shown, not hidden behind "result unknown" (#4377)."""
+    try:
+        lines = report.read_text(errors="replace").rstrip("\n").splitlines()
+    except OSError:
+        return "(no report was written)"
+    if not lines:
+        return "(the report is empty)"
+    return "\n".join(lines[-CLOUD_RUN_REPORT_TAIL:])
+
+
 def cloud_run_log(report: Path) -> str | None:
     """The command's log tail the report carries between ``LOG-TAIL-BEGIN`` and ``LOG-TAIL-END`` (the last such
     block), verbatim; None when it has none. It is the session's copy of the log, so it reaches the caller as it
@@ -6420,9 +6445,20 @@ def cloud_run(
     own ``run`` (``command``'s argv), which writes the session's report to the report path. The session runs
     ``model`` (else the loop config's ``agents.helper.model``) at ``effort`` (else ``agents.helper.effort``): with no
     model it is refused before anything moves, since a server with ``blocked_models`` refuses a session that
-    names none (#3757)."""
+    names none (#3757). A command that writes a gate record runs at ``agents.helper.model`` whatever ``model`` says,
+    since a small model refuses it (#4377)."""
     root, branch, remote, merge, head = run_head(checkout, command, pr)
-    helper = resolve(agent_config(str(root)), "helper", dict, {"model": model, "effort": effort})
+    config = agent_config(str(root))
+    if model and cloud_run_records(command):
+        configured = resolve(config, "helper", dict)["model"][0]
+        if configured and configured != model:
+            print(
+                f"claude-cloud-run: warning: --model {model} ignored: the command writes a gate record, so it"
+                f" runs at the configured helper model {configured} (agents.helper.model)",
+                file=sys.stderr,
+            )
+            model = None
+    helper = resolve(config, "helper", dict, {"model": model, "effort": effort})
     if not helper["model"][0]:
         raise cloud_run_failed(
             "claude-cloud-run: no model: pass --model, or set agents.helper.model in ~/.agents/loop.yml"
@@ -6734,7 +6770,8 @@ def cloud_run_route(
     exit_code = cloud_run_exit(report)
     if exit_code is None:
         raise cloud_run_failed(
-            f"claude-cloud-run: the report {report} names no `EXIT: <n>` line, so the command's result is unknown",
+            f"claude-cloud-run: the report {report} names no `EXIT: <n>` line, so the command's result is unknown;"
+            f" the session's last lines, which say why:\n{cloud_run_report_tail(report)}",
             command,
         )
     log = cloud_run_log(report)
