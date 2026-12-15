@@ -335,11 +335,21 @@ def deviations(pr: int) -> int:
     return 0
 
 
-def gates_line(head: str) -> str:
+def gates_line(head: str, base: str) -> str:
     """The brief's `- Gates:` line: whether the gate has a recorded pass on the head's tree (the gatekeeper's `reusable`),
-    so the verifier reruns the full gate only when it has none (verifier.md, Gates and repros)."""
+    so the verifier reruns the full gate only when it has none (verifier.md, Gates and repros). Under `checks.affected`
+    the worker's record is the narrowed run `affected-tests --record` keys against the merge base with `base` (the PR's
+    base branch), read first, as `land` reads it (head_recorded), else a full gate's record (#4441)."""
     try:
-        record = gatekeeper.reusable(head)
+        record = None
+        if (
+            gatekeeper.narrowing() is not None
+            and (point := gatekeeper.merge_base_of(base, head)) is not None
+        ):
+            with gatekeeper.narrowed_to(point, head):
+                record = gatekeeper.reusable(head)
+        if record is None:
+            record = gatekeeper.reusable(head)
     except (gatekeeper.Refused, subprocess.CalledProcessError, OSError, ValueError):
         record = None
     if record is not None:
@@ -392,7 +402,7 @@ def brief(
     with gatekeeper.policy_from(pull["baseRefName"]):
         _, loop = gatekeeper.project()
         # read under the PR's own base's policy, so a stacked PR's gate is its base's, not the default branch's
-        gate_line = gates_line(pull["headRefOid"])
+        gate_line = gates_line(pull["headRefOid"], pull["baseRefName"])
     policy = loop
     runbook = gatekeeper.toplevel() / RUNBOOK
     notes = gatekeeper.read(runbook) if runbook.exists() else ""
