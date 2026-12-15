@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.73 - 2026-12-15
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.72 - 2026-12-15
 
 - `ROUTINE.md` runs upstream intake on its own (#3152): it no longer stops on a missing or failed tag check, an unreleased version or a consumer-sync PR, opens its spec issue and a `claude/engineering-upstream-*` branch a cloud session can push, restores the version files the intake bumps and adds a `changelog.d/` entry instead of releasing, runs the affected tests rather than the full suite, lands with `approvals.py land` through the merge queue, and leaves releasing and tagging to the Release workflow. A package test that fails the same on main is left out with its issue named, rather than blocking the run.

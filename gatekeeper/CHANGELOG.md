@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.73 - 2026-12-15
+
+- `verbs.md` and `policy.md`'s example `.gatekeeper.yml` show `bot.<login>.verifier`: `exempt` (the default) for the no-review sentence, `verifier: required` with `waive: [issue, evidence]` on the `renovate` lane and `verifier: tag-pin` on the `pack-bump` lane (#4505).
+
 ## 0.37.72 - 2026-12-15
 
 - `check session` (and the tracking rules `check merge` runs) leaves Mergify's merge-queue batch PR alone: one the `mergify[bot]` Bot account opened from this repository's `mergify/merge-queue/` branch needs no `Impl:` line, claim or assignee; any other author, a fork's branch or another branch is still held to them (#4390).
