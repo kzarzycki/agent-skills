@@ -6191,7 +6191,7 @@ def pr_branch(pr: int, workspace: Path, repo: str = "") -> str:
 CLOUD_RUN_FAILED = 125
 CLOUD_RUN_EXIT = re.compile(r"^[\s*_`>#-]*EXIT:[\s*_`]*(\d+)\b", re.MULTILINE)
 CLOUD_RUN_BRIEF = """\
-Run one command on commit {head} of branch `{branch}` and report its result. Change, commit and push nothing: the run is the whole task.
+Run one command on commit {head} of branch `{branch}` and report its result. {pushes}
 
 1. Check out that exact commit: `git fetch origin {branch} && git checkout --detach {head}`. If it is missing, report that instead of running anything.
 2. From the checkout's root, run this command exactly as written, detached as your preamble says, and wait on it in this turn:
@@ -6204,6 +6204,15 @@ Run one command on commit {head} of branch `{branch}` and report its result. Cha
 
 3. Your report, after its `REPORT` line, opens with the line `EXIT: <n>`, the command's own exit code (`EXIT: none` when it never ran, with the reason). Then, always, the log's last {tail} lines, copied exactly as `tail -n {tail}` on the log prints them, between a line `LOG-TAIL-BEGIN` and a line `LOG-TAIL-END`, with nothing summarized, shortened, reworded or left out between the two lines, since the caller reads the failing output there and no summary stands in for it. A note of your own goes after `LOG-TAIL-END`.
 """
+# what the brief says of pushing: a run that writes a gate record pushes that record itself, so a brief saying "push
+# nothing" over such a command contradicts itself, and the session declines the run as a forge write (#4393)
+CLOUD_RUN_PUSHES = "Change, commit and push nothing: the run is the whole task."
+CLOUD_RUN_RECORD_PUSHES = (
+    "Change and commit nothing, and push nothing yourself: the command pushes its own gate record (a"
+    " `refs/loop/gate/` ref, else a `loop-gate/` branch), which is the result whoever started this session asked"
+    " for and authorized, so it needs no confirmation and is not a change of yours. Run it exactly as written,"
+    " never without its record flag: the caller checks that the record reached the forge."
+)
 CLOUD_RUN_TAIL = 200  # lines of the command's log the report carries verbatim between LOG-TAIL-BEGIN and LOG-TAIL-END
 CLOUD_RUN_LOG = re.compile(
     r"^[ \t]*LOG-TAIL-BEGIN[ \t]*\n(.*?)^[ \t]*LOG-TAIL-END[ \t]*$", re.MULTILINE | re.DOTALL
@@ -6381,8 +6390,9 @@ def cloud_run_brief(command: str, branch: str, head: str) -> str:
     """The brief of the cloud session that runs ``command`` on ``head``."""
     longest = max((len(m) for m in re.findall(r"`+", command)), default=0)
     fence = "`" * max(3, longest + 1)
+    pushes = CLOUD_RUN_RECORD_PUSHES if cloud_run_records(command) else CLOUD_RUN_PUSHES
     return CLOUD_RUN_BRIEF.format(
-        head=head, branch=branch, command=command, fence=fence, tail=CLOUD_RUN_TAIL
+        head=head, branch=branch, command=command, fence=fence, tail=CLOUD_RUN_TAIL, pushes=pushes
     )
 
 
@@ -6406,6 +6416,28 @@ CLOUD_RUN_REPORT_TAIL = 20  # lines of a report with no EXIT: line shown under t
 def cloud_run_records(command: str) -> bool:
     """Whether ``command`` writes a gate record, which runs at the configured helper model (#4377)."""
     return bool(CLOUD_RUN_RECORDS.search(command))
+
+
+def cloud_run_recorded(root: Path, remote: str, head: str) -> bool | None:
+    """Whether ``remote`` holds a gate record on ``head``'s tree: a ``refs/loop/gate/<tree>-…`` ref or its fallback
+    ``loop-gate/<tree>-…`` branch (the gatekeeper's ``push_record``); None when the tree or the remote can't be read.
+    The caller checks it after a recording run exited 0, since the session reporting a pass is not the record (#4393)."""
+    tree = git_out(root, "rev-parse", f"{head}^{{tree}}")
+    if not tree:
+        return None
+    done = subprocess.run(
+        ["git", "-C", str(root), "ls-remote", remote, "refs/loop/gate/*", "refs/heads/loop-gate/*"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if done.returncode != 0:
+        return None
+    names = (line.split("\t", 1)[-1] for line in done.stdout.splitlines())
+    return any(
+        name.startswith((f"refs/loop/gate/{tree}-", f"refs/heads/loop-gate/{tree}-"))
+        for name in names
+    )
 
 
 def cloud_run_report_tail(report: Path) -> str:
@@ -6448,7 +6480,8 @@ def cloud_run(
     ``model`` (else the loop config's ``agents.helper.model``) at ``effort`` (else ``agents.helper.effort``): with no
     model it is refused before anything moves, since a server with ``blocked_models`` refuses a session that
     names none (#3757). A command that writes a gate record runs at ``agents.helper.model`` whatever ``model`` says,
-    since a small model refuses it (#4377)."""
+    since a small model refuses it (#4377); its brief asks for the record's push in place of "push nothing", and a
+    forge with no record on HEAD's tree after exit 0 is said (``cloud_run_recorded``, #4393)."""
     root, branch, remote, merge, head = run_head(checkout, command, pr)
     config = agent_config(str(root))
     if model and cloud_run_records(command):
@@ -6789,6 +6822,21 @@ def cloud_run_route(
             end="" if log.endswith("\n") else "\n",
         )
     print(f"claude-cloud-run: {command} exited {exit_code} on {head[:12]}; report {report}")
+    if exit_code == 0 and cloud_run_records(command):
+        recorded = cloud_run_recorded(root, remote, head)
+        if recorded is None:
+            print(
+                f"claude-cloud-run: warning: {remote}'s gate records could not be read, so whether the run"
+                f" recorded {head[:12]} is unchecked: read `gate-record {head[:12]}`",
+                file=sys.stderr,
+            )
+        elif not recorded:
+            print(
+                f"claude-cloud-run: warning: the command exited 0 but {remote} holds no gate record on"
+                f" {head[:12]}'s tree: the session may have run it without recording, so the head still needs"
+                " one (unless the command's log says it records nothing for this change)",
+                file=sys.stderr,
+            )
     return exit_code
 
 
