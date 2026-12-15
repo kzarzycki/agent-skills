@@ -9,7 +9,6 @@ from typing import Any
 import pytest
 from approvals_harness import (
     approvals,
-    hub,  # noqa: F401
     lands,  # noqa: F401
     status,
 )
