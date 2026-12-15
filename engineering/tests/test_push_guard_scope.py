@@ -53,6 +53,8 @@ fields = dict(a.split("=", 1) for a in sys.argv[1:] if "=" in a and not a.starts
 if state.get("repo") and not path.startswith("repos/" + state["repo"] + "/"):
     state = {}  # another repo than the one the state describes: no PRs, no labels
 if re.search(r"/pulls$", path):
+    if state.get("fail_pulls"):
+        sys.exit(1)
     if "raw_pulls" in state:
         print(json.dumps(state["raw_pulls"]))
         sys.exit(0)
@@ -2722,3 +2724,83 @@ def test_plain_switch_keeps_probe_so_synced_pr_does_not_block_spike(
         code, err = claude(command, merged, dict(env))
         assert code == 2, (guard, command, err)
         assert guard == "push" or "#7 is held" in err, err
+
+
+@pytest.mark.slow  # spawns git and the guard
+@pytest.mark.parametrize(
+    "push_cmd",
+    ["git push origin --all", "git push origin :", "git push origin pr main"],
+)
+def test_chained_merge_with_synced_remote_pr_does_not_drop_pr_row(
+    fresh, forge, tmp_path, bare_template, push_cmd
+):
+    """Pass 13 F2: when ``pr`` is already synced on ``origin`` before ``git merge main && git push ...``, the
+    pending-merge path must not dry-run the pre-merge tip (which would see ``pr`` as up to date and drop it)."""
+    bare = tmp_path / "origin.git"
+    shutil.copytree(bare_template, bare)
+    git(fresh, "config", f"url.{bare}.insteadOf", "git@github.com:acme/widgets.git")
+    git(fresh, "push", "-q", "--no-verify", "origin", "main", "pr")
+    git(fresh, "fetch", "-q", "origin")
+    forge.set(pulls=OPEN_INTO_MAIN)
+    code, err = claude(f"git merge main && {push_cmd}", fresh, {**forge.env, "_guard": "push"})
+    assert code == 2, (push_cmd, err)
+    assert "push_merge_guard: refused" in err, err
+
+
+@pytest.mark.slow  # spawns git and the guards
+def test_tag_sharing_branch_name_does_not_hide_pr_from_bare_head_push(merged, forge):
+    """Pass 13 F3: a tag named ``pr`` makes ``git symbolic-ref --short HEAD`` print ``heads/pr``; reading the full
+    symbolic ref keeps ``current_branch()`` returning ``pr`` so bare ``git push origin HEAD`` refuses in both guards."""
+    git(merged, "tag", "pr", "main")
+    assert _common().current_branch(merged) == "pr"
+    for guard, env in _both(forge, OPEN_INTO_MAIN):
+        code, err = claude("git push origin HEAD", merged, dict(env))
+        assert code == 2, (guard, err, forge.asked())
+        assert "head=acme:pr" in forge.asked(), (guard, forge.asked())
+        assert guard == "push" or "#7 is held" in err, err
+
+
+@pytest.mark.slow  # spawns git and the guard
+@pytest.mark.parametrize("mode", ["env_gh_repo", "inline_gh_repo", "fetch_base_over_fork_pushurl"])
+def test_gh_pr_create_checks_selected_base_repo_not_push_fork(fresh, forge, mode):
+    """Pass 13 F4: ``gh pr create`` resolves its target repository from ``-R`` / ``GH_REPO`` / fetch base repo rather
+    than ``remote.origin.pushurl`` (e.g. a fork), refusing when the base repo holds the issue."""
+    git(fresh, "config", "remote.origin.pushurl", "git@github.com:me/widgets.git")
+    forge.set(repo="acme/widgets", labels={"9": ["loop:hold"]})
+    env = {**forge.env, "_guard": "hold"}
+    cmd = 'gh pr create --title test --body "Closes #9"'
+    if mode == "env_gh_repo":
+        env["GH_REPO"] = "acme/widgets"
+    elif mode == "inline_gh_repo":
+        cmd = 'GH_REPO=acme/widgets gh pr create --title test --body "Closes #9"'
+    code, err = claude(cmd, fresh, env)
+    assert code == 2 and "#9 is held" in err, (mode, err, forge.asked())
+    assert "repos/acme/widgets/issues/9" in forge.asked(), (mode, forge.asked())
+    assert "repos/me/widgets/" not in forge.asked(), (mode, forge.asked())
+
+
+@pytest.mark.slow  # spawns git and the guard
+def test_failed_pulls_lookup_does_not_trigger_pre_pr_commit_fallback_on_stacked_pr(fresh, forge):
+    """Pass 13 F5: when the ``pulls`` API call fails (returning None) while issue lookups still work, ``hold_guard``
+    does not assume no PR exists and does not scan ``main..upper`` to blame ``upper`` for ``lower``'s held issue."""
+    git(fresh, "checkout", "-q", "-b", "lower", "main")
+    git(fresh, "commit", "-q", "--allow-empty", "-m", "lower work\n\nCloses #9")
+    git(fresh, "checkout", "-q", "-b", "upper", "lower")
+    git(fresh, "commit", "-q", "--allow-empty", "-m", "upper work")
+    forge.set(fail_pulls=True, labels={"9": ["loop:hold"]})
+    assert claude("git push origin upper", fresh, {**forge.env, "_guard": "hold"}) == (0, "")
+    upper_row = row(fresh, "refs/heads/upper")
+    assert run_hook(HOLD, fresh, upper_row, env=forge.env) == (0, "")
+    assert "issues/9" not in forge.asked(), forge.asked()
+
+
+@pytest.mark.slow  # spawns git and the guard
+def test_raw_tag_destination_row_with_held_commit_makes_no_forge_lookup(fresh, forge):
+    """Pass 13 F6: a raw pre-push tag row pointing at a commit closing held ``#9`` (with no open PR) is ignored by
+    ``hold_guard`` with zero forge lookups and exit 0 (kills mutations removing the ``refs/heads/`` destination filter)."""
+    git(fresh, "commit", "-q", "--allow-empty", "-m", "release\n\nCloses #9")
+    oid = git(fresh, "rev-parse", "HEAD")
+    forge.set(pulls=[], labels={"9": ["loop:hold"]})
+    tag_row = f"refs/heads/pr {oid} refs/tags/v1 {'0' * 40}\n"
+    assert run_hook(HOLD, fresh, tag_row, env=forge.env) == (0, "")
+    assert forge.asked() == "", forge.asked()

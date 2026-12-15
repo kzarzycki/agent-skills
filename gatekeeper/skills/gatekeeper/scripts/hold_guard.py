@@ -28,13 +28,14 @@ from _guard_common import (
     checkout_target,
     clear_git_env,
     gated_repo,
+    gh_default_repo,
     git_config_opts,
     git_subcommand,
     hook_remote,
     hook_url,
     legacy_gated_files,
     legacy_layout_refusal,
-    open_pulls,
+    parse_repo_spec,
     push_remote,
     push_rows,
     pushed_refs,
@@ -93,14 +94,15 @@ def branch_held(
     """The refusal line when ``branch`` of ``repo`` is held: its open PR, an issue that PR's body names, or, before
     any PR exists (the first push of a branch opens it, #2998), an issue a commit the push adds names: the commits
     since the base up to the pushed ``oid`` (``HEAD`` when not given), whichever branch is checked out."""
-    pulls = open_pulls(cwd, repo, branch)
+    owner = repo.split("/")[0]
+    pulls = api(cwd, f"repos/{repo}/pulls", "-f", f"head={owner}:{branch}", "-f", "state=open")
     open_list = pulls if isinstance(pulls, list) else []
     numbers: list[int] = []
     for pull in open_list:
         numbers += [int(n) for n in [pull.get("number")] if n] + closed_issues(
             pull.get("body") or ""
         )
-    if not open_list and (base := base_ref(cwd, remote, url, cfg_opts=cfg_opts)):
+    if pulls == [] and (base := base_ref(cwd, remote, url, cfg_opts=cfg_opts)):
         log = run(cwd, "git", "log", "--format=%B", f"{base}..{oid or 'HEAD'}")
         numbers += closed_issues(log.stdout) if log.returncode == 0 else []
     for number in dict.fromkeys(numbers):
@@ -208,6 +210,7 @@ def judge(
     depth: int = 0,
     moved: dict[Path, tuple[str | None, str]] | None = None,
     ran: set[str] | None = None,
+    exported_gh_repo: str | None = None,
 ) -> str:
     """The refusal line when ``command`` pushes a held branch or creates a PR for a held issue, else "". A
     ``checkout``/``switch`` earlier in the command moves the ``HEAD`` a later push sends (``moved``, by checkout)."""
@@ -218,8 +221,19 @@ def judge(
         rest, _, here = strip_leading(words, here)
         if here is None or not rest:
             continue
+        if rest[0] == "export":
+            for w in rest[1:]:
+                if w.startswith("GH_REPO="):
+                    exported_gh_repo = w.partition("=")[2]
+            continue
+        inline_gh_repo = exported_gh_repo
+        for w in words[: len(words) - len(rest)]:
+            if w.startswith("GH_REPO="):
+                inline_gh_repo = w.partition("=")[2]
         if (inner := shell_string(rest)) is not None:
-            if depth < SHELL_DEPTH and (line := judge(inner, here, depth + 1, moved, ran)):
+            if depth < SHELL_DEPTH and (
+                line := judge(inner, here, depth + 1, moved, ran, inline_gh_repo)
+            ):
                 return line
             continue
         subcmd, args, where = git_call(rest)
@@ -263,7 +277,12 @@ def judge(
                 ):
                     return line
             continue
-        if creates and (repo := named or repo_of(run_in)):
+        if creates and (
+            repo := parse_repo_spec(named)
+            or parse_repo_spec(inline_gh_repo)
+            or parse_repo_spec(os.environ.get("GH_REPO"))
+            or gh_default_repo(run_in)
+        ):
             for number in closed_issues(body):
                 if line := held(run_in, repo, number):
                     return line

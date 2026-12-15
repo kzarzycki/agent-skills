@@ -447,6 +447,43 @@ def repo_of(
     return match[1] if match else None
 
 
+def parse_repo_spec(spec: str | None) -> str | None:
+    """``owner/name`` from a ``gh`` repo flag / ``GH_REPO`` value (``owner/name``, ``github.com/owner/name``, or URL)."""
+    if not spec:
+        return None
+    cleaned = spec.strip()
+    if match := REMOTE.search(cleaned):
+        return match[1]
+    if re.fullmatch(r"[^/\s]+/[^/\s]+", cleaned):
+        return cleaned.removesuffix(".git")
+    return None
+
+
+def fetch_repo_of(cwd: Path, remote: str = "origin") -> str | None:
+    """``owner/name`` on GitHub of ``remote``'s fetch URL (ignoring ``pushurl``/``pushInsteadOf``), for PR target lookup."""
+    eff_fetch = _effective_url(cwd, remote, push=False)
+    if eff_fetch and (match := REMOTE.search(eff_fetch)):
+        return match[1]
+    _pushurl, fetchurl = _raw_remote_urls(cwd, remote)
+    if fetchurl and (match := REMOTE.search(fetchurl)):
+        return match[1]
+    return None
+
+
+def gh_default_repo(cwd: Path) -> str | None:
+    """The repository ``gh pr create`` targets when no ``-R``/``GH_REPO`` override is set: the remote marked
+    ``remote.<r>.gh-resolved=base``, else ``origin``'s fetch URL, else ``repo_of(cwd)``."""
+    out = run(cwd, "git", "config", "--get-regexp", r"^remote\..*\.gh-resolved$")
+    if out.returncode == 0:
+        for line in out.stdout.splitlines():
+            key, _, val = line.partition(" ")
+            if val.strip() == "base":
+                rem = key.removeprefix("remote.").removesuffix(".gh-resolved")
+                if repo := fetch_repo_of(cwd, rem):
+                    return repo
+    return fetch_repo_of(cwd, "origin") or repo_of(cwd)
+
+
 def api(cwd: Path, path: str, *fields: str):
     """``gh api -X GET <path>``'s JSON, else None (``gh`` missing, offline, refused or unparsable)."""
     try:
@@ -466,9 +503,11 @@ def open_pulls(cwd: Path, repo: str, branch: str):
 
 
 def current_branch(cwd: Path) -> str | None:
-    """The branch checked out in ``cwd``; None when HEAD is detached or unreadable."""
-    out = git(cwd, "symbolic-ref", "--short", "HEAD")
-    return (out.stdout.strip() or None) if out.returncode == 0 else None
+    """The branch checked out in ``cwd``; None when HEAD is detached or unreadable. Reads the full symbolic ref so a
+    tag sharing the branch name never yields ``heads/<name>``."""
+    out = git(cwd, "symbolic-ref", "-q", "HEAD")
+    ref = out.stdout.strip() if out.returncode == 0 else ""
+    return ref.removeprefix("refs/heads/") if ref.startswith("refs/heads/") else None
 
 
 def git_subcommand(rest: list[str]) -> tuple[str | None, list[str], Path | None]:

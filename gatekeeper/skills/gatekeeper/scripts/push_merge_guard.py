@@ -497,11 +497,12 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
                 cfg_opts=cfg_opts,
             )
             if merged := st.pending_base_merge.get(key):
-                # the merge doesn't exist yet: the rows read from the arguments, the merged ref's by name
+                # the merge doesn't exist yet: the rows read from the arguments, never a dry run of the pre-merge tip
                 rows = push_rows(
                     args,
                     repo_dir,
                     checkout or simulated_checkout(repo_dir, None),
+                    fresh=False,
                     cfg_opts=cfg_opts,
                 )
                 for local, oid, ref in rows:

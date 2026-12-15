@@ -38,6 +38,8 @@ RUNNER = (
     # command-level git `-c` env exports captured before clear_git_env() pops them during pre-commit recovery (#4238)
     "GIT_CONFIG_COUNT",
     "GIT_CONFIG_PARAMETERS",
+    # gh CLI's target repository override, read by hold_guard for `gh pr create` (#4238)
+    "GH_REPO",
 )
 
 # Which agent session the run is in: an Omnigent session, a cloud VM's marker, the host's model and effort defaults.
