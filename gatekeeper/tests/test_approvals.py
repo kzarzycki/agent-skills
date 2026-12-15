@@ -821,10 +821,17 @@ def test_skill_mds_settings_examples_pass_their_schema() -> None:
     loop, tracker = re.findall(r"^```yaml\n(.*?)^```$", skill, re.DOTALL | re.MULTILINE)[:2]
     assert approvals.settings(loop_md(loop))["bot"] == [
         {"login": "dependabot[bot]", "paths": ["uv.lock", "**/package.json"]},
-        {"login": "renovate", "branch": "renovate/", "paths": ["uv.lock"]},
+        {
+            "login": "renovate",
+            "branch": "renovate/",
+            "verifier": "required",
+            "waive": ["issue", "evidence"],
+            "paths": ["uv.lock"],
+        },
         {
             "login": "pack-bump",
             "branch": "claude/ready-pack-bump-",
+            "verifier": "tag-pin",
             "paths": ["apm.yml", "apm.lock.yaml", ".agents/**", ".claude/**"],
         },
     ]

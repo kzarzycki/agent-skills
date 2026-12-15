@@ -686,7 +686,7 @@ deleted file's, and a renamed or copied file's old name as well as its new one. 
 page of files it reads or an old name GitHub won't give, hold. The `plan` rule asks
 for the owner's plan approval, and has no `paths`, since a plan comes before the change. A `bot.<login>` section,
 such as `bot.dependabot[bot]` with `paths` uv.lock and **/package.json, lets that bot's PR merge without a verifier
-review when every commit is the bot's (author, and a committer that is the bot or no account) and each file it changes, none renamed or copied,
+review, under its default `verifier: exempt`, when every commit is the bot's (author, and a committer that is the bot or no account) and each file it changes, none renamed or copied,
 matches one of its paths (exempt); with `branch: renovate/` it names an updater opening PRs under a person's token by
 its head branch instead, and a `verify` label refuses either; without one, every PR needs the review. Its `verifier`
 says what the lane owes the review: `exempt` (the default) none, `required` a satisfied verdict on the head (its `waive`
