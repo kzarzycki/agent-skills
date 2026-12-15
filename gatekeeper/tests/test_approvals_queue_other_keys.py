@@ -97,3 +97,19 @@ def test_rerun_uses_red_runs_explicit_base_for_fix_detection(worker, capsys):
     )
     reason = capsys.readouterr().err
     assert "nothing changed reselects" in reason, (reason, worker["ran"]())
+
+
+def test_a_fix_that_rewrites_the_pr_history_still_reruns_the_failed_tests_file(worker, capsys):
+    """F4: red changed app.py and other.py; the rewrite keeps only other.py, so red is no longer an ancestor. The fix
+    path must diff against the red SHA itself: against its merge base with HEAD, app.py (back at main's contents)
+    drops out and the failed test goes unrun."""
+    red = red_head(worker)
+    repo = worker["repo"]
+    git_in(repo, "checkout", "-q", "-B", "work", "main")
+    worker["commit"]("other.py", "other = 2\n")
+    worker["set_loop"](f"checks:\n  affected: {worker['selector']}\n")
+    git_in(repo, "add", "-A")
+    git_in(repo, "commit", "-qm", "loop")
+    assert red not in git_in(repo, "rev-list", "HEAD").split()  # the rewrite dropped the red head
+    assert approvals.main(["rerun-tests", worker["failed"], "--red", red]) == 0
+    assert "selected app.py" in worker["ran"](), (worker["ran"](), capsys.readouterr().err)

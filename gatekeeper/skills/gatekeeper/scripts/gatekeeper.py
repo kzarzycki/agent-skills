@@ -13948,6 +13948,7 @@ def affected_tests(
     record: bool = False,
     text: str | None = None,
     list_only: bool = False,
+    exact: bool = False,
 ) -> int:
     """`affected-tests [--base <rev>]`: the worker's test run on a head, from .gatekeeper.yml's `checks.affected`
     command (it selects and runs the tests a change affects against the base it reads from the variable
@@ -13987,7 +13988,7 @@ def affected_tests(
     variable = gate_base_variable(text)
     env = {name: value for name, value in os.environ.items() if name != variable}
     words, sets = [*LOCAL_CI[:-1], "check"], {}
-    if (base := selection_base(given)) is None:
+    if (base := selection_base(given, merge=not exact)) is None:
         print(
             f"affected-tests: the base {given} is no commit here: it selects against the merge base",
             file=sys.stderr,
@@ -14901,7 +14902,7 @@ def tests_in(report: Path) -> int:
         return 0
 
 
-def rerun(red: str, base: str | None, text: str, red_ran: bool) -> int | None:
+def rerun(red: str, base: str | None, text: str, red_ran: bool, exact: bool = False) -> int | None:
     """The rerun's selection against `base` with the red head's .gatekeeper.yml `text`: its exit, or None when it ran no test
     (no base, a command that can't start, a `mise run` task that isn't there, or a `checks.report` that shows zero tests
     where the red run ran some, `red_ran`), having said why (did_not_run). The report is removed before the run, so a
@@ -14915,7 +14916,7 @@ def rerun(red: str, base: str | None, text: str, red_ran: bool) -> int | None:
     if report:
         report.unlink(missing_ok=True)
     try:
-        code = affected_tests(base, text=text)
+        code = affected_tests(base, text=text, exact=exact)
     except Refused as exc:
         return did_not_run(str(exc))
     if code in NOT_STARTED:
@@ -14968,7 +14969,9 @@ def rerun_tests(path: str, red: str, given: str | None) -> int:
             " reaches run",
             file=sys.stderr,
         )
-        code = rerun(red, red, text, red_ran)
+        # the red SHA itself, not its merge base with HEAD: after a rewrite red is no longer an ancestor, and a file the
+        # fix restored to its old contents would vanish from the diff, so a failed test would go unrun (#4334)
+        code = rerun(red, red, text, red_ran, exact=True)
         return DID_NOT_RUN if code is None else code
     for test in candidates:
         print(f"rerun-tests: flake candidate: {test}", file=sys.stderr)
