@@ -139,6 +139,31 @@ def test_an_earlier_checkout_that_does_not_stop_keeps_the_next_from_starting(
         os.killpg(stuck.pid, 9)
 
 
+def test_an_earlier_checkout_left_a_zombie_by_its_stop_lets_the_next_start(vm, monkeypatch) -> None:
+    """A VM whose PID 1 never reaps orphans (a claude-cloud VM's) keeps a stopped attempt as a zombie, which `kill -0`
+    still finds: a zombie is a stopped process, so the next attempt starts (#4204). Here the test is the parent that
+    never reaps it, so the zombie is there on any host."""
+    rpc, sha = vm
+    monkeypatch.setattr(cv, "CHECKOUT_STOP", 0.1)
+    earlier = subprocess.Popen(  # its arguments name the checkout, as a real attempt's do
+        ["bash", "-c", "while :; do sleep 0.05; done", "~/.pr7.checkout.old"],
+        start_new_session=True,
+    )
+    try:
+        (rpc.home / ".pr7.checkout.pid").write_text(f"{earlier.pid}\n")
+        assert head(cv.thread_checkout(rpc, "t1", "e1", 7, "o/r", sha)) == sha
+        state = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(earlier.pid)],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout
+        assert state.startswith("Z")  # stopped, and left unreaped until the wait below
+    finally:
+        earlier.kill()
+        earlier.wait()
+
+
 @pytest.mark.slow  # real clones that outlast a real exec limit, waited on in real time (#1610)
 def test_an_earlier_attempt_that_finishes_late_never_answers_for_the_retry(
     vm, monkeypatch, origin

@@ -5920,9 +5920,23 @@ def unwritten(head: str, context: str, description: str, state: str = "success")
         if not status_refused(exc):
             raise
         why = stderr_of(exc)
-        print(f"the `{context}` status on {head} was not written, GitHub refused it: {why}")
+        print(
+            f"the `{context}` status on {head} was not written, GitHub refused it: {why}{refused_carry(context)}"
+        )
         return why
     return None
+
+
+def refused_carry(context: str) -> str:
+    """What carries a step whose `context` status a cloud session's proxy refused (#4204), as a tail for the line saying
+    so: the record that stands in for it, or the host command that writes it."""
+    if context == OWNER_GO:
+        return "; the go's `Approved: merge` record carries it"
+    if context == LAND:
+        return "; land goes on without it, and a `land` run on the host that lands writes it"
+    if context == PUBLISHED:
+        return f"; the record is on origin, and {WRITE_PENDING} writes the status"
+    return ""
 
 
 def go(number: int, head: str, withdraw: bool = False) -> int:
@@ -10662,7 +10676,8 @@ def breakglass_held(
     except (subprocess.CalledProcessError, OSError, ValueError):
         landed = []
     if landed and landed[0].get("state") != "error":
-        post_status(
+        # refused in a cloud session (#4204): said, and the break-glass comment below still names the owner's merge
+        unwritten(
             head, LAND, "Not landed: the owner merges a break-glass PR in the GitHub UI", "error"
         )
     for line in covered.said:
@@ -18164,6 +18179,12 @@ def _record_meta(mirror: str, rest: str) -> tuple[bool, str | None, bool]:
     return False, (rec_inputs[0] if rec_inputs else None), True
 
 
+# a ref delete refused for want of permission, as a cloud session's GitHub proxy answers it, not a race or a hook's
+# refusal (#4204), and the host command that deletes what it leaves
+DELETE_REFUSED = re.compile(r"\b403\b|not permitted|permission", re.IGNORECASE)
+PRUNE_RECORDS = "`approvals.py prune-records`, or the next `land`, on the host that lands"
+
+
 def drop_records(heads: list[str]) -> None:
     """Delete from origin the record branches no head needs any more: each of the trees of `heads`, landed now, and
     each whose tree is no open PR's head tree and whose record is over a day old (RECORD_AGE), a head that was
@@ -18242,9 +18263,16 @@ def drop_records(heads: list[str]) -> None:
         try:
             git("push", "-q", "--no-verify", forge(), f":{target}")
         except subprocess.CalledProcessError as exc:
-            print(
-                f"the record branch {target} was not deleted: {' '.join((exc.stderr or '').split())}"
-            )
+            why = " ".join((exc.stderr or "").split())
+            if DELETE_REFUSED.search(why):
+                # a cloud session's proxy refuses every ref delete (#4204): one line naming the host fallback, and no
+                # push per branch that would fail the same way
+                print(
+                    f"the record branches were not deleted, origin refused this session the delete ({why}): they"
+                    f" stay for {PRUNE_RECORDS}"
+                )
+                return
+            print(f"the record branch {target} was not deleted: {why}")
 
 
 def stated(
@@ -18385,11 +18413,7 @@ def publish(
     if KEEP.get() or not show:
         return
     if why := shown(head, record):
-        hint = (
-            f"; the record is on origin, and {WRITE_PENDING} writes the status"
-            if gate_refused(why)
-            else ""
-        )
+        hint = refused_carry(PUBLISHED) if gate_refused(why) else ""
         print(
             f"the `gate` status, which only shows the pass on the PR, was not written: {why}{hint}"
         )
