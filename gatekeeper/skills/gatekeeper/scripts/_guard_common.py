@@ -334,7 +334,9 @@ def repo_of(
     names a URL; else None."""
     if url and (match := REMOTE.search(url.strip())):
         return match[1]
-    pat = rf"^remote\.{re.escape(remote)}\.(?:push)?url$"
+    # POSIX ERE (git config --get-regexp does not accept Python's non-capturing `(?:...)`)
+    escaped = re.sub(r"([.^$*+?()[\]{}|\\])", r"\\\1", remote)
+    pat = rf"^remote\.{escaped}\.(push)?url$"
     out = run(cwd, "git", *cfg_opts, "config", "--get-regexp", pat)
     pushurl = fetchurl = None
     if out.returncode == 0 and out.stdout.strip():
