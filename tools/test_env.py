@@ -35,6 +35,9 @@ RUNNER = (
     "PRE_COMMIT_TO_REF",
     "PRE_COMMIT_REMOTE_NAME",  # the remote the push goes to, read as the destination of every pushed ref (#4238)
     "PRE_COMMIT_REMOTE_URL",  # its push URL, which names the repo the guards ask about (#4238)
+    # command-level git `-c` env exports captured before clear_git_env() pops them during pre-commit recovery (#4238)
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
 )
 
 # Which agent session the run is in: an Omnigent session, a cloud VM's marker, the host's model and effort defaults.
