@@ -421,6 +421,8 @@ MERGE_ACTIONS = ("gates", "go", "approval")
 # `when_unavailable` lands at any risk level only when the verdict's `Harnesses:` record shows every other-family
 # candidate unavailable at verifier start (#3132)
 SAME_FAMILY_LIMITS = ("never", "low", "high", "when_unavailable")
+# the body/spec requirements `bot.<login>.waive` may explicitly opt out of (bot_waives): empty by default
+BOT_WAIVABLE = ("issue", "evidence")
 SCHEMA: dict[str, dict[str, Any]] = {
     # the repo's check commands (#4039): what local-ci, affected-tests and land run, read as the settings keys CHECK_KEYS
     # names, flat beside `loop`'s
@@ -498,7 +500,7 @@ SCHEMA: dict[str, dict[str, Any]] = {
         "public_repo_hygiene": bool,
         "since": str,
     },
-    "bot": {"paths": list, "branch": str},
+    "bot": {"paths": list, "branch": str, "waive": list},
     "land": Table(
         signed_squash_to=str,
         allowed_signers=str,
@@ -868,9 +870,12 @@ def settings(loop: str | None, *, strict: bool = False) -> dict[str, Any]:
                     raise Refused(f"{file}'s `{where}` must be a section holding `paths`")
                 if "paths" not in bot:
                     raise Refused(f"{file}'s `{where}` lacks `paths`")
-                data.setdefault("bot", []).append(
-                    {"login": login, **typed(bot, SCHEMA["bot"], where, file)}
-                )
+                entry = {"login": login, **typed(bot, SCHEMA["bot"], where, file)}
+                if unknown := [name for name in entry.get("waive", ()) if name not in BOT_WAIVABLE]:
+                    raise Refused(
+                        f"{file}'s `{where}.waive` names {', '.join(unknown)}; it may name {', '.join(BOT_WAIVABLE)}"
+                    )
+                data.setdefault("bot", []).append(entry)
         elif name == "loop":
             for key in section:
                 if key in MOVED_TO_CHECKS:
@@ -1311,6 +1316,13 @@ def unowed(
 def exempt(pull: dict[str, Any], loop: str | None) -> bool:
     """Whether the PR needs no verifier review: a `bot.<name>` section of .gatekeeper.yml names it (exempting)."""
     return exempting(pull, loop) is not None
+
+
+def bot_waives(pull: dict[str, Any], loop: str | None) -> set[str]:
+    """The body/spec requirements a matching `bot.<name>` section explicitly waives (`waive`: `issue`, `evidence`).
+    Empty unless `exempting()` matches the PR (paths, author/branch, no `verify` label, no unverified commits/moves)."""
+    bot = exempting(pull, loop)
+    return set(bot.get("waive", ())) if bot is not None else set()
 
 
 def exempting(pull: dict[str, Any], loop: str | None) -> dict[str, Any] | None:
@@ -4049,6 +4061,8 @@ def proofs(
         if loop is not None:
             found += linked(pull, issues, loop)
     waived, lapsed = incubation(pull, issues, loop) if point == "merge" else (set(), [])
+    if point == "merge":
+        waived = waived | bot_waives(pull, loop)
     found += lapsed
     if point == "merge":
         found += graduation(pull, issues)
@@ -7399,8 +7413,8 @@ def gated(
         pull["named"], pull["reverted"] = closing_issues(pull), reverted(revert)
         return found + proofs(point, pull, [], loop, revert), []
     issues = adopted(closing_issues(pull), loop)
-    # a mechanical bump names no issue: there is no spec to build from
-    if issues or not machine_made(pull, loop):
+    # a mechanical bump, or a matching bot lane with `waive: [issue]`, names no issue: there is no spec to build from
+    if issues or not ("issue" in bot_waives(pull, loop) or machine_made(pull, loop)):
         found += problems(issues, None if tracker is None else label_names(tracker))
     found += closes_nothing(pull, issues, loop)
     return found + proofs(point, pull, issues, loop, revert), issues
@@ -8357,7 +8371,9 @@ def checked(point: str, pull: dict[str, Any]) -> int:
     if (
         point == "ready"
     ):  # the PR body alone: the author's step before the verifier, when no verdict or gate exists yet
-        waived = incubation(pull, adopted(closing_issues(pull), loop), loop)[0]
+        waived = incubation(pull, adopted(closing_issues(pull), loop), loop)[0] | bot_waives(
+            pull, loop
+        )
         found = [] if "evidence" in waived else no_evidence(pull) + demo_form(pull)
         print(
             "\n".join(found)
@@ -9349,8 +9365,8 @@ class Probe:
     def queue_moved(self) -> bool:
         """At most once per QUEUE_WATCH seconds, one queue_watch read of the PRs a merge queue holds (#2101): True once
         one is no longer open (merged, closed), carries Mergify's DEQUEUED or lost QUEUED, or has a head other than the
-        round's (a push, which takes it out of the queue). Only Mergify's queue is waited on: land never loops on
-        GitHub's (#1287). A red check takes a PR out of the queue, so it is seen as a removal; the round then reads
+        round's (a push, which takes it out of the queue). Mergify's queue is waited on, and GitHub's for a PR it
+        already held when the wait began (#4335): a freshly enqueued one is left (#1287). A red check takes a PR out of the queue, so it is seen as a removal; the round then reads
         what happened."""
         if time.monotonic() - self.watched_at < QUEUE_WATCH:
             return False
@@ -9361,6 +9377,8 @@ class Probe:
             if now["state"] != "OPEN" or (head and now["headRefOid"] != head):
                 return True
             if which == MERGIFY and (DEQUEUED in now["labels"] or QUEUED not in now["labels"]):
+                return True
+            if which == GITHUB and not now["isInMergeQueue"]:
                 return True
         return False
 
@@ -11242,8 +11260,11 @@ def github_queue(
     candidates, exits, _ = candidates_of(named, base, tracker, loop, required, only)
     numbers, failed = {pull["number"] for pull in named}, set()
     for pull in candidates:
+        queued = bool(
+            pull.get("mergeQueueEntry")
+        )  # in the queue before this round: a `--wait` waits it out (#4335)
         try:
-            code, _ = queue_step(pull, base, method, loop, required)
+            code, holds = queue_step(pull, base, method, loop, required)
         except Refused:
             mark_base_red(
                 named, base
@@ -11251,7 +11272,12 @@ def github_queue(
             raise
         if code == 1:
             failed.add(pull["number"])
-        if pull["number"] in numbers or code != WAITING:
+        if waiting and queued and holds and not code and pull["number"] in numbers:
+            # a PR already in the queue: `--wait` waits until it merges or leaves (queue_moved), as for Mergify, so a
+            # caller never reads the 0 of a PR still queued as merged
+            watched["queued"][pull["number"]] = GITHUB
+            exits[pull["number"]] = (WAITING, True)
+        elif pull["number"] in numbers or code != WAITING:
             # a PR the queue holds is done (exit 0), `--wait` or not: land never loops on the queue (#1287); what
             # candidates_of waits on (a check, an owner's go) keeps its own wait
             exits[pull["number"]] = (code, False)

@@ -22,6 +22,7 @@ import re
 import stat
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -223,6 +224,45 @@ def _format_registry_line(session_id: str, report: str, brief: str) -> str:
     return "\t".join(fields)
 
 
+def _omnigent_auth_tokens_path() -> Path:
+    data_dir = os.environ.get("OMNIGENT_DATA_DIR")
+    base = Path(data_dir).expanduser() if data_dir else Path.home() / ".omnigent"
+    return base / "auth_tokens.json"
+
+
+def _load_omnigent_stored_token(server: str, auth_tokens_path: Path | None = None) -> str:
+    """Load a non-expired bearer token for *server* from Omnigent's auth_tokens.json."""
+    path = auth_tokens_path if auth_tokens_path is not None else _omnigent_auth_tokens_path()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except OSError:
+        return ""
+    except ValueError:
+        return ""
+    if not isinstance(raw, dict):
+        return ""
+    normalized = server.rstrip("/")
+    entry = raw.get(normalized)
+    if entry is None:
+        for key, val in raw.items():
+            if isinstance(key, str) and key.rstrip("/") == normalized:
+                entry = val
+                break
+    if not isinstance(entry, dict):
+        return ""
+    token = entry.get("token")
+    if not isinstance(token, str) or not token.strip():
+        return ""
+    expires_at = entry.get("expires_at")
+    if (
+        isinstance(expires_at, (int, float))
+        and not isinstance(expires_at, bool)
+        and expires_at < time.time()
+    ):
+        return ""
+    return token.strip()
+
+
 @dataclass
 class CosOpsContext:
     home: Path
@@ -230,6 +270,7 @@ class CosOpsContext:
     enable_tracker: bool = False
     github_token_env: str = "GITHUB_COS_TOKEN"
     http_json: HttpJsonCallable = _default_http_json
+    auth_tokens_path: Path | None = None
 
     def load_values(self) -> Any:
         return _LOAD_VALUES(self.values_file, home=self.home)
@@ -333,7 +374,12 @@ class CosOpsContext:
             return None
         url = f"{str(server).rstrip('/')}/v1/hosts"
         headers = {"Accept": "application/json"}
-        token = os.environ.get("OMNIGENT_TOKEN") or os.environ.get("OMNIGENT_API_TOKEN") or ""
+        token = (
+            os.environ.get("OMNIGENT_TOKEN")
+            or os.environ.get("OMNIGENT_API_TOKEN")
+            or _load_omnigent_stored_token(str(server), self.auth_tokens_path)
+            or ""
+        )
         if token:
             headers["Authorization"] = f"Bearer {token}"
         raw = self.http_json("GET", url, headers=headers)
@@ -371,6 +417,7 @@ class CosOpsContext:
                 f"CoS capability contract hard-denies dispatching {role_stem} sessions directly "
                 "(leads stay top-level under their Project and spawn their own workers/verifiers)."
             )
+            return {"allowed": False, "reasons": reasons}
         values = self.load_values()
         hosts = self._load_hosts(values, hosts_json)
         reasons.extend(

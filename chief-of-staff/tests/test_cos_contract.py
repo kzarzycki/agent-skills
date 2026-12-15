@@ -150,6 +150,13 @@ def test_render_omnigent_emits_valid_spec_and_enforces_all_prohibitions(tmp_path
     assert spec["executor"]["type"] == "omnigent"
     assert spec["executor"]["config"]["harness"] == "claude-native"
     assert spec["spawn"] is True
+    assert spec["tool_groups_mode"] == "allowlist"
+    assert spec["require_policy_enforcement"] is True
+    assert spec["tools"]["cos-ops"] == {
+        "type": "mcp",
+        "command": "cos-ops",
+        "args": ["mcp", "--enable-tracker"],
+    }
     assert set(spec["tool_groups"].keys()) == set(render_adapter._OMNIGENT_ALL_TOOL_GROUPS)
     assert spec["tool_groups"]["browser"] is False
     assert spec["tool_groups"]["files"] is False
@@ -176,15 +183,23 @@ def test_render_omnigent_emits_valid_spec_and_enforces_all_prohibitions(tmp_path
     assert policies["github_read_only"] == {
         "type": "function",
         "handler": "omnigent.policies.builtins.github.github_policy",
-        "factory_params": {"read_all": True, "write_repos": []},
+        "factory_params": {
+            "read_all": True,
+            "write_repos": [],
+            "allowed_ops": ["read", "create_issue", "comment_issue", "label_issue"],
+            "deny_ops": ["merge_pr", "approve_pr", "push", "delete_branch", "edit_workflow"],
+        },
     }
     cel_pol = policies["enforce_capability_contract"]
     assert cel_pol["type"] == "function"
     assert cel_pol["handler"] == "omnigent.policies.builtins.cel.cel_policy"
     cel_expr = cel_pol["factory_params"]["expression"]
     for token in (
-        "event.target",
-        "event.data",
+        "event.data.name",
+        "event.data.arguments",
+        "has(event.data.name)",
+        "has(event.data.arguments)",
+        "type(event.data.arguments[k]) == string",
         "Bash",
         "spawn_agent",
         "sys_session_create",
@@ -192,11 +207,13 @@ def test_render_omnigent_emits_valid_spec_and_enforces_all_prohibitions(tmp_path
         "verifier",
     ):
         assert token in cel_expr
+    assert "event.target" not in cel_expr
+    assert "event.data[k]" not in cel_expr
     assert "event.tool_name" not in cel_expr
     assert "event.arguments" not in cel_expr
     # Dispatch clause must conjoin tool name AND blocked role (kills m23-cel-dispatch-or)
     assert (
-        '["Agent", "Task", "invoke_subagent", "spawn_agent", "sys_session_create"]) && ('
+        '(event.data.name in ["Agent", "Task", "invoke_subagent", "spawn_agent", "sys_session_create"])) && (has(event.data.arguments)'
         in cel_expr
     )
 
@@ -224,60 +241,185 @@ def test_render_omnigent_emits_valid_spec_and_enforces_all_prohibitions(tmp_path
     assert run_guard({"tool_name": "sys_session_create", "tool_input": {"role": "lead"}}) == "allow"
 
 
+def test_render_omnigent_respects_target_harness_and_fails_closed(tmp_path: Path) -> None:
+    contract = render_adapter.load_contract(CONTRACTS_DIR / "cos.role.yaml")
+    out = render_adapter.render_adapter(contract, "omnigent", harness="antigravity-native")
+    spec = yaml.safe_load(out["config.yaml"])
+    assert spec["executor"]["config"]["harness"] == "antigravity-native"
+
+    # Companion guard script matches agy dialect when targeting antigravity-native
+    guard = tmp_path / "chief-of-staff-guard.py"
+    guard.write_text(out["chief-of-staff-guard.py"], encoding="utf-8")
+
+    def run_agy_guard(payload: dict) -> str:
+        proc = subprocess.run(
+            [sys.executable, "-B", str(guard)],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return json.loads(proc.stdout)["decision"]
+
+    assert (
+        run_agy_guard({"toolCall": {"name": "run_command", "args": {"CommandLine": "ls"}}})
+        == "deny"
+    )
+    assert (
+        run_agy_guard(
+            {
+                "toolCall": {
+                    "name": "invoke_subagent",
+                    "args": {"Subagents": [{"TypeName": "verifier"}]},
+                }
+            }
+        )
+        == "deny"
+    )
+    assert (
+        run_agy_guard(
+            {
+                "toolCall": {
+                    "name": "call_mcp_tool",
+                    "args": {"ServerName": "cos-ops", "ToolName": "cos_values_get"},
+                }
+            }
+        )
+        == "allow"
+    )
+
+    # CLI --harness propagates to config.yaml
+    cli_out = tmp_path / "omni-out"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            str(RENDER_SCRIPT),
+            "--contract",
+            str(CONTRACTS_DIR / "cos.role.yaml"),
+            "--target",
+            "omnigent",
+            "--harness",
+            "antigravity-native",
+            "--out",
+            str(cli_out),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    cli_spec = yaml.safe_load((cli_out / "config.yaml").read_text(encoding="utf-8"))
+    assert cli_spec["executor"]["config"]["harness"] == "antigravity-native"
+
+    # Contract without tracker.* omits --enable-tracker and sets read_all=False, allowed_ops=[]
+    no_tracker = render_adapter.RoleContract(
+        role="airgapped-cos",
+        title="Airgapped CoS",
+        description="No tracker",
+        instructions="",
+        allow=("cos.board.read",),
+        forbid=("os.shell", "forge.merge_pr"),
+    )
+    air_spec = yaml.safe_load(render_adapter.render_adapter(no_tracker, "omnigent")["config.yaml"])
+    assert air_spec["tools"]["cos-ops"]["args"] == ["mcp"]
+    assert air_spec["guardrails"]["policies"]["github_read_only"]["factory_params"] == {
+        "read_all": False,
+        "write_repos": [],
+        "allowed_ops": [],
+        "deny_ops": ["merge_pr"],
+    }
+
+    # Fail closed on empty harness or --harness with non-omnigent target
+    with pytest.raises(render_adapter.ContractError, match="non-empty"):
+        render_adapter.render_adapter(contract, "omnigent", harness="   ")
+    with pytest.raises(render_adapter.ContractError, match="only supported with --target omnigent"):
+        render_adapter.render_adapter(contract, "claude-code", harness="antigravity-native")
+
+
 @pytest.mark.skipif(
     importlib.util.find_spec("omnigent.policies") is None,
     reason="requires omnigent package installed for live AgentSpec/CEL evaluation (#4140)",
 )
 def test_render_omnigent_live_parse_validate_and_cel_evaluation(tmp_path: Path) -> None:
     from omnigent.policies.builtins.cel import cel_policy as omni_cel_policy
+    from omnigent.policies.builtins.github import github_policy as omni_github_policy
     from omnigent.spec import parser as omni_parser
     from omnigent.spec import validator as omni_validator
 
     for contract_name in ("cos.role.yaml", "pm.role.yaml"):
         contract = render_adapter.load_contract(CONTRACTS_DIR / contract_name)
-        out = render_adapter.render_adapter(contract, "omnigent")
-        spec = yaml.safe_load(out["config.yaml"])
-        cel_pol = spec["guardrails"]["policies"]["enforce_capability_contract"]
+        for harness in ("claude-native", "antigravity-native"):
+            out = render_adapter.render_adapter(contract, "omnigent", harness=harness)
+            spec = yaml.safe_load(out["config.yaml"])
+            cel_pol = spec["guardrails"]["policies"]["enforce_capability_contract"]
+            gh_pol = spec["guardrails"]["policies"]["github_read_only"]
 
-        bundle_dir = tmp_path / f"omni-{contract.role}"
-        bundle_dir.mkdir()
-        (bundle_dir / "config.yaml").write_text(out["config.yaml"], encoding="utf-8")
-        parsed_spec = omni_parser.parse(bundle_dir)
-        val_res = omni_validator.validate(parsed_spec)
-        assert val_res.valid, val_res.errors
+            bundle_dir = tmp_path / f"omni-{contract.role}-{harness}"
+            bundle_dir.mkdir()
+            (bundle_dir / "config.yaml").write_text(out["config.yaml"], encoding="utf-8")
+            parsed_spec = omni_parser.parse(bundle_dir)
+            val_res = omni_validator.validate(parsed_spec)
+            assert val_res.valid, val_res.errors
+            assert parsed_spec.tool_groups_mode == "allowlist"
+            assert parsed_spec.require_policy_enforcement is True
+            assert any(srv.name == "cos-ops" for srv in parsed_spec.mcp_servers)
 
-        cel_fn = omni_cel_policy(**cel_pol["factory_params"])
-        assert cel_fn({"type": "tool_call", "target": "Bash", "data": {}})["result"] == "DENY"
-        assert (
-            cel_fn(
+            cel_fn = omni_cel_policy(**cel_pol["factory_params"])
+            assert (
+                cel_fn({"type": "tool_call", "data": {"name": "Bash", "arguments": {}}})["result"]
+                == "DENY"
+            )
+            assert (
+                cel_fn(
+                    {
+                        "type": "tool_call",
+                        "data": {"name": "Agent", "arguments": {"subagent_type": "verifier"}},
+                    }
+                )["result"]
+                == "DENY"
+            )
+            assert (
+                cel_fn(
+                    {
+                        "type": "tool_call",
+                        "data": {"name": "spawn_agent", "arguments": {"agent_type": "worker"}},
+                    }
+                )["result"]
+                == "DENY"
+            )
+            assert (
+                cel_fn(
+                    {
+                        "type": "tool_call",
+                        "data": {"name": "Agent", "arguments": {"subagent_type": "lead"}},
+                    }
+                )["result"]
+                == "ALLOW"
+            )
+            # Missing arguments or non-string arg values must not crash/abstain
+            assert cel_fn({"type": "tool_call", "data": {"name": "Agent"}})["result"] == "ALLOW"
+            assert (
+                cel_fn(
+                    {
+                        "type": "tool_call",
+                        "data": {"name": "Agent", "arguments": {"role": {"nested": 1}}},
+                    }
+                )["result"]
+                == "ALLOW"
+            )
+
+            gh_fn = omni_github_policy(**gh_pol["factory_params"])
+            merge_res = gh_fn(
                 {
                     "type": "tool_call",
-                    "target": "Agent",
-                    "data": {"subagent_type": "verifier"},
+                    "data": {
+                        "name": "mcp__github__merge_pull_request",
+                        "arguments": {"owner": "acme", "repo": "app", "pull_number": 1},
+                    },
                 }
-            )["result"]
-            == "DENY"
-        )
-        assert (
-            cel_fn(
-                {
-                    "type": "tool_call",
-                    "target": "spawn_agent",
-                    "data": {"agent_type": "worker"},
-                }
-            )["result"]
-            == "DENY"
-        )
-        assert (
-            cel_fn(
-                {
-                    "type": "tool_call",
-                    "target": "Agent",
-                    "data": {"subagent_type": "lead"},
-                }
-            )["result"]
-            == "ALLOW"
-        )
+            )
+            assert merge_res is not None and merge_res["result"] == "DENY"
 
 
 def test_render_claude_code_standalone_scoping_skills_and_guard_hook(tmp_path: Path) -> None:
