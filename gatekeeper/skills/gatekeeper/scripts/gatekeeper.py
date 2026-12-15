@@ -17634,10 +17634,37 @@ def record_ref(
     }
 
 
+def record_held(ref: str, record: dict[str, Any]) -> bool:
+    """Whether origin's `ref` already holds `record`: a commit on the record's tree, its parent the commit the pass
+    ran on, its message the same status description and Env line. The commit's time may differ (a second pass's
+    `now()`), which is why a plain push of it is refused as non-fast-forward though nothing differs (#4336)."""
+    try:
+        listed = git("ls-remote", forge(), ref).split()
+        if ref not in listed[1::2]:
+            return False
+        git("fetch", "-q", "--no-tags", forge(), f"+{ref}:refs/loop/records/held")
+        body = git("cat-file", "commit", listed[listed.index(ref) - 1])
+    except (subprocess.CalledProcessError, OSError):
+        return False
+    header, _, message = body.partition("\n\n")
+    fields = [line.split(" ", 1) for line in header.splitlines() if " " in line]
+    lines = message.splitlines()
+    wanted = record_message(record).splitlines()
+    return (
+        [v for k, v in fields if k == "tree"] == [record["tree"]]
+        and [v for k, v in fields if k == "parent"] == [record["head"]]
+        and bool(lines)
+        and lines[0] == wanted[0]
+        and f"Env: {json.dumps(record.get('env', gate()[2]), sort_keys=True)}" in lines[1:]
+    )
+
+
 def push_record(record: dict[str, Any]) -> str:
     """Push a pass to origin as its record branch (RECORD_BRANCH) on a commit holding its tree, its parent the commit
     it ran on, its message the status description and env (record_message), and return the ref. The commit's author,
-    committer and dates are fixed, so pushing a pass again pushes the same commit. Refused: CalledProcessError."""
+    committer and dates are fixed, so pushing a pass again pushes the same commit. A ref origin already holds with the
+    same tree, parent, description and env is success, said in a line, though its time differs (#4336); one holding
+    anything else stays refused. Refused: CalledProcessError."""
     name = record_name(record["tree"], record["command"])
     if RERUN_VAR in (
         record.get("env") or {}
@@ -17650,8 +17677,19 @@ def push_record(record: dict[str, Any]) -> str:
     except (
         subprocess.CalledProcessError
     ):  # a cloud session's proxy refuses a ref outside refs/heads/ (#2821)
+        if record_held(ref, record):
+            print(f"record already in origin as {ref}: nothing to push")
+            return ref
+        if ref in git("ls-remote", forge(), ref).split()[1::2]:
+            raise  # origin holds the ref with other content: the branch name is no way round it
         ref = RECORD_BRANCH.format(name)
-        git("push", "-q", "--no-verify", forge(), f"{commit}:{ref}")
+        try:
+            git("push", "-q", "--no-verify", forge(), f"{commit}:{ref}")
+        except subprocess.CalledProcessError:
+            if record_held(ref, record):
+                print(f"record already in origin as {ref}: nothing to push")
+                return ref
+            raise
     return ref
 
 
