@@ -13295,7 +13295,7 @@ def write_heartbeat(
 
 
 HEARTBEAT_REFRESH_SECONDS = 60.0  # how often a tick in progress rewrites the heartbeat (#4410)
-HEARTBEAT_TICK_CAP_SECONDS = 1800.0  # a tick longer than this is wedged: its heartbeat goes stale (#4410)
+HEARTBEAT_TICK_CAP_SECONDS = 1800.0  # a tick past this is wedged: its beat goes stale (#4410)
 
 
 class Pulse:
@@ -13319,7 +13319,8 @@ class Pulse:
         """A tick starts: write the heartbeat (an OSError is the caller's to log) and let the thread refresh it."""
         with self.lock:
             self.sha, self.ticking = script_sha, time.monotonic()
-            if self.thread is None:  # cleared under this lock by the thread that ends, so a dying one is never kept
+            # the thread that ends clears it under this lock, so a dying one is never kept
+            if self.thread is None:
                 self.thread = threading.Thread(target=self.run, name="heartbeat", daemon=True)
                 self.thread.start()
             write_heartbeat(self.registry, script_sha, self.poll_seconds)
