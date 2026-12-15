@@ -216,3 +216,89 @@ def test_the_gates_line_is_read_under_the_prs_own_base_policy(
     loop.brief(7, None, [])
     capsys.readouterr()
     assert seen == ["stack-base"]
+
+
+@pytest.mark.parametrize(
+    ("body", "refused"),
+    [
+        (
+            "Spec deviations: none\n- an unrelated list item\n",
+            False,
+        ),  # inline none ends the line (#3967)
+        ("Spec deviations: none\n\n- an unrelated list item\n", False),
+        (
+            "Spec deviations:\n\n- an unrelated list item\n",
+            True,
+        ),  # a blank line ends the list: it lists nothing
+        ("**Spec deviations:** none\n", False),  # the template's other labels' bold style
+        ("**Spec deviations**: none\n", False),
+        ("__Spec deviations:__ none\n", False),
+        ("- Spec deviations: none\n", False),  # a bulleted label
+        ("- **Spec deviations:** none\n- **Door:** two-way\n", False),
+        ("- Spec deviations:\n  - narrows it, owner agreed in #630\n- Door: two-way\n", False),
+        (
+            "- Spec deviations:\n  - narrows it\n- Door: two-way\n",
+            True,
+        ),  # a nested bullet is a deviation
+        (
+            "- Spec deviations:\n- Door: two-way\n",
+            True,
+        ),  # a sibling bullet is no deviation: it lists nothing
+        ("**Spec deviations:**\n- narrows it, see #630\n", False),
+        ("Spec deviations: `none`\n", False),
+        ("Spec deviations: the amendment the owner re-approved\n", True),
+        ("```diff\n+  Spec deviations: none   # the template\n```\nSpec deviations: none\n", False),
+        (
+            "```diff\n Spec deviations: none\n```\n",
+            True,
+        ),  # a line quoted in a code block is not the body's
+        ("~~~\nSpec deviations: none\n~~~\nSpec deviations: drops it\n", True),
+        ("+ Spec deviations: none\n", True),  # a `+` line is a diff's, not a bullet
+    ],
+)
+def test_deviations_gap_reads_inline_none_and_bold_or_bulleted_labels(
+    body: str, refused: bool
+) -> None:
+    assert (loop.deviations_gap(body) is not None) is refused
+
+
+def test_each_refusal_names_the_pr_body_and_the_last_approved_spec() -> None:
+    missing = loop.deviations_gap("Closes #1\n")
+    assert "PR body" in missing and "the report's line doesn't count" in missing
+    assert "`Spec deviations: none`" in missing and "re-approved is `none`" in missing
+    assert "PR body" in loop.deviations_gap("Spec deviations:\n")
+    unlinked = loop.deviations_gap("Spec deviations: the amendment\n")
+    assert "PR body" in unlinked and "re-approved in the spec is no deviation" in unlinked
+    # inline none followed by bullets is never quoted back as a deviation called "none"
+    assert loop.deviations_gap("Spec deviations: none\n- Door: two-way\n") is None
+
+
+def test_the_deviations_command_checks_the_live_body_as_brief_will(
+    clone: tuple[Path, str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _, base, head = clone
+    stand_in(monkeypatch, base, head, "Closes #3967\n**Spec deviations:** none\n")
+    assert loop.deviations(7) == 0
+    assert "PR #7: the body's `Spec deviations:` line holds" in capsys.readouterr().out
+    stand_in(monkeypatch, base, head, "Closes #3967\n")
+    with pytest.raises(
+        loop.gatekeeper.Refused, match=r"PR #7: the PR body has no `Spec deviations:`"
+    ):
+        loop.deviations(7)
+
+
+def test_the_deviations_command_is_wired_and_exits_1_on_a_refusal(
+    clone: tuple[Path, str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _, base, head = clone
+    stand_in(monkeypatch, base, head, "Closes #3967\n")
+    monkeypatch.setattr(loop.gatekeeper, "one_repo", lambda: None, raising=False)
+    assert loop.main(["deviations", "7"]) == 1
+    assert "no `Spec deviations:` line" in capsys.readouterr().out
+    stand_in(monkeypatch, base, head, "Spec deviations: none\n")
+    monkeypatch.setattr(loop.gatekeeper, "one_repo", lambda: None, raising=False)
+    assert loop.main(["deviations", "7"]) == 0
