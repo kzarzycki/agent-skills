@@ -5727,15 +5727,6 @@ def cloud_target(
         out["remote_url"] = remote_url
     if cloud_ref and cloud_ref.startswith("launch/"):
         raise Fail(f"--cloud-ref {cloud_ref!r} is a local launch-dir branch, not a remote ref")
-    if not cloud_ref and root:
-        branch = git_out(root, "symbolic-ref", "--short", "HEAD")
-        if branch.startswith("launch/"):
-            upstream = git_out(root, "config", f"branch.{branch}.merge").removeprefix("refs/heads/")
-            cloud_ref = "" if (not upstream or upstream.startswith("launch/")) else upstream
-        else:
-            cloud_ref = branch
-    if cloud_ref:
-        out["cloud_ref"] = cloud_ref
     if cloud_env:
         env = cloud_env if cloud_env.startswith("env_") else cloud_env_id(cloud_env)
     elif root and (named := configured_env(workspace)[0]):
@@ -5746,7 +5737,56 @@ def cloud_target(
         env = ""
     if env:
         out["cloud_environment_id"] = env
+    # after the environment: an unpinned checkout is refused for that first
+    if not cloud_ref and root:
+        cloud_ref = checkout_cloud_ref(root)
+    if cloud_ref:
+        out["cloud_ref"] = cloud_ref
     return out
+
+
+def checkout_cloud_ref(root: Path) -> str:
+    """The remote branch a claude-cloud session started from checkout ``root`` clones: its branch's upstream
+    (``branch.<b>.merge``) whenever one is set, so a local ``fix/x`` tracking ``claude/ready-x`` sends the
+    remote's name (#4511), else the branch itself once its forge remote holds it (one ``git ls-remote``).
+    A branch with no upstream that the remote lacks is a ``Fail`` naming the push to make, before any
+    session exists; nothing is pushed. A launch dir's synthetic launch/ branch, or one tracking another
+    launch/ branch, is no remote ref: "" (the server's default), as is a detached HEAD."""
+    branch = git_out(root, "symbolic-ref", "--short", "HEAD")
+    if not branch:
+        return ""
+    upstream = git_out(root, "config", f"branch.{branch}.merge").removeprefix("refs/heads/")
+    if upstream:
+        return "" if upstream.startswith("launch/") else upstream
+    if branch.startswith("launch/"):
+        return ""
+    remote = forge_remote(root)
+    held, error = remote_holds_branch(root, remote, branch)
+    if held:
+        return branch
+    why = (
+        f"{remote} could not be asked for branch {branch} ({error})"
+        if error
+        else f"{remote} has no branch {branch}"
+    )
+    raise Fail(
+        f"{root} is on {branch}, which has no upstream, and {why}, so a cloud session could not clone it:"
+        f" `git push -u {remote} {branch}`, and start it again (or name the remote branch with --cloud-ref)"
+    )
+
+
+def remote_holds_branch(root: Path, remote: str, branch: str) -> tuple[bool, str]:
+    """Whether ``remote`` holds ``refs/heads/<branch>``, by one ``git ls-remote``, and the error when it could not
+    be asked ("" when it answered)."""
+    listed = subprocess.run(
+        ["git", "-C", str(root), "ls-remote", "--heads", remote, f"refs/heads/{branch}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if listed.returncode:
+        return False, listed.stderr.strip()[-200:] or f"git ls-remote exited {listed.returncode}"
+    return bool(listed.stdout.strip()), ""
 
 
 def unpinned_refusal(workspace: Path) -> str:

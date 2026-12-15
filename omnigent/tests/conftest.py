@@ -11,6 +11,8 @@ def no_origin_reads(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPa
       A module that reads a real bare remote sets `READS_LOOP_EVENTS = True`.
     - `lead_emit` writes the lead's event on its branch (a real `ls-remote` and push): it writes none. A module that
       tests the writer sets `WRITES_LEAD_EVENTS = True`.
+    - `remote_holds_branch` is a claude-cloud start's real `ls-remote` (#4511): every branch is held. A module that
+      tests the check sets `READS_CLOUD_REF_REMOTE = True`.
     It lives here, not in test_omnigent_agent.py, because an autouse fixture applies only to the module that defines
     or imports it."""
     agent = sys.modules.get("omnigent_agent")
@@ -21,6 +23,10 @@ def no_origin_reads(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPa
     if not getattr(request.module, "WRITES_LEAD_EVENTS", False):
         # `wait-on` and the `end-on` lines write the lead's event on its branch: a real `ls-remote` and push (#1386)
         monkeypatch.setattr(agent, "lead_emit", lambda *_, **__: None)
+    if not getattr(request.module, "READS_CLOUD_REF_REMOTE", False):
+        # a claude-cloud start's ref check is a real `ls-remote` of the checkout's origin (#4511): the tests'
+        # origins are unreachable URLs, so the remote holds every branch. A module that tests it sets the flag.
+        monkeypatch.setattr(agent, "remote_holds_branch", lambda *_: (True, ""))
 
 
 LOOP_LOGIN = "loop-bot"  # the account the tests' gatekeeper says runs the loop
