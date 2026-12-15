@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.72 - 2026-12-15
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.71 - 2026-12-15
 
 - `omnigent_agent.py question <id>` prints an owner question card as Omnigent's `GET /v1/questions/<id>` holds it, as JSON, exiting 1 with one line when it can't be read, for the gatekeeper's card-verified go (#4454).

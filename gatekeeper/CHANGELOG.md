@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.72 - 2026-12-15
+
+- `check session` (and the tracking rules `check merge` runs) leaves Mergify's merge-queue batch PR alone: one the `mergify[bot]` Bot account opened from this repository's `mergify/merge-queue/` branch needs no `Impl:` line, claim or assignee; any other author, a fork's branch or another branch is still held to them (#4390).
+- `land` through a merge queue (GitHub's, or Mergify's under `land.queue: mergify`) with no `pre_land` no longer needs `env:loop-work` of its host, since it runs only forge calls there; a local merge or a `pre_land` still needs it, and every other `land.needs` tag still holds (#4493).
+
 ## 0.37.71 - 2026-12-15
 
 - `scripts/hook_sync.py` rewrites or drops, in one pass, each entry in `.claude/settings.json`, `.claude/apm-hooks.json` and `.pre-commit-config.yaml` that names a pack hook or skill script an install moved or pruned, such as the `engineering-hooks` -> `gatekeeper-hooks` rename, and this repo's `agent-sync` runs it after `apm install`, so a missing PreToolUse script no longer refuses every Bash call and no one edits a hook entry by hand (#4113).

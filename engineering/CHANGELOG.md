@@ -5,6 +5,12 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.72 - 2026-12-15
+
+- `ROUTINE.md` runs upstream intake on its own (#3152): it no longer stops on a missing or failed tag check, an unreleased version or a consumer-sync PR, opens its spec issue and a `claude/engineering-upstream-*` branch a cloud session can push, restores the version files the intake bumps and adds a `changelog.d/` entry instead of releasing, runs the affected tests rather than the full suite, lands with `approvals.py land` through the merge queue, and leaves releasing and tagging to the Release workflow. A package test that fails the same on main is left out with its issue named, rather than blocking the run.
+- The imported skills take in `mattpocock/skills` `5863806d..4cf254eb` (#4489): `code-review` drops the 400-word cap on its reviewers and diffs with `git diff --merge-base`; `implement` fetches a ticket's spec and reviews every commit of the session after committing; `implement-spec` rewrites the draft PR body and comments the review on it; `grilling` looks facts up before each round; `handoff` dates its document; `domain-modeling` replaces a superseded ADR instead of a Status field and bolds glossary terms in definitions; `tdd` names mock drift; `teach` drops its glossary and cites only URLs opened in the session; `to-tickets`, `wayfinder`, `prototype`, `improve-codebase-architecture`, `ask-matt` and `wizard`'s template take smaller fixes. `retro`'s change was already carried.
+- The three-target install test flags only gatekeeper-hooks' own files or a `hooks/` directory under a non-Claude target as a leaked hook, so the gatekeeper skill's `scripts/hook_sync.py` no longer fails it (#4495).
+
 ## 0.37.71 - 2026-12-15
 
 - No changes in this package; bumped in lockstep.
