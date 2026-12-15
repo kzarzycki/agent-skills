@@ -3997,11 +3997,29 @@ def active_lead(pull: dict[str, Any], issues: list[dict[str, Any]]) -> str | Non
     return lead.rstrip("/") if valid_session_url(lead) and lead else None
 
 
+# Mergify's merge-queue batch PR: its bot's login and the branch prefix it tests each batch on (#4390)
+QUEUE_BATCH_BOT, QUEUE_BATCH_BRANCH = "mergify", "mergify/merge-queue/"
+
+
+def queue_batch(pull: dict[str, Any]) -> bool:
+    """Whether the PR is Mergify's temporary batch PR, keyed on facts nobody else produces: the author is the
+    `mergify[bot]` Bot account (a person can't hold a bot's login, so the type is checked too) and the head is this
+    repository's own `mergify/merge-queue/` branch (a fork's PR may name any branch). Anything unread fails closed."""
+    author = pull.get("author") or {}
+    return (
+        author.get("__typename") == "Bot"
+        and (author.get("login") or "").removesuffix("[bot]").lower() == QUEUE_BATCH_BOT
+        and pull.get("isCrossRepository") is False
+        and (pull.get("headRefName") or "").startswith(QUEUE_BATCH_BRANCH)
+    )
+
+
 def tracking_exempt(pull: dict[str, Any], loop: str | None) -> bool:
     """Whether the tracking rules (tracking_gaps) leave the PR alone: a bot PR the policy exempts, an exact revert
     (reverts' verified answer, as `check merge` reads it: a `Reverts` line alone exempts nothing), a mechanical pack
-    bump, none of which an agent session built. A bot lane names the PR whatever its `verifier` asks (laning)."""
-    if laning(pull, loop) is not None or reverts(pull)[0] is not None:
+    bump, or a merge queue's batch PR (queue_batch), none of which an agent session built. A bot lane names the PR
+    whatever its `verifier` asks (laning)."""
+    if queue_batch(pull) or laning(pull, loop) is not None or reverts(pull)[0] is not None:
         return True
     return loop is not None and "number" in pull and mechanical(pull, loop) is None
 
