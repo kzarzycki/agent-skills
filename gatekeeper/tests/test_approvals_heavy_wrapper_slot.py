@@ -9,6 +9,7 @@ import fcntl
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -738,3 +739,162 @@ def test_gate_slot_with_slots_off_works_without_home_or_xdg_cache_home(
     nparts = dict(token.split("=", 1) for token in nested.stdout.strip().split())
     assert int(nparts["jobs"]) >= 1 and nparts["held"] == "[]"
     assert not slot_folder(tmp_path).exists()
+
+
+@pytest.mark.slow  # spawns subprocesses via ran_step
+def test_ran_step_pins_wrapper_decision_across_beat_config_edits(
+    tmp_path: Path, host: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pass 16 F1: editing `~/.agents/loop.local.yml` during a gate beat between `heavy_slot` admission and
+    `run_heavy` launch never lets a step skip both the host slot and the wrapper (nor double-throttle)."""
+    monkeypatch.setenv("GATE_SLOTS", "1")
+    cfg = host / ".agents" / "loop.local.yml"
+    refuse = tmp_path / "refuse.sh"
+    refuse.write_text("#!/bin/sh\nexit 19\n")
+    refuse.chmod(0o755)
+    marker = tmp_path / "step-ran"
+    out_file = tmp_path / "step.out"
+    step = {
+        "name": "check",
+        "command": "sh -c ...",
+        "words": [
+            "sh",
+            "-c",
+            f'printf "held=[%s] wrapped=[%s]\\n" "$LOOP_GATE_SLOT_HELD" "$LOOP_HEAVY_WRAPPED" > {shlex.quote(str(marker))}',
+        ],
+        "sets": {},
+        "legacy": False,
+    }
+
+    # Transition 1: wrapper configured at admission -> removed during beat() before launch.
+    # The pinned refusing wrapper must still run (never unprotected `held=[] wrapped=[]`).
+    configure(host, str(refuse))
+
+    def remove_wrapper() -> None:
+        tmp = cfg.with_suffix(".tmp")
+        tmp.write_text("host: {}\n")
+        tmp.replace(cfg)
+
+    with out_file.open("w") as handle:
+        code, _secs, _waited = approvals.ran_step(
+            step, cwd=tmp_path, out=handle, beat=remove_wrapper
+        )
+    assert code == 19
+    assert not marker.exists(), f"step bypassed both slot and wrapper: {marker.read_text()}"
+
+    # Subsequent step reads the updated config (unset) and takes gate.1.lock.
+    with out_file.open("w") as handle:
+        code, _secs, _waited = approvals.ran_step(step, cwd=tmp_path, out=handle)
+    assert code == 0
+    assert "gate.1.lock" in marker.read_text() and "wrapped=[]" in marker.read_text()
+    marker.unlink()
+
+    # Transition 2: wrapper unset at admission (gate.1.lock held) -> refusing wrapper added during beat().
+    # The already-admitted step keeps running unwrapped under its held gate.1.lock; the next step uses the wrapper.
+    def add_wrapper() -> None:
+        tmp = cfg.with_suffix(".tmp")
+        tmp.write_text(f"host:\n  heavy_wrapper: {json.dumps(str(refuse))}\n")
+        tmp.replace(cfg)
+
+    with out_file.open("w") as handle:
+        code, _secs, _waited = approvals.ran_step(step, cwd=tmp_path, out=handle, beat=add_wrapper)
+    assert code == 0
+    assert "gate.1.lock" in marker.read_text() and "wrapped=[]" in marker.read_text()
+    marker.unlink()
+
+    with out_file.open("w") as handle:
+        code, _secs, _waited = approvals.ran_step(step, cwd=tmp_path, out=handle)
+    assert code == 19
+    assert not marker.exists()
+
+
+@pytest.mark.slow  # spawns real git + approvals.py local-ci --record
+def test_local_ci_record_pins_wrapper_when_config_changes_during_gate_beat(
+    tmp_path: Path, host: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pass 16 F1 end-to-end CLI repro: atomically removing `host.heavy_wrapper` during `local-ci --record`'s
+    gate-event push beat must not let the gate step run unwrapped or record a pass."""
+    origin = tmp_path / "origin.git"
+    repo = tmp_path / "repo"
+    subprocess.run(
+        ["git", "init", "--bare", "-b", "main", str(origin)], check=True, capture_output=True
+    )
+    subprocess.run(["git", "clone", str(origin), str(repo)], check=True, capture_output=True)
+    for key, val in (("user.name", "Test"), ("user.email", "test@example.com")):
+        subprocess.run(["git", "-C", str(repo), "config", key, val], check=True)
+    marker = tmp_path / "ran-unprotected"
+    (repo / ".gatekeeper.yml").write_text(
+        f"checks:\n  gate: sh -c 'touch {shlex.quote(str(marker))}'\n"
+    )
+    subprocess.run(["git", "-C", str(repo), "add", ".gatekeeper.yml"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "push", "-u", "origin", "main"], check=True, capture_output=True
+    )
+
+    refuse = tmp_path / "refuse.sh"
+    refuse.write_text("#!/bin/sh\nexit 19\n")
+    refuse.chmod(0o755)
+    configure(host, str(refuse))
+
+    cfg = host / ".agents" / "loop.local.yml"
+    counter = tmp_path / "push-count"
+    switched = tmp_path / "switched"
+    real_git = shutil.which("git")
+    assert real_git
+    shim_dir = tmp_path / "git-shim"
+    shim_dir.mkdir()
+    # Push 1 is the pre-admission gate event (before heavy_slot); push 2 is ran_step's beat() AFTER heavy_slot
+    # admitted the step under the wrapper and BEFORE run_heavy launches it.
+    (shim_dir / "git").write_text(
+        "#!/bin/sh\n"
+        'case " $* " in\n'
+        '  *" push "*)\n'
+        f"    n=$(cat {shlex.quote(str(counter))} 2>/dev/null || echo 0)\n"
+        "    n=$((n + 1))\n"
+        f'    printf "%s" "$n" > {shlex.quote(str(counter))}\n'
+        '    if [ "$n" -eq 2 ]; then\n'
+        f'      printf "host: {{}}\\n" > {shlex.quote(str(cfg))}.tmp\n'
+        f"      mv {shlex.quote(str(cfg))}.tmp {shlex.quote(str(cfg))}\n"
+        f"      : > {shlex.quote(str(switched))}\n"
+        "    fi\n"
+        "    ;;\n"
+        "esac\n"
+        f'exec {shlex.quote(real_git)} "$@"\n'
+    )
+    (shim_dir / "git").chmod(0o755)
+
+    env = {
+        **os.environ,
+        "PATH": f"{shim_dir}:{os.environ['PATH']}",
+        "GATE_SLOTS": "1",
+    }
+    env.pop("LOOP_GATE_SLOT_HELD", None)
+    env.pop("LOOP_HEAVY_WRAPPED", None)
+    env.pop("LOOP_HEAVY_ADMITTED", None)
+    ran = subprocess.run(
+        [sys.executable, str(SCRIPTS / "approvals.py"), "local-ci", "--record"],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert ran.returncode != 0, ran.stdout + ran.stderr
+    assert switched.exists(), "git shim never observed the gate-event beat push"
+    assert not marker.exists(), "step ran unprotected after config edit during beat"
+    refs = subprocess.run(
+        ["git", "-C", str(origin), "for-each-ref", "--format=%(refname)"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert not [
+        r
+        for r in refs.splitlines()
+        if r.startswith("refs/loop/gate/") and r != "refs/loop/gate/main"
+    ], refs
+    assert not list((repo / ".git" / "approvals" / "local-ci").glob("*.json"))

@@ -15141,12 +15141,48 @@ def heavy_wrapper() -> list[str] | None:
     return [] if words == [WRAPPER_NONE] else words
 
 
+# Resolved (takes_slot, prefix) for the current admitted heavy step: set once by pinned_wrapper() (heavy_slot,
+# mutate.py's run_test) so a mid-step edit to ~/.agents/loop.local.yml (for instance during a gate beat between slot
+# admission and launch) can never skip both the host slot and the wrapper.
+ACTIVE_WRAPPER: contextvars.ContextVar[tuple[bool, list[str]] | None] = contextvars.ContextVar(
+    "ACTIVE_WRAPPER", default=None
+)
+
+
+def resolve_wrapper() -> tuple[bool, list[str]]:
+    """Resolve `host.heavy_wrapper` once as `(takes_slot, prefix)`: `(False, [])` when unset or when the configured
+    command isn't on PATH (normal host slot settings apply), `(True, [])` for `none`, else `(True, words)`."""
+    words = heavy_wrapper()
+    if words is None:
+        return False, []
+    if not words:
+        return True, []
+    if usable_prefix(words):
+        return True, words
+    return False, []
+
+
+@contextlib.contextmanager
+def pinned_wrapper() -> Any:
+    """Resolve `host.heavy_wrapper` once for one admission + launch cycle (heavy_slot, mutate.py's run_test) so a
+    mid-step edit to ~/.agents/loop.local.yml can't bypass both the host slot and the wrapper."""
+    if ACTIVE_WRAPPER.get() is not None:
+        yield
+        return
+    token = ACTIVE_WRAPPER.set(resolve_wrapper())
+    try:
+        yield
+    finally:
+        ACTIVE_WRAPPER.reset(token)
+
+
 def wrapper_takes_slot() -> bool:
     """Whether `host.heavy_wrapper` takes the host slot's place: `none`, or a prefix whose command can be launched
     (usable_prefix, which runs nothing). A prefix whose command isn't there says so once and leaves the step to the
-    normal host slot settings: the slot as without the key, or none under `GATE_SLOTS=off`."""
-    words = heavy_wrapper()
-    return words is not None and (not words or usable_prefix(words))
+    normal host slot settings: the slot as without the key, or none under `GATE_SLOTS=off`. Uses the pinned decision
+    inside `pinned_wrapper()`."""
+    active = ACTIVE_WRAPPER.get()
+    return active[0] if active is not None else resolve_wrapper()[0]
 
 
 # a host file already said broken in this process (host_settings)
@@ -15457,11 +15493,11 @@ def match_hosts(repo: str | None, needs: list[str] | None, as_json: bool) -> int
 def heavy_prefix(env: Any = None) -> list[str]:
     """The heavy wrapper's words (heavy_wrapper); none where it is unset or `none`, under a wrapped step (HEAVY_WRAPPED
     in `env`, else this process's), or where the prefix can't run (usable_prefix), which runs the step unwrapped
-    under the normal host slot settings instead."""
+    under the normal host slot settings instead. Uses the pinned decision inside `pinned_wrapper()`."""
     if (os.environ if env is None else env).get(HEAVY_WRAPPED) == "1":
         return []
-    words = heavy_wrapper()
-    return words if words and usable_prefix(words) else []
+    active = ACTIVE_WRAPPER.get()
+    return list(active[1]) if active is not None else resolve_wrapper()[1]
 
 
 def usable_prefix(words: list[str]) -> bool:
@@ -15604,7 +15640,13 @@ def run_heavy(
             f"no gate record for this tree: `{shlex.join(words)}` is on this host's {HOST_COMMANDS} ({rule!r}): "
             "gate it on an allowed host or in claude-cloud"
         )
-    prefix = heavy_prefix(env)
+    active = ACTIVE_WRAPPER.get()
+    takes_slot, resolved_prefix = active if active is not None else resolve_wrapper()
+    prefix = (
+        []
+        if (os.environ if env is None else env).get(HEAVY_WRAPPED) == "1"
+        else list(resolved_prefix)
+    )
     job_id = job_helper.make_job_id()
     run_env = {**(os.environ if env is None else env), job_helper.JOB_ID_ENV: job_id}
     # held by heavy_slot, which drops it from os.environ: a step nested in it must not wait on its parent's lock
@@ -15619,7 +15661,7 @@ def run_heavy(
         run_env[HEAVY_WRAPPED] = "1"
     # the wrapper owns throttling (`none` or a prefix that runs): a slot taker inside the step (`approvals.py heavy`,
     # the template's gate-slot, mutate.py) takes no slot and makes no slot folder either
-    if wrapper_takes_slot():
+    if takes_slot:
         run_env["GATE_SLOTS"] = "off"
     argv = [*prefix, *words]
     deadline = None if budget is None else time.monotonic() + budget
@@ -15758,16 +15800,17 @@ def heavy_slot(
             os.environ[LEAD_LOCK] = lock
             raise
     try:
-        token = SLOT_SAY.set(say_reason)
-        try:
-            fd, path = take_slot(say, land)
-        finally:
-            SLOT_SAY.reset(token)
-        try:
-            yield path, 0 if (fd is None or not waited_any) else round(time.monotonic() - began)
-        finally:
-            if fd is not None:
-                os.close(fd)
+        with pinned_wrapper():
+            token = SLOT_SAY.set(say_reason)
+            try:
+                fd, path = take_slot(say, land)
+            finally:
+                SLOT_SAY.reset(token)
+            try:
+                yield path, 0 if (fd is None or not waited_any) else round(time.monotonic() - began)
+            finally:
+                if fd is not None:
+                    os.close(fd)
     finally:
         if lead is not None:
             os.close(lead)

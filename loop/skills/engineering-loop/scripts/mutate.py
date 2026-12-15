@@ -236,25 +236,26 @@ def run_test(
     whole process group is stopped first. NotStarted when its shell never ran, since a heavy wrapper that refuses
     admission exits before it, and that exit says nothing about the tests."""
     try:
-        if slot == slot_path(SHORT):
-            fd = take_short(slot, waiting)
-            if fd is None and os.environ.get(SLOT_HELD) != slot:
-                slot = ""
-        else:
-            fd, slot = approvals().take_slot(waiting)
+        with approvals().pinned_wrapper():
+            if slot == slot_path(SHORT):
+                fd = take_short(slot, waiting)
+                if fd is None and os.environ.get(SLOT_HELD) != slot:
+                    slot = ""
+            else:
+                fd, slot = approvals().take_slot(waiting)
+            try:
+                with tempfile.TemporaryDirectory(prefix="mutate-") as folder:
+                    marker = Path(folder) / "started"
+                    began = time.monotonic()
+                    code, output = run_command(command, slot, marker)
+                    if not marker.exists():
+                        raise NotStarted(code, output)
+                    return code, output, time.monotonic() - began
+            finally:
+                if fd is not None:
+                    os.close(fd)
     except approvals().Refused as refusal:
         raise Refused(str(refusal)) from refusal
-    try:
-        with tempfile.TemporaryDirectory(prefix="mutate-") as folder:
-            marker = Path(folder) / "started"
-            began = time.monotonic()
-            code, output = run_command(command, slot, marker)
-            if not marker.exists():
-                raise NotStarted(code, output)
-            return code, output, time.monotonic() - began
-    finally:
-        if fd is not None:
-            os.close(fd)
 
 
 # exits of a test command that never ran: not executable, not found, pytest's "no tests collected"
