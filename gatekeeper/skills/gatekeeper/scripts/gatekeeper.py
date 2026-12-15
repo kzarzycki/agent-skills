@@ -167,6 +167,9 @@ QUOTED = re.compile(
 # the first line of the comment flag() leaves when the verifier's `Risk:` line made it add `risk:high`, which says the
 # label is the gate's to take off again when a later pass judges the risk low
 FLAGGED = f"`{RISK_LABEL}` added by the gate"
+# how far apart a `risk:high` label event and the FLAGGED comment the gate writes beside it may be dated and still be
+# one raise (unflaggable): the gate writes them seconds apart, and GitHub may date the label after the comment
+PAIRED = timedelta(seconds=60)
 # the board's single-select field holding a PR's risk beside its `risk:high` label (the board template's)
 BOARD_RISK = "Risk"
 # a revert's line, as GitHub's Revert button writes it or by hand; ponytail: one revert per PR, the first line counts.
@@ -2280,7 +2283,8 @@ def flag(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) -
     """Add `risk:high` to a high-risk PR that lacks it, so the board shows why it waits: take off every other `risk:*`
     label, since two give the board two answers, and comment the reason risk() gave. A line when GitHub refuses,
     never a failure, since the merge already waits for the owner either way. Added for the verifier's `Risk:` line,
-    the comment is FLAGGED, and the label comes off once a later pass judges the risk low (unflag).
+    the comment is FLAGGED, and the label comes off once a later pass judges the risk low (unflag); that raise reads
+    the PR again first (fresh), so a stale read never writes it.
     The PR's board `Risk` field (BOARD_RISK) follows (boarded): `High` beside the label. A field already at `High` on a
     PR without the label adds it, naming the field in the comment, since whoever set it made the risk call; a lower
     field never takes the label off, since the label is the merge check's input and only the owner lowers a raise."""
@@ -2288,6 +2292,10 @@ def flag(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) -
     if RISK_LABEL in names(pull):
         return unflag(pull, issues, loop) + boarded(pull, loop, shown)
     if (why := raises(pull, issues, loop)) is not None:
+        if (verdict := judged(pull, loop)) and verdict in why:
+            pull, why, skipped = fresh(pull, issues, loop)
+            if why is None:
+                return skipped + boarded(pull, loop, shown)
         return raise_risk(pull, why, loop) + boarded(pull, loop, shown, high=True)
     if shown[1] != "High":
         return boarded(pull, loop, shown)
@@ -2327,6 +2335,43 @@ def raise_risk(pull: dict[str, Any], why: str, loop: str | None, mark: bool = Fa
     except subprocess.CalledProcessError as exc:
         found.append(f"{failed} ({exc})")
     return found
+
+
+def fresh(
+    pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None
+) -> tuple[dict[str, Any], str | None, list[str]]:
+    """flag()'s second read before it raises for the verifier's `Risk:` line: the PR read again from the forge, why it
+    still rates high (raises) or None, and a line saying why it raises nothing. The first read can predate a newer
+    `Scope: full`, `Risk: low` pass, or another run's raise, and a stale raise reads as a person's (#4506). None when
+    the newer read rates it low, already carries `risk:high`, or already has the gate's FLAGGED comment for this very
+    reason, since a label someone took off since is theirs to put back. A failed read keeps the first one, since a
+    raise only holds the merge."""
+    where = f"PR #{pull['number']}"
+    try:
+        again = pull_request(pull["number"])
+    except (subprocess.CalledProcessError, OSError, ValueError):
+        return pull, raises(pull, issues, loop), []
+    if RISK_LABEL in names(again):
+        return again, None, []
+    why = raises(again, issues, loop)
+    if why is None:
+        return (
+            again,
+            None,
+            [
+                f"{where}: added no `{RISK_LABEL}`, since a newer read finds the verifier judging the risk low"
+            ],
+        )
+    said = f"{FLAGGED}, since {why}."
+    if any(note["body"].startswith(said) for note in notes(again)):
+        return (
+            again,
+            None,
+            [
+                f"{where}: added no `{RISK_LABEL}`, since the gate already flagged it for this pass and someone took it off"
+            ],
+        )
+    return again, why, []
 
 
 # approvals.py's stand-in module when it ran this source by path and out of sys.modules: the module its importers read
@@ -2406,15 +2451,29 @@ def unflaggable(
 ) -> dict[str, Any] | None:
     """The PR without the `risk:high` the gate added for the verifier's `Risk:` line (FLAGGED), when nothing holds the
     change high without it and unflag would take it off; else None. Reads only, so a check can judge the PR as unflag
-    leaves it."""
-    flagged = [note["createdAt"] for note in notes(pull) if note["body"].startswith(FLAGGED)]
-    added = [
-        event["createdAt"]
-        for event in pull["timelineItems"]["nodes"]
-        if (event.get("label") or {}).get("name") == RISK_LABEL
+    leaves it. A label add is the gate's when a FLAGGED comment is dated within PAIRED of it, by the same account where
+    both name one, since the gate writes the two together and GitHub may date the label after the comment, or a stale
+    run re-flagged after a newer pass (#4506); any other add later than the newest FLAGGED comment is a person's raise,
+    which only the owner lowers."""
+    flagged = [
+        (when, (note.get("author") or {}).get("login"))
+        for note in notes(pull)
+        if note["body"].startswith(FLAGGED) and (when := parse_time(note["createdAt"]))
     ]
-    if not flagged or max(added, default="") > max(flagged):
+    if not flagged:
         return None
+    newest = max(when for when, _ in flagged)
+    for event in pull["timelineItems"]["nodes"]:
+        if (event.get("label") or {}).get("name") != RISK_LABEL:
+            continue
+        when, actor = parse_time(event["createdAt"]), (event.get("actor") or {}).get("login")
+        if when is None:
+            return None
+        paired = any(
+            abs(when - at) <= PAIRED and (None in (actor, by) or actor == by) for at, by in flagged
+        )
+        if not paired and when > newest:
+            return None
     unlabelled = {**pull, "labels": {"nodes": [{"name": n} for n in names(pull) - {RISK_LABEL}]}}
     return unlabelled if risk(unlabelled, issues, loop) is None else None
 
