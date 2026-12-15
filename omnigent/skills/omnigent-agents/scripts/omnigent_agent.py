@@ -13294,6 +13294,53 @@ def write_heartbeat(
     os.replace(tmp, path)
 
 
+HEARTBEAT_REFRESH_SECONDS = 60.0  # how often a tick in progress rewrites the heartbeat (#4410)
+HEARTBEAT_TICK_CAP_SECONDS = 1800.0  # a tick longer than this is wedged: its heartbeat goes stale (#4410)
+
+
+class Pulse:
+    """Keeps ``registry``'s heartbeat fresh through a slow poll (#4410): a sweep such as ``queue-rejects`` reading a
+    week of job logs can run 6-20 minutes in one tick, past the stale limit, though the supervisor works. The loop
+    calls ``beat`` at the top of each tick and ``rest`` before its sleep; a daemon thread rewrites the heartbeat every
+    ``HEARTBEAT_REFRESH_SECONDS`` while a tick runs and is under ``HEARTBEAT_TICK_CAP_SECONDS`` old, so a wedged tick
+    still reads stale; it ends at a wake that finds the loop resting and the next ``beat`` starts another, so a loop
+    that stopped polling (a test's, or one that raised) leaves no thread behind.
+    It waits on an Event, never ``time.sleep``, which is the loop's own. One lock serializes every write, since the
+    thread and the loop share the temp file's name."""
+
+    def __init__(self, registry: Path, poll_seconds: float = POLL_SECONDS) -> None:
+        self.registry, self.poll_seconds = registry, poll_seconds
+        self.lock = threading.Lock()
+        self.sha: str | None = None
+        self.ticking: float | None = None  # monotonic start of the tick in progress
+        self.thread: threading.Thread | None = None
+
+    def beat(self, script_sha: str | None) -> None:
+        """A tick starts: write the heartbeat (an OSError is the caller's to log) and let the thread refresh it."""
+        with self.lock:
+            self.sha, self.ticking = script_sha, time.monotonic()
+            if self.thread is None:  # cleared under this lock by the thread that ends, so a dying one is never kept
+                self.thread = threading.Thread(target=self.run, name="heartbeat", daemon=True)
+                self.thread.start()
+            write_heartbeat(self.registry, script_sha, self.poll_seconds)
+
+    def rest(self) -> None:
+        """The tick ended: the next one beats within a poll, so the thread refreshes nothing meanwhile."""
+        with self.lock:
+            self.ticking = None
+
+    def run(self) -> None:
+        while not threading.Event().wait(HEARTBEAT_REFRESH_SECONDS):
+            with self.lock:
+                if self.ticking is None:
+                    self.thread = None
+                    return
+                if time.monotonic() - self.ticking > HEARTBEAT_TICK_CAP_SECONDS:
+                    continue
+                with contextlib.suppress(OSError):  # the loop's next beat logs a write that fails
+                    write_heartbeat(self.registry, self.sha, self.poll_seconds)
+
+
 def heartbeat_problem(registry: Path, now: float | None = None) -> str | None:
     """Why no live supervisor polls ``registry`` (None when one does): the heartbeat file is missing or unreadable, or
     it is stale: its ``written_at`` is older than
@@ -16957,6 +17004,7 @@ def supervise_registry(
         retry_storm_watch(sessions)
         start_failure_watch(sessions)
 
+    pulse = Pulse(registry, POLL_SECONDS)
     while True:
         overdue_offline.clear()
         flush()
@@ -16965,7 +17013,7 @@ def supervise_registry(
         # it never holds up new code; only an event whose settling failed does
         waits = [w for w, n in (("events to settle", retry),) if n]
         try:
-            write_heartbeat(registry, watched[script][1].get("sha"), POLL_SECONDS)
+            pulse.beat(watched[script][1].get("sha"))
         except OSError as e:
             log("heartbeat", f"{heartbeat_path(registry)}: {reason(e)}")
         else:
@@ -17166,6 +17214,7 @@ def supervise_registry(
                     flush=True,
                 )
             window = time.monotonic()
+        pulse.rest()
         time.sleep(POLL_SECONDS)
 
 
