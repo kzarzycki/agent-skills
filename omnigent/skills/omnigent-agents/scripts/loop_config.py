@@ -407,6 +407,16 @@ def _bot_waive(where: str, value: Any) -> str | None:
     return None
 
 
+# what `bot.<login>.verifier` may say (gatekeeper.py's BOT_VERIFIER, #4459)
+BOT_VERIFIER = ("exempt", "required", "tag-pin")
+
+
+def _bot_verifier(where: str, value: Any) -> str | None:
+    if value not in BOT_VERIFIER:
+        return f"{where}: must be one of {', '.join(BOT_VERIFIER)}, not {value!r}"
+    return None
+
+
 def _command(where: str, value: Any) -> str | None:
     return _text(where, value)
 
@@ -491,7 +501,11 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
         "public_repo_hygiene": _bool,
         "since": _text,
     },
-    "bot": ("map", None, Required("paths", paths=_strings, branch=_text, waive=_bot_waive)),
+    "bot": (
+        "map",
+        None,
+        Required("paths", paths=_strings, branch=_text, waive=_bot_waive, verifier=_bot_verifier),
+    ),
     "land": {
         "signed_squash_to": _text,
         "allowed_signers": _text,
@@ -621,6 +635,14 @@ def _section_errors(key: str, value: Any, where: str, strict: bool) -> list[str]
     if gone and isinstance(value, dict):
         errors += [f"{where}.{k}: {gone[k]}" for k in value if k in gone and strict]
         value = {k: v for k, v in value.items() if k not in gone}
+    if key == "bot" and isinstance(value, dict):
+        # a tag pin is proven only on a `branch` lane, as gatekeeper.py's read_sections refuses (#4459)
+        errors += [
+            f"{where}.{login}.verifier: is `tag-pin`, which needs `branch`: only a branch lane's PR is proven a pin"
+            " to a released tag"
+            for login, lane in value.items()
+            if isinstance(lane, dict) and lane.get("verifier") == "tag-pin" and "branch" not in lane
+        ]
     _check(GATEKEEPER_SCHEMA[key], value, where, errors)
     return errors
 
