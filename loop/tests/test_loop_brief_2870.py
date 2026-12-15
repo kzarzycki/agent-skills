@@ -247,6 +247,13 @@ def test_the_gates_line_is_read_under_the_prs_own_base_policy(
         ("**Spec deviations:**\n- narrows it, see #630\n", False),
         ("Spec deviations: `none`\n", False),
         ("Spec deviations: the amendment the owner re-approved\n", True),
+        ("```diff\n+  Spec deviations: none   # the template\n```\nSpec deviations: none\n", False),
+        (
+            "```diff\n Spec deviations: none\n```\n",
+            True,
+        ),  # a line quoted in a code block is not the body's
+        ("~~~\nSpec deviations: none\n~~~\nSpec deviations: drops it\n", True),
+        ("+ Spec deviations: none\n", True),  # a `+` line is a diff's, not a bullet
     ],
 )
 def test_deviations_gap_reads_inline_none_and_bold_or_bulleted_labels(

@@ -275,10 +275,11 @@ def fid(text: str) -> str:
 # the label, plain or in the template's other labels' styles: a list bullet, and bold or underscore around the label with
 # its colon inside or outside (`- **Spec deviations:** none`), so a body written in either reads the same (#3967)
 DEVIATIONS_LABEL = re.compile(
-    r"^(?P<indent>[ \t]*)(?P<bullet>[-*+][ \t]+)?"
+    r"^(?P<indent>[ \t]*)(?P<bullet>[-*][ \t]+)?"
     r"(?:(?P<mark>\*\*|__)Spec deviations(?::(?P=mark)|(?P=mark):)|Spec deviations:)[ \t]*(?P<value>.*?)[ \t]*$",
     re.IGNORECASE,
 )
+FENCE = re.compile(r"^[ \t]*(?:```|~~~)")
 DEVIATIONS_FIX = (
     "write the plain line `Spec deviations: none` in the PR body, or each deviation with a link to the owner's"
     " decision; deviations are measured against the spec as last approved, so an amendment the owner re-approved is"
@@ -289,12 +290,16 @@ DEVIATIONS_FIX = (
 def deviations_gap(body: str) -> str | None:
     """Why the PR body's `Spec deviations:` line (lead.md step 7) can't start a verifier, else None: the line is absent,
     or a deviation it lists (inline, or as the `- ` bullets under it) carries no link to the owner's decision (a URL or
-    `#n`). `none` inline is fine, and ends the line: a list after it is the body's, never a deviation. A label in a
+    `#n`), read outside fenced code blocks. `none` inline is fine, and ends the line: a list after it is the body's, never a deviation. A label in a
     bullet reads only the bullets nested under it. Each refusal names the PR body, since a report's line never counts
     (#3967)."""
-    lines = NOISE.sub("", body).splitlines()
+    lines, fenced = NOISE.sub("", body).splitlines(), False
     for at, line in enumerate(lines):
-        if found := DEVIATIONS_LABEL.match(line):
+        if FENCE.match(
+            line
+        ):  # a code block quotes text, as a diff of the template does: never the body's line
+            fenced = not fenced
+        elif not fenced and (found := DEVIATIONS_LABEL.match(line)):
             break
     else:
         return f"the PR body has no `Spec deviations:` line (the report's line doesn't count): {DEVIATIONS_FIX}"
