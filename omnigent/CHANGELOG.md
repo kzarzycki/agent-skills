@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.69 - 2026-12-15
+
+- `wait --pr` (and `run --pr`) warns when a cloud worker's `claude/…` branch is not its PR's head branch and holds commits the head lacks: a cloud session pushes only to `claude/*`, so on a `loop/…` or `fix/…` head its fix round landed beside the PR and the lead waited on a head that never moved. The warning names the branch, its tip, the head and the fast-forward command, or the merge where they diverged (#4392).
+- `claude-cloud-run` no longer asks a recording run's session to judge a forge write: the brief of a command that records a gate says the command pushes its own record, asked for by the caller, where it said "push nothing"; and after the run exits 0 the caller reads the forge for a record on HEAD's tree, warning when there is none (#4393).
+
 ## 0.37.68 - 2026-12-15
 
 - `supervise` keeps `<registry>.heartbeat` fresh through a slow poll: a daemon thread rewrites it each minute while a poll runs, up to 30 minutes, so a `queue-rejects` sweep reading a week of job logs no longer makes a working supervisor read as dead and block `start --top-level --role lead`; a poll past the cap, or a loop that stopped polling, still goes stale (#4410).
