@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.74 - 2026-12-15
+
+- `omnigent_agent.py start … --harness claude-cloud` sends the checkout branch's upstream (`branch.<b>.merge`) as the cloud session's ref whenever one is set, not only for a `launch/` branch, so a local `fix/…` branch tracking a differently named remote branch starts its session on the remote's name. A branch with no upstream that its forge remote does not hold (one `git ls-remote`) is refused before any session exists, naming the `git push -u` to make; nothing is pushed for the caller (#4511).
+
 ## 0.37.73 - 2026-12-15
 
 - No changes in this package; bumped in lockstep.
