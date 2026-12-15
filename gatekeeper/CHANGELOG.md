@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.69 - 2026-12-15
+
+- A pack bump whose lock deploys a package folder with no `SKILL.md`, such as a hooks-only package's files under `.claude/hooks/<package>/`, is now a pin target (`pin_target()`, `deployed_is_tag()`) when those files are the tag's byte for byte, so it takes the `bot.pack-bump` lane; a tampered one still refuses (#4419).
+
 ## 0.37.68 - 2026-12-15
 
 - The push guards are the gatekeeper's: `scripts/push_merge_guard.py` and `scripts/hold_guard.py` (with their shared `scripts/_guard_common.py`), stdlib-only on Python 3.9+, run as git's `pre-push` hook (`--git-pre-push`) by any agent or person, and as Claude Code PreToolUse hooks through gatekeeper-hooks' wrappers; the package keeps no dependencies. `push_merge_guard.py` now skips a push when the line `Engineering loop: off` stands on its own in `AGENTS.local.md` or `CLAUDE.local.md` (a linked worktree reads its main checkout's), or when `gh api` answers that no branch the push updates has an open PR into the base; an offline or missing `gh` keeps it on. Both guards judge every ref a push updates by the commit pushed to it and on the remote it goes to (its repo's PRs, its default branch), under `pre-commit` too (which hands a hook only the first ref, so the guard finds the `git push` it runs under) and in Claude mode, at the URL it pushes to (git's hook `<url>`, `PRE_COMMIT_REMOTE_URL`, else the remote's `pushurl`); they read the refs from the push's arguments and ask git itself (`git push --dry-run --porcelain`, replaying only the options it knows, so `--no-dry-run` never makes it push) only when they depend on the remote's (`--all`, matching), never after an earlier step of the command moved `HEAD` or a branch tip; an opted-out push reaches no network, and a merge of the base stays pending on its branch after a `switch`; `hold_guard.py` reads the issues the pushed commits close, not the checked-out branch's. SKILL.md, Push guards, documents both (#4238).
