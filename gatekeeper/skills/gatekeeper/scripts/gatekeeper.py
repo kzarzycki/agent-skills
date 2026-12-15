@@ -5237,10 +5237,17 @@ def armoured(value: str) -> str:
     )
 
 
+# the clearance a land drops where a queue merges and nothing runs on the host (placed, #4493): `env:loop-work` keeps
+# local loop work off a production host, and a forge-only land does none
+FORGE_ONLY_DROPS = ("env:loop-work",)
+
+
 @contextlib.contextmanager
 def placed(loop: str | None, queue: bool = False) -> Any:
     """Refuse a land where the policy's `land.needs` (default none) names a capability tag the place it runs doesn't offer
-    (require_offers), before any PR is read.
+    (require_offers), before any PR is read. A land a queue merges (`queue`: GitHub's or Mergify's) with no `pre_land`
+    runs nothing on the host but forge calls, so it needs no `env:loop-work` (FORGE_ONLY_DROPS, #4493); every other need
+    still holds, and a local merge or a `pre_land` keeps it.
     A cloud session (CLOUD) on a base without GitHub's merge queue (`queue`, which merges and signs each PR itself) and
     without `land.signed_squash_to` holds no key: GitHub's merge, over REST there, signs with GitHub's key. With
     `land.signed_squash_to` refuse a land with no `ssh-keygen` installed, and one whose `signing_key_env` variable is
@@ -5248,7 +5255,10 @@ def placed(loop: str | None, queue: bool = False) -> Any:
     a fresh temporary directory, removed whatever happens, and sign each squash with it (SIGNING). The key and the variable's value are never printed."""
     global SIGNING
     land, cloud = settings(loop).get("land"), in_cloud()
-    require_offers("land", (land or {}).get("needs", []))
+    needs = (land or {}).get("needs", [])
+    if queue and not settings(loop).get("pre_land"):
+        needs = [tag for tag in needs if tag not in FORGE_ONLY_DROPS]
+    require_offers("land", needs)
     # a cloud land without `signed_squash_to` merges over REST, which GitHub signs: no key is held
     if not cloud or queue or not (land or {}).get("signed_squash_to"):
         yield
