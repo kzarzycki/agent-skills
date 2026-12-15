@@ -421,8 +421,9 @@ def test_a_transitive_packages_edited_file_is_no_pin_target(
 
 
 def test_pinned_pack_pairs_each_entry_with_its_package() -> None:
-    ref, commit, deployed = approvals.pinned_pack(transitive_lock()) or ("", "", [])
+    ref, commit, packages, deployed = approvals.pinned_pack(transitive_lock()) or ("", "", [], [])
     assert (ref, commit) == (TAG, TAGGED)
+    assert packages == ["engineering", "loop"]
     assert ("loop", LOOP_VENDORED) in deployed
     assert ("engineering", ".claude/skills/browsing/SKILL.md") in deployed
 
@@ -431,5 +432,38 @@ def test_deployed_is_tag_reads_each_entry_against_its_own_package() -> None:
     tagged = {LOOP_SOURCE: ("100644", BLOB)}
     placed = {LOOP_VENDORED: ("100644", BLOB)}
     pairs = [("loop", ".claude/skills/engineering-loop"), ("loop", LOOP_VENDORED)]
-    assert approvals.deployed_is_tag(pairs, tagged, placed)
-    assert not approvals.deployed_is_tag([("engineering", p) for _, p in pairs], tagged, placed)
+    assert approvals.deployed_is_tag(pairs, ["loop"], tagged, placed)
+    assert not approvals.deployed_is_tag(
+        [("engineering", p) for _, p in pairs], ["engineering"], tagged, placed
+    )
+
+
+def test_a_package_whose_deployed_files_were_emptied_fails_the_tag_check() -> None:
+    # F1 of the pass-1 verdict: a package with no entries was never checked, so emptying its list passed
+    tagged = {LOOP_SOURCE: ("100644", BLOB)}
+    assert not approvals.deployed_is_tag([], ["loop"], tagged, {})
+    pairs = [("loop", ".claude/skills/engineering-loop"), ("loop", LOOP_VENDORED)]
+    placed = {LOOP_VENDORED: ("100644", BLOB)}
+    tagged |= {"engineering/skills/browsing/SKILL.md": ("100644", "a" * 40)}
+    assert not approvals.deployed_is_tag(pairs, ["loop", "engineering"], tagged, placed)
+
+
+def test_a_skill_that_moved_between_packages_follows_the_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # F2: the base lock has the file under engineering, the head under loop; the head's package decides
+    files = transitive_bump(monkeypatch)
+    base = transitive_lock("f" * 40).replace(
+        "  - .claude/skills/browsing/SKILL.md\n",
+        f"  - .claude/skills/browsing/SKILL.md\n  - {LOOP_VENDORED}\n",
+    )
+    text = transitive_lock()
+    monkeypatch.setattr(
+        approvals,
+        "file_at",
+        lambda at, path, repo=None: {
+            "apm.lock.yaml": text if at == HEAD else base,
+            "apm.yml": manifest(),
+        }.get(path),
+    )
+    assert gate(MID, files, monkeypatch) == []

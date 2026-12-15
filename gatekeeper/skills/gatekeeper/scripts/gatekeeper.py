@@ -4645,7 +4645,7 @@ def pin_target(pull: dict[str, Any]) -> str | None:
         head = pinned_pack(file_at(pull["headRefOid"], "apm.lock.yaml"))
         if head is None or total > len(changes):
             return None
-        ref, commit, deployed = head
+        ref, commit, packages, deployed = head
         tag = sha_tag(ref) if COMMIT_SHA.fullmatch(ref) else ref
         if tag is None or not PACK_TAG.fullmatch(tag):
             return None
@@ -4668,14 +4668,13 @@ def pin_target(pull: dict[str, Any]) -> str | None:
     if released is None or placed is None or released[0].lower() != str(commit).lower():
         return None
     files = released[1]
-    if not deployed_is_tag(deployed, files, placed):
+    if not deployed_is_tag(deployed, packages, files, placed):
         return None
     owned = {
-        path: v for v, path in (base[2] if base else ())
+        path: v for v, path in (base[3] if base else ())
     }  # main's lock alone controls what a PR may remove
-    vendored = {
-        path: v for v, path in deployed
-    } | owned  # deployed path -> the package folder (virtual_path) that ships it
+    # deployed path -> the package folder (virtual_path) that ships it; the head's package wins a skill that moved
+    vendored = owned | {path: v for v, path in deployed}
 
     def source(path: str, removed: bool = False) -> str | None:
         found = VENDORED.fullmatch(path)
@@ -4702,6 +4701,7 @@ def pin_target(pull: dict[str, Any]) -> str | None:
 
 def deployed_is_tag(
     deployed: list[tuple[str, str]],
+    packages: list[str],
     tagged: dict[str, tuple[str, str]],
     placed: dict[str, tuple[str, str]],
 ) -> bool:
@@ -4709,7 +4709,8 @@ def deployed_is_tag(
     entry that maps to the pack (VENDORED) is in the tag at the same blob SHA, each such entry names a file in the
     head's tree, and every file the tag ships for those skills is in the head's tree under the entry's root and
     covered by an entry (a skill the tag ships that no entry deploys fails). `deployed` is pinned_pack()'s
-    (package folder, entry) pairs: the pack's skills live in the tag under the folder of the package that deploys
+    (package folder, entry) pairs and `packages` its resolved package folders, each checked for completeness even
+    when it has no entries (a lock that empties a package's `deployed_files` fails): the pack's skills live in the tag under the folder of the package that deploys
     them (`engineering/`, `loop/`, `gatekeeper/`...), so each entry is read against its own package's folder, and a
     package the lock does not list is none of the check's concern. `tagged` is tag_tree()'s files, `placed` tree()'s.
     An entry outside the pack's skills is none of its files and is skipped."""
@@ -4727,7 +4728,7 @@ def deployed_is_tag(
             want = f"{virtual}/skills/{path[len(root) + len('/skills/') :]}"
             if want not in tagged or tagged[want][1] != placed[path][1]:
                 return False
-    for virtual in {v for v, _, _ in entries}:
+    for virtual in dict.fromkeys(packages):
         prefix = f"{virtual}/skills/"
         for want in tagged:
             if not want.startswith(prefix):
@@ -4760,8 +4761,10 @@ def sha_tag(sha: str) -> str | None:
     return max(found)[2] if found else None
 
 
-def pinned_pack(lock: str | None) -> tuple[str, str, list[tuple[str, str]]] | None:
-    """The pack's (resolved_ref, resolved_commit, deployed) in an apm.lock.yaml's text, or None when it has no
+def pinned_pack(
+    lock: str | None,
+) -> tuple[str, str, list[str], list[tuple[str, str]]] | None:
+    """The pack's (resolved_ref, resolved_commit, packages, deployed) in an apm.lock.yaml's text, or None when it has no
     dependency on the pack from GitHub. The `engineering` dependency names the pin; `deployed` is the
     (virtual_path, deployed_files entry) pairs of it and of every other package of the pack's repository the lock
     resolves at that same commit (`loop`, `gatekeeper`, `omnigent`... deploy their skills through their own
@@ -4783,13 +4786,14 @@ def pinned_pack(lock: str | None) -> tuple[str, str, list[tuple[str, str]]] | No
             continue
         ref, commit = dep.get("resolved_ref"), dep.get("resolved_commit")
         if isinstance(ref, str) and isinstance(commit, str):
+            same = [o for o in deps if str(o.get("resolved_commit")).lower() == commit.lower()]
             return (
                 ref,
                 commit,
+                [other["virtual_path"] for other in same],
                 [
                     (other["virtual_path"], str(path))
-                    for other in deps
-                    if str(other.get("resolved_commit")).lower() == commit.lower()
+                    for other in same
                     for path in other.get("deployed_files") or []
                 ],
             )
