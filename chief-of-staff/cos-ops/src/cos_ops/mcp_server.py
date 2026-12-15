@@ -95,10 +95,17 @@ CORE_TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "cos_registry_list",
-        "description": "Read-only listing of the path-jailed leads registry and live state.",
+        "description": (
+            "Read-only listing of the path-jailed leads registry and live state: its open cards"
+            " and attention queue, or the whole state file with its event history when"
+            " include_history is true."
+        ),
         "inputSchema": {
             "type": "object",
-            "properties": {"registry": {"type": "string"}},
+            "properties": {
+                "registry": {"type": "string"},
+                "include_history": {"type": "boolean"},
+            },
             "additionalProperties": False,
         },
     },

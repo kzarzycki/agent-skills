@@ -252,6 +252,7 @@ def test_start_gate_loads_auth_token_from_auth_tokens_json_fallback(
 
     monkeypatch.delenv("OMNIGENT_TOKEN", raising=False)
     monkeypatch.delenv("OMNIGENT_API_TOKEN", raising=False)
+    monkeypatch.delenv("OMNIGENT_RUNNER_TOKEN", raising=False)
     data_dir = tmp_path / "omnigent-data"
     data_dir.mkdir()
     monkeypatch.setenv("OMNIGENT_DATA_DIR", str(data_dir))
@@ -797,3 +798,72 @@ def test_standalone_fallback_parity_with_in_tree_scripts(
     ctx = CosOpsContext(home=good, http_json=fake_http)
     ctx.cos_start_gate_check(repo="example/repo", host="box", role="lead")
     assert seen_headers[0].get("Authorization") == "Bearer test-token-value"
+
+
+# ── #4400: a lean cos_registry_list, and the runner's token on GET /v1/hosts
+
+
+def _write_state(home: Path, state: dict[str, Any]) -> None:
+    (home / "leads.registry").write_text("sess-1\treport=r.md\tfollow\n", encoding="utf-8")
+    (home / "leads.state.json").write_text(json.dumps(state), encoding="utf-8")
+
+
+def test_registry_list_omits_history_unless_asked(cos_home: Path) -> None:
+    state = {
+        "schema": "cos-state/1",
+        "leads": {"sess-1": {"status": "running"}},
+        "events": {f"ref-{n}": {"sha": "a" * 40, "told": True} for n in range(500)},
+        "cards": {"sess-1:question_1": 1765000000},
+        "attention": [{"id": "e1", "text": "PR #1 waits for a go"}],
+    }
+    _write_state(cos_home, state)
+    ctx = CosOpsContext(home=cos_home)
+
+    lean = ctx.cos_registry_list()
+    assert lean["entries"][0]["session_id"] == "sess-1"
+    assert lean["state"] == {"cards": state["cards"], "attention": state["attention"]}
+    assert len(json.dumps(lean)) < len(json.dumps(state)) // 10
+
+    assert ctx.cos_registry_list(include_history=True)["state"] == state
+    via_mcp = dispatch_tool(ctx, "cos_registry_list", {"include_history": True})
+    assert via_mcp["state"]["events"] == state["events"]
+    schema = next(t for t in list_tools(ctx) if t["name"] == "cos_registry_list")["inputSchema"]
+    assert schema["properties"]["include_history"] == {"type": "boolean"}
+
+
+def test_registry_list_with_no_state_file_or_an_old_one(cos_home: Path) -> None:
+    ctx = CosOpsContext(home=cos_home)
+    assert ctx.cos_registry_list()["state"] is None
+    _write_state(cos_home, {"schema": "cos-state/1", "events": {}})
+    assert ctx.cos_registry_list()["state"] == {}
+
+
+def test_start_gate_sends_the_runner_token_a_restricted_session_holds(
+    cos_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("OMNIGENT_TOKEN", "OMNIGENT_API_TOKEN", "OMNIGENT_RUNNER_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    data_dir = tmp_path / "no-login"  # a restricted session: no auth_tokens.json at all
+    data_dir.mkdir()
+    monkeypatch.setenv("OMNIGENT_DATA_DIR", str(data_dir))
+    (cos_home / "cos.yml").write_text(
+        "server: https://orchestrator.example:6767\n", encoding="utf-8"
+    )
+    seen: list[tuple[str, dict[str, str]]] = []
+
+    def fake_http(_method: str, url: str, *, headers: dict[str, str], body=None):
+        seen.append((url, dict(headers)))
+        return {"hosts": [{"name": "worker-1", "host_id": "h1", "status": "online"}]}
+
+    ctx = CosOpsContext(home=cos_home, http_json=fake_http)
+    monkeypatch.setenv("OMNIGENT_RUNNER_TOKEN", " runner-token \n")
+    assert ctx.cos_start_gate_check(repo="example/repo", host="worker-1", role="lead")["allowed"]
+    assert seen[-1] == (
+        "https://orchestrator.example:6767/v1/hosts",
+        {"Accept": "application/json", "Authorization": "Bearer runner-token"},
+    )
+
+    # an explicit token still wins over the runner's
+    monkeypatch.setenv("OMNIGENT_API_TOKEN", "explicit-token")
+    ctx.cos_start_gate_check(repo="example/repo", host="worker-1", role="lead")
+    assert seen[-1][1]["Authorization"] == "Bearer explicit-token"
