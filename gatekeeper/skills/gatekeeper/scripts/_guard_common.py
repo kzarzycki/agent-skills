@@ -443,6 +443,12 @@ def ancestor_push_call() -> tuple[list[str], list[str]] | None:
     return None
 
 
+def ancestor_push_config() -> list[str]:
+    """Safe push-selection ``-c`` options of the ancestor ``git push`` (``ancestor_push_call``), else []."""
+    call = ancestor_push_call()
+    return call[0] if call is not None else []
+
+
 def ancestor_push_args() -> list[str] | None:
     """The arguments of the ``git push`` this process runs under, found up its parent processes (pre-commit, the hook's
     shell): the push a ``pre-push`` hook under pre-commit judges, whose ref rows pre-commit read and kept. None
@@ -941,10 +947,10 @@ def recovered_rows(cwd: Path, exported: tuple[str, str, str]) -> list[tuple[str,
     caller keeps ``exported`` alone, when no ancestor is a ``git push``, its targets depend on ``push.default`` (one
     ref, the one pre-commit exported), or they don't include ``exported``'s destination (that push is not the one this
     hook runs for)."""
-    call = ancestor_push_call()
-    if call is None:
+    args = ancestor_push_args()
+    if args is None:
         return None
-    argv_cfg, args = call
+    argv_cfg = ancestor_push_config()
     cfg_opts = [*INHERITED_COUNT_CONFIG, *(argv_cfg or INHERITED_PARAM_CONFIG)]
     rows = (
         dry_run_rows(args, cwd, cfg_opts=cfg_opts)
