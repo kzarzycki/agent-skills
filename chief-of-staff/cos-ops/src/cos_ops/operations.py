@@ -235,7 +235,9 @@ def _load_omnigent_stored_token(server: str, auth_tokens_path: Path | None = Non
     path = auth_tokens_path if auth_tokens_path is not None else _omnigent_auth_tokens_path()
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except OSError, ValueError, TypeError:
+    except OSError:
+        return ""
+    except ValueError:
         return ""
     if not isinstance(raw, dict):
         return ""

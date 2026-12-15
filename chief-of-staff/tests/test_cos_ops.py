@@ -213,11 +213,15 @@ def test_start_gate_hard_denies_verifier_and_worker_including_padded_and_http_ho
     # Hard-deny MUST short-circuit before making any network call
     assert http_calls == []
 
-    # Even if the remote server would fail (e.g. HTTP 401 / unreachable), hard-deny succeeds cleanly
+    # Even if cos.yml is invalid AND the remote server would fail, hard-deny short-circuits first
+    bad_home = cos_home.parent / "bad-cos-home"
+    bad_home.mkdir()
+    (bad_home / "cos.yml").write_text("board: 5\n", encoding="utf-8")
+
     def failing_http(_method: str, _url: str, *, headers: dict[str, str], body=None):
         raise AssertionError("network must not be called on role hard-deny")
 
-    strict_ctx = CosOpsContext(home=cos_home, http_json=failing_http)
+    strict_ctx = CosOpsContext(home=bad_home, http_json=failing_http)
     assert (
         strict_ctx.cos_start_gate_check(repo="example/repo", host="worker-1", role="verifier")[
             "allowed"
@@ -261,6 +265,11 @@ def test_start_gate_loads_auth_token_from_auth_tokens_json_fallback(
         seen_headers.append(dict(headers))
         return {"hosts": []}
 
+    # 0. Missing auth_tokens.json file falls back gracefully (no Authorization header)
+    ctx = CosOpsContext(home=cos_home, http_json=fake_http)
+    ctx.cos_start_gate_check(repo="example/repo", host="worker-1", role="lead")
+    assert "Authorization" not in seen_headers[-1]
+
     # 1. Valid stored token (normalized without trailing slash) is sent as Bearer
     tokens_file = data_dir / "auth_tokens.json"
     tokens_file.write_text(
@@ -274,9 +283,30 @@ def test_start_gate_loads_auth_token_from_auth_tokens_json_fallback(
         ),
         encoding="utf-8",
     )
-    ctx = CosOpsContext(home=cos_home, http_json=fake_http)
     ctx.cos_start_gate_check(repo="example/repo", host="worker-1", role="lead")
     assert seen_headers[-1].get("Authorization") == "Bearer stored-jwt-token"
+
+    # 1b. Missing server key (only other server present) and non-dict entry fall back gracefully
+    tokens_file.write_text(
+        json.dumps(
+            {
+                "https://other-server.example:6767": {
+                    "token": "other-token",
+                    "expires_at": time.time() + 3600,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    ctx.cos_start_gate_check(repo="example/repo", host="worker-1", role="lead")
+    assert "Authorization" not in seen_headers[-1]
+
+    tokens_file.write_text(
+        json.dumps({"https://orchestrator.example:6767": "not-a-dict"}),
+        encoding="utf-8",
+    )
+    ctx.cos_start_gate_check(repo="example/repo", host="worker-1", role="lead")
+    assert "Authorization" not in seen_headers[-1]
 
     # 2. Trailing slash in auth_tokens.json key also matches
     tokens_file.write_text(
