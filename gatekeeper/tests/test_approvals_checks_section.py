@@ -43,7 +43,9 @@ def test_report_is_the_path_the_rerun_counts_tests_in(
     assert approvals.check_setting(text, "test_report") == ".qualify/junit.xml"
     seen: list[str] = []
     monkeypatch.setattr(approvals, "toplevel", lambda: tmp_path)
-    monkeypatch.setattr(approvals, "affected_tests", lambda base, text=None: seen.append(text) or 0)
+    monkeypatch.setattr(
+        approvals, "affected_tests", lambda base, text=None, exact=False: seen.append(text) or 0
+    )
     report = tmp_path / ".qualify" / "junit.xml"
     report.parent.mkdir()
     report.write_text("<testsuite/>")
