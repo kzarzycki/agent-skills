@@ -80,6 +80,9 @@ ISSUE_REF_RE = re.compile(
 )
 BARE_ISSUE_REF_RE = re.compile(r"(?<![\w/])#(\d+)(?!\d)")
 
+# Note: GitHub GraphQL rejects `CheckRun.isRequired` and `StatusContext.isRequired` without a
+# per-PR `pullRequestNumber`/`pullRequestId` argument, so batched list queries fetch rollup state
+# plus up to 100 contexts with `totalCount` (falling back to `rollup:failure` when truncated).
 INTAKE_GRAPHQL = """
 query($owner: String!, $name: String!, $prCursor: String, $issueCursor: String) {
   repository(owner: $owner, name: $name) {
@@ -89,14 +92,15 @@ query($owner: String!, $name: String!, $prCursor: String, $issueCursor: String) 
         number title url isDraft updatedAt headRefName headRefOid body
         labels(first: 20) { nodes { name } }
         closingIssuesReferences(first: 20) { nodes { number } }
-        comments(last: 20) { nodes { body createdAt } }
+        comments(last: 100) { nodes { body createdAt } }
         commits(last: 1) {
           nodes {
             commit {
               oid
               statusCheckRollup {
                 state
-                contexts(first: 50) {
+                contexts(first: 100) {
+                  totalCount
                   nodes {
                     __typename
                     ... on CheckRun { name status conclusion }
@@ -113,9 +117,17 @@ query($owner: String!, $name: String!, $prCursor: String, $issueCursor: String) 
       pageInfo { hasNextPage endCursor }
       nodes {
         number title url updatedAt body
+        issueFieldValues(first: 10) {
+          nodes {
+            ... on IssueFieldTextValue {
+              value
+              field { ... on IssueFieldText { name } }
+            }
+          }
+        }
         labels(first: 20) { nodes { name } }
         assignees(first: 5) { nodes { login } }
-        comments(last: 20) { nodes { body createdAt } }
+        comments(last: 100) { nodes { body createdAt } }
         subIssuesSummary { total completed }
       }
     }
@@ -498,6 +510,25 @@ def _normalize_checks(pr_node: dict[str, Any]) -> tuple[str, list[dict[str, Any]
     return rollup_state, checks
 
 
+def _extract_session_field(node: dict[str, Any]) -> str | None:
+    """Extract the GitHub `Session` issue field text value from a GraphQL or fixture node."""
+    direct = node.get("session_field")
+    if isinstance(direct, str) and direct.strip():
+        return direct.strip()
+    ifv = node.get("issueFieldValues")
+    nodes = ifv.get("nodes") if isinstance(ifv, dict) else ifv
+    if isinstance(nodes, list):
+        for entry in nodes:
+            if not isinstance(entry, dict):
+                continue
+            field = entry.get("field")
+            fname = str(field.get("name") or "").strip().lower() if isinstance(field, dict) else ""
+            val = entry.get("value")
+            if fname == "session" and isinstance(val, str) and val.strip():
+                return val.strip()
+    return None
+
+
 def normalize_repo_snapshot(raw: dict[str, Any]) -> dict[str, Any]:
     """Normalize raw GitHub GraphQL ``data.repository`` (or pre-normalized dict) into one schema."""
     if "pullRequests" not in raw and "pull_requests" in raw:
@@ -528,11 +559,13 @@ def normalize_repo_snapshot(raw: dict[str, Any]) -> dict[str, Any]:
         ]
         rollup_state, checks = _normalize_checks(node)
         commits = (node.get("commits") or {}).get("nodes") or []
-        commit_oid = (
-            str((commits[-1].get("commit") or {}).get("oid") or "")
-            if commits and isinstance(commits[-1], dict)
-            else ""
+        commit_obj = (
+            (commits[-1].get("commit") or {}) if commits and isinstance(commits[-1], dict) else {}
         )
+        commit_oid = str(commit_obj.get("oid") or "")
+        contexts_obj = (commit_obj.get("statusCheckRollup") or {}).get("contexts") or {}
+        total_contexts = contexts_obj.get("totalCount")
+        checks_truncated = isinstance(total_contexts, int) and total_contexts > len(checks)
         prs.append(
             {
                 "number": int(node["number"]),
@@ -548,6 +581,7 @@ def normalize_repo_snapshot(raw: dict[str, Any]) -> dict[str, Any]:
                 "comments": comments,
                 "rollup_state": rollup_state,
                 "checks": checks,
+                "checks_truncated": checks_truncated,
             }
         )
 
@@ -579,7 +613,7 @@ def normalize_repo_snapshot(raw: dict[str, Any]) -> dict[str, Any]:
                 "assignees": assignees,
                 "comments": comments,
                 "sub_issues": node.get("subIssuesSummary") or {},
-                "session_field": node.get("session_field"),
+                "session_field": _extract_session_field(node),
             }
         )
     return {"pull_requests": prs, "issues": issues, "truncated": truncated}
@@ -704,7 +738,7 @@ def pr_linked_issue_numbers(pr: dict[str, Any], repo: str) -> set[int]:
             linked.add(int(n2))
         elif n3 and r3 and r3.lower() == repo_low:
             linked.add(int(n3))
-    for m in BARE_ISSUE_REF_RE.finditer(str(pr.get("title") or "")):
+    for m in BARE_ISSUE_REF_RE.finditer(text):
         linked.add(int(m.group(1)))
     return linked
 
@@ -714,24 +748,26 @@ def extract_issue_session(issue: dict[str, Any]) -> str | None:
 
     Reads ``Assigned: @...`` / ``Handover: @...`` / ``Released: @...`` comments in chronological
     order (matching ``gatekeeper.claim_holder``), plus an explicit ``session_field`` if set.
+    A session-less ``Assigned:``/``Handover:`` comment does not erase an earlier session claim.
     """
     claim_sid: str | None = None
-    saw_claim_lifecycle = False
+    released_last = False
     for comment in issue.get("comments") or ():
         body = comment.get("body") or "" if isinstance(comment, dict) else str(comment)
         first = body.strip().split("\n", 1)[0].strip()
         if first.startswith(("Assigned: @", "Handover: @")):
-            saw_claim_lifecycle = True
             m = RECORD_SESSION_RE.search(body)
-            claim_sid = extract_session_id(m.group(1)) if m else None
+            if m and (sid := extract_session_id(m.group(1))):
+                claim_sid = sid
+                released_last = False
         elif first.startswith("Released: @"):
-            saw_claim_lifecycle = True
             claim_sid = None
+            released_last = True
     if claim_sid:
         return claim_sid
     # Explicit GitHub `Session` issue field (unless explicitly released after the fact via comments)
-    field_sid = extract_session_id(issue.get("session_field"))
-    if field_sid and not saw_claim_lifecycle:
+    field_sid = extract_session_id(_extract_session_field(issue))
+    if field_sid and not released_last:
         return field_sid
     return None
 
@@ -782,7 +818,7 @@ def pr_failing_checks(pr: dict[str, Any]) -> list[str]:
         conclusion = str(c.get("conclusion") or "").upper()
         if status in ("", "COMPLETED") and conclusion in FAILING_CONCLUSIONS:
             failing.add(str(c.get("name") or "unnamed-check"))
-    if not failing and not checks:
+    if not failing and (not checks or pr.get("checks_truncated")):
         rollup = str(pr.get("rollup_state") or "").upper()
         if rollup in ("FAILURE", "ERROR"):
             failing.add("rollup:failure")
@@ -1619,11 +1655,9 @@ def main(argv: list[str] | None = None) -> int:
         ).strip()
         if server:
             adapter = OmnigentRuntimeAdapter(server)
-        elif args.dry_run or args.bootstrap:
-            adapter = StaticRuntimeAdapter()
         else:
             print(
-                "error: no runtime server configured (pass --server, set cos.yml server, or use --dry-run)",
+                "error: no runtime server configured (pass --server, set cos.yml server, or pass --session-status-json for offline dry-run/bootstrap)",
                 file=sys.stderr,
             )
             return 2

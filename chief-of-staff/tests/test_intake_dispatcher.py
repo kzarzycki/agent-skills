@@ -676,3 +676,136 @@ def test_normalize_graphql_repo_handles_check_runs_and_status_contexts() -> None
     assert len(norm["pull_requests"]) == 1
     assert disp.pr_failing_checks(norm["pull_requests"][0]) == ["loop:approvals", "qualify"]
     assert disp.pr_linked_issue_numbers(norm["pull_requests"][0], "org/repo") == {5}
+
+
+def test_live_graphql_session_field_and_truncated_check_rollup() -> None:
+    """GraphQL `issueFieldValues` extracts the `Session` field and truncated rollups detect failure."""
+    assert "issueFieldValues" in disp.INTAKE_GRAPHQL
+    assert "comments(last: 100)" in disp.INTAKE_GRAPHQL
+    assert "contexts(first: 100)" in disp.INTAKE_GRAPHQL
+    assert "totalCount" in disp.INTAKE_GRAPHQL
+
+    sid_live = "c" * 32
+    raw = {
+        "pullRequests": {
+            "pageInfo": {"hasNextPage": False},
+            "nodes": [
+                {
+                    "number": 90,
+                    "title": "Many checks PR",
+                    "url": "https://github.com/org/repo/pull/90",
+                    "isDraft": False,
+                    "updatedAt": "2026-12-15T01:00:00Z",
+                    "headRefName": "fix/90",
+                    "headRefOid": "000000000090",
+                    "body": "Refs #88 and Related to #89; see other/repo#999",
+                    "labels": {"nodes": []},
+                    "closingIssuesReferences": {"nodes": []},
+                    "comments": {"nodes": []},
+                    "commits": {
+                        "nodes": [
+                            {
+                                "commit": {
+                                    "oid": "000000000090",
+                                    "statusCheckRollup": {
+                                        "state": "FAILURE",
+                                        "contexts": {
+                                            "totalCount": 120,
+                                            "nodes": [
+                                                {
+                                                    "__typename": "CheckRun",
+                                                    "name": "green-check",
+                                                    "status": "COMPLETED",
+                                                    "conclusion": "SUCCESS",
+                                                }
+                                            ],
+                                        },
+                                    },
+                                }
+                            }
+                        ]
+                    },
+                }
+            ],
+        },
+        "issues": {
+            "pageInfo": {"hasNextPage": False},
+            "nodes": [
+                {
+                    "number": 87,
+                    "title": "Field-claimed bug",
+                    "url": "https://github.com/org/repo/issues/87",
+                    "updatedAt": "2026-12-15T01:00:00Z",
+                    "body": "",
+                    "issueFieldValues": {
+                        "nodes": [
+                            {
+                                "value": f"https://srv.example/c/{sid_live}",
+                                "field": {"name": "Session"},
+                            }
+                        ]
+                    },
+                    "labels": {"nodes": [{"name": "kind:bug"}]},
+                    "assignees": {"nodes": []},
+                    "comments": {"nodes": []},
+                    "subIssuesSummary": {"total": 0, "completed": 0},
+                }
+            ],
+        },
+    }
+    norm = disp.normalize_repo_snapshot(raw)
+    assert disp.extract_issue_session(norm["issues"][0]) == sid_live
+    # Truncated failing rollup still surfaces failure even when visible contexts succeeded
+    assert norm["pull_requests"][0]["checks_truncated"] is True
+    assert disp.pr_failing_checks(norm["pull_requests"][0]) == ["rollup:failure"]
+    # Bare #N references in PR body link same-repo issues while ignoring cross-repo refs
+    assert disp.pr_linked_issue_numbers(norm["pull_requests"][0], "org/repo") == {88, 89}
+
+
+def test_sessionless_assigned_comment_preserves_prior_session_claim() -> None:
+    """An `Assigned: @b` comment without a `Session:` line must not erase an earlier session claim."""
+    sid_running = "d" * 32
+    issue = _issue(
+        95,
+        title="Claimed bug",
+        labels=["kind:bug"],
+        comments=[
+            f"Assigned: @lead-a\nSession: https://srv.example/c/{sid_running}",
+            "Assigned: @lead-b",
+        ],
+    )
+    assert disp.extract_issue_session(issue) == sid_running
+    adapter = disp.StaticRuntimeAdapter({sid_running: "running"})
+    report = disp.sweep(
+        ["org/repo"],
+        fetch=lambda _r: {"issues": [issue], "pull_requests": []},
+        adapter=adapter,
+        cos_session="cos-1",
+    )
+    assert report["decisions"][0]["action"] == "skip"
+    assert report["decisions"][0]["reason"] == "active_session_claim:running"
+
+
+def test_cli_dry_run_and_bootstrap_fail_closed_without_runtime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Without --server, cos.yml server, env, or --session-status-json, --dry-run and --bootstrap exit 2."""
+    monkeypatch.delenv("RUNNER_SERVER_URL", raising=False)
+    monkeypatch.delenv("OMNIGENT_SERVER", raising=False)
+    snap_path = tmp_path / "snap.json"
+    snap_path.write_text(json.dumps({"org/repo": {"issues": [], "pull_requests": []}}))
+
+    for flag in ("--dry-run", "--bootstrap"):
+        rc = disp.main(
+            [
+                "--home",
+                str(tmp_path),
+                "--repo",
+                "org/repo",
+                "--snapshot-json",
+                str(snap_path),
+                flag,
+            ]
+        )
+        assert rc == 2
+        assert "no runtime server configured" in capsys.readouterr().err

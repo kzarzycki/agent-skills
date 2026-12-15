@@ -161,6 +161,8 @@ def test_property_active_claims_and_open_prs_suppress_intake(
     pr_num=st.integers(min_value=1001, max_value=2000),
     sha1=st.text(alphabet="0123456789abcdef", min_size=8, max_size=12),
     sha2=st.text(alphabet="0123456789abcdef", min_size=8, max_size=12),
+    extra_check=st.sampled_from(["lint", "unit-tests", "security", "build"]),
+    extra_issue_label=st.sampled_from(["priority:high", "area:loop", "size:S"]),
     delta=st.floats(min_value=0.0, max_value=599.0, allow_nan=False, allow_infinity=False),
 )
 def test_property_idempotent_dedupe_and_state_change_re_enables(
@@ -168,46 +170,45 @@ def test_property_idempotent_dedupe_and_state_change_re_enables(
     pr_num: int,
     sha1: str,
     sha2: str,
+    extra_check: str,
+    extra_issue_label: str,
     delta: float,
 ) -> None:
-    """Invariant 3: Identical sweeps within cooldown emit zero duplicates; state mutation re-enables."""
+    """Invariant 3: Identical sweeps within cooldown emit zero duplicates; changing head SHA,
+    failing check set, labels, or target session changes state_hash and re-enables dispatch."""
     sid = "a" * 32
-    base_snapshot: dict[str, Any] = {
-        "issues": [
-            {
-                "number": issue_num,
-                "title": "Bug",
-                "url": "",
-                "updated_at": "2026-12-15T00:00:00Z",
-                "body": "",
-                "labels": ["kind:bug"],
-                "assignees": [],
-                "comments": [],
-                "sub_issues": {"total": 0, "completed": 0},
-            }
-        ],
-        "pull_requests": [
-            {
-                "number": pr_num,
-                "title": "Dequeued PR",
-                "url": "",
-                "is_draft": False,
-                "updated_at": "2026-12-15T00:00:00Z",
-                "head_ref": "feat/x",
-                "head_sha": sha1,
-                "body": f"Impl: agy/m · Session: https://srv.example/c/{sid}",
-                "labels": ["loop:dequeued"],
-                "closing_issues": [],
-                "comments": [],
-                "rollup_state": "FAILURE",
-                "checks": [],
-            }
-        ],
+    sid_alt = "b" * 32
+    base_issue: dict[str, Any] = {
+        "number": issue_num,
+        "title": "Bug",
+        "url": "",
+        "updated_at": "2026-12-15T00:00:00Z",
+        "body": "",
+        "labels": ["kind:bug"],
+        "assignees": [],
+        "comments": [],
+        "sub_issues": {"total": 0, "completed": 0},
     }
+    base_pr: dict[str, Any] = {
+        "number": pr_num,
+        "title": "Dequeued PR",
+        "url": "",
+        "is_draft": False,
+        "updated_at": "2026-12-15T00:00:00Z",
+        "head_ref": "feat/x",
+        "head_sha": sha1,
+        "body": f"Impl: agy/m · Session: https://srv.example/c/{sid}",
+        "labels": ["loop:dequeued"],
+        "closing_issues": [],
+        "comments": [],
+        "rollup_state": "FAILURE",
+        "checks": [{"name": "qualify", "status": "COMPLETED", "conclusion": "FAILURE"}],
+    }
+    base_snapshot: dict[str, Any] = {"issues": [base_issue], "pull_requests": [base_pr]}
 
     with tempfile.TemporaryDirectory() as tmp:
         state_file = Path(tmp) / "state.json"
-        adapter = disp.StaticRuntimeAdapter({sid: "idle"})
+        adapter = disp.StaticRuntimeAdapter({sid: "idle", sid_alt: "idle"})
 
         r1 = disp.sweep(
             ["org/repo"],
@@ -234,24 +235,81 @@ def test_property_idempotent_dedupe_and_state_change_re_enables(
         assert len(adapter.sent) == sent_after_first
         assert all(d["action"] == "deduped" for d in r2["decisions"])
 
-        # Mutate PR head_sha -> if different, PR must re-dispatch immediately
+        # Dimension 1: Mutate PR head_sha -> PR re-dispatches immediately, issue stays deduped
+        current_pr = dict(base_pr)
+        current_issue = dict(base_issue)
         if sha2 != sha1:
-            mutated = {
-                "issues": base_snapshot["issues"],
-                "pull_requests": [{**base_snapshot["pull_requests"][0], "head_sha": sha2}],
-            }
-            r3 = disp.sweep(
+            current_pr["head_sha"] = sha2
+            r_sha = disp.sweep(
                 ["org/repo"],
-                fetch=lambda _r: mutated,
+                fetch=lambda _r: {"issues": [current_issue], "pull_requests": [current_pr]},
                 adapter=adapter,
                 cos_session="cos-1",
                 state_file=state_file,
                 now=1000.0 + delta,
                 cooldown_seconds=600.0,
             )
-            by_item = {d["item"]: d for d in r3["decisions"]}
+            by_item = {d["item"]: d for d in r_sha["decisions"]}
             assert by_item[f"pr#{pr_num}"]["action"] == "dispatch"
             assert by_item[f"issue#{issue_num}"]["action"] == "deduped"
+
+        # Dimension 2: Mutate PR failing check set -> PR re-dispatches immediately, issue stays deduped
+        current_pr = {
+            **current_pr,
+            "checks": [
+                {"name": "qualify", "status": "COMPLETED", "conclusion": "FAILURE"},
+                {"name": extra_check, "status": "COMPLETED", "conclusion": "FAILURE"},
+            ],
+        }
+        r_checks = disp.sweep(
+            ["org/repo"],
+            fetch=lambda _r: {"issues": [current_issue], "pull_requests": [current_pr]},
+            adapter=adapter,
+            cos_session="cos-1",
+            state_file=state_file,
+            now=1000.0 + delta,
+            cooldown_seconds=600.0,
+        )
+        by_item = {d["item"]: d for d in r_checks["decisions"]}
+        assert by_item[f"pr#{pr_num}"]["action"] == "dispatch"
+        assert by_item[f"issue#{issue_num}"]["action"] == "deduped"
+
+        # Dimension 3: Mutate labels (on issue and PR) -> both re-dispatch immediately
+        current_issue = {**current_issue, "labels": ["kind:bug", extra_issue_label]}
+        current_pr = {**current_pr, "labels": []}  # removed loop:dequeued, still failing checks
+        r_labels = disp.sweep(
+            ["org/repo"],
+            fetch=lambda _r: {"issues": [current_issue], "pull_requests": [current_pr]},
+            adapter=adapter,
+            cos_session="cos-1",
+            state_file=state_file,
+            now=1000.0 + delta,
+            cooldown_seconds=600.0,
+        )
+        by_item = {d["item"]: d for d in r_labels["decisions"]}
+        assert by_item[f"issue#{issue_num}"]["action"] == "dispatch"
+        assert by_item[f"pr#{pr_num}"]["action"] == "dispatch"
+
+        # Dimension 4: Mutate target session (re-route issue to PM + re-route PR to new owner) -> both re-dispatch
+        current_pr = {
+            **current_pr,
+            "body": f"Impl: agy/m · Session: https://srv.example/c/{sid_alt}",
+        }
+        r_target = disp.sweep(
+            ["org/repo"],
+            fetch=lambda _r: {"issues": [current_issue], "pull_requests": [current_pr]},
+            adapter=adapter,
+            cli_routes={"org/repo": "pm-rerouted"},
+            cos_session="cos-1",
+            state_file=state_file,
+            now=1000.0 + delta,
+            cooldown_seconds=600.0,
+        )
+        by_item = {d["item"]: d for d in r_target["decisions"]}
+        assert by_item[f"issue#{issue_num}"]["action"] == "dispatch"
+        assert by_item[f"issue#{issue_num}"]["target_session"] == "pm-rerouted"
+        assert by_item[f"pr#{pr_num}"]["action"] == "dispatch"
+        assert by_item[f"pr#{pr_num}"]["target_session"] == sid_alt
 
 
 @given(
