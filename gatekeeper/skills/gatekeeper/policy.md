@@ -181,6 +181,7 @@ timeouts:   # every time limit of a run; the rest are derived from these (`gatek
 | | `forge_remote` | the remote the forge's repo is on, read from origin's default branch, never a PR's own copy, and only where the current branch has no upstream (the branch's upstream's remote wins, `git rev-parse --abbrev-ref @{u}`): `local-ci`, `land`, the events and `omnigent_agent.py claude-cloud-run` fetch, push and read policy from it | `origin` |
 | | `short_seconds` | a whole number of seconds: a job expected to finish within it takes the host's short lane instead of the heavy slot, and `0` turns the lane off (Rules, One heavy gate per host slot) | `120` |
 | | `required` | `true` holds a PR with no loop trail (no verifier review, claim, `Approved: spec\|plan` record, `loop:*` label, revert line or bot exemption; a bare `approved:spec` label is none): `land` never takes it and `check merge` exits 1; `false` lets a person work outside the loop and merge such a PR their usual way: `land` still refuses it, and `check merge` exits 4, which the `loop:approvals` status maps to success, or 1 while a risk rule (`risk.paths`, `risk:high`) holds it until a person adds `approved:merge` after the head's last push (Approvals and proof). It replaces `opt_out`, inverted, which `check setup` refuses (#3183) | `true` |
+| | `spec_required` | `false` lets a PR into the base merge with no approved spec and no issue to hold one (#4240): `check build` and `check merge` ask for no `Approved: spec` record or `approved:spec` label and skip the spec's `issue_lint`, while every other gate holds the PR as it holds a loop PR (the verifier's pass, the gate record and CI, `## Evidence`, resolved threads, the risk rating and its go, sign-off, the `Impl:` line and claims); a linked issue's own state (`needs-owner`, labels) still holds it. Unlike `required: false` the PR stays in the loop: `land` merges it. Most useful in a `targets:` entry (Per-target-branch policy) | `true` |
 | | `pre_land` | a check `land` runs for each PR before batching it, parsed as `gate` is, from the base's tree with `LAND_HEAD` and `LAND_BASE` set, such as one refusing a branch forked before a restructuring; non-zero leaves that PR out of the batch with one comment per head holding its output, and it stays ready; `check merge` runs it too, as a wait, so it never calls clear a PR `land` would leave out (`approvals.py`'s docstring says how) | no check |
 | | `head_proof` | `status`, a commit status `land` requires on each head, and `env`, the variables `local-ci --record --head-proof` takes from the caller for that run, both required (Approvals and proof) | no head proof is asked |
 | | `rerun_pusher` | the account whose push of a rerun record counts as the CI's rerun (Independent rerun, below), such as `my-ci-app[bot]` | `github-actions[bot]` |
@@ -254,6 +255,8 @@ it does, and what happens when it is off.
 - `spec.auto`: the kinds of spec that pass with no owner approval; off, every spec waits for the owner.
 - `checks.required`: checks that must be green on the head though the forge requires none; off, only the checks the forge requires are held.
 - `loop.required`: `false` lets a person work outside the loop, and `land` then refuses a PR with no loop trail, leaving its author to merge it, while `check merge` exits 4 on it (1 while a risk rule holds it without a person's `approved:merge`); `true` (the default), every PR goes through the loop.
+- `loop.spec_required`: `false` drops the approved spec from a PR's merge bar and keeps every other gate, so a promoted spike merges through `land` on the same proof as a loop PR; `true` (the default), every PR needs its spec approved.
+- `targets.<branch or glob>`: the policy sections that apply to a PR into that base over the top-level ones (Per-target-branch policy, below); off, every base gets the top-level sections.
 - `checks.gate`: the merge check `local-ci` runs; off, `mise run check:all`.
 - `checks.affected`: the narrowed check, the tests a change affects plus the cheap whole-repo checks; off, every batch check runs the full `checks.gate`.
 - `levels.<level>.merge` and `levels.<level>.spec`: what a change at that risk level needs of the merge and the spec; off, the defaults (`low` gates alone, `high` a go, `critical` the owner's go).
@@ -267,7 +270,8 @@ it does, and what happens when it is off.
 The other keys of the file, by section (each is described in this file, under its own heading or in the table that names it; off, the key's default holds):
 
 - `checks.` `steps`, `machine_exit`, `report`, `cost`, `acceptance`, `gate_base`, `wall_clock_variable`
-- `loop.` `cap`, `local_ci_env`, `forge_remote`, `short_seconds`, `pre_land`, `head_proof`, `pack_staleness`, `stalled_after_hours`, `rerun_pusher`, `session_field_id`, `session_required`
+- `loop.` `cap`, `local_ci_env`, `forge_remote`, `short_seconds`, `pre_land`, `head_proof`, `pack_staleness`, `stalled_after_hours`, `rerun_pusher`, `session_field_id`, `session_required`, `spec_required`
+- `targets.<branch or glob>.` `spec`, `loop`, `levels`, `checks`, `risk`, `verifier`, `plan`, `signoff`, `land`
 - `mutate.` `inconclusive_exit`
 - `practice.` `intent`, `spec`, `plan`, `build`, `review`, `test`, `land`
 - `risk.` `always`, `labels`, `paths`, `verifier`, `critical_paths`, `merge_paths`
@@ -282,6 +286,53 @@ The other keys of the file, by section (each is described in this file, under it
 - `adapters.` `tracker`, `forge`, `evidence`
 - `issue_lint.` `mode`, `exempt_kinds`, `exempt_labels`, `require_after_merge`, `require_before_merge_checks`, `public_repo_hygiene`, `since`
 - `tracker.` `components`, `categories`, `labels`, `renames`, `board`
+
+## Per-target-branch policy: `targets:`
+
+One `.gatekeeper.yml` holds the rules of every base a PR may merge into (#4240), so a long-lived branch merged back
+never brings a policy of its own nor conflicts on the file. `targets:` maps a base branch name or an `fnmatch` glob
+(case-sensitive; `*` also matches `/`) to the sections that apply to a PR into it over the top-level ones:
+
+```yaml
+loop:
+  cap: 3
+targets:
+  "project/*":        # a team's long-lived branch: people merge their own PRs
+    loop: {required: false, spec_required: false}
+  dev:                # integration: the full merge bar, no up-front spec
+    loop: {spec_required: false}
+  main:               # release promotion: an approver's go on every change
+    levels:
+      low: {merge: go}
+```
+
+- The base is the PR's own (`baseRefName`), or `--base`, or the default branch for a command with no PR; no branch
+  name is special to the gatekeeper.
+- The entry named exactly as the base wins over every glob; among globs, the first declared that matches wins. No
+  entry matching: the top-level sections apply unchanged, as they do in a file without `targets:`.
+- An entry's maps merge into the top-level ones key by key (`loop: {spec_required: false}` keeps the other `loop`
+  keys); a list or a scalar replaces the top-level value. The top-level sections are never changed.
+- An entry may set `spec`, `loop`, `levels`, `checks`, `risk`, `verifier`, `plan`, `signoff` and `land`, each
+  checked as its top-level section is, a removed key refused by `check setup` as it is there; any other section, a
+  nested `targets:` among them, is refused, never dropped as an unknown key is.
+- The file is read from `origin/<base>` as always, so the entry that judges a PR is its base's, never the PR's own
+  edit. The entry that applied is said once per run on stderr.
+
+## Three scopes: hygiene, workflow, merge authority
+
+What holds a change sits in three scopes, each configured where its owner can change it:
+
+1. Commit and push hygiene, universal: `hold_guard` (an owner's `loop:hold`) and the secret guard run on every
+   branch of every checkout, whatever a developer's opt-out or ignore list says.
+2. The loop's workflow, per developer and per branch: `Engineering loop: off` in `AGENTS.local.md` or
+   `CLAUDE.local.md` turns the loop's own guards off for a checkout, and `loop.ignore_branches` in the loop config
+   (`.agents/loop.yml`, `.agents/loop.local.yml` or the home layers, the highest layer that sets it winning, `[]`
+   clearing it) names branch globs (`spike/*`, `project/*`) where they stand down: `push_merge_guard` lets a push of
+   such a branch through without asking the forge, and the heavy-run hook lets local runs through. A file the guards
+   can't read for sure keeps them on. A detached HEAD is never ignored.
+3. Merge authority, per base: `.gatekeeper.yml` read from `origin/<base>`, with its `targets:` entry for that base
+   and `loop.spec_required`, decides what a PR into that base needs; neither a developer's opt-out nor an ignored
+   branch changes it.
 
 ## Capability tags: `land.needs` and the environment's offers
 
@@ -341,7 +392,8 @@ naming the file it belongs in): omnigent-agents' `.agents/loop.yml` holds it, th
 one checkout's own values, and its `loop_config.py` resolves them (omnigent-agents' SKILL.md, Model and effort, has the
 schema): `backend` (the orchestration backend), `agents.<role>` (harness, model, effort, `autocompact`, `tools`, a
 verifier's `session`), `placement` (`same machine`, `CI`, or `auto`), `cloud.worker`,
-`cloud.gate`, `cloud.env`, `cloud.verifier`, `cloud.setup_script` and `ledger.path`. `loop_config.py check`, which
+`cloud.gate`, `cloud.env`, `cloud.verifier`, `cloud.setup_script`, `ledger.path` and `loop.ignore_branches` (Three
+scopes, above; its other `loop.` keys are this file's). `loop_config.py check`, which
 pre-commit runs, validates both files strictly. `.agents/loop.md` is the loop's prose runbook, which an agent reads
 (`Standing decisions:`, how to judge a finding); no script reads it but for its `## Verifier brief`, which `loop.py brief`
 puts into each verifier brief.
