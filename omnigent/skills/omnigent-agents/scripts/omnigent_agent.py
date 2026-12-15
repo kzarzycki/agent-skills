@@ -6176,8 +6176,12 @@ Run one command on commit {head} of branch `{branch}` and report its result. Cha
 {command}
 {fence}
 
-3. Your report, after its `REPORT` line, opens with the line `EXIT: <n>`, the command's own exit code (`EXIT: none` when it never ran, with the reason), then the summary line its output ends with, then every failure in the log (its test or step id and its error). When the log names no failure and the exit is not 0, add the log's last 30 lines.
+3. Your report, after its `REPORT` line, opens with the line `EXIT: <n>`, the command's own exit code (`EXIT: none` when it never ran, with the reason). Then, always, the log's last {tail} lines, copied exactly as `tail -n {tail}` on the log prints them, between a line `LOG-TAIL-BEGIN` and a line `LOG-TAIL-END`, with nothing summarized, shortened, reworded or left out between the two lines, since the caller reads the failing output there and no summary stands in for it. A note of your own goes after `LOG-TAIL-END`.
 """
+CLOUD_RUN_TAIL = 200  # lines of the command's log the report carries verbatim between LOG-TAIL-BEGIN and LOG-TAIL-END
+CLOUD_RUN_LOG = re.compile(
+    r"^[ \t]*LOG-TAIL-BEGIN[ \t]*\n(.*?)^[ \t]*LOG-TAIL-END[ \t]*$", re.MULTILINE | re.DOTALL
+)
 HOST_FALLBACK = (
     "Host fallback: run it on this host with the reason as its prefix, `LOOP_HOST_RUN=<reason> {command}`"
     " (engineering-loop's SKILL.md, Where work runs)."
@@ -6351,7 +6355,9 @@ def cloud_run_brief(command: str, branch: str, head: str) -> str:
     """The brief of the cloud session that runs ``command`` on ``head``."""
     longest = max((len(m) for m in re.findall(r"`+", command)), default=0)
     fence = "`" * max(3, longest + 1)
-    return CLOUD_RUN_BRIEF.format(head=head, branch=branch, command=command, fence=fence)
+    return CLOUD_RUN_BRIEF.format(
+        head=head, branch=branch, command=command, fence=fence, tail=CLOUD_RUN_TAIL
+    )
 
 
 def cloud_run_exit(report: Path) -> int | None:
@@ -6361,6 +6367,17 @@ def cloud_run_exit(report: Path) -> int | None:
     except OSError:
         return None
     return int(found.group(1)) if found else None
+
+
+def cloud_run_log(report: Path) -> str | None:
+    """The command's log tail the report carries between ``LOG-TAIL-BEGIN`` and ``LOG-TAIL-END`` (the last such
+    block), verbatim; None when it has none. It is the session's copy of the log, so it reaches the caller as it
+    stands, never summarized (#4337)."""
+    try:
+        found = CLOUD_RUN_LOG.findall(report.read_text(errors="replace"))
+    except OSError:
+        return None
+    return found[-1] if found else None
 
 
 def cloud_run(
@@ -6695,6 +6712,18 @@ def cloud_run_route(
         raise cloud_run_failed(
             f"claude-cloud-run: the report {report} names no `EXIT: <n>` line, so the command's result is unknown",
             command,
+        )
+    log = cloud_run_log(report)
+    if log is None:
+        print(
+            f"claude-cloud-run: the report {report} carries no LOG-TAIL block, so the command's output is"
+            " not shown: read the report",
+            file=sys.stderr,
+        )
+    else:
+        print(
+            f"claude-cloud-run: the log's last lines, verbatim:\n{log}",
+            end="" if log.endswith("\n") else "\n",
         )
     print(f"claude-cloud-run: {command} exited {exit_code} on {head[:12]}; report {report}")
     return exit_code
