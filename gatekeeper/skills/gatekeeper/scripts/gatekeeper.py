@@ -1940,6 +1940,26 @@ def rating(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None)
         return Rated("low", None, merge, "low", because)
     level = max((term[0] for term in found), key=LEVELS.index)
     why = next(term[2] for term in found if term[0] == level)
+    # a bot lane that waives `issue` and names none has no approved spec, so nothing stood in for the go a level on
+    # {spec: approval, merge: gates} owes its merge: every term counts as read after the spec (#4434); bot_waives last,
+    # since only such a level reads it
+    if (
+        not issues
+        and any(
+            merge_for(lvl, True, table) != merge_for(lvl, after, table) for lvl, after, _ in found
+        )
+        and "issue" in bot_waives(pull, loop)
+    ):
+        found = [
+            (
+                lvl,
+                True,
+                f"{because}, and its bot lane waives `issue`, so no approved spec stood in for the go",
+            )
+            if merge_for(lvl, True, table) != merge_for(lvl, after, table)
+            else (lvl, after, because)
+            for lvl, after, because in found
+        ]
     asked = [(merge_for(lvl, after, table), lvl, because) for lvl, after, because in found]
     merge = max((ask[0] for ask in asked), key=MERGE_ACTIONS.index)
     _, source, because = next(ask for ask in asked if ask[0] == merge)
