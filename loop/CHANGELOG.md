@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.67 - 2026-12-15
+
+- references/long-runs.md and `mutate.py` name the host gate's slot folder `${XDG_CACHE_HOME:-~/.cache}/gatekeeper/` and say how `host.heavy_wrapper` (`none`, or a command prefix) takes the slot's place (#4239).
+- `cloud_verifier.py env-sync` now prints a unified diff between the live cloud environment's `init_script` and the base branch's script before `--apply` (and accepts `--diff`), refuses to suggest or apply an uncustomized incubating template script without `--force`, and honors `cloud.setup_script: null` / `none` as an explicit opt-out (#4309).
+
 ## 0.37.66 - 2026-12-14
 
 - No changes in this package; bumped in lockstep.

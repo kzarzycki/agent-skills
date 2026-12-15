@@ -5,6 +5,17 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.67 - 2026-12-15
+
+- `loop_config.py check` takes `host.heavy_wrapper` as `none` or a command prefix a shell can split, and refuses a blank, non-string or unclosed-quote value naming the key; `gate_slot_folder()` and `gate-host` read the gatekeeper's slot folder, `${XDG_CACHE_HOME:-~/.cache}/gatekeeper/` (#4239).
+- `loop_config.py check` also refuses `host.heavy_wrapper` set with no value (`heavy_wrapper:`, `null`, `~`), `''`, `'' --flag` and a NUL byte, as the gatekeeper does (#4239).
+- omnigent-agents: skip `epic` container issues (by `epic` label or `sub_issues_summary`) in `approved_specs` sweeps, and add optional `delivery` (`steer` | `queue_on_idle`) support to `Omnigent.send` and `send`/`relay` CLI flags (#4327).
+- A `claude-cloud-run` brief tells the cloud session to run the gatekeeper's record tooling (`gatekeeper.py`, `approvals.py`, `local-ci`, `gate-record`) from the checkout or the pack clone, never a copy preinstalled in the VM's environment (#4329).
+- `claude-cloud-run` now has the cloud session copy the command's last 200 log lines verbatim into its report and prints them before the result line, so a failed run's output reaches the lead as printed, not as a model's summary; a report with no such block says so on stderr ([#4337](https://github.com/kzarzycki/agent-skills/issues/4337)).
+- `omnigent_agent.py` reads antigravity-native's `skip` permission mode as `bypassPermissions`, so a `claude-cloud` child started by a skip-mode antigravity session without `--permission-mode` gets bypass instead of being cut down to `auto` and its permission prompts ([#4362](https://github.com/kzarzycki/agent-skills/issues/4362)).
+- A cloud session's brief that runs the pack's newest release has it run `gatekeeper.py check policy` in the target checkout before any build, and stop `USER NEEDED` when the release can't read the repo's policy, instead of learning it from `land` after a build and a verifier pass; a brief that pins a release with a `Pack:` line runs that release unchecked ([#4364](https://github.com/kzarzycki/agent-skills/issues/4364)).
+- `claude-cloud-run` runs a command that writes a gate record (`--record`, a gatekeeper `record`) at the configured `agents.helper.model` whatever `--model` says, with one warning naming the ignored model, since a small model refuses the recording; and a report with no `EXIT:` line now prints its last lines under the failure, so a refusal or a question is shown instead of read as a flaky route and retried ([#4377](https://github.com/kzarzycki/agent-skills/issues/4377)).
+
 ## 0.37.66 - 2026-12-14
 
 - Harden the `omnigent_agent.py` supervisor's restart: it replays no `loop:dequeued` comment of a merged or closed PR, re-seeds a lead's progress and idle clocks from its live history, and ignores a worker that ended days earlier; it rewrites `<registry>.heartbeat` each poll, which `start --top-level --role lead` now requires fresh (exit 2 otherwise; `--no-heartbeat-check` for tests and debugging); and it reloads when the script's content hash changes, keeping any unposted line in `<registry>.state.json` so a stuck post never blocks an upgrade (#4263).
