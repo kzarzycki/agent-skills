@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.72 - 2026-12-15
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.71 - 2026-12-15
 
 - `loop.py brief` takes `--pass <n>`, which writes that pass and points `Previous report:` at pass n-1's report where the PR's reviews can't count it, and `--same-family`, which adds the `verifier: same family` line, so a lead running a later pass edits no brief by hand (#2407).
