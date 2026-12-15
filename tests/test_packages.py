@@ -226,6 +226,8 @@ def test_the_resolver_finds_a_skill_in_claude_codes_cache(copy: str, tmp_path: P
         module.installed("shipped")
 
 
+@pytest.mark.timeout(300)
+@pytest.mark.needs_tool("apm")
 def test_a_project_pinned_to_engineering_keeps_the_old_script_paths(tmp_path: Path) -> None:
     """Each old path runs its new script with the same arguments, stdin, output and exit code, after one deprecation
     line, in both APM targets; the new path prints none, so no forwarder was imported in its place."""
@@ -286,6 +288,8 @@ def test_a_project_pinned_to_engineering_keeps_the_old_script_paths(tmp_path: Pa
 
 
 @pytest.mark.parametrize("name", PACKAGES)
+@pytest.mark.timeout(300)
+@pytest.mark.needs_tool("apm")
 def test_the_package_packs_and_installs_for_claude_and_codex(name: str, tmp_path: Path) -> None:
     env = _isolated_env(tmp_path)
     source = tmp_path / "source"
