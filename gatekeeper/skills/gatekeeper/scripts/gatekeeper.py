@@ -13761,16 +13761,22 @@ def narrowed_base(command: str) -> str | None:
 
 
 def selection_base(given: str | None) -> str | None:
-    """The commit a narrowed run selects against: `given` (`--base`) resolved, else `git merge-base origin/<base>
+    """The commit a narrowed run selects against: `given` (`--base`) resolved to its merge base with HEAD, else `git merge-base origin/<base>
     HEAD`, `<base>` being the base of the open PR for the checked-out branch, else the default branch, a shallow clone
     deepened first (deepened). None, with one line saying so, for a `given` git can't resolve (all zeros, the push of
     a new branch)."""
     if given is not None:
         try:
-            return git("rev-parse", "--verify", "--quiet", f"{given}^{{commit}}").strip()
+            commit = git("rev-parse", "--verify", "--quiet", f"{given}^{{commit}}").strip()
         except subprocess.CalledProcessError:
             print(f"the base {given} is no commit here", file=sys.stderr)
             return None
+        # the merge base, not the tip: a record is keyed by the base it selected against and the merge queue reads it
+        # under the PR's branch point, so `--base origin/main` after main moved must key where the queue looks (#4334)
+        try:
+            return git("merge-base", commit, "HEAD").strip()
+        except subprocess.CalledProcessError:
+            return commit
     base = pr_base_of_head() or base_branch(None)
     if base is None:
         raise Refused("no default branch to select the affected tests against: fetch origin")
@@ -14686,7 +14692,25 @@ def queue_recorded(head: str, point: str) -> tuple[bool, str]:
             code = gate_record(head, words)
     except Exception as exc:  # noqa: BLE001
         return False, f"the record could not be read: {exc}"
-    return code == 0, " ".join(said.getvalue().split())[:300]
+    line = " ".join(said.getvalue().split())[:300]
+    if code != 0 and (others := queue_other_keys(head, words)):
+        line += f" -- BUT origin holds a record of this tree under another key: {others} (looked for {record_name(tree_of(head) or '', shlex.join(words[:-1]) + NARROWED)}): the gate selected against another base (#4334)"
+    return code == 0, line
+
+
+def queue_other_keys(head: str, words: list[str]) -> str:
+    """The record branches origin holds on `head`'s tree under a key other than `words`' (a gate that selected against
+    another base, or ran another command), for queue_recorded to name when it finds none; empty when none or unreadable."""
+    try:
+        if (held := tree_of(head)) is None:
+            return ""
+        own = RECORD_REF.format(record_name(held, shlex.join(words[:-1]) + NARROWED))
+        listed = git(
+            "ls-remote", forge(), RECORD_REF.format(f"{held}-*"), RECORD_BRANCH.format(f"{held}-*")
+        ).split()[1::2]
+    except (subprocess.CalledProcessError, OSError):
+        return ""
+    return ", ".join(ref for ref in listed if ref != own)
 
 
 def queue_unkeyed() -> list[str]:
