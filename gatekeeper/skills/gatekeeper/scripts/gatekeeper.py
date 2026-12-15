@@ -14743,7 +14743,9 @@ def queue_select(
             "refused: origin's record(s) could not be read, so the floor is not run in their place; fix the read"
             " (artifact download, record ref) and run the queue again"
         )
-        print(f"::error title=queue-select::record unreadable: {unreadable[0][:200]}", file=sys.stderr)
+        print(
+            f"::error title=queue-select::record unreadable: {unreadable[0][:200]}", file=sys.stderr
+        )
         return 1
     if why := queue_refusal(
         bool(checks or runs), missing, pulls if isinstance(pulls, str) else None

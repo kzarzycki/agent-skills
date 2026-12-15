@@ -10,13 +10,16 @@ from test_approvals_gate_steps_narrowing import project  # noqa: F401  (the fixt
 
 
 def test_an_unreadable_record_refuses_loudly_and_prints_no_floor(
-    project: dict[str, Any], capsys: pytest.CaptureFixture[str]  # noqa: F811
+    project: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
     project["start"]()
     project["pr"](1)
     project["batch"](1)
     capsys.readouterr()
-    unreadable = lambda head, point: (False, f"origin's record branch x {approvals.UNREADABLE}: HTTP 403")  # noqa: E731
+    unreadable = lambda head, point: (
+        False,
+        f"origin's record branch x {approvals.UNREADABLE}: HTTP 403",
+    )
     assert approvals.queue_select("main", record=unreadable) == 1
     out = capsys.readouterr()
     assert out.out == ""
@@ -25,13 +28,13 @@ def test_an_unreadable_record_refuses_loudly_and_prints_no_floor(
 
 
 def test_an_absent_record_still_runs_the_floor(
-    project: dict[str, Any], capsys: pytest.CaptureFixture[str]  # noqa: F811
+    project: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
     project["start"]()
     project["pr"](1)
     project["batch"](1)
     capsys.readouterr()
-    absent = lambda head, point: (False, "origin holds no record")  # noqa: E731
+    absent = lambda head, point: (False, "origin holds no record")
     assert approvals.queue_select("main", record=absent) == 0
     out = capsys.readouterr()
     assert "affected-tests --base" in out.out and "ERROR" not in out.err
