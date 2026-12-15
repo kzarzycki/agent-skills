@@ -9349,8 +9349,8 @@ class Probe:
     def queue_moved(self) -> bool:
         """At most once per QUEUE_WATCH seconds, one queue_watch read of the PRs a merge queue holds (#2101): True once
         one is no longer open (merged, closed), carries Mergify's DEQUEUED or lost QUEUED, or has a head other than the
-        round's (a push, which takes it out of the queue). Only Mergify's queue is waited on: land never loops on
-        GitHub's (#1287). A red check takes a PR out of the queue, so it is seen as a removal; the round then reads
+        round's (a push, which takes it out of the queue). Mergify's queue is waited on, and GitHub's for a PR it
+        already held when the wait began (#4335): a freshly enqueued one is left (#1287). A red check takes a PR out of the queue, so it is seen as a removal; the round then reads
         what happened."""
         if time.monotonic() - self.watched_at < QUEUE_WATCH:
             return False
@@ -9361,6 +9361,8 @@ class Probe:
             if now["state"] != "OPEN" or (head and now["headRefOid"] != head):
                 return True
             if which == MERGIFY and (DEQUEUED in now["labels"] or QUEUED not in now["labels"]):
+                return True
+            if which == GITHUB and not now["isInMergeQueue"]:
                 return True
         return False
 
@@ -11242,8 +11244,11 @@ def github_queue(
     candidates, exits, _ = candidates_of(named, base, tracker, loop, required, only)
     numbers, failed = {pull["number"] for pull in named}, set()
     for pull in candidates:
+        queued = bool(
+            pull.get("mergeQueueEntry")
+        )  # in the queue before this round: a `--wait` waits it out (#4335)
         try:
-            code, _ = queue_step(pull, base, method, loop, required)
+            code, holds = queue_step(pull, base, method, loop, required)
         except Refused:
             mark_base_red(
                 named, base
@@ -11251,7 +11256,12 @@ def github_queue(
             raise
         if code == 1:
             failed.add(pull["number"])
-        if pull["number"] in numbers or code != WAITING:
+        if waiting and queued and holds and not code and pull["number"] in numbers:
+            # a PR already in the queue: `--wait` waits until it merges or leaves (queue_moved), as for Mergify, so a
+            # caller never reads the 0 of a PR still queued as merged
+            watched["queued"][pull["number"]] = GITHUB
+            exits[pull["number"]] = (WAITING, True)
+        elif pull["number"] in numbers or code != WAITING:
             # a PR the queue holds is done (exit 0), `--wait` or not: land never loops on the queue (#1287); what
             # candidates_of waits on (a check, an owner's go) keeps its own wait
             exits[pull["number"]] = (code, False)
