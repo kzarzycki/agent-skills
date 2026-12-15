@@ -1505,7 +1505,15 @@ HEAD_SECONDS = 300.0
 # Each followed repo's `check stalled` (the gatekeeper's: an approved, verified PR its queue never took) runs at most
 # this often, and is stopped past STALLED_TIMEOUT, so a hung GitHub read never holds the next one off.
 STALLED_SECONDS = 3600.0
-LOGIN_RETRY = 300.0  # after a server outage (HTTP 5xx), ``login_watch`` looks again after this long
+LOGIN_RETRY = (
+    300.0  # after a server outage or a network error, ``login_watch`` looks again after this long
+)
+# a ``login-status`` reason that says the server failed (HTTP 5xx, #3254) or was never reached (a TLS reset, a
+# timeout, a DNS or connection failure, #4468), not that it refused the grant
+UNREACHABLE = re.compile(
+    r"(?i)http[_ ]?5\d\d(?!\d)|network|timed?[_ ]?out|unreachable|connect(ion)?[_ ]?(error|reset|refused)"
+    r"|(?<![a-z])(tls|ssl|dns)(?![a-z])"
+)
 LOGIN_POLL = 3600.0  # ``login_watch`` runs ``omnigent login-status --live`` at most this often
 LOGIN_TIMEOUT = 120.0  # one ``--live`` run renews the grant over the network
 STALLED_TIMEOUT = 900.0
@@ -12363,12 +12371,13 @@ def login_watch(
                     why = str(json.loads(done.stdout).get("reason") or "")
                 except (ValueError, AttributeError):
                     why = ""
-                if done.returncode == 2 and re.search(r"(?i)http[_ ]?5\d\d(?!\d)", why):
-                    # a 5xx is the server or its proxy failing, not the login refused (#3254): no
-                    # alert, keep the last state, look again soon
+                if done.returncode == 2 and UNREACHABLE.search(why):
+                    # a 5xx is the server or its proxy failing (#3254), and a network error is a refresh
+                    # that never reached it (#4468): neither is the login refused, so no alert, keep the
+                    # last state, look again soon
                     note(
                         "login-cli",
-                        f"the Omnigent server of {server} is unavailable ({why[:80]}); retrying",
+                        f"the Omnigent server of {server} is unavailable or unreachable ({why[:80]}); retrying",
                     )
                     memo["checked_at"] = now - LOGIN_POLL + LOGIN_RETRY
                 else:
