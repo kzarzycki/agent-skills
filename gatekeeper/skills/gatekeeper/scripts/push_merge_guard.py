@@ -23,6 +23,7 @@ from _guard_common import (
     TIP_CHANGERS,
     advance_checkout,
     base_ref,
+    checkout_mutates_refs,
     checkout_target,
     clear_git_env,
     full_ref,
@@ -400,6 +401,8 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
                 if detach and target[1] is None:
                     new_checkout = (None, new_checkout[1])
                 st.checked_out[key] = new_checkout
+                if checkout_mutates_refs(target, new_checkout):
+                    st.tip_changed = True
                 if pending := st.pending_base_merge.get(key):
                     if target[1] is not None:
                         start = norm_head(target[1])

@@ -2636,3 +2636,89 @@ def test_pending_merge_survives_branch_creation_and_unrelated_reset(fresh, forge
     forge.set(pulls=OPEN_INTO_MAIN)
     code, err = claude(command, fresh, {**forge.env, "_guard": "push"})
     assert (code == 2) is refused, (command, code, err)
+
+
+@pytest.mark.slow  # spawns git and the guards
+@pytest.mark.parametrize(
+    "command",
+    ["git push origin HEAD:feature#123", "git push origin feature#123"],
+)
+def test_hash_inside_branch_name_is_not_treated_as_shell_comment(merged, forge, command):
+    """Pass 12 F1: ``#`` inside a branch name (``feature#123``) is part of the shell word, not a comment; both
+    Claude guards query ``feature#123`` and refuse, while a real ``#`` comment at word start is still ignored."""
+    pr_tip = git(merged, "rev-parse", "pr")
+    git(merged, "branch", "feature#123", pr_tip)
+    git(merged, "checkout", "-q", "feature#123")
+    for guard, env in _both(forge, [pull(number=7, branch="feature#123", base="main")]):
+        code, err = claude(command, merged, dict(env))
+        assert code == 2, (guard, command, err, forge.asked())
+        assert "head=acme:feature#123" in forge.asked(), (guard, command, forge.asked())
+        assert guard == "push" or "#7 is held" in err, err
+    # Control: a real shell comment at word start does not parse commented-out pushes
+    assert _common().segments("echo hi # && git push origin pr") == [["echo", "hi"]]
+    assert _common().segments("echo hi;#git push origin pr") == [["echo", "hi"]]
+    assert _common().segments("git push origin 'feature#123'") == [
+        ["git", "push", "origin", "feature#123"]
+    ]
+
+
+@pytest.mark.slow  # spawns git and the guards
+def test_abbreviated_heads_destination_resolves_remote_pr_for_both_guards(
+    merged, forge, tmp_path, bare_template
+):
+    """Pass 12 F2: when remote ``origin`` already has ``refs/heads/pr``, ``git push origin HEAD:heads/pr`` updates
+    ``refs/heads/pr`` (not ``refs/heads/heads/pr``); both Claude guards refuse both directly (dry-run) and after a
+    tip-changing command (``ls-remote`` fallback)."""
+    bare = tmp_path / "origin.git"
+    shutil.copytree(bare_template, bare)
+    parent = git(merged, "rev-parse", "pr^")
+    git(merged, "config", f"url.{bare}.insteadOf", "git@github.com:acme/widgets.git")
+    git(merged, "push", "-q", "--no-verify", "origin", "main", f"{parent}:refs/heads/pr")
+    dry = git(merged, "push", "--dry-run", "--porcelain", "origin", "HEAD:heads/pr")
+    assert "HEAD:refs/heads/pr" in dry, dry
+    for guard, env in _both(forge, OPEN_INTO_MAIN):
+        code, err = claude("git push origin HEAD:heads/pr", merged, dict(env))
+        assert code == 2, (guard, err, forge.asked())
+        assert "head=acme:pr" in forge.asked(), (guard, forge.asked())
+        assert guard == "push" or "#7 is held" in err, err
+    # Chained tip-changing command skips dry-run; resolve_push_targets still resolves heads/pr -> refs/heads/pr
+    for guard, env in _both(forge, OPEN_INTO_MAIN):
+        code, err = claude(
+            "git commit --allow-empty -m x && git push origin HEAD:heads/pr", merged, dict(env)
+        )
+        assert code == 2, (guard, err, forge.asked())
+        assert "head=acme:pr" in forge.asked(), (guard, forge.asked())
+    # Control: when remote lacks refs/heads/newname, HEAD:heads/newname targets refs/heads/heads/newname (allowed)
+    for guard, env in _both(forge, OPEN_INTO_MAIN):
+        assert claude("git push origin HEAD:heads/newname", merged, dict(env)) == (0, "")
+
+
+@pytest.mark.slow  # spawns git and the guards
+@pytest.mark.parametrize(
+    "command",
+    ["git switch spike && git push origin --all", "git checkout spike && git push origin spike pr"],
+)
+def test_plain_switch_keeps_probe_so_synced_pr_does_not_block_spike(
+    merged, forge, tmp_path, bare_template, command
+):
+    """Pass 12 F3: a plain ``switch``/``checkout`` mutates no branch tips; when ``main`` and a held clean-merge
+    ``pr`` are already synchronized on ``origin`` and only ``spike`` is new, HEAD-independent pushes still probe Git
+    and allow both Claude guards, while still refusing once ``pr`` actually advances."""
+    bare = tmp_path / "origin.git"
+    shutil.copytree(bare_template, bare)
+    tree = git(merged, "rev-parse", "main^{tree}")
+    spike = git(merged, "commit-tree", "-m", "spike", tree, "-p", "main")
+    git(merged, "branch", "spike", spike)
+    git(merged, "config", f"url.{bare}.insteadOf", "git@github.com:acme/widgets.git")
+    git(merged, "push", "-q", "--no-verify", "origin", "main", "pr")
+    # Both main and pr are synced on origin; only spike is new -> allowed by both Claude guards
+    for guard, env in _both(forge, OPEN_INTO_MAIN):
+        code, err = claude(command, merged, dict(env))
+        assert code == 0, (guard, command, err)
+    # Control: once pr is behind on origin, the same command advances pr and must be refused by both guards
+    parent = git(merged, "rev-parse", "pr^")
+    git(merged, "push", "-q", "--no-verify", "origin", f"{parent}:refs/heads/pr", "--force")
+    for guard, env in _both(forge, OPEN_INTO_MAIN):
+        code, err = claude(command, merged, dict(env))
+        assert code == 2, (guard, command, err)
+        assert guard == "push" or "#7 is held" in err, err

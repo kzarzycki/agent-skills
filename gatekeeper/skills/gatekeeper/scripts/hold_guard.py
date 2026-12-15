@@ -24,6 +24,7 @@ from _guard_common import (
     advance_checkout,
     api,
     base_ref,
+    checkout_mutates_refs,
     checkout_target,
     clear_git_env,
     gated_repo,
@@ -226,7 +227,10 @@ def judge(
         if subcmd in ("checkout", "switch") and (target := checkout_target(subcmd, args)):
             spot = (where if where.is_absolute() else here / where) if where else here
             key = repo_root(spot) or spot
-            moved[key] = advance_checkout(spot, moved.get(key), target)
+            resolved = advance_checkout(spot, moved.get(key), target)
+            moved[key] = resolved
+            if checkout_mutates_refs(target, resolved):
+                ran.add("commit")
             continue
         push, where = pushing(rest)
         run_in = (where if where and where.is_absolute() else here / where) if where else here

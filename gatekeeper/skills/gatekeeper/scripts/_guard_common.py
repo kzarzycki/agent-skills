@@ -156,13 +156,66 @@ def drop_heredocs(command: str) -> str:
     return "\n".join(out)
 
 
+def _strip_shell_comments(text: str) -> str:
+    """Drop POSIX shell ``#`` comments starting at word boundaries while preserving ``#`` inside words and quotes."""
+    out: list[str] = []
+    in_single = in_double = escaped = False
+    word_start = True
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if escaped:
+            out.append(ch)
+            escaped = False
+            word_start = False
+        elif in_single:
+            out.append(ch)
+            if ch == "'":
+                in_single = False
+            word_start = False
+        elif in_double:
+            out.append(ch)
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_double = False
+            word_start = False
+        elif ch == "\\" and i + 1 < n:
+            out.append(ch)
+            escaped = True
+            word_start = False
+        elif ch == "'":
+            out.append(ch)
+            in_single = True
+            word_start = False
+        elif ch == '"':
+            out.append(ch)
+            in_double = True
+            word_start = False
+        elif ch == "#" and word_start:
+            while i < n and text[i] != "\n":
+                i += 1
+            if i < n:
+                out.append("\n")
+            word_start = True
+        else:
+            out.append(ch)
+            word_start = ch in " \t\r\n;&|()"
+        i += 1
+    return "".join(out)
+
+
 def segments(command: str) -> list[list[str]]:
     """The words of each simple command in ``command``, split at ``&&``, ``||``, ``;``, ``|``,
     ``&``, a newline and parentheses. Raises ValueError on a quote it can't close."""
-    lex = shlex.shlex(drop_heredocs(command), posix=True, punctuation_chars="();<>|&\n")
+    lex = shlex.shlex(
+        _strip_shell_comments(drop_heredocs(command)),
+        posix=True,
+        punctuation_chars="();<>|&\n",
+    )
     lex.whitespace = " \t\r"
     lex.whitespace_split = True
-    lex.commenters = "#"
+    lex.commenters = ""
     parts: list[list[str]] = [[]]
     target = False  # the next word is a redirection's file, no argument
     for token in lex:
@@ -310,15 +363,11 @@ def base_ref(
     return found
 
 
-def _base_ref(
-    cwd: Path,
-    remote: str,
-    target: str | None = None,
-    cfg_opts: tuple[str, ...] | list[str] = (),
-) -> str | None:
+def _git_noninteractive(cwd: Path, *argv: str) -> subprocess.CompletedProcess | None:
+    """Run ``git -C <cwd> <argv>`` detached from any terminal with prompts disabled and ``ASK_ORIGIN`` timeout."""
     try:
-        said = subprocess.run(
-            ["git", "-C", str(cwd), *cfg_opts, "ls-remote", "--symref", target or remote, "HEAD"],
+        return subprocess.run(
+            ["git", "-C", str(cwd), *argv],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -327,11 +376,24 @@ def _base_ref(
             start_new_session=True,
             env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "SSH_ASKPASS_REQUIRE": "never"},
         )
-        asked = re.search(r"^ref: refs/heads/(\S+)\tHEAD$", said.stdout, re.MULTILINE)
     except (OSError, subprocess.TimeoutExpired):
-        asked = None
+        return None
+
+
+def _base_ref(
+    cwd: Path,
+    remote: str,
+    target: str | None = None,
+    cfg_opts: tuple[str, ...] | list[str] = (),
+) -> str | None:
+    said = _git_noninteractive(cwd, *cfg_opts, "ls-remote", "--symref", target or remote, "HEAD")
+    asked = (
+        re.search(r"^ref: refs/heads/(\S+)\tHEAD$", said.stdout, re.MULTILINE)
+        if said is not None and said.returncode == 0
+        else None
+    )
     names = list(dict.fromkeys(r for r in (remote, "origin") if "/" not in r and ":" not in r))
-    if asked and said.returncode == 0:
+    if asked:
         branch = asked[1]
         held = [
             r
@@ -746,12 +808,50 @@ def _map_remote_push(full_src: str, push_specs: list[str]) -> list[str]:
     return mapped
 
 
+ABBREV_REF_PREFIXES = ("heads/", "tags/", "remotes/")
+
+
+def _has_abbrev_dest(spec: str) -> bool:
+    """Whether ``spec`` names an abbreviated destination ref (e.g. ``HEAD:heads/pr``) that Git matches against the
+    remote's advertised ``refs/<dst>`` before falling back to ``refs/heads/<dst>``."""
+    _src, colon, dst = spec.lstrip("+").partition(":")
+    return bool(colon and dst.startswith(ABBREV_REF_PREFIXES))
+
+
+def _resolve_remote_dest(
+    cwd: Path,
+    remote: str,
+    dst: str,
+    cfg_opts: tuple[str, ...] | list[str] = (),
+) -> str:
+    """Resolve destination ``dst`` to its full remote ref, matching abbreviated ``heads/<name>`` / ``tags/<name>`` /
+    ``remotes/<name>`` against the remote's advertised ``refs/<dst>`` (or local tracking/branch refs when offline)."""
+    if dst.startswith(ABBREV_REF_PREFIXES):
+        candidate = f"refs/{dst}"
+        target = _effective_url(cwd, remote, push=True, cfg_opts=cfg_opts) or remote
+        said = _git_noninteractive(cwd, *cfg_opts, "ls-remote", target, candidate)
+        if said is not None and said.returncode == 0:
+            for line in said.stdout.splitlines():
+                parts = line.split("\t", 1)
+                if len(parts) == 2 and parts[1].strip() == candidate:
+                    return candidate
+            return _full(dst)
+        if dst.startswith("heads/"):
+            short = dst.removeprefix("heads/")
+            if _commit(cwd, f"refs/remotes/{remote}/{short}") or _commit(
+                cwd, f"refs/heads/{short}"
+            ):
+                return candidate
+    return _full(dst)
+
+
 def needs_remote(args: list[str], cwd: Path, cfg_opts: tuple[str, ...] | list[str] = ()) -> bool:
     """Whether which refs ``git push <args>`` actually updates depends on the remote's refs: every branch (``--all``,
-    ``--branches``, ``--mirror``, or ``remote.<r>.mirror=true``), a matching or wildcard refspec (``:``, ``+:``,
-    ``*``), multiple refspecs (where one named branch may already match the remote while another advances), or no
-    refspec where the remote's ``push`` refspec has ``:``/``*``/multiple entries or ``push.default`` is ``matching``.
-    A single named branch push doesn't, and is read from the arguments with no network."""
+    ``--branches``, ``--mirror``, or ``remote.<r>.mirror=true``), a matching, wildcard, or abbreviated-namespace
+    refspec (``:``, ``+:``, ``*``, ``heads/...``), multiple refspecs (where one named branch may already match the
+    remote while another advances), or no refspec where the remote's ``push`` refspec has ``:``/``*``/multiple entries
+    or ``push.default`` is ``matching``. A single named branch push doesn't, and is read from the arguments with no
+    network."""
     parsed = _push_words(args)
     if parsed.every:
         return True
@@ -765,7 +865,7 @@ def needs_remote(args: list[str], cwd: Path, cfg_opts: tuple[str, ...] | list[st
             return (_config_get(cwd, "push.default", cfg_opts=cfg_opts) or "simple") == "matching"
     if len(specs) > 1:
         return True
-    return any(spec.lstrip("+") == ":" or "*" in spec for spec in specs)
+    return any(spec.lstrip("+") == ":" or "*" in spec or _has_abbrev_dest(spec) for spec in specs)
 
 
 def dry_run_rows(
@@ -779,18 +879,8 @@ def dry_run_rows(
     probe = probe_args(args)
     if probe is None:
         return None
-    try:
-        out = subprocess.run(
-            ["git", "-C", str(cwd), *cfg_opts, "push", *probe],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=ASK_ORIGIN,
-            check=False,
-            start_new_session=True,
-            env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "SSH_ASKPASS_REQUIRE": "never"},
-        )
-    except (OSError, subprocess.TimeoutExpired):
+    out = _git_noninteractive(cwd, *cfg_opts, "push", *probe)
+    if out is None:
         return None
     lines = out.stdout.splitlines()
     if not any(line.startswith("To ") for line in lines) or "Done" not in lines:
@@ -948,9 +1038,56 @@ def resolve_push_targets(
         if dst == "HEAD":
             remote_ref = "" if colon or not head else f"refs/heads/{head}"
         else:
-            remote_ref = _full(dst)
+            remote_ref = _resolve_remote_dest(cwd, remote, dst, cfg_opts=cfg_opts)
+        if remote_ref.startswith("refs/tags/"):
+            continue
         rows.append((local, oid, remote_ref))
     return rows
+
+
+def _spec_uses_head(spec: str) -> bool:
+    """Whether ``spec`` references ``HEAD`` or ``@`` in either its source or destination."""
+    bare = spec.lstrip("+")
+    if bare == ":":
+        return False
+    src, _colon, dst = bare.partition(":")
+    for part in (norm_head(src), norm_head(dst)):
+        if part == "HEAD" or part.startswith(("HEAD^", "HEAD~")):
+            return True
+    return False
+
+
+def _push_independent_of_head(
+    args: list[str],
+    cwd: Path,
+    checkout: tuple[str | None, str],
+    cfg_opts: tuple[str, ...] | list[str] = (),
+) -> bool:
+    """Whether ``git push <args>`` selects the same remote and refs regardless of which existing branch/commit is
+    checked out, so ``dry_run_rows`` stays valid after a plain ``switch``/``checkout`` that mutates no branch tips."""
+    remote_sim = push_remote(args, cwd, head=checkout[0], cfg_opts=cfg_opts)
+    remote_cur = push_remote(args, cwd, head=None, cfg_opts=cfg_opts)
+    if remote_sim != remote_cur:
+        return False
+    parsed = _push_words(args)
+    if parsed.every:
+        return True
+    if parsed.refspecs:
+        return not any(_spec_uses_head(spec) for spec in parsed.refspecs)
+    if _is_mirror(cwd, remote_sim, cfg_opts=cfg_opts):
+        return True
+    remote_specs = _config(cwd, f"remote.{remote_sim}.push", cfg_opts=cfg_opts)
+    if remote_specs:
+        return not any(_spec_uses_head(spec) for spec in remote_specs)
+    return (_config_get(cwd, "push.default", cfg_opts=cfg_opts) or "simple") == "matching"
+
+
+def checkout_mutates_refs(target: tuple[str, str | None], resolved: tuple[str | None, str]) -> bool:
+    """Whether a ``checkout``/``switch`` ``target`` creates or resets a local branch (``-b/-B/-c/-C`` or remote-only
+    DWIM creation), as opposed to switching to an already-existing local branch or commit."""
+    return target[1] is not None or (
+        resolved[0] is not None and resolved[1].startswith("refs/remotes/")
+    )
 
 
 def push_rows(
@@ -961,11 +1098,15 @@ def push_rows(
     cfg_opts: tuple[str, ...] | list[str] = (),
 ) -> list[tuple[str, str, str]]:
     """The ``(local ref, oid, remote ref)`` rows a ``git push <args>`` in ``cwd`` sends: git's own answer
-    (``dry_run_rows``) when it depends on the remote's refs (``needs_remote``) and the refs are as they stand now (no
-    ``checkout`` and no tip-changing step earlier in the command: ``fresh``); else, or when git can't answer, the rows
-    read from the arguments (``resolve_push_targets``), and where ``push.default`` sends the checked-out branch to its
-    own name, that row (an unnameable "" when detached)."""
-    probe = checkout is None and fresh and needs_remote(args, cwd, cfg_opts=cfg_opts)
+    (``dry_run_rows``) when it depends on the remote's refs (``needs_remote``), no earlier step mutated branch tips
+    (``fresh``), and either nothing moved ``HEAD`` or the push is independent of ``HEAD``; else, or when git can't
+    answer, the rows read from the arguments (``resolve_push_targets``), and where ``push.default`` sends the
+    checked-out branch to its own name, that row (an unnameable "" when detached)."""
+    probe = (
+        fresh
+        and needs_remote(args, cwd, cfg_opts=cfg_opts)
+        and (checkout is None or _push_independent_of_head(args, cwd, checkout, cfg_opts=cfg_opts))
+    )
     if probe and (rows := dry_run_rows(args, cwd, cfg_opts=cfg_opts)) is not None:
         return rows
     rows = resolve_push_targets(args, cwd, checkout, cfg_opts=cfg_opts)
