@@ -329,11 +329,8 @@ def test_pin_update_resolves_from_its_own_tree(
     assert module.installed_omnigent() == (sibling / "scripts/omnigent_agent.py").resolve()
 
 
-def test_the_driver_refuses_a_service_from_a_checkout_naming_the_cached_copy(
-    tmp_path: Path, home: Path
-) -> None:
-    """#2761 without the variable or the own-script exception: a checkout is refused, naming the home cache's copy;
-    an installed copy is its own service script."""
+def test_the_driver_resolves_gatekeeper_from_the_same_tree(tmp_path: Path) -> None:
+    """In a developer checkout, the driver resolves its sibling gatekeeper package from the same tree."""
     root = checkout(tmp_path / "pack")
     shutil.rmtree(root / "omnigent/skills/omnigent-agents")
     scripts = copy_skill(
@@ -342,15 +339,4 @@ def test_the_driver_refuses_a_service_from_a_checkout_naming_the_cached_copy(
     driver = load(scripts / "omnigent_agent.py")
     assert (
         driver.installed("gatekeeper") == (root / "gatekeeper/skills/gatekeeper/scripts").resolve()
-    )
-    with pytest.raises(Exception, match="run it from the installed copy") as refused:
-        driver.service_script()
-    assert str(cached(home, "omnigent-agents") / "omnigent_agent.py") in str(refused.value)
-    installed = copy_skill(
-        "omnigent/skills/omnigent-agents/scripts",
-        tmp_path / "project/.agents/skills/omnigent-agents/scripts",
-    )
-    assert (
-        load(installed / "omnigent_agent.py").service_script()
-        == (installed / "omnigent_agent.py").resolve()
     )

@@ -32,10 +32,12 @@ import argparse
 import html
 import importlib.util
 import json
+import os
 import re
 import sys
 import threading
 import time
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import ModuleType
@@ -63,6 +65,189 @@ _OA = _resolver().installed("omnigent-agents") / "omnigent_agent.py"
 _spec = importlib.util.spec_from_file_location("omnigent_agent", _OA)
 OA = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(OA)
+
+_STILL_OR_ENDING = re.compile(
+    r"^(?:(?![>`])\W)*(DONE|USER NEEDED|PARKED|STILL WORKING)\b", re.MULTILINE
+)
+_STILL_LINE = re.compile(r"^[ \t]*[*_#-]*[ \t]*(STILL WORKING)\b", re.MULTILINE)
+_TIMED = re.compile(r"\b(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d)(:\d\d)?\s*(?:Z|UTC)\b")
+_WAIT_WORD = re.compile(r"\bwait(?:s|ing|ed)?\b", re.IGNORECASE)
+_REF = r"(?:[\w.-]+/[\w.-]+)?#\d+"
+_CARD_ID = "question_"
+_RUN_URL = r"https://github\.com/[\w.-]+/[\w.-]+/actions/runs/\d+(?:/jobs/\d+)?"
+_WAIT = re.compile(
+    r"STILL WORKING\b.*?\b(?i:wait(?:s|ing)?\s+(?:on|for)\s+(?:(?:the|an?|your|my|our|their|its)\s+)?`?)"
+    rf"({_REF}|[0-9a-f]{{32}}|CI|verifier|worker|lead|checks?|tests?|build|merge|queue|review|ci|pr)\b",
+    re.DOTALL,
+)
+_NAMED = re.compile(
+    r"STILL WORKING\b.*?\b(?i:wait(?:s|ing)?\s+(?:on|for)\s+(?:(?:the|an?|your|my|our|their|its)\s+)?`?)"
+    rf"(?:(?=\[?{_REF})|(?!(?i:it|this|that|these|those|them|me|you|the|an?|your|my|our|their|its)\b))"
+    rf"(?:\[(?={_REF}\]))?({_REF}|[\w'-]+)",
+    re.DOTALL,
+)
+_TRAILER = re.compile(r"^[\s*_>-]*Waits:[ \t]*(.+?)[\s*_]*$", re.MULTILINE | re.IGNORECASE)
+_TRAILER_FORMS = re.compile(
+    rf"(?P<supervisor>supervisor)|(?P<own>own\s+supervisor)|session\s+`?(?P<session>[0-9a-f]{{32}})`?|"
+    rf"(?P<ref>\[?{_REF}\]?)|(?P<ci>CI)|card\s+`?(?P<card>{_CARD_ID}[\w-]+)`?|(?P<run>{_RUN_URL})|until\s+(?P<until>\d{{4}}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?)\s*(?:Z|UTC)?",
+    re.IGNORECASE,
+)
+_MODEL_SECONDS = 20.0
+_MODEL_TOKENS = 1000
+_COS_DECISIONS = "## Chief of staff decisions"
+
+
+def ending_of(text: str) -> str | None:
+    """The ending a message names: ``USER NEEDED`` when any line opens with it, else the first ending."""
+    endings = [m.group(1) for m in _STILL_OR_ENDING.finditer(text)]
+    if "USER NEEDED" in endings:
+        return "USER NEEDED"
+    head = next(iter(endings), None)
+    return None if head == "STILL WORKING" else head
+
+
+def _still_start(text: str) -> int:
+    m = _STILL_LINE.search(text)
+    return m.start() if m else -1
+
+
+def _trailer_items(text: str) -> list[tuple[str, str]]:
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    if not lines or not (m := _TRAILER.fullmatch(lines[-1])):
+        return []
+    out: list[tuple[str, str]] = []
+    for part in re.split(r"\s*(?:,| and )\s*", m.group(1)):
+        if fm := _TRAILER_FORMS.fullmatch(part.strip()):
+            for k, v in fm.groupdict().items():
+                if v is not None:
+                    out.append((k, v))
+                    break
+    return out
+
+
+def wait_of(text: str, at: float | None = None) -> str:
+    """What a session's message says it waits on: ``parked``, the wait its ``STILL WORKING`` names, else ``unknown``."""
+    if ending_of(text) == "PARKED":
+        return "parked"
+    items = _trailer_items(text)
+    if len(items) > 1 and not any(k == "supervisor" for k, _ in items):
+        return ", ".join(
+            {"ci": "CI", "card": f"card {v}"}.get(f, v.strip("[]"))
+            for f, v in items
+            if f != "until"
+        )
+    if items:
+        form, value = items[0]
+        if form == "until":
+            try:
+                due = datetime.fromisoformat(value.replace(" ", "T"))
+                return (
+                    "until "
+                    + due.strftime("%Y-%m-%dT%H:%M")
+                    + (f":{due:%S}" if due.second else "")
+                    + "Z"
+                )
+            except ValueError:
+                pass
+        else:
+            return {
+                "supervisor": "supervisor",
+                "ci": "CI",
+                "ref": value.strip("[]"),
+                "card": f"card {value}",
+            }.get(form, value)
+    if (start := _still_start(text)) >= 0:
+        times = []
+        for sentence in re.split(r"(?<=[.!?])\s+|\n", text[start:]):
+            for m in _TIMED.finditer(sentence):
+                due = f"{m.group(1)}T{m.group(2)}{m.group(3) or ''}Z"
+                try:
+                    times.append(
+                        (bool(_WAIT_WORD.search(sentence)), datetime.fromisoformat(due), due)
+                    )
+                except ValueError:
+                    pass
+        waited = [x for x in times if x[0]]
+        times.sort(key=lambda x: x[1])
+        try:
+            written = float(at) if at is not None else None
+        except (TypeError, ValueError):
+            written = None
+        ahead = [x for x in times if written is not None and x[1].timestamp() > written]
+        if pick := (waited or ahead or times)[:1]:
+            return f"until {pick[0][2]}"
+    if (start := _still_start(text)) < 0:
+        return "unknown"
+    body = text[start:]
+    ids = list(dict.fromkeys(re.findall(r"\b[0-9a-f]{32}\b", body.split("\n\n", 1)[0])))
+    if len(ids) == 1:
+        return ids[0]
+    if m := _WAIT.search(body):
+        return m.group(1) if m.group(1) == "CI" else m.group(1).lower()
+    if m := _NAMED.search(body):
+        return m.group(1).lower()
+    return "unknown"
+
+
+def waits(wait: str) -> str:
+    return f"waits {wait}" if wait.startswith("until ") else f"waits on {wait}"
+
+
+def standing(path: Path | None) -> str:
+    """The standing decisions in ``path`` (``## Standing decisions`` section, inheriting root board)."""
+    try:
+        text = path.read_text() if path else ""
+    except OSError as e:
+        print(f"{path}: {e}; no standing decisions", file=sys.stderr)
+        text = ""
+    text = re.sub(rf"^{_COS_DECISIONS}\b.*?(?=^## |\Z)", "", text, flags=re.MULTILINE | re.DOTALL)
+    m = re.search(r"^## Standing decisions\b.*?\n(.*?)(?=^## |\Z)", text, re.MULTILINE | re.DOTALL)
+    own = (m.group(1) if m else text).strip()
+    node = path.resolve().parent if path and path.name == "board.md" else None
+    if node and node.parent.name == "projects" and (node.parent.parent / "board.md").is_file():
+        return "\n\n".join(x for x in (standing(node.parent.parent / "board.md"), own) if x)
+    return own
+
+
+def triage(event: str, decisions: str, prompt: str = "") -> tuple[str, str]:
+    """Classify one session turn for the portfolio dashboard using the configured helper model."""
+    helper = OA.resolve(OA.agent_config(os.getcwd()), "helper", dict)
+    cmd = ["claude", "-p", *OA.helper_flags(helper)]
+    cmd += [
+        "--tools",
+        "",
+        "--setting-sources",
+        "",
+        "--strict-mcp-config",
+        "--no-session-persistence",
+        "--system-prompt",
+        (prompt or PAGE_PROMPT).format(decisions=decisions.strip() or "(none)"),
+    ]
+    env = {**os.environ, "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(_MODEL_TOKENS)}
+    try:
+        out = OA.subprocess.run(
+            cmd,
+            input=event[: OA.MODEL_CHARS],
+            capture_output=True,
+            text=True,
+            timeout=_MODEL_SECONDS,
+            env=env,
+            check=False,
+        )
+    except (OSError, OA.subprocess.TimeoutExpired) as e:
+        return "unsure", f"small model: {type(e).__name__}"
+    if out.returncode:
+        said = next(iter((out.stdout.strip() or out.stderr.strip()).splitlines()), "")
+        return "unsure", f"small model: exit {out.returncode}{': ' * bool(said)}{said}"[:200]
+    for line in out.stdout.splitlines():
+        try:
+            answer = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(answer, dict) and answer.get("route") in ("none", "act", "owner"):
+            return answer["route"], str(answer.get("why") or "")[:200]
+    return "unsure", "small model: no route in its answer"
+
 
 EVENTS = 30
 POLL_SECONDS = 60.0
@@ -250,7 +435,7 @@ def collect(
     og: object,
     leads: dict,
     memo: dict,
-    triage: Callable[..., tuple[str, str]] = OA.triage,
+    triage: Callable[..., tuple[str, str]] = triage,
     now: float | None = None,
     decisions: str = "",
 ) -> list[dict]:
@@ -333,7 +518,7 @@ def collect(
                     mine[-1].get("created_at") if mine else None,  # a wait is judged from then
                 )
             text, last_id = cached[1], cached[2]
-            ending, wait = OA.ending_of(text), OA.wait_of(text, cached[3])
+            ending, wait = ending_of(text), wait_of(text, cached[3])
             line = line or first(text)
             if ending == "USER NEEDED":
                 m = re.search(r"^\W*USER NEEDED\b", text, re.MULTILINE)
@@ -344,7 +529,7 @@ def collect(
             elif ending == "DONE":
                 signals.append(("grey", first(text), "it says DONE"))
             elif wait not in ("unknown", None):
-                signals.append(("green", OA.waits(wait), "it names its wait"))
+                signals.append(("green", waits(wait), "it names its wait"))
             elif not text:
                 signals.append(("grey", "no reply yet", "nothing said"))
             else:
@@ -426,7 +611,7 @@ def render(
                 "line": " · ".join(
                     x
                     for x in (
-                        OA.waits(wait) if isinstance(wait, str) and wait != "unknown" else "",
+                        waits(wait) if isinstance(wait, str) and wait != "unknown" else "",
                         first(lead.get("last_line")),
                     )
                     if x
@@ -614,7 +799,7 @@ def poll(snap: dict, registry: Path, board: Path | None, server: str = "") -> No
             leads: dict = {}
             for repo, reg, _ in tree(registry, board):
                 leads.update(leads_of(supervised(reg, not repo)[0]))
-            rows = collect(og, leads, memo, decisions=OA.standing(board) if board else "")
+            rows = collect(og, leads, memo, decisions=standing(board) if board else "")
             snap.update(
                 rows=rows,
                 at=time.time(),

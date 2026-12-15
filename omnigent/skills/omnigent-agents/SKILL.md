@@ -169,8 +169,7 @@ naming the nearest known one, and a file that does not parse: a start fails nami
 `loop_config.py show [--role R --size S --risk R]` prints every leaf with the file it came from, `check` validates every
 file and the repo's `.gatekeeper.yml` against its schema, refusing an operational key there as a policy key is refused
 here (exit 1; pre-commit runs it as `lint:loop-config`), `export` prints the setup file for a cloud VM, without `host` keys or a value that looks like a token,
-and `watched_files()` names the two setup files `supervise` restarts on, an edit that does not validate keeping the
-running supervisor. `load_gatekeeper(repo, base)` is the one Python reader of `.gatekeeper.yml`: parsed (YAML 1.2) and
+and `watched_files()` names the two setup files (`~/.agents/loop.yml`, `~/.agents/loop.local.yml`). `load_gatekeeper(repo, base)` is the one Python reader of `.gatekeeper.yml`: parsed (YAML 1.2) and
 validated from `origin/<base>` (else the default branch), never the working tree, so a branch can't loosen the policy
 it is judged by; the working tree's copy only with `working_tree=True` (a pre-commit check, `check setup`) or with no such
 ref. Each start prints `model: <id> (from flag|setup|machine|repo|checkout|harness), effort: ...` on
@@ -205,8 +204,7 @@ the record can't be read). Start every child through `start` or `run`, never a r
 `sys_session_create` with a mode of its own, since only these pick the mode and report it.
 
 **No prompts.** Every Claude session `start` or `run` creates on a host, top-level lead included, also launches with
-`--settings {"permissions":{"denyInsteadOfPrompting":true}}` (`NO_PROMPTS`). The exception is a `--direct` lead,
-which the owner drives in person. Nobody sits at a started session's terminal, so a dialog there reaches the owner's
+`--settings {"permissions":{"denyInsteadOfPrompting":true}}` (`NO_PROMPTS`). Nobody sits at a started session's terminal, so a dialog there reaches the owner's
 UI through Omnigent's `PermissionRequest` hook. With the setting, a check that would open one denies the call instead,
 and the agent reads the reason and changes its approach. Its mode stays the one chosen above, and auto mode's
 classifier still decides everything it decides. One case that needs this in `auto`: Claude Code's built-in removal check
@@ -580,19 +578,8 @@ the card already reaches the owner; with no card open it is reported as an `unas
 tells the session that started it to put a question that spans projects to the owner on its own card, or else to
 send the lead back to its card. How it asks and where
 it parks a question is its role's (`--role`; under the engineering loop, `lead.md`). `run --top-level` exits 1, since a lead writes no
-question for `run` to return: follow it with `watch <session>`, and once its report is in,
-archive it with `reap <session>`. `start --top-level --role lead` with neither `--registry` nor
-`$OMNIGENT_SUPERVISE_REGISTRY` exits 2 before any session exists, since no supervisor would follow it
-and a stalled turn would go unseen. Nor does it start while no supervisor polls that registry: each poll of
-`supervise --registry` rewrites `<registry>.heartbeat` (the full registry file name plus `.heartbeat`, so `leads.test` and `leads.prod` keep their own; written beside it through a temp file and
-`os.replace`: JSON `pid`, `written_at`, `script_sha256`, `poll_seconds`, `host`), and a lead start finds it missing,
-unreadable, older than `max(3 * poll_seconds, 180 s)`, or naming a dead pid on this host and exits 2 with the
-`supervise --registry <registry> --console` line to run. `--no-heartbeat-check` starts anyway, for tests and
-debugging; the lead is then unwatched. Only a lead (`--role lead`) is checked.
-A followed lead that moves its report (a new worktree) needs no registry edit: when its last message names
-another `Report: <path>` that exists on this host, the `--console` supervisor rewrites that lead's line to it and
-its `.brief` (copying the old brief there when none exists), keeps every other line as it was, and posts one
-`report-moved` fyi naming both paths. A path this host lacks, such as a cloud lead's, changes nothing.
+question for `run` to return: follow it through server-side `sys_session_subscribe` (armed automatically on `start --top-level`, or `subscribe: true` on `sys_session_create`), and once its report is in,
+archive it with `reap <session>`. Standalone `start --top-level --role lead` requires no supervisor daemon or registry: the Omnigent server natively delivers child turn-end wakes (`sys_session_subscribe`), PR event wakes (`sys_pr_watch`), timed reminders (`sys_reminder_set`), and session URLs (`OMNIGENT_SESSION_URL`).
 
 A cloud session started without `--pr` (`claude-cloud`, a lead or not) keeps its report file
 in its VM, which no file API here reaches, so its preamble has it reply with the full report as
@@ -661,10 +648,10 @@ foreground command) is exit 0 too: the line says `queued until the session's cur
 ends` and it lands then, with no further call, and a rerun sends no second copy. Exit 5: queued
 behind an approval prompt it prints, until a person answers it; it lands then. Exit 4: not deliverable, and why (archived, a revive that failed, or
 neither pending nor in the history within `--confirm-seconds`, default 60). Exit 7: `SENT_UNCONFIRMED`, the message was posted and a later read (the poll that confirms it) failed, so it is out and unconfirmed; run the command again, it finds the copy and posts no second one (a failure before the post stays exit 1). Exit 8: `HOST_OFFLINE`, the lead's host is offline and cannot be woken, so nothing was sent and Omnigent keeps nothing for it; relay again once the host is back (`host_online` in its info). A reaped runner is
-revived in place first, as `send` does. `--unarchive` unarchives an archived lead first, so it resumes with its history (Claude's same transcript, Codex's same thread, a cloud session's same claude.ai session); without it an archived lead is exit 4. `send` does the same for an archived session the supervisor registry (`--registry`, else `$OMNIGENT_SUPERVISE_REGISTRY`) still lists, then delivers (with `--wait`, waits for the report); for one it does not list, `send` is exit 4 unless you pass `send --unarchive`. A question card (`sys_ask_user_question`)
+revived in place first, as `send` does. `--unarchive` unarchives an archived session first, so it resumes with its history (Claude's same transcript, Codex's same thread, a cloud session's same claude.ai session); without it an archived session is exit 4 (`send --unarchive` does the same). A question card (`sys_ask_user_question`)
 leaves the lead free: a plain `relay` is delivered beside it (exit 0), its line names the card
 still open (`send` prints the same line before it waits), and the message never answers it. A message with a line that is a question for the owner (opening `USER NEEDED:`, `needs owner:` or `question for the owner:`; quoted and bullet lines, a bare mention, `--answer` and `--from` never count) is refused with exit 1: the owner's question is a card, never a relayed line, so post it with `sys_ask_user_question` and relay only the fact and the action wanted.
-**Settle it, withdraw the card.** Whoever settles a question a lead put on a card (a manager answering it, a decision made elsewhere) withdraws the card, so the owner never answers a moot one later: `python3 scripts/omnigent_agent.py withdraw <session> [<question id>]` cancels the session's open cards (or that one). The supervisor does not forward a turn end that waits on an open card (`USER NEEDED`, `needs owner`, `waiting on a card`), nor an end the lead's history already holds an item after that names the child, nor the end of an archived session, nor a failure of a worker a newer worker of its PR replaced; `reap --force` finishes such a replaced worker while its PR is open.
+**Settle it, withdraw the card.** Whoever settles a question a lead put on a card (a manager answering it, a decision made elsewhere) withdraws the card, so the owner never answers a moot one later: `python3 scripts/omnigent_agent.py withdraw <session> [<question id>]` cancels the session's open cards (or that one); `reap --force` finishes a replaced worker while its PR is open.
 A question the harness blocks on (Claude's
 AskUserQuestion, Codex's requestUserInput, both marked `ask_user_question` in its pending
 prompts) holds every message until it is answered, so a plain `relay` waits behind it
@@ -699,10 +686,9 @@ is only in a posted message, or nowhere. The server stamps an API post with the 
 agent that posts an unmarked message into the session on purpose; that needs the server to stamp
 each item's origin.
 
-**Broadcasting.** Only a stop order is posted live: a rule change is added with `broadcast <message-file> --decisions FILE` as a bullet under `## Chief of staff decisions` in that file (the project file `.agents/loop.md`'s `Standing decisions:` line names, which leads read each turn) and posted to no session, since each live post is a wake turn re-reading about 150k tokens of context per lead; `--stop` and `--decisions` exclude each other. `python3 scripts/omnigent_agent.py broadcast <message-file> --stop [--registry FILE]
+**Broadcasting.** Only a stop order is posted live: a rule change is added with `broadcast <message-file> --decisions FILE` as a bullet under `## Chief of staff decisions` in that file (the project file `.agents/loop.md`'s `Standing decisions:` line names, which leads read each turn) and posted to no session, since each live post is a wake turn re-reading about 150k tokens of context per lead; `--stop` and `--decisions` exclude each other. `python3 scripts/omnigent_agent.py broadcast <message-file> --stop
 [--active-hours N] [--project NAME ...] [--host NAME ...] [--include ID ...] [--exclude ID ...]
-[--dry-run]` relays one message to every followed lead in the registry (default
-`$OMNIGENT_SUPERVISE_REGISTRY`), each `--include` session and, with `--active-hours`, every
+[--dry-run]` relays one message to each `--include` session and, with `--active-hours`, every
 top-level session of yours (not one shared with you) updated within N hours, all at once rather than one `relay` after another,
 each waiting on its own delivery. It never sends to its own session, an archived one or one in a
 project whose name contains "automations", nor to one with a question or approval prompt
@@ -735,11 +721,10 @@ running. A tool call is persisted only once it returns, so a foreground one past
 too; `wait` and `reap` therefore keep the server's `running`, since there a misread would end
 a wait or archive a working session.
 
-**Reading a report.** `python3 scripts/omnigent_agent.py report <session> [<path>]` prints a
+**Reading a report.** `python3 scripts/omnigent_agent.py report <session> <path>` prints a
 file of a session's workspace through Omnigent's file API, from any host, so a lead's report on
 another host costs no session. An absolute path is read on the session's host, a relative one in
-its workspace; no path is the report in the session's registry line (`--registry`, else
-`$OMNIGENT_SUPERVISE_REGISTRY`; neither: exit 2). A directory prints its entries one per line.
+its workspace. A directory prints its entries one per line.
 Exit 4 is a missing file (a report not yet written), 1 an offline host or any other HTTP status.
 
 **Watching sessions.** `python3 scripts/omnigent_agent.py watch [<session>...] [--children <parent>]`,
@@ -754,403 +739,10 @@ every few seconds; the session stream pushes the same changes faster but per ses
 without replay, which a wake does not need. A watched prompt waits for its answer: a
 person's in the UI, or `approve` (Approving a prompt).
 
-**Subscribing to sessions.** A session subscribes to another (Omnigent's
-`sys_session_subscribe` tool, or `POST /v1/sessions/<subscriber>/subscriptions` with
-`{"session_id": <target>}`) to have Omnigent post `[System: session <title> (<id>) ended its
-turn (completed|cancelled|failed). Read it with sys_session_get_history.]` or `[System: session
-<title> (<id>) is waiting on a prompt. Read it with sys_session_get_info.]` into it, once per
-turn or prompt, reviving the subscriber's runner when it was reaped. A notice carries no text
-of the target's, so read what it names. It is how a top-level lead's starter hears it, since
-only a sub-agent's parent is told; `start --top-level` subscribes the root of its session's tree, its lead
-(`not subscribed` on stderr when the subscribe fails: a server without subscriptions answers
-404, a cycle or the 1,000-per-session cap 409, and a shell that does not name its session
-(`OMNIGENT_SESSION_ID`, `OMNIGENT_TERMINAL_LAUNCH_SESSION_ID` or
-`OMNIGENT_RUNNER_PRIMARY_SESSION_ID`; a native Codex one names none before Omnigent 567625d35)
-subscribes nobody;
-follow that lead with `watch`). With a registry (`--registry` or `$OMNIGENT_SUPERVISE_REGISTRY`)
-it subscribes nobody and arms the lead's line with `follow` instead (Supervising sessions): a
-subscription wakes its session with a full-context turn on every turn end, and most of those
-change nothing. It says nothing of a session silent
-mid-turn, which `supervise` still catches. Archiving or deleting either side drops it.
-
-**Supervising sessions.** A turn end can be lost: a lead that is a sub-agent of a
-chief of staff on another runner has its idle status refused (HTTP 503, the runner logging
-"parent inbox is missing") until something else wakes it, so its status stays `running`
-and nobody hears that it stopped, and Omnigent reaps a runner idle for an hour
-(`runner.idle_timeout_s`). `python3 scripts/omnigent_agent.py supervise <session>=<report>...`
-checks liveness, not only outcomes, for sessions that each owe a report. A session with no
-live runner it revives in place (`revived`), then sends it the revive line, since a revive can
-relaunch it with its context dropped: "Your session was restarted and may have lost its
-context. Read your brief: <files>. Write your report to <report>." The files are the
-registry's brief files in order, else `<report>.brief` when it exists (what `start` writes);
-with neither, the line names only the report. A send of it that fails is tried again at the
-session's next look. Like the resume line, it is no instruction, so a
-report written for the brief still counts after it. One with no history item for
-`--silent-seconds` (default 1800, three times the 10-minute limit of one tool call)
-it sends the `wait` nudge once as its resume line, whatever its status says
-(`resume line sent`). A session waiting on its own worker or verifier writes nothing meanwhile,
-so a child of it updated within that window (`child_sessions`' `updated_at`), or a live session it
-subscribes to (a top-level helper such as a cloud worker), keeps it live: silence means the whole
-subtree and its helpers are quiet. It prints each of those at once and goes on. It exits 0 with one line
-as soon as a session wrote its report (`report written: <path>`) or a question
-(`asked: <path>`), blocks on a prompt, fails, or is given up on (`gave up`: silent again after
-its resume line, which may sit undelivered behind a stuck step; silent with an input already
-undelivered; or a failed revive). A report counts once newer than the session's last
-instruction, so one written before `supervise` started counts at once and an earlier
-phase's at the same path does not, and it counts only once the session's turn has ended,
-as `run` counts it. A resume line already in the history counts as sent, so a
-supervisor started again gives up on a session still silent after it instead of sending a
-second. Exit 1 after `--timeout` (default 3h) with no event.
-
-`supervise --registry <file> [--notify <session>]` runs the same check until it is stopped.
-Each poll it re-reads the file: one `<session>=<report>` per line, optionally followed by the
-session's brief files, each after a tab, blank lines and `#` comments skipped, a malformed line logged and skipped, the last line winning for a session listed
-twice, and a missing file empty. Pairs on its command line are added to the file first. It
-prints every line with the local time and, with `--notify`, posts it into that session as
-`Supervisor: <line>`, which wakes the session even with no command of its own running; a
-notify session whose runner was reaped is revived first, since a message to it would never
-arrive. Lines wait in order until posted, and each poll posts them first, so a failed post
-delays a line but loses none. A terminal event (report written, asked, blocked, failed, gave
-up) drops the session's line once its own line is posted; until then the session is not checked
-again. A line still waiting when the supervisor re-executes itself is kept in `<registry>.state.json` (`outboxes`, a map from the registry's full path to its lines, so registries
-that share a stem never read or clear each other's) and posted
-by the restarted run, so a stuck post never holds up new code: the restart follows a change of the script's content
-hash as well as its mtime. A restart that is not a re-execution (a crash) finds a terminal event again, since its
-registry line is still there. A restart replays no history: a `dequeued` comment of a PR that is no longer open is
-not told (one issue read per candidate PR per `PR_POLL_SECONDS`; a read that fails or gives no state defers the dequeue to the next sweep), a followed lead's progress and idle clocks start from its live
-history, not from the state a stale run wrote, and a worker that ended over a day before the run began is no news. An error reading the registry or a session, or
-posting, goes to stderr once until it clears, and a `--timeout` window with no event logs
-`no event in <n>s: <sessions>`; neither stops it, and one session's error skips no other.
-
-`run`, `start` and `send` arm the registry named by `--registry`, else
-`$OMNIGENT_SUPERVISE_REGISTRY`, writing `<session>=<report>`, replacing any line for that session.
-`start` (and so `run`) writes it as soon as the session exists, before the brief is sent, since confirming
-the brief can outlast the console's 60 s adoption grace (#2319); the line goes if the session is
-abandoned and archived. `send` writes it once its message is in the history. `start` (and so `run`) puts its
-brief file `<report>.brief` on the line; `send` appends its message file to the line's brief
-files (else to `<report>.brief` when it exists), so a revived session reads its brief and then
-each follow-up in order. `send` waits for its message, because until it
-lands the turn before's report or question reads as newer than the last instruction,
-a false event. `run`, `send` and `wait` remove the line once they return the report or a
-question, since their caller has it; a race can still deliver both, and the second line is no
-news. `reap` with the registry drops the line of each session it finishes, before finishing it,
-so the supervisor posts `archived` only for a session someone else archived. A failed wait keeps it, so the supervisor watches on. A failed arm is a warning, since
-the command's own wait still covers the session. Every edit locks the file (`fcntl.flock`), so
-an arm and a drop of two sessions at once lose neither line. A drop of the same session keeps
-the line when the session was instructed after the event's own instruction (the resume and
-revive lines are no instruction): a `send` that
-armed it again for the next brief while the event was being posted, which it does only once
-that brief is in the history.
-
-A line ending in the field `follow` (`<session>=<report>`, the brief file, `follow`: what `start
---top-level` writes with a registry) is a lead the supervisor follows, which owes no report and is
-never given up on, nor revived or sent the resume line as a session owing a report is (with
-`--console` its routing may nudge or revive it). Its lines go to `--notify` as the others do, but only
-when they are news, so the notified session is not woken for a turn that changed nothing:
-a turn end whose last message starts a line with `DONE`, `USER NEEDED` or `PARKED` (a `USER NEEDED`
-line wins over an earlier `DONE` or `PARKED` one, since an ask after a `DONE` still needs its answer), once it holds
-as `watch` counts an end; any other turn end only once the lead, its live children and the live sessions it
-subscribes to wrote nothing for 300 s since it (`turn ended, quiet <n>s`, which covers a stall, a lead waiting on
-another's merge and a question with no ending), since a lead briefed or active again within that
-time was not stuck; a prompt once it has been pending 120 s across looks, since Omnigent shows each
-child's prompt on its parent too and the lead answers it itself, usually within a minute (Omnigent
-shows a `--top-level` session's prompt on no one, since it has no parent, so a prompt on a live
-session the lead created counts as the lead's own, every such session's in one line
-(`<lead> (in <n> session(s) it created): blocked on a prompt: <id>: <text> (in <session> <title>)`),
-while the lead runs or its turn has ended. The creator is read from Omnigent's
-`omnigent.created_by_session_id` label, which its session tool stamps, or the pack's own
-`omni.created_by`, which `start --top-level` stamps with the starting session, since a REST create
-records none; one listing of every session serves all leads for 30 s); a failure
-at once; each once per occurrence; and `archived`, which is the
-only event that drops the line, so a relay needs no re-arm. Each is posted once per message.
-A restart posts an end it finds again.
-
-The supervisor also watches the default branch of each repo the workspace of a followed lead not
-marked `direct` is a checkout of (a direct lead's owner reads its landings in its session), since a lead that lands a PR between two turn ends, or writes the landing under a
-`STILL WORKING` wait, tells no one, and a step owed after a landing (a restart, a rebuild, a board
-update) then waits. It reads each lead's origin once through the file API (`.git/config`, or a
-worktree's common dir), so on any host, and the head with `gh api repos/<owner>/<name>/commits/HEAD`
-at most once a minute per repo. A head that moved is told only to a lead whose wait names a merged PR or whose `omni.pr` label is one (a `news` event the
-lead acts on; a `landed` act event to the supervisor when that lead waits on it), and is otherwise only logged and
-stored, so the chief of staff gets no empty turn. The line reads: `<owner>/<name>: its default branch moved to <sha>; merged
-since <old sha>: #12, #13` (the `(#N)` ending each commit's subject, or a `Merge pull request #N`), naming
-only the PRs the GitHub login the supervisor runs as opened, the one leads open theirs with. A move with
-none (a release bot's bump, a teammate's merge, a commit naming no PR) only stores the head; a PR whose
-author can't be read counts, named so, since a missed landing costs more than one extra post.
-The first head seen for a repo is only stored, so a start reports no old merge; with `--console` it
-is kept in the state (`heads`), so a restart reports a landing made while it was down, and only
-that one. A workspace outside a checkout is not watched; a failed read is logged once and tried
-again. The event is for whoever owes the step after a landing (the chief of staff under `--console`), not for other leads: they read the new base on their next fetch, since a notice wakes each with its whole context. The lead's words play no part, so `route` and `lead.md` stay as they are.
-**Queue duty (#3180).** `--queue-duty <owner/name>` (repeatable) or `queue_duty` in the setup's values file `cos.yml` (`$COS_VALUES` names another; `omnigent_agent.py` reads it with one YAML reader, `values_data`) names the repos this coordinator watches repo-wide: queue and PR stalls, a red nightly, an `approved:spec` issue with no build, a dequeue no lead owns, and `queue-flake` and `queue-rejects`. The flag wins over the file; a `--stall-repo` repo counts as named. For any other repo a followed lead works in, only the PRs a lead of this setup owns (`pr_lead`) raise a stall or a dequeue; the rest is not watched, so two coordinators sharing one repo don't each hear every flag. Unset, every watched repo has duty, as before; `queue_duty: []` is set and names none.
-
-It also watches every open, non-draft PR of those repos and of each `--stall-repo <owner/name>` (#1819): a PR
-that has not moved toward landing for `--stall-minutes` (default 60; 0 turns the watch off) raises one `pr-stall`
-event, which routes `act` to the notified session, the manager, who clears the blocker or cards the owner the fix it
-proposes. Moving is a push (a commit, a force-push, the PR marked ready; a plain push, which GitHub gives no time, is dated no
-earlier than the head's first status or check run, or the sweep that first saw the head), a verifier report (`SATISFIED:`), a go (a
-green `owner` or `land` status) or a merge-queue step (`loop:queued` or `loop:dequeued` added or removed, a queue
-status or check run). A PR the merge queue holds (`loop:queued` on, and a queue check on its head still running or a
-queue status there pending) is waiting, not stalled, however long the queue takes (#2100). A PR carrying `loop:hold` is parked on purpose: it raises no stall, and the queue's drop of it is told to no lead and no manager, until the label comes off, when both resume as for any PR (#2316). A PR comment or review with a line `Waiting: <what> until <ISO-8601 UTC time>` declares a wait: the newest such line holds the PR quiet while its time is in the future and, once expired past the threshold, names `a declared wait expired: <what>` as a blocker (#3126). The line names each blocker it finds: a red required check (the base's ruleset; any red check
-when unread), a conflict, a verdict on the head without a go (or a fix round asked with no push since), a card waiting
-(a loop event on the PR's branch at `needs-owner`, a verifier question newer than the push), else `none found on
-GitHub`: `o/r: PR #12 <title>: no push, verdict, go or queue step for 75m; blocker: a conflict with main: <url>`. It
-reads GitHub only (`pr_stalls`): the repo's open PRs at most once in 15 minutes, and a PR's timeline, statuses, check
-runs and pull only once it may have stalled (its last move plus the threshold), or again once its listing changed. It
-keeps only what stops a second wake for the same stall (each PR's newest move told, in the state's `pr_stalls`), so
-the same stall wakes no one twice and a new move starts a new one.
-
-For the same repos it also runs `check stalled`, the landing checks' listing (from their copy installed beside this
-skill, so it judges by the base's code), at most once an hour per repo (`STALLED_SECONDS`), in the first of their leads' workspaces that is
-a checkout on this host, detached so the poll goes on, and stopped past 15 minutes (`STALLED_TIMEOUT`). Each PR it
-lists (an approved, verified PR no `land` took) is said once per head and kind of line (so a go on an idle PR makes its landable line news at the same head), `<owner>/<name>: PR #N has its go and a
-satisfied verdict at <sha> and is not landed: land it (`land N --only`) or flag it`, or for a verified PR idle on a go or
-record it lacks, its line (`... missing: go`) and `: ask its approver for what it is missing`, a `stalled` event on that lead;
-the repo's last listing is kept (`stalled` in the state with `--console`), so the next hour's sweep says nothing new
-for it, and a PR is said again only once its head moved or it left the listing and came back. Since one sweep may
-read a PR 15 minutes before its line is acted on, each line is first checked against the PR's live pull, check runs and
-statuses (`stalled_gone`): one merged, closed, moved to a new head or held by the merge queue since is logged and not
-said, nor kept as said, so a later sweep that lists it again says it; a failed read says the line as the sweep read it
-(#2100). A PR a sweep could not
-judge keeps what was listed for it. A PR the sweep could not judge, a failed sweep and a lead on another host are logged,
-never posted, except a sweep that judged none of the repo's PRs (its last line, `<n> of <n> open PRs not judged here`):
-that is said once per reason, `<owner>/<name>: check stalled judged none of its <n> open PRs: <why>`, since its silence
-would read as nothing stalled.
-
-**`--console`**, the chief of staff's console, adds what its supervisor needs and no other: a
-state file, an events log, status labels, a progress deadline, settled events kept across
-restarts, and routing (below). Without it `supervise --registry` writes none of them, and the paragraphs above are
-all it does. With it, each event is routed once, also across a restart, and posted only when its
-route sends it to the notified session (Routing, below): a terminal event found again after one
-only drops the line it already settled, and a followed lead's failure or prompt is
-one event per occurrence (`occurrences` in the state counts each entry into one), so the same
-error again after a recovery is news and the one a restart finds again is not.
-
-The chief of staff's console (not a manager's `<repo>-leads.registry` one) also adopts leads no
-registry holds, since a lead started without one stalls unseen: each poll it reads the server's
-session listing and follows every live, unarchived, top-level session labelled `omni.role=lead`
-that is on neither its own registry, nor any `*.registry` beside it, nor a `leads=` file its lines
-name, and that no followed lead created (`omni.created_by`, as above). It writes the session a
-`follow` line and posts one `adopted` event, routed to `act`: the lead is followed from then on,
-and the waiter fixes whatever started it unwatched.
-
-A followed lead also has a progress deadline, since a lead that reads running for good, or goes
-quiet a second time with the same last message, makes none of those events. Its progress,
-`progress_at`, is the latest of its own history (any item but a message to it, so a nudge is
-none), once it has any, a message to it that is not the supervisor's own (a relay or the owner
-typing, which starts a new chain), and the activity of its live children and of the live sessions it subscribes to (its
-top-level helpers, a cloud worker for one, which are no children), read on first sight, then once a minute and again when
-the deadline falls due, and, once the deadline falls due, its report's last write (from its
-folder's listing), so a lead already stuck when the supervisor starts is overdue at once; a
-lead with neither counts from first sight. With
-no progress for 20 minutes it posts `<session> <title>: no progress <n>m (<wait>)` and the
-lead's first line, whatever its status reads; a lead whose wait is unknown and that was nudged
-on this chain (`nudged_at`, the `progress_at` its nudge was sent at) gets a second, `no progress
-<n>m after a nudge`, 10 minutes later. The
-wait comes from the lead's last message: `parked` for a `PARKED` ending, the thing a `STILL
-WORKING` names (`verifier`, `CI`, `worker`, `lead`, `merge`, a child's session id, or a
-background task id such as `bz3jp5aod`, `b` and 8 lowercase letters and digits with one digit at
-least, opening it or after `on`/`for`), else
-`unknown`. A last line `Waits: supervisor|own supervisor|session <id>|#<pr>|CI|card question_<id>|until <UTC>|<Actions run URL>` (printed by `omnigent_agent.py wait-on`, which refuses any other form, and a bare `#<pr>` that this repo has no PR or issue for; a run's end is news once, and a line that does not parse is told to its lead once, with these forms) is read first and exactly (`own supervisor` is for a manager whose own supervisor wakes it: the turn is recorded and no wait on its parent, which `supervisor` is; a turn's ending is its first line that opens with `DONE`, `USER NEEDED`, `PARKED` or `STILL WORKING`, `USER NEEDED` anywhere winning, so a status block that opens `STILL WORKING` and lists a `DONE:` section is still working, not done), and a line that does not parse still decides alone: a wait on the supervisor only when it names it (supervisor, CoS or chief of staff), else none, so prose and a `CoS:` footer decide nothing; without one, prose decides: any single 32-hex id in the wait paragraph is a named wait, and `CoS`, `chief of staff` or a `CoS:` line count as waiting on the supervisor like `pm`. A `STILL WORKING` naming a UTC time (`until 2026-10-21T23:17Z`, `2026-10-21 23:17
-UTC`) is a timed wait, `until <time>`: no deadline before that time plus 20 minutes, then the
-named-wait rule. A last message that
-is only a report's path takes its ending and wait from the report's first line, read once per
-last message (a failed read is logged once and leaves them as the message gave them). None for a
-parked lead, which waits on capacity, also while a lost turn end leaves it reading running; and
-none while the lead is out of its turn with `DONE` or `USER NEEDED`, blocked or failed, since it
-then waits on its follower, who was told. None either while every session the wait names shows
-life, since the lead is waiting, not stalled: not archived, failed or gone, no question or
-permission waiting on it, and a running turn (a long tool call is persisted only once it
-returns), a declared background job (a monitor is none), or a last item, its own or its live
-children's, within 20 minutes. A wait names a session by its full id among the lead's live
-children and subscriptions or its leads (never the `--notify` session's, the chief of staff,
-which is outside its follow set); for a project manager started with `start --top-level --leads
-<file>` (a `leads=<file>` field on its registry line, kept on a re-arm), `lead` names every lead
-that registry follows; any other word, a kind (`worker`, `verifier`) or a title word, names each
-of the lead's live children and subscriptions whose title holds it as a word, and a short id
-(8 hex or more) the one whose id opens with it; a background task id names the lead's own job,
-alive while it declares a live background task. A named session that shows no life or is not
-read, a registry or children not read, and a wait no session answers (the owner, `CI` with no
-session titled so) leave the deadline as above. Each deadline is one event per
-lead and `progress_at`, so new progress starts a new chain. A lead whose registry line has the
-`direct` field (`start --top-level --direct` writes it at launch, `omnigent_agent.py direct <session>`
-later, `--off` clears it; an owner message in a followed lead only suppresses that single turn's
-relay without marking it `direct`), one the owner drives in
-its own session, has no deadline at all, and nothing about it is posted: its turn ends, `DONE`
-included, its questions, prompts and failures are recorded, since the owner sees them there, and
-the `no event in <n>s` log line leaves it out. Its `DONE` still tells the leads registered `after=`
-it, and a failed turn that lost its runner (offline, or an error naming a lost runner or host)
-routes as any lead's, since the owner can't see why in that session. A direct lead that goes
-offline while idle raises nothing.
-
-`wait-on pr <n> --story <m>` also records `#<n>` as GitHub's own "blocked by" link of issue `#<m>` (REST `issues/<m>/dependencies/blocked_by`) and refuses when that link cannot be read, as where the feature is off for the repo: a blocker the supervisor cannot watch is no wait. When `#<n>` then closes or merges, the one "your wait names it" message to the waiting lead ends `#<m> is blocked by it: you can queue now`; a wait with no recorded link is told as before, and `wait-on` without `--story` reads no link.
-
-**Routing.** With `--console` an event is not posted as a line: the supervisor routes it, by
-`route`'s table (the design's § Routing an event), and settles what needs no decision itself.
-
-| Event | Settled by | What happens |
-|---|---|---|
-| a default branch of a repo the followed, non-direct leads work in moved with a PR a lead's wait names or owns | rule | tell that lead (act, to the supervisor, when the lead waits on it), naming the new sha and the PRs merged since; no other lead and not the chief of staff |
-| `pr-stall`: an open PR of a watched repo with no push, verdict, go or queue step for `--stall-minutes` (#1819) | rule | act, to the manager, naming its blocker; the same stall once |
-| `approved-spec`: an open issue of a watched repo carrying `approved:spec` with no linked open PR and no active non-direct lead in the registry (#3195): none names it, and the session its newest spec approval or standing claim names (`Session:`) is no such lead nor in one's tree (#3970) | rule | act, to the manager, once per issue so newly approved specs are dispatched without waiting for hygiene |
-| `direct-idle`: a `direct` session, or a followed lead the owner's newest message still drives or whose last turn end was recorded for the owner, that sits idle, failed or blocked for `--direct-idle-minutes` (`direct_idle_minutes` in `cos.yml`, default 240, i.e. 4 hours; 0 disables) (#3195, #3580, #3719) | rule | act, to the manager, once per idle stretch (resetting only on a new turn): the event names the session, quotes its last turn's ending and tells the manager to push it forward (read the turn, nudge the lead with the next step, card the owner only when the next step is theirs); Archive or Snooze only when its work is finished. An owner back-and-forth with shorter gaps sends none |
-| `dead-runner`: `notify`, a followed coordinator/PM (`leads=` or `omni.role` in `MANAGER_ROLES`, even when `idle`/`DONE`), or an active followed lead whose `runner_online` stays `false` (while `host_online` is not `false`) past bounded auto-revive backoff retries (60 s, 180 s, 600 s; 3 attempts) (#3697) | rule | auto-revived via `retry` in place with bounded backoff; `act` escalation if revival fails after the cap |
-| `host-wait-clear`: a non-direct followed lead idle past 15 m on a `STILL WORKING` host run or lock wait whose lock file is absent/flock-free (or far-host holder pid exited / zero host gate slots held) (#3697) | rule | tell that lead once per progress chain with the probe reason so it verifies completion and resumes |
-| `archived-parent-child-done`: a non-archived child finishes (`DONE`, `failed`, or idle turn end) while its parent lead is already `archived` (#3697) | rule | act, to the manager, once per child end with `relay --unarchive <parent>` guidance instead of silently dropping the completion; `finish_delivered` and `sweep` also keep sessions with running children or active `STILL WORKING` leads unless explicitly force-reaped by name (`reap --force <id>`) |
-| `wedged-turn`: a followed session with non-empty `pending_inputs` and zero agent progress for >= 15 m (confirmed by `running` status, pending input age, or continuous observation) (#3697) | rule | act, to the manager, once per wedged stretch with `reap --force <id>` handoff guidance |
-| `retry-storm`: >= 3 finished `claude-cloud-run` sessions within 30 m for the same PR or branch whose report names no `EXIT: <n>` (#3697, #3944) | rule | act, to the manager, once per 30 m window per PR/branch |
-| `start-failure`: two or more sessions on one host whose `last_task_error` is a terminal start failure (`native_terminal_start_failed`, `native_terminal_ensure_failed`) within 15 m, read from the session listing (#3805) | rule | act, to the manager, once per outage, naming the host, the sessions and the newest error line; a new burst after 15 m without one alarms again |
-| `context-bloat`: an idle non-direct, non-coordinator followed lead crosses 100 assistant turns (#3697) or fills 60% of its live context window, by its `omnigent.last_context_tokens` and `omnigent.last_context_window` labels (#3995) | rule | act, to the manager, once per lead recommending rotation to a fresh session between PRs |
-| a PR or session a lead's wait names settled, or a session it started reached a final state | rule | tell that lead within a minute, read from GitHub and the session; a set tells on its first failure or its last end |
-| `stalled`: a PR `check stalled` lists, once per head | rule | act: the chief of staff lands it (`land N --only`) or flags it |
-| `archived` | rule | its line and state entry dropped; no post |
-| `adopted`: a live top-level lead no registry held, read from the server's listing, and at least 60 seconds old so its launcher has written its registry (#2181, #2313) | rule | act: followed from now on; fix what started it unwatched |
-| `PARKED` after a `Park: ` message from the manager (without one: act, since the lead parked itself), a `STILL WORKING` naming its wait, an exact repeat of the lead's last event | rule | recorded; no post |
-| a `STILL WORKING` that hands back to its manager: a `Handback: #<n> <what>` line, else prose saying a PR is ready (`#12 READY`, `READY FOR VERIFY`) or a PR's step is the manager's (`#12 ... is yours`, `#12 ... over to you`) (#1753) | rule | act, to the session it notifies, with what it hands back; an exact repeat: recorded |
-| a `STILL WORKING` whose wait does not wake it (#1753): a wait word and a pid, a pid file or a log, output or pid path anywhere in it, naming no `--notify` or `LOOP_NOTIFY`, no child or CI; or, in a cloud session, a background subagent; no `Waits:` line either way | rule | the untracked-wait nudge (`LEAD_UNTRACKED`: wait on it in the foreground in the turn, each call under 10 minutes, since a claude-cloud session is not woken by a finished background task, or restart it detached with `LOOP_NOTIFY`); the same wait again after it: act |
-| a quiet end (no ending, no named wait) | small model | mid-work: recorded; stalled: the nudge; for the owner: queued for them; no answer (a failure, no allowance left): act |
-| a quiet end again with no progress since the nudge | rule | act |
-| `deadline` | rule | a named wait: act, or with no live runner (nothing can end its wait) the revive, which acts only when it fails; a `card question_<id>` wait while that card is open on the lead or up its manager chain: record, and act at the deadline after it closes (#3225); unknown: the nudge, then act at the deadline after it; parked: none |
-| failed | rule | the first time a revive, after it act; a transient provider error (`authentication_failed`, a Cloudflare `Attention Required` page, any 5xx such as a cloud create's 503, `overloaded`: one table, `TRANSIENT_ERRORS`) instead a revive after a backoff of 2, 5, 10, 20 minutes, then every 20, and act once the next revive would fall more than 2 hours after the chain's first failure (`rate_limit` with no reset time too); a usage limit (`hit your … limit`, `usage limit`: `USAGE_LIMIT_ERRORS`, or a `rate_limit` printing its reset) is account-wide, so it parks instead: one post `usage limit: N sessions parked, resets <time>` (or `resets unknown`) for every lead parked on it, later ones joining unreported; one parked lead revived as a probe after the same backoff, or at once at the printed reset (`resets Nov 16, 6am (UTC)`, any IANA zone); one probe runs at a time; a probe failing on the limit again parks once more, and once a parked lead ends any other way (its turn ends, a prompt, another failure, which then routes as any other) every parked lead is revived and one post says how many resumed; act once an hour past the printed reset has passed (the reset is read once, when first parked), or with none once the next probe would fall 2 hours after the chain's first failure, and no parked lead is probed after. The parked state is each lead's `retrying` (`limit`, `resets`, `told`, `probe`), so a restart keeps it |
-| `DONE` with no result on its line (a bare `DONE`, even below prose), from a followed session that has its own leads registry, a manager (#2309) | rule | `done`, but the notified session is not woken: only the leads waiting on it are told, and the session stays followed. A manager with a result ends `DONE: <result>`; a turn that reports nothing may end on a bare `DONE` |
-| `DONE` | rule | act, and each lead registered `after=` it is told `Supervisor: <lead>, the lead you wait on, ended: <its first line>` |
-| a last message that is only a report path | rule | the report's first line read (`report`'s file API) and routed as the message; no ending: act |
-| `USER NEEDED`, also below an earlier `DONE` or `PARKED` line, which it wins over, with no question card open (`unasked`) | rule | act, with or without `--decisions`: the manager puts a question that spans projects on its own card, or sends the lead back to its card; with a card open, nothing is posted |
-| a question card the lead posted (`asked`) | rule | recorded; the owner answers it in their Inbox |
-| a card still open `CARD_REMIND_SECONDS` (4 h) after the supervisor first saw it (`card-waiting`), once per card | rule | act, so a manager the owner told to act in their name can answer it; a lead the owner drives directly: recorded |
-| an approval prompt | rule | the owner; nothing in the supervisor approves |
-| a question | rule | act, for one `relay --answer` |
-| a session owing a report: its outcome; its revive or resume line | rule | act (a prompt: the owner); recorded |
-
-`archived-parent-child-done`, `retry-storm` and `start-failure` read the account's whole session list, so with two supervisors on one account each raises only the sessions its own registry holds (#3945): its `--notify` coordinator, a session on the registry, on a `leads=` registry one of its lines names, or a lead it followed until archived, or one whose `parent_session_id` chain reaches one. A session whose chain reaches none, or a parent the list lacks, raises nothing here and is logged once, since it is the other supervisor's.
-
-The small model only routes, since its input holds a lead's own words: one `claude -p --model
-<model> --tools "" --setting-sources "" --strict-mcp-config --no-session-persistence
---system-prompt <routing prompt>` call, the model and effort the loop config's `agents.helper` names (none: `claude`'s own), the event (cut to 4,000 characters) on stdin, 200 output tokens
-(`CLAUDE_CODE_MAX_OUTPUT_TOKENS`), 20 s. Its answer is one JSON line, `{"route":
-"none"|"act"|"owner", "why": …}`; anything else, a missing `claude`, a non-zero exit or the
-timeout routes act, never the nudge, which only the model's own `act` on a quiet end sends. The standing decisions it weighs are `--decisions <file>`'s section under a
-`## Standing decisions` heading, else the whole file, read at each call. At most 30 calls in a
-rolling hour (`rate.model_calls`, written before each call); past them, an event routes act with
-no model, a quiet end too.
-
-The supervisor's own actions, the nudge (`Supervisor: your turn ended with no ending and no named
-wait. Carry on to your next step, and end your turn with DONE, STILL WORKING naming what you wait
-on, or USER NEEDED.`), the revive and telling a waiting lead, go through `relay`, which
-revives a reaped runner and sends no second copy. Each is an intent in the state, written with its
-budget counted (`nudges` and `nudged_at`, one nudge per progress chain; `revives`, one per lead;
-`retrying`, a transient failure's chain)
-before the first send (every waiting lead's tell at once) and marked done after each; one to a lead waiting on a prompt is not sent, since
-it would wait unread behind the prompt, and a failed send goes to the chief of staff as act. On
-a restart an intent still open is looked up in the lead's history: its text there, no older than
-the intent less a minute's margin for clock skew, or still pending in its `pending_inputs`, marks
-it done,
-else it is escalated as act, never sent again. A state write that fails before a small-model call, an
-action or a post stops it: nothing is asked or sent, what the event had settled is undone, and it
-is settled again at the next poll. A budget already spent stays spent: a model call made before
-a later write failed keeps its place in the hour, and the retry acts on its answer.
-
-What needs the notified session waits in the state's `attention` queue and goes out as one post,
-at most one per 5 minutes (`rate.next_post_at`, written before the post), so a restart or a
-successor keeps the window: `Supervisor [act] b-<id>: <n> events`, or `[owner]` when one is the
-owner's (an owner item with the same request, a prompt's text or a turn end's last message, as the last one raised for that session, kept in the
-lead's `owner_item`, is `[info]`, which wakes no one), one line per event with why, then each lead's status row and the first 5 lines of its
-report (read through the file API, from any host; a failed read is noted). A row gives a turn end
-(`turn ended: <last line>`) once per turn, keyed on its last message's id (else its time) in the
-lead's `told_turn`, and never one written before the run that first saw the lead (`seen_from`), so
-a lead that never settles is not news in every post; the row then reads `idle`. The post is pending in
-the state with its batch id before the send and delivered after, and its events leave the queue
-only then, so nothing waiting for the owner is dropped; a session owing a report has its event
-written to the queue before its registry line is dropped. A pending post (a crash or a failed send
-left it) is looked up in the notified session's history by its id, a page of 100 at a time back
-to its pending time, and in its `pending_inputs`: found, it was delivered; not found, it is sent again with its id, and that
-retry reserves the next 5 minutes as a new post would. The
-notified session's own `status.line` reads `needs you: <n>` while owner events wait. Without
-`--notify` the post is printed (`would post:`), so a run on a copy of the registry shows the
-routing. `--fyi post` posts every line as without `--console` too; the default, `skip`, posts
-only what is routed.
-
-A lead that waits on another is started with `start --top-level --after <session>`, which adds
-`after=<session>` to its registry line; the state mirrors it as `waits_on`.
-
-`--console` keeps its state next to the registry, named from it (`leads.registry`:
-`leads.state.json`, `leads.events.jsonl`), so two supervisors in one directory never share one.
-
-- `<name>.state.json`, schema `cos-state/1`, rewritten every poll through a temp file and a
-  rename, so a reader never sees half of one, with `written_at`: under `leads` an entry per
-  registry session (title, host, report, brief files, whether it is followed, `waits_on`,
-  state, wait, error, ending, first line of its last message, `progress_at`, `nudges`,
-  `revives`, `retrying` (a transient failure's chain: revives sent, its first failure's time, when
-  the next revive is due and the event it answers; dropped once a turn ends idle), `nudged_at`, `occurrences`, the last event, the labels last written); under
-  `settled` the ids of the events routed, the newest 20 per session; `intents` (each open, done,
-  failed or escalated; the newest 50 closed ones), `attention`, `pending_posts`, `rate`
-  (`next_post_at`, `model_calls`: the times of this hour's calls), `notify_label` and `heads`
-  (each watched repo's last default-branch head). It is
-  loaded on start, so a restart re-raises no settled event and keeps `progress_at`, budgets,
-  open intents, the queue, a pending post, the rate windows and labels. A session gone from the registry leaves it; an unreadable file or another
-  schema is a warning and a fresh start.
-- `<name>.events.jsonl`: one JSON line per routed event (`at`, `id`, `session`, `kind`,
-  `line`, `settled`: `rule` or `model`, `action`, `why`), so a wrong call can be found and the
-  rules tuned.
-- Two labels on each session, for the web UI: `status.line`, its state in under 200
-  characters (`running · waits on verifier`, `turn ended: DONE …`, `blocked on a prompt`,
-  `failed: …`), since Omnigent cuts a label value to its first 256 without an error, and
-  `status.at`, the Unix seconds it was observed. They are written (`PATCH /v1/sessions/{id}`
-  `labels`) only when the line changed or the last write is a minute old, so `status.at` stays
-  fresh while the supervisor runs and the browser can mark a line from a dead one stale past 10
-  minutes. Display only: never read back. A failed write is logged once and the poll goes on.
-
-A lead supervises this way a child no `run`, `send` or `wait` waits on any more: one detached supervisor per supervising session (`--notify`
-names one), with its own registry, set as `OMNIGENT_SUPERVISE_REGISTRY` for its `run` and
-`send`. An in-session background command or a session cron dies when the session restarts,
-and with it every wake it owed. The one-shot form serves a single check in the foreground.
-
-**Running the supervisor detached.** A service manager keeps the supervisor running past
-the session it wakes, and past a reboot. Install it as a user service with the command line
-it would run, plus `--install` and the log it appends to:
-
-```bash
-python3 <abs-path>/scripts/omnigent_agent.py --server "$RUNNER_SERVER_URL" supervise \
-  --registry <file> --notify <session> --install --log <log>
-```
-
-It writes a service running that same command line less `--install` and `--log`, from this
-directory (an installed copy: from a developer checkout of the pack, which never sees a release, `--install`
-refuses and names the installed script to run it from, #2761), then enables and starts it. On Linux that is a systemd user unit
-`~/.config/systemd/user/omnigent-supervise-<hash>.service` with `Restart=always` (`systemctl
---user status omnigent-supervise-<hash>` shows it); on macOS a LaunchAgent
-`~/Library/LaunchAgents/omnigent.supervise.<hash>.plist` with `KeepAlive` and `RunAtLoad`
-(`launchctl print gui/$(id -u)/omnigent.supervise.<hash>`). The hash is of the registry's
-resolved path, so each registry gets its own service and installing again for the same one
-replaces and restarts it. `supervise --registry <file> --uninstall` stops and removes it.
-`<session>=<report>` pairs on the install line are armed in the registry first, not baked
-into the service, so a restart reposts none.
-
-A job starts with a bare environment (launchd's `PATH` is `/usr/bin:/bin:/usr/sbin:/sbin`)
-and without the session's `RUNNER_SERVER_URL`, so the service carries over, from the install's
-environment, only what the script reads: `RUNNER_SERVER_URL`, `OMNIGENT_USER_ID`, its
-`OMNIGENT_*` settings (`OMNIGENT_SUPERVISE_*`, `OMNIGENT_STUCK_SECONDS`
-and the like, listed as `SERVICE_VARIABLES` and `SERVICE_PREFIXES` in the script) and `PATH`,
-which finds `omnigent`, whose interpreter refreshes the token, less its entries under a temp
-directory. The rest of a session's environment is its runner's state (ids, tokens, pids, log
-files), which the service outlives. Naming the server with
-`--server` keeps the command explicit. `omnigent_agent.py` acts on the first of `--server`,
-`$RUNNER_SERVER_URL` (set by the runner in every session), and the one login in
-`auth_tokens.json`. `config.yaml`'s `server:` is not read, because one account runs workloads on
-several servers and a single default sends some of them to the wrong one. Outside a session with
-several logins and no `--server`, the script refuses rather than guess.
-
-On Linux a user unit starts at boot only with lingering on: the install prints
-`loginctl show-user`'s `Linger` value and leaves `loginctl enable-linger $USER` to the owner,
-since it changes what runs on the host while nobody is logged in.
-
-A kill is not a stop: the service restarts the supervisor within seconds, on whatever code the checkout then holds. To pause it, stop the service (`systemctl --user stop omnigent-supervise-<hash>`, or `launchctl bootout gui/$(id -u)/omnigent.supervise.<hash>`); to pick up new code, restart it (`systemctl --user restart omnigent-supervise-<hash>`, or `launchctl kickstart -k gui/$(id -u)/omnigent.supervise.<hash>`). A supervisor its service started logs these commands, named for its unit, as its first line; one run by hand logs no such line.
-
-An update needs no restart: when `omnigent_agent.py` is replaced on disk (a skills sync
-installing a new one), `supervise --registry` re-executes itself in place with the same
-arguments, at the top of a poll with nothing waiting to be posted and its state written first,
-logging `restarting: <script> changed`. It waits until the file is unchanged for one poll, so a
-half-written file is not taken, and a new file that does not compile is logged once while the
-running copy carries on.
+**Subscribing to sessions and PR events.** Omnigent provides server-native event delivery for both child sessions (`await`) and external pull requests (`watch`), delivered at turn boundaries via `delivery="queue_on_idle"` across host and cloud sessions (reviving an idle-reaped runner automatically):
+- **Session subscriptions (`sys_session_subscribe` / `sys_session_unsubscribe` / `sys_session_subscriptions`, or atomic `subscribe: true` on `sys_session_create`):** posts `[System: session <title> (<id>) ended its turn (completed|cancelled|failed). Read it with sys_session_get_history.]` or `[System: session <title> (<id>) is waiting on a prompt. Read it with sys_session_get_info.]` once per turn or prompt across both native host and `claude-cloud` sessions. `start --top-level` subscribes the caller automatically. Archiving or deleting either side drops the subscription.
+- **PR event watches (`sys_pr_watch` / `sys_pr_unwatch` / `sys_pr_watches`):** watches a linked PR (`checks_settled`, `label_added` with optional exact `label` filter such as `loop:dequeued`, `review_submitted`, `merged`, `closed`) via a durable server-side outbox, per-endpoint ETag polling, and webhooks, waking the session once per transition via `delivery="queue_on_idle"` and cleaning up automatically on merge/close/archive/delete.
+- **Capability-matched placement (`required_capabilities` on `sys_session_create`) & session URLs (`OMNIGENT_SESSION_URL`):** callers pass `required_capabilities` on `sys_session_create` (or `Omnigent.create(..., required_capabilities=...)`) to place a session on an online host whose capabilities satisfy every requirement (failing closed when none matches). The Omnigent runner injects `OMNIGENT_SESSION_ID` and `OMNIGENT_SESSION_URL` natively into every session environment.
 
 **Finished sessions.** `run` and `wait` finish the session whose report or verdict they
 return, unless given `--keep` or, with `--pr`, not given `--no-keep` (Cloud workers: a kept
@@ -1158,13 +750,13 @@ worker is finished by `reap` or `land`, below); a session that asked a question 
 the answer goes to it. Finishing ends the session's agent process and keeps its transcript.
 It archives the session, a sub-agent too: Omnigent leaves the runner it shares with its parent up, on a build with
 kzarzycki/omnigent 4dd0af32; an older build stops that runner and the parent with it.
-`python3 scripts/omnigent_agent.py reap [<session>...] [--children <parent>] [--registry <file>]` finishes each
+`python3 scripts/omnigent_agent.py reap [<session>...] [--children <parent>]` finishes each
 session that is done (not running, no prompt or input waiting), printing `archived` for
 each and `already archived` for one finished before, and prints which it kept. It keeps an idle `--pr` worker, `--force` included, until its PR is merged or closed, saying why: `start --pr`
 labels the session `omni.pr=<owner>/<name>#<n>` (a start whose label fails archives the session and fails), and
 `reap` looks the PR up in that repository, never the caller's checkout; a PR it can't read keeps the worker. A verifier
 started with `--pr` carries the same label, so its spend groups by PR, but neither `reap` nor `reap --merged` holds or finds one
-on it: a verifier ends with its verdict. A lead's own `omni.pr` label may list several PRs, comma-joined: `python3 scripts/omnigent_agent.py own-pr <owner>/<name>#<n> [--session <id>]` adds them, in one write, to this session's (or the named one's), once, and `approvals.py land` starts it detached for each PR it names, so a merge-queue dequeue of a PR the lead lands or took over reaches it. A PR that carries an `Owner:` record (the gatekeeper's `check build` writes it: `Owner:` and the lead's session link, nothing else) goes by the record first: a dequeue is relayed to the session it names, and for a session this server does not list (another agent tree's PR) the supervisor prints one `owned elsewhere` line and raises no event; a PR with no record is found by the label, as before. `reap` holds a labelled session until every PR it lists is merged or closed. `own-pr` checks the ref's format only, with no GitHub call per ref, so a mistyped PR number keeps the session held by `reap` until the label is fixed. A PR that waits on another agent tree carries a `Waiting on:` record with a `Deadline:` (gatekeeper's `record waiting`, #2501): past the deadline with no clearing record, the supervisor raises one `wait-due` event to the session the PR's `Owner:` record names (the lead found by label when the PR has no record), never twice for one record; for a session this server does not list it prints one `owned elsewhere` line and raises none, and a repo with no such record costs no extra call. The supervisor also sets an issue's `Session` field (the account's text issue field) from the `Session:` line of the issue's newest `Assigned:` claim record when the field is empty or differs, through gatekeeper's own GraphQL calls, which a cloud lead's claim cannot make; an account without the field is said once, a pull request has none, and a repo whose claims name no session costs no extra call (#2677). `reap` holds a labelled session until every PR it lists is merged or closed. `own-pr` checks the ref's format only, with no GitHub call per ref, so a mistyped PR number keeps the session held by `reap` until the label is fixed. A
+on it: a verifier ends with its verdict. A lead's own `omni.pr` label may list several PRs, comma-joined: `python3 scripts/omnigent_agent.py own-pr <owner>/<name>#<n> [--session <id>]` adds them, in one write, to this session's (or the named one's), once, and `approvals.py land` starts it detached for each PR it names. `reap` holds a labelled session until every PR it lists is merged or closed. `own-pr` checks the ref's format only, with no GitHub call per ref, so a mistyped PR number keeps the session held by `reap` until the label is fixed. A
 verdict does not release a worker, since the landing gate alone judges a verdict. `reap --merged [--pr <n>]` also
 finishes every live `--pr` worker whose PR is merged or closed, leaving an open PR's; `approvals.py land` starts it
 detached for each PR it merged, so a slow server never holds the land, and the outcome goes to a log it names. A finish that fails is printed and the rest still run, and

@@ -8,7 +8,6 @@ from __future__ import annotations
 import os
 import re
 import subprocess
-import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -584,24 +583,6 @@ def reload_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, new: str) -> lis
     return execs
 
 
-def test_cloud_and_reload_the_supervisor_restarts_when_the_setups_loop_yml_changes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    execs = reload_run(tmp_path, monkeypatch, "agents:\n  helper: {model: m-b}\n")
-    assert execs == [
-        [sys.executable, str(tmp_path / "omnigent_agent.py"), "supervise", "--registry", "r"]
-    ]
-    assert f"restarting: {Path.home() / '.agents/loop.yml'} changed" in capsys.readouterr().out
-
-
-def test_cloud_and_reload_an_invalid_loop_yml_keeps_the_running_supervisor(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    assert reload_run(tmp_path, monkeypatch, "agents:\n  helpr: {model: m-b}\n") == []
-    err = capsys.readouterr().err
-    assert err.count("loop.yml changed but does not load") == 1 and "did you mean helper" in err
-
-
 def test_cloud_and_reload_export_keeps_the_setup_and_drops_host_keys_and_secrets(
     tmp_path: Path, repo: Path
 ) -> None:
@@ -767,8 +748,8 @@ def test_cloud_and_reload_export_keeps_long_model_ids_and_drops_raw_tokens(repo:
         "tools": "a-model-id-of-forty-or-more-characters-v2-0-1",
         "session": "meta-llama/Llama-3-70B-Instruct-Turbo-Free-v2",  # mixed case and digits, with hyphens
     }
-    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.c2lnbmF0dXJl"
-    raw = "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb7dEf0hIj"  # 42 characters, mixed case and digits, no hyphen
+    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.c2lnbmF0dXJl"  # pragma: allowlist secret
+    raw = "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb7dEf0hIj"  # pragma: allowlist secret  # 42 characters, mixed case and digits, no hyphen
     aws = "AKIA" + "ABCDEFGHIJ012345"
     files(
         Path.home(),

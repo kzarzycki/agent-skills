@@ -105,35 +105,6 @@ def test_reap_keeps_a_session_with_an_open_card_and_a_parked_question_alike(forc
     assert lines[1] == "parked parked: kept (blocked on a prompt)"
 
 
-def test_watch_status_shows_a_card_open_not_blocked() -> None:
-    og = fake(CARD)
-    info = {"status": "idle", "pending_elicitations": [CARD]}
-    assert omnigent_agent.lead_status(info, [])["state"] != "blocked"
-    assert (
-        omnigent_agent.lead_status({**info, "pending_elicitations": [PARKED]}, [])["state"]
-        == "blocked"
-    )
-    assert og.info("s1")["pending_elicitations"] == [CARD]
-
-
-@pytest.mark.parametrize(("kind", "held"), [("card", False), ("parked", True), ("approval", True)])
-def test_the_supervisors_alive_counts_a_card_session_as_alive_and_a_held_one_not(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, held: bool
-) -> None:
-    """A manager waiting on a running child: with a card open the child still shows life, so no
-    deadline is raised; with a parked question or an approval prompt it does not."""
-    prompt = {"card": CARD, "parked": PARKED, "approval": APPROVAL}[kind]
-    registry, og = base.manager(
-        tmp_path,
-        f"STILL WORKING: waiting on {base.WORKER}. Report: m.md",
-        **{base.WORKER: {"pending_elicitations": [prompt]}},
-    )
-    base.supervised(og, registry, monkeypatch, 1, notify=base.COS, console=True, fyi="post")
-    assert base.stalls(og) == (
-        [f"Supervisor: m t-m: no progress 60m ({base.WORKER})"] if held else []
-    )
-
-
 @pytest.mark.parametrize(
     ("kind", "skipped"), [("card", False), ("parked", True), ("approval", True)]
 )

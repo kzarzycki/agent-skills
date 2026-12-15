@@ -156,7 +156,7 @@ RULES: dict[str, tuple[Any, ...]] = {
     "land-only": ({"lead"}, ("approvals.py land <pr> --wait", "gh pr merge")),
     "hold-label": ({"lead"}, ("`loop:hold`",)),
     "revert-first": ({"lead"}, ("git revert", "Reverts #<pr>")),
-    "waits-line": ({"lead"}, ("Waits:", "end-on")),
+    "waits-line": ({"lead"}, ("sys_session_subscribe", "sys_pr_watch")),
     # The check rule, stated once with its exceptions (#2174, #2301).
     "check-rule-exceptions": (
         {"lead"},

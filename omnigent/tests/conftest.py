@@ -16,11 +16,10 @@ def no_origin_reads(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPa
     agent = sys.modules.get("omnigent_agent")
     if agent is None:
         return
-    if not getattr(request.module, "READS_LOOP_EVENTS", False):
+    if not getattr(request.module, "READS_LOOP_EVENTS", False) and hasattr(
+        agent, "read_loop_events"
+    ):
         monkeypatch.setattr(agent, "read_loop_events", lambda cwd=None: None)
-    if not getattr(request.module, "WRITES_LEAD_EVENTS", False):
-        # `wait-on` and the `end-on` lines write the lead's event on its branch: a real `ls-remote` and push (#1386)
-        monkeypatch.setattr(agent, "lead_emit", lambda *_, **__: None)
 
 
 LOOP_LOGIN = "loop-bot"  # the account the tests' gatekeeper says runs the loop
@@ -79,15 +78,3 @@ def fresh_configs(monkeypatch: pytest.MonkeyPatch) -> None:
     agent = sys.modules.get("omnigent_agent")
     if agent is not None:
         monkeypatch.setattr(agent, "_CONFIGS", {})
-
-
-@pytest.fixture(autouse=True)
-def lead_start_needs_no_heartbeat(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """`start --top-level --role lead` refuses when no supervisor's heartbeat is fresh (#4263); a test that starts a lead
-    runs no supervisor, so the check finds one. A module that tests the check sets `CHECKS_HEARTBEAT = True`."""
-    agent = sys.modules.get("omnigent_agent")
-    if agent is None or getattr(request.module, "CHECKS_HEARTBEAT", False):
-        return
-    monkeypatch.setattr(agent, "heartbeat_problem", lambda *_, **__: None)
