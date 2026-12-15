@@ -2097,3 +2097,92 @@ def test_opted_out_chained_fetch_merge_pull_push_makes_no_network_calls(
     ran = log.read_text().splitlines()
     assert not [line for line in ran if "ls-remote" in line or "push" in line.split()], ran
     assert forge.asked() == ""
+
+
+@pytest.mark.slow  # pre-commit installs and real pushes
+@pytest.mark.parametrize("guard", ["push_merge_guard", "hold_guard"])
+@pytest.mark.parametrize(
+    "git_opts",
+    [
+        ["-c", "push.default=matching"],
+        ["-c", "remote.origin.push=aaa", "-c", "remote.origin.push=pr"],
+    ],
+)
+def test_pre_commit_preserves_command_level_push_config(
+    merged, forge, tmp_path, bare_template, guard, git_opts
+):
+    """Pass 7 F1: ``git -c push.default=matching push origin`` and ``git -c remote.origin.push=aaa -c
+    remote.origin.push=pr push origin`` preserve safe push-selection ``-c`` options during pre-commit row recovery
+    so a held or clean-merge ``pr`` behind spike ``aaa`` is still refused (and unsafe ``-c`` keys are ignored)."""
+    parent = git(merged, "rev-parse", "pr^")
+    tree = git(merged, "rev-parse", "main^{tree}")
+    aaa_old = git(merged, "commit-tree", "-m", "spike-old", tree, "-p", "main")
+    aaa_new = git(merged, "commit-tree", "-m", "spike-new", tree, "-p", aaa_old)
+    git(merged, "branch", "aaa", aaa_new)
+    forge.set(pulls=OPEN_INTO_MAIN, labels={"7": ["loop:hold"]})
+    install_pre_push(merged, tmp_path / guard, forge, [guard], bare_template)
+    pushurl = git(merged, "config", "--get", "remote.origin.pushurl")
+    git(
+        merged,
+        "push",
+        "-q",
+        "--no-verify",
+        "origin",
+        f"{aaa_old}:refs/heads/aaa",
+        f"{parent}:refs/heads/pr",
+    )
+    env = {
+        **os.environ,
+        **forge.env,
+        "PRE_COMMIT_HOME": str(tmp_path / guard / "pc-home"),
+    }
+    done = subprocess.run(
+        ["git", "-C", str(merged), *git_opts, "push", "origin"],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert done.returncode != 0, (guard, git_opts, done.stdout, done.stderr)
+    assert git(merged, "ls-remote", pushurl, "refs/heads/pr").split()[0] == parent
+    # Unsafe command-executing `-c` options must never pass git_config_opts()
+    assert _common().git_config_opts(
+        [
+            "git",
+            "-c",
+            "core.sshCommand=touch /tmp/pwn",
+            "-c",
+            "push.default=matching",
+            "push",
+            "origin",
+        ]
+    ) == ["-c", "push.default=matching"]
+
+
+@pytest.mark.slow  # spawns git and the guards
+@pytest.mark.parametrize(
+    "create_cmd",
+    [
+        "git switch -c new pr",
+        "git checkout -b new pr",
+        "git switch -C existing pr",
+        "git checkout -B existing pr",
+    ],
+)
+@pytest.mark.parametrize("source_ref", ["short", "full"])
+def test_created_or_reset_branch_pushed_by_name_uses_simulated_tip(
+    merged, forge, create_cmd, source_ref
+):
+    """Pass 7 F2: creating or resetting a branch (``switch -c/-C``, ``checkout -b/-B``) and pushing it by its own
+    name (``new:refs/heads/pr`` or ``refs/heads/new:refs/heads/pr``) resolves the simulated start point in both
+    push_merge_guard and hold_guard (checkouts and linked worktrees)."""
+    git(merged, "branch", "existing", "main")
+    git(merged, "checkout", "-q", "--detach", "main")
+    branch = create_cmd.split()[3]
+    src = branch if source_ref == "short" else f"refs/heads/{branch}"
+    for guard, env in _both(forge, OPEN_INTO_MAIN):
+        code, err = claude(
+            f"{create_cmd} && git push origin {src}:refs/heads/pr", merged, dict(env)
+        )
+        assert code == 2, (guard, create_cmd, source_ref, err)
+        assert guard == "push" or "#7 is held" in err, err

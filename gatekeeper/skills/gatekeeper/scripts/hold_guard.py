@@ -26,6 +26,7 @@ from _guard_common import (
     checkout_target,
     clear_git_env,
     gated_repo,
+    git_config_opts,
     git_subcommand,
     hook_remote,
     hook_url,
@@ -233,11 +234,21 @@ def judge(
                 return legacy_layout_refusal("hold_guard", legacy)
             continue
         if push:
+            cfg_opts = git_config_opts(rest)
             move = moved.get(repo_root(run_in) or run_in)
             checkout = simulated_checkout(run_in, move) if move else None
-            remote = push_remote(args, run_in, (checkout or simulated_checkout(run_in, None))[0])
+            remote = push_remote(
+                args,
+                run_in,
+                (checkout or simulated_checkout(run_in, None))[0],
+                cfg_opts=cfg_opts,
+            )
             repo = repo_of(run_in, remote)
-            rows = push_rows(args, run_in, checkout, fresh=not ran & TIP_CHANGERS) if repo else []
+            rows = (
+                push_rows(args, run_in, checkout, fresh=not ran & TIP_CHANGERS, cfg_opts=cfg_opts)
+                if repo
+                else []
+            )
             for _local, oid, ref in rows:
                 branch = ref.removeprefix("refs/heads/") if ref.startswith("refs/heads/") else ""
                 if branch and (line := branch_held(run_in, repo, branch, oid, remote)):

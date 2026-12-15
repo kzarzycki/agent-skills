@@ -61,6 +61,15 @@ GIT_VALUED = {
 }
 # how far up the process tree a hook run under pre-commit looks for the `git push` that started it
 PARENT_HOPS = 16
+# git `-c` / env config entries that only affect which remote/refs a push selects (never run external programs/hooks)
+SAFE_PUSH_CONFIG = re.compile(
+    r"^(?:push\.default|remote\.pushdefault|remote\.[^=]+\.(?:push|pushurl|url)"
+    r"|branch\.[^=]+\.(?:remote|pushremote|merge))=",
+    re.IGNORECASE,
+)
+# Safe push-selection config captured before clear_git_env() drops GIT_CONFIG_COUNT / GIT_CONFIG_PARAMETERS
+INHERITED_COUNT_CONFIG: list[str] = []
+INHERITED_PARAM_CONFIG: list[str] = []
 
 
 def repo_root(cwd: Path) -> Path | None:
@@ -359,10 +368,42 @@ def git_subcommand(rest: list[str]) -> tuple[str | None, list[str], Path | None]
     return rest[i], rest[i + 1 :], where
 
 
+def git_config_opts(rest: list[str]) -> list[str]:
+    """Safe push-selection ``-c <k=v>`` options passed to ``git`` before its subcommand (``SAFE_PUSH_CONFIG`` only,
+    so no command-executing option like ``core.sshCommand`` is ever forwarded into a probe)."""
+    if not rest or Path(rest[0]).name != "git":
+        return []
+    opts: list[str] = []
+    i = 1
+    while i < len(rest) and rest[i].startswith("-"):
+        word = rest[i]
+        if word == "-c" and i + 1 < len(rest):
+            if SAFE_PUSH_CONFIG.match(rest[i + 1]):
+                opts.extend(["-c", rest[i + 1]])
+            i += 2
+        elif word.startswith("-c") and len(word) > 2:
+            if SAFE_PUSH_CONFIG.match(word[2:]):
+                opts.extend(["-c", word[2:]])
+            i += 1
+        elif word == "-C" and i + 1 < len(rest):
+            i += 2
+        else:
+            i += 2 if word in GIT_VALUED else 1
+    return opts
+
+
+def git_push_call(argv: list[str]) -> tuple[list[str], list[str]] | None:
+    """``(safe -c opts, push args)`` when ``argv`` runs ``git push`` (past git's own options), else None."""
+    subcmd, args, _where = git_subcommand(argv)
+    if subcmd != "push":
+        return None
+    return git_config_opts(argv), args
+
+
 def git_push_args(argv: list[str]) -> list[str] | None:
     """The arguments after ``push`` when ``argv`` runs ``git push`` (past git's own options), else None."""
-    subcmd, args, _where = git_subcommand(argv)
-    return args if subcmd == "push" else None
+    found = git_push_call(argv)
+    return found[1] if found is not None else None
 
 
 def _parent(pid: int) -> tuple[int, list[str]] | None:
@@ -388,25 +429,32 @@ def _parent(pid: int) -> tuple[int, list[str]] | None:
         return None
 
 
-def ancestor_push_args() -> list[str] | None:
-    """The arguments of the ``git push`` this process runs under, found up its parent processes (pre-commit, the hook's
-    shell): the push a ``pre-push`` hook under pre-commit judges, whose ref rows pre-commit read and kept. None
-    when no ancestor within ``PARENT_HOPS`` is a ``git push``."""
+def ancestor_push_call() -> tuple[list[str], list[str]] | None:
+    """``(safe -c opts, push args)`` of the ``git push`` this process runs under, found up its parent processes
+    (pre-commit, the hook's shell). None when no ancestor within ``PARENT_HOPS`` is a ``git push``."""
     pid = os.getppid()
     for _ in range(PARENT_HOPS):
         if pid <= 1 or (found := _parent(pid)) is None:
             return None
         parent, argv = found
-        if (args := git_push_args(argv)) is not None:
-            return args
+        if (call := git_push_call(argv)) is not None:
+            return call
         pid = parent
     return None
 
 
-def _config(cwd: Path, *keys: str) -> list[str]:
-    """Every value of the first of git config ``keys`` that is set here."""
+def ancestor_push_args() -> list[str] | None:
+    """The arguments of the ``git push`` this process runs under, found up its parent processes (pre-commit, the hook's
+    shell): the push a ``pre-push`` hook under pre-commit judges, whose ref rows pre-commit read and kept. None
+    when no ancestor within ``PARENT_HOPS`` is a ``git push``."""
+    call = ancestor_push_call()
+    return call[1] if call is not None else None
+
+
+def _config(cwd: Path, *keys: str, cfg_opts: tuple[str, ...] | list[str] = ()) -> list[str]:
+    """Every value of the first of git config ``keys`` that is set here (honouring safe ``-c`` ``cfg_opts``)."""
     for key in keys:
-        out = git(cwd, "config", "--get-all", key)
+        out = git(cwd, *cfg_opts, "config", "--get-all", key)
         if out.returncode == 0 and out.stdout.strip():
             return out.stdout.split("\n")[:-1]
     return []
@@ -492,7 +540,12 @@ def _push_words(args: list[str]) -> _Push:
     return push
 
 
-def push_remote(args: list[str], cwd: Path, head: str | None = None) -> str:
+def push_remote(
+    args: list[str],
+    cwd: Path,
+    head: str | None = None,
+    cfg_opts: tuple[str, ...] | list[str] = (),
+) -> str:
     """The remote ``git push <args>`` sends to: the one it names (``--repo``, its first word), else the checked-out
     branch's ``pushRemote``, ``remote.pushDefault``, the branch's ``remote``, else ``origin``."""
     named = _push_words(args).remote
@@ -500,7 +553,7 @@ def push_remote(args: list[str], cwd: Path, head: str | None = None) -> str:
         return named
     head = head if head is not None else current_branch(cwd)
     keys = (f"branch.{head}.pushRemote", "remote.pushDefault", f"branch.{head}.remote")
-    return next(iter(_config(cwd, *keys)), "origin")
+    return next(iter(_config(cwd, *keys, cfg_opts=cfg_opts)), "origin")
 
 
 # the update flags of `git push --porcelain` whose refs a push sends: a fast-forward, a forced update, a new ref
@@ -580,7 +633,7 @@ def probe_args(args: list[str]) -> list[str] | None:
     return [*select, "--dry-run", "--porcelain", "--no-verify", "--", *words]
 
 
-def needs_remote(args: list[str], cwd: Path) -> bool:
+def needs_remote(args: list[str], cwd: Path, cfg_opts: tuple[str, ...] | list[str] = ()) -> bool:
     """Whether which refs ``git push <args>`` actually updates depends on the remote's refs: every branch (``--all``,
     ``--branches``, ``--mirror``), a matching or wildcard refspec (``:``, ``+:``, ``*``), multiple refspecs (where one
     named branch may already match the remote while another advances), or no refspec where the remote's ``push``
@@ -591,16 +644,18 @@ def needs_remote(args: list[str], cwd: Path) -> bool:
         return True
     specs = parsed.refspecs
     if not specs:
-        remote = push_remote(args, cwd)
-        specs = _config(cwd, f"remote.{remote}.push")
+        remote = push_remote(args, cwd, cfg_opts=cfg_opts)
+        specs = _config(cwd, f"remote.{remote}.push", cfg_opts=cfg_opts)
         if not specs:
-            return (_config(cwd, "push.default") or ["simple"])[0] == "matching"
+            return (_config(cwd, "push.default", cfg_opts=cfg_opts) or ["simple"])[0] == "matching"
     if len(specs) > 1:
         return True
     return any(spec.lstrip("+") == ":" or "*" in spec for spec in specs)
 
 
-def dry_run_rows(args: list[str], cwd: Path) -> list[tuple[str, str, str]] | None:
+def dry_run_rows(
+    args: list[str], cwd: Path, cfg_opts: tuple[str, ...] | list[str] = ()
+) -> list[tuple[str, str, str]] | None:
     """The rows ``git push <args>`` would send, as git itself works them out: a ``git push --dry-run --porcelain
     --no-verify`` (``probe_args``, which never passes on an option it doesn't know) against the live remote, keeping
     only the refs it would update (a fast-forward, a forced update, a new ref) and leaving out what is up to date,
@@ -611,7 +666,7 @@ def dry_run_rows(args: list[str], cwd: Path) -> list[tuple[str, str, str]] | Non
         return None
     try:
         out = subprocess.run(
-            ["git", "-C", str(cwd), "push", *probe],
+            ["git", "-C", str(cwd), *cfg_opts, "push", *probe],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -638,40 +693,54 @@ def dry_run_rows(args: list[str], cwd: Path) -> list[tuple[str, str, str]] | Non
 
 
 def resolve_push_targets(
-    args: list[str], cwd: Path, checkout: tuple[str | None, str] | None = None
+    args: list[str],
+    cwd: Path,
+    checkout: tuple[str | None, str] | None = None,
+    cfg_opts: tuple[str, ...] | list[str] = (),
 ) -> list[tuple[str, str, str]] | None:
     """``(local ref, local oid, remote ref)`` for each branch ``git push <args>`` run in ``cwd`` updates, as git's own
     ``pre-push`` rows name them: each refspec (``<src>:<dst>``, a bare ``<name>``, ``HEAD``, ``:`` for the matching
-    branches, a ``*`` pattern over the local branches), ``--all``/``--branches``/``--mirror`` as every local branch,
+    branches, a ``*`` pattern over matching source refs), ``--all``/``--branches``/``--mirror`` as every local branch,
     and with no refspec the remote's ``push`` refspecs, else ``push.default`` (``matching``; ``upstream`` to the
     branch's configured merge ref). ``checkout`` is ``(branch, rev)`` of what ``HEAD`` is, for a command that switches
-    first; by default the branch checked out in ``cwd``. A deletion (``:<dst>``), a destination among the tags and
-    ``--delete`` update no branch, whatever the source (a tag may update a branch); a source naming no commit keeps
-    its branch with the oid "" (git's push fails there; a Claude hook judging the command first still names the
-    branch), and an unnameable destination (``x:HEAD``, a detached ``HEAD``) has the remote ref "". Every row is
-    kept, since a remote-tracking branch is a cache that can't prove the remote unchanged. None when ``push.default``
-    (``simple``, ``current``) sends the checked-out branch to its own name, which a caller names itself."""
+    or creates/resets a branch first; by default the branch checked out in ``cwd``. A deletion (``:<dst>``), a
+    destination among the tags and ``--delete`` update no branch, whatever the source (a tag may update a branch); a
+    source naming no commit keeps its branch with the oid "" (git's push fails there; a Claude hook judging the command
+    first still names the branch), and an unnameable destination (``x:HEAD``, a detached ``HEAD``) has the remote ref
+    "". Every row is kept, since a remote-tracking branch is a cache that can't prove the remote unchanged. None when
+    ``push.default`` (``simple``, ``current``) sends the checked-out branch to its own name, which a caller names
+    itself."""
     parsed = _push_words(args)
     if parsed.delete:
         return []
     head, head_rev = checkout if checkout is not None else (current_branch(cwd), "HEAD")
-    remote = push_remote(args, cwd, head)
+    sim_branch = f"refs/heads/{head}" if checkout is not None and head else None
+    sim_oid = _commit(cwd, head_rev) if sim_branch is not None else ""
+    remote = push_remote(args, cwd, head, cfg_opts=cfg_opts)
     refspecs, every = parsed.refspecs, parsed.every
-    rows: list[tuple[str, str, str]] = (
-        [(ref, oid, ref) for ref, oid in _local_branches(cwd)] if every else []
-    )
+    if every:
+        branches = dict(_local_branches(cwd))
+        if sim_branch is not None:
+            branches[sim_branch] = sim_oid
+        rows: list[tuple[str, str, str]] = [(ref, oid, ref) for ref, oid in branches.items()]
+    else:
+        rows = []
     if not refspecs and not every and parsed.tags:
         return []  # --tags alone pushes tags, no branch
     if not refspecs and not every:
-        refspecs = _config(cwd, f"remote.{remote}.push")
+        refspecs = _config(cwd, f"remote.{remote}.push", cfg_opts=cfg_opts)
         if not refspecs:
-            mode = (_config(cwd, "push.default") or ["simple"])[0]
+            mode = (_config(cwd, "push.default", cfg_opts=cfg_opts) or ["simple"])[0]
             if mode == "nothing":
                 return []
             if mode == "matching":
                 refspecs = [":"]
             elif mode in ("upstream", "tracking"):
-                merge = next(iter(_config(cwd, f"branch.{head}.merge")), "") if head else ""
+                merge = (
+                    next(iter(_config(cwd, f"branch.{head}.merge", cfg_opts=cfg_opts)), "")
+                    if head
+                    else ""
+                )
                 if not merge and head and head_rev.startswith("refs/remotes/"):
                     merge = f"refs/heads/{head}"
                 local = f"refs/heads/{head}" if head else "HEAD"
@@ -693,8 +762,10 @@ def resolve_push_targets(
         if not src:
             continue  # a deletion
         if not colon:
+            is_sim = sim_branch is not None and src == head
             short_tag = (
-                not src.startswith("refs/")
+                not is_sim
+                and not src.startswith("refs/")
                 and src != "HEAD"
                 and not _commit(cwd, f"refs/heads/{src}")
             )
@@ -709,7 +780,10 @@ def resolve_push_targets(
             if not dst_before.startswith("refs/heads/") and dst_before not in ("refs/", "refs"):
                 continue
             scope = before.rsplit("/", 1)[0] if "/" in before else "refs/heads"
-            for ref, oid in _refs(cwd, scope or "refs"):
+            candidates = dict(_refs(cwd, scope or "refs"))
+            if sim_branch is not None and sim_branch.startswith(scope or "refs"):
+                candidates[sim_branch] = sim_oid
+            for ref, oid in candidates.items():
                 if (
                     ref.startswith(before)
                     and ref.endswith(after)
@@ -722,6 +796,8 @@ def resolve_push_targets(
             continue
         if src == "HEAD":
             local, oid = (f"refs/heads/{head}" if head else "HEAD"), _commit(cwd, head_rev)
+        elif sim_branch is not None and src in (head, sim_branch):
+            local, oid = sim_branch, sim_oid
         else:
             local, oid = _full(src), _commit(cwd, src)
         if dst == "HEAD":
@@ -737,16 +813,17 @@ def push_rows(
     cwd: Path,
     checkout: tuple[str | None, str] | None = None,
     fresh: bool = True,
+    cfg_opts: tuple[str, ...] | list[str] = (),
 ) -> list[tuple[str, str, str]]:
     """The ``(local ref, oid, remote ref)`` rows a ``git push <args>`` in ``cwd`` sends: git's own answer
     (``dry_run_rows``) when it depends on the remote's refs (``needs_remote``) and the refs are as they stand now (no
     ``checkout`` and no tip-changing step earlier in the command: ``fresh``); else, or when git can't answer, the rows
     read from the arguments (``resolve_push_targets``), and where ``push.default`` sends the checked-out branch to its
     own name, that row (an unnameable "" when detached)."""
-    probe = checkout is None and fresh and needs_remote(args, cwd)
-    if probe and (rows := dry_run_rows(args, cwd)) is not None:
+    probe = checkout is None and fresh and needs_remote(args, cwd, cfg_opts=cfg_opts)
+    if probe and (rows := dry_run_rows(args, cwd, cfg_opts=cfg_opts)) is not None:
         return rows
-    rows = resolve_push_targets(args, cwd, checkout)
+    rows = resolve_push_targets(args, cwd, checkout, cfg_opts=cfg_opts)
     if rows is not None:
         return rows
     head, head_rev = checkout if checkout is not None else (current_branch(cwd), "HEAD")
@@ -859,16 +936,22 @@ def pushed_refs(text: str, cwd: Path | None = None) -> list[tuple[str, str, str]
 
 def recovered_rows(cwd: Path, exported: tuple[str, str, str]) -> list[tuple[str, str, str]] | None:
     """Every ref the push sends, under pre-commit, which hands a hook only the first (``exported``): the rows of the
-    ancestor ``git push``'s arguments (``ancestor_push_args``): git's own dry run of them (``dry_run_rows``), else the
-    rows read from them (``resolve_push_targets``). None, so the caller keeps
-    ``exported`` alone, when no ancestor is a ``git push``, its targets depend on ``push.default`` (one ref, the one
-    pre-commit exported), or they don't include ``exported``'s destination (that push is not the one this hook runs
-    for)."""
-    args = ancestor_push_args()
-    if args is None:
+    ancestor ``git push``'s arguments (``ancestor_push_call``, preserving safe ``-c`` / env push-selection config):
+    git's own dry run of them (``dry_run_rows``), else the rows read from them (``resolve_push_targets``). None, so the
+    caller keeps ``exported`` alone, when no ancestor is a ``git push``, its targets depend on ``push.default`` (one
+    ref, the one pre-commit exported), or they don't include ``exported``'s destination (that push is not the one this
+    hook runs for)."""
+    call = ancestor_push_call()
+    if call is None:
         return None
-    rows = dry_run_rows(args, cwd) if needs_remote(args, cwd) else None
-    rows = rows if rows is not None else resolve_push_targets(args, cwd)
+    argv_cfg, args = call
+    cfg_opts = [*INHERITED_COUNT_CONFIG, *(argv_cfg or INHERITED_PARAM_CONFIG)]
+    rows = (
+        dry_run_rows(args, cwd, cfg_opts=cfg_opts)
+        if needs_remote(args, cwd, cfg_opts=cfg_opts)
+        else None
+    )
+    rows = rows if rows is not None else resolve_push_targets(args, cwd, cfg_opts=cfg_opts)
     if not rows or exported[2] not in {remote_ref for _local, _oid, remote_ref in rows}:
         return None
     return rows
@@ -901,9 +984,38 @@ def remember_bases() -> None:
     BASES = {}
 
 
+def _capture_inherited_push_config() -> None:
+    """Snapshot safe push-selection entries (``SAFE_PUSH_CONFIG``) from ``GIT_CONFIG_COUNT`` and
+    ``GIT_CONFIG_PARAMETERS`` before ``clear_git_env()`` pops them, so pre-commit recovery keeps command-level
+    ``-c push.default=...`` / ``-c remote.<r>.push=...`` settings."""
+    INHERITED_COUNT_CONFIG.clear()
+    INHERITED_PARAM_CONFIG.clear()
+    try:
+        count = int(os.environ.get("GIT_CONFIG_COUNT", "0"))
+    except ValueError:
+        count = 0
+    for idx in range(max(0, count)):
+        k = os.environ.get(f"GIT_CONFIG_KEY_{idx}", "")
+        v = os.environ.get(f"GIT_CONFIG_VALUE_{idx}", "")
+        entry = f"{k}={v}"
+        if k and SAFE_PUSH_CONFIG.match(entry):
+            INHERITED_COUNT_CONFIG.extend(["-c", entry])
+    raw = os.environ.get("GIT_CONFIG_PARAMETERS", "").strip()
+    if raw:
+        try:
+            parts = shlex.split(raw)
+        except ValueError:
+            parts = []
+        for entry in parts:
+            if SAFE_PUSH_CONFIG.match(entry):
+                INHERITED_PARAM_CONFIG.extend(["-c", entry])
+
+
 def clear_git_env() -> None:
     """Drop the repository-local variables git exports to a hook (``GIT_DIR``, ``GIT_INDEX_FILE``, ...), so
-    a linked worktree's hook run neither corrupts nor misreads the main checkout."""
+    a linked worktree's hook run neither corrupts nor misreads the main checkout; snapshots safe push-selection
+    config first so pre-commit row recovery honours command-level ``-c`` push settings."""
+    _capture_inherited_push_config()
     try:
         out = subprocess.run(
             ["git", "rev-parse", "--local-env-vars"],

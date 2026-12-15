@@ -98,7 +98,7 @@ Two stdlib-only scripts (Python 3.9+, no `uv`, no PyYAML) guard a push in a gate
 its root; outside one they allow everything, except that legacy `docs/agents/gatekeeper.md` or `docs/agents/loop.md`
 without `.gatekeeper.yml` refuses, naming the migration (#4188).
 
-- `push_merge_guard.py` refuses a push of a branch tip that is a clean merge of the base (origin's default branch)
+- `push_merge_guard.py` refuses a push of a branch tip that is a clean merge of the base (the push destination's default branch)
   into a PR branch: the merge's second parent is on the base and its first is not, they merge with no conflict, and
   the tip's tree is that mechanical merge (#2602). `land` merges each head onto the base itself, and a merge of the
   base changes the head, voiding the verifier's verdict on it. A merge that resolved a conflict, one carrying a
@@ -121,10 +121,12 @@ refusal on stderr. The `pre-commit` framework reads git's rows itself and hands 
 under it a guard reads the arguments of the `git push` it runs under (its ancestor process, from `/proc` or `ps`) and
 works out from them which refs it updates: refspecs (a tag may update a branch; a tag destination is no branch), `*`
 patterns, `--tags` alone as no branch, and with no refspec the remote's `push` refspecs or `push.default` (`upstream`
-to the branch's merge ref), never treating a remote-tracking branch's cached tip as up to date. Only a push whose refs
-depend on the remote's (`--all`, `--branches`, `--mirror`, the matching `:`, or no refspec where the remote's `push`
-refspec or `push.default` is matching) asks git which refs it updates (`git push --dry-run --porcelain --no-verify`):
-the branches it would create, move or force, never one already up to date or a tag. That probe passes on only the
+to the branch's merge ref), never treating a remote-tracking branch's cached tip as up to date. Only a push whose refs depend on the remote's (`--all`, `--branches`, `--mirror`, the matching `:`, a `*` wildcard
+refspec, multiple explicit refspecs such as `git push origin aaa pr`, or no refspec where the remote's `push` refspec
+uses `:`, `*`, or multiple entries, or `push.default` is `matching`, including command-level `-c` push-selection
+settings) asks git which refs it updates (`git push --dry-run --porcelain --no-verify`):
+the branches it would create, move or force, never one already up to date or a tag; a single named branch push
+(`git push origin pr`) is read from the arguments with no probe. That probe passes on only the
 ref-choosing options it knows (`--all`, `--force`, `--force-with-lease`, ...) and runs not at all for a push carrying
 any other, since one such as `--no-dry-run` would turn it into a real push; with no probe, or the remote unreachable,
 the arguments decide. When that push sends just the checked-out branch to its own

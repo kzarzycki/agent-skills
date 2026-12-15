@@ -26,6 +26,7 @@ from _guard_common import (
     clear_git_env,
     gated_repo,
     git,
+    git_config_opts,
     git_subcommand,
     hook_remote,
     hook_url,
@@ -426,13 +427,22 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
                 continue
             if loop_off(repo_dir):
                 continue  # the developer turned the loop off: no probe, no forge
+            cfg_opts = git_config_opts(rest)
             checkout = _checkout(st, key, repo_dir)
             remote = push_remote(
-                args, repo_dir, (checkout or simulated_checkout(repo_dir, None))[0]
+                args,
+                repo_dir,
+                (checkout or simulated_checkout(repo_dir, None))[0],
+                cfg_opts=cfg_opts,
             )
             if merged := st.pending_base_merge.get(key):
                 # the merge doesn't exist yet: the rows read from the arguments, the merged ref's by name
-                rows = push_rows(args, repo_dir, checkout or simulated_checkout(repo_dir, None))
+                rows = push_rows(
+                    args,
+                    repo_dir,
+                    checkout or simulated_checkout(repo_dir, None),
+                    cfg_opts=cfg_opts,
+                )
                 for local, oid, ref in rows:
                     if local in merged and merged_row_in_scope(repo_dir, ref, remote):
                         return CHAINED_REFUSAL
@@ -441,7 +451,7 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
                 continue
             if gated_repo(run_in) is None:
                 continue
-            rows = push_rows(args, repo_dir, checkout, fresh=not st.tip_changed)
+            rows = push_rows(args, repo_dir, checkout, fresh=not st.tip_changed, cfg_opts=cfg_opts)
             if any(refused_row(run_in, oid, ref, remote) for _local, oid, ref in rows):
                 return REFUSAL
     return None
