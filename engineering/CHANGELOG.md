@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.68 - 2026-12-15
+
+- `engineering` pulls `gatekeeper-hooks` in place of `engineering-hooks`, the same hooks under the gatekeeper's name; a project wiring the push guards as git `pre-push` hooks points them at the gatekeeper skill's `scripts/push_merge_guard.py` and `scripts/hold_guard.py` (#4238).
+
 ## 0.37.67 - 2026-12-15
 
 - No changes in this package; bumped in lockstep.

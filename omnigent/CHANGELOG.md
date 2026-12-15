@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.68 - 2026-12-15
+
+- `supervise` keeps `<registry>.heartbeat` fresh through a slow poll: a daemon thread rewrites it each minute while a poll runs, up to 30 minutes, so a `queue-rejects` sweep reading a week of job logs no longer makes a working supervisor read as dead and block `start --top-level --role lead`; a poll past the cap, or a loop that stopped polling, still goes stale (#4410).
+
 ## 0.37.67 - 2026-12-15
 
 - `loop_config.py check` takes `host.heavy_wrapper` as `none` or a command prefix a shell can split, and refuses a blank, non-string or unclosed-quote value naming the key; `gate_slot_folder()` and `gate-host` read the gatekeeper's slot folder, `${XDG_CACHE_HOME:-~/.cache}/gatekeeper/` (#4239).

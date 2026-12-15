@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.68 - 2026-12-15
+
+- `cos_registry_list` returns only the state file's open `cards` and `attention` by default, so a sweep no longer overflows the MCP result with the `events` history; pass `include_history: true` for the whole file. `cos_start_gate_check` also sends `OMNIGENT_RUNNER_TOKEN`, the token a restricted session holds, on `GET /v1/hosts`, so it no longer gets HTTP 401 there ([#4400](https://github.com/kzarzycki/agent-skills/issues/4400)).
+
 ## 0.37.67 - 2026-12-15
 
 - chief-of-staff: add stateless forge-driven GitHub intake and event dispatcher (`scripts/intake_dispatcher.py`) with swappable Seam 2 runtime port, deterministic cooldown deduplication, `--bootstrap`, `--dry-run --json`, and optional `managers[].session` in `cos.yml` (#4327).
