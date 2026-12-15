@@ -635,6 +635,14 @@ def _section_errors(key: str, value: Any, where: str, strict: bool) -> list[str]
     if gone and isinstance(value, dict):
         errors += [f"{where}.{k}: {gone[k]}" for k in value if k in gone and strict]
         value = {k: v for k, v in value.items() if k not in gone}
+    if key == "bot" and isinstance(value, dict):
+        # a tag pin is proven only on a `branch` lane, as gatekeeper.py's read_sections refuses (#4459)
+        errors += [
+            f"{where}.{login}.verifier: is `tag-pin`, which needs `branch`: only a branch lane's PR is proven a pin"
+            " to a released tag"
+            for login, lane in value.items()
+            if isinstance(lane, dict) and lane.get("verifier") == "tag-pin" and "branch" not in lane
+        ]
     _check(GATEKEEPER_SCHEMA[key], value, where, errors)
     return errors
 

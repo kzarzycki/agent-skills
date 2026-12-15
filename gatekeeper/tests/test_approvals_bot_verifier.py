@@ -22,6 +22,7 @@ NO_REVIEW = "PR #12: no verifier review posted (approvals.py verdict)"
 HEAD = "abc1234"  # _bot_pr's head
 PACK_BUMP = "claude/ready-pack-bump-engineering-v0.99.0"
 REAL_PIN_TARGET = approvals.pin_target  # before the autouse stub
+REAL_TRACKING_GAPS = approvals.tracking_gaps  # before the harness's `untracked` stub
 
 
 def lane(
@@ -166,6 +167,36 @@ def test_the_default_lane_is_unchanged(verifier: str | None) -> None:
     assert approvals.gated("merge", pr, None, loop) == ([], [])
 
 
+# a required lane's PR still counts as the bot's for the rules that ask who built it, not whether it was reviewed: each
+# test fails when its seam reads exempting(), which a required lane never matches
+
+
+def test_a_required_lane_is_left_out_of_the_tracking_rules(monkeypatch: pytest.MonkeyPatch) -> None:
+    """tracking_exempt reads laning(): a Renovate PR has no `Impl:` line, claim or assignee, and owes none."""
+    monkeypatch.setattr(approvals, "tracking_gaps", REAL_TRACKING_GAPS)
+    loop = lane("required", extra="loop:\n  session_required: true\n")
+    assert approvals.tracking_gaps(renovate(), [], loop) == []
+    unmatched = renovate("uv.lock", "src/app.py")  # the same PR outside the lane's paths owes them
+    assert any("no `Impl:` line" in line for line in approvals.tracking_gaps(unmatched, [], loop))
+
+
+def test_a_required_lane_keeps_its_pr_in_an_opted_out_loop() -> None:
+    """outside reads laning(): under `loop.required: false` a required lane's PR with no review yet is in the loop,
+    so `check merge` holds it for its verdict instead of handing it to its author."""
+    loop = lane("required", extra="loop:\n  required: false\n")
+    assert approvals.outside(renovate(), loop) is None
+    assert approvals.outside(renovate("uv.lock", "src/app.py"), loop) is not None
+
+
+def test_a_required_lanes_pr_needs_no_closing_keyword() -> None:
+    """closes_nothing reads laning(): a bot PR that links an issue with `Part of` finishes no issue of its own."""
+    loop = lane("required")
+    issue = {"number": 99, "state": "OPEN", "repository": {"nameWithOwner": "owner/repo"}}
+    assert approvals.closes_nothing(renovate(body="Part of #99"), [issue], loop) == []
+    unmatched = renovate("uv.lock", "src/app.py", body="Part of #99")
+    assert approvals.closes_nothing(unmatched, [issue], loop) != []
+
+
 # --- `verifier: tag-pin` ---------------------------------------------------------------------------------------------
 
 
@@ -297,12 +328,18 @@ def test_the_commit_check_refuses_an_unknown_verifier_value_too() -> None:
     spec.loader.exec_module(loop_config)
     assert loop_config.BOT_VERIFIER == approvals.BOT_VERIFIER
     for value in approvals.BOT_VERIFIER:
-        loop_config.validate_gatekeeper(
-            {"bot": {"r": {"paths": ["uv.lock"], "verifier": value}}}, "p"
-        )
+        lane = {"paths": ["uv.lock"], "branch": "renovate/", "verifier": value}
+        loop_config.validate_gatekeeper({"bot": {"r": lane}}, "p")
     with pytest.raises(
         loop_config.ConfigError, match=r"bot\.r\.verifier: must be one of exempt, required, tag-pin"
     ):
         loop_config.validate_gatekeeper(
             {"bot": {"r": {"paths": ["uv.lock"], "verifier": "optional"}}}, "p"
+        )
+    # a tag pin is proven only on a `branch` lane, as the gatekeeper's own read refuses
+    with pytest.raises(
+        loop_config.ConfigError, match=r"bot\.r\.verifier: is `tag-pin`, which needs `branch`"
+    ):
+        loop_config.validate_gatekeeper(
+            {"bot": {"r": {"paths": ["uv.lock"], "verifier": "tag-pin"}}}, "p"
         )
