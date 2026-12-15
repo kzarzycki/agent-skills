@@ -11,7 +11,8 @@ command one of whose segments is heavy (``heavy``), when all of these hold:
 - the call's ``cwd`` is inside a gated repository (``.gatekeeper.yml`` at its root) whose loop config's
   ``cloud.worker`` (``.agents/loop.yml``, a local layer over it) is not ``none`` (a project that keeps its workers on hosts runs there);
 - the developer has not turned the loop off (``Engineering loop: off`` in ``AGENTS.local.md`` or ``CLAUDE.local.md``
-  at the repo root, #4238), which skips the poll-loop check too;
+  at the repo root, #4238), nor is the checked-out branch one the loop config's ``loop.ignore_branches`` names (#4240);
+  either skips the poll-loop check too;
 - the segment is not prefixed ``LOOP_HOST_RUN=<reason>`` (nor the whole command), the host
   fallback: the cloud route failed, or the run needs this host;
 - the cloud route can run here: an Omnigent server is configured for this session
@@ -80,11 +81,13 @@ from _guard_common import (  # noqa: F401  (secret_env_guard and the wrappers im
     SEPARATORS,
     SHELL_DEPTH,
     SHELLS,
+    branch_ignored,
     chdir,
     drop_heredocs,
     gated_repo,
     legacy_gated_files,
     legacy_layout_refusal,
+    loop_layers,
     loop_off,
     repo_root,
     segments,
@@ -183,17 +186,29 @@ def run_gatekeeper_guard(name: str) -> int:
 
 def loop_repo(cwd: Path) -> Path | None:
     """The repository root when it runs the loop with cloud workers: it is gated (``.gatekeeper.yml``), the developer
-    has not turned the loop off (``Engineering loop: off`` in ``AGENTS.local.md`` or ``CLAUDE.local.md``, #4238) and its
-    loop config's ``cloud.worker`` is not ``none``; else None."""
+    has not turned the loop off (``Engineering loop: off`` in ``AGENTS.local.md`` or ``CLAUDE.local.md``, #4238), the
+    branch checked out there is not one ``loop.ignore_branches`` names (branch_ignored, #4240) and its loop config's
+    ``cloud.worker`` is not ``none``; else None."""
     root = gated_repo(cwd)
-    return None if root is None or loop_off(root) or on_hosts(root) else root
+    if root is None or loop_off(root) or branch_ignored(root, load=yaml_load()) or on_hosts(root):
+        return None
+    return root
+
+
+def yaml_load():
+    """PyYAML's ``safe_load`` where it is installed, for the loop config's reads; None without it, where the stdlib
+    readers read the forms a person writes and leave every other one unread (the guard stays on)."""
+    try:
+        import yaml  # optional: the hook stays stdlib only without it
+    except ImportError:
+        return None
+    return yaml.safe_load
 
 
 def loop_files(root: Path) -> list[Path]:
     """The loop config's files, highest layer first (loop_config.py's layers): this checkout's, the repo's, this
     machine's, the setup's."""
-    home = Path.home()
-    return [root / LOCAL_YML, root / LOOP_YML, home / LOCAL_YML, home / LOOP_YML]
+    return loop_layers(root)
 
 
 def worker_of(text: str) -> str | None:

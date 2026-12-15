@@ -121,7 +121,14 @@ cloud:
   setup_script: <path>             # claude-cloud-env's script, else .agents/scripts/cloud-setup.sh
 ledger:
   path: <path>                     # the loop's ledger, else docs/ledger.md
+loop:
+  ignore_branches: [spike/*]       # branch globs the loop's guards stand down on (#4240); [] in a higher layer clears it
 ```
+
+`loop:` here holds only `ignore_branches`; its other keys are the repo policy's (`.gatekeeper.yml`), and `check`
+refuses one here, naming it. `ignored_branches(config)` returns the list and its layer, `branch_ignored(branch,
+patterns)` matches a branch (case-sensitive `fnmatch`, `*` matching `/`); `target_policy(data, base)` resolves a
+parsed `.gatekeeper.yml`'s `targets:` for a base branch as the gatekeeper does.
 
 This machine's own facts go in a `host:` block of `~/.agents/loop.local.yml` and nowhere else (`check` refuses it in
 the setup, repo or checkout file; `export` never carries it): what a gatekeeper running without Omnigent reads for this

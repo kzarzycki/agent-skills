@@ -493,10 +493,21 @@ def test_the_two_schemas_name_the_same_keys() -> None:
     """loop_config.py's GATEKEEPER_SCHEMA (the pre-commit check) and gatekeeper.py's SCHEMA (the loader) hold the same
     sections and keys, so a key the gatekeeper reads is never refused on commit, and none it doesn't read passes."""
     ours = loop_config.GATEKEEPER_SCHEMA
-    theirs = {**gk.SCHEMA, "bot": gk.SCHEMA["bot"], "tracker": dict.fromkeys(gk.TRACKED)}
+    theirs = {
+        **gk.SCHEMA,
+        "bot": gk.SCHEMA["bot"],
+        "tracker": dict.fromkeys(gk.TRACKED),
+        "targets": dict.fromkeys(gk.TARGET_SECTIONS),
+    }
     assert set(ours) == set(theirs)
+    assert (
+        loop_config.TARGET_SECTIONS == gk.TARGET_SECTIONS
+    )  # #4240: the sections a target entry may set
     for name, section in theirs.items():
-        if name == "bot":  # a map of logins, each holding these keys
+        if name in (
+            "bot",
+            "targets",
+        ):  # a map of logins (or of branch globs), each holding these keys
             assert set(ours[name][2]) == set(section)
         else:
             assert set(ours[name]) == set(section), name
