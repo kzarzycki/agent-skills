@@ -3234,8 +3234,9 @@ def policy_sets_needs(workspace: Path) -> bool:
 
 def policy_needs(workspace: Path) -> tuple[list[str], str]:
     """The repo's `land.needs` and where it was read: its .gatekeeper.yml on origin's base branch
-    (`loop_config.load_gatekeeper`), so a branch never changes what its own start is judged by; ([], "") outside a
-    checkout or where the policy sets none. A policy that does not parse or validate is a `Fail` naming it."""
+    (`loop_config.load_gatekeeper`), with that branch's `targets:` entry over it (`target_policy`, #4240), so a branch
+    never changes what its own start is judged by; ([], "") outside a checkout or where the policy sets none. A policy
+    that does not parse or validate is a `Fail` naming it."""
     root = checkout_root(str(workspace))
     if not root:
         return [], ""
@@ -3243,6 +3244,8 @@ def policy_needs(workspace: Path) -> tuple[list[str], str]:
         data, where = LOOP_CONFIG.load_gatekeeper(root)
     except LOOP_CONFIG.ConfigError as e:
         raise Fail(f"land.needs: {e}") from None
+    data, target = LOOP_CONFIG.target_policy(data, LOOP_CONFIG.default_base(Path(root)))
+    where = f"{where} (targets.{target})" if target else where
     land = data.get("land") if isinstance(data.get("land"), dict) else {}
     return parse_needs(list(land.get("needs") or []), f"{where}'s land.needs"), where
 

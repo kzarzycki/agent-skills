@@ -5,7 +5,7 @@ stdin, exit 2), where it also follows a merge and push chained in one command (#
 runs it in that mode. Stdlib only, Python 3.9+.
 
 Its rules, the ``LOOP_MERGE_MAIN=<reason>`` bypass and the scope (a gated repo, the developer's loop opt-out, a
-branch with an open PR into the base) are in the gatekeeper skill's SKILL.md, Push guards. Anything it can't read
+branch ``loop.ignore_branches`` doesn't name, with an open PR into the base) are in the gatekeeper skill's SKILL.md, Push guards. Anything it can't read
 or parse is allowed (exit 0), so a bug here never blocks work.
 """
 
@@ -23,6 +23,7 @@ from _guard_common import (
     TIP_CHANGERS,
     advance_checkout,
     base_ref,
+    branch_ignored,
     checkout_mutates_refs,
     checkout_target,
     clear_git_env,
@@ -312,12 +313,13 @@ def unscoped(
     cfg_opts: tuple[str, ...] | list[str] = (),
 ) -> bool:
     """Whether a push of ``branch`` from ``cwd`` is outside the guard's scope: the developer turned the loop off
-    (``Engineering loop: off``, ``loop_off``), or the forge answers that ``branch`` has no open PR into the base, every
+    (``Engineering loop: off``, ``loop_off``), the loop config's ``loop.ignore_branches`` names ``branch``
+    (branch_ignored, #4240; asked before the forge, so an ignored branch is never looked up), or the forge answers that ``branch`` has no open PR into the base, every
     PR it lists having a readable base other than the base. A branch it can't name, a repo off GitHub, a ``gh`` that
     is missing, offline or refused, and a reply it can't read keep the guard on, as it was before the scope (#4238):
     the merge check itself needs no network. Asked only once a push would be refused, so an allowed push never waits
     on the forge. The repo and base are those of ``remote``, the one the push goes to (a fork's upstream, say)."""
-    if loop_off(cwd):
+    if loop_off(cwd) or (branch and branch_ignored(cwd, branch)):
         return True
     repo = repo_of(cwd, remote, url, cfg_opts=cfg_opts) if branch else None
     base = base_ref(cwd, remote, url, cfg_opts=cfg_opts) if repo else None

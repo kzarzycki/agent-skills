@@ -31,13 +31,21 @@ The loop never names a project's tools. Each step reads a section of one of thes
 |---|---|---|
 | mise tasks (`mise tasks ls`) | `test:changed` while iterating; `approvals.py affected-tests` (else `test:changed`) on each pushed head; `check`, the full suite, only in the nightly; `loop:approvals <build\|merge> [pr]`, `loop:land <pr>`, `setup:dev` on a fresh checkout | Build, Gates, Land |
 | `.gatekeeper.yml` | The policy, pure YAML, read from `origin/<base>` (the gatekeeper skill's policy.md has every key): `checks` (the gate, the `affected` tests, the `acceptance` command), `tracker` (labels and board, read by `approvals.py`, `labels.py`, `board.py`) and the rules | Spec, Gates, Land |
-| `.agents/loop.yml` | The loop's operational config, resolved by omnigent-agents' `loop_config.py` (a checkout's own values in the gitignored `.agents/loop.local.yml`): `backend`, `agents.<role>` (a verifier's `session`: Independent verification), `placement`, `cloud`, `ledger.path` (default `docs/ledger.md`) | every step |
+| `.agents/loop.yml` | The loop's operational config, resolved by omnigent-agents' `loop_config.py` (a checkout's own values in the gitignored `.agents/loop.local.yml`): `backend`, `agents.<role>` (a verifier's `session`: Independent verification), `placement`, `cloud`, `ledger.path` (default `docs/ledger.md`), `loop.ignore_branches` (Scopes) | every step |
 | `.agents/loop.md` | Owner; Proof on a branch (bring an instance up, tell it is up, read its log, a step to rerun after a schema or build change); Acceptance references, in order; Approvals (the owner's reasons for the settings, short); Risk criteria (optional, the project's own, in words, which the verifier reads); In use (how to judge a finding); Worktree (create and tear down); Verifier checklist; Verifier brief (`loop.py brief` puts it into each verifier brief); Never on GitHub. Prose only and optional, with a gitignored `.agents/loop.local.md` beside it. Lines an agent reads: `OMP worker profile: <name>` (an OMP worker's) and `Standing decisions: <path>` (lead.md reads it each turn). | every step but Gates |
 | `docs/coding-standards.md` | Domain facts | Build, Verify |
 
 ### Settings
 
 The gatekeeper's policy is `.gatekeeper.yml` at the repo root, pure YAML, read only by the `gatekeeper` skill's `scripts/gatekeeper.py`, from `origin/<base>`, never the working tree, so a PR can't weaken its own gate (its policy.md has every key and default); omnigent-agents' `loop_config.py check` validates it and `.agents/loop.yml` in pre-commit. Its verbs (`check build|merge`, `record approval|verdict|checks`, `land [--wait]`, `report [--json]`) exit 0 allowed, 1 refused, 3 waiting; `scripts/approvals.py`, its former name, runs it with today's verbs (`approve`, `verdict`, `local-ci`), so every `approvals.py` command here works. This skill's `scripts/loop.py` runs `brief` (a verifier pass's brief), `release` (drops the loop's assignee) and `stamp` (a host verifier's report lines).
+
+### Scopes
+
+Three scopes, each set where its owner changes it (the gatekeeper skill's policy.md, Three scopes):
+
+- **Hygiene**, every branch: the hold guard and the secret guard, which no opt-out turns off.
+- **Workflow**, per developer and branch: `Engineering loop: off` turns the loop off for a checkout; a branch `loop.ignore_branches` names (globs such as `spike/*` or `project/*`, in `.agents/loop.yml` or a `.local` or home layer, the highest layer that sets it winning) is outside the loop for work on it: no step is forced there, and the pack's push-merge and heavy-run hooks stand down.
+- **Merge authority**, per base: a PR into a base meets that base's `.gatekeeper.yml` read from `origin/<base>`, with its `targets:` entry, whatever branch it comes from. Under `loop.spec_required: false` it needs no approved spec but every other step's proof (the gates, the verifier, triage, landing) as a loop PR does, so promoting a spike or a `project/*` branch is a PR the loop verifies and lands from Verify on; under `loop.required: false` it may stay outside the loop (references/approvals-and-merge.md, Opting out with required: false).
 
 ## A check runs only if it can fail because of the change
 

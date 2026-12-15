@@ -34,6 +34,7 @@ import argparse
 import atexit
 import contextlib
 import contextvars
+import copy
 import difflib
 import fcntl
 import fnmatch
@@ -467,6 +468,8 @@ SCHEMA: dict[str, dict[str, Any]] = {
         "rerun_pusher": str,
         "session_field_id": int,
         "session_required": bool,
+        # whether a PR into the base needs an approved spec (#4240, spec_exempt): false keeps every other merge gate
+        "spec_required": bool,
     },
     "mutate": {"inconclusive_exit": int},
     "spec": {"auto": SPEC_KINDS},
@@ -583,6 +586,19 @@ SCHEMA: dict[str, dict[str, Any]] = {
         tracker=str, forge=str, evidence=str, optional=("tracker", "forge", "evidence")
     ),
 }
+# the sections a `targets.<branch or glob>` entry may set over the top-level ones (#4240, targeted): each checked as the
+# top-level section is; the pre-commit schema check holds the same list, and a test holds the two to it
+TARGET_SECTIONS = (
+    "spec",
+    "loop",
+    "levels",
+    "checks",
+    "risk",
+    "verifier",
+    "plan",
+    "signoff",
+    "land",
+)
 # .gatekeeper.yml's `tracker:` section: in each subsection every key is a name, its value a description or a new name
 TRACKED: dict[str, Any] = dict.fromkeys(
     ("components", "categories", "labels", "renames", "board"), str
@@ -834,15 +850,23 @@ def removals(loop: str | None) -> list[str]:
             elif isinstance(kind, dict):
                 values(value, kind, path)
 
-    for name, section in parsed.items():
-        for key, why in GONE.get(name, {}).items():
-            if key == "" or (isinstance(section, dict) and key in section):
-                said = f"{name}{'.' + key if key else ''}"
-                found.append(
-                    f"{file}'s `{said}` is gone (#{GONE_ISSUES.get((name, key), 654)}): {why}"
-                )
-        if name in SCHEMA:
-            values(section, SCHEMA[name], name)
+    def walk(parsed: dict[str, Any], prefix: str) -> None:
+        for name, section in parsed.items():
+            if name == "targets" and not prefix and isinstance(section, dict):
+                for pattern, entry in section.items():
+                    if isinstance(entry, dict):
+                        walk(entry, f"targets.{pattern}.")
+                continue
+            for key, why in GONE.get(name, {}).items():
+                if key == "" or (isinstance(section, dict) and key in section):
+                    said = f"{prefix}{name}{'.' + key if key else ''}"
+                    found.append(
+                        f"{file}'s `{said}` is gone (#{GONE_ISSUES.get((name, key), 654)}): {why}"
+                    )
+            if name in SCHEMA:
+                values(section, SCHEMA[name], f"{prefix}{name}")
+
+    walk(parsed, "")
     return found
 
 
@@ -859,8 +883,13 @@ def settings(loop: str | None, *, strict: bool = False) -> dict[str, Any]:
     if strict and (found := removals(loop)):
         raise Gone(found[0])
     file = source(loop)
+    return read_sections(block(loop, file), file)
+
+
+def read_sections(parsed: dict[str, Any], file: str) -> dict[str, Any]:
+    """settings()' reading of a parsed block's sections, each checked against SCHEMA, `file` naming where in its
+    messages: the whole file, or one `targets:` entry (targets_checked)."""
     data: dict[str, Any] = {}
-    parsed = block(loop, file)
     for name, section in sections(parsed, file).items():
         if (section := gone(section, name, file)) is None:
             continue  # a whole section that is gone, such as `carry_over_main`
@@ -897,6 +926,8 @@ def settings(loop: str | None, *, strict: bool = False) -> dict[str, Any]:
             data.update(checks_flat(typed(section, SCHEMA["checks"], name, file), file))
         elif name == "tracker":
             data["tracker"] = tracker_sections(section, file)
+        elif name == "targets":
+            targets_checked(section, file)
         elif name in SCHEMA:
             data[name] = typed(ignored(section, name, file), SCHEMA[name], name, file)
             if name == "practice" and "test" in data[name]:
@@ -950,6 +981,91 @@ def settings(loop: str | None, *, strict: bool = False) -> dict[str, Any]:
         else:
             unknown(file, f"`{name}`", name, SCHEMA, "section")
     return data
+
+
+def targets_checked(section: dict[str, Any], file: str) -> dict[str, dict[str, Any]]:
+    """`targets:` (#4240) checked: a map of base branch names or `fnmatch` globs, each holding only the sections
+    TARGET_SECTIONS names, each read as the top-level section is (read_sections, its messages naming the entry). A
+    section a target may not set, a nested `targets:` among them, is refused, never dropped as an unknown key is,
+    since an entry that silently lost one would judge a PR by a rule nobody wrote. The entries, each {} for none."""
+    found: dict[str, dict[str, Any]] = {}
+    for pattern, entry in section.items():
+        if not (isinstance(pattern, str) and pattern.strip()):
+            raise Refused(
+                f"{file}'s `targets` names {pattern!r}, which is no branch name or glob: quote it"
+            )
+        where = f"{file}'s `targets.{pattern}`"
+        entry = {} if entry is None else entry
+        if not isinstance(entry, dict):
+            raise Refused(
+                f"{where} must be a section of policy sections ({', '.join(TARGET_SECTIONS)})"
+            )
+        if "targets" in entry:
+            raise Refused(
+                f"{where} holds a `targets:` of its own: a target entry sets policy sections alone"
+            )
+        if stray := [name for name in entry if name not in TARGET_SECTIONS]:
+            raise Refused(
+                f"{where} sets `{stray[0]}`, which a target may not set: it may set {', '.join(TARGET_SECTIONS)}"
+            )
+        read_sections(copy.deepcopy(entry), where)
+        found[pattern] = entry
+    return found
+
+
+def target_for(branch: str | None, targets: dict[str, Any]) -> str | None:
+    """The `targets:` key that applies to the base `branch` (#4240): the entry named exactly `branch`, else the first
+    declared one whose glob matches it (`fnmatch.fnmatchcase`, where `*` also matches `/`); None for no entry or no
+    branch. No branch name is special: the base is the PR's own (`baseRefName`, `--base`), else the default branch."""
+    if not branch:
+        return None
+    if branch in targets:
+        return branch
+    return next((pattern for pattern in targets if fnmatch.fnmatchcase(branch, pattern)), None)
+
+
+def deep_merged(base: Any, over: Any) -> Any:
+    """`over` laid on `base`, neither changed: maps merge key by key, a list or a scalar in `over` replaces `base`'s,
+    and a key `over` leaves empty (`loop:`) keeps `base`'s."""
+    if over is None:
+        return copy.deepcopy(base)
+    if isinstance(base, dict) and isinstance(over, dict):
+        merged = copy.deepcopy(base)
+        for key, value in over.items():
+            merged[key] = deep_merged(base.get(key), value)
+        return merged
+    return copy.deepcopy(over)
+
+
+def targeted(text: str | None, branch: str | Callable[[], str | None] | None) -> str | None:
+    """.gatekeeper.yml's `text` as it applies to a PR into the base `branch` (a name, or a callable asked only where
+    the file has `targets:`): the text itself where it has none, so a file without `targets:` reads byte for byte as
+    before; else, once the whole file is checked (settings, targets_checked), its top-level sections with the entry
+    target_for picks deep-merged over them (deep_merged), without `targets:`, as YAML, saying once on stderr which
+    entry applied. No entry matching leaves the top-level sections as they are."""
+    if text is None:
+        return None
+    parsed = block(text, source(text))
+    if "targets" not in parsed:
+        return text
+    settings(Policy(text))  # the whole file, every entry included, refused before any of it is used
+    targets = parsed.get("targets") or {}
+    name = branch() if callable(branch) else branch
+    key = target_for(name, targets)
+    base = {k: v for k, v in parsed.items() if k != "targets"}
+    if key is None:
+        merged = base
+    else:
+        merged = deep_merged(base, targets[key])
+        applied(key, name or "")
+    dumped = yaml.safe_dump(merged, sort_keys=False, allow_unicode=True, default_flow_style=False)
+    return Policy("" if not merged else dumped)
+
+
+@functools.cache
+def applied(key: str, branch: str) -> None:
+    """One line per run and entry, however often the policy is read."""
+    print(f"approvals.py: {POLICY}'s `targets.{key}` applies to the base {branch}", file=sys.stderr)
 
 
 DEPRECATED: set[str] = set()
@@ -3581,6 +3697,8 @@ def holds(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) 
     (mechanical)."""
     if issues and loop is not None and "number" in pull and mechanical(pull, loop) is None:
         return []
+    if spec_exempt(loop):  # no spec is anyone's to approve (proofs)
+        return []
     credited = credits(pull, issues, loop)
     issues = [issue for issue in issues if issue["number"] not in credited]
     if not spec_auto(loop):
@@ -4030,7 +4148,9 @@ def proofs(
             continue
         # why a row line or `spec:paths` didn't cover the spec: said only beside a missing approval, since the
         # owner's approval covers the spec whatever the row or the paths say
-        covered, unrowed, uncovered = bump or policy_covers(pull, issue, loop), None, []
+        # a base with `loop.spec_required: false` (spec_exempt) asks no spec approval, so every issue is covered
+        covered = bump or spec_exempt(loop) or policy_covers(pull, issue, loop)
+        unrowed, uncovered = None, []
         if not covered and (claimed := row(issue)):
             unrowed = row_gap(pull, issue, claimed, loop)
             covered = unrowed is None
@@ -4982,6 +5102,13 @@ def waits(
     """One line per thing the merge waits for: ran()'s checks (`checks`, when the caller read them), and the owner's go
     (owner_waits)."""
     return (ran(pull, loop) if checks is None else checks) + owner_waits(pull, issues, loop, pushed)
+
+
+def spec_exempt(loop: str | None) -> bool:
+    """Whether the policy (as it applies to the PR's base, targeted) sets `loop.spec_required: false` (#4240): a PR
+    into that base needs no approved spec, nor an issue to hold one, while every other merge gate (CI and the gate
+    record, risk and path rules, the verifier's pass, threads, sign-off, tracking) holds it as it holds any PR."""
+    return settings(loop).get("spec_required", True) is False
 
 
 def opted_out(loop: str | None) -> bool:
@@ -7163,7 +7290,8 @@ def project(*, base: str | None = None) -> tuple[str | None, str | None]:
     commits, and the base's is used. Without that ref (no origin) the working tree's is read, with one stderr line
     saying so. Settings off their schema are refused here, before any proof is printed or any PR touched."""
     root, base = toplevel(), base or POLICY_BASE.get()
-    return split_policy(policy_file(root, POLICY, base))
+    text = policy_file(root, POLICY, base)
+    return split_policy(targeted(text, lambda: base or default_base(str(root))))
 
 
 def split_policy(text: str | None) -> tuple[str | None, str | None]:
@@ -7371,7 +7499,7 @@ def base_policy(base: str, checkout: str | None) -> str | None:
     )
     if found.returncode:
         return checkout
-    return chosen(found.stdout)
+    return chosen(targeted(found.stdout, base))
 
 
 def adopted(issues: list[dict[str, Any]], loop: str | None) -> list[dict[str, Any]]:
@@ -7445,8 +7573,11 @@ def gated(
         pull["named"], pull["reverted"] = closing_issues(pull), reverted(revert)
         return found + proofs(point, pull, [], loop, revert), []
     issues = adopted(closing_issues(pull), loop)
-    # a mechanical bump, or a matching bot lane with `waive: [issue]`, names no issue: there is no spec to build from
-    if issues or not ("issue" in bot_waives(pull, loop) or machine_made(pull, loop)):
+    # a mechanical bump, or a matching bot lane with `waive: [issue]`, names no issue: there is no spec to build from;
+    # nor does a PR into a base that requires none (spec_exempt)
+    if issues or not (
+        spec_exempt(loop) or "issue" in bot_waives(pull, loop) or machine_made(pull, loop)
+    ):
         found += problems(issues, None if tracker is None else label_names(tracker))
     found += closes_nothing(pull, issues, loop)
     return found + proofs(point, pull, issues, loop, revert), issues
@@ -8449,7 +8580,7 @@ def checked(point: str, pull: dict[str, Any]) -> int:
         if not found:  # land's last gaps, read once every proof holds (proof_gaps, #3014)
             found += late_gaps(pull, loop)
     if point == "build":
-        found += spec_gate(issues, tracker, loop)
+        found += [] if spec_exempt(loop) else spec_gate(issues, tracker, loop)
         found += held_claims(
             issues, loop
         )  # before claim(): another session's claim is not overwritten
@@ -8537,7 +8668,8 @@ def unbuilt(number: int, tracker: str | None, loop: str | None) -> int:
     the assignee."""
     issues, pull = adopted([issue_node(number)], loop), unopened()
     found = problems(issues, None if tracker is None else label_names(tracker))
-    found += proofs("build", pull, issues, loop) + spec_gate(issues, tracker, loop)
+    found += proofs("build", pull, issues, loop)
+    found += [] if spec_exempt(loop) else spec_gate(issues, tracker, loop)
     found += held_claims(issues, loop)
     for line in missing_holds(holds(pull, issues, loop)) + found:
         print(line)

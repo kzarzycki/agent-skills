@@ -105,7 +105,9 @@ without `.gatekeeper.yml` refuses, naming the migration (#4188).
   semantic-conflict fix, and a push of no merge pass. When `land` would fail on the merged tree, prefix the push with
   `LOOP_MERGE_MAIN=<why>`. It skips a push when the developer turned the loop off (the line `Engineering loop: off`
   on its own in `AGENTS.local.md` or `CLAUDE.local.md` at the repo root, or at a linked worktree's main checkout, read
-  before anything reaches the network), or when `gh api` answers that no branch the push updates has an open PR into the base (#4238): each destination is
+  before anything reaches the network), when the loop config's `loop.ignore_branches` (`.agents/loop.yml`,
+  `.agents/loop.local.yml` or their home layers, the highest that sets it winning) names the destination branch as a
+  glob (#4240, also read before the network; an unreadable file keeps the guard on), or when `gh api` answers that no branch the push updates has an open PR into the base (#4238): each destination is
   judged by the commit pushed to it, so a spike destination never exempts a PR branch in the same push, and a merge
   of the base earlier in the same command counts only for the refs it lands on, whatever is checked out after it. A branch it can't name, a repo off
   GitHub, a reply it can't read and a missing or offline `gh` keep it on, since the merge check needs no network.
@@ -113,6 +115,7 @@ without `.gatekeeper.yml` refuses, naming the migration (#4188).
   before a PR exists, an issue a pushed commit names, whichever branch is checked out), and a PR created for a held
   issue (#2998). `hold <n>`
   sets the label; the guard reads it on every call, so removing it lifts the hold. A missing or offline `gh` allows.
+  Neither the loop opt-out nor `loop.ignore_branches` turns it off (policy.md, Three scopes).
 
 Each runs in two modes. With `--git-pre-push` it is git's `pre-push` hook: it reads git's ref rows on stdin (or, under
 the `pre-commit` framework, `PRE_COMMIT_LOCAL_BRANCH`, `PRE_COMMIT_REMOTE_BRANCH` and `PRE_COMMIT_TO_REF`), skips a
