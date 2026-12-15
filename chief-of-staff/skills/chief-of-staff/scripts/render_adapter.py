@@ -5,7 +5,7 @@
 # ///
 """Compile a portable CoS/PM role capability contract into harness-native enforcement artifacts.
 
-    render_adapter.py --contract <role.yaml> --target <omnigent|claude-code|agy|codex> [--out <dir>]
+    render_adapter.py --contract <role.yaml> --target <omnigent|claude-code|agy|codex> [--harness <name>] [--out <dir>]
 
 Zero Omnigent runtime dependency: runs standalone with Python 3.11+ and PyYAML.
 Fails closed on unknown capabilities, overlapping allow/forbid sets, or any
@@ -25,6 +25,7 @@ import yaml
 
 SCHEMA_VERSION = 1
 SUPPORTED_TARGETS = ("omnigent", "claude-code", "agy", "codex")
+DEFAULT_OMNIGENT_HARNESS = "claude-native"
 
 KNOWN_ALLOW_CAPABILITIES: frozenset[str] = frozenset(
     {
@@ -232,6 +233,17 @@ def _dedupe(items: list[str]) -> list[str]:
     return list(dict.fromkeys(items))
 
 
+def _forge_allowed_ops(allow: tuple[str, ...]) -> list[str]:
+    ops: list[str] = []
+    if "tracker.read" in allow:
+        ops.append("read")
+    if "tracker.issue.create" in allow:
+        ops.append("create_issue")
+    if "tracker.issue.comment" in allow:
+        ops.extend(["comment_issue", "label_issue"])
+    return _dedupe(ops)
+
+
 def _forge_deny_ops(forbid: tuple[str, ...]) -> list[str]:
     ops: list[str] = []
     if "forge.merge_pr" in forbid:
@@ -433,8 +445,25 @@ if __name__ == "__main__":
 '''
 
 
-def render_omnigent(contract: RoleContract) -> dict[str, str]:
+def _omnigent_guard_harness(harness: str) -> str:
+    low = harness.lower()
+    if "antigravity" in low or low == "agy":
+        return "agy"
+    if "codex" in low:
+        return "codex"
+    return "claude-code"
+
+
+def render_omnigent(
+    contract: RoleContract,
+    *,
+    harness: str = DEFAULT_OMNIGENT_HARNESS,
+) -> dict[str, str]:
     """Render a valid Omnigent AgentSpec config.yaml (spec_version: 1) with wired guardrails."""
+    resolved_harness = harness.strip()
+    if not resolved_harness:
+        raise ContractError("Omnigent harness must be a non-empty string")
+
     tool_groups: dict[str, bool] = {grp: False for grp in _OMNIGENT_ALL_TOOL_GROUPS}
     for cap in contract.allow:
         for grp in _OMNIGENT_CAP_TO_GROUPS.get(cap, ()):
@@ -446,6 +475,7 @@ def render_omnigent(contract: RoleContract) -> dict[str, str]:
     disallowed = _dedupe(disallowed)
 
     blocked_roles = _blocked_dispatch_roles(contract.forbid)
+    allowed_ops = _forge_allowed_ops(contract.allow)
     deny_ops = _forge_deny_ops(contract.forbid)
 
     guardrail_policies: dict[str, Any] = {}
@@ -454,17 +484,22 @@ def render_omnigent(contract: RoleContract) -> dict[str, str]:
             "type": "function",
             "handler": "omnigent.policies.builtins.orchestration.read_only_os",
         }
-    if deny_ops:
+    if deny_ops or allowed_ops:
         guardrail_policies["github_read_only"] = {
             "type": "function",
             "handler": "omnigent.policies.builtins.github.github_policy",
-            "factory_params": {"read_all": True, "write_repos": []},
+            "factory_params": {
+                "read_all": "tracker.read" in contract.allow,
+                "write_repos": [],
+                "allowed_ops": allowed_ops,
+                "deny_ops": deny_ops,
+            },
         }
     if disallowed or blocked_roles:
         cel_clauses: list[str] = []
         if disallowed:
             tools_lit = json.dumps(disallowed)
-            cel_clauses.append(f"(event.target in {tools_lit})")
+            cel_clauses.append(f"(has(event.data.name) && (event.data.name in {tools_lit}))")
         if blocked_roles:
             dispatch_tools = json.dumps(
                 ["Agent", "Task", "invoke_subagent", "spawn_agent", "sys_session_create"]
@@ -476,11 +511,13 @@ def render_omnigent(contract: RoleContract) -> dict[str, str]:
             for r in blocked_roles:
                 role_variants.extend([r, r.capitalize(), r.upper()])
             role_checks = " || ".join(
-                f'string(event.data[k]).contains("{v}")' for v in dict.fromkeys(role_variants)
+                f'event.data.arguments[k].contains("{v}")' for v in dict.fromkeys(role_variants)
             )
             cel_clauses.append(
-                f"((event.target in {dispatch_tools}) && "
-                f"({role_keys}.exists(k, k in event.data && ({role_checks}))))"
+                f"((has(event.data.name) && (event.data.name in {dispatch_tools})) && "
+                f"(has(event.data.arguments) && "
+                f"({role_keys}.exists(k, k in event.data.arguments && "
+                f"type(event.data.arguments[k]) == string && ({role_checks})))))"
             )
         cel_expr = (
             'event.type == "tool_call" && ('
@@ -502,28 +539,41 @@ def render_omnigent(contract: RoleContract) -> dict[str, str]:
         "name": contract.role,
         "description": contract.description,
         "spawn": "orchestration.session.spawn_lead" in contract.allow,
+        "tool_groups_mode": "allowlist",
         "tool_groups": tool_groups,
-        "executor": {
-            "type": "omnigent",
-            "config": {
-                "harness": "claude-native",
-                "native_ask_user_question": False,
-                "disallowed_tools": disallowed,
-            },
-        },
-        "guardrails": {
-            "policies": guardrail_policies,
-        },
-        "os_env": {
-            "sandbox": {
-                "type": "linux_bwrap",
-                "write_paths": ["$COS_STATE_DIR"],
+        "require_policy_enforcement": bool(guardrail_policies),
+    }
+    if any(cap in _COS_OPS_TOOLS for cap in contract.allow):
+        cos_ops_args = ["mcp"]
+        if any(cap.startswith("tracker.") for cap in contract.allow):
+            cos_ops_args.append("--enable-tracker")
+        agent_spec["tools"] = {
+            "cos-ops": {
+                "type": "mcp",
+                "command": "cos-ops",
+                "args": cos_ops_args,
             }
+        }
+    agent_spec["executor"] = {
+        "type": "omnigent",
+        "config": {
+            "harness": resolved_harness,
+            "native_ask_user_question": False,
+            "disallowed_tools": disallowed,
         },
+    }
+    agent_spec["guardrails"] = {
+        "policies": guardrail_policies,
+    }
+    agent_spec["os_env"] = {
+        "sandbox": {
+            "type": "linux_bwrap",
+            "write_paths": ["$COS_STATE_DIR"],
+        }
     }
 
     guard_script = _render_pretooluse_guard_script(
-        harness="claude-code",
+        harness=_omnigent_guard_harness(resolved_harness),
         role=contract.role,
         forbidden_tools=disallowed,
         blocked_dispatch_roles=blocked_roles,
@@ -707,19 +757,29 @@ def render_codex(contract: RoleContract) -> dict[str, str]:
     }
 
 
-def render_adapter(contract: RoleContract, target: str) -> dict[str, str]:
+def render_adapter(
+    contract: RoleContract,
+    target: str,
+    *,
+    harness: str | None = None,
+) -> dict[str, str]:
     """Compile *contract* for *target*, failing closed if any forbid cannot be enforced."""
     if target not in SUPPORTED_TARGETS:
         raise ContractError(
             f"Unsupported target {target!r} (expected one of {', '.join(SUPPORTED_TARGETS)})"
         )
+    if harness is not None and target != "omnigent":
+        raise ContractError("--harness is only supported with --target omnigent")
     unenforceable = sorted(set(contract.forbid) - _TARGET_ENFORCEABLE_FORBIDS[target])
     if unenforceable:
         raise ContractError(
             f"Target {target!r} cannot structurally enforce forbidden capabilities: {', '.join(unenforceable)}"
         )
     if target == "omnigent":
-        return render_omnigent(contract)
+        return render_omnigent(
+            contract,
+            harness=DEFAULT_OMNIGENT_HARNESS if harness is None else harness,
+        )
     if target == "claude-code":
         return render_claude_code(contract)
     if target == "agy":
@@ -741,6 +801,11 @@ def main(argv: list[str] | None = None) -> int:
         "--target", required=True, choices=SUPPORTED_TARGETS, help="Target harness adapter"
     )
     parser.add_argument(
+        "--harness",
+        default=None,
+        help="Target Omnigent executor harness (e.g. antigravity-native, claude-native; only valid with --target omnigent)",
+    )
+    parser.add_argument(
         "--out",
         type=Path,
         help="Output directory (if omitted, prints JSON bundle to stdout)",
@@ -749,7 +814,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         contract = load_contract(args.contract)
-        rendered = render_adapter(contract, args.target)
+        rendered = render_adapter(contract, args.target, harness=args.harness)
     except ContractError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
