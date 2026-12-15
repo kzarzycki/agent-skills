@@ -44,6 +44,7 @@ def stand_in(
     body: str,
     base_ref: str = "main",
     reusable: object = lambda head: None,
+    narrowing: object = lambda: None,
 ) -> None:
     pull = {
         "baseRefName": base_ref,
@@ -75,6 +76,9 @@ def stand_in(
         unforced=lambda found: None,
         overlaps=lambda number: [],
         reusable=reusable,
+        narrowing=narrowing,
+        merge_base_of=lambda ref, sha: base if ref == pull["baseRefName"] else "wrong-base",
+        narrowed_to=lambda point, sha: contextlib.nullcontext(),
     )
     monkeypatch.setattr(loop, "gatekeeper", fake)
 
@@ -167,6 +171,43 @@ def test_the_brief_says_whether_the_head_has_a_recorded_gate_pass(
     assert (
         "- Gates: passed on the head's tree at T1, recorded: don't rerun" in capsys.readouterr().out
     )
+
+
+def test_the_gates_line_finds_a_narrowed_record_when_the_head_has_no_full_one(
+    clone: tuple[Path, str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#4441: under `checks.affected` the worker's one record is the narrowed run `affected-tests --record` writes,
+    keyed against the PR's merge base; the brief reads it there rather than saying the head has no recorded pass."""
+    _, base, head = clone
+    narrowed: list[tuple[str, str] | None] = [None]
+
+    @contextlib.contextmanager
+    def narrowed_to(point: str, sha: str) -> object:
+        narrowed[0] = (point, sha)
+        try:
+            yield
+        finally:
+            narrowed[0] = None
+
+    def reusable(sha: str) -> dict[str, str] | None:
+        # only the narrowed record exists: against the merge base, of the head
+        return {"time": "T2"} if narrowed[0] == (base, sha) else None
+
+    stand_in(
+        monkeypatch,
+        base,
+        head,
+        "Spec deviations: none\n",
+        reusable=reusable,
+        narrowing=lambda: "mise run check-affected",
+    )
+    monkeypatch.setattr(loop.gatekeeper, "narrowed_to", narrowed_to)
+    loop.brief(7, None, [])
+    out = capsys.readouterr().out
+    assert "- Gates: passed on the head's tree at T2, recorded: don't rerun" in out
+    assert "no recorded pass" not in out
 
 
 @pytest.mark.parametrize(
