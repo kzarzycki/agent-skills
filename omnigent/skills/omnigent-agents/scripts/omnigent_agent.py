@@ -2784,18 +2784,28 @@ class Omnigent:
     expires: float | None = (
         None  # None: untagged; the send and relay commands set it (0 = no expiry)
     )
+    delivery: str | None = (
+        None  # None: server default; "steer" or "queue_on_idle" when explicitly requested
+    )
 
-    def send(self, sid: str, text: str) -> None:
+    def send(self, sid: str, text: str, *, delivery: str | None = None) -> None:
         """Post ``text`` as a user message, opening with the ``[Message from …]`` line (``prefixed``). Untagged unless ``self.expires`` is set (the send and
         relay commands do): then it names the calling session as its sender, and expires
         ``self.expires`` minutes on (0: never), so a message queued behind a busy turn is dropped,
-        and its sender told, once that sender is gone, instead of landing out of context."""
+        and its sender told, once that sender is gone, instead of landing out of context.
+        With ``delivery`` (or ``self.delivery``) set to ``"steer"`` or ``"queue_on_idle"``, passes
+        that delivery mode to the server so background dispatches can wait until the session is idle."""
         text = prefixed(text, own_id())
         data: dict = {"role": "user", "content": [{"type": "input_text", "text": text}]}
         if self.expires is not None and (sender := own_id()):
             data["sender_session_id"] = sender
         if self.expires:
             data["expires_at"] = int(time.time() + self.expires * 60)
+        mode = getattr(self, "delivery", None) if delivery is None else delivery
+        if mode is not None:
+            if mode not in ("steer", "queue_on_idle"):
+                raise Fail(f"unknown delivery mode {mode!r}; expected 'steer' or 'queue_on_idle'")
+            data["delivery"] = mode
         self.call("POST", f"/v1/sessions/{sid}/events", {"type": "message", "data": data})
 
     def items(self, sid: str) -> list[dict]:
@@ -8925,6 +8935,7 @@ def pr_stalls(
 
 NIGHTLY_RED = "Nightly red since "  # the title `nightly.py red` gives the issue it opens (engineering-loop's references/check-rules.md, Nightly)
 APPROVED_SPEC_LABEL = "approved:spec"
+EPIC_LABEL = "epic"
 DIRECT_IDLE_MINUTES = (
     240.0  # hours, not minutes: the alert means "looks abandoned", not "paused" (#3580)
 )
@@ -8940,6 +8951,22 @@ def issue_labels(row: dict) -> set[str]:
         elif isinstance(lbl, str) and lbl:
             out.add(lbl)
     return out
+
+
+def is_epic_container(row: dict) -> bool:
+    """Whether an issue REST/GraphQL row is an epic container (carries ``epic`` label or has sub-issues)."""
+    if EPIC_LABEL in {lbl.lower() for lbl in issue_labels(row)}:
+        return True
+    sub = (
+        row.get("sub_issues_summary") or row.get("subIssuesSummary") or row.get("sub_issues") or {}
+    )
+    if isinstance(sub, dict):
+        try:
+            if int(sub.get("total") or 0) > 0:
+                return True
+        except (TypeError, ValueError):
+            pass
+    return False
 
 
 def pr_linked_issues(pr: dict, repo: str) -> set[int]:
@@ -9034,7 +9061,9 @@ def approved_specs(
     approved = [
         row
         for row in rows
-        if not row.get("pull_request") and APPROVED_SPEC_LABEL in issue_labels(row)
+        if not row.get("pull_request")
+        and APPROVED_SPEC_LABEL in issue_labels(row)
+        and not is_epic_container(row)
     ]
     mine = sorted(row["number"] for row in approved if builds(row))
     memo["others"] = sorted({row["number"] for row in approved} - set(mine))
@@ -17658,6 +17687,12 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
     p.add_argument(
         "--expires", type=float, default=EXPIRES_MINUTES, metavar="MINUTES", help=EXPIRES_HELP
     )
+    p.add_argument(
+        "--delivery",
+        choices=("steer", "queue_on_idle"),
+        default=None,
+        help="delivery mode for the message event (default: server default)",
+    )
     p = sub.add_parser("relay")
     p.add_argument("session")
     p.add_argument("message", help="the message, a file or the text itself; it owes no report")
@@ -17685,6 +17720,12 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
     p.add_argument("--confirm-seconds", type=float, default=60.0)
     p.add_argument(
         "--expires", type=float, default=EXPIRES_MINUTES, metavar="MINUTES", help=EXPIRES_HELP
+    )
+    p.add_argument(
+        "--delivery",
+        choices=("steer", "queue_on_idle"),
+        default=None,
+        help="delivery mode for the message event (default: server default)",
     )
     p = sub.add_parser("broadcast", description="relay one message file to many sessions at once")
     p.add_argument("message", help="the message, a file or the text itself; it owes no report")
@@ -18418,6 +18459,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         og = Omnigent(args.server) if args.server else Omnigent()
         if args.cmd in ("send", "relay"):
             og.expires = args.expires
+            og.delivery = args.delivery
         if args.cmd == "gate-host":
             placement, _ = agent_config(os.getcwd()).value("placement")
             if placement != "auto":
