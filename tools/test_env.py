@@ -8,6 +8,18 @@ RUNNER, SESSION, SESSION_PREFIXES or HOST_NEUTRAL, so a new read is decided when
 fails.
 """
 
+# git's repository variables: a git hook (pre-push in a linked worktree) exports them, and a test that runs `git` in its
+# own temp repo would act on the pushing repo instead (#4355). The root conftest drops them when it is imported, since a
+# session or module fixture runs before the per-test clearing.
+GIT_REPO = (
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_WORK_TREE",
+)
+
 # Where the run happens: the merge queue's batch (GITHUB_HEAD_REF under `mergify/merge-queue/`, GATE_IN_QUEUE) and the
 # runner's own variables, which product code reads to pick a policy or an output.
 RUNNER = (
@@ -41,6 +53,7 @@ RUNNER = (
     # gh CLI's target repository override, read by hold_guard for `gh pr create` (#4238)
     "GH_REPO",
 )
+RUNNER += GIT_REPO
 
 # Which agent session the run is in: an Omnigent session, a cloud VM's marker, the host's model and effort defaults.
 SESSION = (
@@ -49,6 +62,7 @@ SESSION = (
     "OMNIGENT_SESSION_LINK",  # gatekeeper.session_link() reads it first, through a constant (#3879)
     "OMNIGENT_TERMINAL_LAUNCH_SESSION_ID",
     "LOOP_HEAVY_LOCK",
+    "LOOP_HEAVY_ADMITTED",
     "OMNIGENT_PERMISSION_MODE",
     "OMNIGENT_RUNNER_TOKEN",  # cloud_verifier.py reads it; main's own test_env_reads was red on it (#2804)
     "CLAUDE_CODE_REMOTE",

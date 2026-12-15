@@ -9,6 +9,8 @@ Security invariants:
   taking ``<registry>.lock`` via ``fcntl.flock``.
 - Optional ``cos_tracker_read`` / ``cos_tracker_issue`` only call allowlisted read and
   issue create/comment/label REST endpoints with POST redirects refused.
+- GitHub's token comes from the environment or gh's hosts file, read outside the jail like
+  Omnigent's ``auth_tokens.json``; a tracker write with none refuses before any request.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ import re
 import stat
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -30,6 +33,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+import yaml
 
 from cos_ops import _standalone
 
@@ -223,6 +228,79 @@ def _format_registry_line(session_id: str, report: str, brief: str) -> str:
     return "\t".join(fields)
 
 
+def _omnigent_auth_tokens_path() -> Path:
+    data_dir = os.environ.get("OMNIGENT_DATA_DIR")
+    base = Path(data_dir).expanduser() if data_dir else Path.home() / ".omnigent"
+    return base / "auth_tokens.json"
+
+
+def _load_omnigent_stored_token(server: str, auth_tokens_path: Path | None = None) -> str:
+    """Load a non-expired bearer token for *server* from Omnigent's auth_tokens.json."""
+    path = auth_tokens_path if auth_tokens_path is not None else _omnigent_auth_tokens_path()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except OSError:
+        return ""
+    except ValueError:
+        return ""
+    if not isinstance(raw, dict):
+        return ""
+    normalized = server.rstrip("/")
+    entry = raw.get(normalized)
+    if entry is None:
+        for key, val in raw.items():
+            if isinstance(key, str) and key.rstrip("/") == normalized:
+                entry = val
+                break
+    if not isinstance(entry, dict):
+        return ""
+    token = entry.get("token")
+    if not isinstance(token, str) or not token.strip():
+        return ""
+    expires_at = entry.get("expires_at")
+    if (
+        isinstance(expires_at, (int, float))
+        and not isinstance(expires_at, bool)
+        and expires_at < time.time()
+    ):
+        return ""
+    return token.strip()
+
+
+def _gh_hosts_path() -> Path:
+    """gh's own hosts file, where ``gh auth login --insecure-storage`` keeps its token."""
+    if config_dir := os.environ.get("GH_CONFIG_DIR"):
+        return Path(config_dir).expanduser() / "hosts.yml"
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(xdg).expanduser() if xdg else Path.home() / ".config"
+    return base / "gh" / "hosts.yml"
+
+
+def _load_gh_hosts_token(path: Path | None = None, host: str = "github.com") -> str:
+    """The token gh's hosts file holds for *host*, read as a file since cos-ops starts no
+    process (so never ``gh auth token``): the host's ``oauth_token``, else its active user's
+    under ``users``. Empty when the file is missing, unreadable or names none, as it does for
+    a token gh keeps in the OS keyring (#4351)."""
+    path = path if path is not None else _gh_hosts_path()
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (
+        OSError,
+        UnicodeDecodeError,
+        yaml.YAMLError,
+    ):  # missing, unreadable, not UTF-8 or no YAML
+        return ""
+    entry = raw.get(host) if isinstance(raw, dict) else None
+    if not isinstance(entry, dict):
+        return ""
+    token = entry.get("oauth_token")
+    if not (isinstance(token, str) and token.strip()):
+        users = entry.get("users")
+        user = users.get(entry.get("user")) if isinstance(users, dict) else None
+        token = user.get("oauth_token") if isinstance(user, dict) else None
+    return token.strip() if isinstance(token, str) else ""
+
+
 @dataclass
 class CosOpsContext:
     home: Path
@@ -230,6 +308,8 @@ class CosOpsContext:
     enable_tracker: bool = False
     github_token_env: str = "GITHUB_COS_TOKEN"
     http_json: HttpJsonCallable = _default_http_json
+    auth_tokens_path: Path | None = None
+    gh_hosts_path: Path | None = None
 
     def load_values(self) -> Any:
         return _LOAD_VALUES(self.values_file, home=self.home)
@@ -284,8 +364,27 @@ class CosOpsContext:
     def _on_duty_path(self) -> Path:
         return _jail_path(self.home / "on-duty.json", self.home)
 
-    def _github_headers(self) -> dict[str, str]:
-        token = os.environ.get(self.github_token_env) or os.environ.get("GH_TOKEN") or ""
+    def _github_token(self) -> str:
+        """The GitHub token, first found: ``github_token_env``, ``GH_TOKEN``, ``GITHUB_TOKEN``,
+        then gh's hosts file, so a stdio MCP server whose runner exports no token still finds
+        the one gh logged in with (#4351)."""
+        for name in (self.github_token_env, "GH_TOKEN", "GITHUB_TOKEN"):
+            if token := (os.environ.get(name) or "").strip():
+                return token
+        return _load_gh_hosts_token(self.gh_hosts_path)
+
+    def _github_headers(self, *, write: bool = False) -> dict[str, str]:
+        """GitHub request headers; a read without a token goes unauthenticated (a public repo's
+        answers), a write refuses here rather than send a request GitHub answers 401."""
+        token = self._github_token()
+        if write and not token:
+            raise CosOpsError(
+                f"No GitHub token: set {self.github_token_env}, GH_TOKEN or GITHUB_TOKEN in the "
+                f"cos-ops MCP server's environment, or log gh in with its token in "
+                f"{self.gh_hosts_path or _gh_hosts_path()} (gh auth login --insecure-storage): "
+                "a token gh keeps in the OS keyring is out of reach of cos-ops, which starts no "
+                "process."
+            )
         headers = {
             "Accept": "application/vnd.github+json",
             "User-Agent": "cos-ops/0.1.0",
@@ -333,7 +432,12 @@ class CosOpsContext:
             return None
         url = f"{str(server).rstrip('/')}/v1/hosts"
         headers = {"Accept": "application/json"}
-        token = os.environ.get("OMNIGENT_TOKEN") or os.environ.get("OMNIGENT_API_TOKEN") or ""
+        token = (
+            os.environ.get("OMNIGENT_TOKEN")
+            or os.environ.get("OMNIGENT_API_TOKEN")
+            or _load_omnigent_stored_token(str(server), self.auth_tokens_path)
+            or ""
+        )
         if token:
             headers["Authorization"] = f"Bearer {token}"
         raw = self.http_json("GET", url, headers=headers)
@@ -371,6 +475,7 @@ class CosOpsContext:
                 f"CoS capability contract hard-denies dispatching {role_stem} sessions directly "
                 "(leads stay top-level under their Project and spawn their own workers/verifiers)."
             )
+            return {"allowed": False, "reasons": reasons}
         values = self.load_values()
         hosts = self._load_hosts(values, hosts_json)
         reasons.extend(
@@ -686,5 +791,7 @@ class CosOpsContext:
                 f"Action {action!r} is forbidden (cos_tracker_issue allows only 'create', 'comment', 'label')."
             )
 
-        payload = self.http_json("POST", url, headers=self._github_headers(), body=req_body)
+        payload = self.http_json(
+            "POST", url, headers=self._github_headers(write=True), body=req_body
+        )
         return {"repo": validated_repo, "action": action, "data": payload}

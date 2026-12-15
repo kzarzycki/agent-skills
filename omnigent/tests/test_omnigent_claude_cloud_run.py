@@ -422,3 +422,128 @@ def test_the_env_flag_names_the_runs_environment_over_the_loop_configs(
     ]
     assert omnigent_agent.main(argv) == 0
     assert launched[-1][launched[-1].index("--cloud-env") + 1] == "env_flagged"
+
+
+LOG_LINES = 'FAILED tests/test_a.py::test_x - assert 1 == 2\n  | a line with `ticks` and "quotes" {braces}\nE   AssertionError'
+
+
+def test_the_log_tail_in_the_report_comes_back_verbatim_next_to_the_exit_code(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#4337: the failing output reaches the caller as the session copied it, not as a summary of it."""
+    og = cloud(monkeypatch, f"REPORT\nEXIT: 1\nLOG-TAIL-BEGIN\n{LOG_LINES}\nLOG-TAIL-END\nnote")
+    assert cloud_run(checkout, "uv run pytest -q") == 1
+    out = capsys.readouterr().out
+    assert LOG_LINES in out
+    assert out.index(LOG_LINES) < out.index("exited 1 on")  # the exit line follows the log
+    brief = omnigent_agent.text_of(og.sessions["s0"][1])
+    assert "LOG-TAIL-BEGIN" in brief and "LOG-TAIL-END" in brief
+    assert f"last {omnigent_agent.CLOUD_RUN_TAIL} lines" in brief
+
+
+def test_a_report_with_no_log_tail_says_so_and_keeps_the_commands_exit_code(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cloud(monkeypatch, "REPORT\nEXIT: 2\n3 passed, 1 failed")
+    assert cloud_run(checkout, "pytest") == 2
+    captured = capsys.readouterr()
+    assert "carries no LOG-TAIL block" in captured.err and "LOG-TAIL" not in captured.out
+
+
+def test_the_last_log_tail_block_wins_when_a_report_holds_two(tmp_path: Path) -> None:
+    report = tmp_path / "r.md"
+    assert omnigent_agent.cloud_run_log(report) is None
+    report.write_text(
+        "EXIT: 1\nLOG-TAIL-BEGIN\nold\nLOG-TAIL-END\nLOG-TAIL-BEGIN\nnew\nLOG-TAIL-END\n"
+    )
+    assert omnigent_agent.cloud_run_log(report) == "new\n"
+
+
+def test_record_model_a_recording_run_takes_the_helper_model_over_model_with_one_warning(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#4377: a small --model refuses a run that writes a gate record, so the configured helper model runs it."""
+    og = cloud(monkeypatch, "REPORT\nEXIT: 0")
+    command = "uv run gatekeeper.py affected-tests --record"
+    assert (
+        omnigent_agent.main(
+            [
+                "claude-cloud-run",
+                "--checkout",
+                str(checkout),
+                "--timeout",
+                "30",
+                "--model",
+                "tiny",
+                "--",
+                command,
+            ]
+        )
+        == 0
+    )
+    assert og.overrides["s0"] == "haiku"  # the session started at agents.helper.model
+    err = capsys.readouterr().err
+    warnings = [line for line in err.splitlines() if "--model tiny ignored" in line]
+    assert len(warnings) == 1 and "haiku" in warnings[0]
+
+
+def test_record_model_a_run_that_records_nothing_keeps_the_callers_model(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    og = cloud(monkeypatch, "REPORT\nEXIT: 0")
+    assert (
+        omnigent_agent.main(
+            [
+                "claude-cloud-run",
+                "--checkout",
+                str(checkout),
+                "--timeout",
+                "30",
+                "--model",
+                "tiny",
+                "--",
+                "pytest",
+            ]
+        )
+        == 0
+    )
+    assert og.overrides["s0"] == "tiny" and "ignored" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("command", "records"),
+    [
+        ("uv run gatekeeper.py affected-tests --record", True),
+        ("uv run approvals.py local-ci --record", True),
+        ("uv run gatekeeper.py record checks 5", True),
+        ("uv run pytest -q", False),
+        ("uv run approvals.py verdict 3 record.md", False),
+        ("gatekeeper.py check build 1 && echo record", False),
+    ],
+)
+def test_record_model_which_commands_write_a_gate_record(command: str, records: bool) -> None:
+    assert omnigent_agent.cloud_run_records(command) is records
+
+
+def test_no_exit_shows_report_a_refusal_with_no_exit_line_is_printed_under_the_failure(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#4377: the refusal reaches the caller, so it does not read "result unknown" as a flaky route and retry."""
+    refusal = (
+        "I won't run this: it writes a gate record to the forge, which needs your confirmation."
+    )
+    cloud(monkeypatch, f"REPORT\n{refusal}")
+    assert cloud_run(checkout, "uv run gatekeeper.py affected-tests --record") == FAILED
+    err = capsys.readouterr().err
+    assert "names no `EXIT: <n>` line" in err and refusal in err
+    assert err.index("names no `EXIT: <n>` line") < err.index(refusal)
+
+
+def test_no_exit_shows_report_only_its_last_lines_and_says_when_there_is_none(
+    tmp_path: Path,
+) -> None:
+    report = tmp_path / "r.md"
+    assert omnigent_agent.cloud_run_report_tail(report) == "(no report was written)"
+    report.write_text("\n".join(f"line {i}" for i in range(50)) + "\n")
+    tail = omnigent_agent.cloud_run_report_tail(report).splitlines()
+    assert len(tail) == omnigent_agent.CLOUD_RUN_REPORT_TAIL and tail[-1] == "line 49"

@@ -197,19 +197,185 @@ def test_start_gate_hard_denies_verifier_and_worker_including_padded_and_http_ho
     )
     ctx = CosOpsContext(home=cos_home, http_json=fake_http)
 
-    for forbidden_role in ("verifier", "worker", " verifier ", "\tworker\n"):
+    for forbidden_role in (
+        "verifier",
+        "worker",
+        " verifier ",
+        "\tworker\n",
+        "roles/verifier.md",
+        "roles/worker.md",
+    ):
         denied = ctx.cos_start_gate_check(repo="example/repo", host="worker-1", role=forbidden_role)
         assert denied["allowed"] is False
-        assert any(forbidden_role.strip() in reason.lower() for reason in denied["reasons"])
+        assert any(
+            Path(forbidden_role.strip()).stem in reason.lower() for reason in denied["reasons"]
+        )
+    # Hard-deny MUST short-circuit before making any network call
+    assert http_calls == []
+
+    # Even if cos.yml is invalid AND the remote server would fail, hard-deny short-circuits first
+    bad_home = cos_home.parent / "bad-cos-home"
+    bad_home.mkdir()
+    (bad_home / "cos.yml").write_text("board: 5\n", encoding="utf-8")
+
+    def failing_http(_method: str, _url: str, *, headers: dict[str, str], body=None):
+        raise AssertionError("network must not be called on role hard-deny")
+
+    strict_ctx = CosOpsContext(home=bad_home, http_json=failing_http)
+    assert (
+        strict_ctx.cos_start_gate_check(repo="example/repo", host="worker-1", role="verifier")[
+            "allowed"
+        ]
+        is False
+    )
+    assert (
+        strict_ctx.cos_start_gate_check(repo="example/repo", host="worker-1", role="worker")[
+            "allowed"
+        ]
+        is False
+    )
 
     # Manual host denied without owner_requested, fetched via HTTP (zero subprocess)
     manual = ctx.cos_start_gate_check(repo="example/repo", host="manual-box", role="lead")
     assert manual["allowed"] is False
-    assert http_calls and http_calls[0] == ("GET", "https://orchestrator.example:6767/v1/hosts")
+    assert http_calls == [("GET", "https://orchestrator.example:6767/v1/hosts")]
 
     allowed = ctx.cos_start_gate_check(repo="example/repo", host="worker-1", role="lead")
     assert allowed["allowed"] is True
     assert allowed["reasons"] == []
+
+
+def test_start_gate_loads_auth_token_from_auth_tokens_json_fallback(
+    cos_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    monkeypatch.delenv("OMNIGENT_TOKEN", raising=False)
+    monkeypatch.delenv("OMNIGENT_API_TOKEN", raising=False)
+    data_dir = tmp_path / "omnigent-data"
+    data_dir.mkdir()
+    monkeypatch.setenv("OMNIGENT_DATA_DIR", str(data_dir))
+    (cos_home / "cos.yml").write_text(
+        "server: https://orchestrator.example:6767/\n", encoding="utf-8"
+    )
+
+    seen_headers: list[dict[str, str]] = []
+
+    def fake_http(_method: str, _url: str, *, headers: dict[str, str], body=None):
+        seen_headers.append(dict(headers))
+        return {"hosts": []}
+
+    # 0. Missing auth_tokens.json file falls back gracefully (no Authorization header)
+    ctx = CosOpsContext(home=cos_home, http_json=fake_http)
+    ctx.cos_start_gate_check(repo="example/repo", host="worker-1", role="lead")
+    assert "Authorization" not in seen_headers[-1]
+
+    # 1. Valid stored token (normalized without trailing slash) is sent as Bearer
+    tokens_file = data_dir / "auth_tokens.json"
+    tokens_file.write_text(
+        json.dumps(
+            {
+                "https://orchestrator.example:6767": {
+                    "token": "stored-jwt-token",
+                    "expires_at": time.time() + 3600,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    ctx.cos_start_gate_check(repo="example/repo", host="worker-1", role="lead")
+    assert seen_headers[-1].get("Authorization") == "Bearer stored-jwt-token"
+
+    # 1b. Missing server key (only other server present) and non-dict entry fall back gracefully
+    tokens_file.write_text(
+        json.dumps(
+            {
+                "https://other-server.example:6767": {
+                    "token": "other-token",
+                    "expires_at": time.time() + 3600,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    ctx.cos_start_gate_check(repo="example/repo", host="worker-1", role="lead")
+    assert "Authorization" not in seen_headers[-1]
+
+    tokens_file.write_text(
+        json.dumps({"https://orchestrator.example:6767": "not-a-dict"}),
+        encoding="utf-8",
+    )
+    ctx.cos_start_gate_check(repo="example/repo", host="worker-1", role="lead")
+    assert "Authorization" not in seen_headers[-1]
+
+    # 2. Trailing slash in auth_tokens.json key also matches
+    tokens_file.write_text(
+        json.dumps(
+            {
+                "https://orchestrator.example:6767/": {
+                    "token": "slash-jwt-token",
+                    "expires_at": time.time() + 3600,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    ctx.cos_start_gate_check(repo="example/repo", host="worker-1", role="lead")
+    assert seen_headers[-1].get("Authorization") == "Bearer slash-jwt-token"
+
+    # 3. Expired token is ignored (no Authorization header)
+    tokens_file.write_text(
+        json.dumps(
+            {
+                "https://orchestrator.example:6767": {
+                    "token": "expired-jwt",
+                    "expires_at": time.time() - 60,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    ctx.cos_start_gate_check(repo="example/repo", host="worker-1", role="lead")
+    assert "Authorization" not in seen_headers[-1]
+
+    # 4. Pointer-only record (no token) and corrupt JSON fall back gracefully
+    tokens_file.write_text(
+        json.dumps(
+            {
+                "https://orchestrator.example:6767": {
+                    "auth_type": "databricks",
+                    "workspace_host": "https://ws.example.com",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    ctx.cos_start_gate_check(repo="example/repo", host="worker-1", role="lead")
+    assert "Authorization" not in seen_headers[-1]
+
+    tokens_file.write_text("{corrupt json", encoding="utf-8")
+    ctx.cos_start_gate_check(repo="example/repo", host="worker-1", role="lead")
+    assert "Authorization" not in seen_headers[-1]
+
+    # 5. Env vars take precedence over auth_tokens.json (OMNIGENT_TOKEN > OMNIGENT_API_TOKEN > file)
+    tokens_file.write_text(
+        json.dumps(
+            {
+                "https://orchestrator.example:6767": {
+                    "token": "file-token",
+                    "expires_at": time.time() + 3600,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OMNIGENT_API_TOKEN", "api-env-token")
+    ctx.cos_start_gate_check(repo="example/repo", host="worker-1", role="lead")
+    assert seen_headers[-1].get("Authorization") == "Bearer api-env-token"
+
+    monkeypatch.setenv("OMNIGENT_TOKEN", "primary-env-token")
+    ctx.cos_start_gate_check(repo="example/repo", host="worker-1", role="lead")
+    assert seen_headers[-1].get("Authorization") == "Bearer primary-env-token"
 
 
 def test_path_traversal_symlink_and_non_registry_targets_rejected(tmp_path: Path) -> None:
@@ -277,7 +443,10 @@ def test_atomic_write_preserves_original_on_replace_failure(
     assert list(tmp_path.iterdir()) == [target]
 
 
-def test_tracker_tools_allowlist_validation_and_no_post_redirect(cos_home: Path) -> None:
+def test_tracker_tools_allowlist_validation_and_no_post_redirect(
+    cos_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GH_TOKEN", "t")  # a tracker write refuses with no token (#4351)
     calls: list[tuple[str, str, dict[str, Any] | None]] = []
 
     def fake_http(

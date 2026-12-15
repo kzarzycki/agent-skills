@@ -291,9 +291,10 @@ head, from the `Timed out in the merge queue` records land comments (#2308). Eit
 head, a ready-again (as its reds' count does) or a changed `timeouts.run`, which the `Timed out twice in the merge
 queue` record each leaves at the head names (`Run:`). Mergify records its first timeout too, so a budget raised between
 the two makes the next a fresh first; the GitHub queue records only its stop, so both timeouts count. The count lives in GitHub's timeline, so any land applies it and `land` keeps no
-state. A PR enqueued or already queued exits 0, naming its queue position and head, and `land` ends: `--wait` on a GitHub-queue base
-is the same as no flag (#1287), so it sleeps and reads nothing after the enqueue, whatever the queue takes (the entry's
-removal is read by the next `land <pr>`, above). Under `land.queue: mergify` `land <pr> --wait` still waits on until
+state. A PR enqueued or already queued exits 0, naming its queue position and head, and `land` ends. With `--wait`, a PR this
+land enqueues is the same (#1287: it sleeps and reads nothing after the enqueue), but a PR already in a GitHub queue when
+the wait began is waited on until it merges (exit 0) or leaves the queue, whose removal that round then reads (#4335),
+polling its state and queue entry each QUEUE_WATCH seconds (60). Under `land.queue: mergify` `land <pr> --wait` waits on until
 Mergify merges it or dequeues it (#2101), reading between rounds, each QUEUE_WATCH seconds (60), only the PR's state and labels. Exit 3 stays for a PR whose conflict GitHub is still
 working out, or a base still running its checks: nothing was enqueued yet. Without `--wait`, who tells the lead of a merge or a removal
 is the project's watcher, not `land`.
@@ -426,7 +427,7 @@ that merge base and counts exit 10 as not needed. A cloud session runs no `host`
 the rest, says
 which step it left and exits 0, with no head proof and no pass on the whole gate, which `local-ci <pr>` needs
 and refuses there. Each step that runs, or the one gate, holds the host gate slot (an exclusive flock on
-`${XDG_CACHE_HOME:-~/.cache}/engineering-loop/gate.<n>.lock`, n up to the host's slot count) for its run only, with `LOOP_GATE_SLOT_HELD` set to that
+`${XDG_CACHE_HOME:-~/.cache}/gatekeeper/gate.<n>.lock`, n up to the host's slot count; none where `host.heavy_wrapper` takes the slot's place, SKILL.md, Host config) for its run only, with `LOOP_GATE_SLOT_HELD` set to that
 path so a wrapper in it takes no lock of its own, and none when this process already runs under it. The count is `GATE_SLOTS`
 when it is a whole number from 1; else, where the policy sets `checks.cost` (`cores`, `gb` and optional
 `reserve_gb`, by default a quarter of the host's total memory, at least 4 GB), the smaller of the cores ÷ the

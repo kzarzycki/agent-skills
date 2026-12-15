@@ -3,7 +3,7 @@
 # requires-python = ">=3.9"
 # dependencies = []
 # ///
-"""Loop events (engineering-loop): a step's state written as a small git ref, where a reader finds it in a typed field.
+"""Loop events: a step's state written as a small git ref, where a reader finds it in a typed field.
 
     uv run scripts/events.py emit <kind> <branch> <state> [--url U] [--question FILE] [--beat S]   # always exit 0
     uv run scripts/events.py read [<kind>] [--json]       # every event on origin, one line each (exit 0)

@@ -1966,7 +1966,8 @@ def pack_line(brief: str) -> str:
     """A cloud session's line on where the pack's scripts come from (#1987): a clone of the newest release, resolved
     in the VM at run time, or of the release ``brief`` pins with a ``Pack:`` line; never the checkout's vendored copy,
     which its pin may hold releases behind. The pack's own repo runs its plugin folders at the checked-out head. It also
-    says where engineering-loop's reference files are, since an inlined role file cites them."""
+    says where engineering-loop's reference files are, since an inlined role file cites them, and, unpinned, has the
+    session check first that the release reads the repo's policy (POLICY_CHECK)."""
     pin = PACK_PIN.search(brief)
     ref, which = (
         (pin[1], f"the release this brief pins, {pin[1]}")
@@ -1980,8 +1981,21 @@ def pack_line(brief: str) -> str:
         " `.claude/skills` copy, whose pin may be releases old. In a checkout of the pack's own repo, run its"
         " plugin folders at the checkout instead. A file a role file cites (`SKILL.md`, another role file,"
         " `references/<name>.md`) is engineering-loop's: read it under `$HOME/pack/loop/skills/engineering-loop/`, or in"
-        " the pack's own repo under `loop/skills/engineering-loop/`.\n"
+        " the pack's own repo under `loop/skills/engineering-loop/`."
+        + ("" if pin else POLICY_CHECK)
+        + "\n"
     )
+
+
+# the newest release may no longer read a repo's policy that the repo's own pin reads: checked at the start, since
+# `land` refuses the same only after a build and a verifier pass (#4364); a pinned release is the repo's on purpose
+POLICY_CHECK = (
+    " Before any build, in the target checkout (not the pack's own repo) run"
+    ' `uv run "$HOME/pack/gatekeeper/skills/gatekeeper/scripts/gatekeeper.py" check policy`: exit 1 means this'
+    " release can't read the repo's policy (a legacy layout, a value off its schema), which `land` would refuse only"
+    " after a build and a verifier pass, so stop and end `USER NEEDED` with its line: the repo migrates, or the brief"
+    " pins the repo's release with a `Pack: engineering-vX.Y.Z` line."
+)
 
 
 def cloud_preamble(preamble: str, pr: int | None, brief: str = "", lead: bool = False) -> str:
@@ -2784,18 +2798,28 @@ class Omnigent:
     expires: float | None = (
         None  # None: untagged; the send and relay commands set it (0 = no expiry)
     )
+    delivery: str | None = (
+        None  # None: server default; "steer" or "queue_on_idle" when explicitly requested
+    )
 
-    def send(self, sid: str, text: str) -> None:
+    def send(self, sid: str, text: str, *, delivery: str | None = None) -> None:
         """Post ``text`` as a user message, opening with the ``[Message from …]`` line (``prefixed``). Untagged unless ``self.expires`` is set (the send and
         relay commands do): then it names the calling session as its sender, and expires
         ``self.expires`` minutes on (0: never), so a message queued behind a busy turn is dropped,
-        and its sender told, once that sender is gone, instead of landing out of context."""
+        and its sender told, once that sender is gone, instead of landing out of context.
+        With ``delivery`` (or ``self.delivery``) set to ``"steer"`` or ``"queue_on_idle"``, passes
+        that delivery mode to the server so background dispatches can wait until the session is idle."""
         text = prefixed(text, own_id())
         data: dict = {"role": "user", "content": [{"type": "input_text", "text": text}]}
         if self.expires is not None and (sender := own_id()):
             data["sender_session_id"] = sender
         if self.expires:
             data["expires_at"] = int(time.time() + self.expires * 60)
+        mode = getattr(self, "delivery", None) if delivery is None else delivery
+        if mode is not None:
+            if mode not in ("steer", "queue_on_idle"):
+                raise Fail(f"unknown delivery mode {mode!r}; expected 'steer' or 'queue_on_idle'")
+            data["delivery"] = mode
         self.call("POST", f"/v1/sessions/{sid}/events", {"type": "message", "data": data})
 
     def items(self, sid: str) -> list[dict]:
@@ -5060,7 +5084,7 @@ def unchecked(name: str, why: str) -> str:
 
 
 # the gate's slot lock files, `gate.<k>.lock`, in this folder under a host's cache (the gatekeeper's slot_file)
-GATE_SLOT_FOLDER = "engineering-loop"
+GATE_SLOT_FOLDER = "gatekeeper"
 GATE_SLOT_FILE = re.compile(r"gate\.(\d+)\.lock")
 
 
@@ -6176,8 +6200,12 @@ Run one command on commit {head} of branch `{branch}` and report its result. Cha
 {command}
 {fence}
 
-3. Your report, after its `REPORT` line, opens with the line `EXIT: <n>`, the command's own exit code (`EXIT: none` when it never ran, with the reason), then the summary line its output ends with, then every failure in the log (its test or step id and its error). When the log names no failure and the exit is not 0, add the log's last 30 lines.
+3. Your report, after its `REPORT` line, opens with the line `EXIT: <n>`, the command's own exit code (`EXIT: none` when it never ran, with the reason). Then, always, the log's last {tail} lines, copied exactly as `tail -n {tail}` on the log prints them, between a line `LOG-TAIL-BEGIN` and a line `LOG-TAIL-END`, with nothing summarized, shortened, reworded or left out between the two lines, since the caller reads the failing output there and no summary stands in for it. A note of your own goes after `LOG-TAIL-END`.
 """
+CLOUD_RUN_TAIL = 200  # lines of the command's log the report carries verbatim between LOG-TAIL-BEGIN and LOG-TAIL-END
+CLOUD_RUN_LOG = re.compile(
+    r"^[ \t]*LOG-TAIL-BEGIN[ \t]*\n(.*?)^[ \t]*LOG-TAIL-END[ \t]*$", re.MULTILINE | re.DOTALL
+)
 HOST_FALLBACK = (
     "Host fallback: run it on this host with the reason as its prefix, `LOOP_HOST_RUN=<reason> {command}`"
     " (engineering-loop's SKILL.md, Where work runs)."
@@ -6351,7 +6379,9 @@ def cloud_run_brief(command: str, branch: str, head: str) -> str:
     """The brief of the cloud session that runs ``command`` on ``head``."""
     longest = max((len(m) for m in re.findall(r"`+", command)), default=0)
     fence = "`" * max(3, longest + 1)
-    return CLOUD_RUN_BRIEF.format(head=head, branch=branch, command=command, fence=fence)
+    return CLOUD_RUN_BRIEF.format(
+        head=head, branch=branch, command=command, fence=fence, tail=CLOUD_RUN_TAIL
+    )
 
 
 def cloud_run_exit(report: Path) -> int | None:
@@ -6361,6 +6391,42 @@ def cloud_run_exit(report: Path) -> int | None:
     except OSError:
         return None
     return int(found.group(1)) if found else None
+
+
+# A command that writes a gate record to the forge (`affected-tests --record`, `local-ci --record`, a gatekeeper
+# `record`): a small model refuses it, so it runs at the configured helper model whatever --model says (#4377).
+CLOUD_RUN_RECORDS = re.compile(
+    r"(?:^|\s)--record(?:\s|=|$)|\b(?:gatekeeper|approvals)\.py\s+(?:[^\s;&|]+\s+)*?record(?:\s|$)"
+)
+CLOUD_RUN_REPORT_TAIL = 20  # lines of a report with no EXIT: line shown under the failure
+
+
+def cloud_run_records(command: str) -> bool:
+    """Whether ``command`` writes a gate record, which runs at the configured helper model (#4377)."""
+    return bool(CLOUD_RUN_RECORDS.search(command))
+
+
+def cloud_run_report_tail(report: Path) -> str:
+    """The last ``CLOUD_RUN_REPORT_TAIL`` lines of ``report`` (the session's last message), so a refusal or a
+    question that named no ``EXIT:`` line is shown, not hidden behind "result unknown" (#4377)."""
+    try:
+        lines = report.read_text(errors="replace").rstrip("\n").splitlines()
+    except OSError:
+        return "(no report was written)"
+    if not lines:
+        return "(the report is empty)"
+    return "\n".join(lines[-CLOUD_RUN_REPORT_TAIL:])
+
+
+def cloud_run_log(report: Path) -> str | None:
+    """The command's log tail the report carries between ``LOG-TAIL-BEGIN`` and ``LOG-TAIL-END`` (the last such
+    block), verbatim; None when it has none. It is the session's copy of the log, so it reaches the caller as it
+    stands, never summarized (#4337)."""
+    try:
+        found = CLOUD_RUN_LOG.findall(report.read_text(errors="replace"))
+    except OSError:
+        return None
+    return found[-1] if found else None
 
 
 def cloud_run(
@@ -6379,9 +6445,20 @@ def cloud_run(
     own ``run`` (``command``'s argv), which writes the session's report to the report path. The session runs
     ``model`` (else the loop config's ``agents.helper.model``) at ``effort`` (else ``agents.helper.effort``): with no
     model it is refused before anything moves, since a server with ``blocked_models`` refuses a session that
-    names none (#3757)."""
+    names none (#3757). A command that writes a gate record runs at ``agents.helper.model`` whatever ``model`` says,
+    since a small model refuses it (#4377)."""
     root, branch, remote, merge, head = run_head(checkout, command, pr)
-    helper = resolve(agent_config(str(root)), "helper", dict, {"model": model, "effort": effort})
+    config = agent_config(str(root))
+    if model and cloud_run_records(command):
+        configured = resolve(config, "helper", dict)["model"][0]
+        if configured and configured != model:
+            print(
+                f"claude-cloud-run: warning: --model {model} ignored: the command writes a gate record, so it"
+                f" runs at the configured helper model {configured} (agents.helper.model)",
+                file=sys.stderr,
+            )
+            model = None
+    helper = resolve(config, "helper", dict, {"model": model, "effort": effort})
     if not helper["model"][0]:
         raise cloud_run_failed(
             "claude-cloud-run: no model: pass --model, or set agents.helper.model in ~/.agents/loop.yml"
@@ -6693,8 +6770,21 @@ def cloud_run_route(
     exit_code = cloud_run_exit(report)
     if exit_code is None:
         raise cloud_run_failed(
-            f"claude-cloud-run: the report {report} names no `EXIT: <n>` line, so the command's result is unknown",
+            f"claude-cloud-run: the report {report} names no `EXIT: <n>` line, so the command's result is unknown;"
+            f" the session's last lines, which say why:\n{cloud_run_report_tail(report)}",
             command,
+        )
+    log = cloud_run_log(report)
+    if log is None:
+        print(
+            f"claude-cloud-run: the report {report} carries no LOG-TAIL block, so the command's output is"
+            " not shown: read the report",
+            file=sys.stderr,
+        )
+    else:
+        print(
+            f"claude-cloud-run: the log's last lines, verbatim:\n{log}",
+            end="" if log.endswith("\n") else "\n",
         )
     print(f"claude-cloud-run: {command} exited {exit_code} on {head[:12]}; report {report}")
     return exit_code
@@ -6901,12 +6991,14 @@ def granted_mode(info: dict) -> str:
     """The permission mode session record ``info`` says the session got: the server's own
     ``permission_mode`` field (a cloud session's), else its ``omnigent.acp.permission_mode`` label
     or metadata, else the ``--permission-mode`` in its launch args (a Claude terminal's); else says
-    the record names none, as one never read back does."""
+    the record names none, as one never read back does. Antigravity's ``skip`` (its
+    ``--dangerously-skip-permissions``) reads as ``bypassPermissions``, the same grant, so a cloud
+    child of a skip-mode starter is not cut down to ``auto`` (#4362)."""
     for where in (info, info.get("labels") or {}, info.get("metadata") or {}):
         if isinstance(where, dict):
             for key in ("permission_mode", "omnigent.acp.permission_mode"):
                 if where.get(key):
-                    return str(where[key])
+                    return BYPASS if str(where[key]) == AGY_SKIP_MODE else str(where[key])
     args = [str(a) for a in info.get("terminal_launch_args") or []]
     if named := flag_value(args, "--permission-mode"):
         return named
@@ -6916,6 +7008,7 @@ def granted_mode(info: dict) -> str:
 
 
 UNNAMED_MODE = "not named in the session record (the harness default)"
+AGY_SKIP_MODE = "skip"  # antigravity-native's name for its --dangerously-skip-permissions
 
 
 def flag_value(args: list[str], flag: str) -> str:
@@ -8896,6 +8989,7 @@ def pr_stalls(
 
 NIGHTLY_RED = "Nightly red since "  # the title `nightly.py red` gives the issue it opens (engineering-loop's references/check-rules.md, Nightly)
 APPROVED_SPEC_LABEL = "approved:spec"
+EPIC_LABEL = "epic"
 DIRECT_IDLE_MINUTES = (
     240.0  # hours, not minutes: the alert means "looks abandoned", not "paused" (#3580)
 )
@@ -8911,6 +9005,22 @@ def issue_labels(row: dict) -> set[str]:
         elif isinstance(lbl, str) and lbl:
             out.add(lbl)
     return out
+
+
+def is_epic_container(row: dict) -> bool:
+    """Whether an issue REST/GraphQL row is an epic container (carries ``epic`` label or has sub-issues)."""
+    if EPIC_LABEL in {lbl.lower() for lbl in issue_labels(row)}:
+        return True
+    sub = (
+        row.get("sub_issues_summary") or row.get("subIssuesSummary") or row.get("sub_issues") or {}
+    )
+    if isinstance(sub, dict):
+        try:
+            if int(sub.get("total") or 0) > 0:
+                return True
+        except (TypeError, ValueError):
+            pass
+    return False
 
 
 def pr_linked_issues(pr: dict, repo: str) -> set[int]:
@@ -9005,7 +9115,9 @@ def approved_specs(
     approved = [
         row
         for row in rows
-        if not row.get("pull_request") and APPROVED_SPEC_LABEL in issue_labels(row)
+        if not row.get("pull_request")
+        and APPROVED_SPEC_LABEL in issue_labels(row)
+        and not is_epic_container(row)
     ]
     mine = sorted(row["number"] for row in approved if builds(row))
     memo["others"] = sorted({row["number"] for row in approved} - set(mine))
@@ -17629,6 +17741,12 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
     p.add_argument(
         "--expires", type=float, default=EXPIRES_MINUTES, metavar="MINUTES", help=EXPIRES_HELP
     )
+    p.add_argument(
+        "--delivery",
+        choices=("steer", "queue_on_idle"),
+        default=None,
+        help="delivery mode for the message event (default: server default)",
+    )
     p = sub.add_parser("relay")
     p.add_argument("session")
     p.add_argument("message", help="the message, a file or the text itself; it owes no report")
@@ -17656,6 +17774,12 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
     p.add_argument("--confirm-seconds", type=float, default=60.0)
     p.add_argument(
         "--expires", type=float, default=EXPIRES_MINUTES, metavar="MINUTES", help=EXPIRES_HELP
+    )
+    p.add_argument(
+        "--delivery",
+        choices=("steer", "queue_on_idle"),
+        default=None,
+        help="delivery mode for the message event (default: server default)",
     )
     p = sub.add_parser("broadcast", description="relay one message file to many sessions at once")
     p.add_argument("message", help="the message, a file or the text itself; it owes no report")
@@ -18389,6 +18513,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
         og = Omnigent(args.server) if args.server else Omnigent()
         if args.cmd in ("send", "relay"):
             og.expires = args.expires
+            og.delivery = args.delivery
         if args.cmd == "gate-host":
             placement, _ = agent_config(os.getcwd()).value("placement")
             if placement != "auto":

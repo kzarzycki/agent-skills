@@ -58,7 +58,7 @@ Planning > Issue fields > New field, name `Session`, type Text), and exits as it
   forge and the evidence store only through ports, each served by the adapter the policy's
   `adapters` section names; GitHub's is the only one, and `gatekeeper.py` loads it from
   beside itself.
-- `scripts/denylist.py`: the local deny list (`LOOP_DENY_LIST`), the one check `gatekeeper.py`, engineering-loop's `nightly.py` and `omnigent_agent.py` run on a text before posting it; an Omnigent session link is let through. Read it to change the rule.
+- `scripts/denylist.py`: the local deny list (`LOOP_DENY_LIST`), the one check `gatekeeper.py`, the loop's nightly run and `omnigent_agent.py` run on a text before posting it; an Omnigent session link is let through. Read it to change the rule.
 - `scripts/folding.py`: builds and reads the folded comments the gatekeeper and the loop post.
 - `scripts/issue_lint.py`: the tracker-agnostic linter of an issue or its spec (rule ids `HYG`, `LBL`, `INT`, `SPEC` in
   its docstring), which `gatekeeper.py lint-issue` runs, and the Stage 2 spec verifier's seam (`--json`, the folded
@@ -170,7 +170,8 @@ A host's own settings live in the `host:` map of its machine layer, `~/.agents/l
 Omnigent's generic host rows (`GET /v1/hosts`) instead; the tuning keys below stay local. A file
 that can't be read, is not YAML, or holds an unknown key or a value off its form is refused naming
 it where a step needs a capability (`land.needs`, `match-hosts`), and read as absent (one stderr
-line) by the heavy wrapper and admission, which never fail the gate.
+line) by admission, which never fails the gate. A `heavy_wrapper` off its form is refused naming the
+file wherever a heavy step reads it, since it decides whether the step takes a host slot at all.
 
 ```yaml
 host:
@@ -186,7 +187,7 @@ host:
 | `name` | this host's name (a non-empty string); `LOOP_HOST_NAME` wins over it |
 | `capabilities` | a list of capabilities (policy.md, Capability tags) this host offers beside its `os:` tag and `net:forge-direct`; `orchestration` marks a coordinating host where `heavy` and `heavy --check` refuse with the project's `checks.machine_exit` (default `78`) before starting; `--override <reason>` allows a one-off run and prints the reason in the log |
 | `placement` | `auto` (default) or `manual`: a manual host is never matched unasked |
-| `heavy_wrapper` | command prefix every heavy step runs under (`LOOP_HEAVY_WRAPPED=1` prevents double-wrapping) |
+| `heavy_wrapper` | how heavy steps are throttled on this host, in the host gate slot's place (`verbs.md`, `local-ci`): unset, the slot as before (`${XDG_CACHE_HOME:-~/.cache}/gatekeeper/gate.<n>.lock`; `GATE_SLOTS=off` turns it off); `none`, every heavy step runs directly, with no slot and no slot folder (a pod or a VM of its own); a command prefix, split as a shell splits it and never run through one, every heavy step runs as `<prefix> <command>` with no slot, each in a call of its own: every step of `checks.steps` (a lint step there too), `pre_land`, `mutate.py`'s runs and `approvals.py heavy`, while lint run outside the gate (a PR push's `lint-changed`, pre-commit) stays unwrapped. Either way a step carries `GATE_SLOTS=off`, so a slot taker inside it (`gate-slot`, a nested `heavy`) takes none either, and `LOOP_HEAVY_WRAPPED=1` prevents double-wrapping; a custom wrapper must forward `LOOP_HEAVY_WRAPPED`, `GATE_SLOTS`, and (when set) `LOOP_HEAVY_ADMITTED` to the step (so a wrapper that clears the environment uses a small script that forwards them, e.g. `exec env -i PATH=/bin:/usr/bin HOME="$HOME" ${LOOP_HEAVY_WRAPPED:+"LOOP_HEAVY_WRAPPED=$LOOP_HEAVY_WRAPPED"} ${GATE_SLOTS:+"GATE_SLOTS=$GATE_SLOTS"} ${LOOP_HEAVY_ADMITTED:+"LOOP_HEAVY_ADMITTED=$LOOP_HEAVY_ADMITTED"} "$@"`). A prefix that can't be split, blank, `''` or holding a NUL byte is refused naming the file; one whose command is missing (no executable on `PATH`) prints one line and the step runs unwrapped under the normal host slot settings (the slot, none under `GATE_SLOTS=off`). Otherwise the prefix decides and is never run to probe it: its exit is the step's, so a busy wrapper (`flock -n <lock>` held elsewhere) or one that refuses never lets the step run, and one that can't be started (an exec error) is refused, the step not run |
 | `max_load` | 1-minute load ceiling, a positive number; `take_slot()` waits while above it, reporting every `SLOT_SAY_SECONDS` |
 | `load_wait_seconds` | bounded wait in seconds for load/memory/swap admission (default `300`); on expiry, frees the slot and exits with `machine_exit` |
 | `min_available_mb` | minimum live available RAM in MiB required before admitting a second (or subsequent) concurrent heavy job; a single job on an idle host is never held back |

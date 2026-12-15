@@ -102,7 +102,7 @@ skills:
   update-delta-audit: {plane: tooling}
 
 exceptions:
-  gatekeeper -> engineering-loop: {reason: "the gate-slot and host-file folders are named engineering-loop on every host, so every checkout shares one slot", removed_by: "#1069"}
+  gatekeeper -> engineering-loop: {reason: "land runs the loop's cloud_verifier.py env-sync after a landing that touches the cloud setup script (#989); the slot folder no longer names it (#4239)", removed_by: "#4259"}
   agent-hygiene -> omnigent-agents: {reason: "its sweep archives delivered Omnigent sessions through the runner's finish_delivered", removed_by: "#4235"}
   ask-matt -> github-tracker: {reason: "its tracker note names GitHub's realization file", removed_by: "#4235"}
   ask-matt -> operating-omnigent: {reason: "its skill index lists the Omnigent operations skill", removed_by: "#4235"}
@@ -152,8 +152,9 @@ Two kinds of setting reach a loop, and they live apart:
   plane: code behind a port that differs per machine, not a merge rule.
 
 A merge gate may need to know a run is heavy; it never decides how a host schedules it.
-Moving today's slot code out of `gatekeeper` is its own story (the `gatekeeper ->
-engineering-loop` exception below is its trace).
+Moving today's slot code out of `gatekeeper` is its own story; the slot folder no longer
+names the loop (#4239), and the `gatekeeper -> engineering-loop` exception below is land's
+env-sync call alone (#4259).
 
 The `playwright` plugin is removed in #616. A package declares the packages it uses, and
 installing it installs them:
