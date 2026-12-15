@@ -1551,7 +1551,8 @@ def test_a_tags_push_sends_no_branch(pushed, forge, merged):
 @pytest.mark.slow  # spawns git and the guard
 @pytest.mark.parametrize("script", ["push_merge_guard.py", "hold_guard.py"])
 def test_one_guard_run_asks_the_remote_for_its_default_branch_once(merged, forge, tmp_path, script):
-    """F9: a refused clean merge reads the base for the merge check and for the PR scope, but asks the remote once."""
+    """F9: a guard run caches ``base_ref`` so it asks the remote for its default branch at most once (and
+    ``hold_guard`` skips ``ls-remote`` altogether when an open PR already exists)."""
     real = shutil.which("git")
     spy = tmp_path / "spy"
     spy.mkdir()
@@ -1563,7 +1564,17 @@ def test_one_guard_run_asks_the_remote_for_its_default_branch_once(merged, forge
     code, err = run_hook(GATEKEEPER / script, merged, row(merged), env=env)
     assert code == 1, err
     asked = [line for line in log.read_text().splitlines() if "ls-remote" in line]
-    assert len(asked) == 1, asked
+    if script == "push_merge_guard.py":
+        assert len(asked) == 1, asked
+    else:
+        assert asked == [], asked
+        # With no open PR across two pushed branches, hold_guard calls base_ref twice but queries ls-remote once
+        log.write_text("")
+        forge.set(pulls=[])
+        two_rows = row(merged, "refs/heads/pr") + row(merged, "refs/heads/other")
+        assert run_hook(GATEKEEPER / script, merged, two_rows, env=env) == (0, "")
+        asked = [line for line in log.read_text().splitlines() if "ls-remote" in line]
+        assert len(asked) == 1, asked
 
 
 def _github_upstream(repo: Path, bare: Path) -> None:
