@@ -6930,12 +6930,14 @@ def granted_mode(info: dict) -> str:
     """The permission mode session record ``info`` says the session got: the server's own
     ``permission_mode`` field (a cloud session's), else its ``omnigent.acp.permission_mode`` label
     or metadata, else the ``--permission-mode`` in its launch args (a Claude terminal's); else says
-    the record names none, as one never read back does."""
+    the record names none, as one never read back does. Antigravity's ``skip`` (its
+    ``--dangerously-skip-permissions``) reads as ``bypassPermissions``, the same grant, so a cloud
+    child of a skip-mode starter is not cut down to ``auto`` (#4362)."""
     for where in (info, info.get("labels") or {}, info.get("metadata") or {}):
         if isinstance(where, dict):
             for key in ("permission_mode", "omnigent.acp.permission_mode"):
                 if where.get(key):
-                    return str(where[key])
+                    return BYPASS if str(where[key]) == AGY_SKIP_MODE else str(where[key])
     args = [str(a) for a in info.get("terminal_launch_args") or []]
     if named := flag_value(args, "--permission-mode"):
         return named
@@ -6945,6 +6947,7 @@ def granted_mode(info: dict) -> str:
 
 
 UNNAMED_MODE = "not named in the session record (the harness default)"
+AGY_SKIP_MODE = "skip"  # antigravity-native's name for its --dangerously-skip-permissions
 
 
 def flag_value(args: list[str], flag: str) -> str:
