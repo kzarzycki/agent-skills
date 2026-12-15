@@ -234,6 +234,7 @@ def test_without_the_wrapper_mutate_runs_the_shells_own_argv(
     assert seen == [["/bin/sh", "-c", "exit 0"]]
 
 
+@pytest.mark.slow  # spawns shells through run_heavy
 def test_a_wrapper_whose_command_is_missing_says_so_once_and_the_step_runs_unwrapped(
     tmp_path: Path, host: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -246,6 +247,7 @@ def test_a_wrapper_whose_command_is_missing_says_so_once_and_the_step_runs_unwra
     assert err[0].endswith("; running unwrapped under the normal host slot settings")
 
 
+@pytest.mark.slow  # spawns a wrapper through run_heavy
 def test_a_wrapper_that_refuses_the_step_gives_its_exit_and_the_step_never_runs(
     tmp_path: Path, host: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

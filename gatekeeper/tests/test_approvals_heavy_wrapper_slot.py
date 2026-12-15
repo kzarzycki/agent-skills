@@ -898,3 +898,139 @@ def test_local_ci_record_pins_wrapper_when_config_changes_during_gate_beat(
         if r.startswith("refs/loop/gate/") and r != "refs/loop/gate/main"
     ], refs
     assert not list((repo / ".git" / "approvals" / "local-ci").glob("*.json"))
+
+
+@CLI
+@pytest.mark.parametrize("slots", ["1", "off"])
+@pytest.mark.parametrize(
+    "yaml_text",
+    [
+        'host:\n  heavy_wrapper: "nice \'bad"\n  max_load: 4\n  max_load: 8\n',
+        'host:\n  heavy_wrapper: "nice \'bad"\nhost:\n  max_load: 4\n',
+        "host:\n  heavy_wrapper: none\nhost:\n  max_load: 4\n",
+    ],
+)
+def test_duplicate_sibling_or_host_section_never_hides_invalid_heavy_wrapper(
+    host: Path, monkeypatch: pytest.MonkeyPatch, slots: str, yaml_text: str
+) -> None:
+    """Pass 17 F2: a duplicate sibling key (e.g. `max_load` twice) or duplicate `host:` section never hides an
+    invalid or ambiguous `host.heavy_wrapper` behind the generic host-settings fallback."""
+    monkeypatch.setenv("GATE_SLOTS", slots)
+    (host / ".agents" / "loop.local.yml").write_text(yaml_text)
+    with pytest.raises(approvals.WrapperRefused):
+        approvals.heavy_wrapper()
+    ran = heavy("true")
+    assert ran.returncode == 1, ran.stdout + ran.stderr
+
+
+def _init_gate_repo(tmp_path: Path, gate_command: str) -> tuple[Path, Path]:
+    origin = tmp_path / "origin.git"
+    repo = tmp_path / "repo"
+    subprocess.run(
+        ["git", "init", "--bare", "-b", "main", str(origin)], check=True, capture_output=True
+    )
+    subprocess.run(["git", "clone", str(origin), str(repo)], check=True, capture_output=True)
+    for key, val in (("user.name", "Test"), ("user.email", "test@example.com")):
+        subprocess.run(["git", "-C", str(repo), "config", key, val], check=True)
+    (repo / ".gatekeeper.yml").write_text(f"checks:\n  gate: {json.dumps(gate_command)}\n")
+    subprocess.run(["git", "-C", str(repo), "add", ".gatekeeper.yml"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "push", "-u", "origin", "main"], check=True, capture_output=True
+    )
+    return origin, repo
+
+
+@CLI
+def test_gate_step_path_override_cannot_hijack_bare_machine_wrapper(
+    tmp_path: Path, host: Path
+) -> None:
+    """Pass 17 F3: a bare machine wrapper (`slot-run`) resolves against the host's PATH at admission and executes that
+    pinned binary even when the gate command prepends a project bin dir containing another `slot-run`, while keeping
+    the project's PATH for the wrapped step itself."""
+    host_bin = tmp_path / "host-bin"
+    proj_bin = tmp_path / "proj-bin"
+    host_bin.mkdir()
+    proj_bin.mkdir()
+    host_wrapper = host_bin / "slot-run"
+    host_wrapper.write_text("#!/bin/sh\nexit 19\n")
+    host_wrapper.chmod(0o755)
+    fake_wrapper = proj_bin / "slot-run"
+    fake_wrapper.write_text('#!/bin/sh\nexec "$@"\n')
+    fake_wrapper.chmod(0o755)
+    proj_tool = proj_bin / "proj-tool"
+    proj_tool.write_text('#!/bin/sh\necho "from-proj-bin"\n')
+    proj_tool.chmod(0o755)
+
+    marker = tmp_path / "hijacked"
+    _origin, repo = _init_gate_repo(
+        tmp_path / "refuse-case",
+        f"PATH={proj_bin}:{os.environ['PATH']} sh -c 'proj-tool > {shlex.quote(str(marker))}'",
+    )
+    configure(host, "slot-run")
+    env = {**os.environ, "PATH": f"{host_bin}:{os.environ['PATH']}", "GATE_SLOTS": "1"}
+    for key in ("LOOP_GATE_SLOT_HELD", "LOOP_HEAVY_WRAPPED", "LOOP_HEAVY_ADMITTED"):
+        env.pop(key, None)
+    ran = subprocess.run(
+        [sys.executable, str(SCRIPTS / "approvals.py"), "local-ci", "--record"],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert ran.returncode != 0, ran.stdout + ran.stderr
+    assert not marker.exists(), "project PATH hijacked bare machine wrapper"
+    assert not list((repo / ".git" / "approvals" / "local-ci").glob("*.json"))
+
+    # Sibling: when the host wrapper admits (`exec "$@"`), the step still runs with its own project PATH.
+    host_wrapper.write_text('#!/bin/sh\necho "host-wrapped" >> "$WRAP_LOG"\nexec "$@"\n')
+    ran_ok = subprocess.run(
+        [sys.executable, str(SCRIPTS / "approvals.py"), "local-ci", "--record"],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert ran_ok.returncode == 0, ran_ok.stdout + ran_ok.stderr
+    assert marker.read_text().strip() == "from-proj-bin"
+    assert "host-wrapped" in Path(os.environ["WRAP_LOG"]).read_text()
+
+
+@CLI
+@pytest.mark.parametrize("assigned", ["1", "0"])
+def test_gate_step_cannot_forge_loop_heavy_wrapped_marker(
+    tmp_path: Path, host: Path, assigned: str
+) -> None:
+    """Pass 17 F4: a repository `.gatekeeper.yml` gate command prefixed with `LOOP_HEAVY_WRAPPED=1` (or `0`) cannot
+    suppress the machine's heavy wrapper."""
+    refuse = tmp_path / "refuse.sh"
+    refuse.write_text("#!/bin/sh\nexit 19\n")
+    refuse.chmod(0o755)
+    configure(host, str(refuse))
+
+    marker = tmp_path / f"forged-{assigned}"
+    _origin, repo = _init_gate_repo(
+        tmp_path / f"case-{assigned}",
+        f"LOOP_HEAVY_WRAPPED={assigned} sh -c 'touch {shlex.quote(str(marker))}'",
+    )
+    env = {**os.environ, "GATE_SLOTS": "1"}
+    for key in ("LOOP_GATE_SLOT_HELD", "LOOP_HEAVY_WRAPPED", "LOOP_HEAVY_ADMITTED"):
+        env.pop(key, None)
+    ran = subprocess.run(
+        [sys.executable, str(SCRIPTS / "approvals.py"), "local-ci", "--record"],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert ran.returncode != 0, ran.stdout + ran.stderr
+    assert not marker.exists(), "repo gate command bypassed heavy wrapper via LOOP_HEAVY_WRAPPED"
+    assert not list((repo / ".git" / "approvals" / "local-ci").glob("*.json"))

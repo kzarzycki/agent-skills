@@ -13060,7 +13060,11 @@ def command_line(
             f".gatekeeper.yml's `{SAID_AS.get(key, key)}` is {written!r}: variables to set, then one command to run, with no shell operator"
             " (put a chain of checks in one task)"
         )
-    sets = dict(word.split("=", 1) for word in words[:assigned])
+    sets = {
+        name: value
+        for name, value in (word.split("=", 1) for word in words[:assigned])
+        if name not in GATE_CONTROL_ENV
+    }
     if caller := {name: os.environ[name] for name in passed if name in os.environ}:
         sets |= caller
         words = [*(f"{name}={value}" for name, value in sets.items()), *words[assigned:]]
@@ -15049,6 +15053,34 @@ def omnigent_config() -> Path:
     return Path.home() / ".omnigent" / "config.yaml"
 
 
+def _check_raw_wrapper(text: str, path: Path) -> None:
+    """When `block(text)` refused a duplicate key (e.g. a duplicate sibling key or duplicate `host:` section), still
+    raise `WrapperRefused` if any `host:` mapping carries an invalid `host.heavy_wrapper`, sets it twice, or appears
+    in an ambiguous duplicate `host:` section."""
+    try:
+        root = yaml.compose(text, Loader=yaml12())
+    except yaml.YAMLError:
+        return
+    if not isinstance(root, yaml.MappingNode):
+        return
+    loader = yaml12()("")
+    host_nodes = [val for key, val in root.value if key.value == "host"]
+    wrapper_values: list[Any] = []
+    for hnode in host_nodes:
+        if isinstance(hnode, yaml.MappingNode):
+            for k, v in hnode.value:
+                if k.value == "heavy_wrapper":
+                    wrapper_values.append(loader.construct_object(v, deep=True))
+    if not wrapper_values:
+        return
+    where = f"{path}'s `host.heavy_wrapper`"
+    if len(host_nodes) > 1:
+        raise WrapperRefused(f"{path}'s `host` is set twice (with `host.heavy_wrapper`)")
+    if len(wrapper_values) > 1:
+        raise WrapperRefused(f"{where} is set twice")
+    wrapper_words(wrapper_values[0], where)
+
+
 def machine_host() -> dict[str, Any]:
     """~/.agents/loop.local.yml's `host:` map, checked: {} where the file or the map is absent. Refused, naming the file,
     where it can't be read, is not YAML, or the map holds an unknown key or a value off its form: `name` a non-empty
@@ -15066,9 +15098,11 @@ def machine_host() -> dict[str, Any]:
     try:
         data = block(text, str(path))
     except Refused as exc:
-        # `heavy_wrapper` set twice decides the slot as surely as one off its form, so it is refused as one
+        # Check `host.heavy_wrapper` even when another duplicate key rejected the file, so a malformed wrapper or
+        # ambiguous duplicate `host:` section is never silently hidden behind a sibling duplicate
         if "`host.heavy_wrapper`" in str(exc):
             raise WrapperRefused(str(exc)) from None
+        _check_raw_wrapper(text, path)
         raise
     host = data.get("host")
     if host is None:
@@ -15141,25 +15175,27 @@ def heavy_wrapper() -> list[str] | None:
     return [] if words == [WRAPPER_NONE] else words
 
 
-# Resolved (takes_slot, prefix) for the current admitted heavy step: set once by pinned_wrapper() (heavy_slot,
-# mutate.py's run_test) so a mid-step edit to ~/.agents/loop.local.yml (for instance during a gate beat between slot
-# admission and launch) can never skip both the host slot and the wrapper.
-ACTIVE_WRAPPER: contextvars.ContextVar[tuple[bool, list[str]] | None] = contextvars.ContextVar(
-    "ACTIVE_WRAPPER", default=None
+# Resolved (takes_slot, prefix, executable) for the current admitted heavy step: set once by pinned_wrapper()
+# (heavy_slot, mutate.py's run_test) so neither a mid-step edit to ~/.agents/loop.local.yml nor a gate step's own
+# PATH override can bypass or replace the admitted wrapper.
+ACTIVE_WRAPPER: contextvars.ContextVar[tuple[bool, list[str], str | None] | None] = (
+    contextvars.ContextVar("ACTIVE_WRAPPER", default=None)
 )
 
 
-def resolve_wrapper() -> tuple[bool, list[str]]:
-    """Resolve `host.heavy_wrapper` once as `(takes_slot, prefix)`: `(False, [])` when unset or when the configured
-    command isn't on PATH (normal host slot settings apply), `(True, [])` for `none`, else `(True, words)`."""
+def resolve_wrapper() -> tuple[bool, list[str], str | None]:
+    """Resolve `host.heavy_wrapper` once as `(takes_slot, prefix, executable)`: `(False, [], None)` when unset or
+    when the configured command isn't on the host's PATH (normal host slot settings apply), `(True, [], None)` for
+    `none`, else `(True, words, resolved_executable)` where `resolved_executable` is the host-PATH binary pinned at
+    admission so a step's PATH cannot substitute another executable at launch."""
     words = heavy_wrapper()
     if words is None:
-        return False, []
+        return False, [], None
     if not words:
-        return True, []
-    if usable_prefix(words):
-        return True, words
-    return False, []
+        return True, [], None
+    if not usable_prefix(words):
+        return False, [], None
+    return True, words, shutil.which(words[0])
 
 
 @contextlib.contextmanager
@@ -15641,7 +15677,7 @@ def run_heavy(
             "gate it on an allowed host or in claude-cloud"
         )
     active = ACTIVE_WRAPPER.get()
-    takes_slot, resolved_prefix = active if active is not None else resolve_wrapper()
+    takes_slot, resolved_prefix, resolved_exe = active if active is not None else resolve_wrapper()
     prefix = (
         []
         if (os.environ if env is None else env).get(HEAVY_WRAPPED) == "1"
@@ -15670,7 +15706,13 @@ def run_heavy(
         record: dict[str, Any] | None = None
         try:
             try:
-                step = subprocess.Popen(argv, env=run_env, start_new_session=True, **popen)
+                step = subprocess.Popen(
+                    argv,
+                    env=run_env,
+                    start_new_session=True,
+                    **({"executable": resolved_exe} if prefix and resolved_exe else {}),
+                    **popen,
+                )
             except OSError as exc:
                 if not prefix:
                     raise
@@ -15713,6 +15755,8 @@ def run_heavy(
 
 # a host child's lead lock (heavy_slot): one heavy step at a time across a lead's parallel workers
 LEAD_LOCK = "LOOP_HEAVY_LOCK"
+# gatekeeper admission/nesting env vars that a repository's .gatekeeper.yml command may never forge via leading VAR=val
+GATE_CONTROL_ENV = frozenset({HEAVY_WRAPPED, HEAVY_ADMITTED, SLOT_HELD, LEAD_LOCK})
 
 # how often a run queued on a host gate slot says it still waits: wait-for kills a run whose log is silent for 300 s
 SLOT_SAY_SECONDS = 60.0
