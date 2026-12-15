@@ -5,6 +5,13 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.70 - 2026-12-15
+
+- `loop_config.py` validates `.gatekeeper.yml`'s `targets:` (each entry's sections by the top-level validators; any other section or a nested `targets:` refused even on a lenient read) and `loop.spec_required`, and takes `loop: {ignore_branches: [<glob>...]}` in every `loop.yml` layer, refusing any other `loop.` key there as the repo policy's (#4240). New API: `target_for`, `target_policy` and `deep_merged` resolve a policy for a base branch, `ignored_branches` and `branch_ignored` read and match the ignore list; `land.needs` placement reads the default branch's `targets:` entry.
+- `claude-cloud-run` writes a proof log beside its report, `<report>.proof.log`, stamped with the head on line 1 and the command on line 2, then the `EXIT:` line and the log tail, and prints its path, so `loop.py brief --proof` takes a cloud run's proof without a hand edit; the report keeps opening with `EXIT:` (#4426).
+- `supervise`'s `approved:spec` watch no longer raises an issue a PR already builds: a merged PR that closes it (or `Implements` it, left open for its sign-off), or an open PR, a draft included, linked to it by text or by hand, read from the issue's timeline only for an issue about to be raised (`pr_builds`); and `issue_refs` reads every issue a multi-issue lead title lists (`o/r#101 & #102`, `#101/#102`, `#101, #102`, `<repo name>#101`), a bare `#N` continuing the list a ref of the repo opened (#4431).
+- `omnigent_agent.py start`: a verifier session that was stopped no longer keeps its worktree "in use", so a rerun starts in the same worktree; a verifier whose turn still runs there, and any live lead or worker, still hold it (#4442).
+
 ## 0.37.69 - 2026-12-15
 
 - `wait --pr` (and `run --pr`) warns when a cloud worker's `claude/…` branch is not its PR's head branch and holds commits the head lacks: a cloud session pushes only to `claude/*`, so on a `loop/…` or `fix/…` head its fix round landed beside the PR and the lead waited on a head that never moved. The warning names the branch, its tip, the head and the fast-forward command, or the merge where they diverged (#4392).

@@ -5,6 +5,14 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.70 - 2026-12-15
+
+- `loop.py brief` reads the PR body's `Spec deviations:` line in bold or as a bullet, stops at an inline `none` (a list after it is the body's, never a deviation), and each refusal says the line belongs in the PR body and that an amendment the owner re-approved is `none`; `loop.py deviations <pr>` checks the live body as `brief` will. worker.md and lead.md say the line lives in the PR body, kept on a rewrite, measured against the spec as last approved (#3967).
+- `cloud_verifier.py thread`'s checkout no longer refuses to start after stopping an earlier attempt in a VM whose PID 1 never reaps orphans (a claude-cloud VM's): the stopped attempt's zombie, which `kill -0` still finds, counts as stopped (#4204).
+- engineering-loop's SKILL.md, Scopes, states the three scopes (#4240): hygiene on every branch, the loop's workflow per developer (`Engineering loop: off`) and per branch (`loop.ignore_branches`), and merge authority per base (`.gatekeeper.yml`'s `targets:` and `loop.spec_required`), under which a promoted spike or `project/*` branch is verified and landed with no up-front spec.
+- lead.md names the `.proof.log` `claude-cloud-run` prints as the proof log to copy and pass to `loop.py brief --proof`, never the run's report (#4426).
+- `loop.py brief` finds a narrowed gate record (#4441): under `checks.affected` the `- Gates:` line reads the record `affected-tests --record` keys against the PR's merge base, as `land` does, before a full gate's, so a head whose one record is the narrowed run no longer reads "no recorded pass".
+
 ## 0.37.69 - 2026-12-15
 
 - No changes in this package; bumped in lockstep.
