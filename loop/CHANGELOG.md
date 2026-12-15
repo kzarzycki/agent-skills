@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.69 - 2026-12-15
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.68 - 2026-12-15
 
 - `loop` pulls `gatekeeper-hooks`, so a loop install on Claude Code gets the push, hold, heavy-run and secret guards as PreToolUse hooks; Codex and Antigravity get none (#4238).
