@@ -414,6 +414,10 @@ def test_hook_and_check_loop_config_check_refuses_an_invalid_key_naming_file_and
         ("checks:\n  cost: {cores: 2}\n", "checks.cost: lacks gb"),
         ("checks:\n  steps:\n    - {name: a, command: x}\n", "checks.steps[0]: lacks where"),
         ("bot:\n  dep:\n    branch: deps/\n", "bot.dep: lacks paths"),
+        (
+            "bot:\n  dep:\n    paths: [uv.lock]\n    waive: [verifier]\n",
+            "bot.dep.waive names verifier; it may name issue, evidence",
+        ),
         ("checks:\n  gate: a\n  gate: b\n", "'gate' is set twice"),
     ],
     ids=[
@@ -423,6 +427,7 @@ def test_hook_and_check_loop_config_check_refuses_an_invalid_key_naming_file_and
         "cost-no-gb",
         "step-no-where",
         "bot-no-paths",
+        "bot-bad-waive",
         "twice",
     ],
 )

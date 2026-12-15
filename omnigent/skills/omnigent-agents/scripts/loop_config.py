@@ -365,6 +365,17 @@ def _practice_test(where: str, value: Any) -> str | None:
     return f"{where}: must be a non-empty string or a non-empty list of non-empty strings"
 
 
+BOT_WAIVABLE = ("issue", "evidence")
+
+
+def _bot_waive(where: str, value: Any) -> str | None:
+    if bad := _strings(where, value):
+        return bad
+    if unknown := [name for name in value if name not in BOT_WAIVABLE]:
+        return f"{where} names {', '.join(unknown)}; it may name {', '.join(BOT_WAIVABLE)}"
+    return None
+
+
 def _command(where: str, value: Any) -> str | None:
     return _text(where, value)
 
@@ -447,7 +458,7 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
         "public_repo_hygiene": _bool,
         "since": _text,
     },
-    "bot": ("map", None, Required("paths", paths=_strings, branch=_text)),
+    "bot": ("map", None, Required("paths", paths=_strings, branch=_text, waive=_bot_waive)),
     "land": {
         "signed_squash_to": _text,
         "allowed_signers": _text,
