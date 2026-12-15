@@ -1,34 +1,30 @@
 # Engineering maintenance routine
 
 Unattended, on a schedule: bring upstream `mattpocock/skills` changes into the
-tuned package, release them as `engineering-vX.Y.Z`, and land everything without
-a human. The tuning contract is in [AGENTS.md](AGENTS.md); read it first.
+tuned package and land them through the engineering loop without a human. The
+routine releases nothing itself: its PR adds a `changelog.d/` entry, and the
+Release workflow (`.github/workflows/release.yml`, [RELEASING.md](RELEASING.md))
+cuts and tags every package once the merge reaches main. The tuning contract is in
+[AGENTS.md](AGENTS.md); read it first.
 
-Setup: `git fetch origin --tags`, then `uv sync --frozen`. The tools in `mise.toml`
-must be on `PATH` at their pinned versions; run `mise install` only for those missing
-(a host setup script may provide them). The credentials must be able to push
-branches and tags to `kzarzycki/agent-skills`, merge its PRs and open issues. A tag pushed with GitHub Actions' own
-`GITHUB_TOKEN` starts no workflow, so push with a user or App credential.
+Setup: `git fetch origin`, then `uv sync --frozen`. The tools in `mise.toml` must be
+on `PATH` at their pinned versions; run `mise install` only for those missing (a host
+setup script may provide them). The credentials must be able to push a branch, open
+and comment on PRs and issues, and add labels in `kzarzycki/agent-skills`; they need
+no tag push or merge right, since the merge queue merges and the Release workflow tags.
 
 ## 1. Finish earlier work
 
-In order, and start nothing new while any of these is open:
+In order, and start nothing new while either is open:
 
 - **Blocked:** an open `engineering-routine:blocked` issue means a person has to
   act. Stop; closing the issue resumes the routine.
-- **Unreleased version on main:** if `engineering/apm.yml` on `origin/main` is newer
-  than the newest `engineering-v*` tag, tag the main commit that set it as in step 7.3,
-  and stop. Find it with
-  `git log -1 --first-parent --format=%H -G'^version:' origin/main -- engineering/apm.yml`.
-- **Tag check:** the newest tag's `Engineering tag check` run
-  (`gh run list --workflow engineering-tag-check.yml`) still running means stop until
-  the next run; failed, or missing for a tag older than an hour, means blocked.
-- **Open consumer sync:** if the `claude/ready-pack-bump-*` PR (the tag
-  check's bump of this repository's own APM ref, opened ready) is open, bring it up to date with
-  main, wait for its checks and squash-merge it. Its checklist commands
-  already ran in its CI.
-- **Open routine PR:** if a PR from an `engineering-upstream/*` branch is open, draft or
-  not, check it out and carry it on from step 4.
+- **Open routine PR:** if a PR from a `claude/engineering-upstream-*` branch (or an
+  older `engineering-upstream/*` one) is open, draft or not, check it out and carry it
+  on from the step it stopped at.
+
+A release, a tag check or a consumer-sync PR is not this routine's: a red one never
+stops intake.
 
 ## 2. Intake
 
@@ -51,30 +47,46 @@ exit code:
   - rerun.
 - **2 or 4, when your own edit caused it** (a malformed ledger row, package tests broken
   by a rewrite): fix it and rerun.
+- **4 from a package test that fails the same on a clean `origin/main` checkout:** not
+  the routine's to fix. Find or open its issue (Triage in engineering-loop), rerun with
+  that test left out (`PYTEST_ADDOPTS="-k 'not <test name>'"`), and name the test and
+  its issue in the PR body.
 - **3** (upstream removed or renamed a skill, changed its licence, or collides with an
   owned skill), **or anything you can't fix:** blocked.
 
 A rerun follows upstream `main`, so it may move the lock further. New deltas go
 through this step again.
 
-## 3. Branch
+## 3. Issue, branch and draft PR
 
-Create the branch `engineering-upstream/<new upstream short sha>` (the name stays if
-the lock moves later), commit everything, new files included, push it, and open a draft
-PR, so step 1 resumes an interrupted or blocked run. From here on, every change is a
-commit that is pushed. A change to an overlay is followed by a rerun of
-`mise run vendor-engineering`, and the rerun's output is committed too.
+Open one issue, `kind:chore`, `area:engineering` and a size, whose body is a spec in
+the `to-spec` shape naming the upstream range and the changed skills (`.gatekeeper.yml`
+approves it by policy unless its risk rule holds it for the owner). Create the branch
+`claude/engineering-upstream-<new upstream short sha>` from `origin/main` (the name stays
+if the lock moves later), commit everything, new files included, push it, and open a
+draft PR that closes the issue, so step 1 resumes an interrupted or blocked run. From
+here on, every change is a commit that is pushed. A change to an overlay is followed by
+a rerun of `mise run vendor-engineering`, and the rerun's output is committed too.
+
+The intake still bumps `engineering/apm.yml`, `engineering/.claude-plugin/plugin.json`
+and `engineering/tests/consumer/apm.yml` when skills change; restore those three from
+`origin/main` before committing, since the lockstep release sets every package's version
+and a version moved here would drift from its siblings. Add the PR's entry as
+`changelog.d/<issue>.md` ([changelog.d/README.md](changelog.d/README.md)): the upstream
+range, and each ported or declined delta in a few words.
 
 ## 4. Gates
 
 With a clean `git status`, these all exit 0: `mise run vendor-engineering-check`,
-`mise run test`, `mise run test-slow`, `mise run test-engineering-package`, and
-`git diff --check origin/main...HEAD`.
+`mise run test-engineering-package`, `git diff --check origin/main...HEAD`, and, on the
+final head, the repo's affected tests with their record (`uv run
+gatekeeper/skills/gatekeeper/scripts/approvals.py affected-tests --record`). No full suite
+runs on the PR: the nightly runs it.
 
 ## 5. Independent verification
 
-A reviewer with a fresh context that did not write the ports (a subagent or a
-separate session) gets:
+A verifier with a fresh context that did not write the ports, started as
+engineering-loop says, gets:
 
 - the deltas for the whole range: in a clone of upstream, `git diff <old>..<new> --
   <source_path>` for each tuned skill, with `old` and `new` the `source_commit` in
@@ -84,41 +96,24 @@ separate session) gets:
 - `engineering/AGENTS.md`.
 
 It checks each delta: its intent is carried, or the decline is sound. No load-bearing
-rule is lost from any changed skill, and the ledger rows match. It answers PASS or
-NEEDS REVISION, with file:line findings.
+rule is lost from any changed skill, and the ledger rows match. Its verdict is posted
+with `approvals.py verdict`. Fixes, passes and the cap follow engineering-loop (The cap);
+past the cap with a blocker open, you're blocked.
 
-For each fix: commit it, rerun the intake, rerun the gates, then have the reviewer
-review again. If it still isn't PASS after two revisions, you're blocked.
+## 6. Land
 
-## 6. Release or not
+Write the PR body with the `pr` skill. It holds:
 
-Decide after the last rerun, from `git diff --quiet origin/main...HEAD -- engineering/skills/`:
+- the upstream range;
+- each delta's commit subjects and the decision taken;
+- the verifier's verdict;
+- the gate exit codes, and any test left out under step 2 with its issue.
 
-- **Skills changed:** a release. The tool already set the version, one bump past the
-  newest `engineering-v*` tag (minor when a skill was added). Give that version a
-  `CHANGELOG.md` entry, or extend its entry if one exists, with the upstream range,
-  each ported or declined delta in one line, and any newly tuned skill, and move the
-  `changelog.d/` entries under it ([changelog.d/README.md](changelog.d/README.md)).
-- **Skills unchanged** (every delta declined, or upstream touched only files outside
-  the package): no release. Restore `engineering/apm.yml`,
-  `engineering/.claude-plugin/plugin.json` and `engineering/tests/consumer/apm.yml`
-  from `origin/main`.
-
-Commit, push and rerun the gates.
-
-## 7. Land and tag
-
-1. Write the PR body and mark the PR ready. The body holds:
-   - the upstream range;
-   - each delta's commit subjects and the decision taken;
-   - the reviewer's verdict;
-   - the gate exit codes.
-2. When the required `qualify` check passes, run `gh pr merge --squash --delete-branch`.
-   If it fails, fix, commit and go back to step 4; a third failure is blocked. If main
-   moved, update the branch and wait again. Never use `--admin`, and never push to main.
-3. For a release, follow [RELEASING.md](RELEASING.md): `release-check` comes before the tag; the private-repository smoke run is on demand and gates nothing.
-   The tag check re-qualifies the release and opens the consumer-sync PR, which step 1
-   of the next run merges.
+Then run `uv run gatekeeper/skills/gatekeeper/scripts/approvals.py land <pr> --wait`: it
+marks the PR ready, and the merge queue tests and squash-merges it. A refusal or an
+eviction names what is missing: fix it, commit and go back to step 4; a third failure is
+blocked. Never use `gh pr merge` or `--admin`, and never push to main. The Release
+workflow releases the merged entry on its own.
 
 ## Blocked
 
@@ -129,4 +124,4 @@ Push the branch if there is one, then open or update one issue labelled
 - the command output;
 - the upstream range and the branch.
 
-Merge and tag nothing. Every later run stops at step 1 until a person closes the issue.
+Land nothing. Every later run stops at step 1 until a person closes the issue.
