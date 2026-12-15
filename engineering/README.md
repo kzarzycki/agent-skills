@@ -209,35 +209,28 @@ mise run test-engineering-package
 ## Maintenance routine
 
 [ROUTINE.md](ROUTINE.md) keeps the package current when an agent host runs it on a
-schedule. No schedule is configured yet. Each run:
+schedule. Each run:
 
 - It pulls upstream `main`, ports or declines each change to a tuned skill, and
   tunes any new upstream skill.
-- A reviewer with a fresh context checks every port before anything lands.
-- It merges its own PR once the required `qualify` check passes and, when a shipped
-  skill changed, tags `engineering-vX.Y.Z`. The tag check re-qualifies the release, and the
-  consumer-sync workflow opens a ready PR on `claude/ready-pack-bump-<tag>` bumping this
-  repository's own APM ref, closing any older bump PR, which the next run merges. It waits on
-  `release-check` alone, so a suite that is red for an unrelated reason does not skip the bump.
+- A verifier with a fresh context checks every port before anything lands.
+- It lands its own PR through `approvals.py land` and the merge queue, with a
+  `changelog.d/` entry; the Release workflow releases and tags it like any other merge
+  ([RELEASING.md](RELEASING.md)), so a red tag check or release never stops intake.
 - It stops and opens an `engineering-routine:blocked` issue instead of landing
-  when upstream removes a skill, the upstream licence changes, the gates fail, or
-  the reviewer still objects after two revisions. Later runs stop until a person
-  closes that issue.
+  when upstream removes a skill, the upstream licence changes, the gates fail for a
+  reason the change caused, or the verifier still finds a blocker at the cap. Later runs
+  stop until a person closes that issue.
 
 To schedule it, point an agent host at this repository with the prompt "Run the
 maintenance routine in `engineering/ROUTINE.md`." The host needs:
 
 - `mise`, with network access to the tools it installs (Python, Node, uv, `vendir`,
   `apm`) and to PyPI;
-- `git` and `gh` credentials that can push branches and tags, merge PRs and open
-  issues here.
+- `git` and `gh` credentials that can push a branch, open PRs and issues and add labels
+  here. A cloud session, which may push only `claude/` branches, can run it.
 
-A tag pushed with GitHub Actions' own `GITHUB_TOKEN` starts no workflow, so the tag
-check needs a user or App credential. A claude.ai cloud session's GitHub proxy may
-allow pushes only to the session's working branch, which would refuse the tag push.
-One manual run that pushes a throwaway tag settles it.
-
-Consumer sync uses the GitHub App credentials in the
+The tag check's consumer-sync PR is not the routine's: it uses the GitHub App credentials in the
 `engineering-updater-publish` environment (`UPDATER_APP_ID`,
 `UPDATER_APP_PRIVATE_KEY`). The App is installed only on this repository, with
 metadata read, contents write and pull requests write.
