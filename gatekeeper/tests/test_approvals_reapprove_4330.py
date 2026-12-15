@@ -36,7 +36,10 @@ def test_re_approving_removes_then_re_adds_the_label(monkeypatch: pytest.MonkeyP
     state, calls = wired(monkeypatch, ["kind:bug", "area:web", "approved:spec"])
     assert approvals.main(["approve", "spec", "1"]) == 0
     spec = [c for c in calls if c[0] == "approved:spec"]
-    assert spec == [("approved:spec", False), ("approved:spec", True)]  # a new LabeledEvent dates it
+    assert spec == [
+        ("approved:spec", False),
+        ("approved:spec", True),
+    ]  # a new LabeledEvent dates it
     assert "approved:spec" in {n["name"] for n in state["labels"]["nodes"]}
 
 
