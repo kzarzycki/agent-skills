@@ -128,8 +128,15 @@ def _offline_release(tmp_path: Path, sibling_ref: str) -> dict[str, str]:
     committed as this repo with only `-dev` tags, as a release leaves them before a stable promotion."""
     env = _isolated_env(tmp_path)
     source = tmp_path / "source"
-    for name in ("loop", "gatekeeper", "github"):
+    todo = ["loop"]
+    while todo:  # loop and every sibling package its apm.yml names, transitively
+        name = todo.pop()
+        if (source / name).exists():
+            continue
         shutil.copytree(ROOT / name, source / name, ignore=_no_bytecode)
+        todo += re.findall(
+            r"git: kzarzycki/agent-skills/(\S+)", (ROOT / name / "apm.yml").read_text()
+        )
     for apm in source.glob("*/apm.yml"):
         version = yaml.safe_load(apm.read_text())["version"]
         apm.write_text(

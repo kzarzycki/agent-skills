@@ -226,4 +226,5 @@ def test_each_test_that_runs_a_tool_itself_carries_its_mark() -> None:
         "test_consumer_e2e.py::test_virtual_subdirectory_release_installs_and_replays_frozen": apm,
         "test_hook_move_upgrade.py::test_one_install_across_the_hook_move_leaves_bash_working": uv,
         "test_two_target_install.py::test_engineering_installs_into_a_two_target_project": uv,
+        "test_two_target_install.py::test_engineering_installs_into_a_three_target_project": apm,
     }
