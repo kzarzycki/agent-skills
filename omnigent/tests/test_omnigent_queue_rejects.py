@@ -92,6 +92,7 @@ class GitHub:
         self.pull: dict[int, dict] = {}  # a PR's own read, by number
         self.states: dict[int, str] = {}  # a PR's state (default open), by number
         self.log_limit = 0  # the next log reads refused for the rate limit
+        self.timelines: dict[int, list[dict]] = {}  # an issue's timeline events, by number (#4431)
         monkeypatch.setattr(omnigent_agent, "gh", self.gh)
 
     def gh(self, *args: str, timeout: float = 0) -> str:
@@ -111,6 +112,8 @@ class GitHub:
         if own := re.fullmatch(r"repos/o/r/issues/(\d+)/comments\?.*", path):
             rows = self.pr_comments.get(int(own[1]), [])
             out = json.dumps(rows if "page=1" in path else [])
+        elif line := re.fullmatch(r"repos/o/r/issues/(\d+)/timeline\?.*", path):
+            out = json.dumps(self.timelines.get(int(line[1]), []) if "page=1" in path else [])
         elif row := re.fullmatch(
             r"repos/o/r/issues/(\d+)", path
         ):  # the issue row: whether the PR is open (#4263)
