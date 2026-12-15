@@ -14674,11 +14674,16 @@ def queue_squashed(commit: str, parent: str) -> QueuePull | str:
     return QueuePull(name, point, head)
 
 
+# the words queue_recorded's reason holds when origin could not be read, as opposed to holding no record (#4340)
+UNREADABLE = "could not be read"
+
+
 def queue_recorded(head: str, point: str) -> tuple[bool, str]:
     """Whether origin holds the pass record of .gatekeeper.yml's `checks.affected` command on `head`'s tree, narrowed against
     `point` (the PR's branch point, the merge base `affected-tests --record` selects against), read as `gate-record
-    <head> -- <that command>` reads it (tests_record_words: one key builder for land and the queue); and why. Any
-    failure to read it is no record, said, so the PR's own tests run."""
+    <head> -- <that command>` reads it (tests_record_words: one key builder for land and the queue); and why. No record
+    in origin is no record, so the PR's own tests run; a record that exists but could not be read (a failed fetch, an
+    error) says UNREADABLE in its reason, which queue_select refuses rather than hides behind the floor (#4340)."""
     said = io.StringIO()
     try:
         if narrowing() is None:
@@ -14694,8 +14699,12 @@ def queue_recorded(head: str, point: str) -> tuple[bool, str]:
         with contextlib.redirect_stdout(said):
             code = gate_record(head, words)
     except Exception as exc:  # noqa: BLE001
-        return False, f"the record could not be read: {exc}"
-    line = " ".join(said.getvalue().split())[:300]
+        return False, f"the record {UNREADABLE}: {exc}"
+    full = " ".join(said.getvalue().split())
+    # detect on the whole line: a long narrowed command pushes UNREADABLE past the display limit (#4340)
+    if code != 0 and UNREADABLE in full:
+        return False, f"the record {UNREADABLE}: {full}"[:300]
+    line = full[:300]
     if code != 0 and (found := queue_other_keys(head, words)):
         wanted, others = found
         line += (
@@ -14752,7 +14761,8 @@ def queue_select(
     the batch's `affected-tests --base <base>`. The floor prints with or without a `checks.affected`: without one,
     `affected-tests` runs .gatekeeper.yml's `select` cut, then the project's full check, the narrowest set it can name
     (#2143 D2, #2362). Refused (exit 1, queue_refusal) when there is nothing to run while a PR has no record; nothing
-    to run with a record for every PR passes and says so. Each step's reason goes to stderr, prefixed `queue-select:`.
+    to run with a record for every PR passes and says so. A record that exists but could not be read (UNREADABLE) is
+    refused too, exit 1 with `ERROR:` lines and a `::error` annotation, never the floor in its place (#4340). Each step's reason goes to stderr, prefixed `queue-select:`.
 
     ponytail: a floor runs in the batch's checkout, so it selects against everything since the PR's branch point, the
     other PRs and the base's newer commits included: a superset of the PR's own tests, run on the merged tree. A
@@ -14767,6 +14777,7 @@ def queue_select(
     pulls = queue_pulls(base)
     runs: list[str] = []
     missing: list[QueuePull] = []
+    unreadable: list[str] = []
     if isinstance(pulls, str):
         queue_say(f"the batch's affected tests: the commits don't split into PRs ({pulls})")
         runs = [shlex.join([*floor, base])]
@@ -14776,6 +14787,8 @@ def queue_select(
             queue_say(
                 f"PR {pull.name} (head {pull.head[:12]}): record {'found' if found else 'none'}: {line}"
             )
+            if not found and UNREADABLE in line:
+                unreadable.append(f"PR {pull.name}: {line}")
             if not found:
                 missing.append(pull)
                 if (run := shlex.join([*floor, pull.point])) not in runs:
@@ -14783,6 +14796,17 @@ def queue_select(
                         f"PR {pull.name}: no record, so its own affected tests run (the floor)"
                     )
                     runs.append(run)
+    if unreadable:  # an operational error is no "no record": the floor would hide it behind a green whole-tier run (#4340)
+        for line in unreadable:
+            queue_say(f"ERROR: {line}")
+        queue_say(
+            "refused: origin's record(s) could not be read, so the floor is not run in their place; fix the read"
+            " (artifact download, record ref) and run the queue again"
+        )
+        print(
+            f"::error title=queue-select::record unreadable: {unreadable[0][:200]}", file=sys.stderr
+        )
+        return 1
     if why := queue_refusal(
         bool(checks or runs), missing, pulls if isinstance(pulls, str) else None
     ):
@@ -17072,7 +17096,8 @@ def write_pending(numbers: Sequence[int] = ()) -> int:
 
 
 def gate_record(head: str, words: list[str]) -> int:
-    """`gate-record <head> [-- <command>]`: whether origin holds a pass record (record_ref) of the gate, each step of
+    """`gate-record <head> [-- <command>]`: whether origin holds a pass record (record_ref) of the gate (with no command under
+    `checks.affected`, of the narrowed run the selector picks, naming its exact command, #4338), each step of
     `gate_steps` (gate_plan), or of `<command>`, on `head`'s tree, so the verifier reads it instead of running the
     same tests again. A step its `select` did not pick for the head counts by its skip record, or by asking its
     `select` directly against `skip_base` when neither a pass nor a skip record exists (origin_skip, #3745, #4099).
@@ -17092,6 +17117,13 @@ def gate_record(head: str, words: list[str]) -> int:
     # steps it needs)
     steps = {step["command"]: step for step in gate_plan(every=True)}
     # a narrowed command (narrowed_gate) is the words of its run, then NARROWED, which shlex.join would quote
+    if not words and narrowing() is not None and (base := base_branch(None)) is not None:
+        # no command: the narrowed run the selector picks, the record `affected-tests --record` writes and `land` reads
+        # (head_recorded), never the whole gate, which no narrowed pass records (#4338)
+        point = merge_base_of(base, head)
+        if point is not None and (narrowed := tests_record_words(point, head)) is not None:
+            words = narrowed
+            print(f"reading the narrowed record: gate-record {head} -- {shlex.join(words)}")
     if words[-1:] == [NARROWED.strip()]:
         commands = [shlex.join(words[:-1]) + NARROWED]
     else:
@@ -17668,10 +17700,37 @@ def record_ref(
     }
 
 
+def record_held(ref: str, record: dict[str, Any]) -> bool:
+    """Whether origin's `ref` already holds `record`: a commit on the record's tree, its parent the commit the pass
+    ran on, its message the same status description and Env line. The commit's time may differ (a second pass's
+    `now()`), which is why a plain push of it is refused as non-fast-forward though nothing differs (#4336)."""
+    try:
+        listed = git("ls-remote", forge(), ref).split()
+        if ref not in listed[1::2]:
+            return False
+        git("fetch", "-q", "--no-tags", forge(), f"+{ref}:refs/loop/records/held")
+        body = git("cat-file", "commit", listed[listed.index(ref) - 1])
+    except (subprocess.CalledProcessError, OSError):
+        return False
+    header, _, message = body.partition("\n\n")
+    fields = [line.split(" ", 1) for line in header.splitlines() if " " in line]
+    lines = message.splitlines()
+    wanted = record_message(record).splitlines()
+    return (
+        [v for k, v in fields if k == "tree"] == [record["tree"]]
+        and [v for k, v in fields if k == "parent"] == [record["head"]]
+        and bool(lines)
+        and lines[0] == wanted[0]
+        and f"Env: {json.dumps(record.get('env', gate()[2]), sort_keys=True)}" in lines[1:]
+    )
+
+
 def push_record(record: dict[str, Any]) -> str:
     """Push a pass to origin as its record branch (RECORD_BRANCH) on a commit holding its tree, its parent the commit
     it ran on, its message the status description and env (record_message), and return the ref. The commit's author,
-    committer and dates are fixed, so pushing a pass again pushes the same commit. Refused: CalledProcessError."""
+    committer and dates are fixed, so pushing a pass again pushes the same commit. A ref origin already holds with the
+    same tree, parent, description and env is success, said in a line, though its time differs (#4336); one holding
+    anything else stays refused. Refused: CalledProcessError."""
     name = record_name(record["tree"], record["command"])
     if RERUN_VAR in (
         record.get("env") or {}
@@ -17684,8 +17743,19 @@ def push_record(record: dict[str, Any]) -> str:
     except (
         subprocess.CalledProcessError
     ):  # a cloud session's proxy refuses a ref outside refs/heads/ (#2821)
+        if record_held(ref, record):
+            print(f"record already in origin as {ref}: nothing to push")
+            return ref
+        if ref in git("ls-remote", forge(), ref).split()[1::2]:
+            raise  # origin holds the ref with other content: the branch name is no way round it
         ref = RECORD_BRANCH.format(name)
-        git("push", "-q", "--no-verify", forge(), f"{commit}:{ref}")
+        try:
+            git("push", "-q", "--no-verify", forge(), f"{commit}:{ref}")
+        except subprocess.CalledProcessError:
+            if record_held(ref, record):
+                print(f"record already in origin as {ref}: nothing to push")
+                return ref
+            raise
     return ref
 
 
