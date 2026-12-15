@@ -459,32 +459,86 @@ def test_the_last_log_tail_block_wins_when_a_report_holds_two(tmp_path: Path) ->
     assert omnigent_agent.cloud_run_log(report) == "new\n"
 
 
-def test_record_model_a_recording_run_takes_the_helper_model_over_model_with_one_warning(
+RECORD = "uv run gatekeeper.py affected-tests --record"
+
+
+def run_at(checkout: Path, command: str, *model: str) -> int:
+    """``claude-cloud-run`` of ``command`` on ``checkout``, with ``--model <model>`` when one is given."""
+    flags = ["--model", model[0]] if model else []
+    argv = ["claude-cloud-run", "--checkout", str(checkout), "--timeout", "30", *flags]
+    return omnigent_agent.main([*argv, "--", command])
+
+
+def with_worker(model: str = "big") -> None:
+    """The setup's helper stays the small ``haiku``; its worker runs ``model``."""
+    (Path.home() / ".agents" / "loop.yml").write_text(
+        "agents:\n  helper:\n    model: haiku\n    effort: low\n"
+        f"  worker:\n    model: {model}\n    effort: high\ncloud:\n  env: the-env\n"
+    )
+
+
+def test_record_model_a_recording_run_takes_the_workers_model_over_a_small_helper(
     checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """#4377: a small --model refuses a run that writes a gate record, so the configured helper model runs it."""
+    """#4482: a setup's helper may be its small model, which refuses a record (#4377), so the worker's runs it."""
+    with_worker()
     og = cloud(monkeypatch, "REPORT\nEXIT: 0")
-    command = "uv run gatekeeper.py affected-tests --record"
-    assert (
-        omnigent_agent.main(
-            [
-                "claude-cloud-run",
-                "--checkout",
-                str(checkout),
-                "--timeout",
-                "30",
-                "--model",
-                "tiny",
-                "--",
-                command,
-            ]
-        )
-        == 0
+    assert run_at(checkout, RECORD) == 0
+    assert og.overrides["s0"] == "big"
+    assert "ignored" not in capsys.readouterr().err
+
+
+def test_record_model_a_run_that_records_nothing_still_takes_the_helper(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with_worker()
+    og = cloud(monkeypatch, "REPORT\nEXIT: 0")
+    assert run_at(checkout, "uv run pytest -q") == 0
+    assert og.overrides["s0"] == "haiku"
+
+
+def test_record_model_a_larger_model_than_the_helper_is_kept_for_a_recording_run(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#4482: an explicit --model is never replaced by a smaller one on a recording run."""
+    with_worker()
+    og = cloud(monkeypatch, "REPORT\nEXIT: 0")
+    assert run_at(checkout, RECORD, "largest") == 0
+    assert og.overrides["s0"] == "largest" and "ignored" not in capsys.readouterr().err
+
+
+def test_record_model_the_helpers_own_model_named_by_model_gives_way_to_the_worker_with_one_warning(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#4377: a caller that passes the helper's small model to a recording run gets the worker's, and a warning."""
+    with_worker()
+    og = cloud(monkeypatch, "REPORT\nEXIT: 0")
+    assert run_at(checkout, RECORD, "haiku") == 0
+    assert og.overrides["s0"] == "big"
+    warnings = [
+        line for line in capsys.readouterr().err.splitlines() if "--model haiku ignored" in line
+    ]
+    assert len(warnings) == 1 and "big" in warnings[0]
+
+
+def test_record_model_a_worker_on_another_harness_lends_its_claude_fallback(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (Path.home() / ".agents" / "loop.yml").write_text(
+        "agents:\n  helper:\n    model: haiku\n  worker:\n    harness: codex\n    model: other\n"
+        "    fallback:\n      - harness: claude-cloud\n        model: big\ncloud:\n  env: the-env\n"
     )
-    assert og.overrides["s0"] == "haiku"  # the session started at agents.helper.model
-    err = capsys.readouterr().err
-    warnings = [line for line in err.splitlines() if "--model tiny ignored" in line]
-    assert len(warnings) == 1 and "haiku" in warnings[0]
+    og = cloud(monkeypatch, "REPORT\nEXIT: 0")
+    assert run_at(checkout, RECORD) == 0
+    assert og.overrides["s0"] == "big"
+
+
+def test_record_model_with_no_worker_model_a_recording_run_keeps_the_helper(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    og = cloud(monkeypatch, "REPORT\nEXIT: 0")
+    assert run_at(checkout, RECORD) == 0
+    assert og.overrides["s0"] == "haiku"
 
 
 def test_record_model_a_run_that_records_nothing_keeps_the_callers_model(
