@@ -17647,6 +17647,7 @@ GATEKEEPER_COPIES = (
     "gatekeeper/skills/gatekeeper/scripts/gatekeeper.py",
     ".agents/skills/gatekeeper/scripts/gatekeeper.py",
     ".claude/skills/gatekeeper/scripts/gatekeeper.py",
+    ".agents/plugins/gatekeeper/skills/gatekeeper/scripts/gatekeeper.py",
 )
 RECORD_NAMES = re.compile(r'^(RECORD_BRANCH|RECORD_REF) = "([^"\n]*)"', re.MULTILINE)
 
@@ -17663,13 +17664,15 @@ def stale_copy() -> str | None:
         for path in GATEKEEPER_COPIES:
             try:
                 theirs = dict(
-                    RECORD_NAMES.findall(git("-C", str(top), "show", f"origin/main:{path}"))
+                    RECORD_NAMES.findall(
+                        git("-C", str(top), "show", f"{forge()}/{default_branch()}:{path}")
+                    )
                 )
             except subprocess.CalledProcessError:
                 continue
             if theirs and any(mine.get(key) != value for key, value in theirs.items()):
                 return (
-                    f"this copy of the gatekeeper names its records {mine}, but origin/main's {path} names them"
+                    f"this copy of the gatekeeper names its records {mine}, but the default branch's {path} names them"
                     f" {theirs}: a record written here would not be read by main's gate-record. Run the checkout's"
                     " own copy (or a current pack clone) instead of an older preinstalled one"
                 )

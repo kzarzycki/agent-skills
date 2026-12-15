@@ -21,6 +21,8 @@ def main_has(monkeypatch: pytest.MonkeyPatch, text: str | None) -> None:
         return text
 
     monkeypatch.setattr(approvals, "git", git)
+    monkeypatch.setattr(approvals, "forge", lambda *_a: "origin")
+    monkeypatch.setattr(approvals, "default_branch", lambda: "main")
     monkeypatch.setattr(approvals, "toplevel", lambda: approvals.Path("."))
 
 
@@ -33,7 +35,7 @@ def test_an_older_copy_refuses_and_names_both(monkeypatch: pytest.MonkeyPatch) -
     main_has(monkeypatch, MAIN)
     monkeypatch.setattr(approvals.Path, "read_text", lambda _self: OLD)
     why = approvals.stale_copy()
-    assert why and "origin/main" in why and "gate-record" in why
+    assert why and "default branch" in why and "gate-record" in why
 
 
 def test_no_copy_in_main_refuses_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -54,3 +56,20 @@ def test_push_record_refuses_before_pushing(monkeypatch: pytest.MonkeyPatch) -> 
     with pytest.raises(real.Refused, match="stale"):
         real.push_record(record)
     assert pushed == []
+
+
+def test_a_default_branch_other_than_main_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    # F2 of the pass-2 verdict: the branch name was hardcoded, so on `master` the guard passed in silence
+    seen: list[str] = []
+
+    def git(*args: str) -> str:
+        seen.append(args[-1])
+        return MAIN
+
+    monkeypatch.setattr(approvals, "git", git)
+    monkeypatch.setattr(approvals, "forge", lambda *_a: "upstream")
+    monkeypatch.setattr(approvals, "default_branch", lambda: "master")
+    monkeypatch.setattr(approvals, "toplevel", lambda: approvals.Path("."))
+    monkeypatch.setattr(approvals.Path, "read_text", lambda _self: OLD)
+    assert approvals.stale_copy()
+    assert seen[0] == f"upstream/master:{PATH}"
