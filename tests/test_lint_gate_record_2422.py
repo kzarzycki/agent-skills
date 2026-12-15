@@ -102,6 +102,9 @@ def commit_on_top(clone: Path, name: str, text: str) -> str:
     ],
     ids=["python lint error", "invalid changelog.d entry", "changed-file whitespace"],
 )
+@pytest.mark.timeout(
+    300
+)  # the module fixture clones the whole repository: over the 60 s default on a loaded host (#4477)
 def test_check_fast_fails_with_no_hook_installed(
     checkout: Path, name: str, text: str, said: str
 ) -> None:
