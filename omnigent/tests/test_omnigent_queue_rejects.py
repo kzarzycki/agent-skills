@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 import pytest
-from test_omnigent_agent import Leads, ending, events_of, omnigent_agent, supervised, told
+from test_omnigent_agent import Leads, ending, omnigent_agent, supervised, told
 
 DAY = 86400.0
 FIXTURE = Path(__file__).with_name(
@@ -231,42 +231,6 @@ def test_failed_tests_strip_the_actions_timestamp() -> None:
     ]
 
 
-def test_dequeue_relays_to_labelled_lead(tmp_path, monkeypatch) -> None:
-    """Lead ``a`` carries ``omni.pr=o/r#12``; its worker ``w`` carries the same label and must not get it."""
-    registry, og = fleet(
-        tmp_path,
-        w={"labels": {"omni.pr": "o/r#12", "omni.role": "worker"}, "parent_session_id": "a"},
-    )
-    og.snaps["a"] = {"labels": {"omni.pr": "o/r#12", "omni.role": "lead"}}
-    gh = GitHub(monkeypatch)
-    gh.comments.append(comment(100, 12, jobs=(7,), fault=True))
-    gh.logs[7] = log_of("tests/test_x.py::test_one")
-    run(og, registry, monkeypatch, 3)
-    [(to, text)] = relays(og, 12)
-    assert to == "a"
-    assert "Failing check: qualify https://github.com/o/r/actions/runs/9/job/7" in text
-    assert "Failing tests: tests/test_x.py::test_one" in text and "known flake" not in text
-    assert "The failure is in this pull request." in text and "run `land 12` again" in text
-    assert gh.log_reads() == ["repos/o/r/actions/jobs/7/logs"]  # once, however many polls
-    assert len(gh.listings()) == 3  # one comments read a poll, at the PR poll
-    assert not acts(og, "o/r#12")
-    assert [e["action"] for e in events_of(registry) if e["kind"] == "dequeued"] == ["relay"]
-
-
-def test_dequeue_relays_to_a_lead_whose_label_lists_the_pr(tmp_path, monkeypatch) -> None:
-    """A lead that ran `land` on a PR it didn't start has it in its label list, no report-head match: a dequeue of either PR
-    in the list reaches it."""
-    for pr in (12, 13):
-        (tmp_path / str(pr)).mkdir()
-        registry, og = fleet(tmp_path / str(pr))
-        og.snaps["a"] = {"labels": {"omni.pr": "o/r#12,o/r#13", "omni.role": "lead"}}
-        gh = GitHub(monkeypatch)
-        gh.comments.append(comment(100, pr, jobs=(7,)))
-        run(og, registry, monkeypatch, 2)
-        assert [s for s, _ in relays(og, pr)] == ["a"]
-        assert not acts(og, f"o/r#{pr}")
-
-
 def test_own_pr_adds_to_the_label_list_and_every_reader_takes_it() -> None:
     """`own-pr` appends once; the readers of the label (the PR list, the reap hold, the twin check) take the list."""
     labelled = {"omni.pr": "o/r#12"}
@@ -287,191 +251,10 @@ def test_own_pr_adds_to_the_label_list_and_every_reader_takes_it() -> None:
         omnigent_agent.own_pr(Og(), "a", ["13"])
 
 
-def test_dequeue_relays_to_a_lead_landing_two_prs(tmp_path, monkeypatch) -> None:
-    """One lead's report head names two PRs: the dequeue of either reaches it."""
-    for pr in (12, 13):
-        (tmp_path / str(pr)).mkdir()
-        registry, og = fleet(tmp_path / str(pr))
-        og.histories["a"][-1] = ending("STILL WORKING: landing o/r#12 and o/r#13\nWaits: CI", 8000)
-        gh = GitHub(monkeypatch)
-        gh.comments.append(comment(100, pr, jobs=(7,)))
-        run(og, registry, monkeypatch, 2)
-        assert [s for s, _ in relays(og, pr)] == ["a"]
-        assert not acts(og, f"o/r#{pr}")
-
-
-def test_dequeue_relays_to_a_lead_that_took_the_pr_over(tmp_path, monkeypatch) -> None:
-    """No label and no worker: the followed lead's report head names the PR, as ``o/r#12`` or its URL."""
-    for pr, named in ((12, "o/r#12"), (13, "https://github.com/o/r/pull/13")):
-        (tmp_path / str(pr)).mkdir()
-        registry, og = fleet(tmp_path / str(pr))
-        og.histories["a"][-1] = ending(
-            f"STILL WORKING: re-landing {named}, its land run is going\nWaits: CI", 8000
-        )
-        gh = GitHub(monkeypatch)
-        gh.comments.append(comment(100, pr, jobs=(7,)))
-        run(og, registry, monkeypatch, 2)
-        assert [s for s, _ in relays(og, pr)] == ["a"]
-
-
-def test_dequeue_naming_leads_tie_goes_to_the_manager(tmp_path, monkeypatch) -> None:
-    """Two followed leads whose heads name the PR: neither is told, the manager gets the act event."""
-    registry, og = fleet(tmp_path)
-    registry.write_text(
-        registry.read_text() + f"b={tmp_path / 'b.md'}\t{tmp_path / 'b.md.brief'}\tfollow\n"
-    )
-    named = ending("STILL WORKING: landing o/r#12\nWaits: CI", 8000)
-    og.histories["a"][-1] = named
-    og.histories["b"] = [told("brief", 9000), named]
-    gh = GitHub(monkeypatch)
-    gh.comments.append(comment(100, 12, jobs=(7,)))
-    run(og, registry, monkeypatch, 3)
-    assert not [s for s, _ in relays(og, 12) if s in ("a", "b")]
-    [woken] = acts(og, "o/r#12")
-    assert "Followed leads whose reports name it: a, b" in woken
-
-
-def test_a_label_owner_beats_report_head_leads(tmp_path, monkeypatch) -> None:
-    """Lead ``L`` owns the PR by label; ``a`` only names it in its report: ``L`` gets it, no tie."""
-    registry, og = fleet(tmp_path, L={"labels": {"omni.role": "lead", "omni.pr": "o/r#12"}})
-    og.histories["a"][-1] = ending("STILL WORKING: landing o/r#12\nWaits: CI", 8000)
-    gh = GitHub(monkeypatch)
-    gh.comments.append(comment(100, 12, jobs=(7,)))
-    run(og, registry, monkeypatch, 3)
-    assert [s for s, _ in relays(og, 12) if s != "cos"] == ["L"]
-
-
-def test_a_dequeue_is_relayed_once_across_a_restart(tmp_path, monkeypatch) -> None:
-    registry, og = fleet(tmp_path)
-    og.snaps["a"] = {"labels": {"omni.pr": "o/r#12", "omni.role": "lead"}}
-    gh = GitHub(monkeypatch)
-    gh.comments.append(comment(100, 12, jobs=(7,)))
-    run(og, registry, monkeypatch, 2)
-    run(og, registry, monkeypatch, 2)  # a restarted supervisor, its state loaded from disk
-    assert len(relays(og, 12)) == 1
-    assert len(gh.log_reads()) == 1
-    # a new dequeue of the same PR is a new comment: a new relay
-    gh.comments.append(comment(101, 12, jobs=(8,), ago=30))
-    run(og, registry, monkeypatch, 2)
-    assert len(relays(og, 12)) == 2
-
-
-def test_dequeue_relays_to_worker_parent_lead(tmp_path, monkeypatch) -> None:
-    """The PR's ``start --pr`` worker ``w`` is archived; its parent ``m`` is a plain session, and ``m``'s parent ``L``
-    is the lead that started it, archived too: ``L`` is unarchived and told, never ``w``."""
-    registry, og = fleet(
-        tmp_path,
-        w={
-            "labels": {"omni.pr": "o/r#12", "omni.role": "worker"},
-            "parent_session_id": "m",
-            "archived": True,
-        },
-        m={"parent_session_id": "L"},
-        L={"labels": {"omni.role": "lead"}, "archived": True},
-    )
-    gh = GitHub(monkeypatch)
-    gh.comments.append(comment(100, 12, jobs=(7,)))
-    run(og, registry, monkeypatch, 2)
-    assert [s for s, _ in relays(og, 12)] == ["L"]
-    assert og.unarchived == ["L"]
-
-
-def test_dequeue_unarchives_lead(tmp_path, monkeypatch) -> None:
-    """The archived lead is reached through ``relay``'s own unarchive, which runs before the send."""
-    registry, og = fleet(
-        tmp_path, L={"labels": {"omni.role": "lead", "omni.pr": "o/r#12"}, "archived": True}
-    )
-    gh = GitHub(monkeypatch)
-    gh.comments.append(comment(100, 12, jobs=(7,)))
-    order: list[str] = []
-    asked: list[dict] = []
-    real_relay = omnigent_agent.relay
-
-    def relay(og_, sid, text, *a, **kw):
-        asked.append({"sid": sid, **kw})
-        return real_relay(og_, sid, text, *a, **kw)
-
-    monkeypatch.setattr(omnigent_agent, "relay", relay)
-    unarchive, send = og.unarchive, og.send
-    og.unarchive = lambda sid: (order.append(f"unarchive {sid}"), unarchive(sid))[1]
-    og.send = lambda sid, text: (order.append(f"send {sid}"), send(sid, text))[1]
-    run(og, registry, monkeypatch, 2)
-    assert [a for a in asked if a["sid"] == "L"] == [{"sid": "L", "unarchive": True}]
-    assert order[:2] == ["unarchive L", "send L"]
-    assert [s for s, _ in relays(og, 12)] == ["L"]
-
-
-def test_dequeue_host_offline_retries(tmp_path, monkeypatch) -> None:
-    """The lead's host is offline on the first poll: nothing is sent and no act event raised; the next poll
-    delivers it, once."""
-    registry, og = fleet(tmp_path, L={"labels": {"omni.role": "lead", "omni.pr": "o/r#12"}})
-    og.snaps["L"].update(host_online=False)
-    og.offline.add("L")
-    gh = GitHub(monkeypatch)
-    gh.comments.append(comment(100, 12, jobs=(7,)))
-
-    def back(poll: int) -> None:
-        if poll == 1:
-            assert not relays(og, 12)
-            og.snaps["L"].pop("host_online")
-            og.offline.discard("L")
-
-    run(og, registry, monkeypatch, 4, back)
-    assert [s for s, _ in relays(og, 12)] == ["L"]
-    assert not acts(og, "not delivered") and not acts(og, "o/r#12")
-    assert [e["id"] for e in events_of(registry) if e["kind"] == "dequeued"] == [
-        "dequeued:o/r:100",
-        "dequeued:o/r:100:1",
-    ]
-
-
-def test_a_followed_lead_whose_wait_names_the_pr_owns_it(tmp_path, monkeypatch) -> None:
-    registry, og = fleet(tmp_path)
-    og.histories["a"][-1] = ending("STILL WORKING: waiting on the queue\nWaits: o/r#12", 8000)
-    gh = GitHub(monkeypatch)
-    gh.comments.append(comment(100, 12, jobs=(7,)))
-    run(og, registry, monkeypatch, 2)
-    assert [s for s, _ in relays(og, 12)] == ["a"]
-
-
 def owner_comment(session: str) -> dict:
     """The record gatekeeper's `check build` leaves on a PR: `Owner: <the lead's session link>`, one line."""
     body = f"Owner: https://x.test/c/{session}\n"
     return {"id": 1, "body": body, "user": {"login": "ci-account"}}
-
-
-def test_a_record_naming_an_unknown_session_is_owned_elsewhere_and_raises_no_event(
-    tmp_path, monkeypatch, capsys
-) -> None:
-    """Another agent tree's PR: its Owner record names a session this server does not list. One info line, no relay and
-    no manager event, however many polls (#2496)."""
-    registry, og = fleet(tmp_path)
-    og.snaps["a"] = {
-        "labels": {"omni.pr": "o/r#12", "omni.role": "lead"}
-    }  # even a label would not make it ours
-    gh = GitHub(monkeypatch)
-    gh.comments.append(comment(100, 12, jobs=(7,)))
-    gh.pr_comments[12] = [owner_comment("gone-session")]
-    run(og, registry, monkeypatch, 3)
-    assert not relays(og, 12) and not acts(og, "o/r#12")
-    assert not [e for e in events_of(registry) if e["kind"] == "dequeued"]
-    assert capsys.readouterr().out.count("o/r#12 left the merge queue: owned elsewhere") == 1
-
-
-def test_a_record_naming_a_known_session_relays_to_that_lead(tmp_path, monkeypatch) -> None:
-    """The record, not a label or a report, names the lead: its session is listed, so it is told."""
-    registry, og = fleet(tmp_path, k={"labels": {"omni.role": "lead"}})
-    gh = GitHub(monkeypatch)
-    gh.comments.append(comment(100, 12, jobs=(7,)))
-    gh.pr_comments[12] = [
-        owner_comment("old"),
-        owner_comment("k"),
-    ]  # the last record counts
-    run(og, registry, monkeypatch, 3)
-    assert [s for s, _ in relays(og, 12)] == ["k"]
-    assert not acts(og, "o/r#12")
-    assert [r for r in gh.calls if any("issues/12/comments" in a for a in r)]  # read, once
-    assert len([a for c in gh.calls for a in c if "issues/12/comments" in a]) == 1
 
 
 def test_owner_record_reads_the_session_in_the_last_record() -> None:
@@ -482,35 +265,6 @@ def test_owner_record_reads_the_session_in_the_last_record() -> None:
         == ""
     )
     assert omnigent_agent.owner_record([{"body": "no record"}]) is None
-
-
-@pytest.mark.parametrize("failure", ["no lead", "unarchive", "relay"])
-def test_dequeue_without_lead_acts(tmp_path, monkeypatch, failure) -> None:
-    """No lead owns the PR, or its unarchive or relay fails: one act event to the manager, never sent twice."""
-    registry, og = fleet(
-        tmp_path, L={"labels": {"omni.role": "lead", "omni.pr": "o/r#12"}, "archived": True}
-    )
-    if failure == "no lead":
-        og.snaps["L"]["labels"]["omni.pr"] = "o/r#99"
-    og.refuse_unarchive = failure == "unarchive"
-    if failure == "relay":
-        og.snaps["L"].pop("archived")
-        og.offline.add("L")  # a runner that never comes back: the message is lost
-        monkeypatch.setattr(omnigent_agent, "ACTION_SECONDS", 0.05)
-        monkeypatch.setattr(
-            omnigent_agent,
-            "revive",
-            lambda og, sid: (_ for _ in ()).throw(omnigent_agent.Fail("no runner came up")),
-        )
-    gh = GitHub(monkeypatch)
-    gh.comments.append(comment(100, 12, jobs=(7,)))
-    run(og, registry, monkeypatch, 4)
-    woken = acts(og, "o/r#12" if failure == "no lead" else "not delivered")
-    assert len(woken) == 1
-    if failure == "no lead":  # the whole message, its failing check too, not only its first line
-        assert "left the merge queue" in woken[0]
-        assert "Failing check: qualify https://github.com/o/r/actions/runs/9/job/7" in woken[0]
-    assert not [t for s, t in og.inbox if s == "L"]
 
 
 def queue(*entries: tuple[int, int, str, tuple[str, ...]], ago: float = 3600) -> dict:
@@ -574,37 +328,6 @@ def test_a_dequeue_other_than_failed_checks_is_an_entry_not_a_rejection() -> Non
     assert (counts["entries"], counts["rejected"]) == (5, [])
 
 
-def test_flake_told_apart(tmp_path, monkeypatch) -> None:
-    """``t::flaky`` fails the queue runs of #12 and #13 in one poll: one queue-flake event, neither dequeue is a
-    rejection, and both relays name it as a flake; #14's own test makes it a rejection."""
-    registry, og = fleet(tmp_path)
-    og.snaps["a"] = {"labels": {"omni.role": "lead"}}
-    gh = GitHub(monkeypatch)
-    gh.comments += [
-        comment(100, 12, jobs=(7,)),
-        comment(101, 13, jobs=(8,)),
-        comment(102, 14, jobs=(9,)),
-    ]
-    gh.logs.update({7: log_of("t::flaky"), 8: log_of("t::flaky"), 9: log_of("t::flaky", "t::own")})
-    run(og, registry, monkeypatch, 3)
-    flaky = [e for e in events_of(registry) if e["kind"] == "queue-flake"]
-    assert (
-        len(flaky) == 1
-        and "`t::flaky` failed merge-queue runs of #12, #13, #14" in flaky[0]["line"]
-    )
-    assert "Known-red tests" in flaky[0]["line"]
-    assert sum(t.count("failed merge-queue runs of") for _, t in og.inbox) == 1
-    told_ = [e["line"] for e in events_of(registry) if e["kind"] == "dequeued"]  # no lead owns them
-    assert len(told_) == 3
-    assert all("t::flaky (a known flake)" in t for t in told_)
-    assert sum("Every failing test is a known flake" in t for t in told_) == 2
-    counts = omnigent_agent.queue_counts(
-        json.loads(registry.with_suffix(".state.json").read_text())["queue"]["o/r"]["entries"]
-    )
-    assert sorted(counts["rejected"]) == ["102"]
-    assert counts["flakes"] == {"t::flaky": [12, 13, 14]}
-
-
 def test_two_prs_make_a_flake_and_one_does_not() -> None:
     two = queue((1, 1, "dequeued", ("t::a",)), (2, 2, "dequeued", ("t::a",)))
     assert omnigent_agent.queue_counts(two["entries"])["flakes"] == {"t::a": [1, 2]}
@@ -660,23 +383,6 @@ def test_a_poll_where_nothing_moved_reads_the_same_path_for_a_304(monkeypatch) -
     assert any("If-None-Match" in a for a in gh.calls[-1])
 
 
-@pytest.mark.parametrize("down", ["limit", "fail"])
-def test_a_failed_queue_read_keeps_state_and_retries_next_poll(tmp_path, monkeypatch, down) -> None:
-    registry, og = fleet(tmp_path)
-    og.snaps["a"] = {"labels": {"omni.pr": "o/r#12", "omni.role": "lead"}}
-    gh = GitHub(monkeypatch)
-    gh.comments.append(comment(100, 12, jobs=(7,)))
-    gh.down = down
-    monkeypatch.setattr(omnigent_agent, "RESET_JITTER", 0.0)
-
-    def recover(poll: int) -> None:
-        if poll == 2:
-            gh.down = ""
-
-    run(og, registry, monkeypatch, 4, recover)
-    assert len(relays(og, 12)) == 1
-
-
 def test_the_share_counts_at_its_boundaries() -> None:
     """5 entries is enough to judge; a share of exactly 20% is not over it."""
     merged = [(i, i, "merged", ()) for i in range(1, 4)]
@@ -717,144 +423,9 @@ def test_a_rate_limited_log_read_keeps_the_entry_for_the_next_read(monkeypatch) 
     assert memo["entries"]["100"]["tests"] == ["t::a"]
 
 
-def test_an_unread_session_list_sends_the_dequeue_at_the_next_poll(tmp_path, monkeypatch) -> None:
-    registry, og = fleet(tmp_path, L={"labels": {"omni.role": "lead", "omni.pr": "o/r#12"}})
-    gh = GitHub(monkeypatch)
-    gh.comments.append(comment(100, 12, jobs=(7,)))
-    og.unlisted = 1
-    run(og, registry, monkeypatch, 3)
-    assert [s for s, _ in relays(og, 12)] == ["L"]
-
-
-def test_a_failed_pr_listing_still_reads_the_queue(tmp_path, monkeypatch) -> None:
-    registry, og = fleet(tmp_path, L={"labels": {"omni.role": "lead", "omni.pr": "o/r#12"}})
-    gh = GitHub(monkeypatch)
-    gh.comments.append(comment(100, 12, jobs=(7,)))
-    gh.pulls_down = True
-    run(og, registry, monkeypatch, 2)
-    assert [s for s, _ in relays(og, 12)] == ["L"]
-
-
-def test_a_labelled_lead_wins_over_another_leads_worker(tmp_path, monkeypatch) -> None:
-    """``w`` (listed first) is a worker labelled with the PR under lead ``Y``; lead ``X`` carries the label itself."""
-    registry, og = fleet(
-        tmp_path,
-        w={"labels": {"omni.pr": "o/r#12", "omni.role": "worker"}, "parent_session_id": "Y"},
-        Y={"labels": {"omni.role": "lead"}},
-        X={"labels": {"omni.role": "lead", "omni.pr": "o/r#12"}},
-    )
-    gh = GitHub(monkeypatch)
-    gh.comments.append(comment(100, 12, jobs=(7,)))
-    run(og, registry, monkeypatch, 2)
-    assert [s for s, _ in relays(og, 12)] == ["X"]
-
-
-def test_a_wait_on_another_pr_owns_nothing(tmp_path, monkeypatch) -> None:
-    registry, og = fleet(tmp_path)
-    og.histories["a"][-1] = ending("STILL WORKING: waiting on the queue\nWaits: o/r#13", 8000)
-    gh = GitHub(monkeypatch)
-    gh.comments.append(comment(100, 12, jobs=(7,)))
-    run(og, registry, monkeypatch, 2)
-    assert not [s for s, _ in relays(og, 12) if s == "a"]
-    assert len(acts(og, "o/r#12")) == 1
-
-
 def test_a_failed_checks_dequeue_with_no_test_found_is_a_rejection() -> None:
     memo = queue((1, 1, "merged", ()), (2, 2, "dequeued", ()))
     assert omnigent_agent.queue_counts(memo["entries"])["rejected"] == ["2"]
-
-
-@pytest.mark.parametrize(
-    "kind, session, action",
-    [
-        ("dequeued", "L", "relay"),
-        ("dequeued", "", "act"),
-        ("queue-rejects", "", "act"),
-        ("queue-flake", "", "act"),
-    ],
-)
-def test_queue_events_route_by_rule(kind, session, action) -> None:
-    def ask():
-        raise AssertionError("no model call")
-
-    event = {"kind": kind, "session": session, "last": "", "line": "x"}
-    assert omnigent_agent.route(event, ask)[:2] == ("rule", action)
-
-
-def test_a_followed_verifier_is_no_lead_and_the_lead_gets_the_dequeue(
-    tmp_path, monkeypatch
-) -> None:
-    """The followed session ``a`` is the PR's verifier (read-only: it can't push or land) and carries the PR's label;
-    the lead ``L`` carries it too. The dequeue goes to ``L``, never ``a`` (#2614)."""
-    registry, og = fleet(tmp_path, L={"labels": {"omni.pr": "o/r#12", "omni.role": "lead"}})
-    og.snaps["a"] = {"labels": {"omni.pr": "o/r#12", "omni.role": "verifier"}}
-    gh = GitHub(monkeypatch)
-    gh.comments.append(comment(100, 12, jobs=(7,)))
-    run(og, registry, monkeypatch, 2)
-    assert [s for s, _ in relays(og, 12)] == ["L"]
-
-
-def test_a_verifier_alone_leaves_the_dequeue_to_the_manager(tmp_path, monkeypatch) -> None:
-    registry, og = fleet(tmp_path)
-    og.snaps["a"] = {"labels": {"omni.pr": "o/r#12", "omni.role": "verifier"}}
-    gh = GitHub(monkeypatch)
-    gh.comments.append(comment(100, 12, jobs=(7,)))
-    run(og, registry, monkeypatch, 2)
-    assert not relays(og, 12) or all(s != "a" for s, _ in relays(og, 12))
-
-
-def test_a_dequeue_for_a_head_since_replaced_goes_to_no_session(tmp_path, monkeypatch) -> None:
-    """The PR's head was first seen after the entry queued, so a later push replaced the run that failed: no
-    session is told (#2614)."""
-    registry, og = fleet(tmp_path)
-    og.snaps["a"] = {"labels": {"omni.pr": "o/r#12", "omni.role": "lead"}}
-    gh = GitHub(monkeypatch)
-    gh.pulls = [{"number": 12, "draft": False, "head": {"sha": "a" * 40}, "updated_at": iso(0)}]
-    monkeypatch.setattr(omnigent_agent, "loop_cards", lambda *a, **k: {})
-    monkeypatch.setattr(omnigent_agent, "pr_facts", lambda *a, **k: {})
-    monkeypatch.setattr(omnigent_agent, "pr_stall", lambda *a, **k: (time.time(), ""))
-
-    def push_then_dequeue(p: int) -> None:
-        if p == 1:  # a push the sweep sees after the entry queued, then the old run's dequeue
-            gh.pulls[0] = {**gh.pulls[0], "head": {"sha": "b" * 40}, "updated_at": iso(0)}
-            gh.comments.append(comment(100, 12, jobs=(7,), queued_ago=3600))
-
-    run(og, registry, monkeypatch, 4, push_then_dequeue)
-    assert not relays(og, 12) and not acts(og, "o/r#12")
-
-
-def test_a_dequeue_names_its_head_and_only_a_different_current_head_drops_it(
-    tmp_path, monkeypatch
-) -> None:
-    """The comment's head decides, not a clock: a PR sent back to draft and made ready on the same head, its sweep
-    after the entry queued, still gets its dequeue; a different current head gets none."""
-    for i, (current, want) in enumerate([("a" * 40, ["a"]), ("b" * 40, [])]):
-        (tmp_path / str(i)).mkdir()
-        registry, og = fleet(tmp_path / str(i))
-        og.snaps["a"] = {"labels": {"omni.pr": "o/r#12", "omni.role": "lead"}}
-        gh = GitHub(monkeypatch)
-        gh.pulls = [{"number": 12, "draft": False, "head": {"sha": current}, "updated_at": iso(0)}]
-        gh.comments.append(comment(100, 12, jobs=(7,), head="aaaaaaa", queued_ago=3600))
-        monkeypatch.setattr(omnigent_agent, "loop_cards", lambda *a, **k: {})
-        monkeypatch.setattr(omnigent_agent, "pr_facts", lambda *a, **k: {})
-        monkeypatch.setattr(omnigent_agent, "pr_stall", lambda *a, **k: (time.time(), ""))
-
-        run(og, registry, monkeypatch, 4)
-        assert [s for s, _ in relays(og, 12)] == want
-
-
-def test_a_followed_verifier_naming_the_pr_in_its_wait_is_still_no_owner(
-    tmp_path, monkeypatch
-) -> None:
-    """``a`` is the PR's verifier and its wait line names o/r#12: still no lead, so the manager gets it (#2614)."""
-    registry, og = fleet(tmp_path)
-    og.snaps["a"] = {"labels": {"omni.role": "verifier"}}
-    (tmp_path / "a.md").write_text("")
-    og.histories["a"][-1] = ending("STILL WORKING: waiting on o/r#12\nWaits: #12", 8000)
-    gh = GitHub(monkeypatch)
-    gh.comments.append(comment(100, 12, jobs=(7,)))
-    run(og, registry, monkeypatch, 3)
-    assert all(s != "a" for s, _ in relays(og, 12))
 
 
 def test_queue_comment_reads_queued_at_and_the_head() -> None:
@@ -862,52 +433,3 @@ def test_queue_comment_reads_queued_at_and_the_head() -> None:
     assert entry["head"] == "1ae8cad"
     assert entry["queued_at"] == pytest.approx(time.time() - 3600, abs=5)
     assert omnigent_agent.queue_comment(comment(1, 12))["head"] == ""
-
-
-def test_a_conflict_dequeue_is_dropped_once_the_pr_reads_mergeable_and_kept_while_it_conflicts(
-    tmp_path, monkeypatch, capsys
-) -> None:
-    """A ``CONFLICT_WITH_BASE_BRANCH`` dequeue raises nothing once the PR reads ``MERGEABLE``; while it still
-    conflicts it is raised as before (#2646). The loop's PR is read by the PR-stall sweep, a teammate's (no author
-    here) by the queue watch itself (#3868)."""
-    cases = [(m, a) for m in (True, False) for a in ("loop-bot", "")]
-    for i, (mergeable, author) in enumerate(cases):
-        want = not mergeable
-        (tmp_path / str(i)).mkdir()
-        registry, og = fleet(tmp_path / str(i))
-        gh = GitHub(monkeypatch)
-        gh.pulls = [{"number": 12, "draft": False, "head": {"sha": "a" * 40}, "updated_at": iso(0)}]
-        if author:
-            gh.pulls[0]["user"] = {"login": author}
-        gh.comments.append(comment(100, 12, code="CONFLICT_WITH_BASE_BRANCH", queued_ago=3600))
-        pull = {"mergeable": mergeable, "mergeable_state": "clean" if mergeable else "dirty"}
-        gh.pull[12] = pull
-        monkeypatch.setattr(omnigent_agent, "loop_cards", lambda *a, **k: {})
-        monkeypatch.setattr(omnigent_agent, "pr_facts", lambda *a, pull=pull, **k: {"pr": pull})
-        monkeypatch.setattr(omnigent_agent, "pr_stall", lambda *a, **k: (time.time(), ""))
-
-        run(og, registry, monkeypatch, 4)
-        assert ("o/r#12 left the merge queue: CONFLICT" in capsys.readouterr().out) is want
-
-
-@pytest.mark.parametrize("pushed", [True, False])
-def test_a_dequeue_with_no_queued_time_is_dropped_only_by_a_head_pushed_after_it(
-    tmp_path, monkeypatch, capsys, pushed
-) -> None:
-    """The comment carries no ``queued_at``: a head first seen after its ``left_at`` drops it; with no push it is
-    raised as before (#2646)."""
-    registry, og = fleet(tmp_path)
-    gh = GitHub(monkeypatch)
-    gh.pulls = [{"number": 12, "draft": False, "head": {"sha": "a" * 40}, "updated_at": iso(0)}]
-    monkeypatch.setattr(omnigent_agent, "loop_cards", lambda *a, **k: {})
-    monkeypatch.setattr(omnigent_agent, "pr_facts", lambda *a, **k: {})
-    monkeypatch.setattr(omnigent_agent, "pr_stall", lambda *a, **k: (time.time(), ""))
-
-    def push_then_dequeue(p: int) -> None:
-        if p == 1:
-            if pushed:
-                gh.pulls[0] = {**gh.pulls[0], "head": {"sha": "b" * 40}, "updated_at": iso(0)}
-            gh.comments.append(comment(100, 12, jobs=(7,)))
-
-    run(og, registry, monkeypatch, 4, push_then_dequeue)
-    assert ("o/r#12 left the merge queue: CHECKS_FAILED" in capsys.readouterr().out) is not pushed

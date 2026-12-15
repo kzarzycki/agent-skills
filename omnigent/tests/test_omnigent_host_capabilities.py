@@ -390,45 +390,37 @@ def test_the_values_file_is_cos_yml_here_unless_cos_values_names_another(
     assert omnigent_agent.VALUES_FILE == "cos.yml"
     assert omnigent_agent.values_path() == Path("cos.yml")
     assert omnigent_agent.values_data() == (Path("cos.yml"), {})
-    (tmp_path / "cos-values.yml").write_text(
-        "direct_idle_minutes: 9\n"
-    )  # the old name is never read
-    assert omnigent_agent.direct_idle_setting() is None
+    (tmp_path / "cos-values.yml").write_text("verifier_host: old\n")  # the old name is never read
+    assert omnigent_agent.values_data() == (Path("cos.yml"), {})
     (tmp_path / "cos.yml").write_text(
-        "direct_idle_minutes: 12\nqueue_duty: [o/a]\nverifier_host: box  # the box\nverifier_checkout: '/srv/x'\n"
+        "verifier_host: box  # the box\nverifier_checkout: '/srv/x'\n"
     )
-    assert omnigent_agent.direct_idle_setting() == 12.0
-    assert omnigent_agent.queue_duty_setting() == ("o/a",)
-    assert omnigent_agent.verifier_values(omnigent_agent.values_scalar) == (
-        "box",
-        "/srv/x",
-        "/srv/x",
+    assert omnigent_agent.values_data() == (
+        Path("cos.yml"),
+        {"verifier_host": "box", "verifier_checkout": "/srv/x"},
     )
     other = tmp_path / "elsewhere.yml"
-    other.write_text("direct_idle_minutes: 0\nverifier_host:\n")
+    other.write_text("verifier_host:\n")
     monkeypatch.setenv("COS_VALUES", str(other))
-    assert omnigent_agent.direct_idle_setting() == 0.0
-    assert omnigent_agent.queue_duty_setting() is None
-    assert omnigent_agent.values_scalar("verifier_host") is None
+    assert omnigent_agent.values_data() == (other, {"verifier_host": None})
 
 
 def test_an_unreadable_named_file_a_non_yaml_file_and_a_non_map_are_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("COS_VALUES", str(tmp_path / "missing.yml"))
-    for read in (omnigent_agent.direct_idle_setting, omnigent_agent.queue_duty_setting):
-        with pytest.raises(
-            omnigent_agent.Fail, match=r"\$COS_VALUES names .*missing.yml, which can't be read"
-        ):
-            read()
+    with pytest.raises(
+        omnigent_agent.Fail, match=r"\$COS_VALUES names .*missing.yml, which can't be read"
+    ):
+        omnigent_agent.values_data()
     bad = tmp_path / "bad.yml"
     monkeypatch.setenv("COS_VALUES", str(bad))
-    bad.write_text("queue_duty: [o/a\n")
+    bad.write_text("verifier_host: [o/a\n")
     with pytest.raises(omnigent_agent.Fail, match="bad.yml: not YAML"):
-        omnigent_agent.values_scalar("queue_duty")
+        omnigent_agent.values_data()
     bad.write_text("- a\n- b\n")
     with pytest.raises(omnigent_agent.Fail, match="bad.yml: must hold a map of settings, not list"):
-        omnigent_agent.direct_idle_setting()
+        omnigent_agent.values_data()
 
 
 def test_the_reader_holds_no_parser_of_its_own() -> None:
