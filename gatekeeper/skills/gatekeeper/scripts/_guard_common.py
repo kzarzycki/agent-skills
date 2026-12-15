@@ -543,8 +543,20 @@ def _local_branches(cwd: Path) -> list[tuple[str, str]]:
     return _refs(cwd, "refs/heads")
 
 
-def _full(name: str) -> str:
+def norm_head(ref: str) -> str:
+    """Normalize Git's ``@`` shorthand for ``HEAD`` (including ``@^...`` / ``@~...``)."""
+    if ref == "@":
+        return "HEAD"
+    if ref.startswith(("@^", "@~")):
+        return "HEAD" + ref[1:]
+    return ref
+
+
+def full_ref(name: str) -> str:
     return name if name.startswith("refs/") else f"refs/heads/{name}"
+
+
+_full = full_ref
 
 
 def _commit(cwd: Path, rev: str) -> str:
@@ -608,13 +620,22 @@ def push_remote(
     cfg_opts: tuple[str, ...] | list[str] = (),
 ) -> str:
     """The remote ``git push <args>`` sends to: the one it names (``--repo``, its first word), else the checked-out
-    branch's ``pushRemote``, ``remote.pushDefault``, the branch's ``remote``, else ``origin``."""
+    branch's ``pushRemote``, ``remote.pushDefault``, the branch's ``remote``, else ``origin`` when configured (or the
+    sole configured remote when ``origin`` is absent), else ``origin``."""
     named = _push_words(args).remote
     if named:
         return named
     head = head if head is not None else current_branch(cwd)
     keys = (f"branch.{head}.pushRemote", "remote.pushDefault", f"branch.{head}.remote")
-    return _config_get(cwd, *keys, cfg_opts=cfg_opts) or "origin"
+    if configured := _config_get(cwd, *keys, cfg_opts=cfg_opts):
+        return configured
+    out = run(cwd, "git", *cfg_opts, "remote")
+    remotes = (
+        [r.strip() for r in out.stdout.splitlines() if r.strip()] if out.returncode == 0 else []
+    )
+    if len(remotes) == 1:
+        return remotes[0]
+    return "origin"
 
 
 # the update flags of `git push --porcelain` whose refs a push sends: a fast-forward, a forced update, a new ref
@@ -859,6 +880,9 @@ def resolve_push_targets(
         src, colon, dst = bare.partition(":")
         if not src:
             continue  # a deletion
+        src = norm_head(src)
+        if colon:
+            dst = norm_head(dst)
         if not colon:
             is_sim = sim_branch is not None and src in (head, sim_branch)
             short_tag = (
@@ -915,6 +939,8 @@ def resolve_push_targets(
             continue
         if src == "HEAD":
             local, oid = (f"refs/heads/{head}" if head else "HEAD"), _commit(cwd, head_rev)
+        elif src.startswith(("HEAD^", "HEAD~")):
+            local, oid = src, _commit(cwd, head_rev + src[4:])
         elif sim_branch is not None and src in (head, sim_branch):
             local, oid = sim_branch, sim_oid
         else:
@@ -964,7 +990,9 @@ def checkout_target(subcmd: str, args: list[str]) -> tuple[str, str | None] | No
     pos = positional(args, valued, stop_at_dashdash=True)
     if new is not None:
         return new, pos[0] if pos else "HEAD"
-    if not pos or pos[0] == "-":
+    if not pos:
+        return ("HEAD", None) if any(a in ("-d", "--detach") for a in args) else None
+    if pos[0] == "-":
         return None
     return pos[0], None
 
@@ -1018,6 +1046,9 @@ def advance_checkout(
     a checkout or new branch whose implicit or explicit start point names ``HEAD`` (or the previous simulated branch
     name) starts at ``prev``'s simulated commit rather than on-disk ``HEAD``."""
     target, start = move
+    target = norm_head(target)
+    if start is not None:
+        start = norm_head(start)
     if prev is not None:
         prev_names = {"HEAD"}
         if prev[0]:
@@ -1080,10 +1111,10 @@ def pushed_refs(text: str, cwd: Path | None = None) -> list[tuple[str, str, str]
 def recovered_rows(cwd: Path, exported: tuple[str, str, str]) -> list[tuple[str, str, str]] | None:
     """Every ref the push sends, under pre-commit, which hands a hook only the first (``exported``): the rows of the
     ancestor ``git push``'s arguments (``ancestor_push_call``, preserving safe ``-c`` / env push-selection config):
-    git's own dry run of them (``dry_run_rows``), else the rows read from them (``resolve_push_targets``). None, so the
-    caller keeps ``exported`` alone, when no ancestor is a ``git push``, its targets depend on ``push.default`` (one
-    ref, the one pre-commit exported), or they don't include ``exported``'s destination (that push is not the one this
-    hook runs for)."""
+    git's own dry run of them (``dry_run_rows``), else the rows read from them (``resolve_push_targets``). None, so
+    the caller keeps ``exported`` alone, when no ancestor is a ``git push``, neither dry-run nor local resolution
+    produces rows (for example, a single-branch default that pre-commit already exported), or the resolved rows do
+    not include ``exported``'s destination (that push is not the one this hook runs for)."""
     call = ancestor_push_call()
     if call is None:
         return None

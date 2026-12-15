@@ -93,12 +93,13 @@ def branch_held(
     any PR exists (the first push of a branch opens it, #2998), an issue a commit the push adds names: the commits
     since the base up to the pushed ``oid`` (``HEAD`` when not given), whichever branch is checked out."""
     pulls = open_pulls(cwd, repo, branch)
+    open_list = pulls if isinstance(pulls, list) else []
     numbers: list[int] = []
-    for pull in pulls if isinstance(pulls, list) else []:
+    for pull in open_list:
         numbers += [int(n) for n in [pull.get("number")] if n] + closed_issues(
             pull.get("body") or ""
         )
-    if base := base_ref(cwd, remote, url, cfg_opts=cfg_opts):
+    if not open_list and (base := base_ref(cwd, remote, url, cfg_opts=cfg_opts)):
         log = run(cwd, "git", "log", "--format=%B", f"{base}..{oid or 'HEAD'}")
         numbers += closed_issues(log.stdout) if log.returncode == 0 else []
     for number in dict.fromkeys(numbers):

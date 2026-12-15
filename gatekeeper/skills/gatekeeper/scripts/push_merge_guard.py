@@ -25,6 +25,7 @@ from _guard_common import (
     base_ref,
     checkout_target,
     clear_git_env,
+    full_ref,
     gated_repo,
     git,
     git_config_opts,
@@ -34,6 +35,7 @@ from _guard_common import (
     legacy_gated_files,
     legacy_layout_refusal,
     loop_off,
+    norm_head,
     open_pulls,
     positional,
     push_remote,
@@ -392,10 +394,39 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
                 st.worktrees[wt_path] = (repo_dir, start_ref)
         elif subcmd in ("checkout", "switch"):
             if target := checkout_target(subcmd, args):
-                # a pending merge stays on the ref it lands on
-                st.checked_out[key] = advance_checkout(repo_dir, st.checked_out.get(key), target)
+                prev_ref = _merged_ref(st, key, repo_dir)
+                new_checkout = advance_checkout(repo_dir, st.checked_out.get(key), target)
+                detach = any(a in ("-d", "--detach") for a in args)
+                if detach and target[1] is None:
+                    new_checkout = (None, new_checkout[1])
+                st.checked_out[key] = new_checkout
+                if pending := st.pending_base_merge.get(key):
+                    if target[1] is not None:
+                        start = norm_head(target[1])
+                        src_ref = prev_ref if start == "HEAD" else full_ref(start)
+                        new_ref = f"refs/heads/{target[0]}"
+                        if src_ref in pending:
+                            pending.add(new_ref)
+                        else:
+                            pending.discard(new_ref)
+                    elif detach:
+                        src = norm_head(target[0])
+                        src_ref = prev_ref if src == "HEAD" else full_ref(src)
+                        if src_ref in pending:
+                            pending.add("HEAD")
+                        else:
+                            pending.discard("HEAD")
+                    if new_checkout[0] is not None:
+                        pending.discard("HEAD")
+                    if not pending:
+                        st.pending_base_merge.pop(key, None)
         elif subcmd == "reset":
-            st.pending_base_merge.pop(key, None)
+            pos = positional(args, set(), stop_at_dashdash=True)
+            target_rev = norm_head(pos[0]) if pos else "HEAD"
+            if target_rev != "HEAD" and (pending := st.pending_base_merge.get(key)):
+                pending.discard(_merged_ref(st, key, repo_dir))
+                if not pending:
+                    st.pending_base_merge.pop(key, None)
         elif subcmd == "fetch":
             if (
                 not loop_off(repo_dir)
@@ -405,7 +436,10 @@ def judge(command: str, cwd: Path, depth: int = 0, state: _State | None = None) 
                 st.fetched[key] = _fetch_kind(repo_dir, args, base, branch_head)
         elif subcmd == "merge":
             if "--abort" in args:
-                st.pending_base_merge.pop(key, None)
+                if pending := st.pending_base_merge.get(key):
+                    pending.discard(_merged_ref(st, key, repo_dir))
+                    if not pending:
+                        st.pending_base_merge.pop(key, None)
                 continue
             if bypass or loop_off(repo_dir) or (targets := _merge_targets(args)) is None:
                 continue

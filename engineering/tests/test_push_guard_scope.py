@@ -343,6 +343,13 @@ def test_loop_off_leaves_a_hold_in_force(merged, forge):
 # --- through the real pre-commit framework ---
 
 
+def _pre_commit_env(forge: Forge, tmp_path: Path) -> dict[str, str]:
+    env = {**os.environ, **forge.env, "PRE_COMMIT_HOME": str(tmp_path / "pc-home")}
+    for name in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "LOOP_MERGE_MAIN", "PRE_COMMIT"):
+        env.pop(name, None)
+    return env
+
+
 @pytest.fixture
 def pc(merged, forge, tmp_path, bare_template):
     bare = tmp_path / "origin.git"
@@ -354,9 +361,7 @@ def pc(merged, forge, tmp_path, bare_template):
         f"        entry: {hook_entry(MERGE)}\n        language: system\n        stages: [pre-push]\n"
         "        always_run: true\n        pass_filenames: false\n"
     )
-    env = {**os.environ, **forge.env, "PRE_COMMIT_HOME": str(tmp_path / "pc-home")}
-    for name in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "LOOP_MERGE_MAIN"):
-        env.pop(name, None)
+    env = _pre_commit_env(forge, tmp_path)
     subprocess.run(
         [*PRE_COMMIT, "install", "-t", "pre-push"],
         cwd=merged,
@@ -846,9 +851,7 @@ def pushed(merged, forge, tmp_path, bare_template):
     git(merged, "config", f"url.{bare}.insteadOf", "git@github.com:acme/widgets.git")
     git(merged, "push", "-q", "origin", "main", "HEAD^1:refs/heads/pr", "HEAD^1:refs/heads/aaa")
     shutil.copytree(GATEKEEPER, merged / ".agents/skills/gatekeeper/scripts")
-    env = {**os.environ, **forge.env, "PRE_COMMIT_HOME": str(tmp_path / "pc-home")}
-    for name in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "LOOP_MERGE_MAIN"):
-        env.pop(name, None)
+    env = _pre_commit_env(forge, tmp_path)
 
     def push(ids, *refspecs):
         hooks = [h for h in _own_pre_push_hooks() if h["id"] in ids]
@@ -1008,9 +1011,7 @@ def install_pre_push(
     (where / ".pre-commit-config.yaml").write_text(
         yaml.safe_dump({"repos": [{"repo": "local", "hooks": hooks}]}, sort_keys=False)
     )
-    env = {**os.environ, **forge.env, "PRE_COMMIT_HOME": str(tmp_path / "pc-home")}
-    for name in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "LOOP_MERGE_MAIN", "PRE_COMMIT"):
-        env.pop(name, None)
+    env = _pre_commit_env(forge, tmp_path)
     subprocess.run(
         [*PRE_COMMIT, "install", "-t", "pre-push"],
         cwd=where,
@@ -2545,3 +2546,82 @@ def test_both_guards_and_entry_points_pure_stdlib_local_budget(
             check=False,
         )
         assert done.returncode == 0, (script_name, mode, done.stderr)
+
+
+@pytest.mark.slow  # pre-commit installs and real pushes
+def test_stacked_unheld_pr_is_not_blocked_by_lower_branch_held_issue(
+    fresh, forge, tmp_path, bare_template
+):
+    """Pass 11 F2: a stacked branch ``upper`` with an open unheld PR into ``lower`` is not blocked by a held issue
+    closed only on ``lower``; pushing ``lower`` (no open PR yet, or held PR) is still refused."""
+    git(fresh, "checkout", "-q", "-b", "lower", "main")
+    git(fresh, "commit", "-q", "--allow-empty", "-m", "lower work\n\nCloses #9")
+    git(fresh, "checkout", "-q", "-b", "upper", "lower")
+    git(fresh, "commit", "-q", "--allow-empty", "-m", "upper work")
+    forge.set(
+        pulls=[pull(number=12, branch="upper", base="lower")],
+        labels={"9": ["loop:hold"]},
+    )
+    # Control: pushing `lower` (which has no open PR yet and closes held #9) is still refused in both modes
+    code, err = claude("git push origin lower", fresh, {**forge.env, "_guard": "hold"})
+    assert code == 2 and "#9 is held" in err, err
+    push = install_pre_push(fresh, tmp_path, forge, ["hold_guard"], bare_template)
+    code, out, _branches = push("lower")
+    assert code != 0 and "#9 is held" in out, out
+    # Claude and real pre-commit hold_guard both allow pushing the stacked unheld PR branch `upper`
+    assert claude("git push origin upper", fresh, {**forge.env, "_guard": "hold"}) == (0, "")
+    code, out, _branches = push("upper")
+    assert code == 0 and "hold_guard" in out, out
+
+
+@pytest.mark.slow  # spawns git and the guards
+@pytest.mark.parametrize("push_cmd", ["git push origin @", "git push origin @:pr"])
+def test_at_shorthand_targets_checked_out_branch_for_both_guards(merged, forge, push_cmd):
+    """Pass 11 F3: Git's ``@`` shorthand for ``HEAD`` targets ``refs/heads/<current>`` (and ``@:pr`` targets
+    ``refs/heads/pr``) in both Claude ``push_merge_guard`` and ``hold_guard``."""
+    for guard, env in _both(forge, OPEN_INTO_MAIN):
+        code, err = claude(push_cmd, merged, dict(env))
+        assert code == 2, (guard, push_cmd, err, forge.asked())
+        assert "head=acme:pr" in forge.asked(), (guard, push_cmd, forge.asked())
+        assert guard == "push" or "#7 is held" in err, err
+
+
+@pytest.mark.slow  # spawns git and the guards
+def test_bare_push_resolves_sole_non_origin_remote(merged, forge, tmp_path, bare_template):
+    """Pass 11 F4: when ``origin`` is renamed to a sole remote ``upstream`` and ``push.default=current`` with no
+    branch remote configured, bare ``git push`` resolves ``upstream`` and refuses in both Claude guards."""
+    bare = tmp_path / "upstream.git"
+    shutil.copytree(bare_template, bare)
+    git(merged, "remote", "rename", "origin", "upstream")
+    git(merged, "config", f"url.{bare}.insteadOf", "git@github.com:acme/widgets.git")
+    git(merged, "config", "push.default", "current")
+    git(merged, "push", "-q", "--no-verify", "upstream", "main")
+    dry = git(merged, "push", "--dry-run", "--porcelain")
+    assert "refs/heads/pr:refs/heads/pr" in dry, dry
+    for guard, env in _both(forge, OPEN_INTO_MAIN):
+        code, err = claude("git push", merged, dict(env))
+        assert code == 2, (guard, err, forge.asked())
+        assert "repos/acme/widgets/pulls" in forge.asked(), (guard, forge.asked())
+        assert guard == "push" or "#7 is held" in err, err
+
+
+@pytest.mark.slow  # spawns git and the guards
+@pytest.mark.parametrize(
+    ("command", "refused"),
+    [
+        ("git merge main && git switch -c copy && git push origin HEAD:pr", True),
+        ("git merge main && git checkout -b copy && git push origin HEAD:pr", True),
+        ("git merge main && git switch -c copy && git push origin @:pr", True),
+        ("git merge main && git switch -c copy && git push origin copy:pr", True),
+        ("git merge main && git switch main && git reset --hard HEAD && git push origin pr", True),
+        ("git merge main && git reset --hard HEAD && git push origin pr", True),
+        ("git merge main && git reset --hard HEAD^1 && git push origin pr", False),
+        ("git merge main && git switch -C pr main && git push origin pr", False),
+    ],
+)
+def test_pending_merge_survives_branch_creation_and_unrelated_reset(fresh, forge, command, refused):
+    """Pass 11 F5: a pending base merge carries across branch creation (``switch -c`` / ``checkout -b``) and survives
+    an unrelated or no-op ``reset`` on another branch (or ``HEAD``), while a real reset of ``pr`` clears it."""
+    forge.set(pulls=OPEN_INTO_MAIN)
+    code, err = claude(command, fresh, {**forge.env, "_guard": "push"})
+    assert (code == 2) is refused, (command, code, err)
