@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.74 - 2026-12-15
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.73 - 2026-12-15
 
 - `verbs.md` and `policy.md`'s example `.gatekeeper.yml` show `bot.<login>.verifier`: `exempt` (the default) for the no-review sentence, `verifier: required` with `waive: [issue, evidence]` on the `renovate` lane and `verifier: tag-pin` on the `pack-bump` lane (#4505).
