@@ -95,6 +95,10 @@ def test_a_valid_targets_map_and_spec_required_pass() -> None:
         ("targets: [dev]\n", "targets: must be a map of branch names or globs"),
         ("loop:\n  spec_required: maybe\n", "loop.spec_required: 'maybe' is not true or false"),
         ("loop:\n  ignore_branches: [spike/*]\n", "loop.ignore_branches: is an operational key"),
+        (
+            "targets:\n  dev:\n    loop: {gate_exclude_hosts: [x]}\n",
+            "targets.dev.loop.gate_exclude_hosts: is gone",
+        ),
     ],
 )
 def test_targets_entries_are_checked_strictly_with_the_top_level_validators(
@@ -222,6 +226,7 @@ def test_ignore_branches_is_validated_in_every_layer(
 )
 def test_branch_ignored_matches_globs(branch: str | None, ignored: bool) -> None:
     assert LC.branch_ignored(branch, ["spike/*", "project/*"]) is ignored
+    assert LC.branch_ignored(branch, ["*"]) is bool(branch)  # no glob names a detached HEAD
 
 
 def test_the_cli_check_validates_both_files(tmp_path: Path, repo: Path) -> None:
