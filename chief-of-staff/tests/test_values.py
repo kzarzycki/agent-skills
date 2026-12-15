@@ -80,6 +80,22 @@ def test_manager_missing_field_is_named(tmp_path):
         cv.load(home=tmp_path)
 
 
+def test_manager_optional_session_field(tmp_path):
+    _write(
+        tmp_path,
+        "managers:\n  - scope: [org/repo-a]\n    registry: r.registry\n    board: b.md\n    session: pm-sess-1\n",
+    )
+    v = cv.load(home=tmp_path)
+    assert v.get("managers")[0]["session"] == "pm-sess-1"
+    _write(
+        tmp_path,
+        "managers:\n  - scope: [org/repo-a]\n    registry: r.registry\n    board: b.md\n    session: ''\n",
+    )
+    with pytest.raises(cv.ValuesError) as e:
+        cv.load(home=tmp_path)
+    assert e.value.keys == ("managers[0].session",)
+
+
 def test_group_must_be_a_mapping(tmp_path):
     _write(tmp_path, "dashboard: [a]\n")
     with pytest.raises(cv.ValuesError, match="dashboard: must be a mapping"):

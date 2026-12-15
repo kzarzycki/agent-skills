@@ -173,6 +173,50 @@ def test_approved_spec_clears_memo_when_label_removed() -> None:
     assert memo["told"] == []
 
 
+def test_approved_spec_skips_epic_containers() -> None:
+    """#4327: `approved_specs` skips epic container issues (by `epic` label or sub-issues)."""
+    memo: dict = {}
+    epic_by_label = _issue(501, "Epic container", labels=("approved:spec", "epic"))
+    epic_by_subs = {
+        **_issue(502, "Parent container", labels=("approved:spec",)),
+        "sub_issues_summary": {"total": 3, "completed": 1},
+    }
+    leaf_spec = _issue(503, "Leaf spec", labels=("approved:spec",))
+    events = omnigent_agent.approved_specs(
+        "o/r",
+        memo,
+        issues=[epic_by_label, epic_by_subs, leaf_spec],
+        open_prs=[],
+    )
+    assert len(events) == 1
+    assert "#503" in events[0][1]
+    assert memo["told"] == [503]
+
+
+def test_omnigent_send_delivery_queue_on_idle(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#4327: Omnigent.send forwards optional delivery='queue_on_idle' and omits it when unset."""
+    posted: list[tuple[str, str, dict]] = []
+    og = omnigent_agent.Omnigent("https://example.invalid")
+    monkeypatch.setattr(
+        og,
+        "call",
+        lambda method, path, body=None, **kw: posted.append((method, path, body)) or {},
+    )
+
+    og.send("sid-1", "default msg")
+    assert "delivery" not in posted[-1][2]["data"]
+
+    og.send("sid-1", "queued msg", delivery="queue_on_idle")
+    assert posted[-1][2]["data"]["delivery"] == "queue_on_idle"
+
+    og.delivery = "queue_on_idle"
+    og.send("sid-1", "inherited msg")
+    assert posted[-1][2]["data"]["delivery"] == "queue_on_idle"
+
+    with pytest.raises(omnigent_agent.Fail, match="unknown delivery mode"):
+        og.send("sid-1", "bad", delivery="invalid_mode")
+
+
 # --- Part 2: direct_idle_minutes ---
 
 
