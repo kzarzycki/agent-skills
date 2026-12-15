@@ -33,6 +33,7 @@ pytestmark = pytest.mark.slow
 # the apm releases consumers pin (their mise.toml) and the newest one, which `uv tool install` resolves
 APM_RELEASES = ["0.30.0", "0.33.0", "latest"]
 HOOKS_PACKAGE = PACKAGE.parent / "gatekeeper-hooks"
+GATEKEEPER_SKILL = PACKAGE.parent / "gatekeeper" / "skills" / "gatekeeper"
 
 
 def _apm(tmp_path: Path, release: str) -> Path:
@@ -184,12 +185,37 @@ def test_engineering_installs_into_a_three_target_project(tmp_path: Path) -> Non
         "heavy_run_guard.py",
         "secret_env_guard.py",
     } <= {p.name for p in wrappers.iterdir()}
-    elsewhere = [
+    assert leaked_hooks(consumer) == []
+
+
+def leaked_hooks(consumer: Path) -> list[Path]:
+    """gatekeeper-hooks' files under a non-Claude target (#4495): a file under a `hooks/` directory, or one named as
+    a gatekeeper-hooks file the gatekeeper skill doesn't ship itself (its push guards are the skill's, for any
+    agent). A skill script merely named for hooks, such as the gatekeeper's `hook_sync.py`, is no leaked hook."""
+    skill_scripts = {p.name for p in (GATEKEEPER_SKILL / "scripts").iterdir()}
+    hook_only = {p.name for p in (HOOKS_PACKAGE / "hooks").iterdir()} - skill_scripts
+    return [
         path
         for root in (".agents", ".codex", ".gemini", ".agent")
         if (consumer / root).exists()
         for path in (consumer / root).rglob("*")
         if path.is_file()
-        and ("hook" in path.name or path.name in ("heavy_run_guard.py", "secret_env_guard.py"))
+        and ("hooks" in path.relative_to(consumer / root).parts[:-1] or path.name in hook_only)
     ]
-    assert elsewhere == []
+
+
+def test_leaked_hooks_flags_a_hook_wrapper_and_ignores_a_skill_script(tmp_path: Path) -> None:
+    """#4495: a gatekeeper-hooks wrapper or any file under a `hooks/` directory in `.agents/` is a leak; the
+    gatekeeper skill's `scripts/hook_sync.py` and its push guards are not."""
+    scripts = tmp_path / ".agents" / "skills" / "gatekeeper" / "scripts"
+    scripts.mkdir(parents=True)
+    for name in ("hook_sync.py", "push_merge_guard.py", "hold_guard.py"):
+        (scripts / name).write_text("")
+    assert leaked_hooks(tmp_path) == []
+
+    wrapper = tmp_path / ".agents" / "heavy_run_guard.py"
+    shutil.copy(HOOKS_PACKAGE / "hooks" / "heavy_run_guard.py", wrapper)
+    manifest = tmp_path / ".codex" / "hooks" / "anything.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("{}")
+    assert sorted(leaked_hooks(tmp_path)) == sorted([wrapper, manifest])
