@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.71 - 2026-12-15
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.70 - 2026-12-15
 
 - `heavy_run_guard.py` lets local runs (and a poll loop) through on a branch the loop config's `loop.ignore_branches` names (#4240), read from the highest of `.agents/loop.local.yml`, `.agents/loop.yml` and their home layers that sets it, with PyYAML or its own stdlib reader; the branch is the checkout's or linked worktree's own `HEAD`, a detached one is never ignored, and a file it can't read for sure keeps the guard on. The hold and secret guards never read the list.

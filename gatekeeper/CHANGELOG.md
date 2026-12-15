@@ -5,6 +5,12 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.71 - 2026-12-15
+
+- `scripts/hook_sync.py` rewrites or drops, in one pass, each entry in `.claude/settings.json`, `.claude/apm-hooks.json` and `.pre-commit-config.yaml` that names a pack hook or skill script an install moved or pruned, such as the `engineering-hooks` -> `gatekeeper-hooks` rename, and this repo's `agent-sync` runs it after `apm install`, so a missing PreToolUse script no longer refuses every Bash call and no one edits a hook entry by hand (#4113).
+- `approve merge <pr> --head <sha> --question-id <id>` records a card-verified go: it reads the owner's Omnigent question card first and refuses, writing nothing, unless the card is `answered`, names the PR and its head, and every answer opens with `Approve` (an unreadable card refuses too); the record then carries `Question:` and `Card: answered`. A level whose merge asks `approval` (by default a `risk.critical_paths` change) now takes only such a go, so a go recorded without a card, which may be a delegate's word, holds the merge in `check merge` and `land`; a `go` level still takes either (#4454).
+- `bot.<login>.verifier` (`exempt`, the default, `required` or `tag-pin`) decouples a bot lane's `waive` from its verifier exemption: a `required` lane (a dependency updater such as Renovate) waives `[issue, evidence]` and still needs a satisfied verdict on the head, with a high-risk PR still waiting for the owner's go; a `tag-pin` lane (it needs `branch`) skips the review only for a pin to a released tag byte for byte, never on the commit-author check alone. `check setup` and `check policy` refuse any other value. This repo's `bot.pack-bump` lane is now `tag-pin` (#4459).
+
 ## 0.37.70 - 2026-12-15
 
 - A cloud session's 403 is one clear line naming the host fallback: a refused `loop-gate/*` record delete says so once and names `approvals.py prune-records` (or the next `land`) on the landing host instead of a raw line per branch; a refused `land` or `owner` status names what carries the step, and the break-glass `land` status no longer fails `land` on a 403 (#4204).

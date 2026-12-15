@@ -5,6 +5,13 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.71 - 2026-12-15
+
+- `omnigent_agent.py question <id>` prints an owner question card as Omnigent's `GET /v1/questions/<id>` holds it, as JSON, exiting 1 with one line when it can't be read, for the gatekeeper's card-verified go (#4454).
+- `loop_config.py check` reads `bot.<login>.verifier` (`exempt`, `required` or `tag-pin`) as the gatekeeper does and refuses any other value (#4459).
+- `omnigent_agent.py supervise`: the login watch no longer asks the owner to log in when `omnigent login-status --live` fails to reach the server (`network_error`, a TLS reset, a timeout, a DNS or connection failure); like a server 5xx, it keeps the last state and looks again after `LOGIN_RETRY`. A refusal or an expired grant still asks for a login (#4468).
+- `omnigent_agent.py claude-cloud-run`: a command that writes a gate record runs at `agents.worker`'s Claude model (its own, else its `fallback` entry on a Claude harness), no longer at `agents.helper.model`, which a setup may make its small model, the one that refuses a record (#4377). An explicit `--model` is kept unless it is the helper's own model; a command that records nothing still takes the helper; with no worker model the helper runs it as before (#4482).
+
 ## 0.37.70 - 2026-12-15
 
 - `loop_config.py` validates `.gatekeeper.yml`'s `targets:` (each entry's sections by the top-level validators; any other section or a nested `targets:` refused even on a lenient read) and `loop.spec_required`, and takes `loop: {ignore_branches: [<glob>...]}` in every `loop.yml` layer, refusing any other `loop.` key there as the repo policy's (#4240). New API: `target_for`, `target_policy` and `deep_merged` resolve a policy for a base branch, `ignored_branches` and `branch_ignored` read and match the ignore list; `land.needs` placement reads the default branch's `targets:` entry.
