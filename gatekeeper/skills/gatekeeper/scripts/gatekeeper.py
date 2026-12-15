@@ -4670,8 +4670,12 @@ def pin_target(pull: dict[str, Any]) -> str | None:
     files = released[1]
     if not deployed_is_tag(deployed, files, placed):
         return None
-    owned = {path: v for v, path in (base[2] if base else ())}  # main's lock alone controls what a PR may remove
-    vendored = {path: v for v, path in deployed} | owned  # deployed path -> the package folder (virtual_path) that ships it
+    owned = {
+        path: v for v, path in (base[2] if base else ())
+    }  # main's lock alone controls what a PR may remove
+    vendored = {
+        path: v for v, path in deployed
+    } | owned  # deployed path -> the package folder (virtual_path) that ships it
 
     def source(path: str, removed: bool = False) -> str | None:
         found = VENDORED.fullmatch(path)

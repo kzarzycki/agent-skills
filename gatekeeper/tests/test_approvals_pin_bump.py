@@ -432,6 +432,4 @@ def test_deployed_is_tag_reads_each_entry_against_its_own_package() -> None:
     placed = {LOOP_VENDORED: ("100644", BLOB)}
     pairs = [("loop", ".claude/skills/engineering-loop"), ("loop", LOOP_VENDORED)]
     assert approvals.deployed_is_tag(pairs, tagged, placed)
-    assert not approvals.deployed_is_tag(
-        [("engineering", p) for _, p in pairs], tagged, placed
-    )
+    assert not approvals.deployed_is_tag([("engineering", p) for _, p in pairs], tagged, placed)
