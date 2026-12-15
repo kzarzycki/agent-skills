@@ -83,6 +83,8 @@ def bump(
         lambda repo, tag: (TAGGED, tagged) if repo == approvals.PACK_REPO and tag == TAG else None,
     )
     placed = {SKILL: ("100644", SKILL_BLOB), HOOK: ("100644", placed_hook or hook_blob)}
+    # each extra file the diff adds or changes is in the head's tree too, so a test reaches the mapping, not a gap
+    placed |= {c["filename"]: ("100644", c["sha"]) for c in extra if c["status"] != "removed"}
     monkeypatch.setattr(approvals, "tree", lambda _sha: placed)
     monkeypatch.setattr(approvals, "repo_tags", lambda _repo: {TAG: TAGGED})
     return pull(files=tuple(found["filename"] for found in changed))
