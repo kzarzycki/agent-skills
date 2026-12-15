@@ -11,7 +11,7 @@ from test_approvals_gate_steps_narrowing import project  # noqa: F401  (the fixt
 
 
 def test_no_command_reads_the_narrowed_record_and_prints_its_command(
-    project: dict[str, Any], capsys: pytest.CaptureFixture[str]  # noqa: F811
+    project: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
     project["start"]()
     head = project["pr"](1)
@@ -24,7 +24,7 @@ def test_no_command_reads_the_narrowed_record_and_prints_its_command(
 
 
 def test_no_command_and_no_record_names_the_narrowed_command(
-    project: dict[str, Any], capsys: pytest.CaptureFixture[str]  # noqa: F811
+    project: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
     project["start"]()
     head = project["pr"](1)
