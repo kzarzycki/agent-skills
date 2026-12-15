@@ -24,7 +24,7 @@ from test_approvals import put_policy
 FLOW = "levels: {low: {merge: approval}, high: {merge: approval}}\n"
 BLOCK = "levels:\n  low:\n    merge: approval\n  high:\n    merge: approval\n"
 STYLES = pytest.mark.parametrize("settings", [FLOW, BLOCK], ids=["flow", "block"])
-WAITS = "waits for an approver's go on its head"
+WAITS = "waits for the owner's card-verified go on its head"
 
 
 @STYLES
@@ -48,8 +48,10 @@ def test_land_merges_nothing_without_the_go_and_merges_with_one_by_anyone(
     code, lines = lands["land"]("1")
     assert code == approvals.WAITING and any(WAITS in line for line in lines), lines
     assert lands["merged"]() == []
-    # a go on the head by a person other than the one who opened it: any account that may write counts
-    lands["pulls"][1]["comments"]["nodes"].append(note(record("merge", "owner", head=head)))
+    # a card-verified go on the head by a person other than the one who opened it: any account that may write counts
+    lands["pulls"][1]["comments"]["nodes"].append(
+        note(record("merge", "owner", head=head, question="question_1", card="answered"))
+    )
     hub[head] = [status("owner", f"The approver's go on {head[:12]}")]
     code, lines = lands["land"]("1")
     assert code == 0, lines

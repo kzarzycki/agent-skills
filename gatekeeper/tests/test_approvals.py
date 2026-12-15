@@ -351,7 +351,9 @@ HELD = f"PR #7 waits for an approver's go on its head (`approve merge 7 --head {
 def given_go(pr: dict[str, Any], hub: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
     """`pr` with the owner's go on its head as `approve merge` leaves it: the record on the PR, the status in `hub`."""
     head = pr["headRefOid"]
-    pr["comments"]["nodes"].append(note(record("merge", "owner", head=head)))
+    pr["comments"]["nodes"].append(
+        note(record("merge", "owner", head=head, question="question_1", card="answered"))
+    )
     hub.setdefault(head, []).insert(0, status("owner", f"The owner's go on {head[:12]}"))
     return pr
 
@@ -8916,6 +8918,8 @@ def test_a_merge_that_may_have_changed_the_prs_code_carries_nothing(
 APPROVER_GO = f"The approver's go on {HEAD[:12]}"
 LABELLED_HIGH = HELD + "`risk:high` is on PR #7"
 OWNER_RECORD = f"Approved by the owner.\nApproved: merge\nBy: owner\nHead: {HEAD}\n"
+# the record a card-verified go writes (#4454), which a `merge: approval` level takes alone
+CARD_RECORD = OWNER_RECORD + "Question: question_1\nCard: answered\n"
 
 
 @pytest.fixture
@@ -9664,8 +9668,8 @@ def test_land_deletes_the_record_branches_of_the_prs_it_merged(
 ORDERS = loop_md("risk:\n  merge_paths:\n    - src/orders/**\n")
 ORDERS_AUTO = loop_md("spec:\n  auto: true\nrisk:\n  merge_paths:\n    - src/orders/**\n")
 ORDERS_HELD = (
-    f"PR #7 waits for an approver's go on its head (`approve merge 7 --head {HEAD}`; `approved:merge` is"
-    " no go), since it touches `src/orders/place.py`, which `risk.merge_paths` names"
+    f"PR #7 waits for the owner's card-verified go on its head (`approve merge 7 --head {HEAD} --question-id <id>`;"
+    " `approved:merge` is no go), since it touches `src/orders/place.py`, which `risk.merge_paths` names"
     " (`src/orders/**`), so only an approver approves its merge"
 )
 # a satisfied pass that judges the change low, so neither label nor verifier holds it
@@ -9754,12 +9758,17 @@ def test_check_merge_waits_on_a_merge_path_and_passes_an_approvers_go_until_a_pu
     ordering: dict[str, Any],
     hub: dict[str, list[dict[str, Any]]],
     capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     assert gate(capsys, "check", "merge", "7") == (approvals.WAITING, [ORDERS_HELD])
     assert (7, "risk:high", True) in ordering["posted"]  # the board shows why it waits
     ordering["posted"].clear()
     ordering["pull"]["baseRefName"] = "main"
-    assert gate(capsys, "approve", "merge", "7", "--head", HEAD)[0] == 0
+    card = {"status": "answered", "message": f"Merge PR #7 at {HEAD}?", "answers": ["Approve"]}
+    monkeypatch.setattr(approvals, "question_card", lambda _question: card)
+    assert (
+        gate(capsys, "approve", "merge", "7", "--head", HEAD, "--question-id", "question_1")[0] == 0
+    )
     assert gate(capsys, "check", "merge", "7") == (0, [f"PR #7: the go on {HEAD} is an approver's"])
     ordering["pull"]["headRefOid"] = "c" * 40
     ordering["pull"]["reviews"]["nodes"] = [{**LOW, "commit": {"oid": "c" * 40}}]
@@ -9783,7 +9792,7 @@ def test_land_never_merges_a_merge_path_pr_without_the_owners_go_on_its_head(
     assert code == approvals.WAITING
     assert ORDERS_HELD.replace(HEAD, head) in lines
     assert lands["merged"]() == []
-    pr["comments"]["nodes"].append(note(OWNER_RECORD.replace(HEAD, head)))
+    pr["comments"]["nodes"].append(note(CARD_RECORD.replace(HEAD, head)))
     hub[head] = [status("owner", f"The owner's go on {head[:12]}")]
     code, lines = lands["land"]("7")
     assert code == 0, lines
