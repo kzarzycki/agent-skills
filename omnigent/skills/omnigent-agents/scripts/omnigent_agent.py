@@ -3025,7 +3025,9 @@ class Omnigent:
 
     def users(self, workspace: str, host_id: str) -> list[dict]:
         """The live sessions (not archived, not failed) on host ``host_id`` whose workspace is
-        ``workspace``, sub-agents included; on this host both paths are compared resolved."""
+        ``workspace``, sub-agents included; on this host both paths are compared resolved. A
+        verifier holds it only while its turn runs: it leaves the tree as it found it, so a
+        stopped one releases it for a rerun (#4442), while a lead or worker holds it while live."""
         here = host_id == self.host_id
 
         def same(path: object) -> bool:
@@ -3034,7 +3036,11 @@ class Omnigent:
             norm = os.path.realpath if here else os.path.normpath
             return norm(str(path)) == norm(workspace)
 
-        return [s for s in live_sessions(self, host_id) if same(s.get("workspace"))]
+        def holds(s: dict) -> bool:
+            role = (s.get("labels") or {}).get("omni.role")
+            return role != "verifier" or str(s.get("status")) in RUNNING
+
+        return [s for s in live_sessions(self, host_id) if same(s.get("workspace")) and holds(s)]
 
     def children(self, sid: str) -> list[str]:
         page = self.call("GET", f"/v1/sessions/{sid}/child_sessions?limit=100")
