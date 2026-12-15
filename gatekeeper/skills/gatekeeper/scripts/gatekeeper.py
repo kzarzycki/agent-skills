@@ -12825,7 +12825,9 @@ def merges(
     open, or before the next once the heartbeat lost the lock (`held` emptied; None: no lock). No gate runs on the
     base's new tip. Each landed PR gets a `Landed` comment. Right before its merge call a PR's head gets the `land`
     status naming the nonce of the lock commit `held` ends with, which the base's ruleset can require, so only a land
-    merges (#1289); a merge GitHub then refuses, or leaves open, turns it to an error."""
+    merges (#1289); a merge GitHub then refuses, or leaves open, turns it to an error. The gate's own statuses the base
+    requires (`loop:approvals`, `gatekeeper`) are posted green with it, so a run of the project's workflow from before
+    a go holds no merge this land judged (#4443)."""
     local, done = signed(loop), []
 
     def owned() -> str | None:
@@ -12865,6 +12867,11 @@ def merges(
                     )
                     is None
                 )
+                # the gate's own statuses the base requires: land just judged this head as `check merge` does, and
+                # the project's workflow may still show its run from before the go, which GitHub's merge would wait
+                # on (#4443)
+                for own in sorted(required_checks(base) & {APPROVALS, GATEKEEPER}):
+                    unwritten(head, own, f"check merge passed under the lock {lock_name(base)}")
                 try:
                     owned()
                     port("forge").merge(pull["number"], method, head)
