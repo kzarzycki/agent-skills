@@ -350,6 +350,8 @@ def test_a_stale_file_the_tag_dropped_is_no_pin_target(monkeypatch: pytest.Monke
 
 LOOP_VENDORED = ".claude/skills/engineering-loop/scripts/loop.py"
 LOOP_SOURCE = "loop/skills/engineering-loop/scripts/loop.py"
+LOOP_SKILL_MD = ".claude/skills/engineering-loop/SKILL.md"
+LOOP_SKILL_MD_SOURCE = "loop/skills/engineering-loop/SKILL.md"
 
 
 def transitive_lock(commit: str = TAGGED, loop_commit: str | None = None) -> str:
@@ -440,10 +442,12 @@ def test_deployed_is_tag_reads_each_entry_against_its_own_package() -> None:
 
 def test_a_package_whose_deployed_files_were_emptied_fails_the_tag_check() -> None:
     # F1 of the pass-1 verdict: a package with no entries was never checked, so emptying its list passed
-    tagged = {LOOP_SOURCE: ("100644", BLOB)}
+    # the tag's loop folder is a skill (it has a SKILL.md), which apm deploys: a folder with none is not (#4445)
+    tagged = {LOOP_SOURCE: ("100644", BLOB), LOOP_SKILL_MD_SOURCE: ("100644", BLOB)}
     assert not approvals.deployed_is_tag([], ["loop"], tagged, {})
     pairs = [("loop", ".claude/skills/engineering-loop"), ("loop", LOOP_VENDORED)]
-    placed = {LOOP_VENDORED: ("100644", BLOB)}
+    placed = {LOOP_VENDORED: ("100644", BLOB), LOOP_SKILL_MD: ("100644", BLOB)}
+    assert approvals.deployed_is_tag(pairs, ["loop"], tagged, placed)
     tagged |= {"engineering/skills/browsing/SKILL.md": ("100644", "a" * 40)}
     assert not approvals.deployed_is_tag(pairs, ["loop", "engineering"], tagged, placed)
 

@@ -4888,7 +4888,9 @@ def deployed_is_tag(
     """Whether the head's deployed pack files, in the diff or not, are the tag's: every file under a `deployed_files`
     entry that maps to the pack (VENDORED) is in the tag at the same blob SHA, each such entry names a file in the
     head's tree, and every file the tag ships for those skills is in the head's tree under the entry's root and
-    covered by an entry (a skill the tag ships that no entry deploys fails). `deployed` is pinned_pack()'s
+    covered by an entry (a skill the tag ships that no entry deploys fails; a `skills/<name>/` folder with no SKILL.md,
+    such as a package's script-only forwarders, is no skill, so apm deploys none of it and the lock need not:
+    #4445). `deployed` is pinned_pack()'s
     (package folder, entry) pairs and `packages` its resolved package folders, each checked for completeness even
     when it has no entries (a lock that empties a package's `deployed_files` fails): the pack's skills live in the tag under the folder of the package that deploys
     them (`engineering/`, `loop/`, `gatekeeper/`...), so each entry is read against its own package's folder, and a
@@ -4928,8 +4930,10 @@ def deployed_is_tag(
             skill, _, rest = want.removeprefix(prefix).partition("/")
             if not rest:
                 continue
-            if (virtual, skill) not in roots:  # a skill the tag ships and the lock does not deploy
-                return False
+            if (virtual, skill) not in roots:
+                if f"{prefix}{skill}/SKILL.md" not in tagged:
+                    continue  # a folder with no SKILL.md is no skill, so apm deploys none of it (#4445)
+                return False  # a skill the tag ships and the lock does not deploy
             for root in roots[virtual, skill]:
                 path = f"{root}/skills/{skill}/{rest}"
                 covered = any(path == d or path.startswith(f"{d}/") for _, d, _ in entries)
