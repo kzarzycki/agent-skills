@@ -498,17 +498,155 @@ def test_a_merge_commit_with_another_subject_is_found_through_github(project: di
     )
 
 
-def test_a_last_green_that_is_not_an_ancestor_of_the_red_exits_2(project: dict) -> None:
+def dated(monkeypatch: pytest.MonkeyPatch, seconds: int) -> None:
+    """Give the next commits this author and committer time, so a test orders them by date."""
+    monkeypatch.setenv("GIT_AUTHOR_DATE", f"@{seconds} +0000")
+    monkeypatch.setenv("GIT_COMMITTER_DATE", f"@{seconds} +0000")
+
+
+def rewritten(project: dict, monkeypatch: pytest.MonkeyPatch, *, keep_green: bool) -> dict:
+    """Main's history rewritten under the last green (#4472): `old` keeps the green commit, `main` is the new history
+    from the shared root, with the green commit's rewritten copy (`keep_green`) and then two squashes, #11 and #13."""
+    repo = project["tmp"] / "rewritten"
+    repo.mkdir()
+    dated(monkeypatch, 1_000)
+    git(repo, "init", "-q", "-b", "main")
+    root = change(repo, "root.txt", "the first commit")
+    dated(monkeypatch, 2_000)
+    git(repo, "checkout", "-q", "-b", "old")
+    green = change(repo, "base.txt", "the last green commit")
+    git(repo, "checkout", "-q", "main")
+    copy = None
+    if keep_green:
+        # a rebase keeps the author time and gives a new committer time
+        monkeypatch.setenv("GIT_COMMITTER_DATE", "@5000 +0000")
+        copy = change(repo, "base.txt", "the last green commit, rewritten")
+    dated(monkeypatch, 3_000)
+    first = squash(repo, "a.txt", "Add the importer", 11)
+    dated(monkeypatch, 4_000)
+    third = squash(repo, "c.txt", "Fix the exporter", 13)
+    data = state(project)
+    data["pulls"]["11"]["merge_commit_sha"] = first
+    data["pulls"]["13"]["merge_commit_sha"] = third
+    project["state"].write_text(json.dumps(data))
+    project.update(repo=repo, green=green, red=third)
+    return {"root": root, "copy": copy, "first": first, "third": third}
+
+
+def test_a_last_green_off_the_rewritten_main_lists_the_merges_since_the_merge_base_and_says_so(
+    project: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = rewritten(project, monkeypatch, keep_green=False)
+
+    result = nightly(project)
+
+    assert result.returncode == 0, result
+    [issue] = created(project)
+    green, red, root = project["green"][:7], project["red"][:7], made["root"][:7]
+    assert issue["title"] == f"Nightly red since {green}"
+    assert (
+        f"The last green `{green}` is not an ancestor of the red `{red}`, "
+        f"so the merges listed are those since `{root}`, the merge base of the two" in issue["body"]
+    )
+    assert listed(issue["body"]) == [
+        f"- #11 Add the importer (squash `{made['first'][:7]}`): closes #21, epic #20",
+        f"- #13 Fix the exporter (squash `{made['third'][:7]}`): closes #23",
+    ]
+
+
+def test_a_rewritten_copy_of_the_last_green_is_the_newer_start_than_the_merge_base(
+    project: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = rewritten(project, monkeypatch, keep_green=True)
+
+    result = nightly(project, "--dry-run")
+
+    assert result.returncode == 0, result
+    copy = made["copy"][:7]
+    assert (
+        f"since `{copy}`, the newest commit the red's history holds from on or before the last green's time"
+        in result.stdout
+    )
+    assert listed(result.stdout) == [
+        f"- #11 Add the importer (squash `{made['first'][:7]}`): closes #21, epic #20",
+        f"- #13 Fix the exporter (squash `{made['third'][:7]}`): closes #23",
+    ]
+
+
+def test_a_red_with_no_history_shared_with_the_last_green_starts_from_its_time(
+    project: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
     repo = project["repo"]
+    dated(monkeypatch, 1)
     git(repo, "checkout", "-q", "--orphan", "other")
+    git(repo, "rm", "-rqf", ".")
+    older = change(repo, "z.txt", "unrelated, older than the last green")
+    dated(monkeypatch, 4_000_000_000)
+    other = squash(repo, "y.txt", "Fix the exporter", 13)
+    git(repo, "checkout", "-q", "main")
+    data = state(project)
+    data["pulls"]["13"]["merge_commit_sha"] = other
+    project["state"].write_text(json.dumps(data))
+
+    result = nightly(project, "--dry-run", red=other)
+
+    assert result.returncode == 0, result
+    assert f"since `{older[:7]}`, the newest commit the red's history holds" in result.stdout
+    assert listed(result.stdout) == [f"- #13 Fix the exporter (squash `{other[:7]}`): closes #23"]
+
+
+def test_a_red_whose_whole_history_is_newer_than_the_last_green_lists_all_of_it(
+    project: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = project["repo"]
+    dated(monkeypatch, 4_000_000_000)
+    git(repo, "checkout", "-q", "--orphan", "other")
+    git(repo, "rm", "-rqf", ".")
     other = change(repo, "z.txt", "unrelated")
     git(repo, "checkout", "-q", "main")
 
-    result = nightly(project, red=other)
+    result = nightly(project, "--dry-run", red=other)
 
-    assert result.returncode == 2, result
-    assert "is not an ancestor" in result.stderr
-    assert posts(project) == []
+    assert result.returncode == 0, result
+    assert (
+        "holds no commit from on or before the last green's time, so every commit on it is listed"
+        in (result.stdout)
+    )
+    assert listed(result.stdout) == [f"- `{other[:7]}` unrelated (no PR: a direct push)"]
+
+
+def test_an_open_issue_whose_reds_are_off_the_rewritten_main_comments_from_the_fallback(
+    project: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = rewritten(project, monkeypatch, keep_green=False)
+    green = project["green"]
+    data = state(project)
+    data["issues"]["50"] = {
+        "number": 50,
+        "title": f"Nightly red since {green[:7]}",
+        "state": "open",
+        "body": f"An earlier red.\n<!-- nightly-red last-green={green} red={green} -->",
+        "html_url": "u50",
+    }
+    project["state"].write_text(json.dumps(data))
+
+    result = nightly(project)
+
+    assert result.returncode == 0, result
+    [comment] = state(project)["comments"]["50"]
+    assert "the merge base of the two" in comment["body"]
+    assert [line.split(" (")[0] for line in listed(comment["body"])] == [
+        "- #11 Add the importer",
+        "- #13 Fix the exporter",
+    ]
+    assert made["root"][:7] in comment["body"]
+
+
+def test_a_last_green_on_the_history_names_no_fallback(project: dict) -> None:
+    result = nightly(project, "--dry-run")
+
+    assert result.returncode == 0, result
+    assert "not an ancestor" not in result.stdout
 
 
 def test_an_unknown_commit_exits_2(project: dict) -> None:
