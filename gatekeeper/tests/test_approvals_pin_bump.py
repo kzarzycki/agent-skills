@@ -453,9 +453,15 @@ def test_a_skill_that_moved_between_packages_follows_the_head(
 ) -> None:
     # F2: the base lock has the file under engineering, the head under loop; the head's package decides
     files = transitive_bump(monkeypatch)
-    base = transitive_lock("f" * 40).replace(
-        "  - .claude/skills/browsing/SKILL.md\n",
-        f"  - .claude/skills/browsing/SKILL.md\n  - {LOOP_VENDORED}\n",
+    base = (
+        transitive_lock("f" * 40)
+        .replace(
+            f"  - {LOOP_VENDORED}\n", ""
+        )  # `loop` no longer lists it, so only `engineering` does
+        .replace(
+            "  - .claude/skills/browsing/SKILL.md\n",
+            f"  - .claude/skills/browsing/SKILL.md\n  - {LOOP_VENDORED}\n",
+        )
     )
     text = transitive_lock()
     monkeypatch.setattr(
