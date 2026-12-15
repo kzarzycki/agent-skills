@@ -15014,8 +15014,8 @@ HEAVY_WRAPPED = "LOOP_HEAVY_WRAPPED"
 HEAVY_ADMITTED = "LOOP_HEAVY_ADMITTED"
 # the `host.heavy_wrapper` value that runs heavy steps directly, with neither a wrapper nor a host slot
 WRAPPER_NONE = "none"
-# each prefix looked up in this process: why it can't be launched, or None where it can, so its line comes once
-heavy_probed: dict[tuple[str, ...], str | None] = {}
+# each prefix looked up in this process: (reason why it can't be launched or None, pinned host executable path or None)
+heavy_probed: dict[tuple[str, ...], tuple[str | None, str | None]] = {}
 
 
 # the machine layer's file (Layer 0 without Omnigent): ~/.agents/loop.local.yml, whose `host:` map only this machine's
@@ -15186,16 +15186,18 @@ ACTIVE_WRAPPER: contextvars.ContextVar[tuple[bool, list[str], str | None] | None
 def resolve_wrapper() -> tuple[bool, list[str], str | None]:
     """Resolve `host.heavy_wrapper` once as `(takes_slot, prefix, executable)`: `(False, [], None)` when unset or
     when the configured command isn't on the host's PATH (normal host slot settings apply), `(True, [], None)` for
-    `none`, else `(True, words, resolved_executable)` where `resolved_executable` is the host-PATH binary pinned at
-    admission so a step's PATH cannot substitute another executable at launch."""
+    `none`, else `(True, words, resolved_executable)` where `resolved_executable` is the host-PATH absolute binary
+    cached on first resolution so neither a step's PATH nor a mid-run disappearance can substitute another executable
+    at launch."""
     words = heavy_wrapper()
     if words is None:
         return False, [], None
     if not words:
         return True, [], None
-    if not usable_prefix(words):
+    resolved = resolve_prefix_executable(words)
+    if resolved is None:
         return False, [], None
-    return True, words, shutil.which(words[0])
+    return True, words, resolved
 
 
 @contextlib.contextmanager
@@ -15536,30 +15538,31 @@ def heavy_prefix(env: Any = None) -> list[str]:
     return list(active[1]) if active is not None else resolve_wrapper()[1]
 
 
-def usable_prefix(words: list[str]) -> bool:
-    """Whether the prefix `words` can be launched (heavy_unusable), looked up once per process; one that can't says
-    so on stderr once, and the step runs unwrapped under the normal host slot settings (a slot, none under
-    `GATE_SLOTS=off`), since the gate must never fail because the
-    wrapper's command is missing."""
+def resolve_prefix_executable(words: list[str]) -> str | None:
+    """Resolve and cache the host-PATH absolute executable for `words` once per process; returns None (printing once
+    on stderr) when the command isn't executable on PATH so the step runs unwrapped under the normal host slot
+    settings (a slot, none under `GATE_SLOTS=off`). The prefix is never run to find out: a busy wrapper would read as
+    missing and let the step run beside the job holding it. Caching the resolved path ensures a wrapper that vanishes
+    between steps in the same process fails closed at launch rather than falling back to a step's PATH."""
     key = tuple(words)
     if key not in heavy_probed:
-        heavy_probed[key] = heavy_unusable(words)
-        if heavy_probed[key]:
+        found = shutil.which(words[0])
+        if found:
+            heavy_probed[key] = (None, os.path.abspath(found))
+        else:
+            reason = f"`{words[0]}` is no executable on PATH"
+            heavy_probed[key] = (reason, None)
             print(
-                f"heavy wrapper unavailable: {heavy_probed[key]}; running unwrapped under the normal host slot settings",
+                f"heavy wrapper unavailable: {reason}; running unwrapped under the normal host slot settings",
                 file=sys.stderr,
                 flush=True,
             )
-    return not heavy_probed[key]
+    return heavy_probed[key][1]
 
 
-def heavy_unusable(words: list[str]) -> str | None:
-    """Why the prefix `words` can't be launched: its command is no executable on PATH (or at the path it names);
-    None when it can. The prefix is never run to find out: a wrapper that is busy (its exclusive lock held by another
-    job) or refuses would read as missing, and the step would then run beside the job that holds it."""
-    if not shutil.which(words[0]):
-        return f"`{words[0]}` is no executable on PATH"
-    return None
+def usable_prefix(words: list[str]) -> bool:
+    """Whether the prefix `words` can be launched (resolve_prefix_executable), looked up once per process."""
+    return resolve_prefix_executable(words) is not None
 
 
 def heavy_argv(words: Sequence[str], env: Any = None) -> list[str]:

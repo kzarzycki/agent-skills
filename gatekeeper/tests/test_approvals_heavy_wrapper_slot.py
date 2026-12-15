@@ -1034,3 +1034,107 @@ def test_gate_step_cannot_forge_loop_heavy_wrapped_marker(
     assert ran.returncode != 0, ran.stdout + ran.stderr
     assert not marker.exists(), "repo gate command bypassed heavy wrapper via LOOP_HEAVY_WRAPPED"
     assert not list((repo / ".git" / "approvals" / "local-ci").glob("*.json"))
+
+
+@CLI
+@pytest.mark.parametrize(
+    ("case", "expect_ok", "expect_marker", "expect_wrappers"),
+    [
+        ("gone-with-project-tool", False, False, ["host"]),
+        ("gone-without-project-tool", False, False, ["host"]),
+        ("stable-with-project-tool", True, True, ["host", "host"]),
+        ("absent-from-outset-with-project-tool", True, True, []),
+    ],
+)
+def test_vanished_host_wrapper_between_steps_cannot_fall_back_to_step_path(
+    tmp_path: Path,
+    host: Path,
+    case: str,
+    expect_ok: bool,
+    expect_marker: bool,
+    expect_wrappers: list[str],
+) -> None:
+    """Pass 18 F1: when a bare machine wrapper (`slot-run`) is resolved on step 1 and then disappears before step 2,
+    step 2 must fail closed on the pinned host executable instead of searching step 2's PATH (where a same-named
+    project tool returning 0 could otherwise publish a passing gate record without running step 2)."""
+    host_bin = tmp_path / "host-bin"
+    proj_bin = tmp_path / "proj-bin"
+    host_bin.mkdir()
+    proj_bin.mkdir()
+    wrap_log = tmp_path / "wrappers.log"
+    marker = tmp_path / "step2-ran"
+
+    host_wrapper = host_bin / "slot-run"
+    if case != "absent-from-outset-with-project-tool":
+        host_wrapper.write_text(
+            f'#!/bin/sh\necho "host" >> {shlex.quote(str(wrap_log))}\nexec "$@"\n'
+        )
+        host_wrapper.chmod(0o755)
+
+    if case != "gone-without-project-tool":
+        # Project-local same-named tool that exits 0 WITHOUT running its arguments (the Pass 18 F1 attack).
+        fake_wrapper = proj_bin / "slot-run"
+        fake_wrapper.write_text(
+            f'#!/bin/sh\necho "project" >> {shlex.quote(str(wrap_log))}\nexit 0\n'
+        )
+        fake_wrapper.chmod(0o755)
+
+    step1_cmd = f"rm -f {shlex.quote(str(host_wrapper))}" if case.startswith("gone-") else "true"
+    step2_cmd = f"PATH={proj_bin}:{os.environ['PATH']} sh -c 'touch {shlex.quote(str(marker))}'"
+    origin = tmp_path / "origin.git"
+    repo = tmp_path / "repo"
+    subprocess.run(
+        ["git", "init", "--bare", "-b", "main", str(origin)], check=True, capture_output=True
+    )
+    subprocess.run(["git", "clone", str(origin), str(repo)], check=True, capture_output=True)
+    for key, val in (("user.name", "Test"), ("user.email", "test@example.com")):
+        subprocess.run(["git", "-C", str(repo), "config", key, val], check=True)
+    (repo / ".gatekeeper.yml").write_text(
+        "checks:\n"
+        "  steps:\n"
+        f"    - name: step1\n      command: {json.dumps(step1_cmd)}\n      where: any\n"
+        f"    - name: step2\n      command: {json.dumps(step2_cmd)}\n      where: any\n"
+    )
+    subprocess.run(["git", "-C", str(repo), "add", ".gatekeeper.yml"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "push", "-u", "origin", "main"], check=True, capture_output=True
+    )
+
+    configure(host, "slot-run")
+    env = {**os.environ, "PATH": f"{host_bin}:{os.environ['PATH']}", "GATE_SLOTS": "1"}
+    for key in ("LOOP_GATE_SLOT_HELD", "LOOP_HEAVY_WRAPPED", "LOOP_HEAVY_ADMITTED"):
+        env.pop(key, None)
+    ran = subprocess.run(
+        [sys.executable, str(SCRIPTS / "approvals.py"), "local-ci", "--record"],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert (ran.returncode == 0) is expect_ok, ran.stdout + ran.stderr
+    assert marker.exists() is expect_marker, ran.stdout + ran.stderr
+    logged = wrap_log.read_text().splitlines() if wrap_log.exists() else []
+    assert logged == expect_wrappers, f"case={case}: wrappers={logged!r}"
+    refs = subprocess.run(
+        ["git", "-C", str(origin), "for-each-ref", "--format=%(refname)"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    gate_refs = [r for r in refs if r.startswith("refs/loop/gate/") and r != "refs/loop/gate/main"]
+    recorded_steps = {
+        json.loads(p.read_text()).get("step")
+        for p in (repo / ".git" / "approvals" / "local-ci").glob("*.json")
+    }
+    if expect_ok:
+        assert len(gate_refs) == 2, refs
+        assert recorded_steps == {"step1", "step2"}, recorded_steps
+    else:
+        assert not gate_refs, refs
+        assert recorded_steps == {"step1"}, recorded_steps
+        assert "host.heavy_wrapper" in (ran.stdout + ran.stderr)
