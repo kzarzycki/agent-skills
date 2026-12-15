@@ -14665,11 +14665,16 @@ def queue_squashed(commit: str, parent: str) -> QueuePull | str:
     return QueuePull(name, point, head)
 
 
+# the words queue_recorded's reason holds when origin could not be read, as opposed to holding no record (#4340)
+UNREADABLE = "could not be read"
+
+
 def queue_recorded(head: str, point: str) -> tuple[bool, str]:
     """Whether origin holds the pass record of .gatekeeper.yml's `checks.affected` command on `head`'s tree, narrowed against
     `point` (the PR's branch point, the merge base `affected-tests --record` selects against), read as `gate-record
-    <head> -- <that command>` reads it (tests_record_words: one key builder for land and the queue); and why. Any
-    failure to read it is no record, said, so the PR's own tests run."""
+    <head> -- <that command>` reads it (tests_record_words: one key builder for land and the queue); and why. No record
+    in origin is no record, so the PR's own tests run; a record that exists but could not be read (a failed fetch, an
+    error) says UNREADABLE in its reason, which queue_select refuses rather than hides behind the floor (#4340)."""
     said = io.StringIO()
     try:
         if narrowing() is None:
@@ -14685,8 +14690,12 @@ def queue_recorded(head: str, point: str) -> tuple[bool, str]:
         with contextlib.redirect_stdout(said):
             code = gate_record(head, words)
     except Exception as exc:  # noqa: BLE001
-        return False, f"the record could not be read: {exc}"
-    return code == 0, " ".join(said.getvalue().split())[:300]
+        return False, f"the record {UNREADABLE}: {exc}"
+    full = " ".join(said.getvalue().split())
+    # detect on the whole line: a long narrowed command pushes UNREADABLE past the display limit (#4340)
+    if code != 0 and UNREADABLE in full:
+        return False, f"the record {UNREADABLE}: {full}"[:300]
+    return code == 0, full[:300]
 
 
 def queue_unkeyed() -> list[str]:
@@ -14722,7 +14731,8 @@ def queue_select(
     the batch's `affected-tests --base <base>`. The floor prints with or without a `checks.affected`: without one,
     `affected-tests` runs .gatekeeper.yml's `select` cut, then the project's full check, the narrowest set it can name
     (#2143 D2, #2362). Refused (exit 1, queue_refusal) when there is nothing to run while a PR has no record; nothing
-    to run with a record for every PR passes and says so. Each step's reason goes to stderr, prefixed `queue-select:`.
+    to run with a record for every PR passes and says so. A record that exists but could not be read (UNREADABLE) is
+    refused too, exit 1 with `ERROR:` lines and a `::error` annotation, never the floor in its place (#4340). Each step's reason goes to stderr, prefixed `queue-select:`.
 
     ponytail: a floor runs in the batch's checkout, so it selects against everything since the PR's branch point, the
     other PRs and the base's newer commits included: a superset of the PR's own tests, run on the merged tree. A
@@ -14737,6 +14747,7 @@ def queue_select(
     pulls = queue_pulls(base)
     runs: list[str] = []
     missing: list[QueuePull] = []
+    unreadable: list[str] = []
     if isinstance(pulls, str):
         queue_say(f"the batch's affected tests: the commits don't split into PRs ({pulls})")
         runs = [shlex.join([*floor, base])]
@@ -14746,6 +14757,8 @@ def queue_select(
             queue_say(
                 f"PR {pull.name} (head {pull.head[:12]}): record {'found' if found else 'none'}: {line}"
             )
+            if not found and UNREADABLE in line:
+                unreadable.append(f"PR {pull.name}: {line}")
             if not found:
                 missing.append(pull)
                 if (run := shlex.join([*floor, pull.point])) not in runs:
@@ -14753,6 +14766,17 @@ def queue_select(
                         f"PR {pull.name}: no record, so its own affected tests run (the floor)"
                     )
                     runs.append(run)
+    if unreadable:  # an operational error is no "no record": the floor would hide it behind a green whole-tier run (#4340)
+        for line in unreadable:
+            queue_say(f"ERROR: {line}")
+        queue_say(
+            "refused: origin's record(s) could not be read, so the floor is not run in their place; fix the read"
+            " (artifact download, record ref) and run the queue again"
+        )
+        print(
+            f"::error title=queue-select::record unreadable: {unreadable[0][:200]}", file=sys.stderr
+        )
+        return 1
     if why := queue_refusal(
         bool(checks or runs), missing, pulls if isinstance(pulls, str) else None
     ):
