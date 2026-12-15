@@ -200,7 +200,8 @@ command or a heavy-slot wait) is stuck: ``status`` and ``watch`` report it once 
 leave its patch applied); a running session with recent activity stays kept.
 
 ``claude-cloud-run`` runs one shell command in a Claude cloud session on the checkout's HEAD and exits with
-its report's ``EXIT:`` code; it refuses tracked changes and an unpushed HEAD before any session exists,
+its report's ``EXIT:`` code, writing beside the report a proof log stamped with the head (line 1) and the
+command (line 2) for ``loop.py brief --proof`` (#4426); it refuses tracked changes and an unpushed HEAD before any session exists,
 reuses ``claude-cloud-run-<repo>-<branch>`` (repo-checked, digest on collision) beside its worktree,
 or, on a host with no cloud harness, starts on the host and launch dir of the project's newest cloud
 session elsewhere (``cloud_placement``, read from the server), and exits ``CLOUD_RUN_FAILED`` (125) with the host fallback when the cloud route fails.
@@ -6463,6 +6464,20 @@ def cloud_run_log(report: Path) -> str | None:
     return found[-1] if found else None
 
 
+def cloud_run_proof(report: Path, head: str, command: str, exit_code: int, log: str | None) -> Path:
+    """Write the run's proof log beside ``report`` and return its path: line 1 the head the session checked out (the
+    bare ``git rev-parse HEAD`` SHA), line 2 the command, then its ``EXIT:`` line and the report's log tail, so
+    ``loop.py brief --proof`` takes it as it stands (engineering-loop's worker.md, rule ``proof-log-head``). The report
+    keeps its own shape, opening with ``EXIT:``, so the proof is a file of its own (#4426)."""
+    proof = report.with_suffix(".proof.log")
+    tail = log if log is not None else f"(the report carries no log tail: read {report})\n"
+    one_line = " ".join(command.splitlines())  # line 2 is the command, whatever lines it spans
+    proof.write_text(
+        f"{head}\n{one_line}\nEXIT: {exit_code}\n{tail}" + ("" if tail.endswith("\n") else "\n")
+    )
+    return proof
+
+
 def cloud_run(
     checkout: Path,
     command: str,
@@ -6821,7 +6836,9 @@ def cloud_run_route(
             f"claude-cloud-run: the log's last lines, verbatim:\n{log}",
             end="" if log.endswith("\n") else "\n",
         )
+    proof = cloud_run_proof(report, head, command, exit_code, log)
     print(f"claude-cloud-run: {command} exited {exit_code} on {head[:12]}; report {report}")
+    print(f"claude-cloud-run: proof log {proof} (pass it to `loop.py brief --proof`)")
     if exit_code == 0 and cloud_run_records(command):
         recorded = cloud_run_recorded(root, remote, head)
         if recorded is None:
