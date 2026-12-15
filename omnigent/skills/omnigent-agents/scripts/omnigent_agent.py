@@ -204,9 +204,6 @@ its report's ``EXIT:`` code; it refuses tracked changes and an unpushed HEAD bef
 reuses ``claude-cloud-run-<repo>-<branch>`` (repo-checked, digest on collision) beside its worktree,
 or, on a host with no cloud harness, starts on the host and launch dir of the project's newest cloud
 session elsewhere (``cloud_placement``, read from the server), and exits ``CLOUD_RUN_FAILED`` (125) with the host fallback when the cloud route fails.
-A command that writes a gate record (``--record``, a gatekeeper ``record``) gets a brief that asks for the record's push
-in place of "push nothing", which the session otherwise declines as a forge write; once it exits 0, a forge holding no
-record on HEAD's tree is said on stderr, since the session's pass is not the record (#4393).
 
 Cloud environments (``claude_environments.py`` beside this file, on the host's Claude Code login, whose token goes
 into a request header only, never an argument list, a log or the output). The loop config's ``cloud.worker``
@@ -6483,7 +6480,8 @@ def cloud_run(
     ``model`` (else the loop config's ``agents.helper.model``) at ``effort`` (else ``agents.helper.effort``): with no
     model it is refused before anything moves, since a server with ``blocked_models`` refuses a session that
     names none (#3757). A command that writes a gate record runs at ``agents.helper.model`` whatever ``model`` says,
-    since a small model refuses it (#4377)."""
+    since a small model refuses it (#4377); its brief asks for the record's push in place of "push nothing", and a
+    forge with no record on HEAD's tree after exit 0 is said (``cloud_run_recorded``, #4393)."""
     root, branch, remote, merge, head = run_head(checkout, command, pr)
     config = agent_config(str(root))
     if model and cloud_run_records(command):
