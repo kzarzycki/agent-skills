@@ -678,7 +678,9 @@ for the owner's plan approval, and has no `paths`, since a plan comes before the
 such as `bot.dependabot[bot]` with `paths` uv.lock and **/package.json, lets that bot's PR merge without a verifier
 review when every commit is the bot's (author, and a committer that is the bot or no account) and each file it changes, none renamed or copied,
 matches one of its paths (exempt); with `branch: renovate/` it names an updater opening PRs under a person's token by
-its head branch instead, and a `verify` label refuses either; without one, every PR needs the review. The `signoff` rule says whose change the
+its head branch instead, and a `verify` label refuses either; without one, every PR needs the review. Its `verifier`
+says what the lane owes the review: `exempt` (the default) none, `required` a satisfied verdict on the head (its `waive`
+still applies), and `tag-pin` none only for a pin to a released tag byte for byte (`pin_target`), never on who committed. The `signoff` rule says whose change the
 owner signs off in use after it lands: `check merge` needs the PR to link each issue it matches, or whose spec has a
 line `Sign-off: owner`, with `Implements #<n>`, which leaves it open for the sign-off, and every other issue with a
 closing keyword (`Part of` suits both); without a `signoff` section no keyword is checked and `Implements` is a link like

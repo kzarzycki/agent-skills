@@ -38,6 +38,8 @@ incubating:
 bot:
   pack-bump:   # a pack bump (any pack of this repository, `-dev` and old `-next` tags included), which a cloud worker pushes to claude/ready-pack-bump-<tag>
     branch: claude/ready-pack-bump-
+    # no verifier only when its files are a released tag's byte for byte, never on who pushed it (#4459)
+    verifier: tag-pin
     paths:
       - apm.yml
       - apm.lock.yaml
