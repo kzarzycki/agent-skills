@@ -7894,7 +7894,59 @@ def wait(
                 + " (its own mutation, or another edit in that tree since it started)"
                 + f"\nreport: {report}"
             )
+    # the repository is read only for a session that names a claude/ branch: one with none has no side branch
+    if (
+        pr
+        and str(info.get("git_branch") or "").startswith("claude/")
+        and (line := side_branch(info, pr, repo_of(info)))
+    ):
+        print(f"session {sid}: {line}", file=sys.stderr)
     return str(report)
+
+
+def side_branch(info: dict, pr: int, repo: str) -> str:
+    """The warning a cloud worker's report on PR ``pr`` of ``repo`` gets when the ``claude/…`` branch its session pushed
+    (its record's ``git_branch``) is not the PR's head branch and holds commits the head lacks: a cloud session pushes
+    only to ``claude/*``, so on a PR whose head is ``loop/…`` or ``fix/…`` its fix round lands beside the PR and the
+    head never moves, and a lead waiting on the head waits for nothing (#4392). It names the branch, its tip, the head
+    and the fast-forward (or, where they diverged, the merge). ``""`` when the session names no ``claude/`` branch, the
+    branch is the head, it pushed nothing new or is gone; a read that fails is said, never an error."""
+    branch = str(info.get("git_branch") or "")
+    if not branch.startswith("claude/"):
+        return ""
+    try:
+        pull = json.loads(gh("api", f"repos/{repo}/pulls/{pr}"))
+        head_ref, head_sha = str(pull["head"]["ref"]), str(pull["head"]["sha"])
+        if head_ref == branch:
+            return ""
+        try:
+            tip = str(json.loads(gh("api", f"repos/{repo}/branches/{branch}"))["commit"]["sha"])
+        except Fail as e:
+            if "404" in str(e) or "Not Found" in str(e) or "Branch not found" in str(e):
+                return ""  # never pushed, or already deleted
+            raise
+        if tip == head_sha:
+            return ""
+        status = json.loads(gh("api", f"repos/{repo}/compare/{head_sha}...{tip}")).get("status")
+    except (Fail, ValueError, KeyError, TypeError) as e:
+        return (
+            f"warning: whether its branch {branch} moved PR #{pr}'s head was not read"
+            f" ({' '.join(str(e).split())[:200]}): check that the PR's head holds its commits"
+        )
+    if status in ("identical", "behind"):
+        return ""  # the head already holds every commit of the branch
+    said = (
+        f"WARNING: it pushed {branch} at {tip[:12]}, but PR #{pr}'s head branch is {head_ref}, still at"
+        f" {head_sha[:12]}: the PR did not move, since a cloud session pushes only to claude/* branches."
+    )
+    fix = (
+        f" It fast-forwards: `gh api -X PATCH repos/{repo}/git/refs/heads/{head_ref} -f sha={tip}`."
+        if status == "ahead"
+        else f" It does not fast-forward ({status}): merge origin/{branch} into {head_ref} and push."
+    )
+    return (
+        said + fix + " A PR whose fix rounds run in the cloud does best on a claude/… head branch."
+    )
 
 
 def recovery(error: str, items: list[dict], code: str = "") -> str | None:
