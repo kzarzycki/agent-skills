@@ -166,10 +166,16 @@ def refs(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict[str, Any]]:
         return approvals.RECORD_REF.format(name)
 
     def read(
-        held: str, command: str, env: dict[str, str], _why: list[str] | None = None
+        held: str,
+        command: str,
+        env: dict[str, str],
+        _why: list[str] | None = None,
+        inputs: str | None = None,
     ) -> dict[str, Any] | None:
         found = pushed.get(approvals.record_name(held, command))
         if found is None or (found["tree"], found["command"], found["env"]) != (held, command, env):
+            return None
+        if inputs is not None and found.get("inputs") != inputs:
             return None
         ref = approvals.RECORD_REF.format(approvals.record_name(held, command))
         return {**found, "exit": 0, "published": True, "ref": ref}
