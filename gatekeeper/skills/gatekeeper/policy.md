@@ -136,10 +136,13 @@ bot:
       - "**/package.json"   # quoted: a leading * is a YAML alias
   renovate:                 # an updater under a person's token: named by its branch
     branch: renovate/
+    verifier: required      # waives what Renovate never writes, and still needs a satisfied verdict on the head
+    waive: [issue, evidence]
     paths:
       - uv.lock
   pack-bump:                # the engineering pack's bump, which a cloud worker can push
     branch: claude/ready-pack-bump-
+    verifier: tag-pin       # no review only when its files are a released tag's byte for byte, never on who pushed it
     paths:
       - apm.yml
       - apm.lock.yaml
