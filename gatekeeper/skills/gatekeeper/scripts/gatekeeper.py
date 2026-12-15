@@ -871,9 +871,12 @@ def settings(loop: str | None, *, strict: bool = False) -> dict[str, Any]:
                 if "paths" not in bot:
                     raise Refused(f"{file}'s `{where}` lacks `paths`")
                 entry = {"login": login, **typed(bot, SCHEMA["bot"], where, file)}
-                if unknown := [name for name in entry.get("waive", ()) if name not in BOT_WAIVABLE]:
+                # not `unknown`: that name is the function this reader calls for an unknown section (#4374)
+                if unwaivable := [
+                    name for name in entry.get("waive", ()) if name not in BOT_WAIVABLE
+                ]:
                     raise Refused(
-                        f"{file}'s `{where}.waive` names {', '.join(unknown)}; it may name {', '.join(BOT_WAIVABLE)}"
+                        f"{file}'s `{where}.waive` names {', '.join(unwaivable)}; it may name {', '.join(BOT_WAIVABLE)}"
                     )
                 data.setdefault("bot", []).append(entry)
         elif name == "loop":
