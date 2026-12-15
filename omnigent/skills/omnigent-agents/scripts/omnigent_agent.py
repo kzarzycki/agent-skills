@@ -1966,7 +1966,8 @@ def pack_line(brief: str) -> str:
     """A cloud session's line on where the pack's scripts come from (#1987): a clone of the newest release, resolved
     in the VM at run time, or of the release ``brief`` pins with a ``Pack:`` line; never the checkout's vendored copy,
     which its pin may hold releases behind. The pack's own repo runs its plugin folders at the checked-out head. It also
-    says where engineering-loop's reference files are, since an inlined role file cites them."""
+    says where engineering-loop's reference files are, since an inlined role file cites them, and, unpinned, has the
+    session check first that the release reads the repo's policy (POLICY_CHECK)."""
     pin = PACK_PIN.search(brief)
     ref, which = (
         (pin[1], f"the release this brief pins, {pin[1]}")
@@ -1980,8 +1981,21 @@ def pack_line(brief: str) -> str:
         " `.claude/skills` copy, whose pin may be releases old. In a checkout of the pack's own repo, run its"
         " plugin folders at the checkout instead. A file a role file cites (`SKILL.md`, another role file,"
         " `references/<name>.md`) is engineering-loop's: read it under `$HOME/pack/loop/skills/engineering-loop/`, or in"
-        " the pack's own repo under `loop/skills/engineering-loop/`.\n"
+        " the pack's own repo under `loop/skills/engineering-loop/`."
+        + ("" if pin else POLICY_CHECK)
+        + "\n"
     )
+
+
+# the newest release may no longer read a repo's policy that the repo's own pin reads: checked at the start, since
+# `land` refuses the same only after a build and a verifier pass (#4364); a pinned release is the repo's on purpose
+POLICY_CHECK = (
+    " Before any build, in the target checkout (not the pack's own repo) run"
+    ' `uv run "$HOME/pack/gatekeeper/skills/gatekeeper/scripts/gatekeeper.py" check policy`: exit 1 means this'
+    " release can't read the repo's policy (a legacy layout, a value off its schema), which `land` would refuse only"
+    " after a build and a verifier pass, so stop and end `USER NEEDED` with its line: the repo migrates, or the brief"
+    " pins the repo's release with a `Pack: engineering-vX.Y.Z` line."
+)
 
 
 def cloud_preamble(preamble: str, pr: int | None, brief: str = "", lead: bool = False) -> str:

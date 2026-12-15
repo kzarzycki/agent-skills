@@ -4,7 +4,7 @@
 `approvals.py` reads, so a team that takes only the gatekeeper writes no loop file; `.agents/loop.md` keeps the prose
 for people and agents: why a path is critical, how to judge a finding, the risk criteria in words. The loop's
 operational settings are not policy and live in `.agents/loop.yml` (Operational settings, below). `uv run --python '>=3.11' approvals.py check setup` is a consumer's gate on a pack upgrade: it reads the policy this way and
-scans the repo's mise config and workflows for a pack script run without `uv run` (README § Upgrading the pack). `approvals.py` reads the file
+scans the repo's mise config and workflows for a pack script run without `uv run` (README § Upgrading the pack). `approvals.py check policy` reads only the policy, as every loop step does, and exits 1 with the refusal `land` would print (a legacy Markdown layout, a value off this pack's schema), so a cloud session started on a release newer than the repo's pin stops before it builds (#4364). `approvals.py` reads the file
 from the base's copy on `origin/<base>`, never the checkout's: the base the
 PR a command acts on merges onto, the ref `land` builds on (`check`, `land`, `local-ci <pr>`,
 `approve merge`, `brief`), else the default branch. `land` fetches the base before
