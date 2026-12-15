@@ -96,6 +96,7 @@ def _policy(
 def _no_moved_or_forge(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(approvals, "moved_files", lambda _pull: [])
     monkeypatch.setattr(approvals, "pin_target", lambda _pull: None)
+    monkeypatch.setattr(approvals, "merged_high", lambda _branch: [])
 
 
 @pytest.mark.parametrize(
@@ -221,14 +222,12 @@ def test_bot_lane_waive_preserves_guardrails_and_risk(monkeypatch: pytest.Monkey
         "timelineItems": {"nodes": []},
     }
     linked = _bot_pr("uv.lock", body="Closes #99", closing_issues=[unapproved_issue])
-    monkeypatch.setattr(approvals, "adopted", lambda _issues, _loop: [unapproved_issue])
-    found, _ = approvals.gated("merge", linked, None, loop)
-    assert f"#99 waits for the owner ({approvals.NEEDS_OWNER})" in found
-    monkeypatch.undo()
+    with monkeypatch.context() as mp:
+        mp.setattr(approvals, "adopted", lambda _issues, _loop: [unapproved_issue])
+        found, _ = approvals.gated("merge", linked, None, loop)
+        assert f"#99 waits for the owner ({approvals.NEEDS_OWNER})" in found
 
     # 9. Required CI checks still hold the merge in waits()
-    monkeypatch.setattr(approvals, "moved_files", lambda _pull: [])
-    monkeypatch.setattr(approvals, "pin_target", lambda _pull: None)
     monkeypatch.setattr(
         approvals, "unmerged", lambda _pull, _loop: ["required check `ci-gate` is pending"]
     )
