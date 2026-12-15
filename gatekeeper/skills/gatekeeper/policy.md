@@ -375,6 +375,10 @@ orchestration host (capability `orchestration`); such a host still runs what it 
 host rows that can't be read, or are off their form, are refused naming the file (or `Omnigent /v1/hosts`); where a step
 needs nothing, neither is read.
 
+A land a merge queue merges (GitHub's, or Mergify's under `land.queue: mergify`) runs nothing on the host but forge
+calls, so where the policy sets no `pre_land` it drops `env:loop-work` from `land.needs` and holds every other need;
+a land that merges locally, or runs a `pre_land`, keeps it (#4493).
+
 `land` refuses (exit 1, before any PR is read, and again under the landing lock on the fetched base's policy) where a
 need is not offered, naming the step, the missing capability, the host and its source: `land needs env:loop-work: host
 mac-1 lacks env:loop-work (~/.agents/loop.local.yml host.capabilities); matching environments: worker-1, claude-cloud`
