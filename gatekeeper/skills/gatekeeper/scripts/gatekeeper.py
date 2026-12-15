@@ -12833,6 +12833,10 @@ def approve(
     for note in [*(n for n, _ in earlier), *earlier_withdrawals]:
         if not note.get("isMinimized") and note.get("viewerCanMinimize"):
             minimize(note["id"])
+    # GitHub ignores adding a label an issue already has, so a re-approval after an edit takes it off first: the new
+    # `LabeledEvent` is what dates the approval (#4330)
+    if f"approved:{point}" in names(issue):
+        label(number, f"approved:{point}", add=False)
     label(number, f"approved:{point}", add=True)
     # the issue's `needs-owner` is its spec's or plan's hold, which problems() reads whatever the records say
     label(number, NEEDS_OWNER, add=False)
