@@ -85,6 +85,18 @@ case "$mode" in
     apm audit --ci --no-policy
     ;;
 esac
+# A hook script the install moved or pruned keeps its entries in .claude/settings.json, .claude/apm-hooks.json and
+# .pre-commit-config.yaml, and a missing PreToolUse script refuses every Bash call: the gatekeeper's hook_sync.py
+# rewrites or drops them in this one pass (#4113). This repo's own copy first, else the installed one.
+hook_sync=""
+for skill in gatekeeper/skills/gatekeeper .agents/skills/gatekeeper .claude/skills/gatekeeper; do
+  if [ -f "$skill/scripts/hook_sync.py" ]; then hook_sync="$skill/scripts/hook_sync.py"; break; fi
+done
+if [ -n "$hook_sync" ]; then
+  python3 "$hook_sync"
+else
+  echo "agent-sync: no gatekeeper scripts/hook_sync.py installed, so hook entries were not reconciled" >&2
+fi
 apm compile --clean
 apm compile --validate
 apm audit --ci --no-policy
