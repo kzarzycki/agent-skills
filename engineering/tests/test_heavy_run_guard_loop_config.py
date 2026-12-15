@@ -431,3 +431,16 @@ def test_ignore_branches_leaves_a_hold_and_the_secret_guard_in_force(merged, for
         check=False,
     )
     assert done.returncode == 2 and "secret_env_guard" in done.stderr
+
+
+def test_with_pyyaml_the_hook_reads_what_only_yaml_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A list split over lines is a list to YAML: the hook reads it with PyYAML where it is installed, and without it
+    leaves it unread (guarded), never looser."""
+    split = "loop:\n  ignore_branches: [\n    spike/*,\n  ]\n"
+    repo = repo_with(tmp_path, "cloud:\n  worker: claude-cloud\n", local=split)
+    on_branch(repo, "spike/try")
+    assert guard.loop_repo(repo) is None
+    monkeypatch.setitem(sys.modules, "yaml", None)
+    assert guard.loop_repo(repo) == repo
