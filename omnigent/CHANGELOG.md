@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.84 - 2026-12-16
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.83 - 2026-12-16
 
 - `omnigent_agent.py question <id>` reads `GET /v1/sessions/<sid>/questions/<id>`, the route Omnigent serves (the session from `--session`, else `$OMNIGENT_SESSION_ID`), instead of a `/v1/questions/<id>` that answered 404 (#4529).
