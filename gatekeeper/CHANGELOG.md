@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.78 - 2026-12-16
+
+- A rerun record is also published as the `loop-gate/` branch, so a pack-upgrade PR whose base still runs a gatekeeper from before `refs/loop/` finds it; a branch origin refuses is said with the `git push` command that bridges it (#4540).
+
 ## 0.37.77 - 2026-12-16
 
 - No changes in this package; bumped in lockstep.
