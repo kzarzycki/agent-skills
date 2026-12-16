@@ -235,3 +235,127 @@ def test_sweep_fails_on_unreachable_origin_and_isolates_per_branch_errors(tmp_pa
     assert "refs/heads/loop-event/lead/z" not in git(
         origin, "for-each-ref", "--format=%(refname)", "refs/heads/"
     )
+
+
+def _setup(tmp_path: Path) -> tuple[Path, Path, Path, str]:
+    origin, clone, sweeper = tmp_path / "origin.git", tmp_path / "clone", tmp_path / "sweeper"
+    git(tmp_path, "init", "-q", "--bare", str(origin))
+    git(tmp_path, "init", "-q", str(clone))
+    git(clone, "remote", "add", "origin", str(origin))
+    git(tmp_path, "init", "-q", str(sweeper))
+    git(sweeper, "remote", "add", "origin", str(origin))
+    script = next(s for s in workflow()["jobs"]["move"]["steps"] if "run" in s)["run"]
+    return origin, clone, sweeper, script
+
+
+def _commit_seq(clone: Path, at: str, seq: int) -> str:
+    (clone / "event.json").write_text(f'{{"at": "{at}", "seq": {seq}, "state": "waiting"}}\n')
+    git(clone, "add", "event.json")
+    git(
+        clone,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@invalid",
+        "commit",
+        "-q",
+        "-m",
+        f"loop event {seq} [skip ci]",
+    )
+    return git(clone, "rev-parse", "HEAD").strip()
+
+
+def test_same_second_tie_ranks_by_higher_seq(tmp_path: Path) -> None:
+    """#4270: two events in one second: the higher seq wins, as the event reader ranks them."""
+    origin, clone, sweeper, script = _setup(tmp_path)
+    at = "2026-01-01T00:00:01Z"
+    low, high = _commit_seq(clone, at, 3), _commit_seq(clone, at, 7)
+
+    # the ref holds the higher seq: the branch with the lower one is dropped
+    git(clone, "push", "-q", "origin", f"{high}:refs/loop/lead/a")
+    git(clone, "push", "-q", "origin", f"{low}:refs/heads/loop-event/lead/a")
+    subprocess.run(["bash", "-c", script], cwd=sweeper, check=True, env=os.environ)
+    assert git(origin, "rev-parse", "refs/loop/lead/a").strip() == high
+    assert git(origin, "for-each-ref", "--format=%(refname)", "refs/heads/") == ""
+
+    # the branch holds the higher seq: it replaces the ref
+    git(clone, "push", "-q", "origin", f"{low}:refs/loop/lead/b")
+    git(clone, "push", "-q", "origin", f"{high}:refs/heads/loop-event/lead/b")
+    subprocess.run(["bash", "-c", script], cwd=sweeper, check=True, env=os.environ)
+    assert git(origin, "rev-parse", "refs/loop/lead/b").strip() == high
+    assert git(origin, "for-each-ref", "--format=%(refname)", "refs/heads/") == ""
+
+
+def test_the_move_leases_the_destination_tip_it_read(tmp_path: Path) -> None:
+    """#4270: an event written to refs/loop/ after the sweep read it is not overwritten."""
+    origin, clone, sweeper, script = _setup(tmp_path)
+    old = _commit_seq(clone, "2026-01-01T00:00:01Z", 1)
+    mid = _commit_seq(clone, "2026-01-01T00:00:02Z", 2)
+    newest = _commit_seq(clone, "2026-01-01T00:00:03Z", 3)
+    git(clone, "push", "-q", "origin", f"{old}:refs/loop/lead/c")
+    git(clone, "push", "-q", "origin", f"{mid}:refs/heads/loop-event/lead/c")
+    git(clone, "push", "-q", "origin", f"{newest}:refs/tags/newest")
+
+    # a git that, once the sweep has read the destination, lets a newer event land there
+    real = subprocess.run(
+        ["which", "git"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    shim = tmp_path / "bin" / "git"
+    shim.parent.mkdir()
+    shim.write_text(
+        f'#!/bin/bash\n{real} "$@"\ncode=$?\n'
+        'if [ "$1 $2 $3" = "ls-remote origin refs/loop/lead/c" ]; then\n'
+        f"  {real} --git-dir={origin} update-ref refs/loop/lead/c {newest}\n"
+        "fi\nexit $code\n"
+    )
+    shim.chmod(0o755)
+    env = {**os.environ, "PATH": f"{shim.parent}:{os.environ['PATH']}"}
+
+    res = subprocess.run(["bash", "-c", script], cwd=sweeper, env=env, check=False)
+    assert res.returncode != 0
+    assert git(origin, "rev-parse", "refs/loop/lead/c").strip() == newest
+    # the branch is kept for the next sweep
+    assert git(origin, "rev-parse", "refs/heads/loop-event/lead/c").strip() == mid
+
+
+def test_a_permanently_refused_push_fails_the_run(tmp_path: Path) -> None:
+    """#4270: a destination or delete the remote refuses for good fails the run, not exits green."""
+    origin, clone, sweeper, script = _setup(tmp_path)
+    sha = _commit_seq(clone, "2026-01-01T00:00:01Z", 1)
+    hook = origin / "hooks" / "update"
+    hook.chmod(0o755) if hook.exists() else None
+
+    # the delete is refused
+    git(clone, "push", "-q", "origin", f"{sha}:refs/heads/loop-event/lead/d")
+    hook.write_text(
+        '#!/bin/sh\nif [ "$1" = "refs/heads/loop-event/lead/d" ]; then echo refused >&2; exit 1; fi\nexit 0\n'
+    )
+    hook.chmod(0o755)
+    res = subprocess.run(["bash", "-c", script], cwd=sweeper, env=os.environ, check=False)
+    assert res.returncode != 0
+    assert git(origin, "rev-parse", "refs/loop/lead/d").strip() == sha
+
+    # the destination is refused
+    hook.write_text(
+        '#!/bin/sh\ncase "$1" in refs/loop/lead/e) echo refused >&2; exit 1;; esac\nexit 0\n'
+    )
+    git(clone, "push", "-q", "origin", f"{sha}:refs/heads/loop-event/lead/e")
+    res = subprocess.run(["bash", "-c", script], cwd=sweeper, env=os.environ, check=False)
+    assert res.returncode != 0
+    assert git(origin, "rev-parse", "refs/heads/loop-event/lead/e").strip() == sha
+
+
+def test_the_script_has_no_piped_grep_quiet() -> None:
+    """#4270: SC2337, `grep -q` on a pipe under pipefail, fails actionlint."""
+    import re
+
+    script = next(s for s in workflow()["jobs"]["move"]["steps"] if "run" in s)["run"]
+    assert not re.search(r"\|\s*grep\s+-\w*q", script)
+
+
+def test_the_header_states_the_branch_scope_and_the_schedule_cost() -> None:
+    """#4270: the header names the swept claude/ branches, the rest left alone, and the monthly run count."""
+    header = WORKFLOW.read_text().split("\non:", 1)[0]
+    assert "`claude/loop-event/*`" in header
+    assert "every other `claude/*` branch" in header and "left untouched" in header
+    assert "2,900 times a month" in header and "private repository" in header
