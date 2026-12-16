@@ -248,23 +248,24 @@ def test_a_start_with_a_pr_whose_head_moved_asks_for_a_new_brief(
     assert og.sessions == {}
 
 
-def test_verifier_start_reads_a_remote_workspace_head_through_a_session_there(
+def test_verifier_start_on_a_remote_host_reads_no_head_and_starts(
     tmp_path: Path,
     role_file: Callable[[str], str],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    """The remote main checkout may be at any head: the verifier makes its own worktree (#4545)."""
     old, new = "a" * 40, "b" * 40
     og = FakeOmnigent()
     og.host = lambda n: {"kris": "far"}[n]  # type: ignore[method-assign]
     og.host_names = {"far": "kris"}
-    # a worktree: .git names its gitdir, whose HEAD is a branch held by the common dir
     og.procs["far"] = {
         "/there/.git": "gitdir: /clone/.git/worktrees/w\n",
         "/clone/.git/worktrees/w/HEAD": "ref: refs/heads/x\n",
         "/clone/.git/worktrees/w/commondir": "../..\n",
         "/clone/.git/refs/heads/x": new + "\n",
     }
+    og.others = [{"id": "x", "host_id": "far", "status": "idle"}]
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.chdir(tmp_path)
 
@@ -276,13 +277,11 @@ def test_verifier_start_reads_a_remote_workspace_head_through_a_session_there(
             [*argv, "--top-level", "--host", "kris", "--workspace", "/there"]
         )
 
-    assert start(old, "no-session") == 0  # no live session there: skipped, said once
-    assert capsys.readouterr().err.count("HEAD not read") == 1
-    og.sessions.clear()
-    og.others = [{"id": "x", "host_id": "far", "status": "idle"}]
-    assert start(old, "stale") == 1
-    assert "bbbbbbbbbbbb" in capsys.readouterr().err and og.sessions == {}
+    assert start(old, "stale") == 0  # another head than the checkout's: no refusal
     assert start(new, "same") == 0
+    err = capsys.readouterr().err
+    assert "HEAD not read" not in err and "not the brief's Reviewed head" not in err
+    assert "Self-worktree (zero-SSH start)" in str(og.sessions)
 
 
 def test_harness_flag_on_a_non_verifier_start_runs_that_agent_with_no_candidate_record(
