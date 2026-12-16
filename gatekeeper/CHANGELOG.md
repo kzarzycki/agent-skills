@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.83 - 2026-12-16
+
+- A card-verified go accepts an owner answer that opens with an affirmative lead-in before `Approve` (`ok Approve & land …`), still refusing `Hold`, `Don't approve` and unclear replies; the card is read from the session-scoped question route (#4529).
+
 ## 0.37.82 - 2026-12-16
 
 - No changes in this package; bumped in lockstep.
