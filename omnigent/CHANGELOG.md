@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.78 - 2026-12-16
+
+- `omnigent_agent.py start` refuses, before creating a session, a host whose `configured_harnesses` reports the requested harness as `needs-auth`, `binary-missing` or `false`, exiting non-zero with a `run omni setup on the host` remediation instead of leaving a dead session; a host that names no harnesses, or not this one, starts as before (#4537).
+- `supervise` no longer reads the hex of a `question_<id>` card id in a turn's wait as a session id (it is a card wait), so a lead waiting on a card raises no "no progress" event (#4542).
+
 ## 0.37.77 - 2026-12-16
 
 - `omnigent-agents` supervise: the `direct-idle` alert stays quiet while a direct session's last turn ends on a wait that holds: `parked`, an `until` time still ahead, or a `Waits:` naming a session that is still alive. It fires as before with no wait, once the time has passed, or once the waited-on session has ended (#4303).
