@@ -83,7 +83,7 @@ def test_no_setting_is_when_unavailable(monkeypatch: pytest.MonkeyPatch) -> None
     """#4531: the default is `when_unavailable`, so an unset ceiling refuses a same-family verdict with no `Harnesses:` record."""
     for risk in ("low", "high — CI permissions"):
         found = with_setting("", SAME, risk, monkeypatch)
-        assert any("verifier.same_family: when_unavailable" in line for line in found)
+        assert any("under `verifier.same_family: when_unavailable`" in line for line in found)
 
 
 def test_an_unmarked_verdict_of_the_authors_family_is_held(monkeypatch: pytest.MonkeyPatch) -> None:
