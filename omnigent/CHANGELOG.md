@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.83 - 2026-12-16
+
+- `omnigent_agent.py question <id>` reads `GET /v1/sessions/<sid>/questions/<id>`, the route Omnigent serves (the session from `--session`, else `$OMNIGENT_SESSION_ID`), instead of a `/v1/questions/<id>` that answered 404 (#4529).
+- `refuse_stale_workspace` runs its remote HEAD check for a remote start without `--self-worktree`, which the early return `self_worktree or remote` made dead code; a remote verifier start still passes `self_worktree=True` and skips it (#4577).
+
 ## 0.37.82 - 2026-12-16
 
 - `omnigent-agents`: a Codex verifier start is no longer refused by an earlier verifier session on the same PR head that ran on another harness (a Claude fallback pass); only an earlier session on the same harness, or one whose harness can't be read, still refuses it (#4566).
