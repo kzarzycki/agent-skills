@@ -83,3 +83,25 @@ def test_archived_waited_session_still_alerts(
 ) -> None:
     text = f"STILL WORKING: child\nWaits: {PEER}"
     assert len(_idle_wakes(text, tmp_path, monkeypatch, archived=True, status="running")) == 1
+
+
+def test_failed_session_with_a_parked_ending_still_alerts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(omnigent_agent, "POST_SECONDS", 0.0)
+    registry = base.follows(tmp_path, "d1")
+    assert omnigent_agent.mark_direct(registry, "d1")
+    og = base.Leads(
+        d1=[base.told("go", 6 * HOUR), base.ending("PARKED: waiting on capacity", int(5.5 * HOUR))]
+    )
+    og.snaps["d1"] = {"status": "failed"}
+    base.supervised(
+        og,
+        registry,
+        monkeypatch,
+        3,
+        notify="cos",
+        console=True,
+        direct_idle_after=omnigent_agent.DIRECT_IDLE_SECONDS,
+    )
+    assert [t for _, t in og.inbox if "direct session failed" in t]

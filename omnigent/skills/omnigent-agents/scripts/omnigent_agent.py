@@ -16131,8 +16131,8 @@ def supervise_registry(
             return
         if lead.get("state") not in ("idle", "failed", "blocked"):
             return  # a failure or an approval prompt the owner left is recorded too: the manager hears of it
-        if waiting_on_something(lead):
-            return  # it ended on a wait that holds (#4303): parked, a time ahead, a session still alive
+        if lead.get("state") == "idle" and waiting_on_something(lead):
+            return  # it ended on a wait that holds (#4303); a failure or prompt after it is still told
         msg_at = max(
             (float(i.get("created_at") or 0) for i in items if i.get("type") == "message"),
             default=0.0,
