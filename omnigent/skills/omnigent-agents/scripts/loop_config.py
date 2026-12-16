@@ -480,7 +480,10 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
         "critical_paths": _strings,
         "merge_paths": _strings,
     },
-    "verifier": {"same_family": ("never", "low", "high", "when_unavailable")},
+    "verifier": {
+        "cross_family": ("preferred", "required"),
+        "same_family": ("never", "low", "high", "when_unavailable", "allow"),
+    },
     "levels": {
         level: {
             "spec": ("policy", "approval"),
@@ -643,6 +646,16 @@ def _section_errors(key: str, value: Any, where: str, strict: bool) -> list[str]
             for login, lane in value.items()
             if isinstance(lane, dict) and lane.get("verifier") == "tag-pin" and "branch" not in lane
         ]
+    if (
+        key == "verifier"
+        and isinstance(value, dict)
+        and value.get("cross_family") is not None
+        and value.get("same_family") is not None
+    ):
+        # two spellings of one rule, as gatekeeper.py's verifier_family refuses (#4550)
+        errors.append(
+            f"{where}: sets both `cross_family` and its deprecated name `same_family`: keep `cross_family`"
+        )
     _check(GATEKEEPER_SCHEMA[key], value, where, errors)
     return errors
 

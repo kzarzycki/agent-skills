@@ -859,3 +859,19 @@ def test_validation_auto_land_check_accepts_true_and_refuses_a_string_and_a_blan
         assert run.returncode == code, (text, run.stderr)
         if code:
             assert "land.auto_land" in run.stderr, text
+
+
+def test_validation_verifier_cross_family_is_known_and_refuses_both_spellings() -> None:
+    """`verifier.cross_family` (#4550) passes the schema, the legacy `same_family: allow` too; both set, or a wrong value, is refused."""
+    for given in (
+        {"cross_family": "preferred"},
+        {"cross_family": "required"},
+        {"same_family": "allow"},
+    ):
+        assert LC.validate_gatekeeper({"verifier": given}, ".gatekeeper.yml") == {"verifier": given}
+    with pytest.raises(LC.ConfigError, match=r"both `cross_family`"):
+        LC.validate_gatekeeper(
+            {"verifier": {"cross_family": "preferred", "same_family": "never"}}, ".gatekeeper.yml"
+        )
+    with pytest.raises(LC.ConfigError, match=r"verifier\.cross_family"):
+        LC.validate_gatekeeper({"verifier": {"cross_family": "never"}}, ".gatekeeper.yml")

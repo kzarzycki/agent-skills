@@ -45,7 +45,7 @@ def test_refuses_when_agy_on_a_gemini_model_was_available(monkeypatch: pytest.Mo
     record = "codex=unavailable (usage limit); agy/gemini-4-neon-high=available; claude=selected"
     found = with_setting(WHEN, SAME, "low", monkeypatch, CLAUDE_AUTHOR, record)
     assert len(found) == 1
-    assert "when_unavailable" in found[0] and "agy/gemini-4-neon-high" in found[0]
+    assert "cross_family: preferred" in found[0] and "agy/gemini-4-neon-high" in found[0]
     assert "--harness agy" in found[0]
 
 
