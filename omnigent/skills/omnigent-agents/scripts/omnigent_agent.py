@@ -10198,9 +10198,7 @@ def refuse_stale_workspace(
         return
     if re.search(r"^- Worktree: ", brief, re.MULTILINE):
         return
-    if (
-        self_worktree or remote
-    ):  # the verifier makes its own detached worktree at the head (SELF_WORKTREE_NOTE)
+    if self_worktree:  # the verifier makes its own detached worktree at the head (SELF_WORKTREE_NOTE)
         return
     want, have, why = m[1], "", ""
     if remote:
@@ -19666,10 +19664,9 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             )
         if verifier:
             require_budget(brief)
-            refuse_stale_workspace(og, brief, workspace, remote, host, verifies, args.self_worktree)
-            if (args.self_worktree or remote) and not re.search(
-                r"^- Worktree: ", brief, re.MULTILINE
-            ):
+            self_worktree = args.self_worktree or remote  # a remote start always gets the note
+            refuse_stale_workspace(og, brief, workspace, remote, host, verifies, self_worktree)
+            if self_worktree and not re.search(r"^- Worktree: ", brief, re.MULTILINE):
                 brief = self_worktree_brief(brief, workspace)
         if here:  # a remote lead's report is written on its host, never read here
             if (
