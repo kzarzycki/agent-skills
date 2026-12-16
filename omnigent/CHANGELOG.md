@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.79 - 2026-12-16
+
+- `omnigent_agent.py start --role verifier` on another `--host` (or with `--self-worktree`) starts in the remote main checkout without a worktree pre-made over SSH: its brief tells the verifier to make a detached worktree at `Reviewed head:`, verify there and remove it; a local start keeps the `HEAD == Reviewed head:` check (#4545).
+
 ## 0.37.78 - 2026-12-16
 
 - `omnigent_agent.py start` refuses, before creating a session, a host whose `configured_harnesses` reports the requested harness as `needs-auth`, `binary-missing` or `false`, exiting non-zero with a `run omni setup on the host` remediation instead of leaving a dead session; a host that names no harnesses, or not this one, starts as before (#4537).
