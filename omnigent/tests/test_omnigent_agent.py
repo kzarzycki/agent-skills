@@ -9389,8 +9389,9 @@ APPROVING = {"pending_elicitations": [{"params": {"content_preview": "Bash: rm x
         (f"waiting on {WORKER}", {WORKER: ASKING}, WORKER),
         (f"waiting on {WORKER}", {WORKER: APPROVING}, WORKER),
         ("waiting on the worker", {WORKER: {"title": "w-worker", **APPROVING}}, "worker"),
-        # no kin answers the word, or the short id opens no kin's id
-        ("waiting on the worker", {}, "worker"),
+        # no kin answers the word, or the short id opens no kin's id; a running child would hold off a wait
+        # on "the worker" (#4521), so here it is quiet
+        ("waiting on the worker", {WORKER: {"status": "idle", "updated_at": 1.0}}, "worker"),
         ("waiting on dddddddd", {}, "dddddddd"),
     ],
 )

@@ -555,6 +555,13 @@ UNTRACKED = re.compile(
     re.IGNORECASE,
 )
 NOTIFIES = re.compile(r"--notify\b|\bLOOP_NOTIFY\b")
+# A wait that names no session but says it is on sessions the lead started ("waiting on two cloud workers"): those
+# sessions (its kin and the unfollowed ones of its ``leads=`` registry) are what it waits on, not an outsider such as the owner (#4521)
+STARTED_WAIT = re.compile(
+    r"\bwait(?:s|ing)?\s+(?:on|for)\b[^.;\n]{0,40}?"
+    r"\b(?:workers?|verifiers?|child(?:ren)?|sub-?agents?|sessions?|helpers?|agents?)\b",
+    re.IGNORECASE,
+)
 # A subagent the lead started, which a cloud session is not re-invoked for when it finishes.
 SUBAGENT_WAIT = re.compile(
     r"\bwait(?:s|ing)?\s+(?:on|for)\b[^.;\n]{0,40}?\b(?:sub-?agents?|background\s+agents?)\b",
@@ -16165,6 +16172,19 @@ def supervise_registry(
             parts.append(f"{other[:8]}{' ' + title if title else ''}: {state}, last item {at}")
         return f"kin: {'; '.join(parts)}" if parts else ""
 
+    def registry_started(lead: dict) -> list[str]:
+        """The sessions a lead's own ``leads=`` registry lists that it does not follow as leads (a worker or
+        verifier owing a report): sessions it started, whose ends and stalls no follow of their own tracks.
+        Empty when it has no registry or it is unread."""
+        if not lead.get("leads"):
+            return []
+        try:
+            owed = registered(Path(lead["leads"]))[0]
+        except Exception as e:  # noqa: BLE001 - unread: only its kin count
+            log(("leads", lead["leads"]), f"{lead['leads']}: leads registry not read: {reason(e)}")
+            return []
+        return [s for s, owes in owed.items() if not owes[3]]
+
     def overdue(sid: str, lead: dict) -> None:
         """Raise a followed lead's ``deadline`` events: ``DEADLINE_SECONDS`` with no progress, and
         for a lead whose wait is unknown and that was nudged, ``NUDGED_SECONDS`` more. A timed
@@ -16174,7 +16194,11 @@ def supervise_registry(
         and once more after 4x ``DEADLINE_SECONDS``, when it names some), so new progress starts a
         new chain except for those. None while every session it names ended ``PARKED`` (news told
         it), and None while every session its wait names shows life
-        (``moving``), since it is waiting, not stalled. A wait on a question card that is still open
+        (``moving``), since it is waiting, not stalled; a wait that names none is on the sessions it
+        started (its kin and the unfollowed sessions of its ``leads=`` registry) when its words say so
+        (``STARTED_WAIT``), so None while one of them shows life, and once
+        all are quiet one event per wait text and those sessions, repeated late as a named wait's
+        (#4521). A wait on a question card that is still open
         marks its event ``:card``, which ``route`` records."""
         if lead.get("direct") and not lead["wait"].startswith("until "):
             return  # the owner drives it in its own session: they are its follower; a time it set is its own (#3716)
@@ -16216,6 +16240,36 @@ def supervise_registry(
         names = None if due is not None else moving(sid, lead)
         if names:
             return  # what it waits on all shows life: no stall of its own
+        kids: list[str] = []
+        said = [
+            text_of(i)
+            for i in looks.get(sid, ({}, []))[1]
+            if i.get("type") == "message" and i.get("role") == "assistant"
+        ]
+        own = said[-1][max(still_start(said[-1]), 0) :] if said else ""
+        if names is None and due is None and not lead.get("named") and STARTED_WAIT.search(own):
+            # a wait that names no session ("waiting on two cloud workers"): the sessions it started are what
+            # it waits on (#4521). One that shows life holds the deadline off without spending its one event;
+            # once all are quiet the quiet counts from the last of them, and the event is keyed on them and
+            # repeats late, as a named wait's does
+            try:
+                kin = [*og.kin(sid)]
+            except Exception as e:  # noqa: BLE001 - unread: its registry's sessions alone
+                log(("kin", sid), f"{sid}: children not read: {reason(e)}")
+                kin = []
+            started_ = [*kin, *registry_started(lead)]
+            kids = [k for k in dict.fromkeys(started_) if k not in (sid, notify)]
+            for other in kids:
+                try:
+                    info = og.info(other)
+                except Exception as e:  # noqa: BLE001 - gone or unread: quiet
+                    log(("kin", other), f"{other}: info not read: {reason(e)}")
+                    continue
+                if alive(other, info):
+                    return
+                lead["progress_at"] = max(lead["progress_at"], float(info.get("updated_at") or 0))
+            if time.time() - lead["progress_at"] < DEADLINE_SECONDS:
+                return
         # a session its STILL WORKING line names that shows life is progress, one that is archived,
         # unknown or unread is quiet
         quiet_named, mutual = [], ""
@@ -16320,8 +16374,8 @@ def supervise_registry(
                 chain, late = lead["wait"], ""
                 if due is not None or lead["wait"] == "unknown":
                     chain = f"{lead['progress_at']:.0f}"
-                elif names is not None:
-                    chain += "|" + ",".join(sorted(lead.get("named") or []))
+                elif names is not None or kids:
+                    chain += "|" + ",".join(sorted(lead.get("named") or kids))
                     if not nudged:
                         if lead.get("deadline_chain") != chain:
                             lead.update(deadline_chain=chain, deadline_first=time.time())
@@ -16617,8 +16671,12 @@ def supervise_registry(
             key = hashlib.sha1("|".join(ends).encode()).hexdigest()[:16]
             say(line, sid, f"wait:{sid}:{kind}:{key}", "news")
         try:
+            # its registry's workers too: a claude-cloud worker started through it is no child, and it can
+            # message no one, so its end reaches the waiting lead only here (#4521)
             kin = [
-                k for k in og.kin(sid) if k != notify and k not in items and k not in extra_failed
+                k
+                for k in dict.fromkeys([*og.kin(sid), *registry_started(lead)])
+                if k not in (notify, sid) and k not in items and k not in extra_failed
             ]
         except Exception as e:  # noqa: BLE001 - unread: only what the wait names is told
             log(("kin", sid), f"{sid}: children not read: {reason(e)}")
