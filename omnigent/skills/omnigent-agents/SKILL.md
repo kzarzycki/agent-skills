@@ -106,11 +106,11 @@ agents:
   worker:   {harness: claude, model: <id>, tools: full, by_risk: {low: {model: <id>}}}
   helper:   {model: <id>, effort: low}   # the supervisor's router, claude-cloud-run and gate-run
   verifier:
-    harness: codex                 # its first candidate; a fallback entry pairs a harness with its own model
+    harness: codex                 # recommended: the other family's harness first; a fallback entry pairs a harness with its own model
     model: <id>
     session: fresh
     by_risk: {low: {effort: low}}
-    fallback: [{harness: agy, model: <id>}, {harness: claude, model: <id>}]
+    fallback: [{harness: agy, model: <id>}, {harness: claude, model: <id>}]   # the author's own family last: it runs, and may land under `verifier.same_family: when_unavailable`, only when the others are unavailable
 placement: same machine           # where a gate or verifier runs: same machine (default), CI, or auto (an eligible host)
 cloud:
   worker: <agent>                  # the cloud agent workers run as (default claude-cloud); none: host workers

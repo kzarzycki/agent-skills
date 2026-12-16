@@ -4849,12 +4849,12 @@ def same_family(
     verdicts: list[tuple[str, int, dict[str, str]]] | str,
 ) -> str | None:
     """Why the newest verifier pass, when every verdict in it is the author's own family (kindred), may not land this
-    PR, or None: .gatekeeper.yml's `verifier.same_family` (`never`, the default, `low`, `high`, or `when_unavailable`):
+    PR, or None: .gatekeeper.yml's `verifier.same_family` (`when_unavailable`, the default (#4531), `never`, `low`, or `high`):
     for a risk level, the highest level (LEVELS) at which such a verdict lands; for `when_unavailable`, it lands at any
     risk level only when the verdict's `Harnesses:` record shows every other-family candidate unavailable at verifier
     start (#3132). A pass with a verdict of another family is never held (#609)."""
     terms_ = settings(loop).get("verifier", {})
-    limit = terms_.get("same_family", "never")
+    limit = terms_.get("same_family", "when_unavailable")
     if isinstance(verdicts, str) or not verdicts:
         return None
     head = verdicts[-1][0]
@@ -4900,7 +4900,7 @@ def same_family(
     return (
         f"its newest verdict is from the author's own family and the change rates {level}, above"
         f" `verifier.same_family: {limit}`: a verdict of another family first"
-        " (or `verifier.same_family: when_unavailable` once every other-family candidate harness is unavailable)"
+        " (or `verifier.same_family: when_unavailable`, the default, once every other-family candidate harness is unavailable)"
     )
 
 
