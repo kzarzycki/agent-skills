@@ -8,8 +8,8 @@ stdin and refuses (exit 2, the reason on stderr, as Claude Code's PreToolUse con
 command one of whose segments is heavy (``heavy``), when all of these hold:
 
 - the session is not a cloud one (``CLAUDE_CODE_REMOTE`` is not ``true``);
-- the call's ``cwd`` is inside a repository with ``docs/agents/loop.md``, whose ``Cloud worker:``
-  line, or ``cloud_worker`` in its ``## Loop settings`` block, is not ``none`` (a project that keeps its workers on hosts runs there);
+- the call's ``cwd`` is inside a gated repository (``.gatekeeper.yml`` at its root) whose loop config's
+  ``cloud.worker`` (``.agents/loop.yml``, a local layer over it) is not ``none`` (a project that keeps its workers on hosts runs there);
 - the segment is not prefixed ``LOOP_HOST_RUN=<reason>`` (nor the whole command), the host
   fallback: the cloud route failed, or the run needs this host;
 - the cloud route can run here: an Omnigent server is configured for this session
@@ -21,15 +21,12 @@ more) is refused in a cloud session too, where the heavy-run rules above do not 
 is the wait, and a loop of one's own can hang a session for hours on a line that never comes (``POLL_REFUSAL`` names it).
 
 The refusal names the ``claude-cloud-run`` call for that exact command and the fallback. Anything it
-can't read or parse is allowed (exit 0), so a bug here never blocks work. Stdlib only, no
-subprocess: it runs on every Bash call. With a ``## Loop settings`` block it asks gatekeeper.py's loader for
-``cloud_worker`` (loaded by path where the pack installs it) and fails closed (cloud-routed) when it can't.
+can't read or parse is allowed (exit 0), so a bug here never blocks work. Stdlib only (PyYAML where it is there), no
+subprocess: it runs on every Bash call. A ``cloud.worker`` it can't read for sure is cloud-routed (fails closed).
 """
 
 from __future__ import annotations
 
-import functools
-import importlib.util
 import json
 import os
 import re
@@ -37,18 +34,19 @@ import shlex
 import sys
 from pathlib import Path
 
-LOOP_FILE = Path("docs") / "agents" / "loop.md"
-NO_CLOUD = re.compile(r"^Cloud worker:[ \t]*none\b", re.MULTILINE | re.IGNORECASE)
-# a `## Loop settings` heading line: the file sets its keys in a yaml block that gatekeeper.py's loader reads
-LOOP_HEADING = re.compile(r"^## Loop settings[ \t]*$", re.MULTILINE)
-GATEKEEPER = Path("skills") / "gatekeeper" / "scripts" / "gatekeeper.py"
+# a gated repository: the gatekeeper's policy at its root, which the git hooks and these guards activate on
+GATEKEEPER_FILE = Path(".gatekeeper.yml")
+# the loop config (omnigent-agents' loop_config.py), whose `cloud.worker` says whether workers run in the cloud
+LOOP_YML = Path(".agents") / "loop.yml"
+LOCAL_YML = Path(".agents") / "loop.local.yml"
+UNREAD = "\0unread"  # a cloud.worker the hook can't read for sure: cloud-routed
 HOST_RUN = "LOOP_HOST_RUN"
 # the Omnigent server claude-cloud-run launches through; unset, the cloud route can't run here
 RUNNER = "RUNNER_SERVER_URL"
 NOTICE = (
     "heavy_run_guard: this test or check run stayed on this machine, since no Omnigent server is"
     f" configured for this session ({RUNNER} unset), so it can't go to a Claude cloud session; how to"
-    " set up the cloud route is in engineering-loop's SKILL.md, Cloud worker."
+    " set up the cloud route is in engineering-loop's references/cloud-worker.md, Cloud worker."
 )
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 SEPARATORS = {"&&", "||", ";", "|", "&", "|&", ";;", "(", ")", "\n"}
@@ -118,7 +116,7 @@ UV_VALUED = {
     "--index",
     "--from",
 }
-LAUNCHER = Path("skills") / "orchestrating-agents" / "scripts" / "omnigent_agent.py"
+LAUNCHER = Path("skills") / "omnigent-agents" / "scripts" / "omnigent_agent.py"
 
 
 def repo_root(cwd: Path) -> Path | None:
@@ -129,80 +127,86 @@ def repo_root(cwd: Path) -> Path | None:
     return None
 
 
-def loop_repo(cwd: Path) -> Path | None:
-    """The repository root when it runs the loop with cloud workers: it has ``docs/agents/loop.md``
-    and no ``Cloud worker: none`` line there; else None."""
+def gated_repo(cwd: Path) -> Path | None:
+    """The repository root when it is gated: it has ``.gatekeeper.yml`` at its root; else None."""
     root = repo_root(cwd)
-    if root is None:
+    return root if root is not None and (root / GATEKEEPER_FILE).is_file() else None
+
+
+def loop_repo(cwd: Path) -> Path | None:
+    """The repository root when it runs the loop with cloud workers: it is gated (``.gatekeeper.yml``) and its loop
+    config's ``cloud.worker`` is not ``none``; else None."""
+    root = gated_repo(cwd)
+    return None if root is None or on_hosts(root) else root
+
+
+def loop_files(root: Path) -> list[Path]:
+    """The loop config's files, highest layer first (loop_config.py's layers): this checkout's, the repo's, this
+    machine's, the setup's."""
+    home = Path.home()
+    return [root / LOCAL_YML, root / LOOP_YML, home / LOCAL_YML, home / LOOP_YML]
+
+
+def worker_of(text: str) -> str | None:
+    """``cloud.worker`` in a loop.yml's ``text``, None where it sets none; UNREAD where it can't be read for sure, which
+    the caller takes as cloud-routed. PyYAML where it is installed, else a read of the two forms a person writes,
+    ``cloud:`` with an indented ``worker:`` under it, or ``cloud: {worker: ...}``."""
+    try:
+        import yaml  # optional: the hook stays stdlib only without it
+    except ImportError:
+        return _worker_by_line(text)
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return UNREAD
+    cloud = data.get("cloud") if isinstance(data, dict) else None
+    worker = cloud.get("worker") if isinstance(cloud, dict) else None
+    return worker if isinstance(worker, str) else None if worker is None else UNREAD
+
+
+def _worker_by_line(text: str) -> str | None:
+    lines = text.splitlines()
+    for at, line in enumerate(lines):
+        found = re.match(r"^cloud:[ \t]*(.*?)[ \t]*$", line)
+        if not found:
+            continue
+        rest = re.sub(r"[ \t]+#.*$|^#.*$", "", found[1])
+        if rest.startswith("{"):
+            flow = re.search(r"(?:^|[{,])[ \t]*worker:[ \t]*([^,}]*?)[ \t]*(?:[,}]|$)", rest)
+            return flow[1].strip("'\"") if flow and flow[1] else None
+        if rest:
+            return UNREAD
+        indent = None
+        for row in lines[at + 1 :]:
+            if not row.strip() or row.lstrip().startswith("#"):
+                continue
+            depth = len(row) - len(row.lstrip())
+            if depth == 0:
+                break
+            indent = depth if indent is None else indent
+            if depth != indent:
+                continue
+            item = re.match(r"^[ \t]+worker:[ \t]*(.*?)[ \t]*(?:[ \t]#.*)?$", row)
+            if item:
+                return item[1].strip("'\"") or None
         return None
-    try:
-        text = (root / LOOP_FILE).read_text(errors="replace")
-    except OSError:
-        return None
-    return None if on_hosts(text, root) else root
+    return None
 
 
-def gatekeeper_candidates(root: Path | None) -> list[Path]:
-    """Where the gatekeeper script can be, best first: the pack's own copy (a sibling plugin of this hook's, in a
-    checkout, a marketplace or Claude Code's plugin cache), the copies a repository deploys under `.claude`,
-    `.agents` or `gatekeeper/`, then any version of the plugin in Claude Code's cache."""
-    here = Path(__file__).resolve().parent
-    up = [*here.parents, *([here] * 3)]
-    found = [
-        up[1] / "gatekeeper" / GATEKEEPER,
-        *sorted(up[2].glob(f"*/*/{GATEKEEPER}")),
-        up[2] / GATEKEEPER,
-    ]
-    if root is not None:
-        found += [
-            root / ".claude" / GATEKEEPER,
-            root / ".agents" / GATEKEEPER,
-            root / "gatekeeper" / GATEKEEPER,
-        ]
-    cache = Path.home() / ".claude" / "plugins" / "cache"
-    found += sorted(
-        cache.glob(f"[!.]*/[!.]*/[!.]*/{GATEKEEPER}"), key=lambda p: p.stat().st_mtime, reverse=True
-    )
-    return found
-
-
-@functools.cache
-def load_gatekeeper(path: str) -> object:
-    """The gatekeeper module at `path`, loaded by path; raises when it can't be (PyYAML missing exits there)."""
-    spec = importlib.util.spec_from_file_location("heavy_run_guard_gatekeeper", path)
-    if spec is None or spec.loader is None:
-        raise ImportError(path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module  # its dataclasses look themselves up there
-    try:
-        spec.loader.exec_module(module)
-    except BaseException:
-        sys.modules.pop(spec.name, None)
-        raise
-    return module
-
-
-def loader_says_none(text: str, root: Path | None) -> bool:
-    """Whether the real loader, gatekeeper.py's loop_setting, reads `cloud_worker` of `text` as `none`. Anything else
-    (another value, a block it refuses, no gatekeeper script to be found, PyYAML missing, any error) is False: the
-    run is cloud-routed, so a heavy run off the host is refused, never allowed on a guess."""
-    try:
-        path = next((p for p in gatekeeper_candidates(root) if p.is_file()), None)
-        if path is None:
-            return False
-        return load_gatekeeper(str(path)).loop_setting(text, "cloud_worker") == "none"  # type: ignore[attr-defined]
-    except (Exception, SystemExit):  # noqa: BLE001  (gatekeeper.py exits on import without PyYAML)
-        return False
-
-
-def on_hosts(text: str, root: Path | None = None) -> bool:
-    """Whether loop.md keeps its workers on hosts. With a `## Loop settings` heading the file's settings are the
-    loader's to read (it parses the yaml block and refuses what is wrong with it): the hook asks it, and only its
-    answer `none` lets a heavy run stay on the host. Without one, the `Cloud worker:` line is read as it always was.
-    The hook itself stays stdlib only: the loader is imported when needed, and a failure to is closed."""
-    if LOOP_HEADING.search(text) is None:
-        return bool(NO_CLOUD.search(text))
-    return loader_says_none(text, root)
+def on_hosts(root: Path) -> bool:
+    """Whether the loop config keeps this repo's workers on hosts: the highest layer that sets ``cloud.worker`` sets it
+    to ``none``. Unset everywhere is a cloud worker (``claude-cloud``, the default), and a file the hook can't read for
+    sure is too, so a heavy run off the host is refused, never allowed on a guess."""
+    for path in loop_files(root):
+        try:
+            text = path.read_text(errors="replace")
+        except OSError:
+            continue
+        worker = worker_of(text)
+        if worker is None:
+            continue
+        return worker is not UNREAD and worker.strip().lower() == "none"
+    return False
 
 
 def drop_heredocs(command: str) -> str:
@@ -471,18 +475,20 @@ def cloud_command(command: str, cwd: Path, root: Path) -> str | None:
 
 
 def launcher(root: Path) -> str:
-    """Where orchestrating-agents' launcher is for this repository: the consumer's deployed skill,
-    this pack's own copy beside the hook, else a placeholder naming it."""
+    """Where the `omnigent-agents` skill's launcher is for this repository: the consumer's deployed skill,
+    this pack's own copy, else a placeholder naming it. Never the deprecated orchestrating-agents
+    forwarder, which prints a deprecation notice before it runs (#3280)."""
     here = Path(__file__).resolve().parent
     for path in (
         root / ".claude" / LAUNCHER,
         root / ".agents" / LAUNCHER,
-        root / "engineering" / LAUNCHER,
+        root / "omnigent" / LAUNCHER,
+        here.parent.parent / "omnigent" / LAUNCHER,
         here.parent / LAUNCHER,
     ):
         if path.is_file():
             return str(path)
-    return "<orchestrating-agents>/scripts/omnigent_agent.py"
+    return "<omnigent-agents>/scripts/omnigent_agent.py"
 
 
 def refusal(command: str, cwd: Path, root: Path) -> str:

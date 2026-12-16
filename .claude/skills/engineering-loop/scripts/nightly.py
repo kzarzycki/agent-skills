@@ -8,7 +8,7 @@
 
     uv run scripts/nightly.py red --last-green <sha> --red <sha> --run <url> [--repo <owner/name>] [--dry-run]
 
-A project's nightly calls it when it ends red (SKILL.md, Nightly), from a checkout of the default branch holding the
+A project's nightly calls it when it ends red (references/check-rules.md, Nightly), from a checkout of the default branch holding the
 history between the two commits (a shallow checkout fetches it first, such as `fetch-depth: 0`): `--last-green` is
 the newest default-branch commit a nightly passed on, `--red` the one this run failed on, `--run` the run's link.
 
@@ -329,7 +329,7 @@ def red(args: argparse.Namespace) -> int:
 # `actions: read`), never local state or an authenticated gh. It writes `skip=true|false` to `GITHUB_OUTPUT` and, with
 # the run that did the work (`Skipped: ... <link>`), to the step summary and the log:
 #   push      skip when a successful run of the same workflow on the merge queue's batch branch tested a commit whose
-#             tree is the tree of `GITHUB_SHA`. The queue is the checkout's `docs/agents/gatekeeper.md` `land.queue`,
+#             tree is the tree of `GITHUB_SHA`. The queue is the checkout's `.gatekeeper.yml` `land.queue`,
 #             read with the gatekeeper's own reader: `mergify` batches are draft PRs on `mergify/merge-queue/*` (a
 #             `pull_request` run), `github` batches are `gh-readonly-queue/*` refs (a `merge_group` run). Unset or
 #             unreadable, both are read: GitHub's queue is chosen by the base's rules, not by the policy, which an
