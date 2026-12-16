@@ -429,7 +429,13 @@ MERGE_ACTIONS = ("gates", "go", "approval")
 # `verifier.same_family`: the highest risk level (LEVELS) at which a same-family verdict may land; `never` lands none;
 # `when_unavailable` lands at any risk level only when the verdict's `Harnesses:` record shows every other-family
 # candidate unavailable at verifier start (#3132)
-SAME_FAMILY_LIMITS = ("never", "low", "high", "when_unavailable")
+SAME_FAMILY_LIMITS = ("never", "low", "high", "when_unavailable", "allow")
+# `verifier.cross_family` (#4550), the opt-in way to ask for a verifier of another model family: `preferred` lands a
+# same-family verdict only when its `Harnesses:` record shows every other family unavailable; `required` lands none;
+# omitted asks nothing. The legacy `verifier.same_family` reads as it: never -> required, when_unavailable ->
+# preferred, allow -> omitted (`low` and `high` stay risk limits with no cross_family name)
+CROSS_FAMILY = ("preferred", "required")
+CROSS_FAMILY_OF_LEGACY = {"never": "required", "when_unavailable": "preferred", "allow": None}
 # the body/spec requirements `bot.<login>.waive` may explicitly opt out of (bot_waives): empty by default
 BOT_WAIVABLE = ("issue", "evidence")
 # what `bot.<login>.verifier` asks of a matching lane's verifier review (laning, exempting; #4459): `exempt`, the
@@ -494,7 +500,7 @@ SCHEMA: dict[str, dict[str, Any]] = {
         "merge_paths": list,
     },
     # which verifier family may land a PR (#609, #3132): see same_family()
-    "verifier": {"same_family": Choice(SAME_FAMILY_LIMITS)},
+    "verifier": {"cross_family": Choice(CROSS_FAMILY), "same_family": Choice(SAME_FAMILY_LIMITS)},
     "levels": {
         level: {
             "spec": removing(Choice(SPEC_ACTIONS), owner=("approval", 3181, OWNER_RENAMED)),
@@ -944,6 +950,8 @@ def read_sections(parsed: dict[str, Any], file: str) -> dict[str, Any]:
             targets_checked(section, file)
         elif name in SCHEMA:
             data[name] = typed(ignored(section, name, file), SCHEMA[name], name, file)
+            if name == "verifier":
+                verifier_family(data[name], file)
             if name == "practice" and "test" in data[name]:
                 given = data[name]["test"]
                 if isinstance(given, str):
@@ -995,6 +1003,35 @@ def read_sections(parsed: dict[str, Any], file: str) -> dict[str, Any]:
         else:
             unknown(file, f"`{name}`", name, SCHEMA, "section")
     return data
+
+
+def verifier_family(section: dict[str, Any], file: str) -> None:
+    """`verifier`'s two spellings of one rule (#4550) checked: `cross_family` and the legacy `same_family` set together
+    are refused, since two answers to one question would leave one of them silently ignored; a legacy value that has a
+    `cross_family` name is said once per run, with the name to write."""
+    legacy = section.get("same_family")
+    if legacy is not None and "cross_family" in section:
+        raise Refused(
+            f"{file}'s `verifier` sets both `cross_family` and its deprecated name `same_family`: keep `cross_family`"
+        )
+    if legacy in CROSS_FAMILY_OF_LEGACY:
+        instead = CROSS_FAMILY_OF_LEGACY[legacy]
+        deprecated(
+            f"verifier.same_family: {legacy}",
+            f"write `verifier.cross_family: {instead}`"
+            if instead
+            else "drop it: omitting `cross_family` asks nothing",
+        )
+
+
+def cross_family_limit(verifier: dict[str, Any]) -> str | None:
+    """What `verifier`'s settings ask of a same-family verdict (#4550), as same_family() reads it: None when nothing is
+    asked (neither key set, or the legacy `allow`), `never` or `when_unavailable` for `cross_family: required` or
+    `preferred` (and their legacy names), or the legacy risk limit `low` or `high`."""
+    if (given := verifier.get("cross_family")) is not None:
+        return "never" if given == "required" else "when_unavailable"
+    legacy = verifier.get("same_family")
+    return None if legacy in (None, "allow") else str(legacy)
 
 
 def targets_checked(section: dict[str, Any], file: str) -> dict[str, dict[str, Any]]:
@@ -4771,7 +4808,7 @@ def available_other_candidates(
     verdicts_in_pass: list[dict[str, str]],
     author: str | None,
 ) -> tuple[list[str], bool, str | None]:
-    """For a same-family pass under `verifier.same_family: when_unavailable`, check every verdict's `Harnesses:`
+    """For a same-family pass under `verifier.cross_family: preferred`, check every verdict's `Harnesses:`
     record (the launcher's, from `agents.verifier`'s harness and fallback) and return
     `(available_candidates, has_record, invalid_reason)`:
     - every verdict in `verdicts_in_pass` must carry a valid record, with exactly one candidate `selected`, on the
@@ -4849,13 +4886,13 @@ def same_family(
     verdicts: list[tuple[str, int, dict[str, str]]] | str,
 ) -> str | None:
     """Why the newest verifier pass, when every verdict in it is the author's own family (kindred), may not land this
-    PR, or None: .gatekeeper.yml's `verifier.same_family` (`never`, the default, `low`, `high`, or `when_unavailable`):
-    for a risk level, the highest level (LEVELS) at which such a verdict lands; for `when_unavailable`, it lands at any
+    PR, or None: .gatekeeper.yml's `verifier.cross_family` (#4550; omitted, nothing is asked), or its legacy
+    `verifier.same_family` (`never`, `low`, `high`, `when_unavailable` or `allow`): `required` is `never`, `preferred`
+    is `when_unavailable`; for a risk level, the highest level (LEVELS) at which such a verdict lands; for `when_unavailable`, it lands at any
     risk level only when the verdict's `Harnesses:` record shows every other-family candidate unavailable at verifier
     start (#3132). A pass with a verdict of another family is never held (#609)."""
-    terms_ = settings(loop).get("verifier", {})
-    limit = terms_.get("same_family", "never")
-    if isinstance(verdicts, str) or not verdicts:
+    limit = cross_family_limit(settings(loop).get("verifier", {}))
+    if limit is None or isinstance(verdicts, str) or not verdicts:
         return None
     head = verdicts[-1][0]
     on_head = [(number, lines) for commit, number, lines in verdicts if commit == head]
@@ -4870,12 +4907,12 @@ def same_family(
             return None
         if invalid is not None and not avail:
             return (
-                "its newest verdict is from the author's own family under `verifier.same_family: when_unavailable`,"
+                "its newest verdict is from the author's own family under `verifier.cross_family: preferred`,"
                 f" but its `{HARNESSES_LINE}:` record is invalid ({invalid})"
             )
         if not has_record:
             return (
-                "its newest verdict is from the author's own family under `verifier.same_family: when_unavailable`,"
+                "its newest verdict is from the author's own family under `verifier.cross_family: preferred`,"
                 f" but the verdict carries no `{HARNESSES_LINE}:` record showing every other-family candidate harness"
                 " was unavailable at verifier start"
             )
@@ -4883,12 +4920,17 @@ def same_family(
         verb = "was" if len(avail) == 1 else "were"
         noun = "candidate" if len(avail) == 1 else "candidates"
         return (
-            "its newest verdict is from the author's own family under `verifier.same_family: when_unavailable`,"
+            "its newest verdict is from the author's own family under `verifier.cross_family: preferred`,"
             f" but other-family {noun} {named} {verb} available at verifier start:"
             f" run a verifier on {avail[0].split('/', 1)[0]} (--harness {avail[0].split('/', 1)[0]})"
         )
     found = [level for level, _, _ in terms(pull, issues, loop)]
     level = "critical" if "critical" in found else "high" if found else "low"
+    named = (
+        "verifier.cross_family: required"
+        if limit == "never" and "cross_family" in settings(loop).get("verifier", {})
+        else f"verifier.same_family: {limit}"
+    )
     order = (
         "never",
         "low",
@@ -4899,8 +4941,8 @@ def same_family(
         return None
     return (
         f"its newest verdict is from the author's own family and the change rates {level}, above"
-        f" `verifier.same_family: {limit}`: a verdict of another family first"
-        " (or `verifier.same_family: when_unavailable` once every other-family candidate harness is unavailable)"
+        f" `{named}`: a verdict of another family first"
+        " (or `verifier.cross_family: preferred` once every other-family candidate harness is unavailable)"
     )
 
 
