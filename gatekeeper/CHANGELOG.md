@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.84 - 2026-12-16
+
+- `loop-refs.yml`: the sweep passes `actionlint` (no piped `grep -q`, SC2337), moves an event with a lease on the destination tip it read, ranks a same-second tie by the higher `seq` as the event reader does, and fails the run when the remote refuses a delete for good. The header states the `claude/loop-event/*` scope and the schedule's cost (~2,900 runs a month on a private repository) (#4270).
+
 ## 0.37.83 - 2026-12-16
 
 - A card-verified go accepts an owner answer that opens with an affirmative lead-in before `Approve` (`ok Approve & land …`), still refusing `Hold`, `Don't approve` and unclear replies; the card is read from the session-scoped question route (#4529).
