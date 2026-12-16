@@ -10198,7 +10198,9 @@ def refuse_stale_workspace(
         return
     if re.search(r"^- Worktree: ", brief, re.MULTILINE):
         return
-    if self_worktree:  # the verifier makes its own detached worktree at the head (SELF_WORKTREE_NOTE)
+    if (
+        self_worktree
+    ):  # the verifier makes its own detached worktree at the head (SELF_WORKTREE_NOTE)
         return
     want, have, why = m[1], "", ""
     if remote:
