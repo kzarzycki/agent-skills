@@ -297,11 +297,13 @@ def test_the_move_leases_the_destination_tip_it_read(tmp_path: Path) -> None:
     git(clone, "push", "-q", "origin", f"{newest}:refs/tags/newest")
 
     # a git that, once the sweep has read the destination, lets a newer event land there
-    real = subprocess.run(["which", "git"], capture_output=True, text=True, check=True).stdout.strip()
+    real = subprocess.run(
+        ["which", "git"], capture_output=True, text=True, check=True
+    ).stdout.strip()
     shim = tmp_path / "bin" / "git"
     shim.parent.mkdir()
     shim.write_text(
-        f"#!/bin/bash\n{real} \"$@\"\ncode=$?\n"
+        f'#!/bin/bash\n{real} "$@"\ncode=$?\n'
         'if [ "$1 $2 $3" = "ls-remote origin refs/loop/lead/c" ]; then\n'
         f"  {real} --git-dir={origin} update-ref refs/loop/lead/c {newest}\n"
         "fi\nexit $code\n"
