@@ -16096,6 +16096,25 @@ def supervise_registry(
                 say(f"{head}: {n['kind']} {n['state']} on {n['branch']}{url}", sid, eid, "news")
             n["pending"] = False
 
+    def waiting_on_something(lead: dict) -> bool:
+        """Whether the wait ``lead``'s last turn ended on still holds: ``parked``, an ``until`` time not yet
+        reached, or a ``Waits:`` naming a session that still shows life (``alive``). A wait whose time has
+        passed or whose session ended, or none, holds nothing off."""
+        wait = str(lead.get("wait") or "")
+        if wait == "parked":
+            return True
+        if wait.startswith("until "):
+            try:
+                return time.time() < datetime.fromisoformat(wait.removeprefix("until ")).timestamp()
+            except ValueError:
+                return False
+        for part in wait.split(", "):
+            if re.fullmatch(r"[0-9a-f]{32}", part):
+                with contextlib.suppress(Exception):  # gone or unread: not known to be alive
+                    if alive(part, og.info(part)):
+                        return True
+        return False
+
     def direct_idle(sid: str, lead: dict) -> None:
         """Tell the manager once per idle stretch when a session the supervisor leaves to the owner (``direct``,
         an unspent ``owner_turn``, or one whose last turn end was recorded for the owner) has had no turn and no owner message for ``direct_idle_after`` seconds
@@ -16112,6 +16131,8 @@ def supervise_registry(
             return
         if lead.get("state") not in ("idle", "failed", "blocked"):
             return  # a failure or an approval prompt the owner left is recorded too: the manager hears of it
+        if waiting_on_something(lead):
+            return  # it ended on a wait that holds (#4303): parked, a time ahead, a session still alive
         msg_at = max(
             (float(i.get("created_at") or 0) for i in items if i.get("type") == "message"),
             default=0.0,
