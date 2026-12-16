@@ -1,12 +1,12 @@
 name: gatekeeper-hooks
-version: 0.37.80
+version: 0.37.81
 description: The gatekeeper's Claude Code PreToolUse hooks (push, hold, heavy-run and secret guards), a package of their own that APM deploys to Claude only
 author: Krzysztof Zarzycki
 target: claude
 dependencies:
   apm:
   - git: kzarzycki/agent-skills/gatekeeper
-    ref: gatekeeper-v0.37.80-dev
+    ref: gatekeeper-v0.37.81-dev
     skills: [gatekeeper]
   mcp: []
 includes: auto

@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.81 - 2026-12-16
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.80 - 2026-12-16
 
 - `engineering-loop` teaches cross-family verification as opt-in `verifier.cross_family: preferred | required` (#4550); omitted, it asks for no other family, guidance or `Harnesses:` record.
