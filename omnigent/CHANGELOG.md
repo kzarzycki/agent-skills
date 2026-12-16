@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.75 - 2026-12-16
+
+- `omnigent_agent.py supervise-registry`: a followed lead idle on a `STILL WORKING` that names no session but says it waits on sessions it started ("waiting on two cloud workers") is woken when one of the unfollowed workers its `leads=` registry lists ends a turn, as it already was for its children, so a claude-cloud worker that can message no one still wakes it. Its deadline is held off, not spent, while one of those sessions shows life; once all are quiet the quiet counts from the last of them, and the stall reaches `--notify` keyed on the wait and those sessions, once more after 4x the deadline, as a named wait's does (#4521)
+
 ## 0.37.74 - 2026-12-15
 
 - `omnigent_agent.py start … --harness claude-cloud` sends the checkout branch's upstream (`branch.<b>.merge`) as the cloud session's ref whenever one is set, not only for a `launch/` branch, so a local `fix/…` branch tracking a differently named remote branch starts its session on the remote's name. A branch with no upstream that its forge remote does not hold (one `git ls-remote`) is refused before any session exists, naming the `git push -u` to make; nothing is pushed for the caller (#4511).
