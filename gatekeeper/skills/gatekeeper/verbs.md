@@ -131,9 +131,9 @@ the head only such a record written after it decides (so a withdrawal recorded f
 go), and a record without the line still needs its status. `check merge` and `land` print that a head whose level asks a go has
 an approver's. `--question-id <id>` makes the go card-verified (#4454): before it writes a word it reads the owner's
 Omnigent question card (`sys_ask_user_question`) through the omnigent-agents skill's `omnigent_agent.py question <id>`
-(`GET /v1/questions/<id>`), and refuses, writing nothing, unless Omnigent reads it `answered` (never
+(`GET /v1/sessions/<sid>/questions/<id>`, the session from `$OMNIGENT_SESSION_ID`), and refuses, writing nothing, unless Omnigent reads it `answered` (never
 `resolved_by_session`, `waiting`, `dismissed` or `unknown`), the card names `#<pr>` and the head (its first 12
-characters at least), and every answer the owner chose opens with `Approve`; a card it can't read refuses too, so ask
+characters at least), and every answer the owner chose opens with `Approve`, after at most an `ok` or `yes`; a card it can't read refuses too, so ask
 on the card about the PR's number and head, with an approving option labelled `Approve`. The record then carries
 `Question: <id>` and `Card: answered`. A level whose merge asks `approval` (by default a `risk.critical_paths` change)
 takes only a card-verified go: the newest `Approved: merge` or `Withdrawn: merge` record naming the head must be one
