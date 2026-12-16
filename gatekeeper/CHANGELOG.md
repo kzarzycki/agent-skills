@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.80 - 2026-12-16
+
+- `verifier.cross_family: preferred | required` (#4550): cross-family verification is now opt-in. Omitted, a same-family verdict lands at any risk and nothing asks for a `Harnesses:` record (the default was `verifier.same_family: never`). The legacy `verifier.same_family` reads as it (`never` is `required`, `when_unavailable` is `preferred`, `allow` is off) and is said once per run as deprecated; setting both is refused. A repo that relied on the old default sets `cross_family: required`.
+
 ## 0.37.79 - 2026-12-16
 
 - No changes in this package; bumped in lockstep.
