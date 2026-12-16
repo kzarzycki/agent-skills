@@ -22,8 +22,26 @@ class NoRead(FakeOmnigent):
 
 def test_a_remote_verifier_start_skips_the_head_check_without_reading_the_host() -> None:
     omnigent_agent.refuse_stale_workspace(
-        NoRead(), BRIEF, Path("/remote/main"), True, "h", None
+        NoRead(), BRIEF, Path("/remote/main"), True, "h", None, True
     )  # no raise, no ssh, no read
+
+
+def test_a_remote_start_without_self_worktree_runs_the_remote_head_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[str] = []
+
+    def head(_og: object, _sid: str, ws: str) -> str:
+        seen.append(ws)
+        return "b" * 40
+
+    monkeypatch.setattr(omnigent_agent, "live_sessions", lambda *_a: [{"id": "s1"}])
+    monkeypatch.setattr(omnigent_agent, "workspace_head", head)
+    with pytest.raises(omnigent_agent.Fail, match="not the brief's Reviewed head"):
+        omnigent_agent.refuse_stale_workspace(
+            FakeOmnigent(), BRIEF, Path("/remote/main"), True, "h"
+        )
+    assert seen == ["/remote/main"]
 
 
 def test_a_local_start_without_self_worktree_keeps_the_strict_check(tmp_path: Path) -> None:
