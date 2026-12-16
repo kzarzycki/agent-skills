@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.82 - 2026-12-16
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.81 - 2026-12-16
 
 - `job.py start` tells `$LOOP_NOTIFY` (`exit <code>: <log>`) when a detached job ends, success or failure, unless `--on-exit` is given, and prints one line when neither is set, so a lead that ends its turn on a detached job is woken (#3718).
