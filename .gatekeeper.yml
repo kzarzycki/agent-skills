@@ -116,7 +116,7 @@ risk:
     - .agents/loop.md
 
 verifier:
-  same_family: when_unavailable
+  cross_family: preferred
 
 issue_lint:
   # soft rollout (#3931): `approve spec` and `check build` print each finding and pass; issue-lint.yml keeps one sticky

@@ -277,7 +277,7 @@ shape (anything else in it is prose the review carries):
   carries;
 - where the verifier start wrote `<report>.harnesses` beside the report, `record
   verdict` carries that `Harnesses:` record (each candidate harness's availability) into the review's closing lines for
-  `verifier.same_family: when_unavailable` ([policy.md](policy.md)).
+  `verifier.cross_family: preferred` ([policy.md](policy.md)); a repo that omits `cross_family` needs none.
 
 It refuses a report without the `Head:`, `Verifier:` or `Risk:` line, a `Rerun:` line naming no full commit, a `### ` heading with a
 `(<severity>)` it can't read, and finding headings that don't add up to the `VERDICT:`

@@ -79,11 +79,11 @@ def test_another_family_is_never_held(monkeypatch: pytest.MonkeyPatch) -> None:
     assert with_setting("same_family: never\n", "codex/terra-6.1/med", "low", monkeypatch) == []
 
 
-def test_no_setting_is_never(monkeypatch: pytest.MonkeyPatch) -> None:
-    """#609 F1: the default is `never`, so an unset ceiling refuses a same-family verdict, whatever the risk."""
+def test_no_setting_asks_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#4550: cross-family verification is opt-in, so with no `verifier` setting a same-family verdict lands at any
+    risk (it was `never`, #609 F1)."""
     for risk in ("low", "high — CI permissions"):
-        found = with_setting("", SAME, risk, monkeypatch)
-        assert any("verifier.same_family: never" in line for line in found)
+        assert with_setting("", SAME, risk, monkeypatch) == []
 
 
 def test_an_unmarked_verdict_of_the_authors_family_is_held(monkeypatch: pytest.MonkeyPatch) -> None:
