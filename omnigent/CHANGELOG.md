@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.82 - 2026-12-16
+
+- `omnigent-agents`: a Codex verifier start is no longer refused by an earlier verifier session on the same PR head that ran on another harness (a Claude fallback pass); only an earlier session on the same harness, or one whose harness can't be read, still refuses it (#4566).
+- `claude_cloud.py setup` no longer crashes on `headers()` handing both login tokens to `Out.hide` in one call: it now hands each token over on its own (#4570).
+
 ## 0.37.81 - 2026-12-16
 
 - No changes in this package; bumped in lockstep.
