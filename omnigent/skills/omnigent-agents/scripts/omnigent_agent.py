@@ -10082,8 +10082,33 @@ def require_budget(brief: str) -> None:
         )
 
 
+SELF_WORKTREE_NOTE = """Self-worktree (zero-SSH start): this session starts in the main checkout at {workspace}, whose HEAD may
+differ from `Reviewed head:` {head}. Do not review or run anything there, and leave it as you found it. First run
+`git -C {workspace} fetch -q origin` if {head} is missing, then `git -C {workspace} worktree add --detach
+"$(mktemp -d)/verify" {head}`, and run every check inside that worktree. When done, remove it with
+`git -C {workspace} worktree remove --force <that path>`.
+
+"""
+
+
+def self_worktree_brief(brief: str, workspace: Path) -> str:
+    """``brief`` with SELF_WORKTREE_NOTE before it, naming its `Reviewed head:`; unchanged when it names none or
+    already carries the note (a resent start), since the note is the verifier's only way to a clean tree."""
+    if not (m := re.search(r"^- Reviewed head: ([0-9a-f]{7,40})\s*$", brief, re.MULTILINE)):
+        return brief
+    if "Self-worktree (zero-SSH start)" in brief:
+        return brief
+    return SELF_WORKTREE_NOTE.format(workspace=workspace, head=m[1]) + brief
+
+
 def refuse_stale_workspace(
-    og: Omnigent, brief: str, workspace: Path, remote: bool, host_id: str, pr: int | None = None
+    og: Omnigent,
+    brief: str,
+    workspace: Path,
+    remote: bool,
+    host_id: str,
+    pr: int | None = None,
+    self_worktree: bool = False,
 ) -> None:
     """A verifier's brief names the head it reviews (``- Reviewed head: <sha>``): refuse, before any
     session exists, a ``workspace`` whose HEAD is another commit, since the verifier would review
@@ -10093,6 +10118,10 @@ def refuse_stale_workspace(
     if not (m := re.search(r"^- Reviewed head: ([0-9a-f]{7,40})\s*$", brief, re.MULTILINE)):
         return
     if re.search(r"^- Worktree: ", brief, re.MULTILINE):
+        return
+    if (
+        self_worktree or remote
+    ):  # the verifier makes its own detached worktree at the head (SELF_WORKTREE_NOTE)
         return
     want, have, why = m[1], "", ""
     if remote:
@@ -18019,6 +18048,12 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             help="verify with the author's own family when the other is unavailable; the PR body says so",
         )
         p.add_argument(
+            "--self-worktree",
+            action="store_true",
+            help="a verifier starts in the workspace as it is (a remote --host does so always): its brief tells it"
+            " to make a detached worktree at `Reviewed head:` and verify there, so no pre-made worktree is needed",
+        )
+        p.add_argument(
             "--top-level",
             action="store_true",
             help="start a lead: no parent session, under the lead preamble (start only)",
@@ -19519,7 +19554,11 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             )
         if verifier:
             require_budget(brief)
-            refuse_stale_workspace(og, brief, workspace, remote, host, verifies)
+            refuse_stale_workspace(og, brief, workspace, remote, host, verifies, args.self_worktree)
+            if (args.self_worktree or remote) and not re.search(
+                r"^- Worktree: ", brief, re.MULTILINE
+            ):
+                brief = self_worktree_brief(brief, workspace)
         if here:  # a remote lead's report is written on its host, never read here
             if (
                 placed
