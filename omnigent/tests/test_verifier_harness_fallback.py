@@ -233,6 +233,23 @@ def test_codex_try_again_at_is_a_reset_in_the_host_zone(
     time.tzset()
 
 
+def test_codex_try_again_at_follows_a_dst_change_before_the_reset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TZ", "Europe/Warsaw")
+    time.tzset()
+    now = datetime.fromisoformat("2026-03-28T12:00").timestamp()  # CET
+    got = omnigent_agent.harness_reset_time("try again at Apr 2nd, 2026 2:26 PM.", now)
+    assert got == datetime.fromisoformat("2026-04-02T12:26:00+00:00").timestamp()  # CEST
+    monkeypatch.undo()
+    time.tzset()
+
+
+@pytest.mark.parametrize("hour", ["0:26 PM", "13:26 PM"])
+def test_codex_try_again_at_with_an_hour_off_the_12_hour_clock_names_no_reset(hour: str) -> None:
+    assert omnigent_agent.harness_reset_time(f"try again at Dec 19th, 2026 {hour}", T0) is None
+
+
 def test_codex_try_again_at_in_the_past_names_no_reset() -> None:
     assert omnigent_agent.harness_reset_time("try again at Dec 19th, 2020 2:26 PM", T0) is None
 

@@ -1125,12 +1125,12 @@ def try_again_at(text: str, now: float) -> float | None:
     hour = int(match["hour"]) % 12 + 12 * (match["half"].lower() == "pm")
     if not 1 <= int(match["hour"]) <= 12:
         return None
-    zone = datetime.fromtimestamp(now).astimezone().tzinfo
-    this_year = datetime.fromtimestamp(now, zone).year
+    this_year = datetime.fromtimestamp(now).year  # noqa: DTZ006
     years = [int(match["year"])] if match["year"] else [this_year, this_year + 1]
     for year in years:
         try:
-            at = datetime(year, month, day, hour, int(match["minute"]), tzinfo=zone).timestamp()
+            # naive on purpose: the host's zone rules at the target date (a DST change between now and then) apply
+            at = datetime(year, month, day, hour, int(match["minute"])).timestamp()  # noqa: DTZ001
         except ValueError:
             continue
         if at > now:
