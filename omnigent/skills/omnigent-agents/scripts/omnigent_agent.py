@@ -620,6 +620,12 @@ RESETS = re.compile(
     r"(?P<hour>\d{1,2})(?::(?P<minute>\d\d))?\s*(?P<half>[ap]m)\s*\((?P<zone>[^)]+)\)",
     re.IGNORECASE,
 )
+# Codex's refusal: "try again at Dec 19th, 2026 2:26 PM": an ordinal day, an optional year and no zone (the host's own)
+TRY_AGAIN_AT = re.compile(
+    r"\btry\s+again\s+at\s+(?P<month>[a-z]{3})[a-z]*\.?\s+(?P<day>\d{1,2})(?:st|nd|rd|th)?"
+    r"(?:,?\s+(?P<year>\d{4}))?,?\s+(?P<hour>\d{1,2}):(?P<minute>\d\d)\s*(?P<half>[ap]m)\b",
+    re.IGNORECASE,
+)
 MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 
 
@@ -1108,9 +1114,35 @@ def format_unavailable(entry: dict[str, Any]) -> str:
     return reason
 
 
+def try_again_at(text: str, now: float) -> float | None:
+    """The instant (epoch seconds) of Codex's ``try again at Dec 19th, 2026 2:26 PM``, read in the host's local
+    zone since the message names none; a missing year takes the first one that puts it after ``now``. ``None``
+    when ``text`` has no such time, or it is not after ``now`` or not a real date."""
+    match = TRY_AGAIN_AT.search(text)
+    if not match or match["month"].lower() not in MONTHS:
+        return None
+    month, day = MONTHS.index(match["month"].lower()) + 1, int(match["day"])
+    hour = int(match["hour"]) % 12 + 12 * (match["half"].lower() == "pm")
+    if not 1 <= int(match["hour"]) <= 12:
+        return None
+    this_year = datetime.fromtimestamp(now).year  # noqa: DTZ006
+    years = [int(match["year"])] if match["year"] else [this_year, this_year + 1]
+    for year in years:
+        try:
+            # naive on purpose: the host's zone rules at the target date (a DST change between now and then) apply
+            at = datetime(year, month, day, hour, int(match["minute"])).timestamp()  # noqa: DTZ001
+        except ValueError:
+            continue
+        if at > now:
+            return at
+    return None
+
+
 def harness_reset_time(text: str, now: float) -> float | None:
     """The provider reset instant (epoch seconds) named in `text`, else None."""
     if (at := reset_time(text, now)) is not None:
+        return at
+    if (at := try_again_at(text, now)) is not None:
         return at
     if (agy := agy_quota_reset(text, now)) is not None:
         return agy[0]

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -204,6 +205,53 @@ def test_a_login_refusal_is_recorded_as_login() -> None:
         "rate_limit exceeded, resets at 2027-01-16T06:00:00Z", T0
     )
     assert got is not None and got[0] == "usage limit" and got[1] is not None
+
+
+@pytest.mark.parametrize(
+    ("text", "iso"),
+    [
+        ("try again at Dec 19th, 2026 2:26 PM.", "2026-12-19T14:26"),
+        ("try again at Dec 1st, 2026 9:05 AM", "2026-12-01T09:05"),
+        ("try again at Dec 2nd, 2026 12:00 AM", "2026-12-02T00:00"),
+        ("try again at Dec 3rd, 2026 12:30 PM", "2026-12-03T12:30"),
+        ("try again at Dec 4th, 2026 11:59 PM", "2026-12-04T23:59"),
+        ("try again at Dec 19, 2026 2:26 PM", "2026-12-19T14:26"),
+        ("try again at Jan 5th, 3:00 AM", "2027-01-05T03:00"),  # no year: the next one after now
+    ],
+)
+def test_codex_try_again_at_is_a_reset_in_the_host_zone(
+    text: str, iso: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TZ", "Europe/Warsaw")
+    time.tzset()
+    now = datetime.fromisoformat("2026-11-20T12:00").timestamp()  # Warsaw
+    msg = f"You've hit your usage limit. Visit https://chatgpt.com/settings/usage or {text}"
+    want = datetime.fromisoformat(iso).timestamp()
+    assert omnigent_agent.harness_reset_time(msg, now) == want
+    assert omnigent_agent.classify_harness_failure(msg, now) == ("usage limit", want)
+    monkeypatch.undo()
+    time.tzset()
+
+
+def test_codex_try_again_at_follows_a_dst_change_before_the_reset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TZ", "Europe/Warsaw")
+    time.tzset()
+    now = datetime.fromisoformat("2026-03-28T12:00").timestamp()  # CET
+    got = omnigent_agent.harness_reset_time("try again at Apr 2nd, 2026 2:26 PM.", now)
+    assert got == datetime.fromisoformat("2026-04-02T12:26:00+00:00").timestamp()  # CEST
+    monkeypatch.undo()
+    time.tzset()
+
+
+@pytest.mark.parametrize("hour", ["0:26 PM", "13:26 PM"])
+def test_codex_try_again_at_with_an_hour_off_the_12_hour_clock_names_no_reset(hour: str) -> None:
+    assert omnigent_agent.harness_reset_time(f"try again at Dec 19th, 2026 {hour}", T0) is None
+
+
+def test_codex_try_again_at_in_the_past_names_no_reset() -> None:
+    assert omnigent_agent.harness_reset_time("try again at Dec 19th, 2020 2:26 PM", T0) is None
 
 
 def test_a_session_failing_on_its_limit_records_its_harness(tmp_path: Path, monkeypatch) -> None:
