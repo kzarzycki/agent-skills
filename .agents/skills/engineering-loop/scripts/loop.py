@@ -6,10 +6,12 @@
 """The loop's own operations, which decide nothing, so they are not the gatekeeper's.
 
     uv run scripts/loop.py brief <pr> [--priorities <file>] [--proof <log>]... [--far <dir>] [--allow-conflict]  # a verifier pass's brief
-    uv run scripts/loop.py release <issue>            # parked or dropped: remove the assignee the loop added
+    uv run scripts/loop.py release <issue>            # parked or dropped: release the early claim, remove the assignee the loop added
+    uv run scripts/loop.py stamp <report> --pass <n> [--signature S] [--same-family] [--qualifier Q]  # a verifier report's lines
 
-Both read the PR or the issue through the `gatekeeper` skill's gatekeeper.py and its ports, found where the host
-installed that skill (`installed` below), and exit as it does: 0 done, 1 refused with the reason.
+`brief` and `release` read the PR or the issue through the `gatekeeper` skill's gatekeeper.py and its ports, found
+where the host installed that skill (`installed` below); `stamp` reads the report and the checkout. Each exits as
+gatekeeper.py does: 0 done, 1 refused with the reason.
 """
 
 from __future__ import annotations
@@ -42,8 +44,14 @@ gatekeeper = load("gatekeeper", "gatekeeper")
 
 
 def release(number: int) -> int:
-    """Parked or dropped: remove each assignee the loop added (assigned_by_loop), and keep a claim a person made."""
+    """Parked or dropped: release this session's early claim (`claim --release`), remove each assignee the loop added
+    (assigned_by_loop), and keep a claim a person made."""
     issue = gatekeeper.issue_node(number)
+    try:  # with a session to name, end this session's early claim too, so another session's `check build` is not refused by it (#2591)
+        if gatekeeper.session_link():
+            gatekeeper.claim_verb(number, release=True)
+    except gatekeeper.Refused as exc:  # another session's claim is not this one's to end
+        print(exc)
     for login in sorted(gatekeeper.assignees(issue)):
         if gatekeeper.assigned_by_loop(issue, login):
             gatekeeper.assign(number, login, add=False)
@@ -51,6 +59,114 @@ def release(number: int) -> int:
         else:
             print(f"#{number}: kept @{login}, whose claim it is")
     return 0
+
+
+STAMPED = re.compile(r"(Verifier|Head|VERDICT|SATISFIED):")
+NOT_RUN = re.compile(r"Not run:(?!\s*none\.?\s*$)", re.IGNORECASE)
+# a line of the closing block stamp's lines open: one `verdict` reads only after `Head:` (Scope:, Rerun:), one it reads
+# anywhere (Risk:, Logic change:, Not run:, Accepted on evidence:), or one verifier.md places beside them (Out of scope:,
+# After merge: and its list); any case, since gatekeeper reads `Not run:` in any case and a stray case only widens the block
+CLOSING = re.compile(
+    "|".join(
+        re.escape(key)
+        for key in (
+            "Risk:",
+            "Scope:",
+            f"{gatekeeper.LOGIC}:",
+            f"{gatekeeper.RERUN_LINE}:",
+            "Not run:",
+            "Out of scope:",
+            "After merge:",
+            gatekeeper.ACCEPTED,
+        )
+    ),
+    re.IGNORECASE,
+)
+LISTED = re.compile(r"(?:[-*+]|\d+[.)])[ \t]")
+
+
+def stamp(
+    report: Path, number: int, signature: str = "", same_family: bool = False, qualifier: str = ""
+) -> int:
+    """Write the lines a verifier report's counts settle, replacing any the verifier wrote outside a code fence:
+    `Verifier: <signature>, pass <n>` atop it (orchestrating-agents' `omnigent_agent.py signature` unless `signature`
+    names one), and `Head:` (this checkout's HEAD), `VERDICT:` (the finding headings, counted as `verdict` counts them)
+    and `SATISFIED:` (yes exactly with no blocker, no major and no `Not run:` line) before the run of closing lines
+    (CLOSING, with blank lines and an `After merge:` list between them) that holds its last `Risk:` line, so a
+    `Scope:` or `Rerun:` the verifier wrote above `Risk:` still follows `Head:`, where `verdict` reads it; with
+    no `Risk:` line, at its end. Then check it as
+    `verdict` reads it (gatekeeper.py report), which refuses what is left to fix. Refuses, writing nothing, a pass
+    below 1, a report it can't read, a directory outside a git checkout and a signature it can't find."""
+    if number < 1:
+        raise gatekeeper.Refused(f"stamp: --pass {number}: a pass is numbered from 1")
+    text = gatekeeper.read(report)
+    try:
+        head = subprocess.run(
+            ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise gatekeeper.Refused(
+            "stamp: no git checkout here: run it in the tree you reviewed"
+        ) from exc
+    if not signature:
+        hint = "pass --signature with the value of the brief's AGENT_SIGNATURE= line"
+        try:
+            driver = installed("omnigent-agents") / "omnigent_agent.py"
+        except SystemExit as exc:
+            raise gatekeeper.Refused(f"stamp: {exc.code}: {hint}") from exc
+        said = subprocess.run(
+            [sys.executable, str(driver), "signature"], capture_output=True, text=True, check=False
+        )
+        if said.returncode or not (signature := said.stdout.strip()):
+            raise gatekeeper.Refused(
+                f"stamp: `omnigent_agent.py signature` failed ({said.stderr.strip()[-200:]}): {hint}"
+            )
+    if "?" in signature.split(", ")[0].split("/"):
+        raise gatekeeper.Refused(
+            f"stamp: signature {signature!r} has a `?` part: pass --signature with the value of the "
+            "brief's AGENT_SIGNATURE= line"
+        )
+    kept: list[str] = []
+    risk, fence = None, ""
+    for line in text.splitlines():
+        bare = line.strip()
+        if fence:
+            fence = "" if bare.startswith(fence) else fence
+        elif found := re.match(r"(`{3,}|~{3,})", bare):
+            fence = found[1]
+        elif STAMPED.match(bare):
+            continue
+        elif re.match(r"Risk:[ \t]*\S", bare):
+            risk = len(kept)
+        kept.append(line)
+    tally = [
+        sum(f[1] == kind for f in gatekeeper.findings("\n".join(kept), report))
+        for kind in ("blocker", "major", "minor")
+    ]
+    held = tally[0] or tally[1] or any(NOT_RUN.match(line.strip()) for line in kept)
+    closing = [
+        f"Head: {head}",
+        f"VERDICT: {tally[0]} blocker, {tally[1]} major, {tally[2]} minor",
+        f"SATISFIED: {'no' if held else 'yes'}",
+    ]
+    if risk is None:
+        kept += ["", *closing]
+    else:
+        while risk and (
+            CLOSING.match(above := kept[risk - 1].strip()) or LISTED.match(above) or not above
+        ):
+            risk -= 1
+        # the block starts at its first closing line, after any blank or a finding's list the walk passed
+        while not CLOSING.match(kept[risk].strip()):
+            risk += 1
+        kept[risk:risk] = closing
+    family = f"{signature}, same-family" if same_family else signature
+    top = f"Verifier: {family}, pass {number}" + (f" {qualifier}" if qualifier else "")
+    # a restamp drops the blank its earlier `Verifier:` line left
+    while kept and not kept[0].strip():
+        kept.pop(0)
+    report.write_text("\n".join([top, "", *kept]).rstrip("\n") + "\n")
+    return gatekeeper.report_check(report)
 
 
 def fenced(text: str) -> list[str]:
@@ -62,6 +178,8 @@ def fenced(text: str) -> list[str]:
 
 # a verifier pass's tool-call budget: past it the pass stops and reports what it checked (#2870). Passes seen ran 11-62
 # calls, most under 30; 40 leaves a full pass room and stops a pass that explores the tree on a resent ~100k context.
+# the loop's pure-prose runbook for this repo, whose `## Verifier brief` section goes into every verifier brief
+RUNBOOK = Path(".agents/loop.md")
 TOOL_CALL_BUDGET = 40
 FILE_LIST_CAP = 120
 # lines of a PR body a verifier gains nothing from, since no criterion is about them
@@ -189,6 +307,28 @@ def gates_line(head: str) -> str:
     return "- Gates: no recorded pass on the head: run `approvals.py gate-record <head>` and run the gate only if it names a missing record"
 
 
+def reviewed_path(path: Path, top: Path, root: Path | None = None) -> Path:
+    """The reviewed checkout's own copy of a pack file (#3429): the file at the same repo-relative path under `root` (default
+    `top`, the checkout under review), where it exists. The running script may sit in another checkout of the repo, at another
+    pack version, so its own copy is the fallback, used when the reviewed tree lacks the file or the path can't be placed
+    in a repo. With `root` given (a far verifier's worktree, not yet made here) the mapping is not checked for existence."""
+    try:
+        found = subprocess.run(
+            ["git", "-C", str(path.parent), "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        relative = path.relative_to(Path(found).resolve())
+    except (subprocess.CalledProcessError, OSError, ValueError):
+        try:
+            relative = path.relative_to(top.resolve())  # the script is in the reviewed tree already
+        except ValueError:
+            return path
+    mapped = (root or top) / relative
+    return mapped if root is not None or mapped.is_file() else path
+
+
 def brief(
     pr: int,
     priorities: Path | None,
@@ -200,8 +340,8 @@ def brief(
     verifier role, the base (the merge-base with the PR's own base branch), the head, the spec, the pass (one after the
     newest verdict review's) and its report path, from pass 2 the previous report and its head, then the PR's labels, its title and body verbatim (fenced, so a verifier with no GitHub access reads them),
     then the priorities
-    file as is and loop.md's `## Verifier brief`, read from loop.md where the policy is gatekeeper.md's. For each spec it
-    prints `- Acceptance tests: <command> <issue>`, the command loop.md's `acceptance.tests` (its old `Acceptance tests:` line) names, else the
+    file as is and the runbook's `## Verifier brief` (.agents/loop.md). For each spec it
+    prints `- Acceptance tests: <command> <issue>`, the command .gatekeeper.yml's `checks.acceptance.tests` names, else the
     fallback `uv run <this folder>/acceptance.py`, so the verifier runs the one the worker ran. A proof log whose first line isn't the head is refused, since the
     verifier counts a stale proof as missing and spends the pass on it. With `far` (a verifier on another host, `far` an
     absolute path there holding a clone of the repo) its paths are that host's: it fetches the head and makes its own
@@ -213,10 +353,9 @@ def brief(
         _, loop = gatekeeper.project()
         # read under the PR's own base's policy, so a stacked PR's gate is its base's, not the default branch's
         gate_line = gates_line(pull["headRefOid"])
-    policy = loop  # the cap's setting is the policy's, not loop.md's
-    if isinstance(loop, gatekeeper.Policy):
-        where = gatekeeper.toplevel() / gatekeeper.LOOP
-        loop = gatekeeper.read(where) if where.exists() else None
+    policy = loop
+    runbook = gatekeeper.toplevel() / RUNBOOK
+    notes = gatekeeper.read(runbook) if runbook.exists() else ""
     head = pull["headRefOid"]
     # first, before anything is written: a pass on a head that conflicts with its base is spent on a head that can't land
     if not allow_conflict and (files := gatekeeper.conflicted(pr, pull["baseRefName"], head)):
@@ -227,12 +366,22 @@ def brief(
     if missing := [str(log) for log in proofs if not log.is_file()]:
         raise gatekeeper.Refused(f"PR #{pr}: no proof log at {', '.join(missing)}")
     # byte for byte, as lead.md's `head -1 <log> | grep -qx <head>` compares: a trailing space or CR is another line
-    if stale := [
-        str(log) for log in proofs if log.read_bytes().split(b"\n", 1)[0] != head.encode()
-    ]:
-        raise gatekeeper.Refused(
-            f"PR #{pr}: stale proof, its first line isn't the head {head}: {', '.join(stale)}; rerun it"
+    firsts = {log: log.read_bytes().split(b"\n", 1)[0].decode(errors="replace") for log in proofs}
+    wrong = {log: first for log, first in firsts.items() if first != head}
+    sha = {log for log, first in wrong.items() if re.fullmatch(r"[0-9a-f]{40}", first)}
+    problems = []  # both kinds in one refusal, so a mixed set is repaired in one round
+    if stale := [f"{log} ({first})" for log, first in wrong.items() if log in sha]:
+        problems.append(
+            f"stale proof, its first line is another commit than the head {head}: {', '.join(stale)}; rerun it"
         )
+    if found := [f"{log} ({first!r})" for log, first in wrong.items() if log not in sha]:
+        # a label or a stray character on line 1: the log may be fresh, only its stamp is misshapen (#3835)
+        problems.append(
+            "proof not stamped with the head: line 1 must be the bare `git rev-parse HEAD` output "
+            f"{head} and nothing else, found {', '.join(found)}"
+        )
+    if problems:
+        raise gatekeeper.Refused(f"PR #{pr}: " + "; ".join(problems))
     if problem := deviations_gap(pull["body"] or ""):
         raise gatekeeper.Refused(f"PR #{pr}: {problem}")
     reviewed = gatekeeper.passes(pull)
@@ -249,13 +398,17 @@ def brief(
     )
     role = Path(__file__).resolve().parents[1] / "verifier.md"
     runner = Path(gatekeeper.__file__).resolve().with_name("acceptance.py")
+    top = gatekeeper.toplevel()
     loop_dir = far / "tmp" / "loop" if far else Path("tmp/loop")  # the verifier's tmp/loop/
     tree = loop_dir / f"pr{pr}-v{number}-tree"
     if far:
         if not far.is_absolute():
             raise gatekeeper.Refused(f"--far {far}: an absolute path on the verifier's host")
-        role = tree / role.relative_to(gatekeeper.toplevel())  # the worktree's own copy
-        runner = tree / runner.relative_to(gatekeeper.toplevel())
+        role = reviewed_path(role, top, tree)  # the worktree's own copy
+        runner = reviewed_path(runner, top, tree)
+    else:
+        role = reviewed_path(role, top)
+        runner = reviewed_path(runner, top)
     lines = [
         f"Review PR #{pr} as the verifier, pass {number}, following {os.path.relpath(role) if not far else role}.",
         f"- Base: {base}",
@@ -263,8 +416,8 @@ def brief(
         f"- Spec: {', '.join(f'#{n}' for n in issues) or 'none linked'}",
         gate_line,
     ]
-    # the command the worker ran for each spec's checks, so the verifier runs the same one (SKILL.md, Acceptance checks)
-    command = gatekeeper.loop_setting(loop or "", "acceptance.tests") or (
+    # the command the worker ran for each spec's checks, so the verifier runs the same one (references/check-rules.md, Acceptance checks)
+    command = gatekeeper.check_setting(policy, "acceptance.tests") or (
         f"uv run {runner if far else os.path.relpath(runner)}"
     )
     lines += [f"- Acceptance tests: {command} {n}" for n in issues]
@@ -348,7 +501,7 @@ def brief(
     if priorities is not None:
         lines += ["", "Priorities:", priorities.read_text().rstrip()]
     # as written, but for the blank lines around it: indentation may be a snippet's
-    if (own := gatekeeper.section(loop or "", "Verifier brief").strip("\n")).strip():
+    if (own := gatekeeper.section(notes, "Verifier brief").strip("\n")).strip():
         lines += ["", own]
     # a warning for the lead, on stderr: the brief on stdout is the verifier's and stays as it is
     try:
@@ -375,7 +528,19 @@ def main(argv: list[str]) -> int:
     briefing.add_argument("--proof", type=Path, action="append", default=[])
     releasing = commands.add_parser("release")
     releasing.add_argument("issue", type=int)
+    stamping = commands.add_parser("stamp")
+    stamping.add_argument("report", type=Path)
+    stamping.add_argument("--pass", dest="number", type=int, required=True)
+    stamping.add_argument("--signature", default="")
+    stamping.add_argument("--same-family", action="store_true")
+    stamping.add_argument("--qualifier", default="")
     args = parser.parse_args(argv)
+    if args.command == "stamp":  # a local file and the checkout: no forge
+        try:
+            return stamp(args.report, args.number, args.signature, args.same_family, args.qualifier)
+        except gatekeeper.Refused as exc:
+            print(exc)
+            return 1
     # the policy's adapters, read at the first port call, as gatekeeper.py's main does
     gatekeeper.running, gatekeeper.using = True, None
     try:
