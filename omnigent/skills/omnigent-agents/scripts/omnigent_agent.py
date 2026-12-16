@@ -6762,6 +6762,44 @@ def pick_cloud_host(
     return None
 
 
+UNREADY_HARNESS = (
+    "needs-auth",
+    "binary-missing",
+)  # a host's `configured_harnesses` values (besides false) for a harness that can't start
+
+
+def refuse_unready_harness(
+    og: Omnigent, host_id: str | None, harness: str, agent: str = ""
+) -> None:
+    """Before a session is created on ``host_id`` (default: this host) (#4537): refuse when the host's
+    ``configured_harnesses`` reports ``harness`` as ``"needs-auth"``, ``"binary-missing"`` or ``false``, since
+    the session would only fail after startup and leave a dead one behind. Fails open (no refusal) when the
+    host row, the map or the harness entry is absent, or the host list can't be read, as an older server's."""
+    try:
+        rows = og.call("GET", "/v1/hosts").get("hosts") or []
+    except Fail:
+        return
+    row = next((h for h in rows if h.get("host_id") == (host_id or og.host_id)), None)
+    ready = row.get("configured_harnesses") if row else None
+    if not isinstance(ready, dict):
+        return
+    if agent in AGENTS:  # a native agent's harness is its registered agent's, as the host names it
+        with contextlib.suppress(Fail):
+            harness = og.harness(AGENTS[agent]) or harness
+    if harness not in ready:
+        return
+    state = ready[harness]
+    if state is not False and state not in UNREADY_HARNESS:
+        return
+    host = str(row.get("name") or row.get("host_id"))
+    why = f"is {state}" if isinstance(state, str) else "is not ready"
+    fix = "log in again" if state == "needs-auth" else "install it"
+    raise Fail(
+        f"host {host}: harness {harness} {why}; run `omni setup` on the host to {fix}"
+        " (or pick another with --host); no session was created"
+    )
+
+
 def refuse_unfit_cloud_host(
     og: Omnigent,
     host_id: str,
@@ -7475,6 +7513,7 @@ def start(
         left = f"; abandoned sessions survive: {', '.join(survivors)}" if survivors else ""
         return Fail(reason + left)
 
+    refuse_unready_harness(og, host_id, harness, agent)
     # the PR's repository, before any session exists: a failure here leaves nothing to abandon (#1167)
     slug = pr_repo(*pr_where(og, pr, workspace, host_id)) if pr and not reviews(role) else ""
     # a verifier's PR label, set at create: a repository that doesn't resolve leaves the bare number,
