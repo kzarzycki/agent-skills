@@ -12972,6 +12972,10 @@ def wait_of(text: str, at: float | None = None) -> str:
     text = text[start:]  # what the turn's own STILL WORKING says, not an earlier quote
     if len(ids := named_of(text)) == 1:  # a child's id anywhere in the wait, not only after "on"
         return ids[0]
+    if m := re.search(r"(?<![0-9A-Za-z_])(question_[0-9a-f]{32})(?![0-9A-Za-z_])", text):
+        return (
+            f"card {m.group(1)}"  # an Omnigent card id: the lead waits on the owner, not a session
+        )
     if m := WAIT.search(text):
         return m.group(1) if m.group(1) == "CI" else m.group(1).lower()
     if m := NAMED.search(text):
@@ -12986,7 +12990,7 @@ def named_of(text: str) -> list[str]:
     if start < 0:
         return []
     para = re.split(r"\n\s*\n", text[start:], maxsplit=1)[0]
-    return list(dict.fromkeys(re.findall(r"(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])", para)))
+    return list(dict.fromkeys(re.findall(r"(?<![0-9A-Za-z_])[0-9a-f]{32}(?![0-9A-Za-z_])", para)))
 
 
 def report_head(text: str) -> str:
