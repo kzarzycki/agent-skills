@@ -810,7 +810,8 @@ def test_drop_records_excludes_rerun_records_from_inputs_retention(
             "inputs": key,
         }
     )
-    assert len(loop_gate_branches(origin)) == 2
+    # the rerun record is also mirrored to its loop-gate/ branch for an older base gate (#4540)
+    assert len(loop_gate_branches(origin)) == 3
     approvals.drop_records([a_head])
     remaining = loop_gate_branches(origin)
     assert remaining == {normal_ref}
