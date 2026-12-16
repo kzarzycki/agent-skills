@@ -79,11 +79,11 @@ def test_another_family_is_never_held(monkeypatch: pytest.MonkeyPatch) -> None:
     assert with_setting("same_family: never\n", "codex/terra-6.1/med", "low", monkeypatch) == []
 
 
-def test_no_setting_is_never(monkeypatch: pytest.MonkeyPatch) -> None:
-    """#609 F1: the default is `never`, so an unset ceiling refuses a same-family verdict, whatever the risk."""
+def test_no_setting_is_when_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#4531: the default is `when_unavailable`, so an unset ceiling refuses a same-family verdict with no `Harnesses:` record."""
     for risk in ("low", "high — CI permissions"):
         found = with_setting("", SAME, risk, monkeypatch)
-        assert any("verifier.same_family: never" in line for line in found)
+        assert any("verifier.same_family: when_unavailable" in line for line in found)
 
 
 def test_an_unmarked_verdict_of_the_authors_family_is_held(monkeypatch: pytest.MonkeyPatch) -> None:
