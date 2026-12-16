@@ -7566,7 +7566,7 @@ def start(
     # a Codex verifier on a PR head an earlier verifier session already took (running or not): the same pass
     # again, refused with that session's link before the running-twin refusal, which names no link (#2987)
     again = bool(head and label and reviews(role) and "codex" in harness)
-    if again and (first := earlier_verifier_session(og, label, head)):
+    if again and (first := earlier_verifier_session(og, label, head, harness=harness)):
         raise Fail(second_pass_refusal(og, label, head, first))
     if kind in TWIN_ROLES and held and (twin := running_twin(og, held, kind)):
         raise Fail(
@@ -7635,7 +7635,7 @@ def start(
             print(f"session {sid} is titled {name}", file=sys.stderr)
         # two starts within one second both passed the check above: the earlier-created session keeps the head,
         # the other is abandoned (#2987)
-        if again and (first := earlier_verifier_session(og, label, head, own=sid)):
+        if again and (first := earlier_verifier_session(og, label, head, own=sid, harness=harness)):
             abandon(sid)
             raise failed(second_pass_refusal(og, label, head, first))
         try:
@@ -10495,10 +10495,14 @@ def second_pass_refusal(og: Omnigent, label: str, head: str, first: str) -> str:
     )
 
 
-def earlier_verifier_session(og: Omnigent, label: str, head: str, own: str = "") -> str:
+def earlier_verifier_session(
+    og: Omnigent, label: str, head: str, own: str = "", harness: str = ""
+) -> str:
     """The id of the first verifier session, archived or not, labelled ``PR_LABEL`` ``label`` and ``HEAD_LABEL``
     ``head``, else empty (#2987). A second Codex pass on an unchanged head repeats the first, and the review comment
-    the other guard reads may not be posted yet, or ever. Sessions that can't be listed are none known."""
+    the other guard reads may not be posted yet, or ever. With ``harness``, a session known to run on another harness
+    is no earlier pass: a cross-family pass may follow a same-family fallback on one head (#4566); a session whose
+    harness can't be read still counts. Sessions that can't be listed are none known."""
     try:
         page = og.call(
             "GET", "/v1/sessions?kind=any&include_archived=true&include_side_chats=true&limit=1000"
@@ -10512,6 +10516,7 @@ def earlier_verifier_session(og: Omnigent, label: str, head: str, own: str = "")
         and label in label_refs(labels.get(PR_LABEL, ""))
         and labels.get(HEAD_LABEL) == head
         and str(s.get("status")) not in FAILED_STATUSES
+        and (not harness or harness_of_session(s) in ("", harness_for(harness)))
     ]
     found.sort(key=lambda s: (str(s.get("created_at") or ""), str(s.get("id"))))
     # with ``own`` (a session this start just made): the first one named is another only when it came before it
