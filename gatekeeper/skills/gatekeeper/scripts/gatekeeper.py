@@ -6265,12 +6265,16 @@ QUESTION, CARD = "Question", "Card"
 CARD_ANSWERED = "answered"
 # how long the card read (`omnigent_agent.py question <id>`) may take before it counts as unreadable
 CARD_SECONDS = 60
-# an approving answer opens with one of these words, so `Hold` or `Don't approve` is no go
-CARD_APPROVES = re.compile(r"\s*approve[ds]?\b", re.IGNORECASE)
+# an approving answer opens with `Approve`, after at most an affirmative lead-in (`ok`, `yes`, `go ahead`), so `Hold`
+# or `Don't approve` is no go
+CARD_APPROVES = re.compile(
+    r"\s*(?:(?:ok(?:ay)?|yes|yep|yeah|sure|go ahead|please)\b[\s,.:;!-]*)*approve[ds]?\b",
+    re.IGNORECASE,
+)
 
 
 def question_card(question_id: str) -> dict[str, Any] | str:
-    """The question card `question_id` as Omnigent holds it (`/v1/questions/<id>`), read through the omnigent-agents
+    """The question card `question_id` as Omnigent holds it (`/v1/sessions/<sid>/questions/<id>`), read through the omnigent-agents
     skill's `omnigent_agent.py question`, since skills install separately and that script holds the Omnigent login; a
     string names why it can't be read (no skill, no server, an error, no JSON), which every caller refuses on."""
     script = agent_script()
@@ -6323,7 +6327,7 @@ def card_refusal(
     """Why card `question_id` is no owner's go on PR #number's `head`, or None: Omnigent reads it `answered` (the owner
     chose on the card; `resolved_by_session`, `waiting`, `dismissed` or `unknown` is not their choice), the card names
     `#<number>` and the head (its first 12 characters at least), so an answer to another question is no go here, and
-    every answer it records opens with `Approve`. Fail-closed: an unreadable card is a refusal."""
+    every answer it records opens with `Approve` (after at most `ok`, `yes` and the like). Fail-closed: an unreadable card is a refusal."""
     where = f"question {question_id}"
     if isinstance(card, str):
         return f"{where} can't be verified: {card}"
@@ -6343,7 +6347,7 @@ def card_refusal(
     if not answers:
         return f"{where} records no answer"
     if refused := [answer for answer in answers if not CARD_APPROVES.match(answer)]:
-        return f"{where}'s answer {refused[0]!r} is no go: an approving answer opens with `Approve`"
+        return f"{where}'s answer {refused[0]!r} is no go: an approving answer opens with `Approve`, after at most `ok` or `yes`"
     return None
 
 

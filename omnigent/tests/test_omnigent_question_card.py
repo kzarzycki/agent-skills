@@ -28,10 +28,30 @@ def test_question_prints_the_card_as_json(
 ) -> None:
     og = Questions()
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda *a: og)
+    monkeypatch.setenv("OMNIGENT_SESSION_ID", "sess_1")
     assert omnigent_agent.main(["question", "question_1"]) == 0
     out, err = capsys.readouterr()
     assert (json.loads(out), err) == (CARD, "")
-    assert og.asked == [("GET", "/v1/questions/question_1")]
+    assert og.asked == [("GET", "/v1/sessions/sess_1/questions/question_1")]
+
+
+def test_question_session_flag_beats_the_environment(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    og = Questions()
+    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda *a: og)
+    monkeypatch.setenv("OMNIGENT_SESSION_ID", "sess_env")
+    assert omnigent_agent.main(["question", "question_1", "--session", "sess_flag"]) == 0
+    assert og.asked == [("GET", "/v1/sessions/sess_flag/questions/question_1")]
+
+
+def test_question_without_a_session_exits_1_and_reads_nothing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("OMNIGENT_SESSION_ID", raising=False)
+    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda *a: pytest.fail("no read without it"))
+    assert omnigent_agent.main(["question", "question_1"]) == 1
+    assert "--session" in capsys.readouterr().err
 
 
 def test_question_exits_1_with_one_line_when_the_server_cannot_be_read(
@@ -41,6 +61,7 @@ def test_question_exits_1_with_one_line_when_the_server_cannot_be_read(
         raise omnigent_agent.Fail("GET /v1/questions/question_1: HTTP 404 Not Found")
 
     monkeypatch.setattr(omnigent_agent, "Omnigent", down)
+    monkeypatch.setenv("OMNIGENT_SESSION_ID", "sess_1")
     assert omnigent_agent.main(["question", "question_1"]) == 1
     out, err = capsys.readouterr()
     assert out == "" and err.count("\n") == 1
