@@ -74,7 +74,9 @@ def headers(run: Run = _run, secret: Callable[..., None] = lambda *_: None) -> d
     if not raw:
         raise Refused("no Claude Code login on this host: run `claude auth login`")
     oauth = json.loads(raw)["claudeAiOauth"]
-    secret(oauth.get("accessToken"), oauth.get("refreshToken"))
+    for token in (oauth.get("accessToken"), oauth.get("refreshToken")):
+        if token:
+            secret(token)
     if oauth.get("expiresAt", 0) / 1000 < time.time() + 60:
         raise Refused(
             "the Claude Code login's token has expired: run `claude` once to refresh it, then try again"

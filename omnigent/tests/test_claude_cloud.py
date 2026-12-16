@@ -462,6 +462,34 @@ def test_the_output_masks_a_token_and_its_base64_and_the_prompt_is_hidden_input(
     assert inspect.signature(cc.setup).parameters["ask"].default is cc.getpass.getpass
 
 
+def test_headers_hands_each_login_token_to_the_output_one_at_a_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    access, refresh = "sk-ant-oat01-" + "a1" * 20, "sk-ant-ort01-" + "b2" * 20
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / ".credentials.json").write_text(
+        json.dumps(
+            {
+                "claudeAiOauth": {
+                    "accessToken": access,
+                    "refreshToken": refresh,
+                    "expiresAt": 4_000_000_000_000,
+                }
+            }
+        )
+    )
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(cc.ENVS.sys, "platform", "linux")
+
+    def run(*cmd: str, **kw: Any) -> subprocess.CompletedProcess:
+        return subprocess.CompletedProcess(cmd, 0, json.dumps({"orgId": "org_x"}), "")
+
+    say = cc.Out()
+    auth = cc.ENVS.headers(run, say.hide)
+    assert auth["Authorization"] == f"Bearer {access}"
+    assert say.clean(f"{access} {refresh}") == "[secret] [secret]"
+
+
 def test_the_session_url_is_read_through_terminal_escapes(tmp_path: Path) -> None:
     root = make_repo(tmp_path)
     (root / ".claude/settings.local.json").write_text(
