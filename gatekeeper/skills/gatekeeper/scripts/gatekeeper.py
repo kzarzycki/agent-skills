@@ -18342,6 +18342,8 @@ def push_record(record: dict[str, Any]) -> str:
     ref = RECORD_REF.format(name)
     try:
         git("push", "-q", "--no-verify", forge(), f"{commit}:{ref}")
+        if RERUN_VAR in (record.get("env") or {}):
+            mirror_rerun(commit, name)
     except (
         subprocess.CalledProcessError
     ):  # a cloud session's proxy refuses a ref outside refs/heads/ (#2821)
@@ -18360,6 +18362,21 @@ def push_record(record: dict[str, Any]) -> str:
                 return ref
             raise
     return ref
+
+
+def mirror_rerun(commit: str, name: str) -> None:
+    """Also publish a rerun's record `commit` as the branch (RECORD_BRANCH) the gatekeeper before refs/loop/ reads, since
+    a pack-upgrade PR's base may still run that one and would find no rerun record (#4540). The branch is the one a
+    cloud session already pushes, so the record workflow, the upgrade sweep and `drop_records` handle it as they do
+    that one. A push origin refuses is said with the command that bridges it, never silent, and does not undo the record."""
+    branch = RECORD_BRANCH.format(name)
+    try:
+        git("push", "-q", "--no-verify", forge(), f"{commit}:{branch}")
+    except subprocess.CalledProcessError:
+        print(
+            f"warning: the rerun record is in origin as {RECORD_REF.format(name)} but could not be mirrored to {branch},"
+            f" which a base branch on an older gatekeeper reads: run `git push {forge()} {commit}:{branch}` to bridge it"
+        )
 
 
 def fallback_name(name: str, record: dict[str, Any]) -> str:
