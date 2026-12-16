@@ -5,6 +5,11 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.77 - 2026-12-16
+
+- `omnigent-agents` supervise: the `direct-idle` alert stays quiet while a direct session's last turn ends on a wait that holds: `parked`, an `until` time still ahead, or a `Waits:` naming a session that is still alive. It fires as before with no wait, once the time has passed, or once the waited-on session has ended (#4303).
+- **omnigent-agents:** a Codex usage limit that says `try again at Dec 19th, 2026 2:26 PM` is now read as a reset (in the host's local zone), so the verifier launcher skips Codex until then instead of re-recording a one-hour cooldown (#4532).
+
 ## 0.37.76 - 2026-12-16
 
 - No changes in this package; bumped in lockstep.
