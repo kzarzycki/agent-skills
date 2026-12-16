@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.76 - 2026-12-16
+
+- A stale gate run no longer locks `risk:high` for the owner after a newer `Scope: full`, `Risk: low` verifier pass: before it raises for the verifier's `Risk:` line, `flag` reads the PR again and adds nothing when the newer read rates it low, already carries the label, or already has the gate's FLAGGED comment for that pass; and `unflaggable` counts a label add as the gate's when a FLAGGED comment by the same account is dated within 60 seconds of it, either side, so a re-flag GitHub dated after its comment comes off with the next low pass while any other later add stays the owner's to lower (#4506).
+
 ## 0.37.75 - 2026-12-16
 
 - No changes in this package; bumped in lockstep.
