@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.88 - 2026-12-17
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.87 - 2026-12-17
 
 - Craft skills (`ask-matt`, `code-review`, `implement-spec`, `to-spec`, `to-tickets`, `wayfinder`, `orchestrating-agents`) no longer name the tracker or Omnigent adapter skills; they refer to the configured tracker adapter's realization file and a runner backend's operations skill (#4596).

@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.88 - 2026-12-17
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.87 - 2026-12-17
 
 - `gatekeeper` no longer names the `demo` and `pr` skills (text-only change, no runtime behavior change), and `docs/layers.md`'s remaining layer exceptions point at live tracking issues instead of #4235 (#4596).
