@@ -20,12 +20,12 @@ A marketplace of Claude Code plugins. Each local plugin is a top-level directory
 
 - A plugin's own `AGENTS.md` (e.g. `engineering/AGENTS.md`) is authoritative for that plugin — read it before working there. Package folders (with `apm.yml`) keep no root `CLAUDE.md` (APM imports a dependency's `CLAUDE.md` into consumers); maintainer notes live in `AGENTS.md`, imported below (`tests/test_package_notes.py`).
 - Marketplace descriptions stay plugin-level; individual skills self-describe once installed.
-- This repo is public. Issues, PRs, commits and docs name no private project, product, customer, hostname, env id or local path: describe cases generically ("a project whose main uses a merge queue").
-- Every file in a skill folder (apart from `agents/`, tests and credits) is named in `SKILL.md` or a file it points to, with when to read it (`tests/test_skill_references.py`).
-- Every skill has a plane in `docs/layers.md` (`craft`, `enforcement`, `adapters`, `flow`, `supervision` or `tooling`) and names only allowed planes (`tests/test_skill_layers.py`).
-- Scripts needing tools beyond git/POSIX declare `metadata.requires` in `SKILL.md` frontmatter (quoted space-separated `tool>=version` or `tool` mise names, `tests/test_skill_requires.py`).
+- This repo is public: issues, PRs, commits and docs name no private project, product, customer, hostname, env id or local path (how the loop works is not secret; whose project it ran on is — describe cases generically, e.g. "a project whose main uses a merge queue").
+- Every file in a skill folder (apart from `agents/`, tests and credits) is named in `SKILL.md` or a file it points to, with when to read it: harnesses load only `SKILL.md`, so an unnamed file is never read (`tests/test_skill_references.py`).
+- Every skill has a plane in `docs/layers.md` (`craft`, `enforcement`, `adapters`, `flow`, `supervision` or `tooling`) and names only allowed planes so teams can install lower planes without higher ones (`tests/test_skill_layers.py`).
+- Scripts needing tools beyond git/POSIX declare `metadata.requires` in `SKILL.md` frontmatter (quoted space-separated `tool>=version` or `tool` mise names) for host installers and doctors; harnesses hide it until read (`tests/test_skill_requires.py`).
 - Skills teach **methods**; **policies** belong to the consuming project's `.gatekeeper.yml` and `.agents/` files (`engineering-loop` states its method's policies; project values stay in project config).
-- Telemetry is opt-in per deployment: any off-machine usage, spend or error reporting stays off until a deployment turns it on.
+- Telemetry is opt-in per deployment: off-machine usage, spend or error reporting stays off until a deployment turns it on, since teams installing the pack never agreed to be measured.
 
 ## Design rules
 
