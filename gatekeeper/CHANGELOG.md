@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.85 - 2026-12-17
+
+- `over_cap` no longer counts verifier passes the repo's `verifier.cross_family` policy cannot land (same-family under `required`, or under `preferred` without valid `Harnesses:` proof), so `brief` starts the next other-family pass without a `Cap:` line; pass numbering is unchanged (#4589).
+
 ## 0.37.84 - 2026-12-16
 
 - `loop-refs.yml`: the sweep passes `actionlint` (no piped `grep -q`, SC2337), moves an event with a lease on the destination tip it read, ranks a same-second tie by the higher `seq` as the event reader does, and fails the run when the remote refuses a delete for good. The header states the `claude/loop-event/*` scope and the schedule's cost (~2,900 runs a month on a private repository) (#4270).
