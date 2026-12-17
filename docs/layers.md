@@ -115,20 +115,10 @@ skills:
 
 exceptions:
   gatekeeper -> engineering-loop: {reason: "land runs the loop's cloud_verifier.py env-sync after a landing that touches the cloud setup script (#989); the slot folder no longer names it (#4239)", removed_by: "#4259"}
-  agent-hygiene -> omnigent-agents: {reason: "its sweep archives delivered Omnigent sessions through the runner's finish_delivered", removed_by: "#4235"}
-  ask-matt -> github-tracker: {reason: "its tracker note names GitHub's realization file", removed_by: "#4235"}
-  ask-matt -> operating-omnigent: {reason: "its skill index lists the Omnigent operations skill", removed_by: "#4235"}
-  code-review -> github-tracker: {reason: "its tracker note names GitHub's realization file", removed_by: "#4235"}
-  implement-spec -> github-tracker: {reason: "its tracker note names GitHub's realization file", removed_by: "#4235"}
-  to-spec -> github-tracker: {reason: "its tracker note names GitHub's realization file", removed_by: "#4235"}
-  to-tickets -> github-tracker: {reason: "its tracker note names GitHub's realization file", removed_by: "#4235"}
-  wayfinder -> github-tracker: {reason: "its tracker note names GitHub's realization file", removed_by: "#4235"}
-  orchestrating-agents -> omnigent-agents: {reason: "it routes the Omnigent backend to the runner's skill, whose port it defines", removed_by: "#4235"}
-  orchestrating-agents -> operating-omnigent: {reason: "it points a repair of an Omnigent install to the operations skill", removed_by: "#4235"}
-  gatekeeper -> demo: {reason: "it checks the demo form of a PR, which the demo skill posts", removed_by: "#4235"}
-  gatekeeper -> pr: {reason: "its land and auto-land verbs name the PR a body skill writes", removed_by: "#4235"}
-  gatekeeper -> github-tracker: {reason: "it loads the tracker's board.py from where the host installed it", removed_by: "#4235"}
-  gatekeeper -> omnigent-agents: {reason: "its docs name the runner's supervisor and loop_config.py check", removed_by: "#4235"}
+  agent-hygiene -> omnigent-agents: {reason: "its sweep archives delivered Omnigent sessions through the runner's finish_delivered", removed_by: "#4604"}
+  orchestrating-agents -> omnigent-agents: {reason: "it routes the Omnigent backend to the runner's skill, whose port it defines", removed_by: "#3910"}
+  gatekeeper -> github-tracker: {reason: "it loads the tracker's board.py from where the host installed it", removed_by: "#4605"}
+  gatekeeper -> omnigent-agents: {reason: "its docs name the runner's supervisor and loop_config.py check", removed_by: "#4606"}
   omnigent-agents -> demo: {reason: "the brief it writes for a cloud child names the demo skill's recording", removed_by: "#1069"}
   omnigent-agents -> pr: {reason: "its docstrings name the `pr` parameter, which the layer test reads as the skill", removed_by: "#1069"}
   omnigent-agents -> engineering-loop: {reason: "the runner starts the loop's roles and reads its deny list and gate-slot directory", removed_by: "#631"}

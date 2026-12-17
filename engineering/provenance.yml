@@ -31,7 +31,7 @@ excluded_skills:
 - setup-matt-pocock-skills
 owned_overlays:
 - path: overlays/skills/ask-matt/SKILL.md
-  sha256: f5caae99a40bdf0773eb3d78a2e652d8b1e7fc2cff59f05a3427d35562e0de38
+  sha256: 146fd17c8acbdc1d2ddbce598278532bd9f4b9fb048359335b1a06ede1a82d48
   mode: '100644'
 - path: overlays/skills/ask-matt/agents/openai.yaml
   sha256: bdffbc5a0a99ed1b6ef3253d251d755fd18162b9845972e380007f844b09b05c
@@ -43,7 +43,7 @@ owned_overlays:
   sha256: 2308a672978864633286fb9f0792b08657e501426b3f7883fc418d5d2eac5eb0
   mode: '100644'
 - path: overlays/skills/code-review/SKILL.md
-  sha256: 812518545a918c40c77a54ad26285382f020bc99d60ac5ebc91eecc2ddf14f4b
+  sha256: bdd77297ddff80d9e98ca4794894ccbf17035216c3651e2fc3809bce76d65eb4
   mode: '100644'
 - path: overlays/skills/code-review/agents/openai.yaml
   sha256: 8229ca854e11dc8e6aef2131ee03f31fb1561cf905fab9ccc325180cf3331352
@@ -97,7 +97,7 @@ owned_overlays:
   sha256: 5c479fd562c691851690e8b18c8501045bef0943c10743d636b2fae26add1d28
   mode: '100644'
 - path: overlays/skills/implement-spec/SKILL.md
-  sha256: 21b70a9a62d7edb091fda7b408b82b52da562b29f4ac36f6a28a49e54a1ca9b5
+  sha256: cb0a45a9a9c18ec3319b7a6ea76c4c07e0ae1dcd16b14d58f0803f5189825c54
   mode: '100644'
 - path: overlays/skills/implement-spec/agents/openai.yaml
   sha256: a7b810e94b9d3cb5108a01fc72b2f663efb52de04d57bf694a4d4edebd2b1b6d
@@ -175,13 +175,13 @@ owned_overlays:
   sha256: 5856f3ae8aec742f1499c640aecdd5f1d6af5fa210a7c6ec794de8263a6f733f
   mode: '100644'
 - path: overlays/skills/to-spec/SKILL.md
-  sha256: fa9e7a4d432fb9f74739bf58de1a03d89f8af590105f6287b89bfd499bfd2e85
+  sha256: 85b54eba6c12b220673c27f099c644e2035625790918ee4940794d93382aafa6
   mode: '100644'
 - path: overlays/skills/to-spec/agents/openai.yaml
   sha256: 1c5b4d1e3d8e52287ef19cc2742fdbbfae1914ac75d33af3e4c8174f08cc55bb
   mode: '100644'
 - path: overlays/skills/to-tickets/SKILL.md
-  sha256: dd0fc00b9a3042d5be2203a9f6bd606f1bd76de674e78d914f1e6d77ae127bb6
+  sha256: 1d0b42989bef28edd1e33b1f04bc492e2dc2096caa63f44234ccc08733386003
   mode: '100644'
 - path: overlays/skills/to-tickets/agents/openai.yaml
   sha256: 21bc6215fffcd7614e9f772bb1760e87cc5fc7dcc707e7d282bc9414267a6090
@@ -205,7 +205,7 @@ owned_overlays:
   sha256: b41faadf741d51e4ea184148b2d1854d93f947aaf754c7844f70a00f04194999
   mode: '100644'
 - path: overlays/skills/wayfinder/SKILL.md
-  sha256: 4de4104963955701f1e529de7ae160ac37da8ba0aacc4e6ddef6a9da4b506a71
+  sha256: 63494a586b91a1944481df73e0ad7de37e8556b1840246f7878bef37cb304acb
   mode: '100644'
 - path: overlays/skills/wayfinder/agents/openai.yaml
   sha256: 88bc81a11a6d52ac67aeaa76b8b619e387020d47c5133a4dd4927fd15c4ad073
@@ -532,7 +532,7 @@ license_files:
   mode: '100644'
 output_files:
 - path: skills/ask-matt/SKILL.md
-  sha256: f5caae99a40bdf0773eb3d78a2e652d8b1e7fc2cff59f05a3427d35562e0de38
+  sha256: 146fd17c8acbdc1d2ddbce598278532bd9f4b9fb048359335b1a06ede1a82d48
   mode: '100644'
 - path: skills/ask-matt/agents/openai.yaml
   sha256: bdffbc5a0a99ed1b6ef3253d251d755fd18162b9845972e380007f844b09b05c
@@ -544,7 +544,7 @@ output_files:
   sha256: 2308a672978864633286fb9f0792b08657e501426b3f7883fc418d5d2eac5eb0
   mode: '100644'
 - path: skills/code-review/SKILL.md
-  sha256: 812518545a918c40c77a54ad26285382f020bc99d60ac5ebc91eecc2ddf14f4b
+  sha256: bdd77297ddff80d9e98ca4794894ccbf17035216c3651e2fc3809bce76d65eb4
   mode: '100644'
 - path: skills/code-review/agents/openai.yaml
   sha256: 8229ca854e11dc8e6aef2131ee03f31fb1561cf905fab9ccc325180cf3331352
@@ -598,7 +598,7 @@ output_files:
   sha256: 5c479fd562c691851690e8b18c8501045bef0943c10743d636b2fae26add1d28
   mode: '100644'
 - path: skills/implement-spec/SKILL.md
-  sha256: 21b70a9a62d7edb091fda7b408b82b52da562b29f4ac36f6a28a49e54a1ca9b5
+  sha256: cb0a45a9a9c18ec3319b7a6ea76c4c07e0ae1dcd16b14d58f0803f5189825c54
   mode: '100644'
 - path: skills/implement-spec/agents/openai.yaml
   sha256: a7b810e94b9d3cb5108a01fc72b2f663efb52de04d57bf694a4d4edebd2b1b6d
@@ -676,13 +676,13 @@ output_files:
   sha256: 5856f3ae8aec742f1499c640aecdd5f1d6af5fa210a7c6ec794de8263a6f733f
   mode: '100644'
 - path: skills/to-spec/SKILL.md
-  sha256: fa9e7a4d432fb9f74739bf58de1a03d89f8af590105f6287b89bfd499bfd2e85
+  sha256: 85b54eba6c12b220673c27f099c644e2035625790918ee4940794d93382aafa6
   mode: '100644'
 - path: skills/to-spec/agents/openai.yaml
   sha256: 1c5b4d1e3d8e52287ef19cc2742fdbbfae1914ac75d33af3e4c8174f08cc55bb
   mode: '100644'
 - path: skills/to-tickets/SKILL.md
-  sha256: dd0fc00b9a3042d5be2203a9f6bd606f1bd76de674e78d914f1e6d77ae127bb6
+  sha256: 1d0b42989bef28edd1e33b1f04bc492e2dc2096caa63f44234ccc08733386003
   mode: '100644'
 - path: skills/to-tickets/agents/openai.yaml
   sha256: 21bc6215fffcd7614e9f772bb1760e87cc5fc7dcc707e7d282bc9414267a6090
@@ -706,7 +706,7 @@ output_files:
   sha256: b41faadf741d51e4ea184148b2d1854d93f947aaf754c7844f70a00f04194999
   mode: '100644'
 - path: skills/wayfinder/SKILL.md
-  sha256: 4de4104963955701f1e529de7ae160ac37da8ba0aacc4e6ddef6a9da4b506a71
+  sha256: 63494a586b91a1944481df73e0ad7de37e8556b1840246f7878bef37cb304acb
   mode: '100644'
 - path: skills/wayfinder/agents/openai.yaml
   sha256: 88bc81a11a6d52ac67aeaa76b8b619e387020d47c5133a4dd4927fd15c4ad073

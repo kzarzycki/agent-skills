@@ -503,3 +503,9 @@ def test_a_package_without_skills_must_be_in_the_package_map(tmp_path: Path) -> 
         "other: a package without skills, missing from the package map"
     ]
     assert undocumented(tmp_path, NOTE_TEXT.replace("`hooks`", "`hooks` `other`")) == []
+
+
+def test_no_exception_points_at_closed_4235():
+    exceptions = layer_map(NOTE).get("exceptions") or {}
+    stale = sorted(pair for pair, entry in exceptions.items() if entry.get("removed_by") == "#4235")
+    assert not stale, f"exceptions still removed_by #4235: {stale}"
