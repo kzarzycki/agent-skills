@@ -37,12 +37,16 @@ def test_a_remote_pr_start_sends_the_prs_current_branch(
     assert og.clouds[0]["cloud_ref"] == "claude/ready-moved"
 
 
-def test_the_expected_head_is_named_for_the_session_to_check(
+def test_the_expected_head_is_named_in_the_brief_the_session_gets(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    og = far(monkeypatch, tmp_path)
     pr_at(monkeypatch, head="b" * 40)
-    note = omnigent_agent.expected_head_note(7, "b" * 40)
-    assert "b" * 40 in note and "git rev-parse HEAD" in note and "pull/7/head" in note
+    assert (
+        started(og, "/there/repo", "--host", "far", "--pr", "7", report=str(tmp_path / "r.md")) == 0
+    )
+    sent = " ".join(omnigent_agent.text_of(m) for m in og.sessions["s0"][1:])
+    assert "b" * 40 in sent and "git rev-parse HEAD" in sent and "pull/7/head" in sent
 
 
 def test_an_explicit_cloud_ref_wins_over_the_prs_branch(
