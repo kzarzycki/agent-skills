@@ -4,6 +4,12 @@ A distribution monorepo for independently versioned coding-agent capability
 packs. APM is the project installation path; native agent manifests provide
 optional adapters.
 
+Start small and scale as needed: adopt standalone hooks and merge gates first,
+then add craft skills, a lead/worker/verifier loop, or multi-repo supervision —
+swapping any stage's `SKILL.md` practice or plugging in an external workflow
+engine without rewriting policy. See the [Progressive Adoption Guide](docs/progressive-adoption.md)
+and [Planes, packages and contracts](docs/layers.md).
+
 ## Plugins
 
 | Plugin | What it's for |
