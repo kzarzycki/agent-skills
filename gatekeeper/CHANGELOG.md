@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.86 - 2026-12-17
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.85 - 2026-12-17
 
 - `over_cap` no longer counts verifier passes the repo's `verifier.cross_family` policy cannot land (same-family under `required`, or under `preferred` without valid `Harnesses:` proof), so `brief` starts the next other-family pass without a `Cap:` line; pass numbering is unchanged (#4589).
