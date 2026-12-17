@@ -72,6 +72,8 @@ READ_CASES = [
     ("loop:\n  enabled: false\n  enabled: true\n", "U", "U", "U"),
     ("loop:\n  enabled: [\n", "U", None, None),
     ("loop: false\n", "U", "U", "U"),
+    ("loop: {enabled: true, enabled: false}\n", "U", "U", "U"),
+    ("loop: {guards: {push_merge: true, push_merge: false}}\n", "U", "U", "U"),
 ]
 
 
@@ -104,6 +106,16 @@ def test_pyyaml_path_agrees_with_the_stdlib_reader_or_is_stricter(text, enabled,
     # where PyYAML itself reads a plain bool, both paths give the same answer
     if all(w in (True, False, None) for w in (enabled, push, heavy)):
         assert got == (enabled, push, heavy), text
+
+
+def test_a_loader_that_reads_a_bool_the_line_reader_does_not_see_is_unread():
+    """The PyYAML path is checked against the line reader: a bool only the loader found is never trusted."""
+    seen = {"loop": {"enabled": False, "guards": {"heavy_run": False}}}
+    assert COMMON.loop_enabled_of("x: 1\n", lambda _: seen) is UNREAD
+    assert COMMON.guard_enabled_of("x: 1\n", "heavy_run", lambda _: seen) is UNREAD
+    assert COMMON.loop_enabled_of("loop:\n  enabled: false\n", lambda _: seen) is False
+    broken = COMMON.loop_enabled_of("loop:\n  enabled: false\n", lambda _: 1 / 0)
+    assert broken is UNREAD
 
 
 def test_the_guard_module_imports_no_pyyaml():
