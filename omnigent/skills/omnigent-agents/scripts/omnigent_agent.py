@@ -6272,6 +6272,16 @@ def pr_head(pr: int, cwd: Path, repo: str = "") -> str:
     return out.stdout.strip()
 
 
+def expected_head_note(pr: int, head: str) -> str:
+    """The line a remote cloud ``--pr`` start appends to its brief: the PR's head when it launched, which the
+    session's checkout must match before any work, so a stale checkout stops it instead of passing a gate."""
+    return (
+        f"\n\n- Expected PR head: {head}. After the checkout, `git rev-parse HEAD` must print it;"
+        f" if it differs, `git fetch origin pull/{pr}/head` and check that commit out, and if the"
+        " PR's head has moved on since, stop and say so instead of working on the older commit.\n"
+    )
+
+
 def check_out_head(workspace: Path, pr: int, repo: str = "") -> None:
     """Put ``workspace`` (a checkout on this host) at PR ``pr``'s head commit before a verifier's first turn,
     or refuse: a verifier that starts at the base reviews nothing the PR changed. A checkout already
@@ -19627,8 +19637,16 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 refuse_unfit_cloud_host(og, host, workspace, agent_harness)
         if remote and args.agent not in AGENTS and og.harness(args.agent) == CLOUD_HARNESS:
             # the workspace is on another host: only the flags are known here, and the server forwards them
+            cloud_ref = args.cloud_ref
+            if args.pr:
+                # the bridge dir's own branch may sit on an older tip: send the PR's current branch
+                # (an explicit --cloud-ref still wins) and have the session check the head (#4623)
+                pr_slug = pr_repo(*pr_where(og, args.pr, workspace, host))
+                pr_tip = pr_head(args.pr, Path.cwd(), pr_slug)
+                cloud_ref = cloud_ref or pr_branch(args.pr, Path.cwd(), pr_slug)
+                brief += expected_head_note(args.pr, pr_tip)
             cloud_args = cloud_target(
-                workspace, args.remote_url, args.cloud_ref, args.cloud_env, infer=False
+                workspace, args.remote_url, cloud_ref, args.cloud_env, infer=False
             )
         # The aliases are native harnesses.
         if not remote and args.agent not in AGENTS and og.harness(args.agent) == CLOUD_HARNESS:
@@ -19660,7 +19678,13 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                     " verifier on another host starts at that clone's base without it"
                     " (`approvals.py brief --far` writes it)"
                 )
-        elif args.pr and args.agent not in AGENTS and og.harness(args.agent) in CLOUD_HARNESSES:
+        elif (
+            args.pr
+            and args.agent not in AGENTS
+            and og.harness(args.agent) in CLOUD_HARNESSES
+            and og.harness(args.agent)
+            != CLOUD_HARNESS  # claude-cloud sends the PR's branch (#4623)
+        ):
             print(
                 f"--pr {args.pr}: the launch dir is on another host, so its HEAD is not moved here:"
                 " the session starts on the branch that dir holds; name the PR's branch in the brief",
