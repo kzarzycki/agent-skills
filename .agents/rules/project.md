@@ -3,7 +3,7 @@ trigger: glob
 globs: "**"
 ---
 
-> Before any change, read `CLAUDE.local.md` and `AGENTS.local.md` if they exist; unless one says `Engineering loop: off`, load the `engineering-loop` skill.
+> Before any change, read `CLAUDE.local.md` and `AGENTS.local.md` if they exist; unless `loop.enabled: false` is set in `.agents/loop.local.yml` or `.agents/loop.yml` (or, deprecated, one says `Engineering loop: off`), load the `engineering-loop` skill.
 
 # kzarzycki-agent-skills
 

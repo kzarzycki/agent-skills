@@ -85,6 +85,14 @@ def pull(number=7, branch="pr", base="main", sha=None, labels=(), repo="acme/wid
 
 
 OPEN_INTO_MAIN = [pull()]
+
+
+def _yaml_off(checkout):
+    """The developer's opt-out as #4595 writes it: ``loop.enabled: false`` in the main checkout's local loop config."""
+    (checkout.main / ".agents").mkdir(exist_ok=True)
+    (checkout.main / ".agents" / "loop.local.yml").write_text("loop:\n  enabled: false\n")
+
+
 LOOP_OFF = "# mine\n\nEngineering loop: off\n"
 
 
@@ -299,7 +307,10 @@ def test_loop_off_in_a_local_file_skips_the_merge_guard(merged, forge, name):
     (merged.main / name).write_text(
         LOOP_OFF
     )  # the main checkout's, which a linked worktree reads too
-    assert run_hook(MERGE, merged, row(merged), env=forge.env) == (0, "")
+    code, err = run_hook(MERGE, merged, row(merged), env=forge.env)
+    assert code == 0 and err.startswith(
+        "deprecated:"
+    )  # the fallback, #4595: it still works, and says so
     assert forge.asked() == ""
 
 
@@ -844,10 +855,8 @@ def test_a_quoted_opt_out_turns_no_guard_off(merged, forge, tmp_path):
     (merged.main / "AGENTS.local.md").write_text(
         "Engineering loop: on\n  Engineering loop: off  \n"
     )
-    assert run_hook(MERGE, merged, row(merged), env=forge.env) == (
-        0,
-        "",
-    )  # a line of its own, however indented
+    code, err = run_hook(MERGE, merged, row(merged), env=forge.env)
+    assert code == 0 and err.startswith("deprecated:")  # a line of its own, however indented
 
 
 @pytest.fixture
@@ -1886,7 +1895,7 @@ def _git_spy(tmp_path: Path, env: dict[str, str]) -> tuple[dict[str, str], Path]
 @pytest.mark.slow  # spawns git and the guards
 def test_an_opted_out_push_asks_no_remote(merged, forge, tmp_path):
     """F3: with the loop off, the merge guard returns before it reads the base, the push's rows or the forge."""
-    (merged.main / "CLAUDE.local.md").write_text(LOOP_OFF)
+    _yaml_off(merged)
     env, log = _git_spy(tmp_path, dict(forge.env))
     forge.set(pulls=OPEN_INTO_MAIN)
     assert claude("git push --all origin", merged, env) == (0, "")
@@ -2125,9 +2134,9 @@ def test_multi_ref_push_with_unchanged_pr_allows_spike(
 def test_opted_out_chained_fetch_merge_pull_push_makes_no_network_calls(
     merged, forge, tmp_path, prefix
 ):
-    """Pass 6 F5: with ``Engineering loop: off`` in ``AGENTS.local.md``, chained fetch/merge/pull + push checks
+    """Pass 6 F5: with the loop turned off (``loop.enabled: false``; ``Engineering loop: off`` is its deprecated fallback), chained fetch/merge/pull + push checks
     opt-out before calling ``base_ref`` (zero ``ls-remote`` or ``push`` calls in normal clones and linked worktrees)."""
-    (merged.main / "AGENTS.local.md").write_text(LOOP_OFF)
+    _yaml_off(merged)
     env, log = _git_spy(tmp_path, dict(forge.env))
     forge.set(pulls=OPEN_INTO_MAIN)
     assert claude(f"{prefix} && git push origin pr", merged, env) == (0, "")

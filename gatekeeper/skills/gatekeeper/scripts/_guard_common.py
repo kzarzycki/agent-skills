@@ -11,6 +11,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 # a gated repository: the gatekeeper's policy at its root, which the git hooks and these guards activate on
@@ -21,8 +22,8 @@ LEGACY_GATEKEEPER_FILES = (
     Path("docs/agents/gatekeeper.md"),
     Path("docs/agents/loop.md"),
 )
-# a developer's own instructions at the repo root; the line `Engineering loop: off` in one keeps the loop's guards
-# off their work (the loop line every loop repo's AGENTS.md starts with names the same files)
+# a developer's own instructions at the repo root; the deprecated line `Engineering loop: off` in one keeps the loop's
+# guards off their work where no loop config layer sets `loop.enabled` or `loop.guards.*` (#4595), which beat it
 LOCAL_INSTRUCTIONS = ("AGENTS.local.md", "CLAUDE.local.md")
 # the opt-out is a line of its own: a mention of it inside a sentence (``Never set `Engineering loop: off` ...``) is none
 LOOP_OFF = re.compile(r"^[ \t]*Engineering loop:[ \t]*off[ \t]*$", re.IGNORECASE | re.MULTILINE)
@@ -125,23 +126,6 @@ def main_checkout(root: Path) -> Path | None:
     )
 
 
-def loop_off(cwd: Path) -> bool:
-    """Whether the developer turned the loop off for this checkout: ``Engineering loop: off`` in ``AGENTS.local.md``
-    or ``CLAUDE.local.md`` at its root, or, in a linked worktree, at its main checkout's root, where those untracked
-    files live."""
-    root = repo_root(cwd)
-    if root is None:
-        return False
-    for base in dict.fromkeys(r for r in (root, main_checkout(root)) if r is not None):
-        for name in LOCAL_INSTRUCTIONS:
-            try:
-                if LOOP_OFF.search((base / name).read_text(errors="replace")):
-                    return True
-            except OSError:
-                continue
-    return False
-
-
 # the loop config's files, highest layer first under a root: this checkout's, then the repo's; this machine's and the
 # setup's follow under the home directory (loop_layers)
 LOOP_LOCAL_YML = Path(".agents") / "loop.local.yml"
@@ -157,9 +141,12 @@ YAML_WORDS = {"true", "false", "yes", "no", "on", "off", "y", "n", "null", "~"}
 
 def loop_layers(root: Path) -> list[Path]:
     """The loop config's files for the checkout ``root``, highest layer first: this checkout's, the repo's, this
-    machine's, the setup's."""
+    machine's, the setup's. In a linked worktree the main checkout's untracked ``loop.local.yml`` comes right after the
+    worktree's own, since a developer's local file lives in the main checkout (as ``AGENTS.local.md`` did)."""
     home = Path.home()
-    return [root / LOOP_LOCAL_YML, root / LOOP_YML, home / LOOP_LOCAL_YML, home / LOOP_YML]
+    main = main_checkout(root)
+    own = [root / LOOP_LOCAL_YML] + ([main / LOOP_LOCAL_YML] if main is not None else [])
+    return own + [root / LOOP_YML, home / LOOP_LOCAL_YML, home / LOOP_YML]
 
 
 def head_branch(root: Path) -> str | None:
@@ -285,6 +272,244 @@ def _ignore_branches_by_line(text: str):
             return found or None
         return None
     return None
+
+
+def _flow_split(body: str):
+    """``body`` of a flow collection split at its top-level commas, else UNREAD (an unbalanced or quoted-comma shape)."""
+    parts, depth, cur = [], 0, ""
+    for ch in body:
+        if ch in "'\"":
+            return UNREAD
+        if ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth -= 1
+            if depth < 0:
+                return UNREAD
+        if ch == "," and depth == 0:
+            parts.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    if depth:
+        return UNREAD
+    return parts + [cur] if cur.strip() else parts
+
+
+def _flow_map(value: str):
+    """A one-line ``{a: 1, b: {c: x}}`` as a dict of raw values (nested maps parsed), else UNREAD."""
+    value = value.strip()
+    if not (value.startswith("{") and value.endswith("}")):
+        return UNREAD
+    parts = _flow_split(value[1:-1])
+    if parts is UNREAD:
+        return UNREAD
+    out: dict = {}
+    for part in parts:
+        found = re.fullmatch(r"\s*([A-Za-z_][\w-]*):(?:[ \t]+(.*?))?\s*", part, re.DOTALL)
+        if not found or found[1] in out:
+            return UNREAD
+        raw = (found[2] or "").strip()
+        if raw.startswith("{"):
+            raw = _flow_map(raw)
+            if raw is UNREAD:
+                return UNREAD
+        out[found[1]] = raw
+    return out
+
+
+def _bool_scalar(raw):
+    """One YAML 1.2 boolean as a value's raw text: ``true``/``false`` only; None for an empty or null value; UNREAD for
+    any other (``yes``, ``on``, a quoted ``"false"``, a list, a map): never looser than YAML 1.2."""
+    if isinstance(raw, dict):
+        return UNREAD
+    if raw in ("", "null", "~"):
+        return None
+    return {"true": True, "false": False}.get(raw, UNREAD)
+
+
+def _block_children(lines: list, at: int):
+    """The ``key: value`` rows directly under the mapping line ``at``, as {key: (raw value, index, nested)} with the
+    index of the row and whether deeper rows follow it, else UNREAD (a duplicate key, a row that is no ``key:``, or a
+    tab indent)."""
+    kids: dict = {}
+    indent = None
+    last = ""
+    above = len(lines[at]) - len(lines[at].lstrip(" "))
+    for n in range(at + 1, len(lines)):
+        row = lines[n]
+        if not row.strip() or row.lstrip().startswith("#"):
+            continue
+        depth = len(row) - len(row.lstrip(" "))
+        if row.startswith("\t") or row[depth : depth + 1] == "\t":
+            return UNREAD
+        if depth <= above:
+            break
+        indent = depth if indent is None else indent
+        if depth < indent:
+            return UNREAD
+        if depth > indent:
+            if kids:
+                kids[last][2] = True
+            continue
+        found = re.fullmatch(r"([A-Za-z_][\w-]*):(?:[ \t]+(.*))?", row.strip())
+        if not found or found[1] in kids:
+            return UNREAD
+        last = found[1]
+        kids[last] = [_uncommented(found[2] or ""), n, False]
+    return kids
+
+
+def _stray_rows(kids: dict) -> bool:
+    """Whether a row with a value (``enabled: false``) has deeper rows under it: no YAML mapping, so unreadable."""
+    return any(raw != "" and nested for raw, _, nested in kids.values())
+
+
+def _bool_by_line(text: str, path: tuple):
+    """The boolean at ``loop.<path>`` (``("enabled",)`` or ``("guards", name)``) in a loop.yml's ``text`` without
+    PyYAML: True/False, None where it sets none, UNREAD where it can't be read for sure. Block and one-line flow forms
+    are read; any other shape is UNREAD."""
+    lines = text.splitlines()
+    tops = [at for at, line in enumerate(lines) if re.match(r"^loop:", line)]
+    if len(tops) > 1:
+        return UNREAD
+    if not tops:
+        return None
+    at = tops[0]
+    rest = _uncommented(lines[at][len("loop:") :])
+    if rest.startswith("{"):
+        node = _flow_map(rest)
+    elif rest:
+        return UNREAD
+    else:
+        kids = _block_children(lines, at)
+        if kids is UNREAD:
+            return UNREAD
+        if _stray_rows(kids):
+            return UNREAD
+        node = {k: v[0] for k, v in kids.items()}
+        for key, (raw, row, _) in kids.items():
+            if raw == "" and key in ("enabled", "guards") and key == path[0]:
+                under = _block_children(lines, row)
+                if under is UNREAD:
+                    return UNREAD
+                # a guard with rows under it (`push_merge:` then a map or list) is no boolean, empty or not
+                if under and any(nested for _, _, nested in under.values()):
+                    return UNREAD
+                node[key] = {k: v[0] for k, v in under.items()} if under else ""
+    if node is UNREAD:
+        return UNREAD
+    value = node.get(path[0])
+    if value is None or len(path) == 1:
+        return None if value is None else _bool_scalar(value)
+    if value in ("", "null", "~"):
+        return None
+    if isinstance(value, str):
+        value = _flow_map(value)
+    if not isinstance(value, dict):
+        return UNREAD
+    value = value.get(path[1])
+    return None if value is None else _bool_scalar(value)
+
+
+def _bool_of(text: str, path: tuple, load=None):
+    """``loop.<path>`` in ``text`` as a boolean: by ``load`` (PyYAML) where the caller brings one, checked against the
+    line reader, since PyYAML reads YAML 1.1 words (``yes``, ``on``) as booleans and the guards accept only ``true`` and
+    ``false``; a disagreement is UNREAD. The guard stays on for UNREAD."""
+    by_line = _bool_by_line(text, path)
+    if load is None or by_line is UNREAD:
+        return by_line
+    try:
+        data = load(text)
+    except Exception:  # noqa: BLE001  (no YAML, or a loader's own error: unread)
+        return UNREAD
+    node = data
+    for key in ("loop",) + path:
+        if node is None:
+            return None
+        if not isinstance(node, dict):
+            return UNREAD
+        node = node.get(key)
+    if node is None:
+        return None
+    if not isinstance(node, bool):
+        return UNREAD
+    return node if by_line is node else UNREAD
+
+
+def loop_enabled_of(text: str, load=None):
+    """``loop.enabled`` in a loop.yml's ``text``: True or False, None where it sets none, UNREAD where it can't be read
+    for sure (malformed YAML, a duplicate ``loop:``, a word other than YAML 1.2's ``true``/``false``)."""
+    return _bool_of(text, ("enabled",), load)
+
+
+def guard_enabled_of(text: str, name: str, load=None):
+    """``loop.guards.<name>`` in a loop.yml's ``text``, as loop_enabled_of reads ``loop.enabled``."""
+    return _bool_of(text, ("guards", name), load)
+
+
+def _layer_bool(root: Path, path: tuple, load=None):
+    """The deepest layer's boolean at ``loop.<path>`` (loop_layers, highest first): True/False, None where no layer sets
+    it, UNREAD where a layer holds it unreadably (the first such layer, since a higher one that sets it decides)."""
+    for layer in loop_layers(root):
+        try:
+            text = layer.read_text(errors="replace")
+        except OSError:
+            continue
+        found = _bool_of(text, path, load)
+        if found is not None:
+            return found
+    return None
+
+
+def _legacy_loop_off(root: Path) -> bool:
+    """The deprecated opt-out: ``Engineering loop: off`` in ``AGENTS.local.md`` or ``CLAUDE.local.md`` at ``root``, or in
+    a linked worktree at its main checkout's root. Prints one ``deprecated:`` line to stderr when it holds."""
+    for base in dict.fromkeys(r for r in (root, main_checkout(root)) if r is not None):
+        for name in LOCAL_INSTRUCTIONS:
+            try:
+                hit = LOOP_OFF.search((base / name).read_text(errors="replace"))
+            except OSError:
+                continue
+            if hit:
+                print(
+                    "deprecated: `Engineering loop: off` in AGENTS.local.md or CLAUDE.local.md: set "
+                    "`loop:\\n  enabled: false` in .agents/loop.local.yml instead",
+                    file=sys.stderr,
+                )
+                return True
+    return False
+
+
+def guard_disabled(cwd: Path, name: str, load=None) -> bool:
+    """Whether the developer turned the loop guard ``name`` (``push_merge``, ``heavy_run``) off for this checkout: the
+    deepest ``loop.guards.<name>`` in the loop config's layers, else the deepest ``loop.enabled``, else (deprecated) the
+    ``Engineering loop: off`` line. A layer that sets a value unreadably keeps the guard on."""
+    root = repo_root(cwd)
+    if root is None:
+        return False
+    for path in (("guards", name), ("enabled",)):
+        found = _layer_bool(root, path, load)
+        if found is UNREAD:
+            return False
+        if found is not None:
+            return found is False
+    return _legacy_loop_off(root)
+
+
+def loop_off(cwd: Path, load=None) -> bool:
+    """Whether the developer turned the loop off for this checkout: ``loop.enabled: false`` in the loop config, else
+    (deprecated) ``Engineering loop: off`` in ``AGENTS.local.md`` or ``CLAUDE.local.md`` at its root or, in a linked
+    worktree, its main checkout's. Unreadable YAML keeps the loop on."""
+    root = repo_root(cwd)
+    if root is None:
+        return False
+    found = _layer_bool(root, ("enabled",), load)
+    if found is UNREAD:
+        return False
+    if found is not None:
+        return found is False
+    return _legacy_loop_off(root)
 
 
 def ignore_patterns(root: Path, load=None) -> list[str]:

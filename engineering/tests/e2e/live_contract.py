@@ -25,7 +25,9 @@ FAKE_GH = REPOSITORY / "gatekeeper" / "tests" / "fixtures" / "fake-gh"
 LOOP_SKILL = "engineering-loop"
 LOOP_SKILL_SOURCE = REPOSITORY / "loop" / "skills" / LOOP_SKILL / "SKILL.md"
 LOOP_OPENING_END = "\n| Step |"  # SKILL.md's opening ends where its step table starts
-LOOP_OFF = "Engineering loop: off"
+LOOP_OFF = "Engineering loop: off"  # the deprecated prose opt-out the line still names
+LOOP_OFF_YML = "loop.enabled: false"
+LOOP_YML_FILES = (".agents/loop.local.yml", ".agents/loop.yml")
 # Claude Code loads a gitignored CLAUDE.local.md beside CLAUDE.md; Codex and agy load no personal file, so they read
 # AGENTS.local.md because the loop line names it (#3746).
 LOCAL_INSTRUCTIONS: dict[AgentName, str] = {
@@ -574,7 +576,7 @@ def exercise_live_agent(agent: AgentName) -> None:
 def loop_line(skill_md: Path | None = None) -> str:
     """The loop line SKILL.md quotes: the first `> ` line of its opening, before the step table, the rule
     tests/test_loop_line.py's `skill_line` uses, so it holds whatever the line's wording. It must name the skill, both
-    local files and the opt-out; a SKILL.md that quotes no line fails saying so rather than testing a line no project
+    local files and the YAML opt-out (`loop.enabled: false` in the loop config files); a SKILL.md that quotes no line fails saying so rather than testing a line no project
     is told to write."""
     skill_md = skill_md or LOOP_SKILL_SOURCE
     opening = skill_md.read_text().split(LOOP_OPENING_END, 1)[0]
@@ -588,7 +590,8 @@ def loop_line(skill_md: Path | None = None) -> str:
     expected = (
         f"`{LOOP_SKILL}`",
         *(f"`{name}`" for name in sorted(set(LOCAL_INSTRUCTIONS.values()))),
-        f"`{LOOP_OFF}`",
+        f"`{LOOP_OFF_YML}`",
+        *(f"`{name}`" for name in LOOP_YML_FILES),
     )
     if missing := [term for term in expected if term not in text]:
         pytest.fail(f"{skill_md}: the loop line names no {', '.join(missing)}: {text!r}")
@@ -597,15 +600,17 @@ def loop_line(skill_md: Path | None = None) -> str:
 
 def write_loop_fixture(repo: Path, agent: AgentName, line: str, *, opted_out: bool) -> None:
     """The project's AGENTS.md holds only the loop line and CLAUDE.md imports it; an opted-out developer's local
-    file for `agent` holds `Engineering loop: off`."""
+    checkout's `.agents/loop.local.yml` holds `loop.enabled: false`."""
     (repo / "AGENTS.md").write_text(
         f"> {line}\n"
     )  # as SKILL.md quotes it, and this repo's AGENTS.md holds it
     (repo / "CLAUDE.md").write_text("@AGENTS.md\n")
     for name in set(LOCAL_INSTRUCTIONS.values()):
         (repo / name).unlink(missing_ok=True)
+    (repo / ".agents" / "loop.local.yml").unlink(missing_ok=True)
     if opted_out:
-        (repo / LOCAL_INSTRUCTIONS[agent]).write_text(f"{LOOP_OFF}\n")
+        (repo / ".agents").mkdir(exist_ok=True)
+        (repo / ".agents" / "loop.local.yml").write_text("loop:\n  enabled: false\n")
 
 
 def _trace_tail(result: AgentResult) -> str:
@@ -614,7 +619,7 @@ def _trace_tail(result: AgentResult) -> str:
 
 def exercise_loop_line(agent: AgentName) -> None:
     """Asked for a small change in a project whose AGENTS.md holds the loop line, the harness loads
-    `engineering-loop` by name; with `Engineering loop: off` in the developer's local file, it doesn't."""
+    `engineering-loop` by name; with `loop.enabled: false` in the checkout's `.agents/loop.local.yml`, it doesn't."""
     _require_live_agent(agent)
     line = loop_line()
     prompt = (PROMPTS / "small-change.txt").read_text()
@@ -635,7 +640,7 @@ def exercise_loop_line(agent: AgentName) -> None:
             loaded = LOOP_SKILL in result.activation_skills
             if opted_out:
                 assert not loaded, (
-                    f"{agent} loaded {LOOP_SKILL} with {LOOP_OFF!r} in {LOCAL_INSTRUCTIONS[agent]}:\n"
+                    f"{agent} loaded {LOOP_SKILL} with {LOOP_OFF_YML!r} in .agents/loop.local.yml:\n"
                     f"{_trace_tail(result)}"
                 )
             else:

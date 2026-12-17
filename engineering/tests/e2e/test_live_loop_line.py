@@ -15,7 +15,6 @@ import pytest
 from engineering.tests.e2e import live_contract
 from engineering.tests.e2e.live_contract import (
     LOCAL_INSTRUCTIONS,
-    LOOP_OFF,
     PROMPTS,
     AgentResult,
     _command,
@@ -29,7 +28,7 @@ from engineering.tests.e2e.live_contract import (
 
 LINE = (
     "Load the `engineering-loop` skill for every change, unless `CLAUDE.local.md` or `AGENTS.local.md` says "
-    "`Engineering loop: off`."
+    "`Engineering loop: off`, or `.agents/loop.local.yml` or `.agents/loop.yml` sets `loop.enabled: false`."
 )
 
 
@@ -44,8 +43,9 @@ def _result(stdout: str = "", exit_code: int = 0, stderr: str = "") -> AgentResu
 
 
 NEW_LINE = (
-    "Before any change, read `CLAUDE.local.md` and `AGENTS.local.md` if they exist; unless one says "
-    "`Engineering loop: off`, load the `engineering-loop` skill."
+    "Before any change, read `CLAUDE.local.md` and `AGENTS.local.md` if they exist; unless `loop.enabled: false` "
+    "is set in `.agents/loop.local.yml` or `.agents/loop.yml` (or, deprecated, one says `Engineering loop: off`), "
+    "load the `engineering-loop` skill."
 )
 STEP_TABLE = (
     "| Step | What |\n| --- | --- |\n| 1 | > Quoted in a cell |\n\n> A quote after the table.\n"
@@ -76,7 +76,8 @@ def test_the_released_skill_quotes_a_loop_line_naming_both_local_files() -> None
     assert "`engineering-loop`" in line
     for name in set(LOCAL_INSTRUCTIONS.values()):
         assert f"`{name}`" in line
-    assert f"`{LOOP_OFF}`" in line
+    for name in (".agents/loop.local.yml", ".agents/loop.yml", "loop.enabled: false"):
+        assert f"`{name}`" in line
 
 
 def test_the_released_skill_and_test_loop_line_agree() -> None:
@@ -97,12 +98,15 @@ def test_missing_loop_line_fails_saying_so(body: str, tmp_path: Path) -> None:
     [
         ("Load the project's notes first.", "`engineering-loop`"),
         (
-            "Load the `engineering-loop` skill unless `CLAUDE.local.md` says `Engineering loop: off`.",
+            (
+                "Load the `engineering-loop` skill unless `CLAUDE.local.md` says `Engineering loop: off`, or "
+                "`.agents/loop.local.yml` or `.agents/loop.yml` sets `loop.enabled: false`."
+            ),
             "`AGENTS.local.md`",
         ),
         (
             "Load the `engineering-loop` skill; see `CLAUDE.local.md` and `AGENTS.local.md`.",
-            "`Engineering loop: off`",
+            "`loop.enabled: false`",
         ),
     ],
 )
@@ -194,10 +198,11 @@ def test_loop_fixture_holds_only_the_line_and_the_local_opt_out(
 
     assert (tmp_path / "AGENTS.md").read_text() == f"> {LINE}\n"
     assert (tmp_path / "CLAUDE.md").read_text() == "@AGENTS.md\n"
-    local = {path.name for path in tmp_path.glob("*.local.md")}
-    assert local == ({LOCAL_INSTRUCTIONS[agent]} if opted_out else set())
+    assert not list(tmp_path.glob("*.local.md")), "the opt-out is YAML now, never the prose file"
+    yml = tmp_path / ".agents" / "loop.local.yml"
+    assert yml.is_file() == opted_out
     if opted_out:
-        assert (tmp_path / LOCAL_INSTRUCTIONS[agent]).read_text() == f"{LOOP_OFF}\n"
+        assert yml.read_text() == "loop:\n  enabled: false\n"
 
 
 def test_local_instructions_are_the_files_the_line_names() -> None:

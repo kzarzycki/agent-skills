@@ -28,11 +28,13 @@ The hook scripts run on the consumer's own `python3` (macOS ships 3.9).
 - `secret_env_guard.py` runs on every Bash call, in every repo.
 - `hold_guard.py` refuses only a push or PR whose PR or issue carries `loop:hold`.
 - `push_merge_guard.py` acts in a gated repo (`.gatekeeper.yml` at its root) and skips a push when the developer
-  turned the loop off (the line `Engineering loop: off` on its own in `AGENTS.local.md` or `CLAUDE.local.md`), or
+  turned it off (`loop.enabled: false` or `loop.guards.push_merge: false` in `.agents/loop.local.yml` or another loop
+  config layer; the deprecated line `Engineering loop: off` in `AGENTS.local.md` or `CLAUDE.local.md` still works where
+  no layer sets either), or
   when the forge answers that no branch the push updates has an open PR into the base, so a spike branch is never
   nagged and a spike destination never exempts a PR branch pushed beside it.
 - `heavy_run_guard.py` acts in a gated repo whose workers run in the cloud, and skips one whose developer turned the
-  loop off. A legacy Markdown-only layout (`docs/agents/gatekeeper.md` or `docs/agents/loop.md` without
+  loop off (`loop.enabled: false` or `loop.guards.heavy_run: false`). A legacy Markdown-only layout (`docs/agents/gatekeeper.md` or `docs/agents/loop.md` without
   `.gatekeeper.yml`) still fails closed in every guard but the secret one.
 
 ## As a git `pre-push` hook

@@ -78,7 +78,7 @@ git clone https://github.com/kzarzycki/agent-skills ~/dev/agent-skills
 
 To pull in changes from a local edit without pushing first, see `.claude/CLAUDE.md` for the `git remote add local` + fast-forward merge pattern.
 
-`AGENTS.md` tells every agent here to load the `engineering-loop` skill. To opt out, put the line `Engineering loop: off` in your own `CLAUDE.local.md` or `AGENTS.local.md` at the repo root, and the agent no longer loads the skill; a PR here still needs the loop's trail to merge, since this repo keeps `loop.required` on.
+`AGENTS.md` tells every agent here to load the `engineering-loop` skill. To opt out, set `loop.enabled: false` in your own `.agents/loop.local.yml` (or `loop.guards.push_merge` / `loop.guards.heavy_run` to `false` for one guard), and the agent no longer loads the skill (the line `Engineering loop: off` in `CLAUDE.local.md` or `AGENTS.local.md` still works, deprecated); a PR here still needs the loop's trail to merge, since this repo keeps `loop.required` on.
 
 
 ## Conventions

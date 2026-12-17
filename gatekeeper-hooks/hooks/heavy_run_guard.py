@@ -85,10 +85,10 @@ from _guard_common import (  # noqa: F401  (secret_env_guard and the wrappers im
     chdir,
     drop_heredocs,
     gated_repo,
+    guard_disabled,
     legacy_gated_files,
     legacy_layout_refusal,
     loop_layers,
-    loop_off,
     repo_root,
     segments,
     shell_string,
@@ -186,11 +186,17 @@ def run_gatekeeper_guard(name: str) -> int:
 
 def loop_repo(cwd: Path) -> Path | None:
     """The repository root when it runs the loop with cloud workers: it is gated (``.gatekeeper.yml``), the developer
-    has not turned the loop off (``Engineering loop: off`` in ``AGENTS.local.md`` or ``CLAUDE.local.md``, #4238), the
+    has not turned the loop off (``loop.enabled`` or ``loop.guards.heavy_run`` false in the loop config, #4595; the deprecated
+    ``Engineering loop: off`` in ``AGENTS.local.md`` or ``CLAUDE.local.md`` is the fallback behind them, #4238), the
     branch checked out there is not one ``loop.ignore_branches`` names (branch_ignored, #4240) and its loop config's
     ``cloud.worker`` is not ``none``; else None."""
     root = gated_repo(cwd)
-    if root is None or loop_off(root) or branch_ignored(root, load=yaml_load()) or on_hosts(root):
+    if (
+        root is None
+        or guard_disabled(root, "heavy_run", load=yaml_load())
+        or branch_ignored(root, load=yaml_load())
+        or on_hosts(root)
+    ):
         return None
     return root
 

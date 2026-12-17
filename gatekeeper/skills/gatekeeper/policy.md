@@ -327,8 +327,10 @@ What holds a change sits in three scopes, each configured where its owner can ch
 
 1. Commit and push hygiene, universal: `hold_guard` (an owner's `loop:hold`) and the secret guard run on every
    branch of every checkout, whatever a developer's opt-out or ignore list says.
-2. The loop's workflow, per developer and per branch: `Engineering loop: off` in `AGENTS.local.md` or
-   `CLAUDE.local.md` turns the loop's own guards off for a checkout, and `loop.ignore_branches` in the loop config
+2. The loop's workflow, per developer and per branch: `loop.enabled: false` in the loop config turns the loop's own guards off for a checkout, and
+   `loop.guards.push_merge` / `loop.guards.heavy_run` (each defaulting to `loop.enabled`, the deepest layer that sets one
+   winning) turn one off alone; the deprecated `Engineering loop: off` in `AGENTS.local.md` or `CLAUDE.local.md` still
+   works where no layer sets either key (a YAML value, `true` too, overrides it), and `loop.ignore_branches` in the loop config
    (`.agents/loop.yml`, `.agents/loop.local.yml` or the home layers, the highest layer that sets it winning, `[]`
    clearing it) names branch globs (`spike/*`, `project/*`) where they stand down: `push_merge_guard` lets a push of
    such a branch through without asking the forge, and the heavy-run hook lets local runs through. A file the guards

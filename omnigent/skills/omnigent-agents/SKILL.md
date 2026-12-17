@@ -123,9 +123,11 @@ ledger:
   path: <path>                     # the loop's ledger, else docs/ledger.md
 loop:
   ignore_branches: [spike/*]       # branch globs the loop's guards stand down on (#4240); [] in a higher layer clears it
+  enabled: true                    # false turns the loop's own guards off (#4595); the default is true
+  guards: {push_merge: true, heavy_run: true}  # one guard alone; each defaults to `enabled`
 ```
 
-`loop:` here holds only `ignore_branches`; its other keys are the repo policy's (`.gatekeeper.yml`), and `check`
+`loop:` here holds only `ignore_branches`, `enabled` and `guards` (a bool left empty is refused; `loop_enabled(config)` and `guard_enabled(config, name)` return the value and its layer, a guard falling back to `enabled`; `check` prints a `deprecated:` line for a local file still holding `Engineering loop: off`); its other keys are the repo policy's (`.gatekeeper.yml`), and `check`
 refuses one here, naming it. `ignored_branches(config)` returns the list and its layer, `branch_ignored(branch,
 patterns)` matches a branch (case-sensitive `fnmatch`, `*` matching `/`); `target_policy(data, base)` resolves a
 parsed `.gatekeeper.yml`'s `targets:` for a base branch as the gatekeeper does.
