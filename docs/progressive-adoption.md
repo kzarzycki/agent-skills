@@ -13,8 +13,8 @@ See [Planes, packages and contracts](layers.md) for the full architectural DAG a
 
 | Rung | What you adopt | Packages | What it gives you |
 |---|---|---|---|
-| **1. Gatekeeping & hygiene** | `.gatekeeper.yml` + git/harness hooks | `gatekeeper`, `gatekeeper-hooks` | Pre-commit/pre-push guards (`hold_guard`, `push_merge_guard`, secret checks), narrowed affected-test runs, immutable policy read from `origin/<base>`, deterministic `check merge` / `land`. Zero agent lock-in. |
-| **2. Solo agent** | Standalone craft skills (optional loop) | + `engineering` | Composable `SKILL.md` methods (`tdd`, `grilling`, `to-spec`, `code-review`, `diagnosing-bugs`, `property-testing`, `browsing`, `pr`) usable with any coding agent. |
+| **1. Gatekeeping & hygiene** | `.gatekeeper.yml` + git `pre-push` / harness hooks | `gatekeeper`, `gatekeeper-hooks` *(optional, Claude Code)* | Harness-independent git `pre-push` guards (`hold_guard.py`, `push_merge_guard.py --git-pre-push`), narrowed affected-test runs, immutable policy read from `origin/<base>`, deterministic `check merge` / `land`. Add `gatekeeper-hooks` (`target: claude`) for Claude Code `PreToolUse` guards (`secret_env_guard`, push/hold wrappers). |
+| **2. Solo agent** | Standalone craft skills (optional loop) | + `engineering` *(note below)* | Composable `SKILL.md` methods (`tdd`, `grilling`, `to-spec`, `code-review`, `diagnosing-bugs`, `property-testing`, `browsing`, `pr`) usable with any coding agent. |
 | **3. Team (Lead / Worker / Verifier)** | Full engineering loop on a tracker & forge | + `loop`, `github` | Spec approval, branch/worktree isolation, worker builds, independent cross-family verifier reviews (`verifier.cross_family`), forge-backed proofs, autonomous landing through a merge queue. |
 | **4. Multi-team fleet & Chief of Staff** | Multi-host/cloud sessions + portfolio supervision | + `omnigent`, `chief-of-staff` | Parallel leads across repos, cloud/host capability placement (`land.needs`), cross-repo supervision, and unattended overnight runs. |
 
@@ -30,11 +30,11 @@ checks:
   gate: mise run check   # the merge check `local-ci` and CI verify
 ```
 
-Because `gatekeeper` reads `.gatekeeper.yml` from `origin/<base>` (never the working tree), a PR cannot weaken its own gate. You get deterministic local check recording (`approvals.py local-ci --record`), merge-gate verification (`approvals.py check merge <pr>`), and hygiene hooks without requiring anyone to adopt multi-agent workflows.
+Because `gatekeeper` reads `.gatekeeper.yml` from `origin/<base>` (never the working tree), a PR cannot weaken its own gate. `gatekeeper` itself is harness-independent: you get deterministic local check recording (`approvals.py local-ci --record`), merge-gate verification (`approvals.py check merge <pr>`), and stdlib git `pre-push` hooks (`hold_guard.py --git-pre-push`, `push_merge_guard.py --git-pre-push`) without adopting any agent workflow. If you use Claude Code, adding `gatekeeper-hooks` (`target: claude`) wraps the same guards plus `secret_env_guard` as `PreToolUse` hooks.
 
 ### Rung 2: Add composable craft skills
 
-Add the `engineering` package (`apm.yml` or native Claude plugin). Its skills live on the `craft` plane (`tdd`, `grilling`, `to-spec`, `code-review`, `codebase-design`, `diagnosing-bugs`, `pr`) and carry no dependency on `loop` or `gatekeeper`, so a developer working with a single agent can use any skill on demand.
+Add the `engineering` package (`apm.yml` or native Claude plugin). Its skills live on the `craft` plane (`tdd`, `grilling`, `to-spec`, `code-review`, `codebase-design`, `diagnosing-bugs`, `pr`) and carry no plane dependency on `loop` or `gatekeeper`, so a developer working with a single agent can invoke any craft skill on demand. *(Transition note: for the current release line, `engineering`'s package manifest still pulls in the sibling packages for backward compatibility — see [docs/layers.md](layers.md) and `#611` — though the craft skills themselves remain standalone and usable without enabling the loop.)*
 
 ### Rung 3: Scale to Lead + Worker + Independent Verifier
 
