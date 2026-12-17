@@ -52,7 +52,6 @@ Model-invoked references that other skills pull in. Call one directly when the w
 - **`/demo`**: record a visible change running and post the video to its PR. `/pr` names it in the Evidence.
 - **`/context-extractor`**: extract a project's conventions into a `CLAUDE.md`.
 - **`/orchestrating-agents`**: start, message, watch and collect agents through one backend (native, Omnigent, herdr-link).
-- **`/operating-omnigent`**: operate a local Omnigent install and its raw `sys_*` tools.
 
 ## Phase boundaries
 
@@ -68,4 +67,4 @@ These are judgement calls; the value is asking them in order.
 
 ## Precondition
 
-**`.gatekeeper.yml`**: `adapters.tracker` names the issue tracker whose realization file the other skills follow (GitHub by default: the `github-tracker` skill's `github.md`), and `tracker:` holds the project's components. The project template writes it. Custom trackers work too.
+**`.gatekeeper.yml`**: `adapters.tracker` names the issue tracker whose realization file the other skills follow (GitHub by default), and `tracker:` holds the project's components. The project template writes it. Custom trackers work too.

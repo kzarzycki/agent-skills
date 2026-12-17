@@ -4272,7 +4272,7 @@ def demo_form(pull: dict[str, Any]) -> list[str]:
     what = f"links {linked[0]}" if linked else "embeds no video or screenshot"
     return [
         (
-            f"PR #{pull['number']}: its `## Demo` comment {what}: post the demo with the demo skill's"
+            f"PR #{pull['number']}: its `## Demo` comment {what}: post the demo with the repo's configured demo tool, by default the recording script"
             " `scripts/demo.sh`, which embeds each video or screenshot as an attachment that plays inline"
         )
     ]
@@ -8488,7 +8488,7 @@ def _if_runs_for_event(cond: str, event: str, matrix: dict[str, list[Any]] | Non
 def _non_pr_profile_values(
     val: str, event: str, matrix: dict[str, list[Any]] | None = None
 ) -> str | None:
-    """Return a non-`pr` profile literal that `val` can evaluate to on `event`, else None."""
+    """Return a non-``pr`` profile literal that `val` can evaluate to on `event`, else None."""
     cleaned = val.strip()
     if cleaned.startswith("${{") and cleaned.endswith("}}"):
         for candidate in _gha_eval_expr(cleaned, event, matrix):
@@ -8506,7 +8506,7 @@ def _non_pr_profile_values(
 def _non_pr_profile_override(
     env: Any, run: str, event: str, matrix: dict[str, list[Any]] | None = None
 ) -> str | None:
-    """Return the offending profile/seed override text if `env` or `run` selects a non-`pr` PBT profile for `event`."""
+    """Return the offending profile/seed override text if `env` or `run` selects a non-``pr`` PBT profile for `event`."""
     if isinstance(env, dict):
         for var in PBT_ENV_VARS:
             if var in env and (bad := _non_pr_profile_values(str(env[var]), event, matrix)):
@@ -8545,14 +8545,14 @@ def _merged_env(*layers: Any) -> dict[str, Any]:
 
 def _pbt_finding(rel: Path, scope: str, bad: str) -> str:
     return (
-        f"{rel}: {scope} sets `{bad}`, overriding the deterministic `pr` PBT profile (R1/R5): "
-        "keep PR CI on `pr` and run non-deterministic profiles in the nightly workflow"
+        f"{rel}: {scope} sets `{bad}`, overriding the deterministic ``pr`` PBT profile (R1/R5): "
+        "keep PR CI on ``pr`` and run non-deterministic profiles in the nightly workflow"
     )
 
 
 def pbt_pr_ci_problems(root: Path, loop: str | None) -> list[str]:
     """`check setup`'s light PBT contract check (#4225): when `practice.test` enables a PBT skill, PR CI workflows
-    must keep the deterministic `pr` profile rather than overriding it with a nightly/unseeded profile (R1/R5)."""
+    must keep the deterministic ``pr`` profile rather than overriding it with a nightly/unseeded profile (R1/R5)."""
     if not _practice_test_uses_pbt(loop):
         return []
     found: list[str] = []
@@ -10638,7 +10638,7 @@ def lock_name(base: str) -> str:
 
 def lock_commit(title: str, parent: str | None, pr: int | None = None) -> str:
     """A landing lock commit: the empty tree, `title` (HELD or FREE) with [skip ci], `parent` the tip it moves on from,
-    and in its body the pid and the PR `pr` it lands last (so a waiting land reads the lock as released once that PR
+    and in its body the pid and the PR ``pr`` it lands last (so a waiting land reads the lock as released once that PR
     merged: released; no hostname goes on the public branch), then a random value, since two lands in the same
     second, under one identity, would otherwise build one commit, and the second push of it would succeed as a no-op.
     Its commit date is its age."""
@@ -10744,7 +10744,7 @@ def unlock(base: str, ours: str) -> subprocess.CompletedProcess[str]:
 
 
 def locked(base: str, held: list[str], pr: int | None = None) -> bool:
-    """Take the base's landing lock, naming `pr`: push a HELD child of its FREE tip (the first lock commit, with no
+    """Take the base's landing lock, naming ``pr``: push a HELD child of its FREE tip (the first lock commit, with no
     parent, where the branch is missing), leased on that tip. A HELD tip is another land's; one older than CEILING by
     its commit date is stale, and one naming a PR already merged into the base is released (released): either is
     broken and taken by the same push of a HELD child. Each commit is put in `held` before its push, so a stop
@@ -10860,7 +10860,7 @@ def released(base: str, holder: str) -> str | None:
 
 
 def repointed(base: str, held: list[str], pr: int) -> None:
-    """Before the batch's merges, move the lock to a HELD child of ours naming `pr`, the last PR it merges, leased on
+    """Before the batch's merges, move the lock to a HELD child of ours naming ``pr``, the last PR it merges, leased on
     ours: a lock naming an earlier PR would read as released once that one merged, with the rest still to merge. A
     refused push means another land took the lock meanwhile (it read our PR as merged, merged by hand, or our lock as
     stale), so nothing is merged and theirs is left alone: our commits are dropped from `held`, which nothing then
@@ -17032,7 +17032,7 @@ def checkout_state() -> tuple[str, str]:
 
 
 def base_branch(pr: int | None) -> str | None:
-    """The branch `local-ci` diffs against: PR `pr`'s base, else the default branch (loop_events.default_branch: what
+    """The branch `local-ci` diffs against: PR ``pr``'s base, else the default branch (loop_events.default_branch: what
     the forge's remote says now, else the clone's recorded HEAD); None when neither answers."""
     if pr is not None:
         return str(pull_status(pr)["baseRefName"])
@@ -17131,7 +17131,7 @@ def gate_event(branch: str | None, state: str, url: str | Callable[[], str] = ""
 def run_local_ci(
     pr: int | None, head: str | None, passed: list[str] | tuple[str, ...] = ()
 ) -> dict[str, Any]:
-    """Run the gate (with `passed`, gate) on a clean checkout (at PR `pr`'s `head`, when given) and record the pass by
+    """Run the gate (with `passed`, gate) on a clean checkout (at PR ``pr``'s `head`, when given) and record the pass by
     tree and command, one record per step (run_steps), each step with a pass on the tree reused; refuse a check off
     the head, on a changed tree, failing, or changing the tree, recording nothing for the step that did. The pass
     (whole): with a `host` step left in a cloud session, its `left` names it, and it is no pass on the whole gate."""
@@ -19165,13 +19165,13 @@ def local_ci(
 
 
 def gate_tier(pr: int, loop: str | None) -> list[str]:
-    """The tier names PR `pr`'s gate runs under (tier): the PR is read only for a policy with an `incubating` section, so
+    """The tier names PR ``pr``'s gate runs under (tier): the PR is read only for a policy with an `incubating` section, so
     no other project pays the read."""
     return tier(pull_request(pr), loop) if INCUBATING in settings(loop) else []
 
 
 def pr_local_ci(pr: int, run: bool, want: str | None = None) -> int:
-    """local_ci for PR `pr`, under its base's policy."""
+    """local_ci for PR ``pr``, under its base's policy."""
     head = settled_head(pr, want)
     why: list[str] = []
     loop = project()[1]
@@ -19258,7 +19258,7 @@ def hunks(base: str, head: str, path: str) -> str:
 
 
 def overlaps(pr: int | None, files: Sequence[str] = (), base: str | None = None) -> list[str]:
-    """What `overlap` prints: for each other open PR into the same base that changes a file of PR `pr` (or one of
+    """What `overlap` prints: for each other open PR into the same base that changes a file of PR ``pr`` (or one of
     `files`, for a story with no PR yet, into `base`, default the default branch), its files with both sides' hunks and,
     with a PR, whether the two heads merge cleanly. The PRs and their files come from one call; only a PR that shares a
     file is fetched. Empty with no overlap; a fetch or git failure is a Refused, never a clean."""
