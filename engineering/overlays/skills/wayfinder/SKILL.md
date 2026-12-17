@@ -10,7 +10,7 @@ Wayfinder plans; it does not build. Each ticket resolves a decision, and the map
 
 ## Tracker
 
-The map, its child tickets, blocking and frontier queries live in the tracker `.gatekeeper.yml`'s `adapters.tracker` names (for GitHub, its realization file is the `github-tracker` skill's `github.md`). GitHub Issues is the default real tracker; a repository may configure another. The realization file owns batch review, approval, creation, resume, and relationship wiring.
+The map, its child tickets, blocking and frontier queries live in the tracker `.gatekeeper.yml`'s `adapters.tracker` names (its realization file is the configured tracker adapter's). GitHub Issues is the default real tracker; a repository may configure another. The realization file owns batch review, approval, creation, resume, and relationship wiring.
 
 - **Claim**: assign the ticket to the dev driving the map, before any other work, so concurrent sessions skip it. An open, unassigned ticket is unclaimed.
 - **Blocking**: the tracker's native dependency relationship, so its own UI shows what is takeable without opening the map. Fall back to a body convention only when the tracker has none.
