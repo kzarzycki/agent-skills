@@ -74,20 +74,33 @@ AGY = "antigravity-native"
 def agy_host(og: FakeOmnigent, configured: object) -> None:
     og.harnesses["antigravity-native-ui"] = AGY
     og.host_rows = [
-        {"host_id": og.host_id, "name": "box", "status": "online", "configured_harnesses": configured}
+        {
+            "host_id": og.host_id,
+            "name": "box",
+            "status": "online",
+            "configured_harnesses": configured,
+        }
     ]
 
 
-@pytest.mark.parametrize(("agent", "harness"), [("agy", "agy"), ("antigravity-native-ui", "agy"), ("", "agy")])
-def test_agy_checks_the_native_key_not_the_legacy_agy_key_when_ready(agent: str, harness: str) -> None:
+@pytest.mark.parametrize(
+    ("agent", "harness"), [("agy", "agy"), ("antigravity-native-ui", "agy"), ("", "agy")]
+)
+def test_agy_checks_the_native_key_not_the_legacy_agy_key_when_ready(
+    agent: str, harness: str
+) -> None:
     og = FakeOmnigent()
     agy_host(og, {"agy": "needs-auth", AGY: True})
     omnigent_agent.refuse_unready_harness(og, None, harness, agent)
 
 
 @pytest.mark.parametrize("state", ["needs-auth", "binary-missing", False])
-@pytest.mark.parametrize(("agent", "harness"), [("agy", "agy"), ("antigravity-native-ui", "agy"), ("", "agy")])
-def test_agy_is_refused_when_the_native_harness_is_unready(agent: str, harness: str, state: object) -> None:
+@pytest.mark.parametrize(
+    ("agent", "harness"), [("agy", "agy"), ("antigravity-native-ui", "agy"), ("", "agy")]
+)
+def test_agy_is_refused_when_the_native_harness_is_unready(
+    agent: str, harness: str, state: object
+) -> None:
     og = FakeOmnigent()
     agy_host(og, {"agy": True, AGY: state})
     with pytest.raises(omnigent_agent.Fail) as refused:
