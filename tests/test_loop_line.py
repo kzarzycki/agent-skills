@@ -33,7 +33,9 @@ def test_skill_quotes_the_loop_line() -> None:
     line = skill_line(SKILL.read_text())
     assert "`engineering-loop`" in line
     assert "`CLAUDE.local.md`" in line and "`AGENTS.local.md`" in line
-    assert "`Engineering loop: off`" in line
+    for name in ("`.agents/loop.yml`", "`.agents/loop.local.yml`", "`loop.enabled: false`"):
+        assert name in line
+    assert "`Engineering loop: off`" in line, "the deprecated prose opt-out is still named"
 
 
 def test_agents_md_starts_with_the_line_skill_md_quotes() -> None:

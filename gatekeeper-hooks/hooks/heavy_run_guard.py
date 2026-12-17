@@ -85,10 +85,10 @@ from _guard_common import (  # noqa: F401  (secret_env_guard and the wrappers im
     chdir,
     drop_heredocs,
     gated_repo,
+    guard_disabled,
     legacy_gated_files,
     legacy_layout_refusal,
     loop_layers,
-    loop_off,
     repo_root,
     segments,
     shell_string,
@@ -190,7 +190,12 @@ def loop_repo(cwd: Path) -> Path | None:
     branch checked out there is not one ``loop.ignore_branches`` names (branch_ignored, #4240) and its loop config's
     ``cloud.worker`` is not ``none``; else None."""
     root = gated_repo(cwd)
-    if root is None or loop_off(root) or branch_ignored(root, load=yaml_load()) or on_hosts(root):
+    if (
+        root is None
+        or guard_disabled(root, "heavy_run", load=yaml_load())
+        or branch_ignored(root, load=yaml_load())
+        or on_hosts(root)
+    ):
         return None
     return root
 

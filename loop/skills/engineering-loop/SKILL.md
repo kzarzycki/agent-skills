@@ -9,7 +9,7 @@ metadata:
 
 A project turns the loop on with one line at the top of its `AGENTS.md`:
 
-> Before any change, read `CLAUDE.local.md` and `AGENTS.local.md` if they exist; unless one says `Engineering loop: off`, load the `engineering-loop` skill.
+> Before any change, read `CLAUDE.local.md` and `AGENTS.local.md` if they exist; unless `loop.enabled: false` is set in `.agents/loop.local.yml` or `.agents/loop.yml` (or, deprecated, one says `Engineering loop: off`), load the `engineering-loop` skill.
 
 From then on every change that lands as a PR runs it, from the owner's request to the merge (tooling, agent configuration and files under `~/` too, through the repo that owns them). Each step prevents a failure and leaves proof on GitHub that `approvals.py` checks. Size changes who builds and how long the spec is, never which steps run: a step is skipped only when the owner asks, and the PR body says so (opting out: references/approvals-and-merge.md, Opting out with required: false).
 
@@ -41,7 +41,7 @@ The gatekeeper's policy is `.gatekeeper.yml` at the repo root, pure YAML, read o
 
 ### Scopes
 
-Hygiene (the hold and secret guards) holds on every branch. The workflow is per developer (`Engineering loop: off`) and per branch: on a branch `loop.ignore_branches` names (`spike/*`) no step is forced, and the pack's push-merge and heavy-run hooks stand down. Merge authority is per base: a PR meets its base's `.gatekeeper.yml` and `targets:` entry; under `loop.spec_required: false` it needs no approved spec but every other proof, so a promoted spike is verified and landed from Verify on (the gatekeeper skill's policy.md, Three scopes).
+Hygiene (the hold and secret guards) holds on every branch. The workflow is per developer (`loop.enabled: false`, or `loop.guards.<name>` for one guard) and per branch: on a branch `loop.ignore_branches` names (`spike/*`) no step is forced, and the pack's push-merge and heavy-run hooks stand down. Merge authority is per base: a PR meets its base's `.gatekeeper.yml` and `targets:` entry; under `loop.spec_required: false` it needs no approved spec but every other proof, so a promoted spike is verified and landed from Verify on (the gatekeeper skill's policy.md, Three scopes).
 
 ## A check runs only if it can fail because of the change
 

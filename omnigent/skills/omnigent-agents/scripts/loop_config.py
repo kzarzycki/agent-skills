@@ -210,6 +210,14 @@ ENTRY: dict[str, Any] = {
     "fallback": ("list", FALLBACK),
 }
 ROLE = {**ENTRY, "by_size": ("map", SIZES, ENTRY), "by_risk": ("map", RISKS, ENTRY)}
+
+
+def _bool(where: str, value: Any) -> str | None:
+    return None if isinstance(value, bool) else f"{where}: {value!r} is not true or false"
+
+
+# the loop-scoped guards `loop.guards` can turn off one by one (the hygiene guards are never among them)
+LOOP_GUARDS = ("push_merge", "heavy_run")
 SCHEMA: dict[str, Any] = {
     "setup": _text,
     # the backend that starts and watches the loop's agents (orchestrating-agents)
@@ -235,10 +243,16 @@ SCHEMA: dict[str, Any] = {
     "host": HOST,
     # the branches the loop leaves alone (#4240): globs of branch names (`spike/*`) where the loop's own guards
     # (heavy_run_guard, push_merge_guard) stand down; the highest layer that sets the list wins, `[]` clears it
-    "loop": {"ignore_branches": _globs},
+    "loop": {
+        "ignore_branches": _globs,
+        # the developer's opt-out (#4595): `enabled: false` stands the loop's own guards down; `guards.<name>` decides one
+        # guard alone and falls back to `enabled` (default true)
+        "enabled": _bool,
+        "guards": {name: _bool for name in LOOP_GUARDS},
+    },
 }
 # the operational keys a loop.yml's `loop:` may hold; every other `loop.` key is the repo policy's (.gatekeeper.yml)
-LOOP_OPERATIONAL = ("ignore_branches",)
+LOOP_OPERATIONAL = ("ignore_branches", "enabled", "guards")
 
 
 class Required(dict):
@@ -315,6 +329,17 @@ def validate(data: Any, where: str, layer: str) -> dict[str, Any]:
                 f"{where}: loop.{k} is a repo policy key: it belongs in .gatekeeper.yml, not in an operational loop.yml"
                 for k in policy
             ]
+            # a bool with nothing after it is a mistake here, not "unset": the guards read it as none, so check refuses it
+            if "enabled" in given and given["enabled"] is None:
+                errors.append(f"{where}: loop.enabled: must be true or false, not empty")
+            if "guards" in given and given["guards"] is None:
+                errors.append(f"{where}: loop.guards: must be a map of true or false, not empty")
+            elif isinstance(given.get("guards"), dict):
+                errors += [
+                    f"{where}: loop.guards.{k}: must be true or false, not empty"
+                    for k, v in given["guards"].items()
+                    if v is None
+                ]
             rest = {k: v for k, v in given.items() if k not in policy} if given else value
             _check(SCHEMA["loop"], rest, f"{where}: loop", errors)
         elif key in POLICY_KEYS:
@@ -347,10 +372,6 @@ def validate(data: Any, where: str, layer: str) -> dict[str, Any]:
 # schemas to the same keys.
 GATEKEEPER_FILE = Path(".gatekeeper.yml")
 LEVEL_NAMES = ("low", "high", "critical")
-
-
-def _bool(where: str, value: Any) -> str | None:
-    return None if isinstance(value, bool) else f"{where}: {value!r} is not true or false"
 
 
 def _int(where: str, value: Any) -> str | None:
@@ -738,6 +759,22 @@ def ignored_branches(config: Config) -> tuple[list[str], str]:
     return [], ""
 
 
+def loop_enabled(config: Config) -> tuple[bool, str]:
+    """`loop.enabled` as the highest layer that sets it gives it, and that layer's source; (True, "defaults") where no
+    layer sets it."""
+    value, source = config.value("loop", "enabled")
+    return (True, "defaults") if value is None else (bool(value), source)
+
+
+def guard_enabled(config: Config, name: str) -> tuple[bool, str]:
+    """Whether the loop-scoped guard `name` (`push_merge`, `heavy_run`) is on, with its source: the highest layer that
+    sets `loop.guards.<name>` decides, else `loop_enabled`."""
+    if name not in LOOP_GUARDS:
+        raise ValueError(f"unknown guard {name!r}: one of {', '.join(LOOP_GUARDS)}")
+    value, source = config.value("loop", "guards", name)
+    return (bool(value), source) if value is not None else loop_enabled(config)
+
+
 def branch_ignored(branch: str | None, patterns: list[str]) -> bool:
     """Whether `branch` matches one of `patterns` (`loop.ignore_branches`, case-sensitive `fnmatch` globs, where `*`
     also matches `/`); a detached HEAD (no branch) never does."""
@@ -748,6 +785,31 @@ def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", "-C", str(root), *args], capture_output=True, text=True, check=False
     )
+
+
+LEGACY_LOOP_OFF = re.compile(
+    r"^[ \t]*Engineering loop:[ \t]*off[ \t]*$", re.IGNORECASE | re.MULTILINE
+)
+
+
+def legacy_loop_off(root: Path | None) -> list[str]:
+    """The local instruction files (`AGENTS.local.md`, `CLAUDE.local.md`) at `root`, or at its main checkout when
+    `root` is a linked worktree, that still hold the deprecated `Engineering loop: off` line."""
+    if root is None:
+        return []
+    bases = [root]
+    common = _git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
+    if common and Path(common).name == ".git" and Path(common).parent != root:
+        bases.append(Path(common).parent)
+    found = []
+    for base in bases:
+        for name in ("AGENTS.local.md", "CLAUDE.local.md"):
+            try:
+                if LEGACY_LOOP_OFF.search((base / name).read_text(errors="replace")):
+                    found.append(name if base == root else f"{base.name}/{name}")
+            except OSError:
+                continue
+    return found
 
 
 def default_base(root: Path) -> str:
@@ -1175,6 +1237,12 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             read += [policy] if policy else []
         print(f"ok: {', '.join(read) if read else 'no loop.yml or .gatekeeper.yml file'}")
+        for name in legacy_loop_off(root):
+            print(
+                f"deprecated: `Engineering loop: off` in {name} still turns the loop's guards off; "
+                "set `loop:\\n  enabled: false` in .agents/loop.local.yml instead",
+                file=sys.stderr,
+            )
         return 0
     if args.command == "export":
         text, dropped = export(config)

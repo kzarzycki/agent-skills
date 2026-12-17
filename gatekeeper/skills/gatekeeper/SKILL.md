@@ -108,9 +108,10 @@ without `.gatekeeper.yml` refuses, naming the migration (#4188).
   the tip's tree is that mechanical merge (#2602). `land` merges each head onto the base itself, and a merge of the
   base changes the head, voiding the verifier's verdict on it. A merge that resolved a conflict, one carrying a
   semantic-conflict fix, and a push of no merge pass. When `land` would fail on the merged tree, prefix the push with
-  `LOOP_MERGE_MAIN=<why>`. It skips a push when the developer turned the loop off (the line `Engineering loop: off`
-  on its own in `AGENTS.local.md` or `CLAUDE.local.md` at the repo root, or at a linked worktree's main checkout, read
-  before anything reaches the network), when the loop config's `loop.ignore_branches` (`.agents/loop.yml`,
+  `LOOP_MERGE_MAIN=<why>`. It skips a push when the developer turned the loop off (`loop.enabled: false`, or `loop.guards.push_merge: false`, in the loop
+  config's layers, a linked worktree also reading its main checkout's `.agents/loop.local.yml`; only when no layer
+  sets either, the deprecated line `Engineering loop: off` in `AGENTS.local.md` or `CLAUDE.local.md`, which prints a
+  `deprecated:` line; read before anything reaches the network, and a value the guard can't read for sure keeps it on), when the loop config's `loop.ignore_branches` (`.agents/loop.yml`,
   `.agents/loop.local.yml` or their home layers, the highest that sets it winning) names the destination branch as a
   glob (#4240, also read before the network; an unreadable file keeps the guard on), or when `gh api` answers that no branch the push updates has an open PR into the base (#4238): each destination is
   judged by the commit pushed to it, so a spike destination never exempts a PR branch in the same push, and a merge
