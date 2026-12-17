@@ -5170,10 +5170,39 @@ def held(lines: dict[str, str]) -> bool:
     return lines.get("SATISFIED", "").lower().split()[:1] == ["yes"] and counts(lines) == (0, 0)
 
 
+def unlandable_passes(pull: dict[str, Any], loop: str | None) -> int:
+    """How many verifier passes (#4589) the repo's family policy cannot land, which the cap does not count: a pass whose
+    every verdict is the author's own family (kindred), under `verifier.cross_family: required` (legacy `same_family:
+    never`), or under `preferred` (legacy `when_unavailable`) with no valid `Harnesses:` record showing every
+    other-family candidate unavailable at verifier start. A risk-level limit (legacy `low`, `high`), an omitted setting
+    and a pass of another family land as the cap counts them, so they count."""
+    limit = cross_family_limit(settings(loop).get("verifier", {}))
+    verdicts = passes(pull)
+    if limit not in ("never", "when_unavailable") or isinstance(verdicts, str):
+        return 0
+    author = author_family(pull)
+    by_number: dict[int, list[dict[str, str]]] = {}
+    for _, number, lines in verdicts:
+        by_number.setdefault(number, []).append(lines)
+    held = 0
+    for in_pass in by_number.values():
+        if not all(kindred(lines["Family"], author) for lines in in_pass):
+            continue
+        if limit == "when_unavailable":
+            avail, has_record, invalid = available_other_candidates(in_pass, author)
+            if not avail and invalid is None and has_record:
+                continue
+        held += 1
+    return held
+
+
 def over_cap(pull: dict[str, Any], number: int, loop: str | None) -> str | None:
     """Why pass `number` may not start: past the cap's one pass (the lead's fix-the-open-items option), it needs the lead's
-    `Cap: #<issue>` line in the PR body (the issue the follow-up or the owner's exception lives in), else it runs on."""
+    `Cap: #<issue>` line in the PR body (the issue the follow-up or the owner's exception lives in), else it runs on.
+    Passes the family policy cannot land (unlandable_passes) are not counted; the numbering stays as it is."""
     if number <= cap(loop) + 1 or CAP_DECISION.search(QUOTED.sub("", pull.get("body") or "")):
+        return None
+    if number - unlandable_passes(pull, loop) <= cap(loop) + 1:
         return None
     return (
         f"pass {number} is past the cap ({cap(loop)}) plus its one scoped pass: the PR body needs a `Cap: #<issue>` line "
