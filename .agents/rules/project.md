@@ -35,7 +35,7 @@ A marketplace of Claude Code plugins. Each local plugin is a top-level directory
   - Repo policy is `.gatekeeper.yml` at repo root, read from `origin/<base>` so a PR cannot weaken its own gate.
   - Operational config is the symmetrical `loop.yml` / `loop.local.yml` pair (`~/.agents/` setup and machine, `<repo>/.agents/` repo and checkout, then flags); deepest value wins, unset defers to harness defaults.
 - **Cloud and host execution fail closed.** A pinned harness/model that can't run or an unmet `land.needs` capability refuses naming what is missing and where it was read; never silently fall back.
-- **Omnigent stays loop-agnostic.** Omnigent knows only generic host metadata (`capabilities`, `placement: auto|manual`, `max_load`, `status`) and server defaults; `~/.agents/loop.yml` comes from the user's setup, never Omnigent.
+- **Omnigent stays loop-agnostic.** Omnigent knows only generic host metadata (`capabilities`, `placement: auto` / `placement: manual`, `max_load`, `status`) and server defaults; `~/.agents/loop.yml` comes from the user's setup, never Omnigent.
 
 ## Package notes
 
