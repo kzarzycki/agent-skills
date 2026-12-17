@@ -391,7 +391,7 @@ def _bool_by_line(text: str, path: tuple):
         for key, (raw, row, _) in kids.items():
             if raw == "" and key in ("enabled", "guards") and key == path[0]:
                 under = _block_children(lines, row)
-                if under is UNREAD or (key == "enabled" and under):
+                if under is UNREAD:
                     return UNREAD
                 # a guard with rows under it (`push_merge:` then a map or list) is no boolean, empty or not
                 if under and any(nested for _, _, nested in under.values()):
