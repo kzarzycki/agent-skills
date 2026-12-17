@@ -48,9 +48,7 @@ def test_required_ignores_four_same_family_passes_and_starts_the_fifth(
     assert f"pass {CAP + 2}" in capsys.readouterr().out
 
 
-def test_legacy_never_reads_as_required(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_legacy_never_reads_as_required(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     assert briefing(monkeypatch, tmp_path, "same_family: never\n", [SAME] * (CAP + 1)) == 0
 
 
@@ -83,7 +81,5 @@ def test_preferred_with_valid_proof_counts_as_today(
     assert "past the cap" in capsys.readouterr().out
 
 
-def test_no_family_setting_counts_as_today(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_no_family_setting_counts_as_today(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     assert briefing(monkeypatch, tmp_path, "", [SAME] * (CAP + 1)) == 1
