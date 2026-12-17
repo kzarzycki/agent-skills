@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.88 - 2026-12-17
+
+- omnigent-agents: a remote `claude-cloud --pr N` start (`--host <bridge>`) sends the PR's current branch as `cloud_ref` (an explicit `--cloud-ref` still wins), and any `claude-cloud --pr N` start puts the PR's head SHA in the brief for the session to check, so a PR branch that moved no longer starts on a stale commit; unresolved PR metadata refuses the start (#4623)
+
 ## 0.37.87 - 2026-12-17
 
 - No changes in this package; bumped in lockstep.
