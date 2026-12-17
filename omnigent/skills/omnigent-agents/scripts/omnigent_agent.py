@@ -6823,9 +6823,11 @@ def refuse_unready_harness(
     ready = row.get("configured_harnesses") if row else None
     if not isinstance(ready, dict):
         return
-    if agent in AGENTS:  # a native agent's harness is its registered agent's, as the host names it
+    agy = AGY_AGENT if {agent, harness} & {"agy", AGY_AGENT} else ""
+    native = AGENTS.get(agent) or agy
+    if native:  # a native agent's harness is its registered agent's, as the host names it (agy's is not "agy", #4611)
         with contextlib.suppress(Fail):
-            harness = og.harness(AGENTS[agent]) or harness
+            harness = og.harness(native) or (AGY_HARNESS if native == AGY_AGENT else harness)
     if harness not in ready:
         return
     state = ready[harness]
