@@ -4115,6 +4115,9 @@ def test_wait_from_a_checkout_of_another_repo_reads_the_pr_of_the_session_s_work
 def test_a_cloud_worker_s_report_is_the_pr_comment_its_last_message_links(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(
+        omnigent_agent, "pr_head", lambda *a: "c" * 40
+    )  # a cloud --pr start reads the tip (#4623)
     og = FakeOmnigent(reply="https://github.com/o/r/pull/7#issuecomment-42")
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
     (tmp_path / ".claude").mkdir()
@@ -4145,6 +4148,9 @@ def test_a_cloud_worker_s_report_is_the_pr_comment_its_last_message_links(
 def test_a_pr_cloud_start_with_a_registry_is_followed_not_owed_a_host_report_2718(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(
+        omnigent_agent, "pr_head", lambda *a: "c" * 40
+    )  # a cloud --pr start reads the tip (#4623)
     og = FakeOmnigent()
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
     (tmp_path / ".claude").mkdir()
@@ -4197,6 +4203,9 @@ def start_cloud(
 def test_pr_is_refused_to_an_agent_that_is_not_a_cloud_agent(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(
+        omnigent_agent, "pr_head", lambda *a: "c" * 40
+    )  # a cloud --pr start reads the tip (#4623)
     # a native worker given --pr ran its build on the orchestration host, starving its sessions
     og = FakeOmnigent()
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
@@ -4539,6 +4548,8 @@ def test_a_top_level_cloud_worker_on_another_host_gets_the_pr_preamble_and_repor
     ]  # a file reads through it
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     fake_gh(monkeypatch, {"42": on_pr(7, "Branch: claude/x at abc\n")})
+    monkeypatch.setattr(omnigent_agent, "pr_head", lambda *a: "c" * 40)  # #4623
+    monkeypatch.setattr(omnigent_agent, "pr_branch", lambda *a: "claude/x")
     monkeypatch.chdir(tmp_path)
     (tmp_path / "b.md").write_text("do X\n- Budget: 40 tool calls\n")
     report = str(tmp_path / "there" / "r.md")  # a path on box, never made here
@@ -4594,6 +4605,9 @@ def test_wait_keep_leaves_a_delivered_worker_open_for_a_relay(
 def test_run_keep_leaves_a_delivered_worker_open_for_a_relay(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(
+        omnigent_agent, "pr_head", lambda *a: "c" * 40
+    )  # a cloud --pr start reads the tip (#4623)
     og = FakeOmnigent(reply="https://github.com/o/r/pull/7#issuecomment-42")
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
     (tmp_path / ".claude").mkdir()
@@ -13415,9 +13429,13 @@ VERIFY_FAR += ["--workspace", "/there/repo", "--confirm-seconds", "0"]
 VERIFY_FAR += ["--effort", "high"]  # a far host's harness config is not readable from here (#2838)
 
 
-def test_a_cloud_pr_start_on_another_host_says_its_launch_dir_head_is_not_moved(
+def test_a_cloud_pr_start_on_another_host_sends_the_prs_branch_not_its_launch_dir_head(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    monkeypatch.setattr(
+        omnigent_agent, "pr_head", lambda *a: "c" * 40
+    )  # a remote --pr start reads the tip (#4623)
+    monkeypatch.setattr(omnigent_agent, "pr_branch", lambda *a: "claude/x")
     og = far_verifier(tmp_path, monkeypatch, "")
     og.procs.setdefault("mac", {})["/there/repo/.claude/settings.local.json"] = PINNED
     og.others = [
@@ -13438,8 +13456,10 @@ def test_a_cloud_pr_start_on_another_host_says_its_launch_dir_head_is_not_moved(
     ]
     assert omnigent_agent.main(argv) == 0
     err = capsys.readouterr().err
-    assert "launch dir is on another host" in err and "HEAD is not moved" in err
-    assert og.clouds[-1] is None or og.clouds[-1] == {}  # nothing is known of that host's checkout
+    assert (
+        "HEAD is not moved" not in err
+    )  # the PR's branch is sent, so the dir's head is moot (#4623)
+    assert (og.clouds[-1] or {}).get("cloud_ref") == "claude/x"
 
 
 def test_a_verifier_starts_on_the_host_it_names_with_its_files_there_and_reports_home(
@@ -15498,6 +15518,9 @@ def test_brief_prints_the_body_the_start_command_sends_with_pr(
 ) -> None:
     """Through the CLI, as a lead runs both: a host verifier's --pr names the PR it reviews, so
     neither command tells it to report on that PR; a cloud child's --pr is its report channel (#1509)."""
+    monkeypatch.setattr(
+        omnigent_agent, "pr_head", lambda *a: "c" * 40
+    )  # a cloud --pr start reads the tip (#4623)
     monkeypatch.delenv("LOOP_DENY_LIST", raising=False)
     monkeypatch.chdir(tmp_path)
     (tmp_path / "b.md").write_text("review\n" + BUDGET + "\n")
@@ -15541,7 +15564,10 @@ def test_brief_prints_the_body_the_start_command_sends_with_pr(
     capsys.readouterr()
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda *a: pytest.fail("brief read a server"))
     assert omnigent_agent.main(["brief", *argv, *["--cloud"] * cloud]) == 0
-    assert capsys.readouterr().out == body
+    # a cloud start adds the PR's head at launch, which `brief` reads from no server (#4623)
+    note = omnigent_agent.expected_head_note(7, head.strip())
+    assert body.endswith(note) == (agent == "claude-cloud")
+    assert capsys.readouterr().out == body.removesuffix(note)
     assert ("PR #7" in body) == cloud
 
 
@@ -15700,6 +15726,10 @@ def test_a_report_on_another_host_is_its_path_there_with_or_without_pr(
 ) -> None:
     """One rule for a start's report on another host, ``--pr`` or not: a relative one is refused,
     and an absolute one is that host's path, never created or resolved here."""
+    monkeypatch.setattr(
+        omnigent_agent, "pr_head", lambda *a: "c" * 40
+    )  # a remote --pr start reads the tip (#4623)
+    monkeypatch.setattr(omnigent_agent, "pr_branch", lambda *a: "claude/x")
     og = far_host(monkeypatch, tmp_path, "cc-experiments", meminfo=mem(9000), loadavg="0 0 0")
     og.procs.setdefault("far", {})["/there/repo/.claude/settings.local.json"] = PINNED
     there = tmp_path / "there-home" / "r.md"  # a folder this host must not make
