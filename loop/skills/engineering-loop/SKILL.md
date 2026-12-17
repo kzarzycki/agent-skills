@@ -79,8 +79,8 @@ A head at a level whose .gatekeeper.yml `levels.<level>.rerun` is on (off by def
 | Intent | open questions settled, or asked in the issue | `grilling` |
 | Spec | the spec in the issue, with Before merge and After merge examples and each one's reference | `to-spec` |
 | Plan, only when `practice` names one | ordered slices with checks, as a `## Plan` comment | none |
-| Build | commits on the branch, its affected tests green | the worker role |
-| Test, only when `practice` names one | tests per `.gatekeeper.yml`'s `practice.test` (invariants, deterministic `pr` profile, shrunk regressions) | none |
+| Build | commits on the branch, its affected tests green, built with `practice.build`'s skill, a list of skills in order, or `none` for the worker role alone | the worker role |
+| Test, only when `practice` names one | tests per `.gatekeeper.yml`'s `practice.test`, a skill, a list of skills or `none` (invariants, deterministic `pr` profile, shrunk regressions) | none |
 | Review | findings with path, cost and repro, then the verdict lines | `code-review`, by the verifier |
 | Land | the PR body | `pr` |
 

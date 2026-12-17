@@ -415,6 +415,8 @@ STEP_PLACES = ("any", "host", "linux")
 # .gatekeeper.yml's settings (SKILL.md § Settings), one section each: each key's type, or a tuple of the values it allows.
 # A list holds strings; `bot.<login>` is a section per bot.
 STAGES = ("intent", "spec", "plan", "build", "review", "test", "land")
+# the stages whose skill may be a name, a list of names or `none` (#4597)
+MULTI_SKILL_STAGES = ("build", "test")
 # the specs `spec.auto` may name: an issue that is a bug, a follow-up an agent raised, a sub-issue of an approved epic
 SPEC_KINDS = ("bug", "follow-up", "sub-issue")
 # the levels the risk rating gives a change, lowest first (.gatekeeper.yml's `levels`: what each asks of the spec and
@@ -489,7 +491,9 @@ SCHEMA: dict[str, dict[str, Any]] = {
     "spec": {"auto": SPEC_KINDS},
     "practice": {
         **dict.fromkeys(STAGES, str),
-        "test": either("a skill name or a non-empty list of skill names", str, list),
+        **dict.fromkeys(
+            MULTI_SKILL_STAGES, either("a skill name or a non-empty list of skill names", str, list)
+        ),
     },
     "risk": {
         "always": bool,
@@ -952,15 +956,17 @@ def read_sections(parsed: dict[str, Any], file: str) -> dict[str, Any]:
             data[name] = typed(ignored(section, name, file), SCHEMA[name], name, file)
             if name == "verifier":
                 verifier_family(data[name], file)
-            if name == "practice" and "test" in data[name]:
-                given = data[name]["test"]
+            for stage in MULTI_SKILL_STAGES if name == "practice" else ():
+                if stage not in data[name]:
+                    continue
+                given = data[name][stage]
                 if isinstance(given, str):
                     if not given.strip():
-                        raise Refused(f"{file}'s `practice.test` is empty")
+                        raise Refused(f"{file}'s `practice.{stage}` is empty")
                 elif not given or not all(isinstance(item, str) and item.strip() for item in given):
                     raise Refused(
-                        f"{file}'s `practice.test` must be a skill name or a non-empty list of non-empty skill names,"
-                        f" not {given!r}"
+                        f"{file}'s `practice.{stage}` must be a skill name or a non-empty list of non-empty skill"
+                        f" names, not {given!r}"
                     )
             if name == "land" and "needs" in data[name]:
                 data[name]["needs"] = parse_tags(

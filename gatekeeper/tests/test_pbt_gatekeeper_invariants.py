@@ -349,6 +349,45 @@ def test_policy_refuses_invalid_practice_test_values(bad: object) -> None:
         gk.settings(raw)
 
 
+@given(value=st.one_of(_SKILL_NAME, st.lists(_SKILL_NAME, min_size=1, max_size=4)))
+def test_practice_build_valid_values_round_trip_through_both_validators(
+    value: str | list[str],
+) -> None:
+    raw = yaml.safe_dump({"practice": {"build": value}}, sort_keys=False)
+    assert gk.settings(raw)["practice"]["build"] == value
+    loop_config = _loop_config()
+    loop_config.validate_gatekeeper(yaml.safe_load(raw), ".gatekeeper.yml")
+
+
+@given(
+    bad=st.one_of(
+        st.none(),
+        st.booleans(),
+        st.integers(),
+        st.dictionaries(st.text(min_size=1, max_size=5), st.text(max_size=5), max_size=2),
+        st.sampled_from(["", "   ", "\t"]),
+        st.just([]),
+        st.lists(st.sampled_from(["", "  ", 42, True, None]), min_size=1, max_size=3),
+    )
+)
+def test_practice_build_malformed_values_fail_closed_in_both_validators(bad: object) -> None:
+    raw = yaml.safe_dump({"practice": {"build": bad}}, sort_keys=False)
+    with pytest.raises(gk.Refused, match=r"practice\.build"):
+        gk.settings(raw)
+    loop_config = _loop_config()
+    with pytest.raises(loop_config.ConfigError, match=r"practice\.build"):
+        loop_config.validate_gatekeeper(yaml.safe_load(raw), ".gatekeeper.yml")
+
+
+def _loop_config():
+    om_scripts = ROOT / "omnigent/skills/omnigent-agents/scripts"
+    if str(om_scripts) not in sys.path:
+        sys.path.insert(0, str(om_scripts))
+    import loop_config
+
+    return loop_config
+
+
 @given(
     unknown=st.from_regex(r"[a-z][a-z0-9_]{1,12}", fullmatch=True).filter(
         lambda k: k not in gk.STAGES
