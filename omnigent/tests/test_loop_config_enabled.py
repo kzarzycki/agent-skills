@@ -21,6 +21,14 @@ def repo(tmp_path: Path) -> Path:
     return root
 
 
+@pytest.fixture
+def plain(tmp_path: Path) -> Path:
+    """A checkout-shaped directory for the pure resolver tests: no `git init`, since they read no repo."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    return root
+
+
 def validate(text: str) -> dict[str, Any]:
     return LC.validate(LC.parse(text, "loop.yml"), "loop.yml", "repo")
 
@@ -50,6 +58,7 @@ def test_valid_values_pass() -> None:
         ),
         ("loop:\n  guards:\n", "loop.guards: must be a map of true or false, not empty"),
         ("loop:\n  guards:\n    hold: false\n", "loop.guards.hold: unknown key"),
+        ("loop:\n  guards:\n    hold:\n", "loop.guards.hold: unknown key"),
         ("loop:\n  guards:\n    secret_env: false\n", "loop.guards.secret_env: unknown key"),
         (
             "loop:\n  guards:\n    push_merge: 'false'\n",
@@ -78,32 +87,32 @@ def test_the_policy_file_refuses_them_as_operational_keys(text: str) -> None:
     assert "is an operational key" in str(caught.value), str(caught.value)
 
 
-def test_enabled_defaults_to_true_and_the_deepest_layer_wins(tmp_path: Path, repo: Path) -> None:
+def test_enabled_defaults_to_true_and_the_deepest_layer_wins(tmp_path: Path, plain: Path) -> None:
     home = tmp_path / "home"
-    assert LC.loop_enabled(layered(home, repo)) == (True, "defaults")
-    config = layered(home, repo, setup="loop:\n  enabled: false\n")
+    assert LC.loop_enabled(layered(home, plain)) == (True, "defaults")
+    config = layered(home, plain, setup="loop:\n  enabled: false\n")
     assert LC.loop_enabled(config) == (False, str(home / ".agents" / "loop.yml"))
-    config = layered(home, repo, repo="loop:\n  enabled: true\n")
-    assert LC.loop_enabled(config) == (True, str(repo / ".agents" / "loop.yml"))
-    config = layered(home, repo, checkout="loop:\n  enabled: false\n")
-    assert LC.loop_enabled(config) == (False, str(repo / ".agents" / "loop.local.yml"))
+    config = layered(home, plain, repo="loop:\n  enabled: true\n")
+    assert LC.loop_enabled(config) == (True, str(plain / ".agents" / "loop.yml"))
+    config = layered(home, plain, checkout="loop:\n  enabled: false\n")
+    assert LC.loop_enabled(config) == (False, str(plain / ".agents" / "loop.local.yml"))
 
 
 def test_a_guard_falls_back_to_enabled_and_its_own_value_beats_any_layers_enabled(
-    tmp_path: Path, repo: Path
+    tmp_path: Path, plain: Path
 ) -> None:
     home = tmp_path / "home"
-    config = layered(home, repo, machine="loop:\n  enabled: false\n")
+    config = layered(home, plain, machine="loop:\n  enabled: false\n")
     machine = str(home / ".agents" / "loop.local.yml")
     assert LC.guard_enabled(config, "push_merge") == (False, machine)
     assert LC.guard_enabled(config, "heavy_run") == (False, machine)
-    config = layered(home, repo, setup="loop:\n  guards:\n    heavy_run: true\n")
+    config = layered(home, plain, setup="loop:\n  guards:\n    heavy_run: true\n")
     assert LC.guard_enabled(config, "heavy_run") == (True, str(home / ".agents" / "loop.yml"))
     assert LC.guard_enabled(config, "push_merge") == (False, machine)
-    config = layered(home, repo, checkout="loop:\n  guards:\n    push_merge: true\n")
+    config = layered(home, plain, checkout="loop:\n  guards:\n    push_merge: true\n")
     assert LC.guard_enabled(config, "push_merge") == (
         True,
-        str(repo / ".agents" / "loop.local.yml"),
+        str(plain / ".agents" / "loop.local.yml"),
     )
     assert LC.guard_enabled(LC.load_config(None, home=tmp_path / "empty"), "push_merge") == (
         True,
@@ -111,9 +120,9 @@ def test_a_guard_falls_back_to_enabled_and_its_own_value_beats_any_layers_enable
     )
 
 
-def test_an_unknown_guard_name_is_a_programming_error(tmp_path: Path, repo: Path) -> None:
+def test_an_unknown_guard_name_is_a_programming_error(tmp_path: Path, plain: Path) -> None:
     with pytest.raises(ValueError, match="unknown guard"):
-        LC.guard_enabled(layered(tmp_path / "home", repo), "hold")
+        LC.guard_enabled(layered(tmp_path / "home", plain), "hold")
 
 
 def _cli(repo: Path, home: Path) -> subprocess.CompletedProcess[str]:
@@ -172,3 +181,19 @@ def test_check_reads_the_main_checkouts_local_file_from_a_linked_worktree(
     (repo / "CLAUDE.local.md").write_text("Engineering loop: off\n")
     done = _cli(wt, tmp_path / "home")
     assert done.returncode == 0 and "deprecated: `Engineering loop: off`" in done.stderr
+
+
+def test_an_unknown_empty_guard_reports_only_the_unknown_key() -> None:
+    with pytest.raises(LC.ConfigError) as caught:
+        validate("loop:\n  guards:\n    hold:\n")
+    assert "not empty" not in str(caught.value)
+
+
+@pytest.mark.slow  # runs the script through uv
+def test_check_notes_a_symlinked_checkout_once(tmp_path: Path, repo: Path) -> None:
+    (repo / "CLAUDE.local.md").write_text("Engineering loop: off\n")
+    link = tmp_path / "link"
+    link.symlink_to(repo)
+    done = _cli(link, tmp_path / "home")
+    assert done.returncode == 0, done.stderr
+    assert done.stderr.count("deprecated:") == 1

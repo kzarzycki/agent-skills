@@ -101,8 +101,7 @@ def test_pyyaml_path_agrees_with_the_stdlib_reader_or_is_stricter(text, enabled,
         _norm(COMMON.guard_enabled_of(text, "heavy_run", LOAD)),
     )
     for answer, want in zip(got, (enabled, push, heavy)):
-        assert answer == want or answer == "U", (text, got)
-        assert answer in (want, "U")
+        assert answer in (want, "U"), (text, got)
     # where PyYAML itself reads a plain bool, both paths give the same answer
     if all(w in (True, False, None) for w in (enabled, push, heavy)):
         assert got == (enabled, push, heavy), text
@@ -116,6 +115,44 @@ def test_a_loader_that_reads_a_bool_the_line_reader_does_not_see_is_unread():
     assert COMMON.loop_enabled_of("loop:\n  enabled: false\n", lambda _: seen) is False
     broken = COMMON.loop_enabled_of("loop:\n  enabled: false\n", lambda _: 1 / 0)
     assert broken is UNREAD
+
+
+# rows nested under a boolean (a map, a list, garbage) are no YAML boolean: unread, so the guard stays on, as PyYAML's
+# own read (a map or list, never a bool) leaves it
+NESTED = [
+    (
+        "loop:\n  enabled: false\n  guards:\n    push_merge:\n      bogus: true\n",
+        "guards",
+        "push_merge",
+    ),
+    ("loop:\n  enabled: false\n  guards:\n    push_merge:\n      - true\n", "guards", "push_merge"),
+    ("loop:\n  enabled: false\n    garbage: 1\n", "enabled", None),
+    ("loop:\n  guards:\n    push_merge: false\n      garbage: 1\n", "guards", "push_merge"),
+    ("loop:\n  enabled:\n    bogus: true\n", "enabled", None),
+    ("loop:\n  enabled:\n    - false\n", "enabled", None),
+    ("loop:\n  ignore_branches: [a]\n    garbage: 1\n  enabled: false\n", "enabled", None),
+    (
+        "loop:\n  guards:\n    heavy_run: false\n    push_merge:\n      - true\n",
+        "guards",
+        "heavy_run",
+    ),
+]
+
+
+@pytest.mark.parametrize(("text", "kind", "name"), NESTED)
+@pytest.mark.parametrize("load", [None, LOAD], ids=["stdlib", "pyyaml"])
+def test_rows_nested_under_a_boolean_are_unread_and_keep_the_guard_on(
+    gated, text, kind, name, load
+):
+    if kind == "enabled":
+        assert COMMON.loop_enabled_of(text, load) is UNREAD
+    else:
+        assert COMMON.guard_enabled_of(text, name, load) is UNREAD
+    _local(gated, text)
+    assert COMMON.guard_disabled(gated, name or "push_merge", load) is False
+    assert COMMON.guard_disabled(gated, "heavy_run", load) is False
+    # loop_off asks `enabled` alone: where that is readable and false, it is off
+    assert COMMON.loop_off(gated, load) is (COMMON.loop_enabled_of(text, load) is False)
 
 
 def test_the_guard_module_imports_no_pyyaml():
@@ -257,7 +294,7 @@ def test_no_legacy_line_means_no_deprecation_line(gated, capsys):
     assert capsys.readouterr().err == ""
 
 
-def test_other_guards_in_an_unknown_name_and_no_checkout_stay_on(gated, tmp_path):
+def test_no_checkout_means_no_opt_out(gated, tmp_path):
     _local(gated, "loop:\n  enabled: false\n")
     assert COMMON.guard_disabled(tmp_path / "nowhere", "push_merge") is False
     assert COMMON.loop_off(tmp_path / "nowhere") is False

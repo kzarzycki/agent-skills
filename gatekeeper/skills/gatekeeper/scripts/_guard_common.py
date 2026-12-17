@@ -22,8 +22,8 @@ LEGACY_GATEKEEPER_FILES = (
     Path("docs/agents/gatekeeper.md"),
     Path("docs/agents/loop.md"),
 )
-# a developer's own instructions at the repo root; the line `Engineering loop: off` in one keeps the loop's guards
-# off their work (the loop line every loop repo's AGENTS.md starts with names the same files)
+# a developer's own instructions at the repo root; the deprecated line `Engineering loop: off` in one keeps the loop's
+# guards off their work where no loop config layer sets `loop.enabled` or `loop.guards.*` (#4595), which beat it
 LOCAL_INSTRUCTIONS = ("AGENTS.local.md", "CLAUDE.local.md")
 # the opt-out is a line of its own: a mention of it inside a sentence (``Never set `Engineering loop: off` ...``) is none
 LOOP_OFF = re.compile(r"^[ \t]*Engineering loop:[ \t]*off[ \t]*$", re.IGNORECASE | re.MULTILINE)
@@ -329,10 +329,12 @@ def _bool_scalar(raw):
 
 
 def _block_children(lines: list, at: int):
-    """The ``key: value`` rows directly under the mapping line ``at``, as {key: (raw value, index)} with the index of
-    the row, else UNREAD (a duplicate key, a row that is no ``key:``, or a tab indent)."""
+    """The ``key: value`` rows directly under the mapping line ``at``, as {key: (raw value, index, nested)} with the
+    index of the row and whether deeper rows follow it, else UNREAD (a duplicate key, a row that is no ``key:``, or a
+    tab indent)."""
     kids: dict = {}
     indent = None
+    last = ""
     above = len(lines[at]) - len(lines[at].lstrip(" "))
     for n in range(at + 1, len(lines)):
         row = lines[n]
@@ -347,12 +349,20 @@ def _block_children(lines: list, at: int):
         if depth < indent:
             return UNREAD
         if depth > indent:
+            if kids:
+                kids[last][2] = True
             continue
         found = re.fullmatch(r"([A-Za-z_][\w-]*):(?:[ \t]+(.*))?", row.strip())
         if not found or found[1] in kids:
             return UNREAD
-        kids[found[1]] = (_uncommented(found[2] or ""), n)
+        last = found[1]
+        kids[last] = [_uncommented(found[2] or ""), n, False]
     return kids
+
+
+def _stray_rows(kids: dict) -> bool:
+    """Whether a row with a value (``enabled: false``) has deeper rows under it: no YAML mapping, so unreadable."""
+    return any(raw != "" and nested for raw, _, nested in kids.values())
 
 
 def _bool_by_line(text: str, path: tuple):
@@ -375,11 +385,16 @@ def _bool_by_line(text: str, path: tuple):
         kids = _block_children(lines, at)
         if kids is UNREAD:
             return UNREAD
+        if _stray_rows(kids):
+            return UNREAD
         node = {k: v[0] for k, v in kids.items()}
-        for key, (raw, row) in kids.items():
+        for key, (raw, row, _) in kids.items():
             if raw == "" and key in ("enabled", "guards") and key == path[0]:
                 under = _block_children(lines, row)
                 if under is UNREAD or (key == "enabled" and under):
+                    return UNREAD
+                # a guard with rows under it (`push_merge:` then a map or list) is no boolean, empty or not
+                if under and any(nested for _, _, nested in under.values()):
                     return UNREAD
                 node[key] = {k: v[0] for k, v in under.items()} if under else ""
     if node is UNREAD:

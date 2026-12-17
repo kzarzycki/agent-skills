@@ -338,7 +338,7 @@ def validate(data: Any, where: str, layer: str) -> dict[str, Any]:
                 errors += [
                     f"{where}: loop.guards.{k}: must be true or false, not empty"
                     for k, v in given["guards"].items()
-                    if v is None
+                    if v is None and k in LOOP_GUARDS
                 ]
             rest = {k: v for k, v in given.items() if k not in policy} if given else value
             _check(SCHEMA["loop"], rest, f"{where}: loop", errors)
@@ -799,7 +799,7 @@ def legacy_loop_off(root: Path | None) -> list[str]:
         return []
     bases = [root]
     common = _git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
-    if common and Path(common).name == ".git" and Path(common).parent != root:
+    if common and Path(common).name == ".git" and Path(common).parent.resolve() != root.resolve():
         bases.append(Path(common).parent)
     found = []
     for base in bases:

@@ -2134,7 +2134,7 @@ def test_multi_ref_push_with_unchanged_pr_allows_spike(
 def test_opted_out_chained_fetch_merge_pull_push_makes_no_network_calls(
     merged, forge, tmp_path, prefix
 ):
-    """Pass 6 F5: with ``Engineering loop: off`` in ``AGENTS.local.md``, chained fetch/merge/pull + push checks
+    """Pass 6 F5: with the loop turned off (``loop.enabled: false``; ``Engineering loop: off`` is its deprecated fallback), chained fetch/merge/pull + push checks
     opt-out before calling ``base_ref`` (zero ``ls-remote`` or ``push`` calls in normal clones and linked worktrees)."""
     _yaml_off(merged)
     env, log = _git_spy(tmp_path, dict(forge.env))
