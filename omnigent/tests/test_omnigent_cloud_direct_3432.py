@@ -161,6 +161,9 @@ def test_a_launch_dirs_synthetic_branch_is_no_cloud_ref(tmp_path: Path) -> None:
 def test_a_pr_start_sends_the_prs_branch_not_the_head_before_the_move(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(
+        omnigent_agent, "pr_head", lambda *a: "c" * 40
+    )  # a cloud --pr start reads the tip (#4623)
     og = posting()
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda *a: og)
     monkeypatch.setattr(omnigent_agent, "host_capacity", lambda *_a, **_k: (True, "ok"))
@@ -177,6 +180,8 @@ def test_a_pr_start_sends_the_prs_branch_not_the_head_before_the_move(
     argv = ["start", "claude-cloud", "t", "brief.md", "tmp/loop/report.md", "--pr", "7"]
     assert omnigent_agent.main(argv) == 0
     assert og.bodies[0]["cloud_ref"] == "pr-branch"
+    # the brief names the head the PR had at launch for the session to check (#4623)
+    assert "c" * 40 in str(og.sessions) and "git rev-parse HEAD" in str(og.sessions)
 
 
 def test_the_flags_reach_the_body_of_a_start_placed_on_another_host(
