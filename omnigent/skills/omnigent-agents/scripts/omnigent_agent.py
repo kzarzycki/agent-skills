@@ -19654,6 +19654,10 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             if args.pr:
                 named = getattr(args.pr, "repo", "")
                 move_head(workspace, args.pr, named) if named else move_head(workspace, args.pr)
+            if args.pr:  # the session checks the head the PR had at launch (#4623)
+                named = getattr(args.pr, "repo", "")
+                tip = pr_head(args.pr, workspace, named) if named else pr_head(args.pr, workspace)
+                brief += expected_head_note(args.pr, tip)
             # after the move: a --pr start's ref is the PR's branch
             cloud_args = cloud_target(workspace, args.remote_url, args.cloud_ref, args.cloud_env)
         elif not remote and args.agent not in AGENTS and og.harness(args.agent) in CLOUD_HARNESSES:

@@ -4115,6 +4115,9 @@ def test_wait_from_a_checkout_of_another_repo_reads_the_pr_of_the_session_s_work
 def test_a_cloud_worker_s_report_is_the_pr_comment_its_last_message_links(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(
+        omnigent_agent, "pr_head", lambda *a: "c" * 40
+    )  # a cloud --pr start reads the tip (#4623)
     og = FakeOmnigent(reply="https://github.com/o/r/pull/7#issuecomment-42")
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
     (tmp_path / ".claude").mkdir()
@@ -4145,6 +4148,9 @@ def test_a_cloud_worker_s_report_is_the_pr_comment_its_last_message_links(
 def test_a_pr_cloud_start_with_a_registry_is_followed_not_owed_a_host_report_2718(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(
+        omnigent_agent, "pr_head", lambda *a: "c" * 40
+    )  # a cloud --pr start reads the tip (#4623)
     og = FakeOmnigent()
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
     (tmp_path / ".claude").mkdir()
@@ -4197,6 +4203,9 @@ def start_cloud(
 def test_pr_is_refused_to_an_agent_that_is_not_a_cloud_agent(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(
+        omnigent_agent, "pr_head", lambda *a: "c" * 40
+    )  # a cloud --pr start reads the tip (#4623)
     # a native worker given --pr ran its build on the orchestration host, starving its sessions
     og = FakeOmnigent()
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
@@ -4596,6 +4605,9 @@ def test_wait_keep_leaves_a_delivered_worker_open_for_a_relay(
 def test_run_keep_leaves_a_delivered_worker_open_for_a_relay(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(
+        omnigent_agent, "pr_head", lambda *a: "c" * 40
+    )  # a cloud --pr start reads the tip (#4623)
     og = FakeOmnigent(reply="https://github.com/o/r/pull/7#issuecomment-42")
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
     (tmp_path / ".claude").mkdir()
@@ -15506,6 +15518,9 @@ def test_brief_prints_the_body_the_start_command_sends_with_pr(
 ) -> None:
     """Through the CLI, as a lead runs both: a host verifier's --pr names the PR it reviews, so
     neither command tells it to report on that PR; a cloud child's --pr is its report channel (#1509)."""
+    monkeypatch.setattr(
+        omnigent_agent, "pr_head", lambda *a: "c" * 40
+    )  # a cloud --pr start reads the tip (#4623)
     monkeypatch.delenv("LOOP_DENY_LIST", raising=False)
     monkeypatch.chdir(tmp_path)
     (tmp_path / "b.md").write_text("review\n" + BUDGET + "\n")
@@ -15549,7 +15564,10 @@ def test_brief_prints_the_body_the_start_command_sends_with_pr(
     capsys.readouterr()
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda *a: pytest.fail("brief read a server"))
     assert omnigent_agent.main(["brief", *argv, *["--cloud"] * cloud]) == 0
-    assert capsys.readouterr().out == body
+    # a cloud start adds the PR's head at launch, which `brief` reads from no server (#4623)
+    note = omnigent_agent.expected_head_note(7, head.strip())
+    assert body.endswith(note) == (agent == "claude-cloud")
+    assert capsys.readouterr().out == body.removesuffix(note)
     assert ("PR #7" in body) == cloud
 
 

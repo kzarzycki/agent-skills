@@ -215,6 +215,9 @@ def test_start_pr_on_a_cloud_agent_reads_its_config_and_checks_out_nothing_on_th
     """The host keeps only the launch dir (#917): `start --pr` moves its HEAD, reads the environment its loop config
     names (#4037), and makes no worktree and checks out no file, there or in a checkout given as the workspace, which it
     leaves as it was."""
+    monkeypatch.setattr(
+        omnigent_agent, "pr_head", lambda *a: "c" * 40
+    )  # a cloud --pr start reads the tip (#4623)
     og = FakeOmnigent()
     og.harnesses = {"claude-cloud": "acp:claude-cloud"}
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
