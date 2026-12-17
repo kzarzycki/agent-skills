@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.87 - 2026-12-17
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.86 - 2026-12-17
 
 - `omnigent_agent.py` start preflight reads `agy` as the `antigravity-native` harness, so a host reporting the legacy `agy: needs-auth` beside a ready `antigravity-native` is no longer refused (#4611).
