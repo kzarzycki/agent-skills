@@ -5,6 +5,18 @@ need. This note holds the planes, the package map and the contracts the gatekeep
 loop and an external flow engine agree on. `tests/test_skill_layers.py` reads the plane
 map below and enforces the rule.
 
+Two product principles drive this architecture (see [Progressive Adoption Guide](progressive-adoption.md)
+for the human-facing walkthrough):
+
+1. **Progressive adoption:** start with standalone engineering hygiene and deterministic
+   gatekeeping (`gatekeeper` + `gatekeeper-hooks`), then scale rung-by-rung to a single
+   agent, a lead/worker/verifier team, parallel teams, and Chief of Staff supervision —
+   without adopting higher planes up front.
+2. **Modular, pluggable craft & swappable flow:** workflow stages can swap to external
+   `SKILL.md` packs via `.gatekeeper.yml` `practice:`, and an external deterministic
+   Software Factory (`Mode B`) can replace `engineering-loop` over the same `gatekeeper`,
+   `craft`, and `adapters` contracts.
+
 ## Planes
 
 | Plane | Holds | May name |
@@ -245,10 +257,9 @@ execution modes share the exact same `enforcement`, `craft`, and `adapters` cont
   adapter.
 - **Mode B — External deterministic workflow engine:** a state-machine or DAG workflow
   runner drives the same steps programmatically by calling `gatekeeper` (`check build`,
-  `check merge`, and `check session` via exit codes `0`/`1`/`3`, with `--json` planned in
-  `#4287`; `report --json` and `land --json` already emit structured JSON), passing the
-  `craft` role briefs and contracts to `spawn` / `await`, and reacting to forge events
-  directly.
+  `check merge`, `check session`, `report`, and `land` all emit structured JSON with
+  `--json` alongside exit codes `0`/`1`/`3`), passing the `craft` role briefs and
+  contracts to `spawn` / `await`, and reacting to forge events directly.
 
 All durable workflow state (claims, approvals, verdicts, check records, holds, labels)
 lives on the forge under `enforcement`, never in a runner-local supervisor file. A team can
