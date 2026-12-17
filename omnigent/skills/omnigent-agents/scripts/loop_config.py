@@ -574,6 +574,8 @@ GATEKEEPER_GONE: dict[str, dict[str, str]] = {
 
 # policy-file flags the gatekeeper refuses when present but empty (`auto_land:`, `auto_land: ~`)
 GATEKEEPER_NOT_EMPTY = {"land": ("auto_land",)}
+# stages the gatekeeper refuses when present but null (`build:`, `test: ~`), since `_check` reads a bare key as unset (#4597)
+GATEKEEPER_SKILL_STAGES = {"practice": ("build", "test")}
 
 
 def validate_gatekeeper(data: Any, where: str, strict: bool = True) -> dict[str, Any]:
@@ -607,6 +609,11 @@ def validate_gatekeeper(data: Any, where: str, strict: bool = True) -> dict[str,
                 errors += [
                     f"{where}: {key}.{k}: must be true or false, not empty"
                     for k in GATEKEEPER_NOT_EMPTY.get(key, ())
+                    if k in value and value[k] is None
+                ]
+                errors += [
+                    f"{where}: {key}.{k}: must be a skill name or a non-empty list of skill names, not empty"
+                    for k in GATEKEEPER_SKILL_STAGES.get(key, ())
                     if k in value and value[k] is None
                 ]
             errors += _section_errors(key, value, f"{where}: {key}", strict)
