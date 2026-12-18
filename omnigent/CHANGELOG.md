@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.94 - 2026-12-18
+
+- omnigent-agents: the supervisor no longer tells an archived session or raises an `[act]` alert inviting `relay --unarchive` for it, and an archived session's relay note never lists its parent or the supervisor's notify session as a sub-agent (#4519).
+
 ## 0.37.93 - 2026-12-18
 
 - agy proxy auth for Claude cloud verifiers: a `.claude/claude-cloud-environment.json` with `"agy_proxy_auth": true` gets agy's two Google hosts (`daily-cloudcode-pa.googleapis.com`, `www.googleapis.com`) allowed, and the new host refresher `agy_cloud_token.py --checkout <checkout>...` (an Omnigent scheduled task every 30 minutes on the host holding the agy login) refreshes that login when it nears expiry and replaces the bearer network secret on both hosts in each opted-in environment, one per host, never printing the token or pushing a stale one. `--harness agy` from a cloud VM names the opt-in instead of `$AGY_OAUTH_JSON`. The refresher reads agy's nested login (`token.access_token`, `token.expiry`) and resolves each checkout's environment as `claude-cloud-env` does (the loop config's `cloud.envs.<owner/repo>` or `cloud.env` first), and applying an opted-in definition drops the old `AGY_OAUTH_JSON` variable (#4655).
