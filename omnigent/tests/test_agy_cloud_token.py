@@ -8,6 +8,7 @@ import http.server
 import importlib.util
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -16,7 +17,7 @@ import time
 from pathlib import Path
 
 import pytest
-from test_claude_cloud import World, make_repo
+from test_claude_cloud import World, git, make_repo
 
 SCRIPT = Path(__file__).resolve().parents[1] / "skills/omnigent-agents/scripts/agy_cloud_token.py"
 spec = importlib.util.spec_from_file_location("agy_cloud_token", SCRIPT)
@@ -29,6 +30,10 @@ NEW = "ya29.a0" + "Next" * 10 + "RefreshedTail"
 REFRESH = "1//0g" + "Refresh" * 6
 HOSTS = act.ENVS.AGY_SECRET_HOSTS
 NOW = 1_800_000_000.0
+
+
+# a test that runs the fake agy (a Python process) to refresh the login
+SPAWNS_AGY = pytest.mark.slow  # spawns the fake `agy models`, a process of its own
 
 
 def rfc3339(epoch: float) -> str:
@@ -81,7 +86,8 @@ print("gemini-3-pro")
 
 
 @pytest.fixture
-def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
+def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repos: Path) -> World:
+    TEMPLATE[:] = [repos]
     w = World()
     monkeypatch.setattr(act.ENVS, "call", w.call)
     monkeypatch.setattr(act.ENVS, "headers", lambda *a, **k: {"Authorization": "Bearer login"})
@@ -108,13 +114,35 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     return w
 
 
+TEMPLATE: list[Path] = []  # the session's fixture checkouts, built once (`repos`)
+
+
+@pytest.fixture(scope="session")
+def repos(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The fixture checkouts, made once per session and copied into each test (`checkouts`): two that opt in (alpha,
+    beta), two that don't (x, y), and g, whose committed loop config names the environment gamma."""
+    base = tmp_path_factory.mktemp("agy-repos")
+    make_repo(base, {"name": "alpha", "agy_proxy_auth": True}, name="a")
+    make_repo(base, {"name": "beta", "agy_proxy_auth": True}, name="b")
+    make_repo(base, {"name": "other"}, name="x")
+    make_repo(base, {"name": "other", "agy_proxy_auth": False}, name="y")
+    g = make_repo(base, {"name": "alpha", "agy_proxy_auth": True}, name="g")
+    (g / ".agents/loop.yml").write_text("cloud:\n  env: gamma\n")
+    git("add", "-A", cwd=g)
+    git("commit", "-q", "-m", "cloud env", cwd=g)
+    return base
+
+
+def copy_of(tmp_path: Path) -> Path:
+    here = tmp_path / "repos"
+    if not here.exists():
+        shutil.copytree(TEMPLATE[0], here, symlinks=True)
+    return here
+
+
 def checkouts(tmp_path: Path) -> list[str]:
-    return [
-        str(make_repo(tmp_path, {"name": "alpha", "agy_proxy_auth": True}, name="a")),
-        str(make_repo(tmp_path, {"name": "beta", "agy_proxy_auth": True}, name="b")),
-        str(make_repo(tmp_path, {"name": "other"}, name="x")),
-        str(make_repo(tmp_path, {"name": "other", "agy_proxy_auth": False}, name="y")),
-    ]
+    here = copy_of(tmp_path)
+    return [str(here / name) for name in ("a", "b", "x", "y")]
 
 
 def run_refresh(world: World, paths: list[str], ran: list | None = None) -> int:
@@ -163,6 +191,7 @@ def test_two_runs_leave_one_secret_per_host_per_opted_in_environment_and_touch_n
     assert_hidden(json.dumps(ran), TOKEN, REFRESH)
 
 
+@SPAWNS_AGY  # spawns the fake `agy models`
 def test_a_login_near_expiry_is_refreshed_through_agy_and_the_new_token_is_pushed(
     tmp_path: Path, world: World, capfd: pytest.CaptureFixture[str]
 ) -> None:
@@ -186,15 +215,21 @@ def test_a_login_near_expiry_is_refreshed_through_agy_and_the_new_token_is_pushe
 @pytest.mark.parametrize(
     ("case", "line"),
     [
-        ("refresh fails", "did not refresh (`agy models` exited 1"),
-        ("expired, refresh fails", "did not refresh (`agy models` exited 1"),
+        pytest.param("refresh fails", "did not refresh (`agy models` exited 1", marks=SPAWNS_AGY),
+        pytest.param(
+            "expired, refresh fails", "did not refresh (`agy models` exited 1", marks=SPAWNS_AGY
+        ),
         ("no login", "no agy login at ~/.gemini/antigravity-cli/antigravity-oauth-token"),
         ("no expiry", "no readable expiry"),
         ("empty token", "holds no access token"),
         # agy exits 0 but hands back the same token with a new expiry: not a refresh
-        ("same token back", "did not refresh (`agy models` exited 0"),
+        pytest.param("same token back", "did not refresh (`agy models` exited 0", marks=SPAWNS_AGY),
         # a new token that is already near its end is as stale as the old one
-        ("new token short-lived", "did not refresh (`agy models` exited 0, 5 min left)"),
+        pytest.param(
+            "new token short-lived",
+            "did not refresh (`agy models` exited 0, 5 min left)",
+            marks=SPAWNS_AGY,
+        ),
     ],
 )
 def test_a_failed_or_stale_login_exits_non_zero_and_changes_no_secret(
@@ -223,7 +258,11 @@ def test_a_failed_or_stale_login_exits_non_zero_and_changes_no_secret(
         path.write_text(json.dumps(login_of(TOKEN, None)))
     elif case == "empty token":
         write_login(home, "", left=3000)
+    login = home / act.LOGIN
+    before = login.read_text() if login.exists() else ""
     assert run_refresh(world, checkouts(tmp_path)[:2]) == 1
+    if "fails" in case:  # a refresh that did not happen leaves the host login as it was
+        assert json.loads(login.read_text()) == json.loads(before)
     assert not [r for r in world.requests if r[1].startswith(act.CC.CREDENTIALS)]
     out = capfd.readouterr()
     assert line in out.err
@@ -302,6 +341,7 @@ def serve(world: World) -> http.server.ThreadingHTTPServer:
     return server
 
 
+@pytest.mark.slow  # spawns the refresher twice, and with it the fake agy and claude
 def test_the_command_run_twice_through_its_cli_keeps_one_secret_per_host_and_prints_no_token(
     tmp_path: Path, world: World
 ) -> None:
@@ -409,9 +449,8 @@ def test_the_environment_is_the_one_claude_cloud_env_resolves_from_the_loop_conf
     monkeypatch.setenv("HOME", str(tmp_path / "no-setup"))  # no machine loop.yml
     write_login(world.home, TOKEN, left=3000)  # type: ignore[attr-defined]
     world.envs["env_g"] = {"name": "gamma", "description": "", "config": {}}
-    root = make_repo(tmp_path, {"name": "alpha", "agy_proxy_auth": True}, name="g")
-    (root / ".agents/loop.yml").write_text("cloud:\n  env: gamma\n")
-    assert act.AGENT.environment_name(root, {"name": "alpha"})[0] == "gamma"
+    root = copy_of(tmp_path) / "g"
+    assert act.configured_env(root)[0] == "gamma"
     assert run_refresh(world, [str(root)]) == 0
     assert secrets_of(world, "env_g") == {h: [TOKEN] for h in HOSTS}
     assert secrets_of(world, "env_a") == {h: [] for h in HOSTS}
@@ -442,3 +481,49 @@ def test_reading_the_login_registers_its_access_and_refresh_tokens_for_masking(
     say = act.CC.Out()
     act.read_login(write_login(tmp_path, TOKEN, left=3000), say)
     assert say.clean(f"a {TOKEN} b {REFRESH} c") == "a [secret] b [secret] c"
+
+
+def test_the_environment_name_is_the_loop_configs_else_the_definitions_else_the_repositorys() -> (
+    None
+):
+    name = act.ENVS.environment_name
+    assert name({"name": "alpha"}, ("gamma", "loop.yml (cloud.env)"), "widget") == (
+        "gamma",
+        "loop.yml (cloud.env)",
+    )
+    assert name({"name": "alpha"}, ("", ""), "widget")[0] == "alpha"
+    assert name({}, ("", ""), "widget") == ("widget", "the repository's name")
+    assert name({}, ("", ""), "") == ("", "")
+
+
+def test_unmarking_restores_the_expiry_only_while_the_file_holds_the_marked_login(
+    tmp_path: Path,
+) -> None:
+    say = act.CC.Out()
+    path = write_login(tmp_path, TOKEN, left=300)
+    original = path.read_text()
+    login, token, _ = act.read_login(path, say)
+    act.mark_expired(path, login, token)
+    act.unmark(path, login, token)
+    assert json.loads(path.read_text()) == json.loads(original)
+    assert path.stat().st_mode & 0o777 == 0o600
+    # agy wrote a new login after the mark: it stays
+    act.mark_expired(path, login, token)
+    write_login(tmp_path, NEW, left=3600)
+    refreshed = path.read_text()
+    act.unmark(path, login, token)
+    assert path.read_text() == refreshed
+
+
+def test_agy_that_cannot_run_leaves_the_login_as_it_was(tmp_path: Path, world: World) -> None:
+    path = write_login(world.home, TOKEN, left=300)  # type: ignore[attr-defined]
+    original = path.read_text()
+
+    def run(*cmd, **kw):
+        if "models" in cmd:
+            raise OSError("exec format error")
+        return act.CC._run(*cmd, **kw)
+
+    with pytest.raises(OSError):
+        act.fresh_token(world.home, run, act.CC.Out(), lambda: NOW)  # type: ignore[attr-defined]
+    assert json.loads(path.read_text()) == json.loads(original)

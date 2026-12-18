@@ -3,24 +3,20 @@
 
     python3 scripts/agy_cloud_token.py [--checkout PATH]...
 
-Run on the host that holds the owner's agy login, about every 30 minutes (an Omnigent scheduled task, as
-engineering-loop's `cloud_verifier.py seed` runs). Each `--checkout` (default: the current directory) names an
-environment through its committed `.claude/claude-cloud-environment.json`: one with `"agy_proxy_auth": true` is opted
-in, and its environment is the one `omnigent_agent.py claude-cloud-env` resolves for it (`environment_name`: the loop
-config's `cloud.envs.<owner/repo>` or `cloud.env`, else the definition's `name`, else the repository's). Every other
-checkout is skipped, its environment untouched.
+Docs: omnigent-agents' SKILL.md (agy proxy auth) and engineering-loop's references/cloud-worker.md (agy verifier in
+the worker's VM, which states when it refreshes, what it pushes and its exit codes); tests in
+omnigent/tests/test_agy_cloud_token.py.
 
-It reads the host's agy login file (`~/.gemini/antigravity-cli/antigravity-oauth-token`: `auth_method`,
-`id_token_email` and a `token` object of Go's oauth2 shape, `access_token` and `expiry` in RFC 3339 among its keys). When
-the access token has
-under `REFRESH_UNDER` left, it marks the file's token expired and runs `agy models`, which refreshes an expired file
-login; a token that did not change, or has under `PUSH_MIN` left, stops the run (exit 1) before any secret changes,
-so a stale token is never pushed as a fresh one. Then, per opted-in environment, it replaces the bearer network
-secret on each of `AGY_SECRET_HOSTS` with the access token (`claude_cloud.Secrets.replace`): one secret per host.
+Run on the host that holds the owner's agy login, every 30 minutes. Each `--checkout` (default: .) whose committed
+`.claude/claude-cloud-environment.json` has `"agy_proxy_auth": true` names an environment, resolved as
+`claude-cloud-env` resolves it (`claude_environments.environment_name`); every other checkout is skipped.
 
-The token stays in this process: never on a command line, in a file other than agy's own, in the output or in an
-error message (each is masked). Exit 0 every environment updated, 1 the login or an environment failed (each named),
-2 no checkout opts in.
+It reads the host's agy login (`~/.gemini/antigravity-cli/antigravity-oauth-token`: `auth_method`, `id_token_email`
+and a Go oauth2 `token` object). Under `REFRESH_UNDER` left, it marks `token.expiry` past and runs `agy models`, which
+refreshes an expired login, and puts the expiry back when no refresh happened. A token unchanged or under `PUSH_MIN`
+left exits 1 before any secret changes. Then it replaces the bearer secret on each of `AGY_SECRET_HOSTS` in each
+opted-in environment (`claude_cloud.Secrets.replace`). The token never reaches a command line, the output or an
+error message. Exit 0 all updated, 1 the login or an environment failed, 2 no checkout opts in.
 
 Standard library only, plus `agy`, `git` and `claude` (the Claude Code login, for the environment API).
 """
@@ -50,7 +46,7 @@ def _load(name: str):
 
 CC = _load("claude_cloud")
 ENVS = CC.ENVS
-AGENT = _load("omnigent_agent")
+LOOP = _load("loop_config")
 Refused = ENVS.Refused
 LOGIN = Path(".gemini/antigravity-cli/antigravity-oauth-token")  # under the home directory
 # seconds left under which the login is refreshed: past the next 30-minute run
@@ -96,11 +92,26 @@ def mark_expired(path: Path, login: dict, token: str) -> None:
     refreshes it. A login agy changed meanwhile is left alone."""
     if token_of(json.loads(path.read_text())).get("access_token") != token:
         return
-    marked = {**login, "token": {**token_of(login), "expiry": EXPIRED}}
+    write_login(path, {**login, "token": {**token_of(login), "expiry": EXPIRED}})
+
+
+def unmark(path: Path, login: dict, token: str) -> None:
+    """Put the login's own `token.expiry` back after a refresh that did not happen, only while the file still holds
+    the marked version (``token`` with the past expiry), so a failed refresh leaves the host login as it was."""
+    try:
+        current = token_of(json.loads(path.read_text()))
+    except (OSError, ValueError):
+        return
+    if current.get("access_token") == token and current.get("expiry") == EXPIRED:
+        write_login(path, login)
+
+
+def write_login(path: Path, login: dict) -> None:
+    """``login`` at ``path`` in one atomic replace, mode 0600."""
     tmp = path.with_name(f".{path.name}.refresh")
     tmp.unlink(missing_ok=True)
     with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
-        json.dump(marked, out)
+        json.dump(login, out)
     os.replace(tmp, path)
 
 
@@ -112,29 +123,55 @@ def fresh_token(
 ) -> tuple[str, float]:
     """The host login's access token and its expiry, refreshed first when it has under ``REFRESH_UNDER`` left."""
     path = home / LOGIN
-    login, token, expiry = read_login(path, say)
-    if expiry - clock() >= REFRESH_UNDER:
-        return token, expiry
+    login, token, before = read_login(path, say)
+    if before - clock() >= REFRESH_UNDER:
+        return token, before
     agy = shutil.which("agy", path=f"{home / '.local/bin'}{os.pathsep}{os.environ.get('PATH', '')}")
     if not agy:
         raise Refused(
             "the agy login needs a refresh and agy is not on this host's PATH: install agy"
         )
     mark_expired(path, login, token)
-    done = run(
-        agy,
-        "models",
-        check=False,
-        env={**os.environ, "HOME": str(home), "AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "1"},
-    )
+    try:
+        done = run(
+            agy,
+            "models",
+            check=False,
+            env={**os.environ, "HOME": str(home), "AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "1"},
+        )
+    except BaseException:
+        unmark(path, login, token)
+        raise
     _, new, expiry = read_login(path, say)
     left = expiry - clock()
+    if new == token:
+        unmark(path, login, token)
+        left = before - clock()
     if new == token or left < PUSH_MIN:
         raise Refused(
             f"the host's agy login did not refresh (`agy models` exited {done.returncode},"  # type: ignore[attr-defined]
             f" {max(0, int(left // 60))} min left): run `agy` on this host and sign in again; no secret was changed"
         )
     return new, expiry
+
+
+def configured_env(root: Path) -> tuple[str, str]:
+    """The loop config's ``cloud.envs.<owner/repo>`` or ``cloud.env`` for the checkout at ``root`` (its files, else
+    their committed text, and this host's setup), as ``omnigent_agent.py``'s ``configured_env`` reads it."""
+    url = CC._run("git", "-C", str(root), "remote", "get-url", "origin", check=False).stdout.strip()
+    parts = url.removesuffix(".git").replace(":", "/").rstrip("/").split("/")
+    slug = "/".join(parts[-2:]) if len(parts) >= 2 else ""
+
+    def read(rel: Path) -> str | None:
+        if (root / rel).is_file():
+            return (root / rel).read_text()
+        return ENVS.committed(root, str(rel))
+
+    try:
+        config = LOOP.load_config(root, read=read)
+    except LOOP.ConfigError as e:
+        raise Refused(f"loop config: {e}") from None
+    return LOOP.cloud_env(config, slug)
 
 
 def opted_in(checkouts: list[str], say) -> list[tuple[str, str]]:
@@ -147,7 +184,7 @@ def opted_in(checkouts: list[str], say) -> list[tuple[str, str]]:
         if definition.get(ENVS.AGY_OPT_IN) is not True:
             say(f"{root}: {ENVS.DEFINITION} does not opt in to agy proxy auth: skipped")
             continue
-        name, _ = AGENT.environment_name(root, definition)
+        name, _ = ENVS.environment_name(definition, configured_env(root), CC.repo_name(root))
         if not name:
             raise Refused(
                 f"{root} names no environment: set cloud.env (or cloud.envs.<owner/repo>) in its .agents/loop.yml"
@@ -160,7 +197,6 @@ def refresh(
     checkouts: list[str],
     run: Callable[..., object] = CC._run,
     say=None,
-    call: Callable[..., dict] | None = None,
     home: Path | None = None,
     clock: Callable[[], float] = time.time,
 ) -> int:
@@ -182,7 +218,7 @@ def refresh(
             env = ENVS.named(envs, name)
             if env is None:
                 raise Refused(f"no cloud environment named {name!r} on this host's claude login")
-            secrets = CC.Secrets(auth, str(env["environment_id"]), call or ENVS.call)
+            secrets = CC.Secrets(auth, str(env["environment_id"]), ENVS.call)
             for host in ENVS.AGY_SECRET_HOSTS:
                 secrets.replace(host, token)
             say(
