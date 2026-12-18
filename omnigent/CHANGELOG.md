@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.92 - 2026-12-18
+
+- The supervisor no longer nudges, revives, raises no-progress or suggests reaping a lead parked on an open owner card, including one its manager or creator holds; `waiting on owner's card` and `waits on card <id>` read as owner asks (#4661).
+
 ## 0.37.91 - 2026-12-18
 
 - `claude_cloud.py setup` sends a network secret as the raw token, since the cloud proxy puts the value on the request as it is and an upstream refuses the base64, and replaces a host's existing secrets by the live listing's `credential.host_constraint` and `credential.id`, so a re-run leaves one secret per host instead of adding another (#4654).
