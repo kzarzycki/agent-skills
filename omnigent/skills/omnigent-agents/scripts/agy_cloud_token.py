@@ -6,10 +6,13 @@
 Run on the host that holds the owner's agy login, about every 30 minutes (an Omnigent scheduled task, as
 engineering-loop's `cloud_verifier.py seed` runs). Each `--checkout` (default: the current directory) names an
 environment through its committed `.claude/claude-cloud-environment.json`: one with `"agy_proxy_auth": true` is opted
-in, and its environment is the definition's `name`, else the repository's. Every other checkout is skipped, its
-environment untouched.
+in, and its environment is the one `omnigent_agent.py claude-cloud-env` resolves for it (`environment_name`: the loop
+config's `cloud.envs.<owner/repo>` or `cloud.env`, else the definition's `name`, else the repository's). Every other
+checkout is skipped, its environment untouched.
 
-It reads the host's agy login file (`~/.gemini/antigravity-cli/antigravity-oauth-token`). When the access token has
+It reads the host's agy login file (`~/.gemini/antigravity-cli/antigravity-oauth-token`: `auth_method`,
+`id_token_email` and a `token` object of Go's oauth2 shape, `access_token` and `expiry` in RFC 3339 among its keys). When
+the access token has
 under `REFRESH_UNDER` left, it marks the file's token expired and runs `agy models`, which refreshes an expired file
 login; a token that did not change, or has under `PUSH_MIN` left, stops the run (exit 1) before any secret changes,
 so a stale token is never pushed as a fresh one. Then, per opted-in environment, it replaces the bearer network
@@ -47,25 +50,19 @@ def _load(name: str):
 
 CC = _load("claude_cloud")
 ENVS = CC.ENVS
+AGENT = _load("omnigent_agent")
 Refused = ENVS.Refused
 LOGIN = Path(".gemini/antigravity-cli/antigravity-oauth-token")  # under the home directory
-REFRESH_UNDER = (
-    40 * 60
-)  # seconds left under which the login is refreshed: past the next 30-minute run
+# seconds left under which the login is refreshed: past the next 30-minute run
+REFRESH_UNDER = 40 * 60
 PUSH_MIN = 10 * 60  # seconds left under which a token is stale, never pushed
-EXPIRED = {
-    "expiry": "2000-01-01T00:00:00Z",
-    "expiry_date": 946684800000,
-}  # a past expiry, per key format
+EXPIRED = "2000-01-01T00:00:00Z"  # a past `expiry`
 
 
-def expiry_of(login: dict) -> float:
-    """The login's expiry in epoch seconds: Go's `expiry` (RFC 3339), else `expiry_date` (milliseconds)."""
-    if isinstance(login.get("expiry"), str):
-        return datetime.fromisoformat(login["expiry"]).timestamp()
-    if isinstance(login.get("expiry_date"), int | float):
-        return login["expiry_date"] / 1000
-    raise ValueError("no expiry")
+def token_of(login: object) -> dict:
+    """The login's `token` object, else {}."""
+    token = login.get("token") if isinstance(login, dict) else None
+    return token if isinstance(token, dict) else {}
 
 
 def read_login(path: Path, say) -> tuple[dict, str, float]:
@@ -78,15 +75,16 @@ def read_login(path: Path, say) -> tuple[dict, str, float]:
         raise Refused(f"~/{LOGIN} is not JSON: run `agy` on this host and sign in again") from None
     if not isinstance(login, dict):
         raise Refused(f"~/{LOGIN} is not an agy login: run `agy` on this host and sign in again")
+    inner = token_of(login)
     for key in ("access_token", "refresh_token"):
-        if isinstance(login.get(key), str) and login[key]:
-            say.hide(login[key])
-    token = login.get("access_token")
+        if isinstance(inner.get(key), str) and inner[key]:
+            say.hide(inner[key])
+    token = inner.get("access_token")
     if not isinstance(token, str) or not token:
         raise Refused(f"~/{LOGIN} holds no access token: run `agy` on this host and sign in again")
     try:
-        expiry = expiry_of(login)
-    except (ValueError, TypeError, OverflowError):
+        expiry = datetime.fromisoformat(inner["expiry"]).timestamp()
+    except (KeyError, ValueError, TypeError, OverflowError):
         raise Refused(
             f"~/{LOGIN} has no readable expiry, so its token can't be told fresh"
         ) from None
@@ -94,12 +92,11 @@ def read_login(path: Path, say) -> tuple[dict, str, float]:
 
 
 def mark_expired(path: Path, login: dict, token: str) -> None:
-    """Rewrite the login with a past expiry, its other keys as they are, in one atomic replace, so `agy models`
+    """Rewrite the login with a past `token.expiry`, every other key as it is, in one atomic replace, so `agy models`
     refreshes it. A login agy changed meanwhile is left alone."""
-    current = json.loads(path.read_text())
-    if current.get("access_token") != token:
+    if token_of(json.loads(path.read_text())).get("access_token") != token:
         return
-    marked = {**login, **{k: v for k, v in EXPIRED.items() if k in login}}
+    marked = {**login, "token": {**token_of(login), "expiry": EXPIRED}}
     tmp = path.with_name(f".{path.name}.refresh")
     tmp.unlink(missing_ok=True)
     with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
@@ -150,9 +147,11 @@ def opted_in(checkouts: list[str], say) -> list[tuple[str, str]]:
         if definition.get(ENVS.AGY_OPT_IN) is not True:
             say(f"{root}: {ENVS.DEFINITION} does not opt in to agy proxy auth: skipped")
             continue
-        name = definition.get("name") or CC.repo_name(root)
+        name, _ = AGENT.environment_name(root, definition)
         if not name:
-            raise Refused(f"{root} has no origin remote to name the environment after: set `name`")
+            raise Refused(
+                f"{root} names no environment: set cloud.env (or cloud.envs.<owner/repo>) in its .agents/loop.yml"
+            )
         found.append((str(root), name))
     return found
 

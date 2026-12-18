@@ -369,8 +369,9 @@ also uses.
 verifier logs in through the cloud proxy with no Google token inside the VM (engineering-loop's cloud-worker.md,
 agy verifier in the worker's VM). `scripts/agy_cloud_token.py --checkout <checkout>...`, run every 30 minutes as an
 Omnigent scheduled task on the host that holds the owner's agy login, refreshes that login when it nears expiry and
-replaces the bearer network secret on each host in every opted-in environment; read its docstring before changing
-when it refreshes or what it pushes.
+replaces the bearer network secret on each host in every opted-in environment, which it resolves as `claude-cloud-env`
+does (`environment_name`); read its docstring before changing when it refreshes or what it pushes. Applying an opted-in
+definition drops the old route's `AGY_OAUTH_JSON` variable.
 
 **Author family.** `--author <claude|codex>` names the family that wrote what the child
 reviews. When it matches the child's own family the script refuses unless `--same-family`

@@ -251,6 +251,8 @@ AGY_SECRET_HOSTS = (
     "daily-cloudcode-pa.googleapis.com",  # model calls
     "www.googleapis.com",  # agy's user-info call
 )
+# the old route's variable, the agy login with its refresh token inside the VM: an opted-in environment drops it
+AGY_OLD_VARIABLE = "AGY_OAUTH_JSON"
 TOKEN_PREFIXES = ("ghp_", "gho_", "ghs_", "ghu_", "ghr_", "github_pat_", "glpat-", "sk-", "xox")
 LONG_SECRET = re.compile(r"[A-Za-z0-9+/_=-]{32,}")  # a long base64 or hex run, as a token is
 
@@ -317,7 +319,8 @@ def merged(config: dict, script: str, definition: dict) -> dict:
     """``config`` with ``script`` as its setup script and ``definition``'s network and variables applied: the
     variables it names are set and every other variable stays (a colleague's own, a seeded login), and the
     registries' hosts, and with ``agy_proxy_auth`` the ``AGY_SECRET_HOSTS``, are allowed, since a network secret
-    reaches only a host the VM may call. A network with the VM's default hosts also allows ``MISE_HOSTS``."""
+    reaches only a host the VM may call. A network with the VM's default hosts also allows ``MISE_HOSTS``. With
+    ``agy_proxy_auth`` the old route's ``AGY_OAUTH_JSON`` variable is dropped, since the VM then holds no Google token."""
     out = {**config, "init_script": script}
     agy = AGY_SECRET_HOSTS if definition.get(AGY_OPT_IN) is True else ()
     if "network" in definition or definition.get("registries") or agy:
@@ -338,6 +341,8 @@ def merged(config: dict, script: str, definition: dict) -> dict:
         out["network_config"] = {**net, "allowed_hosts": list(dict.fromkeys(hosts))}
     if definition.get("variables"):
         out["environment"] = {**(config.get("environment") or {}), **definition["variables"]}
+    if agy and AGY_OLD_VARIABLE in (out.get("environment") or {}):
+        out["environment"] = {k: v for k, v in out["environment"].items() if k != AGY_OLD_VARIABLE}
     return out
 
 

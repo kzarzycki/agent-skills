@@ -130,17 +130,21 @@ or the owner's private network.
   - *Proxy auth (#4655):* the VM never holds a Google credential. The project opts its environment in with
     `"agy_proxy_auth": true` in `.claude/claude-cloud-environment.json`, which also lists agy's install hosts
     (`antigravity.google` and the auto-updater's `run.app` host its `install.sh` calls); applying the definition
-    allows agy's two Google hosts. In the VM, `ensure_agy` writes a placeholder login to
-    `~/.gemini/antigravity-cli/antigravity-oauth-token` (mode 0600): a placeholder access token, no `refresh_token` key
-    (a placeholder one makes agy refresh first and fail with `invalid_grant`) and an expiry decades out, so agy makes no
-    refresh call. With `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` (which the script sets for `agy`) agy reads that file and
+    allows agy's two Google hosts and drops the old route's `AGY_OAUTH_JSON` variable from the environment. In the VM,
+    `ensure_agy` writes a placeholder login to `~/.gemini/antigravity-cli/antigravity-oauth-token` in the shape agy
+    writes (`auth_method`, `id_token_email` and a `token` object): a placeholder access token, no `refresh_token` key
+    (a placeholder one makes agy refresh first and fail with `invalid_grant`) and an `expiry` decades out, so agy makes
+    no refresh call; and `~/.config/antigravity/credential-user-scope` holding `00000000000000000`. Both files are
+    mode 0600 in 0700 directories, the configuration a live probe with agy 1.6.0 got a model reply with. With `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` (which the script sets for `agy`) agy reads that file and
     tries no keyring. The Claude cloud proxy adds the real `Authorization: Bearer <access token>` outside the VM, from
     the environment's network secrets on `daily-cloudcode-pa.googleapis.com` (model calls) and `www.googleapis.com`
     (agy's user-info call).
   - *Host refresher:* on the host that holds the owner's agy login, omnigent-agents' `scripts/agy_cloud_token.py
     --checkout <checkout>...` reads that login, refreshes it first through `agy models` when its access token (an
     hour long) has under 40 minutes left, and replaces the bearer secret on both hosts in each opted-in environment,
-    one secret per host; a checkout whose definition does not opt in is skipped and its environment untouched. Run it
+    one secret per host; a checkout whose definition does not opt in is skipped and its environment untouched. Each
+    checkout's environment is the one `omnigent_agent.py claude-cloud-env` resolves for it (the loop config's
+    `cloud.envs.<owner/repo>` or `cloud.env`, else the definition's `name`, else the repository's). Run it
     every 30 minutes as an Omnigent scheduled task on that host, on a small model, keeping the run
     (`sys_session_keep`) when it exits non-zero, as `seed` runs. A login it can't refresh exits 1 and changes no
     secret, so cloud agy calls fail within the hour until the owner signs in to agy on the host again; nothing outside

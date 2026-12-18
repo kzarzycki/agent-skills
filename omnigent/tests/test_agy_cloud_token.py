@@ -38,18 +38,22 @@ def rfc3339(epoch: float) -> str:
 def write_login(home: Path, token: str, left: float, now: float = NOW) -> Path:
     path = home / act.LOGIN
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(
-            {
-                "access_token": token,
-                "token_type": "Bearer",
-                "refresh_token": REFRESH,
-                "expiry": rfc3339(now + left),
-            }
-        )
-    )
+    path.write_text(json.dumps(login_of(token, rfc3339(now + left))))
     path.chmod(0o600)
     return path
+
+
+def login_of(token: str, expiry: str | None) -> dict:
+    """An agy login in the shape agy writes: its auth method, the account and Go's oauth2 token object."""
+    inner = {
+        "access_token": token,
+        "expires_in": 3599,
+        "refresh_token": REFRESH,
+        "token_type": "Bearer",
+    }
+    if expiry is not None:
+        inner["expiry"] = expiry
+    return {"auth_method": "consumer", "id_token_email": "owner@example.com", "token": inner}
 
 
 # agy's refresh: an expired login gets a new access token, an hour long, and agy logs its argv and environment
@@ -65,17 +69,12 @@ now = float(os.environ.get("FAKE_NOW") or time.time())
 if os.environ.get("FAKE_AGY_FAIL"):
     print("refresh failed: invalid_grant", file=sys.stderr)
     sys.exit(1)
-if "expiry" in login:
-    expired = datetime.fromisoformat(login["expiry"]).timestamp() <= now
-else:
-    expired = login["expiry_date"] / 1000 <= now
-if expired:
-    login["access_token"] = os.environ["FAKE_NEW_TOKEN"]
+token = login["token"]
+if datetime.fromisoformat(token["expiry"]).timestamp() <= now:
+    token["access_token"] = os.environ["FAKE_NEW_TOKEN"]
     lives = float(os.environ.get("FAKE_NEW_LIVES") or 3600)
-    if "expiry" in login:
-        login["expiry"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + lives))
-    else:
-        login["expiry_date"] = int((now + lives) * 1000)
+    token["expiry"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + lives))
+    token["expires_in"] = int(lives)
     json.dump(login, open(path, "w"))
 print("gemini-3-pro")
 """
@@ -101,6 +100,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     log = tmp_path / "log"
     log.mkdir()
     monkeypatch.setenv("FAKE_LOG", str(log))
+    monkeypatch.setenv("HOME", str(home))  # no machine loop.yml names an environment
     monkeypatch.setenv("FAKE_NOW", str(NOW))
     monkeypatch.setenv("FAKE_NEW_TOKEN", NEW)
     monkeypatch.delenv("FAKE_AGY_FAIL", raising=False)
@@ -175,7 +175,8 @@ def test_a_login_near_expiry_is_refreshed_through_agy_and_the_new_token_is_pushe
     agy = [json.loads(x) for x in (world.log / "agy-argv").read_text().splitlines()]  # type: ignore[attr-defined]
     assert agy == [{"argv": ["models"], "file_storage": "1"}]
     stored = json.loads(login.read_text())
-    assert stored["access_token"] == NEW and stored["refresh_token"] == REFRESH
+    assert stored["token"]["access_token"] == NEW and stored["token"]["refresh_token"] == REFRESH
+    assert stored["auth_method"] == "consumer"
     assert login.stat().st_mode & 0o777 == 0o600
     out = capfd.readouterr()
     assert "token valid 60 min" in out.out
@@ -219,7 +220,7 @@ def test_a_failed_or_stale_login_exits_non_zero_and_changes_no_secret(
         write_login(home, TOKEN, left=-600)
     elif case == "no expiry":
         path = write_login(home, TOKEN, left=3000)
-        path.write_text(json.dumps({"access_token": TOKEN}))
+        path.write_text(json.dumps(login_of(TOKEN, None)))
     elif case == "empty token":
         write_login(home, "", left=3000)
     assert run_refresh(world, checkouts(tmp_path)[:2]) == 1
@@ -369,16 +370,21 @@ def test_this_repository_opts_in_and_allows_the_agy_install_hosts() -> None:
 
 
 @pytest.mark.parametrize(
-    ("left", "pushed"), [(3000, TOKEN), (5 * 60, NEW)], ids=["fresh", "near expiry"]
+    "login",
+    [
+        {"access_token": TOKEN, "expiry": "2099-01-01T00:00:00Z"},  # flat: not agy's shape
+        {"token": {"access_token": TOKEN, "expiry_date": 4070908800000}},  # no `expiry`
+    ],
+    ids=["flat", "millisecond expiry_date"],
 )
-def test_a_login_with_a_millisecond_expiry_date_is_read_and_refreshed_the_same_way(
-    tmp_path: Path, world: World, left: float, pushed: str
+def test_a_login_not_in_agys_shape_is_refused_and_pushes_nothing(
+    tmp_path: Path, world: World, login: dict
 ) -> None:
     path = world.home / act.LOGIN  # type: ignore[attr-defined]
     path.parent.mkdir(parents=True)
-    path.write_text(json.dumps({"access_token": TOKEN, "expiry_date": int((NOW + left) * 1000)}))
-    assert run_refresh(world, checkouts(tmp_path)[:1]) == 0
-    assert secrets_of(world, "env_a") == {h: [pushed] for h in HOSTS}
+    path.write_text(json.dumps(login))
+    assert run_refresh(world, checkouts(tmp_path)[:1]) == 1
+    assert not [r for r in world.requests if r[1].startswith(act.CC.CREDENTIALS)]
 
 
 def test_marking_the_login_expired_leaves_a_login_agy_changed_meanwhile(tmp_path: Path) -> None:
@@ -391,4 +397,40 @@ def test_marking_the_login_expired_leaves_a_login_agy_changed_meanwhile(tmp_path
     assert path.read_text() == before
     act.mark_expired(path, *act.read_login(path, say)[:2])
     assert act.read_login(path, say)[2] < NOW - 86400
-    assert json.loads(path.read_text())["access_token"] == NEW
+    marked = json.loads(path.read_text())
+    assert marked["token"]["access_token"] == NEW and marked["token"]["refresh_token"] == REFRESH
+    assert marked["auth_method"] == "consumer" and marked["id_token_email"] == "owner@example.com"
+
+
+def test_the_environment_is_the_one_claude_cloud_env_resolves_from_the_loop_config(
+    tmp_path: Path, world: World, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """One name, one source: the loop config's cloud.env wins over the definition's name, as in `claude-cloud-env`."""
+    monkeypatch.setenv("HOME", str(tmp_path / "no-setup"))  # no machine loop.yml
+    write_login(world.home, TOKEN, left=3000)  # type: ignore[attr-defined]
+    world.envs["env_g"] = {"name": "gamma", "description": "", "config": {}}
+    root = make_repo(tmp_path, {"name": "alpha", "agy_proxy_auth": True}, name="g")
+    (root / ".agents/loop.yml").write_text("cloud:\n  env: gamma\n")
+    assert act.AGENT.environment_name(root, {"name": "alpha"})[0] == "gamma"
+    assert run_refresh(world, [str(root)]) == 0
+    assert secrets_of(world, "env_g") == {h: [TOKEN] for h in HOSTS}
+    assert secrets_of(world, "env_a") == {h: [] for h in HOSTS}
+    assert "gamma (env_g): agy secrets set" in capfd.readouterr().out
+
+
+def test_this_repositorys_definition_names_no_environment_of_its_own() -> None:
+    text = (Path(__file__).resolve().parents[2] / act.ENVS.DEFINITION).read_text()
+    assert "name" not in json.loads(text)
+
+
+@pytest.mark.parametrize("opted", [True, False])
+def test_applying_an_opted_in_definition_drops_the_old_agy_variable(opted: bool) -> None:
+    envs = act.ENVS
+    config = {"environment": {"AGY_OAUTH_JSON": "old", "MINE": "kept"}}
+    definition = {"agy_proxy_auth": opted, "variables": {"SET": "x"}}
+    got = envs.merged(config, "s", definition)["environment"]
+    want = {"MINE": "kept", "SET": "x"} | ({} if opted else {"AGY_OAUTH_JSON": "old"})
+    assert got == want
+    # with no variables of its own the definition still drops it
+    got = envs.merged(config, "s", {"agy_proxy_auth": opted})["environment"]
+    assert ("AGY_OAUTH_JSON" in got) is not opted and got["MINE"] == "kept"
