@@ -398,3 +398,9 @@ def test_the_post_time_edit_does_not_undo_the_redaction(monkeypatch) -> None:
     )
     assert len(sent) == 2 and "PATCH" in sent[1][0]
     assert all("ya29.secret-access-token" not in text for _, text in sent)
+
+
+def test_cloud_worker_md_describes_the_proxy_route_and_not_the_old_variable() -> None:
+    text = (Path(cv.__file__).resolve().parents[1] / "references/cloud-worker.md").read_text()
+    assert "agy_proxy_auth" in text and "agy_cloud_token.py" in text
+    assert "AGY_OAUTH" + "_JSON" not in text  # the spec's Before merge check
