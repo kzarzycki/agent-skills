@@ -6156,19 +6156,13 @@ def cloud_env(checkout: Path) -> str:
         definition = ENVS.definition_of(text) if text is not None else {}
     except ENVS.Refused as e:
         raise Fail(f"cloud-env: {e}") from None
-    named, named_from = configured_env(Path(root))
-    name = named or definition.get("name") or origin_name(Path(root))
+    name, source = ENVS.environment_name(
+        definition, configured_env(Path(root)), origin_name(Path(root))
+    )
     if not name:
         raise Fail(
             f"cloud-env: {root} has no remote to name the environment after: set cloud.env in the repo's .agents/loop.yml"
         )
-    source = (
-        named_from
-        if named
-        else f"{ENVS.DEFINITION}'s name"
-        if definition.get("name")
-        else "the repository's name"
-    )
     refuse_other_pin(Path(root), name, source)
     # the setup's loop.yml for the VM, which a pass there writes to ~/.agents/loop.yml (loop_config.py export)
     snapshot, dropped = LOOP_CONFIG.export(config)
@@ -11908,8 +11902,9 @@ def apply_verifier_harness(
             if cloud_agy_route(os.environ) != "same machine":
                 raise Fail(
                     "--harness agy cannot start from a cloud VM without an agy login: it has no Omnigent"
-                    " server route to drive agy. Put the login in the environment ($AGY_OAUTH_JSON) to run"
-                    " cloud_verifier.py's agy pass in this VM, or have the coordinator start the verifier on a host"
+                    " server route to drive agy. Opt the environment in to agy proxy auth (`agy_proxy_auth: true` in"
+                    " .claude/claude-cloud-environment.json, #4655) to run cloud_verifier.py's agy pass in this VM,"
+                    " or have the coordinator start the verifier on a host"
                     " with an Omnigent server route (--harness agy --host <name>); use"
                     " --harness claude only if it says agy can't run (#2572)"
                 )
