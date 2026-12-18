@@ -10601,7 +10601,9 @@ def waits_on_card(og: Omnigent, sid: str, text: str) -> bool:
         info = og.info(sid)
         return named_card_open(og, sid, info, text) or any(
             named_card_open(og, up, og.info(up), "", any_card=True)
-            for up in sorted({str(info.get("parent_session_id") or ""), *creators(info)} - {"", sid})
+            for up in sorted(
+                {str(info.get("parent_session_id") or ""), *creators(info)} - {"", sid}
+            )
         )
     except Fail:
         return False
@@ -16498,12 +16500,9 @@ def supervise_registry(
                 say(line, sid, f"deadline:{sid}:{other}:{end_of(over)}", "news")
         if quiet_named and len(parked) == len(quiet_named) == len(lead.get("named") or []):
             return  # all parked: the news line told its waiter, and only the waiter can act
-        if (last := last_message(looks.get(sid, ({}, []))[1])) and last.get("role") != "user":
-            try:
-                if waits_on_card(og, sid, text_of(last)):
-                    return  # parked on an open owner card: no nudge, revive or no-progress event (#4661)
-            except Exception:  # noqa: BLE001 - unread: the deadline acts as without it
-                pass
+        last = last_message(looks.get(sid, ({}, []))[1])
+        if last and last.get("role") != "user" and waits_on_card(og, sid, text_of(last)):
+            return  # parked on an open owner card: no nudge, revive or no-progress event (#4661)
         quiet = time.time() - lead["progress_at"]
         spent = lead.get("nudged_at") == lead["progress_at"]
         # a wait on a question card still open on it or up its manager chain records (``route``); its own event, so
@@ -17173,8 +17172,10 @@ def supervise_registry(
             lead.pop("pending_since", None)
             lead.pop("pending_progress", None)
             return
-        if (last := last_message(items)) and last.get("role") != "user" and waits_on_card(
-            og, sid, text_of(last)
+        if (
+            (last := last_message(items))
+            and last.get("role") != "user"
+            and waits_on_card(og, sid, text_of(last))
         ):
             return  # parked on an open owner card: the owner's answer wakes it (#4661)
         now = time.time()
