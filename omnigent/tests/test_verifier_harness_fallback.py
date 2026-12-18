@@ -14,7 +14,6 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
-
 from test_omnigent_agent import FakeOmnigent, omnigent_agent
 
 CODEX_M, AGY_M, CLAUDE_M = "gpt-6.1-terra", "gemini-4-hydrogen-medium", "claude-sonnet-5-5"
