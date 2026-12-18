@@ -10827,7 +10827,9 @@ def test_a_claude_cloud_start_sends_the_permission_mode_in_the_create_body_and_w
     for agent, mode in (("claude-cloud", None), ("claude-cloud", "plan"), ("custom", "auto")):
         body = sent(agent, mode)
         assert "permission_mode" not in body and "terminal_launch_args" not in body
-    monkeypatch.setenv("OMNIGENT_PERMISSION_MODE", "bypassPermissions")  # create itself reads only its argument; start resolves the variable
+    monkeypatch.setenv(
+        "OMNIGENT_PERMISSION_MODE", "bypassPermissions"
+    )  # create itself reads only its argument; start resolves the variable
     assert "permission_mode" not in sent("claude-cloud", None)
 
 
