@@ -105,7 +105,11 @@ def test_a_wait_on_an_open_card_records_its_deadline_and_acts_once_the_card_is_a
     og = Carded(told("brief", 600), ending(wait, 400))
     og.snap = {"status": "idle"}
     offset = skewed(monkeypatch)
-    deadlines = lambda: [e["action"] for e in events_of(registry) if e["kind"] == "deadline"]
+    deadlines = lambda: [
+        e["action"]
+        for e in (events_of(registry) if registry.with_suffix(".events.jsonl").exists() else [])
+        if e["kind"] == "deadline"
+    ]
     run = lambda start: supervised(
         og,
         registry,
@@ -116,10 +120,10 @@ def test_a_wait_on_an_open_card_records_its_deadline_and_acts_once_the_card_is_a
         console=True,
     )
     run(0.0)
-    assert deadlines() == ["record"]
+    assert deadlines() == []  # parked on an open card: no deadline event at all (#4661)
     assert not [t for s, t in og.inbox if s == pm and "[act]" in t]
     held.clear()  # the owner answered
     run(1200.0)
-    assert deadlines() == ["record", "act"]
+    assert deadlines() == ["act"]
     [act] = [t for s, t in og.inbox if s == pm and "[act]" in t]
     assert "card question_x" in act

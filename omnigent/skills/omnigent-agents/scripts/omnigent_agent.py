@@ -1442,6 +1442,9 @@ WAIT = re.compile(
 # reference, since agents told to link what they name write the link form on every turn (#919).
 REF = r"(?:[\w.-]+/[\w.-]+)?#\d+"
 CARD_ID, PARKED_ID = "question_", "elicit_question_"  # a card's elicitation id, a harness's own
+# an Omnigent card id named in a turn end: the one pattern the status-line writer (``wait_of``) and the supervisor
+# (``waits_on_card``, ``OWNER_ASK``) read it by (#4661)
+CARD_REF = re.compile(r"(?<![0-9A-Za-z_])(" + CARD_ID + r"[0-9a-f]{32})(?![0-9A-Za-z_])")
 RUN_URL = (
     r"https://github\.com/[\w.-]+/[\w.-]+/actions/runs/\d+"  # a GitHub Actions run: its end is news
 )
@@ -10576,7 +10579,7 @@ def running_twin(og: Omnigent, label: str, role: str) -> str:
 OWNER_ASK = re.compile(
     r"[\s*_#]*(?:STILL WORKING\s*:\s*)?(?:(?:USER NEEDED|needs?[ -]owner|question for the owner)\s*:|"
     r"waiting on (?:a|the|an|its|your) (?:owner )?card\b|"
-    r"waiting on (?:the )?owner'?s card\b|waits on card\b)",
+    r"waiting on (?:the )?owner'?s card\b|waits on card\s+" + CARD_ID + r")",
     re.IGNORECASE,
 )
 
@@ -10587,26 +10590,31 @@ def asks_owner(text: str) -> bool:
 
 
 def waits_on_card(og: Omnigent, sid: str, text: str) -> bool:
-    """Whether a turn end ``text`` of ``sid`` waits on an open owner card and asks the owner (a first line opening
-    ``DONE`` is no wait, though it mentions the owner). The card is one ``og`` (the supervisor's ``Uncarded``, which
-    takes cards out of ``info``) kept for ``sid``, one the text names (``question_<id>``) open on ``sid`` or up its
-    parent and creator chain, or any open card of its creator or manager chain (``named_card_open``): a lead parked on
-    the card its manager posted for it has none of its own (#4661)."""
+    """Whether a turn end ``text`` of ``sid`` waits on an open owner card (a first line opening ``DONE`` is no wait,
+    though it mentions the owner). ``og`` is the supervisor's ``Uncarded``, which takes cards out of ``info``. It
+    waits when the text names a ``question_<id>`` open on any session ``og`` has read or up ``sid``'s parent and
+    creator chain (``named_card_open``), with or without owner wording, or when the end asks the owner (``OWNER_ASK``)
+    and ``sid`` or any session above it holds an open card: a lead parked on the card its manager posted for it has
+    none of its own (#4661)."""
     first = next((x for x in text.splitlines() if x.strip()), "")
-    if ENDING_DONE.match(first) or not asks_owner(text):
+    if ENDING_DONE.match(first):
         return False
-    if getattr(og, "cards", {}).get(sid):
+    named = set(re.findall(rf"\b{CARD_ID}[A-Za-z0-9_-]+", text))
+    asks = asks_owner(text)
+    if not named and not asks:
+        return False
+    kept = [e for held in getattr(og, "cards", {}).values() for e in held]
+    if named and any(str(e.get("elicitation_id") or "") in named for e in kept):
         return True
     try:
         info = og.info(sid)
-        return named_card_open(og, sid, info, text) or any(
-            named_card_open(og, up, og.info(up), "", any_card=True)
-            for up in sorted(
-                {str(info.get("parent_session_id") or ""), *creators(info)} - {"", sid}
-            )
-        )
+        if named and named_card_open(og, sid, info, text):
+            return True
     except Fail:
         return False
+    return asks and (
+        bool(getattr(og, "cards", {}).get(sid)) or named_card_open(og, sid, info, "", any_card=True)
+    )
 
 
 ENDING_DONE = re.compile(r"[\s*_#]*DONE\b")
@@ -13046,7 +13054,7 @@ def wait_of(text: str, at: float | None = None) -> str:
     text = text[start:]  # what the turn's own STILL WORKING says, not an earlier quote
     if len(ids := named_of(text)) == 1:  # a child's id anywhere in the wait, not only after "on"
         return ids[0]
-    if m := re.search(r"(?<![0-9A-Za-z_])(question_[0-9a-f]{32})(?![0-9A-Za-z_])", text):
+    if m := CARD_REF.search(text):
         return (
             f"card {m.group(1)}"  # an Omnigent card id: the lead waits on the owner, not a session
         )
@@ -16355,6 +16363,12 @@ def supervise_registry(
             return []
         return [s for s, owes in owed.items() if not owes[3]]
 
+    def parked_on_card(sid: str) -> bool:
+        """Whether ``sid``'s last turn end waits on an open owner card (``waits_on_card``), which its owner's answer
+        ends: no nudge, revive, no-progress or wedged event is raised for it meanwhile (#4661)."""
+        last = last_message(looks.get(sid, ({}, []))[1])
+        return bool(last and last.get("role") != "user" and waits_on_card(og, sid, text_of(last)))
+
     def overdue(sid: str, lead: dict) -> None:
         """Raise a followed lead's ``deadline`` events: ``DEADLINE_SECONDS`` with no progress, and
         for a lead whose wait is unknown and that was nudged, ``NUDGED_SECONDS`` more. A timed
@@ -16383,6 +16397,9 @@ def supervise_registry(
             lead["state"] == "idle" and lead["ending"]
         ):
             return  # its follower was told and it waits on them
+        parked = parked_on_card(sid)
+        if parked:
+            return  # its owner's answer wakes it, a dropped runner included (#4661)
         try:
             lost = not og.info(sid).get("runner_online", True)
         except Exception:  # noqa: BLE001 - unread: the deadline decides
@@ -16500,9 +16517,6 @@ def supervise_registry(
                 say(line, sid, f"deadline:{sid}:{other}:{end_of(over)}", "news")
         if quiet_named and len(parked) == len(quiet_named) == len(lead.get("named") or []):
             return  # all parked: the news line told its waiter, and only the waiter can act
-        last = last_message(looks.get(sid, ({}, []))[1])
-        if last and last.get("role") != "user" and waits_on_card(og, sid, text_of(last)):
-            return  # parked on an open owner card: no nudge, revive or no-progress event (#4661)
         quiet = time.time() - lead["progress_at"]
         spent = lead.get("nudged_at") == lead["progress_at"]
         # a wait on a question card still open on it or up its manager chain records (``route``); its own event, so
@@ -17045,6 +17059,9 @@ def supervise_registry(
             labels = info.get("labels") or {}
             is_coord = bool(lead.get("leads")) or labels.get("omni.role") in MANAGER_ROLES
             if not is_coord:
+                if parked_on_card(sid):
+                    dr_state.pop(sid, None)
+                    continue  # its owner's answer wakes it (#4661)
                 if lead.get("direct") or lead.get("wait") == "parked":
                     dr_state.pop(sid, None)
                     continue
@@ -17172,11 +17189,7 @@ def supervise_registry(
             lead.pop("pending_since", None)
             lead.pop("pending_progress", None)
             return
-        if (
-            (last := last_message(items))
-            and last.get("role") != "user"
-            and waits_on_card(og, sid, text_of(last))
-        ):
+        if parked_on_card(sid):
             return  # parked on an open owner card: the owner's answer wakes it (#4661)
         now = time.time()
         last_progress = (
