@@ -293,7 +293,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -3895,7 +3895,7 @@ def live_tasks(info: dict) -> list[dict]:
     ]
 
 
-def archived_note(og: Omnigent, sid: str, info: dict) -> str:
+def archived_note(og: Omnigent, sid: str, info: dict, exclude: Collection[str] = ()) -> str:
     """Why a relay to archived session ``sid`` goes nowhere: its state, the resume in place first
     (``relay --unarchive`` with its id, #3360), then where else its work continues, the live
     sub-agents it left (Omnigent records no successor session); a fresh run only after a failed resume."""
@@ -3903,6 +3903,7 @@ def archived_note(og: Omnigent, sid: str, info: dict) -> str:
         kids = og.children(sid)
     except Fail:
         kids = []
+    kids = [k for k in kids if k != str(info.get("parent_session_id") or "") and k not in exclude]
     where = (
         f"its work also continues in sub-agents {', '.join(kids)}: relay there"
         if kids
@@ -14228,7 +14229,14 @@ def supervise_registry(
         for intent in intents:
             sid, action, text = intent["session"], intent["action"], intent["text"]
             try:
-                if prompts_of(og.info(sid)):  # the text would wait unread behind it
+                sinfo = og.info(sid)
+                if action != "dequeued" and sinfo.get("archived"):
+                    # a manager closed it on purpose: no tell, no [act] alert inviting a reopen (#4519)
+                    intent["status"] = "skipped"
+                    print(stamp(f"{intent['id']}: not sent, session is archived"), flush=True)
+                    save(strict=False)
+                    continue
+                if prompts_of(sinfo):  # the text would wait unread behind it
                     raise Fail("it waits on a prompt, which the supervisor never answers")
                 # a dequeue reaches an archived lead too: unarchived, it resumes with its history
                 relay(og, sid, text, ACTION_SECONDS, unarchive=action == "dequeued")
