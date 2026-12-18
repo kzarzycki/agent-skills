@@ -315,6 +315,19 @@ def definition_of(text: str) -> dict:
     return found
 
 
+def environment_name(definition: dict, configured: tuple[str, str], repo: str) -> tuple[str, str]:
+    """The claude.ai environment a checkout's cloud sessions run in, and where it was named: ``configured`` (the loop
+    config's ``cloud.envs.<owner/repo>`` or ``cloud.env``, as the caller resolved it), else the definition's ``name``,
+    else ``repo``, the repository's name; ("", "") for none. ``omnigent_agent.py claude-cloud-env`` and
+    ``agy_cloud_token.py`` both resolve through it, so both reach the same environment."""
+    named, named_from = configured
+    if named:
+        return named, named_from
+    if definition.get("name"):
+        return str(definition["name"]), f"{DEFINITION}'s name"
+    return (repo, "the repository's name") if repo else ("", "")
+
+
 def merged(config: dict, script: str, definition: dict) -> dict:
     """``config`` with ``script`` as its setup script and ``definition``'s network and variables applied: the
     variables it names are set and every other variable stays (a colleague's own, a seeded login), and the

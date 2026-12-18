@@ -6121,19 +6121,6 @@ def refuse_other_pin(root: Path, name: str, source: str) -> None:
         )
 
 
-def environment_name(root: Path, definition: dict) -> tuple[str, str]:
-    """The claude.ai environment the checkout at ``root`` names and where: ``configured_env``'s (the loop config's
-    ``cloud.envs.<owner/repo>`` or ``cloud.env``), else the definition's ``name``, else the repository's; ("", "") for
-    none. The one resolution ``cloud-env`` and ``agy_cloud_token.py`` share, so both reach the same environment."""
-    named, named_from = configured_env(root)
-    if named:
-        return named, named_from
-    if definition.get("name"):
-        return str(definition["name"]), f"{ENVS.DEFINITION}'s name"
-    repo = origin_name(root)
-    return (repo, "the repository's name") if repo else ("", "")
-
-
 def cloud_env(checkout: Path) -> str:
     """Make the claude.ai environment ``checkout``'s cloud sessions run in, or bring it up to the committed
     ``.agents/scripts/cloud-setup.sh`` (or the loop config's ``cloud.setup_script``) and, when there is one,
@@ -6169,7 +6156,9 @@ def cloud_env(checkout: Path) -> str:
         definition = ENVS.definition_of(text) if text is not None else {}
     except ENVS.Refused as e:
         raise Fail(f"cloud-env: {e}") from None
-    name, source = environment_name(Path(root), definition)
+    name, source = ENVS.environment_name(
+        definition, configured_env(Path(root)), origin_name(Path(root))
+    )
     if not name:
         raise Fail(
             f"cloud-env: {root} has no remote to name the environment after: set cloud.env in the repo's .agents/loop.yml"
