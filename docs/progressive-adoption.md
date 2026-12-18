@@ -48,7 +48,29 @@ Policy in `.gatekeeper.yml` scales enforcement smoothly per branch and risk leve
 
 - `spec.auto` — auto-approve low-risk specs (`bug`, `follow-up`, `sub-issue`, or `true`), while holding everything else for owner approval.
 - `targets.<branch-glob>` + `loop.spec_required: false` — let `spike/*` or incubating branches skip up-front specs while keeping tests, verification, and merge gates.
-- `verifier.cross_family: preferred | required` — require an independent model family to review before `land` merges.
+- `verifier.cross_family: required` — hard team gate: no same-family verifier verdict lands (see Cross-family verification, below).
+
+### Cross-family verification (optional)
+
+Off by default: any model family may verify, with no `Harnesses:` proof. Two opt-ins, by who decides (#4632):
+
+```yaml
+# ~/.agents/loop.yml: personal. Try another family first among the harnesses listed here;
+# fall back to the author's own family silently, with nothing for the gate to prove.
+agents:
+  verifier:
+    harness: codex
+    fallback: [{harness: claude}]
+    cross_family: preferred
+```
+
+```yaml
+# .gatekeeper.yml: a hard team gate. No same-family verdict lands.
+verifier:
+  cross_family: required
+```
+
+`preferred` in `.gatekeeper.yml` is deprecated: it asks nothing and prints a notice naming the loop.yml key.
 
 ### Rung 4: Scale to parallel teams and Chief of Staff
 
