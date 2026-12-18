@@ -293,7 +293,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -3895,14 +3895,17 @@ def live_tasks(info: dict) -> list[dict]:
     ]
 
 
-def archived_note(og: Omnigent, sid: str, info: dict) -> str:
+def archived_note(og: Omnigent, sid: str, info: dict, exclude: Collection[str] = ()) -> str:
     """Why a relay to archived session ``sid`` goes nowhere: its state, the resume in place first
     (``relay --unarchive`` with its id, #3360), then where else its work continues, the live
     sub-agents it left (Omnigent records no successor session); a fresh run only after a failed resume."""
+    if isinstance(exclude, str):  # a lone id, not its characters
+        exclude = (exclude,)
     try:
         kids = og.children(sid)
     except Fail:
         kids = []
+    kids = [k for k in kids if k != str(info.get("parent_session_id") or "") and k not in exclude]
     where = (
         f"its work also continues in sub-agents {', '.join(kids)}: relay there"
         if kids
@@ -4245,6 +4248,7 @@ def send(
     far: bool = False,
     unarchive: bool = False,
     accepted: bool = False,
+    exclude: Collection[str] = (),
 ) -> tuple[str, bool]:
     """Send a follow-up (an answer) to a session whose runner is still up, and wait until it lands:
     ``delivered``, or ``already`` when a copy had landed before, and whether this call posted. With ``queued_after`` (a relay),
@@ -4276,7 +4280,7 @@ def send(
     info = og.info(sid)
     if info.get("archived"):
         if not unarchive:
-            raise Gone(archived_note(og, sid, info))
+            raise Gone(archived_note(og, sid, info, exclude))
         og.unarchive(sid)
         print(f"session {sid} was archived; unarchived it", file=sys.stderr)
     # host_online is None without a host binding; False is a confirmed host-down.
@@ -4503,6 +4507,7 @@ def relay(
     by: str = "",
     skip: bool = False,
     unarchive: bool = False,
+    exclude: Collection[str] = (),
 ) -> str:
     """Post ``text`` to ``sid`` and return the line saying it was delivered, or queued behind the
     session's running step (it lands when the step ends); raise ``Queued`` while a prompt or
@@ -4517,7 +4522,8 @@ def relay(
     ``source`` (a task or an agent, not the owner) ``text`` goes after a ``RELAY_FROM`` line and
     never answers a question, even with ``answer``. With ``by`` (the relaying session) a message
     sent, not an answer, opens with a ``RELAYED`` line. With ``unarchive``, an archived session is
-    unarchived first and resumes with its history."""
+    unarchived first and resumes with its history. ``exclude``: sessions (the supervisor's notify) an
+    archived session's note never lists as its sub-agents."""
     if source:
         text = f"{RELAY_FROM.format(source=source)}\n{text}"
     info = og.info(sid)
@@ -4538,7 +4544,7 @@ def relay(
     if by and not source:
         text = f"{RELAYED.format(who=by)}\n{text}"
     outcome, posted = send(
-        og, sid, text, None, confirm_seconds, QUEUED_SECONDS, unarchive=unarchive
+        og, sid, text, None, confirm_seconds, QUEUED_SECONDS, unarchive=unarchive, exclude=exclude
     )
     if outcome == "queued":
         try:
@@ -14209,13 +14215,20 @@ def supervise_registry(
             {"id": eid, "session": sid, "route": to, "line": line, "why": why, "at": at}
         )
 
+    def archived_since(sid: str) -> bool:
+        try:
+            return bool(og.info(sid).get("archived"))
+        except Exception:  # noqa: BLE001 - unreadable: report the failure as before
+            return False
+
     def act_on(eid: str, sends: list[tuple[str, str, str]]) -> list[str]:
         """Relay each ``(session, action, text)`` of ``sends`` as an intent: all of them in the
         state before the first send (the caller has counted their budgets), so a crash between
         two sends leaves each unsent one for ``recover``; each marked done after its send. Once a
         send fails, the chief of staff is told, and nothing sends it again. Returns each intent's
         status after its send: ``done`` (accepted), ``offline`` (not made: nothing queued, nobody
-        told) or ``failed`` (the chief of staff was told)."""
+        told), ``skipped`` (the session is archived: nothing sent, nobody told, #4519) or ``failed``
+        (the chief of staff was told)."""
         intents = []
         for sid, action, text in sends:
             intent = {"id": f"{action}:{sid}:{eid}", "session": sid, "action": action}
@@ -14228,10 +14241,24 @@ def supervise_registry(
         for intent in intents:
             sid, action, text = intent["session"], intent["action"], intent["text"]
             try:
-                if prompts_of(og.info(sid)):  # the text would wait unread behind it
+                sinfo = og.info(sid)
+                if action != "dequeued" and sinfo.get("archived"):
+                    # a manager closed it on purpose: no tell, no [act] alert inviting a reopen (#4519)
+                    intent["status"] = "skipped"
+                    print(stamp(f"{intent['id']}: not sent, session is archived"), flush=True)
+                    save(strict=False)
+                    continue
+                if prompts_of(sinfo):  # the text would wait unread behind it
                     raise Fail("it waits on a prompt, which the supervisor never answers")
                 # a dequeue reaches an archived lead too: unarchived, it resumes with its history
-                relay(og, sid, text, ACTION_SECONDS, unarchive=action == "dequeued")
+                relay(
+                    og,
+                    sid,
+                    text,
+                    ACTION_SECONDS,
+                    unarchive=action == "dequeued",
+                    exclude=(notify,) if notify else (),
+                )
             except (Queued, SentUnconfirmed):
                 pass  # held behind a prompt or question, or out and unconfirmed: it lands or landed
             except HostOffline as e:  # nothing sent: whoever raised the event sends it again
@@ -14241,6 +14268,11 @@ def supervise_registry(
                     flush=True,
                 )
             except Exception as e:  # noqa: BLE001 - never fatal; the chief of staff is told
+                if action != "dequeued" and isinstance(e, Gone) and archived_since(sid):
+                    intent["status"] = "skipped"  # archived between the check and the send
+                    print(stamp(f"{intent['id']}: not sent, session is archived"), flush=True)
+                    save(strict=False)
+                    continue
                 intent["status"] = "failed"
                 head = f"{sid} {state['leads'].get(sid, {}).get('title') or ''}".rstrip()
                 line = f"{head}: the supervisor's {action} was not delivered: {reason(e)}"
