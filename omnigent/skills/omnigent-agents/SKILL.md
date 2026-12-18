@@ -201,9 +201,9 @@ takes a Claude mode (codex-native hands launch args to the `codex` CLI, whose te
 nobody answers blocks an unattended session; `--permission-mode default` keeps Codex's own stance.
 A claude-cloud child takes `auto` or `bypassPermissions`, sent as the session create's
 `permission_mode` (the server answers the VM's tool requests itself under bypass), from the flag, else from
-its starter's mode as the starter's record names it (named on stderr): `bypassPermissions` stays, any other
+`OMNIGENT_PERMISSION_MODE` when it names one of them, else from its starter's mode as the starter's record names it (named on stderr): `bypassPermissions` stays, any other
 named mode gives `auto`, since in the cloud `auto` still prompts and a child never gets more than its starter.
-With neither, `start` sends no mode and the host's agent default applies. A mode from the variable alone
+With neither, `start` sends no mode and the host's agent default applies. A variable naming any other mode
 is not applied to it, and `start` says so on stderr. `start` refuses a flag naming any other mode for it.
 Omnigent hands bypass on only from a session that runs in it itself and answers any other creator's
 bypass request with HTTP 400, which `start` reports as the create's failure. Either way `start` prints the mode
