@@ -219,12 +219,18 @@ def test_a_secret_already_on_the_host_by_host_constraint_is_deleted_then_posted_
             "network_config": {"allowed_hosts": [], "allow_default_hosts": True},
         },
     }
-    world.creds = [{"id": "c1", "host": HOST}, {"id": "c2", "host": "other.example"}]
+    # two on the host, as re-runs before the fix left them, and one elsewhere
+    world.creds = [
+        {"id": "c1", "host": HOST},
+        {"id": "c2", "host": "other.example"},
+        {"id": "c3", "host": HOST},
+    ]
     assert run_setup(root, proof=False) == 0
     cred = [(v, p) for v, p, _ in world.requests if p.startswith(cc.CREDENTIALS)]
     assert cred == [
         ("GET", f"{cc.CREDENTIALS}?environment_id=env_old"),
         ("DELETE", f"{cc.CREDENTIALS}/c1?environment_id=env_old"),
+        ("DELETE", f"{cc.CREDENTIALS}/c3?environment_id=env_old"),
         ("POST", cc.CREDENTIALS),
     ]
     assert [c["id"] for c in world.creds if c["host"] == HOST] != ["c1"]
