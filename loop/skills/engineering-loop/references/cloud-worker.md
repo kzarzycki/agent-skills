@@ -141,14 +141,16 @@ or the owner's private network.
     (agy's user-info call).
   - *Host refresher:* on the host that holds the owner's agy login, omnigent-agents' `scripts/agy_cloud_token.py
     --checkout <checkout>...` reads that login, refreshes it first through `agy models` when its access token (an
-    hour long) has under 40 minutes left, and replaces the bearer secret on both hosts in each opted-in environment,
-    one secret per host; a checkout whose definition does not opt in is skipped and its environment untouched. Each
-    checkout's environment is the one `omnigent_agent.py claude-cloud-env` resolves for it (the loop config's
-    `cloud.envs.<owner/repo>` or `cloud.env`, else the definition's `name`, else the repository's). Run it
-    every 30 minutes as an Omnigent scheduled task on that host, on a small model, keeping the run
-    (`sys_session_keep`) when it exits non-zero, as `seed` runs. A login it can't refresh exits 1 and changes no
-    secret, so cloud agy calls fail within the hour until the owner signs in to agy on the host again; nothing outside
-    the VM stays authorised.
+    hour long) has under 40 minutes left (it marks the token's `expiry` past, since agy refreshes only an expired
+    login, and puts the login's own expiry back when no refresh happened), and replaces the bearer secret on both hosts
+    in each opted-in environment, one secret per host; a checkout whose definition does not opt in is skipped and its
+    environment untouched. Each checkout's environment is the one `omnigent_agent.py claude-cloud-env` resolves for it
+    (the loop config's `cloud.envs.<owner/repo>` or `cloud.env`, else the definition's `name`, else the repository's).
+    It never pushes a token with under 10 minutes left: a login it can't refresh, or one that comes back unchanged or
+    that short, exits 1 and changes no secret, so cloud agy calls fail within the hour until the owner signs in to
+    agy on the host again; nothing outside the VM stays authorised. Exit 2 means no checkout given opts in, nothing
+    was sent. Run it every 30 minutes as an Omnigent scheduled task on that host, on a small model, keeping the run
+    (`sys_session_keep`) when it exits non-zero, as `seed` runs.
   - *What it leaves:* code in the VM can still make Google calls as the owner through the proxy while the token lives,
     to any Google API its scopes reach on `www.googleapis.com` (a network secret covers a whole host: the API refuses a
     path), but it can't read or copy the token. A login file already in a VM that has not opted in still counts, and
