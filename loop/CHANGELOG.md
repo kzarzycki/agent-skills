@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.93 - 2026-12-18
+
+- engineering-loop: the agy verifier in a Claude cloud VM authenticates through the cloud proxy's network secrets: in an environment whose definition opts in (`"agy_proxy_auth": true`), `cloud_verifier.py` writes a placeholder agy login in agy's own shape, with no refresh token and a far expiry, and its credential-user-scope file, and the VM holds no Google token. `$AGY_OAUTH_JSON` is no longer read; a cloud VM with neither the opt-in nor a login file falls back to a host verifier as before (#4655).
+
 ## 0.37.92 - 2026-12-18
 
 - No changes in this package; bumped in lockstep.
