@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.90 - 2026-12-18
+
+- A `claude-cloud` start honors `OMNIGENT_PERMISSION_MODE` when it names `auto` or `bypassPermissions` and no `--permission-mode` is given, so an unattended coordinator's cloud children no longer start in `auto` and stall on a prompt; the flag still wins, and any other value still warns and is not sent (#4642).
+
 ## 0.37.89 - 2026-12-18
 
 - `agents.verifier.cross_family: preferred` (#4632) in a developer's loop.yml tries another model family first among the harnesses that file names and falls back to the author's own silently; without it a verifier start keeps the configured order, and no `Harnesses:` proof is asked of the gate.
