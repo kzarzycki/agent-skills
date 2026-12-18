@@ -11908,8 +11908,9 @@ def apply_verifier_harness(
             if cloud_agy_route(os.environ) != "same machine":
                 raise Fail(
                     "--harness agy cannot start from a cloud VM without an agy login: it has no Omnigent"
-                    " server route to drive agy. Put the login in the environment ($AGY_OAUTH_JSON) to run"
-                    " cloud_verifier.py's agy pass in this VM, or have the coordinator start the verifier on a host"
+                    " server route to drive agy. Opt the environment in to agy proxy auth (`agy_proxy_auth: true` in"
+                    " .claude/claude-cloud-environment.json, #4655) to run cloud_verifier.py's agy pass in this VM,"
+                    " or have the coordinator start the verifier on a host"
                     " with an Omnigent server route (--harness agy --host <name>); use"
                     " --harness claude only if it says agy can't run (#2572)"
                 )

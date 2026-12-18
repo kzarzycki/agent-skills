@@ -351,7 +351,6 @@ def test_harness_agy_from_a_cloud_vm_is_refused_naming_the_coordinator(
     og = FakeOmnigent()
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
-    monkeypatch.delenv("AGY_OAUTH_JSON", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.chdir(tmp_path)
     (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
@@ -367,9 +366,9 @@ def test_harness_agy_from_a_cloud_vm_is_refused_naming_the_coordinator(
     assert omnigent_agent.main([*argv, "--harness", "agy", "--host", "host"]) == 1
     err = capsys.readouterr().err
     assert "have the coordinator start the verifier on a host" in err
-    assert "AGY_OAUTH_JSON" in err and "--harness agy --host" in err
+    assert "agy_proxy_auth" in err and "--harness agy --host" in err
     assert og.sessions == {}
-    with pytest.raises(omnigent_agent.Fail, match="AGY_OAUTH_JSON"):
+    with pytest.raises(omnigent_agent.Fail, match="agy_proxy_auth"):
         omnigent_agent.apply_verifier_harness(namespace(host="kris"), "agy", explicit=True)
 
 
@@ -383,9 +382,12 @@ def test_harness_agy_from_a_cloud_vm_with_the_login_names_the_cloud_pass(
     og = FakeOmnigent()
     monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
     monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
-    monkeypatch.setenv("AGY_OAUTH_JSON", "seeded")
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.chdir(tmp_path)
+    # the environment opts in to agy proxy auth (#4655)
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude/claude-cloud-environment.json").write_text('{"agy_proxy_auth": true}')
     (tmp_path / "b.md").write_text("review\n- Budget: 40 tool calls\n")
     argv = [
         "start",

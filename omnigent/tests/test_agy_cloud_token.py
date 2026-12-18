@@ -1,0 +1,335 @@
+"""scripts/agy_cloud_token.py: the host refresher keeps one agy bearer secret per Google host in each Claude cloud
+environment that opts in to agy proxy auth, refreshes the host's agy login first when it is near expiry, and never
+prints, passes on a command line or pushes a stale token, against test_claude_cloud's network-secret fake (#4655)."""
+
+from __future__ import annotations
+
+import http.server
+import importlib.util
+import json
+import os
+import stat
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+from test_claude_cloud import World, make_repo
+
+SCRIPT = Path(__file__).resolve().parents[1] / "skills/omnigent-agents/scripts/agy_cloud_token.py"
+spec = importlib.util.spec_from_file_location("agy_cloud_token", SCRIPT)
+assert spec and spec.loader
+act = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(act)
+
+TOKEN = "ya29.a0" + "Host" * 10 + "AccessTail"
+NEW = "ya29.a0" + "Next" * 10 + "RefreshedTail"
+REFRESH = "1//0g" + "Refresh" * 6
+HOSTS = act.ENVS.AGY_SECRET_HOSTS
+NOW = 1_800_000_000.0
+
+
+def rfc3339(epoch: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
+
+
+def write_login(home: Path, token: str, left: float, now: float = NOW) -> Path:
+    path = home / act.LOGIN
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "access_token": token,
+                "token_type": "Bearer",
+                "refresh_token": REFRESH,
+                "expiry": rfc3339(now + left),
+            }
+        )
+    )
+    path.chmod(0o600)
+    return path
+
+
+# agy's refresh: an expired login gets a new access token, an hour long, and agy logs its argv and environment
+FAKE_AGY = """#!/usr/bin/env python3
+import json, os, sys, time
+from datetime import datetime
+log = os.environ["FAKE_LOG"]
+with open(log + "/agy-argv", "a") as f:
+    f.write(json.dumps({"argv": sys.argv[1:], "file_storage": os.environ.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")}) + "\\n")
+path = os.path.join(os.environ["HOME"], ".gemini/antigravity-cli/antigravity-oauth-token")
+login = json.load(open(path))
+now = float(os.environ.get("FAKE_NOW") or time.time())
+if os.environ.get("FAKE_AGY_FAIL"):
+    print("refresh failed: invalid_grant", file=sys.stderr)
+    sys.exit(1)
+if datetime.fromisoformat(login["expiry"]).timestamp() <= now:
+    login["access_token"] = os.environ["FAKE_NEW_TOKEN"]
+    login["expiry"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + 3600))
+    json.dump(login, open(path, "w"))
+print("gemini-3-pro")
+"""
+
+
+@pytest.fixture
+def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
+    w = World()
+    monkeypatch.setattr(act.ENVS, "call", w.call)
+    monkeypatch.setattr(act.ENVS, "headers", lambda *a, **k: {"Authorization": "Bearer login"})
+    w.envs = {
+        "env_a": {"name": "alpha", "description": "", "config": {}},
+        "env_b": {"name": "beta", "description": "", "config": {}},
+        "env_x": {"name": "other", "description": "", "config": {}},
+    }
+    # an environment that has not opted in keeps whatever it holds
+    w.creds = [{"id": "keep", "host": HOSTS[0], "environment_id": "env_x", "value": "theirs"}]
+    home = tmp_path / "home"
+    (home / ".local/bin").mkdir(parents=True)
+    agy = home / ".local/bin/agy"
+    agy.write_text(FAKE_AGY)
+    agy.chmod(stat.S_IRWXU)
+    log = tmp_path / "log"
+    log.mkdir()
+    monkeypatch.setenv("FAKE_LOG", str(log))
+    monkeypatch.setenv("FAKE_NOW", str(NOW))
+    monkeypatch.setenv("FAKE_NEW_TOKEN", NEW)
+    monkeypatch.delenv("FAKE_AGY_FAIL", raising=False)
+    w.home, w.log = home, log  # type: ignore[attr-defined]
+    return w
+
+
+def checkouts(tmp_path: Path) -> list[str]:
+    return [
+        str(make_repo(tmp_path, {"name": "alpha", "agy_proxy_auth": True}, name="a")),
+        str(make_repo(tmp_path, {"name": "beta", "agy_proxy_auth": True}, name="b")),
+        str(make_repo(tmp_path, {"name": "other"}, name="x")),
+        str(make_repo(tmp_path, {"name": "other", "agy_proxy_auth": False}, name="y")),
+    ]
+
+
+def run_refresh(world: World, paths: list[str], ran: list | None = None) -> int:
+    def run(*cmd, **kw):
+        if ran is not None:
+            ran.append(cmd)
+        return act.CC._run(*cmd, **kw)
+
+    return act.refresh(paths, run=run, home=world.home, clock=lambda: NOW)  # type: ignore[attr-defined]
+
+
+def secrets_of(world: World, env: str) -> dict[str, list[str]]:
+    return {h: [c["value"] for c in world.creds if c["host"] == h and c.get("environment_id") == env] for h in HOSTS}
+
+
+def assert_hidden(text: str, *tokens: str) -> None:
+    for token in tokens:
+        assert token not in text and token[-12:] not in text
+
+
+def test_two_runs_leave_one_secret_per_host_per_opted_in_environment_and_touch_no_other(
+    tmp_path: Path, world: World, capfd: pytest.CaptureFixture[str]
+) -> None:
+    write_login(world.home, TOKEN, left=3000)  # type: ignore[attr-defined]
+    paths = checkouts(tmp_path)
+    ran: list = []
+    assert run_refresh(world, paths, ran) == 0
+    assert run_refresh(world, paths, ran) == 0
+    for env in ("env_a", "env_b"):
+        assert secrets_of(world, env) == {h: [TOKEN] for h in HOSTS}
+    # the environment that did not opt in: no request names it, and its secret stays
+    assert not [p for _, p, _ in world.requests if "env_x" in p]
+    assert not [b for _, _, b in world.requests if b and b.get("environment_id") == "env_x"]
+    assert [c for c in world.creds if c["environment_id"] == "env_x"] == [
+        {"id": "keep", "host": HOSTS[0], "environment_id": "env_x", "value": "theirs"}
+    ]
+    out = capfd.readouterr()
+    assert out.out.count("alpha (env_a): agy secrets set on") == 2
+    assert out.out.count("does not opt in to agy proxy auth: skipped") == 4
+    assert_hidden(out.out + out.err, TOKEN, REFRESH)
+    # a fresh login is pushed as it is: agy never runs, and no command line holds the token
+    assert not (world.log / "agy-argv").exists()  # type: ignore[attr-defined]
+    assert_hidden(json.dumps(ran), TOKEN, REFRESH)
+
+
+def test_a_login_near_expiry_is_refreshed_through_agy_and_the_new_token_is_pushed(
+    tmp_path: Path, world: World, capfd: pytest.CaptureFixture[str]
+) -> None:
+    login = write_login(world.home, TOKEN, left=20 * 60)  # type: ignore[attr-defined]
+    paths = checkouts(tmp_path)[:1]
+    ran: list = []
+    assert run_refresh(world, paths, ran) == 0
+    assert secrets_of(world, "env_a") == {h: [NEW] for h in HOSTS}
+    assert all(TOKEN != c["value"] for c in world.creds)
+    agy = [json.loads(x) for x in (world.log / "agy-argv").read_text().splitlines()]  # type: ignore[attr-defined]
+    assert agy == [{"argv": ["models"], "file_storage": "1"}]
+    stored = json.loads(login.read_text())
+    assert stored["access_token"] == NEW and stored["refresh_token"] == REFRESH
+    assert login.stat().st_mode & 0o777 == 0o600
+    out = capfd.readouterr()
+    assert "token valid 60 min" in out.out
+    assert_hidden(out.out + out.err + json.dumps(ran), TOKEN, NEW, REFRESH)
+
+
+@pytest.mark.parametrize(
+    ("case", "line"),
+    [
+        ("refresh fails", "did not refresh (`agy models` exited 1"),
+        ("expired, refresh fails", "did not refresh (`agy models` exited 1"),
+        ("no login", "no agy login at ~/.gemini/antigravity-cli/antigravity-oauth-token"),
+        ("no expiry", "no readable expiry"),
+        ("empty token", "holds no access token"),
+    ],
+)
+def test_a_failed_or_stale_login_exits_non_zero_and_changes_no_secret(
+    tmp_path: Path,
+    world: World,
+    capfd: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    line: str,
+) -> None:
+    home = world.home  # type: ignore[attr-defined]
+    monkeypatch.setenv("FAKE_AGY_FAIL", "1")
+    if case == "refresh fails":
+        write_login(home, TOKEN, left=5 * 60)
+    elif case == "expired, refresh fails":
+        write_login(home, TOKEN, left=-600)
+    elif case == "no expiry":
+        path = write_login(home, TOKEN, left=3000)
+        path.write_text(json.dumps({"access_token": TOKEN}))
+    elif case == "empty token":
+        write_login(home, "", left=3000)
+    assert run_refresh(world, checkouts(tmp_path)[:2]) == 1
+    assert not [r for r in world.requests if r[1].startswith(act.CC.CREDENTIALS)]
+    out = capfd.readouterr()
+    assert line in out.err
+    assert "agy secrets set" not in out.out
+    assert_hidden(out.out + out.err, TOKEN, REFRESH)
+
+
+def test_an_endpoint_error_echoing_the_token_is_masked_and_names_the_environment(
+    tmp_path: Path, world: World, capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_login(world.home, TOKEN, left=3000)  # type: ignore[attr-defined]
+
+    def echo(path, body, auth, masked=(), method=""):
+        if path.startswith(act.CC.CREDENTIALS) and body:
+            raise act.Refused(f"POST {path}: HTTP 400: bad value {body['bearer']['value']}")
+        return world.call(path, body, auth, masked, method)
+
+    monkeypatch.setattr(act.ENVS, "call", echo)
+    assert run_refresh(world, checkouts(tmp_path)[:2]) == 1
+    out = capfd.readouterr()
+    assert "alpha (from" in out.err and "beta (from" in out.err and "not updated: alpha, beta" in out.err
+    assert "bad value [secret]" in out.err
+    assert_hidden(out.out + out.err, TOKEN)
+
+
+def test_no_checkout_opted_in_exits_2_and_sends_nothing(
+    tmp_path: Path, world: World, capfd: pytest.CaptureFixture[str]
+) -> None:
+    write_login(world.home, TOKEN, left=3000)  # type: ignore[attr-defined]
+    assert run_refresh(world, checkouts(tmp_path)[2:]) == 2
+    assert world.requests == []
+    assert "nothing to refresh" in capfd.readouterr().err
+
+
+def test_an_environment_missing_on_the_login_fails_only_its_own_line(
+    tmp_path: Path, world: World, capfd: pytest.CaptureFixture[str]
+) -> None:
+    write_login(world.home, TOKEN, left=3000)  # type: ignore[attr-defined]
+    del world.envs["env_b"]
+    assert run_refresh(world, checkouts(tmp_path)[:2]) == 1
+    assert secrets_of(world, "env_a") == {h: [TOKEN] for h in HOSTS}
+    assert "no cloud environment named 'beta'" in capfd.readouterr().err
+
+
+# ── e2e: the command a scheduled task runs, against the fake served over HTTP ────────────────────────────────────
+
+
+def serve(world: World) -> http.server.ThreadingHTTPServer:
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def answer(self) -> None:
+            size = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(size)) if size else None
+            try:
+                out = world.call(self.path, body, dict(self.headers), (), self.command)
+                code = 200
+            except act.Refused as e:
+                out, code = {"error": str(e)}, 500
+            raw = json.dumps(out).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        do_GET = do_POST = do_DELETE = answer
+
+        def log_message(self, *_args) -> None:
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def test_the_command_run_twice_through_its_cli_keeps_one_secret_per_host_and_prints_no_token(
+    tmp_path: Path, world: World
+) -> None:
+    home = world.home  # type: ignore[attr-defined]
+    write_login(home, TOKEN, left=20 * 60, now=time.time())
+    (home / ".claude").mkdir()
+    claude_login = {"claudeAiOauth": {"accessToken": "claude-login", "expiresAt": (time.time() + 3600) * 1000}}
+    (home / ".claude/.credentials.json").write_text(json.dumps(claude_login))
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "claude").write_text('#!/bin/sh\necho \'{"orgId": "org"}\'\n')
+    (bin_dir / "claude").chmod(stat.S_IRWXU)
+    server = serve(world)
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "CLAUDE_CLOUD_API_BASE": f"http://127.0.0.1:{server.server_address[1]}",
+        "FAKE_NOW": "",
+    }
+    paths = checkouts(tmp_path)
+    argv = [sys.executable, str(SCRIPT), *(a for p in paths for a in ("--checkout", p))]
+    try:
+        runs = [subprocess.run(argv, env=env, capture_output=True, text=True, timeout=60) for _ in range(2)]
+    finally:
+        server.shutdown()
+    for done in runs:
+        assert done.returncode == 0, done.stderr
+        assert "alpha (env_a): agy secrets set on" in done.stdout and "beta (env_b)" in done.stdout
+        assert_hidden(done.stdout + done.stderr, TOKEN, NEW, REFRESH)
+    # the first run refreshed the near-expiry login through agy; the second pushed the same fresh token
+    for env_id in ("env_a", "env_b"):
+        assert secrets_of(world, env_id) == {h: [NEW] for h in HOSTS}
+    assert [c["value"] for c in world.creds if c["environment_id"] == "env_x"] == ["theirs"]
+    assert len((world.log / "agy-argv").read_text().splitlines()) == 1  # type: ignore[attr-defined]
+
+
+# ── the definition: the opt-in allows agy's hosts ────────────────────────────────────────────────────────────────
+
+
+def test_the_opt_in_allows_both_secret_hosts_and_nothing_else_changes_without_it() -> None:
+    envs = act.ENVS
+    base = {"network_config": {"allowed_hosts": ["kept.example"], "allow_default_hosts": True}}
+    on = envs.merged(base, "s", {"agy_proxy_auth": True})["network_config"]["allowed_hosts"]
+    assert set(HOSTS) <= set(on)
+    off = envs.merged(base, "s", {"agy_proxy_auth": False})["network_config"]["allowed_hosts"]
+    assert not set(HOSTS) & set(off) and "kept.example" in off
+    with pytest.raises(envs.Refused, match="agy_proxy_auth"):
+        envs.definition_of('{"agy_proxy_auth": "yes"}')
+
+
+def test_this_repository_opts_in_and_allows_the_agy_install_hosts() -> None:
+    text = (Path(__file__).resolve().parents[2] / act.ENVS.DEFINITION).read_text()
+    definition = act.ENVS.definition_of(text)
+    assert definition[act.ENVS.AGY_OPT_IN] is True
+    hosts = definition["network"]["allowed_hosts"]
+    assert "antigravity.google" in hosts
+    assert any(h.startswith("antigravity-cli-auto-updater-") and h.endswith(".run.app") for h in hosts)

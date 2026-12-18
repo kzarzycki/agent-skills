@@ -1,22 +1,31 @@
 """scripts/cloud_verifier.py verify --harness agy: the agy verifier (the Antigravity CLI) runs in the worker's cloud VM when the
-environment holds an agy login, says so in one line and exits 5 (use a host) when it does not, and is left to the
+environment opts in to agy proxy auth (the VM holds a placeholder login and the cloud proxy adds the real token, #4655)
+or already holds a login file, says so in one line and exits 5 (use a host) when it has neither, and is left to the
 worker's own host outside the cloud (#2694)."""
 
 from __future__ import annotations
 
-import base64
-import io
 import json
-import tarfile
+import time
+from datetime import datetime
 from pathlib import Path
 
 import pytest
-from test_cloud_verifier import checkout, cv  # noqa: F401 - `checkout` is a fixture
+from test_cloud_verifier import checkout, cv, git  # noqa: F401 - `checkout` is a fixture
+
+OPT_IN = {"name": "env", "agy_proxy_auth": True}
+
+
+def opt_in(work: Path, definition: dict = OPT_IN) -> None:
+    """Commit the environment definition to the worker's checkout, as a project that opts in does."""
+    (work / ".claude").mkdir(exist_ok=True)
+    (work / cv.DEFINITION).write_text(json.dumps(definition))
+    git(work, "add", cv.DEFINITION)
+    git(work, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qm", "opt in")
 
 
 def verify_agy(brief, capsys, monkeypatch, env: dict[str, str], ran: list) -> tuple[int, str]:
-    for name in ("CLAUDE_CODE_REMOTE", "AGY_OAUTH_JSON"):
-        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_REMOTE", raising=False)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
 
@@ -26,7 +35,7 @@ def verify_agy(brief, capsys, monkeypatch, env: dict[str, str], ran: list) -> tu
         return 0
 
     monkeypatch.setattr(cv, "relay_exec", relay)
-    monkeypatch.setattr(cv, "ensure_agy", lambda: None, raising=False)
+    monkeypatch.setattr(cv, "ensure_agy", lambda root=None: None, raising=False)
     code = command(
         ["verify", "--model", "m-test", "--pr", "7", "--brief", str(brief), "--harness", "agy"]
     )
@@ -42,16 +51,18 @@ def command(argv: list[str]) -> int:
 
 
 @pytest.mark.parametrize(
-    ("env", "tmp_home", "code", "runs", "line"),
+    ("env", "proxy", "code", "runs", "line"),
     [
-        # cloud with a login: the pass runs here, on the worker's checkout
-        ({"CLAUDE_CODE_REMOTE": "true", "AGY_OAUTH_JSON": "e30="}, False, 0, 1, False),
-        # cloud without one: one line, exit 5, nothing ran
+        # cloud with proxy auth: the pass runs here, on the worker's checkout
+        ({"CLAUDE_CODE_REMOTE": "true"}, True, 0, 1, False),
+        # cloud with neither proxy auth nor a login: one line, exit 5, nothing ran
         ({"CLAUDE_CODE_REMOTE": "true"}, False, 5, 0, True),
-        # a host worker: the host route's, with no line from here
-        ({}, False, 5, 0, False),
+        # a definition that says false opts in to nothing
+        ({"CLAUDE_CODE_REMOTE": "true"}, "false", 5, 0, True),
+        # a host worker: the host route's, with no line from here, whatever the definition says
+        ({}, True, 5, 0, False),
     ],
-    ids=["cloud with a login", "cloud without a login", "host worker"],
+    ids=["cloud with proxy auth", "cloud without proxy auth or a login", "opted out", "host worker"],
 )
 def test_agy_route_choice(
     checkout,  # noqa: F811
@@ -59,22 +70,43 @@ def test_agy_route_choice(
     monkeypatch,
     tmp_path,
     env,
-    tmp_home,
+    proxy,
     code,
     runs,
     line,
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "no-home"))  # no ~/.gemini login on the machine
+    if proxy:
+        opt_in(checkout[0], OPT_IN if proxy is True else {"agy_proxy_auth": False})
     ran: list = []
     got, err = verify_agy(checkout[2], capsys, monkeypatch, env, ran)
     assert (got, len(ran)) == (code, runs)
     lines = [x for x in err.splitlines() if "agy login" in x]
     assert len(lines) == int(line)
     if line:
-        assert "host verifier" in lines[0]
+        assert "host verifier" in lines[0] and "agy_proxy_auth" in lines[0]
     if runs:
         assert ran[0][:2] == ["agy", "-p"] and "--dangerously-skip-permissions" in ran[0]
         assert len(checkout[3]) == 1  # the report was posted
+
+
+@pytest.mark.parametrize(
+    ("definition", "where"),
+    [
+        (OPT_IN, "same machine"),
+        ({"agy_proxy_auth": "true"}, "host"),  # only a JSON true opts in
+        ("not json", "host"),
+        (None, "host"),
+    ],
+)
+def test_agy_route_reads_the_opt_in_from_the_definition(tmp_path, definition, where) -> None:
+    root = tmp_path / "repo"
+    (root / ".claude").mkdir(parents=True)
+    if definition is not None:
+        text = definition if isinstance(definition, str) else json.dumps(definition)
+        (root / cv.DEFINITION).write_text(text)
+    env = {"CLAUDE_CODE_REMOTE": "true", "HOME": str(tmp_path / "no-home")}
+    assert cv.agy_route(env, root)[0] == where
 
 
 def test_agy_login_file_counts_as_a_login(checkout, capsys, monkeypatch, tmp_path) -> None:  # noqa: F811
@@ -84,7 +116,7 @@ def test_agy_login_file_counts_as_a_login(checkout, capsys, monkeypatch, tmp_pat
     monkeypatch.setenv("HOME", str(home))
     ran: list = []
     got, _ = verify_agy(checkout[2], capsys, monkeypatch, {"CLAUDE_CODE_REMOTE": "true"}, ran)
-    assert got == 0 and len(ran) == 1
+    assert got == 0 and len(ran) == 1  # a login already in the VM counts, as before
 
 
 def test_agy_run_passes_model_effort_and_a_print_timeout(
@@ -97,8 +129,8 @@ def test_agy_run_passes_model_effort_and_a_print_timeout(
     ran: list = []
     argv = ["--model", "gemini-4-hydrogen-medium", "--effort", "high"]
     monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
-    monkeypatch.setenv("AGY_OAUTH_JSON", "e30=")
-    monkeypatch.setattr(cv, "ensure_agy", lambda: None)
+    opt_in(checkout[0])
+    monkeypatch.setattr(cv, "ensure_agy", lambda root=None: None)
     monkeypatch.setattr(
         cv,
         "relay_exec",
@@ -131,8 +163,8 @@ def run_agy(checkout, monkeypatch, tmp_path) -> tuple[list, str]:  # noqa: F811
     """The argv and stdin text of the one `agy` run an agy `verify` makes (#3052)."""
     monkeypatch.setenv("HOME", str(tmp_path / "no-home"))
     monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
-    monkeypatch.setenv("AGY_OAUTH_JSON", "e30=")
-    monkeypatch.setattr(cv, "ensure_agy", lambda: None)
+    opt_in(checkout[0])
+    monkeypatch.setattr(cv, "ensure_agy", lambda root=None: None)
     seen: list = []
 
     def relay(cmd, text, keep=None):
@@ -182,20 +214,7 @@ def test_agy_argv_keeps_its_flags_after_the_prompt(checkout, monkeypatch, tmp_pa
     ]
 
 
-def login(files: dict[str, bytes], extra: list[tarfile.TarInfo] | None = None) -> str:
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w") as tar:
-        for name, data in files.items():
-            info = tarfile.TarInfo(name)
-            info.size = len(data)
-            tar.addfile(info, io.BytesIO(data))
-        for info in extra or []:
-            tar.addfile(info)
-    return base64.b64encode(buf.getvalue()).decode()
-
-
 TOKEN, SCOPE = cv.AGY_FILES
-GOOD = {TOKEN: b'{"access_token": "ya29.secret-access-token"}', SCOPE: b"user-scope-secret-value"}
 
 
 @pytest.fixture
@@ -208,19 +227,60 @@ def home(monkeypatch, tmp_path):
     return home
 
 
-def test_the_seeded_login_is_written_mode_600_outside_the_workspace(monkeypatch, home) -> None:
-    monkeypatch.setenv("AGY_OAUTH_JSON", login(GOOD))
-    cv.ensure_agy()
-    for name, data in GOOD.items():
-        path = home / name
-        assert path.read_bytes() == data
-        assert path.stat().st_mode & 0o777 == 0o600
-        assert not path.is_relative_to(Path.cwd())
+def repo(tmp_path: Path, definition: dict | None) -> Path:
+    root = tmp_path / "repo"
+    (root / ".claude").mkdir(parents=True)
+    if definition is not None:
+        (root / cv.DEFINITION).write_text(json.dumps(definition))
+    return root
 
 
-def test_the_seeded_login_is_redacted_from_a_posted_report(monkeypatch, home) -> None:
-    monkeypatch.setenv("AGY_OAUTH_JSON", login(GOOD))
-    cv.ensure_agy()
+def test_proxy_auth_writes_a_placeholder_login_with_no_refresh_token_and_a_far_expiry(home, tmp_path) -> None:
+    # a real login left in the VM is replaced: with proxy auth the VM holds no Google token
+    (home / TOKEN).parent.mkdir(parents=True)
+    (home / TOKEN).write_text('{"access_token": "ya29.real", "refresh_token": "1//real"}')
+    cv.ensure_agy(repo(tmp_path, OPT_IN))
+    path = home / TOKEN
+    login = json.loads(path.read_text())
+    assert login == cv.AGY_PLACEHOLDER
+    assert "refresh_token" not in login  # a placeholder one makes agy refresh first and fail
+    assert not login["access_token"].startswith("ya29.")
+    # far enough out that agy never refreshes it: decades, not the hour a real token lives
+    assert datetime.fromisoformat(login["expiry"]).timestamp() > time.time() + 50 * 365 * 86400
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert not path.is_relative_to(Path.cwd())
+    assert not (home / SCOPE).exists()
+
+
+def test_proxy_auth_reads_no_agy_variable(home, tmp_path, monkeypatch) -> None:
+    """A variable an environment still holds from the old route is neither read nor written to disk."""
+
+    class Watch(dict):
+        def get(self, key, default=None):
+            assert not key.startswith("AGY_"), key
+            return super().get(key, default)
+
+        def __getitem__(self, key):
+            assert not key.startswith("AGY_"), key
+            return super().__getitem__(key)
+
+    env = Watch(HOME=str(home), PATH="/usr/bin", AGY_OAUTH_JSON="e30=")
+    monkeypatch.setattr(cv.os, "environ", env)
+    cv.ensure_agy(repo(tmp_path, OPT_IN))
+    assert "e30=" not in (home / TOKEN).read_text()
+
+
+def test_without_proxy_auth_or_a_login_the_vm_is_refused_naming_the_opt_in(home, tmp_path) -> None:
+    with pytest.raises(cv.Refused, match="agy_proxy_auth"):
+        cv.ensure_agy(repo(tmp_path, {"name": "env"}))
+    assert not (home / TOKEN).exists()
+
+
+def test_a_login_already_in_the_vm_is_kept_and_redacted_without_proxy_auth(home, tmp_path, monkeypatch) -> None:
+    (home / TOKEN).parent.mkdir(parents=True)
+    (home / TOKEN).write_text('{"access_token": "ya29.secret-access-token"}')
+    cv.ensure_agy(repo(tmp_path, None))
+    assert json.loads((home / TOKEN).read_text()) == {"access_token": "ya29.secret-access-token"}
     sent: list[str] = []
 
     def run(*cmd, **kw):
@@ -228,11 +288,11 @@ def test_the_seeded_login_is_redacted_from_a_posted_report(monkeypatch, home) ->
         return type("R", (), {"stdout": "u\n1"})()
 
     monkeypatch.setattr(cv, "run", run)
-    cv.post(7, "report ya29.secret-access-token and user-scope-secret-value end")
-    assert sent == ["report [secret] and [secret] end"]
+    cv.post(7, "report ya29.secret-access-token end")
+    assert sent == ["report [secret] end"]
 
 
-def test_the_variable_is_stripped_from_the_childs_environment(monkeypatch) -> None:
+def test_agy_reads_its_login_file_and_never_the_keyring(monkeypatch) -> None:
     seen: list[dict] = []
 
     class Stop(Exception):
@@ -242,39 +302,10 @@ def test_the_variable_is_stripped_from_the_childs_environment(monkeypatch) -> No
         seen.append(kw["env"])
         raise Stop
 
-    monkeypatch.setenv("AGY_OAUTH_JSON", "e30=")
     monkeypatch.setattr(cv.subprocess, "Popen", popen)
     with pytest.raises(Stop):
         cv.relay_exec(["agy", "-p", "x"], "brief")
-    assert "AGY_OAUTH_JSON" not in seen[0] and seen[0]["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] == "1"
-
-
-@pytest.mark.parametrize("kind", ["other path", "absolute", "parent", "symlink"])
-def test_a_tar_member_at_any_other_path_is_refused(monkeypatch, home, kind) -> None:
-    link = tarfile.TarInfo(TOKEN)
-    link.type, link.linkname = tarfile.SYMTYPE, "/etc/passwd"
-    seeded = {
-        "other path": login({**GOOD, ".bashrc": b"x"}),
-        "absolute": login({**GOOD, "/etc/cron.d/x": b"x"}),
-        "parent": login({**GOOD, "../escape": b"x"}),
-        "symlink": login({}, [link]),
-    }[kind]
-    monkeypatch.setenv("AGY_OAUTH_JSON", seeded)
-    with pytest.raises(cv.Refused):
-        cv.ensure_agy()
-    assert not (home / TOKEN).exists() and not (home / ".bashrc").exists()
-
-
-def test_an_oversized_member_is_refused_even_compressed(monkeypatch, home) -> None:
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        info = tarfile.TarInfo(TOKEN)
-        info.size = 10 * 1024 * 1024
-        tar.addfile(info, io.BytesIO(b"x" * info.size))
-    monkeypatch.setenv("AGY_OAUTH_JSON", base64.b64encode(buf.getvalue()).decode())
-    with pytest.raises(cv.Refused, match="over"):
-        cv.ensure_agy()
-    assert not (home / TOKEN).exists()
+    assert seen[0]["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] == "1"
 
 
 @pytest.mark.parametrize(
@@ -290,12 +321,6 @@ def test_a_secret_under_any_key_or_shape_is_redacted(content, secret) -> None:
     redact.agy(content)
     assert redact(f"leak {secret} end") == "leak [secret] end"
     assert redact("see https://github.com/x/y end") == "see https://github.com/x/y end"
-
-
-def test_a_variable_that_is_not_a_tar_is_refused(monkeypatch, home) -> None:
-    monkeypatch.setenv("AGY_OAUTH_JSON", "WzFd")  # base64 of [1]
-    with pytest.raises(cv.Refused, match="not a base64 tar"):
-        cv.ensure_agy()
 
 
 def test_a_report_with_links_and_dates_survives_post_with_both_logins_loaded(
