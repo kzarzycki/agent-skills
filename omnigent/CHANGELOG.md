@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.89 - 2026-12-18
+
+- `agents.verifier.cross_family: preferred` (#4632) in a developer's loop.yml tries another model family first among the harnesses that file names and falls back to the author's own silently; without it a verifier start keeps the configured order, and no `Harnesses:` proof is asked of the gate.
+
 ## 0.37.88 - 2026-12-17
 
 - omnigent-agents: a remote `claude-cloud --pr N` start (`--host <bridge>`) sends the PR's current branch as `cloud_ref` (an explicit `--cloud-ref` still wins), and any `claude-cloud --pr N` start puts the PR's head SHA in the brief for the session to check, so a PR branch that moved no longer starts on a stale commit; unresolved PR metadata refuses the start (#4623)
