@@ -257,6 +257,7 @@ def test_proxy_auth_writes_a_placeholder_login_with_no_refresh_token_and_a_far_e
     assert path.stat().st_mode & 0o777 == 0o600
     assert not path.is_relative_to(Path.cwd())
     assert not (home / SCOPE).exists()
+    assert cv.REDACT.secrets == set()  # the placeholder is no secret: a report may name it
 
 
 def test_proxy_auth_reads_no_agy_variable(home, tmp_path, monkeypatch) -> None:

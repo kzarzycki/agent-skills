@@ -71,10 +71,11 @@ else:
     expired = login["expiry_date"] / 1000 <= now
 if expired:
     login["access_token"] = os.environ["FAKE_NEW_TOKEN"]
+    lives = float(os.environ.get("FAKE_NEW_LIVES") or 3600)
     if "expiry" in login:
-        login["expiry"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + 3600))
+        login["expiry"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + lives))
     else:
-        login["expiry_date"] = int((now + 3600) * 1000)
+        login["expiry_date"] = int((now + lives) * 1000)
     json.dump(login, open(path, "w"))
 print("gemini-3-pro")
 """
@@ -189,6 +190,10 @@ def test_a_login_near_expiry_is_refreshed_through_agy_and_the_new_token_is_pushe
         ("no login", "no agy login at ~/.gemini/antigravity-cli/antigravity-oauth-token"),
         ("no expiry", "no readable expiry"),
         ("empty token", "holds no access token"),
+        # agy exits 0 but hands back the same token with a new expiry: not a refresh
+        ("same token back", "did not refresh (`agy models` exited 0"),
+        # a new token that is already near its end is as stale as the old one
+        ("new token short-lived", "did not refresh (`agy models` exited 0, 5 min left)"),
     ],
 )
 def test_a_failed_or_stale_login_exits_non_zero_and_changes_no_secret(
@@ -200,7 +205,14 @@ def test_a_failed_or_stale_login_exits_non_zero_and_changes_no_secret(
     line: str,
 ) -> None:
     home = world.home  # type: ignore[attr-defined]
-    monkeypatch.setenv("FAKE_AGY_FAIL", "1")
+    if case == "same token back":
+        monkeypatch.setenv("FAKE_NEW_TOKEN", TOKEN)
+        write_login(home, TOKEN, left=5 * 60)
+    elif case == "new token short-lived":
+        monkeypatch.setenv("FAKE_NEW_LIVES", "300")
+        write_login(home, TOKEN, left=5 * 60)
+    else:
+        monkeypatch.setenv("FAKE_AGY_FAIL", "1")
     if case == "refresh fails":
         write_login(home, TOKEN, left=5 * 60)
     elif case == "expired, refresh fails":
@@ -367,3 +379,16 @@ def test_a_login_with_a_millisecond_expiry_date_is_read_and_refreshed_the_same_w
     path.write_text(json.dumps({"access_token": TOKEN, "expiry_date": int((NOW + left) * 1000)}))
     assert run_refresh(world, checkouts(tmp_path)[:1]) == 0
     assert secrets_of(world, "env_a") == {h: [pushed] for h in HOSTS}
+
+
+def test_marking_the_login_expired_leaves_a_login_agy_changed_meanwhile(tmp_path: Path) -> None:
+    say = act.CC.Out()
+    path = write_login(tmp_path, TOKEN, left=300)
+    login, token, _ = act.read_login(path, say)
+    write_login(tmp_path, NEW, left=3600)  # agy refreshed it between the read and the mark
+    before = path.read_text()
+    act.mark_expired(path, login, token)
+    assert path.read_text() == before
+    act.mark_expired(path, *act.read_login(path, say)[:2])
+    assert act.read_login(path, say)[2] < NOW - 86400
+    assert json.loads(path.read_text())["access_token"] == NEW
