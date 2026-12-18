@@ -889,9 +889,7 @@ def test_cross_family_preferred_is_a_developer_loop_yml_choice_4632(tmp_path: Pa
         "agents:\n  verifier:\n    cross_family: off\n"
     )
     assert not LC.prefers_cross_family(LC.load_config(None, home=home))
-    assert not LC.prefers_cross_family(
-        LC.load_config(None, home=tmp_path / "none")
-    )
+    assert not LC.prefers_cross_family(LC.load_config(None, home=tmp_path / "none"))
     (home / ".agents" / "loop.local.yml").write_text(
         "agents:\n  verifier:\n    cross_family: required\n"
     )
