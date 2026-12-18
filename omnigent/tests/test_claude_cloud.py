@@ -66,14 +66,16 @@ class World:
 
     def __init__(self) -> None:
         self.envs: dict[str, dict] = {}
-        self.creds: list[dict] = []  # {id, host, environment_id}
+        self.creds: list[
+            dict
+        ] = []  # {id, host, environment_id, value}; one without an environment is in each
         self.requests: list[tuple[str, str, Any]] = []
         self.fail_credentials = ""
 
     def call(self, path, body, auth, masked=(), method=""):
         verb = method or ("GET" if body is None else "POST")
         self.requests.append((verb, path, body))
-        route, _, _query = path.partition("?")
+        route, _, query = path.partition("?")
         if route == "/v1/environment_providers":
             return {
                 "environments": [
@@ -94,7 +96,8 @@ class World:
         if route.startswith(cc.CREDENTIALS):
             if self.fail_credentials:
                 raise cc.Refused(f"{verb} {cc.CREDENTIALS}: HTTP {self.fail_credentials}: nope")
-            if verb == "GET":  # the live listing's row shape
+            env = query.removeprefix("environment_id=")
+            if verb == "GET":  # the live listing's row shape, one environment's
                 return {
                     "credentials": [
                         {
@@ -106,13 +109,21 @@ class World:
                             "header_names": ["Authorization"],
                         }
                         for c in self.creds
+                        if c.get("environment_id", env) == env
                     ]
                 }
             if verb == "DELETE":
                 ident = route.rsplit("/", 1)[-1]
                 self.creds = [c for c in self.creds if c["id"] != ident]
                 return {}
-            self.creds.append({"id": f"cred{len(self.requests)}", "host": body["host"]})
+            self.creds.append(
+                {
+                    "id": f"cred{len(self.requests)}",
+                    "host": body["host"],
+                    "environment_id": body["environment_id"],
+                    "value": body["bearer"]["value"],
+                }
+            )
             return {}
         raise AssertionError(path)
 

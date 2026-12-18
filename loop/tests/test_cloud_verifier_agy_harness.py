@@ -23,7 +23,9 @@ def vm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, list[list
     (home / ".agents").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
-    monkeypatch.setenv("AGY_OAUTH_JSON", "e30=")
+    login = home / cv.AGY_FILES[0]  # a login file already in the VM
+    login.parent.mkdir(parents=True)
+    login.write_text("{}")
     monkeypatch.delenv(cv.SNAPSHOT_VAR, raising=False)
     monkeypatch.setattr(cv, "pr_risk", lambda pr: None)
     monkeypatch.setattr(cv, "ensure_agy", lambda: None)
