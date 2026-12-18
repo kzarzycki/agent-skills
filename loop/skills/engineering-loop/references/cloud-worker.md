@@ -130,7 +130,7 @@ or the owner's private network.
   - *Proxy auth (#4655):* the VM never holds a Google credential. The project opts its environment in with
     `"agy_proxy_auth": true` in `.claude/claude-cloud-environment.json`, which also lists agy's install hosts
     (`antigravity.google` and the auto-updater's `run.app` host its `install.sh` calls); applying the definition
-    allows agy's two Google hosts and drops the old route's `AGY_OAUTH_JSON` variable from the environment. In the VM,
+    allows agy's two Google hosts and drops the old route's login variable from the environment. In the VM,
     `ensure_agy` writes a placeholder login to `~/.gemini/antigravity-cli/antigravity-oauth-token` in the shape agy
     writes (`auth_method`, `id_token_email` and a `token` object): a placeholder access token, no `refresh_token` key
     (a placeholder one makes agy refresh first and fail with `invalid_grant`) and an `expiry` decades out, so agy makes
