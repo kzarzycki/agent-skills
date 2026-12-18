@@ -875,3 +875,23 @@ def test_validation_verifier_cross_family_is_known_and_refuses_both_spellings() 
         )
     with pytest.raises(LC.ConfigError, match=r"verifier\.cross_family"):
         LC.validate_gatekeeper({"verifier": {"cross_family": "never"}}, ".gatekeeper.yml")
+
+
+def test_cross_family_preferred_is_a_developer_loop_yml_choice_4632(tmp_path: Path) -> None:
+    """`agents.verifier.cross_family` validates in a loop.yml, the highest layer wins, and unset is no preference."""
+    home = tmp_path / "home"
+    (home / ".agents").mkdir(parents=True)
+    (home / ".agents" / "loop.yml").write_text(
+        "agents:\n  verifier:\n    cross_family: preferred\n"
+    )
+    assert LC.prefers_cross_family(LC.load_config(None, home=home))
+    (home / ".agents" / "loop.local.yml").write_text(
+        "agents:\n  verifier:\n    cross_family: off\n"
+    )
+    assert not LC.prefers_cross_family(LC.load_config(None, home=home))
+    assert not LC.prefers_cross_family(LC.load_config(None, home=tmp_path / "none"))
+    (home / ".agents" / "loop.local.yml").write_text(
+        "agents:\n  verifier:\n    cross_family: required\n"
+    )
+    with pytest.raises(LC.ConfigError):
+        LC.load_config(None, home=home)

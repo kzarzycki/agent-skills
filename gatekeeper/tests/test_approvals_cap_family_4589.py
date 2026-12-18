@@ -1,5 +1,5 @@
 """The cap counts only the verifier passes the repo's family policy can land (#4589): a pass of the author's own family
-under `cross_family: required`, or under `preferred` with no valid `Harnesses:` proof, is not one of the cap's passes."""
+under `cross_family: required`, is not one of the cap's passes."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ from approvals_harness import BASE, HEAD, approvals, pull
 from test_approvals import add, loop_md, verdict_on
 
 AUTHOR = "Closes #12.\nSpec deviations: none\n\nImpl: cc/sonnet-5.5/high · Session: https://x/c/1\n"
-UNAVAILABLE = "codex=unavailable (usage limit); agy=unavailable (quota); claude=selected"
 CAP = approvals.cap(None)
 
 
@@ -67,18 +66,10 @@ def test_mixed_passes_count_only_the_landable_ones(
     assert briefing(monkeypatch, tmp_path, "cross_family: required\n", [OTHER] * 4) == 1
 
 
-def test_preferred_without_proof_ignores_same_family_passes(
+def test_preferred_in_the_repo_policy_counts_as_omitted(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    assert briefing(monkeypatch, tmp_path, "cross_family: preferred\n", [SAME] * (CAP + 1)) == 0
-
-
-def test_preferred_with_valid_proof_counts_as_today(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    proven = [("claude, same-family", UNAVAILABLE)] * (CAP + 1)
-    assert briefing(monkeypatch, tmp_path, "cross_family: preferred\n", proven) == 1
-    assert "past the cap" in capsys.readouterr().out
+    assert briefing(monkeypatch, tmp_path, "cross_family: preferred\n", [SAME] * (CAP + 1)) == 1
 
 
 def test_no_family_setting_counts_as_today(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

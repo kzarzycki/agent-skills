@@ -48,7 +48,11 @@ Policy in `.gatekeeper.yml` scales enforcement smoothly per branch and risk leve
 
 - `spec.auto` — auto-approve low-risk specs (`bug`, `follow-up`, `sub-issue`, or `true`), while holding everything else for owner approval.
 - `targets.<branch-glob>` + `loop.spec_required: false` — let `spike/*` or incubating branches skip up-front specs while keeping tests, verification, and merge gates.
-- `verifier.cross_family: preferred | required` — require an independent model family to review before `land` merges.
+- `verifier.cross_family: required` — hard team gate: no same-family verifier verdict lands (see Cross-family verification, below).
+
+### Cross-family verification (optional)
+
+Off by default. Opt in personally or as a team gate: [guides/cross-family.md](guides/cross-family.md).
 
 ### Rung 4: Scale to parallel teams and Chief of Staff
 

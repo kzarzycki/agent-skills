@@ -115,9 +115,6 @@ risk:
     - .agents/loop.yml
     - .agents/loop.md
 
-verifier:
-  cross_family: preferred
-
 issue_lint:
   # soft rollout (#3931): `approve spec` and `check build` print each finding and pass; issue-lint.yml keeps one sticky
   # comment per issue. `enforce` follows after a week or two of real traffic.
