@@ -69,3 +69,13 @@ def test_existing_answers_still_pass(key: str) -> None:
         else "Approve",
     }
     assert refusal(found) is None
+
+
+def test_multi_select_choice_list_passes() -> None:
+    assert refusal(card({"#7 merge": [APPROVE]})) is None
+
+
+def test_promptless_card_with_answers_and_choices_does_not_self_verify() -> None:
+    found = card({"q": "Approve"})
+    found["answers"] = {"q": f"Approve #7 {HEAD[:12]}"}
+    assert refusal(found) is not None
