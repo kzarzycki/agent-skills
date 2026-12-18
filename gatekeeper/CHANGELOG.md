@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.90 - 2026-12-18
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.89 - 2026-12-18
 
 - `verifier.cross_family: preferred` in `.gatekeeper.yml` is deprecated (#4632): it asks nothing (no `Harnesses:` proof; the legacy `same_family: when_unavailable` likewise) and prints a notice pointing to the developer's own loop.yml; `required` still gates. The pack's own policy drops it.
