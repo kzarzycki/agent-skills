@@ -6375,7 +6375,9 @@ def card_refusal(
     answered = ("answers", "answer") + (("choices",) if "questions" in card else ())
     asked = json.dumps({key: value for key, value in card.items() if key not in answered})
     if "questions" not in card and isinstance(card.get("choices"), dict):
-        asked = json.dumps({**{k: v for k, v in card.items() if k != "choices"}, "choices": list(card["choices"])})
+        asked = json.dumps(
+            {**{k: v for k, v in card.items() if k != "choices"}, "choices": list(card["choices"])}
+        )
         asked += " " + " ".join(str(v) for v in card["choices"].values() if isinstance(v, str))
     if not re.search(rf"#{number}\b", asked) or head[:12].lower() not in asked.lower():
         return f"{where} does not name PR #{number} and its head {head[:12]}: ask about this PR's head on the card"

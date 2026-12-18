@@ -64,6 +64,8 @@ def test_existing_answers_still_pass(key: str) -> None:
         "question_id": "question_1",
         "status": "answered",
         "questions": [{"question": f"Merge PR #7 at head {HEAD[:12]}?"}],
-        key: {"Merge PR #7 at head " + HEAD[:12] + "?": "Approve"} if key == "answers" else "Approve",
+        key: {"Merge PR #7 at head " + HEAD[:12] + "?": "Approve"}
+        if key == "answers"
+        else "Approve",
     }
     assert refusal(found) is None
