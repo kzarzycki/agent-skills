@@ -6330,8 +6330,8 @@ def question_card(question_id: str) -> dict[str, Any] | str:
 
 
 def card_answers(card: dict[str, Any]) -> list[str]:
-    """The answers the owner chose on a card: the strings under its `answers` or `answer` (a list, a
-    `{question: answer}` map, or answer objects with an `answer`, `label` or `value`), never the options offered."""
+    """The answers the owner chose on a card: the strings under its `answers`, `answer` or `choices` (Omnigent's
+    `{header: chosen label}` map; a list, or answer objects with an `answer`, `label` or `value`), never the options offered."""
     found: list[str] = []
 
     def take(value: Any) -> None:
@@ -6345,7 +6345,7 @@ def card_answers(card: dict[str, Any]) -> list[str]:
             for item in picked or list(value.values()):
                 take(item)
 
-    for key in ("answers", "answer"):
+    for key in ("answers", "answer", "choices"):
         take(card.get(key))
     return found
 
@@ -6367,9 +6367,16 @@ def card_refusal(
         return (
             f"{where} was resolved by {card['resolved_by']}, not answered by the owner on the card"
         )
-    asked = json.dumps(
-        {key: value for key, value in card.items() if key not in ("answers", "answer")}
-    )
+    action = card.get("action")
+    if action is not None and str(action).strip().lower() != "accept":
+        return f"{where} was not accepted (action `{action}`): only an accepted answer is the owner's go"
+    # Omnigent's read-back holds no prompt: its `choices` map is {header: chosen label}, so the keys are the question
+    # and the values the answer; with a prompt (`questions`) present, `choices` is answer only.
+    answered = ("answers", "answer") + (("choices",) if "questions" in card else ())
+    asked = json.dumps({key: value for key, value in card.items() if key not in answered})
+    if "questions" not in card and isinstance(card.get("choices"), dict):
+        asked = json.dumps({**{k: v for k, v in card.items() if k != "choices"}, "choices": list(card["choices"])})
+        asked += " " + " ".join(str(v) for v in card["choices"].values() if isinstance(v, str))
     if not re.search(rf"#{number}\b", asked) or head[:12].lower() not in asked.lower():
         return f"{where} does not name PR #{number} and its head {head[:12]}: ask about this PR's head on the card"
     answers = card_answers(card)
