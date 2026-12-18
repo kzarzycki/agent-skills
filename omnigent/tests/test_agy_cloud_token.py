@@ -298,7 +298,10 @@ def test_the_command_run_twice_through_its_cli_keeps_one_secret_per_host_and_pri
     paths = checkouts(tmp_path)
     argv = [sys.executable, str(SCRIPT), *(a for p in paths for a in ("--checkout", p))]
     try:
-        runs = [subprocess.run(argv, env=env, capture_output=True, text=True, timeout=60) for _ in range(2)]
+        runs = [
+            subprocess.run(argv, env=env, capture_output=True, text=True, timeout=60, check=False)
+            for _ in range(2)
+        ]
     finally:
         server.shutdown()
     for done in runs:
