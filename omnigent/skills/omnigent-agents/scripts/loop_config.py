@@ -209,7 +209,14 @@ ENTRY: dict[str, Any] = {
     "session": _text,
     "fallback": ("list", FALLBACK),
 }
-ROLE = {**ENTRY, "by_size": ("map", SIZES, ENTRY), "by_risk": ("map", RISKS, ENTRY)}
+# `agents.verifier.cross_family: preferred` (#4632): a developer's own opt-in, in their loop.yml, to try a verifier of
+# another model family first among the harnesses that file names, falling back to the author's own with no gate proof
+ROLE = {
+    **ENTRY,
+    "by_size": ("map", SIZES, ENTRY),
+    "by_risk": ("map", RISKS, ENTRY),
+    "cross_family": ("preferred", "off"),
+}
 SCHEMA: dict[str, Any] = {
     "setup": _text,
     # the backend that starts and watches the loop's agents (orchestrating-agents)
@@ -1014,6 +1021,18 @@ def resolve(
                 out[attr] = (hit, layer.name)
                 break
     return out
+
+
+def prefers_cross_family(config: Config) -> bool:
+    """Whether the highest layer that sets `agents.verifier.cross_family` says `preferred` (#4632); unset or `off` is
+    no preference, which is the pack's default."""
+    value = None
+    for layer in config.layers:
+        agents = layer.data.get("agents")
+        block = agents.get("verifier") if isinstance(agents, dict) else None
+        if isinstance(block, dict) and block.get("cross_family") is not None:
+            value = block["cross_family"]
+    return value == "preferred"
 
 
 def for_harness(

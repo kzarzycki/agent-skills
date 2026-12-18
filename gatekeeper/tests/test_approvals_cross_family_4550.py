@@ -62,38 +62,42 @@ def test_required_lands_another_family(monkeypatch: pytest.MonkeyPatch) -> None:
     assert proofs("cross_family: required\n", "codex/terra-6.1/med", monkeypatch) == []
 
 
-def test_preferred_lands_a_same_family_verdict_when_every_other_family_was_unavailable(
+@pytest.mark.parametrize("record", ["", UNAVAILABLE, AVAILABLE])
+def test_preferred_in_the_repo_policy_asks_nothing(
+    record: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4632: `preferred` is a developer's loop.yml choice; in .gatekeeper.yml it is deprecated and adds no
+    `Harnesses:` proof, so a same-family verdict lands with or without a record."""
+    assert proofs("cross_family: preferred\n", SAME, monkeypatch, record) == []
+
+
+def test_omitted_needs_no_harnesses_record_and_required_still_gates(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert proofs("cross_family: preferred\n", SAME, monkeypatch, UNAVAILABLE) == []
+    assert proofs("", SAME, monkeypatch, AVAILABLE) == []
+    assert proofs("cross_family: required\n", SAME, monkeypatch, UNAVAILABLE) != []
 
 
-def test_preferred_refuses_one_with_another_family_available(
-    monkeypatch: pytest.MonkeyPatch,
+def test_preferred_in_the_repo_policy_says_where_it_went(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    found = proofs("cross_family: preferred\n", SAME, monkeypatch, AVAILABLE)
-    assert any("cross_family: preferred" in line and "codex" in line for line in found)
-
-
-def test_preferred_refuses_one_with_no_availability_record(monkeypatch: pytest.MonkeyPatch) -> None:
-    found = proofs("cross_family: preferred\n", SAME, monkeypatch)
-    assert any("Harnesses" in line for line in found)
+    approvals.DEPRECATED.clear()
+    proofs("cross_family: preferred\n", SAME, monkeypatch)
+    assert "~/.agents/loop.yml" in capsys.readouterr().err
 
 
 def test_preferred_lands_another_family_without_a_record(monkeypatch: pytest.MonkeyPatch) -> None:
     assert proofs("cross_family: preferred\n", "codex/terra-6.1/med", monkeypatch) == []
 
 
-@pytest.mark.parametrize(
-    ("legacy", "new"),
-    [("never", "required"), ("when_unavailable", "preferred")],
-)
+@pytest.mark.parametrize("legacy", ["never", "when_unavailable"])
 def test_the_legacy_name_judges_as_its_cross_family_one(
-    legacy: str, new: str, monkeypatch: pytest.MonkeyPatch
+    legacy: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    for family, record in ((SAME, ""), (SAME, UNAVAILABLE), (SAME, AVAILABLE)):
-        old = proofs(f"same_family: {legacy}\n", family, monkeypatch, record)
-        now = proofs(f"cross_family: {new}\n", family, monkeypatch, record)
+    new = {"never": "required", "when_unavailable": "preferred"}[legacy]
+    for record in ("", UNAVAILABLE, AVAILABLE):
+        old = proofs(f"same_family: {legacy}\n", SAME, monkeypatch, record)
+        now = proofs(f"cross_family: {new}\n", SAME, monkeypatch, record)
         assert bool(old) == bool(now)
 
 
@@ -121,6 +125,6 @@ def test_an_invalid_value_is_refused(setting: str, monkeypatch: pytest.MonkeyPat
 def test_the_legacy_name_says_what_to_write(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    approvals.DEPRECATED.discard("verifier.same_family: when_unavailable")
-    proofs("same_family: when_unavailable\n", "codex/terra-6.1/med", monkeypatch)
-    assert "verifier.cross_family: preferred" in capsys.readouterr().err
+    approvals.DEPRECATED.discard("verifier.same_family: never")
+    proofs("same_family: never\n", "codex/terra-6.1/med", monkeypatch)
+    assert "verifier.cross_family: required" in capsys.readouterr().err

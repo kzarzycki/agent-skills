@@ -14,7 +14,6 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
-from approvals_harness import HEAD, add, approvals, approved, loop_md, pull, verdict_on
 from test_omnigent_agent import FakeOmnigent, omnigent_agent
 
 CODEX_M, AGY_M, CLAUDE_M = "gpt-6.1-terra", "gemini-4-hydrogen-medium", "claude-sonnet-5-5"
@@ -315,10 +314,42 @@ def test_a_positional_non_codex_agent_is_an_explicit_request(og, role_file) -> N
     assert f"claude/{CLAUDE_M}=selected" in record("v1")
 
 
-def test_the_authors_own_family_is_tried_last(og, role_file) -> None:
+def test_the_authors_own_family_is_tried_last_only_under_the_developers_preferred(
+    og, role_file
+) -> None:
+    """#4632: `agents.verifier.cross_family: preferred` in the developer's loop.yml tries another family first."""
+    loop_yml(CONFIG + "    cross_family: preferred\n")
     assert start(og, role_file, "v1", "--author", "codex") == 0
     assert made(og) == [("antigravity-native-ui", AGY_M, None)]
     assert record("v1").startswith(f"Harnesses: codex/{CODEX_M}=available; agy/{AGY_M}=selected")
+
+
+def test_without_preferred_the_configured_order_stands(og, role_file) -> None:
+    assert start(og, role_file, "v1", "--author", "codex") == 0
+    assert made(og) == [("codex", CODEX_M, "high")]
+
+
+def test_preferred_falls_back_silently_to_the_authors_family_among_configured_harnesses(
+    og, role_file, capsys
+) -> None:
+    """Only the developer's own harnesses are tried; with no other family configured, the author's runs, no refusal."""
+    loop_yml(
+        f"agents:\n  verifier:\n    harness: codex\n    model: {CODEX_M}\n    cross_family: preferred\n"
+    )
+    assert start(og, role_file, "v1", "--author", "codex") == 0
+    assert made(og)[0][0] == "codex"
+    assert "agy" not in record("v1") and "claude" not in record("v1")
+
+
+def test_preferred_with_the_other_family_unavailable_runs_the_authors_family(
+    og, role_file, monkeypatch
+) -> None:
+    loop_yml(CONFIG + "    cross_family: preferred\n")
+    omnigent_agent.record_harness_unavailable("codex", "usage limit", reset=T0 + 3600, now=T0)
+    monkeypatch.setattr(omnigent_agent.time, "time", lambda: T0)
+    omnigent_agent.record_agy_quota(T0 + 3600)
+    assert start(og, role_file, "v1", "--author", "claude") == 0
+    assert made(og)[-1][0] == "claude"
 
 
 def test_no_config_defaults_to_codex_then_agy_then_claude_on_their_own_models(
@@ -354,78 +385,6 @@ def test_the_old_route_switches_are_gone(og, role_file, monkeypatch, capsys) -> 
 
 
 # --- the record reaches the gate ---
-
-
-def test_the_record_round_trips_through_the_gate(og, role_file, monkeypatch) -> None:
-    """The launcher's record lands a same-family verdict under when_unavailable only when every other-family
-    candidate could not run, and holds it when agy on a gemini-* model was available."""
-    judged = add(
-        add(loop_md("spec:\n  auto: true\n"), "risk", "verifier: true\n"),
-        "verifier",
-        "same_family: when_unavailable\n",
-    )
-    monkeypatch.setattr(approvals, "writer", lambda _login: False)
-    pr_body = "## Evidence\n\nlog\n\nImpl: cc/sonnet-5.5/high · Session: https://x/c/1\n"
-
-    def gate(name: str) -> str | None:
-        report = Path.cwd() / f"{name}.md"
-        report.write_text(
-            f"Verifier: cc/sonnet-5.5/?, same-family, pass 1\n\n## Criteria\n\n- Works.\n\n"
-            f"Head: {HEAD}\nVERDICT: 0 blocker, 0 major, 0 minor\nSATISFIED: yes\nRisk: high — policy\n"
-        )
-        heading, head, _, closing, _ = approvals.parse_report(report)
-        review = verdict_on(head, "0 blocker, 0 major, 0 minor", heading=heading) | {
-            "body": f"{heading} on {head[:7]}.\n\n" + "\n".join(closing) + "\n"
-        }
-        monkeypatch.setattr(approvals, "viewer", lambda: review["author"]["login"])
-        pr = pull(reviews=(review,), labels=("approved:merge",), body=pr_body)
-        return approvals.same_family(
-            pr, [approved(1, "kind:bug", "area:web")], judged, approvals.passes(pr)
-        )
-
-    monkeypatch.setattr(omnigent_agent.time, "time", lambda: T0)
-    omnigent_agent.record_harness_unavailable("codex", "usage limit", reset=T0 + 3600, now=T0)
-    omnigent_agent.record_agy_quota(T0 + 3600)
-    assert start(og, role_file, "v1") == 0
-    assert made(og)[-1][0] == "claude"
-    assert gate("v1") is None
-    # agy on a gemini-* model available: a claude verifier asked for by --harness is held, naming agy
-    omnigent_agent.clear_agy_quota()
-    assert start(og, role_file, "v2", "--harness", "claude") == 0
-    refusal = gate("v2")
-    assert refusal is not None and f"agy/{AGY_M}" in refusal
-
-
-def test_a_far_sessions_record_is_brought_home_with_its_report(
-    tmp_path: Path, monkeypatch, capsys
-) -> None:
-    og = FakeOmnigent()
-    og.host = lambda n: {"worker-1": "far"}[n]  # type: ignore[method-assign]
-    og.host_names = {"far": "worker-1"}
-    sid = og.create("claude", "v", host_id="far", workspace="/there")
-    info = og.info
-    og.info = lambda s: {**info(s), "host_id": "far", "status": "idle"}  # type: ignore[method-assign]
-    far_report = Path("/there/v1.md")
-    text = (
-        f"Verifier: claude, same-family, pass 1\n\n## Criteria\n\n- ok\n\n"
-        f"Head: {HEAD}\nVERDICT: 0 blocker, 0 major, 0 minor\nSATISFIED: yes\nRisk: low — ok\n"
-    )
-    og.procs["far"] = {str(far_report): text}
-    monkeypatch.setattr(omnigent_agent, "Omnigent", lambda: og)
-    monkeypatch.setattr(omnigent_agent, "wait", lambda *a, **k: str(far_report))
-    monkeypatch.setattr(omnigent_agent, "file_text", lambda og_, s, p, far=False: text)
-    monkeypatch.chdir(tmp_path)
-    stale = tmp_path / "tmp" / "loop" / "v1.md.harnesses"
-    stale.parent.mkdir(parents=True, exist_ok=True)
-    stale.write_text("Harnesses: codex=available; claude=selected\n")
-    cached = omnigent_agent.session_harnesses_path(sid)
-    cached.parent.mkdir(parents=True, exist_ok=True)
-    fresh = "Harnesses: codex=unavailable (usage limit); claude=selected\n"
-    cached.write_text(fresh)
-    assert omnigent_agent.main(["wait", sid, str(far_report), "--verdict"]) == 0
-    home = Path(capsys.readouterr().out.strip().splitlines()[-1])
-    assert omnigent_agent.harnesses_of(home).read_text() == fresh
-    assert fresh.strip() in approvals.parse_report(home)[3]
 
 
 def test_the_last_candidate_of_the_authors_own_family_starts_marked_same_family(

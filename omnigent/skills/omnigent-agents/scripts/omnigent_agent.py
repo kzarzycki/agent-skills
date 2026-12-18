@@ -1272,6 +1272,7 @@ def select_verifier_harness(
     now: float | None = None,
     can_run: Callable[[str], str] | None = None,
     model: str | None = None,
+    cross_family: bool = False,
 ) -> tuple[dict[str, Any], list[tuple[dict[str, Any], str, str]]]:
     """Pick the verifier candidate for this start, and each candidate's state at it.
 
@@ -1282,7 +1283,8 @@ def select_verifier_harness(
       record), on `model` (a `--model` flag) where given, so its availability is the model's that runs (agy's quota
       bucket); recorded unavailable at `now` is a `Fail` naming the reason. The others keep their states, so the gate
       still sees an other-family candidate that was available.
-    - Otherwise walks `candidates` in order, other-family ones before the `author`'s own family, skipping one
+    - Otherwise walks `candidates` in order (with `cross_family`, the developer's loop.yml `preferred` (#4632), other-family
+      ones before the `author`'s own family, so a lone same-family candidate is still chosen, silently), skipping one
       recorded unavailable at `now` (a usage limit, a login refusal, agy's quota bucket for its model), or that
       `can_run(harness)` says can't run here (e.g. no agy on this host: recorded `available (skipped: <why>)`, since
       another host could run it, so the gate's `when_unavailable` is never weakened). None left is a `Fail` naming
@@ -1325,7 +1327,8 @@ def select_verifier_harness(
     order = sorted(
         range(len(states)),
         key=lambda i: (
-            bool(own_family)
+            cross_family
+            and bool(own_family)
             and harness_family(states[i][0]["harness"], states[i][0]["model"]) == own_family
         ),
     )
@@ -19333,8 +19336,9 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             workspace_here = str(args.workspace or os.getcwd())
             host_here = og.host(args.host) if args.host else None
             brief_text = text_or_file(args.brief)[0]
+            loop_cfg = agent_config(workspace_here, og, host_here)
             got = resolve(
-                agent_config(workspace_here, og, host_here),
+                loop_cfg,
                 "verifier",
                 lambda: job_attributes(
                     "verifier",
@@ -19351,6 +19355,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
                 requested,
                 author=args.author,
                 model=args.model,
+                cross_family=bool(got["harness"][0]) and LOOP_CONFIG.prefers_cross_family(loop_cfg),
                 can_run=lambda h: (
                     "no agy on this host: needs --host"
                     if h == "agy" and not args.host and not local_offers_agy(og)
