@@ -65,9 +65,16 @@ now = float(os.environ.get("FAKE_NOW") or time.time())
 if os.environ.get("FAKE_AGY_FAIL"):
     print("refresh failed: invalid_grant", file=sys.stderr)
     sys.exit(1)
-if datetime.fromisoformat(login["expiry"]).timestamp() <= now:
+if "expiry" in login:
+    expired = datetime.fromisoformat(login["expiry"]).timestamp() <= now
+else:
+    expired = login["expiry_date"] / 1000 <= now
+if expired:
     login["access_token"] = os.environ["FAKE_NEW_TOKEN"]
-    login["expiry"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + 3600))
+    if "expiry" in login:
+        login["expiry"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + 3600))
+    else:
+        login["expiry_date"] = int((now + 3600) * 1000)
     json.dump(login, open(path, "w"))
 print("gemini-3-pro")
 """
@@ -347,3 +354,16 @@ def test_this_repository_opts_in_and_allows_the_agy_install_hosts() -> None:
     assert any(
         h.startswith("antigravity-cli-auto-updater-") and h.endswith(".run.app") for h in hosts
     )
+
+
+@pytest.mark.parametrize(
+    ("left", "pushed"), [(3000, TOKEN), (5 * 60, NEW)], ids=["fresh", "near expiry"]
+)
+def test_a_login_with_a_millisecond_expiry_date_is_read_and_refreshed_the_same_way(
+    tmp_path: Path, world: World, left: float, pushed: str
+) -> None:
+    path = world.home / act.LOGIN  # type: ignore[attr-defined]
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"access_token": TOKEN, "expiry_date": int((NOW + left) * 1000)}))
+    assert run_refresh(world, checkouts(tmp_path)[:1]) == 0
+    assert secrets_of(world, "env_a") == {h: [pushed] for h in HOSTS}
