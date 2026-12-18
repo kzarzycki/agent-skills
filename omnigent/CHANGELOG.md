@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.91 - 2026-12-18
+
+- `claude_cloud.py setup` sends a network secret as the raw token, since the cloud proxy puts the value on the request as it is and an upstream refuses the base64, and replaces a host's existing secrets by the live listing's `credential.host_constraint` and `credential.id`, so a re-run leaves one secret per host instead of adding another (#4654).
+
 ## 0.37.90 - 2026-12-18
 
 - A `claude-cloud` start honors `OMNIGENT_PERMISSION_MODE` when it names `auto` or `bypassPermissions` and no `--permission-mode` is given, so an unattended coordinator's cloud children no longer start in `auto` and stall on a prompt; the flag still wins, and any other value still warns and is not sent (#4642).
