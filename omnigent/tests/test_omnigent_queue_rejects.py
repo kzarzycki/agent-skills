@@ -399,7 +399,9 @@ def test_dequeue_unarchives_lead(tmp_path, monkeypatch) -> None:
     og.unarchive = lambda sid: (order.append(f"unarchive {sid}"), unarchive(sid))[1]
     og.send = lambda sid, text: (order.append(f"send {sid}"), send(sid, text))[1]
     run(og, registry, monkeypatch, 2)
-    assert [a for a in asked if a["sid"] == "L"] == [{"sid": "L", "unarchive": True}]
+    assert [a for a in asked if a["sid"] == "L"] == [
+        {"sid": "L", "unarchive": True, "exclude": ("cos",)}
+    ]
     assert order[:2] == ["unarchive L", "send L"]
     assert [s for s, _ in relays(og, 12)] == ["L"]
 
