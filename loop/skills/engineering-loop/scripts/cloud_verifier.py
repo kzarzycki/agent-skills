@@ -141,13 +141,20 @@ AGY_FILES = (
     ".gemini/antigravity-cli/antigravity-oauth-token",
     ".config/antigravity/credential-user-scope",
 )
-# The placeholder login: an access token that authorises nothing, no `refresh_token` key (a placeholder one makes agy
-# refresh first and fail with `invalid_grant`) and an expiry far enough out that agy never tries to refresh it.
+# The placeholder login, in the shape agy writes (a `token` object of Go's oauth2 shape) and a live probe with agy
+# 1.6.0 got a model reply with: an access token that authorises nothing, no `refresh_token` key (a placeholder one
+# makes agy refresh first and fail with `invalid_grant`) and an expiry far enough out that agy never refreshes it.
 AGY_PLACEHOLDER = {
-    "access_token": "proxy-auth-placeholder",
-    "token_type": "Bearer",
-    "expiry": "2099-01-01T00:00:00Z",
+    "auth_method": "consumer",
+    "id_token_email": "proxy-auth@example.com",
+    "token": {
+        "access_token": "proxy-auth-placeholder",
+        "token_type": "Bearer",
+        "expiry": "2099-01-01T00:00:00Z",
+    },
 }
+# the second login file's placeholder, as the probe had it (no newline)
+AGY_PLACEHOLDER_SCOPE = "00000000000000000"
 AGY_INSTALL = "curl -fsSL https://antigravity.google/cli/install.sh | bash"
 # `agy -p` with no login runs until killed, so every run is bounded, under an hour's pass.
 AGY_PRINT_TIMEOUT = "3300s"
@@ -775,10 +782,15 @@ def ensure_agy(root: Path | None = None) -> None:
         run("bash", "-c", f"set -o pipefail; {AGY_INSTALL}")
     path = home / AGY_FILES[0]
     if agy_proxy_auth(root):
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        path.unlink(missing_ok=True)
-        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
-            json.dump(AGY_PLACEHOLDER, out)
+        for name, content in zip(AGY_FILES, (json.dumps(AGY_PLACEHOLDER), AGY_PLACEHOLDER_SCOPE)):
+            for part in reversed((home / name).relative_to(home).parents[:-1]):
+                (home / part).mkdir(mode=0o700, exist_ok=True)  # a directory made here is 0700
+            (home / name).parent.chmod(0o700)
+            (home / name).unlink(missing_ok=True)
+            with os.fdopen(
+                os.open(home / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w"
+            ) as out:
+                out.write(content)
         return
     for name in AGY_FILES:  # a login already in the VM is a secret
         if (home / name).is_file():

@@ -245,18 +245,29 @@ def test_proxy_auth_writes_a_placeholder_login_with_no_refresh_token_and_a_far_e
 ) -> None:
     # a real login left in the VM is replaced: with proxy auth the VM holds no Google token
     (home / TOKEN).parent.mkdir(parents=True)
-    (home / TOKEN).write_text('{"access_token": "ya29.real", "refresh_token": "1//real"}')
+    (home / TOKEN).write_text(
+        '{"token": {"access_token": "ya29.real", "refresh_token": "1//real"}}'
+    )
     cv.ensure_agy(repo(tmp_path, OPT_IN))
     path = home / TOKEN
     login = json.loads(path.read_text())
     assert login == cv.AGY_PLACEHOLDER
-    assert "refresh_token" not in login  # a placeholder one makes agy refresh first and fail
-    assert not login["access_token"].startswith("ya29.")
+    # the shape a live probe with agy 1.6.0 got a model reply with
+    assert set(login) == {"auth_method", "id_token_email", "token"}
+    token = login["token"]
+    assert set(token) == {"access_token", "token_type", "expiry"}
+    # a placeholder refresh token makes agy refresh first and fail
+    assert "refresh_token" not in path.read_text()
+    assert not token["access_token"].startswith("ya29.")
     # far enough out that agy never refreshes it: decades, not the hour a real token lives
-    assert datetime.fromisoformat(login["expiry"]).timestamp() > time.time() + 50 * 365 * 86400
-    assert path.stat().st_mode & 0o777 == 0o600
-    assert not path.is_relative_to(Path.cwd())
-    assert not (home / SCOPE).exists()
+    assert datetime.fromisoformat(token["expiry"]).timestamp() > time.time() + 50 * 365 * 86400
+    assert (home / SCOPE).read_text() == "00000000000000000"  # no newline
+    for name in (TOKEN, SCOPE):
+        assert (home / name).stat().st_mode & 0o777 == 0o600
+        assert not (home / name).is_relative_to(Path.cwd())
+    # agy's own directories are 0700, and so is one made here; `.gemini` was already there, made by the test
+    for d in (".gemini/antigravity-cli", ".config", ".config/antigravity"):
+        assert (home / d).stat().st_mode & 0o777 == 0o700
     assert cv.REDACT.secrets == set()  # the placeholder is no secret: a report may name it
 
 
