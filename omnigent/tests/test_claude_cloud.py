@@ -66,7 +66,9 @@ class World:
 
     def __init__(self) -> None:
         self.envs: dict[str, dict] = {}
-        self.creds: list[dict] = []  # {id, host, environment_id, value}; one without an environment is in each
+        self.creds: list[
+            dict
+        ] = []  # {id, host, environment_id, value}; one without an environment is in each
         self.requests: list[tuple[str, str, Any]] = []
         self.fail_credentials = ""
 

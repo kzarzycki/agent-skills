@@ -119,7 +119,10 @@ def run_refresh(world: World, paths: list[str], ran: list | None = None) -> int:
 
 
 def secrets_of(world: World, env: str) -> dict[str, list[str]]:
-    return {h: [c["value"] for c in world.creds if c["host"] == h and c.get("environment_id") == env] for h in HOSTS}
+    return {
+        h: [c["value"] for c in world.creds if c["host"] == h and c.get("environment_id") == env]
+        for h in HOSTS
+    }
 
 
 def assert_hidden(text: str, *tokens: str) -> None:
@@ -221,7 +224,11 @@ def test_an_endpoint_error_echoing_the_token_is_masked_and_names_the_environment
     monkeypatch.setattr(act.ENVS, "call", echo)
     assert run_refresh(world, checkouts(tmp_path)[:2]) == 1
     out = capfd.readouterr()
-    assert "alpha (from" in out.err and "beta (from" in out.err and "not updated: alpha, beta" in out.err
+    assert (
+        "alpha (from" in out.err
+        and "beta (from" in out.err
+        and "not updated: alpha, beta" in out.err
+    )
     assert "bad value [secret]" in out.err
     assert_hidden(out.out + out.err, TOKEN)
 
@@ -281,7 +288,9 @@ def test_the_command_run_twice_through_its_cli_keeps_one_secret_per_host_and_pri
     home = world.home  # type: ignore[attr-defined]
     write_login(home, TOKEN, left=20 * 60, now=time.time())
     (home / ".claude").mkdir()
-    claude_login = {"claudeAiOauth": {"accessToken": "claude-login", "expiresAt": (time.time() + 3600) * 1000}}
+    claude_login = {
+        "claudeAiOauth": {"accessToken": "claude-login", "expiresAt": (time.time() + 3600) * 1000}
+    }
     (home / ".claude/.credentials.json").write_text(json.dumps(claude_login))
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -335,4 +344,6 @@ def test_this_repository_opts_in_and_allows_the_agy_install_hosts() -> None:
     assert definition[act.ENVS.AGY_OPT_IN] is True
     hosts = definition["network"]["allowed_hosts"]
     assert "antigravity.google" in hosts
-    assert any(h.startswith("antigravity-cli-auto-updater-") and h.endswith(".run.app") for h in hosts)
+    assert any(
+        h.startswith("antigravity-cli-auto-updater-") and h.endswith(".run.app") for h in hosts
+    )

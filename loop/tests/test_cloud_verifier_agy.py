@@ -62,7 +62,12 @@ def command(argv: list[str]) -> int:
         # a host worker: the host route's, with no line from here, whatever the definition says
         ({}, True, 5, 0, False),
     ],
-    ids=["cloud with proxy auth", "cloud without proxy auth or a login", "opted out", "host worker"],
+    ids=[
+        "cloud with proxy auth",
+        "cloud without proxy auth or a login",
+        "opted out",
+        "host worker",
+    ],
 )
 def test_agy_route_choice(
     checkout,  # noqa: F811
@@ -235,7 +240,9 @@ def repo(tmp_path: Path, definition: dict | None) -> Path:
     return root
 
 
-def test_proxy_auth_writes_a_placeholder_login_with_no_refresh_token_and_a_far_expiry(home, tmp_path) -> None:
+def test_proxy_auth_writes_a_placeholder_login_with_no_refresh_token_and_a_far_expiry(
+    home, tmp_path
+) -> None:
     # a real login left in the VM is replaced: with proxy auth the VM holds no Google token
     (home / TOKEN).parent.mkdir(parents=True)
     (home / TOKEN).write_text('{"access_token": "ya29.real", "refresh_token": "1//real"}')
@@ -276,7 +283,9 @@ def test_without_proxy_auth_or_a_login_the_vm_is_refused_naming_the_opt_in(home,
     assert not (home / TOKEN).exists()
 
 
-def test_a_login_already_in_the_vm_is_kept_and_redacted_without_proxy_auth(home, tmp_path, monkeypatch) -> None:
+def test_a_login_already_in_the_vm_is_kept_and_redacted_without_proxy_auth(
+    home, tmp_path, monkeypatch
+) -> None:
     (home / TOKEN).parent.mkdir(parents=True)
     (home / TOKEN).write_text('{"access_token": "ya29.secret-access-token"}')
     cv.ensure_agy(repo(tmp_path, None))

@@ -49,9 +49,14 @@ CC = _load("claude_cloud")
 ENVS = CC.ENVS
 Refused = ENVS.Refused
 LOGIN = Path(".gemini/antigravity-cli/antigravity-oauth-token")  # under the home directory
-REFRESH_UNDER = 40 * 60  # seconds left under which the login is refreshed: past the next 30-minute run
+REFRESH_UNDER = (
+    40 * 60
+)  # seconds left under which the login is refreshed: past the next 30-minute run
 PUSH_MIN = 10 * 60  # seconds left under which a token is stale, never pushed
-EXPIRED = {"expiry": "2000-01-01T00:00:00Z", "expiry_date": 946684800000}  # a past expiry, per key format
+EXPIRED = {
+    "expiry": "2000-01-01T00:00:00Z",
+    "expiry_date": 946684800000,
+}  # a past expiry, per key format
 
 
 def expiry_of(login: dict) -> float:
@@ -82,7 +87,9 @@ def read_login(path: Path, say) -> tuple[dict, str, float]:
     try:
         expiry = expiry_of(login)
     except (ValueError, TypeError, OverflowError):
-        raise Refused(f"~/{LOGIN} has no readable expiry, so its token can't be told fresh") from None
+        raise Refused(
+            f"~/{LOGIN} has no readable expiry, so its token can't be told fresh"
+        ) from None
     return login, token, expiry
 
 
@@ -113,7 +120,9 @@ def fresh_token(
         return token, expiry
     agy = shutil.which("agy", path=f"{home / '.local/bin'}{os.pathsep}{os.environ.get('PATH', '')}")
     if not agy:
-        raise Refused("the agy login needs a refresh and agy is not on this host's PATH: install agy")
+        raise Refused(
+            "the agy login needs a refresh and agy is not on this host's PATH: install agy"
+        )
     mark_expired(path, login, token)
     done = run(
         agy,
@@ -191,7 +200,9 @@ def refresh(
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     p.add_argument(
         "--checkout",
         action="append",
