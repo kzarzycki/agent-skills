@@ -52,25 +52,7 @@ Policy in `.gatekeeper.yml` scales enforcement smoothly per branch and risk leve
 
 ### Cross-family verification (optional)
 
-Off by default: any model family may verify, with no `Harnesses:` proof. Two opt-ins, by who decides (#4632):
-
-```yaml
-# ~/.agents/loop.yml: personal. Try another family first among the harnesses listed here;
-# fall back to the author's own family silently, with nothing for the gate to prove.
-agents:
-  verifier:
-    harness: codex
-    fallback: [{harness: claude}]
-    cross_family: preferred
-```
-
-```yaml
-# .gatekeeper.yml: a hard team gate. No same-family verdict lands.
-verifier:
-  cross_family: required
-```
-
-`preferred` in `.gatekeeper.yml` is deprecated: it asks nothing and prints a notice naming the loop.yml key.
+Off by default. Opt in personally or as a team gate: [guides/cross-family.md](guides/cross-family.md).
 
 ### Rung 4: Scale to parallel teams and Chief of Staff
 
