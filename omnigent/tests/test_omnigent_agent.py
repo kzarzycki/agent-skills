@@ -10233,6 +10233,40 @@ def test_a_tell_to_an_archived_session_is_skipped_with_no_unarchive_alert_4519(
     assert not any("relay --unarchive" in p or "was not delivered" in p for p in posted(og))
 
 
+def test_a_tell_hitting_a_session_archived_after_the_check_raises_no_alert_4519(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = follows(tmp_path, "a", "b", after={"b": "a"})
+    og = Leads(a=[told("brief", 60), ending("DONE: merged", 5)], b=[told("brief", 60)])
+
+    def late(og_: object, sid: str, *a: object, **k: object) -> str:
+        og.snaps[sid] = {"archived": True}  # archived between the check and the send
+        raise omnigent_agent.Gone(f"session {sid} is archived; resume it: relay --unarchive {sid}")
+
+    monkeypatch.setattr(omnigent_agent, "relay", late)
+    supervised(og, registry, monkeypatch, 1, notify="cos", console=True)
+    assert not any("relay --unarchive" in p or "was not delivered" in p for p in posted(og))
+    assert "skipped" in [i["status"] for i in state_of(registry)["intents"]]
+
+
+def test_the_supervisor_passes_its_notify_session_to_relay_as_excluded_4519(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = follows(tmp_path, "a", "b", after={"b": "a"})
+    og = Leads(a=[told("brief", 60), ending("DONE: merged", 5)], b=[told("brief", 60)])
+    seen: list[object] = []
+
+    def spy(*a: object, **k: object) -> str:
+        seen.append(k.get("exclude"))
+        return "delivered"
+
+    monkeypatch.setattr(omnigent_agent, "relay", spy)
+    supervised(og, registry, monkeypatch, 1, notify="cos", console=True)
+    assert seen and all(e == ("cos",) for e in seen)
+    note = omnigent_agent.archived_note(og, "b", {}, "cos")  # a bare id is one id
+    assert "cos" not in note
+
+
 def test_archived_note_never_lists_the_parent_or_notify_session_as_a_sub_agent_4519() -> None:
     og = FakeOmnigent()
     sid = og.create("claude", "lead")
