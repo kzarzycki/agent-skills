@@ -215,7 +215,9 @@ def test_a_login_near_expiry_is_refreshed_through_agy_and_the_new_token_is_pushe
 @pytest.mark.parametrize(
     ("case", "line"),
     [
-        pytest.param("refresh fails", "did not refresh (`agy models` exited 1", marks=SPAWNS_AGY),
+        pytest.param(
+            "refresh fails", "did not refresh (`agy models` exited 1, 5 min left)", marks=SPAWNS_AGY
+        ),
         pytest.param(
             "expired, refresh fails", "did not refresh (`agy models` exited 1", marks=SPAWNS_AGY
         ),
@@ -263,6 +265,8 @@ def test_a_failed_or_stale_login_exits_non_zero_and_changes_no_secret(
     assert run_refresh(world, checkouts(tmp_path)[:2]) == 1
     if "fails" in case:  # a refresh that did not happen leaves the host login as it was
         assert json.loads(login.read_text()) == json.loads(before)
+    if case == "same token back":  # agy rewrote the login itself: its version stays
+        assert act.token_of(json.loads(login.read_text()))["expiry"] == rfc3339(NOW + 3600)
     assert not [r for r in world.requests if r[1].startswith(act.CC.CREDENTIALS)]
     out = capfd.readouterr()
     assert line in out.err
@@ -513,6 +517,11 @@ def test_unmarking_restores_the_expiry_only_while_the_file_holds_the_marked_logi
     refreshed = path.read_text()
     act.unmark(path, login, token)
     assert path.read_text() == refreshed
+    # another token in the file, even one marked past, is not this run's to restore
+    other = login_of(NEW, act.EXPIRED)
+    path.write_text(json.dumps(other))
+    act.unmark(path, login, token)
+    assert json.loads(path.read_text()) == other
 
 
 def test_agy_that_cannot_run_leaves_the_login_as_it_was(tmp_path: Path, world: World) -> None:
@@ -527,3 +536,16 @@ def test_agy_that_cannot_run_leaves_the_login_as_it_was(tmp_path: Path, world: W
     with pytest.raises(OSError):
         act.fresh_token(world.home, run, act.CC.Out(), lambda: NOW)  # type: ignore[attr-defined]
     assert json.loads(path.read_text()) == json.loads(original)
+
+
+def test_the_loop_config_entry_for_the_checkouts_own_repository_names_its_environment(
+    tmp_path: Path, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "no-setup"))
+    root = copy_of(tmp_path) / "a"
+    git("remote", "set-url", "origin", "git@github.com:acme/widget.git", cwd=root)
+    (root / ".agents").mkdir(exist_ok=True)
+    (root / ".agents/loop.yml").write_text(
+        "cloud:\n  envs:\n    acme/widget: delta\n    other/repo: nope\n"
+    )
+    assert act.configured_env(root)[0] == "delta"
