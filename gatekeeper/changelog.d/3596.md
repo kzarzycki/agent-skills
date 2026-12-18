@@ -1,0 +1,1 @@
+- `land` and `check merge` no longer refuse a run from a consumer repo's gitignored `.agents/skills` install: a running script the base doesn't track and the checkout ignores is compared as one installed outside the checkout is, since no PR can carry it. A copy a PR commits there (`git add -f`) is still compared.
