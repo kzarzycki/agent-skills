@@ -10797,17 +10797,18 @@ def test_a_claude_cloud_start_sends_the_permission_mode_in_the_create_body_and_w
     og.harnesses = {"claude-cloud": omnigent_agent.CLOUD_HARNESS}
     monkeypatch.setenv("OMNIGENT_PERMISSION_MODE", "bypassPermissions")
     omnigent_agent.start(og, "claude-cloud", "t", "do X", tmp_path / "r.md", None, 0)
-    assert "OMNIGENT_PERMISSION_MODE=bypassPermissions is not applied" in capsys.readouterr().err
+    assert og.modes["s0"] == "bypassPermissions"  # the variable names a cloud mode (#4642)
+    assert "not applied" not in capsys.readouterr().err
     omnigent_agent.start(
         og, "claude-cloud", "t2", "do X", tmp_path / "r.md", None, 0, permission_mode="auto"
     )
     assert "not applied" not in capsys.readouterr().err
     monkeypatch.setenv(
         "OMNIGENT_PERMISSION_MODE", "plan"
-    )  # the variable alone never sets a cloud mode
+    )  # a non-cloud word is dropped, with a warning
     omnigent_agent.start(og, "claude-cloud", "t3", "do X", tmp_path / "r.md", None, 0)
     assert "OMNIGENT_PERMISSION_MODE=plan is not applied" in capsys.readouterr().err
-    assert og.modes["s2"] is None
+    assert og.modes["s2"] is None  # no invalid mode reaches the create
     calls = _agent_server(monkeypatch, {"/v1/projects": {"data": []}, "/v1/sessions": {"id": "s1"}})
     harnesses = {"claude-cloud": omnigent_agent.CLOUD_HARNESS, "custom": "acp:other"}
     monkeypatch.setattr(
@@ -10826,7 +10827,7 @@ def test_a_claude_cloud_start_sends_the_permission_mode_in_the_create_body_and_w
     for agent, mode in (("claude-cloud", None), ("claude-cloud", "plan"), ("custom", "auto")):
         body = sent(agent, mode)
         assert "permission_mode" not in body and "terminal_launch_args" not in body
-    monkeypatch.setenv("OMNIGENT_PERMISSION_MODE", "bypassPermissions")  # the env never gives it
+    monkeypatch.setenv("OMNIGENT_PERMISSION_MODE", "bypassPermissions")  # create itself reads only its argument; start resolves the variable
     assert "permission_mode" not in sent("claude-cloud", None)
 
 

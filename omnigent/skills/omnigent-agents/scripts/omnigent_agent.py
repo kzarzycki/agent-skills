@@ -7346,12 +7346,17 @@ def start(
         )
 
     if cloud and not permission_mode and (named := os.environ.get("OMNIGENT_PERMISSION_MODE")):
-        # the variable is often set for a host's native children: a cloud start takes its mode from the flag or its starter
-        print(
-            f"OMNIGENT_PERMISSION_MODE={named} is not applied to a {harness} start;"
-            f" pass --permission-mode {' or '.join(CLOUD_MODES)} to set its mode",
-            file=sys.stderr,
-        )
+        if named in CLOUD_MODES and harness == CLOUD_HARNESS:
+            # a coordinator that runs unattended sets the variable so its children never stop on a prompt;
+            # the flag still wins, and the starter's own mode only fills in when neither is given
+            permission_mode = named
+        else:
+            # the variable is often set for a host's native children: a cloud start takes its mode from the flag or its starter
+            print(
+                f"OMNIGENT_PERMISSION_MODE={named} is not applied to a {harness} start;"
+                f" pass --permission-mode {' or '.join(CLOUD_MODES)} to set its mode",
+                file=sys.stderr,
+            )
     # Neither flag nor variable: a Claude child takes its Claude starter's own mode. Neither flag: a cloud
     # child (its own throwaway VM) takes any starter's, mapped to a cloud mode, so a lead that skips prompts
     # starts no child that stops on one (#3812). Any other harness keeps its own explicit opt-in (the agy
@@ -18150,8 +18155,8 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
             "--permission-mode",
             help="a claude session's mode, as claude --permission-mode takes it (default: $OMNIGENT_PERMISSION_MODE,"
             " else the harness default); claude-cloud takes auto or bypassPermissions from this flag, else from"
-            " its starter (bypassPermissions stays, any other named mode gives auto; none named: the host's agent"
-            " default), never from the variable, codex takes bypassPermissions (its default) or"
+            " $OMNIGENT_PERMISSION_MODE when that is one of them, else from its starter (bypassPermissions stays,"
+            " any other named mode gives auto; none named: the host's agent default), codex takes bypassPermissions (its default) or"
             " default (codex's own stance)",
         )
         p.add_argument(
