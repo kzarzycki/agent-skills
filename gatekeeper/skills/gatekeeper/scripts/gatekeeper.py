@@ -1023,7 +1023,7 @@ def verifier_family(section: dict[str, Any], file: str) -> None:
     if section.get("cross_family") == "preferred":
         deprecated(
             "verifier.cross_family: preferred in .gatekeeper.yml (#4632)",
-            "it asks nothing here now: keep `required` for a hard team gate, and set `verifier.cross_family:"
+            "it asks nothing here now: keep `required` for a hard team gate, and set `agents.verifier.cross_family:"
             " preferred` in your own ~/.agents/loop.yml for a personal opt-in",
         )
 
