@@ -434,3 +434,11 @@ def test_applying_an_opted_in_definition_drops_the_old_agy_variable(opted: bool)
     # with no variables of its own the definition still drops it
     got = envs.merged(config, "s", {"agy_proxy_auth": opted})["environment"]
     assert ("AGY_OAUTH_JSON" in got) is not opted and got["MINE"] == "kept"
+
+
+def test_reading_the_login_registers_its_access_and_refresh_tokens_for_masking(
+    tmp_path: Path,
+) -> None:
+    say = act.CC.Out()
+    act.read_login(write_login(tmp_path, TOKEN, left=3000), say)
+    assert say.clean(f"a {TOKEN} b {REFRESH} c") == "a [secret] b [secret] c"
