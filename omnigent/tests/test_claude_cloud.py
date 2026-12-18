@@ -27,7 +27,7 @@ HOST = "ghcr.io"
 DEFINITION = {
     "network": {"access": "default", "allowed_hosts": ["pypi.org"]},
     "variables": {"REGISTRY_USER": "example"},
-    "registries": [{"host": HOST, "secret": "GHCR_TOKEN"}],
+    "registries": [{"host": HOST, "secret": "GHCR_TOKEN"}],  # pragma: allowlist secret
     "proof": ["docker pull ghcr.io/example/private-image", "mise run test"],
 }
 SETUP = "#!/bin/bash\nmise install\n"
@@ -94,8 +94,20 @@ class World:
         if route.startswith(cc.CREDENTIALS):
             if self.fail_credentials:
                 raise cc.Refused(f"{verb} {cc.CREDENTIALS}: HTTP {self.fail_credentials}: nope")
-            if verb == "GET":
-                return {"credentials": list(self.creds)}
+            if verb == "GET":  # the live listing's row shape
+                return {
+                    "credentials": [
+                        {
+                            "credential": {
+                                "id": c["id"],
+                                "host_constraint": [c["host"]],
+                                "spec_type": "bearer",
+                            },
+                            "header_names": ["Authorization"],
+                        }
+                        for c in self.creds
+                    ]
+                }
             if verb == "DELETE":
                 ident = route.rsplit("/", 1)[-1]
                 self.creds = [c for c in self.creds if c["id"] != ident]
@@ -161,7 +173,7 @@ def assert_no_token(text: str) -> None:
     assert TOKEN not in text and B64 not in text and TOKEN[-12:] not in text
 
 
-def test_setup_makes_the_environment_the_secret_and_the_pin_and_hides_the_token(
+def test_setup_makes_the_environment_the_secret_as_its_raw_value_and_the_pin_and_hides_the_token(
     tmp_path: Path, world: World, capfd: pytest.CaptureFixture[str]
 ) -> None:
     root = make_repo(tmp_path)
@@ -176,25 +188,25 @@ def test_setup_makes_the_environment_the_secret_and_the_pin_and_hides_the_token(
         "allowed_hosts": ["pypi.org", HOST, *cc.ENVS.MISE_HOSTS],
         "allow_default_hosts": True,
     }
-    # the host's secret: a bearer of the token's base64, on the registry host
+    # the host's secret: a bearer of the raw token, on the registry host, since the proxy sends it as it is
     posts = [b for v, p, b in world.requests if v == "POST" and p == cc.CREDENTIALS]
     assert posts == [
         {
             "environment_id": "env_new",
             "host": HOST,
-            "bearer": {"header_name": "Authorization", "prefix": "Bearer ", "value": B64},
+            "bearer": {"header_name": "Authorization", "prefix": "Bearer ", "value": TOKEN},
         }
     ]
     # no other body, no printed line, no argument list holds it, in plain text or base64
     others = [json.dumps(b) for v, p, b in world.requests if p != cc.CREDENTIALS]
     assert_no_token("\n".join(others) + out.out + out.err)
-    assert TOKEN not in json.dumps(posts)
+    assert B64 not in json.dumps(posts)
     # the pin keeps the file's other keys
     pin = json.loads((root / ".claude/settings.local.json").read_text())
     assert pin == {"model": "x", "remote": {"a": 1, "defaultEnvironmentId": "env_new"}}
 
 
-def test_a_secret_already_on_the_host_is_deleted_then_posted_and_an_update_keeps_other_variables(
+def test_a_secret_already_on_the_host_by_host_constraint_is_deleted_then_posted_and_an_update_keeps_other_variables(
     tmp_path: Path, world: World
 ) -> None:
     root = make_repo(tmp_path)
@@ -225,6 +237,8 @@ def test_a_secret_already_on_the_host_is_deleted_then_posted_and_an_update_keeps
     before = json.dumps(world.envs)
     assert run_setup(root, proof=False) == 0
     assert json.dumps(world.envs) == before
+    # and leaves one secret on the host
+    assert len([c for c in world.creds if c["host"] == HOST]) == 1
 
 
 def pin_of(root: Path) -> str:
@@ -257,7 +271,7 @@ def test_the_token_comes_from_fnox_with_the_default_key_file_else_a_hidden_promp
     out = capfd.readouterr()
     assert_no_token(out.out + out.err)
     post = [b for v, p, b in world.requests if v == "POST" and p == cc.CREDENTIALS]
-    assert post[0]["bearer"]["value"] == B64
+    assert post[0]["bearer"]["value"] == TOKEN
     # neither: refused, nothing sent
     world.requests.clear()
     assert run_setup(root, proof=False, ask=lambda _p: "") == 1
@@ -294,8 +308,8 @@ def test_a_variable_that_looks_like_a_token_is_refused_before_any_request(
         "gho_abc",
         "github_pat_11AAAA",
         "sk-ant-api03-xyz",
-        "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5",
-        "0123456789abcdef0123456789abcdef01234567",
+        "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5",  # pragma: allowlist secret
+        "0123456789abcdef0123456789abcdef01234567",  # pragma: allowlist secret
     ):
         root = make_repo(
             tmp_path, {**DEFINITION, "variables": {"X": bad}}, name=f"r{len(bad)}{bad[:3]}"
