@@ -144,6 +144,7 @@ class Fleet(Leads):
 
     def __init__(self, **histories: list[dict]) -> None:
         super().__init__(**histories)
+        self.base = "https://omnigent.test"  # the server a `Session:` link names when it is this one's (#4721)
         self.unarchived: list[str] = []
         self.refuse_unarchive = False
         self.unlisted = 0  # the next session lists that fail

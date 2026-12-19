@@ -125,6 +125,9 @@ def test_approved_spec_skips_issue_with_active_lead_but_not_direct_session(
         lead1=[base.told("brief", 60)],
         design1=[base.told("brief", 60)],
     )
+    og.base = (
+        "https://omnigent.test"  # lead_owned compares a `Session:` link's server to it (#4721)
+    )
     og.snaps["lead1"] = {"title": "Build o/r#201"}
     og.snaps["design1"] = {"title": "Design o/r#202"}
     gh = RepoGitHub(monkeypatch)
