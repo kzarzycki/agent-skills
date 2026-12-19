@@ -3427,9 +3427,8 @@ def print_hosts(server: str, as_json: bool) -> int:
 
 def print_question(server: str, question_id: str, session: str | None = None) -> int:
     """`question`: the question card `question_id` as Omnigent's ``GET /v1/sessions/<sid>/questions/<id>`` returns it
-    (`session` is `--session`, else ``OMNIGENT_SESSION_ID``), printed as JSON for the gatekeeper's `approve merge
-    --question-id`, which judges it; exit 1 with one line on stderr when the server can't be read, so that caller
-    fails closed."""
+    (`session` is `--session`, else ``OMNIGENT_SESSION_ID``), printed as JSON; exit 1 with one line on stderr when the
+    server can't be read, so a caller fails closed."""
     if not re.fullmatch(r"[A-Za-z0-9_-]+", question_id):
         print(f"question: {question_id!r} is no question id", file=sys.stderr)
         return 1
@@ -18922,9 +18921,7 @@ def command(argv: list[str] | None, ended: dict[str, str]) -> int:
     args = ap.parse_args(argv)
     if args.cmd == "hosts":  # read by other skills' scripts: its output is the JSON alone
         return print_hosts(args.server, args.json)
-    if (
-        args.cmd == "question"
-    ):  # read by the gatekeeper's `approve merge --question-id`: the JSON alone
+    if args.cmd == "question":  # read by scripts: the JSON alone
         return print_question(args.server, args.question_id, args.session)
     # one setup file for every config read of this run (agent_config); a relative path is the caller's
     SETUP_FLAG[0] = (
