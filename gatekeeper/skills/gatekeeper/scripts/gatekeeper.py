@@ -10190,6 +10190,18 @@ def ignored_install(root: Path, path: Path) -> bool:
     )
 
 
+def judge_paths(root: Path) -> list[Path]:
+    """The gatekeeper and its GitHub adapter, the code that judges, as paths inside `root` (one installed outside it
+    is not listed)."""
+    paths: list[Path] = []
+    for running_file in reversed(dict.fromkeys((*RUNNING, github.__file__ or ""))):
+        try:
+            paths.insert(0, Path(running_file).resolve().relative_to(root.resolve()))
+        except ValueError:
+            pass
+    return paths
+
+
 def base_drift(base: str, rules: bool = True) -> list[str]:
     """The running gatekeeper.py and github_adapter.py and the policy file (.gatekeeper.yml) whose text here differs from
     `origin/<base>`'s, as repo paths, since a PR's own edit of the code or rules that judge it must not judge it. Reads
@@ -10209,13 +10221,7 @@ def base_drift(base: str, rules: bool = True) -> list[str]:
         check=False,
     ).returncode:
         return []
-    paths: list[Path] = []
-    # the gatekeeper and its GitHub adapter, the code that judges
-    for running_file in reversed(dict.fromkeys((*RUNNING, github.__file__ or ""))):
-        try:
-            paths.insert(0, Path(running_file).resolve().relative_to(root.resolve()))
-        except ValueError:
-            pass
+    paths = judge_paths(root)
     differ = []
     installed = False
     for path in [*paths, *((POLICY,) if rules else ())]:
@@ -11197,6 +11203,15 @@ def ci_affected_pass(head: str) -> bool:
     nothing. The run tested the head merged into the base as it then was, the input the merge queue re-tests, so the
     queue stays the floor for base drift."""
     workflow, job = ci_affected_job()
+    try:
+        return ci_job_passed(head, workflow, job)
+    except (
+        subprocess.CalledProcessError
+    ):  # no `actions:read`, a rate limit, Actions off: this PR is refused, not the batch
+        return False
+
+
+def ci_job_passed(head: str, workflow: str, job: str) -> bool:
     runs = github.rest_pages(
         f"commits/{head}/check-runs?filter=latest&per_page=100", ".check_runs[]"
     )
@@ -11216,6 +11231,28 @@ def ci_affected_pass(head: str) -> bool:
         if of.get("head_sha") == head and str(of.get("path", "")).split("@")[0] == workflow:
             return True
     return False
+
+
+def ci_judged_by_pr(point: str, head: str) -> list[str]:
+    """The files of the PR (`head` since its merge base `point`) that produced CI's `affected` run: the named workflow
+    file, the gatekeeper scripts (judge_paths, base_drift's list) and the project's `select.build_inputs` and
+    any file its `checks.affected` command names, which name its selector (a change to the selector can't be judged by it). On `pull_request` GitHub runs the PR's own
+    copy of each, so a PR that edits one gets its own green job: its run can't count. A change git can't list is
+    named `<unlisted>`, since nothing shows the run is the base's."""
+    files = changed_since(point, head)
+    if files is None:
+        return ["<unlisted>"]
+    select = None
+    with contextlib.suppress(Refused):
+        select = settings(project()[1]).get("select")
+    globs = [
+        ci_affected_job()[0],
+        *(p.as_posix() for p in judge_paths(toplevel())),
+        *((select or {}).get("build_inputs") or []),
+    ]
+    # a word of the command is a literal path, whatever its spelling or suffix: no glob, so `select[ci].py` is itself
+    words = {os.path.normpath(w) for w in shlex.split(narrowing() or "")}
+    return [f for f in files if f in words or any(fnmatch.fnmatch(f, glob) for glob in globs)]
 
 
 def head_recorded(pull: dict[str, Any]) -> bool:
@@ -11244,10 +11281,16 @@ def head_recorded(pull: dict[str, Any]) -> bool:
         return True
     ci = ""
     if writer == "affected-tests --record":
-        if ci_affected_pass(head):
-            return True
         workflow, job = ci_affected_job()
-        ci = f", or have CI's `{job}` job ({workflow}) pass on that exact head"
+        if changed := ci_judged_by_pr(point, head):
+            ci = (
+                f"; CI's `{job}` run can't count, since this PR changes what produced it"
+                f" ({', '.join(changed[:3])}{', ...' if len(changed) > 3 else ''})"
+            )
+        elif ci_affected_pass(head):
+            return True
+        else:
+            ci = f", or have CI's `{job}` job ({workflow}) pass on that exact head"
     print(
         f"{where} ({' '.join(said.getvalue().split())}); run `approvals.py {writer}` on that head, which records one{ci},"
         " then land again"
