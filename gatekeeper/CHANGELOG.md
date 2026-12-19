@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.101 - 2026-12-19
+
+- A `merge: approval` level (by default a `risk.critical_paths` change) takes an approver's `approve merge <pr> --head <sha>` go on the head again, into any branch, and no `approved:merge` label (#4678): the question-card verification of #4454 is gone, so the gate no longer needs Omnigent. `approve merge` drops its card flag and its records carry no `Question:` or `Card:` lines.
+
 ## 0.37.100 - 2026-12-19
 
 - `land` and `check merge` accept a passing run of the project's CI `affected` job on the PR's exact head (a check run of the GitHub Actions app, from `.github/workflows/loop-ci.yml` and job `affected` unless `land.ci_affected` names its own) as the head's affected-tests record when origin holds no `affected-tests --record` pass, so a PR's affected tests run once; the refusal names both ways to satisfy it (#4702).
