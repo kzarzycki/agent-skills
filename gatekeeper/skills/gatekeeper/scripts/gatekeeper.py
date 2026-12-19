@@ -11235,8 +11235,8 @@ def ci_job_passed(head: str, workflow: str, job: str) -> bool:
 
 def ci_judged_by_pr(point: str, head: str) -> list[str]:
     """The files of the PR (`head` since its merge base `point`) that produced CI's `affected` run: the named workflow
-    file, the gatekeeper scripts (judge_paths, base_drift's list) and the project's `select.build_inputs`, which
-    name its selector (a change to the selector can't be judged by it). On `pull_request` GitHub runs the PR's own
+    file, the gatekeeper scripts (judge_paths, base_drift's list) and the project's `select.build_inputs` and the
+    script paths its `checks.affected` command names, which name its selector (a change to the selector can't be judged by it). On `pull_request` GitHub runs the PR's own
     copy of each, so a PR that edits one gets its own green job: its run can't count. A change git can't list is
     named `<unlisted>`, since nothing shows the run is the base's."""
     files = changed_since(point, head)
@@ -11249,6 +11249,11 @@ def ci_judged_by_pr(point: str, head: str) -> list[str]:
         ci_affected_job()[0],
         *(p.as_posix() for p in judge_paths(toplevel())),
         *((select or {}).get("build_inputs") or []),
+        *(
+            w
+            for w in shlex.split(narrowing() or "")
+            if "/" in w or w.endswith((".py", ".sh", ".js", ".ts"))
+        ),
     ]
     return [f for f in files if any(fnmatch.fnmatch(f, glob) for glob in globs)]
 

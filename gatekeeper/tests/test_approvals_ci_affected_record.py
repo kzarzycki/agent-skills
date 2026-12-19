@@ -199,6 +199,16 @@ def test_ci_affected_record_a_pr_that_changes_what_produced_the_run_is_refused(
     assert "run `approvals.py affected-tests --record` on that head" in said
 
 
+def test_ci_affected_record_a_selector_named_only_by_the_command_is_judged_too(
+    ci: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    """A project with no `select.build_inputs` still names its selector in `checks.affected`."""
+    monkeypatch.setattr(approvals, "narrowing", lambda text=None: "python tools/selector.py --fast")
+    ci["runs"], ci["changed"] = [check_run()], ["tools/selector.py"]
+    assert not HEAD_RECORDED(PULL)
+    assert "tools/selector.py" in refusal(capsys)
+
+
 def test_ci_affected_record_a_pr_that_leaves_them_unchanged_lands(ci: dict[str, Any]) -> None:
     ci["policy"] = SELECT
     ci["runs"], ci["changed"] = [check_run()], ["docs/a.md", "src/app.py"]
