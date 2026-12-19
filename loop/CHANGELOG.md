@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.102 - 2026-12-19
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.101 - 2026-12-19
 
 - The lead records an approver's go for a `merge: approval` PR with `approve merge <pr> --head <sha>`, as for `merge: go`, since the gatekeeper no longer verifies a question card (#4678).

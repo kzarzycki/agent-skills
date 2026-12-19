@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.102 - 2026-12-19
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.101 - 2026-12-19
 
 - A `merge: approval` level (by default a `risk.critical_paths` change) takes an approver's `approve merge <pr> --head <sha>` go on the head again, into any branch, and no `approved:merge` label (#4678): the question-card verification of #4454 is gone, so the gate no longer needs Omnigent. `approve merge` drops its card flag and its records carry no `Question:` or `Card:` lines.
