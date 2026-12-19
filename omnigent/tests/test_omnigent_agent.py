@@ -16363,10 +16363,12 @@ def test_a_lead_is_given_its_own_session_link_and_told_to_use_it(
     # #2825: the signature the lead copies into its PR's `Impl:` line carries the session part
     signed = re.search(r"^AGENT_SIGNATURE=.*$", brief, re.MULTILINE)
     assert signed and signed.group(0).endswith(f" · Session: https://omnigent.test/c/{sid}")
+    # #4679: the claims are engineering-loop's `loop.py`'s, so the lead sets its link there, never on approvals.py
     assert (
-        "OMNIGENT_SESSION_LINK=<link>` before each `approvals.py` call that claims or builds"
-        in brief
+        "OMNIGENT_SESSION_LINK=<link>` before each engineering-loop `loop.py` call that claims or releases"
+        " (`claim <issue>`, `claim --pr <pr>`, `release <issue>`)" in brief
     )
+    assert "approvals.py` call that claims" not in brief
 
 
 @pytest.mark.parametrize(
