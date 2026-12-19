@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+import test_omnigent_agent as base
 from test_omnigent_agent import (  # noqa: F401  (the fixtures apply here by name)
     Lead,
     ending,
@@ -36,10 +37,15 @@ class Carded(Lead):
 
 
 def acts_for(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cards: list[dict], wait: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cards: list[dict],
+    wait: str,
 ) -> list[str]:
     registry = following(tmp_path)
-    og = Carded(cards, told("brief", 600), ending(f"STILL WORKING: {wait}. Report: a.md", 400))
+    end = ending(wait if "\n" in wait else f"STILL WORKING: {wait}. Report: a.md", 400)
+    og = Carded(cards, told("brief", 600), end)
+    og.snap = {"status": "idle"}
     offset = skewed(monkeypatch)
     supervised(
         og,
@@ -70,13 +76,33 @@ def test_an_unrelated_card_on_the_manager_does_not_swallow_a_leaf_leads_hand_ove
     [
         ([card("Land PR #202?")], "waiting on the manager to relay PR #202"),
         ([card("which?", CARD_ID)], f"waiting on the manager's answer to {CARD_ID}"),
-        ([card("which?")], "waiting on the owner's card"),
+        (
+            [card("which?")],
+            "needs owner: approve the plan\nSTILL WORKING: waiting on the manager. Report: a.md",
+        ),
     ],
 )
 def test_a_card_the_wait_names_or_asks_for_still_records_quietly(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cards: list[dict], wait: str
 ) -> None:
     assert acts_for(tmp_path, monkeypatch, cards, wait) == []
+
+
+def test_an_owner_ask_with_no_card_open_is_acted_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ask = "needs owner: approve the plan\nSTILL WORKING: waiting on the manager. Report: a.md"
+    assert acts_for(tmp_path, monkeypatch, [], ask)
+
+
+def test_an_unreadable_manager_counts_as_holding_no_card() -> None:
+    class Og:
+        def info(self, sid: str) -> dict:
+            raise base.omnigent_agent.Fail("no such session")
+
+    holds = base.omnigent_agent.supervisor_card_holds
+    assert holds(Og(), PM, "waiting on the manager to relay PR #202", False) is False
+    assert holds(Og(), PM, "needs owner: approve the plan", False) is False
 
 
 @pytest.mark.parametrize("carded", [True, False])
