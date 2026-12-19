@@ -4,19 +4,25 @@
 from __future__ import annotations
 
 import sys
+import types
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from approvals_harness import approvals, issue, pull, writers  # noqa: F401
+from approvals_harness import approvals, board_risks, issue, pull, writers  # noqa: F401
+from test_approvals import MERGED_HIGH
 from test_approvals_bot_verifier import (  # noqa: F401
     _no_forge,
     lane,
     renovate,
     verdict,
 )
+from test_approvals_row_spec import POLICY as ROW_POLICY
+from test_approvals_row_spec import child, story
+from test_approvals_spec_paths import SCOPED, owners, tooling
 
 
 def test_risk_critical_label_rates_critical_and_asks_an_approval() -> None:
@@ -71,3 +77,36 @@ def test_a_reverted_risk_critical_pr_makes_its_revert_high_risk(
 ) -> None:
     monkeypatch.setattr(approvals, "pull_request", lambda _n: pull(labels=("risk:critical",)))
     assert approvals.reverted(7) == "`risk:critical` is on #7, which it reverts"
+
+
+def test_a_merged_risk_critical_pr_makes_its_feature_branchs_merge_high(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """flag() adds no `risk:high` beside `risk:critical`, so merged_high must read both labels."""
+    asked: list[str] = []
+    forge = types.SimpleNamespace(
+        merged_labelled=lambda _branch, name: (
+            asked.append(name) or ([12] if name == "risk:critical" else [15])
+        )
+    )
+    monkeypatch.setattr(approvals, "port", lambda _name: forge)
+    assert MERGED_HIGH("feature") == [12, 15]
+    assert asked == ["risk:high", "risk:critical"]
+
+
+def test_a_row_whose_pr_carries_risk_critical_is_the_owners(writers: list[str]) -> None:
+    pr = pull(files=("app.py",), labels=("risk:critical",))
+    (line, *_rest) = approvals.proofs("build", pr, [child(parent=story())], ROW_POLICY)
+    assert line.endswith(f"since `risk:critical` is on PR #{pr['number']}")
+
+
+def test_a_spec_paths_issue_with_risk_critical_is_the_owners(writers: list[str]) -> None:
+    pr = pull(files=("docs/agents/loop.md",))
+    assert approvals.proofs("build", pr, [tooling("risk:critical")], SCOPED) == owners(
+        "`risk:critical` is on #1"
+    )
+
+
+def test_risk_critical_sets_the_boards_risk_field_to_high(board_risks: dict[str, Any]) -> None:
+    approvals.boarded(pull(labels=("risk:critical",)), None, approvals.board_risk(7))
+    assert board_risks["set"] and "High" in str(board_risks["set"])

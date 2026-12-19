@@ -7441,9 +7441,12 @@ edit_comment = through("tracker", "edit_comment")
 
 
 def merged_high(branch: str) -> list[int]:
-    """The merged PRs into `branch` that carry `risk:high` (flag() adds it to each high-risk PR that lands)."""
-    found: list[int] = port("forge").merged_labelled(branch, RISK_LABEL)
-    return found
+    """The merged PRs into `branch` that carry `risk:high` (flag() adds it to each high-risk PR that lands) or
+    `risk:critical` (flag() adds no `risk:high` beside it, so a feature branch's merge carries it as high too)."""
+    found: set[int] = set()
+    for name in (RISK_LABEL, CRITICAL_LABEL):
+        found.update(port("forge").merged_labelled(branch, name))
+    return sorted(found)
 
 
 def open_pulls() -> list[dict[str, Any]]:
