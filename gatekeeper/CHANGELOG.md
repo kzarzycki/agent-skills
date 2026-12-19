@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.103 - 2026-12-19
+
+- `land`'s CI `affected` record no longer counts when the PR changes the workflow file, the gatekeeper scripts, a `select.build_inputs` file or a file `checks.affected` names (the selector), since on `pull_request` GitHub runs the PR's own copy of each and its own job would judge it; the refusal names the files and the local `affected-tests --record`. A forge error on the CI read refuses that PR, not the batch (#4720).
+
 ## 0.37.102 - 2026-12-19
 
 - No changes in this package; bumped in lockstep.
