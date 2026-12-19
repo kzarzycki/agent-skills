@@ -536,6 +536,8 @@ SCHEMA: dict[str, dict[str, Any]] = {
         wait=str,
         queue=Choice(("mergify", "github")),
         auto_land=bool,
+        # the CI job whose pass on a PR's exact head stands in for its `affected-tests --record` (ci_affected_pass)
+        ci_affected=Table(workflow=str, job=str, optional=("workflow", "job")),
         together=("signed_squash_to", "allowed_signers"),
         optional=(
             "signed_squash_to",
@@ -549,6 +551,7 @@ SCHEMA: dict[str, dict[str, Any]] = {
             "wait",
             "queue",
             "auto_land",
+            "ci_affected",
         ),
     ),
     # the narrowed gate's first cut (classify): the project's build inputs, and the checks a non-product path still gets
@@ -11311,6 +11314,45 @@ def tests_record_words(point: str, head: str | None = None) -> list[str] | None:
     return None if narrowed is None else shlex.split(narrowed[0])
 
 
+CI_AFFECTED = (".github/workflows/loop-ci.yml", "affected")
+CI_APP = "github-actions"
+
+
+def ci_affected_job() -> tuple[str, str]:
+    """(workflow file, job name) of the CI job that runs the narrowed tests: the template's (`loop-ci.yml`, `affected`)
+    unless .gatekeeper.yml's `land.ci_affected` names its own `workflow` or `job`."""
+    given = (settings(project()[1]).get("land") or {}).get("ci_affected") or {}
+    return given.get("workflow", CI_AFFECTED[0]), given.get("job", CI_AFFECTED[1])
+
+
+def ci_affected_pass(head: str) -> bool:
+    """Whether the project's CI `affected` job (ci_affected_job) passed on exactly `head`: a completed `success` check
+    run on that SHA made by the GitHub Actions app, whose workflow run is of the named workflow file. Another app,
+    another workflow, an older head or any other conclusion counts for nothing, since a check with a copied name proves
+    nothing. The run tested the head merged into the base as it then was, the input the merge queue re-tests, so the
+    queue stays the floor for base drift."""
+    workflow, job = ci_affected_job()
+    runs = github.rest_pages(
+        f"commits/{head}/check-runs?filter=latest&per_page=100", ".check_runs[]"
+    )
+    for run in runs:
+        if (
+            run.get("head_sha") != head
+            or run.get("name") != job
+            or (run.get("app") or {}).get("slug") != CI_APP
+            or run.get("conclusion") != "success"
+        ):
+            continue
+        found = re.search(r"/actions/runs/(\d+)(?:/|$)", run.get("details_url") or "")
+        if not found:
+            continue
+        of = github.rest(f"repos/{{owner}}/{{repo}}/actions/runs/{found[1]}")
+        # `path` is the file, with `@<ref>` after it for a run some events make
+        if of.get("head_sha") == head and str(of.get("path", "")).split("@")[0] == workflow:
+            return True
+    return False
+
+
 def head_recorded(pull: dict[str, Any]) -> bool:
     """Whether origin holds the record of a run of the PR's tests on its head (gate_record): the local queue runs no
     test, so a merge with neither a queue run nor a record of each PR is refused (verbs.md, land),
@@ -11335,8 +11377,14 @@ def head_recorded(pull: dict[str, Any]) -> bool:
         code = gate_record(head, words)
     if code == 0:
         return True
+    ci = ""
+    if writer == "affected-tests --record":
+        if ci_affected_pass(head):
+            return True
+        workflow, job = ci_affected_job()
+        ci = f", or have CI's `{job}` job ({workflow}) pass on that exact head"
     print(
-        f"{where} ({' '.join(said.getvalue().split())}); run `approvals.py {writer}` on that head, which records one,"
+        f"{where} ({' '.join(said.getvalue().split())}); run `approvals.py {writer}` on that head, which records one{ci},"
         " then land again"
     )
     return False
