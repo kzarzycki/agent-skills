@@ -186,7 +186,7 @@ check); the local merge queue runs no gate at all: a PR merges on the verifier's
 the base requires green there, and nothing reruns at land (#1872). Since no queue run tests that merge, a head with no
 record on origin of its `checks.affected` run against its merge base (`gate-record <head> -- <the narrowed
 command>` exit 1; the gate's record where the project has no narrowed run) is not landed, and `land` says which record
-is missing and that `affected-tests --record` (else `local-ci --record`) on that head makes it (head_recorded, R6); a
+is missing and that `affected-tests --record` (else `local-ci --record`) on that head makes it, or, with `checks.affected`, that the project's CI `affected` job passing on that exact head stands in for it (`land.ci_affected`; head_recorded, R6); a
 break-glass PR, which the owner merges, is not held. One `land` runs one of them, never a mix. The local
 merge queue lands its candidates as one batch:
 1. It takes the landing lock, the branch `loop-landing/<base>` on `origin`, which only moves forward, so a host whose
