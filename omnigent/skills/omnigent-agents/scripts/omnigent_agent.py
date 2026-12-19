@@ -4159,6 +4159,22 @@ def card_above(og: Omnigent, sid: str) -> bool:
         return False
 
 
+def supervisor_card_holds(og: Omnigent, notify: str, text: str, coordinator: bool) -> bool:
+    """Whether a lead's wait on its supervisor ``notify`` is on an open owner card (#2755). A coordinator
+    waits on any card open on ``notify`` or above. A leaf lead's hand-over is held only by a card its wait
+    names (a card id, or a PR or issue it names), or when it asks the owner and any such card is open: an
+    unrelated card would otherwise swallow the hand-over, and ``notify`` would never hear of it (#4675)."""
+    if coordinator:
+        return card_above(og, notify)
+    try:
+        info = og.info(notify)
+    except Fail:
+        return False
+    return named_card_open(og, notify, info, text, any_card=False) or (
+        asks_owner(text) and card_above(og, notify)
+    )
+
+
 def send_to_confirm(og: Omnigent, sid: str, text: str) -> None:
     """Send a message the caller then looks for in the history. A timeout is no failure here: a slow
     server takes the message after the client gave up, and the history decides."""
@@ -14543,7 +14559,9 @@ def supervise_registry(
             "supervisor": notify if waits_on(parsed, lead, notify, bool(lead_ev)) else "",
             # the owner's open card on the supervisor or above it: the wait is on that answer (#2755)
             "supervisor_carded": bool(
-                notify and waits_on(parsed, lead, notify, bool(lead_ev)) and card_above(og, notify)
+                notify
+                and waits_on(parsed, lead, notify, bool(lead_ev))
+                and supervisor_card_holds(og, notify, parsed or "", bool(lead.get("leads")))
             ),
             # a subagent's end re-invokes no cloud session (#1753): read only for a wait that names one
             "cloud": bool(SUBAGENT_WAIT.search(parsed or "")) and cloud_session(og, info),

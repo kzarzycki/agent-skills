@@ -14379,7 +14379,7 @@ def test_a_childs_end_is_news_to_its_lead_once_per_end_not_once_per_lead_turn(
 def test_a_wait_on_the_supervisor_records_quietly_while_its_owner_card_is_open(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, carded: bool
 ) -> None:
-    """#2755: the wait is on the owner's answer when a card is open on the supervisor; no card, still acted on."""
+    """#2755: the wait is on the owner's answer when the card it names is open on the supervisor; no card, still acted on (#4675)."""
     pm = "9" * 32
     card = {"elicitation_id": "question_pm1", "params": {"message": "which?"}}
 
@@ -14389,7 +14389,10 @@ def test_a_wait_on_the_supervisor_records_quietly_while_its_owner_card_is_open(
             return {**info, "pending_elicitations": [card]} if sid == pm and carded else info
 
     registry = following(tmp_path)
-    og = Carded(told("brief", 600), ending("STILL WORKING: waiting on the PM. Report: a.md", 400))
+    og = Carded(
+        told("brief", 600),
+        ending("STILL WORKING: waiting on the PM, who holds question_pm1. Report: a.md", 400),
+    )
     og.snap = {"status": "idle"}
     offset = skewed(monkeypatch)
     supervised(
