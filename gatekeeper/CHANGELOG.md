@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.99 - 2026-12-19
+
+- A `risk:critical` label on a PR, or an issue it names, rates the PR critical, so its merge needs an approval and `flag()` never removes it; `labels.py` syncs it, and `pin_update.py` marks a pack pin moving by a major or a 0.x minor for it, so dependency bumps get tiers (#4674).
+
 ## 0.37.98 - 2026-12-19
 
 - `issue_lint` ends a section at a thematic break (`---`, `***`, `___`) outside fenced code, so a trailing horizontal-rule footer no longer makes `SPEC-003` reject `After merge: none`.
