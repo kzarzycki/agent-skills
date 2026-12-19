@@ -92,7 +92,7 @@ full.
 keyword is fixed before the PR reaches the landing queue. `check build` also refuses an issue assigned to anyone but the account running it, whoever approved the spec, since
 an assignee says whose the issue is; and, with a
 PR, an issue another open PR closes too (a closing keyword, or `Implements` under a `signoff` rule), naming that PR
-and its branch, since each build runs its own verifier, gate and queue. Under `issue_lint.mode` `warn` or `enforce` it also lints each issue's spec (`issue_lint` at the gate, below), so a `spec.auto` spec and one edited since its approval meet the same bar. It writes no record and assigns no one: building's claim and assignment are engineering-loop's (`loop.py claim --pr`, #4679).
+and its branch, since each build runs its own verifier, gate and queue. Under `issue_lint.mode` `warn` or `enforce` it also lints each issue's spec (`issue_lint` at the gate, below), so a `spec.auto` spec and one edited since its approval meet the same bar. It writes no record and assigns no one: building's claim and assignment are the loop's (`loop.py claim --pr`, #4679).
 A repo without .gatekeeper.yml has no rules: each issue needs only `approved:spec` and no `needs-owner`, with no
 approval record. Without its `tracker:` section no label's shape is checked.
 `check merge` also fails a PR that itself carries `needs-owner` (`#<n> waits for the owner (needs-owner)`), so `land`

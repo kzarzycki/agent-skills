@@ -478,7 +478,7 @@ SCHEMA: dict[str, dict[str, Any]] = {
         "pack_staleness": Choice(("warn", "refuse")),
         "stalled_after_hours": int,
         "rerun_pusher": str,
-        # engineering-loop's loop.py reads these two for its claims (#4679); the gatekeeper reads neither
+        # the loop's claims read these two (#4679); the gatekeeper reads neither
         "session_field_id": int,
         "session_required": bool,
         # whether a PR into the base needs an approved spec (#4240, spec_exempt): false keeps every other merge gate

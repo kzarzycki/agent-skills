@@ -40,9 +40,10 @@ label: `loop:hold` is a lead's hold, or another coordinator's claim, and its PR 
 When `check merge <pr>` exits `0` against `origin/<base>`'s `.gatekeeper.yml` with `merge: gates` (deterministic checks/paths and cross-family verifier risk evaluation), that machine-checked pass is the owner's standing repo policy authorization to run `land <pr>` without asking for a go; only `merge: go` or `merge: approval` (high-risk or critical paths, unless delegated) requires an approver's go on the head (`approve merge <pr> --head <sha>`).
 
 The gatekeeper reads no agent bookkeeping: which agent or session built a change, who claimed its issue and which
-agent tree owns its PR decide nothing here. engineering-loop's `loop.py` writes those records (claims, the PR's
-`Owner:`, `Waiting on:` and the issue `Session` field) and the omnigent-agents supervisor reads them; `check build`,
-`check merge` and `land` read none of them (#4679).
+agent tree owns its PR decide nothing here. Those records (claims, the PR's `Owner:` and `Waiting on:`, the issue
+`Session` field) are the loop's to write and a runner's to read; `check build`, `check merge` and `land` read none of
+them, and the verbs that wrote them left this script (`claim` and `record waiting` are the loop's `loop.py`'s now,
+`check session` is gone, #4679).
 
 ## Files
 
