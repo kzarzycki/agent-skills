@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.95 - 2026-12-19
+
+- `supervise_registry`: an open owner card on the manager no longer silences a leaf lead's waiting-on-manager turn end unless the lead's wait names that card, or a PR or issue it covers, or asks the owner; coordinators keep waiting on any open card (#4675).
+
 ## 0.37.94 - 2026-12-18
 
 - omnigent-agents: the supervisor no longer tells an archived session or raises an `[act]` alert inviting `relay --unarchive` for it, and an archived session's relay note never lists its parent or the supervisor's notify session as a sub-agent (#4519).
