@@ -743,32 +743,51 @@ def test_a_scanned_script_under_a_non_product_path_still_selects_the_test(
 def test_a_changed_test_file_selects_the_tests_that_scan_every_test_file(
     tmp_path, monkeypatch
 ) -> None:
-    """#2552: an unlinked skip added to one test file fails the repo-wide skip check, which no name or import finds.
-    #4732: a scanner is found by its source globbing test files, so one in a pack's tests, scanning only its own
-    folder, is picked too, and a test that globs nothing is not."""
-    scanners = (
-        "tests/test_skips_link_issue.py",
-        "tests/test_session_checks.py",
-        "gatekeeper/tests/test_approvals_harness.py",
-    )
+    """A test that globs test files reads them as text, which no name or import finds (an unlinked skip fails the
+    repo-wide skip check, #2552; an approvals test importing a fixture fails the harness guard, #4732), so a changed
+    test file selects each such test: one in a pack's folder or under a path prefix too, never one that only names a
+    glob in a string."""
+    scanners = {
+        "tests/test_skips_link_issue.py": 'REPOSITORY.rglob("test_*.py")',
+        "tests/test_session_checks.py": "root.rglob( 'test_*.py')",
+        "gatekeeper/tests/test_approvals_harness.py": 'HERE.glob("test_approvals_*.py")',
+        "loop/tests/test_deep_scan.py": 'HERE.glob("**/test_*.py")',
+    }
+    plain = {
+        "loop/tests/test_plain.py": "pass",
+        "loop/tests/test_mentions.py": "CASE = 'HERE.glob(\"test_*.py\")'",
+    }
     (tmp_path / "tools").mkdir()
-    for scanner, glob in zip(
-        scanners, ('rglob("test_*.py")', "rglob( 'test_*.py')", 'glob("test_approvals_*.py")')
-    ):
-        (tmp_path / scanner).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / scanner).write_text(f"def test_x(): HERE.{glob}\n")
-    (tmp_path / "loop/tests").mkdir(parents=True)
-    (tmp_path / "loop/tests/test_plain.py").write_text("def test_p(): pass\n")
+    for path, body in {**scanners, **plain}.items():
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(f"def test_x():\n    {body}\n")
     monkeypatch.chdir(tmp_path)
     for name in (
         "gatekeeper/tests/test_approvals_new.py",
         "tools/test_plugin.py",
-    ):  # also one outside the suite roots
+    ):  # also outside the suite roots
         (tmp_path / name).write_text("def test_n(): pass\n")
         picked = set(a.targets([name]))
         assert set(scanners) <= picked, name
-        assert "loop/tests/test_plain.py" not in picked, name
+        assert not set(plain) & picked, name
     assert not set(scanners) & set(a.targets(["tools/helper.md"]))
+
+
+def test_the_real_tree_finds_its_test_scanners_and_not_this_file() -> None:
+    """On the checkout: the harness guard is a scanner, and this file, whose fixtures only name globs, is not."""
+    root = Path(a.__file__).resolve().parent.parent
+    found = {
+        str(p.relative_to(root))
+        for r in a.ALL
+        for p in (root / r).rglob("test_*.py")
+        if a.scans_tests(p.read_text(errors="ignore"))
+    }
+    assert {
+        "tests/test_skips_link_issue.py",
+        "tests/test_session_checks.py",
+        "gatekeeper/tests/test_approvals_harness.py",
+    } <= found
+    assert "tests/test_affected_tests.py" not in found
 
 
 def test_a_script_the_repo_wide_script_scans_read_selects_those_tests(
