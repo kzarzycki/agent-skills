@@ -610,3 +610,21 @@ def test_the_sticky_comment_redacts_the_quoted_text_of_the_item(
     assert any(raw in line and rule in line for line in lint_mod.report_lines(found))
     shown = lint_mod.format_comment(found)
     assert rule in shown and raw not in shown
+
+
+@pytest.mark.parametrize("rule", ["---", "***", "___", "- - -"])
+def test_after_merge_footer_thematic_break_ends_the_section(rule: str) -> None:
+    assert "SPEC-003" not in rules(run(spec(after=f"none\n\n{rule}\n_Some footer_")))
+
+
+def test_after_merge_footer_rule_inside_fenced_code_does_not_truncate() -> None:
+    body = spec(after="```\n---\n```\n\n- Watch the nightly for a week.")
+    assert "SPEC-003" not in rules(run(body))
+    sections = lint_mod.parse_sections(body)
+    assert "Watch the nightly" in sections["After merge"]
+    assert "---" in sections["After merge"]
+
+
+def test_after_merge_footer_prose_before_a_rule_still_fails() -> None:
+    assert "SPEC-003" in rules(run(spec(after="We will see.\n\n---\n_Some footer_")))
+    assert "SPEC-003" in rules(run(spec(after="\n\n---\n_Some footer_")))
