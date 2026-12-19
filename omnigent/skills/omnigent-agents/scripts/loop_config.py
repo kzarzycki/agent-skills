@@ -528,6 +528,7 @@ GATEKEEPER_SCHEMA: dict[str, Any] = {
         "wait": _text,
         "queue": ("mergify", "github"),
         "auto_land": _bool,
+        "ci_affected": {"workflow": _text, "job": _text},
     },
     "select": {
         "build_inputs": _strings,
