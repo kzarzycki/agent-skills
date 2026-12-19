@@ -611,16 +611,18 @@ def claim_pr(number: int) -> int:
     """`claim --pr <pr>`: building starts on the PR, so the loop claims its closing issues (claim()) and writes the
     PR's `Owner:` record (owner_record), once `check build` passed. Refused, writing nothing, while another session
     holds an unreleased claim on one of its issues (held_claims), so its claim is never overwritten. Exit 1 on a
-    refusal or a write GitHub refused (a Fatal line), 0 otherwise; a missing `Session` field is a printed note."""
+    refusal or a write GitHub refused (a Fatal line), 0 otherwise; a missing `Session` field is a printed note. The
+    policy (`loop.session_required`, `loop.session_field_id`) is the PR's base's, as `check build <pr>` reads it, so a
+    PR into a branch whose policy differs claims under that branch's."""
     pull = gatekeeper.pull_request(number)
     issues = gatekeeper.closing_issues(pull)
-    policy = gatekeeper.project()[1]
-    if found := held_claims(issues):
-        print("\n".join(found))
-        return 1
-    said = claim(pull, issues, policy)
-    found = [line for line in said if isinstance(line, Fatal)]
-    found += [] if found else owner_record(pull)
+    with gatekeeper.policy_from(pull["baseRefName"]):
+        if found := held_claims(issues):
+            print("\n".join(found))
+            return 1
+        said = claim(pull, issues, gatekeeper.project()[1])
+        found = [line for line in said if isinstance(line, Fatal)]
+        found += [] if found else owner_record(pull)
     for line in found + [line for line in said if not isinstance(line, Fatal)]:
         print(line)
     if not found:
