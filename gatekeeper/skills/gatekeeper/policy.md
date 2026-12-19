@@ -456,7 +456,7 @@ A patch or minor bump lands on its checks (and, in a `verifier: required` lane, 
 
 - keep the pin files (`apm.yml`, `apm.lock.yaml`) in neither `risk.paths` nor `risk.critical_paths`, so a bump's size, not its files, rates it;
 - give the pack bump a `bot.pack-bump` lane with `verifier: required`;
-- have Renovate (a package rule per major or security-sensitive package) and chief-of-staff's `pin_update.py` (a pack pin moving by a major, or by a minor under 1.0) label such a PR `risk:critical`; `labels.py` syncs the label.
+- have Renovate (a package rule per major or security-sensitive package) and the pin updater (`pin_update.py`) (a pack pin moving by a major, or by a minor under 1.0) label such a PR `risk:critical`; `labels.py` syncs the label.
 
 ## Migrating from `docs/agents/*.md`
 

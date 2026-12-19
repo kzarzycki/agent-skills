@@ -64,3 +64,10 @@ def test_risk_critical_bot_label_rates_critical_and_needs_an_approval_in_a_requi
     assert (rated.level, rated.merge) == ("critical", "approval")
     plain = renovate(reviews=(verdict(),))
     assert approvals.rating(plain, [], loop).level == "low"
+
+
+def test_a_reverted_risk_critical_pr_makes_its_revert_high_risk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(approvals, "pull_request", lambda _n: pull(labels=("risk:critical",)))
+    assert approvals.reverted(7) == "`risk:critical` is on #7, which it reverts"

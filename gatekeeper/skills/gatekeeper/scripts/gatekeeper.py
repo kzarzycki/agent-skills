@@ -3723,11 +3723,12 @@ def row_gap(
         return f"it is no sub-issue of #{number}"
     if parent["number"] != number:
         return f"its row line names #{number}, but its parent is #{parent['number']}"
-    marked = [f"#{issue['number']}"] * (RISK_LABEL in names(issue))
-    if RISK_LABEL in names(pull):  # an unopened branch has no number and no labels
+    risky = {RISK_LABEL, CRITICAL_LABEL}
+    marked = [f"#{issue['number']}"] * bool(risky & names(issue))
+    if risky & names(pull):  # an unopened branch has no number and no labels
         marked.append(f"PR #{pull['number']}")
     if marked:
-        return f"`{RISK_LABEL}` is on {', '.join(marked)}"
+        return f"`{CRITICAL_LABEL if CRITICAL_LABEL in names(pull) | names(issue) and RISK_LABEL not in names(pull) | names(issue) else RISK_LABEL}` is on {', '.join(marked)}"
     verdict = judged(pull, loop) if "reviews" in pull else None
     if why := ruled(names(issue) | names(pull), touched(pull), loop, verdict):
         return why
@@ -3817,11 +3818,12 @@ def scoped(pull: dict[str, Any], issue: dict[str, Any], loop: str | None) -> str
     globs = spec_paths(loop)
     if not globs:
         return f"`spec.auto` names no `paths`, so `{SCOPED}` approves nothing"
-    marked = [f"#{issue['number']}"] * (RISK_LABEL in names(issue))
-    if RISK_LABEL in names(pull):  # an unopened branch has no number and no labels
+    risky = {RISK_LABEL, CRITICAL_LABEL}
+    marked = [f"#{issue['number']}"] * bool(risky & names(issue))
+    if risky & names(pull):  # an unopened branch has no number and no labels
         marked.append(f"PR #{pull['number']}")
     if marked:
-        return f"`{RISK_LABEL}` is on {', '.join(marked)}"
+        return f"`{CRITICAL_LABEL if CRITICAL_LABEL in names(pull) | names(issue) and RISK_LABEL not in names(pull) | names(issue) else RISK_LABEL}` is on {', '.join(marked)}"
     files = touched(pull)
     verdict = judged(pull, loop) if "reviews" in pull else None
     if why := ruled(names(issue) | names(pull), files, loop, verdict):
@@ -7915,8 +7917,8 @@ def reverted(number: int) -> str | None:
     last verdict judging it high (judged), since undoing a high-risk change (or re-landing one, a revert of its
     revert) changes as much as making it."""
     original = pull_request(number)
-    if RISK_LABEL in names(original):
-        return f"`{RISK_LABEL}` is on #{number}, which it reverts"
+    if found := {RISK_LABEL, CRITICAL_LABEL} & names(original):
+        return f"`{RISK_LABEL if RISK_LABEL in found else CRITICAL_LABEL}` is on #{number}, which it reverts"
     if why := judged(original):
         return f"it reverts #{number}, and {why}"
     return None
