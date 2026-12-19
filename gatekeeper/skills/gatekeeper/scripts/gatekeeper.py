@@ -10290,11 +10290,28 @@ def landing_here(
 RUNNING = tuple(dict.fromkeys((__file__, str(Path(__file__).with_name("gatekeeper.py")))))
 
 
+PACK_LOCK = ("apm.lock.yaml", "apm.yml")  # what decides an ignored APM install's code
+
+
+def ignored_install(root: Path, path: Path) -> bool:
+    """Whether the checkout git-ignores `path` (check-ignore says no of a tracked file, so a copy a PR adds is not one)."""
+    return (
+        subprocess.run(
+            ["git", "-C", str(root), "check-ignore", "-q", "--", path.as_posix()],
+            capture_output=True,
+            check=False,
+        ).returncode
+        == 0
+    )
+
+
 def base_drift(base: str, rules: bool = True) -> list[str]:
     """The running gatekeeper.py and github_adapter.py and the policy file (.gatekeeper.yml) whose text here differs from
     `origin/<base>`'s, as repo paths, since a PR's own edit of the code or rules that judge it must not judge it. Reads
     the ref as fetched (a land has just fetched it); a script inside the checkout that the base lacks (a PR adds or moves it) differs; only one
-    installed outside the checkout, or a ref that is missing, has nothing to compare and counts as equal. A policy file
+    installed outside the checkout, or a ref that is missing, has nothing to compare and counts as equal. A script the
+    checkout git-ignores and neither the base nor HEAD tracks is an install from outside the repo (APM): it is not
+    compared, and the pack lock that decides its code (apm.lock.yaml, apm.yml) is compared instead. A policy file
     is compared as this run reads it (policy_bytes): with no working tree, origin's default branch's, so a land into
     the default branch finds no drift by construction, and one into another base still compares with that base's.
     Without `rules`, the code alone: for a caller that reads every policy file from the base (project()) and writes
@@ -10315,8 +10332,12 @@ def base_drift(base: str, rules: bool = True) -> list[str]:
         except ValueError:
             pass
     differ = []
+    installed = False
     for path in [*paths, *((POLICY,) if rules else ())]:
         theirs = shown_at(root, ref, path)
+        if theirs is None and path != POLICY and ignored_install(root, path):
+            installed = True
+            continue
         if path == POLICY:
             ours = policy_bytes(root, path)
         else:
@@ -10326,6 +10347,13 @@ def base_drift(base: str, rules: bool = True) -> list[str]:
                 ours = None
         if ours != theirs:
             differ.append(path.as_posix())
+    for lock in PACK_LOCK if installed else ():
+        try:
+            ours = (root / lock).read_bytes()
+        except OSError:
+            ours = None
+        if ours != shown_at(root, ref, Path(lock)):
+            differ.append(lock)
     return differ
 
 
