@@ -23,7 +23,6 @@ it exits with one line saying so. It needs Python 3.9 or later and `gh`, logged 
 | `land [<pr>... [--only\|--all]] [--wait]` | every merge proof, then marks the PR ready and merges it, pinned to the head (named PRs default to `--only`; bare `land` or `--all` batch-lands) |
 | `auto-land <pr> [--dry-run]` | opt-in forge auto-land: squash-merges `<pr>` pinned to its head only when `origin/<base>` sets `land.auto_land: true`, no `land.queue` is set, and `check merge` passes with `merge: gates` |
 | `report [--json]` | reads a verifier report as the gatekeeper does; `--json` prints its facts |
-| `claim <issue> [--takeover\|--release]` | an early claim as a record on the issue naming this session (none for a run with no session), `check build` exits 1 naming the holder when another session holds it, `--takeover` writes a `Handover:` record, `--release` a `Released:` one |
 | `durations --record <log> --out <file> [--tests-out <file>]\|--check <file> [--tests <file>]` | the nightly's per-file (and per-test) durations; `--check` lists the slowest and exits 1 naming each file or test over `timeouts.file_budget` or `timeouts.test_budget`, judging by neither a test the log's `budget-exempt <node id>` lines name |
 | `timeouts [--json\|--mergify\|--check]` | every time limit the policy's `timeouts` derive; `--mergify` renders `.mergify.yml`, `--check` exits 1 where it is out of step |
 | `heavy [--override <reason>] <command>` | run a heavy command under a host gate slot and heavy wrapper until its process group exits; `--plan` prints the slot plan; `--check` preflights the host (exits `machine_exit` on an orchestration host) |
@@ -40,16 +39,10 @@ label: `loop:hold` is a lead's hold, or another coordinator's claim, and its PR 
 
 When `check merge <pr>` exits `0` against `origin/<base>`'s `.gatekeeper.yml` with `merge: gates` (deterministic checks/paths and cross-family verifier risk evaluation), that machine-checked pass is the owner's standing repo policy authorization to run `land <pr>` without asking for a go; only `merge: go` or `merge: approval` (high-risk or critical paths, unless delegated) requires an approver's go on the head (`approve merge <pr> --head <sha>`).
 
-The session that holds an issue: under Omnigent, `check build`'s claim adds `Session: <server>/c/<lead's session id>`
-to the issue's `Assigned:` record and sets the issue's `Session` issue field to the same link, so an issue, and a PR
-through the issue it closes, leads to its lead and the lead's children. The field is optional unless `loop.session_required: true`: the account's owner
-creates it once, as a text field, in the account's issue settings, since the loop's token can't. When `loop.session_required` is off and no `loop.session_field_id` write is refused, an account without
-it uses the gatekeeper unchanged: every command works, the record still carries the link when one is present, and the missing field costs
-one lookup and one informational line a run, never an error or a non-zero exit. Where `loop.session_field_id` records the field, a run that has a session link (`LOOP_SESSION_URL`, `OMNIGENT_SESSION_URL` or `OMNIGENT_SESSION_LINK`) must set it, and `check build` fails when that write is refused; a local run with no link is not blocked and still writes its assignment record (`Assigned:` without `Session:`), writing nothing to the issue field. When `loop.session_required: true`, a missing session link or an empty `Session` issue field (even when `loop.session_field_id` is unset) refuses `check session` and `check merge` with a non-zero exit.
-Where GitHub refuses GraphQL, REST checks the field exists and sets it, reading the field's id off an issue that
-already carries a value, or reading the id `check setup` recorded as `loop.session_field_id`, since no REST route lists a personal account's fields: with neither, the run says so in its
-one line, and the omnigent-agents supervisor, which runs where GraphQL works, sets the field from the claim's `Session:` line. `check setup` prints its findings under the two groups of policy.md § Where each setting lives (settings on GitHub, and keys in .gatekeeper.yml), and reports a missing field in one line, with the steps to create it on GitHub (Settings >
-Planning > Issue fields > New field, name `Session`, type Text), and exits as it would without it.
+The gatekeeper reads no agent bookkeeping: which agent or session built a change, who claimed its issue and which
+agent tree owns its PR decide nothing here. engineering-loop's `loop.py` writes those records (claims, the PR's
+`Owner:`, `Waiting on:` and the issue `Session` field) and the omnigent-agents supervisor reads them; `check build`,
+`check merge` and `land` read none of them (#4679).
 
 ## Files
 
@@ -246,17 +239,6 @@ adds an approval and no review; a stale parent approval, a stranger's issue or a
 owner. The gate takes the row line as a claim and the verifier checks it against the parent's table, failing a row
 that adds scope. `check` prints `#141: covered by #140's approved spec (row "pack pin")` for a row it credits, and
 the missing piece for one it doesn't.
-
-## A PR waiting on another agent tree's go
-
-A PR that waits on another agent tree (its go, a decision) carries a `Waiting on:` record, so the wait is on GitHub and not
-in a message. `record waiting <pr> --on "<what>" [--within <span>]` posts it: the first line `Waiting on: <what>`, a
-`Deadline:` line under it (default `24h` on, or the span given), and nothing else: no session, host or name.
-`record waiting <pr> --clear` posts the same line with `Cleared:` in place of the deadline; the newest record decides.
-Past the deadline with no clearing record, the supervisor of the agent tree that owns the PR (its `Owner:` record, see
-`omnigent-agents`) raises one event to the owner; the other agent tree's supervisor, which does not list that session,
-raises none. A project with no such record has nothing read or raised. The gate does not read the record: it lets no
-PR merge and holds none.
 
 ## Verifier report
 

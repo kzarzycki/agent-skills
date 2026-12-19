@@ -57,5 +57,10 @@ per-file-target-version = { "*/skills/*/scripts/*.py" = "py39", "gatekeeper-hook
 "gatekeeper/tests/test_approvals_*.py" = ["F811"]
 # likewise a module that takes test_mutate.py's `repo` fixture by name
 "loop/tests/test_mutate_*.py" = ["F811"]
+# and loop.py's agent-tracking tests, which take loop_claims.py's fixtures by name (#4679)
+"loop/tests/test_loop_claim*.py" = ["F811"]
+"loop/tests/test_loop_owner_record.py" = ["F811"]
+"loop/tests/test_loop_session_*.py" = ["F811"]
+"loop/tests/test_loop_wait_record.py" = ["F811"]
 # and the queue's tests, which take test_approvals_select.py's `worker` fixture
 "tests/test_cross_change_tests.py" = ["F811"]

@@ -1,5 +1,6 @@
-"""`check build` leaves an `Owner:` record on the PR, the lead's session link, so several agent trees working one repo
-can tell their PRs from another tree's (#2494). A run with no session to name writes none and is not refused."""
+"""`loop.py claim --pr` leaves an `Owner:` record on the PR, the lead's session link, so several agent trees working one repo
+can tell their PRs from another tree's (#2494). A run with no session to name writes none and is not refused. It
+moved from `check build` with its record format unchanged (#4679)."""
 
 from __future__ import annotations
 
@@ -7,7 +8,14 @@ import subprocess
 
 import pytest
 from approvals_harness import approvals, approved, pull
+from loop_claims import build as claim_build
+from loop_claims import (  # noqa: F401  (fixtures; claim_harness is autouse)
+    claim_harness,
+    claims,
+    session_fields,
+)
 from test_approvals import TRACKER, in_project, loop_md
+from test_loop import loop
 
 SERVER, LEAD = "https://example.test", "lead-session"
 LINK = f"{SERVER}/c/{LEAD}"
@@ -22,10 +30,10 @@ def omnigent(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def posted(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, str]]:
-    """Every comment `check build` posts, instead of posting it; the claim's own assignments are dropped."""
+    """Every comment `claim --pr` posts, instead of posting it; the claim's own assignments are dropped."""
     calls: list[tuple[int, str]] = []
     monkeypatch.setattr(approvals, "assign", lambda *_a, **_k: None)
-    monkeypatch.setattr(approvals, "session_field", lambda *_a: None)
+    monkeypatch.setattr(loop, "session_field", lambda *_a: None)
     monkeypatch.setattr(approvals, "comment", lambda number, body: calls.append((number, body)))
     return calls
 
@@ -36,7 +44,7 @@ def build(monkeypatch: pytest.MonkeyPatch, *comments: str) -> int:
     pr = pull(comments=comments)
     pr["closingIssuesReferences"]["nodes"] = [approved(1, "area:web", "kind:bug")]
     monkeypatch.setattr(approvals, "pull_request", lambda _pr: pr)
-    return int(approvals.main(["check", "build", "7"]))
+    return claim_build()
 
 
 def owner_notes(posted: list[tuple[int, str]]) -> list[str]:
@@ -44,7 +52,7 @@ def owner_notes(posted: list[tuple[int, str]]) -> list[str]:
 
 
 @pytest.mark.usefixtures("omnigent")
-def test_check_build_writes_the_owner_record_on_the_pr(
+def test_claim_pr_writes_the_owner_record_on_the_pr(
     monkeypatch: pytest.MonkeyPatch, posted: list[tuple[int, str]]
 ) -> None:
     assert build(monkeypatch) == 0
@@ -61,7 +69,7 @@ def test_a_record_that_already_says_the_same_is_not_written_again(
 
 
 @pytest.mark.usefixtures("omnigent")
-def test_check_build_exits_1_when_the_record_cannot_be_written(
+def test_claim_pr_exits_1_when_the_record_cannot_be_written(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     def refuse(number: int, body: str) -> None:
@@ -69,7 +77,7 @@ def test_check_build_exits_1_when_the_record_cannot_be_written(
             raise subprocess.CalledProcessError(1, "gh", stderr="FORBIDDEN")
 
     monkeypatch.setattr(approvals, "assign", lambda *_a, **_k: None)
-    monkeypatch.setattr(approvals, "session_field", lambda *_a: None)
+    monkeypatch.setattr(loop, "session_field", lambda *_a: None)
     monkeypatch.setattr(approvals, "comment", refuse)
     assert build(monkeypatch) == 1
     assert "PR #7: could not write the `Owner:` record (FORBIDDEN)" in capsys.readouterr().out

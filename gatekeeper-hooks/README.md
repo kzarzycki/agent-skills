@@ -2,12 +2,13 @@
 
 The gatekeeper's Claude Code PreToolUse hooks on Bash (`hooks/hooks-claude.json`): they refuse a `git push` of a merge
 of the base into a PR that merges cleanly, a push or PR for a held (`loop:hold`) PR or issue, a heavy test run in a
-host session with a cloud route, and a command that prints the environment or a secret.
+host session with a cloud route, a command that prints the environment or a secret, and an approval recorded by a
+worker, verifier or land session.
 
 The push and hold rules are the gatekeeper's own: `hooks/push_merge_guard.py` and `hooks/hold_guard.py` are thin
 wrappers that run the gatekeeper skill's `scripts/push_merge_guard.py` and `scripts/hold_guard.py`, which git's own
-`pre-push` hook runs too, for any agent or person (the Push guards section of the gatekeeper skill's SKILL.md). `heavy_run_guard.py`
-and `secret_env_guard.py` use the gatekeeper's shell parser, `scripts/_guard_common.py`. The hooks find the skill
+`pre-push` hook runs too, for any agent or person (the Push guards section of the gatekeeper skill's SKILL.md). `heavy_run_guard.py`,
+`secret_env_guard.py` and `approve_guard.py` use the gatekeeper's shell parser, `scripts/_guard_common.py`. The hooks find the skill
 where APM deployed it beside them (`.claude/skills/gatekeeper/`, `.agents/skills/gatekeeper/` or `apm_modules/`), or
 the sibling `gatekeeper/` package in this repo; without it each hook prints one stderr line and allows.
 
@@ -27,6 +28,9 @@ The hook scripts run on the consumer's own `python3` (macOS ships 3.9).
 
 - `secret_env_guard.py` runs on every Bash call, in every repo.
 - `hold_guard.py` refuses only a push or PR whose PR or issue carries `loop:hold`.
+- `approve_guard.py` refuses a command that runs the gatekeeper's `approve` (or `record approval`) while the session's
+  `AGENT_ROLE`, or one the command assigns, is `land`, `worker` or `verifier`; an unset role, the owner's shell, passes
+  (#4679). The gatekeeper itself reads no role, so a person or CI running `approve` is never refused.
 - `push_merge_guard.py` acts in a gated repo (`.gatekeeper.yml` at its root) and skips a push when the developer
   turned the loop off (the line `Engineering loop: off` on its own in `AGENTS.local.md` or `CLAUDE.local.md`), or
   when the forge answers that no branch the push updates has an open PR into the base, so a spike branch is never

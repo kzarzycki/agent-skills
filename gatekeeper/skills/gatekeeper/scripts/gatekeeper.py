@@ -9,10 +9,10 @@ its next step (be built, merge), records that proof, and lands PRs. It reads .ga
 
 Run `uv run scripts/gatekeeper.py <verb> --help` for one verb; the verbs, in one line each:
 
-    check <point>        what a point (build, merge, ready, session, rerun, setup, stalled) still lacks; exit 1, or 3 waiting, or 4 (merge) outside the loop
+    check <point>        what a point (build, merge, ready, rerun, setup, stalled) still lacks; exit 1, or 3 waiting, or 4 (merge) outside the loop
     land [<pr>...]       land every landable PR through the base's merge queue
-    record <kind>        write evidence: approval, verdict, checks (the gate's pass on a head), waiting
-    claim <issue>        claim an issue early; --takeover, --release; graduate <epic>, breakglass-proof <pr>
+    record <kind>        write evidence: approval, verdict, checks (the gate's pass on a head)
+    hold <n>             hold an issue or PR (`loop:hold`); graduate <epic>, breakglass-proof <pr>
     report <report>      check a verifier report as `record verdict` reads it; posts nothing
     overlap              other open PRs changing the same files
     affected-tests       the tests a head affects; queue-select, rerun-tests, shards, gate-record, durations
@@ -65,7 +65,6 @@ from fractions import Fraction
 from pathlib import Path
 from types import ModuleType
 from typing import Any, NamedTuple, NoReturn
-from urllib.parse import urlsplit
 
 try:
     import yaml
@@ -147,8 +146,6 @@ CAP_DEFAULT = re.compile(r"^The cap is (\d+) passes\b", re.MULTILINE)
 CAP_DECISION = re.compile(
     r"^ {0,3}(?:[*-][ \t]+)?\**Cap\**:?\**[ \t]*#\d+\b", re.MULTILINE | re.IGNORECASE
 )
-# the first line of the record claim() leaves when it assigns an issue, which release() reads
-ASSIGNED = "Assigned: @"
 # GitHub's closing keywords, plus two links that leave the issue open: `Part of` for a spec the PR builds on but
 # leaves unfinished, and `Implements` for one the owner signs off after landing (`signoff`). ponytail: same-repo `#n`
 # only, add owner/repo#n and issue URLs when a PR here uses one.
@@ -481,6 +478,7 @@ SCHEMA: dict[str, dict[str, Any]] = {
         "pack_staleness": Choice(("warn", "refuse")),
         "stalled_after_hours": int,
         "rerun_pusher": str,
+        # engineering-loop's loop.py reads these two for its claims (#4679); the gatekeeper reads neither
         "session_field_id": int,
         "session_required": bool,
         # whether a PR into the base needs an approved spec (#4240, spec_exempt): false keeps every other merge gate
@@ -1515,7 +1513,7 @@ def bot_waives(pull: dict[str, Any], loop: str | None) -> set[str]:
 
 def exempting(pull: dict[str, Any], loop: str | None) -> dict[str, Any] | None:
     """The `bot.<name>` section that names the PR (laning) when it exempts the PR from verifier review, or None: a
-    lane whose `verifier` is `required` names the PR for its waivers and the tracking rules, yet still needs a
+    lane whose `verifier` is `required` names the PR for its waivers, yet still needs a
     satisfied verdict on the head (#4459)."""
     bot = laning(pull, loop)
     return bot if bot is not None and bot.get("verifier", "exempt") != "required" else None
@@ -2569,518 +2567,6 @@ def unflag(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None)
     ]
 
 
-# the issue field naming the session that holds an issue, which the account's owner creates (claim sets it)
-SESSION_FIELD = "Session"
-# why this run sets no `Session` field, once a lookup found it missing or unreadable: later claims skip it unasked
-unfielded: str | None = None
-
-
-# the session role exported by the runner; land, worker and verifier sessions must not record approvals
-AGENT_ROLE_ENV = "AGENT_ROLE"
-APPROVE_REFUSED_ROLES = ("land", "worker", "verifier")
-
-# the variables a lead is given its own session link in, in the order they win (a cloud lead has no server
-# variables), and the form it must have: the generic `LOOP_SESSION_URL`, then `OMNIGENT_SESSION_URL`, then the
-# legacy `OMNIGENT_SESSION_LINK`
-SESSION_LINK_ENVS = ("LOOP_SESSION_URL", "OMNIGENT_SESSION_URL", "OMNIGENT_SESSION_LINK")
-SESSION_LINK_ENV = SESSION_LINK_ENVS[-1]
-SESSION_LINK_FORM = re.compile(
-    r"https?://[A-Za-z0-9.-]+(?::[0-9]+)?(?:/[A-Za-z0-9._~-]+)*/c/[A-Za-z0-9_-]+"
-)
-
-
-def session_link() -> str | None:
-    """The lead's session link, `<server>/c/<session id>`; None where the run was given none. The first of
-    SESSION_LINK_ENVS that holds a link of the right form wins. `OMNIGENT_RUNNER_PRIMARY_SESSION_ID` is never read:
-    it names the root of the session tree, a manager when the lead was started under it, so a claim built on it
-    would credit the manager with the lead's work (#4287)."""
-    for name in SESSION_LINK_ENVS:
-        given = os.environ.get(name, "").strip().rstrip("/")
-        if SESSION_LINK_FORM.fullmatch(given) and valid_session_url(given):
-            return given
-    return None
-
-
-def issue_field(number: int, name: str) -> tuple[str | None, str]:
-    found: tuple[str | None, str] = github.issue_field(number, name)
-    return found
-
-
-def set_issue_field(issue: str, field: str, text: str) -> None:
-    github.set_issue_field(issue, field, text)
-
-
-def issue_field_database_id(name: str) -> int | None:
-    found: int | None = github.issue_field_database_id(name)
-    return found
-
-
-def rest_has_issue_field(name: str) -> bool:
-    found: bool = github.rest_has_issue_field(name)
-    return found
-
-
-def rest_issue_field_id(name: str) -> int | None:
-    found: int | None = github.rest_issue_field_id(name)
-    return found
-
-
-def rest_set_issue_field(number: int, field: int, text: str) -> None:
-    github.rest_set_issue_field(number, field, text)
-
-
-def rest_issue_field_value(number: int, name: str) -> str | None:
-    found: str | None = github.rest_issue_field_value(number, name)
-    return found
-
-
-# the `Session` field's REST id once a run where GitHub refuses GraphQL found it, so later claims write unasked
-rest_field: int | None = None
-# what `check setup` and a claim print where the account lacks the field: GitHub's steps to create it
-SESSION_STEPS = (
-    f"To add it, on GitHub: your profile picture (or the organization) > Settings > Planning > Issue fields > New field;"
-    f" Field name `{SESSION_FIELD}`, Field type Text; Create."
-)
-
-
-def recorded_session_field() -> int | None:
-    """The `Session` field's REST id the policy records (`loop.session_field_id`, written by `check setup`), None
-    without one or where the policy is unreadable: REST shows the id only on an issue that carries a value, so a repo
-    where none does yet needs it recorded to be set from a cloud session, where GraphQL is refused."""
-    try:
-        found = settings(project()[1]).get("session_field_id")
-    except (Refused, OSError, subprocess.CalledProcessError):
-        return None
-    return found if isinstance(found, int) and not isinstance(found, bool) else None
-
-
-def record_session_field(root: Path) -> list[str]:
-    """`check setup`'s record of the `Session` field's REST id in the working tree's .gatekeeper.yml as
-    `loop.session_field_id`, for a commit: one line saying what it did or why not. Nothing where the policy records
-    an id already or where the repo has no .gatekeeper.yml; the id is read over GraphQL, else REST off an issue that
-    carries a value, else one line says so."""
-    path = root / POLICY
-    try:
-        if recorded_session_field() is not None or not path.exists():
-            return []
-        try:
-            found = issue_field_database_id(
-                SESSION_FIELD
-            )  # GraphQL: no issue needs to hold a value
-        except (subprocess.CalledProcessError, KeyError, TypeError, ValueError):
-            found = None
-        if found is None:
-            found = rest_issue_field_id(SESSION_FIELD)
-    except (subprocess.CalledProcessError, Refused, OSError):
-        return []
-    if found is None:
-        return [
-            (
-                f"setup: no issue carries a `{SESSION_FIELD}` value yet, so its id is not recorded: set it on one"
-                " issue, then run `check setup` again, so a claim from a cloud session can set the field"
-            )
-        ]
-    text = read(path)
-    entry = f"  session_field_id: {found}   # the `{SESSION_FIELD}` issue field's REST id\n"
-    loop = re.search(r"^loop:[ \t]*\n", text, re.MULTILINE)
-    if loop:
-        new = text[: loop.end()] + entry + text[loop.end() :]
-    else:
-        new = f"{text.rstrip(chr(10))}\n\nloop:\n{entry}" if text.strip() else f"loop:\n{entry}"
-    path.write_text(new, encoding="utf-8")
-    return [
-        f"setup: recorded the `{SESSION_FIELD}` field's id {found} as loop.session_field_id in {POLICY}: commit it"
-    ]
-
-
-def session_field(number: int, link: str) -> str | None:
-    """Set issue `number`'s `Session` field to `link`: None once set, else the line saying why not. Best effort, like a
-    board move, since the claim's record carries the link too. GraphQL reads the field and the issue's id in one call
-    and sets it; where GitHub refuses GraphQL, REST checks the field exists, reads its id once a run and sets it. A
-    field the account lacks, or one no lookup can read, is said once a run and asked no more (unfielded), so an account
-    without the field pays one lookup."""
-    global unfielded
-    if unfielded is not None or port("tracker") is not github.tracker:
-        return None
-    missing = f"the account has no `{SESSION_FIELD}` issue field"
-
-    def graphql() -> Callable[[], None] | None:
-        field, node = issue_field(number, SESSION_FIELD)
-        return None if field is None else lambda: set_issue_field(node, field, link)
-
-    def rest() -> Callable[[], None] | None:
-        global rest_field
-        if rest_field is None:
-            rest_field = recorded_session_field()
-        if rest_field is None:
-            if not rest_has_issue_field(SESSION_FIELD):
-                return None
-            rest_field = rest_issue_field_id(SESSION_FIELD)
-            if rest_field is None:
-                raise LookupError(
-                    f"GitHub refuses GraphQL here, and REST names the `{SESSION_FIELD}` field's id only once an issue"
-                    " carries a value: the supervisor sets the field from this claim's record on its next poll"
-                )
-        field = rest_field
-        return lambda: rest_set_issue_field(number, field, link)
-
-    try:
-        write = github.fast(graphql, rest)
-    except (subprocess.CalledProcessError, LookupError, KeyError, TypeError, ValueError) as exc:
-        unfielded = (getattr(exc, "stderr", "") or "").strip() or str(exc)
-    else:
-        if write is None:
-            unfielded = missing
-        else:
-            try:
-                write()
-                return None
-            except subprocess.CalledProcessError as exc:
-                why = (exc.stderr or "").strip() or str(exc)
-                return f"#{number}: could not set the `{SESSION_FIELD}` field ({why}); its `Assigned:` record names the session"
-    said = f"no issue's `{SESSION_FIELD}` field set ({unfielded}); the `Assigned:` record names the session"
-    return f"{said}. {SESSION_STEPS}" if unfielded == missing else said
-
-
-def session_notice() -> list[str]:
-    """`check setup`'s note on the optional `Session` issue field: one line and GitHub's steps when the account lacks
-    it, a line when GitHub can't say, nothing when it has it. Informational: it changes no exit code."""
-    try:
-        if rest_has_issue_field(SESSION_FIELD):
-            return []
-    except (subprocess.CalledProcessError, Refused, OSError) as exc:
-        why = (getattr(exc, "stderr", "") or "").strip() or str(exc)
-        return [
-            f"setup: could not tell whether the account has a `{SESSION_FIELD}` issue field ({why})"
-        ]
-    return [
-        (
-            f"setup: the account has no `{SESSION_FIELD}` issue field (optional), so a claim's `Assigned:` record"
-            " alone names the lead's Omnigent session."
-        ),
-        SESSION_STEPS,
-    ]
-
-
-class Fatal(str):
-    """A line claim() or session_field() returns that `check build` counts as a failure, not a note: a write the
-    tracking rules need (the claim's record, an assignee, the `Session` field once the policy names one) that
-    GitHub refused (#4287)."""
-
-
-def session_opted_in(loop: str | None) -> bool:
-    """Whether the policy requires a session URL: `loop.session_required: true` and nothing else. A recorded
-    `loop.session_field_id` only names where a session link is written when a run has one, so a repo with it and no
-    `session_required` (plain Claude Code, a local team) still needs no session URL."""
-    try:
-        found = settings(loop)
-    except (Refused, OSError, subprocess.CalledProcessError):
-        return False
-    return found.get("session_required") is True
-
-
-def claim_record(issue: dict[str, Any]) -> tuple[str, str] | None:
-    """The newest `Assigned:`, `Handover:` or `Released:` record of `issue` that is a claim, as (first line, session
-    link or ""), None when none or the last is a release or the issue is closed. Unlike claim_holder it counts a
-    record with no `Session:` line, since a repo with no sessions claims without one."""
-    if issue.get("state") == "CLOSED":
-        return None
-    kept = []
-    for note in notes(issue):
-        first = note["body"].strip().split("\n", 1)[0].strip()
-        if first.startswith((ASSIGNED, HANDOVER, RELEASED)):
-            session = re.search(r"^Session: (\S+)", machine(note["body"]), re.MULTILINE)
-            kept.append((first, session[1] if session else ""))
-    if not kept or kept[-1][0].startswith(RELEASED):
-        return None
-    return kept[-1]
-
-
-def claim(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None = None) -> list[str]:
-    """Building starts, and each part of the claim is made good on its own, so a retry repairs what an earlier run left
-    (#4287): an `Assigned:` record on each issue with no active claim (an issue already assigned, to the viewer or a
-    person, included); an assignee, the issue's approver else the account running the loop, on each issue with none,
-    whether or not the record was written now (an early `claim` writes a record and no assignee); the PR's
-    assignees, its issues'; and, under a session link, the issue's `Session` field (session_field). The record comes
-    first, so a refused comment leaves no assignment assigned_by_loop would read as a person's, and a record over
-    an assignee the account already held says `Preassigned:`, which release never undoes. A policy that asks for
-    sessions (session_opted_in: `loop.session_required`) and a run with no link fail before any write; a recorded
-    `session_field_id` alone does not, it only makes a failed `Session` field write fatal when a link exists. A
-    write GitHub refuses comes back as a Fatal line, which `check build` fails on; a missing `Session` field is a
-    plain line, since an account may not have one."""
-    found, held = [], set()
-    link = session_link()
-    pinned = recorded_session_field() is not None
-    if link is None and session_opted_in(loop):
-        return [
-            Fatal(
-                "this run names no session, and the policy asks for one (`loop.session_required`):"
-                " set `LOOP_SESSION_URL` to the lead's session link"
-            )
-        ]
-    for issue in issues:
-        number, owners = issue["number"], assignees(issue)
-        record = claim_record(issue)
-        if record is not None and link and record[1] not in ("", link):
-            held |= owners  # another session's claim: held_claims refuses it, and claim() leaves it alone
-            continue
-        login = approver(issue) or (min(owners) if owners else None) or viewer()
-        if not login:
-            found.append(
-                Fatal(f"#{number}: no one to record the claim for: the forge names no account")
-            )
-            continue
-        if record is None:
-            by = "By: claim\nPreassigned: yes" if owners else "By: loop"
-            details = f"{by}\nPR: #{pull['number']}" + (f"\nSession: {link}" if link else "")
-            try:
-                comment(number, fold(f"{ASSIGNED}{login}", details=details))
-            except subprocess.CalledProcessError as exc:
-                found.append(
-                    Fatal(
-                        f"#{number}: did not assign @{login}: could not record the claim ({(exc.stderr or '').strip() or exc})"
-                    )
-                )
-                continue
-        if link and (said := session_field(number, link)):
-            found.append(Fatal(said) if pinned else said)
-        if not owners:
-            if record is not None and record[0].startswith(ASSIGNED):
-                # an early claim wrote its record with no assignee: the assignment made now is the loop's, and says so
-                # (a person who assigned themselves in between is not, and release must keep them)
-                details = f"By: loop\nPR: #{pull['number']}" + (
-                    f"\nSession: {link}" if link else ""
-                )
-                try:
-                    comment(number, fold(f"{ASSIGNED}{login}", details=details))
-                except subprocess.CalledProcessError as exc:
-                    found.append(
-                        Fatal(
-                            f"#{number}: did not assign @{login}: could not record the claim ({(exc.stderr or '').strip() or exc})"
-                        )
-                    )
-                    continue
-            try:
-                assign(number, login, add=True)
-            except subprocess.CalledProcessError as exc:
-                found.append(
-                    Fatal(
-                        f"#{number}: could not assign @{login} ({(exc.stderr or '').strip() or exc})"
-                    )
-                )
-                continue
-            owners = {login}
-        held |= owners
-    for login in sorted(held - assignees(pull)):
-        try:
-            assign(pull["number"], login, add=True)
-        except subprocess.CalledProcessError as exc:
-            found.append(
-                Fatal(
-                    f"PR #{pull['number']}: could not assign @{login} ({(exc.stderr or '').strip() or exc})"
-                )
-            )
-    return found
-
-
-# the first line of the record `check build` leaves on a PR: `Owner: <the lead's session link>`, and nothing else
-OWNER = "Owner: "
-
-
-def owner_record(pull: dict[str, Any]) -> list[str]:
-    """Several agent trees (independent groups of agents) work one repo and align only through GitHub, so `check build`
-    writes one `Owner:` record on the PR: the lead's session link (session_link). A line when it cannot write the
-    record, which `check build` counts as a failure; nothing is written again while the PR's last `Owner:` record
-    already says the same.
-    ponytail: the record is written whenever the run has a session to name, and a run with no session at all (a
-    project that does not use sessions) writes none and is not refused, so a single-user project changes nothing; the
-    epic left open what turns the record on, and the owner chose this reading (#2458)."""
-    link = session_link()
-    if not link:
-        return []
-    body = f"{OWNER}{link}\n"
-    kept = [n for n in notes(pull) if n["body"].startswith(OWNER)]
-    if kept and kept[-1]["body"].strip() == body.strip():
-        return []
-    try:
-        comment(pull["number"], body)
-    except subprocess.CalledProcessError as exc:
-        return [
-            f"PR #{pull['number']}: could not write the `Owner:` record ({(exc.stderr or '').strip() or exc})"
-        ]
-    return []
-
-
-# the first line of the record a PR waiting on another agent tree's go carries: `Waiting on: <what>`, its `Deadline:` (ISO
-# 8601, UTC) folded under it; the clearing record repeats the line and adds `Cleared:`. The last one on the PR decides.
-WAIT_RECORD = "Waiting on: "
-# how long a wait may last before the waiting agent tree's supervisor raises it to the PR's owner, when `--within` is absent
-WAIT_SPAN = "24h"
-
-
-def wait_on(number: int, what: str | None, within: str | None, clear: bool) -> int:
-    """`record waiting <pr> --on <what> [--within <span>]` posts the PR's `Waiting on:` record with its deadline (now
-    plus the span, default WAIT_SPAN); `--clear` posts the one that ends the wait, naming what the PR last waited on.
-    The omnigent-agents supervisor of the agent tree that owns the PR (its `Owner:` record) raises one event to that owner
-    once the deadline passes with no clearing record. Refused: no `--on` (or `--clear`), both, a span it cannot read, a
-    `--clear` with nothing to clear. ponytail (#2501): the record is written on request, never by `check build`, and
-    the deadline is the writer's span, not a policy setting: the epic names nothing to configure."""
-    if clear == bool(what):
-        raise Refused(
-            "record waiting takes `--on <what>` to start a wait, or `--clear` to end one, not both or neither"
-        )
-    pull = pull_request(number)
-    last = next((n for n in reversed(notes(pull)) if n["body"].startswith(WAIT_RECORD)), None)
-    if clear:
-        if last is None or "Cleared:" in machine(last["body"]):
-            raise Refused(f"PR #{number} has no `Waiting on:` record to clear")
-        first = machine(last["body"]).split("\n", 1)[0]
-        comment(number, fold(first, details=f"Cleared: {utcnow():%Y-%m-%dT%H:%M:%SZ}"))
-        return 0
-    delta = span(within or WAIT_SPAN)
-    if delta is None:
-        raise Refused(f"--within {within!r} is not a span: write it as `4h`, `2d` or `1d12h`")
-    deadline = f"{utcnow() + delta:%Y-%m-%dT%H:%M:%SZ}"
-    comment(
-        number,
-        fold(f"{WAIT_RECORD}{' '.join((what or '').split())}", details=f"Deadline: {deadline}"),
-    )
-    return 0
-
-
-def assigned_by_loop(issue: dict[str, Any], login: str) -> bool:
-    """Whether the loop's claim() made `login` the issue's assignee: its record names them, and the loop's own
-    assignment, the first of them at or after the record, is the last; a later one is a person claiming it again.
-    ponytail: when the assignment itself was refused, a person's later assignment reads as the loop's; claim()
-    reported that refusal, and removing the approver on parking is undone by assigning them again."""
-    newest = None  # only the active claim epoch counts: the newest `Assigned:` or `Released:`, never one before it
-    for note in notes(issue):
-        first = note["body"].strip().split("\n", 1)[0].strip()
-        if first.startswith((ASSIGNED, RELEASED)):
-            newest = (first, note)
-    if (
-        newest is None
-        or newest[0] != f"{ASSIGNED}{login}"
-        # the account held the issue before the build: a person's
-        or "Preassigned:" in machine(newest[1]["body"])
-        # only the build's own assignment is the loop's: an early claim's record (`By: claim`) assigned no one
-        or not re.search(r"^By: loop$", machine(newest[1]["body"]), re.MULTILINE)
-    ):
-        return False
-    recorded = [newest[1]["createdAt"]]
-    later = [
-        event
-        for event in events(issue, "AssignedEvent")
-        if ((event.get("assignee") or {}).get("login") == login)
-        and (event.get("createdAt") or "") >= max(recorded)  # ISO 8601 in UTC, so it orders as text
-    ]
-    return len(later) <= 1
-
-
-# the first lines of an early claim's records on the issue: `Assigned: @<login>` (ASSIGNED, the line older tooling reads),
-# the takeover's `Handover: @<login>` and the release's `Released: @<login>`, each with its `Session:` link folded under it
-HANDOVER, RELEASED = "Handover: @", "Released: @"
-
-
-def claim_holder(issue: dict[str, Any]) -> tuple[str, str] | None:
-    """The record and session link of whoever holds `issue`'s claim: the last `Assigned:`, `Handover:` or `Released:`
-    record that names a session (a release names none, and ends the claim); None when unclaimed, released or closed.
-    ponytail: an `Assigned:` record with no `Session:` (written outside Omnigent) names no holder, so it blocks no one."""
-    if issue.get("state") == "CLOSED":
-        return None
-    kept = []
-    for note in notes(issue):
-        first = note["body"].strip().split("\n", 1)[0].strip()
-        if not first.startswith((ASSIGNED, HANDOVER, RELEASED)):
-            continue
-        session = re.search(r"^Session: (\S+)", machine(note["body"]), re.MULTILINE)
-        if first.startswith(RELEASED) or session:
-            kept.append((first, session[1] if session else ""))
-    if not kept or kept[-1][0].startswith(RELEASED):
-        return None
-    return kept[-1]
-
-
-def held_claims(issues: list[dict[str, Any]], loop: str | None) -> list[str]:
-    """`check build`'s refusal, a line per issue another session holds an unreleased claim on, naming the holder.
-    ponytail: only for a run that names its own session: a run with no session reads no claim and is not refused,
-    so a single-user project changes nothing, and without a link there is no one to tell apart."""
-    link = session_link()
-    if not link:
-        return []
-    found = []
-    for issue in issues:
-        if (holder := claim_holder(issue)) and holder[1] != link:
-            found.append(
-                f"#{issue['number']}: claimed by {holder[0].split(': ', 1)[1]} (session {holder[1]}): "
-                "ask them to `claim --release`, or take it over with `claim --takeover`"
-            )
-    return found
-
-
-def claim_verb(number: int, takeover: bool = False, release: bool = False) -> int:
-    """`claim <issue>`: the early claim, a record on the issue before any PR exists, which `check build` reads
-    (held_claims). `--takeover` takes one another session holds, with a `Handover:` record naming the session it came
-    from; `--release` ends this session's claim.
-    ponytail: a run with no session to name (session_link()) writes no claim and is not refused, so a project with
-    no session changes nothing."""
-    link = session_link()
-    if not link:
-        print(
-            f"#{number}: this run names no session, so a claim has no holder to name: nothing written"
-        )
-        return 0
-    issue = issue_node(number)
-    if issue.get("state") == "CLOSED" and not release:
-        # a claim on a closed issue blocks nothing (claim_holder reads none), so its record is only noise (#2591)
-        print(f"#{number}: is closed, so there is nothing to claim: nothing written")
-        return 0
-    holder = claim_holder(issue)
-    login = approver(issue) or viewer()
-    if not login:
-        raise Refused(f"#{number}: no one to record the claim for: the forge names no account")
-    details = "By: claim"
-    owners = assignees(issue)
-    mine = holder is not None and holder[1] == link
-    if release:
-        if holder is None:
-            print(f"#{number}: no claim to release")
-            return 0
-        if not mine:
-            raise Refused(
-                f"#{number}: claimed by {holder[0].split(': ', 1)[1]} (session {holder[1]}), not this session"
-            )
-        comment(number, fold(f"{RELEASED}{login}", details=details))
-        print(f"#{number}: released")
-        return 0
-    if mine:
-        print(f"#{number}: already claimed by this session")
-        return 0
-    if holder and not takeover:
-        raise Refused(
-            f"#{number}: claimed by {holder[0].split(': ', 1)[1]} (session {holder[1]}): "
-            "`claim --takeover` takes it over"
-        )
-    if takeover and not holder:
-        raise Refused(f"#{number}: no unreleased claim to take over: `claim` it")
-    if holder:
-        comment(
-            number,
-            fold(f"{HANDOVER}{login}", details=f"{details}\nFrom: {holder[1]}\nSession: {link}"),
-        )
-        print(f"#{number}: taken over from session {holder[1]}")
-    else:
-        # an issue already assigned is a person's, whoever wrote the record: release never undoes it (claim() says the same)
-        by = f"{details}\nPreassigned: yes" if owners else details
-        comment(number, fold(f"{ASSIGNED}{login}", details=f"{by}\nSession: {link}"))
-        print(f"#{number}: claimed")
-    if said := session_field(number, link):  # claim and check build alone write the field (#4287)
-        if recorded_session_field() is not None:
-            raise Refused(said)  # the policy names the field, so a claim that cannot set it fails
-        print(said)
-    return 0
-
-
 def hold_verb(number: int, release: bool = False, why: str = "") -> int:
     """`hold <n>`: put the `loop:hold` label on issue or PR `n` with a comment saying who and why, or take it off
     with `--release` (#2998). The label is the hold: the pre-push hook and the PR-create check of this skill's
@@ -4023,254 +3509,9 @@ def problems(issues: list[dict[str, Any]], kinds: dict[str, set[str]] | None) ->
     return found
 
 
-# a PR body's `Impl:` line, the signature of the agent that did the work, and the session part it must carry (#2825):
-# `Impl: cc/sonnet-5.5/? · Session: <server>/c/<32-hex session id>`
+# a PR body's `Impl:` line, the signature of the agent that did the work (`Impl: cc/sonnet-5.5/?`): author_family reads
+# its harness, and outside reads it as a loop trail; nothing else gates on it
 IMPL = re.compile(r"^[ \t]*Impl:[^\n]*", re.MULTILINE)
-IMPL_SESSION = re.compile(
-    r"\bSession:[ \t]*https?://[^\s/]+(?:/[^\s/]+)*/c/[0-9a-f]{32}(?![0-9A-Za-z_-])"
-)
-# the signature, `<harness>/<model>/<effort>` (three non-empty parts, the effort `?` where unknown), and the one session
-# link, each validated whole: a token that passes is the token published, never another one of the same line (#4287)
-IMPL_SIGNATURE = re.compile(r"[^/\s·]+/[^/\s·]+/[^/\s·]+")
-IMPL_LINK = re.compile(r"https?://[^\s/]+(?:/[^\s/]+)*/c/[0-9a-f]{32}")
-
-
-def valid_session_url(token: str | None) -> bool:
-    """The one test of a session link, `<server>/c/<session id>` (a trailing slash allowed), for every reader of one
-    (`Impl:`, `Handover:`, `Owner:`, the env): SESSION_LINK_FORM, an http(s) scheme, a host, a port that parses and no
-    whitespace, so a link one reader takes and another refuses cannot switch a check off (#4287)."""
-    if not token or token != token.strip() or any(c.isspace() for c in token):
-        return False
-    link = token.rstrip("/")
-    if not SESSION_LINK_FORM.fullmatch(link):
-        return False
-    try:
-        parts = urlsplit(link)
-        parts.port  # noqa: B018 - raises ValueError for a port that is not one
-    except ValueError:
-        return False
-    return parts.scheme in ("http", "https") and bool(parts.hostname)
-
-
-IMPL_TOKEN = re.compile(r"\bSession:[ \t]*(\S*)")
-
-
-def impl_line(pull: dict[str, Any]) -> str | None:
-    """The PR body's last `Impl:` line, stripped; None for a body with none."""
-    lines = IMPL.findall(QUOTED.sub("", pull.get("body") or ""))
-    return lines[-1].strip() if lines else None
-
-
-def impl_parts(pull: dict[str, Any]) -> tuple[str | None, str | None, int]:
-    """The last `Impl:` line's (signature, session link, number of `Session:` tokens): the signature is its first word
-    when it has the three parts of IMPL_SIGNATURE, else None; the link is the one `Session:` token when it is whole
-    a session link (IMPL_LINK) and the line holds no other, else None."""
-    line = impl_line(pull)
-    if line is None:
-        return None, None, 0
-    body = line.split(":", 1)[1].strip()
-    word = body.split(None, 1)[0] if body else ""
-    signature = word if IMPL_SIGNATURE.fullmatch(word) else None
-    tokens = IMPL_TOKEN.findall(body)
-    link = tokens[0].rstrip("/") if len(tokens) == 1 else None
-    ok = link is not None and IMPL_LINK.fullmatch(link) and valid_session_url(link)
-    return signature, link if ok else None, len(tokens)
-
-
-def impl_session(pull: dict[str, Any]) -> str | None:
-    """The session link the PR's `Impl:` line carries, validated whole (impl_parts), else None."""
-    return impl_parts(pull)[1]
-
-
-def owner_url(pull: dict[str, Any]) -> str | None:
-    """The link of the PR's newest `Owner:` record (owner_record's), None without one."""
-    kept = [n["body"].strip() for n in notes(pull) if n["body"].startswith(OWNER)]
-    return kept[-1][len(OWNER) :].strip() or None if kept else None
-
-
-def handover_session(issues: list[dict[str, Any]]) -> str | None:
-    """The session of the newest `Handover:` record still active on `issues`, else None. A handover is active on an
-    issue only while it is the newest `Assigned:`, `Handover:` or `Released:` record there (claim_record's epoch): a
-    release, or a fresh `Assigned:` after it, ends it. An active one with no `Session:` line gives "", which no
-    link is, so it fails closed rather than falling back to the `Impl:` session."""
-    kept = []
-    for issue in issues:
-        if issue.get("state") == "CLOSED":
-            continue
-        newest = None
-        for note in notes(issue):
-            if note["body"].strip().startswith((ASSIGNED, HANDOVER, RELEASED)):
-                newest = note
-        if newest is not None and newest["body"].strip().startswith(HANDOVER):
-            found = re.search(r"^Session: (\S+)", machine(newest["body"]), re.MULTILINE)
-            kept.append((newest.get("createdAt") or "", found[1] if found else ""))
-    return max(kept)[1] if kept else None
-
-
-def active_lead(pull: dict[str, Any], issues: list[dict[str, Any]]) -> str | None:
-    """The session that leads the PR now, resolved once for every check that names it: the newest `Handover:` session
-    where a claim was taken over (the earlier lead is stale), else the session of the `Impl:` line. None where no
-    link of the right form names one, so a link that fails SESSION_LINK_FORM is never published."""
-    handed = handover_session(issues)
-    lead = handed if handed is not None else impl_session(pull)
-    return lead.rstrip("/") if valid_session_url(lead) and lead else None
-
-
-# Mergify's merge-queue batch PR: its bot's login and the branch prefix it tests each batch on (#4390)
-QUEUE_BATCH_BOT, QUEUE_BATCH_BRANCH = "mergify", "mergify/merge-queue/"
-
-
-def queue_batch(pull: dict[str, Any]) -> bool:
-    """Whether the PR is Mergify's temporary batch PR, keyed on facts nobody else produces: the author is the
-    `mergify[bot]` Bot account (a person can't hold a bot's login, so the type is checked too) and the head is this
-    repository's own `mergify/merge-queue/` branch (a fork's PR may name any branch). Anything unread fails closed."""
-    author = pull.get("author") or {}
-    return (
-        author.get("__typename") == "Bot"
-        and (author.get("login") or "").removesuffix("[bot]").lower() == QUEUE_BATCH_BOT
-        and pull.get("isCrossRepository") is False
-        and (pull.get("headRefName") or "").startswith(QUEUE_BATCH_BRANCH)
-    )
-
-
-def tracking_exempt(pull: dict[str, Any], loop: str | None) -> bool:
-    """Whether the tracking rules (tracking_gaps) leave the PR alone: a bot PR the policy exempts, an exact revert
-    (reverts' verified answer, as `check merge` reads it: a `Reverts` line alone exempts nothing), a mechanical pack
-    bump, or a merge queue's batch PR (queue_batch), none of which an agent session built. A bot lane names the PR
-    whatever its `verifier` asks (laning)."""
-    if queue_batch(pull) or laning(pull, loop) is not None or reverts(pull)[0] is not None:
-        return True
-    return loop is not None and "number" in pull and mechanical(pull, loop) is None
-
-
-def session_gap(pull: dict[str, Any]) -> list[str]:
-    """The `Impl:` line's session part, for a repo that opted into session tracking (session_opted_in): a PR whose
-    `Impl:` line names no `Session: <server>/c/<id>`, or names two, is refused. A body with no `Impl:` line is
-    tracking_gaps's."""
-    if impl_line(pull) is None:
-        return []
-    _, link, tokens = impl_parts(pull)
-    if link is not None:
-        return []
-    what = "more than one `Session:`" if tokens > 1 else "no session part"
-    said = (
-        f"PR #{pull['number']}: its `Impl:` line has {what}: end it `Impl: <signature> · Session: "
-        "<server>/c/<session id>` (the `AGENT_SIGNATURE` line atop your brief is that line), then run `check build`"
-        " with `LOOP_SESSION_URL` set, which writes the PR's `Owner:` record"
-    )
-    return [said]
-
-
-def untracked_closed(pull: dict[str, Any], issue: dict[str, Any]) -> bool:
-    """Whether the tracking rules skip `issue`: only a closed issue of an already merged PR (a historical check). On an
-    open PR every closing issue needs its claim, assignee and field, so a closing reference to an issue closed some
-    other way fails closed instead of dropping out of the checks."""
-    return issue.get("state") == "CLOSED" and pull.get("state") == "MERGED"
-
-
-def tracking_gaps(
-    pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None
-) -> list[str]:
-    """`check session` and `check merge`'s tracking rules for a loop PR (#4287), one line per gap, none for a PR
-    tracking_exempt leaves alone. Always: an `Impl:` line with a `<harness>/<model>/<effort>` signature (a body
-    without one is never a pass), an active claim record (claim_record) and an assignee on every closing issue, an
-    assignee on the PR. Where the policy opts into sessions (session_opted_in): one `Session: <url>` on `Impl:`, and
-    the active lead (active_lead) as both the PR's `Owner:` record and each issue's `Session` field."""
-    if tracking_exempt(pull, loop):
-        return []
-    number, found = pull["number"], []
-    if impl_line(pull) is None:
-        found.append(
-            f"PR #{number}: its body has no `Impl:` line: add `Impl: <harness>/<model>/<effort>` (the `AGENT_SIGNATURE`"
-            " line atop your brief), so a reader knows which agent built it"
-        )
-    elif impl_parts(pull)[0] is None:
-        found.append(
-            f"PR #{number}: its `Impl:` line has no `<harness>/<model>/<effort>` signature: write `Impl: cc/opus/high`"
-            " (the `AGENT_SIGNATURE` line atop your brief)"
-        )
-    sessions = session_opted_in(loop)
-    if sessions:
-        found += session_gap(pull)
-    if not assignees(pull):
-        found.append(
-            f"PR #{number}: has no assignee: run `check build`, which gives it its issues' assignees"
-        )
-    for issue in issues:
-        if untracked_closed(pull, issue):
-            continue
-        if claim_record(issue) is None:
-            found.append(
-                f"#{issue['number']}: has no active claim (an `Assigned:` or `Handover:` record that is not released): run `check build`"
-            )
-        if not assignees(issue):
-            found.append(f"#{issue['number']}: has no assignee: run `check build`")
-    if sessions:
-        found += session_tracking_gaps(pull, issues)
-    return found
-
-
-def session_tracking_gaps(pull: dict[str, Any], issues: list[dict[str, Any]]) -> list[str]:
-    """tracking_gaps's session rules: the PR's `Owner:` record and each issue's `Session` field, read over REST
-    (`issue_field_values`), must both be the active lead (active_lead): after a `Handover:` the earlier lead's is
-    stale."""
-    number, found = pull["number"], []
-    owner, lead = owner_url(pull), active_lead(pull, issues)
-    if owner is None:
-        found.append(
-            f"PR #{number}: has no `Owner:` record: run `check build` with `LOOP_SESSION_URL` set"
-        )
-    if lead is None:
-        found.append(
-            f"PR #{number}: no active lead: the `Impl:` session or the active `Handover:`'s is not a valid"
-            " `<server>/c/<session id>` link, so `Owner:` and the issues' `Session` fields cannot be checked"
-        )
-    elif owner is not None and owner.rstrip("/") != lead:
-        found.append(
-            f"PR #{number}: its `Owner:` record names {owner}, not the active lead {lead} (the newest `Handover:`'s"
-            " session, else its `Impl:` session)"
-        )
-    if port("tracker") is not github.tracker:
-        return found
-    for issue in issues:
-        if untracked_closed(pull, issue):
-            continue
-        try:
-            value = rest_issue_field_value(issue["number"], SESSION_FIELD)
-        except (subprocess.CalledProcessError, OSError, ValueError, KeyError, TypeError) as exc:
-            why = (getattr(exc, "stderr", "") or "").strip() or str(exc)
-            found.append(
-                f"#{issue['number']}: its `{SESSION_FIELD}` field could not be read ({why})"
-            )
-            continue
-        if not value:
-            found.append(
-                f"#{issue['number']}: its `{SESSION_FIELD}` field is empty: run `check build` with `LOOP_SESSION_URL` set"
-            )
-        elif lead and value.rstrip("/") != lead:
-            found.append(
-                f"#{issue['number']}: its `{SESSION_FIELD}` field holds {value}, not the active lead {lead}"
-            )
-    return found
-
-
-def session_report(
-    pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None
-) -> dict[str, Any]:
-    """`check session --json`'s document: {"pr", "ok", "session_url", "impl", "owner_url", "claimed_issues",
-    "missing", "assignees"}. `session_url` is the active lead (active_lead), the one link the document names."""
-    missing = tracking_gaps(pull, issues, loop)
-    report: dict[str, Any] = {
-        "pr": pull["number"],
-        "ok": not missing,
-        "session_url": active_lead(pull, issues),
-        "impl": impl_line(pull),
-        "owner_url": owner_url(pull),
-        "claimed_issues": [i["number"] for i in issues if claim_record(i) is not None],
-        "missing": missing,
-        "assignees": sorted(assignees(pull)),
-    }
-    return report
 
 
 def no_evidence(pull: dict[str, Any]) -> list[str]:
@@ -5242,7 +4483,7 @@ def waits(
 def spec_exempt(loop: str | None) -> bool:
     """Whether the policy (as it applies to the PR's base, targeted) sets `loop.spec_required: false` (#4240): a PR
     into that base needs no approved spec, nor an issue to hold one, while every other merge gate (CI and the gate
-    record, risk and path rules, the verifier's pass, threads, sign-off, tracking) holds it as it holds any PR."""
+    record, risk and path rules, the verifier's pass, threads, sign-off) holds it as it holds any PR."""
     return settings(loop).get("spec_required", True) is False
 
 
@@ -5519,7 +4760,8 @@ def signed_squash(pull: dict[str, Any], signers: Path, onto: tuple[str, str] | N
 
 def outside(pull: dict[str, Any], loop: str | None) -> str | None:
     """Why the PR is outside the loop, or None when it left a loop trail or .gatekeeper.yml lacks `required: false`. A trail
-    is what the loop itself leaves: a verifier review (passes), or on the PR or an issue it links a claim, an
+    is what the loop itself leaves: a verifier review (passes), an `Impl:` line in the PR body (the signature of the
+    agent that built it, which author_family reads as an agent's PR too), or on the PR or an issue it links an
     `Approved: spec` or `Approved: plan` record or a `loop:*` label (trailed); and a `Reverts #<n>` line or a bot PR
     .gatekeeper.yml exempts keep a PR in the loop too. A bare `approved:spec` label is no trail, since a team may use it
     as its own approval whether or not the loop builds (#3218); a spec a policy covers is none either, since under
@@ -5529,26 +4771,22 @@ def outside(pull: dict[str, Any], loop: str | None) -> str | None:
     found = passes(pull)
     if (isinstance(found, str) or found) or laning(pull, loop) is not None:
         return None
-    if REVERTS.search(QUOTED.sub("", pull["body"] or "")):
+    body = QUOTED.sub("", pull["body"] or "")
+    if REVERTS.search(body) or IMPL.search(body):
         return None
     if any(trailed(node) for node in (pull, *closing_issues(pull))):
         return None
     return (
-        f"PR #{pull['number']} is outside the loop ({source(loop)} `required: false`, no verifier review, claim,"
-        " approval record, loop label, revert or bot exemption): land refuses it, and its author merges it"
+        f"PR #{pull['number']} is outside the loop ({source(loop)} `required: false`, no verifier review, `Impl:`"
+        " line, approval record, loop label, revert or bot exemption): land refuses it, and its author merges it"
     )
 
 
 def trailed(node: dict[str, Any]) -> bool:
-    """Whether a PR or issue carries a loop trail of its own (outside): a `loop:*` label, an `Approved: spec|plan`
-    record (records), or a claim (an `Assigned:` or `Handover:` record, claim() and claim_verb's)."""
-    return (
-        any(name.startswith("loop:") for name in names(node))
-        or bool(records(node, "spec") or records(node, "plan"))
-        or any(
-            note["body"].strip().startswith((ASSIGNED, HANDOVER)) and not is_bot(note.get("author"))
-            for note in notes(node)
-        )
+    """Whether a PR or issue carries a loop trail of its own (outside): a `loop:*` label or an `Approved: spec|plan`
+    record (records)."""
+    return any(name.startswith("loop:") for name in names(node)) or bool(
+        records(node, "spec") or records(node, "plan")
     )
 
 
@@ -8533,9 +7771,6 @@ def setup() -> int:
                 print(f"  {line}")
     if not problems:
         print("setup: the policy parses and the repo's loop steps run the pack's scripts with uv")
-    notice = session_notice()  # advice, never a problem: the field is optional
-    for line in notice or record_session_field(root):
-        print(line)
     return 1 if problems else 0
 
 
@@ -8580,7 +7815,7 @@ def check(point: str, pr: int | None, issue: int | None = None) -> int:
         return checked(point, pull)
 
 
-JSON_POINTS = ("build", "merge", "session")
+JSON_POINTS = ("build", "merge")
 IN_JSON: list[bool] = []  # set while check_json runs, so dispatch's inner pass runs the plain verb
 
 
@@ -8590,9 +7825,9 @@ def check_json(
     issue: int | None,
     run: Callable[[], int] | None = None,
 ) -> int:
-    """`check <point> --json` (build, merge, session): the verb runs as it always does, its lines kept off stdout, then
-    stdout holds one JSON document and the exit code is the verb's, `0` allowed, `1` refused, `3` waiting, `4` outside.
-    `session`'s document is session_report's; the others' is {"point", "pr", "ok", "state", "exit", "lines"}.
+    """`check <point> --json` (build, merge): the verb runs as it always does, its lines kept off stdout, then stdout
+    holds one JSON document and the exit code is the verb's, `0` allowed, `1` refused, `3` waiting, `4` outside: {"point",
+    "pr", "issue", "ok", "state", "exit", "lines", "errors"}.
     `run` is the whole of dispatch's preflight and check (one_repo, policy and PR lookups), so any failure of it,
     a `SystemExit` included, is the document too and nothing else reaches stdout."""
     JSON_STATE.clear()
@@ -8616,22 +7851,16 @@ def check_json(
     state = {0: "allowed", 1: "refused", WAITING: "waiting", OUTSIDE: "outside"}.get(
         code, "refused"
     )
-    report = JSON_STATE.get("session")
-    if point == "session" and report is not None and not errors:
-        document = {**report, "exit": code, "state": state}
-        if code == OUTSIDE:
-            document |= {"missing": [], "lines": lines}
-    else:
-        document = {
-            "point": point,
-            "pr": JSON_STATE.get("pr", pr),
-            "issue": issue,
-            "ok": code == 0,
-            "state": state,
-            "exit": code,
-            "lines": lines + errors,
-            "errors": errors,
-        }
+    document = {
+        "point": point,
+        "pr": JSON_STATE.get("pr", pr),
+        "issue": issue,
+        "ok": code == 0,
+        "state": state,
+        "exit": code,
+        "lines": lines + errors,
+        "errors": errors,
+    }
     print(json.dumps(document))
     return code
 
@@ -8688,28 +7917,12 @@ def precommit_hook_line() -> None:
         return
 
 
-# what the last `checked` call learned, for `check --json` (check_json): the PR's number and `check session`'s report
+# what the last `checked` call learned, for `check --json` (check_json): the PR's number
 JSON_STATE: dict[str, Any] = {}
 
 
 def checked(point: str, pull: dict[str, Any]) -> int:
     JSON_STATE["pr"] = pull["number"]
-    if point == "session":
-        # a base policy that is refused refuses the check; one that is absent is loop None
-        _, loop = project()
-        if why := outside(pull, loop):
-            print(why)
-            JSON_STATE["session"] = {"pr": pull["number"], "ok": True, "outside": True}
-            return OUTSIDE
-        report = session_report(pull, closing_issues(pull), loop)
-        JSON_STATE["session"] = report
-        found = report["missing"]
-        print(
-            "\n".join(found)
-            if found
-            else f"PR #{pull['number']}: its `Impl:` line, claims and assignees are in order"
-        )
-        return 1 if found else 0
     tracker, loop = project()
     if (
         point == "ready"
@@ -8737,23 +7950,14 @@ def checked(point: str, pull: dict[str, Any]) -> int:
         base = pull["baseRefName"]
         judge_with_base(base, fetch=True)
     found, issues = gated(point, pull, tracker, loop)
-    if point == "merge":
-        found += tracking_gaps(pull, issues, loop)
-        if not found:  # land's last gaps, read once every proof holds (proof_gaps, #3014)
-            found += late_gaps(pull, loop)
+    if (
+        point == "merge" and not found
+    ):  # land's last gaps, read once every proof holds (proof_gaps, #3014)
+        found += late_gaps(pull, loop)
     if point == "build":
         found += [] if spec_exempt(loop) else spec_gate(issues, tracker, loop)
-        found += held_claims(
-            issues, loop
-        )  # before claim(): another session's claim is not overwritten
     # flag() first, since a `risk:high` it takes off no longer holds the merge
-    after = (
-        flag(pull, issues, loop) if point == "merge" else [] if found else claim(pull, issues, loop)
-    )
-    if point == "build" and not found:
-        found = [line for line in after if isinstance(line, Fatal)]
-        after = [line for line in after if not isinstance(line, Fatal)]
-        found += owner_record(pull)
+    after = flag(pull, issues, loop) if point == "merge" else []
     covered = breakglass_cover(pull, loop, ran(pull, loop)) if point == "merge" else Covered([], [])
     waiting = waits(pull, issues, loop, checks=covered.lines) if point == "merge" else []
     rated = rating(pull, issues, loop) if point == "merge" else None
@@ -8826,13 +8030,11 @@ def unopened() -> dict[str, Any]:
 
 def unbuilt(number: int, tracker: str | None, loop: str | None) -> int:
     """check build on one issue before its PR exists: every build proof a PR's issues need (problems, proofs), judged
-    on the issue and the files the branch changes so far (unopened); it claims nothing, since there is no PR to give
-    the assignee."""
+    on the issue and the files the branch changes so far (unopened)."""
     issues, pull = adopted([issue_node(number)], loop), unopened()
     found = problems(issues, None if tracker is None else label_names(tracker))
     found += proofs("build", pull, issues, loop)
     found += [] if spec_exempt(loop) else spec_gate(issues, tracker, loop)
-    found += held_claims(issues, loop)
     for line in missing_holds(holds(pull, issues, loop)) + found:
         print(line)
     if not found:
@@ -10702,7 +9904,6 @@ def proof_gaps(
         # land is the loop's merge: a PR no verifier saw merges its author's way
         return [why], None
     found, issues = gated("merge", pull, tracker, loop)
-    found += tracking_gaps(pull, issues, loop)  # check merge reads it too (#3014)
     if found:
         return missing_holds(holds(pull, issues, loop)) + found, issues
     return late_gaps(pull, loop), issues
@@ -13318,8 +12519,6 @@ def approve(
         for _, found in earlier
     ):
         record += CHANGED[point]
-    if link := session_link():  # the session that recorded it, the build watch's owner mark (#3970)
-        record += f"Session: {link}\n"
     comment(
         number,
         fold(f"Approved: {point}", f"An approver approved the {point}.", f"By: owner\n{record}"),
@@ -19272,7 +18471,7 @@ def refuses_stale() -> bool:
 
 
 # `record <kind>`: the verb each kind was before #614, which the code below names
-RECORDS = {"approval": "approve", "verdict": "verdict", "checks": "local-ci", "waiting": "wait-on"}
+RECORDS = {"approval": "approve", "verdict": "verdict", "checks": "local-ci"}
 # today's verbs, kept for one release line (approvals.py's), and the gatekeeper's words for each
 ALIASES = {verb: ["record", kind] for kind, verb in RECORDS.items()}
 
@@ -19292,27 +18491,19 @@ def main(argv: list[str]) -> int:
     checking = commands.add_parser(
         "check",
         help="Check that a point's proofs are on GitHub: one line per missing proof, exit 1 (waiting: exit 3; `rerun`: exit 0 once it has printed a state, 1 for a missing PR or an unloadable policy).",
-        description="Check the proofs a point needs. Points: build (the issue's spec approval, labels and claim; --issue <n> before the PR exists), merge (the PR's verdict, evidence, keyword and landing rules), ready (the PR body's evidence only), session (the Impl: line's session link), setup (a pack upgrade's gate), policy (whether this pack reads the base's policy at all: a session's first check, exit 1 with the refusal `land` would print), stalled (open PRs land would take that its queue does not hold and that are eligible to land, or verified and idle past loop.stalled_after_hours with no go or gate record, where verified is a satisfied verdict on the head, or an unsatisfied one once the cap is reached) and rerun (prints `rerun: needed`, `rerun: done` or `rerun: not needed (<why>)`, and exits 0 once it has printed a state; a missing PR or an unloadable policy exits 1). For the other points it prints one line per missing proof: exit 0 when none, 1 when a proof is missing, 3 when it only waits.",
+        description="Check the proofs a point needs. Points: build (the issue's spec approval and labels; --issue <n> before the PR exists), merge (the PR's verdict, evidence, keyword and landing rules), ready (the PR body's evidence only), setup (a pack upgrade's gate), policy (whether this pack reads the base's policy at all: a session's first check, exit 1 with the refusal `land` would print), stalled (open PRs land would take that its queue does not hold and that are eligible to land, or verified and idle past loop.stalled_after_hours with no go or gate record, where verified is a satisfied verdict on the head, or an unsatisfied one once the cap is reached) and rerun (prints `rerun: needed`, `rerun: done` or `rerun: not needed (<why>)`, and exits 0 once it has printed a state; a missing PR or an unloadable policy exits 1). For the other points it prints one line per missing proof: exit 0 when none, 1 when a proof is missing, 3 when it only waits.",
     )
     checking.add_argument(
         "point",
-        choices=("build", "merge", "ready", "session", "rerun", "setup", "policy", "stalled"),
+        choices=("build", "merge", "ready", "rerun", "setup", "policy", "stalled"),
     )
     checking.add_argument("pr", type=int, nargs="?")
     checking.add_argument("--issue", type=int)
     checking.add_argument(
         "--json",
         action="store_true",
-        help="build, merge and session only: print one JSON document instead of the lines, with the same exit code",
+        help="build and merge only: print one JSON document instead of the lines, with the same exit code",
     )
-    claiming = commands.add_parser(
-        "claim",
-        help="Claim an issue early (an `Assigned:` record on it); --takeover or --release changes the claim.",
-        description="Record an early claim on an issue as an `Assigned: @` record. --takeover writes `Handover:`, --release writes `Released:`.",
-    )
-    claiming.add_argument("issue", type=int)
-    claiming.add_argument("--takeover", action="store_true")
-    claiming.add_argument("--release", action="store_true")
     holding = commands.add_parser(
         "hold",
         help="Hold an issue or PR with the `loop:hold` label, which refuses a lead's push and PR; --release lifts it.",
@@ -19371,19 +18562,6 @@ def main(argv: list[str]) -> int:
     proving.add_argument("--rerun", type=int)
     proving.add_argument("--smoke", type=int)
     proving.add_argument("--earlier", type=int, nargs="*", default=[])
-    waiting_on = records.add_parser(
-        "waiting",
-        help="Record that a PR waits on another agent tree's go (`--clear` ends it).",
-        description="Record a `Waiting on:` note with its `Deadline:` on a PR; --clear ends the wait.",
-    )
-    waiting_on.add_argument("pr", type=int)
-    waiting_on.add_argument(
-        "--on", metavar="WHAT", help="what the PR waits on, e.g. another agent tree's go"
-    )
-    waiting_on.add_argument(
-        "--within", metavar="SPAN", help=f"the deadline, as `4h`, `2d`: default {WAIT_SPAN}"
-    )
-    waiting_on.add_argument("--clear", action="store_true", help="the wait is over")
     posting = records.add_parser(
         "verdict",
         help="Post a verifier report as a PR review.",
@@ -19679,14 +18857,10 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
         if args.issue is not None and (args.point != "build" or args.pr is not None):
             raise Refused("--issue goes with check build and no PR number")
         if args.json:
-            if args.point not in ("build", "merge", "session"):
-                raise Refused("check --json goes with the build, merge and session points")
+            if args.point not in JSON_POINTS:
+                raise Refused("check --json goes with the build and merge points")
             return check(args.point, args.pr, args.issue)  # inside check_json's boundary
         return check(args.point, args.pr, args.issue)
-    if args.command == "claim":
-        if args.takeover and args.release:
-            raise Refused("claim --takeover and --release are two verbs: pass one")
-        return claim_verb(args.issue, args.takeover, args.release)
     if args.command == "hold":
         return hold_verb(args.number, args.release, args.why)
     if args.command == "breakglass-proof":
@@ -19698,12 +18872,6 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
             raise Refused(
                 f"approve no longer takes `--by {args.by}` (#3181): drop it, since the record is written the same"
                 " whoever gives it, and an approval by a bot counts for nothing"
-            )
-        role = os.environ.get(AGENT_ROLE_ENV, "").strip()
-        if role.lower() in APPROVE_REFUSED_ROLES:
-            raise Refused(
-                f"approve {args.point} is refused for {AGENT_ROLE_ENV}={role}:"
-                f" a {role.lower()} session must not record approvals"
             )
         if args.point == BREAKGLASS:
             if not args.head:
@@ -19726,8 +18894,6 @@ def dispatch(args: argparse.Namespace, argv: list[str], parser: argparse.Argumen
             if args.point == "merge"
             else approve(args.point, args.number, None, args.closes, withdraw=args.withdraw)
         )
-    if args.command == "wait-on":
-        return wait_on(args.pr, args.on, args.within, args.clear)
     if args.command == "write-pending":
         return write_pending(args.numbers)
     if args.command == "gate-record":

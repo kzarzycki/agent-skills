@@ -7,10 +7,14 @@
 
     uv run scripts/loop.py brief <pr> [--pass <n>] [--same-family] [--priorities <file>] [--proof <log>]... [--far <dir>] [--allow-conflict]  # a verifier pass's brief
     uv run scripts/loop.py deviations <pr>            # the PR body's `Spec deviations:` line, checked as `brief` will
+    uv run scripts/loop.py claim <issue> [--takeover|--release]  # an early claim: an `Assigned: @` record naming this session
+    uv run scripts/loop.py claim --pr <pr>            # building starts: claim the PR's issues, assign them, write its `Owner:` record
+    uv run scripts/loop.py record waiting <pr> --on <what> [--within 4h|2d]  # a `Waiting on:` record and its `Deadline:`; --clear ends it
+    uv run scripts/loop.py session-field              # the account's `Session` issue field: a note, else its id recorded in the policy
     uv run scripts/loop.py release <issue>            # parked or dropped: release the early claim, remove the assignee the loop added
     uv run scripts/loop.py stamp <report> --pass <n> [--signature S] [--same-family] [--qualifier Q]  # a verifier report's lines
 
-`brief`, `deviations` and `release` read the PR or the issue through the `gatekeeper` skill's gatekeeper.py and its ports, found
+`brief`, `deviations`, `claim`, `record`, `session-field` and `release` read the PR or the issue through the `gatekeeper` skill's gatekeeper.py and its ports, found
 where the host installed that skill (`installed` below); `stamp` reads the report and the checkout. Each exits as
 gatekeeper.py does: 0 done, 1 refused with the reason.
 """
@@ -25,7 +29,8 @@ import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, Callable
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _installed import installed
@@ -44,17 +49,596 @@ def load(skill: str, name: str) -> ModuleType:
 gatekeeper = load("gatekeeper", "gatekeeper")
 
 
+# --- Agent tracking: who holds an issue and which session leads a PR (#4679). The gatekeeper decides whether a change
+# may build or merge and reads none of these records; the loop writes them so several agent trees can tell their work
+# apart through GitHub alone. Each record's format is unchanged from when the gatekeeper wrote it, so open issues and PRs
+# read the same.
+
+# the issue field naming the session that holds an issue, which the account's owner creates (claim sets it)
+SESSION_FIELD = "Session"
+# why this run sets no `Session` field, once a lookup found it missing or unreadable: later claims skip it unasked
+unfielded: str | None = None
+
+# the variables a lead is given its own session link in, in the order they win (a cloud lead has no server
+# variables), and the form it must have: the generic `LOOP_SESSION_URL`, then `OMNIGENT_SESSION_URL`, then the
+# legacy `OMNIGENT_SESSION_LINK`
+SESSION_LINK_ENVS = ("LOOP_SESSION_URL", "OMNIGENT_SESSION_URL", "OMNIGENT_SESSION_LINK")
+SESSION_LINK_FORM = re.compile(
+    r"https?://[A-Za-z0-9.-]+(?::[0-9]+)?(?:/[A-Za-z0-9._~-]+)*/c/[A-Za-z0-9_-]+"
+)
+
+
+def valid_session_url(token: str | None) -> bool:
+    """The one test of a session link, `<server>/c/<session id>` (a trailing slash allowed), for every reader of one
+    (`Handover:`, `Owner:`, the env): SESSION_LINK_FORM, an http(s) scheme, a host, a port that parses and no
+    whitespace, so a link one reader takes and another refuses cannot switch a check off (#4287)."""
+    if not token or token != token.strip() or any(c.isspace() for c in token):
+        return False
+    link = token.rstrip("/")
+    if not SESSION_LINK_FORM.fullmatch(link):
+        return False
+    try:
+        parts = urlsplit(link)
+        parts.port  # noqa: B018 - raises ValueError for a port that is not one
+    except ValueError:
+        return False
+    return parts.scheme in ("http", "https") and bool(parts.hostname)
+
+
+def session_link() -> str | None:
+    """The lead's session link, `<server>/c/<session id>`; None where the run was given none. The first of
+    SESSION_LINK_ENVS that holds a link of the right form wins. `OMNIGENT_RUNNER_PRIMARY_SESSION_ID` is never read:
+    it names the root of the session tree, a manager when the lead was started under it, so a claim built on it
+    would credit the manager with the lead's work (#4287)."""
+    for name in SESSION_LINK_ENVS:
+        given = os.environ.get(name, "").strip().rstrip("/")
+        if SESSION_LINK_FORM.fullmatch(given) and valid_session_url(given):
+            return given
+    return None
+
+
+def issue_field(number: int, name: str) -> tuple[str | None, str]:
+    found: tuple[str | None, str] = gatekeeper.github.issue_field(number, name)
+    return found
+
+
+def set_issue_field(issue: str, field: str, text: str) -> None:
+    gatekeeper.github.set_issue_field(issue, field, text)
+
+
+def issue_field_database_id(name: str) -> int | None:
+    found: int | None = gatekeeper.github.issue_field_database_id(name)
+    return found
+
+
+def rest_has_issue_field(name: str) -> bool:
+    found: bool = gatekeeper.github.rest_has_issue_field(name)
+    return found
+
+
+def rest_issue_field_id(name: str) -> int | None:
+    found: int | None = gatekeeper.github.rest_issue_field_id(name)
+    return found
+
+
+def rest_set_issue_field(number: int, field: int, text: str) -> None:
+    gatekeeper.github.rest_set_issue_field(number, field, text)
+
+
+# the `Session` field's REST id once a run where GitHub refuses GraphQL found it, so later claims write unasked
+rest_field: int | None = None
+# what `session-field` and a claim print where the account lacks the field: GitHub's steps to create it
+SESSION_STEPS = (
+    f"To add it, on GitHub: your profile picture (or the organization) > Settings > Planning > Issue fields > New field;"
+    f" Field name `{SESSION_FIELD}`, Field type Text; Create."
+)
+
+
+def settings() -> dict[str, Any]:
+    """The policy's `loop` section, as the gatekeeper reads it; {} where the policy is unreadable."""
+    try:
+        found: dict[str, Any] = gatekeeper.settings(gatekeeper.project()[1])
+    except (gatekeeper.Refused, OSError, subprocess.CalledProcessError):
+        return {}
+    return found
+
+
+def recorded_session_field() -> int | None:
+    """The `Session` field's REST id the policy records (`loop.session_field_id`, written by `session-field`), None
+    without one or where the policy is unreadable: REST shows the id only on an issue that carries a value, so a repo
+    where none does yet needs it recorded to be set from a cloud session, where GraphQL is refused."""
+    found = settings().get("session_field_id")
+    return found if isinstance(found, int) and not isinstance(found, bool) else None
+
+
+def record_session_field(root: Path) -> list[str]:
+    """`session-field`'s record of the `Session` field's REST id in the working tree's .gatekeeper.yml as
+    `loop.session_field_id`, for a commit: one line saying what it did or why not. Nothing where the policy records
+    an id already or where the repo has no .gatekeeper.yml; the id is read over GraphQL, else REST off an issue that
+    carries a value, else one line says so."""
+    path = root / gatekeeper.POLICY
+    try:
+        if recorded_session_field() is not None or not path.exists():
+            return []
+        try:
+            found = issue_field_database_id(
+                SESSION_FIELD
+            )  # GraphQL: no issue needs to hold a value
+        except (subprocess.CalledProcessError, KeyError, TypeError, ValueError):
+            found = None
+        if found is None:
+            found = rest_issue_field_id(SESSION_FIELD)
+    except (subprocess.CalledProcessError, gatekeeper.Refused, OSError):
+        return []
+    if found is None:
+        return [
+            (
+                f"setup: no issue carries a `{SESSION_FIELD}` value yet, so its id is not recorded: set it on one"
+                " issue, then run `session-field` again, so a claim from a cloud session can set the field"
+            )
+        ]
+    text = gatekeeper.read(path)
+    entry = f"  session_field_id: {found}   # the `{SESSION_FIELD}` issue field's REST id\n"
+    loop = re.search(r"^loop:[ \t]*\n", text, re.MULTILINE)
+    if loop:
+        new = text[: loop.end()] + entry + text[loop.end() :]
+    else:
+        new = f"{text.rstrip(chr(10))}\n\nloop:\n{entry}" if text.strip() else f"loop:\n{entry}"
+    path.write_text(new, encoding="utf-8")
+    return [
+        f"setup: recorded the `{SESSION_FIELD}` field's id {found} as loop.session_field_id in {gatekeeper.POLICY}: commit it"
+    ]
+
+
+def session_field(number: int, link: str) -> str | None:
+    """Set issue `number`'s `Session` field to `link`: None once set, else the line saying why not. Best effort, like a
+    board move, since the claim's record carries the link too. GraphQL reads the field and the issue's id in one call
+    and sets it; where GitHub refuses GraphQL, REST checks the field exists, reads its id once a run and sets it. A
+    field the account lacks, or one no lookup can read, is said once a run and asked no more (unfielded), so an account
+    without the field pays one lookup."""
+    global unfielded
+    if unfielded is not None or gatekeeper.port("tracker") is not gatekeeper.github.tracker:
+        return None
+    missing = f"the account has no `{SESSION_FIELD}` issue field"
+
+    def graphql() -> Callable[[], None] | None:
+        field, node = issue_field(number, SESSION_FIELD)
+        return None if field is None else lambda: set_issue_field(node, field, link)
+
+    def rest() -> Callable[[], None] | None:
+        global rest_field
+        if rest_field is None:
+            rest_field = recorded_session_field()
+        if rest_field is None:
+            if not rest_has_issue_field(SESSION_FIELD):
+                return None
+            rest_field = rest_issue_field_id(SESSION_FIELD)
+            if rest_field is None:
+                raise LookupError(
+                    f"GitHub refuses GraphQL here, and REST names the `{SESSION_FIELD}` field's id only once an issue"
+                    " carries a value: the supervisor sets the field from this claim's record on its next poll"
+                )
+        field = rest_field
+        return lambda: rest_set_issue_field(number, field, link)
+
+    try:
+        write = gatekeeper.github.fast(graphql, rest)
+    except (subprocess.CalledProcessError, LookupError, KeyError, TypeError, ValueError) as exc:
+        unfielded = (getattr(exc, "stderr", "") or "").strip() or str(exc)
+    else:
+        if write is None:
+            unfielded = missing
+        else:
+            try:
+                write()
+                return None
+            except subprocess.CalledProcessError as exc:
+                why = (exc.stderr or "").strip() or str(exc)
+                return f"#{number}: could not set the `{SESSION_FIELD}` field ({why}); its `Assigned:` record names the session"
+    said = f"no issue's `{SESSION_FIELD}` field set ({unfielded}); the `Assigned:` record names the session"
+    return f"{said}. {SESSION_STEPS}" if unfielded == missing else said
+
+
+def session_notice() -> list[str]:
+    """`session-field`'s note on the optional `Session` issue field: one line and GitHub's steps when the account
+    lacks it, a line when GitHub can't say, nothing when it has it."""
+    try:
+        if rest_has_issue_field(SESSION_FIELD):
+            return []
+    except (subprocess.CalledProcessError, gatekeeper.Refused, OSError) as exc:
+        why = (getattr(exc, "stderr", "") or "").strip() or str(exc)
+        return [
+            f"setup: could not tell whether the account has a `{SESSION_FIELD}` issue field ({why})"
+        ]
+    return [
+        (
+            f"setup: the account has no `{SESSION_FIELD}` issue field (optional), so a claim's `Assigned:` record"
+            " alone names the lead's Omnigent session."
+        ),
+        SESSION_STEPS,
+    ]
+
+
+def session_field_verb(root: Path) -> int:
+    """`session-field`: the note on the account's `Session` issue field (session_notice), else its id recorded in
+    the working tree's policy (record_session_field). Informational: exit 0."""
+    for line in session_notice() or record_session_field(root):
+        print(line)
+    return 0
+
+
+class Fatal(str):
+    """A line claim() or session_field() returns that `claim --pr` counts as a failure, not a note: a write the
+    tracking rules need (the claim's record, an assignee, the `Session` field once the policy names one) that
+    GitHub refused (#4287)."""
+
+
+def session_opted_in(loop: str | None) -> bool:
+    """Whether the policy `loop` (its text) requires a session URL: `loop.session_required: true` and nothing else. A
+    recorded `loop.session_field_id` only names where a session link is written when a run has one, so a repo with it
+    and no `session_required` (plain Claude Code, a local team) still needs no session URL."""
+    try:
+        found = gatekeeper.settings(loop)
+    except (gatekeeper.Refused, OSError, subprocess.CalledProcessError):
+        return False
+    return found.get("session_required") is True
+
+
+# the first lines of a claim's records on the issue: `Assigned: @<login>` (the line older tooling reads), the
+# takeover's `Handover: @<login>` and the release's `Released: @<login>`, each with its `Session:` link folded under it
+ASSIGNED, HANDOVER, RELEASED = "Assigned: @", "Handover: @", "Released: @"
+
+
+def claim_record(issue: dict[str, Any]) -> tuple[str, str] | None:
+    """The newest `Assigned:`, `Handover:` or `Released:` record of `issue` that is a claim, as (first line, session
+    link or ""), None when none or the last is a release or the issue is closed. Unlike claim_holder it counts a
+    record with no `Session:` line, since a repo with no sessions claims without one."""
+    if issue.get("state") == "CLOSED":
+        return None
+    kept = []
+    for note in gatekeeper.notes(issue):
+        first = note["body"].strip().split("\n", 1)[0].strip()
+        if first.startswith((ASSIGNED, HANDOVER, RELEASED)):
+            session = re.search(r"^Session: (\S+)", gatekeeper.machine(note["body"]), re.MULTILINE)
+            kept.append((first, session[1] if session else ""))
+    if not kept or kept[-1][0].startswith(RELEASED):
+        return None
+    return kept[-1]
+
+
+def claim(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None = None) -> list[str]:
+    """Building starts, and each part of the claim is made good on its own, so a retry repairs what an earlier run left
+    (#4287): an `Assigned:` record on each issue with no active claim (an issue already assigned, to the viewer or a
+    person, included); an assignee, the issue's approver else the account running the loop, on each issue with none,
+    whether or not the record was written now (an early `claim` writes a record and no assignee); the PR's
+    assignees, its issues'; and, under a session link, the issue's `Session` field (session_field). The record comes
+    first, so a refused comment leaves no assignment assigned_by_loop would read as a person's, and a record over
+    an assignee the account already held says `Preassigned:`, which release never undoes. A policy that asks for
+    sessions (session_opted_in: `loop.session_required`) and a run with no link fail before any write; a recorded
+    `session_field_id` alone does not, it only makes a failed `Session` field write fatal when a link exists. A
+    write GitHub refuses comes back as a Fatal line, which `claim --pr` fails on; a missing `Session` field is a
+    plain line, since an account may not have one."""
+    found, held = [], set()
+    link = session_link()
+    pinned = recorded_session_field() is not None
+    if link is None and session_opted_in(loop):
+        return [
+            Fatal(
+                "this run names no session, and the policy asks for one (`loop.session_required`):"
+                " set `LOOP_SESSION_URL` to the lead's session link"
+            )
+        ]
+    for issue in issues:
+        number, owners = issue["number"], gatekeeper.assignees(issue)
+        record = claim_record(issue)
+        if record is not None and link and record[1] not in ("", link):
+            held |= owners  # another session's claim: held_claims refuses it, and claim() leaves it alone
+            continue
+        login = (
+            gatekeeper.approver(issue) or (min(owners) if owners else None) or gatekeeper.viewer()
+        )
+        if not login:
+            found.append(
+                Fatal(f"#{number}: no one to record the claim for: the forge names no account")
+            )
+            continue
+        if record is None:
+            by = "By: claim\nPreassigned: yes" if owners else "By: loop"
+            details = f"{by}\nPR: #{pull['number']}" + (f"\nSession: {link}" if link else "")
+            try:
+                gatekeeper.comment(number, gatekeeper.fold(f"{ASSIGNED}{login}", details=details))
+            except subprocess.CalledProcessError as exc:
+                found.append(
+                    Fatal(
+                        f"#{number}: did not assign @{login}: could not record the claim ({(exc.stderr or '').strip() or exc})"
+                    )
+                )
+                continue
+        if link and (said := session_field(number, link)):
+            found.append(Fatal(said) if pinned else said)
+        if not owners:
+            if record is not None and record[0].startswith(ASSIGNED):
+                # an early claim wrote its record with no assignee: the assignment made now is the loop's, and says so
+                # (a person who assigned themselves in between is not, and release must keep them)
+                details = f"By: loop\nPR: #{pull['number']}" + (
+                    f"\nSession: {link}" if link else ""
+                )
+                try:
+                    gatekeeper.comment(
+                        number, gatekeeper.fold(f"{ASSIGNED}{login}", details=details)
+                    )
+                except subprocess.CalledProcessError as exc:
+                    found.append(
+                        Fatal(
+                            f"#{number}: did not assign @{login}: could not record the claim ({(exc.stderr or '').strip() or exc})"
+                        )
+                    )
+                    continue
+            try:
+                gatekeeper.assign(number, login, add=True)
+            except subprocess.CalledProcessError as exc:
+                found.append(
+                    Fatal(
+                        f"#{number}: could not assign @{login} ({(exc.stderr or '').strip() or exc})"
+                    )
+                )
+                continue
+            owners = {login}
+        held |= owners
+    for login in sorted(held - gatekeeper.assignees(pull)):
+        try:
+            gatekeeper.assign(pull["number"], login, add=True)
+        except subprocess.CalledProcessError as exc:
+            found.append(
+                Fatal(
+                    f"PR #{pull['number']}: could not assign @{login} ({(exc.stderr or '').strip() or exc})"
+                )
+            )
+    return found
+
+
+# the first line of the record `claim --pr` leaves on a PR: `Owner: <the lead's session link>`, and nothing else
+OWNER = "Owner: "
+
+
+def owner_record(pull: dict[str, Any]) -> list[str]:
+    """Several agent trees (independent groups of agents) work one repo and align only through GitHub, so `claim --pr`
+    writes one `Owner:` record on the PR: the lead's session link (session_link). A line when it cannot write the
+    record, which `claim --pr` counts as a failure; nothing is written again while the PR's last `Owner:` record
+    already says the same.
+    ponytail: the record is written whenever the run has a session to name, and a run with no session at all (a
+    project that does not use sessions) writes none and is not refused, so a single-user project changes nothing; the
+    epic left open what turns the record on, and the owner chose this reading (#2458)."""
+    link = session_link()
+    if not link:
+        return []
+    body = f"{OWNER}{link}\n"
+    kept = [n for n in gatekeeper.notes(pull) if n["body"].startswith(OWNER)]
+    if kept and kept[-1]["body"].strip() == body.strip():
+        return []
+    try:
+        gatekeeper.comment(pull["number"], body)
+    except subprocess.CalledProcessError as exc:
+        return [
+            f"PR #{pull['number']}: could not write the `Owner:` record ({(exc.stderr or '').strip() or exc})"
+        ]
+    return []
+
+
+# the first line of the record a PR waiting on another agent tree's go carries: `Waiting on: <what>`, its `Deadline:`
+# (ISO 8601, UTC) folded under it; the clearing record repeats the line and adds `Cleared:`. The last one on the PR decides.
+WAIT_RECORD = "Waiting on: "
+# how long a wait may last before the waiting agent tree's supervisor raises it to the PR's owner, when `--within` is absent
+WAIT_SPAN = "24h"
+
+
+def wait_on(number: int, what: str | None, within: str | None, clear: bool) -> int:
+    """`record waiting <pr> --on <what> [--within <span>]` posts the PR's `Waiting on:` record with its deadline (now
+    plus the span, default WAIT_SPAN); `--clear` posts the one that ends the wait, naming what the PR last waited on.
+    The omnigent-agents supervisor of the agent tree that owns the PR (its `Owner:` record) raises one event to that owner
+    once the deadline passes with no clearing record. Refused: no `--on` (or `--clear`), both, a span it cannot read, a
+    `--clear` with nothing to clear. ponytail (#2501): the record is written on request, never by `claim --pr`, and
+    the deadline is the writer's span, not a policy setting: the epic names nothing to configure."""
+    if clear == bool(what):
+        raise gatekeeper.Refused(
+            "record waiting takes `--on <what>` to start a wait, or `--clear` to end one, not both or neither"
+        )
+    pull = gatekeeper.pull_request(number)
+    last = next(
+        (n for n in reversed(gatekeeper.notes(pull)) if n["body"].startswith(WAIT_RECORD)), None
+    )
+    if clear:
+        if last is None or "Cleared:" in gatekeeper.machine(last["body"]):
+            raise gatekeeper.Refused(f"PR #{number} has no `Waiting on:` record to clear")
+        first = gatekeeper.machine(last["body"]).split("\n", 1)[0]
+        gatekeeper.comment(
+            number,
+            gatekeeper.fold(first, details=f"Cleared: {gatekeeper.utcnow():%Y-%m-%dT%H:%M:%SZ}"),
+        )
+        return 0
+    delta = gatekeeper.span(within or WAIT_SPAN)
+    if delta is None:
+        raise gatekeeper.Refused(
+            f"--within {within!r} is not a span: write it as `4h`, `2d` or `1d12h`"
+        )
+    deadline = f"{gatekeeper.utcnow() + delta:%Y-%m-%dT%H:%M:%SZ}"
+    gatekeeper.comment(
+        number,
+        gatekeeper.fold(
+            f"{WAIT_RECORD}{' '.join((what or '').split())}", details=f"Deadline: {deadline}"
+        ),
+    )
+    return 0
+
+
+def assigned_by_loop(issue: dict[str, Any], login: str) -> bool:
+    """Whether the loop's claim() made `login` the issue's assignee: its record names them, and the loop's own
+    assignment, the first of them at or after the record, is the last; a later one is a person claiming it again.
+    ponytail: when the assignment itself was refused, a person's later assignment reads as the loop's; claim()
+    reported that refusal, and removing the approver on parking is undone by assigning them again."""
+    newest = None  # only the active claim epoch counts: the newest `Assigned:` or `Released:`, never one before it
+    for note in gatekeeper.notes(issue):
+        first = note["body"].strip().split("\n", 1)[0].strip()
+        if first.startswith((ASSIGNED, RELEASED)):
+            newest = (first, note)
+    if (
+        newest is None
+        or newest[0] != f"{ASSIGNED}{login}"
+        # the account held the issue before the build: a person's
+        or "Preassigned:" in gatekeeper.machine(newest[1]["body"])
+        # only the build's own assignment is the loop's: an early claim's record (`By: claim`) assigned no one
+        or not re.search(r"^By: loop$", gatekeeper.machine(newest[1]["body"]), re.MULTILINE)
+    ):
+        return False
+    recorded = [newest[1]["createdAt"]]
+    later = [
+        event
+        for event in gatekeeper.events(issue, "AssignedEvent")
+        if ((event.get("assignee") or {}).get("login") == login)
+        and (event.get("createdAt") or "") >= max(recorded)  # ISO 8601 in UTC, so it orders as text
+    ]
+    return len(later) <= 1
+
+
+def claim_holder(issue: dict[str, Any]) -> tuple[str, str] | None:
+    """The record and session link of whoever holds `issue`'s claim: the last `Assigned:`, `Handover:` or `Released:`
+    record that names a session (a release names none, and ends the claim); None when unclaimed, released or closed.
+    ponytail: an `Assigned:` record with no `Session:` (written outside Omnigent) names no holder, so it blocks no one."""
+    if issue.get("state") == "CLOSED":
+        return None
+    kept = []
+    for note in gatekeeper.notes(issue):
+        first = note["body"].strip().split("\n", 1)[0].strip()
+        if not first.startswith((ASSIGNED, HANDOVER, RELEASED)):
+            continue
+        session = re.search(r"^Session: (\S+)", gatekeeper.machine(note["body"]), re.MULTILINE)
+        if first.startswith(RELEASED) or session:
+            kept.append((first, session[1] if session else ""))
+    if not kept or kept[-1][0].startswith(RELEASED):
+        return None
+    return kept[-1]
+
+
+def held_claims(issues: list[dict[str, Any]], loop: str | None = None) -> list[str]:
+    """`claim --pr`'s refusal, a line per issue another session holds an unreleased claim on, naming the holder.
+    ponytail: only for a run that names its own session: a run with no session reads no claim and is not refused,
+    so a single-user project changes nothing, and without a link there is no one to tell apart."""
+    link = session_link()
+    if not link:
+        return []
+    found = []
+    for issue in issues:
+        if (holder := claim_holder(issue)) and holder[1] != link:
+            found.append(
+                f"#{issue['number']}: claimed by {holder[0].split(': ', 1)[1]} (session {holder[1]}): "
+                "ask them to `claim --release`, or take it over with `claim --takeover`"
+            )
+    return found
+
+
+def claim_verb(number: int, takeover: bool = False, release: bool = False) -> int:
+    """`claim <issue>`: the early claim, a record on the issue before any PR exists, which `claim --pr` reads
+    (held_claims). `--takeover` takes one another session holds, with a `Handover:` record naming the session it came
+    from; `--release` ends this session's claim.
+    ponytail: a run with no session to name (session_link()) writes no claim and is not refused, so a project with
+    no session changes nothing."""
+    link = session_link()
+    if not link:
+        print(
+            f"#{number}: this run names no session, so a claim has no holder to name: nothing written"
+        )
+        return 0
+    issue = gatekeeper.issue_node(number)
+    if issue.get("state") == "CLOSED" and not release:
+        # a claim on a closed issue blocks nothing (claim_holder reads none), so its record is only noise (#2591)
+        print(f"#{number}: is closed, so there is nothing to claim: nothing written")
+        return 0
+    holder = claim_holder(issue)
+    login = gatekeeper.approver(issue) or gatekeeper.viewer()
+    if not login:
+        raise gatekeeper.Refused(
+            f"#{number}: no one to record the claim for: the forge names no account"
+        )
+    details = "By: claim"
+    owners = gatekeeper.assignees(issue)
+    mine = holder is not None and holder[1] == link
+    if release:
+        if holder is None:
+            print(f"#{number}: no claim to release")
+            return 0
+        if not mine:
+            raise gatekeeper.Refused(
+                f"#{number}: claimed by {holder[0].split(': ', 1)[1]} (session {holder[1]}), not this session"
+            )
+        gatekeeper.comment(number, gatekeeper.fold(f"{RELEASED}{login}", details=details))
+        print(f"#{number}: released")
+        return 0
+    if mine:
+        print(f"#{number}: already claimed by this session")
+        return 0
+    if holder and not takeover:
+        raise gatekeeper.Refused(
+            f"#{number}: claimed by {holder[0].split(': ', 1)[1]} (session {holder[1]}): "
+            "`claim --takeover` takes it over"
+        )
+    if takeover and not holder:
+        raise gatekeeper.Refused(f"#{number}: no unreleased claim to take over: `claim` it")
+    if holder:
+        gatekeeper.comment(
+            number,
+            gatekeeper.fold(
+                f"{HANDOVER}{login}", details=f"{details}\nFrom: {holder[1]}\nSession: {link}"
+            ),
+        )
+        print(f"#{number}: taken over from session {holder[1]}")
+    else:
+        # an issue already assigned is a person's, whoever wrote the record: release never undoes it (claim() says the same)
+        by = f"{details}\nPreassigned: yes" if owners else details
+        gatekeeper.comment(
+            number, gatekeeper.fold(f"{ASSIGNED}{login}", details=f"{by}\nSession: {link}")
+        )
+        print(f"#{number}: claimed")
+    if said := session_field(number, link):  # claim and claim --pr alone write the field (#4287)
+        if recorded_session_field() is not None:
+            raise gatekeeper.Refused(
+                said
+            )  # the policy names the field, so a claim that cannot set it fails
+        print(said)
+    return 0
+
+
+def claim_pr(number: int) -> int:
+    """`claim --pr <pr>`: building starts on the PR, so the loop claims its closing issues (claim()) and writes the
+    PR's `Owner:` record (owner_record), once `check build` passed. Refused, writing nothing, while another session
+    holds an unreleased claim on one of its issues (held_claims), so its claim is never overwritten. Exit 1 on a
+    refusal or a write GitHub refused (a Fatal line), 0 otherwise; a missing `Session` field is a printed note."""
+    pull = gatekeeper.pull_request(number)
+    issues = gatekeeper.closing_issues(pull)
+    policy = gatekeeper.project()[1]
+    if found := held_claims(issues, policy):
+        print("\n".join(found))
+        return 1
+    said = claim(pull, issues, policy)
+    found = [line for line in said if isinstance(line, Fatal)]
+    found += [] if found else owner_record(pull)
+    for line in found + [line for line in said if not isinstance(line, Fatal)]:
+        print(line)
+    if not found:
+        print(f"PR #{number}: claimed")
+    return 1 if found else 0
+
+
 def release(number: int) -> int:
     """Parked or dropped: release this session's early claim (`claim --release`), remove each assignee the loop added
     (assigned_by_loop), and keep a claim a person made."""
     issue = gatekeeper.issue_node(number)
-    try:  # with a session to name, end this session's early claim too, so another session's `check build` is not refused by it (#2591)
-        if gatekeeper.session_link():
-            gatekeeper.claim_verb(number, release=True)
+    try:  # with a session to name, end this session's early claim too, so another session's `claim --pr` is not refused by it (#2591)
+        if session_link():
+            claim_verb(number, release=True)
     except gatekeeper.Refused as exc:  # another session's claim is not this one's to end
         print(exc)
     for login in sorted(gatekeeper.assignees(issue)):
-        if gatekeeper.assigned_by_loop(issue, login):
+        if assigned_by_loop(issue, login):
             gatekeeper.assign(number, login, add=False)
             print(f"#{number}: removed @{login}, whom the loop assigned")
         else:
@@ -601,6 +1185,18 @@ def main(argv: list[str]) -> int:
     briefing.add_argument("--same-family", action="store_true")
     checking = commands.add_parser("deviations")
     checking.add_argument("pr", type=int)
+    claiming = commands.add_parser("claim")
+    claiming.add_argument("issue", type=int, nargs="?")
+    claiming.add_argument("--pr", type=int)
+    claiming.add_argument("--takeover", action="store_true")
+    claiming.add_argument("--release", action="store_true")
+    recording = commands.add_parser("record").add_subparsers(dest="kind", required=True)
+    waiting = recording.add_parser("waiting")
+    waiting.add_argument("pr", type=int)
+    waiting.add_argument("--on", metavar="WHAT")
+    waiting.add_argument("--within", metavar="SPAN")
+    waiting.add_argument("--clear", action="store_true")
+    commands.add_parser("session-field")
     releasing = commands.add_parser("release")
     releasing.add_argument("issue", type=int)
     stamping = commands.add_parser("stamp")
@@ -632,6 +1228,20 @@ def main(argv: list[str]) -> int:
             )
         if args.command == "deviations":
             return deviations(args.pr)
+        if args.command == "claim":
+            if (args.issue is None) == (args.pr is None):
+                raise gatekeeper.Refused("claim takes an issue, or `--pr <pr>`: one of the two")
+            if args.takeover and args.release:
+                raise gatekeeper.Refused("claim --takeover and --release are two verbs: pass one")
+            if args.pr is not None:
+                if args.takeover or args.release:
+                    raise gatekeeper.Refused("--takeover and --release go with `claim <issue>`")
+                return claim_pr(args.pr)
+            return claim_verb(args.issue, args.takeover, args.release)
+        if args.command == "record":
+            return wait_on(args.pr, args.on, args.within, args.clear)
+        if args.command == "session-field":
+            return session_field_verb(gatekeeper.toplevel())
         return release(args.issue)
     except gatekeeper.Refused as exc:
         print(exc)

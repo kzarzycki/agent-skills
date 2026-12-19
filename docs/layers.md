@@ -247,7 +247,7 @@ execution modes share the exact same `enforcement`, `craft`, and `adapters` cont
   adapter.
 - **Mode B — External deterministic workflow engine:** a state-machine or DAG workflow
   runner drives the same steps programmatically by calling `gatekeeper` (`check build`,
-  `check merge`, `check session`, `report`, and `land` all emit structured JSON with
+  `check merge`, `report`, and `land` all emit structured JSON with
   `--json` alongside exit codes `0`/`1`/`3`), passing the `craft` role briefs and
   contracts to `spawn` / `await`, and reacting to forge events directly.
 

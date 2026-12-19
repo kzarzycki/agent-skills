@@ -15,7 +15,7 @@ uv run scripts/approvals.py check <build|merge> [pr]  # one line per missing pro
     uv run scripts/approvals.py check build <n>           # <n> no PR has: the same as --issue <n>
     uv run --python '>=3.11' scripts/approvals.py check setup               # a pack upgrade's gate: the repo's policy parses (an `issue_lint.since` included), its mise tasks and workflows run the scripts with uv, and its Issue Forms match the policy (github-tracker's issue_forms.py --check, where installed); exit 0 or 1
     uv run scripts/approvals.py check ready <pr>                # the author's step before the verifier: the PR body's `## Evidence` (and demo form) alone, the check merge runs; exit 0 or 1
-    uv run scripts/approvals.py check session <pr> [--json]     # a loop PR needs an `Impl:` line with a `<harness>/<model>/<effort>` signature (none fails closed; a `Reverts` line exempts only a verified exact revert), an active claim and an assignee on every closing issue and an assignee on the PR; under `loop.session_required: true` (and only it) also one `Session: <server>/c/<id>` on `Impl:`, and the active lead (the newest `Handover:`'s session, else the `Impl:` one) as the `Owner:` record and the issue `Session` field (check merge runs it too); a bot PR the policy exempts, and Mergify's merge-queue batch PR (`mergify[bot]`'s, from this repository's `mergify/merge-queue/` branch), pass and an outside one exits 4; exit 0, 1 or 4. `--json` prints {pr, ok, session_url, impl, owner_url, claimed_issues, missing, assignees} (plus state and exit); `check build` and `check merge` take `--json` too: {point, pr, ok, state, exit, lines}; the exit code is the same, 0 allowed, 1 refused, 3 waiting, 4 outside; a forge read error is a document too (`errors`, exit 1)
+    uv run scripts/approvals.py check build|merge <pr> --json   # one JSON document, {point, pr, issue, ok, state, exit, lines, errors}, with the verb's exit code: 0 allowed, 1 refused, 3 waiting, 4 outside; a forge read error is a document too (`errors`, exit 1)
     uv run scripts/approvals.py check stalled              # every open PR land would take that its queue does not hold, or verified (a satisfied verdict on the head, or an unsatisfied one at the cap) and idle past loop.stalled_after_hours with no go or record: one line each, exit 1; one not judged here: its line, which changes no exit
     uv run scripts/approvals.py land [<pr>... [--only|--all]] [--wait] [--json]  # land named PR(s) (default --only) or every landable PR (bare or --all); exit 0, 1 or 3
     uv run scripts/gatekeeper.py auto-land <pr> [--dry-run]  # opt-in forge auto-land: squash-merge <pr> pinned to its head when origin/<base> sets land.auto_land: true, no land.queue is set, and check merge passes with merge: gates; exit 0 when merged or safely skipped
@@ -42,7 +42,6 @@ uv run scripts/approvals.py check <build|merge> [pr]  # one line per missing pro
     uv run scripts/approvals.py rerun-tests <failed-tests.json> --red <head> [--base <rev>]  # a red run's one rerun (R5): the failed tests plus what the change reaches when the change since the red reselects every failed test, else the red run's whole selection in its order (on a green whole-selection rerun, only a failed test the change did not reselect is a flake (none, when the red run listed no failed test id)); the red head's `checks.affected`, never the base's; exit 75 when the rerun ran no test
     uv run scripts/approvals.py prune-records [--head <sha>...]  # delete origin's gate records (`refs/loop/gate/` refs and `loop-gate/` branches) no open PR head needs, then run the one upgrade sweep (old `loop-gate/` and `loop-event/` branches moved to `refs/loop/`; `claude/*` branches whose PR is merged or closed deleted, #2821): the trees of the given (closed or merged) heads at once, any other tree over a day old with no open PR; every `land` ends with it, so a merge by Mergify or a queue, or a closed PR, leaves none (#1869); needs a token that can delete refs
     uv run scripts/approvals.py shards --suite <file> [--selection <file>] [--whole] [--durations <file>] [--passed <head> | --record <head> --shard <i>] [--command <cmd>]  # a whole-suite selection split into `select.shards` disjoint shards; --passed: whether each shard has a pass on <head>'s tree; --record: run shard <i> and record its pass
-    uv run scripts/approvals.py claim <issue> [--takeover|--release]  # an early claim as an `Assigned: @` record on the issue; --takeover writes `Handover:`; --release `Released:`
     uv run scripts/approvals.py graduate <epic> --pr <n>   # graduate an incubating epic: label off, then close
     uv run scripts/gatekeeper.py lint-issue [<n>|--file <path>|--stdin] [--stage intent|spec|auto] [--json] [--strict] [--post-comment] [--title <t>] [--labels <l1,l2>] [--creating]  # lint an issue or its spec (issue_lint.py): one line per violation, exit 1 on an error (or a warning under --strict); --json: the Stage 2 payload; --post-comment: one sticky comment on issue <n>
     uv run scripts/approvals.py heavy [--override <reason>] <command> [args...]  # one heavy command under a host gate slot and heavy wrapper, exporting LOOP_GATE_SLOT_HELD and holding the slot until its process group exits (scripts/job.py); its exit code passes through
@@ -58,7 +57,6 @@ unchanged. Its own names for three of them, and one verb more:
 uv run scripts/gatekeeper.py record approval <spec|plan|merge> <n>  # `approve`, the same arguments
     uv run scripts/gatekeeper.py record verdict <pr> <report>   # `verdict`
     uv run scripts/gatekeeper.py record checks [<pr>] [--record|--run|--status <head>|--head-proof]  # `local-ci`
-    uv run scripts/gatekeeper.py record waiting <pr> --on <what> [--within 4h|2d]  # a PR waiting on another agent tree's go: `Waiting on:` and its `Deadline:` (default 24h); `--clear` ends it (#2501)
     uv run scripts/gatekeeper.py report --json <report>   # the report's facts as JSON: verifier, head, verdict, ...
 ```
 
@@ -94,15 +92,7 @@ full.
 keyword is fixed before the PR reaches the landing queue. `check build` also refuses an issue assigned to anyone but the account running it, whoever approved the spec, since
 an assignee says whose the issue is; and, with a
 PR, an issue another open PR closes too (a closing keyword, or `Implements` under a `signoff` rule), naming that PR
-and its branch, since each build runs its own verifier, gate and queue. When every build proof holds, it comments an `Assigned:` record on each issue with no active claim (one already assigned to the account or a person included, assigning it to its approver or the assignee it has), and gives
-the PR its issues' assignees (each part is made good on its own, so a retry repairs an early `claim` that assigned no one; over an assignment the account already held the record says `Preassigned:`, which `release` never undoes; a run with no session link under `loop.session_required: true` refuses before any write; without it a run with no link claims and assigns with no session, and a run with a link writes `Session:`, the PR's `Owner:` and the `Session` field); a write GitHub refuses (the record, an assignee, or the `Session` field where `loop.session_field_id` names it) fails `check build` with exit 1. Only `claim` and `check build <pr>` write the `Session` field: `approve spec`, `check build --issue` and `lint-issue` never do. Under `issue_lint.mode` `warn` or `enforce` it also lints each issue's spec (`issue_lint` at the gate, below), so a `spec.auto` spec and one edited since its approval meet the same bar. A flow that releases the claim (the loop's `release`) removes an assignee that record names,
-unless someone assigned them again after it, and keeps every other: a claim a person made stays.
-Where the lead was given its session link (`LOOP_SESSION_URL`, else `OMNIGENT_SESSION_URL`, else `OMNIGENT_SESSION_LINK`, the first that holds a `<server>/c/<id>` link; never `OMNIGENT_RUNNER_PRIMARY_SESSION_ID`, which names a manager when the lead runs under one) the record's details add `Session:
-<server>/c/<lead's session id>`, which names the lead from inside its workers and verifiers too, and the issue's `Session`
-issue field is set to the same link. The field is optional: the account's owner creates it (a text field); without it,
-the run says so in one line after one lookup, the record still carries the link, and the claim and the exit code are
-unchanged. A refused write is a line too. Where GitHub refuses GraphQL, REST sets it, with the field's id read off an
-issue already carrying a value; otherwise the supervisor, which runs where GraphQL works, sets it from the record. `check setup` prints one line and GitHub's steps when the account lacks the field.
+and its branch, since each build runs its own verifier, gate and queue. Under `issue_lint.mode` `warn` or `enforce` it also lints each issue's spec (`issue_lint` at the gate, below), so a `spec.auto` spec and one edited since its approval meet the same bar. It writes no record and assigns no one: building's claim and assignment are engineering-loop's (`loop.py claim --pr`, #4679).
 A repo without .gatekeeper.yml has no rules: each issue needs only `approved:spec` and no `needs-owner`, with no
 approval record. Without its `tracker:` section no label's shape is checked.
 `check merge` also fails a PR that itself carries `needs-owner` (`#<n> waits for the owner (needs-owner)`), so `land`
@@ -152,11 +142,11 @@ into the default branch is high risk while any PR merged into that branch carrie
 branch's merge waits for the owner.
 Every proof held: exit 0. Before the PR exists, `check build` judges the issue `--issue <n>` names (or a positional
 number no PR has), else the one
-the branch's name starts a segment with (`loop/329-fix`), the same way, and claims nothing; with neither it exits 1,
+the branch's name starts a segment with (`loop/329-fix`), the same way; with neither it exits 1,
 since a build needs an approved spec. `check merge` with no PR yet: exit 0.
 With `loop.required: false` in .gatekeeper.yml, a person may keep their PRs out of the loop. A loop trail is only what the
-loop leaves: a verifier review, or on the PR or an issue it links a claim (`Assigned:` or `Handover:` record), an
-`Approved: spec` or `Approved: plan` record, or a `loop:*` label; a `Reverts #<n>` line or an exempt bot PR keeps a PR in
+loop leaves: a verifier review, an `Impl:` line in the PR body (the signature of the agent that built it), or on the PR
+or an issue it links an `Approved: spec` or `Approved: plan` record, or a `loop:*` label; a `Reverts #<n>` line or an exempt bot PR keeps a PR in
 the loop too. A bare `approved:spec` label is no trail, since a team may label every issue that way as its own approval
 (#3218). `check merge` on a PR with no trail prints that it is outside the loop, naming the proofs it lacks, and exits
 4, which the project's `loop:approvals` status maps to success; `land` refuses it on the same rule (one rule,
@@ -592,17 +582,15 @@ A `Reverts #<n>` PR that is not exact gets a line saying why, then every proof o
 
 A spec or plan approval is a person's: a comment `approve` writes on the owner's word, which the gate
 reads, plus the `approved:<point>` label for the board. No agent writes one, since an agent approving its own work
-is no approval. A person's own `approved:<point>` label, added after the spec's or plan's last edit, is recorded as their approval too (`check build` adopts it); a bot's label is not, since an automation token never approves its own work. `approve` of any kind (`spec`, `plan`, `merge`, `breakglass`) refuses when `AGENT_ROLE` is `land`, `worker` or `verifier`, naming the role, so those sessions never record approvals; unset or any other value behaves as above. `approve spec` first lints the spec under `issue_lint.mode` (`issue_lint` at the gate, under `lint-issue`), and under `enforce` refuses a spec with an error, posting nothing. The owner's record:
+is no approval. A person's own `approved:<point>` label, added after the spec's or plan's last edit, is recorded as their approval too (`check build` adopts it); a bot's label is not, since an automation token never approves its own work. The gatekeeper reads no session role: gatekeeper-hooks refuses an agent session's `approve` (its README, Scope). `approve spec` first lints the spec under `issue_lint.mode` (`issue_lint` at the gate, under `lint-issue`), and under `enforce` refuses a spec with an error, posting nothing. The owner's record:
 
 ```
 Approved: spec
     By: owner
     Spec: sha256 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08      (plan: Plan:)
-    Session: <server>/c/<session id>                                                  (under Omnigent)
 ```
 
-Under Omnigent the record names the session that recorded it, as a claim does, so the omnigent-agents supervisor's
-build watch leaves an issue a lead approved for itself to that lead (#3970).
+The record names no agent session: it is the approver's go, the same whoever's shell runs `approve` (#4679).
 
 A spec or plan is named by its text, the sha256 of the issue's or comment's body as GitHub stores it (line ends read
 as `

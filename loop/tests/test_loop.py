@@ -43,7 +43,7 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(gk, "viewer", lambda: "loop")
     monkeypatch.setattr(gk, "toplevel", Path.cwd)
     for name in (
-        gk.SESSION_LINK_ENVS
+        loop.SESSION_LINK_ENVS
     ):  # a test that wants a session sets its own; the runner's must not leak in
         monkeypatch.delenv(name, raising=False)
 
@@ -121,7 +121,7 @@ def test_parking_releases_the_early_claim_so_another_session_can_build(
     assigned: list[tuple[Any, ...]],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """`release` writes the `Released:` record, so another session's `check build` (held_claims) no longer refuses (#2591)."""
+    """`release` writes the `Released:` record, so another session's `claim --pr` (held_claims) no longer refuses (#2591)."""
     server, mine, theirs = "https://example.test", "lead", "other"
     monkeypatch.setenv("OMNIGENT_SESSION_LINK", f"{server}/c/{mine}")
     claim = note(gk.fold("Assigned: @ann", details=f"By: claim\nSession: {server}/c/{mine}"))
@@ -129,16 +129,18 @@ def test_parking_releases_the_early_claim_so_another_session_can_build(
     monkeypatch.setattr(gk, "comment", lambda _n, body: posted.append(body))
     monkeypatch.setattr(gk, "issue_node", lambda n: issue(n, comments=(claim,)))
     assert (
-        gk.held_claims([issue(1, comments=(claim,))], None) == []
+        loop.held_claims([issue(1, comments=(claim,))], None) == []
     )  # the holder itself is not refused
     monkeypatch.setenv("OMNIGENT_SESSION_LINK", f"{server}/c/{theirs}")
-    assert len(gk.held_claims([issue(1, comments=(claim,))], None)) == 1  # before parking: refused
+    assert (
+        len(loop.held_claims([issue(1, comments=(claim,))], None)) == 1
+    )  # before parking: refused
     monkeypatch.setenv("OMNIGENT_SESSION_LINK", f"{server}/c/{mine}")
     assert loop.main(["release", "1"]) == 0
     assert [b.split("\n")[0] for b in posted] == ["Released: @loop"]
     monkeypatch.setenv("OMNIGENT_SESSION_LINK", f"{server}/c/{theirs}")
     after = issue(1, comments=(claim, note(posted[0])))
-    assert gk.held_claims([after], None) == []  # after parking: passes
+    assert loop.held_claims([after], None) == []  # after parking: passes
     assert "#1: released" in capsys.readouterr().out
 
 

@@ -59,7 +59,7 @@ RUNNER += GIT_REPO
 SESSION = (
     "OMNIGENT_RUNNER_PRIMARY_SESSION_ID",
     "OMNIGENT_SESSION_ID",
-    "OMNIGENT_SESSION_LINK",  # gatekeeper.session_link() reads it first, through a constant (#3879)
+    "OMNIGENT_SESSION_LINK",  # engineering-loop's loop.session_link() reads it, through a constant (#3879, #4679)
     "OMNIGENT_TERMINAL_LAUNCH_SESSION_ID",
     "LOOP_HEAVY_LOCK",
     "LOOP_HEAVY_ADMITTED",

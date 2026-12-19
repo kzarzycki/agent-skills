@@ -455,7 +455,6 @@ def setup_repo(checkout, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dic
     folder whose scripts/ a test fills), or None for none."""
     monkeypatch.setattr(approvals, "toplevel", Path.cwd)
     monkeypatch.setattr(approvals, "repo_settings", dict)
-    monkeypatch.setattr(approvals, "session_notice", lambda: ["notice"])
     folder = tmp_path / "github-tracker" / "scripts"
     folder.mkdir(parents=True)
     state: dict[str, Any] = {"checkout": checkout, "scripts": folder, "tracker": folder}
