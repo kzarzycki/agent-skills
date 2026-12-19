@@ -778,13 +778,14 @@ def test_the_real_tree_finds_its_test_scanners_and_not_this_file() -> None:
     the test files with git, not a glob call, so it doesn't make itself a scanner."""
     root = Path(a.__file__).resolve().parent.parent
     listed = subprocess.run(
-        ["git", "ls-files", "--", *(f"{r}/**/test_*.py" for r in a.ALL)],
+        ["git", "ls-files", "--", *a.ALL],
         cwd=root,
         capture_output=True,
         text=True,
         check=True,
     ).stdout.split()
-    found = {f for f in listed if a.scans_tests((root / f).read_text(errors="ignore"))}
+    tests = [f for f in listed if Path(f).name.startswith("test_") and f.endswith(".py")]
+    found = {f for f in tests if a.scans_tests((root / f).read_text(errors="ignore"))}
     assert {
         "tests/test_skips_link_issue.py",
         "tests/test_session_checks.py",
