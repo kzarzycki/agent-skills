@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.102 - 2026-12-19
+
+- The `approved:spec` watch no longer raises an issue carrying `loop:hold`, holding a standing `Assigned:`/`Handover:` claim, or whose spec approval or claim names a `Session:` on another Omnigent server, even when this server has no active lead, so two supervisors on one repository no longer dispatch the same build twice (#4721).
+
 ## 0.37.101 - 2026-12-19
 
 - No changes in this package; bumped in lockstep.
