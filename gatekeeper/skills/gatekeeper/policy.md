@@ -157,6 +157,8 @@ land:
   # queue: mergify   # land hands each landable PR to a Mergify merge queue (`.mergify.yml`, `approvals.py queue-config`'s render of this skill's mergify.yml) instead; refused with signed_squash_to
   # batch_size: 3    # with `queue: mergify`, the PRs per queue batch (1: one PR per entry); queue-config renders it and batch_wait_seconds (as the batch's wait) into `.mergify.yml`
   # queue: github    # the base's ruleset requires GitHub's merge queue: land hands PRs to it as it would anyway, and refuses the setting where the ruleset has no merge_queue rule
+  # ci_affected_workflow: .github/workflows/loop-ci.yml   # the workflow file whose CI `affected` job, passed on a PR's exact head, `land` takes as that head's affected-tests record when origin holds none (default as shown)
+  # ci_affected_job: affected   # that job's name (default `affected`)
   # auto_land: false # opt-in forge auto-land (auto-land.yml): when true (and no land.queue is set), `gatekeeper.py auto-land <pr>` squash-merges verified `merge: gates` PRs pinned to their head SHA; `merge: go` and `merge: approval` PRs are never auto-merged (#4200)
 
 timeouts:   # every time limit of a run; the rest are derived from these (`gatekeeper.py timeouts` prints them)

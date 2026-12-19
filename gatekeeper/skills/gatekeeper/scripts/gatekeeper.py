@@ -536,6 +536,8 @@ SCHEMA: dict[str, dict[str, Any]] = {
         wait=str,
         queue=Choice(("mergify", "github")),
         auto_land=bool,
+        ci_affected_workflow=str,
+        ci_affected_job=str,
         together=("signed_squash_to", "allowed_signers"),
         optional=(
             "signed_squash_to",
@@ -549,6 +551,8 @@ SCHEMA: dict[str, dict[str, Any]] = {
             "wait",
             "queue",
             "auto_land",
+            "ci_affected_workflow",
+            "ci_affected_job",
         ),
     ),
     # the narrowed gate's first cut (classify): the project's build inputs, and the checks a non-product path still gets
@@ -11311,6 +11315,45 @@ def tests_record_words(point: str, head: str | None = None) -> list[str] | None:
     return None if narrowed is None else shlex.split(narrowed[0])
 
 
+CI_AFFECTED = (".github/workflows/loop-ci.yml", "affected")  # the template's workflow file and job
+
+
+def ci_affected_pass(head: str) -> str | None:
+    """The URL of the project's CI `affected` job when it passed on exactly `head`, else None: a check run named
+    `land.ci_affected_job` (default CI_AFFECTED's job) made by the GitHub Actions app, on `head`, concluded success,
+    whose suite belongs to a workflow run of `land.ci_affected_workflow` on `head`. Any other app, workflow or sha
+    counts for nothing, since anyone can post a check run with a copied name. The run tested the head merged into the
+    base as it was then, the input the merge queue re-tests, so no freshness rule is added."""
+    land = settings(checks_policy()).get("land") or {}
+    workflow = land.get("ci_affected_workflow", CI_AFFECTED[0])
+    job = land.get("ci_affected_job", CI_AFFECTED[1])
+    base = "repos/{owner}/{repo}"
+    runs = (
+        github.rest(f"{base}/commits/{head}/check-runs?filter=latest&per_page=100").get(
+            "check_runs"
+        )
+        or []
+    )
+    suites = {
+        flow["check_suite_id"]
+        for flow in github.rest(f"{base}/actions/runs?head_sha={head}&per_page=100").get(
+            "workflow_runs"
+        )
+        or []
+        if flow.get("head_sha") == head and flow.get("path", "").partition("@")[0] == workflow
+    }
+    for run in runs:
+        if (
+            run.get("name") == job
+            and run.get("head_sha") == head
+            and (run.get("app") or {}).get("slug") == "github-actions"
+            and run.get("conclusion") == "success"
+            and (run.get("check_suite") or {}).get("id") in suites
+        ):
+            return run.get("html_url") or run.get("details_url") or job
+    return None
+
+
 def head_recorded(pull: dict[str, Any]) -> bool:
     """Whether origin holds the record of a run of the PR's tests on its head (gate_record): the local queue runs no
     test, so a merge with neither a queue run nor a record of each PR is refused (verbs.md, land),
@@ -11335,8 +11378,22 @@ def head_recorded(pull: dict[str, Any]) -> bool:
         code = gate_record(head, words)
     if code == 0:
         return True
+    # a narrowed record is also satisfied by the project's CI `affected` job passing on this exact head (ci_affected_pass)
+    ci = ""
+    if words and writer == "affected-tests --record":
+        land = settings(checks_policy()).get("land") or {}
+        flow, job = (
+            land.get("ci_affected_workflow", CI_AFFECTED[0]),
+            land.get("ci_affected_job", CI_AFFECTED[1]),
+        )
+        if (found := ci_affected_pass(head)) is not None:
+            print(
+                f"PR #{pull['number']}: head {head[:12]} has no `{writer}` record; CI's `{job}` job passed on it: {found}"
+            )
+            return True
+        ci = f" or a passing `{job}` job of {flow} on that head"
     print(
-        f"{where} ({' '.join(said.getvalue().split())}); run `approvals.py {writer}` on that head, which records one,"
+        f"{where} ({' '.join(said.getvalue().split())}); run `approvals.py {writer}` on that head, which records one{ci},"
         " then land again"
     )
     return False
