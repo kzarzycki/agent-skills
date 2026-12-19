@@ -11250,7 +11250,7 @@ def ci_judged_by_pr(point: str, head: str) -> list[str]:
         *(p.as_posix() for p in judge_paths(toplevel())),
         *((select or {}).get("build_inputs") or []),
         *(
-            w
+            os.path.normpath(w)
             for w in shlex.split(narrowing() or "")
             if "/" in w or w.endswith((".py", ".sh", ".js", ".ts"))
         ),

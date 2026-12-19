@@ -199,14 +199,25 @@ def test_ci_affected_record_a_pr_that_changes_what_produced_the_run_is_refused(
     assert "run `approvals.py affected-tests --record` on that head" in said
 
 
+@pytest.mark.parametrize(
+    ("command", "changed"),
+    [
+        ("python tools/selector.py --fast", "tools/selector.py"),
+        ("./select.sh", "select.sh"),
+        ("python ./tools/selector.py", "tools/selector.py"),
+        ("python select.py", "select.py"),
+        ("tools/select", "tools/select"),
+    ],
+    ids=["plain", "dot-slash", "dot-slash-arg", "no-slash", "no-suffix"],
+)
 def test_ci_affected_record_a_selector_named_only_by_the_command_is_judged_too(
-    ci: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: Any
+    ci: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: Any, command: str, changed: str
 ) -> None:
     """A project with no `select.build_inputs` still names its selector in `checks.affected`."""
-    monkeypatch.setattr(approvals, "narrowing", lambda text=None: "python tools/selector.py --fast")
-    ci["runs"], ci["changed"] = [check_run()], ["tools/selector.py"]
+    monkeypatch.setattr(approvals, "narrowing", lambda text=None: command)
+    ci["runs"], ci["changed"] = [check_run()], [changed]
     assert not HEAD_RECORDED(PULL)
-    assert "tools/selector.py" in refusal(capsys)
+    assert changed in refusal(capsys)
 
 
 def test_ci_affected_record_a_pr_that_leaves_them_unchanged_lands(ci: dict[str, Any]) -> None:
