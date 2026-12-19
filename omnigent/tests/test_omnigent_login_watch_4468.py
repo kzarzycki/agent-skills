@@ -2,6 +2,8 @@
 timeout) is not a refused login: the watch keeps the last state and retries after ``LOGIN_RETRY``, as a
 5xx does (#3254). Only the server's own refusal or an expired grant asks the owner to log in."""
 
+WATCHES_LOGIN = True  # conftest's no-op `login_watch` stays off for this module
+
 from pathlib import Path
 
 import pytest

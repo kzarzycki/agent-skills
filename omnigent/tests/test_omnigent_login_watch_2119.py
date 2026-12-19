@@ -1,6 +1,8 @@
 """``supervise`` watches the Omnigent login (#2119): ``omnigent login-status --live`` once an hour and the host's
 ``host_auth_rejected.json``, one USER NEEDED alert per change of state, the return to ok noted once."""
 
+WATCHES_LOGIN = True  # conftest's no-op `login_watch` stays off for this module
+
 import json
 import subprocess
 from pathlib import Path

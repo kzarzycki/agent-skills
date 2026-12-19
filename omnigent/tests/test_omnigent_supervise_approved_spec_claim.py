@@ -95,6 +95,19 @@ def test_approved_spec_claim_a_newer_approval_replaces_an_older_foreign_one(
     assert _raised(tmp_path, monkeypatch, comments=[older, newer])
 
 
+def test_approved_spec_claim_a_loop_hold_label_matches_in_any_case(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert not _raised(tmp_path, monkeypatch, labels=(*SPEC, "Loop:Hold"))
+
+
+def test_approved_spec_claim_a_link_with_no_server_is_not_a_foreign_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A relative `Session: /c/<id>` names no origin, so it is not another server's and the issue still raises."""
+    assert _raised(tmp_path, monkeypatch, comments=[approval("")])
+
+
 def test_approved_spec_claim_record_marks_reads_origin_and_claim() -> None:
     claimed, marks = omnigent_agent.record_marks(
         [_comment(approval("https://a.example")), _comment("Assigned: @x")]

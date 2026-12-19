@@ -9465,9 +9465,6 @@ def reaches(sid: str, ids: set[str], by_id: dict[str, dict]) -> bool:
 RECORD_SESSION = re.compile(
     r"^Session:[ \t]*(\S*?)/c/([0-9a-f]{32})(?![0-9A-Za-z_-])", re.MULTILINE
 )
-HOLD_LABEL = (
-    "loop:hold"  # an owner's hold: the supervisor raises no build for an issue carrying it (#4721)
-)
 
 
 def record_marks(comments: list[dict]) -> tuple[bool, list[tuple[str, str]]]:
