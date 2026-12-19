@@ -124,6 +124,9 @@ RERUN_PUSHER = "github-actions[bot]"
 LABELLED = f"from their `{MERGE_LABEL}` label"
 # a change's consequences, not its urgency (that is the tracker's priority): set by a person or at triage, or by the gate
 RISK_LABEL = "risk:high"
+# the level above: set by a person or a bump bot (a major or a 0.x minor pack bump, a core runtime or security-sensitive
+# package); rates the PR critical, so its merge needs an approval, and flag() never removes it
+CRITICAL_LABEL = "risk:critical"
 # a follow-up an agent raised: the agent puts this line on every issue it files (policy.md, Rules, `spec.auto`)
 FOUND_WHILE = re.compile(r"^[ \t>*-]*Found while[ \t]+#\d+", re.MULTILINE | re.IGNORECASE)
 # check merge's exit while it waits for `check` or the owner; argparse's usage error is 2
@@ -1897,6 +1900,11 @@ def terms(
         yield "high", True, f"`{RISK_LABEL}` is on {', '.join(marked)}"
     if why := pull.get("reverted"):
         yield "high", True, why
+    marked = [f"PR #{pull['number']}"] * (CRITICAL_LABEL in names(pull)) + [
+        f"#{issue['number']}" for issue in issues if CRITICAL_LABEL in names(issue)
+    ]
+    if marked:
+        yield "critical", True, f"`{CRITICAL_LABEL}` is on {', '.join(marked)}"
     if why := critical(pull, loop):
         yield "critical", False, why
     labels = names(pull).union(*(names(issue) for issue in issues))
@@ -2332,6 +2340,10 @@ def flag(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) -
     PR without the label adds it, naming the field in the comment, since whoever set it made the risk call; a lower
     field never takes the label off, since the label is the merge check's input and only the owner lowers a raise."""
     shown = board_risk(pull["number"])
+    if CRITICAL_LABEL in names(
+        pull
+    ):  # the level above `high`: nothing to add, and nothing the gate takes off
+        return boarded(pull, loop, shown)
     if RISK_LABEL in names(pull):
         return unflag(pull, issues, loop) + boarded(pull, loop, shown)
     if (why := raises(pull, issues, loop)) is not None:
@@ -2360,7 +2372,7 @@ def raise_risk(pull: dict[str, Any], why: str, loop: str | None, mark: bool = Fa
             f"{where}: could not add `{RISK_LABEL}` ({(exc.stderr or '').strip() or exc}): add it by hand"
         ]
     found = []
-    for other in sorted(n for n in before if n.startswith("risk:")):
+    for other in sorted(n for n in before if n.startswith("risk:") and n != CRITICAL_LABEL):
         try:
             label(pull["number"], other, add=False)
         except subprocess.CalledProcessError as exc:
@@ -2463,7 +2475,7 @@ def boarded(
     run), else to the verifier's `Risk:` word on the head (head_passes), so whoever makes the risk call sets it; no
     pass yet, or the field already at that option, leaves it. Best effort, like a column move: a board that can't
     be read or set is a line, never a failure, since the label is what the merge check reads."""
-    if high or RISK_LABEL in names(pull):
+    if high or names(pull) & {RISK_LABEL, CRITICAL_LABEL}:
         option = "High"
     elif isinstance(found := head_passes(pull, loop), str) or not found[1]:
         return []

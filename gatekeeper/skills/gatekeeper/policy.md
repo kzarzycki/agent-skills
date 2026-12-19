@@ -450,6 +450,14 @@ leave such a repo on the verifier's `Rerun:` line. With no CI, a verifier pass i
 account, so the gatekeeper trusts the verifier's `Rerun:` line as it trusts its `SATISFIED:` line. Signed attestations
 are #2143's Not now.
 
+## Dependency bumps by risk tier
+
+A patch or minor bump lands on its checks (and, in a `verifier: required` lane, its verifier); a major bump, a core runtime change or a security-sensitive package waits for a person's approval. The tier is a label, so one rule covers every bot: `risk:critical` on a PR, or on an issue it names, rates the PR `critical` (a `critical` level's merge is an `approval` by default), a person or an allow-listed bot may set it, and the gate never removes it. To set it up:
+
+- keep the pin files (`apm.yml`, `apm.lock.yaml`) in neither `risk.paths` nor `risk.critical_paths`, so a bump's size, not its files, rates it;
+- give the pack bump a `bot.pack-bump` lane with `verifier: required`;
+- have Renovate (a package rule per major or security-sensitive package) and chief-of-staff's `pin_update.py` (a pack pin moving by a major, or by a minor under 1.0) label such a PR `risk:critical`; `labels.py` syncs the label.
+
 ## Migrating from `docs/agents/*.md`
 
 Since `v0.37.44`, the pack reads policy only from `.gatekeeper.yml` and operational settings from `.agents/loop.yml`;

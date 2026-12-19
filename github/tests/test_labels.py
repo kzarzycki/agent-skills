@@ -200,3 +200,9 @@ def test_dependabots_label_is_never_renamed_even_when_a_component_shares_its_nam
         line for line in out if line.startswith(("rename python", "fold python"))
     ]
     assert repo.labels["python"] == ("2b67c6", "Pull requests that update Python code")
+
+
+def test_risk_critical_is_a_loop_label() -> None:
+    assert labels.LOOP_LABELS["risk:critical"][0] == "b60205"
+    assert labels.LOOP_LABELS["risk:critical"] != labels.LOOP_LABELS["risk:high"]
+    assert "risk:critical" in labels.wanted(TRACKER)
