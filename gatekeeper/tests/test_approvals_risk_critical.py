@@ -12,7 +12,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from approvals_harness import approvals, board_risks, issue, pull, writers  # noqa: F401
+from approvals_harness import approvals, issue, pull, writers  # noqa: F401
 from test_approvals import MERGED_HIGH
 from test_approvals_bot_verifier import (  # noqa: F401
     _no_forge,
