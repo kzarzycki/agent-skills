@@ -743,17 +743,30 @@ def test_a_scanned_script_under_a_non_product_path_still_selects_the_test(
 def test_a_changed_test_file_selects_the_tests_that_scan_every_test_file(
     tmp_path, monkeypatch
 ) -> None:
-    """#2552: an unlinked skip added to one test file fails the repo-wide skip check, which no name or import finds."""
-    scanners = ("tests/test_skips_link_issue.py", "tests/test_session_checks.py")
-    assert a.TEST_SCANNERS == scanners
-    (tmp_path / "tests").mkdir()
+    """#2552: an unlinked skip added to one test file fails the repo-wide skip check, which no name or import finds.
+    #4732: a scanner is found by its source globbing test files, so one in a pack's tests, scanning only its own
+    folder, is picked too, and a test that globs nothing is not."""
+    scanners = (
+        "tests/test_skips_link_issue.py",
+        "tests/test_session_checks.py",
+        "gatekeeper/tests/test_approvals_harness.py",
+    )
     (tmp_path / "tools").mkdir()
-    for scanner in scanners:
-        (tmp_path / scanner).write_text("def test_x(): pass\n")
+    for scanner, glob in zip(
+        scanners, ('rglob("test_*.py")', "rglob( 'test_*.py')", 'glob("test_approvals_*.py")')
+    ):
+        (tmp_path / scanner).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / scanner).write_text(f"def test_x(): HERE.{glob}\n")
+    (tmp_path / "tests/test_plain.py").write_text("def test_p(): pass\n")
     monkeypatch.chdir(tmp_path)
-    for name in ("tests/test_new.py", "tools/test_plugin.py"):  # also one outside the suite roots
+    for name in (
+        "gatekeeper/tests/test_approvals_new.py",
+        "tools/test_plugin.py",
+    ):  # also one outside the suite roots
         (tmp_path / name).write_text("def test_n(): pass\n")
-        assert set(scanners) <= set(a.targets([name])), name
+        picked = set(a.targets([name]))
+        assert set(scanners) <= picked, name
+        assert "tests/test_plain.py" not in picked, name
     assert not set(scanners) & set(a.targets(["tools/helper.md"]))
 
 

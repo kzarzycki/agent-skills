@@ -94,8 +94,10 @@ SCANNERS = {
     ),  # a script that imports the gatekeeper declares pyyaml
     "omnigent/tests/test_loop_config.py": (SCRIPTS,),  # no literal model id in a script (#4037)
 }
-# the same for tests that read every other test file as text: a changed test file runs itself, and these too (#2552)
-TEST_SCANNERS = ("tests/test_skips_link_issue.py", "tests/test_session_checks.py")
+# the same for tests that read every other test file as text: a changed test file runs itself, and these too (#2552).
+# Found by their source globbing test files, not listed, so a new one is never missed (#4732).
+# ponytail: a scanner of one folder (test_approvals_harness.py) runs on a test change anywhere; it reads text, so it's cheap.
+SCANS_TESTS = re.compile(r"""glob\(\s*["']test_""")
 # docs a test holds byte for byte against a copy, which no name match finds: a change to one runs that test
 DOC_TESTS = {
     "loop/skills/engineering-loop/": "tests/test_old_paths.py",
@@ -479,6 +481,7 @@ def targets(
         p for r in ALL for p in sorted(Path(r).rglob("test_*.py")) if "/e2e/" not in p.as_posix()
     ]
     sources = {t: t.read_text(errors="ignore") for t in tests}
+    scanners = sorted(str(t) for t, text in sources.items() if SCANS_TESTS.search(text))
     picked: set[str] = set()
     product = False  # a changed path some test can fail on: only a change with none selects zero
     mapped = load_map()
@@ -524,8 +527,8 @@ def targets(
                 picked.add(scanner)
                 scanned = product = True
         if path.name.startswith("test_") and path.suffix == ".py" and path.exists():
-            for scanner in TEST_SCANNERS:  # any test file, also one outside the suite roots
-                if Path(scanner).exists() and scanner not in picked:
+            for scanner in scanners:  # any test file, also one outside the suite roots
+                if scanner not in picked:
                     say(f"{f}: {scanner} scans every test file as text")
                     picked.add(scanner)
         if (
