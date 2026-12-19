@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.100 - 2026-12-19
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.99 - 2026-12-19
 
 - `pin_update.py` marks a pack pin that moves by a major, or by a minor under 1.0, with `LABEL: risk:critical`, a `Label: risk:critical` commit trailer and a relay line, so the PR carries `risk:critical` and waits for an approval (#4674).
