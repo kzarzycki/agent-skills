@@ -1,6 +1,5 @@
 """`omnigent_agent.py question <id>` (#4454): the question card as Omnigent's GET /v1/questions/<id> holds it, printed as
-JSON for the gatekeeper's `approve merge --question-id`, which judges it; an unreadable card is exit 1 with one line,
-so that caller fails closed."""
+JSON; an unreadable card is exit 1 with one line, so a caller fails closed."""
 
 from __future__ import annotations
 
