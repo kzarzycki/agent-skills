@@ -4,6 +4,8 @@ job on the PR's exact head as that head's affected-tests record, when origin hol
 
 from __future__ import annotations
 
+import subprocess
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -38,6 +40,7 @@ def ci(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "workflows": {"11": WORKFLOW},
         "local": False,
         "policy": "",
+        "changed": [],
     }
 
     def gate_record(_head: str, _words: list[str]) -> int:
@@ -54,6 +57,8 @@ def ci(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(approvals, "narrowing", lambda text=None: "true")
     monkeypatch.setattr(approvals, "merge_base_of", lambda *_: "c" * 40)
+    monkeypatch.setattr(approvals, "changed_since", lambda *_: state["changed"])
+    monkeypatch.setattr(approvals, "judge_paths", lambda _root: [Path("scripts/gatekeeper.py")])
     monkeypatch.setattr(approvals, "tests_record_words", lambda *_: ["true", "(narrowed)"])
     monkeypatch.setattr(approvals, "gate_record", gate_record)
     monkeypatch.setattr(
@@ -171,3 +176,82 @@ def test_ci_affected_record_a_project_without_checks_affected_reads_no_ci_job(
 def test_ci_affected_record_a_malformed_policy_key_is_refused(text: str) -> None:
     with pytest.raises(approvals.Refused, match="ci_affected"):
         approvals.settings(approvals.Policy(text), strict=True)
+
+
+SELECT = "select:\n  build_inputs:\n    - tools/selector.py\n    - mise.toml\n"
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [WORKFLOW, "scripts/gatekeeper.py", "tools/selector.py"],
+    ids=["workflow", "gatekeeper", "selector"],
+)
+def test_ci_affected_record_a_pr_that_changes_what_produced_the_run_is_refused(
+    ci: dict[str, Any], capsys: Any, changed: str
+) -> None:
+    """On `pull_request` GitHub runs the PR's own workflow, gatekeeper and selector, so a green job proves nothing."""
+    ci["policy"] = SELECT
+    ci["runs"], ci["changed"] = [check_run()], ["docs/a.md", changed]
+    assert not HEAD_RECORDED(PULL)
+    said = refusal(capsys)
+    assert "can't count, since this PR changes what produced it" in said
+    assert changed in said
+    assert "run `approvals.py affected-tests --record` on that head" in said
+
+
+@pytest.mark.parametrize(
+    ("command", "changed"),
+    [
+        ("python tools/selector.py --fast", "tools/selector.py"),
+        ("./select.sh", "select.sh"),
+        ("python ./tools/selector.py", "tools/selector.py"),
+        ("python select.py", "select.py"),
+        ("tools/select", "tools/select"),
+        ("node select.mjs", "select.mjs"),
+        ("python select", "select"),
+        ('python "./tools/select[ci].py"', "tools/select[ci].py"),
+    ],
+    ids=[
+        "plain",
+        "dot-slash",
+        "dot-slash-arg",
+        "no-slash",
+        "no-suffix",
+        "root-mjs",
+        "root-bare",
+        "literal-brackets",
+    ],
+)
+def test_ci_affected_record_a_selector_named_only_by_the_command_is_judged_too(
+    ci: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: Any, command: str, changed: str
+) -> None:
+    """A project with no `select.build_inputs` still names its selector in `checks.affected`."""
+    monkeypatch.setattr(approvals, "narrowing", lambda text=None: command)
+    ci["runs"], ci["changed"] = [check_run()], [changed]
+    assert not HEAD_RECORDED(PULL)
+    assert changed in refusal(capsys)
+
+
+def test_ci_affected_record_a_pr_that_leaves_them_unchanged_lands(ci: dict[str, Any]) -> None:
+    ci["policy"] = SELECT
+    ci["runs"], ci["changed"] = [check_run()], ["docs/a.md", "src/app.py"]
+    assert HEAD_RECORDED(PULL)
+
+
+def test_ci_affected_record_a_change_git_cannot_list_is_refused(
+    ci: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    ci["runs"] = [check_run()]
+    monkeypatch.setattr(approvals, "changed_since", lambda *_: None)
+    assert not HEAD_RECORDED(PULL)
+    assert "<unlisted>" in refusal(capsys)
+
+
+def test_ci_affected_record_a_forge_error_refuses_the_pr_not_the_batch(
+    ci: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(*_: Any, **__: Any) -> Any:
+        raise subprocess.CalledProcessError(1, "gh")
+
+    monkeypatch.setattr(approvals.github, "rest_pages", fail)
+    assert not HEAD_RECORDED(PULL)
