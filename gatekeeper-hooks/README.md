@@ -29,7 +29,7 @@ The hook scripts run on the consumer's own `python3` (macOS ships 3.9).
 - `secret_env_guard.py` runs on every Bash call, in every repo.
 - `hold_guard.py` refuses only a push or PR whose PR or issue carries `loop:hold`.
 - `approve_guard.py` refuses a command that runs the gatekeeper's `approve` (or `record approval`) while the session's
-  `AGENT_ROLE`, or one the command assigns, is `land`, `worker` or `verifier`; an unset role, the owner's shell, passes
+  `AGENT_ROLE`, or the last one the command assigns (as the shell runs it), is `land`, `worker` or `verifier`; an unset role, the owner's shell, passes
   (#4679). The gatekeeper itself reads no role, so a person or CI running `approve` is never refused.
 - `push_merge_guard.py` acts in a gated repo (`.gatekeeper.yml` at its root) and skips a push when the developer
   turned the loop off (the line `Engineering loop: off` on its own in `AGENTS.local.md` or `CLAUDE.local.md`), or

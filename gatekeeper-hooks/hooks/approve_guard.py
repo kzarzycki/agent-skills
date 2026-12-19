@@ -7,7 +7,7 @@ a worker, a verifier or a land session never does. The runner names a session's 
 reads the tool call's JSON on stdin and refuses (exit 2, the reason on stderr, as Claude Code's PreToolUse contract
 takes it) a command one of whose segments runs the gatekeeper's ``approve`` verb, ``gatekeeper.py approve``,
 ``approvals.py approve`` or ``record approval`` (any kind: spec, plan, merge, breakglass), while the role is ``land``,
-``worker`` or ``verifier`` (any case): the session's own ``AGENT_ROLE``, or one the segment assigns itself. It matches
+``worker`` or ``verifier`` (any case): the session's own ``AGENT_ROLE``, or the last one the segment assigns itself. It matches
 the verb on the command line as ``hold_guard.py`` matches its verbs, with the gatekeeper skill's shell parsing
 (``heavy_run_guard``'s imports), through ``bash -c`` strings too. An unset role, or any other, passes: the owner's
 shell has none. Anything it can't read or parse is allowed (exit 0), so a bug here never blocks work. Stdlib only, no
@@ -49,12 +49,15 @@ def approves(words: list[str]) -> bool:
 
 
 def assigned_role(words: list[str], rest: list[str]) -> str:
-    """The `AGENT_ROLE=<role>` a segment assigns itself before its command, else ""."""
+    """The `AGENT_ROLE=<role>` a segment assigns itself before its command, else "": the last one, since the shell
+    runs the command with the last of several assignments to one name (`AGENT_ROLE=lead AGENT_ROLE=worker ...` runs
+    as a worker)."""
+    found = ""
     for word in words[: len(words) - len(rest)]:
         name, sep, value = word.partition("=")
         if sep and name == ROLE:
-            return value.strip()
-    return ""
+            found = value.strip()
+    return found
 
 
 def judge(command: str, role: str, depth: int = 0) -> str:

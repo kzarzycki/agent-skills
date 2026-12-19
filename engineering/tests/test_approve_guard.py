@@ -87,6 +87,23 @@ def test_a_command_that_assigns_itself_a_refused_role_is_refused(tmp_path: Path)
 
 
 @pytest.mark.slow  # spawns the hook as Claude Code does, through bash and python3
+@pytest.mark.parametrize(
+    ("command", "code"),
+    [
+        ("AGENT_ROLE=lead AGENT_ROLE=worker uv run approvals.py approve spec 1", 2),
+        ("env AGENT_ROLE=lead AGENT_ROLE=verifier uv run approvals.py approve spec 1", 2),
+        ("AGENT_ROLE=worker AGENT_ROLE=lead uv run approvals.py approve spec 1", 0),
+    ],
+)
+def test_the_last_of_several_role_assignments_decides_as_the_shell_runs_it(
+    command: str, code: int, tmp_path: Path
+) -> None:
+    """The shell runs a command with the last of several assignments to one name, so the hook reads that one (#4734)."""
+    done = run_hook(command, None, tmp_path)
+    assert done.returncode == code, done.stderr
+
+
+@pytest.mark.slow  # spawns the hook as Claude Code does, through bash and python3
 def test_a_session_cannot_clear_its_own_role_for_one_command(tmp_path: Path) -> None:
     done = run_hook("AGENT_ROLE= uv run approvals.py approve spec 1", "worker", tmp_path)
     assert done.returncode == 2
