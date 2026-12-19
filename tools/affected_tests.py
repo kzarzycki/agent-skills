@@ -94,8 +94,33 @@ SCANNERS = {
     ),  # a script that imports the gatekeeper declares pyyaml
     "omnigent/tests/test_loop_config.py": (SCRIPTS,),  # no literal model id in a script (#4037)
 }
-# the same for tests that read every other test file as text: a changed test file runs itself, and these too (#2552)
-TEST_SCANNERS = ("tests/test_skips_link_issue.py", "tests/test_session_checks.py")
+# tests that read other test files as text, which no name or import finds: a test file that calls glob or rglob with a
+# pattern whose file name starts with `test_` (#2552, #4732). A changed test file runs itself, and these too.
+# ponytail: a scanner of one folder (test_approvals_harness.py) runs on a test change anywhere; it only reads text, so
+# it's cheap. If one grows slow, match the changed file against the scanner's own pattern and folder.
+GLOBS_TESTS = re.compile(r"""glob\(""")  # a cheap first filter; scans_tests reads the call itself
+
+
+def scans_tests(text: str) -> bool:
+    """Whether a test's source calls `.glob`/`.rglob` with a literal pattern whose file name starts with `test_`."""
+    if not GLOBS_TESTS.search(text):
+        return False
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return False
+    return any(
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in ("glob", "rglob")
+        and node.args
+        and isinstance(node.args[0], ast.Constant)
+        and isinstance(node.args[0].value, str)
+        and node.args[0].value.rsplit("/", 1)[-1].startswith("test_")
+        for node in ast.walk(tree)
+    )
+
+
 # docs a test holds byte for byte against a copy, which no name match finds: a change to one runs that test
 DOC_TESTS = {
     "loop/skills/engineering-loop/": "tests/test_old_paths.py",
@@ -479,6 +504,7 @@ def targets(
         p for r in ALL for p in sorted(Path(r).rglob("test_*.py")) if "/e2e/" not in p.as_posix()
     ]
     sources = {t: t.read_text(errors="ignore") for t in tests}
+    test_scanners = sorted(str(t) for t, text in sources.items() if scans_tests(text))
     picked: set[str] = set()
     product = False  # a changed path some test can fail on: only a change with none selects zero
     mapped = load_map()
@@ -524,9 +550,9 @@ def targets(
                 picked.add(scanner)
                 scanned = product = True
         if path.name.startswith("test_") and path.suffix == ".py" and path.exists():
-            for scanner in TEST_SCANNERS:  # any test file, also one outside the suite roots
-                if Path(scanner).exists() and scanner not in picked:
-                    say(f"{f}: {scanner} scans every test file as text")
+            for scanner in test_scanners:  # any test file, also one outside the suite roots
+                if scanner not in picked:
+                    say(f"{f}: {scanner} reads test files as text")
                     picked.add(scanner)
         if (
             path.name.startswith("test_")
