@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.100 - 2026-12-19
+
+- `land` and `check merge` accept a passing run of the project's CI `affected` job on the PR's exact head (a check run of the GitHub Actions app, from `.github/workflows/loop-ci.yml` and job `affected` unless `land.ci_affected` names its own) as the head's affected-tests record when origin holds no `affected-tests --record` pass, so a PR's affected tests run once; the refusal names both ways to satisfy it (#4702).
+
 ## 0.37.99 - 2026-12-19
 
 - A `risk:critical` label on a PR, or an issue it names, rates the PR critical, so its merge needs an approval and `flag()` never removes it; `labels.py` syncs it, and `pin_update.py` marks a pack pin moving by a major or a 0.x minor for it, so dependency bumps get tiers (#4674).
