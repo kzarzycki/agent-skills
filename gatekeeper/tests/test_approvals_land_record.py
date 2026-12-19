@@ -78,12 +78,15 @@ def test_without_an_affected_tests_line_a_gate_record_lands_beside_a_refused_hea
 
 
 def test_a_gate_record_alone_is_refused_where_the_affected_tests_run_is_the_record(
-    lands: dict[str, Any], records: dict[str, set[str]]
+    lands: dict[str, Any], records: dict[str, set[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The gate may run no test (a lint-only check), so only the `checks.affected` run's record lets the head land."""
     affected_line(lands)
     head = lands["open"](7, {"7.txt": "7\n"})
     records[head] = {GATE}
+    monkeypatch.setattr(
+        approvals, "ci_affected_pass", lambda *_: None
+    )  # no CI run on the head (#4702)
     code, lines = lands["land"]("7")
     assert code == 1, lines
     assert lands["merged"]() == []

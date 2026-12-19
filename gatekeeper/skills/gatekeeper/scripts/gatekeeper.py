@@ -11318,28 +11318,40 @@ def tests_record_words(point: str, head: str | None = None) -> list[str] | None:
 CI_AFFECTED = (".github/workflows/loop-ci.yml", "affected")  # the template's workflow file and job
 
 
-def ci_affected_pass(head: str) -> str | None:
+def ci_affected_names() -> tuple[str, str]:
+    """The workflow file and job whose pass counts as CI's record: `land.ci_affected_workflow` and
+    `land.ci_affected_job`, else the template's."""
+    land = settings(checks_policy()).get("land") or {}
+    return land.get("ci_affected_workflow", CI_AFFECTED[0]), land.get(
+        "ci_affected_job", CI_AFFECTED[1]
+    )
+
+
+def ci_affected_pass(head: str, workflow: str, job: str) -> str | None:
     """The URL of the project's CI `affected` job when it passed on exactly `head`, else None: a check run named
     `land.ci_affected_job` (default CI_AFFECTED's job) made by the GitHub Actions app, on `head`, concluded success,
     whose suite belongs to a workflow run of `land.ci_affected_workflow` on `head`. Any other app, workflow or sha
     counts for nothing, since anyone can post a check run with a copied name. The run tested the head merged into the
     base as it was then, the input the merge queue re-tests, so no freshness rule is added."""
-    land = settings(checks_policy()).get("land") or {}
-    workflow = land.get("ci_affected_workflow", CI_AFFECTED[0])
-    job = land.get("ci_affected_job", CI_AFFECTED[1])
     base = "repos/{owner}/{repo}"
-    runs = (
-        github.rest(f"{base}/commits/{head}/check-runs?filter=latest&per_page=100").get(
-            "check_runs"
+    try:
+        runs = (
+            github.rest(f"{base}/commits/{head}/check-runs?filter=latest&per_page=100").get(
+                "check_runs"
+            )
+            or []
         )
-        or []
-    )
+        flows = (
+            github.rest(f"{base}/actions/runs?head_sha={head}&per_page=100").get("workflow_runs")
+            or []
+        )
+    except (
+        subprocess.CalledProcessError
+    ):  # no `actions:read`, a rate limit, Actions off: this PR is refused, not the batch
+        return None
     suites = {
         flow["check_suite_id"]
-        for flow in github.rest(f"{base}/actions/runs?head_sha={head}&per_page=100").get(
-            "workflow_runs"
-        )
-        or []
+        for flow in flows
         if flow.get("head_sha") == head and flow.get("path", "").partition("@")[0] == workflow
     }
     for run in runs:
@@ -11380,13 +11392,9 @@ def head_recorded(pull: dict[str, Any]) -> bool:
         return True
     # a narrowed record is also satisfied by the project's CI `affected` job passing on this exact head (ci_affected_pass)
     ci = ""
-    if words and writer == "affected-tests --record":
-        land = settings(checks_policy()).get("land") or {}
-        flow, job = (
-            land.get("ci_affected_workflow", CI_AFFECTED[0]),
-            land.get("ci_affected_job", CI_AFFECTED[1]),
-        )
-        if (found := ci_affected_pass(head)) is not None:
+    if words:
+        flow, job = ci_affected_names()
+        if (found := ci_affected_pass(head, flow, job)) is not None:
             print(
                 f"PR #{pull['number']}: head {head[:12]} has no `{writer}` record; CI's `{job}` job passed on it: {found}"
             )

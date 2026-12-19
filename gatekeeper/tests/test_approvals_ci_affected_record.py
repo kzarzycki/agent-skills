@@ -4,6 +4,7 @@ Actions app, named as the project says, in the workflow it names, on that head, 
 
 from __future__ import annotations
 
+import subprocess
 from typing import Any
 
 import pytest
@@ -95,6 +96,29 @@ def test_a_check_run_for_another_sha_is_refused(
     """The run's own head_sha must be the PR's head, whatever the commit it was listed under."""
     code, said = land_seven(lands, ci, run={"head_sha": "1" * 40})
     assert code == 1, said
+
+
+def test_a_workflow_run_of_another_sha_is_refused(
+    lands: dict[str, Any], records: dict[str, set[str]], ci: dict[str, Any]
+) -> None:
+    code, said = land_seven(lands, ci, workflow={"head_sha": "2" * 40})
+    assert code == 1, said
+
+
+def test_a_forge_error_refuses_that_pr_not_the_batch(
+    lands: dict[str, Any], records: dict[str, set[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No `actions:read` scope, a rate limit or Actions off: the CI read fails, so the PR is refused as with no run."""
+
+    def fail(_path: str) -> Any:
+        raise subprocess.CalledProcessError(1, "gh")
+
+    monkeypatch.setattr(approvals.github, "rest", fail)
+    affected_line(lands)
+    lands["open"](7, {"7.txt": "7\n"})
+    code, lines = lands["land"]("7")
+    assert code == 1, lines
+    assert lands["merged"]() == []
 
 
 def test_the_project_names_its_own_workflow_and_job(
