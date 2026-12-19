@@ -106,3 +106,45 @@ def test_another_users_dir_is_kept_and_named(tmp_path, monkeypatch):
         theirs.exists()
         and f"skip tmp {theirs}: owned by another user" in (tmp_path / "log").read_text()
     )
+
+
+def test_restricted_flagged_dir_is_skipped_silently(tmp_path, monkeypatch):
+    hygiene = load(tmp_path / "home", monkeypatch, "agent_hygiene_temp_restricted")
+    root = tmp_path / "tmp"
+    sip = make(root, "SandboxHelper", 30)
+    real = hygiene.Path.lstat
+
+    class Flagged:
+        st_flags = hygiene.SF_RESTRICTED
+
+        def __init__(self, info):
+            self._info = info
+
+        def __getattr__(self, name):
+            return getattr(self._info, name)
+
+    monkeypatch.setattr(
+        hygiene.Path, "lstat", lambda self: Flagged(real(self)) if self == sip else real(self)
+    )
+    removed = []
+    monkeypatch.setattr(hygiene.shutil, "rmtree", removed.append)
+    run = hygiene.Run(False, tmp_path / "log")
+    hygiene.temp_dirs(run, (set(), []), roots=[root])
+    assert removed == [] and sip.exists() and not run.failed
+    log = tmp_path / "log"
+    assert not log.exists() or "SandboxHelper" not in log.read_text()
+
+
+def test_eperm_owned_dir_without_restricted_flag_still_fails(tmp_path, monkeypatch):
+    hygiene = load(tmp_path / "home", monkeypatch, "agent_hygiene_temp_eperm_owned")
+    root = tmp_path / "tmp"
+    owned = make(root, "owned", 30)
+
+    def refuse(path):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(hygiene.shutil, "rmtree", refuse)
+    run = hygiene.Run(False, tmp_path / "log")
+    hygiene.temp_dirs(run, (set(), []), roots=[root])
+    assert run.failed and owned.exists()
+    assert f"FAIL tmp {owned}: [Errno 1] Operation not permitted" in (tmp_path / "log").read_text()
