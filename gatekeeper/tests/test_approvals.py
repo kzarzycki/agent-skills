@@ -1255,7 +1255,7 @@ def test_a_branchs_merge_to_the_default_branch_carries_its_high_risk_prs(
             "--state",
             "merged",
             "--label",
-            "risk:high",
+            label,
             "--limit",
             "100",
             "--json",
@@ -1263,6 +1263,7 @@ def test_a_branchs_merge_to_the_default_branch_carries_its_high_risk_prs(
             "--jq",
             ".[].number",
         )
+        for label in ("risk:high", "risk:critical")
     ]
 
 

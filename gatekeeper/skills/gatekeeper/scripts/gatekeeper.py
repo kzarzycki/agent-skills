@@ -124,6 +124,9 @@ RERUN_PUSHER = "github-actions[bot]"
 LABELLED = f"from their `{MERGE_LABEL}` label"
 # a change's consequences, not its urgency (that is the tracker's priority): set by a person or at triage, or by the gate
 RISK_LABEL = "risk:high"
+# the level above: set by a person or a bump bot (a major or a 0.x minor pack bump, a core runtime or security-sensitive
+# package); rates the PR critical, so its merge needs an approval, and flag() never removes it
+CRITICAL_LABEL = "risk:critical"
 # a follow-up an agent raised: the agent puts this line on every issue it files (policy.md, Rules, `spec.auto`)
 FOUND_WHILE = re.compile(r"^[ \t>*-]*Found while[ \t]+#\d+", re.MULTILINE | re.IGNORECASE)
 # check merge's exit while it waits for `check` or the owner; argparse's usage error is 2
@@ -1897,6 +1900,11 @@ def terms(
         yield "high", True, f"`{RISK_LABEL}` is on {', '.join(marked)}"
     if why := pull.get("reverted"):
         yield "high", True, why
+    marked = [f"PR #{pull['number']}"] * (CRITICAL_LABEL in names(pull)) + [
+        f"#{issue['number']}" for issue in issues if CRITICAL_LABEL in names(issue)
+    ]
+    if marked:
+        yield "critical", True, f"`{CRITICAL_LABEL}` is on {', '.join(marked)}"
     if why := critical(pull, loop):
         yield "critical", False, why
     labels = names(pull).union(*(names(issue) for issue in issues))
@@ -2332,6 +2340,10 @@ def flag(pull: dict[str, Any], issues: list[dict[str, Any]], loop: str | None) -
     PR without the label adds it, naming the field in the comment, since whoever set it made the risk call; a lower
     field never takes the label off, since the label is the merge check's input and only the owner lowers a raise."""
     shown = board_risk(pull["number"])
+    if CRITICAL_LABEL in names(
+        pull
+    ):  # the level above `high`: nothing to add, and nothing the gate takes off
+        return boarded(pull, loop, shown)
     if RISK_LABEL in names(pull):
         return unflag(pull, issues, loop) + boarded(pull, loop, shown)
     if (why := raises(pull, issues, loop)) is not None:
@@ -2360,7 +2372,7 @@ def raise_risk(pull: dict[str, Any], why: str, loop: str | None, mark: bool = Fa
             f"{where}: could not add `{RISK_LABEL}` ({(exc.stderr or '').strip() or exc}): add it by hand"
         ]
     found = []
-    for other in sorted(n for n in before if n.startswith("risk:")):
+    for other in sorted(n for n in before if n.startswith("risk:") and n != CRITICAL_LABEL):
         try:
             label(pull["number"], other, add=False)
         except subprocess.CalledProcessError as exc:
@@ -2463,7 +2475,7 @@ def boarded(
     run), else to the verifier's `Risk:` word on the head (head_passes), so whoever makes the risk call sets it; no
     pass yet, or the field already at that option, leaves it. Best effort, like a column move: a board that can't
     be read or set is a line, never a failure, since the label is what the merge check reads."""
-    if high or RISK_LABEL in names(pull):
+    if high or names(pull) & {RISK_LABEL, CRITICAL_LABEL}:
         option = "High"
     elif isinstance(found := head_passes(pull, loop), str) or not found[1]:
         return []
@@ -3711,11 +3723,12 @@ def row_gap(
         return f"it is no sub-issue of #{number}"
     if parent["number"] != number:
         return f"its row line names #{number}, but its parent is #{parent['number']}"
-    marked = [f"#{issue['number']}"] * (RISK_LABEL in names(issue))
-    if RISK_LABEL in names(pull):  # an unopened branch has no number and no labels
+    risky = {RISK_LABEL, CRITICAL_LABEL}
+    marked = [f"#{issue['number']}"] * bool(risky & names(issue))
+    if risky & names(pull):  # an unopened branch has no number and no labels
         marked.append(f"PR #{pull['number']}")
     if marked:
-        return f"`{RISK_LABEL}` is on {', '.join(marked)}"
+        return f"`{CRITICAL_LABEL if CRITICAL_LABEL in names(pull) | names(issue) and RISK_LABEL not in names(pull) | names(issue) else RISK_LABEL}` is on {', '.join(marked)}"
     verdict = judged(pull, loop) if "reviews" in pull else None
     if why := ruled(names(issue) | names(pull), touched(pull), loop, verdict):
         return why
@@ -3805,11 +3818,12 @@ def scoped(pull: dict[str, Any], issue: dict[str, Any], loop: str | None) -> str
     globs = spec_paths(loop)
     if not globs:
         return f"`spec.auto` names no `paths`, so `{SCOPED}` approves nothing"
-    marked = [f"#{issue['number']}"] * (RISK_LABEL in names(issue))
-    if RISK_LABEL in names(pull):  # an unopened branch has no number and no labels
+    risky = {RISK_LABEL, CRITICAL_LABEL}
+    marked = [f"#{issue['number']}"] * bool(risky & names(issue))
+    if risky & names(pull):  # an unopened branch has no number and no labels
         marked.append(f"PR #{pull['number']}")
     if marked:
-        return f"`{RISK_LABEL}` is on {', '.join(marked)}"
+        return f"`{CRITICAL_LABEL if CRITICAL_LABEL in names(pull) | names(issue) and RISK_LABEL not in names(pull) | names(issue) else RISK_LABEL}` is on {', '.join(marked)}"
     files = touched(pull)
     verdict = judged(pull, loop) if "reviews" in pull else None
     if why := ruled(names(issue) | names(pull), files, loop, verdict):
@@ -7427,9 +7441,12 @@ edit_comment = through("tracker", "edit_comment")
 
 
 def merged_high(branch: str) -> list[int]:
-    """The merged PRs into `branch` that carry `risk:high` (flag() adds it to each high-risk PR that lands)."""
-    found: list[int] = port("forge").merged_labelled(branch, RISK_LABEL)
-    return found
+    """The merged PRs into `branch` that carry `risk:high` (flag() adds it to each high-risk PR that lands) or
+    `risk:critical` (flag() adds no `risk:high` beside it, so a feature branch's merge carries it as high too)."""
+    found: set[int] = set()
+    for name in (RISK_LABEL, CRITICAL_LABEL):
+        found.update(port("forge").merged_labelled(branch, name))
+    return sorted(found)
 
 
 def open_pulls() -> list[dict[str, Any]]:
@@ -7903,8 +7920,8 @@ def reverted(number: int) -> str | None:
     last verdict judging it high (judged), since undoing a high-risk change (or re-landing one, a revert of its
     revert) changes as much as making it."""
     original = pull_request(number)
-    if RISK_LABEL in names(original):
-        return f"`{RISK_LABEL}` is on #{number}, which it reverts"
+    if found := {RISK_LABEL, CRITICAL_LABEL} & names(original):
+        return f"`{RISK_LABEL if RISK_LABEL in found else CRITICAL_LABEL}` is on #{number}, which it reverts"
     if why := judged(original):
         return f"it reverts #{number}, and {why}"
     return None
