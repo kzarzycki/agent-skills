@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.104 - 2026-12-19
+
+- `omnigent_agent.py`'s `question` subcommand is gone: its only reader was gatekeeper's question-card check, which #4678 removed (#4733).
+
 ## 0.37.103 - 2026-12-19
 
 - No changes in this package; bumped in lockstep.
