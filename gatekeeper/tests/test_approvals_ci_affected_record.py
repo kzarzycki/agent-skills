@@ -207,8 +207,20 @@ def test_ci_affected_record_a_pr_that_changes_what_produced_the_run_is_refused(
         ("python ./tools/selector.py", "tools/selector.py"),
         ("python select.py", "select.py"),
         ("tools/select", "tools/select"),
+        ("node select.mjs", "select.mjs"),
+        ("python select", "select"),
+        ('python "./tools/select[ci].py"', "tools/select[ci].py"),
     ],
-    ids=["plain", "dot-slash", "dot-slash-arg", "no-slash", "no-suffix"],
+    ids=[
+        "plain",
+        "dot-slash",
+        "dot-slash-arg",
+        "no-slash",
+        "no-suffix",
+        "root-mjs",
+        "root-bare",
+        "literal-brackets",
+    ],
 )
 def test_ci_affected_record_a_selector_named_only_by_the_command_is_judged_too(
     ci: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: Any, command: str, changed: str
