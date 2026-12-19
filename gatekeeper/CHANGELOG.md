@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.98 - 2026-12-19
+
+- `issue_lint` ends a section at a thematic break (`---`, `***`, `___`) outside fenced code, so a trailing horizontal-rule footer no longer makes `SPEC-003` reject `After merge: none`.
+
 ## 0.37.97 - 2026-12-19
 
 - No changes in this package; bumped in lockstep.

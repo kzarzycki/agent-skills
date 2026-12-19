@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.98 - 2026-12-19
+
+- No changes in this package; bumped in lockstep.
+
 ## 0.37.97 - 2026-12-19
 
 - `agent-hygiene`'s temp sweep skips entries carrying macOS's `restricted` flag (System Integrity Protection's own folders) without a line, so a healthy Mac's round no longer exits 1; an owned folder whose remove fails with `EPERM` and no such flag stays a `FAIL` (#4692).
