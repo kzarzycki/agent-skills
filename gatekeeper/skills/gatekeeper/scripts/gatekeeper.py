@@ -18530,7 +18530,7 @@ def main(argv: list[str]) -> int:
     # `record`: the evidence the gate reads, written: an approval, a verdict, a check pass
     records = commands.add_parser(
         "record",
-        help="Write the evidence the gate reads: an approval, a verdict, a check pass, a wait.",
+        help="Write the evidence the gate reads: an approval, a verdict, a check pass.",
     ).add_subparsers(dest="kind", required=True)
     approving = records.add_parser(
         "approval",

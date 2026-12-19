@@ -37,7 +37,7 @@ The loop never names a project's tools. Each step reads a section of one of thes
 
 ### Settings
 
-The gatekeeper's policy is `.gatekeeper.yml` at the repo root, pure YAML, read only by the `gatekeeper` skill's `scripts/gatekeeper.py`, from `origin/<base>`, never the working tree, so a PR can't weaken its own gate (its policy.md has every key and default); omnigent-agents' `loop_config.py check` validates it and `.agents/loop.yml` in pre-commit. Its verbs (`check build|merge`, `record approval|verdict|checks`, `land [--wait]`, `report [--json]`) exit 0 allowed, 1 refused, 3 waiting; `scripts/approvals.py`, its former name, runs it with today's verbs (`approve`, `verdict`, `local-ci`), so every `approvals.py` command here works. This skill's `scripts/loop.py` runs `brief` (a verifier pass's brief), `release` (drops the loop's assignee) and `stamp` (a host verifier's report lines).
+The gatekeeper's policy is `.gatekeeper.yml` at the repo root, read only by the `gatekeeper` skill's `scripts/gatekeeper.py`, from `origin/<base>`, so a PR can't weaken its own gate (policy.md has every key and default); omnigent-agents' `loop_config.py check` validates it and `.agents/loop.yml` in pre-commit. Its verbs (`check build|merge`, `record approval|verdict|checks`, `land [--wait]`, `report [--json]`) exit 0 allowed, 1 refused, 3 waiting; `scripts/approvals.py`, its former name, runs it too, so every `approvals.py` command here works. This skill's `scripts/loop.py` runs `brief` (a verifier's brief), `stamp` (a host verifier's report lines), `claim`, `record waiting`, `session-field` and `release`.
 
 ### Scopes
 
@@ -102,6 +102,7 @@ Only people approve, never a bot, and no agent on its own judgment, since an age
 | [references/cloud-worker.md](references/cloud-worker.md) | before starting a worker or verifier, unless `cloud.worker: none` |
 | [references/placement.md](references/placement.md) | a run goes to a host, a cloud launch fails, placing or starting a verifier, a verifier harness is refused, or a native backend |
 | [references/long-runs.md](references/long-runs.md) | before a test suite, gate, build or mutation run on a host |
+| [references/agent-tracking.md](references/agent-tracking.md) | claims and waits |
 
 - **Lead** ([lead.md](lead.md)): takes a request to merged PRs; a session whose brief names no role is the lead.
 - **Worker** ([worker.md](worker.md)): builds a piece of the spec, or a list of findings, on its own branch.

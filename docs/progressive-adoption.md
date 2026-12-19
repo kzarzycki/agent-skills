@@ -84,9 +84,9 @@ Because `engineering-loop` owns issue state, approvals, and `land`, any practice
 
 ## Building a Software Factory on Top (`Mode B`)
 
-`engineering-loop` (`flow` plane) is an orchestrator, not a privilege boundary. Because every durable proof (claims, spec approvals, check records, verifier verdicts, holds) lives on the forge under `enforcement`, an external deterministic workflow engine (DAG runner, CI state machine, or custom factory) can replace the conversational lead completely:
+`engineering-loop` (`flow` plane) is an orchestrator, not a privilege boundary. Because every durable proof (spec approvals, check records, verifier verdicts, holds) lives on the forge under `enforcement`, and the loop's claims are forge records no gate reads (#4679), an external deterministic workflow engine (DAG runner, CI state machine, or custom factory) can replace the conversational lead completely:
 
-- **Gate decisions:** call `gatekeeper.py check build|merge|session <pr> --json` (exit `0` allowed, `1` refused, `3` waiting, `4` outside loop).
+- **Gate decisions:** call `gatekeeper.py check build|merge <pr> --json` (exit `0` allowed, `1` refused, `3` waiting, `4` outside loop).
 - **Structured evidence & landing:** call `gatekeeper.py report <file> --json` and `gatekeeper.py land <pr> --json`.
 - **Execution & craft:** dispatch `craft` role briefs through any `runner` adapter (`spawn` / `await` / `watch` / `place`).
 
