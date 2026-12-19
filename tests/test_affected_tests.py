@@ -757,7 +757,8 @@ def test_a_changed_test_file_selects_the_tests_that_scan_every_test_file(
     ):
         (tmp_path / scanner).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / scanner).write_text(f"def test_x(): HERE.{glob}\n")
-    (tmp_path / "tests/test_plain.py").write_text("def test_p(): pass\n")
+    (tmp_path / "loop/tests").mkdir(parents=True)
+    (tmp_path / "loop/tests/test_plain.py").write_text("def test_p(): pass\n")
     monkeypatch.chdir(tmp_path)
     for name in (
         "gatekeeper/tests/test_approvals_new.py",
@@ -766,7 +767,7 @@ def test_a_changed_test_file_selects_the_tests_that_scan_every_test_file(
         (tmp_path / name).write_text("def test_n(): pass\n")
         picked = set(a.targets([name]))
         assert set(scanners) <= picked, name
-        assert "tests/test_plain.py" not in picked, name
+        assert "loop/tests/test_plain.py" not in picked, name
     assert not set(scanners) & set(a.targets(["tools/helper.md"]))
 
 
