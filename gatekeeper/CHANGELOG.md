@@ -5,6 +5,10 @@
 New entries are files in [changelog.d/](changelog.d/), one per issue, until a release moves
 them here.
 
+## 0.37.96 - 2026-12-19
+
+- `approvals.py check merge` and `land` no longer refuse in a project that git-ignores its APM skill install: `base_drift` skips that install and compares `apm.lock.yaml` and `apm.yml` with the base's instead (#1512).
+
 ## 0.37.95 - 2026-12-19
 
 - No changes in this package; bumped in lockstep.
